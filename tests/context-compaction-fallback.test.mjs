@@ -61,6 +61,11 @@ test('200 SSE error split across deltas switches models with identical input and
     const f = fixture();
     const result = await f.run();
     assert.deepEqual(f.calls.map(call => call.model), ['primary', 'backup']);
+    for (const call of f.calls) {
+        assert.equal(call.tool_choice, 'none');
+        assert.equal(call.messages[0].role, 'system');
+        assert.ok(call.messages[0].content.startsWith('[[VCPToolUse=Forbidden]]\n'));
+    }
     assert.deepEqual(f.calls[0].messages, f.calls[1].messages);
     assert.notEqual(f.calls[0].requestId, f.calls[1].requestId);
     assert.equal(f.writes(), 1);

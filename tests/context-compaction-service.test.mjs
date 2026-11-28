@@ -143,11 +143,11 @@ test('HTTP request carries actual role-bearing history before the final instruct
         { role: 'user', content: '修复 src/core/kbm.rs，expectedRevision: 12，不要删除文件。' },
         { role: 'assistant', content: { text: '已检查端口 8123，下一步运行测试。\n<literal>原文</literal>' } },
     ];
-    for (const sendPrompt of ['', '自定义任务 {{conversation_history}}', '自定义任务，无占位符']) {
+    for (const [sendPrompt, systemPrompt] of [['', ''], ['自定义任务 {{conversation_history}}', '自定义压缩角色'], ['自定义任务，无占位符', '自定义压缩角色']]) {
         let body;
         await requestContextCompaction({
             settings: { ...settings, vcpServerUrl: 'https://fixture.local/v1/chatvcp/completions',
-                contextCompactionSendPrompt: sendPrompt },
+                contextCompactionSendPrompt: sendPrompt, contextCompactionPrompt: systemPrompt },
             state: prepareCompactionState(history),
             fetchImpl: async (url, init) => {
                 assert.equal(url, 'https://fixture.local/v1/chat/completions');
@@ -156,6 +156,10 @@ test('HTTP request carries actual role-bearing history before the final instruct
             },
         });
         assert.deepEqual(body.messages.map(message => message.role), ['system', 'user', 'assistant', 'user']);
+        assert.ok(body.messages[0].content.startsWith('[[VCPToolUse=Forbidden]]\n'));
+        if (systemPrompt) assert.ok(body.messages[0].content.includes(systemPrompt));
+        assert.equal(body.tool_choice, 'none');
+        assert.equal(Object.hasOwn(body, 'tools'), false);
         assert.equal(body.messages[1].content, history[0].content);
         assert.equal(body.messages[2].content, history[1].content.text);
         assert.match(body.messages.at(-1).content, /2 条独立消息/);

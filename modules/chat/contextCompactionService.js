@@ -260,6 +260,7 @@ export async function requestContextCompaction({ settings, state, signal, reques
         body: JSON.stringify({
             model: config.model,
             messages,
+            tool_choice: 'none',
             stream: true,
             ...(requestId ? { requestId } : {}),
         }),
