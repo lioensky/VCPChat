@@ -1778,33 +1778,38 @@
             let swallow = false;
             const trk = el.tracks[0];
             listen(el.handle, 'pointerdown', (event) => {
-                if (event.button !== 0 || ringMode !== 'playhead' || state.panelOpen || !trk) return;
-                pending = { x: event.clientX, pointerId: event.pointerId };
+                if (event.button !== 0 || pending) return;
+                swallow = false;
+                if (ringMode !== 'playhead' || state.panelOpen || !trk || state.dragging) return;
+                // Pointer capture only routes events; it does not suppress native selection/drag.
+                // Cancel the compatibility mouse action, but leave click (open panel) intact.
+                event.preventDefault();
                 el.handle.setPointerCapture?.(event.pointerId);
+                pending = { x: event.clientX, pointerId: event.pointerId, moved: false };
             });
+            listen(el.handle, 'dragstart', (event) => { if (pending) event.preventDefault(); });
             listen(el.handle, 'pointermove', (event) => {
-                if (!pending) return;
-                if (!state.dragging && Math.abs(event.clientX - pending.x) > 4) {
-                    const time = seekFromPointer(trk, event.clientX);
-                    if (time === null) { pending = null; return; }
-                    state.dragging = { time, trk, pointerId: pending.pointerId, fromRing: true };
-                    syncExpanded();
-                }
-                if (!state.dragging || state.dragging.trk !== trk) return;
+                if (!pending || pending.pointerId !== event.pointerId) return;
+                if (!pending.moved && Math.abs(event.clientX - pending.x) <= 4) return;
+                pending.moved = true;
                 const time = seekFromPointer(trk, event.clientX);
                 if (time === null) return;
-                state.dragging.time = time;
+                if (!state.dragging) {
+                    state.dragging = { time, trk, pointerId: pending.pointerId, fromRing: true };
+                    syncExpanded();
+                } else if (state.dragging.fromRing) {
+                    state.dragging.time = time;
+                } else return;
                 renderProgress();
             });
             const finish = (event, commit) => {
-                el.handle.releasePointerCapture?.(event.pointerId);
-                const was = pending;
+                if (!pending || pending.pointerId !== event.pointerId) return;
+                swallow = pending.moved;
                 pending = null;
-                if (!was || !state.dragging || state.dragging.trk !== trk) return;
+                if (el.handle.hasPointerCapture?.(event.pointerId)) el.handle.releasePointerCapture(event.pointerId);
+                if (!state.dragging?.fromRing) return;
                 const { time } = state.dragging;
                 state.dragging = null;
-                syncExpanded();
-                swallow = true;
                 if (commit) app.seekTo?.(time);
                 kickProgress();
             };
@@ -1828,6 +1833,7 @@
                 kickProgress();
             });
             listen(el.handle, 'pointercancel', (event) => finish(event, false));
+            listen(el.handle, 'lostpointercapture', (event) => finish(event, false));
             // 指针停在播放头上滚轮：一格跳 5 秒（往上是往后），触控板按累计距离算；只认播放头，别处滚轮不碰进度。
             // 停手 0.3 秒或换方向就清零累计，免得上一回剩下的零头吞掉下一格。
             let seekWheelAcc = 0;
@@ -1852,7 +1858,7 @@
                 kickProgress();
             }, { passive: false });
             listen(el.handle, 'click', (event) => {
-                if (swallow) { swallow = false; event.stopImmediatePropagation(); return; }
+                if (swallow && event.detail !== 0) { swallow = false; event.stopImmediatePropagation(); return; }
                 togglePanel();
             });
         }

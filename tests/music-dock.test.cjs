@@ -552,6 +552,33 @@ test('panel closed: the ring is the playhead; panel open: the ring is the close 
         // 键盘：进度细轨本身是 slider，方向键 ±5 秒
         trk.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
         assert.deepEqual(popSeek(), ['seek', 25]);
+
+        const ring = (type, x, pointerId = 1) => {
+            const event = new window.MouseEvent(type, { clientX: x, button: 0, bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'pointerId', { value: pointerId });
+            handle.dispatchEvent(event);
+            return event;
+        };
+        assert.equal(ring('pointerdown', 200).defaultPrevented, true, 'playhead cancels the native mouse action');
+        assert.equal(ring('dragstart', 200).defaultPrevented, true);
+        ring('pointermove', 450);
+        ring('pointerup', 800, 2); // an unrelated pointer cannot end the gesture
+        ring('pointerup', 450);
+        assert.deepEqual(popSeek(), ['seek', 100]);
+        const mouseClick = () => handle.dispatchEvent(new window.MouseEvent('click', { detail: 1, bubbles: true }));
+        mouseClick();
+        assert.equal(dock.panelOpen, false, 'the click after a drag does not open the panel');
+
+        ring('pointerdown', 200);
+        ring('pointermove', 540);
+        ring('lostpointercapture', 540);
+        ring('pointerup', 540);
+        assert.equal(calls.some((call) => call[0] === 'seek'), false, 'capture loss cancels, never seeks');
+        ring('pointerdown', 200);
+        ring('pointerup', 200);
+        mouseClick();
+        assert.equal(dock.panelOpen, true, 'the next ordinary click still opens the panel');
+        assert.equal(ring('pointerdown', 200).defaultPrevented, false, 'the close button keeps its native click path');
     } finally {
         dock.destroy();
     }
