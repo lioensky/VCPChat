@@ -245,21 +245,75 @@ body.music-dock-on .music-player .controls {
 /* 正在播放：歌名 + 「歌手 · 01:24 / 03:34」；悬停左右半边换成上一首 / 下一首的名字 */
 .md-ttl { flex: 1 1 auto; min-width: 0; pointer-events: none; transition: filter .6s, opacity .6s; }
 .md-tnav { position: relative; min-width: 0; }
-.md-zone { position: absolute; top: 0; height: 22px; width: 50%; display: flex; align-items: center; z-index: 1; pointer-events: auto; }
-.md-zone.md-l { left: -18px; justify-content: flex-start; }
-.md-zone.md-r { right: -4px; justify-content: flex-end; }
-#music-dock-root .md-arw {
-  display: grid;
-  place-items: center;
-  height: 20px;
-  width: 20px;
-  border-radius: 9999px;
-  opacity: 0;
-  transition: opacity .2s;
+.md-transport { display: flex; flex: none; align-items: center; gap: 6px; }
+#music-dock-root .md-transport .md-arw {
+  display: grid; place-items: center; width: var(--md-skip-width, 36px); height: 40px;
+  border-radius: 999px; color: var(--md-fl-ink); opacity: 1;
 }
-.md-tnav:hover .md-arw,
-#music-dock-root .md-arw:focus-visible { opacity: .6; }
-#music-dock-root .md-arw:hover { opacity: 1; background: rgba(var(--md-fl-ink-rgb), .1); }
+#music-dock-root .md-transport .md-arw { position: relative; isolation: isolate; }
+.md-transport .md-arw::before {
+  content: ''; position: absolute; z-index: -1; inset: 5px 1px; border-radius: 50%;
+  background: rgba(var(--md-fl-ink-rgb), .09);
+}
+.md-transport .md-arw .md-i { fill: currentColor; width: 16px; height: 16px; }
+#music-dock-root .md-transport .md-arw:hover::before { background: rgba(var(--md-fl-ink-rgb), .18); }
+/* 鼠标档：左翼向胶囊外展开、右翼向曲名展开；两翼的间隔也属于菜单按钮的热区。 */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  #music-dock-root .md-cap {
+    --md-wing-gap: 6px;
+    --md-wing-span: calc(var(--md-skip-width, 36px) + var(--md-wing-gap));
+    --md-cap-left: calc((100vw - var(--md-bar-w)) / 2 + var(--md-shift, 0px));
+    /* 只在贴近窗口边缘时内移锚点，确保左翼展开后不出屏。 */
+    padding-left: max(6px, calc(var(--md-wing-span) + 4px - var(--md-cap-left)));
+  }
+  #music-dock-root .md-transport { gap: 0; }
+  #music-dock-root .md-transport .md-arw {
+    width: var(--md-wing-span);
+    min-width: 0;
+    overflow: clip;
+    transition: width .28s ease, margin-left .28s ease, padding .28s ease, transform .18s ease;
+  }
+  #music-dock-root .md-transport [data-md="prev"] {
+    --pull: 75%;
+    margin-left: calc(-1 * var(--md-wing-span));
+    padding-right: var(--md-wing-gap);
+    transform-origin: right center;
+  }
+  #music-dock-root .md-transport [data-md="next"] {
+    --pull: -75%;
+    padding-left: var(--md-wing-gap);
+    transform-origin: left center;
+  }
+  .md-transport [data-md="prev"]::before { right: calc(1px + var(--md-wing-gap)); }
+  .md-transport [data-md="next"]::before { left: calc(1px + var(--md-wing-gap)); }
+  .md-transport .md-pb { position: relative; z-index: 1; }
+  .md-transport .md-arw::before, .md-transport .md-arw .md-i {
+    transform-origin: inherit;
+    transition: transform .28s cubic-bezier(.2,.85,.3,1.12), opacity .17s ease;
+  }
+  #music-dock-root .md-transport:not(.md-peek, :has(:focus-visible)) .md-arw {
+    width: 0;
+    margin-left: 0;
+    padding: 0;
+    pointer-events: none;
+  }
+  .md-transport:not(.md-peek, :has(:focus-visible)) .md-arw::before,
+  .md-transport:not(.md-peek, :has(:focus-visible)) .md-arw .md-i {
+    opacity: 0;
+    transform: translateX(var(--pull)) scale(.55,.72);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #music-dock-root .md-transport .md-arw, .md-transport .md-arw::before, .md-transport .md-arw .md-i { transition: none; }
+}
+
+#music-dock-root.md-narrow .md-cap {
+  --md-skip-width: 28px;
+  gap: 4px;
+}
+#music-dock-root.md-narrow .md-transport .md-pb { width: 40px; height: 40px; }
+#music-dock-root.md-narrow .md-sub { overflow: hidden; }
 .md-txt { position: relative; height: 22px; }
 .md-txt > div {
   position: absolute;

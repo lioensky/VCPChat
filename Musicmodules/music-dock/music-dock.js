@@ -91,10 +91,12 @@
   </div></div></div>
   <div class="md-cap">
     <div class="md-trk" role="slider" aria-label="播放进度" tabindex="0"><div class="md-fill"></div><div class="md-kn-rail"><div class="md-kn"></div></div><span class="md-seek-tip" data-md="seek-tip" aria-hidden="true"></span></div>
-    <button class="md-pb" type="button" data-md="play" aria-label="播放"></button>
+    <div class="md-transport" role="group" aria-label="播放控制">
+      <button class="md-arw" type="button" data-md="prev" aria-label="上一首">${icon('skip-back', 18)}</button>
+      <button class="md-pb" type="button" data-md="play" aria-label="播放"></button>
+      <button class="md-arw" type="button" data-md="next" aria-label="下一首">${icon('skip-forward', 18)}</button>
+    </div>
     <div class="md-ttl"><div class="md-tnav">
-      <div class="md-zone md-l"><button class="md-arw" type="button" data-md="prev" aria-label="上一首">${icon('chevron-left', 15, { strokeWidth: 2.4 })}</button></div>
-      <div class="md-zone md-r"><button class="md-arw" type="button" data-md="next" aria-label="下一首">${icon('chevron-right', 15, { strokeWidth: 2.4 })}</button></div>
       <div class="md-txt"><div class="md-cur"><span data-md="title"></span></div><div class="md-pv"><span data-md="preview"></span></div></div>
       <div class="md-sub"><span data-md="artist"></span><span class="md-tms"><span class="md-tm" data-md="t1"></span> / <span class="md-tm" data-md="t2"></span></span></div>
     </div></div>
@@ -462,8 +464,16 @@
         }));
         let cachedRange = null;
         if (typeof ResizeObserver === 'function') {
-            const capRo = new ResizeObserver(() => { cachedRange = null; });
+            const group = el.play.parentElement;
+            const capRo = new ResizeObserver(entries => {
+                cachedRange = null;
+                if (!state.destroyed && entries.some(entry => entry.target === group)) {
+                    fluid?.layout(true);
+                    renderProgress();
+                }
+            });
             capRo.observe(el.cap);
+            capRo.observe(group);
             cleanups.push(() => capRo.disconnect());
         }
         const measureProgressRange = () => {
@@ -880,6 +890,18 @@
             event.stopPropagation();
             setQuick(false);
             quickActions[button.dataset.q]?.();
+        });
+
+        // 共用一个连续热区；离开后短暂保留命中，斜划、折返不会把目标收走。
+        const transport = el.play.parentElement;
+        let foldTransport = null;
+        listen(transport, 'pointerenter', () => {
+            cancel(foldTransport); foldTransport = null;
+            transport.classList.add('md-peek');
+        });
+        listen(transport, 'pointerleave', () => {
+            cancel(foldTransport);
+            foldTransport = later(() => { foldTransport = null; transport.classList.remove('md-peek'); }, 450);
         });
 
         // ───────── 播放按钮、切歌、两个槽位 ─────────

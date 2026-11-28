@@ -111,6 +111,7 @@
         const body = make('g', { id: id('body'), 'clip-path': `url(#${id('hole')})` }, defs);
         const barR = make('rect', {}, body);
         const playC = make('circle', {}, body);
+        const prevC = make('circle', { class: 'md-fl-prev', r: 0 }, body);
         const bumpC = make('circle', { r: 0 }, body);
         const volB = make('rect', {}, body);
         const splitC = make('circle', { r: 0 }, body);
@@ -198,6 +199,7 @@
         const dockEl = bar.closest('.md-dock');
         let vrailEl = null;
         let playBtnEl = null;
+        let prevBtnEl = null;
         let volBtnEl = null;
         const getVrail = () => {
             if (vrailEl && vrailEl.isConnected) return vrailEl;
@@ -229,7 +231,7 @@
         };
         let lastLayoutSig = '';
         let lastBarSig = '';
-        const layout = () => {
+        const layout = (transportResized = false) => {
             const sx = shiftX(true);
             const raw = bar.getBoundingClientRect();
             const rect = { left: raw.left - sx, right: raw.right - sx, top: raw.top, bottom: raw.bottom, width: raw.width, height: raw.height };
@@ -238,7 +240,7 @@
             const padVar = parseFloat(mistPadRaw !== null ? mistPadRaw : host.style.getPropertyValue('--md-mist-pad'));
             const pad = Number.isFinite(padVar) ? Math.max(0, Math.min(180, padVar)) : 180;
             const barSig = `${rect.left.toFixed(1)}|${rect.top.toFixed(1)}|${rect.width.toFixed(1)}|${rect.height.toFixed(1)}|${vh}|${pad.toFixed(1)}|${host.classList.contains('md-squeeze') ? 1 : 0}${host.classList.contains('md-narrow') ? 1 : 0}`;
-            if (s.ring.placed && barSig === lastBarSig) return true;
+            if (!transportResized && s.ring.placed && barSig === lastBarSig) return true;
             const layerW = Math.round(rect.width + PAD_X * 2);
             const left = Math.round(rect.left - PAD_X);
             // 层的底边比播放条再低一点（最多 24px），光晕和雾在播放条下沿不被裁掉。
@@ -247,12 +249,16 @@
             const x = PAD_X;
             const y = LAYER_H - rect.height - below;
             if (!playBtnEl || !playBtnEl.isConnected) playBtnEl = bar.querySelector('[data-md="play"]');
+            if (!prevBtnEl || !prevBtnEl.isConnected) prevBtnEl = bar.querySelector('.md-transport [data-md="prev"]');
             if (!volBtnEl || !volBtnEl.isConnected) volBtnEl = host.querySelector('[data-md="vol"]');
             const pr = playBtnEl?.getBoundingClientRect();
             const vr = volBtnEl?.getBoundingClientRect();
             const playX = pr && pr.width ? pr.left - sx + pr.width / 2 - left : x + rect.height / 2;
             const volX = vr && vr.width ? vr.left - sx + vr.width / 2 - left : x + rect.width - rect.height / 2;
-            const sig = `${layerW}|${left}|${bottom}|${rect.width.toFixed(1)}|${rect.height.toFixed(1)}|${playX.toFixed(1)}|${volX.toFixed(1)}|${pad.toFixed(1)}|${vh}`;
+            const prev = prevBtnEl?.getBoundingClientRect();
+            const prevX = prev?.width ? prev.left - sx + prev.width * 0.43 - left : playX;
+            const prevR = prev?.width && prevX < playX ? Math.min(rect.height * 0.41, prev.width * 0.76) : 0;
+            const sig = `${layerW}|${left}|${bottom}|${rect.width.toFixed(1)}|${rect.height.toFixed(1)}|${playX.toFixed(1)}|${volX.toFixed(1)}|${prevX.toFixed(1)}|${prevR.toFixed(1)}|${pad.toFixed(1)}|${vh}`;
             lastBarSig = barSig;
             if (s.ring.placed && sig === lastLayoutSig) return true;
             lastLayoutSig = sig;
@@ -281,12 +287,15 @@
             setAttr(solidR, 'width', geo.layerW); setAttr(solidR, 'height', LAYER_H);
             setAttr(feather, 'width', geo.layerW); setAttr(feather, 'height', LAYER_H);
             const spill = 12; // 加上 4px 羽化 ≈ 外沿 16px
-            setAttr(vapR, 'x', geo.x - spill); setAttr(vapR, 'y', geo.y - spill); setAttr(vapR, 'width', geo.w + spill * 2); setAttr(vapR, 'height', geo.h + spill * 2); setAttr(vapR, 'rx', geo.h / 2 + spill);
+            // 左翼越出胶囊时，羽化窗口也要让位；进度仍使用原来的胶囊尺寸。
+            const overhang = prevR > 0 ? Math.max(0, geo.x - (prevX - prevR)) : 0;
+            setAttr(vapR, 'x', geo.x - spill - overhang); setAttr(vapR, 'y', geo.y - spill); setAttr(vapR, 'width', geo.w + spill * 2 + overhang); setAttr(vapR, 'height', geo.h + spill * 2); setAttr(vapR, 'rx', geo.h / 2 + spill);
             setAttr(hGrad, 'x1', geo.x); setAttr(hGrad, 'x2', geo.x + geo.w);
             setAttr(inner, 'cx', geo.x + geo.w * 0.78); setAttr(inner, 'cy', geo.y + geo.h + 12); setAttr(inner, 'r', Math.max(220, geo.w * 0.72));
             const r = geo.h / 2;
             setAttr(barR, 'x', geo.x); setAttr(barR, 'y', geo.y); setAttr(barR, 'width', geo.w); setAttr(barR, 'height', geo.h); setAttr(barR, 'rx', r);
             setAttr(playC, 'cx', geo.playX); setAttr(playC, 'cy', geo.y + r); setAttr(playC, 'r', r + 7);
+            setAttr(prevC, 'cx', prevX); setAttr(prevC, 'cy', geo.y + r); setAttr(prevC, 'r', prevR);
             setAttr(vapCol, 'x', geo.volX - 24 - 12); setAttr(vapCol, 'y', geo.y - VOL_RISE - 12); setAttr(vapCol, 'width', 48 + 24); setAttr(vapCol, 'height', VOL_RISE + 24); setAttr(vapCol, 'rx', 36);
             setAttr(volSolid, 'cx', geo.volX); setAttr(volSolid, 'cy', geo.y - VOL_RISE / 2 + 6); setAttr(volSolid, 'rx', 70); setAttr(volSolid, 'ry', VOL_RISE);
             if (!s.ring.placed) placeRing(true);
@@ -673,6 +682,7 @@
                 vrailEl?.style?.removeProperty('--md-vgrow');
                 vrailEl = null;
                 playBtnEl = null;
+                prevBtnEl = null;
                 volBtnEl = null;
                 host.style.removeProperty('--md-vgrow');
             }

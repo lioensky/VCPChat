@@ -478,8 +478,12 @@ test('hovering the title edges keeps the title; prev / next are plain buttons wi
     const { window, doc, app, dock, calls } = setup();
     try {
         const title = doc.querySelector('[data-md="title"]').textContent;
-        doc.querySelector('.md-zone.md-l').dispatchEvent(new window.Event('pointerenter'));
-        doc.querySelector('.md-zone.md-r').dispatchEvent(new window.Event('pointerenter'));
+        const controls = [...doc.querySelectorAll('.md-cap .md-transport > button')];
+        assert.deepEqual(controls.map(b => b.dataset.md), ['prev', 'play', 'next']);
+        assert.equal(doc.querySelector('.md-ttl button'), null);
+        controls[0].click();
+        assert.deepEqual(calls.splice(0), ['prev']);
+        for (const button of controls) button.dispatchEvent(new window.Event('pointerenter'));
         assert.ok(!doc.querySelector('.md-tnav').classList.contains('md-previewing'), 'no title swap on hover');
         assert.equal(doc.querySelector('[data-md="title"]').textContent, title);
         const prev = doc.querySelector('[data-md="prev"]');
@@ -3056,4 +3060,42 @@ test('性能档位、快速切换里的舞台不藏在舞台里：曲库里也�
             assert.equal(slot.querySelector('.music-stage-tuning-row:last-child').classList.contains('md-stage-row'), true);
         } finally { again.destroy(); }
     });
+});
+
+test('fluid capsule follows the expanding previous-track wing without shifting the progress geometry', () => {
+    const { window, doc, dock } = setup();
+    try {
+        const host = doc.createElement('div');
+        const bar = doc.createElement('div');
+        bar.innerHTML = '<div class="md-transport"><button data-md="prev"></button><button data-md="play"></button></div>';
+        host.append(bar);
+        doc.body.append(host);
+        const rect = (left, width) => ({ left, right: left + width, top: 600, bottom: 664, width, height: 64 });
+        bar.getBoundingClientRect = () => rect(120, 640);
+        bar.querySelector('[data-md="play"]').getBoundingClientRect = () => rect(126, 52);
+        let wingWidth = 0;
+        bar.querySelector('[data-md="prev"]').getBoundingClientRect = () => rect(126 - wingWidth, wingWidth);
+        const fluid = window.createMusicDockFluid({ host, bar });
+        try {
+            const wing = fluid.svg.querySelector('.md-fl-prev');
+            const mask = fluid.svg.querySelector('mask[id$="-vap"] g > rect');
+            fluid.layout();
+            const initialMaskX = Number(mask.getAttribute('x'));
+            const initial = fluid.debug().geo;
+            assert.equal(Number(wing.getAttribute('r')), 0);
+            wingWidth = 21;
+            fluid.layout(true);
+            const mid = Number(wing.getAttribute('r'));
+            assert.ok(mid > 0);
+            wingWidth = 42;
+            fluid.layout(true);
+            assert.ok(Number(wing.getAttribute('r')) > mid);
+            assert.ok(Number(mask.getAttribute('x')) < initialMaskX);
+            assert.deepEqual(fluid.debug().geo, initial);
+            wingWidth = 0;
+            fluid.layout(true);
+            assert.equal(Number(wing.getAttribute('r')), 0);
+            assert.equal(Number(mask.getAttribute('x')), initialMaskX);
+        } finally { fluid.destroy(); }
+    } finally { dock.destroy(); window.close(); }
 });
