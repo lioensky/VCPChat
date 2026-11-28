@@ -163,6 +163,15 @@ body.light-theme .music-stage-mode-groupchat {
     box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
 }
 .gc-avatar > .gcf, .gc-mini > .gcf, .gc-sticker > .gcf { display: block; width: 100%; height: 100%; }
+
+.gc-avatar-image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 50%;
+}
+
 .gc-avatar.is-me, .gc-mini.is-me { background: var(--stage-accent); }
 /* 小脸的表情：平时眨眼（每人错开），正在唱的那句的人和跟唱的人张嘴 */
 .gcf .gcf-m-open { opacity: 0; }
@@ -410,12 +419,22 @@ body.light-theme .music-stage-mode-groupchat {
     to { transform: none; }
 }
 .gc-sticker {
+    position: relative;
     width: 5.2em;
     height: 5.2em;
     color: var(--stage-ink);
     /* 贴纸：一圈白边，像剪下来的 */
     filter: drop-shadow(1.6px 0 0 #fff) drop-shadow(-1.6px 0 0 #fff) drop-shadow(0 1.6px 0 #fff) drop-shadow(0 -1.6px 0 #fff) drop-shadow(0 3px 4px rgb(0 0 0 / 0.25));
 }
+
+.gc-sticker-mark {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    font-size: 1.6em;
+    line-height: 1;
+}
+
 .music-stage-mode-groupchat.is-live .gc-row.is-sticker.is-enter .gc-sticker {
     animation: gc-pop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1) both;
     transform-origin: left bottom;

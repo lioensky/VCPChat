@@ -194,8 +194,11 @@ test('groupchat: a deterministic thread with typing lead, voice notes in long br
         { time: 30, original: '再见夏天' },
         { time: 34, original: '最后一句' }
     ]);
-    const a = G.buildThread(song, '夏', 60);
-    const b = G.buildThread(song, '夏', 60);
+    const members = G.makeCast({ recent: ['A', 'B', 'C', 'D'].map(name => ({ id: name, name })) });
+    const a = G.buildThread(song, '夏', 60, members);
+    const b = G.buildThread(song, '夏', 60, members);
+    assert.ok(a.every(m => !m.sender || m.sender === G.ME || members.includes(m.sender)));
+    assert.match(a[0].text, /5 人/);
     assert.deepEqual(a.map(m => [m.kind, m.start, m.sender?.name]), b.map(m => [m.kind, m.start, m.sender?.name]));
     assert.equal(a[0].kind, 'system');
     for (let i = 1; i < a.length; i += 1) assert.ok(a[i].start >= a[i - 1].start);
@@ -211,6 +214,16 @@ test('groupchat: a deterministic thread with typing lead, voice notes in long br
     assert.equal(G.messageIndexAt(a, -1), -1);
 });
 
+test('groupchat: offline has Kerr and Nova; installed defaults fill gaps without repeats', () => {
+    const G = window.MusicStageGroupchatManager._test;
+    assert.deepEqual(G.makeCast().map(m => m.name), ['Kerr', 'Nova']);
+    const recent = [{ name: 'kerr', id: 'known', avatarUrl: 'file:///kerr.png' }];
+    const defaults = [{ name: 'Kerr', id: 'known' }, { name: 'Nova', id: 'nova', avatarUrl: 'file:///nova.png' }];
+    const cast = G.makeCast({ recent, defaults });
+    assert.deepEqual(cast.map(m => [m.name, m.avatarUrl]), [['kerr', 'file:///kerr.png'], ['Nova', 'file:///nova.png']]);
+    assert.match(G.buildThread([], '', 60, cast)[0].text, /3 人/);
+});
+
 test('groupchat: a long interlude gets a sticker after the voice note; no lyrics is one long voice note', () => {
     const G = window.MusicStageGroupchatManager._test;
     const song = window.MusicStageRuntime.normalizeLines([
@@ -224,6 +237,50 @@ test('groupchat: a long interlude gets a sticker after the voice note; no lyrics
     const silent = G.buildThread([], '夏', 120);
     const whole = silent.find(m => m.kind === 'voice');
     assert.ok(whole && whole.whole && whole.start < 2 && whole.end > 115);
+});
+
+test('groupchat: async cast replaces existing paused rows, with a fallback for a broken avatar', async () => {
+    const { JSDOM } = require('jsdom');
+    const { window: dom } = new JSDOM('<main></main>');
+    let resolveCast;
+    let calls = 0;
+    global.document = dom.document;
+    global.electronAPI = { getMusicGroupchatCast: () => {
+        calls += 1;
+        return new Promise(resolve => { resolveCast = resolve; });
+    } };
+    const mode = window.MusicStageGroupchatManager.create(dom.document.querySelector('main'));
+    try {
+        const frame = { lines: [], duration: 60, playbackTime: 2, isPlaying: false, track: { title: 'Solo' } };
+        mode.updateFrame(frame);
+        assert.equal(mode.root.querySelector('.gc-name').textContent, 'Kerr');
+        await Promise.resolve();
+        resolveCast({ recent: [{ id: 'a', name: '<Alice>', avatarUrl: 'file:///a.png' }], selfAvatarUrl: 'file:///user_avatar.png?v=1' });
+        await new Promise(setImmediate);
+        assert.deepEqual([...mode.root.querySelectorAll('.gc-name')].map(el => el.textContent), ['<Alice>']);
+        const avatar = mode.root.querySelector('.gc-avatar');
+        const img = avatar.querySelector('img');
+        assert.equal(img.src, 'file:///a.png');
+        img.dispatchEvent(new dom.Event('error'));
+        assert.ok(avatar.querySelector('svg'));
+        mode.updateFrame({ ...frame, playbackTime: 0 });
+        mode.updateFrame({ ...frame, playbackTime: 2 });
+        assert.equal(calls, 1);
+        assert.equal(mode.root.querySelector('.gc-name').textContent, '<Alice>');
+        const lines = window.MusicStageRuntime.normalizeLines([
+            { time: 5, original: '第一行' }, { time: 8, original: '第二行' },
+            { time: 11, original: '第三行' }, { time: 14, original: '第四行' }
+        ]);
+        mode.updateFrame({ ...frame, lines, playbackTime: 14.1 });
+        const selfAvatar = mode.root.querySelector('.is-right .gc-avatar.is-me');
+        assert.equal(selfAvatar.querySelector('img').src, 'file:///user_avatar.png?v=1');
+        assert.equal(selfAvatar.title, '我');
+    } finally {
+        mode.destroy();
+        dom.close();
+        delete global.document;
+        delete global.electronAPI;
+    }
 });
 
 test('plain lyrics without timing are spread over the song by length, marked as estimated', () => {

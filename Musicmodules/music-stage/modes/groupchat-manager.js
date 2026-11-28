@@ -24,14 +24,23 @@
         return Math.pow(1 - mirror, 1.6) * 0.6;
     });
 
-    // 群成员：名字和头像颜色（色相）。「我」在右边。
-    const MEMBERS = Object.freeze([
-        { name: '阿澈', hue: 205 },
-        { name: '小满', hue: 340 },
-        { name: '栗子', hue: 28 },
-        { name: '七七', hue: 150 },
-        { name: '老周', hue: 262 }
+    const DEFAULT_MEMBERS = Object.freeze([
+        Object.freeze({ name: 'Kerr', look: '七七', hue: 150 }),
+        Object.freeze({ name: 'Nova', look: '阿澈', hue: 205 })
     ]);
+    const makeCast = (cast) => {
+        const members = (cast?.recent || []).slice(0, 4).map((agent, index) => ({
+            ...DEFAULT_MEMBERS[index % DEFAULT_MEMBERS.length], ...agent
+        }));
+        for (const fallback of DEFAULT_MEMBERS) {
+            if (members.length >= 4) break;
+            const key = fallback.name.toLowerCase();
+            if (members.some(member => member.name.trim().toLowerCase() === key)) continue;
+            const installed = cast?.defaults?.find(member => member.name.trim().toLowerCase() === key);
+            members.push({ ...fallback, ...installed });
+        }
+        return members;
+    };
     const ME = Object.freeze({ name: '我', hue: -1, me: true });
     const REACTIONS = Object.freeze(['♥', '＋1', '☆', '哈', '♪']);
     // 长间奏里有人回一个表情：用发的人自己的脸做的表情包（label 给读屏）
@@ -168,7 +177,7 @@
     };
            // 间奏长过这么久，语音之后再来一个表情
 
-    const unit = (...parts) => (hashString(parts.join('|')) >>> 0) / 4294967295;
+    const unit = (...parts) => (hashString(parts.join('|')) >>> 0) / 4294967296;
     const normLine = line => String(line?.fullText || '').replace(/[\s，。、,.!?！？…~～'"“”‘’()（）-]/g, '').toLowerCase();
     const compactLength = text => splitGraphemes(String(text || '').replace(/\s/g, '')).length;
     const fmt = (seconds) => {
@@ -178,9 +187,9 @@
 
     /* ───────────────────────── 编排（纯函数，同一首歌每次都一样） ───────────────────────── */
 
-    const buildThread = (lines, title, duration) => {
+    const buildThread = (lines, title, duration, members = DEFAULT_MEMBERS, self = ME) => {
         const sung = (lines || []).filter(line => readableText(line.fullText));
-        const messages = [{ kind: 'system', start: 0, text: title ? `《${title}》 群聊 · ${MEMBERS.length + 1} 人` : `群聊 · ${MEMBERS.length + 1} 人` }];
+        const messages = [{ kind: 'system', start: 0, text: title ? `《${title}》 群聊 · ${members.length + 1} 人` : `群聊 · ${members.length + 1} 人` }];
         const counts = new Map();
         sung.forEach((line) => { const k = normLine(line); if (k) counts.set(k, (counts.get(k) || 0) + 1); });
         let last = null;
@@ -195,11 +204,11 @@
                 const start = prev ? prevEnd + 0.6 : Math.min(1.2, line.startTime * 0.25);
                 const end = line.startTime - TYPING_LEAD - 0.2;
                 if (end - start > 2) {
-                    const who = MEMBERS[Math.floor(unit('voice', i, line.startTime) * MEMBERS.length)];
+                    const who = members[Math.floor(unit('voice', i, line.startTime) * members.length)];
                     messages.push({ kind: 'voice', start, end, sender: who, side: 'left' });
                     last = null;
                     if (end - start > STICKER_GAP) {
-                        const others = MEMBERS.filter(m => m !== who);
+                        const others = members.filter(m => m !== who);
                         const from = others[Math.floor(unit('sticker-who', i) * others.length)];
                         messages.push({
                             kind: 'sticker', start: start + (end - start) * 0.55, sender: from, side: 'left',
@@ -217,16 +226,16 @@
             const chorus = (counts.get(normLine(line)) || 0) >= 2;
             const short = compactLength(line.fullText) <= 8;
             let sender;
-            if ((i + 1) % 4 === 0) sender = ME;
+            if ((i + 1) % 4 === 0) sender = self;
             else if (short && last && unit('carry', i, line.startTime) < 0.55) sender = last;
-            else if (unit('side', i, line.startTime) < 0.22) sender = ME;
+            else if (unit('side', i, line.startTime) < 0.22) sender = self;
             else {
                 // 不连着两句换回同一个人：从下一个开始轮
-                const step = 1 + Math.floor(unit('who', i, line.startTime) * 2);
-                leftCursor = (leftCursor + step) % MEMBERS.length;
-                sender = MEMBERS[leftCursor];
+                const step = 1 + Math.floor(unit('who', i, line.startTime) * Math.min(2, members.length - 1));
+                leftCursor = (leftCursor + step) % members.length;
+                sender = members[leftCursor];
             }
-            const others = MEMBERS.filter(m => m !== sender);
+            const others = members.filter(m => m !== sender);
             const echoes = chorus
                 ? others.slice().sort((a, b) => unit('echo', i, a.name) - unit('echo', i, b.name)).slice(0, 2 + Math.floor(unit('n', i) * 2))
                 : [];
@@ -243,7 +252,7 @@
         const lastLine = sung[sung.length - 1];
         // 没有歌词：整首歌是一条语音，群里就听着
         if (!lastLine && duration > 6) {
-            messages.push({ kind: 'voice', start: 1.2, end: duration - 1.5, sender: MEMBERS[0], side: 'left', whole: true });
+            messages.push({ kind: 'voice', start: 1.2, end: duration - 1.5, sender: members[0], side: 'left', whole: true });
         }
         if (lastLine) {
             const end = Math.max(lastLine.endTime, lastLine.vocalEndTime || 0) + 1.5;
@@ -296,6 +305,8 @@
         mode.scope.add(() => cardInset.destroy());
 
         const reducedMotion = global.matchMedia?.('(prefers-reduced-motion: reduce)');
+        let members = DEFAULT_MEMBERS;
+        let self = ME;
         let messages = [];
         let threadFor = null;
         let shownUpTo = -1;        // 已经放进 DOM 的最后一条消息
@@ -327,10 +338,21 @@
         const applyScale = () => mode.root.style.setProperty('--gc-scale', String(settings().fontScale));
         applyScale();
 
-        // 头像：每人一张自己的小脸；眨眼错开（每人不同的延迟），正在唱的那句的人张嘴
+        const renderFace = (el, sender, sticker) => {
+            const drawFallback = () => { el.innerHTML = face(sender.me ? '我' : sender.look, sticker); };
+            if (!sender.avatarUrl) { drawFallback(); return; }
+            const img = createElement('img', 'gc-avatar-image');
+            img.alt = '';
+            img.addEventListener('error', drawFallback, { once: true });
+            img.src = sender.avatarUrl;
+            el.append(img);
+            if (sticker) el.append(createElement('span', 'gc-sticker-mark', {
+                notes: '♪', heart: '💗', sparkle: '✨', zzz: '💤', sweat: '💧'
+            }[sticker.prop]));
+        };
         const avatar = (sender, cls = 'gc-avatar') => {
             const a = createElement('div', `${cls}${sender.me ? ' is-me' : ''}`);
-            a.innerHTML = face(sender.me ? '我' : sender.name);
+            renderFace(a, sender);
             a.title = sender.name;
             a.style.cssText = `${avatarStyle(sender)};--gc-blink:${(-unit('blink', sender.name) * 5).toFixed(2)}s`;
             return a;
@@ -349,7 +371,7 @@
                 el.append(avatar(message.sender));
                 const body = createElement('div', 'gc-body');
                 const sticker = createElement('div', 'gc-sticker');
-                sticker.innerHTML = face(message.sender.name, { ...message.sticker, bg: false });
+                renderFace(sticker, message.sender, { ...message.sticker, bg: false });
                 sticker.setAttribute('role', 'img');
                 sticker.setAttribute('aria-label', message.sticker.label);
                 body.append(createElement('div', 'gc-name', message.sender.name), sticker);
@@ -562,8 +584,8 @@
             let subtitle;
             if (typing) subtitle = `${typing.sender.me ? '我' : typing.sender.name} 正在输入…`;
             else if (voiceRow && frame.playbackTime < voiceRow.message.end && frame.playbackTime >= voiceRow.message.start) subtitle = `${voiceRow.message.sender.name} 的语音 · 播放中`;
-            else if (frame.lyricsEstimated) subtitle = `${MEMBERS.length + 1} 人 · 纯文本歌词，按时长铺开`;
-            else subtitle = `${MEMBERS.length + 1} 人 · ${Utils.lineCounter(frame)}`;
+            else if (frame.lyricsEstimated) subtitle = `${members.length + 1} 人 · 纯文本歌词，按时长铺开`;
+            else subtitle = `${members.length + 1} 人 · ${Utils.lineCounter(frame)}`;
             if (subtitle !== sub) { sub = subtitle; headSub.textContent = subtitle; head.classList.toggle('is-typing', Boolean(typing)); }
             // 右上角的电平小格
             const a = frame.audio || {};
@@ -581,14 +603,14 @@
             mode.root.classList.toggle('is-live', s.live && !s.reducedMotion);
             const t = frame.playbackTime || 0;
             const key = `${frame.track?.path || frame.track?.title || ''}|${Math.round(frame.duration || 0)}`;
-            if (!threadFor || threadFor.lines !== frame.lines || threadFor.key !== key) {
-                messages = buildThread(frame.lines, String(frame.track?.title || '').trim(), frame.duration);
+            const threadChanged = !threadFor || threadFor.lines !== frame.lines || threadFor.key !== key;
+            if (threadChanged) {
+                messages = buildThread(frame.lines, String(frame.track?.title || '').trim(), frame.duration, members, self);
                 threadFor = { lines: frame.lines, key };
-                shownUpTo = -2;
             }
             const index = messageIndexAt(messages, t);
             // 往回拖、或者一下跳过好几条：整列重排；正常播放：一条一条加
-            if (index < shownUpTo || index > shownUpTo + 2 || t < lastT - 0.5) rebuild(index, s, t);
+            if (threadChanged || index < shownUpTo || index > shownUpTo + 2 || t < lastT - 0.5) rebuild(index, s, t);
             else {
                 while (shownUpTo < index) {
                     shownUpTo += 1;
@@ -661,7 +683,16 @@
             step(frame);
         };
 
-        const refresh = () => { lastDraw = -Infinity; shownUpTo = -2; threadFor = null; if (latest) mode.updateFrame(latest); };
+        const refresh = () => { lastDraw = -Infinity; threadFor = null; if (latest) mode.updateFrame(latest); };
+        // 每个舞台实例只取一次；之后换歌、暂停或拖进度都共用这份阵容。
+        if (global.electronAPI?.getMusicGroupchatCast) {
+            Promise.resolve().then(() => global.electronAPI.getMusicGroupchatCast()).then((cast) => {
+                if (mode.destroyed || !cast) return;
+                members = makeCast(cast);
+                self = cast.selfAvatarUrl ? { ...ME, avatarUrl: cast.selfAvatarUrl } : ME;
+                refresh();
+            }).catch(() => { /* IPC 不可用时保留离线阵容。 */ });
+        }
         const updateConfig = mode.updateConfig;
         mode.updateConfig = (config) => { updateConfig(config); applyScale(); refresh(); };
         mode.resize = () => cardInset.measure();
@@ -684,6 +715,6 @@
 
     global.MusicStageGroupchatManager = Object.freeze({
         create: createManager,
-        _test: Object.freeze({ buildThread, messageIndexAt, typingAt, MEMBERS, ME, TYPING_LEAD })
+        _test: Object.freeze({ buildThread, makeCast, messageIndexAt, typingAt, ME, TYPING_LEAD })
     });
 })(window);

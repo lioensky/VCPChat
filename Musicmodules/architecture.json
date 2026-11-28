@@ -295,6 +295,7 @@
         "tests/diorama-events.test.js",
         "tests/kowloon-signs-placement.test.js",
         "tests/music-stage-lyric-modes.test.js",
+        "tests/music-groupchat-cast.test.js",
         "tests/music-stage-inkdraft-pixi.test.js"
       ],
       "tools": [
