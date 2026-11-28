@@ -102,6 +102,7 @@ uniform float uDrift;     // 视差：转过的句数
 uniform vec2 uTilt;       // 表盘透视：绕竖轴、横轴的倾角
 uniform sampler2D uSmokeTex;
 uniform float uGap;      // 当前句下面让出来给翻译的角度
+uniform float uMotion;   // 动态开关（减少动态效果时为 0）
 out vec4 outColor;
 
 const float PI = 3.14159265;
@@ -241,6 +242,305 @@ float perlage(vec2 p) {
         if (d < 0.85 && order > best) { best = order; v = 0.5 + 0.45 * dot((g - ctr) / max(d, 1e-3), vec2(-0.6, 0.8)) * smoothstep(0.0, 0.6, d) - smoothstep(0.76, 0.85, d) * 0.35; }
     }
     return v;
+}
+
+// 右下角镂空陀飞轮调速窗：鱼鳞纹沉孔 + 倒角秒圈 + 四轮/擒纵轮 + 砝码摆轮 + 烤蓝宝玑游丝 + 三臂飞笼 + 日内瓦纹横跨夹板与红宝石套筒
+vec3 drawTourbillon(vec3 col, vec2 p, vec2 bc, vec2 lift, vec2 sp, float aa) {
+    vec2 q0 = p - bc;
+    float r0 = length(q0);
+    const float R_OUT = 0.126;
+    const float R_WELL = 0.105;
+    if (r0 > R_OUT + 0.022) return col;
+
+    float mtn = uMotion;
+    // 24 秒一圈的陀飞轮飞笼 + 5Hz 擒纵步进脉冲 + 2.5Hz (18000 vph) 摆轮简谐摆动
+    float step5 = floor(uTime * 5.0) + smoothstep(0.0, 0.16, fract(uTime * 5.0));
+    float cageA = mtn > 0.5 ? (-uTime * (2.0 * PI / 24.0) - 0.0035 * sin(step5 * PI)) : -0.38;
+    float sSwing = mtn > 0.5 ? sin(uTime * 2.0 * PI * 2.5) : 0.35;
+    float swing = 2.05 * sSwing;
+
+    // 1. 机芯沉孔底板：压暗 + 细密镀铑鱼鳞纹 + 左上内壁落影
+    float inWell = 1.0 - smoothstep(R_WELL - aa, R_WELL + aa, r0);
+    if (inWell > 0.0) {
+        vec3 wellBase = mix(uField * 0.42, uField * 0.84, uLight);
+        float perl = perlage(q0 * 1.55 + vec2(3.7, -1.9));
+        wellBase += mix(uSteel, uInk, 0.35) * (perl - 0.45) * mix(0.11, 0.06, uLight);
+        // 沉孔侧壁阴影（左上深、右下微反光）
+        float wallSh = 1.0 - (1.0 - smoothstep(R_WELL - aa * 2.0, R_WELL, length(q0 - vec2(0.008, -0.011)))) * mix(0.58, 0.24, uLight);
+        float rimGlow = smoothstep(R_WELL - 0.018, R_WELL, r0) * max(0.0, dot(q0 / max(r0, 1e-4), vec2(0.55, -0.83))) * 0.12;
+        col = mix(col, wellBase * wallSh + uSteel * rimGlow, inWell);
+
+        // 底层固定四轮（深灰钢色）与偏心步进擒纵轮（黄铜棘齿）
+        vec2 qFourth = q0 + lift * 0.01;
+        vec4 gFourth = gearLit(uSteel * 0.62, qFourth, 0.056, 40.0, 5.0, 0.25, aa, sp, 0.0028);
+        col = mix(col, gFourth.rgb * 0.78, gFourth.a * inWell);
+
+        float cc = cos(cageA), sc = sin(cageA);
+        vec2 escOff = vec2(cc * 0.036 - sc * (-0.018), sc * 0.036 + cc * (-0.018));
+        vec2 qEsc = q0 + lift * 0.018 - escOff;
+        float escAng = cageA * 2.4 + step5 * (2.0 * PI / 15.0);
+        float escSh = gear(q0 - escOff - vec2(0.004, -0.006), 0.032, 15.0, 3.0, escAng, aa * 3.0).x;
+        col *= 1.0 - escSh * inWell * mix(0.35, 0.14, uLight);
+        vec4 gEsc = gearLit(uBrass * vec3(1.04, 0.9, 0.68), qEsc, 0.032, 15.0, 3.0, escAng, aa, sp, 0.0026);
+        col = mix(col, gEsc.rgb, gEsc.a * inWell);
+        // 擒纵轮轴小红宝石
+        float dEsc = length(qEsc);
+        float escJewel = 1.0 - smoothstep(0.0045 - aa, 0.0045, dEsc);
+        col = mix(col, vec3(0.78, 0.09, 0.16), escJewel * inWell);
+    }
+
+    // 2. 铍铜砝码摆轮（Glucydur Balance Wheel）：宽厚倒角轮缘 + 三根收腰辐条 + 12 颗微调金螺钉
+    vec2 qBal = q0 + lift * 0.03;
+    float rBal = length(qBal);
+    const float R_BAL = 0.076;
+    if (rBal < R_BAL + 0.014 && inWell > 0.0) {
+        float baseA = atan(qBal.y, qBal.x);
+        float aBal = baseA - cageA - swing;
+        // 摆轮落影
+        vec2 qs = q0 - vec2(0.0055, -0.0075);
+        float rs = length(qs);
+        float shRing = 1.0 - smoothstep(0.0055, 0.0055 + aa * 4.0, abs(rs - R_BAL));
+        col *= 1.0 - shRing * inWell * mix(0.38, 0.15, uLight);
+
+        float rimHalf = 0.0048;
+        float dRim = abs(rBal - R_BAL) - rimHalf;
+        float rimCov = 1.0 - smoothstep(-aa, aa, dRim);
+        // 三根收腰辐条
+        float sa = (fract(aBal * 3.0 / (2.0 * PI) + 0.5) - 0.5) * (2.0 * PI / 3.0) * rBal;
+        float spokeHalf = mix(0.0034, 0.0019, clamp(rBal / R_BAL, 0.0, 1.0));
+        float spokeCov = (1.0 - smoothstep(spokeHalf - aa, spokeHalf + aa, abs(sa))) * step(0.013, rBal) * step(rBal, R_BAL - rimHalf * 0.4);
+        // 外沿 12 颗配重金螺钉
+        float scrArc = (fract(aBal * 12.0 / (2.0 * PI) + 0.5) - 0.5) * (2.0 * PI / 12.0) * (R_BAL + 0.005);
+        float dScr = length(vec2(scrArc, rBal - (R_BAL + 0.0052))) - 0.0026;
+        float scrCov = (1.0 - smoothstep(-aa, aa, dScr)) * step(R_BAL, rBal);
+
+        float balCov = clamp(max(rimCov, max(spokeCov, scrCov)), 0.0, 1.0);
+        if (balCov > 0.0) {
+            vec2 rq = qBal / max(rBal, 1e-4);
+            float crown = clamp((rBal - R_BAL) / max(rimHalf, 1e-4), -1.0, 1.0);
+            vec3 nBal = normalize(vec3(rq * crown * 0.52 * rimCov + vec2(-rq.y, rq.x) * clamp(sa / max(spokeHalf, 1e-4), -1.0, 1.0) * 0.35 * spokeCov, 1.0));
+            vec3 goldF0 = mix(uBrass, vec3(0.98, 0.82, 0.46), 0.45);
+            vec3 balCol = shadeMetal(goldF0, nBal, rq, sp, 0.22);
+            // 倒角亮线
+            float edgeHi = (1.0 - smoothstep(0.0, aa * 2.2, abs(dRim))) * 0.55;
+            balCol += goldF0 * edgeHi;
+            col = mix(col, balCol, balCov * inWell);
+        }
+    }
+
+    // 3. 烤蓝宝玑游丝（Blued-Steel Breguet Hairspring）：8 圈同心呼吸金属丝 + 宝玑上绕外桩曲线
+    vec2 qSpr = q0 + lift * 0.038;
+    float rSpr = length(qSpr);
+    if (rSpr > 0.009 && rSpr < 0.058 && inWell > 0.0) {
+        float angS = atan(qSpr.y, qSpr.x) - cageA;
+        float breath = 1.0 + 0.075 * sSwing;
+        float pitch = 0.0051 * breath;
+        float rStart = 0.0115;
+        float phi = angS - swing * 0.52;
+        float turnK = clamp(floor((rSpr - rStart - pitch * (phi + PI) / (2.0 * PI)) / pitch + 0.5), 0.0, 7.0);
+        float sr = rStart + pitch * ((phi + PI) / (2.0 * PI) + turnK);
+        float wireHalf = 0.00075;
+        float dWire = abs(rSpr - sr);
+        float coilMask = (1.0 - smoothstep(wireHalf, wireHalf + aa, dWire)) * step(0.011, rSpr) * step(rSpr, 0.0525);
+
+        // 宝玑上绕末端曲线（从最外圈折向飞笼游丝外桩）
+        float overA = mod(angS + 0.9, 2.0 * PI) - PI;
+        float overR = mix(0.051 * breath, 0.056, smoothstep(-0.9, 0.9, overA));
+        float overMask = (1.0 - smoothstep(0.00095, 0.00095 + aa, abs(rSpr - overR))) * smoothstep(-1.05, -0.75, overA) * (1.0 - smoothstep(0.75, 1.05, overA));
+
+        float sprMask = max(coilMask, overMask * 0.95);
+        if (sprMask > 0.0) {
+            vec2 rq = qSpr / max(rSpr, 1e-4);
+            float cyl = clamp((rSpr - sr) / max(wireHalf + aa, 1e-4), -1.0, 1.0);
+            vec3 nSpr = normalize(vec3(rq * cyl * 0.78, 1.0));
+            vec3 bluedF0 = mix(vec3(0.16, 0.42, 0.88), uAccent, 0.14 * uBeat);
+            vec3 sprCol = shadePolished(bluedF0, nSpr, sp) * 1.35 + bluedF0 * 0.22;
+            col = mix(col, sprCol, sprMask * inWell * 0.94);
+        }
+    }
+
+    // 4. 三臂镂空陀飞轮飞笼（Openworked Tourbillon Carriage）：随秒旋转 + 45° 镜面抛光倒角（Anglage）
+    vec2 qCage = q0 + lift * 0.046;
+    float rCage = length(qCage);
+    if (rCage < 0.096 && inWell > 0.0) {
+        float aC = atan(qCage.y, qCage.x) - cageA;
+        // 外圈纤细联结环（带三处内凹弧形镂空）
+        float lobe = cos(aC * 3.0);
+        float rRing = 0.0885 - 0.0032 * smoothstep(-0.2, 0.9, lobe);
+        float dOuter = abs(rCage - rRing) - 0.0024;
+        // 三根曲线飞笼臂（带些微涡旋弧度与中段收腰）
+        float armTwist = aC - 0.16 * sin((rCage - 0.016) * 26.0);
+        float armArc = (fract(armTwist * 3.0 / (2.0 * PI) + 0.5) - 0.5) * (2.0 * PI / 3.0) * max(rCage, 0.012);
+        float armHalf = mix(0.0042, 0.0021, sin(clamp((rCage - 0.015) / 0.072, 0.0, 1.0) * PI));
+        float dArm = max(abs(armArc) - armHalf, max(0.015 - rCage, rCage - rRing));
+        // 中央轮毂环
+        float dHub = abs(rCage - 0.0155) - 0.0026;
+        // 一根飞笼臂尖端的蓝钢小秒针指标
+        float secArc = mod(aC + PI, 2.0 * PI) - PI;
+        float dPtr = max(abs(secArc * rCage) - mix(0.0022, 0.0005, clamp((rCage - 0.086) / 0.015, 0.0, 1.0)), max(0.086 - rCage, rCage - 0.101));
+
+        float dCage = min(min(dOuter, dArm), min(dHub, dPtr));
+        // 飞笼对下层摆轮的落影
+        vec2 qcs = qCage - vec2(0.004, -0.0055);
+        float rcs = length(qcs);
+        float acs = atan(qcs.y, qcs.x) - cageA;
+        float shArm = (1.0 - smoothstep(0.003, 0.003 + aa * 3.5, abs((fract(acs * 3.0 / (2.0 * PI) + 0.5) - 0.5) * (2.0 * PI / 3.0) * max(rcs, 0.012)))) * step(0.015, rcs) * step(rcs, 0.091);
+        col *= 1.0 - shArm * inWell * mix(0.32, 0.12, uLight);
+
+        float cageCov = 1.0 - smoothstep(-aa, aa, dCage);
+        if (cageCov > 0.0) {
+            vec2 rq = qCage / max(rCage, 1e-4);
+            float bev = 1.0 - smoothstep(0.0, 0.0018 + aa, abs(dCage));
+            vec3 nCage = normalize(vec3(-rq.y * bev * 0.45, rq.x * bev * 0.45, 1.0));
+            bool isPtr = dPtr <= dCage + 1e-4 && rCage > 0.088;
+            vec3 f0 = isPtr ? mix(vec3(0.18, 0.46, 0.92), uAccent, 0.5) : mix(uSteel, vec3(0.82, 0.84, 0.88), 0.35);
+            vec3 cCol = shadeMetal(f0, nCage, rq, sp, 0.16);
+            // Anglage 45° 镜面亮边
+            cCol += vec3(0.95, 0.96, 1.0) * bev * mix(0.42, 0.25, uLight);
+            col = mix(col, cCol, cageCov * inWell);
+        }
+    }
+
+    // 5. 外圈立体倒角表圈（Beveled Chapter Ring）+ 60 格精密秒刻度 + 3 颗烤蓝固机螺钉
+    {
+        float dBez = max(R_WELL - r0, r0 - R_OUT);
+        // 表圈外沿落影
+        float outSh = (1.0 - smoothstep(R_OUT, R_OUT + aa * 6.0, length(q0 - vec2(0.006, -0.008)))) * step(R_OUT, r0);
+        col *= 1.0 - outSh * mix(0.42, 0.16, uLight);
+
+        float bezCov = 1.0 - smoothstep(-aa, aa, dBez);
+        if (bezCov > 0.0) {
+            vec2 rq = q0 / max(r0, 1e-4);
+            float mid = (R_WELL + R_OUT) * 0.5;
+            float halfW = (R_OUT - R_WELL) * 0.5;
+            float slope = (r0 - mid) / halfW; // 内倾到外倾双倒角面
+            vec3 nBez = normalize(vec3(rq * slope * 0.62, 1.0));
+            vec3 bezF0 = mix(uSteel, uBrass, 0.28);
+            vec3 bezCol = shadeMetal(bezF0, nBez, rq, sp, 0.26);
+            // 内口抛光金边线
+            float innerLip = 1.0 - smoothstep(0.0, 0.0022 + aa, abs(r0 - R_WELL - 0.0014));
+            bezCol = mix(bezCol, shadePolished(uBrass, normalize(vec3(-rq * 0.55, 1.0)), sp) * 1.15, innerLip * 0.85);
+
+            // 60 格秒刻度（每 5 秒加粗并用强调/黄铜色）
+            float a0 = atan(q0.y, q0.x);
+            float tickDist = abs(fract(a0 * 60.0 / (2.0 * PI) + 0.5) - 0.5) * (2.0 * PI * r0 / 60.0);
+            float isFive = step(abs(fract(a0 * 12.0 / (2.0 * PI) + 0.5) - 0.5), 0.025);
+            float tHalf = mix(0.00055, 0.00115, isFive);
+            float tLen = mix(R_WELL + 0.0075, R_WELL + 0.0125, isFive);
+            float tickCov = (1.0 - smoothstep(tHalf, tHalf + aa, tickDist)) * step(R_WELL + 0.0025, r0) * (1.0 - smoothstep(tLen, tLen + aa, r0));
+            vec3 tickInk = mix(mix(uField * 0.3, uInk * 0.65, 0.5), mix(uBrass, uAccent, 0.45), isFive);
+            bezCol = mix(bezCol, tickInk, tickCov * 0.88);
+
+            // 3 颗外圈烤蓝开槽螺钉（120° 均布，避开横跨夹板两端）
+            for (int si = 0; si < 3; si++) {
+                float sa = 0.72 + float(si) * (2.0 * PI / 3.0);
+                vec2 scPos = vec2(cos(sa), sin(sa)) * ((R_WELL + R_OUT) * 0.52);
+                vec2 ds = q0 - scPos;
+                float dScrew = length(ds) - 0.0042;
+                float scCov = 1.0 - smoothstep(-aa, aa, dScrew);
+                if (scCov > 0.0) {
+                    vec3 nSc = normalize(vec3(ds / 0.0042 * 0.65, 1.0));
+                    vec3 scCol = shadePolished(vec3(0.16, 0.38, 0.78), nSc, sp) * 1.2;
+                    float slot = 1.0 - smoothstep(0.00065, 0.00065 + aa, abs(ds.x * sin(sa * 1.7) - ds.y * cos(sa * 1.7)));
+                    scCol *= 1.0 - slot * 0.72;
+                    bezCol = mix(bezCol, scCol, scCov);
+                }
+            }
+            col = mix(col, bezCol, bezCov);
+        }
+    }
+
+    // 6. 最上层：一字燕尾镂空陀飞轮夹板（Côtes de Genève 日内瓦纹 + 镜面倒角 + 黄金套筒红宝石避震器）
+    {
+        vec2 qBr = q0 + lift * 0.06;
+        const float BA = -0.24; // 约 -14° 倾角，呼应扇面动势
+        float cb = cos(BA), sb = sin(BA);
+        vec2 b = vec2(cb * qBr.x + sb * qBr.y, -sb * qBr.x + cb * qBr.y);
+        vec2 bSh = vec2(cb * (q0.x - 0.006) + sb * (q0.y + 0.0085), -sb * (q0.x - 0.006) + cb * (q0.y + 0.0085));
+
+        // 夹板轮廓：两端固定耳圆座 + 收腰燕尾横梁 + 中央宝石轴承环
+        float spanX = clamp(b.x, -0.114, 0.114);
+        float waist = mix(0.0046, 0.0088, pow(abs(spanX) / 0.114, 1.6));
+        float dBar = length(vec2(b.x - spanX, b.y)) - waist;
+        float dLugL = length(b - vec2(-0.114, 0.0)) - 0.0105;
+        float dLugR = length(b - vec2(0.114, 0.0)) - 0.0105;
+        float dEye = length(b) - 0.0235;
+        // 横梁两侧镂空槽，让底下的蓝钢游丝漏出来
+        float slotX = clamp(abs(b.x), 0.034, 0.088);
+        float dCut = length(vec2(abs(b.x) - slotX, b.y)) - 0.0021;
+        float dBridge = max(min(min(dBar, dEye), min(dLugL, dLugR)), -dCut);
+
+        // 夹板在沉孔内的柔和落影
+        float spanSh = clamp(bSh.x, -0.114, 0.114);
+        float waistSh = mix(0.0046, 0.0088, pow(abs(spanSh) / 0.114, 1.6));
+        float dBrSh = min(length(vec2(bSh.x - spanSh, bSh.y)) - waistSh, length(bSh) - 0.0235);
+        float brSh = 1.0 - smoothstep(-aa, aa * 5.0, dBrSh);
+        col *= 1.0 - brSh * mix(0.42, 0.16, uLight);
+
+        float brCov = 1.0 - smoothstep(-aa, aa, dBridge);
+        if (brCov > 0.0) {
+            float bev = 1.0 - smoothstep(0.0, 0.0022 + aa, abs(dBridge));
+            // 日内瓦条纹（Côtes de Genève）：沿夹板横向周期性丝光法线微偏
+            float stripePhase = fract(b.y * 58.0);
+            float cotes = sin(stripePhase * 2.0 * PI) * 0.09 * (1.0 - bev);
+            vec2 gradDir = normalize(b + vec2(1e-5));
+            vec3 nBr = normalize(vec3(gradDir.x * bev * 0.42, gradDir.y * bev * 0.42 + cotes, 1.0));
+            vec3 brF0 = mix(uSteel, vec3(0.84, 0.85, 0.88), 0.32);
+            vec3 brCol = shadeMetal(brF0, nBr, vec2(cb, sb), sp, 0.24) * (1.0 + 0.08 * cos((stripePhase - 0.5) * PI));
+            // 镜面抛光倒角高光
+            brCol += vec3(0.98, 0.97, 0.95) * bev * mix(0.48, 0.28, uLight);
+
+            // 左右耳座两颗抛光固机螺钉
+            for (int li = -1; li <= 1; li += 2) {
+                vec2 dL = b - vec2(float(li) * 0.114, 0.0);
+                float dLS = length(dL) - 0.0052;
+                float lsCov = 1.0 - smoothstep(-aa, aa, dLS);
+                if (lsCov > 0.0) {
+                    vec3 nLS = normalize(vec3(dL / 0.0052 * 0.7, 1.0));
+                    vec3 lsCol = shadePolished(uSteel * 1.12, nLS, sp);
+                    float lSlot = 1.0 - smoothstep(0.00075, 0.00075 + aa, abs(dL.x * 0.5 + dL.y * 0.866));
+                    lsCol *= 1.0 - lSlot * 0.7;
+                    brCol = mix(brCol, lsCol, lsCov);
+                }
+            }
+            col = mix(col, brCol, brCov);
+        }
+
+        // 中央黄金套筒（Gold Chaton）+ 马蹄形避震簧 + 通透弧面红宝石轴承
+        float dCenter = length(qBr);
+        const float RR = 0.0115;
+        const float RC = 0.0185;
+        if (dCenter < RC + aa * 2.0) {
+            vec2 dir = qBr / max(dCenter, 1e-5);
+            float chaton = (1.0 - smoothstep(RC - aa, RC, dCenter)) * smoothstep(RR - aa, RR, dCenter);
+            float u = (dCenter - (RR + RC) * 0.5) / ((RC - RR) * 0.5);
+            vec3 nc = normalize(vec3(dir * u * 0.9, 1.0));
+            vec3 gold = shadePolished(uBrass * vec3(1.04, 0.95, 0.78), nc, sp);
+            // 避震器三瓣花簧刻槽（Incabloc lyre spring）
+            float lyre = step(0.62, cos((atan(b.y, b.x) * 3.0))) * smoothstep(RR + 0.001, RC - 0.001, dCenter);
+            gold = mix(gold, gold * 0.58, lyre * 0.45);
+            gold *= 1.0 - (1.0 - smoothstep(0.0, aa * 2.0, dCenter - RR)) * 0.55;
+            col = mix(col, gold, chaton);
+
+            vec2 dq = qBr / RR;
+            float body = 1.0 - smoothstep(RR - aa, RR, dCenter);
+            if (body > 0.0) {
+                float z = sqrt(max(0.0, 1.0 - dot(dq, dq)));
+                vec3 nj = normalize(vec3(dq * 0.75, z + 0.35));
+                vec3 V = normalize(vec3(-sp * 0.5, 1.0));
+                float fres = 0.05 + 0.95 * pow(1.0 - max(dot(nj, V), 0.0), 5.0);
+                float glow = smoothstep(-0.3, 0.9, dot(dq, vec2(0.55, -0.6)));
+                vec3 ruby = vec3(0.58, 0.03, 0.08) * (0.24 + 1.15 * glow) + vec3(0.95, 0.14, 0.14) * glow * glow * 0.4;
+                ruby *= 1.0 - smoothstep(0.7, 1.0, length(dq)) * 0.55;
+                vec3 jc = mix(ruby, vec3(1.0, 0.92, 0.9) * studio(reflect(-V, nj)), fres);
+                float hole = 1.0 - smoothstep(0.2 - aa / RR, 0.2, length(dq));
+                jc = mix(jc, uSteel * (0.4 + 0.5 * smoothstep(0.2, -0.1, length(dq + vec2(0.06, -0.06)))), hole);
+                col = mix(col, jc, body);
+            }
+            col += vec3(1.0, 0.24, 0.26) * (uGlow * 0.26 + uBeat * 0.22) * exp(-dCenter * dCenter / (RR * RR * 6.5));
+        }
+    }
+    return col;
 }
 
 void main() {
@@ -422,35 +722,10 @@ void main() {
         }
     }
 
-    // 摆轮：右下角一只钢摆轮来回摆，游丝跟着一松一紧（每秒擒纵两次）
-    {
-        vec2 bc = vec2(aspect - 0.22, 0.25);
-        vec2 q = p - bc;
-        float r = length(q);
-        float R = 0.085;
-        if (r < R + 0.02) {
-            float sSwing = sin(uTime * 6.2832 * 1.25);
-            float swing = 1.25 * sSwing;
-            float baseA = atan(q.y, q.x);
-            float a = baseA - swing;
-            float ring = 1.0 - smoothstep(0.0045, 0.0045 + aa, abs(r - R));
-            float sa = abs(fract(a * 3.0 / (2.0 * PI) + 0.5) - 0.5) * 2.0 * PI / 3.0 * r;
-            float spoke = (1.0 - smoothstep(0.0022, 0.0022 + aa, sa)) * step(r, R);
-            // 游丝：阿基米德螺线，摆到一头时紧、另一头松
-            float b = 0.0058 * (1.0 + 0.12 * sSwing);
-            float phi = baseA - swing * 0.6;
-            float turnK = floor((r - 0.008 - b * (phi + PI)) / (b * 2.0 * PI) + 0.5);
-            float sr = 0.008 + b * (phi + PI + turnK * 2.0 * PI);
-            float spring = (1.0 - smoothstep(0.0009, 0.0009 + aa, abs(r - sr))) * step(r, R * 0.72) * step(0.008, r);
-            // 摆轮边上的螺钉
-            float screws = (1.0 - smoothstep(0.0045, 0.0045 + aa, length(vec2(abs(fract(a * 8.0 / (2.0 * PI) + 0.5) - 0.5) * 2.0 * PI / 8.0 * R, r - R - 0.006)))) * step(R - 0.004, r);
-            vec2 rq = q / max(r, 1e-4);
-            vec3 steel = shadeMetal(uSteel, normalize(vec3(rq * 0.35 * (r - R) / 0.01 * ring, 1.0)), rq, sp, 0.2);
-            col = mix(col, steel, clamp(ring + spoke * 0.9 + screws, 0.0, 1.0));
-            col = mix(col, mix(uSteel, uAccent, 0.35) * 1.2, spring * 0.8);
-            float jewel = 1.0 - smoothstep(0.006, 0.006 + aa, r);
-            col = mix(col, vec3(0.62, 0.06, 0.1) * 1.2, jewel);
-        }
+    // 右下角镂空陀飞轮调速窗（窄竖屏时自动收起，避免与底栏挤占）
+    if (aspect > 0.95) {
+        vec2 bc = vec2(aspect - min(0.24, aspect * 0.155), 0.258);
+        col = drawTourbillon(col, p, bc, lift, sp, aa);
     }
 
     // 秒针：从轴心伸到刻度环，跟播放时间走。一根细长的抛光针：根部粗、往针尖收细，尾巴上一个配重圆，
@@ -845,6 +1120,7 @@ void main() {
             const open = s.reducedMotion ? 1 : (1 - smooth01(since / 0.12)) + smooth01((since - TURN * 0.8) / (TURN * 0.35));
             const openK = clamp(open, 0, 1);
             gl.uniform1f(u.uGap, translation.hidden ? 0 : STEP * 0.38 * openK);
+            gl.uniform1f(u.uMotion, s.reducedMotion ? 0 : 1);
             const op = (Math.round(smooth01((since - TURN * 0.8) / (TURN * 0.35)) * 10) / 10).toString();
             if (translation.style.opacity !== op) translation.style.opacity = op;
             gl.drawArrays(gl.TRIANGLES, 0, 3);
