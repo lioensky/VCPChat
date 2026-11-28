@@ -13,14 +13,13 @@
         "Musicmodules/AGENTS.md"
       ],
       "tests": [
-        "tests/music-window-navigation.test.cjs",
-        "tests/music-legacy.test.js"
+        "tests/music-window-navigation.test.cjs"
       ]
     },
     {
       "id": "core",
       "title": "应用核心",
-      "purpose": "建 app 对象、按顺序调用各 setupX(app)、引擎状态回写界面、设置存取；以及窗口级小工具（弹窗焦点、菜单顺序、窗口标题、新旧版切换、报错文案）。",
+      "purpose": "建 app 对象、按顺序调用各 setupX(app)、引擎状态回写界面、设置存取；以及窗口级小工具（弹窗焦点、菜单顺序、窗口标题、报错文案）。",
       "paths": [
         "Musicmodules/music.js",
         "Musicmodules/music-app-hooks.js",
@@ -29,7 +28,6 @@
         "Musicmodules/music-window-title.js",
         "Musicmodules/music-modal-focus.js",
         "Musicmodules/music-menu-order.js",
-        "Musicmodules/music-legacy-switch.js",
         "Musicmodules/music-window-visibility.js"
       ],
       "docs": [
@@ -339,22 +337,6 @@
       ]
     },
     {
-      "id": "legacy",
-      "title": "旧版界面（冻结）",
-      "purpose": "上游原版音乐界面，逐字节冻结（UPSTREAM.sha256）。只有 legacy-bridge.js 可以改。",
-      "paths": [
-        "Musicmodules-legacy/**"
-      ],
-      "frozen": true,
-      "docs": [
-        "Musicmodules-legacy/README.md"
-      ],
-      "tests": [
-        "tests/music-legacy.test.js",
-        "tests/music-legacy-bridge-endpoint.test.cjs"
-      ]
-    },
-    {
       "id": "main",
       "title": "主进程",
       "purpose": "音乐窗口创建与崩溃恢复、IPC 处理、曲库扫描/监视、歌单存盘、歌词抓取与翻译、WebDAV、缩略图按钮、引擎启动与端口。",
@@ -400,9 +382,7 @@
       "docs": [
         "preloads/README.md"
       ],
-      "tests": [
-        "tests/music-legacy.test.js"
-      ]
+      "tests": []
     },
     {
       "id": "controller",

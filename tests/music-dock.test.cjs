@@ -1120,8 +1120,8 @@ test('without a sleep timer the control page has no sleep tile (one tile, two in
     }
 });
 
-test('non-sound switches live on the control page: autoplay in 播放, desktop lyrics in 显示; the old-UI switch stays out (it is in the view menu); they go back to the sound card when the page closes', () => {
-    const rows = ['autoplay-switch', 'desktop-lyrics-switch', 'legacy-ui-switch'];
+test('non-sound switches move to the control page and return to the sound card when it closes', () => {
+    const rows = ['autoplay-switch', 'desktop-lyrics-switch'];
     const { window, doc, dock } = setup((app, win) => {
         const dsp = win.document.getElementById('dsp');
         dsp.innerHTML = '<div class="settings-block"><div class="setting-item"><label for="exclusive-switch">独占模式</label><input type="checkbox" id="exclusive-switch"></div>'
@@ -1133,8 +1133,6 @@ test('non-sound switches live on the control page: autoplay in 播放, desktop l
         let toggled = 0;
         lyricsSw.addEventListener('change', () => { toggled++; });
         dock.openPanel('控制');
-        const ext = doc.querySelector('#music-dock-root [data-md="ext"]');
-        assert.ok(!ext.contains(doc.getElementById('legacy-ui-switch')), 'the old-UI switch is not repeated on the control page');
         assert.ok(doc.querySelector('#music-dock-root [data-md="disp-slot"]').contains(lyricsSw));
         assert.ok(doc.querySelector('#music-dock-root [data-md="play-slot"]').contains(doc.getElementById('autoplay-switch')));
         assert.equal(doc.querySelector('#music-dock-root [data-md="play-sec"]').hidden, false);

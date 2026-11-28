@@ -88,7 +88,7 @@ async function startFakeEngine(sample, { hello = null } = {}) {
     };
 }
 
-function startWindow(engine, { dir = 'Musicmodules' } = {}) {
+function startWindow(engine) {
     const elements = new Map();
     const element = (id) => {
         if (!elements.has(id)) elements.set(id, { id, textContent: '', style: {}, classList: classList(), options: [], value: '' });
@@ -113,10 +113,8 @@ function startWindow(engine, { dir = 'Musicmodules' } = {}) {
         }
     });
     vm.runInContext('globalThis.window = globalThis;', context);
-    const musicDir = path.join(__dirname, '..', dir);
-    // 旧版页面靠 legacy-bridge.js 把写死的 63789 换成引擎实际地址，和真窗口一样先载入它。
-    const scripts = dir === 'Musicmodules-legacy' ? ['legacy-bridge.js'] : ['music-app-hooks.js'];
-    for (const name of [...scripts, 'music-lyrics.js', 'music-player.js', 'music-visualizer.js']) {
+    const musicDir = path.join(__dirname, '..', 'Musicmodules');
+    for (const name of ['music-app-hooks.js', 'music-lyrics.js', 'music-player.js', 'music-visualizer.js']) {
         vm.runInContext(fs.readFileSync(path.join(musicDir, name), 'utf8'), context, { filename: name });
     }
     // music.js 是一个大闭包，只取出和引擎状态有关的两段。
@@ -126,7 +124,6 @@ function startWindow(engine, { dir = 'Musicmodules' } = {}) {
     const fadeStart = musicJs.indexOf('// 旧引擎不认识 crossfade_ms');
     const fadeEnd = musicJs.indexOf('app.setPlayMode = ');
     assert.ok(stateStart > 0 && stateEnd > stateStart, 'music.js sections moved');
-    // 旧版页面没有淡入淡出设置。
     const fadeBody = fadeStart > 0 && fadeEnd > fadeStart ? musicJs.slice(fadeStart, fadeEnd).replace(/\};\s*$/, '') : '';
     vm.runInContext(`function setupState(app) { ${musicJs.slice(stateStart, stateEnd)} }
         function syncCrossfade(app, s) { ${fadeBody} }`, context);
@@ -265,34 +262,12 @@ test('the same window switches to pushed state when the engine does say hello (s
     assert.match(engine.received[0], /"spectrum":"binary"/);
 });
 
-test('the legacy music page on a new engine ignores hello and pushed state, keeps polling and continuing', async (t) => {
-    // 旧版页面（Musicmodules-legacy）要一直能切回去用，所以它配新引擎也得照常放歌。
+test('new engine recordings preserve legacy state fields and unsubscribed JSON spectrum', () => {
     const types = NEW.wsBeforeLoad.map((m) => m.type);
     assert.ok(types.includes('hello') && types.includes('playback_state'), 'sample is from a new engine');
     for (const key of Object.keys(OLD.state.json.state)) assert.ok(key in NEW.state.json.state, `/state still has ${key}`);
     for (const key of Object.keys(OLD.settings.json.settings)) assert.ok(key in NEW.settings.json.settings, `/settings still has ${key}`);
     assert.ok(NEW.wsBeforeLoad.some((m) => m.type === 'spectrum_data'), 'spectrum stays JSON until a window subscribes');
-
-    const engine = await startFakeEngine(NEW);
-    const app = startWindow(engine, { dir: 'Musicmodules-legacy' });
-    t.after(async () => { app.shutdown(); await engine.close(); });
-    await tick(10); // 等 legacy-bridge 拿到引擎地址
-    app.connectWebSocket();
-    await waitFor(() => app.ws?.readyState === WebSocket.OPEN, 'socket open');
-    await tick(150);
-    assert.deepEqual(engine.received, [], 'the legacy page never subscribes');
-
-    await app.loadTrack(0, true);
-    await waitFor(() => engine.requests.includes('/play') && !app.isTrackLoading, 'first song started');
-    await waitFor(() => app.statePollInterval, 'legacy page polls');
-    engine.broadcast({ ...NEW.wsBeforeLoad.find((m) => m.type === 'playback_state'), is_playing: false });
-    engine.broadcast({ type: 'spectrum_data', data: [0.4, 0.5] });
-    await waitFor(() => app.targetVisualizerData.length === 2, 'JSON spectrum reaches the legacy visualizer');
-    assert.equal(app.isPlaying, true, 'a pushed state the page does not understand changes nothing');
-
-    engine.broadcast({ type: 'playback_ended' });
-    await waitFor(() => app.loads.length === 2 && !app.isTrackLoading && app.statePollInterval, 'next song playing');
-    assert.deepEqual(app.loads, ['a', 'b']);
 });
 
 test('a live old engine still answers in the recorded shape', { skip: !process.env.VCP_OLD_ENGINE_BIN && 'set VCP_OLD_ENGINE_BIN to an old audio_server build' }, async () => {

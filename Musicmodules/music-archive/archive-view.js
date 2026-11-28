@@ -2458,16 +2458,6 @@
         const layoutSelect = refs.layouts.querySelector('.archive-layout-select');
         const markLayoutButtons = (layout) => { if (layoutSelect && state.mode !== 'classic' && layoutSelect.value !== layout) layoutSelect.value = layout; };
         // 「经典列表」也在这个菜单里（原来是页脚单独一个按钮）：选它就切到经典视图，菜单里仍然记着当前的首页布局。
-        // 「旧版界面」也是这个菜单的最后一项（原来是标题栏单独一个图标按钮）：选了就把整个音乐窗口换成上游原版界面。
-        // 只有主进程支持切换时才放进来；选它不改菜单的值，切换由 music-legacy-switch.js 去做。
-        const legacyApi = global.utilityAPI || global.electronAPI;
-        if (layoutSelect && legacyApi?.setMusicLegacyUI) {
-            const opt = document.createElement('option');
-            opt.value = 'legacy';
-            opt.textContent = '旧版界面';
-            opt.dataset.sep = '';
-            layoutSelect.append(opt);
-        }
         // 标题栏里的视图菜单只露一个图标（和标题栏其他按钮一个样子），鼠标移上去就展开，移开一会儿收起；点一下也能开关。
         const LAYOUT_ICON = '<svg class="archive-layouts-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 8h18M9 8v12"></path></svg>';
         const iconLayoutTrigger = () => {
@@ -2526,11 +2516,6 @@
         }
         layoutSelect?.addEventListener('change', () => {
             const value = layoutSelect.value;
-            if (value === 'legacy') {
-                layoutSelect.value = state.mode === 'classic' ? 'classic' : state.layout;
-                global.MusicLegacySwitch?.switchToLegacy?.();
-                return;
-            }
             if (value === 'classic') { setMode('classic'); return; }
             // 在经典列表里选了某个首页布局：先回首页再换布局（直接换，不走纸面过场）
             if (state.mode === 'classic') { setMode('archive'); applyLayout(value, true); return; }

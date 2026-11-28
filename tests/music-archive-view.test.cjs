@@ -310,8 +310,7 @@ test('经典列表里在视图菜单选一个首页布局：直接回首页并�
     f.close();
 });
 
-test('视图菜单挪进标题栏右边；最后一项「旧版界面」切到原版，菜单值不变；拆掉时一起拿走', () => {
-    const switched = [];
+test('标题栏视图菜单只有四种布局与经典列表，拆掉档案页时一并移除', () => {
     const f = fixture({
         setup: (w) => {
             const bar = w.document.createElement('div');
@@ -319,7 +318,6 @@ test('视图菜单挪进标题栏右边；最后一项「旧版界面」切到�
             bar.innerHTML = '<div class="titlebar-actions"><button id="music-theme-toggle-btn"></button></div>';
             w.document.body.prepend(bar);
             w.electronAPI = { setMusicLegacyUI: async () => ({}) };
-            w.MusicLegacySwitch = { switchToLegacy: () => switched.push(true) };
         }
     });
     const actions = f.w.document.querySelector('#custom-title-bar .titlebar-actions');
@@ -327,25 +325,14 @@ test('视图菜单挪进标题栏右边；最后一项「旧版界面」切到�
     assert.ok(layouts.classList.contains('archive-layouts'), '视图菜单在标题栏按钮的最左边');
     assert.equal(f.w.document.querySelector('.archive-nav .archive-layouts'), null, '首页顶栏里不再有视图菜单');
     const sel = layouts.querySelector('.archive-layout-select');
-    const last = sel.options[sel.options.length - 1];
-    assert.equal(last.value, 'legacy');
-    assert.equal(last.textContent, '旧版界面');
-    assert.ok('sep' in last.dataset, '旧版界面上面有分隔线');
-    const before = sel.value;
-    sel.value = 'legacy';
+    assert.deepEqual(Array.from(sel.options, (o) => [o.value, o.textContent]), [
+        ['array', '阵列'], ['wall', '封面墙'], ['table', '平放'], ['grid', '网格'], ['classic', '经典列表']
+    ]);
+    sel.value = 'classic';
     sel.dispatchEvent(new f.w.Event('change', { bubbles: true }));
-    assert.deepEqual(switched, [true]);
-    assert.equal(sel.value, before);
-    assert.equal(f.view.mode, 'archive');
+    assert.equal(f.view.mode, 'classic');
     f.view.destroy();
     assert.equal(actions.querySelector('.archive-layouts'), null);
-    f.close();
-});
-
-test('不支持切换旧版时视图菜单里没有「旧版界面」', () => {
-    const f = fixture();
-    const sel = f.w.document.querySelector('.archive-layout-select');
-    assert.ok(![...sel.options].some((o) => o.value === 'legacy'));
     f.close();
 });
 

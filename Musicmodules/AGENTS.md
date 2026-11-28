@@ -40,7 +40,7 @@ Rust 音频引擎 rust_audio_engine/（HTTP + /ws 状态推送，端口见 modul
 AI 点歌：VCPDistributedServer/Plugin/MusicController → 主进程 handleMusicControl → 音乐窗口
 ```
 
-旧版界面 `Musicmodules-legacy/` 是上游原样拷贝，**冻结**（见下面红线）。主进程按 settings.json 的 `musicLegacyUI` 选加载哪个页面。
+音乐窗口只加载 `Musicmodules/music.html`；「经典列表」是同一页面里的视图，不是旧版页面。
 
 ## 渲染端是怎么拼起来的
 
@@ -105,7 +105,6 @@ setupUtils → setupAmbientPixi → setupVisualizer → setupLyrics → setupPla
 
 ## 红线
 
-- `Musicmodules-legacy/` 冻结：除 `legacy-bridge.js` 外一个字节都不能改（跟进上游时整份重新拷贝并重新生成哈希）；`tests/music-legacy.test.js` 按 `UPSTREAM.sha256` 核对。
 - 不在代码注释、测试名、提交信息、PR 描述里写其他参考项目的名字或舞台取材的真实地名，用中性说法。
 - 带 Folia 派生代码的文件保留顶部 AGPL-3.0 归属注释。
 - 不提交用户数据、模型、Cubism Core、个人机器上的路径。

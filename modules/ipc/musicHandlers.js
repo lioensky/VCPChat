@@ -25,7 +25,7 @@ const { registerMusicWebdavHandlers } = require('./musicWebdavHandlers');
 const { registerMusicLyricsHandlers } = require('./musicLyricsHandlers');
 const { randomUUID } = require('crypto');
 let fetch = typeof globalThis.fetch === 'function' ? globalThis.fetch : null;
-const MUSIC_PAGE_URL_RE = /\/Musicmodules(?:-legacy)?\/music\.html(?:[?#]|$)/;
+const MUSIC_PAGE_URL_RE = /\/Musicmodules\/music\.html(?:[?#]|$)/;
 const ENGINE_SLOW_ENDPOINT_RE = /scan|loudness|load_ir|devices|configure/;
 const AUDIO_READ_EXT_RE = /\.(flac|mp3|wav|m4a|aac|ogg|opus|wv|aiff?|alac|ape|dsf|dff|wma)$/i;
 const M3U_LEGACY_EXT_RE = /\.m3u$/i;
@@ -108,18 +108,7 @@ let musicCapsuleState = { open: false, title: '', trackKey: '', playing: false }
 let musicInfoInjectionEnabled = true;
 let settingsManager = null;
 
-// 音乐窗口有两套页面：新版 Musicmodules/，和上游原版 Musicmodules-legacy/（原样保留，可随时切回）。
-// 用哪套看设置里的 musicLegacyUI；两套共用同一个主进程、预加载和音频引擎。
-const MUSIC_PAGES = {
-    current: path.join(__dirname, '..', '..', 'Musicmodules', 'music.html'),
-    legacy: path.join(__dirname, '..', '..', 'Musicmodules-legacy', 'music.html')
-};
-async function readLegacyUISetting() {
-    try { return (await settingsManager?.readSettings())?.musicLegacyUI === true; } catch (e) { return false; }
-}
-async function musicPageFile() {
-    return (await readLegacyUISetting()) ? MUSIC_PAGES.legacy : MUSIC_PAGES.current;
-}
+const MUSIC_PAGE_FILE = path.join(__dirname, '..', '..', 'Musicmodules', 'music.html');
 const getMusicCapsuleSnapshot = () => ({ ...musicCapsuleState, musicInfoInjectionEnabled });
 function publishMusicCapsule() {
     sendToWindow(mainWindow, 'music-capsule-state', getMusicCapsuleSnapshot());
@@ -245,7 +234,7 @@ function createOrFocusMusicWindow() {
             show: false
         });
 
-        musicWindow.loadFile(await musicPageFile());
+        musicWindow.loadFile(MUSIC_PAGE_FILE);
         windowService.attachWindow(WINDOW_APP_IDS.MUSIC, musicWindow);
 
         openChildWindows.push(musicWindow);
@@ -332,7 +321,7 @@ function createOrFocusMusicWindow() {
         });
 
         // 从资源管理器把歌曲或图片拖进窗口时，Chromium 默认会跳转去打开那个文件，整个播放器被换掉、
-        // 播放状态全丢。音乐窗口只该停在自己的页面上（含旧版界面）。
+        // 播放状态全丢。音乐窗口只该停在自己的页面上。
         musicWindow.webContents.on('will-navigate', (event, url) => {
             if (!MUSIC_PAGE_URL_RE.test(String(url).replace(BSLASH_RE, '/'))) event.preventDefault();
         });
@@ -783,25 +772,6 @@ function initialize(options) {
             } catch (error) {
                 console.error("[Music] Failed to open or focus music window from IPC:", error);
             }
-        });
-
-        // 新版 / 旧版（原版）界面切换：存进设置，音乐窗口开着就当场换成另一套页面
-        ipcMain.handle('music-get-legacy-ui', () => readLegacyUISetting());
-        ipcMain.handle('music-set-legacy-ui', async (event, enabled) => {
-            if (!settingsManager) throw new Error('设置管理器未初始化。');
-            const legacy = enabled === true;
-            const result = await settingsManager.updateSettings(current => ({ ...current, musicLegacyUI: legacy }));
-            if (!result.success) throw new Error(result.error || '保存界面设置失败。');
-            if (musicWindow && !musicWindow.isDestroyed() && event.sender === musicWindow.webContents) {
-                // 原版界面不送歌词，桌面歌词条先收起（开关不变），回到新版时再打开
-                if (legacy) desktopLyrics?.musicClosed();
-                setImmediate(() => {
-                    if (!musicWindow || musicWindow.isDestroyed()) return;
-                    musicWindow.loadFile(legacy ? MUSIC_PAGES.legacy : MUSIC_PAGES.current);
-                    if (!legacy) musicWindow.webContents.once('did-finish-load', () => desktopLyrics?.musicReady());
-                });
-            }
-            return legacy;
         });
 
         // --- 前端初始化时拉取待播放请求（解决新窗口点歌竞态问题）---

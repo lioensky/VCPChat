@@ -60,7 +60,7 @@ function musicFiles(registry, all) {
     const patterns = registry.modules.flatMap((m) => m.paths.map(globToRegExp));
     // modules/、preloads/ 下文件名带 music 的也算音乐文件，没登记就报出来
     const named = (f) => /^(modules|preloads)\/(.*\/)?[^/]*music[^/]*$/i.test(f);
-    return all.filter((f) => f.startsWith('Musicmodules/') || f.startsWith('Musicmodules-legacy/') || named(f) || patterns.some((re) => re.test(f)));
+    return all.filter((f) => f.startsWith('Musicmodules/') || named(f) || patterns.some((re) => re.test(f)));
 }
 
 function ownerIndex(registry, files) {
@@ -139,7 +139,7 @@ function analyse(registry) {
     const all = trackedFiles();
     const files = musicFiles(registry, all);
     const owners = ownerIndex(registry, files);
-    const code = files.filter(isCode).filter((f) => !f.startsWith('Musicmodules-legacy/'));
+    const code = files.filter(isCode);
     const info = new Map();
     for (const f of code) {
         const src = read(f);
@@ -263,7 +263,7 @@ function check() {
 
     // 4. 文件体积棘轮
     const budget = registry.sizeBudgetBytes;
-    for (const f of files.filter((x) => /\.(js|css|html)$/.test(x) && !x.startsWith('Musicmodules-legacy/') && !x.endsWith('.min.js'))) {
+    for (const f of files.filter((x) => /\.(js|css|html)$/.test(x) && !x.endsWith('.min.js'))) {
         const bytes = fs.statSync(path.join(ROOT, f)).size;
         const base = registry.sizeBaseline?.[f];
         if (base === undefined) {
@@ -308,9 +308,6 @@ function check() {
     // 7. 舞台模式登记一致
     checkStageModes(errors);
 
-    // 8. 旧版界面冻结
-    if (exists('Musicmodules-legacy/UPSTREAM.sha256')) notes.push('旧版界面逐字节核对由 tests/music-legacy.test.js 负责');
-
     const giant = Object.keys(registry.sizeBaseline || {}).length;
     const multi = [...writers.values()].filter((s) => s.size > 1).length;
     console.log(`VMusic 结构检查：${files.length} 个文件，${registry.modules.length} 个模块，${code.length} 个脚本；基线里的巨型文件 ${giant} 个，多处写入的 app 属性 ${multi} 个`);
@@ -328,7 +325,7 @@ function baselineCmd() {
     const registry = loadRegistry();
     const { files, info } = analyse(registry);
     const sizes = {};
-    for (const f of files.filter((x) => /\.(js|css|html)$/.test(x) && !x.startsWith('Musicmodules-legacy/') && !x.endsWith('.min.js')).sort()) {
+    for (const f of files.filter((x) => /\.(js|css|html)$/.test(x) && !x.endsWith('.min.js')).sort()) {
         const bytes = fs.statSync(path.join(ROOT, f)).size;
         if (bytes > registry.sizeBudgetBytes) sizes[f] = bytes;
     }

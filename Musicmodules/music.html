@@ -53,7 +53,7 @@
     <!-- Custom Title Bar -->
     <div id="custom-title-bar">
         <div class="title">VCP - 音乐播放器</div>
-        <!-- 歌词舞台打开时：左边「返回首页」，右边舞台下拉，都放在标题栏里；首页和经典列表里右边是视图菜单（含旧版界面），由 archive-view.js 挪进来 -->
+        <!-- 歌词舞台打开时：左边「返回首页」，右边舞台下拉；首页和经典列表的右侧视图菜单由 archive-view.js 移入标题栏 -->
         <button type="button" class="music-stage-home" aria-label="返回音乐首页"
             title="返回音乐首页（Esc）">
             <span class="music-stage-home-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14"
@@ -323,15 +323,6 @@
                         <label for="desktop-lyrics-switch" title="在桌面上显示一条置顶的歌词，切到别的程序也能看到；悬停在歌词上可以锁定、调字号">桌面歌词</label>
                         <label class="switch compact">
                             <input type="checkbox" id="desktop-lyrics-switch">
-                            <span class="slider round"></span>
-                        </label>
-                    </div>
-
-                    <!-- 换回上游原版音乐界面（Musicmodules-legacy/，原样保留） -->
-                    <div class="setting-item toggle-item">
-                        <label for="legacy-ui-switch" title="换成上游原版的音乐界面；在原版里关掉这个开关就回到新版">旧版界面（原版）</label>
-                        <label class="switch compact">
-                            <input type="checkbox" id="legacy-ui-switch">
                             <span class="slider round"></span>
                         </label>
                     </div>
@@ -1045,7 +1036,6 @@
     <script src="music-window-title.js"></script>
     <script src="music-queue-undo.js"></script>
     <script src="music-smart.js"></script>
-    <script src="music-legacy-switch.js"></script>
     <script src="music-desktop-lyrics.js"></script>
     <script src="music-ui.js"></script>
     <script src="music-theme/music-skin.js"></script>

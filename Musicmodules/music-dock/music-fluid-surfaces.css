@@ -422,8 +422,6 @@ button.mfs-trigger:not(#mfs-0):disabled { opacity: .45; cursor: not-allowed; }
 .mfs-check { flex: none; visibility: hidden; color: var(--mf-tint); }
 .mfs-item.mfs-on .mfs-check { visibility: visible; }
 .mfs-item.mfs-on { font-weight: 600; }
-.mfs-item.mfs-sep { position: relative; margin-top: 9px; }
-.mfs-item.mfs-sep::before { content: ""; position: absolute; left: 8px; right: 8px; top: -5px; height: 1px; background: color-mix(in srgb, var(--mf-ink) 12%, transparent); pointer-events: none; }
 
 /* ───────── 抽屉里的开关：圆角玻璃胶囊 ─────────
  * 首页（档案页）那套细线方框开关是结构的一部分，不动；底栏抽屉里的控件都是圆角玻璃，开关跟着换成胶囊，
@@ -594,10 +592,10 @@ button.mfs-trigger:not(#mfs-0):disabled { opacity: .45; cursor: not-allowed; }
 /* 添加服务器：字段名写在框上面，输进内容后也看得到这一格是什么 */
 #webdav-server-dialog .music-field-label { display: block; margin: 0 0 4px 2px; color: var(--mf-ink2); font-size: 12px; text-align: left; }
 
-/* 声音页里不再显示和声音无关的三行（它们在控制页「播放」「显示」组里；离开控制页时放回音效卡，只为经典视图） */
-#music-dock-root [data-md="fx-scroll"] .setting-item:has(#autoplay-switch, #desktop-lyrics-switch, #legacy-ui-switch) { display: none !important; }
 /* 搬到控制页的开关行：和控制页别的行同样的左右内边距；功能不可用时（hidden）照旧藏起来 */
 #music-dock-root .md-moved { padding: 0; }
 #music-dock-root .md-moved .setting-item[hidden] { display: none !important; }
 #music-dock-root .md-moved .setting-item { min-height: 44px; padding: 6px 4px !important; }
+/* 声音页不显示自动播放和桌面歌词；这两行由控制页和经典视图使用 */
+#music-dock-root [data-md="fx-scroll"] .setting-item:has(#autoplay-switch, #desktop-lyrics-switch) { display: none !important; }
 #music-dock-root .md-play-grp { margin-bottom: 4px; }
