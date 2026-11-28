@@ -209,3 +209,40 @@ test('Stop while relay IPC is pending sends the host cancellation signal once', 
     await finishing;
     assert.equal(f.sandbox.has('live'), false);
 });
+
+test('native call arguments arm host Ready before a sealed batch stops and relays', { timeout: 3000 }, async () => {
+    const { createMainChatStreamConsumer } = await import('../modules/renderer/mainChatStreamConsumer.js');
+    const { contextExceedsCompactableBudget } = await import('../modules/chat/contextCompactionService.js');
+    const f = fixture({ compress: true, pending: false });
+    f.sandbox.currentSelectedItemRef.get = () => ({ id: 'a', type: 'agent', config: { contextTokenLimit: 500 } });
+    f.sandbox.contextExceedsCompactableBudget = contextExceedsCompactableBudget;
+    let ready, stopped, boundaryTask;
+    const readySignal = new Promise(resolve => { ready = resolve; });
+    const stopSignal = new Promise(resolve => { stopped = resolve; });
+    f.sandbox.electronAPI.setToolLoopCompressionReady = (_id, needed) => { if (needed) ready(); };
+    f.sandbox.interruptCapability.interrupt = async () => { f.events.push('stop'); stopped(); return { success: true }; };
+    const prepare = vm.runInContext('prepareStreamCompressionReady', f.sandbox);
+    const consumer = createMainChatStreamConsumer({ messageId: 'live', context: f.context }, {
+        append() {}, onStreamContextGrowth: prepare,
+        onToolReturnBoundary: value => (boundaryTask = f.sandbox.check(value)),
+    });
+    function push(delta) {
+        for (const part of consumer.normalizeChunks({ choices: [{ delta }] })) consumer.consume(typeof part === 'string'
+            ? { type: 'chunk', text: part } : { type: 'hosted_tool_calls', tool_calls: part.vcpHostedToolCalls });
+    }
+    try {
+        push({tool_calls: [{ id: 'fc', type: 'function', function: { name: 'vcptools', arguments: JSON.stringify({
+            tool_name: 'ProjectForge', command: 'EditCode', target: 'x'.repeat(2100),
+        }) } }]});
+        await readySignal;
+        assert.deepEqual(f.events, []);
+        push({content: '<<<[VCP_TOOL_BATCH_START:fc]>>>\n[本轮工具调用摘要:]\nProjectForge 调用成功。\n[本轮工具调用摘要结束]\n<<<[VCP_TOOL_BATCH_END:fc]>>>'});
+        await stopSignal;
+        assert.deepEqual(f.events, ['list', 'suspend', 'stop']);
+        await f.finish(); // Adapter reaches this capability only after successful terminal persistence.
+        await boundaryTask;
+        assert.deepEqual(f.events, ['list', 'suspend', 'stop', 'history', 'compact', 'sync', 'relay']);
+    } finally {
+        consumer.dispose();
+    }
+});

@@ -20,6 +20,8 @@
 
 import { replaceToolRequestBlocks } from '../renderer/toolRequestScanner.js';
 import { collectToolResultRanges } from '../renderer/toolResultRegions.js';
+import { readHostedToolFields } from '../chat/hostedToolFields.js';
+import { splitLeadingReceipt } from '../chat/hostedToolHistory.js';
 
 const FIELD_START = /([A-Za-z_][\w]*)[ \t]*[:：][ \t]*(「始(ESCAPE)?」|\{始(ESCAPE)?\})/gi;
 
@@ -236,15 +238,23 @@ export function findProjectRoots(texts) {
  * ProjectForge 每次调用的增删行数累加；这个文件是本轮新建的，就按新建后的行数算（+净增，不含 -）。
  */
 /** Call outcomes keep attempted paths separate from confirmed filesystem changes. */
-export function classifyToolFileOperations(text) {
+export function classifyToolFileOperations(text, hostedFields = null) {
     const source = typeof text === 'string' ? text : '';
     const requests = { fileoperator: [], projectforge: [] };
-    replaceToolRequestBlocks(source, (match, content, start, end) => {
-        const fields = parseToolFields(content), tool = toolNameOf(fields);
+    function addRequest(fields, start, end) {
+        const tool = toolNameOf(fields);
         if (tool === 'fileoperator') requests.fileoperator.push({start,end,fields, candidates:fileOperatorOperations(fields)});
         else if (tool === 'projectforge') requests.projectforge.push({start,end,fields, candidates:forgeOperationsOfRequest(fields)});
-        return match;
-    });
+    }
+    if (hostedFields) {
+        // All requests precede the whole receipt; the receipt has no per-call ID.
+        for (const fields of hostedFields) addRequest(fields, 0, 0);
+    } else {
+        replaceToolRequestBlocks(source, (match, content, start, end) => {
+            addRequest(parseToolFields(content), start, end);
+            return match;
+        });
+    }
     const results = toolResultsOf(source,['fileoperator','projectforge']);
     const consumed = new Set();
     const classified = Object.entries(requests).flatMap(([tool,calls]) => {
@@ -314,8 +324,36 @@ export function classifyToolFileOperations(text) {
     return classified.sort((a, b) => a.order - b.order).map(({ order, ...entry }) => entry);
 }
 
-export function extractFileChanges(text) {
-    const calls = classifyToolFileOperations(text).filter(call => call.state === 'succeeded').map(call => call.operations);
+function classifyMessageOperations(text, segments) {
+    if (!Array.isArray(segments)) return classifyToolFileOperations(text);
+    const operations = [];
+    let pending = null;
+    let prose = '';
+    for (const segment of segments) {
+        if (Array.isArray(segment?.tool_calls)) {
+            if (prose) operations.push(...classifyToolFileOperations(prose));
+            prose = '';
+            pending = segment.tool_calls;
+        } else if (typeof segment?.content === 'string') {
+            if (pending) {
+                const sealed = splitLeadingReceipt(segment.content);
+                if (sealed) {
+                    const fields = pending.map(readHostedToolFields).filter(Boolean);
+                    operations.push(...classifyToolFileOperations(sealed.receipt, fields));
+                    prose += sealed.rest;
+                } else if (!/^\s*<<<\[(?:ROLE_DIVIDE_USER|VCP_TOOL_BATCH_START)/u.test(segment.content)) {
+                    prose += segment.content;
+                }
+                pending = null;
+            } else if (!segment.receipt) prose += segment.content;
+        }
+    }
+    if (prose) operations.push(...classifyToolFileOperations(prose));
+    return operations;
+}
+
+export function extractFileChanges(text, assistantSegments) {
+    const calls = classifyMessageOperations(text, assistantSegments).filter(call => call.state === 'succeeded').map(call => call.operations);
     const perPath = new Map();
     for (const operations of calls) {
         for (const operation of operations) {
@@ -401,13 +439,15 @@ export function createMessageFileChanges({
         if (!id) return;
         const record = batch.find(id);
         const raw = typeof record?.content === 'string' ? record.content : '';
+        const segments = record?.assistantSegments;
+        const sameSource = previous => previous?.raw === raw && previous.segments === segments;
         const existing = wrapper.querySelector(':scope > .vcp-file-changes');
-        if (existing && renderedContent.get(existing) === raw) return;
+        if (existing && sameSource(renderedContent.get(existing))) return;
         const wasOpen = existing?.open || false;
         existing?.remove();
-        if (noChanges.get(id) === raw) return;
-        const changes = extractFileChanges(raw);
-        if (changes.length === 0) { noChanges.set(id, raw); return; }
+        if (sameSource(noChanges.get(id))) return;
+        const changes = extractFileChanges(raw, segments);
+        if (changes.length === 0) { noChanges.set(id, { raw, segments }); return; }
         noChanges.delete(id);
         // ProjectForge 的路径相对工程根；根目录写在建工程（CreateProject / GetProject）的结果里，可能在更早的消息中
         const roots = changes.some(change => change.projectId) ? batch.roots() : new Map();
@@ -415,7 +455,7 @@ export function createMessageFileChanges({
         const details = doc.createElement('details');
         details.className = 'vcp-file-changes';
         details.open = wasOpen;
-        renderedContent.set(details, raw);
+        renderedContent.set(details, { raw, segments });
         const summary = doc.createElement('summary');
         summary.textContent = summarizeFileChanges(changes);
         details.appendChild(summary);

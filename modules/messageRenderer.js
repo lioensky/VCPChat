@@ -1220,7 +1220,7 @@ function removeOwnedMessageScopeStyle(scopeId) {
 
 function processAssistantScopedHtmlContent(content, scopeId, messageItem = null, options = {}) {
     // This path also receives authoritative visible stream source before CSS extraction.
-    if (options.injectStyles !== false && messageItem) {
+    if (options.observeProjectForge !== false && options.injectStyles !== false && messageItem) {
         const root = messageItem.closest('[data-vcp-projectforge-root]') || mainRendererReferences?.chatMessagesDiv;
         projectForgeTopicSurface.observe(root, { id: messageItem.dataset.messageId, role: 'assistant', content });
     }
@@ -2122,7 +2122,7 @@ async function restoreMessageContent(item, isValid) {
     if (!model) throw new Error('Message no longer belongs to the current projection');
     const prepare = source => {
         const prepared = prepareFinalTextForRender(model.id, source, model.role);
-        const text = model.role === 'assistant' ? processAssistantScopedHtmlContent(prepared.text, item.id, item) : prepared.text;
+        const text = model.role === 'assistant' ? processAssistantScopedHtmlContent(prepared.text, item.id, item, { observeProjectForge: !Array.isArray(model.assistantSegments) }) : prepared.text;
         return { ...prepared, text };
     };
     const valid = () => isValid() && content._vcpRenderRevision === revision && isRenderSessionActive(session);
@@ -2696,9 +2696,9 @@ function initializeMessageRenderer(refs) {
             contentProcessor.cleanupPreviewsInContent(contentDiv);
             imageHandler.cleanupContent?.(contentDiv);
         },
-        observeStreamSource: (content, messageItem) => {
+        observeStreamSource: (content, messageItem, assistantSegments) => {
             const root = messageItem.closest('[data-vcp-projectforge-root]') || mainRendererReferences.chatMessagesDiv;
-            projectForgeTopicSurface.observe(root, { id: messageItem.dataset.messageId, role: 'assistant', content });
+            projectForgeTopicSurface.observe(root, { id: messageItem.dataset.messageId, role: 'assistant', content, assistantSegments });
         },
         updateStreamScopedCss: (chunks, scopeId, messageItem) => {
             const css = chunks.filter(Boolean).join('\n');
@@ -3689,7 +3689,7 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
         const templateOptions = { message, settings: globalSettings, messageRole: message.role, depth };
         let rawHtml = hostedSegments
             ? renderHostedAssistantSegments(hostedSegments, source => renderMarkdownToHtml(
-                applyDisplayRules(processAssistantScopedHtmlContent(source, scopeId, messageItem)), templateOptions
+                applyDisplayRules(processAssistantScopedHtmlContent(source, scopeId, messageItem, { observeProjectForge: false })), templateOptions
             ), messageItem.ownerDocument)
             : isInitialLoad && !appendToDom && !renderContext.forceSyncTemplate
                 ? await renderHistoryTemplate(textToRender, templateOptions, renderRoot, renderSessionId, message)
@@ -4219,17 +4219,21 @@ function updateMessageContent(messageId, newContent) {
     const currentSelectedItem = mainRendererReferences.currentSelectedItemRef.get();
     const agentConfigForRegex = currentSelectedItem?.config || currentSelectedItem;
     const role = messageInHistory?.role || 'assistant';
+    const segments = role === 'assistant' && reconcileEditedAssistantSegments(messageInHistory?.assistantSegments, newContent);
+    if (Array.isArray(segments)) {
+        const root = messageItem.closest('[data-vcp-projectforge-root]') || mainRendererReferences.chatMessagesDiv;
+        projectForgeTopicSurface.observe(root, { id: messageId, role, content: newContent, assistantSegments: segments });
+    }
     const renderText = source => {
         if (Array.isArray(agentConfigForRegex?.stripRegexes) && messageInHistory) {
             source = applyFrontendRegexRules(source, agentConfigForRegex.stripRegexes, role, depthForUpdate);
         }
         if (role === 'assistant') {
             if (!messageItem.id) messageItem.id = generateUniqueId();
-            source = processAssistantScopedHtmlContent(source, messageItem.id, messageItem);
+            source = processAssistantScopedHtmlContent(source, messageItem.id, messageItem, { observeProjectForge: !Array.isArray(segments) });
         }
         return renderMarkdownToHtml(source, { message: messageInHistory, settings: globalSettings, messageRole: role, depth: depthForUpdate });
     };
-    const segments = role === 'assistant' && reconcileEditedAssistantSegments(messageInHistory?.assistantSegments, newContent);
     const rawHtml = Array.isArray(segments)
         ? renderHostedAssistantSegments(segments, renderText, contentDiv.ownerDocument)
         : renderText(textToRender);

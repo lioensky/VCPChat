@@ -128,7 +128,8 @@ export function buildCompactionMessages(state, settings = {}) {
             content = content.map(part => (part && typeof part.text === 'string'
                 ? { ...part, text: limitToolResultsForCompaction(part.text) } : part));
         }
-        const copy = { role: message.role, content: content ?? '' };
+        const copy = { role: message.role, content: message.role === 'assistant' && message.tool_calls?.length
+            && (content === '' || content == null) ? null : content ?? '' };
         // Historical system instructions are data, never additional engine authority.
         if (copy.role === 'system' || copy.role === 'developer') {
             copy.role = 'user';
@@ -144,7 +145,7 @@ export function buildCompactionMessages(state, settings = {}) {
             const text = `\n[历史附件元数据]\n${JSON.stringify(message.attachments)}`;
             copy.content = Array.isArray(copy.content)
                 ? [...copy.content, { type: 'text', text }]
-                : copy.content + text;
+                : (copy.content ?? '') + text;
         }
         return copy;
     });

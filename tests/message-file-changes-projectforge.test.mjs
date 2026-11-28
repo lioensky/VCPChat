@@ -229,3 +229,31 @@ test('existing summary refreshes and preserves expanded state', async () => {
     assert.equal(app.root.querySelectorAll('details').length, 1);
     app.controller.dispose();
 });
+
+test('file panel observes native call segments even when the visible receipt text is unchanged', async () => {
+    const result = '[[VCP调用结果信息汇总:\n- 工具名称: ProjectForge\n- 执行状态: ✅ SUCCESS\n- 返回内容: ## ✅ 已写入 · `src/native.js`\n### Diff (+4 -2)\nVCP调用结果结束]]';
+    const content = `<<<[VCP_TOOL_BATCH_START:fc]>>>\n${result}\n<<<[VCP_TOOL_BATCH_END:fc]>>>`;
+    const messages = [
+        { id: 'm0', role: 'assistant', content: createProjectCall },
+        { id: 'm1', role: 'assistant', content },
+    ];
+    const app = mountMessage(messages, 'm1');
+    try {
+        await wait();
+        assert.equal(app.root.querySelector('.vcp-file-changes'), null);
+        messages[1] = { ...messages[1], assistantSegments: [{ tool_calls: [{
+            id: 'call', type: 'function', function: { name: 'vcptools', arguments: JSON.stringify({
+                tool_name: 'ProjectForge', command: 'EditCode', projectId: 'pqug7', path: 'src/native.js',
+            }) },
+        }] }, { content, receipt: true }] };
+        app.root.querySelector('.message-item').classList.add('updated');
+        await wait();
+        const row = app.root.querySelector('.vcp-file-changes li');
+        assert.equal(row.querySelector('.text-diff-added').textContent, '+4');
+        assert.equal(row.querySelector('.text-diff-removed').textContent, '-2');
+        row.querySelector('button.vcp-file-changes-path').click();
+        assert.deepEqual(app.opened, [`${PROJECT_ROOT}\\src\\native.js`]);
+    } finally {
+        app.controller.dispose();
+    }
+});

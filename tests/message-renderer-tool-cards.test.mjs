@@ -1156,7 +1156,7 @@ test('hosted FC cards appear before receipts and keep the same order after reope
         const { streamProjection, renderer, messageItem, historyRef } = fixture;
         const id = messageItem.dataset.messageId;
         const context = { agentId: 'tool-card-agent', topicId: 'tool-card-topic' };
-        const call = id => ({ id, type: 'function', function: { name: 'vcptools', arguments: '{"tool_name":"Demo"}' } });
+        const call = id => ({ id, type: 'function', function: { name: 'vcptools', arguments: JSON.stringify({ tool_name: id === 'a' ? 'ProjectForge' : 'Demo' }) } });
         const first = [call('a'), call('b')], second = [call('c')];
         const receipt = stamp => '\n<<<[ROLE_DIVIDE_USER]>>>\n' +
             `<<<[VCP_TOOL_BATCH_START:${stamp}]>>>\n` +
@@ -1177,6 +1177,7 @@ test('hosted FC cards appear before receipts and keep the same order after reope
         append({ vcpHostedToolCalls: first });
         await waitFor(() => order(messageItem).length === 3);
         assert.deepEqual(order(messageItem), ['A', 'a', 'b']);
+        assert.equal(messageItem.parentElement.dataset.vcpProjectforgeTopic, 'true', 'FC activates the topic before its receipt');
         const existing = messageItem.querySelector('[data-vcp-tool-call-id="a"]');
         append(one + '## B\n\n');
         await waitFor(() => !!messageItem.querySelector('.vcp-tool-result-bubble'));
@@ -1204,6 +1205,7 @@ test('hosted FC cards appear before receipts and keep the same order after reope
         });
         assert.ok(terminal);
         assert.deepEqual(order(messageItem), live);
+        assert.equal(messageItem.parentElement.dataset.vcpProjectforgeTopic, 'true');
         const reopenedModel = JSON.parse(JSON.stringify(historyRef.get().find(message => message.id === id)));
         messageItem.remove();
         const reopened = await renderer.renderMessage(reopenedModel, true, true);
@@ -1214,6 +1216,7 @@ test('hosted FC cards appear before receipts and keep the same order after reope
         assert.deepEqual(order(reopened), live, 'canceling the editor restores structured cards in place');
         renderer.updateMessageContent(id, original.replace('## B', '## edited B'));
         assert.deepEqual(order(reopened), ['A', 'a', 'b', 'edited B', 'c', 'C']);
+        assert.equal(reopened.parentElement.dataset.vcpProjectforgeTopic, 'true');
         assert.equal(reopened.querySelectorAll('[data-vcp-tool-call-id]').length, 3);
         fixture.dom.window.dispatchEvent(new fixture.dom.window.CustomEvent('vcp-appearance-changed', {
             detail: { profile: { toolPresentation: 'process', toolExpansion: 'none' } },

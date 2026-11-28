@@ -47,6 +47,12 @@ function estimateMessageTokens(message) {
         }
     } else if (content != null) text = JSON.stringify(content);
     if (message?.contextCompaction?.checkpoint) text += message.contextCompaction.checkpoint;
+    const estimateCalls = calls => Array.isArray(calls) && calls.length
+        ? estimateTextTokens(JSON.stringify(calls)) : 0;
+    let callTokens = estimateCalls(message?.tool_calls);
+    if (!Array.isArray(message?.tool_calls) && Array.isArray(message?.assistantSegments)) {
+        for (const segment of message.assistantSegments) callTokens += estimateCalls(segment?.tool_calls);
+    }
     for (const attachment of Array.isArray(message?.attachments) ? message.attachments : []) {
         const data = attachment?._fileManagerData || attachment;
         text += `${attachment?.name || ''}${data?.extractedText || attachment?.extractedText || ''}`;
@@ -54,7 +60,7 @@ function estimateMessageTokens(message) {
         if (Array.isArray(frames) && frames.length) images += frames.length;
         else if (IMAGE_ATTACHMENT.test(String(attachment?.type || data?.type || ''))) images += 1;
     }
-    return estimateTextTokens(text) + images * IMAGE_TOKEN_ESTIMATE;
+    return estimateTextTokens(text) + callTokens + images * IMAGE_TOKEN_ESTIMATE;
 }
 
 function latestUsageAnchor(messages) {

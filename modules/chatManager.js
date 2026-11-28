@@ -84,7 +84,7 @@ export const chatManager = (() => {
         return true;
     }
 
-    async function prepareStreamCompressionReady({ messageId, context, text, isActive = () => true }) {
+    async function prepareStreamCompressionReady({ messageId, context, text, tool_calls, isActive = () => true }) {
         const isStreamActive = () => !disposed && isActive()
             && streamProjection?.isMessageActive?.(messageId) !== false;
         if (!isStreamActive() || !context?.admissionToken
@@ -104,7 +104,7 @@ export const chatManager = (() => {
             const limit = Number(config?.contextTokenLimit);
             if (Array.isArray(history) && Number.isFinite(limit) && limit > 0) {
                 const effective = effectiveContextHistory(history.filter(message => message.id !== messageId));
-                needed = contextExceedsCompactableBudget([...effective, { role: 'assistant', content: text }], config.systemPrompt || '', limit);
+                needed = contextExceedsCompactableBudget([...effective, { role: 'assistant', content: text, tool_calls }], config.systemPrompt || '', limit);
             }
         }
         if (isStreamActive() && !streamCompactionRequests.has(messageId)) {
@@ -112,7 +112,7 @@ export const chatManager = (() => {
         }
     }
 
-    async function checkStreamContextBudget({ messageId, context, text, cancelStream, isActive = () => true }) {
+    async function checkStreamContextBudget({ messageId, context, text, tool_calls, cancelStream, isActive = () => true }) {
         const isStreamActive = () => !disposed && isActive()
             && streamProjection?.isMessageActive?.(messageId) !== false;
         if (!isStreamActive() || context?.isGroupMessage || context?.groupId
@@ -153,7 +153,7 @@ export const chatManager = (() => {
                     const effective = effectiveContextHistory(history.filter(message => message.id !== messageId));
                     const limit = Number(config?.contextTokenLimit);
                     needsCompression = Number.isFinite(limit) && limit > 0
-                        && contextExceedsCompactableBudget([...effective, { role: 'assistant', content: text }], config.systemPrompt || '', limit);
+                        && contextExceedsCompactableBudget([...effective, { role: 'assistant', content: text, tool_calls }], config.systemPrompt || '', limit);
                 }
             }
             if (!isStreamActive() || boundaryCheck.cancelled || streamCompactionRequests.has(messageId)

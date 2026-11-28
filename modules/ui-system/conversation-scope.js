@@ -10,8 +10,10 @@
 'use strict';
 
 import { projectRootMentions, parseToolFields } from './message-file-changes.js';
+import { replaceToolRequestBlocks } from '../renderer/toolRequestScanner.js';
+import { hostedToolName, readHostedToolFields } from '../chat/hostedToolFields.js';
 
-const TOOL_REQUEST = /<<<\[TOOL_REQUEST\]>>>([\s\S]*?)<<<\[END_TOOL_REQUEST\]>>>/g;
+
 // ProjectForge 每次施工（含 Rollback）在结果里写「批次 `bN`」；时间线 / 历史列表只写 `bN`，不算这个话题的施工
 const BATCH_MENTION = /批次 `b(\d+)`/g;
 const REVERT_BATCHES_KEY = 'vcp-projectforge-topic-batches';
@@ -48,26 +50,40 @@ export function collectConversationScope(history) {
     const batchIds = new Set();
     const mention = (id) => { projects.delete(id); projects.set(id, true); };
 
-    for (const message of Array.isArray(history) ? history : []) {
-        const text = textOf(message);
-        if (!text) continue;
-        // 同一条消息里请求和结果交错出现，按文本位置依次记，最后出现的才算最近
-        const seen = projectRootMentions(text).map(({ id, index }) => ({ id, index }));
-        TOOL_REQUEST.lastIndex = 0;
-        for (const block of text.matchAll(TOOL_REQUEST)) {
-            const fields = parseToolFields(block[1]);
-            const tool = fieldOf(fields, 'tool_name').replace(/["'「」]/gu, '').trim().toLowerCase();
-            if (tool === 'projectforge') {
-                const id = fieldOf(fields, 'projectId', 'project', 'id');
-                if (id) seen.push({ id, index: block.index });
-            } else if (tool === 'powershellexecutor') {
-                for (const [key, value] of Object.entries(fields)) {
-                    if (/^command\d*$/i.test(key) && value) commands.add(normalizeCommand(value));
-                }
+    function observeFields(fields, tool, rememberProject) {
+        if (tool === 'projectforge') {
+            const id = fieldOf(fields, 'projectId', 'project', 'id');
+            if (id) rememberProject(id);
+        } else if (tool === 'powershellexecutor') {
+            for (const [key, value] of Object.entries(fields)) {
+                if (/^(?:command|powershell)\d*$/i.test(key) && value) commands.add(normalizeCommand(value));
             }
         }
+    }
+    function observeText(text) {
+        if (!text) return;
+        const seen = projectRootMentions(text);
+        replaceToolRequestBlocks(text, (block, body, index) => {
+            const fields = parseToolFields(body);
+            const tool = fieldOf(fields, 'tool_name').replace(/["'「」]/gu, '').trim().toLowerCase();
+            observeFields(fields, tool, id => seen.push({ id, index }));
+            return block;
+        });
         for (const { id } of seen.sort((a, b) => a.index - b.index)) mention(id);
         for (const match of text.matchAll(BATCH_MENTION)) batchIds.add(Number(match[1]));
+    }
+    for (const message of Array.isArray(history) ? history : []) {
+        if (message?.role !== 'assistant' || !Array.isArray(message.assistantSegments)) {
+            observeText(textOf(message));
+            continue;
+        }
+        for (const segment of message.assistantSegments) {
+            for (const call of Array.isArray(segment?.tool_calls) ? segment.tool_calls : []) {
+                const fields = readHostedToolFields(call);
+                if (fields) observeFields(fields, hostedToolName(fields), mention);
+            }
+            observeText(segment?.content);
+        }
     }
     return { projectIds: [...projects.keys()].reverse(), commands, batchIds };
 }

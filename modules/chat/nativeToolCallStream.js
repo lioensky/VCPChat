@@ -41,6 +41,8 @@ export function createNativeToolCallStream() {
     }
 
     return {
+        hasPending: () => pending.size > 0 || invalid,
+        snapshotPending: () => [...pending.values()].map(call => ({ ...call, function: { ...call.function } })),
         push(chunk) {
             const choice = chunk?.choices?.find?.(choice => (choice?.index ?? 0) === 0);
             const text = choice && choice !== chunk.choices[0]

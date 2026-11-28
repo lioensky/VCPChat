@@ -1,5 +1,6 @@
 import { createNativeToolCallStream } from '../chat/nativeToolCallStream.js';
 import { findToolReturnBoundary } from './toolReturnBoundary.js';
+import { splitLeadingReceipt } from '../chat/hostedToolHistory.js';
 
 const terminalTypes = new Set(['completed', 'failed', 'cancelled', 'discarded']);
 
@@ -33,6 +34,15 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
     const projection = capabilities.resolveProjection?.(messageId) || null;
     let accumulatedText = '';
     const nativeCalls = createNativeToolCallStream();
+    let tool_calls = [];
+    let pendingHostedOffset = null;
+    let lastHostedReceiptEnd = 0;
+
+    function currentToolBoundary() {
+        if (pendingHostedOffset !== null || nativeCalls.hasPending()) return 0;
+        const boundary = findToolReturnBoundary(accumulatedText);
+        return boundary >= lastHostedReceiptEnd ? boundary : 0;
+    }
     let checkedBoundary = 0;
     let checkingBoundary = false;
     let active = true;
@@ -63,7 +73,9 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
         Promise.resolve().then(() => {
             if (!active) return;
             return capabilities.onStreamContextGrowth({
-                messageId, context, text: accumulatedText, isActive: () => active,
+                messageId, context, text: accumulatedText,
+                tool_calls: nativeCalls.hasPending() ? [...tool_calls, ...nativeCalls.snapshotPending()] : tool_calls,
+                isActive: () => active,
             });
         }).catch(error => capabilities.reportError?.('[ContextCompaction] Ready check failed', error))
             .finally(() => {
@@ -74,15 +86,15 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
 
     function checkToolReturn() {
         if (!active || checkingBoundary || context.isGroupMessage || context.groupId) return;
-        const boundary = findToolReturnBoundary(accumulatedText);
+        const boundary = currentToolBoundary();
         if (!boundary || boundary <= checkedBoundary) return;
         checkedBoundary = boundary;
         checkingBoundary = true;
-        const isCurrentBoundary = () => active && findToolReturnBoundary(accumulatedText) === boundary;
+        const isCurrentBoundary = () => active && currentToolBoundary() === boundary;
         Promise.resolve().then(() => {
             if (!isCurrentBoundary()) return;
             return capabilities.onToolReturnBoundary?.({
-                messageId, context, text: accumulatedText,
+                messageId, context, text: accumulatedText, tool_calls,
                 isActive: isCurrentBoundary,
             });
         }).catch(error => capabilities.reportError?.('[ContextCompaction] Boundary check failed', error))
@@ -95,7 +107,14 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
 
     return Object.freeze({
         surfaceGeneration: capabilities.getSurfaceGeneration?.(),
-        normalizeChunks: nativeCalls.push,
+        normalizeChunks(chunk) {
+            const normalized = nativeCalls.push(chunk);
+            if (nativeCalls.hasPending()) {
+                demandVersion += 1;
+                checkDemand();
+            }
+            return normalized;
+        },
         flushChunks: nativeCalls.flush,
         async prepare(event) {
             context = { ...context, ...(event.context || {}) };
@@ -112,11 +131,23 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
                 return;
             }
             if (event.type === 'hosted_tool_calls') {
+                tool_calls = [...tool_calls, ...event.tool_calls];
+                pendingHostedOffset = accumulatedText.length;
                 (projection?.append || capabilities.append)(messageId, { vcpHostedToolCalls: event.tool_calls }, context, operationId);
+                demandVersion += 1;
+                checkDemand();
             }
             if (event.type === 'chunk') {
                 (projection?.append || capabilities.append)(messageId, event.text, context, operationId);
                 accumulatedText += event.text;
+                if (pendingHostedOffset !== null) {
+                    const sealed = splitLeadingReceipt(accumulatedText.slice(pendingHostedOffset));
+                    if (sealed) {
+                        lastHostedReceiptEnd = pendingHostedOffset + sealed.receipt.length
+                            + sealed.raw.indexOf(sealed.receipt);
+                        pendingHostedOffset = null;
+                    }
+                }
                 demandVersion += 1;
                 checkDemand();
                 checkToolReturn();

@@ -1,4 +1,5 @@
 import { replaceToolRequestBlocks, findUnclosedToolRequest, readToolRequestField } from './toolRequestScanner.js';
+import { hostedToolName, readHostedToolFields } from '../chat/hostedToolFields.js';
 
 const ATTRIBUTE = 'data-vcp-projectforge-topic';
 
@@ -21,6 +22,14 @@ export function containsProjectForgeRequest(text) {
     return found;
 }
 
+function isProjectForgeMessage(message) {
+    if (message.role !== 'assistant') return false;
+    const segments = message.assistantSegments;
+    if (Array.isArray(segments) && segments.some(segment => Array.isArray(segment?.tool_calls) && segment.tool_calls.some(
+        call => hostedToolName(readHostedToolFields(call)) === 'projectforge'
+    ))) return true;
+    return containsProjectForgeRequest(typeof message.content === 'string' ? message.content : message.content?.text);
+}
 /** Render-only state, owned by each surface root; never changes stored/AI history. */
 export function createProjectForgeTopicSurface() {
     const states = new WeakMap();
@@ -39,8 +48,7 @@ export function createProjectForgeTopicSurface() {
     function observe(root, message) {
         if (!root || !message?.id) return;
         const entries = state(root);
-        const text = typeof message.content === 'string' ? message.content : message.content?.text;
-        entries.set(message.id, message.role === 'assistant' && containsProjectForgeRequest(text));
+        entries.set(message.id, isProjectForgeMessage(message));
         publish(root, entries);
     }
     function replaceHistory(root, history = []) {
@@ -48,8 +56,7 @@ export function createProjectForgeTopicSurface() {
         states.set(root, new Map());
         roots.add(root);
         for (const message of history) {
-            const text = typeof message.content === 'string' ? message.content : message.content?.text;
-            states.get(root).set(message.id, message.role === 'assistant' && containsProjectForgeRequest(text));
+            if (message?.id) states.get(root).set(message.id, isProjectForgeMessage(message));
         }
         publish(root, states.get(root));
     }
