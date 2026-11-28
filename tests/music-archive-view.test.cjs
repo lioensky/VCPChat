@@ -176,10 +176,44 @@ test('LIST 按钮开关目录并记住；阵列里换选中，目录高亮跟着
     f.close();
 });
 
+test('歌单默认收起，长歌单不会挡住后面的歌单；检索不会改变展开状态', () => {
+    const f = fixture({ n: 226, playlists: [
+        { id: 'long', name: '长歌单', tracks: Array.from({ length: 211 }, (_, i) => '/m/' + i) },
+        { id: 'short', name: '短歌单', tracks: Array.from({ length: 15 }, (_, i) => '/m/' + (i + 211)) }
+    ] });
+    f.view.setListOpen(true);
+    const list = f.view.list;
+    list.setKind('playlist');
+    const heads = () => [...list.el.querySelectorAll('[data-pl-toggle]')];
+    const titles = () => [...list.el.querySelectorAll('.archive-list-row b')].map(n => n.textContent);
+    assert.deepEqual(heads().map(n => n.textContent), ['长歌单211 首', '短歌单15 首']);
+    assert.deepEqual(heads().map(n => n.getAttribute('aria-expanded')), ['false', 'false']);
+    assert.deepEqual(titles(), []);
+    assert.equal(list.count, 226);
+    heads()[1].closest('.archive-list-group').querySelector('[data-gplay]').click();
+    assert.deepEqual(f.calls, [['load', 211, 15]]);
+    assert.equal(heads()[1].getAttribute('aria-expanded'), 'false', '直接播放不展开歌单');
+
+    heads()[1].focus();
+    heads()[1].click();
+    assert.equal(f.w.document.activeElement, heads()[1], '重建目录后还可从同一个按钮收起');
+    assert.equal(heads()[1].getAttribute('aria-expanded'), 'true');
+    assert.equal(titles()[0], 'Song 211');
+
+    list.input.value = 'Song 100';
+    listKey(f, list.input, 'Shift');
+    assert.deepEqual(titles(), ['Song 100']);
+    listKey(f, list.input, 'Escape');
+    assert.deepEqual(heads().map(n => n.getAttribute('aria-expanded')), ['false', 'true']);
+    heads()[1].click();
+    assert.deepEqual(titles(), []);
+});
+
 test('目录单击只选中，双击播放；歌单分类里的歌在阵列里落到那一列', () => {
     const f = fixture();
     f.view.setListOpen(true);
     f.view.list.setKind('playlist');
+    f.view.list.el.querySelector('[data-pl-toggle]').click();
     const rows = [...f.view.list.el.querySelectorAll('.archive-list-row')];
     assert.equal(rows.length, 3);
     rows[1].dispatchEvent(new f.w.MouseEvent('click', { bubbles: true }));
@@ -784,6 +818,7 @@ test('阵列上 Shift+F10 打开选中卡的右键菜单；歌单分类里的行
     // 歌单分类里的行
     f.view.setListOpen(true);
     f.view.list.setKind('playlist');
+    f.view.list.el.querySelector('[data-pl-toggle]').click();
     const row = f.view.list.el.querySelector('.archive-list-row');
     row.dispatchEvent(new f.w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     assert.deepEqual(JSON.parse(JSON.stringify(f.app.contextMenuScopeHint)), { type: 'playlist', id: 'p', name: '夜间散步' });
@@ -1155,6 +1190,7 @@ test('把歌拖到歌单上：拖起一行时目录下方出现歌单架，松�
     assert.equal(shelf.hidden, true);
     // 歌单分类里，歌单标题本身也能接
     el.querySelector('[data-kind="playlist"]').click();
+    el.querySelector('[data-pl-toggle]').click();
     const head = [...el.querySelectorAll('.archive-list-group')].find((n) => n.textContent.includes('夜间散步'));
     ev('dragstart', el.querySelector('.archive-list-row'));
     assert.equal(ev('dragover', head).defaultPrevented, true);
@@ -1251,6 +1287,7 @@ test('批量移除：歌单里只从这个歌单移除；曲库里要再点一�
     const rightClick = (title) => rowOf(title).dispatchEvent(new f.w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     // 歌单分类里
     el.querySelector('[data-kind="playlist"]').click();
+    el.querySelector('[data-pl-toggle]').click();
     click('Song 5'); click('Song 7', { ctrlKey: true });
     rightClick('Song 7');
     assert.match(menu().querySelector('[data-batch="remove"]').textContent, /从歌单「夜间散步」移除/);

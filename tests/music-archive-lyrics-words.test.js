@@ -18,7 +18,7 @@ function setup({ playing = true } = {}) {
         playlist: [{ path: '/a.flac', title: 'A' }], currentTrackIndex: 0, isPlaying: playing, isTrackLoading: false,
         lastKnownCurrentTime: 0, lastStateUpdateTime: 0,
         currentLyrics: [
-            { time: 1, text: 'hello world', words: [{ text: 'hello ', startTime: 1, endTime: 2 }, { text: 'world', startTime: 2, endTime: 3 }] },
+            { time: 1, text: 'hello world', words: [{ text: 'hello', startTime: 1, endTime: 2 }, { text: 'world', startTime: 2, endTime: 3 }] },
             { time: 4, text: 'plain line' }
         ],
         seekTo: (t) => calls.push('seek:' + t), playTrack: () => calls.push('play')
@@ -29,10 +29,13 @@ function setup({ playing = true } = {}) {
     return { window, app, ly, at, calls, timers };
 }
 
-test('the sung line fills word by word', () => {
-    const { ly, at } = setup();
+test('the sung line restores spaces from the full line and still fills word by word', () => {
+    const { app, ly, at } = setup();
     at(1.5);
     const spans = [...ly.el.querySelectorAll('p.on b.ww .w')];
+    assert.deepEqual(spans.map((n) => n.textContent), ['hello ', 'world']);
+    assert.equal(ly.el.querySelector('p.on b').textContent, 'hello world');
+    assert.deepEqual(app.currentLyrics[0].words.map((w) => w.text), ['hello', 'world'], 'source lyrics stay unchanged');
     assert.deepEqual(spans.map((n) => n.className), ['w singing', 'w']);
     assert.match(spans[0].style.getPropertyValue('--d'), /^0\.50s$/);
     at(2.2);

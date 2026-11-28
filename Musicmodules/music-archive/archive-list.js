@@ -410,7 +410,8 @@
                 { label: '还没听过', key: 'recent:new', items: app.neverPlayed ? idxOf(app.neverPlayed()) : [] }
             ];
         };
-        const rebuild = ({ steady = false, skipRender = false, quiet = false } = {}) => {
+        const expandedPlaylists = new Set();
+        const rebuild = ({ steady = false, skipRender = false, quiet = false, keepTop = false } = {}) => {
             const index = opts.getIndex();
             if (!index) return;
             const vpVisible = el.isConnected && !el.hidden;
@@ -439,7 +440,7 @@
             }
             const out = Index.listRows({
                 tracks: tracks(), playlists: app.customPlaylists, recent: opts.getRecent(), sections: state.kind === 'recent' ? statsSections() : [], index,
-                kind: state.kind, query: state.query, columnOfGroup: opts.columnOfGroup, spec: opts.getSpec?.() || null
+                kind: state.kind, query: state.query, columnOfGroup: opts.columnOfGroup, spec: opts.getSpec?.() || null, expandedPlaylists
             });
             if (!skipRender && out.rows.length > 0) readViewportOnce();
             state.rows = out.rows;
@@ -465,7 +466,10 @@
                     else if (typeof bucket === 'number') state.trackRows.set(row.i, [bucket, k]);
                     else bucket.push(k);
                 }
-                if (row.type === 'head') state.heads.push(k);
+                if (row.type === 'head') {
+                    state.heads.push(k);
+                    nth += row.collapsedItems?.length || 0;
+                }
                 y += row.type === 'head' ? (isLetter(row) ? LETTER_H : LABEL_H) : ROW_H;
             }
             state.offsets[out.rows.length] = y;
@@ -524,7 +528,7 @@
             if (steady) {
                 const k = anchor ? findRow(anchor.i, anchor.ctx) : -1;
                 if (k >= 0) vpTop = Math.min(maxScroll, Math.max(0, state.offsets[k] - anchor.dy));
-            } else if (state.selectedRow >= 0) {
+            } else if (!keepTop && state.selectedRow >= 0) {
                 const sy = state.offsets[state.selectedRow];
                 if (sy < vpTop || sy + ROW_H > vpTop + vpH - EDGE_FADE) vpTop = Math.min(maxScroll, Math.max(0, sy - vpH / 2 + ROW_H / 2));
             }
@@ -666,7 +670,11 @@
             const len = groupLength(k);
             // 组长导轨：长度按首数取对数，三首和三千首的组都看得出差别
             const rail = row.n > 0 ? Math.log1p(row.n) / Math.log1p(Math.max(row.n, tracks().length || 1)) : 0;
-            return `<span>${esc(row.label)}</span><i title="${row.n} 首${len ? ' · ' + len : ''}">${row.n} 首${len ? `<small> · ${len}</small>` : ''}</i><b class="rail" aria-hidden="true" style="--rail:${rail.toFixed(3)}"></b>${gp}`
+            const title = `<span>${esc(row.label)}</span><i title="${row.n} 首${len ? ' · ' + len : ''}">${row.n} 首${len ? `<small> · ${len}</small>` : ''}</i>`;
+            const titleControl = pl && row.n > 0 && !state.query.trim()
+                ? `<button type="button" class="playlist-toggle" data-pl-toggle aria-expanded="${!row.collapsedItems}"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4"/></svg>${title}</button>`
+                : title;
+            return `${titleControl}<b class="rail" aria-hidden="true" style="--rail:${rail.toFixed(3)}"></b>${gp}`
                 + (pl ? '<span class="acts"><button type="button" data-pl="rename" title="重命名歌单" aria-label="重命名歌单"><svg class="archive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z M13.5 6.5l4 4"/></svg></button><button type="button" data-pl="delete" title="删除歌单" aria-label="删除歌单"><svg class="archive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span>' : '');
         };
 
@@ -732,7 +740,11 @@
                 let h = -1;
                 for (let j = 0; j < state.rows.length; j++) {
                     const row = state.rows[j];
-                    if (row.type === 'head') { if (!isLetter(row)) h = j; continue; }
+                    if (row.type === 'head') {
+                        if (!isLetter(row)) h = j;
+                        if (row.collapsedItems?.includes(state.playing)) heads.add(j);
+                        continue;
+                    }
                     if (row.i === state.playing && h >= 0) heads.add(h);
                 }
             }
@@ -1147,8 +1159,10 @@
             let h = -1;
             for (const hk of state.heads) { if (hk <= k) h = hk; else break; }
             const head = state.rows[h];
-            const items = [];
-            for (let j = h + 1; j < state.rows.length && state.rows[j].type === 'track'; j++) items.push(state.rows[j].i);
+            const items = head?.collapsedItems?.slice() || [];
+            if (!head?.collapsedItems) {
+                for (let j = h + 1; j < state.rows.length && state.rows[j].type === 'track'; j++) items.push(state.rows[j].i);
+            }
             if (!items.length) return null;
             const kindName = (KINDS.find(([kk]) => kk === state.kind) || [])[1] || '';
             const label = head ? head.label : kindName;
@@ -1235,6 +1249,10 @@
         };
 
         const onKey = (e) => {
+            if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('button')) {
+                e.stopPropagation(); // 让原生按钮处理激活，不触发目录的选中曲目快捷键
+                return;
+            }
             const inInput = e.target === r.input;
             if (inInput) flushQuery();
             const before = state.selectedRow;
@@ -1332,15 +1350,32 @@
         }, { passive: true });
         r.viewport.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
         r.viewport.addEventListener('click', (e) => {
+            const toggle = e.target.closest('[data-pl-toggle]');
+            if (toggle) {
+                const k = Number(toggle.closest('.archive-list-group')?.dataset.k);
+                const row = state.rows[k];
+                if (!row || !playlistOfHead(row) || state.query.trim()) return;
+                e.stopPropagation();
+                const restoreFocus = document.activeElement === toggle;
+                if (row.collapsedItems) expandedPlaylists.add(row.key);
+                else expandedPlaylists.delete(row.key);
+                rebuild({ keepTop: true });
+                if (restoreFocus) {
+                    const next = state.rendered.get(k)?.querySelector('[data-pl-toggle]');
+                    (next || r.viewport).focus({ preventScroll: true });
+                }
+                return;
+            }
             const gplay = e.target.closest('[data-gplay]');
             if (gplay) {
                 const h = Number(gplay.closest('.archive-list-group')?.dataset.k);
-                const first = state.rows[h + 1];
-                if (!first || first.type !== 'track') return;
+                const head = state.rows[h];
+                const first = head?.collapsedItems ? { i: head.collapsedItems[0], ctx: head.key } : state.rows[h + 1];
+                if (!groupPlayable(head) || head.n === 0 || !first || (!head.collapsedItems && first.type !== 'track')) return;
                 e.stopPropagation();
                 clearMulti();
-                pickRow(h + 1);
-                play(first.i, first.ctx, { stage: false, group: groupOf(h + 1) });
+                if (!head.collapsedItems) pickRow(h + 1);
+                play(first.i, first.ctx, { stage: false, group: groupOf(h) });
                 return;
             }
             const node = e.target.closest('.archive-list-row');
@@ -1377,6 +1412,13 @@
             const headK = headNode ? Number(headNode.dataset.k) : -1;
             if (headNode && groupPlayable(state.rows[headK])) {
                 e.preventDefault();
+                const head = state.rows[headK];
+                if (head.n === 0) return;
+                if (head.collapsedItems) {
+                    // 批量菜单沿用曲目选区；先展开，让被选中的曲目可见。
+                    expandedPlaylists.add(head.key);
+                    rebuild({ keepTop: true });
+                }
                 multi.clear();
                 let first = -1;
                 for (let j = headK + 1; j < state.rows.length && state.rows[j].type === 'track'; j++) { multi.add(keyOf(state.rows[j])); if (first < 0) first = j; }

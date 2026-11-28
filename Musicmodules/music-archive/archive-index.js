@@ -950,7 +950,7 @@
      * kind: all | artist | album | playlist | recent（recent 后面再接 sections：[{ label, key, items }]）。有检索词时 all 按得分排成一组。
      * columnOfGroup(g)：首字母分组对应的列 id（阵列按首字母拆列时用），没有就用 'all'。
      */
-    const listRows = ({ tracks, playlists = [], recent = [], sections = [], index, kind = 'all', query = '', columnOfGroup = null, spec = null }) => {
+    const listRows = ({ tracks, playlists = [], recent = [], sections = [], index, kind = 'all', query = '', columnOfGroup = null, spec = null, expandedPlaylists = null }) => {
         const list = Array.isArray(tracks) ? tracks : [];
         const q = String(query || '').trim();
         const rows = [];
@@ -1000,7 +1000,13 @@
                 if (!hits.length && (q || items.length)) continue;
                 const id = 'playlist:' + (pl.id ?? order);
                 head(String(pl.name || '未命名歌单'), id, hits.length);
-                for (let j = 0; j < hits.length; j += 1) push(hits[j], id);
+                if (!q && expandedPlaylists && !expandedPlaylists.has(id)) {
+                    // 收起时不生成曲目行，但保留整组播放需要的顺序和总数。
+                    rows[rows.length - 1].collapsedItems = hits;
+                    count += hits.length;
+                } else {
+                    for (let j = 0; j < hits.length; j += 1) push(hits[j], id);
+                }
             }
             return { rows, count };
         }

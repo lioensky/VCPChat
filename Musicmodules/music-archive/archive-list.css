@@ -177,6 +177,11 @@ body.music-reduce-motion .archive-list-group.live-on::before { animation: none; 
 .archive-list-group:hover .acts, .archive-list-group:focus-within .acts { opacity: 1; }
 .archive-list-group button { font-size: 12px; color: var(--ar-muted); letter-spacing: .6px; }
 .archive-list-group button:hover, .archive-list-group button:focus-visible { color: var(--ar-ink); }
+.archive-list-group .playlist-toggle { display: inline-flex; align-items: center; gap: 7px; min-width: 0; padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.archive-list-group .playlist-toggle:hover { background: color-mix(in srgb, var(--ar-ink) 8%, transparent); }
+.archive-list-group .playlist-toggle:focus-visible { outline: 1px solid var(--ar-accent, currentColor); outline-offset: 2px; }
+.archive-list-group .playlist-toggle svg { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.archive-list-group .playlist-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
 .archive-list-group button[data-pl="delete-yes"] { color: var(--ar-accent-text, var(--ar-accent)); font-weight: 600; }
 .archive-list-group.drop-over span:first-child { color: var(--ar-accent-text, var(--ar-accent)); }
 .archive-list-group.drop-over::after { content: ""; position: absolute; left: 0; right: 0; bottom: 2px; height: 1px; background: var(--ar-accent); }

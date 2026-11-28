@@ -40,9 +40,17 @@
             joined += w.text;
         }
         const lineText = textOf(line);
-        const trimmedJoined = joined.trim();
-        if (trimmedJoined === lineText) return words;
-        return trimmedJoined === lineText.replace(WS_RE, ' ') || joined.replace(WS_RE, '') === lineText.replace(WS_RE, '') ? words : null;
+        if (joined.trim() === lineText) return words;
+        const sourceChars = lineText.replace(WS_RE, '');
+        if (!sourceChars || joined.replace(WS_RE, '') !== sourceChars) return null;
+        // 词元可能缺少词间空格。只在非空白字符完全对应时借用整行的词界，
+        // 把空白附到前一字符上，不动原始歌词，也不改变词元的数量和时间。
+        const chars = lineText.match(/\S\s*/gu);
+        let cursor = 0;
+        return words.map((word) => {
+            const text = word.text.replace(WS_RE, '').replace(/\S/gu, () => chars[cursor++]);
+            return text === word.text ? word : { ...word, text };
+        });
     };
 
     /* 第几行在唱：最后一个 time <= t 的行；都还没到就是 -1 */
