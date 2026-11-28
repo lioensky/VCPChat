@@ -153,12 +153,22 @@ vec3 gear(vec2 q, float R, float teeth, float spokes, float ang, float aa) {
     float sa = fract(a * spokes / (2.0 * PI)) - 0.5;
     float spokeW = (R * 0.07) / max(r, 0.001) * spokes / (2.0 * PI);
     float spoke = 1.0 - smoothstep(spokeW - aa / max(r, 0.01), spokeW + aa / max(r, 0.01), abs(sa));
+    float armEdge = abs(abs(sa) - spokeW) * r * 2.0 * PI / spokes;
+    if (teeth == 72.0 || teeth == 37.0) {
+        // 根部是一根厚梁，过半径中点后分叉，在轮缘下形成柳叶形透孔。
+        float x = clamp((r - hub) / (rim - hub), 0.0, 1.0);
+        float branch = R * 0.145 * smoothstep(0.15, 0.92, x);
+        float arc = sa * r * 2.0 * PI / spokes + R * 0.055 * sin(PI * x);
+        float sd = abs(abs(arc) - branch) - R * mix(0.064, 0.029, smoothstep(0.2, 0.85, x));
+        spoke = 1.0 - smoothstep(-aa, aa, sd);
+        armEdge = abs(sd);
+    }
     float window = smoothstep(hub, hub + aa, r) * (1.0 - smoothstep(rim - aa, rim, r));
     cover *= 1.0 - window * (1.0 - spoke);
     // 斜面：贴近边缘的地方亮或暗
     float edge = min(min(-d, abs(r - rim)), abs(r - hub));
     // 辐条两侧到边的弧长（只在轮缘和轴心之间）
-    if (window > 0.0) edge = min(edge, abs(abs(sa) - spokeW) * r * 2.0 * PI / spokes);
+    if (window > 0.0) edge = min(edge, armEdge);
     float bevel = 1.0 - smoothstep(0.0, 0.009, edge);
     return vec3(cover, bevel, r);
 }
@@ -224,6 +234,19 @@ vec4 gearLit(vec3 F0, vec2 q, float R, float teeth, float spokes, float ang, flo
     top += F0 * pow(max(dot(n, BEVEL_L), 0.0), 60.0) * slope * 1.4;
     // 侧壁：朝右下，反射的是暗的地面和房间，上沿贴着顶面的地方亮一线
     vec3 wallCol = F0 * (0.06 + 0.1 * studio(WALL_R));
+    if ((teeth == 72.0 || teeth == 37.0) && r > R * 0.79) {
+        float angle = atan(q.y, q.x) - ang;
+        float groove = abs(r - (R - 0.0125 - R * 0.085));
+        top *= 0.99 - 0.54 * (1.0 - smoothstep(0.0007, 0.0007 + aa, groove));
+        float sector = fract(angle * spokes / (2.0 * PI)) - 0.5;
+        vec2 pin = vec2(sector * r * 2.0 * PI / spokes, r - (R - 0.0125 - R * 0.05));
+        float cap = R * 0.017;
+        float dPin = length(pin);
+        top = mix(top, uSteel * 0.16, 1.0 - smoothstep(cap, cap + aa, dPin));
+        vec2 bevelPin = (pin.x * vec2(-radial.y, radial.x) + pin.y * radial) / cap;
+        vec3 stud = shadePolished(uSteel, normalize(vec3(bevelPin, 1.0)), sp) + uSteel * 0.16;
+        top = mix(top, stud, 1.0 - smoothstep(cap * 0.7 - aa, cap * 0.7 + aa, dPin));
+    }
     vec3 c = mix(wallCol, top, g.x);
     return vec4(c, max(g.x, wall));
 }
@@ -574,7 +597,11 @@ void main() {
         float m = texture(uSmokeTex, uv).r;
         float vein = smoothstep(0.42, 0.75, m) * (0.6 + 0.4 * smoothstep(0.3, 1.2, p.x));
         vec3 tone = mix(uInk, uSteel, 0.4);
-        col += tone * vein * mix(0.09, 0.05, uLight) * uSmoke;
+        // 雾里一道宽而缓的斜光掠过底板，横向歌词带保留暗场。
+        float sweep = p.x * 2.9 - p.y * 2.1 + m * 1.6 - uTime * uMotion * 0.19;
+        float silk = smoothstep(0.32, 0.98, cos(sweep));
+        float margin = smoothstep(0.045, 0.29, abs(p.y - 0.5));
+        col += (tone * vein * mix(0.09, 0.05, uLight) + mix(uSteel, uBrass, 0.48) * silk * (0.024 + 0.085 * margin) * (0.4 + vein)) * uSmoke;
         float ca = 0.7071;
         vec2 g = vec2(gl_FragCoord.x * ca + gl_FragCoord.y * ca, -gl_FragCoord.x * ca + gl_FragCoord.y * ca) / 4.0;
         float dots = 1.0 - smoothstep(0.18, 0.32, length(fract(g) - 0.5) / max(vein, 0.05) * 0.4);
@@ -583,7 +610,8 @@ void main() {
 
     // 蓝图线稿：主齿轮后面一层细线画的齿轮组和作图圆，转动时比主齿轮慢一拍（视差）
     if (uWire > 0.0) {
-        vec2 off = vec2(0.0, -uDrift * 0.004);
+        float train = uTime * uMotion * 0.045;
+        vec2 off = vec2(0.0, -0.025 * sin(uDrift * 0.12));
         vec3 lineCol = mix(uInk, uSteel, 0.5);
         float wl = 0.0;
         int nWire = uRes.x > 0.0 ? 5 : 0;
@@ -596,7 +624,7 @@ void main() {
             float r = length(dc);
             if (r > R * 1.2 + 0.02) continue;
             float teeth = i == 4 ? 96.0 : floor(R * 220.0);
-            float ang = uGear * (i == 4 ? -0.75 : (mod(fi, 2.0) < 1.0 ? 1.0 : -1.0) * 72.0 / teeth * 0.3);
+            float ang = (uGear + train) * (i == 4 ? -0.75 : (mod(fi, 2.0) < 1.0 ? 1.0 : -1.0) * 72.0 / teeth * 0.3);
             vec3 gw = gear(dc, R, teeth, i == 4 ? 7.0 : 3.0 + mod(fi, 3.0), ang, aa * 1.2);
             wl = max(wl, gw.x * (1.0 - gw.x) * 4.0);
             wl = max(wl, (1.0 - smoothstep(0.0, aa * 1.2, abs(r - R * 0.55))) * 0.6);
@@ -1078,7 +1106,7 @@ void main() {
                 gl.useProgram(glState.smoke.program);
                 Utils.bindNoise(gl, su.uNoise, 2);
                 gl.uniform2f(su.uRes, sw, sh);
-                gl.uniform1f(su.uTime, t);
+                gl.uniform1f(su.uTime, s.reducedMotion ? 0 : t);
                 gl.uniform1f(su.uDrift, turned);
                 gl.uniform2f(su.uTilt, tiltX, tiltY);
                 gl.drawArrays(gl.TRIANGLES, 0, 3);
