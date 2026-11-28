@@ -88,6 +88,7 @@
     <button class="md-slot md-qb md-like" type="button" data-md="like" aria-label="喜欢" aria-pressed="false" title="喜欢（L）" hidden>${icon('heart', 17)}</button>
     <button class="md-slot md-qb" type="button" data-q="fx" aria-label="音效设置" title="音效设置">${icon('sliders-horizontal', 17)}</button>
     <button class="md-slot md-qb md-vslot" type="button" data-md="vol" aria-label="静音"></button>
+    <div class="md-vrail" role="slider" tabindex="-1" aria-label="音量" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="100" aria-hidden="true"><i class="md-vfill"></i></div>
   </div></div></div>
   <div class="md-cap">
     <div class="md-trk" role="slider" aria-label="播放进度" tabindex="0"><div class="md-fill"></div><div class="md-kn-rail"><div class="md-kn"></div></div><span class="md-seek-tip" data-md="seek-tip" aria-hidden="true"></span></div>
@@ -108,7 +109,7 @@
       <button class="md-slot md-pnl-slot" type="button" data-md="panel" aria-label="打开面板" aria-expanded="false" aria-controls="music-dock-panel" title="面板：封面、歌词、控制、播放列表、声音">${icon('settings-2', 18)}</button>
     </div>
   </div>
-  <div class="md-vrail" role="slider" tabindex="-1" aria-label="音量" aria-valuemin="0" aria-valuemax="100" aria-hidden="true"><i class="md-vfill"></i></div>
+  
 </div></div>
 <div class="md-hdl"><button type="button" data-md="handle" aria-label="打开面板" aria-expanded="false" aria-controls="music-dock-panel" title="设置">
   <span class="md-sw md-g">${icon('settings-2', 20)}</span><span class="md-sw md-x">${icon('x', 20)}</span>
@@ -185,7 +186,7 @@
             queueSource: null,
             queueLength: -1,
             trackKey: '',
-            volOpen: false,
+            
             volDrag: false,
             destroyed: false
         };
@@ -644,7 +645,8 @@
             el.quick.classList.toggle('md-show', show);
             el.more.setAttribute('aria-expanded', String(show));
             el.more.classList.toggle('md-on', show);
-            if (!show && state.volOpen) setVolumeOpen(false);
+            el.vrail.tabIndex = show ? 0 : -1;
+            el.vrail.setAttribute('aria-hidden', String(!show));
             fluid?.setQuick(show, show ? el.quickGroup.getBoundingClientRect() : null);
             if (show && !state.panelOpen) schedulePrebuild();
         };
@@ -813,7 +815,7 @@
             el.quickGroup.querySelector('button')?.focus();
         });
         listen(el.quick, 'keydown', (event) => {
-            if (event.key !== 'Escape' || state.volOpen) return;
+            if (event.key !== 'Escape') return;
             event.stopPropagation();
             setQuick(false);
             el.more.focus();
@@ -984,45 +986,10 @@
             }, 900);
         };
         listen(el.volSlot, 'click', (event) => { event.stopPropagation(); toggleMute(); flashVolume(); });
-        // 悬停音量键一会儿（或者在上面滚轮）：音量像一滴水从播放条里分裂上去，里面是一根竖着的音量条，可以拖。
-        let volOpenTimer = null;
-        let volCloseTimer = null;
-        const placeRail = () => {
-            const slot = el.volSlot.getBoundingClientRect();
-            const box = el.dockIn.getBoundingClientRect();
-            const bar = el.cap.getBoundingClientRect();
-            if (!slot.width) return;
-            el.vrail.style.left = `${Math.round(slot.left + slot.width / 2 - box.left)}px`;
-            el.vrail.style.bottom = `${Math.round(box.bottom - Math.min(bar.top, slot.top - 4) + 16)}px`;
-        };
-        const setVolumeOpen = (open) => {
-            cancel(volOpenTimer); volOpenTimer = null;
-            if (open) { cancel(volCloseTimer); volCloseTimer = null; }
-            if (state.volOpen === open) return;
-            state.volOpen = open;
-            if (open) placeRail();
-            host.classList.toggle('md-vopen', open);
-            el.vrail.setAttribute('aria-hidden', String(!open));
-            el.vrail.tabIndex = open ? 0 : -1;
-            el.volSlot.setAttribute('aria-expanded', String(open));
-            fluid?.setVolumeOpen(open);
-        };
-        const scheduleVolumeClose = () => {
-            if (volCloseTimer || state.volDrag) return;
-            volCloseTimer = later(() => { volCloseTimer = null; setVolumeOpen(false); }, 600);
-        };
-        listen(el.volSlot, 'pointerenter', (event) => {
-            if (event.pointerType === 'touch') return;
-            cancel(volCloseTimer); volCloseTimer = null;
-            if (!state.volOpen && !volOpenTimer) volOpenTimer = later(() => setVolumeOpen(true), 280);
-        });
-        listen(el.volSlot, 'pointerleave', () => { cancel(volOpenTimer); volOpenTimer = null; if (state.volOpen) scheduleVolumeClose(); });
-        listen(el.vrail, 'pointerenter', () => { cancel(volCloseTimer); volCloseTimer = null; });
-        listen(el.vrail, 'pointerleave', () => scheduleVolumeClose());
-        const volumeFromRail = (clientY) => {
+        // One-level toolbar: left edge = silence, right edge = full volume.
+        const volumeFromRail = (clientX) => {
             const rect = el.vrail.getBoundingClientRect();
-            if (!(rect.height > 0)) return readVolume();
-            return Math.round(Math.min(1, Math.max(0, (rect.bottom - clientY) / rect.height)) * 100) / 100;
+            return rect.width > 0 ? Math.round(Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) * 100) / 100 : readVolume();
         };
         listen(el.vrail, 'pointerdown', (event) => {
             if (event.button !== 0) return;
@@ -1030,25 +997,25 @@
             event.stopPropagation();
             el.vrail.setPointerCapture?.(event.pointerId);
             state.volDrag = true;
-            setVolume(volumeFromRail(event.clientY));
+            setVolume(volumeFromRail(event.clientX));
             flashVolume();
         });
         listen(el.vrail, 'pointermove', (event) => {
             if (!state.volDrag) return;
-            setVolume(volumeFromRail(event.clientY));
+            setVolume(volumeFromRail(event.clientX));
             flashVolume();
         });
         const endVolDrag = (event) => {
             if (!state.volDrag) return;
             state.volDrag = false;
             el.vrail.releasePointerCapture?.(event.pointerId);
-            if (!el.vrail.matches(':hover') && !el.volSlot.matches(':hover')) scheduleVolumeClose();
+            
         };
         listen(el.vrail, 'pointerup', endVolDrag);
         listen(el.vrail, 'pointercancel', endVolDrag);
         listen(el.vrail, 'keydown', (event) => {
             const delta = event.key === 'ArrowUp' || event.key === 'ArrowRight' ? 0.05 : event.key === 'ArrowDown' || event.key === 'ArrowLeft' ? -0.05 : 0;
-            if (event.key === 'Escape') { setVolumeOpen(false); el.volSlot.focus(); event.stopPropagation(); return; }
+            
             if (!delta) return;
             event.preventDefault();
             event.stopPropagation();
@@ -1056,10 +1023,10 @@
             flashVolume();
         });
         listen(el.vrail, 'click', (event) => event.stopPropagation());
-        listen(el.volSlot, 'wheel', (event) => {
+        for (const node of [el.volSlot, el.vrail]) listen(node, 'wheel', (event) => {
             event.preventDefault();
             event.stopPropagation();
-            setVolumeOpen(true);
+            
             const unit = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 400 : 1;
             wheelAcc += (Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX) * unit;
             const steps = Math.trunc(wheelAcc / 100); // 鼠标滚轮一格约 100px
@@ -1159,7 +1126,7 @@
                 const vs = v.toFixed(3), rk = `${vs}|${pct}|${+muted}`;
                 if (rk !== lastVRail) {
                     lastVRail = rk;
-                    el.vfill.style.transform = `scaleY(${vs})`;
+                    el.vfill.style.transform = `scaleX(${vs})`;
                     el.vrail.setAttribute('aria-valuenow', String(pct));
                     el.vrail.setAttribute('aria-valuetext', muted ? '已静音' : `${pct}%`);
                 }
@@ -2089,7 +2056,7 @@
             cachedRange = null;
             syncShift();
             animateCapsule();
-            if (state.volOpen) placeRail();
+            
             if (state.panelOpen) placeMarks(el.pnl);
         });
 
@@ -2347,6 +2314,7 @@
         lastTheme = document.body.classList.contains('light-theme');
 
         const api = {
+            sampleGroove(data, now) { if (fluid && !stageActive()) fluid.sampleGroove?.(data, now); },
             openPanel,
             closePanel,
             openSheet,

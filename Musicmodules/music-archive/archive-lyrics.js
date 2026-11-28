@@ -235,6 +235,7 @@
             activeLineEl = null;
             activeWordsEl = null;
             activeWordsIndex = -2;
+            stopLineClock();
             lpNode = null;
             lastLpQ = -1;
             state.index = -2;
@@ -464,17 +465,20 @@
         /* 正在唱的那一行逐字填色：唱过的填满，正在唱的那个字用 CSS 过渡按剩余时长填，暂停时停在当前比例 */
         /*
          * 没有逐字时间的歌：正在唱那一行上方的细线跟着这一句的进度从左往右填成强调色，到下一句开始时填满
-         * （一根细线填到下一句）。每次刷新（200ms）只改一个变量，过渡补成连续的。
+         * 浏览器按整句时长线性推进；播放器 tick 只校时，不逐步喂动画目标。
          */
         let lpNode = null;
         let lastLpQ = -1;
+        let lpAnimation = null;
+        const stopLineClock = () => { lpAnimation?.cancel(); lpAnimation = null; };
+        const reduceLineMotion = global.matchMedia?.('(prefers-reduced-motion: reduce)');
         let activeLineEl = null;
         let activeWordsEl = null;
         let activeWordsIndex = -2;
         const paintLineProgress = (t, hasWords) => {
             const k = state.index;
             const node = !hasWords && k >= 0 ? r.track.children[k] : null;
-            if (lpNode && lpNode !== node) { lpNode.style.removeProperty('--lp'); lpNode.classList.remove('lp'); lastLpQ = -1; }
+            if (lpNode && lpNode !== node) { stopLineClock(); lpNode.style.removeProperty('--lp'); lpNode.classList.remove('lp'); lastLpQ = -1; }
             lpNode = node;
             if (!node) return;
             const start = Number(state.lines[k].time) || 0;
@@ -483,6 +487,19 @@
             const f = end > start ? Math.min(1, Math.max(0, (t - start) / (end - start))) : 1;
             const q = Math.round(f * 1000);
             if (!node.classList.contains('lp')) node.classList.add('lp');
+            if (node.animate && app.isPlaying && !document.hidden && end > start && !reduceLineMotion?.matches && !document.body.classList.contains('music-reduce-motion')) {
+                const duration = (end - start) * 1000;
+                const position = f * duration;
+                if (!lpAnimation) {
+                    lpAnimation = node.animate([{ '--lp': '0%' }, { '--lp': '100%' }], { pseudoElement: '::after', duration, easing: 'linear', fill: 'both' });
+                    lpAnimation.currentTime = position;
+                } else if (Math.abs(Math.min(duration, lpAnimation.currentTime ?? 0) - position) > 75) {
+                    lpAnimation.currentTime = position;
+                }
+                lastLpQ = -1;
+                return;
+            }
+            stopLineClock();
             if (q !== lastLpQ) {
                 lastLpQ = q;
                 node.style.setProperty('--lp', q === 1000 ? '100.0%' : q === 0 ? '0.0%' : (q / 10).toFixed(1) + '%');
@@ -632,6 +649,8 @@
         // 只在显示着、有时间轴歌词、窗口可见且在播放时走表（纯文本/暂停/最小化时停表省电）
         const schedule = () => {
             const want = state.shown && state.lines.length > 0 && Boolean(app.isPlaying) && !document.hidden;
+            el.classList.toggle('lyric-flowing', want);
+            if (!want) stopLineClock();
             if (want && !state.timer) state.timer = setInterval(tick, TICK_MS);
             else if (!want && state.timer) { clearInterval(state.timer); state.timer = 0; }
         };
@@ -704,6 +723,7 @@
                 clearTimeout(state.noneTimer);
                 clearTimeout(state.noneRefresh);
                 clearTimeout(state.manualTimer);
+                stopLineClock();
                 lpNode = null;
                 activeLineEl = null;
                 activeWordsEl = null;

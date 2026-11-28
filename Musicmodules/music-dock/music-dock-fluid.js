@@ -113,6 +113,12 @@
         const playC = make('circle', {}, body);
         const prevC = make('circle', { class: 'md-fl-prev', r: 0 }, body);
         const bumpC = make('circle', { r: 0 }, body);
+        const skin = ring?.querySelector('button');
+        let bass = 0, sampled = -Infinity, fired = -Infinity;
+        const pulses = [];
+        const clearPulse = () => { for (const a of pulses) a.cancel(); pulses.length = 0; };
+        if (skin?.animate) ring.classList.add('md-ripple');
+        const canPulse = () => s.enabled && s.playing && !s.hidden && !s.suspended && s.ring.docked && !s.ringFocus && !s.ring.focusDrag && s.ringMode === 'playhead' && s.quick.t === 0 && !reduced();
         const volB = make('rect', {}, body);
         const splitC = make('circle', { r: 0 }, body);
         const quickNeck = make('rect', { width: 0 }, body);
@@ -478,6 +484,7 @@
             const dt = Math.min(0.25, (now - last) / 1000 || 0.016);
             last = now;
             const instant = reduced();
+            
             const k = instant ? 1 : 1 - Math.pow(0.0015, dt);
             s.solidity.v += (s.solidity.t - s.solidity.v) * (instant ? 1 : 1 - Math.pow(0.25, dt));
             s.bump.x += (s.bump.tx - s.bump.x) * k;
@@ -552,6 +559,7 @@
                 const next = Boolean(on);
                 if (s.hidden === next) return;
                 s.hidden = next;
+                if (next) clearPulse();
                 if (next) { if (frame) { win.cancelAnimationFrame(frame); frame = 0; } if (glow.frame) { win.cancelAnimationFrame(glow.frame); glow.frame = 0; glow.paintTarget?.(); } s.dirty = true; return; }
                 if (s.dirty) { s.dirty = false; settle(); writeProgress(); draw(true); }
             },
@@ -559,10 +567,27 @@
                 const next = Boolean(on);
                 if (s.suspended === next) return;
                 s.suspended = next;
+                if (next) clearPulse();
                 if (next && frame && !s.attended) { settle(); draw(); }
                 if (next && glow.frame) { win.cancelAnimationFrame(glow.frame); glow.frame = 0; glow.paintTarget?.(); }
             },
             setAttended(on) { s.attended = Boolean(on); if (on) kick(); },
+            sampleGroove(data, now) {
+                if (!data?.length || !canPulse()) { sampled = -Infinity; return; }
+                const n = Math.max(1, Math.ceil(data.length * .10));
+                let level = 0;
+                for (let i = 0; i < n; i++) level += Number(data[i]) || 0;
+                level = Math.min(1, level / n);
+                const rise = level - bass, gap = now - sampled;
+                sampled = now; bass = level;
+                if (gap > 200 || rise < .045 || level < .09 || now - fired < 440) return;
+                if (!skin?.animate) return;
+                fired = now;
+                const strength = Math.min(1, .52 + rise * 2.4);
+                clearPulse();
+                pulses.push(skin.animate([{ transform: 'scale(1)' }, { transform: `scale(${1 - .15 * strength})`, offset: .16 }, { transform: `scale(${1 + .072 * strength})`, offset: .60 }, { transform: 'scale(1)' }], { pseudoElement: '::before', duration: 430, easing: 'ease-in-out' }));
+                pulses.push(skin.animate([{ transform: 'scaleX(.74)', opacity: 0 }, { transform: 'scaleX(.90)', opacity: .32 * strength, offset: .36 }, { transform: 'scaleX(1.16)', opacity: 0 }], { pseudoElement: '::after', duration: 430, easing: 'ease-out' }));
+            },
             get animating() { return Boolean(frame) || Boolean(glow.frame); },
             setProgressRange(a, b) {
                 const na = Math.min(0.6, Math.max(0, Number(a) || 0)); const nb = Math.min(1, Math.max(na + 0.1, Number(b) || 1));
@@ -662,7 +687,7 @@
             },
             get ringMode() { return s.ringMode; },
             // 播放状态：暂停时播放头沉进条里。
-            setPlaying(on) { if (s.playing === Boolean(on)) return; s.playing = Boolean(on); retargetRing(); kick(); },
+            setPlaying(on) { if (s.playing === Boolean(on)) return; s.playing = Boolean(on); if (!on) clearPulse(); retargetRing(); kick(); },
             // 指针在小环上 / 正拖着它：放大成完整的环（播放头模式下平时是小珠子）。
             setRingFocus(on, dragging = false) {
                 const f = Boolean(on); const d = Boolean(dragging);
@@ -677,6 +702,8 @@
                 if (glow.frame) win.cancelAnimationFrame(glow.frame);
                 frame = 0;
                 glow.frame = 0;
+                ring?.classList.remove('md-ripple');
+                clearPulse();
                 svg.remove();
                 mist.remove();
                 vrailEl?.style?.removeProperty('--md-vgrow');

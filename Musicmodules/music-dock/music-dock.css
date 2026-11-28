@@ -366,34 +366,30 @@ body.music-dock-on .music-player .controls {
 /* 暂停：条身和下一首化成雾；曲名、时间和按钮保持清楚，只淡到 70%；鼠标移上来（关注）又凝固 */
 #music-dock-root.md-vapor .md-ttl { opacity: .7; }
 
-/* 音量水滴里的竖条 */
+/* A short track with a full-height pointer target, inside the quick capsule. */
 .md-vrail {
-  position: absolute;
-  z-index: 2;
-  width: 8px;
-  height: 78px;
-  margin-left: -4px;
+  position: relative;
+  width: clamp(42px, 8vw, 64px);
+  height: 36px;
+  margin-right: 9px;
   border-radius: 6px;
-  background: rgba(var(--md-fl-ink-rgb), .18);
-  cursor: ns-resize;
+  cursor: ew-resize;
   touch-action: none;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity .2s;
 }
-.md-vrail::before { content: ""; position: absolute; inset: -14px -20px; }
-.md-vfill {
+
+.md-vrail::before, .md-vfill {
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--md-fl-ink);
-  transform-origin: bottom;
-  transform: scaleY(0);
+  inset: calc(50% - 2px) 0 auto;
+  height: 4px;
+  border-radius: 4px;
+  pointer-events: none;
 }
-#music-dock-root.md-vopen .md-vrail { opacity: 1; pointer-events: auto; transition-delay: .18s; }
-/* 流体档：竖条的出现由水滴的高度带着走（--md-vgrow 由流体层每帧写入），不再单独计时 */
-#music-dock-root.md-fl-on .md-vrail { opacity: var(--md-vgrow, 0); transform: scaleY(calc(.35 + .65 * var(--md-vgrow, 0))); transform-origin: 50% 100%; transition: none; }
-#music-dock-root.md-fl-low .md-vrail { box-shadow: 0 0 0 14px var(--md-fl-low-bg), 0 0 0 15px var(--md-fl-low-edge), 0 14px 30px 6px rgba(0, 0, 0, .25); transition-delay: 0s; }
+
+.md-vrail::before { content: ''; background: currentcolor; opacity: .22; }
+
+.md-vfill { background: currentcolor; transform-origin: left center; transform: scaleX(0); }
+
+.md-vrail:focus-visible { outline: 1px solid currentcolor; outline-offset: 1px; }
 
 .md-cap.md-notrack .md-tms,
 .md-cap.md-notrack .md-trk { visibility: hidden; }
@@ -461,6 +457,20 @@ body.music-dock-on .music-player .controls {
 }
 #music-dock-root.md-fl-on .md-hdl button:hover { transform: scale(1.08); box-shadow: 0 0 24px 6px rgba(255, 255, 255, .8), inset 0 0 8px rgba(255, 255, 255, .8); }
 #music-dock-root.md-fl-on .md-hdl button:focus-visible { outline: 2px solid var(--md-fl-ring); outline-offset: 4px; }
+
+/* A visual rim only: the button, tooltip and pointer target never pulse. */
+#music-dock-root.md-fl-on .md-hdl.md-ripple button { border-color: transparent; }
+
+#music-dock-root.md-fl-on .md-hdl.md-ripple button::before {
+  content: ''; position: absolute; inset: -6px; border: 6px solid var(--md-fl-ring); border-radius: inherit;
+  pointer-events: none;
+}
+
+#music-dock-root.md-fl-on .md-hdl.md-ripple button::after {
+  content: ''; pointer-events: none; position: absolute; left: 50%; top: 50%;
+  width: 136px; height: 10px; margin: -4px 0 0 -68px; opacity: 0;
+  background: radial-gradient(ellipse 17px 4px at 14% 55%, currentcolor, transparent), radial-gradient(ellipse 17px 4px at 86% 55%, currentcolor, transparent);
+}
 #music-dock-root.md-fl-on .md-sw.md-g { display: none; }
 #music-dock-root.md-fl-on .md-sw .md-i { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .45)); }
 

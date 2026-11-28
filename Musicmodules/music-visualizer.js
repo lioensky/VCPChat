@@ -242,6 +242,7 @@ function setupVisualizer(app) {
                     if ((grooving && nowMs - (app._lastGrooveSentAt || 0) >= 40) || (!grooving && app._lastGroovePlaying !== false)) {
                         app._lastGroovePlaying = grooving;
                         app._lastGrooveSentAt = nowMs;
+                        if (grooving) app.musicDock?.sampleGroove?.(message.data, nowMs);
                         app.api?.publishMusicGroove?.(grooving ? {
                             playing: true,
                             trackKey: app.playlist?.[app.currentTrackIndex]?.path || '',

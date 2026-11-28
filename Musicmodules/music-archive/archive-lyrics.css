@@ -77,7 +77,7 @@ body.music-reduce-motion .archive-lyrics-track p.on b.ww .w.singing { transition
 .archive-lyrics-track p.on::before { content: ""; position: absolute; left: 0; top: 7px; width: 6px; height: 6px; background: var(--ar-square); }
 /* 逐句进度：正在唱那一行上方的细线按这一句的进度填成强调色（盖在细线上，起点和细线对齐） */
 @property --lp { syntax: '<percentage>'; inherits: true; initial-value: 0%; }
-.archive-lyrics-track p.on.lp { transition: --lp .22s linear; }
+/* ::after owns the continuous playback clock; paused/seek snapshots must not ease. */
 .archive-lyrics-track p.on.lp::after { background: linear-gradient(90deg, var(--ar-accent) var(--lp), var(--ar-rule) var(--lp)); }
 body.music-reduce-motion .archive-lyrics-track p.on.lp { transition: none; }
 .archive-lyrics-track p.on::after { content: ""; position: absolute; left: 6px; right: 0; top: 9.5px; height: 1px; background: var(--ar-rule); transform-origin: left; animation: archive-list-rule .5s var(--mt-ease, ease) both; }
@@ -112,3 +112,25 @@ body.music-fl-low .archive-list.has-drop .archive-list-letter[data-md-dist="4"] 
     .archive-list.has-drop .archive-list-letter[data-md-dist="3"] > span,
     .archive-list.has-drop .archive-list-letter[data-md-dist="4"] > span { filter: none; }
 }
+
+/* One silhouette for both the rule and its optional progress gradient. */
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.music-reduce-motion, .music-fl-low) .lyric-flowing .archive-lyrics-track p.on::after {
+    --wave-span: clamp(86px, 60%, 174px);
+
+    top: 5px; height: 10px; animation: none;
+    /* Quarter phases of one tapered helix, seen edge-on. Both ends stay tangent. */
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 10' preserveAspectRatio='none'%3E%3Cpath fill='none' stroke='black' vector-effect='non-scaling-stroke' d='M0 5Q7 5 14 4T30 3T48 6T66 6.6T84 4.7Q94 5 100 5'%3E%3Canimate attributeName='d' dur='4.8s' repeatCount='indefinite' values='M0 5Q7 5 14 4T30 3T48 6T66 6.6T84 4.7Q94 5 100 5;M0 5Q7 5 14 5.8T30 3.8T48 2.8T66 5.8T84 5.7Q94 5 100 5;M0 5Q7 5 14 6T30 7T48 4T66 3.4T84 5.3Q94 5 100 5;M0 5Q7 5 14 4.2T30 6.2T48 7.2T66 4.2T84 4.3Q94 5 100 5;M0 5Q7 5 14 4T30 3T48 6T66 6.6T84 4.7Q94 5 100 5'/%3E%3C/path%3E%3C/svg%3E"), linear-gradient(black, black);
+    mask-size: var(--wave-span) 100%, calc(100% - var(--wave-span)) 1px;
+    mask-position: left center, right center;
+    mask-repeat: no-repeat;
+  }
+
+  body:not(.music-reduce-motion, .music-fl-low) .lyric-flowing p.on:not(.lp)::after {
+    background: linear-gradient(to right, var(--ar-rule), color-mix(in srgb, var(--ar-ink) 50%, transparent) 22%, var(--ar-rule) var(--wave-span));
+  }
+
+  body:not(.music-reduce-motion, .music-fl-low) .lyric-flowing p.on::before { animation: ar-lyric-arrive .3s ease-out; }
+}
+
+@keyframes ar-lyric-arrive { from { filter: brightness(1.25); } to { filter: none; } }

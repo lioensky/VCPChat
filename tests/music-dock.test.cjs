@@ -602,15 +602,25 @@ test('fluid bar: no up-next titles on the bar, volume drop rail, ring docking an
         const slots = [...doc.querySelectorAll('.md-slots > button:not([hidden])')].map((b) => b.dataset.md);
         assert.deepEqual(slots, ['mode', 'stage', 'more', 'panel'], 'play order, stage, more and panel sit on the bar');
 
-        // 音量：滚轮直接分裂出水滴和竖条；单击仍然是静音
+        // First expansion exposes the horizontal slider immediately beside mute.
+        doc.querySelector('[data-md="more"]').click();
+        const rail = doc.querySelector('.md-quick-g [data-md="vol"] + .md-vrail');
+        assert.equal(rail.getAttribute('aria-orientation'), 'horizontal');
+        assert.equal(rail.tabIndex, 0);
         const slot = doc.querySelector('[data-md="vol"]');
         slot.dispatchEvent(new window.WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }));
-        assert.ok(root.classList.contains('md-vopen'));
+        assert.equal(root.classList.contains('md-vopen'), false);
         assert.equal(doc.querySelector('.md-vrail').getAttribute('aria-hidden'), 'false');
         assert.equal(doc.querySelector('.md-vrail').getAttribute('aria-valuenow'), '55');
         doc.querySelector('.md-vrail').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
         assert.equal(app.volumeSlider.value, '0.5');
 
+        rail.getBoundingClientRect = () => ({ left: 100, width: 64 });
+        rail.dispatchEvent(new window.MouseEvent('pointerdown', { clientX: 148, clientY: 0, bubbles: true }));
+        rail.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true }));
+        assert.equal(app.volumeSlider.value, '0.75');
+        rail.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        assert.equal(rail.tabIndex, -1);
         // 节能档：不跑流体层，退成不透明的实色
         let notify = null;
         window.MusicStageConfig.get = () => ({ quality: 'energy-saving' });
@@ -3096,4 +3106,30 @@ test('fluid capsule follows the expanding previous-track wing without shifting t
             assert.equal(Number(mask.getAttribute('x')), initialMaskX);
         } finally { fluid.destroy(); }
     } finally { dock.destroy(); window.close(); }
+});
+
+test('playhead responds to a bass attack, not sustained bass or reduced motion', () => {
+    const { window, doc, dock } = setup();
+    const host = doc.createElement('div'), bar = doc.createElement('div'), ring = doc.createElement('div');
+    host.append(bar, ring); doc.body.append(host);
+    bar.getBoundingClientRect = () => ({left:100,right:700,top:500,bottom:560,width:600,height:60});
+    const animations = [];
+    const skin = doc.createElement('button'); ring.append(skin);
+    skin.animate = (keys, options) => { animations.push({keys, options}); return {cancel() {}}; };
+    let reduced = false, next = null, now = window.performance.now();
+    window.requestAnimationFrame = fn => { next = fn; return 1; };
+    const fluid = window.createMusicDockFluid({host, bar, ring, reduced: () => reduced});
+    const step = () => { const fn = next; next = null; fn?.(now += 17); };
+    const drain = () => { for (let i = 0; next && i < 160; i++) step(); assert.equal(next, null); };
+    try {
+        fluid.setRingMode('playhead'); fluid.layout(); drain();
+        fluid.sampleGroove([0], 100); fluid.sampleGroove([.7], 140);
+        assert.deepEqual(animations.map(a => a.options.pseudoElement), ['::before', '::after']);
+        assert.equal(next, null, 'bass attacks must not wake the filtered fluid frame loop');
+        for (let t = 180; t <= 740; t += 40) fluid.sampleGroove([.7], t);
+        assert.equal(next, null);
+        reduced = true; fluid.sampleGroove([0], 780); fluid.sampleGroove([1], 820);
+        assert.equal(animations.length, 2);
+        assert.equal(next, null);
+    } finally { fluid.destroy(); dock.destroy(); window.close(); }
 });
