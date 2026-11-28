@@ -23,6 +23,7 @@ module.exports = {
         onAgentMoodChanged: on('agent-mood-changed'),
         onReloadAgentSettings: on('reload-agent-settings'),
         getAgentsMetadata: invoke('get-agents-metadata').roles('utility'),
+        getMusicGroupchatCast: invoke('get-music-groupchat-cast').roles('utility'),
 
         // 侧栏中 Agent 与群组的混合列表及排序
         getAllItems: invoke('get-all-items'),
