@@ -3133,3 +3133,24 @@ test('playhead responds to a bass attack, not sustained bass or reduced motion',
         assert.equal(next, null);
     } finally { fluid.destroy(); dock.destroy(); window.close(); }
 });
+
+test('library and lyric stage forward the same groove samples exactly once', () => {
+    const received = [];
+    const { app, doc, window, dock } = setup((_app, win) => {
+        const create = win.createMusicDockFluid;
+        win.createMusicDockFluid = opts => {
+            const fluid = create(opts);
+            fluid.sampleGroove = (data, now) => received.push([data, now]);
+            return fluid;
+        };
+    });
+    try {
+        const data = [.7];
+        dock.sampleGroove(data, 100);
+        app.isStageActive = true; doc.body.classList.add('music-stage-active');
+        dock.sampleGroove(data, 140);
+        app.isStageActive = false; doc.body.classList.remove('music-stage-active');
+        dock.sampleGroove(data, 180);
+        assert.deepEqual(received, [[data, 100], [data, 140], [data, 180]]);
+    } finally { dock.destroy(); window.close(); }
+});

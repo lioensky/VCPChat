@@ -2314,7 +2314,7 @@
         lastTheme = document.body.classList.contains('light-theme');
 
         const api = {
-            sampleGroove(data, now) { if (fluid && !stageActive()) fluid.sampleGroove?.(data, now); },
+            sampleGroove(data, now) { fluid?.sampleGroove?.(data, now); },
             openPanel,
             closePanel,
             openSheet,
