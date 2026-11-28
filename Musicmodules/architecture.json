@@ -294,7 +294,7 @@
         "tests/diorama-director.test.js",
         "tests/diorama-events.test.js",
         "tests/kowloon-signs-placement.test.js",
-        "tests/music-stage-folia-modes.test.js",
+        "tests/music-stage-lyric-modes.test.js",
         "tests/music-stage-inkdraft-pixi.test.js"
       ],
       "tools": [

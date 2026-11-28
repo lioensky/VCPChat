@@ -6,7 +6,7 @@
  * 依赖全局 THREE（vendor/three.min.js）。不读播放器状态，由 archive-view.js 驱动。
  *
  * 着色与几何按 Rhine-Music-Database（MIT，Copyright (c) 2026 LBEILC）的源码改写，
- * 许可证全文和逐项对照见 Musicmodules/README.md「其他第三方参考与许可证」。
+ * 许可证全文见 Musicmodules/README.md「第三方许可证」。
  */
 (function (global) {
     'use strict';
@@ -38,8 +38,8 @@
     const tierOf = (quality) => TIERS[quality] || TIERS.standard;
 
     /*
-     * 两套主题的整体外观，数值照参考播放器：底色、远处淡进去的雾色、色调映射的曝光、雾的起止（相对镜头距离）。
-     * 雾色按原样当作线性值用（参考实现就是这么混的）；底色是纸色（#eae5e1 / #11181b）按各自曝光反算回
+     * 两套主题的整体外观：底色、远处淡进去的雾色、色调映射的曝光、雾的起止（相对镜头距离）。
+     * 雾色按原样当作线性值用；底色是纸色（#eae5e1 / #11181b）按各自曝光反算回
      * 色调映射前的值，取出卡片、镜头抬高露出背景时，背景正好是页面的纸色。
      * tag / tagInk / tagRing 是取出卡片时卡面说明文字用的。
      */
@@ -64,7 +64,7 @@
     })();
 
     /*
-     * 卡盒着色不用实时灯光。参考播放器把卡盒的明暗离线烘成贴图：端面乳白、宽面从下往上由暖棕过渡到
+     * 卡盒着色不用实时灯光。卡盒的明暗按离线烘焙的思路算：端面乳白、宽面从下往上由暖棕过渡到
      * 象牙白、四边一圈提亮，再加选中卡里五个暖光点照到自己和周围几排卡的光。这里按同一组公式
      * 直接在着色器里算，省掉贴图。颜色先给「最终显示出来的 sRGB 值」，再反算回色调映射前的亮度，
      * 所以屏幕上看到的就是这里写的颜色（浅色主题的曝光 0.76 再统一压一点）。
@@ -106,7 +106,7 @@ void main() {
     const CARD_FRAG = `
 #include <common>
 #include <fog_pars_fragment>
-// 取出端详用象牙白方案（B）；去掉这一行就是照参考的玻璃 + 暖棕内衬（A）
+// 取出端详用象牙白方案（B）；去掉这一行就是玻璃 + 暖棕内衬（A）
 #define HERO_IVORY
 uniform float uLightOn;
 uniform float uHero;
@@ -122,7 +122,7 @@ varying vec3 vWorldN;
 varying vec2 vState;
 const vec3 WARM = vec3(1.0, 0.72, 0.38);
 float toLinear(float v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); }
-// 目标显示值 → 色调映射前的亮度（只反算 ACES 的曲线部分，和参考实现的烘焙一致，按曝光 1.02 算）
+// 目标显示值 → 色调映射前的亮度
 vec3 radiance(vec3 c) {
     vec3 y = min(vec3(toLinear(c.r), toLinear(c.g), toLinear(c.b)), 0.995);
     vec3 qa = 1.0 - 0.983729 * y, qb = 0.0245786 - 0.4329510 * y, qc = -(0.000090537 + 0.238081 * y);
@@ -154,7 +154,7 @@ vec4 faceSample(int face, vec2 uv, float dark) {
     if (face == 2 || face == 5) day = mix(vec3(0.70, 0.60, 0.46) + uv.y * vec3(0.16, 0.19, 0.24), vec3(0.94, 0.91, 0.85), border * 0.65);
     else if (face == 1) day = vec3(0.965, 0.95, 0.925);
     else day = vec3(0.90, 0.875, 0.825) + uv.y * vec3(0.055, 0.065, 0.085);
-    // 深色不照搬参考的青灰：中性石墨灰，宽面下深上浅，端面和顶面亮一档，四边一圈细亮边
+    // 深色用中性石墨灰，宽面下深上浅，端面和顶面亮一档，四边一圈细亮边
     vec3 night;
     if (face == 2 || face == 5) night = mix(vec3(0.165, 0.175, 0.178) + uv.y * vec3(0.07, 0.072, 0.072), vec3(0.33, 0.34, 0.34), border * 0.6);
     else if (face == 1) night = vec3(0.36, 0.37, 0.37);
@@ -178,7 +178,7 @@ vec4 normalResponse(vec3 n, float dark) {
     return vec4(response, highlight);
 }
 // 选中卡里的五个暖光点（左侧竖排三个强、中间两个弱）照到 p 点（选中卡局部坐标）的光，
-// 每隔一张卡衰减 22%，朝背光一侧也透一些（磨砂散射）。参考实现里这是一张低分辨率的三维光场贴图。
+// 每隔一张卡衰减 22%，朝背光一侧也透一些（磨砂散射）。
 vec3 field(vec3 p, vec3 n, float soft) {
     if (abs(p.x) > 9.0 || abs(p.z) > 7.0) return vec3(0.0);
     p.y = clamp(p.y, -0.4, 4.8);
@@ -209,19 +209,19 @@ void main() {
     int face = faceOf(n);
     vec4 baked = faceSample(face, surfaceUv(face, vLocal), dark);
     // 托盘正面只在面板的圆孔、缺口里露出来：浏览时按顶面亮色画（孔看着是浅色小圆点），
-    // 端详时换成固定螺丝的钛灰（参考 RhiScene.cpp musicDraws：Titanium_Fasteners 固定成暗色）
+    // 端详时换成固定螺丝的钛灰
     bool socket = face == 2 && vLocal.z < 0.2;
     if (socket) {
-        // 选中卡（参考播放器的焦点卡）多画两样装配件，随抬起 smooth(lift/0.4) 显现：
-        // 左上缺口里的索引片 Index_Inlay（浅色基色 0.67/0.53/0.40，深色 #c6a36b），圆孔里的螺钉 Titanium_Fasteners。
-        // 颜色按参考截图里这两处的实际亮度取（索引片灰褐、螺钉略暗于卡面），不搬原版贴图。
+        // 选中卡多画两样装配件，随抬起 smooth(lift/0.4) 显现：
+        // 左上缺口里的索引片（浅色基色 0.67/0.53/0.40，深色 #c6a36b），圆孔里的螺钉。
+        // 颜色：索引片灰褐、螺钉略暗于卡面，不用贴图。
         float q = selected * uQuality;
         bool notch = vLocal.x < -2.0 && vLocal.y > 3.4;
-        // 缺口按参考截图：里面和面板同一个色调（看下去是一道浅浅的凹槽，只靠边上的暗线显形），不是一块更白的方片
+        // 缺口里面和面板同一个色调（看下去是一道浅浅的凹槽，只靠边上的暗线显形），不是一块更白的方片
         vec3 browse = notch ? faceSample(2, surfaceUv(2, vec3(vLocal.xy, 0.206)), dark).rgb * 0.97 : mix(uCenter[1], uCenter[7], dark);
         vec3 part = notch ? radiance(mix(vec3(0.78, 0.73, 0.66), vec3(0.62, 0.52, 0.36), dark))
                           : radiance(mix(vec3(0.70, 0.67, 0.63), vec3(0.58, 0.61, 0.62), dark));
-        // 孔和缺口底下是空心盒子（参考 Ivory_Edges 只是一圈外框）：靠面板边的那一侧落进阴影，
+        // 孔和缺口底下是空心盒子：靠面板边的那一侧落进阴影，
         // 浏览时看着是一个有深度的凹孔（左侧一道暗月牙），不是平贴的白点
         float pit;
         if (notch) {
@@ -237,9 +237,9 @@ void main() {
         if (!notch) baked.rgb = mix(baked.rgb, radiance(mix(vec3(0.43, 0.45, 0.46), vec3(0.55, 0.57, 0.58), dark)), hero);
     }
     vec4 nr = normalResponse(n, dark);
-    // 深色里暖光只留三分之一（不照搬参考：参考深色下光场和浅色同强度，大片琥珀色压在暗底上显脏）
+    // 深色里暖光只留三分之一（和浅色同强度的话，大片琥珀色压在暗底上显脏）
     float glowGain = mix(1.0, 0.32, dark);
-    // 端详时镜头贴得很近：光场放散，免得卡面上一颗颗光斑（参考是低分辨率三维光场三线性采样，本身就是糊的）
+    // 端详时镜头贴得很近：光场放散，免得卡面上一颗颗光斑
     float soft = hero * 0.45;
     vec3 fieldHere = field(vEmit, faceAxis(faceOf(normalize(vEmitN))), soft) * uLightOn * glowGain;
     // opticalSurface.frag 壳体分支：baked * normalResponse + highlight + 光场 + 选中自发光
@@ -247,8 +247,8 @@ void main() {
     vec3 color = shell;
     bool plateFront = face == 2 && vLocal.z > 0.15;
     if (selected > 0.5 && plateFront) {
-        // 选中卡的面板半透，透出后面贴着光源的内衬板（Optical_Diffuser，z = -0.038）。
-        // 浏览：面板不透明度 0.62（RhiScene.cpp musicDraws opacity），透 38%；
+        // 选中卡的面板半透，透出后面贴着光源的内衬板。
+        // 浏览：面板不透明度 0.62，透 38%；
         vec4 inner = faceSample(2, surfaceUv(2, vec3(vLocal.xy, -0.038)), dark);
         vec3 innerColor = inner.rgb + (field(vec3(vEmit.xy, -0.038), vec3(0.0, 0.0, 1.0), soft) + WARM * inner.a) * uLightOn * glowGain;
         color = mix(shell, innerColor, uSeeThrough);
@@ -257,13 +257,13 @@ void main() {
         vec3 ivory = mix(uCenter[1], uCenter[7], dark) * mix(0.97, 0.8, dark);
         vec3 heroFront = ivory + (innerColor - inner.rgb) * 0.15;
 #else
-        // 端详（方案 A，照参考）：面板走玻璃分支（opticalSurface.frag flags 3 + hero），
+        // 端详：面板走玻璃分支（opticalSurface.frag flags 3 + hero），
         // 几乎全透，看到的是内衬板；玻璃只加掠射角反光、轮廓亮边和一条主光高光
         vec3 heroFront = innerColor;
 #endif
         color = mix(color, heroFront, hero);
     } else if (selected > 0.5 && !socket) {
-        // 端详时托盘（Ivory_Edges，flags 4 + hero）：材料色 + 光场，不用烘焙图集
+        // 端详时托盘：材料色 + 光场，不用烘焙图集
         vec3 edgeColor = mix(vec3(0.941, 0.906, 0.875), vec3(0.408, 0.447, 0.467) * 0.75, dark) + fieldHere;
         color = mix(color, edgeColor, hero);
     }
@@ -350,7 +350,7 @@ void main() {
     };
 
     /*
-     * 卡盒模型，尺寸照参考播放器的卡盒量的：后面一个象牙色托盘，正面压一块 0.032 厚的面板，
+     * 卡盒模型，尺寸：后面一个象牙色托盘，正面压一块 0.032 厚的面板，
      * 面板四边一道小倒角，左上角缺一个口（插索引卡的槽），右上和左下各开一个小圆孔（固定扣的位置）。
      * 两块合成一个几何体，只有位置和法线。
      */
@@ -387,7 +387,7 @@ void main() {
     };
 
     /*
-     * 选中那张卡才装的小零件（参考播放器同样只给焦点卡画）：左上缺口里一块平嵌的索引片，
+     * 选中那张卡才装的小零件：左上缺口里一块平嵌的索引片，
      * 两个圆孔里各一颗平头十字螺钉（头半径 0.06、四周一圈小圆边，比孔小一圈露出孔沿）。
      * 合成一个几何体一次画完；顶点色分三组（索引片 / 螺钉 / 十字槽），换主题时只改颜色。
      */
@@ -661,7 +661,7 @@ void main() {
         const COLOR_KEYS = ['bg', 'fog'];
         const NUM_KEYS = ['exposure', 'theme', 'fogNear', 'fogFar'];
         /*
-         * 后期，照参考播放器的最后一步：场景先画进一张半浮点的离屏图，再用一个全屏三角形做
+         * 后期：场景先画进一张半浮点的离屏图，再用一个全屏三角形做
          * 「离焦柔化 → 色调映射 → 纸色压边」。柔化是 3×3 二项核（中心 4、上下左右 2、对角 1），
          * 采样半径随离画面 52% 高度那条带的距离从 1 像素加到 7 像素，越往上下越虚；
          * 之后上半截、下沿、四角往纸色压（浅色、深色各一套比例）。取出详情时柔化和压边都收掉。
@@ -778,7 +778,7 @@ vec3 archiveUntone(vec3 y) {
         };
         const themeBusy = () => Boolean(lookFade || waves.length);
 
-        /* colors: { font, labelInk, labelMuted }（卡盒和底色按参考播放器固定，不读颜色令牌），dark: 是否深色，wave: { lane, row } 翻色原点 */
+        /* colors: { font, labelInk, labelMuted }，dark: 是否深色，wave: { lane, row } 翻色原点 */
         const setTheme = (colors, dark, { wave = null } = {}) => {
             lighting = dark ? LIGHTING.dark : LIGHTING.light;
             fontStack = colors.font || fontStack;
@@ -871,7 +871,7 @@ vec3 archiveUntone(vec3 y) {
             g.fillStyle = lighting.etch;
             g.lineWidth = 2.6;
             g.lineJoin = 'round';
-            // 压在面板下面的刻线（参考播放器 Case_Engraving + Highlight）：一道细槽配一道错开的亮边，看着是压出来的，不是印上去的
+            // 压在面板下面的刻线：一道细槽配一道错开的亮边，看着是压出来的，不是印上去的
             const trace = (pts) => { g.beginPath(); pts.forEach(([u, v], i) => (i ? g.lineTo(X(u), Y(v)) : g.moveTo(X(u), Y(v)))); g.stroke(); };
             const path = (pts) => {
                 g.save(); g.translate(1.6, 1.6); g.strokeStyle = lighting.etchHi; trace(pts); g.restore();
@@ -905,8 +905,8 @@ vec3 archiveUntone(vec3 y) {
             g.font = `400 26px ${fontStack}`;
             g.textBaseline = 'alphabetic';
             g.fillText('MUSIC ARCHIVE', X(-1.15), Y(0.27));
-            // 左边台阶里一行竖排模压字（位置照参考播放器 Moulded_Lettering，字是我们自己的）：从上往下读，压出来的凹字配亮边
-            // 字高、长度照原版比例（原版这行字高约 0.1、长约 1.2），收进我们台阶里两道刻线中间（x −2.24…−2.1，y 1.28…2.6）
+            // 左边台阶里一行竖排模压字：从上往下读，压出来的凹字配亮边
+            // 字高约 0.1、长约 1.2，收进我们台阶里两道刻线中间（x −2.24…−2.1，y 1.28…2.6）
             g.save();
             g.translate(X(-2.17), Y(2.49));
             g.rotate(Math.PI / 2);
@@ -929,11 +929,11 @@ vec3 archiveUntone(vec3 y) {
         coverGroup.add(frameMesh, artMesh, captionMesh);
         coverGroup.visible = false;
         scene.add(coverGroup);
-        // 选中卡的索引片和螺钉（颜色按参考播放器截图里和卡面的明暗比例取）
+        // 选中卡的索引片和螺钉
         const fittingsGeo = fittingsGeometry(THREE);
         const fittingsMat = keepColors(new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, side: THREE.DoubleSide }));
         {
-            // 取出端详时参考播放器给索引片、螺钉也打同一束主光（keyLight，gloss 0.15）；浏览时不打
+            // 取出端详时索引片、螺钉也打同一束主光（keyLight，gloss 0.15）；浏览时不打
             const untone = fittingsMat.onBeforeCompile;
             fittingsMat.onBeforeCompile = (sh, r) => {
                 sh.uniforms.uKeyHero = glowUniforms.uHero;
@@ -958,9 +958,9 @@ vec3 archiveUntone(vec3 y) {
         fittings.matrixAutoUpdate = false;
         fittings.visible = false;
         scene.add(fittings);
-        // 刻线跟着选中卡一直在（参考播放器只给焦点卡画 Case_Engraving，浏览时也画），不再等取出才淡入
+        // 刻线跟着选中卡一直在，不再等取出才淡入
         fittings.add(etchMesh);
-        // 左上角的小标签纸（参考播放器焦点卡 Printed_Label 那块：x −1.855…−0.865，y 2.835…3.245）：曲名、歌手、一行小字，比卡面白一档
+        // 左上角的小标签纸：曲名、歌手、一行小字，比卡面白一档
         const stickerGeo = new THREE.PlaneGeometry(0.99, 0.41);
         stickerGeo.translate(-1.36, 3.04, FRONT + 0.006);
         const stickerCanvas = document.createElement('canvas');
@@ -1022,7 +1022,7 @@ vec3 archiveUntone(vec3 y) {
             g.globalAlpha = 0.62;
             g.font = `500 18px ${fontStack}`;
             if ('letterSpacing' in g) g.letterSpacing = '3px';
-            // 照参考那行「档案 / 编号」：编号是这首在目录里的序号
+            // 「档案 / 编号」那行：编号是这首在目录里的序号
             g.fillText(stickerInfo.no ? `MUSIC ARCHIVE / ${stickerInfo.no}` : 'MUSIC ARCHIVE', 24, 176);
             g.globalAlpha = 1;
             if ('letterSpacing' in g) g.letterSpacing = '0px';
@@ -1098,7 +1098,7 @@ vec3 archiveUntone(vec3 y) {
         // ---- 状态 ----
         const target = { lane: 0, row: 0 };
         const camLane = { v: 0, vel: 0 }, camRow = { v: 0, vel: 0 }, shoulder = { v: 0, vel: 0 }, focus = { v: 0, vel: 0 }, lift = { v: 0.4, vel: 0 };
-        // 第一次出现时整片档案从雾里沿行方向滑进来（参考播放器 m_reveal：按 2.8 跟到 1，entryZ = −28·(1 − reveal)，
+        // 第一次出现时整片档案从雾里沿行方向滑进来（按 2.8 跟到 1，entryZ = −28·(1 − reveal)，
         // 选中卡的抬起也乘 reveal）。减少动态时直接到位。
         let reveal = reducedMotion() ? 1 : 0;
         let liftGoal = 0.4;   // 选中卡抬起的高度；进播放页前会再抬高一些
@@ -1167,7 +1167,7 @@ vec3 archiveUntone(vec3 y) {
         const select = (lane, row, { pulse = true } = {}) => {
             if (lane === target.lane && row === target.row) return;
             if (pulse && !reducedMotion()) pulses.push({ lane, row, t: performance.now() / 1000 });
-            // 旧卡从当时的高度落回去，不瞬间掉下（参考播放器 NativeScene::select：抬起高于 0.0001 就进归位队列）
+            // 旧卡从当时的高度落回去，不瞬间掉下
             if (lift.v > 0.0001 && !reducedMotion()) returning.set(cellKey(target.lane, target.row), { v: lift.v, vel: 0, rot: inspect.v, hold: detailOn, lane: target.lane, row: target.row });
             // 选回一张还在落的卡：从它当时的高度和角度接着走，不先掉到底再升起
             const nextKey = cellKey(lane, row);
@@ -1180,7 +1180,7 @@ vec3 archiveUntone(vec3 y) {
             invalidate();
         };
         /*
-         * 拖动整片档案：参考播放器 NativeSceneInput.cpp 的 moveArchive / dragProjection。
+         * 拖动整片档案。
          * hold() 直接把镜头放在给定的（可带小数的）格坐标上，unhold() 交回弹簧，从当时的位置和速度接着走。
          * dragAxes() 给出选中卡中心附近「卡片整体移动一列 / 一行」在画布上对应的像素向量，外面据此把指针位移反解成格数。
          */
@@ -1259,7 +1259,7 @@ vec3 archiveUntone(vec3 y) {
             }
             camera.position.copy(camAim).addScaledVector(camDir, distance);
             if (!reduced) {
-                // 参考播放器 NativeSceneCamera.cpp：横屏取出端详也保留整幅视差（指针那时已冻结，镜头不会跟着晃），
+                // 横屏取出端详也保留整幅视差（指针那时已冻结，镜头不会跟着晃），
                 // 只有竖屏才随推近消掉；原来按 0.25 收，推近途中镜头会自己漂一段
                 const par = 0.12 * (aspect < 1 ? 1 - k : 1);
                 camera.position.x += pointer.x * par; camera.position.y -= pointer.y * par;
@@ -1276,7 +1276,7 @@ vec3 archiveUntone(vec3 y) {
         };
         const placeCover = (targetVisible) => {
             const appear = targetVisible && artMat.map ? smooth((lift.v - 1.2) / 1.6) : 0;
-            // 参考播放器浏览时选中卡的半透面板后面隐约透出唱片；我们透出封面，按面板透光 0.38 再打个折
+            // 浏览时选中卡的半透面板后面透出封面，按面板透光 0.38 再打个折
             const through = targetVisible && artMat.map && coverPath && coverPath === targetPath ? 0.22 * fitQ : 0;
             const show = Math.max(appear, through) > 0.001;
             coverGroup.visible = show;
@@ -1314,7 +1314,7 @@ vec3 archiveUntone(vec3 y) {
         const turn = (delta, release = false) => {
             if (!detailOn) return;
             if (release) inspect.goal = 0;
-            else inspect.goal = Math.max(-0.8, Math.min(0.8, inspect.goal + delta));   // 参考播放器：±0.8 弧度
+            else inspect.goal = Math.max(-0.8, Math.min(0.8, inspect.goal + delta));   // ±0.8 弧度
             invalidate();
         };
         /* 取出的卡在画面上的范围（画布像素），给 HUD 判断点没点在卡上 */
@@ -1428,22 +1428,22 @@ vec3 archiveUntone(vec3 y) {
             }
             const rate = reduced ? 9 : 3.7;
             if (held) {
-                // 按住拖动或松手滑行时镜头位置由外面给（参考播放器 m_dragTrack / m_momentum）
+                // 按住拖动或松手滑行时镜头位置由外面给
                 camLane.v = held.lane; camRow.v = held.row; camLane.vel = held.vl; camRow.vel = held.vr;
             } else {
                 damp(camLane, target.lane, rate, dt);
                 damp(camRow, target.row, rate, dt);
             }
-            // 参考播放器 NativeSceneUpdate.cpp：肩部隆起 5、列聚焦 4，都比镜头（3.7）先到位一点
+            // 肩部隆起 5、列聚焦 4，都比镜头（3.7）先到位一点
             damp(shoulder, target.row, reduced ? rate : 5, dt);
             damp(focus, target.lane, reduced ? rate : 4, dt);
             // 取出用慢一点的弹簧（约一秒到位），平时的选中抬起保持干脆
             liftRate = reduced ? 40 : detailOn || lift.v > 1 ? 4.2 : 8;
             if (reveal < 1) { reveal += (1 - reveal) * (reduced ? 1 : 1 - Math.exp(-dt * 2.8)); if (1 - reveal < 0.0005) reveal = 1; }
-            // 放回时卡若还转着：先在原高度转回正面再落下（参考播放器 returnY：m_rotation 回到 0 之前 lift 不动）
+            // 放回时卡若还转着：先在原高度转回正面再落下
             if (!detailOn && inspect.v !== 0 && lift.v > liftGoal) lift.vel = 0;
             else {
-                // 浏览时旁边（同列 5 行内）还有一张转着、等着转正的旧卡，新卡先不升，免得两张卡在半空叠在一起（参考播放器同一规则）
+                // 浏览时旁边（同列 5 行内）还有一张转着、等着转正的旧卡，新卡先不升，免得两张卡在半空叠在一起
                 let aligning = false;
                 for (const r of returning.values()) if (r.hold && r.rot && r.lane === target.lane && Math.abs(r.row - target.row) < 5) { aligning = true; break; }
                 damp(lift, detailOn ? DETAIL_LIFT : aligning ? 0 : liftGoal * reveal, liftRate, dt);
@@ -1452,23 +1452,23 @@ vec3 archiveUntone(vec3 y) {
                 const liftDecay = Math.exp(-dt * (reduced ? 35 : 4.5));
                 const rotDecay = Math.exp(-dt * (reduced ? 35 : 7));
                 for (const [k, r] of returning) {
-                    // 落回原位用与帧率无关的指数衰减（参考播放器 SceneLifetimePolicy.h returningLiftStep，速率 4.5）
-                    // 取出时换下的、还转着的卡：先转回正面再落（参考播放器 returning actor 的 returnY）
+                    // 落回原位用与帧率无关的指数衰减
+                    // 取出时换下的、还转着的卡：先转回正面再落
                     if (!(r.hold && r.rot)) r.v *= liftDecay;
                     r.vel = 0;
-                    // 转着看的卡被换下时边落边转回正面（参考播放器 returning actor 的 returnStep，速率 7）
+                    // 转着看的卡被换下时边落边转回正面
                     r.rot = Math.abs(r.rot || 0) <= 0.001 ? 0 : r.rot * rotDecay;
                     if (Math.abs(r.v) < 0.002 && !r.rot) returning.delete(k);
                 }
             }
             {
                 // 镜头进度跟着抬起高度走；取出期间换卡（新卡从低处升起）镜头不退回去
-                const fromLift = detailOn ? smoother((lift.v - 0.8) / 2.4) : smoother((lift.v - 0.7) / (DETAIL_LIFT - 0.7));   // 参考 SceneMotion::smooth 是五次的
+                const fromLift = detailOn ? smoother((lift.v - 0.8) / 2.4) : smoother((lift.v - 0.7) / (DETAIL_LIFT - 0.7));   // 五次平滑
                 const goal = detailOn ? Math.max(fromLift, Math.min(detailK, 1)) : fromLift;
-                detailK = reduced ? goal : detailK + (goal - detailK) * (1 - Math.exp(-dt * 2.8));   // 镜头推近的跟随速度，参考播放器 blend 2.8
+                detailK = reduced ? goal : detailK + (goal - detailK) * (1 - Math.exp(-dt * 2.8));   // 镜头推近的跟随速度，blend 2.8
                 if (Math.abs(detailK - goal) < 0.0005) detailK = goal;
                 if (!detailOn && detailK < 0.001) detailK = 0;
-                // 转卡：按住时朝目标角按 2.8 跟过去，松手后按 7 指数回正（参考播放器 m_rotation / returnAngleStep）
+                // 转卡：按住时朝目标角按 2.8 跟过去，松手后按 7 指数回正
                 if (inspect.goal !== 0) inspect.v += (inspect.goal - inspect.v) * (1 - Math.exp(-dt * (reduced ? 35 : 2.8)));
                 else { inspect.v *= Math.exp(-dt * (reduced ? 35 : 7)); if (Math.abs(inspect.v) <= 0.001) inspect.v = 0; }
                 inspect.vel = 0;
@@ -1477,16 +1477,16 @@ vec3 archiveUntone(vec3 y) {
             const tinting = waves.length > 0;
             const tmpC = tinting ? (stepTheme.c || (stepTheme.c = new THREE.Color())) : null;
             // 静止后的缓慢起伏只在播放时才有：暂停时没有东西在动，画面停住，外面的帧循环也就不再排下一帧
-            // 取出端详时背景不起伏、正在放的那一列也不跳（参考播放器：m_targetDetail == 0 且 m_detail < 0.01 才起伏），
+            // 取出端详时背景不起伏、正在放的那一列也不跳，
             // 卡停稳后整个场景就不再画
             const idleTarget = !reduced && isPlaying && !detailOn && detailK < 0.01 && now - lastInput > 2500 ? 1 : 0;
             bounceGain += ((detailOn ? 0 : 1) - bounceGain) * (reduced ? 1 : 1 - Math.exp(-dt * 4));
             if (bounceGain < 0.001) bounceGain = 0;
-            idleGain += (idleTarget - idleGain) * (reduced ? 1 : 1 - Math.exp(-dt * (idleTarget ? 0.8 : 4)));   // 参考播放器：起伏 0.8 慢慢起、4 收；有操作时也是淡出，不清零
+            idleGain += (idleTarget - idleGain) * (reduced ? 1 : 1 - Math.exp(-dt * (idleTarget ? 0.8 : 4)));   // 起伏 0.8 慢慢起、4 收；有操作时也是淡出，不清零
             if (!idleTarget && idleGain < 0.002) idleGain = 0;
             for (let k = pulses.length - 1; k >= 0; k--) if (T - pulses[k].t > 3.3) pulses.splice(k, 1);
 
-            // 取出端详时换曲目不再在背景里荡波纹（参考播放器 m_pulseGain：取出时按 8 收到 0）
+            // 取出端详时换曲目不再在背景里荡波纹
             pulseGain += ((detailOn ? 0 : 1) - pulseGain) * (reduced ? 1 : 1 - Math.exp(-dt * 8));
             if (pulseGain < 0.001) { pulseGain = 0; pulses.length = 0; }   // 看不见的波纹不再让画面一直画
             const baseLane = Math.round(camLane.v);
@@ -1600,7 +1600,7 @@ vec3 archiveUntone(vec3 y) {
             if (hoverLifts.size) {
                 const hoverMix = reduced ? 1 : 1 - Math.exp(-dt * 14);
                 for (const [k, v] of hoverLifts) {
-                    const goal = hovered === k ? 0.28 : 0;   // 悬停的卡探出 0.28，按 14 的指数趋近（参考播放器同值）
+                    const goal = hovered === k ? 0.28 : 0;   // 悬停的卡探出 0.28，按 14 的指数趋近
                     let nv = v + (goal - v) * hoverMix;
                     if (Math.abs(nv - goal) < 0.001) nv = goal;
                     else hoverMoving = true;
@@ -1655,7 +1655,6 @@ vec3 archiveUntone(vec3 y) {
                  * 停稳的那一帧和之后的静止画面都是全分辨率，和原来一样。
                  * 取出/收回时卡飞得最快、镜头推进还不到一半的那一段也这样画；推进过半以后封面变大、
                  * 柔化收掉，就回到全分辨率，端详时的封面一直是清晰的。
-                 * 参考播放器同样是降渲染比例再放大（RenderModePolicy.h 的 renderPercent 50–200%）。
                  */
                 const speed = Math.abs(camLane.vel) + Math.abs(camRow.vel);
                 const heldMoving = Boolean(held) && now < heldActiveUntil;
@@ -1683,7 +1682,7 @@ vec3 archiveUntone(vec3 y) {
             // 差得很少（不到 0.05）就算到位，不然静止画面会一直按满帧画。
             const aimMoving = detailK > 0.001 && targetVisible && cardAim.distanceToSquared(targetPos) > 0.0025;
             // 行方向按屏幕像素算：剩下没走完的距离（位置差 + 速度/速率）不到半个像素就停。原来按 0.001 行、
-            // 速度 0.001 行/秒判，最后约半秒都在画一帧挪零点几像素的画面（参考播放器也是位移不变才休眠）。
+            // 速度 0.001 行/秒判，最后约半秒都在画一帧挪零点几像素的画面。
             const rowRest = (Math.abs(camRow.v - target.row) + Math.abs(camRow.vel) / 3.7) * ROW_SPACING * pxPerUnit;
             const settled = reveal === 1 && !roomMoving && !aimMoving && Math.abs(camLane.v - target.lane) < 0.001 && rowRest < 0.5
                 && (Math.abs(lift.v - (detailOn ? DETAIL_LIFT : liftGoal)) + Math.abs(lift.vel) / liftRate) * pxPerUnit < 0.5 && !returning.size
@@ -1724,7 +1723,7 @@ vec3 archiveUntone(vec3 y) {
         const setHover = (cell) => {
             const k = cell ? cell.lane + ':' + cell.row : null;
             if (k === hovered) return;
-            hovered = k;   // 减少动态时也探出，只是直接到位不带过渡（参考播放器 m_reduced 下 next = target）
+            hovered = k;   // 减少动态时也探出，只是直接到位不带过渡
             invalidate();
         };
         /*
@@ -1744,7 +1743,7 @@ vec3 archiveUntone(vec3 y) {
             playing = cell; isPlaying = Boolean(playingNow);
             invalidate();
         };
-        const touch = () => { lastInput = performance.now(); };   // 起伏不清零，按 4 淡出（参考播放器），一碰键盘不会整片一下子跳平
+        const touch = () => { lastInput = performance.now(); };   // 起伏不清零，按 4 淡出，一碰键盘不会整片一下子跳平
         /* 选中卡的抬起高度，不传回到默认 0.4 */
         const raise = (amount) => {
             const goal = Number.isFinite(amount) ? amount : 0.4;

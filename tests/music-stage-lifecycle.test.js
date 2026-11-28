@@ -108,7 +108,7 @@ const createApp = () => {
             path: 'C:\\Music\\demo.flac',
             title: '舞台测试.flac',
             artist: 'VCP',
-            album: 'Folia Adaptation',
+            album: 'Test Album',
             albumArt: '',
             duration: 120
         }],

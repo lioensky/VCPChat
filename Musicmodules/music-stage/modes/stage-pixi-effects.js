@@ -101,7 +101,7 @@ void main() {
         descriptors.uPaper = { value: new Float32Array([0, 0, 0]), type: 'vec3<f32>' };
         const uniforms = new PIXI.UniformGroup(descriptors);
         const filter = new PIXI.Filter({
-            glProgram: PIXI.GlProgram.from({ vertex, fragment, name: 'vcp-folia-optical-print' }),
+            glProgram: PIXI.GlProgram.from({ vertex, fragment, name: 'vcp-optical-print' }),
             resources: { opticalUniforms: uniforms },
             antialias: 'on'
         });
@@ -198,7 +198,7 @@ void main() {
         let focusX = width / 2, focusY = height / 2;
         const softness = amount(tuning.cameraSoftness, 0.75, 1);
         if (glyphs.length) {
-            // Folia-style normalized focus weights: temporal averaging, not frame-history damping.
+            // Normalized focus weights: temporal averaging, not frame-history damping.
             // Subtract the closest distance before exponentiation to remain stable during long gaps.
             const sigma = 0.18 + softness * 0.65;
             const invTwoSigma2 = 1 / (2 * sigma * sigma);

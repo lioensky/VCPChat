@@ -954,7 +954,7 @@ function setupLyrics(app) {
         }
         return out;
     };
-    // 纯文本行也留着（app.currentLyricsPlainLines），首页歌词栏照 RhinE 把它们静静摆出来、能用滚轮翻
+    // 纯文本行也留着（app.currentLyricsPlainLines），首页歌词栏把它们静静摆出来、能用滚轮翻
     const plainLyricCount = (raw) => {
         app.currentLyricsPlainLines = plainLyricLines(raw);
         return app.currentLyricsPlainLines.length;

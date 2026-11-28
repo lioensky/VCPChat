@@ -55,7 +55,7 @@ modes/<id>.css                               各模式自己的样式（tunnel�
 ## 质量与性能
 
 - 三档 `energy-saving` / `standard` / `ultimate`，宿主按档位和 `updateDegradeNote` 降级；3D 模式画布受像素预算限制（`stage-mode-utils.js`）。
-- 先评估效果和代价，不照搬吃性能的做法；静止时降帧、窗口隐藏时不画。
+- 先评估效果和代价，不用吃性能的做法；静止时降帧、窗口隐藏时不画。
 - 调试脚本：`tests/music-stage-bench/`（bench、leak、transitions、handover-abuse、截图）。
 
 ## 模式一览

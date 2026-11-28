@@ -99,7 +99,7 @@ test('暂停、没有输入：选中的涟漪走完后，一次 rAF 都不排，
     f.close();
 });
 
-// 卡放回阵列（浏览）时才起伏；取出端详时照参考播放器不起伏，见下一条
+// 卡放回阵列（浏览）时才起伏；取出端详时不起伏，见下一条
 const browse = (f) => { const sc = f.view.scene; const set = sc.setDetail; sc.setDetail = () => set(false); set(false); };
 
 test('取出端详时背景不起伏、不跳：卡停稳后不再画，放回后又起伏', () => {

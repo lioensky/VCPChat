@@ -172,7 +172,7 @@
             const cjk = visible.filter(g => CJK.test(g.text)).length / visible.length > 0.5;
             const n = visible.length;
             const credit = line.credits || '';
-            // 三种写法：一两行；大小不一、按词分两三行错开写（像 Folia 那样占满玻璃）；竖着一列列往下写
+            // 三种写法：一两行；大小不一、按词分两三行错开写（占满玻璃）；竖着一列列往下写
             const style = credit ? 'rows' : cjk && n <= 14 && random() < 0.25 ? 'vertical' : random() < 0.7 ? 'mixed' : 'rows';
             const perRow = style === 'mixed' ? (cjk ? 4.2 : 11) : cjk ? 9 : 20;
             const rows = Math.min(3, Math.max(1, Math.round(n / perRow)));

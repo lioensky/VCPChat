@@ -1,4 +1,4 @@
-/* Original VCP vector accompaniment; not a copy of Folia background assets. */
+/* Original VCP vector accompaniment. */
 (function (global) {
     'use strict';
     const { clamp, seededRandom } = global.MusicStageRuntime;

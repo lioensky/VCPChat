@@ -157,7 +157,7 @@
         const fillHead = (h, s, inPlace = false) => {
             const sec = st.secs[s];
             h.className = 'ag-head' + (!inPlace && st.revealOk ? ' ag-reveal' : (!inPlace && performance.now() < (st.enterUntil || 0) ? ' ag-entering' : ''));
-            // Folia 式题头：左边一个超大的节名，右上角「第几节 / 共几节」编号，底下数量和一条结构线
+            // 题头：左边一个超大的节名，右上角「第几节 / 共几节」编号，底下数量和一条结构线
             h.children[0].textContent = sec.name;
             h.children[2].textContent = pad2(s + 1) + ' / ' + pad2(st.secs.length);
             h.children[1].textContent = sec.ids.length + ' 首' + (sec.sub ? ' · ' + sec.sub : '');

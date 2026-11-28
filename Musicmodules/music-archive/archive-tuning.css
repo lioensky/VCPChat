@@ -116,7 +116,7 @@ body.music-dock-beside-lyrics.music-fl-low .archive-hud.lyrics-open:not(.beside-
 .archive-counter i { font-size: 26px; }
 
 /* ═════════ 档案目录表：序号 / 标题 / 时长成三列，行间细线，分组是行内小标题 ═════════
-   照原版资料库的目录规范：序号、标题、辅助信息、时长形成稳定的列，1px 低对比细线分隔；
+   目录规范：序号、标题、辅助信息、时长形成稳定的列，1px 低对比细线分隔；
    选中的行用浅底，正在放的那一首另用左侧琥珀短条 + 跳动竖条标出来。 */
 .archive-list { --gutter: 30px; --row-icon-space: 0px; --row-inline-border: 0px; --text-end-inset: 14px; --no-w: calc(var(--no-digits, 3) * 7.4px + 12px); --ar-hair: color-mix(in srgb, var(--ar-ink) 11%, transparent); }
 .archive-list-sticky { display: none; }
@@ -167,8 +167,8 @@ body.music-dock-beside-lyrics.music-fl-low .archive-hud.lyrics-open:not(.beside-
 /* 抽屉展开时目录变窄：序号列收一点 */
 .archive-hud.beside-drawer.lyrics-open.list-open:not(.tiny) .archive-list { --gutter: 22px; --no-w: calc(var(--no-digits, 3) * 7px + 8px); --text-end-inset: 12px; }
 
-/* ═════════ 目录左上角标题区：照原版，大号粗体栏名 + 一行小字（记号 + MUSIC DATABASE） ═════════
-   原版 1920 画布上：栏名 44px 粗体在 x59，下面 14px 半粗小字，两行之间约 14px。 */
+/* ═════════ 目录左上角标题区：大号粗体栏名 + 一行小字（记号 + MUSIC DATABASE） ═════════
+   按 1920 画布：栏名 44px 粗体在 x59，下面 14px 半粗小字，两行之间约 14px。 */
 body.music-archive-on #custom-title-bar .title { visibility: hidden; }
 .archive-list { --brand-room: 108px; }
 .archive-hud:not(.narrow):not(.squeeze):not(.tiny) .archive-list { top: calc(var(--archive-toolbar-top) + var(--brand-room) - 34px); }
@@ -189,12 +189,12 @@ body.music-archive-on #custom-title-bar .title { visibility: hidden; }
 /* 吸附字母已不显示，分组标题里的字母不能跟着被藏 */
 .archive-list-letter.stuck > span { visibility: visible; }
 
-/* 表头：原版目录表上方一行 9–10px 的列名（编号 / 曲目 / 时长），下面一条细线，和下面的行对齐成列 */
+/* 表头：目录表上方一行 9–10px 的列名（编号 / 曲目 / 时长），下面一条细线，和下面的行对齐成列 */
 .archive-list-cols { display: grid; grid-template-columns: var(--no-w) minmax(0, 1fr) auto; gap: 10px; margin-left: var(--gutter); padding: 0 var(--text-end-inset) 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--ar-ink) 24%, transparent); font-size: 10px; line-height: 12px; letter-spacing: .8px; color: color-mix(in srgb, var(--ar-ink) 55%, transparent); white-space: nowrap; }
 .archive-list-cols > span:first-child { padding-left: 10px; }
 .archive-hud.tiny .archive-list-cols { display: none; }
 #music-archive-view.is-empty .archive-list-cols { visibility: hidden; }
-/* 检索命中：原版在命中的字下面画一条 2px 琥珀色线 */
+/* 检索命中：在命中的字下面画一条 2px 琥珀色线 */
 .archive-list-row .tx mark { text-decoration-color: var(--ar-accent); text-decoration-thickness: 2px; text-underline-offset: 4px; }
 /* 最上面那个分组紧贴表头的细线，不再自己压一条结构线 */
 .archive-list-group[data-k="0"] { box-shadow: none; }
@@ -204,7 +204,7 @@ body.music-archive-on #custom-title-bar .title { visibility: hidden; }
 .archive-list-row .tx em, .archive-list-row .rt { color: color-mix(in srgb, var(--ar-ink) 64%, transparent); }
 .archive-list-cols, .archive-list-letter > i { color: color-mix(in srgb, var(--ar-ink) 60%, transparent); }
 .archive-list-group i { color: color-mix(in srgb, var(--ar-ink) 60%, transparent); }
-/* 滚动条：原版右侧一直留着一条很淡的 3px 轨道（10%），滑块 45%；悬停时照旧变粗变深 */
+/* 滚动条：右侧一直留着一条很淡的 3px 轨道（10%），滑块 45%；悬停时照旧变粗变深 */
 .archive-list-thumb { opacity: 1; }
 .archive-list-thumb::after { opacity: .2; }
 .archive-list-thumb::before { content: ""; position: absolute; left: 5px; width: 3px; top: calc(-1 * var(--thumb-top, 0px)); height: var(--thumb-track, 0px); background: var(--ar-ink); opacity: .08; }
@@ -212,7 +212,7 @@ body.music-archive-on #custom-title-bar .title { visibility: hidden; }
 /* 没有结果：表头一起收起，提示文字和曲目标题对齐成一列 */
 .archive-list.no-rows .archive-list-cols { visibility: hidden; }
 .archive-list-empty { margin-left: calc(var(--gutter) + var(--no-w) + 10px); padding-left: 0; }
-/* 排序前面一条 1px 竖分隔线，和原版一样把「看哪一栏」和「怎么排」分开 */
+/* 排序前面一条 1px 竖分隔线，把「看哪一栏」和「怎么排」分开 */
 .archive-list-sort::before { content: ""; position: absolute; left: 0; top: 50%; width: 1px; height: 12px; margin-top: -6px; background: color-mix(in srgb, var(--ar-ink) 22%, transparent); }
 
 /* 浅色/深色切换时横扫整窗的扫描带：每 4px 一条 1px 扫描线，越靠右越实，右边缘 2px 强调色扫描头 */
@@ -234,7 +234,7 @@ body.music-reduce-motion .archive-mode-sweep { display: none; }
 .archive-list-row.picked.current::before { background: var(--ar-accent); }
 /* 键盘在目录里上下走时，选中行加一圈细框，看得出焦点在哪 */
 .archive-list-viewport:focus-visible .archive-list-row.on .tx::before { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ar-ink) 45%, transparent); }
-/* 无法播放：照原版写成状态字，不画框 */
+/* 无法播放：写成状态字，不画框 */
 .archive-list-row.bad .tx b::after { content: "／ 无法播放"; padding: 0; border: 0; font-size: 11px; letter-spacing: .6px; vertical-align: 1px; }
 .archive-list-row.picked { --row-wash: color-mix(in srgb, var(--ar-ink) 8%, transparent); }
 
@@ -290,12 +290,12 @@ body.music-reduce-motion .archive-lyrics.searching .archive-lyrics-none span { a
 .archive-lyrics.plain .plain-fetch { flex: none; font-size: 12px; letter-spacing: .6px; color: var(--ar-ink); cursor: pointer; }
 .archive-lyrics.plain .plain-fetch i { margin-left: 6px; font-style: normal; font-size: 10px; color: var(--ar-muted); }
 .archive-lyrics.plain .plain-fetch:hover, .archive-lyrics.plain .plain-fetch:hover i { color: var(--ar-accent-text, var(--ar-accent)); }
-/* 表头标出当前排序列（照原版：排序那一列表头加重，时长排序时整列时长也提亮） */
+/* 表头标出当前排序列（排序那一列表头加重，时长排序时整列时长也提亮） */
 .archive-list:is([data-sort="title"], [data-sort="artist"]) .archive-list-cols span:nth-child(2),
 .archive-list[data-sort="duration"] .archive-list-cols span:nth-child(3) { color: var(--ar-ink); font-weight: 600; }
 .archive-list[data-sort="duration"] .archive-list-row .rt { color: color-mix(in srgb, var(--ar-ink) 86%, transparent); }
 .archive-list[data-sort="added"] .archive-list-cols span:nth-child(1) { color: var(--ar-ink); font-weight: 600; }
-/* 分组名太长时先让「组 n / N」退场，名字最后才省略（借鉴 RhinE 标题栏「名字始终显示，旁边的数字先让位」） */
+/* 分组名太长时先让「组 n / N」退场，名字最后才省略（名字始终显示，旁边的数字先让位） */
 .archive-lanes-name > span { flex: 0 1000 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
 .archive-lanes-name > b { flex: 0 1 auto; min-width: 3em; }
 /* 矮一点的窗口（如 1280×800）左下角其实空着：分组切换和位置标尺照样显示；真的很矮（<640）才收起 */
@@ -327,7 +327,7 @@ body.music-reduce-motion .archive-lyrics.searching .archive-lyrics-none span { a
 .archive-lyrics-head .archive-lyrics-chip:hover:not(:disabled) { color: var(--ar-ink); border-color: var(--ar-ink); }
 .archive-lyrics-head .archive-lyrics-chip:disabled { cursor: default; }
 .archive-lyrics-head .archive-lyrics-chip:focus-visible { outline: 2px solid var(--ar-ink); outline-offset: 2px; }
-/* R26 歌词栏底部两角的裁切记号（借鉴 RhinE 歌词页框住歌词的角标）：和标题下的细线一起把歌词框成一块 */
+/* R26 歌词栏底部两角的裁切记号：和标题下的细线一起把歌词框成一块 */
 .archive-lyrics::after {
     content: "";
     position: absolute;

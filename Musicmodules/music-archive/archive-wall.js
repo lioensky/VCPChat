@@ -715,7 +715,7 @@
                 panelRefs.title.textContent = m.title;
                 panelRefs.sub.textContent = subText;
                 const btn = panelRefs.play;
-                // 展开的是当前这首：主键变成暂停/继续，两边出现上一首、下一首（和 Folia 大卡上的播放控制一样）
+                // 展开的是当前这首：主键变成暂停/继续，两边出现上一首、下一首
                 btn.lastChild.textContent = isNow ? (canTransport ? '暂停' : '正在播放') : (isCur ? '继续播放' : '播放');
                 btn.classList.toggle('is-now', isNow);
                 btn.disabled = isNow && !canTransport;

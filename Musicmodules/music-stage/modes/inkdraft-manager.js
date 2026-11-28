@@ -371,7 +371,7 @@
             }
             return { style, placed };
         }
-        // 汉字一行三四个字（Folia 也是这样摞成几行）：一句摞成两三行，字能大一倍，整块方正好构图
+        // 汉字一行三四个字：一句摞成两三行，字能大一倍，整块方正好构图
         const target = cjkShare > 0.5 ? (n <= 4 ? n : 2.8 + random() * 1.4) : (n <= 12 ? n : 9 + random() * 4);
         const rowsCount = clamp(Math.round(n / target), 1, 4);
         const rows = splitRows(units, rowsCount);
@@ -622,7 +622,7 @@
             placed.forEach((p) => { p.box = [p.x, p.baseline - p.size * 0.88, p.x + p.w, p.baseline + p.size * 0.2]; });
             textBox = unionBox(placed.map(p => p.box));
         }
-        // 注音（Folia 没有）：小字假名排在那串汉字正上方，和汉字同时出现；不参与取景
+        // 注音：小字假名排在那串汉字正上方，和汉字同时出现；不参与取景
         const rubies = [];
         placed.forEach((p, i) => {
             if (!p.g.ruby) return;
@@ -684,7 +684,7 @@
         flushSoft();
         soft.ctx.restore();
         main.globalCompositeOperation = 'source-over';
-        // 飞溅的墨点（Folia 没有）：关键词落笔、或者拖长的那个字，墨甩出去一摊——一块墨、几道甩出去的细线、线头的墨珠、几颗散点。
+        // 飞溅的墨点：关键词落笔、或者拖长的那个字，墨甩出去一摊——一块墨、几道甩出去的细线、线头的墨珠、几颗散点。
         // 每句最多两摊，按字边的像素画（图集里一格），关键词溅出来的是强调色
         if (settings.spatter && cue.kind === 'line') {
             // 单独一串随机数：开关这一项，别的东西摆的位置不变
@@ -964,7 +964,7 @@
         if (settings.figures) {
             const want = cue.kind === 'rest' ? 4 + Math.floor(random() * 3) : Math.min(4, Math.max(1, Math.round(cells.length * (0.35 + random() * 0.2))));
             cells.slice(0, want).forEach((rect) => {
-                const r = Math.min(rect[2] - rect[0], rect[3] - rect[1]) * (0.36 + random() * 0.1) * settings.figureScale;   // 大一些，边上可以压到字（Folia 的图也是这样压着字）
+                const r = Math.min(rect[2] - rect[0], rect[3] - rect[1]) * (0.36 + random() * 0.1) * settings.figureScale;   // 大一些，边上可以压到字
                 // 线稿从这首歌的意象场景里挑；同一句不重复
                 const pool = scene.kinds.filter(k => !usedKinds.includes(k));
                 const kind = (pool.length ? pool : scene.kinds)[Math.floor(random() * (pool.length || scene.kinds.length))];
@@ -977,7 +977,7 @@
                 const order0 = pen.order;
                 Figures.drawFigure(pen, kind, fx, fy, r, frot, random);
                 const order1 = pen.order;
-                // 细节层（Folia 没有）：很细的辅助线——一段虚线构造圆、一个对位十字。
+                // 细节层：很细的辅助线——一段虚线构造圆、一个对位十字。
                 // 线细到远景里被图的 mip 平均掉、切不过阈值，自己就淡没了；推近才看得清（不用另算远近）
                 // 节能档不画这一层，但随机数照样取，构图和别的档一样
                 {
@@ -1185,7 +1185,7 @@
         }
     };
     const SCREEN_ANGLES = [0.26, 0.52, 0.79, 1.31];
-    // 一句开头多半就近看第一个字（Folia 换句也是直接落在第一个字上）；不再用远景开句——开句时线稿还没画，远景是一片空
+    // 一句开头多半就近看第一个字；不再用远景开句——开句时线稿还没画，远景是一片空
     const FIRST_SHOT = [['wide', 0.9], ['close', 3], ['dutch', 1.5], ['follow', 2.2]];
     const SWEEP_BEFORE = 0.2, SWEEP_AFTER = 0.42;
     const MIDDLE_SHOT = [['close', 3], ['follow', 2], ['macro', 1.6], ['dutch', 1.5], ['wide', 1.6], ['far', 0.6]];
@@ -1243,7 +1243,7 @@
         };
         const sketchable = cue.kind === 'rest' && !cue.title && cuts && figures.length >= 2;
         if (sketchable) {
-            // 间奏是一场写生（Folia 的间奏只是停在全景上）：镜头跟着笔，一张图开画时推到它跟前，
+            // 间奏是一场写生：镜头跟着笔，一张图开画时推到它跟前，
             // 看它一笔一笔画出来、慢慢推近；每画完两张拉回全景交代一次；都画完以后在细节和全景之间换，
             // 最后一个镜头留给全景，等下一句进来
             const order = figures.slice().sort((x, y) => x.t0 - y.t0);
@@ -1275,7 +1275,7 @@
             let t = cue.start;
             let k = 0;
             while (t < cue.end - 0.5) {
-                // 开场那段（带歌名）一直让歌名在画里：全景和近景交替，不切去只拍线稿（Folia 开场也是大字压着图）
+                // 开场那段（带歌名）一直让歌名在画里：全景和近景交替，不切去只拍线稿
                 const titled = cue.title && placed.length;
                 const fig = !titled && figures.length && cuts && k % 2 === 1 ? figures[Math.floor(random() * figures.length)] : null;
                 const shot = push(t, fig ? 'figure' : titled ? (k % 2 === 1 ? 'close' : 'wide') : (k % 3 === 2 ? 'far' : 'wide'), k === 0);
@@ -1299,7 +1299,7 @@
                 // 一句的最后一个镜头够长时多半拉远，把整句和周围的墨交代出来
                 if (i > 0 && i === edges.length - 2 && end - start >= 1.4) weights = weights.concat([['pullback', 5]]);
                 if (chorus) weights = weights.map(([n, w]) => [n, w + (n === 'macro' ? 1.5 : n === 'dutch' ? 1 : 0)]);
-                // 移镜（Folia 没有）：从旁边那张线稿慢慢滑到正在唱的字上；镜头够长、这句有线稿时才用
+                // 移镜：从旁边那张线稿慢慢滑到正在唱的字上；镜头够长、这句有线稿时才用
                 if (i > 0 && figures.length && end - start >= 1.8) weights = weights.concat([['reveal', 1.4]]);
                 const pool = weights.filter(([n]) => n !== previous);
                 const shot = push(start, pickWeighted(random, pool.length ? pool : weights), i === 0);
@@ -1630,7 +1630,7 @@ float vn(vec2 p) {
 }
 void main() {
     // 手写的抖：字形在图集里被一层低频噪声推一推（按图集像素算，抖动钉在字上，镜头动它不游），
-    // 笔画边不再是印刷体那样一条光滑的线（Folia 的字边也是抖的，这里抖得更慢、更像笔压不匀）
+    // 笔画边不再是印刷体那样一条光滑的线（抖得慢，像笔压不匀）
     vec2 sampleUv = vUv;
     if (uWobble > 0.0) {
         vec2 tsz = vec2(textureSize(uAtlas, 0));
@@ -1648,7 +1648,7 @@ void main() {
     float set = on * (1.0 - exp(-age * 4.5));
     float bulge = on * exp(-age * 1.5);
     float ink = g.r * set + g.g * (bulge * 1.25 + 0.3 * set);
-    // 洇墨（Folia 没有）：唱过的字在纸上慢慢洇开——墨顺着纸的纤维往外渗，纤维是一个方向拉长的噪声，
+    // 洇墨：唱过的字在纸上慢慢洇开——墨顺着纸的纤维往外渗，纤维是一个方向拉长的噪声，
     // 所以渗出去的是一丝一丝的毛刺，不是均匀变胖；只在字边那一圈（宽通道里）发生，两三秒后停住
     float bleed = 0.0;
     bool isNote = vT.w > 0.5 && vT.w <= 1.5;
@@ -1929,7 +1929,7 @@ void main() {
         T = max(T, clamp(haloG * 2.6, 0.0, 0.6) * lineOn * smoothstep(0.3, 0.0, a));
     }
     T = max(T, vig * 0.6 * uCloud);
-    // 字周围的网点：没唱到的字的影子、唱过的字周围那一圈、墨边阈值以下的那一截（Folia 隐喻的做法）
+    // 字周围的网点：没唱到的字的影子、唱过的字周围那一圈、墨边阈值以下的那一截
     T = max(T, clamp(gf.g * 0.9 + gInk * 0.5, 0.0, 1.0));
     // 网点格钉在屏幕上（7 个 CSS 像素一格，大特写也不会放出一颗颗大圆片），每个镜头换一个网角
     float dots = 0.0;
@@ -1939,7 +1939,7 @@ void main() {
         vec2 g = vec2(sf.x * ca - sf.y * sa, sf.x * sa + sf.y * ca) / 7.0;
         float dist = length(fract(g) - 0.5);
         // 最浓的地方圆点也只是刚好相连，留着格子间的纸
-        // 网点跟着低音呼吸：鼓点上来时圆点胀一点（Folia 的网点不动）
+        // 网点跟着低音呼吸：鼓点上来时圆点胀一点
         float radius = sqrt(clamp(T, 0.0, 1.0)) * 0.6 * (1.0 + uBeat * 0.14);
         dots = (1.0 - smoothstep(radius - 0.13, radius + 0.13, dist)) * uHalftone;
     }
@@ -1955,14 +1955,14 @@ void main() {
         // 关键词的字身用强调色
         vec3 inkK = mix(ink, uAccentCol, kwShare);
         // 墨最后画：灰墨团漂到字上时，字压在它上面照样读得出来。
-        // 积墨（Folia 没有）：墨干的时候往笔画边上走，边上一窄圈浓、中间稍淡，像真墨水写在纸上
+        // 积墨：墨干的时候往笔画边上走，边上一窄圈浓、中间稍淡，像真墨水写在纸上
         float pool = 1.0 - smoothstep(0.0, 0.2, F - thr);
         float body = smoothstep(0.15, 0.6, F - thr);
         vec3 diff = inkK - paper;
         vec3 inkPooled = clamp(inkK + diff * (0.14 * pool - 0.07 * body), 0.0, 1.0);
         col = mix(col, inkPooled, a);
     }
-    // 压印（Folia 没有）：字像是压进纸里的——右下边的纸上一线阴影，左上边一线亮
+    // 压印：字像是压进纸里的——右下边的纸上一线阴影，左上边一线亮
     if (uPress > 0.0 && gInk + gf.g > 0.01) {
         vec2 po = vec2(2.0, -2.0) * max(uDotPx, 0.5) / uRes;
         vec4 gA = texture(uGlyphF, suv - po);
@@ -2053,7 +2053,7 @@ void main() {
     outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }`;
 
-    // 纸纹（Folia 没有）：一块 256 见方、四边接得上的纸——几百根长短不一的纤维（多数比纸亮，少数暗）、
+    // 纸纹：一块 256 见方、四边接得上的纸——几百根长短不一的纤维（多数比纸亮，少数暗）、
     // 一层很淡的绒（低频的起伏）、横的帘纹和竖的链纹（抄纸帘子留下的），按 CSS 像素平铺、不随时间跳。
     // 只算一次（一张 64KB 的图），画面里只多取一次图。
     const PAPER_TILE = 256;

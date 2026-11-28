@@ -391,11 +391,11 @@
         };
 
         /*
-         * 索引标尺（借鉴 RhinE 档案页阵列下方的刻度尺）：一组里的曲目摊成一排细刻线，
+         * 索引标尺：一组里的曲目摊成一排细刻线，
          * 多于刻线数时每根代表相等的一段；当前位置是一根高的强调色刻线。
          * 悬停在上面显示那一格的曲名，按住左右拖动一路选过去，松手停下；两头的 ↑ ↓ 逐首走。
          */
-        /* 分组切换（借鉴 RhinE 阵列下方的「← SHELF 04 / 31  名称 →」）：目录收起时也知道自己在哪一组、能换组 */
+        /* 分组切换（「← 组 04 / 31  名称 →」）：目录收起时也知道自己在哪一组、能换组 */
         const renderLanes = (col) => {
             const n = state.columns.length;
             if (!refs.lanes) return;
@@ -453,7 +453,7 @@
             const col = column();
             const t = row >= 0 && col ? tracks()[col.items[row]] : null;
             if (!t) { refs.rulerTip.classList.remove('on'); refs.rulerTrack.classList.remove('hovering'); return -1; }
-            // 悬停的那一格先亮一根细线（借鉴 RhinE 刻度尺的 hoverTick），松手或点下去才真的选过去
+            // 悬停的那一格先亮一根细线，松手或点下去才真的选过去
             const hn = rulerTicks(col.items.length);
             refs.rulerTrack.style.setProperty('--hover', ((Math.min(hn - 1, Math.floor(row * hn / col.items.length)) + 0.5) / hn).toFixed(4));
             refs.rulerTrack.classList.add('hovering');
@@ -589,7 +589,7 @@
         };
         let cardExpanded = true;
         /*
-         * 借鉴 RhinE「鼠标不动、档案在它下面移动后重新找一次指着的那张」：键盘、标尺、滚轮换了选中后，
+         * 鼠标不动、档案在它下面移动后也要重新找一次指着的那张：键盘、标尺、滚轮换了选中后，
          * 镜头停稳时按鼠标最后的位置重新判一次悬停，高亮不会还挂在原来那张卡上。只改悬停和光标，不弹提示。
          */
         let lastPtr = null, rehoverTimer = 0;
@@ -674,7 +674,7 @@
             if (col && col.items.length) focusByColumn.set(col.id, Model.wrap(row, col.items.length));
             state.scene?.select(lane, row, { pulse });
             renderHud();
-            // 随机抽取跑着时左侧目录先不跟（借鉴 RhinE：抽取途中资料面板不动，落定才显示）：
+            // 随机抽取跑着时左侧目录先不跟（抽取途中资料面板不动，落定才显示）：
             // 每一跳都换分组、滚列表又费又晃，停下或被打断时再一次对齐
             if (!picking) syncList();
             schedulePlace();
@@ -1501,7 +1501,7 @@
         let canvasPlayIndex = -1;
         /*
          * 按住空白处拖动整片档案，松手后带惯性滑行、再吸附到最近的一张卡。
-         * 照参考播放器 SceneDrag.cpp：移动超过 10 像素才算拖；释放速度取最近 120 毫秒的采样，
+         * 移动超过 10 像素才算拖；释放速度取最近 120 毫秒的采样，
          * 反向移动时重新取样，松手前 80 毫秒没动就不带速度；滑行摩擦 2.4，速度低于 0.6 格/秒
          * 时按「当前位置 + 速度/摩擦」取最近的格子，用 10 的弹簧吸过去；起手速度低于 0.75 直接吸附。
          */
@@ -1785,7 +1785,7 @@
             inertiaTimer = setTimeout(releaseWheel, 160);
         }, { passive: false });
 
-        // 借鉴 RhinE「在排名上滚轮换排」：滚轮停在分组名上换组、停在标尺上逐首走，不必先挪到场景里
+        // 滚轮停在分组名上换组、停在标尺上逐首走，不必先挪到场景里
         const wheelLaneName = Model.createWheel(60);
         const wheelRuler = Model.createWheel(60);
         const onHudWheel = (e) => {
@@ -1887,7 +1887,7 @@
         root.addEventListener('mousedown', () => { stopInertia(); state.scene?.touch(); });
         returnBtn?.addEventListener('click', () => setMode('archive'));
 
-        // 借鉴 RhinE 的按键说明：按 ? 摊开一张快捷键卡，Esc / 再按 ? / 点别处收起
+        // 按键说明：按 ? 摊开一张快捷键卡，Esc / 再按 ? / 点别处收起
         const keysOpen = () => Boolean(refs.keys && !refs.keys.hidden);
         const toggleKeys = (on = !keysOpen()) => {
             if (!refs.keys) return;
@@ -1959,7 +1959,7 @@
         const onResize = () => { resize(); syncGrain(); };
         global.addEventListener('resize', onResize);
         /*
-         * 浅色/深色切换时的扫描带（借鉴 RhinE 换色时横扫整窗的那一道扫描线）：颜色先换好，
+         * 浅色/深色切换时的扫描带（换色时横扫整窗的一道扫描线）：颜色先换好，
          * 再有一条带横向扫描线的窄带从左扫到右，右边缘是一根强调色扫描头，扫过就散。
          * 启动时第一次定主题不扫；降低动态时不扫；窗口在后台时不扫。
          */
@@ -1988,7 +1988,7 @@
             if (anim) anim.onfinish = anim.oncancel = done; else setTimeout(done, 0);
         };
         /*
-         * 颗粒质感（借鉴 RhinE 的 grain）：一块无缝噪点小图平铺在场景上、HUD 下面，按设备像素 1:1。
+         * 颗粒质感：一块无缝噪点小图平铺在场景上、HUD 下面，按设备像素 1:1。
          * 深色时是白色噪点（只把黑底提亮），浅色时是黑色噪点（只把纸面压暗），平均只差两三级灰，
          * 让大面积的纸色和黑底不那么像塑料。图只生成一次，静止不动，不占每帧开销；
          * 直接在 JS 里编码 8-bit 灰度+Alpha 标准 PNG（单块无压缩 DEFLATE），不碰 2D canvas / Skia 管线，
