@@ -140,6 +140,63 @@ test('async content growth keeps following the bottom without treating layout as
     fixture.dom.window.close();
 });
 
+test('history backfill aligns the first batch at fractional DPR without overriding reading intent', () => {
+    const fixture = createFixture();
+    const { window, container, uiHelper } = fixture;
+    const root = container.querySelector('#chatMessages');
+    const spacer = window.document.createElement('div');
+    const anchor = window.document.createElement('div');
+    root.append(spacer, anchor);
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1.25 });
+    let above = 100.3;
+    const spacerHeight = () => parseFloat(spacer.style.height) || 0;
+    spacer.getBoundingClientRect = () => ({ height: spacerHeight() });
+    root.getBoundingClientRect = () => ({ top: 40 });
+    anchor.getBoundingClientRect = () => ({ top: 40 + above + spacerHeight() });
+    root._vcpHistoryPhase = { anchor, spacer, active: true };
+
+    // Model the browser's scrollTop clamp; the normal fixture stores raw assignments.
+    let top = 600;
+    Object.defineProperty(container, 'scrollTop', {
+        configurable: true,
+        get: () => top,
+        set: value => { top = Math.min(value, container.scrollHeight - container.clientHeight); },
+    });
+    const assertAligned = () => {
+        const physical = (above + spacerHeight()) * window.devicePixelRatio;
+        assert.ok(Math.abs(physical - Math.round(physical)) < 0.001);
+        assert.ok(spacerHeight() >= 0 && spacerHeight() < 0.8);
+    };
+
+    uiHelper.captureChatScrollFollow();
+    fixture.setGeometry({ scrollHeight: 1500 });
+    fixture.triggerResize();
+    assert.equal(top, 1100, 'backfill compensates in the resize notification');
+    assertAligned();
+    above = 125.2;
+    fixture.triggerResize();
+    assertAligned();
+    fixture.flushAnimationFrames();
+
+    const alignedHeight = spacerHeight();
+    container.dispatchEvent(new window.WheelEvent('wheel', { deltaY: -10 }));
+    container.scrollTop = 1090;
+    above = 140.1;
+    fixture.setGeometry({ scrollHeight: 1600 });
+    fixture.triggerResize();
+    assert.equal(top, 1090, 'upward scroll retains the reading position');
+    assert.equal(spacerHeight(), alignedHeight);
+
+    root._vcpHistoryPhase.active = false;
+    uiHelper.resetChatScrollFollow();
+    fixture.triggerResize();
+    assert.equal(top, 1090, 'ordinary resize remains deferred');
+    fixture.flushAnimationFrames();
+    assert.equal(top, 1200);
+    assert.equal(spacerHeight(), alignedHeight, 'completed backfill freezes its spacer');
+    fixture.dom.window.close();
+});
+
 test('an upward wheel gesture revokes bottom follow and blocks later async growth compensation', () => {
     const fixture = createFixture();
     fixture.uiHelper.captureChatScrollFollow();

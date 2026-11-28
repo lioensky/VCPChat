@@ -264,6 +264,21 @@
         return document.querySelector('.chat-messages-container');
     }
 
+    // Keep the first visible batch's layout origin on the device pixel grid
+    // as older messages grow above it. This does not pin a changing bubble height.
+    function alignHistoryPhase(root, { anchor, spacer }) {
+        if (anchor.parentElement !== root || spacer.parentElement !== root) return;
+        const dpr = root.ownerDocument.defaultView.devicePixelRatio || 1;
+        // Read the actual layout height, not the CSS value requested last time.
+        const current = spacer.getBoundingClientRect().height;
+        const above = anchor.getBoundingClientRect().top - root.getBoundingClientRect().top - current;
+        if (above <= 0) return;
+        const epsilon = 1 / 64;
+        const next = Math.max(0, Math.ceil((above - epsilon) * dpr) / dpr - above);
+        // Do not feed sub-layout-unit differences back into ResizeObserver.
+        if (Math.abs(next - current) > epsilon) spacer.style.height = `${next}px`;
+    }
+
     function getDistanceFromChatBottom(container) {
         return Math.max(0, container.scrollHeight - container.clientHeight - container.scrollTop);
     }
@@ -457,8 +472,17 @@
         if (typeof ResizeObserverCtor === 'function') {
             const contentRoot = container.querySelector('#chatMessages') || container.firstElementChild || container;
             state.resizeObserver = new ResizeObserverCtor(() => {
-                if (!state.followBottom || state.layoutFrameId || !container.isConnected) return;
+                if (!state.followBottom || !container.isConnected) return;
                 const expectedGeneration = state.generation;
+                if (contentRoot._vcpHistoryPhase?.active) {
+                    if (state.layoutFrameId) {
+                        cancelAnimationFrame(state.layoutFrameId);
+                        state.layoutFrameId = 0;
+                    }
+                    uiHelperFunctions.scrollToBottom({ immediate: true, expectedGeneration });
+                    return;
+                }
+                if (state.layoutFrameId) return;
                 state.layoutFrameId = requestAnimationFrame(() => {
                     state.layoutFrameId = 0;
                     if (
@@ -594,8 +618,13 @@
                 return;
             }
 
+            const root = container.querySelector('#chatMessages');
+            const phase = root?._vcpHistoryPhase;
             state.programmatic = true;
-            container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+            if (phase?.active) alignHistoryPhase(root, phase);
+            container.scrollTop = phase?.active
+                ? container.scrollHeight
+                : Math.max(0, container.scrollHeight - container.clientHeight);
             state.lastScrollTop = container.scrollTop;
             requestAnimationFrame(() => {
                 state.programmatic = false;

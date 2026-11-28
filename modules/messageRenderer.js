@@ -2268,6 +2268,8 @@ function invalidateRenderSession(root = null) {
     if (ownerRoot) {
         // Navigation/teardown must never leave a retained root visually hidden.
         delete ownerRoot.dataset.vcpHistoryPresentation;
+        ownerRoot._vcpHistoryPhase?.spacer.remove();
+        delete ownerRoot._vcpHistoryPhase;
         renderWorkerClient?.cancel(ownerRoot);
         renderTaskOwner.revoke(ownerRoot);
     }
@@ -4312,6 +4314,8 @@ async function renderHistory(history, options = {}) {
             batchSize = 10,
             batchDelay = 100
         } = options;
+        const lockHistoryPhase = renderRoot === mainRendererReferences.chatMessagesDiv
+            && history?.length > initialBatch;
 
         // 核心修复：在开始批量渲染前，只等待一次依赖项。
         await emoticonUrlFixer.initialize(mainRendererReferences.electronAPI);
@@ -4326,6 +4330,17 @@ async function renderHistory(history, options = {}) {
             root: options.root || null,
             onFirstBatchMounted: async () => {
                 if (!isRenderSessionActive(renderSessionId)) return;
+                if (lockHistoryPhase) {
+                    const anchor = renderRoot.querySelector(':scope > .message-item');
+                    if (anchor) {
+                        const spacer = renderRoot.ownerDocument.createElement('div');
+                        spacer.className = 'vcp-subpixel-spacer';
+                        spacer.setAttribute('aria-hidden', 'true');
+                        spacer.style.cssText = 'height:0;flex:none;pointer-events:none;overflow-anchor:none';
+                        renderRoot.prepend(spacer);
+                        renderRoot._vcpHistoryPhase = { anchor, spacer, active: true };
+                    }
+                }
                 mainRendererReferences.uiHelper.scrollToBottom();
                 await revealFirstBatch();
                 // A second frame gives the revealed base content a paint
@@ -4358,9 +4373,13 @@ async function renderHistory(history, options = {}) {
         if (!isRenderSessionActive(renderSessionId)) return;
 
         // 最终滚动到底部
-        mainRendererReferences.uiHelper.scrollToBottom();
+        mainRendererReferences.uiHelper.scrollToBottom({ immediate: !!renderRoot._vcpHistoryPhase?.active });
         console.debug(`[MessageRenderer] 所有 ${history.length} 条消息渲染完成`);
     } finally {
+        // Retain the final spacer height until navigation, but stop adjusting it.
+        if (isRenderSessionActive(renderSessionId) && renderRoot._vcpHistoryPhase) {
+            renderRoot._vcpHistoryPhase.active = false;
+        }
         // Empty/error paths fail open; a stale load cannot reveal a newer load.
         if (isRenderSessionActive(renderSessionId)
             && renderRoot.dataset.vcpHistoryPresentation === 'preparing') {
@@ -4444,8 +4463,12 @@ async function renderMessageBatch(messages, scrollToBottom = false, renderSessio
                 fragment.appendChild(el);
             }
             let before = context.prependHistory ? renderRoot.firstChild : null;
-            while (before?.classList?.contains('topic-timestamp-bubble')) before = before.nextSibling;
+            while (before === renderRoot._vcpHistoryPhase?.spacer
+                || before?.classList?.contains('topic-timestamp-bubble')) before = before.nextSibling;
             renderRoot.insertBefore(fragment, before);
+            if (context.prependHistory && renderRoot._vcpHistoryPhase?.active) {
+                mainRendererReferences.uiHelper.scrollToBottom({ immediate: true });
+            }
             for (const el of mounted) batchOwned.delete(el);
             mainRendererReferences.messageCommands.syncNextUiEmptyStateWithMessages?.();
             if (!context.prependHistory) await context.onFirstBatchMounted?.();
