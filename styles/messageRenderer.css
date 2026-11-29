@@ -1098,8 +1098,32 @@ body[data-vcp-theme="light"] .md-content .highlighted-alert-tag {
 
 /* AI 发送的链接样式 */
 .md-content a {
-    color: #87CEEB !important;
-    /* 柔和的天蓝色 */
+    color: var(--link-color, #87CEEB);
+    --vcp-inline-code-text: currentColor;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+    text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+    transition: color 0.15s ease, text-decoration-color 0.15s ease;
+}
+
+.md-content a:hover {
+    color: var(--link-hover-color, color-mix(in srgb, currentColor 82%, var(--primary-text)));
+    text-decoration-color: currentColor;
+}
+
+body[data-vcp-theme="light"] .md-content a,
+body.light-theme .md-content a {
+    color: var(--link-color, #1B5E91);
+}
+
+body[data-vcp-theme="light"] .md-content a:hover,
+body.light-theme .md-content a:hover {
+    color: var(--link-hover-color, #12436B);
+}
+
+.md-content a > code {
+    color: inherit;
 }
 
 /* Markdown Table Styles (Theme Aware) */
@@ -2300,6 +2324,16 @@ body[data-vcp-theme="dark"] .mermaid-repair-btn:hover:not(:disabled) {
 }
 
 /* Light theme code blocks and syntax highlighting. */
+body[data-vcp-theme="light"] .message-item .md-content :not(pre) > code,
+body.light-theme .message-item .md-content :not(pre) > code {
+    background-color: color-mix(in srgb, var(--primary-text, #1B211F) 5.5%, transparent);
+    border: 1px solid color-mix(in srgb, var(--border-color, #D2CBC0) 48%, transparent);
+    border-radius: 5px;
+    padding: 0.12em 0.42em;
+    color: var(--vcp-inline-code-text, color-mix(in srgb, var(--primary-text, #1B211F) 92%, transparent));
+    overflow-wrap: anywhere;
+}
+
 body[data-vcp-theme="light"] .message-item .md-content pre {
     background-color: rgba(255, 250, 240, 0.5);
     color: #333333;
