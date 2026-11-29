@@ -474,3 +474,35 @@ body.music-dock-on .music-player .controls {
 #music-dock-root.md-fl-on .md-sw.md-g { display: none; }
 #music-dock-root.md-fl-on .md-sw .md-i { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .45)); }
 
+
+#music-dock-root [data-md="immersive"][hidden] { display: none; }
+body.music-stage-immersive .music-stage-id3,
+.music-stage-immersive #music-dock-root :is(.md-hdl,.md-quick,.md-tms,.md-pv),
+.music-stage-immersive #music-dock-root .md-slots > :not([data-md="immersive"]) { display: none; }
+.music-stage-immersive #music-dock-root .md-dock { width: min(460px, calc(100vw - 24px)); }
+
+.music-stage-immersive #music-dock-root .md-ttl { flex: 0 1 clamp(68px, 29vw, 142px); }
+.music-stage-immersive #music-dock-root .md-txt { height: 17px; }
+.music-stage-immersive #music-dock-root .md-txt .md-cur {
+  inset: 0;
+  opacity: 1;
+  transform: none;
+}
+.music-stage-immersive #music-dock-root .md-txt span { font: 600 13px/17px var(--mt-font-ui); }
+.music-stage-immersive #music-dock-root .md-sub {
+  font-size: 11px;
+  line-height: 14px;
+}
+body.music-stage-immersive #music-dock-root .md-cap .md-sub [data-md="artist"]:not(:empty) { display: block; }
+.music-stage-immersive #music-dock-root .md-dock-in { padding-bottom: 5px; }
+.music-stage-immersive #music-dock-root .md-cap { height: 38px; padding: 0; gap: 6px; background: none; box-shadow: none; overflow: visible; color: var(--md-fl-ink); filter: drop-shadow(0 1px 2px rgba(0,0,0,.42)); }
+.music-stage-immersive #music-dock-root .md-trk { position: relative; order: 1; flex: 1; min-width: 12px; height: 32px; cursor: pointer; }
+.music-stage-immersive #music-dock-root .md-slots { order: 2; }
+.music-stage-immersive #music-dock-root .md-trk::before,
+.music-stage-immersive #music-dock-root .md-fill { content: ''; display: block; position: absolute; inset: calc(50% - 1px) 0 auto; height: 2px; border-radius: 2px; background: currentColor; }
+.music-stage-immersive #music-dock-root .md-trk::before { opacity: .32; }
+.music-stage-immersive #music-dock-root .md-transport .md-arw,
+.music-stage-immersive #music-dock-root .md-transport .md-pb { width: 32px; height: 34px; margin: 0; padding: 0; pointer-events: auto; background: transparent; color: inherit; }
+.music-stage-immersive #music-dock-root .md-transport .md-arw .md-i { opacity: 1; transform: none; }
+.music-stage-immersive #music-dock-root .md-arw::before { background: transparent; }
+.music-stage-immersive #music-dock-root [data-md="immersive"] { display: grid; place-items: center; color: inherit; }

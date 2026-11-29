@@ -103,6 +103,7 @@
     </div></div>
     <div class="md-slots">
       <button class="md-slot md-sleep" type="button" data-md="sleep" hidden>${icon('moon', 14)}<span data-md="sleep-t"></span></button>
+                  <button class="md-slot" type="button" data-md="immersive" aria-label="沉浸模式" aria-pressed="false" title="进入沉浸模式" hidden><svg class="md-i" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 3 21 12 12 21 3 12Z"/></svg></button>
       <button class="md-slot" type="button" data-md="mode"></button>
       <button class="md-slot md-stage-slot" type="button" data-md="stage" aria-label="歌词舞台" aria-pressed="false" title="进入歌词舞台">${icon('sparkle', 18)}</button>
       <button class="md-slot md-more" type="button" data-md="more" aria-label="更多操作" title="播放列表、喜欢、音效、音量" aria-expanded="false" aria-controls="music-dock-quick">${icon('ellipsis', 18)}</button>
@@ -386,6 +387,7 @@
             document.body.classList.toggle('music-fl-low', !fluid);
             host.classList.toggle('md-q-ultimate', global.MusicStageConfig?.get?.()?.quality === 'ultimate');
             if (fluid) {
+                                if (state.immersive) fluid.setEnabled(false);
                 fluid.setHidden(document.hidden === true);
                 fluid.setRingDocked(!state.panelOpen);
                 syncSolid();
@@ -478,6 +480,7 @@
             cleanups.push(() => capRo.disconnect());
         }
         const measureProgressRange = () => {
+                        if (state.immersive) return { a: 0, b: 1, valid: true };
             const cap = el.cap.getBoundingClientRect();
             const txt = capTxt?.getBoundingClientRect();
             const slots = capSlots?.getBoundingClientRect();
@@ -1036,8 +1039,23 @@
             flashVolume();
         }, { passive: false });
 
+                function setImmersive(on) {
+            if (Boolean(state.immersive) === on) return;
+            state.immersive = on;
+            if (on && state.panelOpen) closePanel();
+            document.body.classList.toggle('music-stage-immersive', on);
+            document.body.style.setProperty('--music-dock-safe-bottom', `${on ? 48 : SAFE_BOTTOM_PX}px`);
+            md.immersive.setAttribute('aria-pressed', String(on));
+            md.immersive.title = on ? '退出沉浸模式' : '进入沉浸模式';
+            cachedRange = null;
+            fluid?.setEnabled(!on);
+            renderProgress();
+        }
+        listen(md.immersive, 'click', () => setImmersive(stageActive() && !state.immersive));
         const renderStage = (skipGlow = false) => {
             const inStage = stageActive();
+                        md.immersive.hidden = !inStage;
+            if (!inStage) setImmersive(false);
             host.classList.toggle('md-in-stage', inStage);
             if (!inStage) state.scenesOpen = false;
             el.stageSlot.classList.toggle('md-on', inStage);
@@ -2351,7 +2369,7 @@
                 fluid = null;
                 observers.forEach((observer) => observer.disconnect());
                 cleanups.splice(0).forEach((fn) => fn());
-                document.body.classList.remove('music-dock-on');
+                                document.body.classList.remove('music-dock-on', 'music-stage-immersive');
                 delete app.openMusicControls;
                 document.body.style.removeProperty('--music-dock-safe-bottom');
                 global.removeEventListener('beforeunload', api.destroy);

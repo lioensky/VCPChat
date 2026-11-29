@@ -3181,3 +3181,30 @@ test('library and lyric stage forward the same groove samples exactly once', () 
         assert.deepEqual(received, [[data, 100], [data, 140], [data, 180]]);
     } finally { dock.destroy(); window.close(); }
 });
+
+test('immersive is stage-only, keeps transport live and resets on leaving the stage', async () => {
+    const { doc, window, dock, calls } = setup();
+    const button = doc.querySelector('[data-md="immersive"]');
+    const tick = () => new Promise(r => window.setTimeout(r, 0));
+    try {
+        assert.equal(button.hidden, true);
+        doc.body.classList.add('music-stage-active');
+        await tick();
+        assert.equal(button.hidden, false);
+        assert.equal(button.nextElementSibling.dataset.md, 'mode');
+        button.click();
+        assert.equal(button.getAttribute('aria-pressed'), 'true');
+        assert.ok(doc.body.classList.contains('music-stage-immersive'));
+        assert.equal(doc.querySelector('.md-trk').style.getPropertyValue('--md-b'), '1.0000');
+        doc.querySelector('[data-md="play"]').click();
+        assert.equal(calls.pop(), 'play');
+        button.click();
+        assert.equal(button.getAttribute('aria-pressed'), 'false');
+        button.click();
+        doc.body.classList.remove('music-stage-active');
+        await tick();
+        assert.equal(button.hidden, true);
+        assert.ok(!doc.body.classList.contains('music-stage-immersive'));
+        assert.equal(doc.body.style.getPropertyValue('--music-dock-safe-bottom'), '96px');
+    } finally { dock.destroy(); window.close(); }
+});
