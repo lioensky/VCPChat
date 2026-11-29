@@ -4,6 +4,7 @@ import { createMermaidPlaceholderTransform } from '../chat/contentTransforms.js'
 import { transformChartReferences } from '../chat/chartEmbedTransform.js';
 import { replaceToolRequestBlocks, readToolRequestField } from './toolRequestScanner.js';
 import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
+import { findMarkdownTableRows, replaceInlineDollarMath } from './inlineDollarMath.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
 import { splitToolBatchDomains, composeToolBatchHtml } from './toolBatchDomains.js';
 import { collectClosedToolResultRanges, isToolResultHidden } from './toolResultRegions.js';
@@ -149,115 +150,21 @@ function protectLatexBlocks(text) {
         return placeholder;
     };
 
-    const looksLikeSafeSingleDollarMath = (content) => {
-        const trimmedContent = (content || '').trim();
-        if (!trimmedContent) return false;
-
-        const hasExplicitMathSignal = /\\|[\^_=+\-*/<>]|[A-Za-z]\s*\(|\b(?:lim|sum|int|frac|sqrt|alpha|beta|gamma|theta|lambda|mu|sigma|pi|infty)\b/i.test(trimmedContent);
-        const isSimpleNumericMath = /^[+-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:\s*(?:%|\\%|‰|°))?$/.test(trimmedContent);
-        const isSimpleIdentifierMath = /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedContent);
-
-        // 数字开头的候选仍需严格检查，避免把价格与价格单位误当作公式。
-        // `$1$`、`$20\%$`、`$2^n$`、`$1/2$` 等明确闭合数学保持放行；
-        // 真正的价格通常是 `$123` 后接普通文本而没有闭合 `$`。
-        if (/^\d/.test(trimmedContent) && !hasExplicitMathSignal && !isSimpleNumericMath) return false;
-
-        // 路径、模板表达式与 Markdown 表格跨列候选继续排除。
-        // 闭合的 `$x$`、`$n$`、`$abc$` 视为标准行内数学；
-        // 不闭合的 `$PATH` 不会被扫描器选为候选，因此无需按标识符统一拒绝。
-        if (trimmedContent.startsWith('/')) return false;
-        if (trimmedContent.startsWith('{') && trimmedContent.endsWith('}')) return false;
-        if (trimmedContent.includes('|')) return false;
-
-        return hasExplicitMathSignal || isSimpleNumericMath || isSimpleIdentifierMath;
-    };
-
-    const protectInlineDollarMathInText = (source) => {
-        let result = '';
-        let index = 0;
-
-        while (index < source.length) {
-            const openIndex = source.indexOf('$', index);
-            if (openIndex === -1) {
-                result += source.slice(index);
-                break;
-            }
-
-            result += source.slice(index, openIndex);
-
-            const previousChar = source[openIndex - 1] || '';
-            const nextOpenChar = source[openIndex + 1] || '';
-
-            // 开始符不能是转义美元、双美元、单词内部美元。
-            if (previousChar === '\\' || previousChar === '$' || nextOpenChar === '$' || /\w/.test(previousChar)) {
-                result += '$';
-                index = openIndex + 1;
-                continue;
-            }
-
-            let closeIndex = -1;
-            let cursor = openIndex + 1;
-            const newline = source.indexOf('\n', openIndex + 1);
-            const limit = Math.min(source.length, newline < 0 ? source.length : newline, openIndex + 1202);
-            while (cursor < limit) {
-                let dollarIndex = cursor;
-                while (dollarIndex < limit && source[dollarIndex] !== '$') dollarIndex++;
-                if (dollarIndex >= limit) break;
-
-                if (source[dollarIndex - 1] === '\\') {
-                    cursor = dollarIndex + 1;
-                    continue;
-                }
-
-                const nextCloseChar = source[dollarIndex + 1] || '';
-                if (!/\w/.test(nextCloseChar)) {
-                    closeIndex = dollarIndex;
-                    break;
-                }
-
-                cursor = dollarIndex + 1;
-            }
-
-            if (closeIndex === -1) {
-                result += '$';
-                index = openIndex + 1;
-                continue;
-            }
-
-            const content = source.slice(openIndex + 1, closeIndex);
-            if (content.length > 1200 || content.includes('\n') || !looksLikeSafeSingleDollarMath(content)) {
-                // 不安全候选只释放开头 $，不吞掉到下一个 $ 的整段文本；
-                // 这样 "$12.5 ... $2.49 ... $\Delta...$" 不会因价格误配而跳过后续真公式。
-                result += '$';
-                index = openIndex + 1;
-                continue;
-            }
-
-            result += createLatexPlaceholder(`\\(${content.trim()}\\)`);
-            index = closeIndex + 1;
-        }
-
-        return result;
-    };
-
-    const protectInlineDollarMath = (source) => {
-        // HTML 标签是硬边界：美元定界符只能在同一个纯文本片段内闭合。
-        // 这既避免读取 style/data 属性中的 `$`，也避免把
-        // `<strong>$35.50</strong> ... <span>$12.25</span>` 跨元素配成公式。
-        // 仅识别形似真实标签的片段，数学表达式中的比较运算符 `<`、`>` 仍留在文本中。
-        const htmlTagRegex = /<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\s*\/?>/g;
+    const protectInlineDollarMath = source => {
+        const tableRows = findMarkdownTableRows(source);
+        const protect = (start, end) => replaceInlineDollarMath(source.slice(start, end),
+            body => createLatexPlaceholder(`\\(${body}\\)`), {
+                isTableRow: offset => tableRows?.has(source.lastIndexOf('\n', start + offset - 1) + 1),
+            });
+        // HTML 标签和注释是不透明边界；不能把属性中的美元与正文配对。
+        const tags = /<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\s*\/?>/g;
         let result = '';
         let cursor = 0;
-        let tagMatch;
-
-        while ((tagMatch = htmlTagRegex.exec(source)) !== null) {
-            result += protectInlineDollarMathInText(source.slice(cursor, tagMatch.index));
-            result += tagMatch[0];
-            cursor = tagMatch.index + tagMatch[0].length;
+        for (const match of source.matchAll(tags)) {
+            result += protect(cursor, match.index) + match[0];
+            cursor = match.index + match[0].length;
         }
-
-        result += protectInlineDollarMathInText(source.slice(cursor));
-        return result;
+        return result + protect(cursor);
     };
 
     // 公式保护与结构修正共享代码域规则，包含行内代码、可变长围栏和波浪号。

@@ -10,8 +10,12 @@ const executablePath = process.env.VCPCHAT_BROWSER_EXECUTABLE
     || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const files = new Set([
     '/modules/renderer/mathRenderer.js',
+    '/modules/renderer/inlineDollarMath.js',
     '/modules/renderer/contentProcessor.js',
     '/modules/renderer/markdownCodeDomainScanner.js',
+    '/modules/renderer/proseLinks.js',
+    '/modules/renderer/markdownPolicy.js',
+    '/modules/renderer/htmlThemeAdapter.js',
     '/node_modules/css-tree/dist/csstree.esm.js',
     '/vendor/katex.min.js',
     '/vendor/katex.min.css',

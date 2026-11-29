@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { compileRenderJob } from '../modules/renderer/renderWorkerRuntime.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
@@ -183,3 +184,47 @@ test('async content processing keeps safe-dollar and price rules', async () => {
     processor.dispose();
     dom.window.close();
 });
+
+const incrementLine = String.raw`设第 $k$ 个增量块为 $\Delta_k$，长度为 $b_k=|\Delta_k|$，已接收的累计长度为 $N_k=\sum_{i=1}^{k}b_i$。`;
+const mixedLine = '下面四种东西在同一屏：普通价格 $10、行内公式 $10^2=100$、行内代码 `$$not_math$$`，以及真正的块级分段函数。';
+
+for (const path of ['worker-template', 'dom-only']) {
+    test(`${path}: inline dollars do not borrow a later formula's closer`, async () => {
+        const block = String.raw`\begin{cases} x & x>0 \\ 0 & x\le 0 \end{cases}`;
+        const markdown = [incrementLine, '', mixedLine, '', '$$', block, '$$', '',
+            '| A | B |', '| --- | --- |', '| $10 | 2+3$ |'].join('\n');
+        const { dom, root } = fixture('');
+        const processor = createContentProcessor();
+        try {
+            if (path === 'worker-template') {
+                const result = await compileRenderJob({ text: markdown, role: 'assistant', markdown: { gfm: true } });
+                root.innerHTML = result.parts.join('');
+            } else {
+                for (const text of [incrementLine, mixedLine.split('`')[0]]) {
+                    const p = dom.window.document.createElement('p');
+                    p.textContent = text;
+                    root.append(p);
+                }
+                const code = dom.window.document.createElement('code');
+                code.textContent = '$$not_math$$';
+                root.lastChild.append(code);
+                root.append(dom.window.document.createTextNode(`\n$$\n${block}\n$$`));
+            }
+            await processor.processRenderedContentAsync(root, { enableAiMessageButtons: false });
+            const formulas = [...root.querySelectorAll('.katex annotation')]
+                .filter(node => !node.closest('.katex-display')).map(node => node.textContent);
+            assert.deepEqual(formulas, ['k', String.raw`\Delta_k`, String.raw`b_k=|\Delta_k|`, String.raw`N_k=\sum_{i=1}^{k}b_i`, '10^2=100']);
+            assert.match(root.textContent, /普通价格 \$10、行内公式/);
+            assert.equal(root.querySelector('code').textContent, '$$not_math$$');
+            assert.equal(root.querySelectorAll('.katex-display').length, 1);
+            assert.equal(root.querySelector('.katex-display annotation').textContent.trim(), block);
+            assert.equal(root.querySelector('.katex-error'), null);
+            if (path === 'worker-template') {
+                assert.deepEqual([...root.querySelectorAll('td')].map(node => node.textContent), ['$10', '2+3$']);
+            }
+        } finally {
+            processor.dispose();
+            dom.window.close();
+        }
+    });
+}

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
+import { compileRenderJob } from '../modules/renderer/renderWorkerRuntime.js';
 
 const require = createRequire(import.meta.url);
 const { marked } = require('marked');
@@ -124,7 +125,7 @@ function createVisibilityStub() {
     };
 }
 
-async function createRendererFixture(messageContent, appearanceProfile = null, executeScripts = false) {
+async function createRendererFixture(messageContent, appearanceProfile = null, executeScripts = false, overrides = {}) {
     const dom = new JSDOM(
         '<!doctype html><html><head></head><body><div class="chat-messages-container"><div id="chat"></div></div></body></html>',
         {
@@ -188,6 +189,7 @@ async function createRendererFixture(messageContent, appearanceProfile = null, e
         enableContextMenu: false,
         enableMiddleClick: false,
         exposeGlobalCommands: false,
+        ...overrides.renderer,
     });
     const root = dom.window.document.getElementById('chat');
     const electronAPI = {
@@ -209,10 +211,11 @@ async function createRendererFixture(messageContent, appearanceProfile = null, e
             },
         },
         transientStreamHistory,
-        markedInstance: marked,
+        markedInstance: overrides.marked ?? marked,
         uiHelper: {
             scrollToBottom() {},
             showToastNotification() {},
+            ...overrides.uiHelper,
         },
         currentChatHistoryRef: historyRef,
         currentSelectedItemRef: selectedRef,
@@ -255,6 +258,36 @@ async function createRendererFixture(messageContent, appearanceProfile = null, e
     };
 }
 
+test('short history defers first-batch math outside the settled viewport', async () => {
+    let positioned = false;
+    const visibility = createVisibilityStub();
+    visibility.isMessageInHotZone = item => {
+        assert.equal(positioned, true, 'initial scroll commits before hot-zone checks');
+        return item.dataset.messageId === 'math-visible';
+    };
+    const fixture = await createRendererFixture('initial', null, false, {
+        renderer: { visibilityOptimizer: visibility },
+        uiHelper: { scrollToBottom(options) { if (options?.immediate) positioned = true; } },
+    });
+    try {
+        fixture.renderer.clearChat();
+        fixture.dom.window.katex = require('../vendor/katex.min.js');
+        const messages = [
+            { id: 'math-offscreen', role: 'assistant', content: 'Old: \\(a^2 + b^2\\)' },
+            { id: 'math-visible', role: 'assistant', content: 'New: \\(c^2\\)' },
+        ];
+        fixture.historyRef.set(messages);
+        await fixture.renderer.renderHistory(messages);
+        const [old, latest] = [...fixture.root.querySelectorAll('.message-item')];
+        assert.equal(old.dataset.vcpHeavyPending, 'true');
+        assert.equal(old.querySelectorAll('.katex').length, 0);
+        assert.equal(latest.querySelectorAll('.katex').length, 1);
+        await Promise.all([old._vcp_activateHeavy(), old._vcp_activateHeavy()]);
+        assert.equal(old.dataset.vcpHeavyPending, undefined);
+        assert.equal(old.dataset.vcpHeavyActivated, 'true');
+        assert.equal(old.querySelectorAll('.katex').length, 1);
+    } finally { await disposeFixture(fixture); }
+});
 async function disposeFixture(fixture) {
     try {
         fixture.renderer.disposeRendererResources();
@@ -929,6 +962,69 @@ test('root disposal revokes animation callbacks before replacing its children', 
 });
 
 
+test('native FC history compiles its text slots in one Worker job and reuses its template', async () => {
+    const jobs = [];
+    const { Marked } = require('marked');
+    const fixture = await createRendererFixture('initial', null, false, {
+        marked: new Marked(),
+        renderer: {
+            createRenderWorker() {
+                return {
+                    async postMessage({ id, job }) {
+                        jobs.push(job);
+                        try { this.onmessage?.({ data: { id, result: await compileRenderJob(job) } }); }
+                        catch (error) { this.onmessage?.({ data: { id, error: error.message } }); }
+                    },
+                    terminate() {},
+                };
+            },
+        },
+    });
+    try {
+        const receipt = '<<<[VCP_TOOL_BATCH_START:fc]>>>\n'
+            + '[[VCP调用结果信息汇总:\n- 工具名称: Demo\n- 返回内容: result A\nVCP调用结果结束]]\n'
+            + '<<<[VCP_TOOL_BATCH_END:fc]>>>';
+        const segments = [
+            { content: '```js\nopen fence' },
+            { tool_calls: [{ id: 'fc-ordered-id', function: { name: 'Demo', arguments: '{"secret":"host-only-arg"}' } }] },
+            { content: receipt, receipt: true },
+            { content: '## After the receipt' },
+        ];
+        const message = { id: 'native-fc-history-worker', role: 'assistant', timestamp: 1,
+            content: segments.map(segment => segment.content || '').join(''), assistantSegments: segments };
+        const open = async (callId = 'fc-ordered-id') => {
+            fixture.renderer.clearChat();
+            fixture.historyRef.set([message]);
+            await fixture.renderer.renderHistory([message]);
+            const body = fixture.root.querySelector('.md-content');
+            const code = body.querySelector('pre code');
+            const call = body.querySelector(`[data-vcp-tool-call-id="${callId}"]`);
+            assert.ok(call);
+            const heading = body.querySelector('h2');
+            assert.match(code.textContent, /open fence/);
+            assert.equal(heading.textContent, 'After the receipt');
+            const following = fixture.dom.window.Node.DOCUMENT_POSITION_FOLLOWING;
+            assert.ok(code.compareDocumentPosition(call) & following);
+            assert.ok(call.compareDocumentPosition(heading) & following);
+            assert.equal(body.querySelectorAll('[data-vcp-lazy-tool-id]').length, 1);
+            assert.equal(fixture.renderer.getLazyToolStats().entries, 1);
+        };
+        await open();
+        assert.equal(fixture.renderer.getRenderWorkerStats().completed, 1);
+        assert.equal(jobs.length, 1);
+        assert.equal(jobs[0].hosted, true);
+        assert.equal(JSON.parse(jobs[0].text)[1], null);
+        assert.doesNotMatch(jobs[0].text, /host-only-arg/);
+        const hits = fixture.renderer.getRenderHtmlCacheStats().hits;
+        await open();
+        assert.equal(jobs.length, 1);
+        assert.equal(fixture.renderer.getRenderHtmlCacheStats().hits, hits + 1);
+        segments[1].tool_calls[0].id = 'fc-replaced-id';
+        await open('fc-replaced-id');
+        assert.equal(jobs.length, 2);
+        assert.equal(fixture.root.querySelector('[data-vcp-tool-call-id="fc-ordered-id"]'), null);
+    } finally { await disposeFixture(fixture); }
+});
 test('history presentation reveals the first batch without waiting for older history', async () => {
     const fixture = await createRendererFixture('initial');
     try {

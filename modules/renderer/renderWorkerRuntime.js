@@ -33,18 +33,32 @@ export async function compileRenderJob(job) {
                     (_match, before, url, after) => `<img${before}src="${fixer.fixEmoticonUrl(url)}"${after}>`);
         },
     });
-    let ordinal = 0;
-    const quote = (job.role || 'assistant') === 'assistant' ? extractTopicRiverQuote(job.text) : null;
-    const domains = splitToolBatchDomains(quote?.source ?? job.text);
-    const parts = domains.map(domain => {
-        const html = compiler.renderMarkdownToHtmlUncached(domain.source, {
-            settings: job.settings, messageRole: job.role, depth: job.depth,
-            batchDomain: true, resultOrdinal: ordinal,
+    function compileText(text) {
+        let ordinal = 0;
+        const quote = (job.role || 'assistant') === 'assistant' ? extractTopicRiverQuote(text) : null;
+        const domains = splitToolBatchDomains(quote?.source ?? text);
+        const parts = domains.map(domain => {
+            const html = compiler.renderMarkdownToHtmlUncached(domain.source, {
+                settings: job.settings, messageRole: job.role, depth: job.depth,
+                batchDomain: true, resultOrdinal: ordinal,
+            });
+            ordinal += collectClosedToolResultRanges(domain.source).length;
+            return html;
         });
-        ordinal += collectClosedToolResultRanges(domain.source).length;
-        return html;
-    });
-    if (quote) parts.push(renderTopicRiverQuote(quote.rows));
+        if (quote) parts.push(renderTopicRiverQuote(quote.rows));
+        return { parts, isolatedDomains: parts.length > 1, quote };
+    }
+    if (job.hosted) {
+        // The same bounded text payload carries only prepared prose/receipt slots.
+        // Null slots represent host-owned FC cards; tool arguments stay on the host.
+        const slots = JSON.parse(job.text).map(text => {
+            if (text === null) return null;
+            const { parts, isolatedDomains } = compileText(text);
+            return { parts, isolatedDomains };
+        });
+        return { slots, tools };
+    }
+    const { parts, isolatedDomains, quote } = compileText(job.text);
     let estimatedHeight = null;
     if (!quote && job.measure && !/[<`~$\\]|!\[|\[\[|<<<|\|/.test(job.text)) {
         try {
@@ -55,5 +69,5 @@ export async function compileRenderJob(job) {
         } catch { /* OffscreenCanvas/fonts are optional; never an exact DOM height. */ }
         finally { clearCache(); }
     }
-    return { parts, tools, isolatedDomains: parts.length > 1, estimatedHeight };
+    return { parts, tools, isolatedDomains, estimatedHeight };
 }

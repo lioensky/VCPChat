@@ -2,6 +2,7 @@
 import * as cssTree from '../../node_modules/css-tree/dist/csstree.esm.js';
 import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
 import { createMathRenderer } from './mathRenderer.js';
+import { replaceInlineDollarMath } from './inlineDollarMath.js';
 import { linkProseUrls } from './proseLinks.js';
 import {
     scopeRootAwareSelector,
@@ -1157,27 +1158,6 @@ function showErrorNotification(message) {
     }, 3000);
 }
 
-function looksLikeSafeSingleDollarMath(content) {
-    const trimmedContent = (content || '').trim();
-    if (!trimmedContent) return false;
-
-    const hasExplicitMathSignal = /\\|[\^_=+\-*/<>]|[A-Za-z]\s*\(|\b(?:lim|sum|int|frac|sqrt|text|mathrm|mathbf|alpha|beta|gamma|theta|lambda|mu|sigma|pi|infty)\b/i.test(trimmedContent);
-    const isSimpleNumericMath = /^[+-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:\s*(?:%|\\%|‰|°))?$/.test(trimmedContent);
-    const isSimpleIdentifierMath = /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedContent);
-
-    // 数字开头的候选仍需严格检查，避免把价格与价格单位误当作公式。
-    // 此函数只处理单个 DOM 文本节点，不会跨 HTML 元素配对美元符号。
-    if (/^\d/.test(trimmedContent) && !hasExplicitMathSignal && !isSimpleNumericMath) return false;
-
-    // 路径、模板表达式与 Markdown 表格跨列候选继续排除。
-    // 闭合的 `$x$`、`$n$`、`$abc$` 是标准行内数学；不闭合的 `$PATH` 不会匹配。
-    if (trimmedContent.startsWith('/')) return false;
-    if (trimmedContent.startsWith('{') && trimmedContent.endsWith('}')) return false;
-    if (trimmedContent.includes('|')) return false;
-
-    return hasExplicitMathSignal || isSimpleNumericMath || isSimpleIdentifierMath;
-}
-
 function normalizeSafeSingleDollarMathInTextNodes(root) {
     if (!root) return;
     const ownerDocument = root.ownerDocument;
@@ -1204,12 +1184,9 @@ function normalizeSafeSingleDollarMathInTextNodes(root) {
         nodes.push(node);
     }
 
-    nodes.forEach((textNode) => {
-        textNode.nodeValue = textNode.nodeValue.replace(/(^|[^\w\\$])\$([^\$\n]{1,1200}?)\$(?![\w])/g, (match, prefix, content) => {
-            if (!looksLikeSafeSingleDollarMath(content)) return match;
-            return `${prefix}\\(${content.trim()}\\)`;
-        });
-    });
+    for (const textNode of nodes) {
+        textNode.nodeValue = replaceInlineDollarMath(textNode.nodeValue, body => `\\(${body}\\)`);
+    }
 }
 
 /**
