@@ -93,11 +93,18 @@ test('automatic lyric loading reuses the manual 90-point candidate pipeline', as
         calls.render += 1;
     };
 
+    const trackPath = 'https://nas.example/dav/测试歌曲.FLAC';
     await app.fetchAndDisplayLyrics('测试歌手', '测试歌曲.FLAC', {
+        path: trackPath,
+        serverId: 'webdav_2',
         duration: 180,
         album: '测试专辑'
     });
 
+    assert.deepEqual(calls.cache.map(({ title, path, serverId }) => ({ title, path, serverId })), [
+        { title: '测试歌曲.FLAC', path: trackPath, serverId: 'webdav_2' },
+        { title: '测试歌曲', path: undefined, serverId: undefined }
+    ]);
     assert.equal(calls.search.length, 1);
     assert.deepEqual(
         JSON.parse(JSON.stringify(calls.search[0])),

@@ -94,7 +94,8 @@ function setupLyrics(app) {
                 title: rawTitle,
                 rawObject: true,
                 // 歌曲文件旁边同名的 .ttml / .lrc 优先
-                path: typeof options.path === 'string' ? options.path : undefined
+                path: typeof options.path === 'string' ? options.path : undefined,
+                serverId: options.serverId
             });
             if (requestToken !== app.lyricsRequestToken) return;
             if (!cached && normalizedTitle && normalizedTitle !== rawTitle) {

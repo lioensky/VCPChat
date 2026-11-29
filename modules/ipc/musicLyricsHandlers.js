@@ -1,60 +1,22 @@
 // modules/ipc/musicLyricsHandlers.js
-// 歌词的 IPC：读本地歌词（和歌同目录的 .ttml/.lrc 优先，其次歌词目录的 JSON / LRC 缓存）、联网抓词、
+// 歌词的 IPC：读本地或 WebDAV 同目录的 .ttml/.lrc，其次读歌词目录的 JSON / LRC 缓存、联网抓词、
 // 搜索候选、用选中的候选覆盖。抓词本身在 modules/lyricFetcher.js 和 modules/lyrics/。
 // 由 musicHandlers.js 在注册 IPC 时调用；从那里搬出来，行为不变。
 const path = require('path');
 const fs = require('fs-extra');
 const { decodeLyricText } = require('../lyrics/decodeLyricText');
-const { parseTTML } = require('../lyrics/parserCore');
+const { readSidecarLyrics } = require('../lyrics/sidecarLyrics');
 
-const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]{2,}:\/\//i;
-const LRC_TIMESTAMP_RE = /\[\d{1,3}:\d{2}/;
 const SANITIZE_RE = /[\\/:"*?<>|]/g;
-const SIDECAR_EXTS = ['.ttml', '.lrc'];
 const sanitizeFilePart = (str) => String(str || '').replace(SANITIZE_RE, '_').trim();
 
-function registerMusicLyricsHandlers({ ipcMain, lyricFetcher, getLyricDir }) {
+function registerMusicLyricsHandlers({ ipcMain, lyricFetcher, getLyricDir, credentialsForTrack }) {
     const ensuredLyricDirs = new Set();
-    // 和歌放在一起的歌词（同目录同名的 .ttml / .lrc，很多人整理曲库时就这么放）：比歌词目录里自动下载的优先
-    const statSidecar = async (file) => {
-        try {
-            const stat = await fs.stat(file);
-            return stat.isFile() && stat.size <= 2 * 1024 * 1024 ? file : null;
-        } catch (err) {
-            if (err && err.code !== 'ENOENT') console.warn(`[Music] Error reading lyrics next to the track ${file}:`, err.message);
-            return null;
-        }
-    };
-    const readSidecarLyrics = async (trackPath) => {
-        const p = typeof trackPath === 'string' ? trackPath : '';
-        if (!p || (p.indexOf('://') !== -1 && URL_SCHEME_RE.test(p)) || !path.isAbsolute(p)) return null;
-        const base = p.slice(0, p.length - path.extname(p).length);
-        if (!base || base === p) return null;
-        // 并行探测同目录 .ttml 与 .lrc，仍严格按 .ttml 优先的顺序读取与解析
-        const hits = await Promise.all(SIDECAR_EXTS.map((ext) => statSidecar(base + ext)));
-        for (let i = 0; i < SIDECAR_EXTS.length; i += 1) {
-            const file = hits[i];
-            if (!file) continue;
-            const ext = SIDECAR_EXTS[i];
-            try {
-                const text = decodeLyricText(await fs.readFile(file));
-                if (ext === '.ttml') {
-                    const parsed = parseTTML(text);
-                    if (parsed && parsed.lines.length) return { ...parsed, source: 'sidecar' };
-                    continue;
-                }
-                if (LRC_TIMESTAMP_RE.test(text)) return text;
-            } catch (err) {
-                if (err && err.code !== 'ENOENT') console.warn(`[Music] Error reading lyrics next to the track ${file}:`, err.message);
-            }
-        }
-        return null;
-    };
 
-    ipcMain.handle('music-get-lyrics', async (event, { artist, title, rawObject, path: trackPath } = {}) => {
+    ipcMain.handle('music-get-lyrics', async (event, { artist, title, path: trackPath, serverId } = {}) => {
         if (!title) return null;
 
-        const sidecar = await readSidecarLyrics(trackPath);
+        const sidecar = await readSidecarLyrics(trackPath, serverId, credentialsForTrack);
         if (sidecar) return sidecar;
 
         const sanitizedTitle = sanitizeFilePart(title);

@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
@@ -13,13 +14,18 @@ function lyricHandler(dir) {
         BrowserWindow: function () {}, app: { getPath: () => dir }, dialog: {}, shell: {}, nativeTheme: {}
     };
     const original = Module._load;
+    const originalDataPath = process.env.VCP_DATA_PATH;
+    process.env.VCP_DATA_PATH = dir;
     Module._load = function (request, ...rest) { return request === 'electron' ? electron : original.call(this, request, ...rest); };
     try {
-        const file = require.resolve('../modules/ipc/musicHandlers.js');
-        delete require.cache[file];
-        require(file).initialize({ mainWindow: null, openChildWindows: [], startAudioEngine() {}, stopAudioEngine() {}, APP_DATA_ROOT_IN_PROJECT: dir });
+        for (const file of ['../modules/webdavManager', '../modules/ipc/musicLyricsHandlers', '../modules/ipc/musicHandlers']) {
+            delete require.cache[require.resolve(file)];
+        }
+        require('../modules/ipc/musicHandlers').initialize({ mainWindow: null, openChildWindows: [], startAudioEngine() {}, stopAudioEngine() {}, APP_DATA_ROOT_IN_PROJECT: dir });
     } finally {
         Module._load = original;
+        if (originalDataPath === undefined) delete process.env.VCP_DATA_PATH;
+        else process.env.VCP_DATA_PATH = originalDataPath;
     }
     return handlers.get('music-get-lyrics');
 }
@@ -40,6 +46,84 @@ test('local .lrc files in GBK, UTF-8 with BOM and UTF-16 are decoded', async () 
     assert.equal(await get({}, { artist: '甲', title: 'bom' }), LRC);
     assert.equal(await get({}, { artist: '甲', title: 'u16' }), LRC);
     assert.equal(await get({}, { artist: '甲', title: 'plain' }), LRC);
+});
+
+test('WebDAV lyrics use authenticated same-name TTML, then LRC, then the existing cache', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'music-webdav-lyrics-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const files = new Map();
+    const requests = [];
+    const auth = 'Basic ' + Buffer.from('reader:pass').toString('base64');
+    const server = http.createServer((req, res) => {
+        const pathname = new URL(req.url, 'http://localhost').pathname;
+        requests.push(pathname);
+        if (pathname === '/download/line') {
+            return res.writeHead(req.headers.authorization ? 403 : 200).end(gbk);
+        }
+        if (req.headers.authorization !== auth) return res.writeHead(401).end();
+        if (pathname === '/dav/slow.ttml') {
+            // Keep the request open past the client timeout. A client that waits receives the wrong lyrics.
+            res.setTimeout(10000, () => res.end(ttml));
+            return;
+        }
+        if (pathname === '/dav/redirect.lrc') return res.writeHead(302, { location: '/download/line' }).end();
+        if (!files.has(pathname)) return res.writeHead(404).end();
+        res.end(files.get(pathname));
+    });
+    await new Promise((resolve, reject) => server.on('error', reject).listen(0, '127.0.0.1', resolve));
+    t.after(() => server.listening && new Promise(resolve => server.close(resolve)));
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const serverUrl = origin + '/dav';
+    fs.writeFileSync(path.join(dir, 'webdav_servers.json'), JSON.stringify({ servers: [
+        { id: 'webdav_1', url: serverUrl, username: 'other', password: 'account' },
+        { id: 'webdav_2', url: serverUrl, username: 'reader', password: 'pass' },
+        { id: 'webdav_3', url: serverUrl + '/legacy', username: 'reader', password: 'pass' }
+    ] }));
+    const cacheDir = path.join(dir, 'lyric');
+    fs.mkdirSync(cacheDir);
+    const cachedFile = path.join(cacheDir, '显示标题.lrc');
+    const cached = '[00:01.00]本机缓存';
+    fs.writeFileSync(cachedFile, cached);
+
+    const stem = '/dav/Album/' + encodeURIComponent('01. 音乐 #1');
+    const track = { title: '显示标题', path: origin + stem + '.flac', serverId: 'webdav_2' };
+    const get = lyricHandler(dir);
+    const ttml = '<tt><body><p begin="00:01.000" end="00:03.000">云端逐行</p></body></tt>';
+    files.set(stem + '.ttml', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(ttml, 'utf16le')]));
+    files.set(stem + '.lrc', gbk);
+    const structured = await get({}, track);
+    assert.equal(structured?.lines?.[0]?.fullText, '云端逐行');
+    assert.deepEqual(requests, [stem + '.ttml'], 'valid TTML needs only one request');
+
+    files.set(stem + '.ttml', '<tt></tt>');
+    assert.equal(await get({}, track), '[00:01.00]你好世界');
+    files.delete(stem + '.ttml');
+    assert.equal(await get({}, track), '[00:01.00]你好世界');
+    for (const unusable of ['无时间轴', '[00:01.00未闭合', '[00:01.00][00:02.00]  ']) {
+        files.set(stem + '.lrc', unusable);
+        assert.equal(await get({}, track), cached);
+    }
+    files.set(stem + '.lrc', Buffer.concat([gbk, Buffer.alloc(2 * 1024 * 1024)]));
+    assert.equal(await get({}, track), cached);
+    files.clear();
+    assert.equal(await get({}, track), cached);
+    assert.equal(await get({}, { ...track, title: '没有本机缓存' }), null);
+
+    const requestCount = requests.length;
+    const outside = origin + '/dav-other/track.flac';
+    for (const serverId of [undefined, 'webdav_2']) {
+        assert.equal(await get({}, { ...track, path: outside, serverId }), cached);
+    }
+    assert.equal(requests.length, requestCount, 'an unrelated URL never receives a lyric request');
+
+    files.set('/dav/legacy/track.lrc', gbk);
+    assert.equal(await get({}, { title: track.title, path: serverUrl + '/legacy/track.flac' }), '[00:01.00]你好世界');
+    assert.equal(await get({}, { ...track, path: serverUrl + '/redirect.flac' }), '[00:01.00]你好世界');
+    files.set('/dav/slow.lrc', gbk);
+    assert.equal(await get({}, { ...track, path: serverUrl + '/slow.flac' }), '[00:01.00]你好世界');
+    assert.deepEqual(requests.slice(-2), ['/dav/slow.ttml', '/dav/slow.lrc']);
+    await new Promise(resolve => server.close(resolve));
+    assert.equal(await get({}, track), cached, 'a connection error still falls through to the cache');
 });
 
 test('parserCore aligns translations with binary search, tie-breaks to first entry and respects 1.2s tolerance', () => {
