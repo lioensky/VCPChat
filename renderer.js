@@ -17,6 +17,7 @@ import { createDomListenerOwner } from './modules/renderer/domListenerOwner.js';
 import { createMainChatThemeOwner } from './modules/renderer/mainChatThemeOwner.js';
 import { createMainChatSettingsPresentationOwner } from './modules/renderer/mainChatSettingsPresentationOwner.js';
 import { createMainChatAttachmentOwner } from './modules/renderer/mainChatAttachmentOwner.js';
+import { mountInputOptimization } from './modules/renderer/inputOptimization.js';
 import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
 import { prepareTopicAdmissionSingleChat } from './modules/chat/topicAdmissionSingleChat.js';
@@ -696,6 +697,18 @@ mainChatSettingsPresentationOwner.configureStartup({
         ownedRendererSubscriptions.add({ dispose: () => composerModelSelect.dispose?.() });
     }
 
+    const inputOptimization = mountInputOptimization({
+        button: document.getElementById('optimizeInputBtn'),
+        input: messageInput,
+        getSettings: getGlobalSettings,
+        getAttachments: mainChatAttachmentOwner.get,
+        getScope: () => ['agent', 'group'].includes(currentSelectedItemRef.get()?.type)
+            ? mainChatStateAuthority.getConversationRevision() : null,
+        electronAPI: chatAPI,
+        notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
+    });
+    ownedRendererSubscriptions.add(inputOptimization);
+
     // 「显示提问导航条」设置：关掉时整个卸载（不留观察器），设置加载或保存后按新值挂上或卸下
     let conversationTurnNavigator = null;
     const syncConversationTurnNavigator = () => {
@@ -719,6 +732,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         const committedPatch = event?.detail?.patch;
         if (!committedPatch || typeof committedPatch !== 'object' || Object.keys(committedPatch).length === 0) return;
         mainChatSettingsOwner.merge(committedPatch);
+        if ('inputOptimizationModel' in committedPatch) inputOptimization.sync();
         if ('enableTurnNavigator' in committedPatch) {
             syncConversationTurnNavigator();
         }

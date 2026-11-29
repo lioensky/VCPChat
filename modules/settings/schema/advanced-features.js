@@ -159,4 +159,15 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
     custom('mermaidRepairModelContainer', buildMermaidRepairModelRow, ['mermaidRepairModel'], {
         saveMap: { mermaidRepairModel: { trim: true } },
     }),
+    custom('inputOptimizationModelContainer', doc => buildModelPickerRow(doc, {
+        rowId: 'inputOptimizationModelContainer',
+        inputId: 'inputOptimizationModel',
+        buttonId: 'openInputOptimizationModelSelectBtn',
+        refreshButtonId: 'refreshInputOptimizationModelsBtn',
+        labelText: '输入优化模型',
+        placeholder: '未选择（关闭输入优化）',
+        hintText: '点击输入栏魔法棒时，将草稿和已挂载的文档、图片交给选定模型；仅改写草稿，不发送消息。含图请选视觉模型。',
+    }), ['inputOptimizationModel'], {
+        saveMap: { inputOptimizationModel: { trim: true } },
+    }),
 ]);

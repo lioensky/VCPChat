@@ -276,6 +276,7 @@ class SettingsManager extends EventEmitter {
             // request paths and the model picker placeholder.
             topicSummaryModel: 'gemini-2.5-flash-preview-05-20',
             mermaidRepairModel: '',
+            inputOptimizationModel: '',
             enableContextCompaction: false,
             contextCompactionModel: '',
             contextCompactionFallbackModel: '',
@@ -449,6 +450,9 @@ class SettingsManager extends EventEmitter {
         }
         if (typeof settings.mermaidRepairModel !== 'string') {
             settings.mermaidRepairModel = this.defaultSettings.mermaidRepairModel;
+        }
+        if (typeof settings.inputOptimizationModel !== 'string') {
+            settings.inputOptimizationModel = this.defaultSettings.inputOptimizationModel;
         }
         return settings;
     }

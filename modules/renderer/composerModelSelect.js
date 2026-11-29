@@ -7,7 +7,7 @@
     const STYLE_ID = 'vcp-composer-model-select-style';
     const CSS = `
 .vcp-model-select { position: relative; display: inline-flex; margin-left: auto !important; margin-right: 2px; flex: 0 0 auto; min-width: max-content; }
-.vcp-model-select:not([hidden]) ~ #mainVoiceInputBtn { margin-left: 0 !important; }
+.vcp-model-select:not([hidden]) ~ :is(#mainVoiceInputBtn, #optimizeInputBtn) { margin-left: 0 !important; }
 .vcp-model-select:not([hidden]) ~ :is(#sendMessageBtn, .chat-send-button) { margin-left: 0 !important; }
 .vcp-model-select[hidden] { display: none !important; }
 .vcp-model-select-trigger {
@@ -52,6 +52,7 @@
         wrap.appendChild(trigger);
 
         const anchor = document.getElementById('mainVoiceInputBtn')
+            || actions.querySelector(':scope > #optimizeInputBtn')
             || sendMessageBtn
             || document.getElementById('sendMessageBtn');
         if (anchor && anchor.parentNode === actions) actions.insertBefore(wrap, anchor);

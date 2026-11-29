@@ -703,6 +703,7 @@ const TYPED_FIELD_DEFINITIONS = Object.freeze({
     // canonical text value can already use the single typed save owner.
     topicSummaryModel: { path: 'topicSummaryModel', kind: 'string' },
     mermaidRepairModel: { path: 'mermaidRepairModel', kind: 'string', trimValue: true },
+    inputOptimizationModel: { path: 'inputOptimizationModel', kind: 'string', trimValue: true },
     enableContextCompaction: { path: 'enableContextCompaction', kind: 'boolean' },
     contextCompactionModel: { path: 'contextCompactionModel', kind: 'string', trimValue: true },
     contextCompactionFallbackModel: { path: 'contextCompactionFallbackModel', kind: 'string', trimValue: true },

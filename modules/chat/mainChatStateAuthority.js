@@ -17,6 +17,7 @@ const cloneReadOnly = value => {
 export function createMainChatStateAuthority(initial = {}, { onHistoryChange = null } = {}) {
     let selectedItem = freezeSelection(initial.selectedItem);
     let topicId = initial.topicId ?? null;
+    let conversationRevision = 0;
     let history = Array.isArray(initial.history) ? [...initial.history] : [];
 
     const snapshot = () => Object.freeze({ selectedItem, topicId, history: Object.freeze([...history]) });
@@ -36,14 +37,18 @@ export function createMainChatStateAuthority(initial = {}, { onHistoryChange = n
     const selectedItemRef = Object.freeze({
         get: () => selectedItem,
         set(value) {
-            selectedItem = freezeSelection(value);
+            const next = freezeSelection(value);
+            if (next.id !== selectedItem.id || next.type !== selectedItem.type) conversationRevision++;
+            selectedItem = next;
             return selectedItem;
         },
     });
     const topicIdRef = Object.freeze({
         get: () => topicId,
         set(value) {
-            topicId = value ?? null;
+            const next = value ?? null;
+            if (next !== topicId) conversationRevision++;
+            topicId = next;
             return topicId;
         },
     });
@@ -54,6 +59,7 @@ export function createMainChatStateAuthority(initial = {}, { onHistoryChange = n
         snapshot,
         selectedItemRef,
         topicIdRef,
+        getConversationRevision: () => conversationRevision,
         setSelectedItem(value) {
             return selectedItemRef.set(value);
         },

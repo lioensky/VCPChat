@@ -107,7 +107,6 @@ class VoiceComposerView {
     border-radius: 8px;
     border: 0;
     background: transparent;
-    color: var(--vcp-ui-text-2, #a7afb1);
     cursor: pointer;
     transition: background-color 0.15s ease, color 0.15s ease;
     box-sizing: border-box;
@@ -122,9 +121,23 @@ html .vcp-ui-scope .chat-input-actions #mainVoiceInputBtn + :is(#sendMessageBtn,
 .chat-input-actions #mainVoiceInputBtn + :is(#sendMessageBtn, .chat-send-button) {
     margin-left: 0 !important;
 }
-#mainVoiceInputBtn:hover:not(:disabled) {
+/* Let the action-row gap space the mic and wand, without the legacy
+   mic-to-send margin. Restore the original margin if the wand is hidden. */
+#mainVoiceInputBtn:has(+ .chat-optimize-button:not([hidden])) {
+    margin-right: 0 !important;
+}
+/* Composer utilities use one foreground palette, independent of theme and draft state. */
+.chat-input-actions :is(#mainVoiceInputBtn, #optimizeInputBtn) {
+    color: var(--vcp-ui-text-2, #a7afb1);
+}
+.chat-input-actions :is(#mainVoiceInputBtn:hover:not(:disabled), #optimizeInputBtn:hover, #optimizeInputBtn:focus-visible) {
     background: var(--vcp-ui-interactive-hover, rgba(127, 127, 127, 0.16));
     color: var(--vcp-ui-text-0, currentColor);
+}
+.chat-input-actions :is(#mainVoiceInputBtn, #optimizeInputBtn) svg {
+    color: inherit;
+    fill: none;
+    stroke: currentColor;
 }
 #mainVoiceInputBtn svg {
     width: 18px;
@@ -453,8 +466,9 @@ html .vcp-ui-scope .chat-input-actions.vcp-voice-expanded > :not(#vcpVoiceActivi
 
             btn.replaceChildren(createMicrophoneSvg(18));
 
-            if (sendBtn && sendBtn.parentNode === actionsContainer) {
-                actionsContainer.insertBefore(btn, sendBtn);
+            const anchor = actionsContainer.querySelector(':scope > #optimizeInputBtn') || sendBtn;
+            if (anchor?.parentNode === actionsContainer) {
+                actionsContainer.insertBefore(btn, anchor);
             } else {
                 actionsContainer.appendChild(btn);
             }

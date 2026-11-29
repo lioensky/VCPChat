@@ -814,6 +814,35 @@ body.light-theme .message-item.system.welcome-bubble {
     min-height: 32px;
 }
 
+.chat-optimize-button:not([hidden]) {
+    display: inline-grid;
+    place-items: center;
+    box-sizing: border-box;
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    cursor: pointer;
+}
+
+/* Draft availability changes during IME composition. Keep the icon tone and
+   hover stable; only an actual optimization request gets a distinct fill. */
+.chat-optimize-button:disabled { cursor: default; }
+
+.chat-optimize-button[aria-busy='true'] {
+    background: var(--vcp-ui-interactive-hover, rgb(127 127 127 / 16%));
+    cursor: progress;
+}
+
+.chat-input-actions [id='mainVoiceInputBtn'] ~ .chat-optimize-button,
+.chat-input-actions .chat-optimize-button:not([hidden]) ~ [id='sendMessageBtn'] {
+    margin-left: 0;
+}
+
 .attachment-preview-area .file-preview { /* This is the old attachment preview style in input area */
     background-color: var(--accent-bg);
     padding: 3px 6px;

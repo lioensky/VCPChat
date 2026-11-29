@@ -1212,7 +1212,14 @@ const settingsManager = (() => {
                         handleOpenModelSelect(document.getElementById('mermaidRepairModel'));
                         return;
                     }
-                    const refreshRowBtn = ev.target?.closest?.('#refreshTopicSummaryModelsBtn, #refreshMermaidRepairModelsBtn');
+                    const optimizeBtn = ev.target?.closest?.('#openInputOptimizationModelSelectBtn');
+                    if (optimizeBtn && optimizeBtn.dataset.vcpTypedInputOptimizationModelPicker !== 'true') {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        handleOpenModelSelect(document.getElementById('inputOptimizationModel'));
+                        return;
+                    }
+                    const refreshRowBtn = ev.target?.closest?.('#refreshTopicSummaryModelsBtn, #refreshMermaidRepairModelsBtn, #refreshInputOptimizationModelsBtn');
                     if (refreshRowBtn && refreshRowBtn.dataset.vcpModelRefreshBound !== 'true') {
                         ev.preventDefault();
                         ev.stopPropagation();
