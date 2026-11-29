@@ -1,8 +1,13 @@
-/* 回环（orbit）：舞台光束、烟雾和歌词都由着色器画。 */
+/* 回环（orbit）：太空电梯无重力环轨舞台，背景井道、星流、环轨与歌词由 WebGL2 着色器渲染，叠加轻量化轨道遥测 HUD。 */
 .music-stage-mode-orbit {
     isolation: isolate;
-    background: var(--orbit-field, #0a0b0e);
+    background: var(--orbit-field, #07090f);
+    --orbit-progress: 0;
+    --orbit-energy: 0;
+    --orbit-approach: 0;
+    --orbit-dock: 0;
 }
+
 .music-stage-mode-orbit > .orbit-canvas {
     position: absolute;
     inset: 0;
@@ -12,43 +17,238 @@
     z-index: 0;
     pointer-events: none;
 }
+
+/* 两侧极细太空电梯井道标尺（随歌曲进度平稳攀升，并在接近下一站时呈现锚点合拢） */
+.music-stage-mode-orbit > .orbit-rails {
+    position: absolute;
+    inset: clamp(44px, 7vh, 72px) clamp(18px, 3vw, 40px);
+    z-index: 1;
+    pointer-events: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: stretch;
+    opacity: calc(0.68 + var(--orbit-dock, 0) * 0.2);
+    transition: opacity 260ms ease;
+}
+
+.orbit-rail {
+    position: relative;
+    width: 14px;
+    height: 100%;
+}
+
+.orbit-rail::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: linear-gradient(
+        to bottom,
+        transparent 0%,
+        color-mix(in srgb, var(--stage-ink) 18%, transparent) 14%,
+        color-mix(in srgb, var(--stage-ink) 26%, transparent) 50%,
+        color-mix(in srgb, var(--stage-ink) 18%, transparent) 86%,
+        transparent 100%
+    );
+}
+
+.orbit-rail::after {
+    content: '';
+    position: absolute;
+    top: 12%;
+    bottom: 12%;
+    width: 5px;
+    background: repeating-linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--stage-ink) 26%, transparent) 0 1px,
+        transparent 1px 22px
+    );
+    opacity: calc(0.6 + var(--orbit-dock, 0) * 0.25);
+}
+
+.orbit-rail-left::before { left: 0; }
+.orbit-rail-left::after { left: 2px; }
+.orbit-rail-right::before { right: 0; }
+.orbit-rail-right::after { right: 2px; }
+
+/* 下一座空间站的遥测接近锚点（沿井道从轿厢上方滑落并与主轿厢合拢） */
+.orbit-rail-next {
+    position: absolute;
+    left: 1px;
+    right: 1px;
+    bottom: calc(10% + var(--orbit-progress, 0) * 80% + (1 - var(--orbit-approach, 0)) * 9%);
+    height: 1px;
+    background: color-mix(in srgb, var(--orbit-accent, var(--stage-ink)) 78%, var(--stage-ink));
+    box-shadow: 0 0 6px color-mix(in srgb, var(--orbit-accent, var(--stage-ink)) 65%, transparent);
+    opacity: calc(var(--orbit-approach, 0) * (1 - var(--orbit-dock, 0)) * 0.85);
+    transform: translateY(50%);
+    pointer-events: none;
+}
+
+.orbit-rail-car {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(10% + var(--orbit-progress, 0) * 80%);
+    height: 2px;
+    background: var(--orbit-accent, var(--stage-ink));
+    box-shadow:
+        0 0 calc(10px + var(--orbit-dock, 0) * 8px)
+        color-mix(in srgb, var(--orbit-accent, var(--stage-ink)) 82%, transparent);
+    transform: translateY(50%);
+    transition: bottom 220ms linear;
+}
+
+.orbit-rail-car::before {
+    content: '';
+    position: absolute;
+    top: -3px;
+    width: 6px;
+    height: 8px;
+    border: 1px solid color-mix(in srgb, var(--orbit-accent, var(--stage-ink)) 85%, transparent);
+    background: color-mix(
+        in srgb,
+        var(--orbit-accent, var(--stage-ink)) calc(24% + var(--orbit-dock, 0) * 34%),
+        transparent
+    );
+}
+
+.orbit-rail-left .orbit-rail-car::before { left: -2px; }
+.orbit-rail-right .orbit-rail-car::before { right: -2px; }
+
+/* 右上角轨道遥测角标 */
 .orbit-kicker {
     position: absolute;
     z-index: 2;
-    top: calc(max(5%, 42px) + 26px);
+    top: calc(max(5%, 42px) + 22px);
     right: calc(max(4%, 36px) + 2px);
-    color: color-mix(in srgb, var(--stage-ink) 50%, transparent);
-    font: 600 10px/1.2 "SFMono-Regular", Consolas, monospace;
-    letter-spacing: 0.24em;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid color-mix(
+        in srgb,
+        var(--orbit-accent, var(--stage-ink)) calc(14% + var(--orbit-dock, 0) * 26%),
+        transparent
+    );
+    background: color-mix(in srgb, var(--orbit-field, #07090f) 56%, transparent);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    color: color-mix(in srgb, var(--stage-ink) 68%, transparent);
+    font: 600 10px/1.2 "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.18em;
     pointer-events: none;
 }
+
+.orbit-kicker::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--orbit-accent, var(--stage-ink));
+    box-shadow:
+        0 0 calc(8px + var(--orbit-dock, 0) * 7px)
+        color-mix(in srgb, var(--orbit-accent, var(--stage-ink)) 88%, transparent);
+    opacity: calc(0.55 + var(--orbit-energy, 0) * 0.3 + var(--orbit-dock, 0) * 0.15);
+    transform: scale(calc(1 + var(--orbit-dock, 0) * 0.25));
+}
+
+/* 左上角海拔 / 轨道交会遥测微读数 */
+.orbit-telemetry {
+    position: absolute;
+    z-index: 2;
+    top: calc(max(5%, 42px) + 24px);
+    left: calc(max(4%, 36px) + 2px);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    color: color-mix(in srgb, var(--stage-ink) 46%, transparent);
+    font: 500 10px/1.35 "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    pointer-events: none;
+}
+
+.orbit-telemetry-phase {
+    color: color-mix(
+        in srgb,
+        var(--orbit-accent, var(--stage-ink)) calc(74% + var(--orbit-dock, 0) * 20%),
+        var(--stage-ink)
+    );
+    font-weight: 600;
+}
+
+/* 翻译字幕：位于焦点环轨下方，带柔和可读性光罩 */
 .music-stage-mode-orbit > .orbit-translation {
     position: absolute;
     left: 50%;
-    bottom: max(calc(16% + 12px), 122px);
+    bottom: max(calc(13% + 10px), 104px);
     z-index: 2;
-    max-width: min(76%, 1000px);
+    max-width: min(74%, 960px);
     margin: 0;
+    padding: 6px 18px;
+    border-radius: 999px;
+    background: radial-gradient(
+        ellipse at center,
+        color-mix(in srgb, var(--orbit-field, #07090f) 62%, transparent) 0%,
+        transparent 78%
+    );
     transform: translateX(-50%);
-    color: color-mix(in srgb, var(--stage-ink) 66%, transparent);
+    color: color-mix(in srgb, var(--stage-ink) 74%, transparent);
     font-size: 15px;
-    line-height: 1.5;
+    line-height: 1.55;
+    letter-spacing: 0.04em;
     text-align: center;
     white-space: pre-line;
-    text-shadow: none;
+    text-shadow: 0 1px 12px color-mix(in srgb, var(--orbit-field, #07090f) 80%, transparent);
     pointer-events: none;
+    transition: opacity 240ms ease;
 }
+
 .music-stage-mode-orbit > .orbit-translation:empty,
-.orbit-notice[hidden] {
+.orbit-notice[hidden],
+.orbit-telemetry:empty {
     display: none;
 }
+
 .orbit-notice {
     position: absolute;
     inset: 0;
     z-index: 3;
     display: grid;
     place-items: center;
-    color: color-mix(in srgb, var(--stage-ink) 66%, transparent);
+    padding: 24px;
+    text-align: center;
+    color: color-mix(in srgb, var(--stage-ink) 72%, transparent);
     font-size: 14px;
 }
 
+.music-stage-mode-orbit.is-suspended .orbit-rail-car,
+.music-stage-mode-orbit.is-suspended .orbit-rails,
+.music-stage-mode-orbit.is-suspended .orbit-translation {
+    transition: none;
+}
+
+@media (max-width: 720px) {
+    .music-stage-mode-orbit > .orbit-rails,
+    .orbit-telemetry {
+        display: none;
+    }
+    .music-stage-mode-orbit > .orbit-translation {
+        max-width: 88%;
+        font-size: 13.5px;
+        bottom: max(12%, 88px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .orbit-rail-car,
+    .orbit-rails,
+    .music-stage-mode-orbit > .orbit-translation {
+        transition: none;
+    }
+}
