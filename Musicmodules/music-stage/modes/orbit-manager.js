@@ -197,7 +197,8 @@ uniform float uCurMat;     // 当前空间站由全息轮廓实体化为 PBR 金
 uniform float uDockGlow;   // 对接合拢时柔和的呼吸光晕
 uniform vec2 uLockSweep;   // (扫描弧角进度 0..1, 可见强度 0..1) — 对称相位锁定扫描弧
 uniform vec4 uPrevStation; // (构型编号, 沿轴位移Y, 透视缩放, 可见度) — 柔缓下沉的上一座空间站
-uniform float uPrevMetal;  // 上一座空间站离泊初期残留的金属高光余韵（1..0）
+uniform float uPrevMetal;
+uniform float uBreak; // 仅在旧站脱离主轨后推进
 uniform vec4 uNextStation; // (构型编号, 沿轴位移Y, 透视缩放, 可见度) — 远处悄然接近的下一座空间站
 out vec4 outColor;
 
@@ -324,6 +325,31 @@ vec3 renderTransitStation(vec2 q, vec2 baseAxes, vec4 st, float spin, float aa, 
     return res;
 }
 
+// 前后弧独立分段。碎片仅沿局部轴掉落，故 x 列在逆变换前后不变。
+vec3 departingArc(vec2 q, float side, float aa, vec3 ice) {
+    if (uPrevStation.w <= 0.003) return vec3(0.0);
+    if (uBreak > 0.0) {
+        float x = q.x / (uAxes.x * uPrevStation.z);
+        float band = x * 6.0;
+        float cell = floor(band);
+        float salt = side * 13.0 + uPrevStation.x * 7.0;
+        // 相邻弧段共享同一断口；边界只在自己的单元内游走，不会交叉。
+        float seam = cell + 0.92 * hash12(vec2(cell, salt));
+        float id = band < seam ? cell - 1.0 : cell;
+        float left = id + 0.92 * hash12(vec2(id, salt));
+        float right = id + 1.0 + 0.92 * hash12(vec2(id + 1.0, salt));
+        float mid = 0.5 * (left + right);
+        float seed = hash12(vec2(id + 41.0, salt));
+        float origin = sin(uPrevStation.x * 2.4 + 0.7) * 0.72;
+        float delay = abs(mid / 6.0 - origin) * 0.31 + seed * 0.10 + (side + 1.0) * 0.03;
+        float age = max(0.0, uBreak - delay);
+        q.y += 0.60 * age * age + age * (0.03 + 0.09 * seed);
+        q.y += (band - mid) * (seed - 0.5) * age * 0.11;
+        if (min(band - left, right - band) < age * 0.11) return vec3(0.0);
+    }
+    return renderTransitStation(q, uAxes, uPrevStation, uSpin, aa, ice, side, uPrevMetal);
+}
+
 void main() {
     vec2 uv = gl_FragCoord.xy / uRes;
     float aspect = uRes.x / uRes.y;
@@ -423,7 +449,7 @@ void main() {
     float nextMetal = smoothstep(0.55, 1.0, uNextStation.w) * 0.55;
     if (uAxis > 0.5) {
         col += renderTransitStation(q, uAxes, uNextStation, uSpin, aa, coolIce, -1.0, nextMetal);
-        col += renderTransitStation(q, uAxes, uPrevStation, uSpin, aa, coolIce, -1.0, uPrevMetal);
+        col += departingArc(q, -1.0, aa, coolIce);
     }
 
     // 6. 当前对接的主环形空间站（与过渡环首尾几何/相位精确对齐，并由全息轮廓平滑实体化为 PBR 金属）
@@ -450,7 +476,7 @@ void main() {
     // 5B. 过渡空间站「前半弧」（真正穿缆压过电梯主缆）
     if (uAxis > 0.5) {
         col += renderTransitStation(q, uAxes, uNextStation, uSpin, aa, coolIce, 1.0, nextMetal);
-        col += renderTransitStation(q, uAxes, uPrevStation, uSpin, aa, coolIce, 1.0, uPrevMetal);
+        col += departingArc(q, 1.0, aa, coolIce);
     }
 
     // 实体化初期保留一层全息底稿，随 uCurMat 0->1 平滑交给 PBR 金属（零闪烁）
@@ -631,6 +657,8 @@ precision highp float;
 uniform vec4 uA[${MAX_GLYPHS}];
 uniform vec4 uB[${MAX_GLYPHS}];
 uniform int uCount;
+uniform float uSplit;
+uniform float uCrackX;
 uniform vec2 uRes;
 out vec2 vTex;
 out vec3 vInfo;
@@ -638,8 +666,9 @@ out float vBlur;
 out vec2 vLocal;
 out vec2 vScreen;
 void main() {
-    int g = gl_VertexID / 6;
-    int k = gl_VertexID - g * 6;
+    int verts = uSplit > 0.0 ? 12 : 6;
+    int g = gl_VertexID / verts;
+    int k = gl_VertexID % 6;
     if (g >= uCount || uB[g].y <= 0.001) {
         gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
         vTex = vec2(0.0); vInfo = vec3(0.0); vBlur = 0.0; vLocal = vec2(0.0); vScreen = vec2(0.0);
@@ -648,6 +677,21 @@ void main() {
     vec2 corner = vec2(k == 1 || k == 2 || k == 4 ? 1.0 : 0.0, k == 2 || k == 4 || k == 5 ? 1.0 : 0.0);
     vec4 a = uA[g];
     vec4 b = uB[g];
+    if (uSplit > 0.0) {
+        // 四个三角形共用偏心裂点：UV 与几何取相同顶点，裂前恰好拼回原字。
+        int piece = (gl_VertexID % 12) / 3;
+        int vertex = gl_VertexID % 3;
+        int edge = (piece + (vertex == 2 ? 1 : 0)) % 4;
+        float cellId = floor(b.x);
+        vec2 joint = 0.22 + 0.56 * fract(sin(vec2(1.73, 3.19) * (cellId + 1.4)) * 4327.1);
+        corner = vertex == 0 ? joint : vec2(float(edge == 1 || edge == 2), float(edge >= 2));
+        float seed = fract(sin(cellId * 17.31 + float(piece) * 4.17 + 0.8) * 4375.13);
+        float x = a.x - 0.5 * uRes.x / uRes.y;
+        float delay = abs(x - uCrackX) * 0.58 + seed * 0.19;
+        float age = max(0.0, uSplit - delay);
+        a.xy += vec2((seed - 0.5) * 0.13 * age, -0.60 * age * age - 0.045 * age);
+        a.w += (seed - 0.5) * age * 2.4;
+    }
     vec2 local = (corner - 0.5) * a.z * 1.32;
     float c = cos(a.w), s = sin(a.w);
     vec2 pos = a.xy + vec2(local.x * c - local.y * s, local.x * s + local.y * c);
@@ -1041,7 +1085,7 @@ void main() {
             return n;
         };
 
-        const drawGlyphs = (slot, count, chorusLine = 0, waitingOpacity = 0.3, chroma = 0, t = 0, aBuf = bufA, bBuf = bufB) => {
+        const drawGlyphs = (slot, count, chorusLine = 0, waitingOpacity = 0.3, chroma = 0, t = 0, aBuf = bufA, bBuf = bufB, split = 0, crackX = 0) => {
             if (!count) return;
             const { gl, glyph } = glState;
             const u = glyph.uniforms;
@@ -1058,7 +1102,9 @@ void main() {
             gl.uniform1f(u.uHalo, colours.light || !BLOOM ? 1 : 0.38);
             gl.uniform1f(u.uChroma, chroma);
             gl.uniform1f(u.uTime, t);
-            gl.drawArrays(gl.TRIANGLES, 0, count * 6);
+            gl.uniform1f(u.uSplit, split);
+            gl.uniform1f(u.uCrackX, crackX);
+            gl.drawArrays(gl.TRIANGLES, 0, count * (split > 0 ? 12 : 6));
         };
 
         const songProgress = (frame, index) => {
@@ -1161,9 +1207,9 @@ void main() {
             if (index > 0 && since >= 0 && since < effFade) {
                 dp = clamp(since / effFade, 0, 1);
                 const ease = dp * dp * (3 - 2 * dp);
-                prevStY = -ease * 0.36;
-                prevStScale = 1.0 + ease * 0.22;
-                prevStAlpha = Math.pow(1 - smooth(0.0, 1.0, dp), 1.45) * 0.84;
+                prevStY = s.reducedMotion ? 0 : -0.052 * smooth(0, 0.32, dp) - 0.12 * ease;
+                prevStScale = s.reducedMotion ? 1 : 1 + ease * 0.09;
+                prevStAlpha = 0.84 * (1 - smooth(0.62, 1, dp));
                 prevMetal = 1 - smooth(0.0, 0.34, since);
             }
 
@@ -1247,6 +1293,8 @@ void main() {
             gl.uniform1f(u.uDockGlow, dockGlow);
             gl.uniform2f(u.uLockSweep, lockPhase, lockVis);
             gl.uniform4f(u.uPrevStation, prevArch, prevStY, prevStScale, s.reducedMotion ? 0 : prevStAlpha);
+            const split = s.reducedMotion ? 0 : clamp((dp - 0.30) / 0.70, 0, 1);
+            gl.uniform1f(u.uBreak, split);
             gl.uniform1f(u.uPrevMetal, s.reducedMotion ? 0 : prevMetal);
             gl.uniform4f(u.uNextStation, nextArch, nextStY, nextStScale, s.reducedMotion ? 0 : nextStAlpha);
             const grainStep = s.reducedMotion ? 0 : Math.floor(t * 6) % 64;
@@ -1289,7 +1337,7 @@ void main() {
                 departP: dp
             };
             const prevCount = hasPrev
-                ? place(prev.line, t, prevGeo, 1 - smooth(0, effFade, since), 0, 'depart', s.reducedMotion ? 0 : chorusPrev, prevBufA, prevBufB)
+                ? place(prev.line, t, prevGeo, s.reducedMotion ? 1 - smooth(0, 1, dp) : 1 - smooth(0.58, 1, dp), 0, 'depart', s.reducedMotion ? 0 : chorusPrev, prevBufA, prevBufB)
                 : 0;
 
             // 3) 当前对接空间站的主唱歌词（非首句时由预告歌词无缝接棒，零重新淡入闪烁）
@@ -1305,7 +1353,7 @@ void main() {
                 gl.enable(gl.BLEND);
                 gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
                 if (nextCount > 0) drawGlyphs(nextSlot, nextCount, 0, s.waitingOpacity, 0, t, nextBufA, nextBufB);
-                if (hasPrev && prevCount > 0) drawGlyphs(prev, prevCount, chorusPrev, s.waitingOpacity, chromaStrength * 0.5, t, prevBufA, prevBufB);
+                if (hasPrev && prevCount > 0) drawGlyphs(prev, prevCount, chorusPrev, s.waitingOpacity, chromaStrength * 0.5, t, prevBufA, prevBufB, split, baseA * Math.sin(prevArch * 2.4 + 0.7) * 0.72);
                 drawGlyphs(slot, curCount, chorusNow, s.waitingOpacity, chromaStrength, t, bufA, bufB);
                 gl.disable(gl.BLEND);
             };
