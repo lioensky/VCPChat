@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { formatInvite, formatPublicEvent } = require('../Groupmodules/modes/gamePrompts');
+const { GAME_SYSTEM_PROMPT, DOUDIZHU_SYSTEM_PROMPT, formatInvite, formatPublicEvent } = require('../Groupmodules/modes/gamePrompts');
 test('邀请仅包含Markdown当前状态，不重复公开历史和工具说明', () => {
     const observation = {
         matchId: 'match-test', seat: 2, landlord: 1,
@@ -36,4 +36,10 @@ test('纯动作没有假台词；表达是公开事件的可选字段', () => {
     payload.event.emoteUrl = 'https://example.com/emote.png';
     assert.match(formatPublicEvent(payload), /公开发言："不要。"/);
     assert.match(formatPublicEvent(payload), /表情URL/);
+});
+test('游戏系统提示词与斗地主规则明确要求收到工具返回后输出我已决策或我已出牌', () => {
+    assert.match(GAME_SYSTEM_PROMPT, /我已决策/);
+    assert.match(GAME_SYSTEM_PROMPT, /我已出牌/);
+    assert.match(DOUDIZHU_SYSTEM_PROMPT, /我已决策/);
+    assert.match(DOUDIZHU_SYSTEM_PROMPT, /我已出牌/);
 });
