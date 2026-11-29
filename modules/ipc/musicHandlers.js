@@ -1201,7 +1201,10 @@ function initialize(options) {
 
         // 歌词（本地读取、抓词、候选）的 IPC 在 musicLyricsHandlers.js
         if (typeof registerMusicLyricsHandlers === 'function') {
-            registerMusicLyricsHandlers({ ipcMain, lyricFetcher, getLyricDir: () => LYRIC_DIR });
+            registerMusicLyricsHandlers({
+                ipcMain, lyricFetcher, getLyricDir: () => LYRIC_DIR,
+                credentialsForTrack: webdavManager.credentialsForTrack
+            });
         }
 
         // WebDAV 的 IPC 在 musicWebdavHandlers.js

@@ -372,6 +372,7 @@ function setupPlayer(app) {
         app.scrollCurrentTrackToSidebarTop?.();
         app.fetchAndDisplayLyrics(track.artist, track.title, {
             path: track.path,
+            serverId: track.serverId,
             duration: track.duration || 0,
             album: track.album || ''
         });
