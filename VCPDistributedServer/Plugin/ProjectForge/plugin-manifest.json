@@ -51,7 +51,7 @@
   },
   "capabilities": {
     "invocationCommands": [
-      { "command": "Query", "description": "可信工程的只读组合查询。projectId、code 必填；code 是可 await 的多行 JS 函数体，return JSON 值。q.files/search/read/outline/symbols/graph 可组合；q.graph({glob}) 可筛图。仅返回结果，默认 16 KiB，截断有标记。timeoutMs 默认10000，最大30000。", "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Query「末」,\nprojectId:「始」p123「末」,\ncode:「始」const hits = await q.symbols({name:'render',exact:true});\nreturn hits.map(h => [h.path,h.startLine]);「末」\n<<<[END_TOOL_REQUEST]>>>" },
+      { "command": "Query", "description": "可信工程的只读组合查询。projectId、code 必填；code 是可 await 的多行 JS 函数体，return JSON 值。q.files/search/read/outline/symbols/graph 可组合；q.read('src/a.js:10-20')、q.read('src/a.js#render')、q.outline('src/a.js') 使用工程根相对路径，工程子目录不是工作区根时仍以工程根为准。缺失路径会提示同名相对路径（如有），不会自动选文件；不读取工程外路径。q.graph({glob}) 可筛图。仅返回结果，默认 16 KiB，截断有标记。timeoutMs 默认10000，最大30000。", "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Query「末」,\nprojectId:「始」p123「末」,\ncode:「始」const hits = await q.symbols({name:'render',exact:true});\nreturn hits.map(h => [h.path,h.startLine]);「末」\n<<<[END_TOOL_REQUEST]>>>" },
       { "command": "Bash", "description": "在可写工程运行一次非交互 Bash。projectId、script 必填，可选 workdir、timeoutMs、maxBytes。宿主 BASH_ENABLED 或可信 executionContext.allowBash 必须开启；工具参数不能授权。workdir 是起点不是沙箱，写盘不生成 Forge 回滚快照。Windows 临时脚本路径为 $0。分别报告 stdout、stderr、退出码、超时和截断。", "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Bash「末」,\nprojectId:「始」p123「末」,\nscript:「始」git status --short「末」\n<<<[END_TOOL_REQUEST]>>>" },
       {
         "command": "EvalSymbol",

@@ -195,6 +195,34 @@ test('q.read returns full, line-range and symbol slices with boundary checks', a
     }
 });
 
+test('missing Query paths report project-relative candidates without choosing a file', async (t) => {
+    const root = await makeWorkspace(t);
+    await writeFile(root, 'modules/global-settings-manager.js', 'correct\nline two\n');
+    await writeFile(root, 'other/global-settings-manager.js', 'same name');
+    await writeFile(root, 'node_modules/global-settings-manager.js', 'ignored');
+    const q = await createPrimitives({ root, indexer: makeIndexer() });
+    const wrong = 'modules/settings/global-settings-manager.js';
+    for (const suffix of ['', ':2-2', '#render']) {
+        await assert.rejects(q.read(wrong + suffix), error => {
+            assert.equal(error.code, 'QUERY_PATH_NOT_FOUND');
+            assert.ok(error.message.includes(wrong + suffix));
+            assert.ok(error.message.includes('"modules/global-settings-manager.js' + suffix + '"'));
+            assert.ok(error.message.includes('"other/global-settings-manager.js' + suffix + '"'));
+            assert.ok(!error.message.includes('node_modules'));
+            assert.ok(!error.message.includes(root));
+            return true;
+        });
+    }
+    const canonicalRoot = await fs.realpath(root);
+    await assert.rejects(q.outline(path.join(canonicalRoot, wrong)), error => {
+        assert.equal(error.code, 'QUERY_PATH_NOT_FOUND');
+        assert.ok(error.message.includes(wrong));
+        assert.ok(!error.message.includes(canonicalRoot));
+        return true;
+    });
+    await assert.rejects(q.read('no-such-name.js'), /project-relative path.*q\.files\(\)/);
+    assert.equal(await q.read('modules/global-settings-manager.js:2-2'), 'line two');
+});
 test('q.search covers all text files, literal fallback, globs, context and ignores', async (t) => {
     const root = await makeWorkspace(t);
     await writeFile(root, 'notes.txt', 'Alpha one\nbeta two\nALPHA three\nvalue [ here\n');

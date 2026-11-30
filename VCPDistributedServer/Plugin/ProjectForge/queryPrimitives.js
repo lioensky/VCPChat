@@ -344,7 +344,7 @@ async function createPrimitives(options = {}) {
         if (!usable) throw new Error(`q.${op}: AST indexer is not available`);
     }
 
-    async function assertInside(op, targetPath) {
+    async function assertInside(op, targetPath, suffix = '') {
         if (typeof targetPath !== 'string' || !targetPath.trim()) {
             throw new Error(`q.${op}: path must be a non-empty string`);
         }
@@ -357,7 +357,25 @@ async function createPrimitives(options = {}) {
         try {
             realAbs = await fs.realpath(abs);
         } catch (error) {
-            throw new Error(`q.${op}: cannot access "${targetPath}": ${error.message}`);
+            const relative = toPosixRel(lexRel) || '.';
+            const target = JSON.stringify(relative + suffix);
+            if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+                throw primitiveError(op, 'QUERY_PATH_UNAVAILABLE', `cannot access ${target} in project (${error.code || 'filesystem error'})`);
+            }
+            let hint = 'Use a project-relative path; find candidates with q.files().';
+            try {
+                const { paths } = await scanProjectFiles(op);
+                const basename = path.posix.basename(relative).toLowerCase();
+                const matches = paths.filter(rel => path.posix.basename(rel).toLowerCase() === basename);
+                if (matches.length) {
+                    const candidates = matches.slice(0, 5).map(rel => JSON.stringify(rel + suffix));
+                    hint = `Same-name project paths: ${candidates.join(', ')}${matches.length > 5 ? ', …' : ''}.`;
+                }
+            } catch {
+                // A failed hint scan must not hide the original path error.
+                throwIfAborted(op);
+            }
+            throw primitiveError(op, 'QUERY_PATH_NOT_FOUND', `path ${target} not found in project (${error.code}). ${hint}`);
         }
         if (!inside(realAbs, realRoot)) {
             throw new Error(`q.${op}: path "${targetPath}" resolves outside project root`);
@@ -532,7 +550,7 @@ async function createPrimitives(options = {}) {
                     const filePath = cleanTarget.slice(0, hashIdx).trim();
                     const symbolSpec = cleanTarget.slice(hashIdx + 1).trim();
                     if (!filePath || !symbolSpec) throw new Error('q.read: expected file#symbol');
-                    const { abs } = await assertInside('read', filePath);
+                    const { abs } = await assertInside('read', filePath, `#${symbolSpec}`);
                     const stat = await fs.stat(abs);
                     if (!stat.isFile()) throw new Error(`q.read: "${filePath}" is not a regular file`);
                     if (stat.size > limits.maxAstFileBytes) {
@@ -579,7 +597,7 @@ async function createPrimitives(options = {}) {
                     if (!Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine < 1 || endLine < startLine) {
                         throw new Error(`q.read: invalid line range "${cleanTarget}" (expected 1-based start<=end)`);
                     }
-                    const { abs } = await assertInside('read', filePath);
+                    const { abs } = await assertInside('read', filePath, cleanTarget.slice(filePath.length));
                     const stat = await fs.stat(abs);
                     if (!stat.isFile()) throw new Error(`q.read: "${filePath}" is not a regular file`);
                     const slice = await readLineRange(abs, filePath, startLine, endLine, limits.maxFileBytes, signal);

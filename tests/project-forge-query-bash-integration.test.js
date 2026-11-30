@@ -37,6 +37,20 @@ test('ProjectForge Query groups source slices from real Rust symbol hits',async 
     assert.deepEqual(r.details.value.inspectUnit.sort(),["function inspectUnit(x) { return 'LEFT' + x; }","function inspectUnit(x) { return 'RIGHT' + x; }"]);
 });
 
+test('ProjectForge Query exposes project-relative path diagnostics through the worker', async t => {
+    const {root,a,call}=await fixture(t);
+    await fs.writeFile(path.join(root,'a','render.js'),'local');
+    await fs.writeFile(path.join(root,'b','render.js'),'other project');
+    await assert.rejects(call('Query',a,{code:`return await q.read('missing/render.js:1');`}), error => {
+        assert.match(error.message, /missing\/render\.js:1/);
+        assert.match(error.message, /Same-name project paths: "render\.js:1"/);
+        assert.ok(!error.message.includes('realpath'));
+        assert.ok(!error.message.includes(root));
+        return true;
+    });
+    const hit=await call('Query',a,{code:`return await q.read('render.js:1');`});
+    assert.equal(hit.details.value,'local');
+});
 test('Bash host authorization cannot be supplied by tool arguments; native exit survives routing',async t=>{
     const {root,a,call}=await fixture(t);
     await assert.rejects(call('Bash',a,{allowBash:true,executionContext:trusted,script:'touch unauthorized'}));
