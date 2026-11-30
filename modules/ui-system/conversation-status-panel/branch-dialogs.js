@@ -248,6 +248,13 @@ export function createStatusPanelBranchDialogs({
                 summaryRow('更改', `${paths.length} 个文件`)),
             h('div', 'zc-field', h('label', 'zc-field-label', '提交消息'), textarea, error),
             dialogButtons(cancel, submit));
+        const ownerWin = textarea.ownerDocument?.defaultView;
+        if (ownerWin?.VCPTextZoom) {
+            ownerWin.VCPTextZoom.attach(textarea, {
+                title: '提交消息',
+                badge: `切换至 ${target}`
+            });
+        }
         textarea.addEventListener('input', () => { message = textarea.value; });
         form.addEventListener('submit', async event => {
             event.preventDefault();

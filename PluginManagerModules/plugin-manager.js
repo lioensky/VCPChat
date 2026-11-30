@@ -579,6 +579,15 @@ function renderCommandEditors() {
                 els.manifestEditor.value = JSON.stringify(currentEditingManifest, null, 2);
             }
         });
+        if (window.VCPTextZoom) {
+            const index = Number(textarea.dataset.commandIndex);
+            const cmdId = commands[index]?.commandIdentifier || `Command #${index + 1}`;
+            window.VCPTextZoom.attach(textarea, {
+                placement: 'corner',
+                title: '命令描述',
+                badge: `${currentEditingPlugin?.folderName || ''} · ${cmdId}`
+            });
+        }
     });
 }
 

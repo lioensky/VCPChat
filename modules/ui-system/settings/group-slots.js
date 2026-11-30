@@ -402,6 +402,12 @@
                 onChanged?.();
             });
             row.append(label, input);
+            if (doc.defaultView?.VCPTextZoom) {
+                doc.defaultView.VCPTextZoom.attach(input, {
+                    title: 'JEV 成员发言风格',
+                    badge: agent.name || agent.id
+                });
+            }
             container.appendChild(row);
         });
     }

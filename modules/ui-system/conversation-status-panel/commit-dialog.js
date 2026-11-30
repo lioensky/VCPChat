@@ -211,6 +211,15 @@ export function createStatusPanelCommitDialog({
             h('div', 'zc-commit-message', h('div', 'zc-commit-message-wrap', textarea, generate)),
             h('div', 'zc-commit-include', checkbox),
             h('div', 'zc-commit-actions-wrap', errorLine, actionsBox));
+        const ownerWin = textarea.ownerDocument?.defaultView;
+        if (ownerWin?.VCPTextZoom) {
+            ownerWin.VCPTextZoom.attach(textarea, {
+                placement: 'corner',
+                cornerOffset: 'sm',
+                title: 'Git 提交消息',
+                badge: targetWorkspace?.alias || targetWorkspace?.name || ''
+            });
+        }
 
         modal.dialog.textContent = '';
         modal.dialog.appendChild(form);

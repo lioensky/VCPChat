@@ -745,6 +745,15 @@
         }
 
         if (modalElement) {
+            if (window.VCPTextZoom) {
+                modalElement.querySelectorAll('#regexRuleFind, #regexRuleReplace, #toolChangeAuditReason, #forwardAdditionalComment, #toolAutoApprovalDescription').forEach((ta) => {
+                    const isCodeField = ta.id === 'regexRuleFind';
+                    window.VCPTextZoom.attach(ta, {
+                        placement: 'corner',
+                        mode: isCodeField ? 'code' : 'prose'
+                    });
+                });
+            }
             const generation = (modalGenerations.get(modalId) || 0) + 1;
             modalGenerations.set(modalId, generation);
             modalElement.classList.add('active');

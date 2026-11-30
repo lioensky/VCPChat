@@ -536,6 +536,15 @@ class ModularPromptModule {
 
         const nameInput = dialog.querySelector('.block-name-input');
         const variantsList = dialog.querySelector('.variants-list');
+        if (window.VCPTextZoom) {
+            variantsList.querySelectorAll('.variant-content-input').forEach((ta, i) => {
+                window.VCPTextZoom.attach(ta, {
+                    placement: 'corner',
+                    title: `积木内容条目 ${i + 1}`,
+                    badge: () => nameInput?.value || block.name || ''
+                });
+            });
+        }
         const addVariantBtn = dialog.querySelector('.add-variant-btn');
         const saveBtn = dialog.querySelector('.dialog-btn-save');
         const cancelBtn = dialog.querySelector('.dialog-btn-cancel');
@@ -551,6 +560,16 @@ class ModularPromptModule {
                 <button class="remove-variant-btn" data-index="${newIndex}">×</button>
             `;
             variantsList.appendChild(variantItem);
+            if (window.VCPTextZoom) {
+                const newTa = variantItem.querySelector('.variant-content-input');
+                if (newTa) {
+                    window.VCPTextZoom.attach(newTa, {
+                        placement: 'corner',
+                        title: `积木内容条目 ${newIndex + 1}`,
+                        badge: () => nameInput?.value || block.name || ''
+                    });
+                }
+            }
             
             // 更新删除按钮显示
             updateRemoveButtons();
@@ -1028,6 +1047,15 @@ class ModularPromptModule {
         const addVariantBtn = dialog.querySelector('.add-variant-btn');
         const saveBtn = dialog.querySelector('.dialog-btn-save');
         const cancelBtn = dialog.querySelector('.dialog-btn-cancel');
+        if (window.VCPTextZoom) {
+            variantsList.querySelectorAll('.variant-content-input').forEach((ta, i) => {
+                window.VCPTextZoom.attach(ta, {
+                    placement: 'corner',
+                    title: `积木内容条目 ${i + 1}`,
+                    badge: () => nameInput?.value || block.name || ''
+                });
+            });
+        }
 
         // 添加内容条目
         addVariantBtn.onclick = () => {
@@ -1043,6 +1071,16 @@ class ModularPromptModule {
             
             // 更新删除按钮显示
             updateRemoveButtons();
+            if (window.VCPTextZoom) {
+                const newTa = variantItem.querySelector('.variant-content-input');
+                if (newTa) {
+                    window.VCPTextZoom.attach(newTa, {
+                        placement: 'corner',
+                        title: `积木内容条目 ${newIndex + 1}`,
+                        badge: () => nameInput?.value || block.name || ''
+                    });
+                }
+            }
         };
 
         // 删除内容条目

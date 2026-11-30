@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>VCP Loom Manager</title>
     <link rel="stylesheet" href="../styles/themes.css">
+    <link rel="stylesheet" href="../styles/components/text-zoom-modal.css">
     <style>
         :root {
             --bg: var(--primary-bg, #171a1d);
@@ -330,6 +331,7 @@
 
     <div class="toast" id="toast"></div>
 
+    <script src="../modules/shared/text-zoom-modal.js"></script>
     <script>
         'use strict';
 
@@ -672,6 +674,13 @@
         });
 
         initializeTheme();
+        if (window.VCPTextZoom) {
+            const currentAppBadge = () => $('appName')?.value || $('appId')?.value || '';
+            window.VCPTextZoom.attach($('iconSource'), { title: '手绘图标源码 (JSON)', badge: currentAppBadge, mode: 'json' });
+            window.VCPTextZoom.attach($('headers'), { title: '附加请求头 (JSON)', badge: currentAppBadge, mode: 'json' });
+            window.VCPTextZoom.attach($('injectCss'), { title: 'inject.css 样式修正', badge: currentAppBadge, mode: 'code' });
+            window.VCPTextZoom.attach($('injectJs'), { title: 'inject.js 脚本修正', badge: currentAppBadge, mode: 'code' });
+        }
         loadApps().catch((error) => showToast(error.message, true));
     </script>
 </body>

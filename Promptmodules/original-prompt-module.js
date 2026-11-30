@@ -51,6 +51,13 @@ class OriginalPromptModule {
     });
 
     container.appendChild(this.textarea);
+    if (window.VCPTextZoom) {
+      window.VCPTextZoom.attach(this.textarea, {
+        placement: "corner",
+        title: "系统提示词",
+        badge: () => document.getElementById("agentNameInput")?.value || ""
+      });
+    }
 
     // 初始调整大小
     this.autoResize();

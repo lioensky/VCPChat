@@ -59,6 +59,22 @@
         );
     }
 
+    if (window.VCPTextZoom) {
+        [
+            ['svg-asset-description-input', '资产内容描述', 'prose'],
+            ['svg-asset-source-input', '资产 SVG 源码', 'code'],
+            ['object-description-input', '对象内容描述', 'prose'],
+            ['object-svg-source-input', '对象 SVG 源码', 'code'],
+            ['object-css-source-input', '对象附加 CSS', 'code'],
+            ['pr-review-receipt', 'PR 审阅回执', 'prose'],
+        ].forEach(([id, title, mode]) => {
+            const el = document.getElementById(id);
+            if (el) {
+                window.VCPTextZoom.attach(el, { placement: 'corner', title, mode });
+            }
+        });
+    }
+
     // 网页、PDF、表格、文本等由文件视图打开（scriptorium-file-views.js）：主进程对这些文件返回 kind 'web-page' 或 'overlay'，
     // 这里交给对应视图，后面的文档保持不动。打开的是文档、而上面的视图有未保存的修改时，先询问；选择留在此处则不打开。
     const openedByFileView = async (result) => {

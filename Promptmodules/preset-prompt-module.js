@@ -282,6 +282,12 @@ class PresetPromptModule {
         });
 
         section.appendChild(this.textarea);
+        if (window.VCPTextZoom) {
+            window.VCPTextZoom.attach(this.textarea, {
+                title: '系统提示词',
+                badge: () => this.presetSelect?.selectedOptions?.[0]?.textContent || document.getElementById('agentNameInput')?.value || ''
+            });
+        }
 
         // 使用setTimeout确保DOM渲染完成后再调整大小
         setTimeout(() => {
