@@ -392,6 +392,37 @@ body.light-theme .note-list-panel .dailynote-folder .item-name {
   padding: 8px 12px; /* Slightly smaller padding for header buttons */
 }
 
+.note-actions .note-autosave-toggle {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  inline-size: 30px;
+  flex: none;
+  padding: 0;
+  background: transparent;
+  border-color: var(--border-color);
+  color: var(--secondary-text);
+}
+
+.note-actions .note-autosave-toggle:hover {
+  border-color: var(--button-bg);
+}
+
+.note-actions .note-autosave-toggle[aria-pressed="true"] {
+  background: var(--button-bg);
+  border-color: var(--button-bg);
+  color: var(--text-on-accent);
+}
+
+.note-autosave-toggle svg {
+  width: 17px;
+  height: 17px;
+}
+
+.note-autosave-toggle[aria-pressed="true"] .note-autosave-slash {
+  display: none;
+}
+
 /* Container for textarea and preview */
 .note-body {
   flex: 1; /* This makes the body take up all available vertical space */
@@ -1387,4 +1418,22 @@ body.light-theme .markdown-preview pre .hljs-meta {
 #error-modal .modal-content {
   min-width: 300px;
   max-width: 500px;
+}
+
+.note-disk-conflict {
+  padding: 8px 12px;
+  color: var(--primary-text);
+  border-bottom: 1px solid var(--border-color);
+  border-inline-start: 3px solid var(--button-bg);
+}
+
+.note-disk-conflict details {
+  margin-block: 4px;
+}
+
+.note-disk-version {
+  max-block-size: 10rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

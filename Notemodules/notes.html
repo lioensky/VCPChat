@@ -173,6 +173,19 @@
           />
           <div class="note-actions">
             <button
+              id="noteAutoSaveToggle"
+              class="button note-autosave-toggle"
+              type="button"
+              aria-label="自动保存"
+              aria-pressed="true"
+              title="自动保存：已开启"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 7v5h-5M4 17v-5h5M6 8a7 7 0 0 1 11.5-1.5L20 9M4 15l2.5 2.5A7 7 0 0 0 18 16" />
+                <path class="note-autosave-slash" d="m3 3 18 18" />
+              </svg>
+            </button>
+            <button
               id="saveNoteBtn"
               class="button button-primary"
               type="button"
@@ -188,6 +201,14 @@
             </button>
           </div>
         </div>
+        <aside id="noteDiskConflict" class="note-disk-conflict" hidden>
+          <div id="noteDiskConflictMessage" role="status"></div>
+          <details>
+            <summary>查看磁盘版本</summary>
+            <pre id="noteDiskVersion" class="note-disk-version"></pre>
+          </details>
+          <button id="reloadDiskNoteBtn" class="toolbar-button" type="button">放弃草稿，载入磁盘版本</button>
+        </aside>
         <div class="note-workspace-toolbar" aria-label="笔记编辑工具">
           <div class="view-mode-group" role="group" aria-label="编辑视图">
             <button

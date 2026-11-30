@@ -1,0 +1,160 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const { JSDOM } = require('jsdom');
+
+const load = name => readFileSync(path.join(__dirname, '..', 'Notemodules', name), 'utf8');
+const html = load('notes.html');
+const source = load('notes.js');
+
+async function fixture(t, preference) {
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://notes.test/', pretendToBeVisual: true });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const { document, localStorage } = window;
+  const timers = new Map();
+  const nativeSetTimeout = window.setTimeout.bind(window);
+  const nativeClearTimeout = window.clearTimeout.bind(window);
+  let timerId = 100000;
+  window.setTimeout = (callback, delay, ...args) => {
+    if (delay !== 3000) return nativeSetTimeout(callback, delay, ...args);
+    timers.set(++timerId, () => callback(...args));
+    return timerId;
+  };
+  window.clearTimeout = id => {
+    if (!timers.delete(id)) nativeClearTimeout(id);
+  };
+  const preferenceKey = 'notesAutoSaveEnabled';
+  if (preference !== undefined) localStorage.setItem(preferenceKey, preference);
+  const notes = ['a', 'b'].map(id => ({ id, type: 'note', path: `/notes/${id}.md`, title: id, content: id, revision: id, timestamp: 1 }));
+  const writes = [];
+  let localNotesChanged;
+  let ready;
+  const initialized = new Promise(resolve => { ready = resolve; });
+  window.CSS = { escape: value => value }; // Fixture note IDs are alphanumeric.
+  window.electronPath = { extname: path.extname };
+  window.utilityAPI = {
+    onThemeUpdated() {}, getCurrentTheme: async () => 'dark',
+    loadSettings: async () => ({}), getNotesRootDir: async () => '/notes',
+    readNotesTree: async () => structuredClone(notes), getCachedNetworkNotes: async () => [],
+    scanNetworkNotes() {}, onNetworkNotesScanned() {}, onSharedNoteData() {},
+    onLocalNotesChanged(handler) { localNotesChanged = handler; },
+    writeTxtNote: async note => {
+      const disk = notes.find(item => item.id === note.id);
+      if (!disk || disk.revision !== note.expectedRevision) return { success: false, code: 'NOTE_CONFLICT' };
+      writes.push([note.id, note.content]);
+      const revision = disk.revision + '1';
+      Object.assign(disk, { content: note.content, revision });
+      return { success: true, revision };
+    },
+    windowReady: ready,
+  };
+  window.eval(source);
+  await initialized;
+  const select = id => document.querySelector(`#noteList [data-id="${id}"]`).click();
+  const edit = value => {
+    const input = document.getElementById('noteContent');
+    input.value = value;
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  };
+  const tick = async () => {
+    for (const [id, run] of timers) {
+      timers.delete(id);
+      run();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const externalWrite = async (id, content, { notify = true } = {}) => {
+    const disk = notes.find(item => item.id === id);
+    Object.assign(disk, { content, revision: disk.revision + 'e' });
+    if (notify) localNotesChanged();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  return { document, toggle: document.getElementById('noteAutoSaveToggle'), select, edit, tick, timers, writes, localStorage, preferenceKey, externalWrite };
+}
+
+test('turning autosave off cancels queued writes and leaves manual save available', { timeout: 3000 }, async t => {
+  const f = await fixture(t);
+  assert.equal(f.toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(f.toggle.nextElementSibling.id, 'saveNoteBtn');
+  f.select('a');
+  f.edit('queued draft');
+  assert.equal(f.timers.size, 1);
+  f.toggle.click();
+  assert.equal(f.toggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(f.localStorage.getItem(f.preferenceKey), 'false');
+  assert.equal(f.timers.size, 0);
+  await f.tick();
+  assert.deepEqual(f.writes, []);
+  f.document.getElementById('saveNoteBtn').click();
+  await f.tick();
+  assert.deepEqual(f.writes, [['a', 'queued draft']]);
+});
+
+test('stored off is honored; re-enabling waits for input and autosave stays on the selected note', { timeout: 3000 }, async t => {
+  const f = await fixture(t, 'false');
+  assert.equal(f.toggle.getAttribute('aria-pressed'), 'false');
+  f.select('a');
+  f.edit('manual draft');
+  assert.equal(f.timers.size, 0);
+  f.toggle.click();
+  assert.equal(f.timers.size, 0);
+  f.edit('a queued');
+  f.select('b');
+  assert.equal(f.timers.size, 0);
+  await f.tick();
+  assert.deepEqual(f.writes, []);
+  f.edit('b first');
+  f.edit('b latest');
+  assert.equal(f.timers.size, 1);
+  await f.tick();
+  assert.deepEqual(f.writes, [['b', 'b latest']]);
+});
+
+
+test('external change refreshes a clean editor even with autosave off', { timeout: 3000 }, async t => {
+  const f = await fixture(t, 'false');
+  f.select('a');
+  await f.externalWrite('a', 'Agent update');
+  assert.equal(f.document.getElementById('noteContent').value, 'Agent update');
+  assert.equal(f.document.getElementById('noteDiskConflict').hidden, true);
+});
+
+test('unrelated changes preserve the draft; competing changes pause autosave and offer reload', { timeout: 3000 }, async t => {
+  const f = await fixture(t);
+  f.select('a');
+  f.edit('my draft');
+  await f.externalWrite('b', 'other note');
+  assert.equal(f.document.getElementById('noteContent').value, 'my draft');
+  assert.equal(f.timers.size, 1);
+  await f.externalWrite('a', 'Agent update');
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.document.getElementById('noteDiskConflict').hidden, false);
+  assert.match(f.document.getElementById('noteDiskVersion').textContent, /Agent update/);
+  f.select('a');
+  f.document.getElementById('saveNoteBtn').click();
+  await f.tick();
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.document.getElementById('noteContent').value, 'my draft');
+  f.document.getElementById('reloadDiskNoteBtn').click();
+  assert.equal(f.document.getElementById('noteDiskConflict').hidden, true);
+  assert.equal(f.document.getElementById('noteContent').value, 'Agent update');
+  f.edit('based on latest');
+  await f.tick();
+  assert.deepEqual(f.writes, [['a', 'based on latest']]);
+});
+
+test('a write conflict before watcher notification still keeps the draft and shows disk content', { timeout: 3000 }, async t => {
+  const f = await fixture(t);
+  f.select('a');
+  f.edit('stale draft');
+  await f.externalWrite('a', 'new disk version', { notify: false });
+  await f.tick();
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.document.getElementById('noteContent').value, 'stale draft');
+  assert.equal(f.document.getElementById('noteDiskConflict').hidden, false);
+  assert.match(f.document.getElementById('noteDiskVersion').textContent, /new disk version/);
+});

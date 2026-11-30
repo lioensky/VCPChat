@@ -7,6 +7,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   const newTxtBtn = document.getElementById("newTxtBtn");
   const newFolderBtn = document.getElementById("newFolderBtn");
   const saveNoteBtn = document.getElementById("saveNoteBtn");
+  const noteAutoSaveToggle = document.getElementById("noteAutoSaveToggle");
+  const diskConflictPanel = document.getElementById("noteDiskConflict");
+  const diskConflictMessage = document.getElementById("noteDiskConflictMessage");
+  const diskVersionPreview = document.getElementById("noteDiskVersion");
+  const reloadDiskNoteBtn = document.getElementById("reloadDiskNoteBtn");
   const deleteNoteBtn = document.getElementById("deleteNoteBtn");
   const noteTitleInput = document.getElementById("noteTitle");
   const noteContentInput = document.getElementById("noteContent");
@@ -64,6 +69,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   let localNoteTree = []; // Stores the local note hierarchy
   let networkNoteTree = []; // Stores the network note hierarchy as an array of trees
   let activeNoteId = null; // ID of the note currently being edited
+  let editorBase = null;
+  let diskConflict = false;
+  let treeLoadSequence = 0;
+  let savingNote = false;
+  let reconcileAfterSave = false;
+  let saveRequested = null;
   let activeItemId = null; // ID of the last clicked item (note or folder)
   let selectedItems = new Set(); // Stores IDs of all selected items for multi-select
   let deleteTimer = null;
@@ -843,30 +854,67 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // --- Core Data & File System Logic ---
   async function loadNoteTree() {
+    const sequence = ++treeLoadSequence;
     try {
       const result = await api.readNotesTree();
+      if (sequence !== treeLoadSequence) return;
       if (result.error) {
         console.error("加载笔记树失败:", result.error);
-        localNoteTree = [];
-      } else {
-        localNoteTree = result;
+        return;
       }
+      localNoteTree = result;
       renderTree();
-      // Restore active/selected state if needed
-      if (activeNoteId) {
-        const item = findItemById(getCombinedTree(), activeNoteId);
-        if (item) {
-          selectNote(item.id, item.path);
-        } else {
-          clearNoteEditor();
-        }
-      } else {
-        clearNoteEditor();
+      if (savingNote) {
+        reconcileAfterSave = true;
+        return;
       }
+      const item = activeNoteId && findItemById(getCombinedTree(), activeNoteId);
+      if (!editorBase || editorBase.id !== activeNoteId) {
+        if (item) selectNote(item.id, item.path);
+        else clearNoteEditor();
+        return;
+      }
+      const sameRevision = item && item.revision === editorBase.revision
+        && item.title === editorBase.title && item.content === editorBase.content;
+      if (sameRevision && !diskConflict) return;
+      if (diskConflict || editorIsDirty()) showDiskConflict(item || null);
+      else if (item) selectNote(item.id, item.path, true);
+      else clearNoteEditor();
     } catch (error) {
       console.error("加载笔记树时发生异常:", error);
     }
   }
+
+  function editorIsDirty() {
+    return editorBase && (editorBase.title !== noteTitleInput.value
+      || editorBase.content !== noteContentInput.value);
+  }
+
+  function showDiskConflict(note) {
+    cancelAutoSave();
+    diskConflict = true;
+    diskConflictMessage.textContent = note === undefined
+      ? "磁盘版本已变化，正在读取；草稿已保留，自动保存已暂停。"
+      : note
+        ? "磁盘版本已更新；草稿已保留，自动保存已暂停。"
+        : "磁盘上的笔记已移走或删除；草稿已保留，请先复制需要保留的文字。";
+    diskVersionPreview.textContent = note ? `${note.title}\n\n${note.content}` : "";
+    diskVersionPreview.parentElement.hidden = !note;
+    reloadDiskNoteBtn.hidden = !note;
+    diskConflictPanel.hidden = false;
+  }
+
+  function clearDiskConflict() {
+    diskConflict = false;
+    diskConflictPanel.hidden = true;
+    diskVersionPreview.textContent = "";
+    diskVersionPreview.parentElement.open = false;
+  }
+
+  reloadDiskNoteBtn.addEventListener("click", () => {
+    const note = findItemById(getCombinedTree(), activeNoteId);
+    if (diskConflict && note) selectNote(note.id, note.path, true);
+  });
 
   function getCombinedTree() {
     return [...networkNoteTree, ...localNoteTree];
@@ -1215,12 +1263,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     updateSelectionVisuals();
   }
 
-  async function selectNote(id, notePath) {
+  async function selectNote(id, notePath, forceReload = false) {
+    if (!forceReload && editorBase?.id === id) return;
+    cancelAutoSave();
+    clearDiskConflict();
     activeNoteId = id;
     localStorage.setItem("lastActiveNoteId", id);
 
     const note = findItemById(getCombinedTree(), id);
     if (note) {
+      editorBase = { ...note };
       noteTitleInput.value = note.title;
       noteContentInput.value = note.content;
 
@@ -1228,7 +1280,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       setTimeout(() => {
         // 检查在定时器触发时，用户是否还在看这个笔记
         if (activeNoteId === id) {
-          renderMarkdown(note.content);
+          renderMarkdown(noteContentInput.value);
         }
       }, 0);
 
@@ -1240,6 +1292,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function clearNoteEditor() {
+    cancelAutoSave();
+    clearDiskConflict();
+    editorBase = null;
     activeNoteId = null;
     localStorage.removeItem("lastActiveNoteId");
     noteTitleInput.value = "";
@@ -1447,8 +1502,40 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   // --- Save & Delete Logic ---
-  const debouncedSaveNote = debounce(() => saveCurrentNote(true), 3000);
-  const debouncedRender = debounce((content) => renderMarkdown(content), 300);
+  const autoSavePreferenceKey = "notesAutoSaveEnabled";
+  let autoSaveEnabled = localStorage.getItem(autoSavePreferenceKey) !== "false";
+  let autoSaveTimer = null;
+
+  function cancelAutoSave() {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
+
+  function scheduleAutoSave() {
+    cancelAutoSave();
+    if (!autoSaveEnabled || !activeNoteId || diskConflict) return;
+    const scheduledNoteId = activeNoteId;
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      if (autoSaveEnabled && activeNoteId === scheduledNoteId) {
+        void saveCurrentNote(true);
+      }
+    }, 3000);
+  }
+
+  function updateAutoSaveToggle() {
+    noteAutoSaveToggle.setAttribute("aria-pressed", String(autoSaveEnabled));
+    noteAutoSaveToggle.title = `自动保存：${autoSaveEnabled ? "已开启" : "已关闭"}`;
+  }
+
+  updateAutoSaveToggle();
+  noteAutoSaveToggle.addEventListener("click", () => {
+    autoSaveEnabled = !autoSaveEnabled;
+    if (!autoSaveEnabled) cancelAutoSave();
+    localStorage.setItem(autoSavePreferenceKey, String(autoSaveEnabled));
+    updateAutoSaveToggle();
+  });
+  const debouncedRender = debounce(() => renderMarkdown(noteContentInput.value), 300);
 
   // --- Editor Search & Context Menu Logic ---
   let editorSearchMatches = [];
@@ -1768,105 +1855,86 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (file) await insertImageFile(file);
   });
 
-  noteTitleInput.addEventListener("input", debouncedSaveNote);
-  noteContentInput.addEventListener("input", (e) => {
-    debouncedRender(e.target.value);
-    debouncedSaveNote();
+  noteTitleInput.addEventListener("input", scheduleAutoSave);
+  noteContentInput.addEventListener("input", () => {
+    debouncedRender();
+    scheduleAutoSave();
   });
   saveNoteBtn.addEventListener("click", () => saveCurrentNote(false));
 
   async function saveCurrentNote(isAutoSave = false) {
-    if (!activeNoteId) {
-      if (!isAutoSave)
-        showButtonFeedback(saveNoteBtn, "保存", "无活动笔记", false);
+    if (!isAutoSave) cancelAutoSave();
+    if (!editorBase || editorBase.id !== activeNoteId) {
+      if (!isAutoSave) showButtonFeedback(saveNoteBtn, "保存", "无活动笔记", false);
       return;
     }
-    const noteInTree = findItemById(getCombinedTree(), activeNoteId);
-    if (!noteInTree) return;
+    if (diskConflict || (isAutoSave && !autoSaveEnabled)) return;
+    if (!editorIsDirty()) return;
+    if (savingNote) {
+      saveRequested = { id: activeNoteId, isAutoSave: isAutoSave && saveRequested?.isAutoSave !== false };
+      return;
+    }
 
+    const base = editorBase;
     const newTitle = noteTitleInput.value.trim() || "无标题笔记";
     const newContent = noteContentInput.value;
+    const titleChanged = base.title !== newTitle;
+    if (!titleChanged && base.content === newContent) return;
 
-    const titleChanged = noteInTree.title !== newTitle;
-    const contentChanged = noteInTree.content !== newContent;
-
-    if (!titleChanged && !contentChanged) {
-      return; // No changes, exit early
-    }
-
-    let result;
-    const extension = await window.electronPath.extname(noteInTree.path);
-
-    if (titleChanged) {
-      // If title changes, we must use rename-item to change filename and content
-      result = await api.renameItem({
-        oldPath: noteInTree.path,
-        newName: newTitle,
-        newContentBody: newContent,
-        ext: extension,
-      });
-      if (result.success && result.newId) {
-        // IMPORTANT: Update the activeNoteId to the new ID before reloading the tree
-        activeNoteId = result.newId;
-        activeItemId = result.newId; // Also update the general active item
-      }
-    } else {
-      // If only content changes, use the lighter write-txt-note
-      const noteData = {
-        ...noteInTree,
-        title: newTitle, // Title is still needed for the header
-        content: newContent,
-        username: currentUsername,
-        timestamp: Date.now(),
-        oldFilePath: noteInTree.path, // Pass the path to identify the file
-        ext: extension,
-      };
-      result = await api.writeTxtNote(noteData);
-    }
-
-    if (result.success) {
-      if (isAutoSave) {
-        saveNoteBtn.classList.add("button-autosave-feedback");
-        setTimeout(() => {
-          saveNoteBtn.classList.remove("button-autosave-feedback");
-        }, 700);
-      } else {
-        showButtonFeedback(saveNoteBtn, "保存", "已保存", true);
-      }
-      // Always reload the tree to ensure consistency from the single source of truth
-      // Instead of a full reload which can cause a flicker or lose state,
-      // we perform an in-place update of the model and re-render the tree.
-      // The background rescan will bring the authoritative state later.
-      const noteToUpdate = findItemById(getCombinedTree(), activeNoteId);
-      if (noteToUpdate) {
-        noteToUpdate.title = newTitle;
-        noteToUpdate.content = newContent;
-        noteToUpdate.timestamp = Date.now(); // Update timestamp for immediate UI feedback
-
-        // If the save/rename resulted in a new ID (from a title change), update our state
-        if (result.newId && result.newId !== activeNoteId) {
-          const oldId = activeNoteId;
-          noteToUpdate.id = result.newId;
-          noteToUpdate.path = result.newPath || result.filePath;
-
-          // Update the global state trackers
-          activeNoteId = result.newId;
-          activeItemId = result.newId;
-          if (selectedItems.has(oldId)) {
-            selectedItems.delete(oldId);
-            selectedItems.add(result.newId);
-          }
+    savingNote = true;
+    let shouldRefresh = false;
+    try {
+      const ext = await window.electronPath.extname(base.path);
+      if (editorBase !== base || (isAutoSave && !autoSaveEnabled)) return;
+      const expectedRevision = base.revision;
+      const result = titleChanged
+        ? await api.renameItem({ oldPath: base.path, newName: newTitle, newContentBody: newContent, ext, expectedRevision })
+        : await api.writeTxtNote({
+            ...base, title: newTitle, content: newContent, username: currentUsername,
+            timestamp: Date.now(), oldFilePath: base.path, ext, expectedRevision,
+          });
+      shouldRefresh = result.success || result.code === "NOTE_CONFLICT";
+      if (result.success) {
+        const id = result.newId || base.id;
+        const saved = {
+          ...base, id, path: result.newPath || result.filePath || base.path,
+          title: result.title ?? newTitle, content: newContent, timestamp: Date.now(),
+          revision: base.revision == null ? undefined : result.revision,
+        };
+        const oldItem = findItemById(getCombinedTree(), base.id);
+        if (oldItem) Object.assign(oldItem, saved);
+        if (editorBase !== base) return;
+        if (id !== base.id) {
+          activeNoteId = id;
+          if (activeItemId === base.id) activeItemId = id;
+          if (selectedItems.delete(base.id)) selectedItems.add(id);
+          if (saveRequested?.id === base.id) saveRequested.id = id;
+          localStorage.setItem("lastActiveNoteId", id);
+          if (autoSaveTimer !== null) scheduleAutoSave();
         }
+        editorBase = saved;
+        // Don't reset fields into which the user kept typing while the write was in flight.
+        if ((noteTitleInput.value.trim() || "无标题笔记") === newTitle) noteTitleInput.value = saved.title;
+        if (isAutoSave) {
+          saveNoteBtn.classList.add("button-autosave-feedback");
+          setTimeout(() => saveNoteBtn.classList.remove("button-autosave-feedback"), 700);
+        } else {
+          showButtonFeedback(saveNoteBtn, "保存", "已保存", true);
+        }
+      } else if (editorBase === base) {
+        if (result.code === "NOTE_CONFLICT") showDiskConflict();
+        else showButtonFeedback(saveNoteBtn, "保存", `保存失败: ${result.error}`, false);
       }
-      await loadNoteTree(); // Re-render the list with the updated data, keeping the editor intact.
-    } else {
-      if (!isAutoSave)
-        showButtonFeedback(
-          saveNoteBtn,
-          "保存",
-          `保存失败: ${result.error}`,
-          false
-        );
+    } catch (error) {
+      if (editorBase === base) showButtonFeedback(saveNoteBtn, "保存", `保存失败: ${error.message}`, false);
+    } finally {
+      savingNote = false;
+      const requested = saveRequested;
+      saveRequested = null;
+      const refresh = shouldRefresh || reconcileAfterSave;
+      reconcileAfterSave = false;
+      if (refresh) await loadNoteTree();
+      if (requested && activeNoteId === requested.id) void saveCurrentNote(requested.isAutoSave);
     }
   }
 
@@ -2800,13 +2868,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     // No longer need to clear collapsed state, as the default is now collapsed.
     // --- New Initialization Logic ---
-    // 1. Load local notes first for immediate display
-    const localResult = await api.readNotesTree();
-    if (localResult.error) {
-      console.error("加载本地笔记失败:", localResult.error);
-    } else {
-      localNoteTree = localResult;
-    }
+    // Subscribe before the first scan so a racing external write is not missed.
+    api.onLocalNotesChanged?.(() => {
+      void loadNoteTree();
+    });
+    await loadNoteTree();
 
     // 2. Try to load network notes from cache for faster startup
     // 2. Try to load network notes from cache for faster startup (now returns array)
@@ -2835,10 +2901,6 @@ document.addEventListener("DOMContentLoaded", async () => {
       renderTree(); // Re-render with the fresh data
     });
 
-    // 6. Listen for local note tree changes so external file drops appear immediately.
-    api.onLocalNotesChanged?.(() => {
-      loadNoteTree();
-    });
 
     api.onSharedNoteData(async (data) => {
       // Generate a robust, unique title based on date and time, as suggested.

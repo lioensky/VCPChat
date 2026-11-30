@@ -2,6 +2,7 @@
 
 const { ipcMain, BrowserWindow, shell, dialog, clipboard } = require('electron');
 const path = require('path');
+const { createHash } = require('node:crypto');
 const fs = require('fs-extra');
 const windowService = require('../services/windowService');
 const WINDOW_APP_IDS = require('../services/windowAppIds');
@@ -21,6 +22,17 @@ let networkNotesTreeCache = null; // In-memory cache
 let localNotesWatcher = null;
 let localNotesWatchRefreshTimer = null;
 const LOCAL_NOTES_WATCH_DEBOUNCE_MS = 250;
+const noteRevision = bytes => createHash('sha256').update(bytes).digest('hex');
+const noteConflict = () => ({ success: false, code: 'NOTE_CONFLICT', error: '笔记的磁盘版本已变化' });
+
+async function readNoteForUpdate(filePath) {
+    try {
+        return await fs.readFile(filePath);
+    } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    }
+}
 
 function getConfiguredNetworkPaths(settings = {}) {
     const rawPaths = Array.isArray(settings.networkNotesPaths)
@@ -201,6 +213,9 @@ function startLocalNotesWatcher() {
                 await ensureNewItemNearTop(changedPath);
                 notifyLocalNotesChanged();
             })
+            .on('change', changedPath => {
+                if (/\.(md|txt)$/i.test(changedPath)) notifyLocalNotesChanged();
+            })
             .on('unlink', notifyLocalNotesChanged)
             .on('addDir', notifyLocalNotesChanged)
             .on('unlinkDir', notifyLocalNotesChanged)
@@ -313,7 +328,8 @@ async function readDirectoryStructure(dirPath, options = {}) {
                     continue;
                 }
 
-                const content = await fs.readFile(fullPath, 'utf8');
+                const bytes = await fs.readFile(fullPath);
+                const content = bytes.toString('utf8');
                 const lines = content.split('\n');
                 const id = itemIdFromPath(fullPath, false);
 
@@ -351,6 +367,7 @@ async function readDirectoryStructure(dirPath, options = {}) {
                     username,
                     timestamp,
                     content: noteContent,
+                    ...(!skipMusicDiaryDirs && { revision: noteRevision(bytes) }),
                     fileName: file.name,
                     path: fullPath,
                     mtimeMs,
@@ -618,12 +635,12 @@ function initialize(options) {
     // IPC handler to write a note file
     ipcMain.handle('write-txt-note', async (event, noteData) => {
         try {
-            const { title, username, timestamp, content, oldFilePath, directoryPath, ext } = noteData;
+            const { title, username, timestamp, content, oldFilePath, directoryPath, ext, expectedRevision } = noteData;
             
             let filePath;
             let isNewNote = false;
 
-            if (oldFilePath && await fs.pathExists(oldFilePath)) {
+            if (oldFilePath && (expectedRevision != null || await fs.pathExists(oldFilePath))) {
                 // This is an existing note. Use its path. DO NOT RENAME.
                 filePath = oldFilePath;
             } else {
@@ -641,7 +658,11 @@ function initialize(options) {
             }
 
             const fileContent = `${title}-${username}-${timestamp}\n${content}`;
-            await fs.writeFile(filePath, fileContent, 'utf8');
+            if (expectedRevision != null && oldFilePath) {
+                const current = await readNoteForUpdate(oldFilePath);
+                if (!current || noteRevision(current) !== expectedRevision) return noteConflict();
+            }
+            await fs.writeFile(filePath, fileContent, { encoding: 'utf8', flag: isNewNote ? 'wx' : 'w' });
             console.log(`Note content saved to: ${filePath}`);
 
             // If it's a network note, trigger a background rescan
@@ -656,7 +677,8 @@ function initialize(options) {
                 filePath: filePath,
                 fileName: path.basename(filePath),
                 id: newId,
-                isNewNote: isNewNote // Let the frontend know if it was a creation
+                isNewNote,
+                revision: noteRevision(fileContent)
             };
         } catch (error) {
             console.error('[Main Process - write-txt-note] Failed to save note:', error);
@@ -720,11 +742,13 @@ function initialize(options) {
     });
 
     // IPC handler to rename a file or folder
-    ipcMain.handle('rename-item', async (event, { oldPath, newName, newContentBody, ext }) => {
+    ipcMain.handle('rename-item', async (event, { oldPath, newName, newContentBody, ext, expectedRevision }) => {
         try {
             const parentDir = path.dirname(oldPath);
             const stat = await fs.stat(oldPath);
             const isDirectory = stat.isDirectory();
+            if (isDirectory && expectedRevision != null) return noteConflict();
+            let revision;
             
             const sanitizedNewName = newName.replace(/[\\/:*?"<>|]/g, '');
             if (!sanitizedNewName) {
@@ -768,9 +792,13 @@ function initialize(options) {
                 }
             } else {
                 // For notes, we need to update the content AND potentially the filename.
-                const content = await fs.readFile(oldPath, 'utf8');
+                const bytes = await readNoteForUpdate(oldPath);
+                if (!bytes || (expectedRevision != null && noteRevision(bytes) !== expectedRevision)) {
+                    return noteConflict();
+                }
+                const content = bytes.toString('utf8');
                 const lines = content.split('\n');
-                let newFileContent = content; // Default to old content if header is malformed
+                let newFileContent = newContentBody ?? content;
 
                 if (lines.length > 0) {
                     const header = lines[0];
@@ -778,7 +806,7 @@ function initialize(options) {
                     const contentBody = newContentBody !== undefined ? newContentBody : oldContentBody;
                     
                     const parts = header.split('-');
-                    if (parts.length >= 3) {
+                    if (parts.length >= 3 && parseInt(parts.at(-1), 10) > 0) {
                         const timestampStr = parts.pop();
                         const username = parts.pop();
                         // The original title is parts.join('-'), but we don't need it.
@@ -789,7 +817,8 @@ function initialize(options) {
                 }
                 
                 // If the path is the same, just overwrite. If different, write new and remove old.
-                await fs.writeFile(newPath, newFileContent, 'utf8');
+                await fs.writeFile(newPath, newFileContent, { encoding: 'utf8', flag: oldPath === newPath ? 'w' : 'wx' });
+                revision = noteRevision(newFileContent);
                 if (oldPath !== newPath) {
                     await fs.remove(oldPath);
                 }
@@ -822,8 +851,9 @@ function initialize(options) {
             
             const type = isDirectory ? 'folder' : 'note';
             const newId = `${type}-${Buffer.from(newPath).toString('hex')}`;
-            return { success: true, newPath, newId };
+            return { success: true, newPath, newId, revision, title: sanitizedNewName };
         } catch (error) {
+            if (error.code === 'ENOENT' && expectedRevision != null) return noteConflict();
             console.error('Rename failed:', error);
             return { success: false, error: error.message };
         }
