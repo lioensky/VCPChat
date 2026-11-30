@@ -257,8 +257,8 @@ function pick(rng, pool) {
 function fillFormRandomly(form, rng) {
     const inputs = form.querySelectorAll('input, textarea, select');
     for (const control of inputs) {
-        // The new field is covered separately; preserve the historical seed sequence.
-        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'preferHighPerformanceGpu'].includes(control.id)) continue;
+        // The new fields are covered separately; preserve the historical seed sequence.
+        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'gpuPreference'].includes(control.id)) continue;
         const type = control.type;
         if (type === 'file' || type === 'button' || type === 'submit' || control.disabled) continue;
         if (type === 'checkbox') {
@@ -324,7 +324,7 @@ function historicalPayload(payload) {
     delete profile.toolBubbleMotion;
     const historical = {...payload, appearanceProfile: profile};
     delete historical.gpuPreference;
-    for (const key of ['mermaidRepairModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
+    for (const key of ['mermaidRepairModel', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
     return historical;
@@ -527,29 +527,30 @@ test('图表修复模型设置默认留空并按 trim 语义独立保存', () =>
     assert.equal(payload.mermaidRepairModel, 'gpt-4o-mini');
 });
 
-test('高性能 GPU 开关回填、状态文字与保存值一致，保留手动节能偏好', () => {
+test('三态 GPU 调度策略选择行支持 auto / high-performance / low-power 回填与白名单归一化', () => {
     const sections = schemaSurfaceSections().filter(section => section.key === 'render-settings');
-    const control = form.querySelector('#preferHighPerformanceGpu');
-    const row = control.closest('.vcp-uiux-general-item');
-    const status = row.querySelector('[data-vcp-switch-state]');
+    const control = form.querySelector('#gpuPreference');
+    assert.ok(control, 'render-settings 应渲染 #gpuPreference 三态选择控件');
+    assert.deepEqual([...control.options].map(opt => opt.value), ['auto', 'high-performance', 'low-power']);
     const saved = currentSettings => collectSettings(sections, { form, currentSettings }).gpuPreference;
-    assert.equal(control.checked, false);
-    assert.match(status.textContent, /偏好已关闭/);
+
+    assert.equal(control.value, 'auto');
     assert.equal(saved({}), 'auto');
 
-    applySettings(sections, form, { gpuPreference: 'high-performance' });
-    assert.equal(control.checked, true);
-    assert.match(status.textContent, /偏好已开启/);
-    assert.equal(saved({}), 'high-performance');
-
-    control.click();
-    assert.equal(saved({ gpuPreference: 'high-performance' }), 'auto');
-    assert.match(status.textContent, /偏好已关闭/);
-
-    for (const gpuPreference of ['low-power', 'auto', 'invalid', undefined]) {
-        applySettings(sections, form, { gpuPreference: 'high-performance' });
-        applySettings(sections, form, { gpuPreference });
-        assert.equal(control.checked, false);
-        assert.equal(saved({ gpuPreference }), gpuPreference === 'low-power' ? 'low-power' : 'auto');
+    for (const mode of ['high-performance', 'low-power', 'auto']) {
+        applySettings(sections, form, { gpuPreference: mode });
+        assert.equal(control.value, mode);
+        assert.equal(saved({}), mode);
     }
+
+    control.value = 'invalid-mode';
+    assert.equal(saved({}), 'auto');
+});
+
+test('外语歌词翻译模型与 V桌面挂件默认模型默认留空并按 trim 语义独立保存', () => {
+    form.querySelector('#musicLyricsTranslateModel').value = '  gemini-3.1-pro  ';
+    form.querySelector('#desktopWidgetModel').value = '  gemini-2.5-flash  ';
+    const payload = collectSettings(schemaSurfaceSections(), { form, ...makeScope(baseCurrentSettings()) });
+    assert.equal(payload.musicLyricsTranslateModel, 'gemini-3.1-pro');
+    assert.equal(payload.desktopWidgetModel, 'gemini-2.5-flash');
 });

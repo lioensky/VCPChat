@@ -156,6 +156,18 @@
     background: var(--vcp-ui-color-hover, rgba(255, 255, 255, 0.08));
 }
 
+.tavern-popover-runtime {
+    padding: 2px 4px;
+    margin: 0;
+    border-bottom: 1px dashed var(--vcp-ui-border, var(--border-color));
+    box-sizing: border-box;
+    flex-shrink: 0;
+}
+
+.tavern-popover-runtime[hidden] {
+    display: none;
+}
+
 .tavern-popover-body {
     min-height: 0;
     max-height: 256px;

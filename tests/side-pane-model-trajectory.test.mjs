@@ -113,16 +113,19 @@ test('rows toggle, expand-all and per-kind menu switches follow the command vers
     const { provider, view, doc } = makeEnv();
     await provider.mountTab({ id: 'model-trajectory:main' }, view);
     const expanded = role => view.querySelector(`.side-traj-row[data-trajectory-role="${role}"] .side-traj-row-head`).getAttribute('aria-expanded');
-    assert.equal(expanded('user'), 'true');
-    view.querySelector('.side-traj-row[data-trajectory-role="user"] .side-traj-row-head').click();
     assert.equal(expanded('user'), 'false');
+    view.querySelector('.side-traj-row[data-trajectory-role="user"] .side-traj-row-head').click();
+    assert.equal(expanded('user'), 'true');
     view.querySelector('[data-action="expansion-menu"]').click();
     assert.equal(view.querySelectorAll('[role="menuitemcheckbox"]').length, EXPANSION_KINDS.length);
     view.querySelector('[data-trajectory-expansion-kind="system"]').click();
-    assert.equal(expanded('system'), 'false');
+    assert.equal(expanded('system'), 'true');
     view.querySelector('[data-action="toggle-all"]').click();
     assert.equal(expanded('system'), 'true');
     assert.equal(expanded('user'), 'true');
+    view.querySelector('[data-action="toggle-all"]').click();
+    assert.equal(expanded('system'), 'false');
+    assert.equal(expanded('user'), 'false');
     doc.body.click();
     assert.equal(view.querySelector('.side-traj-menu').hidden, true);
 });
@@ -157,7 +160,6 @@ test('a collapsed row containing the active match is revealed', async (t) => {
     const { provider, view } = makeEnv();
     await provider.mountTab({ id: 'model-trajectory:main' }, view);
     const head = view.querySelector('.side-traj-row[data-trajectory-role="tool-result"] .side-traj-row-head');
-    head.click();
     assert.equal(head.getAttribute('aria-expanded'), 'false');
     view.querySelector('[data-action="search"]').click();
     typeInto(view.querySelector('.side-traj-search-input'), 'hello world');
@@ -500,7 +502,7 @@ test('the expansion menu works from the keyboard and keeps focus on the switch b
     const kind = doc.activeElement.dataset.trajectoryExpansionKind;
     doc.activeElement.click();
     assert.equal(doc.activeElement?.dataset.trajectoryExpansionKind, kind, 'toggling a switch keeps focus on it');
-    assert.equal(doc.activeElement.getAttribute('aria-checked'), 'false');
+    assert.equal(doc.activeElement.getAttribute('aria-checked'), 'true');
     key(doc.activeElement, 'Escape');
     assert.equal(menu.hidden, true);
     assert.equal(menuBtn.getAttribute('aria-expanded'), 'false');
@@ -538,7 +540,7 @@ test('while the tab is still subscribing it says it is loading, not that no conv
     handle.dispose();
 });
 
-test('a trajectory tab woken from dormancy keeps the rows the reader collapsed and where they were reading, for the same conversation only', async () => {
+test('a trajectory tab woken from dormancy keeps the rows the reader expanded and where they were reading, for the same conversation only', async () => {
     const env = makeEnv();
     const head = (view, role) => view.querySelector(`.side-traj-row[data-trajectory-role="${role}"] .side-traj-row-head`);
     const first = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
@@ -551,8 +553,8 @@ test('a trajectory tab woken from dormancy keeps the rows the reader collapsed a
     const view = env.doc.createElement('div');
     env.doc.body.appendChild(view);
     const woken = await env.provider.mountTab({ id: 'model-trajectory:main' }, view, { restoredState: saved });
-    assert.equal(head(view, 'user').getAttribute('aria-expanded'), 'false');
-    assert.equal(head(view, 'system').getAttribute('aria-expanded'), 'false');
+    assert.equal(head(view, 'user').getAttribute('aria-expanded'), 'true');
+    assert.equal(head(view, 'system').getAttribute('aria-expanded'), 'true');
     assert.equal(view.querySelector('.side-traj-scroll').scrollTop, 120);
     await woken.dispose();
 
@@ -561,7 +563,7 @@ test('a trajectory tab woken from dormancy keeps the rows the reader collapsed a
     const other = env.doc.createElement('div');
     env.doc.body.appendChild(other);
     const switched = await env.provider.mountTab({ id: 'model-trajectory:main' }, other, { restoredState: saved });
-    assert.equal(head(other, 'user').getAttribute('aria-expanded'), 'true');
+    assert.equal(head(other, 'user').getAttribute('aria-expanded'), 'false');
     await switched.dispose();
 });
 
@@ -585,8 +587,10 @@ test('trajectory measure frames: reads come before writes, and pending frames ar
     };
     try {
         const handle = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
+        assert.equal(env.view.querySelectorAll('.side-traj-row.open').length, 0, 'rows start collapsed by default');
+        env.view.querySelector('[data-action="toggle-all"]').click();
         const openRows = env.view.querySelectorAll('.side-traj-row.open').length;
-        assert.ok(openRows > 2, 'the fixture opens several rows');
+        assert.ok(openRows > 2, 'toggle-all opens several rows');
         const pending = [...frames.values()];
         frames.clear();
         pending.forEach(callback => callback(0));
@@ -626,8 +630,10 @@ test('opening the trajectory measures every open row in one frame: all heights a
         return toggle.call(this, token, force);
     };
     const handle = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
+    assert.equal(env.view.querySelectorAll('.side-traj-row.open').length, 0);
+    env.view.querySelector('[data-action="toggle-all"]').click();
     const openRows = env.view.querySelectorAll('.side-traj-row.open').length;
-    assert.ok(openRows > 2, 'several rows start open');
+    assert.ok(openRows > 2, 'toggle-all opens several rows');
     log.length = 0;
     while (frames.length) frames.shift()(0);
     assert.deepEqual(log, [...Array(openRows).fill('read'), ...Array(openRows).fill('write')]);

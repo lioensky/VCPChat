@@ -140,3 +140,88 @@ test('local capsule writes target override, supports keyboard and rolls back fai
         assert.equal(manager.store.rules[0].enabled, false);
     } finally { dom.window.close(); }
 });
+
+test('runtimeSwitch rules stay pinned in dedicated top slot without shifting body rule order', async () => {
+    const dom = new JSDOM('<div class="tavern-popover"><div class="tavern-popover-body"></div></div>', {
+        runScripts: 'outside-only',
+    });
+    try {
+        dom.window.electronAPI = {
+            updateConversationOverride: async () => ({ success: true }),
+            tavernSaveRules: async store => ({ success: true, store }),
+        };
+        dom.window.eval(fs.readFileSync(path.join(__dirname, '../Tavernmodules/tavern-manager.js'), 'utf8'));
+        await new Promise(resolve => setImmediate(resolve));
+        const manager = dom.window.TavernManager;
+        manager.popoverEl = dom.window.document.querySelector('.tavern-popover');
+        const fcRule = {
+            id: 'builtin_hosted_native_fc',
+            name: 'VCP 原生函数调用 (FC)',
+            type: 'system_suffix',
+            runtimeSwitch: true,
+            isBuiltin: true,
+            source: 'official',
+            scope: 'global',
+            enabled: false,
+            globalEnabled: false,
+            overrideEnabled: null,
+            overrideKey: 'official:builtin_hosted_native_fc',
+        };
+        const normalRules = [
+            { id: 'off1', name: '普通关闭1', enabled: false, globalEnabled: false, overrideEnabled: null, overrideKey: 'user:off1' },
+            { id: 'on1', name: '普通开启1', enabled: true, globalEnabled: true, overrideEnabled: null, overrideKey: 'user:on1' },
+            { id: 'on2', name: '普通开启2', enabled: true, globalEnabled: true, overrideEnabled: null, overrideKey: 'user:on2' },
+        ];
+        manager.overrideOwner = { type: 'agent', id: 'agent-a' };
+        manager.store = { version: 3, rules: [...normalRules, fcRule] };
+
+        const runtimeIds = () => Array.from(
+            manager.popoverEl.querySelectorAll('.tavern-popover-runtime .tavern-rule-row'),
+            row => row.dataset.ruleId
+        );
+        const bodyIds = () => Array.from(
+            manager.popoverEl.querySelectorAll('.tavern-popover-body .tavern-rule-row'),
+            row => row.dataset.ruleId
+        );
+
+        // 1. 关闭态下依然稳居顶部独立分封槽，下方普通规则顺序恒定
+        manager._renderPopoverList();
+        const runtimeSlot = manager.popoverEl.querySelector('.tavern-popover-runtime');
+        assert.ok(runtimeSlot);
+        assert.equal(runtimeSlot.hidden, false);
+        assert.equal(runtimeSlot.nextElementSibling, manager.popoverEl.querySelector('.tavern-popover-body'));
+        assert.deepEqual(runtimeIds(), ['builtin_hosted_native_fc']);
+        assert.deepEqual(bodyIds(), ['on1', 'on2', 'off1']);
+
+        // 2. 开启态下同样稳居顶部独立分封槽，不插入开启组末尾
+        fcRule.enabled = true;
+        fcRule.overrideEnabled = true;
+        manager._renderPopoverList();
+        assert.deepEqual(runtimeIds(), ['builtin_hosted_native_fc']);
+        assert.deepEqual(bodyIds(), ['on1', 'on2', 'off1']);
+
+        // 3. 搜索仅命中普通规则时，顶部分封槽自动隐藏，不留空白虚线框
+        manager._renderPopoverList('普通开启1');
+        assert.equal(runtimeSlot.hidden, true);
+        assert.deepEqual(runtimeIds(), []);
+        assert.deepEqual(bodyIds(), ['on1']);
+
+        // 4. 搜索“请求开关”时，精准命中顶部分封槽，普通规则区为空
+        manager._renderPopoverList('请求开关');
+        assert.equal(runtimeSlot.hidden, false);
+        assert.deepEqual(runtimeIds(), ['builtin_hosted_native_fc']);
+        assert.deepEqual(bodyIds(), []);
+
+        // 5. 当下方普通规则区出现纵向滚动条（例如 8px 宽度）时，顶部分封槽自动补偿右侧内边距以保持上下胶囊右边缘严格对齐
+        manager._renderPopoverList('');
+        const bodyEl = manager.popoverEl.querySelector('.tavern-popover-body');
+        const runtimeRow = runtimeSlot.querySelector('.tavern-rule-row');
+        const bodyRow = bodyEl.querySelector('.tavern-rule-row');
+        runtimeRow.getBoundingClientRect = () => ({ left: 4, right: 396, top: 0, bottom: 32, width: 392, height: 32 });
+        bodyRow.getBoundingClientRect = () => ({ left: 4, right: 388, top: 37, bottom: 69, width: 384, height: 32 });
+        manager._syncRuntimePadding();
+        assert.equal(runtimeSlot.style.paddingRight, '12px');
+    } finally {
+        dom.window.close();
+    }
+});

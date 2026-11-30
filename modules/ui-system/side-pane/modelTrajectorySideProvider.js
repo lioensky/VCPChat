@@ -144,7 +144,7 @@ export function createModelTrajectorySideProvider({
             let searchActive = 0;
             let highlightFrame = 0;
             let version = 0;
-            let commands = Object.fromEntries(EXPANSION_KINDS.map(name => [name, { expanded: true, version: 0 }]));
+            let commands = Object.fromEntries(EXPANSION_KINDS.map(name => [name, { expanded: false, version: 0 }]));
             /** @type {Map<string, {open: boolean, commandVersion: number}>} 用户手动展开 / 收起过的行 */
             let overrides = new Map();
             /** @type {Map<string, {el: HTMLElement, sig: string, rows: Array<{key: string, update: () => void}>, built: boolean, ensure: () => boolean}>} */
@@ -164,7 +164,7 @@ export function createModelTrajectorySideProvider({
             titleWrap.append(title, subtitle);
             const searchBtn = iconButton('search', '搜索调用轨迹', () => openSearch());
             const menuBtn = iconButton('tune', '自定义展开', event => { event.stopPropagation(); toggleMenu(); });
-            const toggleAllBtn = iconButton('maximize_2', '全部收起', () => toggleAll());
+            const toggleAllBtn = iconButton('maximize_2', '全部展开', () => toggleAll());
             const folderBtn = iconButton('folder_open', '打开记录目录', () => { void openDirectory(); });
             const clearBtn = iconButton('delete', '清空这个话题的调用轨迹', () => { void clearAll(); });
             const refreshBtn = iconButton('refresh', '刷新', () => { void load(); });
@@ -228,8 +228,10 @@ export function createModelTrajectorySideProvider({
             // ---------------------------------------------------------------- 展开状态（command / override 版本号）
             const rowOpen = (visualRole, expansionKey) => {
                 const command = commands[visualRole];
-                const override = overrides.get(expansionKey) || { open: true, commandVersion: 0 };
-                const userOpen = command && command.version > override.commandVersion ? command.expanded : override.open;
+                const override = overrides.get(expansionKey);
+                const userOpen = override
+                    ? (command && command.version > override.commandVersion ? command.expanded : override.open)
+                    : (command ? command.expanded : false);
                 return { open: userOpen || revealedKey() === expansionKey, revealed: revealedKey() === expansionKey };
             };
             const revealedKey = () => (searchIndex.matches[clampActive()]?.expansionKey) || null;
@@ -391,9 +393,8 @@ export function createModelTrajectorySideProvider({
                 };
                 const toggle = () => {
                     const command = commands[visualRole];
-                    const current = overrides.get(expansionKey) || { open: true, commandVersion: 0 };
                     const open = rowOpen(visualRole, expansionKey).open;
-                    overrides.set(expansionKey, { open: !open, commandVersion: command ? command.version : current.commandVersion });
+                    overrides.set(expansionKey, { open: !open, commandVersion: command ? command.version : 0 });
                     update();
                 };
                 head.addEventListener('click', toggle);

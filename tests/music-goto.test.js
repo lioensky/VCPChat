@@ -416,3 +416,57 @@ test('Batch 79: music-goto paint skips redundant display and title writes on rep
         window.close();
     }
 });
+
+test('musicLyricsTranslate cascades explicit lyrics model -> translator balanced/quality -> topicSummaryModel', async () => {
+    const { createLyricsTranslator } = require(path.join(__dirname, '../modules/musicLyricsTranslate.js'));
+    const requestedModels = [];
+    let currentSettings = {
+        vcpServerUrl: 'http://127.0.0.1:6005',
+        vcpApiKey: 'k',
+        musicLyricsTranslateModel: '  explicit-lyric-pro  ',
+        topicSummaryModel: 'summary-lite',
+    };
+    let translatorSettings = {
+        models: {
+            fast: 'trans-fast',
+            balanced: 'trans-balanced',
+            quality: 'trans-quality',
+        },
+    };
+
+    const translator = createLyricsTranslator({
+        getSettings: async () => currentSettings,
+        getTranslatorSettings: async () => translatorSettings,
+        getCacheDir: () => null,
+        fetchImpl: async (_url, init) => {
+            requestedModels.push(JSON.parse(init.body).model);
+            return {
+                ok: true,
+                json: async () => ({ choices: [{ message: { content: '["译文"]' } }] }),
+            };
+        },
+    });
+
+    const r1 = await translator.translate({ lines: ['Line 1'], force: true });
+    assert.equal(r1.status, 'success');
+    assert.equal(r1.model, 'explicit-lyric-pro');
+
+    currentSettings = { ...currentSettings, musicLyricsTranslateModel: '' };
+    const r2 = await translator.translate({ lines: ['Line 2'], force: true });
+    assert.equal(r2.model, 'trans-balanced');
+
+    translatorSettings = { models: { balanced: '   ', quality: 'trans-quality-fallback' } };
+    const r3 = await translator.translate({ lines: ['Line 3'], force: true });
+    assert.equal(r3.model, 'trans-quality-fallback');
+
+    translatorSettings = null;
+    const r4 = await translator.translate({ lines: ['Line 4'], force: true });
+    assert.equal(r4.model, 'summary-lite');
+
+    assert.deepEqual(requestedModels, [
+        'explicit-lyric-pro',
+        'trans-balanced',
+        'trans-quality-fallback',
+        'summary-lite',
+    ]);
+});
