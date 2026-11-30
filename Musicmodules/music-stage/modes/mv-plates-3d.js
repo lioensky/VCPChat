@@ -730,26 +730,46 @@ void main() {
         const scene = new T.Scene();
         const camera = new T.PerspectiveCamera(35, 16 / 9, 0.1, 100);
         const curve = new T.CatmullRomCurve3(Array.from({ length: 27 }, (_, i) => { const x = -6.5 + i * 0.5; return new T.Vector3(x, -0.5 + x * 0.2 + Math.sin(x * 1.7) * 0.16, Math.cos(x * 1.3) * 0.35); }));
-        const geo = new T.TubeGeometry(curve, 400, 0.085, 12, false);
-        const mat = new T.ShaderMaterial({ uniforms: { uPink: { value: new T.Vector3(...linear('#ff5a9b')) }, uT: { value: 0 }, uPulse: { value: 0 } }, vertexShader: ROPE_VS, fragmentShader: ROPE_FS.replace('vUv.x * 1100.0', 'vUv.x * 2400.0'), extensions: { derivatives: true } });
-        const tube = new T.Mesh(geo, mat);
-        scene.add(tube);
-        [geo, mat].forEach(eng.track);
+        // Both strands wind around the original lyric/runner axis; no solid core.
+        const clock = { value: 0 };
+        const rails = [];
+        for (const side of [0, 1]) {
+            const phase = side * Math.PI;
+            const strand = new T.CatmullRomCurve3(Array.from({ length: 161 }, (_, i) => {
+                const s = i / 160, p = curve.getPointAt(s), tangent = curve.getTangentAt(s);
+                const up = new T.Vector3(-tangent.y, tangent.x, 0).normalize();
+                const front = new T.Vector3().crossVectors(tangent, up).normalize();
+                const angle = s * 6 * Math.PI + phase, radius = 0.05 + 0.115 * s;
+                return p.addScaledVector(up, radius * Math.sin(angle)).addScaledVector(front, radius * Math.cos(angle));
+            }));
+            rails.push(strand);
+            const geo = new T.TubeGeometry(strand, 320, side ? 0.009 : 0.012, 6, false);
+            const mat = new T.ShaderMaterial({ uniforms: { uT: clock, uSide: { value: side }, uTint: { value: new T.Vector3(...linear(side ? '#c56a91' : '#ddd7df')) } },
+                vertexShader: 'varying float vS; void main(){ vS=uv.x; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+                fragmentShader: `varying float vS; uniform float uT,uSide; uniform vec3 uTint;
+                    void main(){ float nearSide=.5+.5*cos(18.84956*vS+3.14159*uSide);
+                        float d=fract(vS-uT*.13+uSide*.43+.5)-.5;
+                        float light=exp(-d*d*950.0);
+                        gl_FragColor=vec4(uTint*(.28+.52*nearSide+1.3*light)*mix(.6,1.,vS),1.); }` });
+            scene.add(new T.Mesh(geo, mat)); [geo, mat].forEach(eng.track);
+        }
         const bg = new eng.Pass('void main() { vec2 d = vUv - vec2(0.5, 0.4); gl_FragColor = vec4(vec3(0.004, 0.0035, 0.006) + vec3(0.009, 0.0025, 0.007) * exp(-dot(d, d) * 6.0), 1.0); }', {});
+        let metrics = null;
         const tmp = new T.Vector3();
         const proj = (v3, W, H) => { tmp.copy(v3).project(camera); return [(tmp.x * 0.5 + 0.5) * W, (-tmp.y * 0.5 + 0.5) * H]; };
         return {
             render(f, out) {
                 const { W, H, t, lt } = f;
                 bg.set({}).render(out);
-                // 她大约两秒多就从一头跑到另一头，跑出画面后镜头切回去再跑一趟；镜头跟着她横移一点
-                const uAt = (tt) => 0.95 - (((tt - f.entry.start) % 2.4 + 2.4) % 2.4) / 2.4 * 0.92;
+                // One continuous traversal per shot, also for historical footfall samples.
+                const duration = Math.max(0.001, f.entry.end - f.entry.start);
+                const uAt = tt => 0.95 - 0.92 * clamp((tt - f.entry.start) / duration);
                 const u = uAt(t);
                 camera.aspect = W / H; camera.updateProjectionMatrix();
                 const pan = (u - 0.5) * 1.1;
                 camera.position.set(0.6 + pan + Math.sin(t * 0.1) * 0.3, 0.6, 8.5);
                 camera.lookAt(0.3 + pan, -0.3, 0);
-                mat.uniforms.uT.value = t * 3; mat.uniforms.uPulse.value = f.audio.impact;
+                clock.value = t;
                 eng.render3d(scene, camera, out);
                 const [la, lb] = eng.layers;
                 const a = la.clear();
@@ -771,6 +791,26 @@ void main() {
                     gs.addColorStop(0, 'rgba(255,90,155,0)'); gs.addColorStop(1, `rgba(255,200,230,${0.18 + 0.2 * r})`);
                     b.strokeStyle = gs; b.lineWidth = 1; b.beginPath(); b.moveTo(x - L, y); b.lineTo(x, y); b.stroke();
                 }
+                // A single hollow facet, sized by the projected opening. Fold away at crossings.
+                const age = Math.max(0, t - f.entry.start), slot = Math.floor(age / 3.7);
+                const phase = (age - slot * 3.7 - 0.18) / 1.95;
+                if (phase > 0 && phase < 1) {
+                    const s = 0.49 + phase * 0.31;
+                    const [x0, y0] = proj(rails[0].getPoint(s), W, H), [x1, y1] = proj(rails[1].getPoint(s), W, H);
+                    const gap = Math.hypot(x1 - x0, y1 - y0), r = Math.min(H * 0.008, gap * 0.26);
+                    if (r > 0.5) {
+                        const sides = slot % 2 ? 3 : 4;
+                        a.save(); a.translate((x0 + x1) / 2, (y0 + y1) / 2);
+                        a.rotate(along(s).ang + phase * 0.7); a.scale(1.45, 1);
+                        a.strokeStyle = rgba(slot % 2 ? 'pink' : 'bone', 0.62 * Math.sin(Math.PI * phase) * Math.min(1, r / 3));
+                        a.lineWidth = Math.min(r * 0.42, Math.max(1, H * 0.0013)); a.beginPath();
+                        for (let j = 0; j < sides; j++) {
+                            const angle = j * 2 * Math.PI / sides, x = r * Math.cos(angle), y = r * Math.sin(angle);
+                            if (j) a.lineTo(x, y); else a.moveTo(x, y);
+                        }
+                        a.closePath(); a.stroke(); a.restore();
+                    }
+                }
                 // Nova：在带子上往左跑（插画本来就朝左）
                 const pos = along(u);
                 const sil = prog(t, f.entry.end - 1.8, f.entry.end - 0.6); // 这一镜最后，人慢慢暗成剪影
@@ -789,11 +829,8 @@ void main() {
                     }
                     if (sil > 0) { a.save(); a.globalAlpha = sil; a.filter = 'brightness(0.06)'; a.drawImage(fig.canvas, x, y, w, h); a.restore(); }
                 }
-                // 脚下一团粉光
-                const g = b.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, 40); g.addColorStop(0, rgba('bone', 0.9)); g.addColorStop(0.3, rgba('pink', 0.6)); g.addColorStop(1, rgba('pink', 0));
-                b.fillStyle = g; b.beginPath(); b.arc(pos.x, pos.y, 40, 0, Math.PI * 2); b.fill();
-                // 每一步踩在带子上溅起几粒粉白火星，往后上方飞、落下、熄灭（步点跟着身体起伏：sin(6t) 过零）
-                {
+                // Footfall light belongs to the runner, never to an empty rail.
+                if (fig) {
                     b.save(); b.globalAlpha = 1; b.globalCompositeOperation = 'source-over'; b.filter = 'none'; b.shadowBlur = 0;
                     const step = Math.PI / 6, n0 = Math.floor(t / step);
                     for (let n = n0; n > n0 - 4; n -= 1) {
@@ -813,38 +850,46 @@ void main() {
                 const line = f.line;
                 if (line) {
                     const k = lineIn(f, line);
-                    const upper = isLatin(line.fullText);
-                    const words = wordsOf(line);
-                    let base = Math.round(H * 0.05);
+                    const nominal = Math.round(H * 0.05);
                     a.save(); a.globalAlpha = k;
+                    if (metrics?.line !== line || metrics.nominal !== nominal) {
+                        a.font = font('serif', nominal, 700);
+                        let width = 0;
+                        const runs = wordsOf(line).map(w => ({ w, glyphs: E.graphemes(w.text).map(text => {
+                            const advance = a.measureText(text).width;
+                            width += advance * 1.02;
+                            return { text, advance };
+                        }) }));
+                        metrics = { line, nominal, width, runs };
+                    }
                     // 按屏幕上的弧长排字（原来按曲线参数走，带子陡的地方字挤、缓的地方字散，第一个字还会歪出去）
                     // 字排在带子下方一条平行线上，弧长也按这条线量：带子往上拱的地方内侧短，按带子本身量字会挤成一团
                     const off = pts.map((pp, q) => { const A = pts[Math.max(0, q - 1)], B = pts[Math.min(120, q + 1)], an = Math.atan2(B[1] - A[1], B[0] - A[0]); return [pp[0] - Math.sin(an) * H * 0.07, pp[1] + Math.cos(an) * H * 0.07]; });
                     const cum = [0]; for (let q = 1; q <= 120; q += 1) cum.push(cum[q - 1] + Math.hypot(off[q][0] - off[q - 1][0], off[q][1] - off[q - 1][1]));
                     const at = (L) => { let q = 1; while (q < 120 && cum[q] < L) q += 1; const r = clamp((L - cum[q - 1]) / Math.max(1e-3, cum[q] - cum[q - 1])); return { x: off[q - 1][0] + (off[q][0] - off[q - 1][0]) * r, y: off[q - 1][1] + (off[q][1] - off[q - 1][1]) * r }; };
-                    let L0 = 0; while (L0 < cum[120] * 0.5 && at(L0).x < W * 0.07) L0 += 4;
-                    a.font = font('serif', base, 700);
-                    let gw = 0; for (const w of words) for (const g of E.graphemes(w.text)) gw += a.measureText(g).width * 1.02;
+                    // Interpolate the left margin instead of stepping the whole line by 4px.
+                    const margin = W * 0.07;
+                    let j = 0;
+                    while (j < 119 && off[j + 1][0] < margin) j++;
+                    const frac = clamp((margin - off[j][0]) / Math.max(1e-6, off[j + 1][0] - off[j][0]));
+                    let L0 = cum[j] + frac * (cum[j + 1] - cum[j]);
                     const room = cum[120] * 0.94 - L0;
-                    if (gw * 1.12 > room) base = Math.max(14, Math.floor(base * room / (gw * 1.12)));
-                    // 正在唱的词粉色放大，唱过的回到亮白，没唱的灰
-                    words.forEach((w) => {
+                    const base = Math.min(nominal, Math.max(14, nominal * room / Math.max(1, metrics.width * 1.12)));
+                    a.font = font('serif', nominal, 700);
+                    for (const { w, glyphs } of metrics.runs) {
                         const on = sungNow(w, t);
                         const hot = on * (1 - clamp((t - (w.end ?? w.start + 0.4)) / 0.35));
-                        const size = base * (1 + hot * 0.35);
-                        a.font = font('serif', size, 700);
-                        for (const gch of E.graphemes(w.text)) {
-                            const cw = a.measureText(gch).width;
-                            // 字的朝向取这个字左右两端连线，比取一个点的切线稳
-                            const pa = at(L0), pb = at(L0 + cw), ang = Math.atan2(pb.y - pa.y, pb.x - pa.x);
-                            a.save(); a.translate(pa.x, pa.y); a.rotate(ang);
-                            a.fillStyle = hot > 0.05 ? rgba('pink', 0.5 + 0.5 * hot) : rgba('bone', on > 0 ? 0.85 : 0.3);
-                            a.fillText(gch, 0, 0); a.restore();
+                        const scale = base / nominal, emphasis = scale * (1 + hot * 0.35);
+                        a.fillStyle = hot > 0.05 ? rgba('pink', 0.5 + 0.5 * hot) : rgba('bone', on > 0 ? 0.85 : 0.3);
+                        for (const { text, advance } of glyphs) {
+                            const cw = advance * scale, mid = at(L0 + cw / 2);
+                            const pa = at(L0), pb = at(L0 + cw);
+                            a.save(); a.translate(mid.x, mid.y); a.rotate(Math.atan2(pb.y - pa.y, pb.x - pa.x));
+                            a.scale(emphasis, emphasis); a.fillText(text, -advance / 2, 0); a.restore();
                             L0 += cw * 1.02;
                         }
-                    });
+                    }
                     a.restore();
-                    void upper;
                 }
                 P.util.plateFrame(a, f, W, H, { tag: 'LAST SPRINT  //  RIBBON ROAD', accent: 'pink' });
                 eng.comp(la.upload(), out);
