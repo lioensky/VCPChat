@@ -454,14 +454,22 @@ void main() {
     gl_FragColor = vec4(col, 1.0);
 }`, { uT: { value: 0 }, uTop: { value: new T.Vector3() }, uBottom: { value: new T.Vector3() }, uWarm: { value: new T.Vector3() }, uLight: { value: new T.Vector2() }, uSnow: { value: 1 } });
 
-        let card = null;
+        let card = null, credits = null;
         return {
             render(f, out) {
                 const { W, H, t, lt } = f;
                 // 够长的纯片尾：信纸之后直接是暗底片尾卡，不再先放一张城景字卡
                 const dur = f.entry.end - f.entry.start, sw = 0;
                 if (!f.line && dur >= 14 && P.get('endcard')) {
-                    if (lt >= sw) { card = card || P.get('endcard')(ctx); return card.render({ ...f, lt: lt - sw }, out); }
+                    // 片尾够长：片尾卡之后滚一段片尾字幕（镜头表、章节），中间黑场过渡
+                    const cs = dur >= 20 && P.get('credits') ? Math.min(11, dur * 0.42) : Infinity;
+                    if (lt >= cs) { credits = credits || P.get('credits')(ctx); return credits.render({ ...f, lt: lt - cs, creditsDur: dur - cs }, out); }
+                    if (lt >= sw) {
+                        card = card || P.get('endcard')(ctx);
+                        const r = card.render({ ...f, lt: lt - sw }, out) || {};
+                        if (cs - lt < 0.9) r.fade = Math.max(r.fade || 0, 1 - (cs - lt) / 0.9);
+                        return r;
+                    }
                 }
                 const dark = !f.line && dur >= 14 ? clamp((lt - (sw - 0.8)) / 0.8) : 0;
                 sky.set({ uT: t, uTop: linear(f.line ? '#120a1c' : '#0c0a1c'), uBottom: linear(f.line ? '#3a1d30' : '#2a1626'), uWarm: f.line ? linear('#d9907a').map(v => v * 0.42) : linear('#ff9a4a').map(v => v * 0.6), uLight: [f.line ? W * 0.5 : W * 0.62, H * 0.85], uSnow: f.line ? 0.22 : 1 }).render(out);

@@ -141,7 +141,7 @@ test('without WebGL the stage says so, and builds and tears down cleanly', () =>
         loadLyricFont: () => true
     };
     w.MusicStageRuntime = { createAudioOnset: () => ({ update: () => ({ impact: 0 }), reset() {} }), isReducedMotion: () => false, readableText: s => /\p{L}/u.test(s) };
-    for (const f of ['mv-engine.js', 'mv-motifs.js', 'mv-director.js', 'mv-plates.js', 'mv-plates-3d.js', 'mv-plates-extra.js', 'mv-plates-more.js', 'mv-plates-form.js', 'mv-plates-film.js', 'mv-plates-corridor.js', 'poster-plates.js', 'mv-atmos.js', 'mv-manager.js']) w.eval(read(f));
+    for (const f of ['mv-engine.js', 'mv-motifs.js', 'mv-director.js', 'mv-plates.js', 'mv-plates-3d.js', 'mv-plates-extra.js', 'mv-plates-more.js', 'mv-plates-form.js', 'mv-plates-film.js', 'mv-plates-corridor.js', 'mv-plates-credits.js', 'poster-plates.js', 'mv-atmos.js', 'mv-manager.js']) w.eval(read(f));
     const container = w.document.getElementById('c');
     const mode = w.MusicStageMvManager.create(container, { config: {} });
     assert.equal(mode.root.querySelector('.mv-notice').hidden, false);

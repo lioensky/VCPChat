@@ -257,6 +257,7 @@
             loadOnsets(track);
             timeline = D.build(frame.lines, frame.duration || track.duration, track.title || track.path || '', Scripts.find(track), spec.style, beats.path === (track.path || null) ? beats.onsets : null);
             stats.entries = timeline.entries.length;
+            ctx.timeline = timeline;
             return timeline;
         };
 
