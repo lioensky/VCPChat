@@ -243,6 +243,8 @@
             }
         }
 
+        // 歌词意象明确的镜头换成对口的分镜（唱雪给雪景、唱城给城景），并记下每镜的意象
+        global.MusicStageMvMotifs?.steer(entries, lines, styleId, platesOf(POOLS));
         applyScript(entries, lines, script, platesOf(POOLS));
         assignCuts(entries, sections, rot, OUTRO);
         // 肖像镜按出场次序换构图：第一次是侧身半身 + 左边大字，第二次才是圆形取景框，之后交替

@@ -158,6 +158,9 @@
                 return rec.failed ? art.chibi : rec;
             }
         };
+        // 氛围叠层（按歌词下雪下雨、换段章节卡）：盖在每个镜头上面
+        let atmos = null;
+        try { atmos = eng && global.MusicStageMvAtmos ? global.MusicStageMvAtmos.create(eng, spec.style) : null; } catch (error) { console.error('[mv] atmos', error); }
         let paused = false;
         let latestFrame = null;
         let lastDraw = -Infinity;
@@ -366,6 +369,7 @@
                 }
                 if (plate) post = plate.render(f, eng.hdr) || {};
                 else eng.clear(eng.hdr, [0.01, 0.01, 0.02]);
+                if (atmos) { try { atmos.render(eng.hdr, f, tl, s); } catch (error) { if (stats.errors++ < 5) console.error('[mv] atmos', error); } }
             } catch (error) {
                 stats.errors += 1;
                 if (stats.errors < 5) console.error('[mv] render', entry.plate, error);
@@ -436,6 +440,7 @@
             mode.scope.add(() => {
                 plates.forEach(p => { try { p?.dispose?.(); } catch (_) { /* 已释放 */ } });
                 plates.clear();
+                try { atmos?.dispose(); } catch (_) { /* 已释放 */ }
                 const gl = eng.renderer.getContext();
                 eng.dispose();
                 if (Runtime.releaseWebGLContext) Runtime.releaseWebGLContext(gl);

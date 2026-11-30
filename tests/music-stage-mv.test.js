@@ -141,7 +141,7 @@ test('without WebGL the stage says so, and builds and tears down cleanly', () =>
         loadLyricFont: () => true
     };
     w.MusicStageRuntime = { createAudioOnset: () => ({ update: () => ({ impact: 0 }), reset() {} }), isReducedMotion: () => false, readableText: s => /\p{L}/u.test(s) };
-    for (const f of ['mv-engine.js', 'mv-director.js', 'mv-plates.js', 'mv-plates-3d.js', 'mv-plates-extra.js', 'mv-plates-more.js', 'mv-plates-form.js', 'mv-plates-film.js', 'mv-plates-corridor.js', 'poster-plates.js', 'mv-manager.js']) w.eval(read(f));
+    for (const f of ['mv-engine.js', 'mv-motifs.js', 'mv-director.js', 'mv-plates.js', 'mv-plates-3d.js', 'mv-plates-extra.js', 'mv-plates-more.js', 'mv-plates-form.js', 'mv-plates-film.js', 'mv-plates-corridor.js', 'poster-plates.js', 'mv-atmos.js', 'mv-manager.js']) w.eval(read(f));
     const container = w.document.getElementById('c');
     const mode = w.MusicStageMvManager.create(container, { config: {} });
     assert.equal(mode.root.querySelector('.mv-notice').hidden, false);
@@ -200,4 +200,43 @@ test('onsets found in a click track land on the clicks, and cuts snap to the nea
     const n = snapped.filter(e => e.snapped).length;
     assert.ok(n > plain.length * 0.6, `most cuts snap (${n} of ${plain.length})`);
     assert.deepEqual(snapped.map(e => e.plate), plain.map(e => e.plate), 'same shots, only the cut moves');
+});
+
+const loadWithMotifs = () => {
+    const window = {};
+    const sandbox = { window, Math, Map, Set, Object, Array, String, Number, RegExp };
+    vm.runInNewContext(read('mv-motifs.js'), sandbox);
+    vm.runInNewContext(read('mv-director.js'), sandbox);
+    return { D: window.MusicStageMvDirector, M: window.MusicStageMvMotifs };
+};
+
+test('lyric motifs: Chinese by substring, English by whole word, no false friends', () => {
+    const { M } = loadWithMotifs();
+    const ms = t => [...M.motifsOf(t).map(x => x.m)];
+    assert.ok(ms('窗外的雪下了一整夜').includes('snow'));
+    assert.ok(ms('窗外的雪下了一整夜').includes('night'));
+    assert.deepEqual(ms('Snowy streets'), ['snow', 'city']);
+    assert.ok(!ms('我相信你').includes('letter'), '相信 is not a letter');
+    assert.ok(!ms('我知道').includes('road'), '知道 is not a road');
+    assert.ok(!ms('anyway, nice').length, 'no partial English words');
+    assert.equal(M.motifsOf('rain rain rain')[0].n, 3);
+});
+
+test('motif steering puts snow lines on a snow shot and keeps the chorus opener', () => {
+    const { D, M } = loadWithMotifs();
+    const lines = song();
+    ['雪落在空无一人的站台', '雪花停在你的肩上'].forEach((txt, k) => { lines[2 + k].fullText = txt; });
+    const tl = D.build(lines, 215, '测试曲目');
+    const shot = tl.entries.find(e => e.lines.includes(2));
+    assert.ok(M.AFFINITY.snow.includes(shot.plate), `snow lines got ${shot.plate}`);
+    assert.equal(shot.motif, 'snow');
+    const plain = loadDirector().build(song(), 215, '测试曲目').entries;
+    tl.entries.filter(e => e.flash).forEach((e) => {
+        const twin = plain.find(p => Math.abs(p.start - e.start) < 1e-6);
+        assert.equal(e.plate, twin.plate, 'chorus openers stay as they were');
+    });
+    // 每镜都带上意象表，结果固定
+    assert.ok(tl.entries.every(e => Array.isArray(e.motifs)));
+    assert.deepEqual(D.build(lines, 215, '测试曲目').entries.map(e => e.plate), tl.entries.map(e => e.plate));
+    for (let i = 1; i < tl.entries.length; i += 1) assert.ok(!(tl.entries[i].steered && tl.entries[i].plate === tl.entries[i - 1].plate), 'a steered shot never repeats its neighbour');
 });
