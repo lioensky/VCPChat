@@ -122,7 +122,7 @@ function createBridge(config, service) {
         logger: console,
     });
     return {
-        listTools: () => available.map(({ command, plugin, toArgs, ...tool }) => tool),
+        listTools: () => available.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })),
         prompt,
         async call(name, args = {}) {
             const tool = byName.get(name);

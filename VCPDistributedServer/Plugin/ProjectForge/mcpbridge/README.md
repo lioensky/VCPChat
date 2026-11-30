@@ -44,13 +44,13 @@ npm --prefix VCPDistributedServer/Plugin/ProjectForge/mcpbridge test
     {
       "id": "vcpchat",
       "alias": "vcpchat",
-      "path": "H:/VCP/VCPMain/VCPChat",
+      "path": "/path/to/VCPChat",
       "enabled": true
     }
   ],
   "activeWorkspaceId": "vcpchat",
-  "dbPath": "H:/VCP/VCPMain/VCPChat/AppData/ProjectForge/mcp-projectforge.db",
-  "maid": "Kerr",
+  "dbPath": "/path/to/VCPChat/AppData/ProjectForge/mcp-projectforge.db",
+  "maid": "MCP",
   "enableEval": false,
   "enablePurge": false,
   "enableBash": false,
@@ -91,7 +91,7 @@ npm --prefix VCPDistributedServer/Plugin/ProjectForge/mcpbridge test
 在仓库根目录，使用已准备好的配置启动：
 
 ```sh
-node VCPDistributedServer/Plugin/ProjectForge/mcpbridge/server.cjs --config H:/VCP/VCPMain/VCPChat/VCPDistributedServer/Plugin/ProjectForge/mcpbridge/config.json
+node VCPDistributedServer/Plugin/ProjectForge/mcpbridge/server.cjs --config /path/to/VCPChat/VCPDistributedServer/Plugin/ProjectForge/mcpbridge/config.json
 ```
 
 客户端通常负责拉起并维护 stdio 进程，无需另行运行常驻后端。建议在客户端参数中使用入口与配置文件的绝对路径，不依赖客户端当前工作目录。
@@ -106,9 +106,9 @@ node VCPDistributedServer/Plugin/ProjectForge/mcpbridge/server.cjs --config H:/V
     "projectforge": {
       "command": "node",
       "args": [
-        "H:/VCP/VCPMain/VCPChat/VCPDistributedServer/Plugin/ProjectForge/mcpbridge/server.cjs",
+        "/path/to/VCPChat/VCPDistributedServer/Plugin/ProjectForge/mcpbridge/server.cjs",
         "--config",
-        "H:/VCP/VCPMain/VCPChat/VCPDistributedServer/Plugin/ProjectForge/mcpbridge/config.json"
+        "/path/to/VCPChat/VCPDistributedServer/Plugin/ProjectForge/mcpbridge/config.json"
       ],
       "env": {}
     }

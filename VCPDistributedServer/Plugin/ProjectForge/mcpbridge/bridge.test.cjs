@@ -10,10 +10,99 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 const { tools, validateArguments } = require('./tools.cjs');
 const { topicTools } = require('./topic.cjs');
+const { searchTool } = require('./search.cjs');
 const { loadConfig, createBridge, convertResult } = require('./bridge.cjs');
 
+// Strict tool-schema backends (OpenAI/Codex strict mode) reject these keywords outright.
+const STRICT_UNSUPPORTED = ['not', 'allOf', 'oneOf', 'dependencies', 'dependentRequired', 'dependentSchemas', 'if', 'then', 'else', 'const', 'patternProperties', 'default'];
+function strictSchemaViolations(node, at = '', { inPropertyMap = false } = {}) {
+    if (Array.isArray(node)) {
+        return node.flatMap((item, i) => strictSchemaViolations(item, `${at}[${i}]`));
+    }
+    if (!node || typeof node !== 'object') return [];
+    if (inPropertyMap) {
+        return Object.entries(node).flatMap(([prop, sub]) =>
+            strictSchemaViolations(sub, `${at}.${prop}`),
+        );
+    }
+    const hits = [];
+    if (node.type === 'object' && node.additionalProperties !== false) {
+        hits.push(`${at || '<root>'}.additionalProperties(must be false)`);
+    }
+    if (node.type === 'array' && (!node.items || typeof node.items !== 'object' || (!node.items.type && !node.items.anyOf))) {
+        hits.push(`${at || '<root>'}.items(must specify type or anyOf)`);
+    }
+    for (const [key, value] of Object.entries(node)) {
+        if (STRICT_UNSUPPORTED.includes(key)) hits.push(`${at}.${key}`);
+        if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+            hits.push(...strictSchemaViolations(value, `${at}.properties`, { inPropertyMap: true }));
+            continue;
+        }
+        // anyOf is only allowed as a type union; required-only branches are constraints.
+        if (key === 'anyOf' && Array.isArray(value) && value.some(branch => !branch || !branch.type)) hits.push(`${at}.anyOf(constraint)`);
+        hits.push(...strictSchemaViolations(value, `${at}.${key}`));
+    }
+    return hits;
+}
+
+test('exported tool schemas stay within the strict JSON Schema subset', () => {
+    for (const tool of [...tools, searchTool, ...topicTools]) {
+        assert.deepEqual(
+            strictSchemaViolations(tool.inputSchema),
+            [],
+            `${tool.name} uses strict-incompatible schema keywords`,
+        );
+    }
+    // Regression guard: a property literally named "properties" must still have its inner schema audited.
+    assert.deepEqual(
+        strictSchemaViolations({
+            type: 'object',
+            additionalProperties: false,
+            properties: { properties: { type: 'string', default: 'x', not: { pattern: 'a' } } },
+        }),
+        ['.properties.properties.default', '.properties.properties.not'],
+    );
+});
+
+test('constraints removed from schemas are still enforced at runtime', () => {
+    const reply = topicTools.find(tool => tool.name === 'ts_reply_to_topic');
+    for (const [name, args, pattern] of [
+        ['pf_search_projects', { workspace: 'ALL', query: 'x' }, /must NOT be "all"/],
+        ['pf_rollback', { projectId: 'p1' }, /exactly one of batch or toNode/],
+        ['pf_rollback', { projectId: 'p1', batch: 'last', toNode: 3 }, /exactly one of batch or toNode/],
+        ['pf_get_node_diff', { projectId: 'p1', node: 1, batch: 1 }, /exactly one of node or batch/],
+        ['pf_eval_symbol', { projectId: 'p1', path: 'a.js' }, /symbol or path#symbol/],
+        ['pf_eval_symbol', { projectId: 'p1', path: 'a.js#f', args: [], setup: 'return []' }, /mutually exclusive/],
+        ['pf_eval_symbol', { projectId: 'p1', path: 'a.js#f', args: '{"not":"array"}' }, /\/args JSON string must encode an array/],
+        ['pf_eval_symbol', { projectId: 'p1', path: 'a.js#f', kwargs: '[1,2]' }, /\/kwargs must be a JSON object string/],
+        ['pf_update_todos', { projectId: 'p1' }, /must specify/],
+        ['pf_read_code', { projectId: 'p1' }, /path, paths, or glob/],
+        ['pf_outline', { projectId: 'p1' }, /path or paths/],
+        ['pf_remove_file', { projectId: 'p1', reason: 'x' }, /path or paths/],
+        ['pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'x' }, /edits or a valid single-step locator/],
+        ['pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'x', op: 'replace', content: 'b' }, /edits or a valid single-step locator/],
+        ['pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'x', edits: [{ replace: 'b' }] }, /\/edits\/0 must specify/],
+        ['pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'x', edits: [{ op: 'replace', content: 'b' }] }, /\/edits\/0 must specify/],
+        ['pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'x', edits: [{ target: 'a', replace: 'b' }], target: 'c', replace: 'd' }, /cannot mix edits array/],
+    ]) {
+        assert.throws(() => validateArguments(name, args), pattern, `${name} ${JSON.stringify(args)}`);
+    }
+    validateArguments('pf_search_projects', { workspace: 'vcpchat', query: 'x' });
+    validateArguments('pf_rollback', { projectId: 'p1', batch: 'last' });
+    validateArguments('pf_get_node_diff', { projectId: 'p1', node: 1 });
+    validateArguments('pf_eval_symbol', { projectId: 'p1', path: 'a.js', symbol: 'f', args: [1, 'two', true, null] });
+    validateArguments('pf_eval_symbol', { projectId: 'p1', path: 'a.py#f', args: '[{"nested":1}]', kwargs: '{"limit":5}' });
+    validateArguments('pf_edit_code', { projectId: 'p1', path: 'a.js#f', reason: 'x', content: 'function f() {}' });
+    validateArguments('pf_edit_code', { projectId: 'p1', path: 'a.js#f', reason: 'x', op: 'delete' });
+    assert.throws(() => validateArguments(reply, { mode: 'new_topic', sourceTopicId: 's', senderName: 'Kerr', message: 'x' }), /requires targetAgent/);
+    assert.throws(() => validateArguments(reply, { topicId: 't', senderName: 'Kerr', message: 'x', topicName: 'n' }), /not allowed/);
+});
+
 test('schemas reject VCP fields, unknown edits and incorrect types', () => {
-    for (const tool of tools) assert.throws(() => validateArguments(tool, { unknown: true }));
+    for (const tool of tools) {
+        assert(!JSON.stringify(tool.inputSchema).includes('"dependencies"'), `${tool.name} schema must not use dependencies`);
+        assert.throws(() => validateArguments(tool, { unknown: true }));
+    }
     validateArguments('pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'fix', edits: [{ target: 'a', replace: 'b' }] });
     for (const extra of [{ ink: 'mark_history' }, { valet: 'Kerr' }, { steps: [] }, { edits: [{ replacement: 'x' }] }]) {
         assert.throws(() => validateArguments('pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'fix', ...extra }));
@@ -27,6 +116,12 @@ test('schemas reject VCP fields, unknown edits and incorrect types', () => {
     assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', maxBytes: 1024 * 1024 + 1 }));
     assert.throws(() => validateArguments('pf_update_todos', { projectId: 'p1', done: ['abc'] }));
     assert.throws(() => validateArguments('pf_create_file', { projectId: 'p1', path: 'a', content: '', reason: 'create', overwrite: 'true' }));
+    assert.throws(() => validateArguments('pf_update_todos', { projectId: 'p1', done: [1], title: 'x' }), /requires seq/);
+    assert.throws(() => validateArguments('pf_update_todos', { projectId: 'p1', done: [1], note: 'x' }), /requires seq/);
+    validateArguments('pf_update_todos', { projectId: 'p1', seq: 1, title: 'x' });
+    assert.throws(() => validateArguments('pf_read_code', { projectId: 'p1', glob: '*.js', symbol: 'fn' }), /requires path/);
+    assert.throws(() => validateArguments('pf_search_history', { todo: 1 }), /requires projectId/);
+    validateArguments('pf_search_history', { projectId: 'p1', todo: 1 });
 });
 
 test('topic schemas enforce strict fields, reply/dispatch modes and reject river/unknowns', () => {
@@ -184,7 +279,7 @@ test('opt-in topic tools send ESCAPE blocks with Bearer auth and map 500 plugin_
 
     const exposed = bridge.listTools().map(tool => tool.name);
     for (const tool of topicTools) assert(exposed.includes(tool.name), `missing ${tool.name}`);
-    assert(!bridge.listTools().some(tool => 'plugin' in tool || 'toArgs' in tool || 'command' in tool));
+    assert(!bridge.listTools().some(tool => 'plugin' in tool || 'toArgs' in tool || 'command' in tool || 'validate' in tool));
 
     const agents = await bridge.call('ts_list_agents', {});
     assert.notEqual(agents.isError, true);
@@ -264,6 +359,7 @@ test('real stdio MCP lifecycle, Query, opt-in Bash and native edit/rollback', { 
         assert.equal((await client.listPrompts()).prompts[0].name, 'projectforge_development');
         assert((await client.getPrompt({ name: 'projectforge_development' })).messages[0].content.text.length > 100);
         assert((await client.readResource({ uri: 'projectforge://instructions' })).contents[0].text.length > 100);
+        assert.deepEqual((await client.listResourceTemplates()).resourceTemplates, []);
         const call = async (name, args) => {
             const result = await client.callTool({ name, arguments: args });
             assert.notEqual(result.isError, true, JSON.stringify(result));
