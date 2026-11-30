@@ -2,7 +2,7 @@ import { reconcileEditedAssistantSegments } from '../chat/hostedToolHistory.js';
 // modules/renderer/messageContextMenu.js
 import { effectiveContextHistory, isContextCheckpoint } from '../chat/contextCompactionState.js';
 import { assertContextWithinLimit } from '../chat/contextCompactionService.js';
-import { assembleRequestMessages } from '../chat/chatContextPipeline.js';
+import { assembleRequestMessages, joinAgentTopicHistoryPath } from '../chat/chatContextPipeline.js';
 
 /** Creates one context-menu state owner for one MessageRenderer instance. */
 export function createMessageContextMenu() {
@@ -805,7 +805,7 @@ function toggleEditMode(messageItem, message) {
                 // 重新启动文件监控（即使保存失败）
                 if (electronAPI.watcherStart && currentSelectedItemVal.config?.agentDataPath) {
                     try {
-                        const historyFilePath = `${currentSelectedItemVal.config.agentDataPath}\\topics\\${currentTopicIdVal}\\history.json`;
+                        const historyFilePath = joinAgentTopicHistoryPath(currentSelectedItemVal.config.agentDataPath, currentTopicIdVal);
                         await electronAPI.watcherStart(historyFilePath, currentSelectedItemVal.id, currentTopicIdVal, watcherLeaseToken);
                     } catch (watcherError) {
                         console.error('[EditMode] Failed to restart watcher after save failure:', watcherError);
@@ -845,7 +845,7 @@ function toggleEditMode(messageItem, message) {
 
             if (electronAPI.watcherStart && currentSelectedItemVal.config?.agentDataPath) {
                 try {
-                    const historyFilePath = `${currentSelectedItemVal.config.agentDataPath}\\topics\\${currentTopicIdVal}\\history.json`;
+                    const historyFilePath = joinAgentTopicHistoryPath(currentSelectedItemVal.config.agentDataPath, currentTopicIdVal);
                     const watcherResult = await electronAPI.watcherStart(
                         historyFilePath,
                         currentSelectedItemVal.id,

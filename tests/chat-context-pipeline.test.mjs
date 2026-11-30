@@ -155,3 +155,13 @@ test('window does not cut a tool exchange or include a compacted earlier floor',
     assert.equal(fullExchange[2].tool_call_id, 'call-1');
     assert.equal(JSON.stringify(await run(100)).includes('pre-checkpoint'), false);
 });
+
+test('POSIX agentDataPath uses forward slashes for history.json while preserving Windows paths', async () => {
+    const f = fixture();
+    f.agentConfig.agentDataPath = '/home/spike/workspace/Agents-Driven-Projects/vcp-chat/AppData/UserData/Nova_1/';
+    const result = await assembleRequestMessages({ ...f, context, history: [], tavernRules: [] });
+    assert.match(
+        result.messagesForVCP[0].content,
+        /当前聊天记录文件路径: \/home\/spike\/workspace\/Agents-Driven-Projects\/vcp-chat\/AppData\/UserData\/Nova_1\/topics\/t\/history\.json/
+    );
+});

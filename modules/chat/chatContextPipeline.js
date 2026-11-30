@@ -465,11 +465,17 @@ async function assembleRequestMessages({
         return { messagesForVCP, conversationSnapshot: snapshot, retainedHistory, hostedNativeFc };
 }
 
+function joinAgentTopicHistoryPath(agentDataPath, topicId) {
+    const base = String(agentDataPath || '').replace(/[\\/]+$/, '');
+    const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
+    return `${base}${sep}topics${sep}${topicId}${sep}history.json`;
+}
+
 function buildConversationSystemPrefix(agentConfig, topicId) {
     if (!agentConfig.systemPrompt) return '';
     const lines = [];
     if (agentConfig.agentDataPath && topicId) {
-        lines.push(`当前聊天记录文件路径: ${agentConfig.agentDataPath}\\topics\\${topicId}\\history.json`);
+        lines.push(`当前聊天记录文件路径: ${joinAgentTopicHistoryPath(agentConfig.agentDataPath, topicId)}`);
     }
     const topic = agentConfig.topics?.find(item => item.id === topicId);
     if (topic?.createdAt) {
@@ -503,6 +509,7 @@ export {
     buildModelConfig,
     assembleRequestMessages,
     buildConversationSystemPrefix,
+    joinAgentTopicHistoryPath,
     normalizeContentParts,
     updateFirstTextPart,
 };

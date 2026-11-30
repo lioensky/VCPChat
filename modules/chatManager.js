@@ -14,6 +14,11 @@ const settlesWithin = (promise, ms) => new Promise(resolve => {
     const timer = setTimeout(() => resolve(false), ms);
     promise.then(() => { clearTimeout(timer); resolve(true); }, () => { clearTimeout(timer); resolve(true); });
 });
+function joinAgentTopicHistoryPath(agentDataPath, topicId) {
+    const base = String(agentDataPath || '').replace(/[\\/]+$/, '');
+    const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
+    return `${base}${sep}topics${sep}${topicId}${sep}history.json`;
+}
 
 export const chatManager = (() => {
     // --- Private Variables ---
@@ -1555,7 +1560,7 @@ export const chatManager = (() => {
         if (abortIfStale()) return;
 
         if (electronAPI.watcherStart && agentConfigForHistory?.agentDataPath) {
-            const historyFilePath = `${agentConfigForHistory.agentDataPath}\\topics\\${topicId}\\history.json`;
+            const historyFilePath = joinAgentTopicHistoryPath(agentConfigForHistory.agentDataPath, topicId);
             const watcherResult = await startOwnedHistoryWatcher(watcherLeaseToken, historyFilePath, itemId, topicId);
             if (abortIfStale() || watcherResult?.stale || watcherResult?.success === false) return;
             // watcher 启动前的文件变更没有通知可重放，启动后补读覆盖整个投影空窗。
@@ -2556,7 +2561,7 @@ export const chatManager = (() => {
                 // 🔧 关键修复：为新建的话题启动文件监听器
                 const agentConfigForWatcher = currentSelectedItem.config || currentSelectedItem;
                 if (electronAPI.watcherStart && agentConfigForWatcher?.agentDataPath) {
-                    const historyFilePath = `${agentConfigForWatcher.agentDataPath}\\topics\\${result.topicId}\\history.json`;
+                    const historyFilePath = joinAgentTopicHistoryPath(agentConfigForWatcher.agentDataPath, result.topicId);
                     const watcherResult = await startOwnedHistoryWatcher(
                         watcherLease.token || null,
                         historyFilePath,
