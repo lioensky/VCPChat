@@ -88,6 +88,23 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.body.classList.toggle('light-theme', theme === 'light');
     });
 
+    // 挂载新建日记与整合工作台的长文本放大编辑
+    if (window.VCPTextZoom) {
+        if (newMemoContentInput) {
+            window.VCPTextZoom.attach(newMemoContentInput, {
+                title: '新建日记 · 内容',
+                badge: () => newMemoFilenameInput?.value || newMemoMaidInput?.value || ''
+            });
+        }
+        const workbenchContentInput = document.getElementById('workbench-new-content');
+        if (workbenchContentInput) {
+            window.VCPTextZoom.attach(workbenchContentInput, {
+                title: '整合工作台 · 整合内容',
+                badge: () => document.getElementById('workbench-new-filename')?.value || ''
+            });
+        }
+    }
+
     // 加载配置并初始化数据
     await initApp();
 

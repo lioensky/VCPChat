@@ -302,6 +302,15 @@
                 </div>
             `;
 
+            if (window.VCPTextZoom) {
+                const qTags = container.querySelector('#qualityTags');
+                const nPrompt = container.querySelector('#negativePrompt');
+                const wfJson = container.querySelector('#workflowJson');
+                if (qTags) window.VCPTextZoom.attach(qTags, { title: '质量增强词', badge: 'ComfyUI' });
+                if (nPrompt) window.VCPTextZoom.attach(nPrompt, { title: '默认负面提示词', badge: 'ComfyUI' });
+                if (wfJson) window.VCPTextZoom.attach(wfJson, { title: '工作流 JSON', badge: 'ComfyUI', mode: 'json' });
+            }
+
             // Bind general events
             this.register('drawer-close-btn', 'click', () => coordinator.close());
             this.registerAll('.config-tab-button', 'click', (e) => this.switchTab(e.target.dataset.tab));

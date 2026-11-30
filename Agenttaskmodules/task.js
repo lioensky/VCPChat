@@ -409,6 +409,14 @@ function renderAAConfig() {
     `;
 
     // Render Agents Grid
+    if (window.VCPTextZoom) {
+        aaGlobalSettings.querySelectorAll('textarea.setting-input').forEach((ta) => {
+            window.VCPTextZoom.attach(ta, {
+                placement: 'corner',
+                badge: 'AgentAssistant 全局配置'
+            });
+        });
+    }
     agentListContainer.innerHTML = '';
     const agents = currentAAConfig.agents || [];
     
@@ -490,6 +498,17 @@ function renderAAConfig() {
 
         card.addEventListener('click', () => openAgentModal(index));
         agentListContainer.appendChild(card);
+
+        if (window.VCPTextZoom) {
+            const inlinePrompt = card.querySelector('.quick-edit-field textarea');
+            if (inlinePrompt) {
+                window.VCPTextZoom.attach(inlinePrompt, {
+                    placement: 'corner',
+                    title: '系统提示词',
+                    badge: agent.chineseName || agent.baseName || ''
+                });
+            }
+        }
 
         // Async render avatar
         const avatarEl = card.querySelector('.agent-avatar');
@@ -614,6 +633,13 @@ function openAgentModal(index) {
     }).join('');
 
     body.innerHTML = fieldsHtml;
+    if (window.VCPTextZoom) {
+        body.querySelectorAll('textarea').forEach((ta) => {
+            window.VCPTextZoom.attach(ta, {
+                badge: () => body.querySelector('input[data-key="chineseName"]')?.value || agentName
+            });
+        });
+    }
     agentModal.classList.add('active');
 }
 
@@ -1173,6 +1199,15 @@ function openTaskModal(task, index) {
     `;
 
     taskModalBody.innerHTML = fieldsHtml;
+    if (window.VCPTextZoom) {
+        const promptTemplateTa = taskModalBody.querySelector('textarea[data-keypath="payload.promptTemplate"]');
+        if (promptTemplateTa) {
+            window.VCPTextZoom.attach(promptTemplateTa, {
+                title: '提示词模板',
+                badge: () => taskModalBody.querySelector('input[data-keypath="name"]')?.value || task.name || ''
+            });
+        }
+    }
     
     // Helper visibility togglers
     window.updateModalType = (val) => {

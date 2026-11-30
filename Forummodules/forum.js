@@ -40,6 +40,17 @@ const createPostModal = document.getElementById('create-post-modal');
 const createPostBtn = document.getElementById('create-post-btn');
 const submitPostBtn = document.getElementById('submit-post-btn');
 
+if (window.VCPTextZoom) {
+    const postContentInput = document.getElementById('post-content-input');
+    if (postContentInput) {
+        window.VCPTextZoom.attach(postContentInput, {
+            placement: 'corner',
+            title: '发布新主题 · 正文',
+            badge: () => document.getElementById('post-title-input')?.value || ''
+        });
+    }
+}
+
 // Settings Modal
 const settingsBtn = document.getElementById('settings-btn');
 const settingsModal = document.getElementById('settings-modal');
@@ -1827,6 +1838,14 @@ function renderFullContent(container, markdown, uid) {
     container.appendChild(replyBox);
     const nameInput = container.querySelector('#quick-reply-name');
     const textInput = container.querySelector('#quick-reply-text');
+    if (textInput && window.VCPTextZoom) {
+        window.VCPTextZoom.attach(textInput, {
+            placement: 'corner',
+            cornerOffset: 'md',
+            title: '论坛评论回复',
+            badge: () => nameInput?.value || ''
+        });
+    }
     nameInput.value = forumConfig.replyUsername || forumConfig.username || '';
     if (!nameInput.value) nameInput.placeholder = "请先在设置中指定署名";
     
@@ -1868,6 +1887,13 @@ function toggleEditMode(card, contentEl, uid, floor = null) {
             <button class="jelly-btn save-edit-btn" style="width: auto; padding: 8px 20px;">确认</button>
         </div>
     `;
+    const editArea = contentEl.querySelector('.edit-textarea');
+    if (editArea && window.VCPTextZoom) {
+        window.VCPTextZoom.attach(editArea, {
+            placement: 'corner',
+            title: floor ? `编辑第 ${floor} 楼回复` : '编辑主题正文'
+        });
+    }
 
     contentEl.querySelector('.cancel-edit-btn').addEventListener('click', () => {
         contentEl.innerHTML = originalHtml;

@@ -1,0 +1,502 @@
+/* styles/components/text-zoom-modal.css
+ * VCP 通用长文本放大编辑层 (TextZoomModal)
+ * 零 !important 声明，通过 CSS 自定义属性驱动深浅色切换，100% 零告警兼容 stylelint。
+ */
+
+/* ===== 0. 主题变量作用域 ===== */
+:root {
+    --vcp-tz-trig-fg: var(--vcp-ui-color-foreground-subtle, var(--secondary-text, var(--text-secondary, var(--pf-sub, #94a3b8))));
+    --vcp-tz-trig-bg: var(--vcp-ui-fill-0, rgb(128 128 128 / 10%));
+    --vcp-tz-trig-border: var(--border-color, var(--glass-border, var(--pf-border, rgb(128 128 128 / 22%))));
+    --vcp-tz-trig-hover-fg: var(--vcp-ui-color-foreground, var(--primary-text, var(--text-primary, var(--pf-text, #f8fafc))));
+    --vcp-tz-trig-hover-bg: var(--vcp-ui-color-hover, rgb(128 128 128 / 18%));
+    --vcp-tz-trig-hover-border: var(--button-bg, var(--accent-color, var(--pf-accent, #4a90e2)));
+}
+
+:is(body.light-theme, html.light-theme, [data-vcp-theme="light"]) {
+    --vcp-tz-trig-fg: #475569;
+    --vcp-tz-trig-bg: rgb(15 23 42 / 4.5%);
+    --vcp-tz-trig-border: rgb(15 23 42 / 14%);
+    --vcp-tz-trig-hover-fg: #0f172a;
+    --vcp-tz-trig-hover-bg: rgb(59 130 246 / 10%);
+    --vcp-tz-trig-hover-border: #3b82f6;
+}
+
+/* ===== 1. 标题行内标准触发按钮 (Header Pill) ===== */
+.vcp-text-zoom-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+    min-width: 0;
+}
+
+.vcp-text-zoom-label-row > label {
+    margin-bottom: 0;
+    min-width: 0;
+}
+
+button.vcp-text-zoom-trigger:is(#tool-form *, .modal-content *, body *, button) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    gap: 4px;
+    height: 22px;
+    min-height: 22px;
+    padding: 0 8px;
+    margin: 0;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    color: var(--vcp-tz-trig-fg);
+    background: var(--vcp-tz-trig-bg);
+    border: 1px solid var(--vcp-tz-trig-border);
+    border-radius: 6px;
+    cursor: pointer;
+    box-shadow: none;
+    transform: none;
+    transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    user-select: none;
+}
+
+button.vcp-text-zoom-trigger:is(#tool-form *, .modal-content *, body *, button):hover {
+    color: var(--vcp-tz-trig-hover-fg);
+    background: var(--vcp-tz-trig-hover-bg);
+    border-color: var(--vcp-tz-trig-hover-border);
+    transform: none;
+}
+
+button.vcp-text-zoom-trigger:is(#tool-form *, .modal-content *, body *, button):focus-visible {
+    outline: 2px solid var(--vcp-ui-focus-ring, var(--button-bg, #4a90e2));
+    outline-offset: 1px;
+}
+
+/* 紧凑只显示图标变体（不挤占窄侧栏或行内空间） */
+button.vcp-text-zoom-trigger.is-icon-only:is(#tool-form *, .modal-content *, body *, button) {
+    width: 24px;
+    min-width: 24px;
+    height: 24px;
+    min-height: 24px;
+    padding: 0;
+    border-radius: 6px;
+}
+
+/* ===== 2. 窄框右上角渐隐角标宿主 (Corner Ghost) ===== */
+.vcp-text-zoom-corner-host {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+}
+
+button.vcp-text-zoom-trigger.is-corner:is(#tool-form *, .modal-content *, body *, button) {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    z-index: 12;
+    width: 24px;
+    min-width: 24px;
+    height: 24px;
+    min-height: 24px;
+    padding: 0;
+    opacity: 0;
+    pointer-events: none;
+    backdrop-filter: blur(8px);
+    background: color-mix(in srgb, var(--panel-bg, #1e222d) 78%, transparent);
+}
+
+:where(.vcp-text-zoom-corner-host:hover, .vcp-text-zoom-corner-host:focus-within, .textarea-container:hover, .textarea-container:focus-within, .zc-commit-message-wrap:hover, .zc-commit-message-wrap:focus-within) > button.vcp-text-zoom-trigger.is-corner:is(#tool-form *, .modal-content *, body *, button),
+button.vcp-text-zoom-trigger.is-corner:is(#tool-form *, .modal-content *, body *, button):focus-visible {
+    opacity: 0.88;
+    pointer-events: auto;
+}
+
+button.vcp-text-zoom-trigger.is-corner:is(#tool-form *, .modal-content *, body *, button):hover {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+button.vcp-text-zoom-trigger.is-corner.offset-right-sm:is(#tool-form *, .modal-content *, body *, button) {
+    right: 32px;
+}
+
+button.vcp-text-zoom-trigger.is-corner.offset-right-md:is(#tool-form *, .modal-content *, body *, button) {
+    right: 42px;
+}
+
+/* ===== 3. 居中放大编辑模态层 (Overlay & Dialog) ===== */
+.vcp-text-zoom-modal,
+.modal.vcp-text-zoom-modal {
+    --vcp-tz-backdrop: rgb(8 11 18 / 72%);
+    --vcp-tz-dialog-bg: var(--panel-bg, var(--pf-panel, #1a1d26));
+    --vcp-tz-dialog-fg: var(--primary-text, var(--text-primary, var(--pf-text, #f1f5f9)));
+    --vcp-tz-dialog-border: var(--border-color, var(--glass-border, var(--pf-border, rgb(255 255 255 / 14%))));
+    --vcp-tz-dialog-shadow: 0 24px 64px rgb(0 0 0 / 48%);
+    --vcp-tz-divider: var(--border-color, rgb(255 255 255 / 10%));
+    --vcp-tz-badge-bg: rgb(74 144 226 / 15%);
+    --vcp-tz-badge-fg: var(--button-bg, #60a5fa);
+    --vcp-tz-badge-border: rgb(74 144 226 / 32%);
+    --vcp-tz-muted: var(--secondary-text, var(--text-secondary, rgb(255 255 255 / 58%)));
+    --vcp-tz-valid-bg: rgb(34 197 94 / 14%);
+    --vcp-tz-valid-fg: #4ade80;
+    --vcp-tz-valid-border: rgb(34 197 94 / 30%);
+    --vcp-tz-invalid-bg: rgb(239 68 68 / 15%);
+    --vcp-tz-invalid-fg: #f87171;
+    --vcp-tz-invalid-border: rgb(239 68 68 / 35%);
+    --vcp-tz-tool-bg: rgb(255 255 255 / 5%);
+    --vcp-tz-tool-fg: var(--primary-text, #f8fafc);
+    --vcp-tz-tool-border: var(--border-color, rgb(255 255 255 / 16%));
+    --vcp-tz-tool-hover-bg: rgb(255 255 255 / 12%);
+    --vcp-tz-tool-active-bg: rgb(74 144 226 / 20%);
+    --vcp-tz-tool-active-border: var(--button-bg, #4a90e2);
+    --vcp-tz-tool-active-fg: #93c5fd;
+    --vcp-tz-close-fg: var(--secondary-text, #94a3b8);
+    --vcp-tz-close-hover-fg: var(--primary-text, #fff);
+    --vcp-tz-close-hover-bg: rgb(255 255 255 / 10%);
+    --vcp-tz-editor-bg: rgb(0 0 0 / 26%);
+    --vcp-tz-editor-fg: var(--primary-text, #f8fafc);
+    --vcp-tz-editor-border: var(--border-color, rgb(255 255 255 / 12%));
+    --vcp-tz-editor-focus-bg: rgb(0 0 0 / 32%);
+    --vcp-tz-editor-focus-border: var(--button-bg, #4a90e2);
+    --vcp-tz-editor-focus-ring: rgb(74 144 226 / 24%);
+    --vcp-tz-kbd-bg: rgb(255 255 255 / 8%);
+    --vcp-tz-kbd-border: rgb(255 255 255 / 15%);
+    --vcp-tz-kbd-fg: inherit;
+
+    position: fixed;
+    inset: 0;
+    z-index: 12000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    margin: 0;
+    box-sizing: border-box;
+    background-color: var(--vcp-tz-backdrop);
+    backdrop-filter: blur(8px);
+    animation: vcp-text-zoom-fade-in 120ms ease-out;
+}
+
+.vcp-text-zoom-modal.light-theme,
+:is(body.light-theme, html.light-theme, [data-vcp-theme="light"]) .vcp-text-zoom-modal {
+    --vcp-tz-backdrop: rgb(15 23 42 / 42%);
+    --vcp-tz-dialog-bg: #fff;
+    --vcp-tz-dialog-fg: #0f172a;
+    --vcp-tz-dialog-border: #cbd5e1;
+    --vcp-tz-dialog-shadow: 0 22px 54px rgb(15 23 42 / 20%);
+    --vcp-tz-divider: #e2e8f0;
+    --vcp-tz-badge-bg: #eff6ff;
+    --vcp-tz-badge-fg: #2563eb;
+    --vcp-tz-badge-border: #bfdbfe;
+    --vcp-tz-muted: #64748b;
+    --vcp-tz-valid-bg: #f0fdf4;
+    --vcp-tz-valid-fg: #15803d;
+    --vcp-tz-valid-border: #bbf7d0;
+    --vcp-tz-invalid-bg: #fef2f2;
+    --vcp-tz-invalid-fg: #dc2626;
+    --vcp-tz-invalid-border: #fecaca;
+    --vcp-tz-tool-bg: #f8fafc;
+    --vcp-tz-tool-fg: #334155;
+    --vcp-tz-tool-border: #cbd5e1;
+    --vcp-tz-tool-hover-bg: #e2e8f0;
+    --vcp-tz-tool-active-bg: #dbeafe;
+    --vcp-tz-tool-active-border: #3b82f6;
+    --vcp-tz-tool-active-fg: #1d4ed8;
+    --vcp-tz-close-fg: #64748b;
+    --vcp-tz-close-hover-fg: #0f172a;
+    --vcp-tz-close-hover-bg: rgb(15 23 42 / 6%);
+    --vcp-tz-editor-bg: #f8fafc;
+    --vcp-tz-editor-fg: #0f172a;
+    --vcp-tz-editor-border: #cbd5e1;
+    --vcp-tz-editor-focus-bg: #fff;
+    --vcp-tz-editor-focus-border: #3b82f6;
+    --vcp-tz-editor-focus-ring: rgb(59 130 246 / 20%);
+    --vcp-tz-kbd-bg: #e2e8f0;
+    --vcp-tz-kbd-border: #cbd5e1;
+    --vcp-tz-kbd-fg: #334155;
+}
+
+@keyframes vcp-text-zoom-fade-in {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+@keyframes vcp-text-zoom-scale-in {
+    from {
+        opacity: 0;
+        transform: scale(0.985) translateY(4px);
+    }
+
+    to {
+        opacity: 1;
+        transform: scale(1) translateY(0);
+    }
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-dialog {
+    width: min(1220px, 94vw);
+    max-width: min(1220px, 94vw);
+    height: min(850px, 88vh);
+    max-height: 88vh;
+    margin: 0;
+    padding: 16px 20px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 16px;
+    background: var(--vcp-tz-dialog-bg);
+    color: var(--vcp-tz-dialog-fg);
+    border: 1px solid var(--vcp-tz-dialog-border);
+    box-shadow: var(--vcp-tz-dialog-shadow);
+    animation: vcp-text-zoom-scale-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--vcp-tz-divider);
+    flex: 0 0 auto;
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-title-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-title {
+    font-size: 15px;
+    font-weight: 600;
+    white-space: nowrap;
+    letter-spacing: -0.01em;
+    margin: 0;
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-badge {
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 6px;
+    background: var(--vcp-tz-badge-bg);
+    color: var(--vcp-tz-badge-fg);
+    border: 1px solid var(--vcp-tz-badge-border);
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-stats {
+    font-size: 12px;
+    color: var(--vcp-tz-muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-status {
+    font-size: 11.5px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    white-space: nowrap;
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-status.is-valid {
+    background: var(--vcp-tz-valid-bg);
+    color: var(--vcp-tz-valid-fg);
+    border: 1px solid var(--vcp-tz-valid-border);
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-status.is-invalid {
+    background: var(--vcp-tz-invalid-bg);
+    color: var(--vcp-tz-invalid-fg);
+    border: 1px solid var(--vcp-tz-invalid-border);
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+
+.vcp-text-zoom-modal button.vcp-text-zoom-tool-btn {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 10px;
+    margin: 0;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    border-radius: 6px;
+    border: 1px solid var(--vcp-tz-tool-border);
+    background: var(--vcp-tz-tool-bg);
+    color: var(--vcp-tz-tool-fg);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.vcp-text-zoom-modal button.vcp-text-zoom-tool-btn:hover {
+    background: var(--vcp-tz-tool-hover-bg);
+}
+
+.vcp-text-zoom-modal button.vcp-text-zoom-tool-btn.active {
+    background: var(--vcp-tz-tool-active-bg);
+    border-color: var(--vcp-tz-tool-active-border);
+    color: var(--vcp-tz-tool-active-fg);
+}
+
+.vcp-text-zoom-modal button.vcp-text-zoom-close {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin: 0 0 0 2px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--vcp-tz-close-fg);
+    font-size: 20px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.vcp-text-zoom-modal button.vcp-text-zoom-close:hover {
+    color: var(--vcp-tz-close-hover-fg);
+    background: var(--vcp-tz-close-hover-bg);
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 12px 0;
+}
+
+.vcp-text-zoom-modal textarea.vcp-text-zoom-editor {
+    width: 100%;
+    height: 100%;
+    flex: 1 1 auto;
+    min-height: 200px;
+    margin: 0;
+    padding: 14px 16px;
+    box-sizing: border-box;
+    font-family: var(--vcp-ui-font-mono, "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, Monaco, monospace);
+    font-size: 13.5px;
+    line-height: 1.62;
+    tab-size: 4;
+    background: var(--vcp-tz-editor-bg);
+    border: 1px solid var(--vcp-tz-editor-border);
+    border-radius: 10px;
+    color: var(--vcp-tz-editor-fg);
+    resize: none;
+    outline: none;
+    white-space: pre;
+    overflow: auto;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.vcp-text-zoom-modal textarea.vcp-text-zoom-editor.is-wrapped {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+}
+
+.vcp-text-zoom-modal textarea.vcp-text-zoom-editor:focus {
+    background: var(--vcp-tz-editor-focus-bg);
+    border-color: var(--vcp-tz-editor-focus-border);
+    box-shadow: 0 0 0 2px var(--vcp-tz-editor-focus-ring);
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--vcp-tz-divider);
+    flex: 0 0 auto;
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-hint {
+    font-size: 12px;
+    color: var(--vcp-tz-muted);
+    line-height: 1.4;
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-hint kbd {
+    background: var(--vcp-tz-kbd-bg);
+    border: 1px solid var(--vcp-tz-kbd-border);
+    color: var(--vcp-tz-kbd-fg);
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-family: inherit;
+    font-size: 11px;
+}
+
+.vcp-text-zoom-modal .vcp-text-zoom-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.vcp-text-zoom-modal button.vcp-text-zoom-btn-confirm {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 20px;
+    margin: 0;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    background: var(--button-bg, var(--accent-color, #4a90e2));
+    color: var(--text-on-accent, #fff);
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 0.15s ease, transform 0.08s ease;
+}
+
+.vcp-text-zoom-modal button.vcp-text-zoom-btn-confirm:hover {
+    opacity: 0.92;
+}
+
+.vcp-text-zoom-modal button.vcp-text-zoom-btn-confirm:active {
+    transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vcp-text-zoom-modal,
+    .vcp-text-zoom-modal .vcp-text-zoom-dialog {
+        animation: none;
+    }
+}

@@ -23,6 +23,13 @@ function buildStreamAnimationCustomRow(doc) {
     const note = doc.createElement('small');
     note.textContent = '填写动画元素进入前的初始状态，无需选择器或花括号。结束状态固定恢复为 opacity: 1、transform: none、filter: none。';
     row.append(label, area, note, buildStreamAnimationCustomExample(doc));
+    const ownerWin = doc.defaultView;
+    if (ownerWin?.VCPTextZoom) {
+        ownerWin.VCPTextZoom.attach(area, {
+            title: '自定义动画 CSS',
+            mode: 'code'
+        });
+    }
     return row;
 }
 

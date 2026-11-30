@@ -630,6 +630,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         paramGroup.appendChild(label);
         paramGroup.appendChild(input);
 
+        if (param.type === 'textarea' && window.VCPTextZoom) {
+            const isJsonParam = /json/i.test(param.name || '') || /json/i.test(labelText || '');
+            const isCodeParam = /code|script|css|sql|powershell|bash/i.test(param.name || '');
+            window.VCPTextZoom.attach(input, {
+                title: labelText,
+                badge: toolName || '',
+                mode: isJsonParam ? 'json' : (isCodeParam ? 'code' : 'prose')
+            });
+        }
+
         if (param.dependsOn) {
             const dependencyCheck = () => {
                 const dependencyField = toolForm.querySelector(`[name="${param.dependsOn.field}"]:checked`) || toolForm.querySelector(`[name="${param.dependsOn.field}"]`);
@@ -790,6 +800,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         container.appendChild(translatedPromptLabel);
         container.appendChild(translatedPromptArea);
         container.appendChild(buttonGroup);
+
+        if (window.VCPTextZoom) {
+            window.VCPTextZoom.attach(translatedPromptArea, {
+                title: '翻译后的提示词'
+            });
+        }
         
         return container;
     }

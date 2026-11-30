@@ -690,6 +690,16 @@
                 doCommit();
             }
         });
+        if (window.VCPTextZoom) {
+            window.VCPTextZoom.attach($('git-commit-message'), {
+                placement: 'corner',
+                title: 'Git 提交信息',
+                badge: () => {
+                    const sel = $('git-workspace-select');
+                    return sel?.selectedOptions?.[0]?.textContent || '';
+                }
+            });
+        }
 
         $('git-commit-btn').addEventListener('click', doCommit);
         $('git-push-btn').addEventListener('click', doPush);

@@ -1153,6 +1153,14 @@
 				wrapper.appendChild(descriptionEl);
 			}
 			wrapper.appendChild(input);
+			if (input.tagName === 'TEXTAREA' && window.VCPTextZoom) {
+				window.VCPTextZoom.attach(input, {
+					placement: 'corner',
+					title: field.label || key,
+					badge: node.name || node.type || '',
+					mode: (key === 'code' || key === 'customScript') ? 'code' : 'prose'
+				});
+			}
 			return wrapper;
 		}
 
