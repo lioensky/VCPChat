@@ -1,0 +1,27 @@
+/* 映画（mv）、海报（poster）：代码逐帧渲染的歌词 MV，整张画布由舞台自己画，没有 DOM 歌词。 */
+.music-stage-mode-mv,
+.music-stage-mode-poster {
+    isolation: isolate;
+    background: #07080d;
+}
+.music-stage-mode-poster { background: #efe6d6; }
+.mv-family > .mv-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 0;
+    pointer-events: none;
+}
+.mv-family > .mv-notice {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 2;
+    color: rgba(239, 232, 220, 0.8);
+    font-size: 14px;
+}
+.music-stage-mode-poster > .mv-notice { color: rgba(20, 18, 20, 0.8); }
+.mv-family.is-suspended > .mv-canvas { visibility: hidden; }

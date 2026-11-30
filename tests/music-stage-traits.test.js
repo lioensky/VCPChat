@@ -11,7 +11,7 @@ function load() {
     const stub = { create() { return {}; } };
     const window = {};
     for (const name of ['Tempera', 'Sonnet', 'Diorama', 'Fume', 'Tunnel', 'Kowloon', 'Inkdraft', 'Fogpane', 'Lumiere',
-        'Hanabi', 'Clockwork', 'Orbit', 'Signal', 'Groupchat', 'Impression', 'Luminous', 'Partita', 'Cadenza']) {
+        'Hanabi', 'Clockwork', 'Orbit', 'Signal', 'Groupchat', 'Impression', 'Mv', 'Poster', 'Luminous', 'Partita', 'Cadenza']) {
         window[`MusicStage${name}Manager`] = stub;
     }
     window.MusicStageModeUtils = { seededRandom: () => () => 0, hashString: () => 0, splitGraphemes: (s) => [...s],
@@ -24,10 +24,10 @@ function load() {
 test('traits match the lists the host and intro used to hard-code', () => {
     const Modes = load();
     const ids = ['luminous', 'partita', 'cadenza', 'tempera', 'sonnet', 'diorama', 'fume', 'tunnel', 'kowloon', 'inkdraft',
-        'fogpane', 'lumiere', 'hanabi', 'clockwork', 'orbit', 'signal', 'groupchat', 'impression', 'starborn', 'unknown'];
+        'fogpane', 'lumiere', 'hanabi', 'clockwork', 'orbit', 'signal', 'groupchat', 'impression', 'mv', 'poster', 'starborn', 'unknown'];
     const scene3d = ['diorama', 'tunnel', 'kowloon'];
-    const opaque = ['inkdraft', 'fogpane', 'lumiere', 'hanabi', 'clockwork', 'orbit', 'signal', 'groupchat', 'impression'];
-    const night = ['fogpane', 'lumiere', 'hanabi'];
+    const opaque = ['inkdraft', 'fogpane', 'lumiere', 'hanabi', 'clockwork', 'orbit', 'signal', 'groupchat', 'impression', 'mv', 'poster'];
+    const night = ['fogpane', 'lumiere', 'hanabi', 'mv'];
     for (const id of ids) {
         const t = Modes.traits(id);
         assert.equal(t.scene3d, scene3d.includes(id), `${id} scene3d`);
