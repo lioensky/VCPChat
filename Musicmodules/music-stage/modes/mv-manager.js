@@ -175,6 +175,13 @@
         // 氛围叠层（按歌词下雪下雨、换段章节卡）：盖在每个镜头上面
         let atmos = null;
         try { atmos = eng && global.MusicStageMvAtmos ? global.MusicStageMvAtmos.create(eng, spec.style) : null; } catch (error) { console.error('[mv] atmos', error); }
+        // 分镜表（左下角按钮）
+        let board = null;
+        try {
+            const app = services?.app;
+            board = global.MusicStageMvBoard?.create(mode.root, { seek: t => (app?.seekTo ? app.seekTo(t) : app?.api?.seekMusic?.(t)) }) || null;
+            if (board) mode.scope.add(() => board.destroy());
+        } catch (error) { console.error('[mv] board', error); }
         let paused = false;
         let latestFrame = null;
         let lastDraw = -Infinity;
@@ -408,6 +415,7 @@
             if (mode.destroyed || paused || !eng || lost) return;
             frame = Utils.withPlainLyrics(frame);
             latestFrame = frame;
+            if (board?.isOpen() && timeline) board.update(timeline, frame.playbackTime);
             const s = settings();
             if (frame.lines !== fontLines) {
                 fontLines = frame.lines;
