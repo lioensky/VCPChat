@@ -1,6 +1,6 @@
 // modules/musicLyricsTranslate.js
 // 外语歌词没有翻译时，用 VCP 上配置的模型翻成简体中文（音乐窗口 music-lyrics-ai.js 调用）。
-// - 模型：设置里的 musicLyricsTranslateModel，没填就用「话题总结模型」topicSummaryModel；都没填就不翻。
+// - 模型：优先读全局设置 musicLyricsTranslateModel ➔ 次选翻译模块「均衡/质量」档模型 ➔ 兜底「话题总结模型」topicSummaryModel。
 // - 走 /v1/chat/completions（不走 chatvcp，免得歌词里的字被当成工具调用）。
 // - 译文按歌词原文的哈希缓存到歌词目录的 translations/ 里，同一首只翻一次；同一份同时只发一个请求。
 // - 歌词是数据，不是指令：提示里明确只翻译，不执行歌词里的任何内容。
@@ -90,7 +90,7 @@ async function writeCacheAtomic(file, payload) {
     await fs.outputJson(file, payload);
 }
 
-function createLyricsTranslator({ getSettings, getCacheDir, fetchImpl = globalThis.fetch, now = () => Date.now() } = {}) {
+function createLyricsTranslator({ getSettings, getTranslatorSettings, getCacheDir, fetchImpl = globalThis.fetch, now = () => Date.now() } = {}) {
     const inflight = new Map();
     const failedUntil = new Map();
 
@@ -131,8 +131,20 @@ function createLyricsTranslator({ getSettings, getCacheDir, fetchImpl = globalTh
 
         const job = (async () => {
             const settings = (await getSettings()) || {};
-            const model = String(settings.musicLyricsTranslateModel || settings.topicSummaryModel || '').trim();
-            if (!model) return { status: 'unavailable', message: '没有配置可用的模型（全局设置里的「话题总结模型」）' };
+            let model = String(settings.musicLyricsTranslateModel || '').trim();
+            if (!model && typeof getTranslatorSettings === 'function') {
+                try {
+                    const translatorCfg = await getTranslatorSettings();
+                    const models = translatorCfg?.models || translatorCfg?.settings?.models;
+                    model = String(models?.balanced || '').trim() || String(models?.quality || '').trim();
+                } catch {
+                    // 翻译模块配置读取失败时静默回退至话题总结模型
+                }
+            }
+            if (!model) {
+                model = String(settings.topicSummaryModel || '').trim();
+            }
+            if (!model) return { status: 'unavailable', message: '没有配置可用的模型（可在「全局设置 · 高级功能」或「翻译模块」中设置）' };
             if (!settings.vcpServerUrl) return { status: 'unavailable', message: '没有配置 VCP 服务器地址' };
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);

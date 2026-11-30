@@ -222,6 +222,30 @@ export function mountTypedInputOptimizationModelPicker(form) {
     });
 }
 
+export function mountTypedMusicLyricsTranslateModelPicker(form) {
+    mountTypedModelPicker(form, {
+        inputId: 'musicLyricsTranslateModel',
+        triggerId: 'openMusicLyricsTranslateModelSelectBtn',
+        refreshButtonId: 'refreshMusicLyricsTranslateModelsBtn',
+        marker: 'vcpTypedMusicLyricsTranslateModelPicker',
+        scopeLabel: 'music-lyrics-translate-model-picker-production',
+        eventKind: 'music-lyrics-translate',
+        portalZIndex: 'calc(var(--vcp-ui-z-overlay, 1400) + 1)',
+    });
+}
+
+export function mountTypedDesktopWidgetModelPicker(form) {
+    mountTypedModelPicker(form, {
+        inputId: 'desktopWidgetModel',
+        triggerId: 'openDesktopWidgetModelSelectBtn',
+        refreshButtonId: 'refreshDesktopWidgetModelsBtn',
+        marker: 'vcpTypedDesktopWidgetModelPicker',
+        scopeLabel: 'desktop-widget-model-picker-production',
+        eventKind: 'desktop-widget',
+        portalZIndex: 'calc(var(--vcp-ui-z-overlay, 1400) + 1)',
+    });
+}
+
 export function cleanupDisconnectedAgentModelPickers() {
     for (const [trigger, release] of agentModelPickerReleases) {
         if (!trigger.isConnected) {

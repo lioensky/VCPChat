@@ -99,3 +99,83 @@ test('mainChatSettingsOwner.merge safely hot-reloads committed patches and deep-
     assert.equal(settingsOwner.get().enableContextCompaction, false, '上下文压缩开关应即时热关闭为 false');
     assert.equal(settingsOwner.get().contextCompactionModel, 'deepseek-chat', '未触碰的同级字段应保持不变');
 });
+
+test('settingsHandlers forwards side-channel settings-updated revisions to mainWindow while suppressing main-renderer self-echo', async () => {
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const fs = await import('node:fs/promises');
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const Module = require('node:module');
+
+    const handlers = new Map();
+    const sentEvents = [];
+    const mainWebContents = {
+        isDestroyed: () => false,
+        send: (channel, payload) => sentEvents.push({ channel, payload }),
+    };
+    const mainWindow = {
+        isDestroyed: () => false,
+        webContents: mainWebContents,
+    };
+
+    const fakeElectron = {
+        ipcMain: {
+            handle: (channel, fn) => handlers.set(channel, fn),
+            on: () => {},
+        },
+        nativeTheme: { themeSource: 'dark' },
+    };
+
+    const origLoad = Module._load;
+    Module._load = function (request, parent, isMain) {
+        if (request === 'electron') return fakeElectron;
+        return origLoad.call(this, request, parent, isMain);
+    };
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-sidechannel-rev-'));
+    try {
+        delete require.cache[require.resolve('../modules/ipc/settingsHandlers.js')];
+        const settingsHandlers = require('../modules/ipc/settingsHandlers.js');
+        const SettingsManager = require('../modules/utils/appSettingsManager.js');
+        const manager = new SettingsManager(path.join(tmpDir, 'settings.json'));
+
+        settingsHandlers.initialize({
+            SETTINGS_FILE: path.join(tmpDir, 'settings.json'),
+            USER_AVATAR_FILE: path.join(tmpDir, 'avatar.png'),
+            AGENT_DIR: path.join(tmpDir, 'Agents'),
+            settingsManager: manager,
+            agentConfigManager: null,
+            mainWindow,
+        });
+
+        try {
+            // 1. Side-channel update (e.g. V桌面 saving desktopWidgetModel or music capsule toggle)
+            await manager.updateSettings(prev => ({ ...prev, desktopWidgetModel: 'gemini-2.5-pro' }));
+            assert.equal(sentEvents.length, 1, 'side-channel update must push fresh revision to mainWindow');
+            assert.equal(sentEvents[0].channel, 'settings-external-updated');
+            assert.equal(sentEvents[0].payload.settings.desktopWidgetModel, 'gemini-2.5-pro');
+            const syncedRev = sentEvents[0].payload.revision;
+            assert.equal(typeof syncedRev, 'string');
+
+            // 2. Subsequent save-settings from mainWindow using syncedRev succeeds without SETTINGS_CONFLICT AND suppresses self-echo!
+            const saveHandler = handlers.get('save-settings');
+            const saveRes = await saveHandler(
+                { sender: mainWebContents },
+                {
+                    __vcpSettingsOps: [{ op: 'set', path: ['gpuPreference'], value: 'high-performance' }],
+                    expectedRevision: syncedRev,
+                    operationId: 'main-save-1',
+                }
+            );
+            assert.equal(saveRes.success, true);
+            assert.equal(saveRes.settings.gpuPreference, 'high-performance');
+            assert.equal(sentEvents.length, 1, 'mainWindow own save-settings must not echo settings-external-updated back to itself');
+        } finally {
+            manager.stopExternalWatcher();
+        }
+    } finally {
+        Module._load = origLoad;
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+});

@@ -113,6 +113,25 @@ class SettingsValidator {
             hasIssues = true;
         }
 
+        const allowedGpuPreferences = new Set(['auto', 'high-performance', 'low-power']);
+        if (!allowedGpuPreferences.has(validated.gpuPreference)) {
+            validated.gpuPreference = 'auto';
+            hasIssues = true;
+        }
+
+        for (const modelKey of ['musicLyricsTranslateModel', 'desktopWidgetModel']) {
+            if (typeof validated[modelKey] !== 'string') {
+                validated[modelKey] = '';
+                hasIssues = true;
+            } else {
+                const trimmedModel = validated[modelKey].trim();
+                if (trimmedModel !== validated[modelKey]) {
+                    validated[modelKey] = trimmedModel;
+                    hasIssues = true;
+                }
+            }
+        }
+
         const allowedStreamAnimationPresets = new Set(['slide-left', 'fade', 'rise', 'scale', 'none', 'custom']);
         if (!allowedStreamAnimationPresets.has(validated.streamAnimationPreset)) {
             validated.streamAnimationPreset = 'slide-left';
@@ -245,7 +264,7 @@ class SettingsValidator {
     }
 }
 
-const SESSION_KEYS = Object.freeze(['lastOpenItemId', 'lastOpenItemType', 'lastOpenTopicId']);
+const SESSION_KEYS = Object.freeze(['lastOpenItemId', 'lastOpenItemType', 'lastOpenTopicId', 'lastAttachmentDirectory']);
 
 class SettingsManager extends EventEmitter {
     constructor(settingsPath) {
@@ -274,9 +293,12 @@ class SettingsManager extends EventEmitter {
             vcpLogKey: '',
             // Keep the settings-page default aligned with both topic-summary
             // request paths and the model picker placeholder.
+            gpuPreference: 'auto',
             topicSummaryModel: 'gemini-2.5-flash-preview-05-20',
             mermaidRepairModel: '',
             inputOptimizationModel: '',
+            musicLyricsTranslateModel: '',
+            desktopWidgetModel: '',
             enableContextCompaction: false,
             contextCompactionModel: '',
             contextCompactionFallbackModel: '',
@@ -367,12 +389,9 @@ class SettingsManager extends EventEmitter {
             },
             enableDistributedServer: true,
             ChatDataServiceEnabled: true,
-            ChatDataServiceShadowMode: true,
             ChatDataServiceNotifyEnabled: true,
             ChatDataServiceTantivyEnabled: true,
             MobileSyncUseCentralIndex: true,
-            DeepMemoUseCentralSearch: false,
-            DeepMemoLegacyFallback: true,
             agentMusicControl: false,
             musicInfoInjectionEnabled: true,
             enableDistributedServerLogs: false,
@@ -454,6 +473,16 @@ class SettingsManager extends EventEmitter {
         if (typeof settings.inputOptimizationModel !== 'string') {
             settings.inputOptimizationModel = this.defaultSettings.inputOptimizationModel;
         }
+        if (typeof settings.musicLyricsTranslateModel !== 'string') {
+            settings.musicLyricsTranslateModel = this.defaultSettings.musicLyricsTranslateModel;
+        }
+        if (typeof settings.desktopWidgetModel !== 'string') {
+            settings.desktopWidgetModel = this.defaultSettings.desktopWidgetModel;
+        }
+        if (!['auto', 'high-performance', 'low-power'].includes(settings.gpuPreference)) {
+            settings.gpuPreference = this.defaultSettings.gpuPreference;
+        }
+        delete settings.__vcpSettingsRevision;
         return settings;
     }
 
@@ -598,6 +627,7 @@ class SettingsManager extends EventEmitter {
         for (const key of SESSION_KEYS) {
             delete durableSettings[key];
         }
+        delete durableSettings.__vcpSettingsRevision;
 
         // Back up the exact previous bytes, but only if they still parse:
         // a corrupt main file must never replace a valid backup.

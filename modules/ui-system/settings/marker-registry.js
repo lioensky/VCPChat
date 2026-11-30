@@ -96,6 +96,8 @@ const MARKERS = Object.freeze({
     vcpTypedTopicSummaryModelPicker: { owner: 'settings/agent-model-picker.js', cleanup: 'scope-owned' },
     vcpTypedMermaidRepairModelPicker: { owner: 'settings/agent-model-picker.js', cleanup: 'scope-owned' },
     vcpTypedInputOptimizationModelPicker: { owner: 'settings/agent-model-picker.js', cleanup: 'scope-owned' },
+    vcpTypedMusicLyricsTranslateModelPicker: { owner: 'settings/agent-model-picker.js', cleanup: 'scope-owned' },
+    vcpTypedDesktopWidgetModelPicker: { owner: 'settings/agent-model-picker.js', cleanup: 'scope-owned' },
     vcpModelRefreshBound: { owner: 'settings/agent-model-picker.js', cleanup: 'scope-owned' },
     vcpSettingsSlot: { owner: 'settings-sidebar-slots.js', cleanup: 'scope-owned' },
     schemaRendered: { owner: 'settings/group-slots.js', cleanup: 'persistent' },

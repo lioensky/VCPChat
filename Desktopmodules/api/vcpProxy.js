@@ -137,7 +137,7 @@
                     if (errorText) errorMsg += ': ' + errorText.substring(0, 200);
                 }
                 if (!finalModel) {
-                    errorMsg += '（未指定模型：请在 options.model 传入，或在 AppData/settings.json 设置 desktopWidgetModel）';
+                    errorMsg += '（未指定模型：请在 options.model 传入，或在 V桌面设置 / 全局设置「高级功能」中配置挂件默认模型）';
                 }
                 return { success: false, error: errorMsg };
             }

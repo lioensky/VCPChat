@@ -355,6 +355,17 @@
                         </div>
                     </div>
                 </div>
+                <!-- AI 小组件 -->
+                <div class="desktop-settings-section">
+                    <div class="desktop-settings-section-title">AI 小组件</div>
+                    <div class="desktop-settings-item" style="align-items: flex-start; gap: 12px;">
+                        <div class="desktop-settings-item-label" style="flex: 1;">
+                            <div class="desktop-settings-item-label-text">挂件默认模型</div>
+                            <div class="desktop-settings-item-label-desc">挂件调用 vcpAPI.post 未显式指定 model 时使用；与主窗口「全局设置 · 高级功能」实时双向同步</div>
+                        </div>
+                        <input type="text" id="desktop-setting-widget-model" placeholder="例如 gemini-2.5-flash" style="width: 210px; padding: 6px 10px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.16); background: rgba(0,0,0,0.22); color: inherit; font-size: 12.5px; outline: none;">
+                    </div>
+                </div>
             </div>
             <div class="desktop-settings-footer">
                 <button class="desktop-settings-footer-btn reset">恢复默认</button>

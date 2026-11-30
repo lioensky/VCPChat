@@ -360,6 +360,14 @@ async function saveGlobalSettings(deps, settingsForm) {
        const isConflict = result?.status === 'conflict' || result?.code === 'SETTINGS_CONFLICT' || String(error).includes('Settings changed since it was read');
        reportSaveResult(false, error, isConflict ? 'conflict' : 'failed', { code: result?.code, currentRevision: result?.currentRevision });
        if (isConflict) {
+           if (result?.currentRevision !== undefined && settingsForm) {
+               settingsForm.dataset.vcpSettingsRevision = String(result.currentRevision);
+           }
+           if (result?.settings && typeof result.settings === 'object') {
+               window.dispatchEvent(new CustomEvent('global-settings-updated', {
+                   detail: { settings: result.settings, revision: result.currentRevision, source: 'settings-reload' }
+               }));
+           }
            uiHelperFunctions.showToastNotification('设置发生版本冲突，已重新同步最新配置，请重试保存', 'warning');
        } else {
            uiHelperFunctions.showToastNotification(`保存全局设置失败: ${error}`, 'error');

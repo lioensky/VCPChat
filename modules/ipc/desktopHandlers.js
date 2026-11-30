@@ -1654,16 +1654,15 @@ function initialize(params) {
             let username = '';
             let password = '';
 
-            if (await fs.pathExists(settingsPath)) {
-                try {
-                    const settings = await fs.readJson(settingsPath);
-                    vcpServerUrl = settings.vcpServerUrl || '';
-                    vcpApiKey = settings.vcpApiKey || '';
-                    // 可选：桌面挂件 vcpAPI.post 未指定 model 时使用的默认模型
-                    if (typeof settings.desktopWidgetModel === 'string') {
-                        desktopWidgetModel = settings.desktopWidgetModel.trim();
-                    }
-                } catch (e) { /* ignore */ }
+            const loadedSettings = appSettingsManager
+                ? await appSettingsManager.readSettings().catch(() => null)
+                : (await fs.pathExists(settingsPath) ? await fs.readJson(settingsPath).catch(() => null) : null);
+            if (loadedSettings && typeof loadedSettings === 'object') {
+                vcpServerUrl = loadedSettings.vcpServerUrl || '';
+                vcpApiKey = loadedSettings.vcpApiKey || '';
+                if (typeof loadedSettings.desktopWidgetModel === 'string') {
+                    desktopWidgetModel = loadedSettings.desktopWidgetModel.trim();
+                }
             }
 
             if (await fs.pathExists(forumConfigPath)) {
@@ -1687,6 +1686,28 @@ function initialize(params) {
             };
         } catch (err) {
             console.error('[DesktopHandlers] Get credentials error:', err);
+            return { success: false, error: err.message };
+        }
+    });
+
+    ipcMain.removeHandler('desktop-save-widget-default-model');
+    ipcMain.handle('desktop-save-widget-default-model', async (_event, model) => {
+        try {
+            const normalized = typeof model === 'string' ? model.trim() : '';
+            if (appSettingsManager) {
+                const res = await appSettingsManager.updateSettings(prev => ({
+                    ...prev,
+                    desktopWidgetModel: normalized,
+                }));
+                return { success: Boolean(res?.success), desktopWidgetModel: normalized, error: res?.error };
+            }
+            const settingsPath = path.join(PROJECT_ROOT, 'AppData', 'settings.json');
+            const current = (await fs.pathExists(settingsPath)) ? await fs.readJson(settingsPath) : {};
+            current.desktopWidgetModel = normalized;
+            await fs.writeJson(settingsPath, current, { spaces: 2 });
+            return { success: true, desktopWidgetModel: normalized };
+        } catch (err) {
+            console.error('[DesktopHandlers] Save widget default model error:', err);
             return { success: false, error: err.message };
         }
     });
