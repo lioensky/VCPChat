@@ -29,9 +29,9 @@
     const STYLES = Object.freeze({
         mv: Object.freeze({
             intro: ['title'],
-            verse: ['snowtouch', 'portrait', 'paper', 'lake', 'cloudsea', 'tunnel', 'snowflake', 'notebook', 'cards'],
+            verse: ['snowtouch', 'portrait', 'paper', 'lake', 'cloudsea', 'tunnel', 'snowflake', 'notebook', 'cards', 'record'],
             chorus: ['kinetic', 'crystal', 'runway', 'starroad', 'kinetic', 'blackhole'],
-            bridge: ['city', 'mobius', 'cards', 'atlas', 'paper'],
+            bridge: ['city', 'mobius', 'record', 'cards', 'atlas', 'paper'],
             interlude: ['scope', 'city', 'blackhole'],
             outro: ['finale', 'letter']
         }),

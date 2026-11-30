@@ -18,6 +18,13 @@
     const P = global.MusicStageMvPlates;
     const { clamp, prog, ease } = E;
 
+    // 本机封面路径 → file:// 地址（网址、data、blob 原样）
+    const coverUrl = (p) => {
+        if (!p) return '';
+        if (/^(https?|file|data|blob):/i.test(String(p))) return String(p);
+        const q = String(p).replace(/\\/g, '/');
+        return 'file://' + encodeURI(q.startsWith('/') ? q : '/' + q).replace(/[?#']/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    };
     const FPS = Object.freeze({ 'energy-saving': 24, standard: 30, ultimate: 60 });
     const PIXELS = Object.freeze({ 'energy-saving': 1.0e6, standard: 2.1e6, ultimate: 3.7e6 });
     const RATIO = Object.freeze({ 'energy-saving': 1, standard: 1.5, ultimate: 2 });
@@ -151,6 +158,13 @@
         const CHIBI = expr => `../assets/deskpet/nova/chibi/portrait.${expr}.png`;
         const ctx = {
             eng, art,
+            // 这首歌的封面（唱片镜头用）：读好了才返回
+            cover: (url) => {
+                if (!eng || !url) return null;
+                const rec = eng.image(url);
+                if (!rec.onReady) rec.onReady = redraw;
+                return rec.ready ? rec : null;
+            },
             chibi: (expr) => {
                 if (!eng || !art.chibi) return null;
                 const rec = eng.image(CHIBI(expr));
@@ -302,7 +316,7 @@
                 next,
                 lines,
                 duration: frame.duration || track.duration || 0,
-                track: { title: String(track.title || '').replace(/\.(flac|mp3|wav|m4a|ogg|opus|aac|ape|wma|alac)$/i, ''), artist: track.artist || '', album: track.album || '' },
+                track: { title: String(track.title || '').replace(/\.(flac|mp3|wav|m4a|ogg|opus|aac|ape|wma|alac)$/i, ''), artist: track.artist || '', album: track.album || '', cover: coverUrl(track.albumArt) },
                 audio: { power: (frame.audio?.power || 0) * k, bass: (frame.audio?.bass || 0) * k, impact: (a.impact || 0) * k, spectrum: frame.audio?.spectrum || [] },
                 W: eng.size.W,
                 H: eng.size.H

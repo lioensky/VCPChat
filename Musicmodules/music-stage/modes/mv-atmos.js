@@ -24,7 +24,7 @@
         petals: []
     });
     const TYPES = Object.freeze(['snow', 'rain', 'petals', 'embers', 'meteors']);
-    const NAME = Object.freeze({ snow: 'SNOW', star: 'STARS', sea: 'SEA', sky: 'SKY', city: 'CITY', rain: 'RAIN', light: 'LIGHT', flower: 'BLOOM', letter: 'LETTERS', time: 'TIME', heart: 'HEART', road: 'ROAD', night: 'NIGHT', wind: 'WIND' });
+    const NAME = Object.freeze({ snow: 'SNOW', star: 'STARS', sea: 'SEA', sky: 'SKY', city: 'CITY', rain: 'RAIN', light: 'LIGHT', flower: 'BLOOM', letter: 'LETTERS', time: 'TIME', heart: 'HEART', road: 'ROAD', night: 'NIGHT', wind: 'WIND', music: 'MUSIC' });
     const KIND = Object.freeze({ verse: 'VERSE', chorus: 'CHORUS', bridge: 'BRIDGE' });
 
     const weatherOf = (entry) => {

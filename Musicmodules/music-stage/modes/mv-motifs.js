@@ -25,7 +25,8 @@
         heart: ['心', '爱', '愛', '梦', '夢', '魂', '想你', 'heart', 'love', 'dream', 'dreams', 'soul'],
         road: ['跑', '奔', '路', '旅', '前进', '前へ', '走', 'run', 'running', 'road', 'path', 'journey', 'way', 'walk', 'walking', 'far'],
         night: ['夜', '月', '晚', '黑', '闇', '影', '暗', 'night', 'moon', 'dark', 'darkness', 'midnight', 'shadow'],
-        wind: ['风', '風', '吹', 'wind', 'breeze', 'blow']
+        wind: ['风', '風', '吹', 'wind', 'breeze', 'blow'],
+        music: ['歌', '唱', '旋律', '音乐', '音樂', '曲', '唱片', 'song', 'sing', 'singing', 'melody', 'music', 'record', 'vinyl', 'radio']
     });
     // 每个意象对口的分镜（映画）：排在前面的优先
     const AFFINITY = Object.freeze({
@@ -42,7 +43,8 @@
         heart: ['portrait', 'mobius', 'blackhole'],
         road: ['runway', 'tunnel'],
         night: ['city', 'blackhole'],
-        wind: ['cloudsea', 'lake']
+        wind: ['cloudsea', 'lake'],
+        music: ['record']
     });
     const MOTIFS = Object.freeze(Object.keys(LEXICON));
     // 合成词先认（雪花是雪不是花、浪花是海、烟花和火花是光），认过的字不再单算
