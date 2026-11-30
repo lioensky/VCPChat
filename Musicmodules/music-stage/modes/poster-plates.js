@@ -434,6 +434,9 @@
      * 金属六边形面板拼成的球壳（少数红板），镜头开始时面板一块块飞来合拢；
      * 外面一圈带辐条的环。背后是出血巨字（夹在球后面），前面是歌词条。 */
 
+    // 给 poster-plates-more.js 用的共用件
+    global.MusicStagePosterKit = Object.freeze({ RED, INK, CREAM, INK_A, CREAM_A, POST, paper, keyOf, lyricBar, frame, nova, disc, crosshair, plate, sectorOf });
+
     P.register('poster-sphere', (ctx) => {
         const { eng } = ctx;
         const T = eng.T;

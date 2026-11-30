@@ -37,11 +37,11 @@
         }),
         poster: Object.freeze({
             intro: ['poster-title'],
-            verse: ['poster', 'poster-grid', 'poster', 'poster-grid'],
-            chorus: ['poster-kinetic', 'poster-sphere', 'poster-kinetic', 'poster'],
-            bridge: ['poster-grid', 'poster'],
-            interlude: ['poster-gauge', 'poster-sphere'],
-            outro: ['poster-finale']
+            verse: ['poster', 'poster-grid', 'poster-vertical', 'poster', 'poster-cover', 'poster-grid'],
+            chorus: ['poster-kinetic', 'poster-sphere', 'poster-kinetic', 'poster-ticket', 'poster'],
+            bridge: ['poster-grid', 'poster-cover', 'poster-vertical', 'poster'],
+            interlude: ['poster-gauge', 'poster-sphere', 'poster-ticket'],
+            outro: ['poster-finale', 'poster-wall']
         })
     });
     const POOLS = STYLES.mv;
