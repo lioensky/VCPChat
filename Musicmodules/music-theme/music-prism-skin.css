@@ -1,0 +1,156 @@
+/*
+ * 特殊播放器布局与皮肤「晶簇水镜」（Prism Mirror）全界面统一样式：
+ * - 标题栏极简融合（右上角视图布局菜单「晶簇水镜」原生切换，无多余按钮）
+ * - 完整保留 VMusic 标志性的悬浮流体玻璃底栏形态（零生硬方框），仅将播放键与微光色温谐调为绯红晶核色系，
+ *   让「晶簇水镜」与「阵列」拥有一致的旗舰原生质感。
+ * - 右侧统一控制抽屉与弹窗/菜单同步统一为绯红晶核强调色。
+ * 所有规则严格限定在 body.music-skin-prism 下，切回任意其他布局时 100% 零残留。
+ */
+
+/* ---------- 标题栏在晶簇水镜模式下的极简宣纸/夜镜融合 ---------- */
+body.music-skin-prism #custom-title-bar {
+    background: transparent;
+    border-bottom-color: transparent;
+    transition: background-color 220ms ease, border-color 220ms ease;
+}
+
+body.music-skin-prism.music-prism-home-on:not(.music-stage-active) #custom-title-bar {
+    pointer-events: none;
+}
+
+body.music-skin-prism.music-prism-home-on:not(.music-stage-active) #custom-title-bar .titlebar-actions,
+body.music-skin-prism.music-prism-home-on:not(.music-stage-active) #custom-title-bar button {
+    pointer-events: auto;
+}
+
+body.music-skin-prism.music-prism-home-on:not(.music-stage-active) #custom-title-bar .title {
+    opacity: 0;
+    pointer-events: none;
+}
+
+body.music-skin-prism #custom-title-bar .archive-layouts-iconic {
+    color: var(--pr-ruby-text);
+}
+
+/* ---------- 全局所有开关与滑块统一为绯红晶核 ---------- */
+body.music-skin-prism .switch input:checked + .slider,
+body.music-skin-prism #music-dock-root .switch input:checked + .slider {
+    background: linear-gradient(135deg, var(--pr-ruby-hi) 0%, var(--pr-ruby) 62%, var(--pr-ruby-deep) 100%) !important;
+    box-shadow: inset 0 0 0 1px rgba(217, 187, 117, 0.30);
+}
+
+body.music-skin-prism input[type="range"] {
+    accent-color: var(--pr-ruby);
+}
+
+/* ---------- 底栏、抽屉、弹窗共用一种冰玻璃：半透明底 + 0.75px 发丝边，光晕压到最低 ---------- */
+body.music-skin-prism:not(.music-stage-active) #music-dock-root {
+    --md-fl-ink: #f3efe8;
+    --md-fl-ink2: rgba(243, 239, 232, 0.68);
+    --md-fl-ink-rgb: 243, 239, 232;
+    --md-fl-pb-bg: #d42044;
+    --md-fl-pb-fg: #fdfbf7;
+    --md-fl-low-bg: rgba(16, 19, 28, 0.84);
+    --md-fl-low-edge: rgba(235, 228, 218, 0.14);
+    --md-fl-ring: #f3efe8;
+}
+
+body.light-theme.music-skin-prism:not(.music-stage-active) #music-dock-root.md-light {
+    --md-fl-ink: #1a1816;
+    --md-fl-ink2: rgba(26, 24, 22, 0.68);
+    --md-fl-ink-rgb: 26, 24, 22;
+    --md-fl-pb-bg: #a2132e;
+    --md-fl-pb-fg: #fdfbf7;
+    --md-fl-low-bg: rgba(252, 250, 246, 0.86);
+    --md-fl-low-edge: rgba(26, 24, 22, 0.12);
+    --md-fl-ring: #a2132e;
+}
+
+/* 让流体底栏的光晕更收敛雅致，贴合水镜的静谧宣纸与夜镜氛围 */
+body.music-skin-prism:not(.music-stage-active) #music-dock-root .md-fluid {
+    opacity: 0.4;
+    filter: saturate(0.55);
+}
+
+/* 宣纸底上暖粉光晕会读成一团污渍：亮色只留一丝水汽 */
+body.light-theme.music-skin-prism:not(.music-stage-active) #music-dock-root .md-fluid {
+    opacity: 0.1;
+    filter: saturate(0.2);
+}
+
+body.music-skin-prism:not(.music-stage-active) #music-dock-root .md-hdl.md-open {
+    transform: none !important;
+    top: auto !important;
+    left: auto !important;
+    right: 14px !important;
+    bottom: 14px !important;
+}
+
+body.music-skin-prism:not(.music-stage-active) #music-dock-root .md-hdl.md-open > button {
+    background: var(--pr-ruby);
+    border-color: transparent;
+    color: #fdfbf7;
+}
+
+/* ---------- 右侧统一控制抽屉 ---------- */
+body.music-skin-prism:not(.music-stage-active) #music-dock-root .md-pnl {
+    background: var(--md-dr-glass);
+    border-left: 0.75px solid var(--pr-line-strong);
+}
+
+body.music-skin-prism:not(.music-stage-active) #music-dock-root .md-seg button[aria-pressed="true"],
+body.music-skin-prism:not(.music-stage-active) #music-dock-root .md-seg button[aria-selected="true"] {
+    color: var(--pr-ruby-text);
+}
+
+body.music-skin-prism:not(.music-stage-active) #music-dock-root .md-cmd-box {
+    background: var(--md-dr-glass);
+    border: 0.75px solid var(--pr-line-strong);
+    box-shadow: var(--ar-shadow);
+}
+
+body.music-skin-prism:not(.music-stage-active) #music-dock-root .md-cmd-row[aria-selected="true"] {
+    background: var(--pr-ruby-soft);
+}
+
+body.music-skin-prism:not(.music-stage-active) #music-dock-root .md-q-row.md-cur .md-q-t {
+    color: var(--pr-ruby-text);
+}
+
+/* ---------- 弹窗、右键菜单、Toast ---------- */
+body.music-skin-prism .music-modal,
+body.music-skin-prism .dialog,
+body.music-skin-prism .context-menu,
+body.music-skin-prism .context-submenu,
+body.music-skin-prism .mfs-menu {
+    background: var(--ar-panel);
+    border: 0.75px solid var(--pr-line-strong);
+    box-shadow: var(--ar-shadow);
+    -webkit-backdrop-filter: blur(18px) saturate(1.15);
+    backdrop-filter: blur(18px) saturate(1.15);
+}
+
+body.music-skin-prism .dialog-btn.confirm {
+    background: linear-gradient(135deg, var(--pr-ruby-hi) 0%, var(--pr-ruby) 56%, var(--pr-ruby-deep) 100%);
+    color: #fdfbf7;
+    border-color: transparent;
+}
+
+body.music-skin-prism .dialog-btn.confirm:hover {
+    filter: brightness(1.07);
+}
+
+/* 处于「晶簇水镜」布局时，收起原 3D 档案阵列画布与旧 HUD（不销毁 DOM，切回其他布局时零延迟恢复） */
+body.music-skin-prism.music-prism-home-on #music-archive-view > .archive-atmos,
+body.music-skin-prism.music-prism-home-on #music-archive-view > .archive-grain,
+body.music-skin-prism.music-prism-home-on #music-archive-view > .archive-hud,
+body.music-skin-prism.music-prism-home-on #music-archive-view > canvas,
+body.music-skin-prism.music-prism-home-on #music-archive-view > .archive-wall,
+body.music-skin-prism.music-prism-home-on #music-archive-view > .archive-grid,
+body.music-skin-prism.music-prism-home-on #music-archive-view > .archive-table,
+body.music-skin-prism.music-prism-home-on #music-archive-view > .archive-list,
+body.music-skin-prism.music-prism-home-on #music-archive-view > .archive-lyrics {
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+}
