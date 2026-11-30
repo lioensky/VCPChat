@@ -155,8 +155,8 @@ pf_eval_symbol(projectId, path, args?, kwargs?, setup?, timeoutMs?, symbol?, pic
 ```
 
 - 默认不暴露也不允许调用；仅配置显式启用后可用。只适用于可信、可写工程，不是安全沙箱：模块加载、准备和执行都可能写盘、联网或产生其他副作用。
-- `path=文件#符号`，`pick` / `line` 用于 AST 消歧。JS/CJS/ESM 调用真实可访问导出函数 / 对象方法并保留 `this`；Python 按包导入，`kwargs` 为关键字参数对象。
-- `args` 为 JSON 数组，默认 `[]`；`setup` 是对应语言的异步准备函数体，返回参数数组，与 `args` 互斥。
+- `path=文件#符号`，`pick` / `line` 用于 AST 消歧。JS/CJS/ESM 调用真实可访问导出函数 / 对象方法并保留 `this`；Python 按包导入，`kwargs` 为 JSON 对象字符串（如 `'{"limit": 10}'`）。
+- `args` 为标量数组或 JSON 数组字符串（含嵌套对象/数组时传 JSON 字符串），默认 `[]`；`setup` 是对应语言的异步准备函数体，返回参数数组，与 `args` 互斥。
 - Rust 仅运行已有标准 `#[test]`，可用 `package` / `features` 限定构建、`target` / `testPick` 消歧；不支持 Rust `setup` 或临时 harness。零命中或 ignored 不算通过。
 - `timeoutMs`：JS / Python 默认 5000，Rust 默认 100000，上限 110000。工程根 `.projectforge-eval.json` 可指定 node / python / cargo；Python 按配置 → `.venv` → PATH 选择，失败不换环境。
 - `returned` 仅表示函数返回，`passed` 才表示实际测试通过；查看阶段错误、typed-v1 值、源码 hash 与有界日志。不支持 TS、局部闭包或自动构造实例；11 种语言的符号能力不等于都支持试跑。

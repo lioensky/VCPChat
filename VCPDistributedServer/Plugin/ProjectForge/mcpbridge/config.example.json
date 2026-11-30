@@ -1,9 +1,9 @@
 {
   "workspaces": [
-    { "id": "vcpchat", "alias": "vcpchat", "path": "H:/VCP/VCPMain/VCPChat", "enabled": true }
+    { "id": "vcpchat", "alias": "vcpchat", "path": "/path/to/VCPChat", "enabled": true }
   ],
   "activeWorkspaceId": "vcpchat",
-  "maid": "Kerr",
+  "maid": "MCP",
   "enableEval": false,
   "enablePurge": false,
   "enableBash": false,

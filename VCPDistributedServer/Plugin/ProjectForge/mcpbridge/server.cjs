@@ -9,7 +9,7 @@ const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio
 const {
     ListToolsRequestSchema, CallToolRequestSchema,
     ListPromptsRequestSchema, GetPromptRequestSchema,
-    ListResourcesRequestSchema, ReadResourceRequestSchema,
+    ListResourcesRequestSchema, ListResourceTemplatesRequestSchema, ReadResourceRequestSchema,
 } = require('@modelcontextprotocol/sdk/types.js');
 const { loadConfig, createBridge, INSTRUCTIONS, PROMPT_URI } = require('./bridge.cjs');
 
@@ -30,6 +30,7 @@ async function main() {
         return { messages: [{ role: 'user', content: { type: 'text', text: bridge.prompt() } }] };
     });
     server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [{ uri: PROMPT_URI, name: 'ProjectForge development instructions', mimeType: 'text/markdown' }] }));
+    server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
     server.setRequestHandler(ReadResourceRequestSchema, async request => {
         if (request.params.uri !== PROMPT_URI) throw new Error('Unknown resource');
         return { contents: [{ uri: PROMPT_URI, mimeType: 'text/markdown', text: bridge.prompt() }] };

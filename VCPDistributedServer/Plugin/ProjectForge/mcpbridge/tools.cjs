@@ -12,6 +12,7 @@ const enumeration = (...values) => ({ type: 'string', enum: values });
 const list = { anyOf: [nonempty, { type: 'array', minItems: 1, items: nonempty }] };
 const reference = { anyOf: [positive, nonempty] };
 const edge = { anyOf: [natural, nonempty] };
+const evalScalar = { anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }, { type: 'null' }] };
 const range = enumeration('full', 'body');
 const scope = enumeration('project', 'workspace');
 const project = { projectId: nonempty };
@@ -25,8 +26,6 @@ const syntax = { revertOnSyntaxError: boolean };
 const object = (properties, required = [], constraints = {}) => ({
     type: 'object', properties, required, additionalProperties: false, ...constraints,
 });
-const has = (...fields) => ({ anyOf: fields.map(field => ({ required: [field] })) });
-const exclusive = (...fields) => ({ oneOf: fields.map(field => ({ required: [field] })) });
 const block = {
     target: nonempty, start: positive, end: positive, lines: nonempty,
     symbol: nonempty, range, line: positive, pick: positive, expect: text,
@@ -38,8 +37,7 @@ const stepFields = {
     pick: { anyOf: [positive, nonempty, { type: 'array', minItems: 1, items: positive }] },
     symbol: nonempty, range,
 };
-const step = object({ ...stepFields, reason: nonempty, todo }, [],
-    has('op', 'target', 'start', 'symbol', 'lines', 'after', 'before'));
+const step = object({ ...stepFields, reason: nonempty, todo }, []);
 const relocation = {
     ...write, ...syntax, from: nonempty, to: nonempty, ...block,
     block: object(block), after: edge, before: edge,
@@ -48,8 +46,9 @@ const relocation = {
 const projectFilter = { workspace: nonempty, query: nonempty, limit: positive, includeDeleted: boolean };
 
 function tool(command, description, properties = {}, required = [], readOnly = false, constraints = {}) {
+    const name = `pf_${command.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}`;
     return {
-        name: `pf_${command.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}`,
+        name,
         command,
         description,
         inputSchema: object({ ...properties, ...signature, ...(!readOnly && command !== 'Bash' ? operation : {}) }, required, constraints),
@@ -70,7 +69,7 @@ const tools = [
     }, ['name']),
     tool('ListProjects', '列出工程，默认最新10个；workspace可为all。', projectFilter, [], true),
     tool('SearchProjects', '搜索指定工作区工程；workspace不能为all。', {
-        ...projectFilter, workspace: { ...nonempty, not: { pattern: '^[aA][lL][lL]$' } },
+        ...projectFilter,
     }, ['workspace', 'query'], true),
     tool('GetProject', '读取工程、待办与最近脉络。', {
         ...project, timeline: positive,
@@ -78,31 +77,23 @@ const tools = [
     tool('UpdateTodos', '更新待办；列表为序号；seq配title/note。', {
         ...project, add: list, done: sequences, doing: sequences, pending: sequences,
         blocked: sequences, remove: sequences, seq: positive, title: nonempty, note: text,
-    }, ['projectId'], false, {
-        anyOf: [
-            ...['add', 'done', 'doing', 'pending', 'blocked', 'remove'].map(field => ({ required: [field] })),
-            { required: ['seq'], ...has('title', 'note') },
-        ],
-        dependencies: { title: ['seq'], note: ['seq'] },
-    }),
+    }, ['projectId']),
     tool('SubmitReport', '提交验收结论及遗留问题。', {
         ...project, conclusion: nonempty, issues: text, status: enumeration('review', 'accepted', 'active'),
     }, ['projectId', 'conclusion']),
     tool('DeleteProjects', '软删工程记录，不改磁盘。', { projectIds: list }, ['projectIds']),
     tool('RestoreProjects', '恢复软删工程。', { projectIds: list }, ['projectIds']),
     tool('PurgeProjects', '永久清除已软删工程及快照，不改磁盘。', {
-        projectIds: list, confirm: { type: 'boolean', const: true },
+        projectIds: list, confirm: { type: 'boolean', enum: [true] },
     }, ['projectIds', 'confirm']),
-    tool('ReadCode', '读文件/多模态；path支持:M-N或#符号；find搜索；lines支持head:N/tail:N/M-N。', {
+    tool('ReadCode', '读文件/多模态；path支持:M-N或#符号；find搜索；lines支持head:N/tail:N/M-N；至少传 path/paths/glob 其一。', {
         ...project, path: nonempty, paths: list, glob: nonempty, lines: nonempty,
         find: nonempty, showLine: boolean, symbol: nonempty, range,
         context: natural, pick: positive, line: positive,
-    }, ['projectId'], true, {
-        ...has('path', 'paths', 'glob'), dependencies: { symbol: ['path'] },
-    }),
-    tool('Outline', '列文件符号大纲。', {
+    }, ['projectId'], true),
+    tool('Outline', '列文件符号大纲；至少传 path/paths 其一。', {
         ...project, path: nonempty, paths: list, depth: positive, kind: list,
-    }, ['projectId'], true, has('path', 'paths')),
+    }, ['projectId'], true),
     tool('FindSymbol', '按名称定位符号；工作区外结果只读。', {
         ...project, name: nonempty, kind: text, glob: nonempty, exact: boolean,
         limit: positive, scope,
@@ -125,22 +116,16 @@ const tools = [
         mode: enumeration('atomic', 'bestEffort'),
         expectedHash: { type: 'string', pattern: '^[a-fA-F0-9]{64}$' },
         drift: natural,
-    }, ['projectId', 'path', 'reason'], false, {
-        anyOf: [
-            { required: ['edits'] },
-            has('op', 'target', 'start', 'symbol', 'lines', 'after', 'before'),
-            { required: ['content'], properties: { path: { type: 'string', pattern: '#.+' } } },
-        ],
-    }),
+    }, ['projectId', 'path', 'reason']),
     tool('ResolveEdit', '选择歧义票据；pick如2、1,3、all或2:1;5:3。', {
         ticketId: nonempty, pick: reference,
     }, ['ticketId', 'pick']),
     tool('CreateFile', '创建文件；覆盖须overwrite=true，旧内容存快照。', {
         ...write, ...syntax, path: nonempty, content: text, overwrite: boolean,
     }, ['projectId', 'path', 'content', 'reason']),
-    tool('RemoveFile', '删除文件并保留快照，可回退。', {
+    tool('RemoveFile', '删除文件并保留快照，可回退；须传 path 或 paths。', {
         ...write, path: nonempty, paths: list,
-    }, ['projectId', 'reason'], false, has('path', 'paths')),
+    }, ['projectId', 'reason']),
     tool('MoveFile', '移动或重命名文件；目标须不存在。', {
         ...write, from: nonempty, to: nonempty,
     }, ['projectId', 'from', 'to', 'reason']),
@@ -148,31 +133,127 @@ const tools = [
         relocation, ['projectId', 'from', 'reason']),
     tool('CopyCode', '复制代码块；from支持:M-N/#符号；to默认同文件；after/before定位。',
         relocation, ['projectId', 'from', 'reason']),
-    tool('Rollback', '回退批次或节点；dryRun预演，force覆盖冲突并保留快照。', {
+    tool('Rollback', '回退批次或节点（batch 与 toNode 二选一）；dryRun预演，force覆盖冲突并保留快照。', {
         ...project, batch: reference, toNode: reference, path: nonempty,
         reason: nonempty, dryRun: boolean, force: boolean,
-    }, ['projectId'], false, exclusive('batch', 'toNode')),
+    }, ['projectId']),
     tool('SearchHistory', '搜索改动历史；byMaid按署名过滤。', {
         ...project, file: nonempty, keyword: nonempty, content: nonempty, byMaid: nonempty,
         todo: reference, op: enumeration('create', 'edit', 'delete', 'move', 'rollback', 'external'),
         batch: reference, since: nonempty, until: nonempty, limit: positive,
-    }, [], true, { dependencies: { todo: ['projectId'] } }),
-    tool('GetNodeDiff', '查看节点或批次diff。', {
+    }, [], true),
+    tool('GetNodeDiff', '查看节点或批次diff（node 与 batch 二选一）。', {
         ...project, node: reference, batch: reference, maxLines: positive,
-    }, ['projectId'], true, exclusive('node', 'batch')),
-    tool('EvalSymbol', '执行可信工程代码，非沙箱，可写盘联网；JS/Python函数或Rust已有测试。args与setup互斥，kwargs仅Python；testPick为Rust测试消歧。', {
+    }, ['projectId'], true),
+    tool('EvalSymbol', '执行可信工程代码，非沙箱，可写盘联网；JS/Python函数或Rust已有测试。须提供symbol或path#symbol；args（标量数组或JSON数组字符串）与setup互斥，kwargs为JSON对象字符串（仅Python）；testPick为Rust测试消歧。', {
         ...project, path: nonempty, symbol: nonempty, pick: positive, line: positive,
-        args: { type: 'array', items: {} },
-        kwargs: { type: 'object', additionalProperties: true },
+        args: { anyOf: [nonempty, { type: 'array', items: evalScalar }] },
+        kwargs: nonempty,
         setup: text, timeoutMs: { ...positive, maximum: 110000 },
         package: nonempty, features: list, target: nonempty, testPick: positive,
-    }, ['projectId', 'path'], false, {
-        allOf: [
-            { anyOf: [{ required: ['symbol'] }, { properties: { path: { type: 'string', pattern: '#.+' } } }] },
-            { not: { required: ['args', 'setup'] } },
-        ],
-    }),
+    }, ['projectId', 'path']),
 ];
+
+const fieldDependencies = {
+    pf_update_todos: { title: ['seq'], note: ['seq'] },
+    pf_read_code: { symbol: ['path'] },
+    pf_search_history: { todo: ['projectId'] },
+};
+
+const hasOwnArg = (args, key) => Object.prototype.hasOwnProperty.call(args, key) && args[key] !== undefined;
+
+const hasAnyArg = (args, fields) => fields.some(field => hasOwnArg(args, field));
+const stepLocatorFields = ['target', 'start', 'symbol', 'lines', 'after', 'before'];
+const topLevelStepKeys = Object.keys(stepFields);
+
+const customValidators = {
+    pf_search_projects(args) {
+        if (typeof args.workspace === 'string' && /^all$/i.test(args.workspace)) {
+            throw new Error('Invalid arguments for pf_search_projects: /workspace must NOT be "all"');
+        }
+    },
+    pf_update_todos(args) {
+        const hasAction = hasAnyArg(args, ['add', 'done', 'doing', 'pending', 'blocked', 'remove'])
+            || (hasOwnArg(args, 'seq') && hasAnyArg(args, ['title', 'note']));
+        if (!hasAction) {
+            throw new Error('Invalid arguments for pf_update_todos: must specify add/done/doing/pending/blocked/remove or seq with title/note');
+        }
+    },
+    pf_read_code(args) {
+        if (!hasAnyArg(args, ['path', 'paths', 'glob'])) {
+            throw new Error('Invalid arguments for pf_read_code: must specify path, paths, or glob');
+        }
+    },
+    pf_outline(args) {
+        if (!hasAnyArg(args, ['path', 'paths'])) {
+            throw new Error('Invalid arguments for pf_outline: must specify path or paths');
+        }
+    },
+    pf_edit_code(args) {
+        if (Array.isArray(args.edits)) {
+            const mixed = topLevelStepKeys.filter(key => hasOwnArg(args, key));
+            if (mixed.length) {
+                throw new Error(`Invalid arguments for pf_edit_code: cannot mix edits array with top-level step fields (${mixed.join(', ')})`);
+            }
+            args.edits.forEach((item, index) => {
+                if (!item || typeof item !== 'object' || !hasAnyArg(item, stepLocatorFields)) {
+                    throw new Error(`Invalid arguments for pf_edit_code: /edits/${index} must specify one of ${stepLocatorFields.join(', ')}`);
+                }
+            });
+            return;
+        }
+        const hasPathSymbol = typeof args.path === 'string' && /#.+/.test(args.path);
+        const hasTopStep = hasAnyArg(args, stepLocatorFields)
+            || (hasPathSymbol && (hasOwnArg(args, 'content') || args.op === 'delete'));
+        if (!hasTopStep) {
+            throw new Error('Invalid arguments for pf_edit_code: must specify edits or a valid single-step locator');
+        }
+    },
+    pf_remove_file(args) {
+        if (!hasAnyArg(args, ['path', 'paths'])) {
+            throw new Error('Invalid arguments for pf_remove_file: must specify path or paths');
+        }
+    },
+    pf_rollback(args) {
+        const count = ['batch', 'toNode'].filter(field => hasOwnArg(args, field)).length;
+        if (count !== 1) {
+            throw new Error('Invalid arguments for pf_rollback: must specify exactly one of batch or toNode');
+        }
+    },
+    pf_get_node_diff(args) {
+        const count = ['node', 'batch'].filter(field => hasOwnArg(args, field)).length;
+        if (count !== 1) {
+            throw new Error('Invalid arguments for pf_get_node_diff: must specify exactly one of node or batch');
+        }
+    },
+    pf_eval_symbol(args) {
+        const hasSymbol = hasOwnArg(args, 'symbol') || (typeof args.path === 'string' && /#.+/.test(args.path));
+        if (!hasSymbol) {
+            throw new Error('Invalid arguments for pf_eval_symbol: must specify symbol or path#symbol');
+        }
+        if (hasOwnArg(args, 'args') && hasOwnArg(args, 'setup')) {
+            throw new Error('Invalid arguments for pf_eval_symbol: args and setup are mutually exclusive');
+        }
+        if (typeof args.args === 'string') {
+            let parsed;
+            try { parsed = JSON.parse(args.args); } catch { parsed = null; }
+            if (!Array.isArray(parsed)) {
+                throw new Error('Invalid arguments for pf_eval_symbol: /args JSON string must encode an array');
+            }
+        }
+        if (hasOwnArg(args, 'kwargs')) {
+            let parsed;
+            try { parsed = JSON.parse(args.kwargs); } catch { parsed = null; }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('Invalid arguments for pf_eval_symbol: /kwargs must be a JSON object string');
+            }
+        }
+    },
+};
+
+for (const entry of tools) {
+    if (customValidators[entry.name]) entry.validate = customValidators[entry.name];
+}
 
 function validateArguments(tool, args) {
     const definition = typeof tool === 'string'
@@ -190,6 +271,20 @@ function validateArguments(tool, args) {
             return `${location}: ${error.message} (${JSON.stringify(error.params)})`;
         }).join('; ');
         throw new Error(`Invalid arguments for ${definition.name || definition.command}: ${details}`);
+    }
+    const deps = fieldDependencies[definition.name];
+    if (deps && args && typeof args === 'object') {
+        for (const [field, requiredFields] of Object.entries(deps)) {
+            if (hasOwnArg(args, field)) {
+                const missing = requiredFields.filter(req => !hasOwnArg(args, req));
+                if (missing.length) {
+                    throw new Error(`Invalid arguments for ${definition.name || definition.command}: /${field} requires ${missing.join(', ')}`);
+                }
+            }
+        }
+    }
+    if (args && typeof args === 'object') {
+        definition.validate?.(args);
     }
     return args;
 }
