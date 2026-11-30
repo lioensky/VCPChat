@@ -442,88 +442,139 @@
         const T = eng.T;
         const scene = new T.Scene();
         const camera = new T.PerspectiveCamera(30, 16 / 9, 0.1, 100);
-        // 面板位置：二十面体细分后的顶点（近似均匀），每个顶点一块六棱柱
+        // 规则的球面镶嵌（Goldberg 多面体）：细分二十面体的每个顶点一块，块的角是周围三角形的中心，
+        // 所以 12 块五边形 + 其余六边形严丝合缝铺满球面；每块往里收一圈留出均匀的缝，再挤出厚度、顶上倒角
         const ico = new T.IcosahedronGeometry(1, 4);
-        const pos = ico.getAttribute('position');
-        const seen = new Map();
-        for (let i = 0; i < pos.count; i += 1) {
-            const v = new T.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize();
-            const k = `${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)}`;
-            if (!seen.has(k)) seen.set(k, v);
+        const ip = ico.getAttribute('position');
+        const vkey = v => `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
+        const verts = [], vidx = new Map(), faces = [];
+        for (let i = 0; i < ip.count; i += 3) {
+            const tri = [];
+            for (let k = 0; k < 3; k += 1) {
+                const v = new T.Vector3(ip.getX(i + k), ip.getY(i + k), ip.getZ(i + k)).normalize();
+                const key = vkey(v);
+                if (!vidx.has(key)) { vidx.set(key, verts.length); verts.push(v); }
+                tri.push(vidx.get(key));
+            }
+            faces.push(tri);
         }
         ico.dispose();
-        const centres = [...seen.values()];
-        const N = centres.length;
-        const HEX = 0.6 * Math.sqrt(4 * Math.PI / N);
-        const panelGeo = new T.CylinderGeometry(HEX, HEX, 0.035, 6, 1).toNonIndexed();
-        panelGeo.rotateX(Math.PI / 2);
-        panelGeo.computeVertexNormals();
-        const seeds = new Float32Array(N * 2);
+        const fc = faces.map(([p0, p1, p2]) => new T.Vector3().add(verts[p0]).add(verts[p1]).add(verts[p2]).normalize());
+        const around = verts.map(() => []);
+        faces.forEach((f3, fi) => f3.forEach(v => around[v].push(fi)));
+        const N = verts.length;
+        const tilt = new T.Vector3(0.35, 1, 0.15).normalize();
+        const R0 = 0.985, R1 = 1.045, BEVEL = 0.014, GAP = 0.075;
+        const P3 = [], N3 = [], C3 = [], S2 = [], A2 = [];
         const R = E.rng(17);
-        centres.forEach((c, i) => { seeds[i * 2] = R(); seeds[i * 2 + 1] = R() < 0.14 ? 1 : 0; });
-        panelGeo.setAttribute('aSeed', new T.InstancedBufferAttribute(seeds, 2));
+        const tmpA = new T.Vector3(), tmpB = new T.Vector3();
+        verts.forEach((c, vi) => {
+            // 周围三角形中心按绕法线的角度排好，就是这一块的角
+            const ax = Math.abs(c.x) < 0.9 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0);
+            const u = new T.Vector3().crossVectors(c, ax).normalize(), w = new T.Vector3().crossVectors(c, u);
+            const ring = around[vi].map(fi => fc[fi]).sort((p, q) => Math.atan2(p.dot(w), p.dot(u)) - Math.atan2(q.dot(w), q.dot(u)));
+            // 角落在过块中心、垂直于法线的平面上（顶面是一整块平面，不会出现三角棱）
+            const corner = (k, shrink, r) => { const d = new T.Vector3().copy(c).lerp(ring[k], 1 - shrink).normalize(); return d.multiplyScalar(r / d.dot(c)); };
+            const seed = R();
+            // 红：一条斜着绕球的宽带 + 零星几块
+            const band = Math.abs(c.dot(tilt));
+            const red = band < 0.1 || (band > 0.5 && seed < 0.03) ? 1 : 0;
+            const push = (v, n, part, rr) => { P3.push(v.x, v.y, v.z); C3.push(c.x, c.y, c.z); S2.push(seed, red); A2.push(part, rr); };
+            const tri = (a1, b1, c1, part, ra, rb, rc) => { push(a1, null, part, ra); push(b1, null, part, rb); push(c1, null, part, rc); };
+            const n = ring.length;
+            const top = c.clone().multiplyScalar(R1);
+            for (let k = 0; k < n; k += 1) {
+                const k2 = (k + 1) % n;
+                const t0 = corner(k, GAP + BEVEL * 2.2, R1), t1 = corner(k2, GAP + BEVEL * 2.2, R1);
+                const m0 = corner(k, GAP, R1 - BEVEL), m1 = corner(k2, GAP, R1 - BEVEL);
+                const b0 = corner(k, GAP, R0), b1 = corner(k2, GAP, R0);
+                tri(top, t0, t1, 1, 0, 1, 1);            // 顶面
+                tri(t0, m0, m1, 0.5, 1, 1, 1); tri(t0, m1, t1, 0.5, 1, 1, 1);   // 倒角
+                tri(m0, b0, b1, 0, 1, 1, 1); tri(m0, b1, m1, 0, 1, 1, 1);       // 侧面
+            }
+        });
+        const panelGeo = new T.BufferGeometry();
+        panelGeo.setAttribute('position', new T.Float32BufferAttribute(P3, 3));
+        panelGeo.setAttribute('aCentre', new T.Float32BufferAttribute(C3, 3));
+        panelGeo.setAttribute('aSeed', new T.Float32BufferAttribute(S2, 2));
+        panelGeo.setAttribute('aPart', new T.Float32BufferAttribute(A2, 2));
+        panelGeo.computeVertexNormals();
         const panelMat = new T.ShaderMaterial({
-            uniforms: { uRed: { value: new T.Vector3(...E.linear(RED)) }, uLight: { value: 1 }, uPulse: { value: 0 }, uHex: { value: HEX } },
+            uniforms: { uRed: { value: new T.Vector3(...E.linear(RED)) }, uPulse: { value: 0 }, uBuild: { value: 1 } },
             vertexShader: `
-attribute vec2 aSeed;
-varying vec3 vN; varying vec3 vV; varying vec2 vSeed; varying vec3 vLocal;
+attribute vec3 aCentre; attribute vec2 aSeed; attribute vec2 aPart;
+uniform float uBuild;
+varying vec3 vN; varying vec3 vV; varying vec2 vSeed; varying vec2 vPart; varying vec3 vC;
 void main() {
-    vSeed = aSeed;
-    vLocal = position;
-    mat4 m = modelMatrix * instanceMatrix;
-    vec4 wp = m * vec4(position, 1.0);
-    vN = normalize(mat3(m) * normal);
+    vSeed = aSeed; vPart = aPart; vC = aCentre;
+    // 飞来合拢：每块按种子错开，沿法线从外面落位，落位前缩小
+    float k = clamp(uBuild * 1.35 - aSeed.x * 0.35, 0.0, 1.0);
+    float e = 1.0 - pow(1.0 - k, 3.0);
+    vec3 p = mix(aCentre * 1.02, position, max(e, 0.001)) + aCentre * (1.0 - e) * (2.5 + aSeed.x * 3.0);
+    vec4 wp = modelMatrix * vec4(p, 1.0);
+    vN = normalize(mat3(modelMatrix) * normal);
     vV = normalize(cameraPosition - wp.xyz);
     gl_Position = projectionMatrix * viewMatrix * wp;
 }`,
             fragmentShader: `
-uniform vec3 uRed; uniform float uLight; uniform float uPulse; uniform float uHex;
-varying vec3 vN; varying vec3 vV; varying vec2 vSeed; varying vec3 vLocal;
+uniform vec3 uRed; uniform float uPulse;
+varying vec3 vN; varying vec3 vV; varying vec2 vSeed; varying vec2 vPart; varying vec3 vC;
 void main() {
     vec3 n = normalize(vN);
-    vec3 L = normalize(vec3(-0.5, 0.7, 0.6));
-    float d = max(dot(n, L), 0.0);
-    float rim = pow(1.0 - max(dot(n, vV), 0.0), 3.0);
-    // 面板上一圈刻线 + 金属噪点
-    float r = length(vLocal.xy) / uHex;
-    float groove = smoothstep(0.62, 0.66, r) * (1.0 - smoothstep(0.7, 0.74, r));
-    vec3 metal = mix(vec3(0.025), vec3(0.3, 0.29, 0.285), 0.2 + 0.8 * d) * (0.7 + 0.45 * vSeed.x);
-    vec3 col = mix(metal, uRed * (0.35 + 0.9 * d) + uRed * uPulse * 0.6, vSeed.y);
-    col *= 1.0 - groove * 0.55;
-    col += vec3(1.0, 0.95, 0.9) * pow(max(dot(reflect(-L, n), vV), 0.0), 30.0) * 0.8 * uLight;
-    col += rim * mix(vec3(0.2), uRed, 0.5) * 0.6;
+    vec3 L = normalize(vec3(-0.55, 0.75, 0.55));
+    vec3 L2 = normalize(vec3(0.8, -0.2, 0.4));
+    float d = max(dot(n, L), 0.0), d2 = max(dot(n, L2), 0.0);
+    vec3 h = normalize(L + vV);
+    float topF = step(0.75, vPart.x), bevF = step(0.25, vPart.x) * (1.0 - topF);
+    // 顶面：一圈细刻线 + 车削纹
+    float r = vPart.y;
+    float groove = topF * smoothstep(0.55, 0.58, r) * (1.0 - smoothstep(0.62, 0.65, r));
+    float lathe = topF * (sin(r * 48.0) * 0.5 + 0.5) * 0.018;
+    bool red = vSeed.y > 0.5;
+    vec3 base = red ? uRed * 0.85 : vec3(0.16, 0.158, 0.155) * (0.88 + 0.24 * vSeed.x);
+    float amb = mix(0.32, 1.0, topF + bevF * 0.85);   // 侧面在缝里，暗
+    vec3 col = base * (0.22 + 0.9 * d + 0.25 * d2) * amb;
+    col *= 1.0 - groove * 0.6;
+    col += lathe * (0.5 + d);
+    float spec = pow(max(dot(n, h), 0.0), red ? 60.0 : 36.0) * (red ? 0.9 : 0.55);
+    col += vec3(1.0, 0.97, 0.93) * min(spec * amb * (1.0 + bevF * 0.7), 0.6);
+    float fres = pow(1.0 - max(dot(n, vV), 0.0), 4.0);
+    col += fres * vec3(0.5, 0.48, 0.46) * 0.35 * amb;
+    if (red) col += uRed * uPulse * 0.5 * topF;
     gl_FragColor = vec4(col, 1.0);
 }`
         });
-        const panels = new T.InstancedMesh(panelGeo, panelMat, N);
+        const panels = new T.Mesh(panelGeo, panelMat);
         scene.add(panels);
-        // 内核：暗球 + 红色发光缝
-        const coreGeo = new T.SphereGeometry(0.9, 48, 24);
+        // 缝底：比块的底面略小的暗球，缝里看下去是均匀的深色
+        const coreGeo = new T.SphereGeometry(R0 - 0.004, 96, 48);
         const coreMat = new T.ShaderMaterial({
             uniforms: { uRed: { value: new T.Vector3(...E.linear(RED)) }, uGlow: { value: 1 } },
             vertexShader: 'varying vec3 vN; varying vec3 vV; void main() { vec4 wp = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - wp.xyz); gl_Position = projectionMatrix * viewMatrix * wp; }',
-            fragmentShader: 'uniform vec3 uRed; uniform float uGlow; varying vec3 vN; varying vec3 vV; void main() { float f = max(dot(normalize(vN), vV), 0.0); gl_FragColor = vec4(uRed * pow(1.0 - f, 3.0) * 0.5 * uGlow + uRed * pow(f, 6.0) * 0.35 * uGlow + vec3(0.012), 1.0); }'
+            fragmentShader: 'uniform vec3 uRed; uniform float uGlow; varying vec3 vN; varying vec3 vV; void main() { float f = max(dot(normalize(vN), vV), 0.0); gl_FragColor = vec4(vec3(0.008) + uRed * 0.12 * uGlow * f, 1.0); }'
         });
         scene.add(new T.Mesh(coreGeo, coreMat));
-        // 外环：细圆环 + 辐条
+        // 轨道：两道干净的细环（一道实线、一道虚线），环上几颗小珠子跑
         const ringGroup = new T.Group();
-        const ringMat = new T.MeshBasicMaterial({ color: new T.Color(0.06, 0.055, 0.06) });
-        const torusGeo = new T.TorusGeometry(1.75, 0.018, 8, 160);
+        const ringMat = new T.MeshBasicMaterial({ color: new T.Color(0.035, 0.032, 0.035) });
+        const torusGeo = new T.TorusGeometry(1.72, 0.0085, 10, 360);
         ringGroup.add(new T.Mesh(torusGeo, ringMat));
-        const torusGeo2 = new T.TorusGeometry(1.62, 0.008, 6, 160);
-        ringGroup.add(new T.Mesh(torusGeo2, ringMat));
-        const spokeGeo = new T.BoxGeometry(0.012, 0.6, 0.012);
-        for (let i = 0; i < 24; i += 1) {
-            const m = new T.Mesh(spokeGeo, ringMat);
-            const a = i / 24 * Math.PI * 2;
-            m.position.set(Math.cos(a) * 1.35, Math.sin(a) * 1.35, 0);
-            m.rotation.z = a - Math.PI / 2;
-            ringGroup.add(m);
-        }
+        const dashGeo = new T.TorusGeometry(1.86, 0.005, 8, 6, Math.PI * 2 / 96 * 0.55);
+        for (let i = 0; i < 96; i += 1) { const m = new T.Mesh(dashGeo, ringMat); m.rotation.z = i / 96 * Math.PI * 2; ringGroup.add(m); }
+        const beadGeo = new T.SphereGeometry(0.035, 20, 12);
+        const beadMat = new T.MeshBasicMaterial({ color: new T.Color(...E.linear(RED)) });
+        const beads = [0, 1, 2].map(() => { const m = new T.Mesh(beadGeo, beadMat); ringGroup.add(m); return m; });
         scene.add(ringGroup);
-        [panelGeo, panelMat, coreGeo, coreMat, ringMat, torusGeo, torusGeo2, spokeGeo].forEach(eng.track);
-        const dummy = new T.Object3D();
-        const up = new T.Vector3(0, 0, 1);
+        const ring2 = new T.Group();
+        const torusGeo2 = new T.TorusGeometry(1.42, 0.005, 8, 300);
+        ring2.add(new T.Mesh(torusGeo2, ringMat));
+        scene.add(ring2);
+        [panelGeo, panelMat, coreGeo, coreMat, ringMat, torusGeo, torusGeo2, dashGeo, beadGeo, beadMat].forEach(eng.track);
+        // 球单独画进一张 4 倍多重采样的图（边缘干净），再叠回画面
+        const rt = new T.WebGLRenderTarget(2, 2, { type: T.HalfFloatType, samples: 4, depthBuffer: true });
+        eng.track(rt);
+        const blit = new eng.Pass('uniform sampler2D tSrc; void main() { gl_FragColor = texture2D(tSrc, vUv); }', { tSrc: { value: null } }, 'normal');
+        const clear0 = new T.Color(0, 0, 0);
 
         return {
             render(f, out) {
@@ -545,31 +596,27 @@ void main() {
                 a.restore();
                 if (!dark) { a.fillStyle = RED; a.fillRect(0, H * 0.74, W, H * 0.02); }
                 eng.comp(la.upload(), out);
-                // 面板飞来合拢：每块按种子错开，从外面沿法线落位
+                // 面板飞来合拢（顶点着色器里按种子错开）
                 const build = f.entry.kind === 'interlude' ? prog(f.p, 0, 0.85) : prog(lt, 0, 1.6);
-                centres.forEach((c, i) => {
-                    const k = clamp((build * 1.35 - seeds[i * 2] * 0.35) / 1.0);
-                    const e = ease.outCubic(k);
-                    const r = 1.0 + (1 - e) * (2.5 + seeds[i * 2] * 3);
-                    dummy.position.copy(c).multiplyScalar(r);
-                    dummy.quaternion.setFromUnitVectors(up, c);
-                    dummy.scale.setScalar(k <= 0 ? 0.0001 : 0.92 + 0.08 * e);
-                    dummy.updateMatrix();
-                    panels.setMatrixAt(i, dummy.matrix);
-                });
-                panels.instanceMatrix.needsUpdate = true;
+                panelMat.uniforms.uBuild.value = build;
                 panelMat.uniforms.uPulse.value = impact;
                 coreMat.uniforms.uGlow.value = 0.6 + impact * 0.8;
                 const spin = t * 0.18;
                 panels.rotation.set(0.3, spin, 0);
                 ringGroup.rotation.set(1.15 + Math.sin(t * 0.2) * 0.05, 0.25, t * 0.1);
+                ring2.rotation.set(0.35, -0.6, -t * 0.06);
+                beads.forEach((m, i) => { const a = t * (0.5 + i * 0.13) + i * 2.1; m.position.set(Math.cos(a) * 1.72, Math.sin(a) * 1.72, 0); });
                 camera.aspect = W / H;
                 camera.setViewOffset(W, H, -W * 0.16, 0, W, H);
                 camera.updateProjectionMatrix();
                 const dist = 7.4 - prog(lt, 0, 6, ease.inOutSine) * 0.8;
                 camera.position.set(Math.sin(f.entry.index) * 1.5, 0.6, dist);
                 camera.lookAt(0, 0, 0);
-                eng.render3d(scene, camera, out);
+                if (rt.width !== eng.size.w || rt.height !== eng.size.h) rt.setSize(eng.size.w, eng.size.h);
+                const r3 = eng.renderer;
+                r3.setRenderTarget(rt); r3.setClearColor(clear0, 0); r3.clear(true, true, false);
+                r3.render(scene, camera);
+                blit.set({ tSrc: rt.texture }).render(out);
                 camera.clearViewOffset();
                 // 前面：歌词条 + 版式
                 const b = lb.clear();
