@@ -10,7 +10,7 @@ const load = name => readFileSync(path.join(__dirname, '..', 'Notemodules', name
 const html = load('notes.html');
 const source = load('notes.js');
 
-async function fixture(t, preference) {
+async function fixture(t, preference, viewMode) {
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://notes.test/', pretendToBeVisual: true });
   t.after(() => dom.window.close());
   const { window } = dom;
@@ -29,6 +29,13 @@ async function fixture(t, preference) {
   };
   const preferenceKey = 'notesAutoSaveEnabled';
   if (preference !== undefined) localStorage.setItem(preferenceKey, preference);
+  if (viewMode) {
+    localStorage.setItem('notesViewMode', viewMode);
+    localStorage.setItem('notesPreviewCollapsed', 'true');
+  }
+  const style = document.createElement('style');
+  style.textContent = load('notes.css');
+  document.head.append(style);
   const notes = ['a', 'b'].map(id => ({ id, type: 'note', path: `/notes/${id}.md`, title: id, content: id, revision: id, timestamp: 1 }));
   const writes = [];
   let localNotesChanged;
@@ -54,7 +61,10 @@ async function fixture(t, preference) {
   };
   window.eval(source);
   await initialized;
-  const select = id => document.querySelector(`#noteList [data-id="${id}"]`).click();
+  const select = id => {
+    if (document.getElementById('galleryView').hidden) document.getElementById('backToGalleryBtn').click();
+    document.querySelector(`.note-card[data-id="${id}"]`).click();
+  };
   const edit = value => {
     const input = document.getElementById('noteContent');
     input.value = value;
@@ -79,7 +89,7 @@ async function fixture(t, preference) {
 test('turning autosave off cancels queued writes and leaves manual save available', { timeout: 3000 }, async t => {
   const f = await fixture(t);
   assert.equal(f.toggle.getAttribute('aria-pressed'), 'true');
-  assert.equal(f.toggle.nextElementSibling.id, 'saveNoteBtn');
+  assert.equal(f.toggle.parentElement, f.document.getElementById('saveNoteBtn').parentElement);
   f.select('a');
   f.edit('queued draft');
   assert.equal(f.timers.size, 1);
@@ -157,4 +167,29 @@ test('a write conflict before watcher notification still keeps the draft and sho
   assert.equal(f.document.getElementById('noteContent').value, 'stale draft');
   assert.equal(f.document.getElementById('noteDiskConflict').hidden, false);
   assert.match(f.document.getElementById('noteDiskVersion').textContent, /new disk version/);
+});
+
+
+test('preview opens directly from zen with the unsaved draft visible', { timeout: 3000 }, async t => {
+  const f = await fixture(t, 'false', 'editor');
+  f.select('a');
+  f.edit('latest unsaved draft');
+  const { document } = f;
+  const display = selector => document.defaultView.getComputedStyle(document.querySelector(selector)).display;
+  assert.equal(display('.preview-container'), 'none');
+  document.querySelector('[data-view-mode="preview"]').click();
+  assert.equal(display('.editor-container'), 'none');
+  assert.equal(display('.preview-container'), 'flex');
+  await new Promise(resolve => setTimeout(resolve, 330));
+  assert.equal(document.getElementById('previewContent').textContent, 'latest unsaved draft');
+  assert.equal(f.localStorage.getItem('notesViewMode'), 'preview');
+  assert.deepEqual(f.writes, []);
+});
+
+test('restoring preview ignores a legacy collapsed flag', { timeout: 3000 }, async t => {
+  const f = await fixture(t, 'false', 'preview');
+  f.select('a');
+  const { document } = f;
+  assert.equal(document.body.dataset.noteViewMode, 'preview');
+  assert.equal(document.defaultView.getComputedStyle(document.querySelector('.preview-container')).display, 'flex');
 });
