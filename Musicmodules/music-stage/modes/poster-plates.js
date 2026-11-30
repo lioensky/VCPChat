@@ -504,9 +504,10 @@
             vertexShader: `
 attribute vec3 aCentre; attribute vec2 aSeed; attribute vec2 aPart;
 uniform float uBuild;
-varying vec3 vN; varying vec3 vV; varying vec2 vSeed; varying vec2 vPart; varying vec3 vC;
+varying vec3 vN; varying vec3 vV; varying vec2 vSeed; varying vec2 vPart; varying vec3 vP; varying float vH; varying vec3 vC;
 void main() {
-    vSeed = aSeed; vPart = aPart; vC = aCentre;
+    vSeed = aSeed; vPart = aPart; vP = position; vC = aCentre;
+    vH = clamp((length(position) - ${R0.toFixed(3)}) / ${(R1 - R0).toFixed(3)}, 0.0, 1.0);
     // 飞来合拢：每块按种子错开，沿法线从外面落位，落位前缩小
     float k = clamp(uBuild * 1.35 - aSeed.x * 0.35, 0.0, 1.0);
     float e = 1.0 - pow(1.0 - k, 3.0);
@@ -518,29 +519,67 @@ void main() {
 }`,
             fragmentShader: `
 uniform vec3 uRed; uniform float uPulse;
-varying vec3 vN; varying vec3 vV; varying vec2 vSeed; varying vec2 vPart; varying vec3 vC;
+varying vec3 vN; varying vec3 vV; varying vec2 vSeed; varying vec2 vPart; varying vec3 vP; varying float vH; varying vec3 vC;
+float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float noise(vec3 x) {
+    vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+               mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+// 摄影棚环境：左上一大块柔光箱、右边一条灯带、下面是米色纸的暖反光、四周暗
+vec3 env(vec3 r, float rough) {
+    vec3 c = mix(vec3(0.035, 0.033, 0.032), vec3(0.20, 0.19, 0.18), smoothstep(-0.1, 1.0, r.y));
+    c = mix(c, vec3(0.40, 0.34, 0.26), smoothstep(-0.05, -0.75, r.y) * 0.8);
+    float w = rough * 0.45;
+    c += vec3(1.0, 0.97, 0.92) * smoothstep(0.80 - w, 0.93 - w * 0.3, dot(r, normalize(vec3(-0.55, 0.72, 0.45)))) * (1.8 - rough);
+    c += vec3(0.85, 0.88, 0.95) * smoothstep(0.82 - w, 0.92, r.x) * smoothstep(0.55 + w, 0.25, abs(r.y - 0.1)) * 0.6;
+    return c;
+}
 void main() {
+    vec3 v = normalize(vV);
     vec3 n = normalize(vN);
-    vec3 L = normalize(vec3(-0.55, 0.75, 0.55));
-    vec3 L2 = normalize(vec3(0.8, -0.2, 0.4));
-    float d = max(dot(n, L), 0.0), d2 = max(dot(n, L2), 0.0);
-    vec3 h = normalize(L + vV);
-    float topF = step(0.75, vPart.x), bevF = step(0.25, vPart.x) * (1.0 - topF);
-    // 顶面：一圈细刻线 + 车削纹
-    float r = vPart.y;
-    float groove = topF * smoothstep(0.55, 0.58, r) * (1.0 - smoothstep(0.62, 0.65, r));
-    float lathe = topF * (sin(r * 48.0) * 0.5 + 0.5) * 0.018;
+    float top = step(0.75, vPart.x), bev = step(0.25, vPart.x) * (1.0 - top), side = 1.0 - top - bev;
     bool red = vSeed.y > 0.5;
-    vec3 base = red ? uRed * 0.85 : vec3(0.16, 0.158, 0.155) * (0.88 + 0.24 * vSeed.x);
-    float amb = mix(0.32, 1.0, topF + bevF * 0.85);   // 侧面在缝里，暗
-    vec3 col = base * (0.22 + 0.9 * d + 0.25 * d2) * amb;
-    col *= 1.0 - groove * 0.6;
-    col += lathe * (0.5 + d);
-    float spec = pow(max(dot(n, h), 0.0), red ? 60.0 : 36.0) * (red ? 0.9 : 0.55);
-    col += vec3(1.0, 0.97, 0.93) * min(spec * amb * (1.0 + bevF * 0.7), 0.6);
-    float fres = pow(1.0 - max(dot(n, vV), 0.0), 4.0);
-    col += fres * vec3(0.5, 0.48, 0.46) * 0.35 * amb;
-    if (red) col += uRed * uPulse * 0.5 * topF;
+    float r = vPart.y;
+    // 表面：细颗粒（烤漆/陶瓷的粉面），顶面法线带一点起伏
+    float g = noise(vP * 95.0) * 0.6 + noise(vP * 300.0) * 0.4;
+    vec3 jit = vec3(noise(vP * 160.0), noise(vP * 160.0 + 7.1), noise(vP * 160.0 + 3.3)) - 0.5;
+    n = normalize(n + jit * (red ? 0.025 : 0.05) * top);
+    // 配色：暖灰分三档（浅、中、深），红统一饱满
+    // 深浅成片：球面上一层大尺度的起伏决定这一片偏浅还是偏深，再加一点每块的随机，看起来是有意排的
+    float s = (noise(vC * 2.6 + 4.0) - 0.5) * 2.2 + 0.5 + (vSeed.x - 0.5) * 0.5;
+    vec3 grey = s < 0.3 ? vec3(0.36, 0.345, 0.325) : (s < 0.56 ? vec3(0.155, 0.15, 0.143) : vec3(0.072, 0.07, 0.069));
+    vec3 base = red ? uRed : grey;
+    base *= 0.95 + 0.1 * g;
+    // 材质：釉面陶瓷——灰块半光、红块更亮的釉
+    float rough = red ? 0.22 : 0.3;
+    rough = clamp(rough + (g - 0.5) * 0.12, 0.05, 1.0);
+    // 刻线
+    float groove = top * smoothstep(0.555, 0.58, r) * (1.0 - smoothstep(0.615, 0.64, r));
+    // 环境光遮蔽：缝里越深越暗，刻线里暗，顶面靠边缘略暗一点
+    float ao = mix(1.0, mix(0.08, 0.55, vH * vH), side);
+    ao *= 1.0 - groove * 0.6;
+    ao *= 1.0 - top * smoothstep(0.75, 1.0, r) * 0.12;
+    // 漫反射：主光 + 天光/纸面反光
+    vec3 L = normalize(vec3(-0.55, 0.75, 0.55));
+    float d = max(dot(n, L), 0.0);
+    vec3 amb = mix(vec3(0.30, 0.26, 0.21), vec3(0.32, 0.32, 0.33), n.y * 0.5 + 0.5);
+    vec3 diff = base * (amb * 0.9 + vec3(1.0, 0.97, 0.92) * d * 1.05);
+    if (red) diff += uRed * 0.1;   // 红在背光面也保持饱满
+    // 镜面：菲涅尔 × 环境反射 + 主光高光
+    float ndv = max(dot(n, v), 0.0);
+    vec3 F0 = vec3(red ? 0.05 : 0.04);
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0) * (1.0 - rough * 0.7);
+    vec3 R = reflect(-v, n);
+    vec3 spec = env(R, rough) * F;
+    vec3 h = normalize(L + v);
+    float pw = 2.0 / max(rough * rough, 0.002);
+    spec += vec3(1.0, 0.97, 0.92) * F * pow(max(dot(n, h), 0.0), pw) * (pw + 2.0) / 8.0 * d * 0.6;
+    // 倒角：受光那一侧的细亮边
+    spec += vec3(1.0, 0.98, 0.95) * bev * pow(max(dot(n, L), 0.0), 3.0) * (red ? 0.35 : 0.25);
+    vec3 col = (diff + spec) * ao;
+    if (red) col += uRed * uPulse * 0.45 * top;
+    col = col / (1.0 + col * 0.12);
     gl_FragColor = vec4(col, 1.0);
 }`
         });
@@ -595,9 +634,36 @@ void main() {
                 a.fillText(keyText, W * 0.03 - lt * 18 - Math.max(0, tw - W) * 0.25, H * 0.7);
                 a.restore();
                 if (!dark) { a.fillStyle = RED; a.fillRect(0, H * 0.74, W, H * 0.02); }
+                // 面板飞来合拢（顶点着色器里按种子错开）
+                const build0 = f.entry.kind === 'interlude' ? prog(f.p, 0, 0.85) : prog(lt, 0, 1.6);
+                camera.aspect = W / H;
+                camera.setViewOffset(W, H, -W * 0.16, 0, W, H);
+                camera.updateProjectionMatrix();
+                const dist = 7.4 - prog(lt, 0, 6, ease.inOutSine) * 0.8;
+                camera.position.set(Math.sin(f.entry.index) * 1.5, 0.6, dist);
+                camera.lookAt(0, 0, 0);
+                // 球投在纸上的软影子（光从左上来，影子落在右下），让球和海报是一张画面里的东西
+                {
+                    camera.updateMatrixWorld();
+                    const c0 = tmpA.set(0, 0, 0).project(camera);
+                    const cx = (c0.x + 1) / 2 * W, cy = (1 - c0.y) / 2 * H;
+                    const rad = 1.05 / (camera.position.length() * Math.tan(camera.fov * Math.PI / 360)) * H / 2;
+                    const k = Math.min(1, Math.max(0, build0 * 1.4 - 0.3));
+                    a.save();
+                    a.translate(cx + rad * 0.16, cy + rad * 0.2);
+                    a.scale(1.06, 1);
+                    const gr = a.createRadialGradient(0, 0, rad * 0.4, 0, 0, rad * 1.25);
+                    const ink = dark ? 'rgba(0,0,0,' : 'rgba(20,18,20,';
+                    gr.addColorStop(0, `${ink}${(dark ? 0.55 : 0.26) * k})`);
+                    gr.addColorStop(0.6, `${ink}${(dark ? 0.3 : 0.12) * k})`);
+                    gr.addColorStop(1, `${ink}0)`);
+                    a.fillStyle = gr;
+                    a.beginPath(); a.arc(0, 0, rad * 1.25, 0, Math.PI * 2); a.fill();
+                    a.restore();
+                }
                 eng.comp(la.upload(), out);
                 // 面板飞来合拢（顶点着色器里按种子错开）
-                const build = f.entry.kind === 'interlude' ? prog(f.p, 0, 0.85) : prog(lt, 0, 1.6);
+                const build = build0;
                 panelMat.uniforms.uBuild.value = build;
                 panelMat.uniforms.uPulse.value = impact;
                 coreMat.uniforms.uGlow.value = 0.6 + impact * 0.8;
@@ -606,12 +672,6 @@ void main() {
                 ringGroup.rotation.set(1.15 + Math.sin(t * 0.2) * 0.05, 0.25, t * 0.1);
                 ring2.rotation.set(0.35, -0.6, -t * 0.06);
                 beads.forEach((m, i) => { const a = t * (0.5 + i * 0.13) + i * 2.1; m.position.set(Math.cos(a) * 1.72, Math.sin(a) * 1.72, 0); });
-                camera.aspect = W / H;
-                camera.setViewOffset(W, H, -W * 0.16, 0, W, H);
-                camera.updateProjectionMatrix();
-                const dist = 7.4 - prog(lt, 0, 6, ease.inOutSine) * 0.8;
-                camera.position.set(Math.sin(f.entry.index) * 1.5, 0.6, dist);
-                camera.lookAt(0, 0, 0);
                 if (rt.width !== eng.size.w || rt.height !== eng.size.h) rt.setSize(eng.size.w, eng.size.h);
                 const r3 = eng.renderer;
                 r3.setRenderTarget(rt); r3.setClearColor(clear0, 0); r3.clear(true, true, false);
