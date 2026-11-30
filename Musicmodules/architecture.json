@@ -295,7 +295,8 @@
         "tests/kowloon-signs-placement.test.js",
         "tests/music-stage-lyric-modes.test.js",
         "tests/music-groupchat-cast.test.js",
-        "tests/music-stage-inkdraft-pixi.test.js"
+        "tests/music-stage-inkdraft-pixi.test.js",
+        "tests/music-stage-mv.test.js"
       ],
       "tools": [
         "tests/music-stage-bench/harness.js",
@@ -678,7 +679,8 @@
       "Musicmodules/music-stage/modes/orbit.css",
       "Musicmodules/music-stage/modes/signal.css",
       "Musicmodules/music-stage/modes/groupchat.css",
-      "Musicmodules/music-stage/modes/impression.css"
+      "Musicmodules/music-stage/modes/impression.css",
+      "Musicmodules/music-stage/modes/mv.css"
     ],
     "archive": [
       "Musicmodules/music-archive/archive.css",

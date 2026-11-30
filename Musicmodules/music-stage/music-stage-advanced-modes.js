@@ -16,7 +16,9 @@
         orbit: global.MusicStageOrbitManager,
         signal: global.MusicStageSignalManager,
         groupchat: global.MusicStageGroupchatManager,
-        impression: global.MusicStageImpressionManager
+        impression: global.MusicStageImpressionManager,
+        mv: global.MusicStageMvManager,
+        poster: global.MusicStagePosterManager
     };
 
     // traits 是舞台宿主按模式切换的外观特性，宿主和开场只读这里，不再各写一份名单：
@@ -38,7 +40,26 @@
         { id: 'orbit', label: '回环', manager: managers.orbit, traits: { opaque: true } },
         { id: 'signal', label: '信号', manager: managers.signal, traits: { opaque: true } },
         { id: 'groupchat', label: '群唱', manager: managers.groupchat, traits: { opaque: true } },
-        { id: 'impression', label: '印象', manager: managers.impression, traits: { opaque: true } }
+        { id: 'impression', label: '印象', manager: managers.impression, traits: { opaque: true } },
+        {
+            id: 'mv', label: '映画', manager: managers.mv, traits: { opaque: true, night: true },
+            controls: [
+                { key: 'nova', label: 'Nova 出镜', type: 'toggle' },
+                { key: 'bloom', label: '泛光', type: 'range', min: 0, max: 2, step: 0.05, unit: 'x' },
+                { key: 'grain', label: '胶片颗粒', type: 'range', min: 0, max: 2, step: 0.05, unit: 'x' },
+                { key: 'showTranslation', label: '翻译／罗马音', type: 'toggle' },
+                { key: 'audioReactivity', label: '音频响应', type: 'range', min: 0, max: 2, step: 0.05, unit: 'x' }
+            ]
+        },
+        {
+            id: 'poster', label: '海报', manager: managers.poster, traits: { opaque: true },
+            controls: [
+                { key: 'nova', label: 'Nova 出镜', type: 'toggle' },
+                { key: 'grain', label: '胶片颗粒', type: 'range', min: 0, max: 2, step: 0.05, unit: 'x' },
+                { key: 'showTranslation', label: '翻译／罗马音', type: 'toggle' },
+                { key: 'audioReactivity', label: '音频响应', type: 'range', min: 0, max: 2, step: 0.05, unit: 'x' }
+            ]
+        }
     ];
 
     global.MusicStageAdvancedModes = Object.freeze({
@@ -48,6 +69,8 @@
                 id: entry.id,
                 label: entry.label,
                 traits: Object.freeze({ scene3d: false, opaque: false, night: false, ...entry.traits }),
+                // 舞台专属设置（宿主设置抽屉按这个画）；老舞台的写在 music-stage-host.js 里
+                controls: Object.freeze((entry.controls || []).map(c => Object.freeze({ ...c }))),
                 create(container, services) {
                     return entry.manager.create(container, services);
                 }

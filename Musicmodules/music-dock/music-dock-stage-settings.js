@@ -16,6 +16,8 @@
         signal: ['panel', 'showSpectrum', 'pulseRate', 'showTranslation'],
         groupchat: ['echoes', 'voiceNotes', 'fontScale', 'showTranslation'],
         impression: ['timeOfDay', 'flecks', 'frame', 'showTranslation'],
+        mv: ['nova', 'bloom', 'grain', 'showTranslation'],
+        poster: ['nova', 'grain', 'showTranslation', 'audioReactivity'],
         clockwork: ['secondHand', 'fontScale', 'waitingOpacity', 'showTranslation'],
         hanabi: ['density', 'trails', 'reflection', 'showTranslation'],
         lumiere: ['smoke', 'dust', 'fontScale', 'showTranslation'],

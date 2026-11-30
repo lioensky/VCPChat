@@ -757,7 +757,8 @@
                     row.hidden = !values.includes(current[key]);
                 });
             };
-            (tuningDefinitions[state.modeId] || []).forEach((definition) => {
+            // 新舞台的专属设置写在 music-stage-advanced-modes.js 那一行的 controls 里
+            (tuningDefinitions[state.modeId] || global.MusicStageAdvancedModes?.entries.find(e => e.id === state.modeId)?.controls || []).forEach((definition) => {
                 const value = config.modes[state.modeId]?.[definition.key];
                 const row = createElement('label', definition.type !== 'range' ? 'music-stage-tuning-row is-value-hidden' : 'music-stage-tuning-row');
                 const header = createElement('span', 'music-stage-tuning-label');
