@@ -438,8 +438,8 @@ void main() {
                 uCA: p.ca, uVignette: p.vignette, uGrain: p.grain, uFlash: p.flash, uFade: p.fade, uFrame: frameIdx(t || 0) % 997,
                 uLift: p.lift, uFlashColor: p.flashColor,
                 uGlitch: p.glitch, uBars: p.bars, uInvert: p.invert, uSoft: p.soft, uZoom: p.zoom, uLeak: [p.leak, p.leakX], uSeed: frameIdx(t || 0) % 61,
-                // 震动：逻辑像素，方向按帧号取，暂停时不抖
-                uShake: p.shake > 0.01 ? [(hash(frameIdx(t || 0)) - 0.5) * 2 * p.shake / size.W, (hash(frameIdx(t || 0) + 0.5) - 0.5) * 2 * p.shake / size.H] : [0, 0]
+                // 震动（方向按帧号取）+ 鼠标视差
+                uShake: [(p.shake > 0.01 ? (hash(frameIdx(t || 0)) - 0.5) * 2 * p.shake / size.W : 0) + (p.pan?.[0] || 0), (p.shake > 0.01 ? (hash(frameIdx(t || 0) + 0.5) - 0.5) * 2 * p.shake / size.H : 0) + (p.pan?.[1] || 0)]
             }).render(null);
         };
 

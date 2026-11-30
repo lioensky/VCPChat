@@ -179,9 +179,16 @@
         let board = null;
         try {
             const app = services?.app;
-            board = global.MusicStageMvBoard?.create(mode.root, { seek: t => (app?.seekTo ? app.seekTo(t) : app?.api?.seekMusic?.(t)) }) || null;
+            board = global.MusicStageMvBoard?.create(mode.root, { seek: t => (app?.seekTo ? app.seekTo(t) : app?.api?.seekMusic?.(t)), still: () => mode.saveStill?.() }) || null;
             if (board) mode.scope.add(() => board.destroy());
         } catch (error) { console.error('[mv] board', error); }
+        // 鼠标视差：画面跟着鼠标轻轻偏一点（像隔着镜头看），偏多少就放大多少，边缘不露
+        const pan = { tx: 0, ty: 0, x: 0, y: 0, last: 0 };
+        mode.scope.listen(global, 'pointermove', (e) => {
+            const w = global.innerWidth || 1, h = global.innerHeight || 1;
+            pan.tx = (e.clientX / w - 0.5) * -0.008; pan.ty = (e.clientY / h - 0.5) * 0.006;
+            if (!latestFrame?.isPlaying) redraw();
+        });
         let paused = false;
         let latestFrame = null;
         let lastDraw = -Infinity;
@@ -402,6 +409,11 @@
                 cutFx(out, entry, tl.entries[entry.index + 1], f.lt, frame.playbackTime);
                 // 副歌里重拍轻轻一顶
                 if (entry.kind === 'chorus') out.zoom = Math.max(out.zoom || 0, (f.audio?.impact || 0) * 0.014);
+                const now = performance.now(), k = Math.min(1, (now - pan.last) / 1000 * 3);
+                pan.last = now;
+                pan.x += (pan.tx - pan.x) * k; pan.y += (pan.ty - pan.y) * k;
+                out.pan = [pan.x, pan.y];
+                out.zoom = Math.max(out.zoom || 0, Math.max(Math.abs(pan.x), Math.abs(pan.y)) * 2.2);
             } else out.shake = 0;
             out.bloom = (out.bloom ?? 0.55) * s.bloom;
             out.halation = (out.halation ?? 0.12) * s.bloom;
@@ -433,6 +445,24 @@
             draw(frame, s);
         };
 
+        // 存一张剧照：立刻画一帧，趁画布还没清掉读出来，存成 PNG
+        mode.saveStill = () => {
+            if (!eng || !latestFrame) return false;
+            draw(latestFrame, settings());
+            let url = '';
+            try { url = canvas.toDataURL('image/png'); } catch (error) { console.error('[mv] still', error); return false; }
+            const t = latestFrame.playbackTime || 0;
+            const name = `${String(latestFrame.track?.title || 'VCP').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 40)}-${Math.floor(t / 60)}m${String(Math.floor(t % 60)).padStart(2, '0')}s.png`;
+            // data: 地址转成 blob 再下载（文件名才会生效）
+            const bin = atob(url.slice(url.indexOf(',') + 1)), bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+            const href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+            const link = document.createElement('a');
+            link.href = href; link.download = name;
+            document.body.append(link); link.click(); link.remove();
+            setTimeout(() => URL.revokeObjectURL(href), 4000);
+            return true;
+        };
         const redraw = () => { still.invalidate(); lastDraw = -Infinity; if (latestFrame) mode.updateFrame(latestFrame); };
         const baseUpdateConfig = mode.updateConfig;
         mode.updateConfig = (config) => {
@@ -452,6 +482,7 @@
         mode.getDebugSnapshot = () => ({
             initialized: Boolean(eng), ready: !eng || stats.draws > 0, draws: stats.draws, plate: stats.plate,
             entries: stats.entries, errors: stats.errors, buffer: eng ? `${eng.size.w}x${eng.size.h}` : '',
+            pan: [+pan.x.toFixed(4), +pan.y.toFixed(4), +pan.tx.toFixed(4)],
             timeline: timeline ? timeline.entries.map(e => [e.plate, +e.start.toFixed(2), +e.end.toFixed(2), e.kind, e.cut]) : []
         });
 

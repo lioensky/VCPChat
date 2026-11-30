@@ -21,7 +21,7 @@
     const MOTIF = Object.freeze({ snow: '雪', star: '星', sea: '海', sky: '天空', city: '城', rain: '雨', light: '光', flower: '花', letter: '信', time: '时间', heart: '心', road: '路', night: '夜', wind: '风', music: '歌' });
     const mmss = (s) => { s = Math.max(0, s); return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
 
-    const create = (root, { seek } = {}) => {
+    const create = (root, { seek, still } = {}) => {
         const doc = root.ownerDocument || document;
         const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
         const toggle = el('button', 'mv-board-toggle', '分镜表');
@@ -32,9 +32,12 @@
         const head = el('div', 'mv-board-head');
         const title = el('span', 'mv-board-title', '分镜表');
         const meta = el('span', 'mv-board-meta', '');
+        const shot = el('button', 'mv-board-still', '存剧照');
+        shot.type = 'button';
+        shot.title = '把现在这一帧存成一张图片';
         const close = el('button', 'mv-board-close', '收起');
         close.type = 'button';
-        head.append(title, meta, close);
+        head.append(title, meta, shot, close);
         const strip = el('div', 'mv-board-strip');
         panel.append(head, strip);
         root.append(toggle, panel);
@@ -45,6 +48,7 @@
         const onClose = (e) => { e.stopPropagation(); setOpen(false); };
         toggle.addEventListener('click', onToggle);
         close.addEventListener('click', onClose);
+        shot.addEventListener('click', (e) => { e.stopPropagation(); if (still?.()) { shot.textContent = '已存'; setTimeout(() => { shot.textContent = '存剧照'; }, 1400); } });
         // 面板里的点击不往下传（舞台点空白会有别的行为）
         const stop = e => e.stopPropagation();
         panel.addEventListener('pointerdown', stop);

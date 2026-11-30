@@ -66,8 +66,19 @@
 .mv-board-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; font-size: 12px; }
 .mv-board-title { font-weight: 700; letter-spacing: 0.1em; }
 .mv-board-meta { color: rgba(239, 232, 220, 0.5); font-variant-numeric: tabular-nums; }
-.mv-board-close {
+.mv-board-still {
     margin-left: auto;
+    height: 22px;
+    padding: 0 10px;
+    border: 1px solid rgba(239, 232, 220, 0.2);
+    border-radius: 11px;
+    background: rgba(239, 232, 220, 0.08);
+    color: rgba(239, 232, 220, 0.85);
+    font-size: 12px;
+    cursor: pointer;
+}
+.mv-board-still:hover { background: rgba(239, 232, 220, 0.18); }
+.mv-board-close {
     border: 0;
     background: none;
     color: rgba(239, 232, 220, 0.6);
