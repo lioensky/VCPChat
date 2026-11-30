@@ -170,4 +170,26 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
     }), ['inputOptimizationModel'], {
         saveMap: { inputOptimizationModel: { trim: true } },
     }),
+    custom('musicLyricsTranslateModelContainer', doc => buildModelPickerRow(doc, {
+        rowId: 'musicLyricsTranslateModelContainer',
+        inputId: 'musicLyricsTranslateModel',
+        buttonId: 'openMusicLyricsTranslateModelSelectBtn',
+        refreshButtonId: 'refreshMusicLyricsTranslateModelsBtn',
+        labelText: '外语歌词翻译模型',
+        placeholder: '未选择（默认回退翻译模块）',
+        hintText: 'VMusic 遇到无译文外语歌曲时调用；留空则自动继承「翻译模块 · 均衡模型」，仍为空时回退「话题总结模型」。',
+    }), ['musicLyricsTranslateModel'], {
+        saveMap: { musicLyricsTranslateModel: { trim: true } },
+    }),
+    custom('desktopWidgetModelContainer', doc => buildModelPickerRow(doc, {
+        rowId: 'desktopWidgetModelContainer',
+        inputId: 'desktopWidgetModel',
+        buttonId: 'openDesktopWidgetModelSelectBtn',
+        refreshButtonId: 'refreshDesktopWidgetModelsBtn',
+        labelText: 'V桌面挂件默认模型',
+        placeholder: '未选择（与 V桌面同步）',
+        hintText: '供 V桌面 AI 小组件调用 vcpAPI.post 未显式传入 model 时使用；与 V桌面内部设置实时双向同源。',
+    }), ['desktopWidgetModel'], {
+        saveMap: { desktopWidgetModel: { trim: true } },
+    }),
 ]);

@@ -48,7 +48,7 @@ export const serverConnectionSection = section('server-connection', '服务器�
     card('networkNotes', {
         cardKey: 'network-notes',
         title: '网络笔记',
-        description: '网络笔记的存储路径列表，可添加多个位置。',
+        description: '供内置「便签 / 笔记」应用挂载外部局域网共享或本地 Markdown / TXT 笔记文件夹（可添加多个路径）。',
         fields: [
             custom('networkNotesPathsContainer', buildNetworkNotesContainer),
             button('addNetworkPathBtn', {

@@ -13,11 +13,25 @@ const themeHandlers = require('./themeHandlers');
  * @param {object} paths.settingsManager - The AppSettingsManager instance.
  */
 function initialize(paths) {
-    const { SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager, agentConfigManager, mainWindow } = paths;
+    const { SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager, agentConfigManager, mainWindow, getMainWindow } = paths;
+    const resolveMainWindow = () => (typeof getMainWindow === 'function' ? getMainWindow() : mainWindow);
+    let mainRendererSavingDepth = 0;
     settingsManager?.startExternalWatcher?.();
     settingsManager?.on?.('settings-external-updated', payload => {
-        if (!mainWindow?.isDestroyed?.() && !mainWindow?.webContents?.isDestroyed?.()) {
-            mainWindow.webContents.send('settings-external-updated', payload);
+        const win = resolveMainWindow();
+        if (!win?.isDestroyed?.() && !win?.webContents?.isDestroyed?.()) {
+            win.webContents.send('settings-external-updated', payload);
+        }
+    });
+    // 旁路 IPC（如主题切换、音乐注入胶囊、V桌面联动、插件管理器等）在主进程内修改持久设置时，
+    // externalWatcher 会因 internalRevisions 自抑而不发通知；此处向主窗口补推权威版本与快照，
+    // 防止主窗口持陈旧 revision 在下次保存设置时误报 SETTINGS_CONFLICT。
+    settingsManager?.on?.('settings-updated', updatedSettings => {
+        if (mainRendererSavingDepth > 0) return;
+        const win = resolveMainWindow();
+        if (!win?.isDestroyed?.() && !win?.webContents?.isDestroyed?.()) {
+            const revision = settingsManager.getRevision?.(updatedSettings);
+            win.webContents.send('settings-external-updated', { settings: updatedSettings, revision });
         }
     });
     const APP_DATA_DIR = path.dirname(SETTINGS_FILE);
@@ -162,7 +176,15 @@ function initialize(paths) {
                 settingsToSave.flowlockContinueDelay = 5; // 如果无效，则设置为默认值
             }
 
-            const result = await settingsManager.updateSettings(ops ? { __vcpSettingsOps: ops } : settingsToSave, { expectedRevision, operationId });
+            const win = resolveMainWindow();
+            const isFromMainRenderer = Boolean(win && !win.isDestroyed() && event?.sender === win.webContents);
+            if (isFromMainRenderer) mainRendererSavingDepth += 1;
+            let result;
+            try {
+                result = await settingsManager.updateSettings(ops ? { __vcpSettingsOps: ops } : settingsToSave, { expectedRevision, operationId });
+            } finally {
+                if (isFromMainRenderer) mainRendererSavingDepth = Math.max(0, mainRendererSavingDepth - 1);
+            }
             return result;
         } catch (error) {
             console.error('保存设置失败:', error);

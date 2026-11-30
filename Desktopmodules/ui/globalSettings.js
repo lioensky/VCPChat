@@ -114,12 +114,23 @@
     /**
      * 打开全局设置模态窗
      */
-    function openSettingsModal() {
+    async function openSettingsModal() {
         if (!overlayEl) return;
 
-        // 填充当前设置到UI
+        // 填充当前设置到UI，并从主进程同步最新的双向挂件默认模型
         populateUI();
         overlayEl.classList.add('visible');
+        const widgetModelInput = document.getElementById('desktop-setting-widget-model');
+        if (widgetModelInput && typeof desktopApi?.desktopGetCredentials === 'function') {
+            try {
+                const creds = await desktopApi.desktopGetCredentials();
+                if (creds?.success && typeof creds.desktopWidgetModel === 'string') {
+                    widgetModelInput.value = creds.desktopWidgetModel;
+                }
+            } catch (err) {
+                console.warn('[GlobalSettings] Sync desktopWidgetModel failed:', err.message);
+            }
+        }
     }
 
     /**
@@ -249,6 +260,15 @@
             if (!isNaN(val) && val >= 24 && val <= 72) {
                 s.desktopIcon.iconSize = val;
             }
+        }
+
+        // 双向同步 AI 挂件默认模型到主设置并热刷新 vcpAPI 缓存
+        const widgetModelInput = document.getElementById('desktop-setting-widget-model');
+        if (widgetModelInput && typeof desktopApi?.desktopSaveWidgetDefaultModel === 'function') {
+            const nextModel = widgetModelInput.value.trim();
+            Promise.resolve(desktopApi.desktopSaveWidgetDefaultModel(nextModel))
+                .then(() => window.VCPDesktop?.vcpApi?.init?.())
+                .catch(err => console.warn('[GlobalSettings] Save desktopWidgetModel failed:', err?.message || err));
         }
 
         // 读取壁纸 UI 值

@@ -384,3 +384,35 @@ test('settings manager canonicalizes Windows 8.3 short paths before starting fs.
         await fs.rm(longDir, { recursive: true, force: true });
     }
 });
+
+test('remembering lastAttachmentDirectory writes to session.json without mutating durable CAS revision', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-settings-session-attach-'));
+    const filename = path.join(dir, 'settings.json');
+    const manager = new SettingsManager(filename);
+    try {
+        const initial = await manager.readSettings();
+        const baseRevision = manager.getRevision(initial);
+        assert.equal('ChatDataServiceShadowMode' in initial, false);
+        assert.equal('DeepMemoUseCentralSearch' in initial, false);
+        assert.equal('DeepMemoLegacyFallback' in initial, false);
+        assert.equal(initial.gpuPreference, 'auto');
+
+        await manager.updateSettings(prev => ({
+            ...prev,
+            lastAttachmentDirectory: 'D:\\MockAttachments\\Images',
+        }));
+
+        const afterAttach = await manager.readSettings({ fresh: true });
+        assert.equal(afterAttach.lastAttachmentDirectory, 'D:\\MockAttachments\\Images');
+        assert.equal(manager.getRevision(afterAttach), baseRevision, 'session-scoped attachment directory must not invalidate durable CAS revision');
+
+        // A concurrent global settings save holding baseRevision must succeed without SETTINGS_CONFLICT!
+        const gpuCommit = await manager.updateSettings({
+            __vcpSettingsOps: [{ op: 'set', path: ['gpuPreference'], value: 'high-performance' }],
+        }, { expectedRevision: baseRevision, operationId: 'gpu-save-after-attach' });
+        assert.equal(gpuCommit.success, true);
+        assert.equal(gpuCommit.settings.gpuPreference, 'high-performance');
+    } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+});
