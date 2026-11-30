@@ -34,6 +34,25 @@ function buildStreamAnimationCustomRow(doc) {
 }
 
 export const renderSettingsSection = section('render-settings', '消息渲染', [
+    card('gpuRenderingSettingsCard', {
+        cardKey: 'gpu-rendering',
+        title: 'GPU 渲染',
+        fields: [
+            switchField('preferHighPerformanceGpu', {
+                label: '优先使用高性能 GPU',
+                hint: '影响 VChat 全部应用，开启后需重启应用。',
+                hintInsideWrapper: true,
+                stateText: { checked: '偏好已开启', unchecked: '偏好已关闭' },
+                save: {
+                    valuePath: 'gpuPreference',
+                    checkedValue: 'high-performance',
+                    // 不用未勾选的二态控件覆盖已有的手动节能偏好。
+                    elseValue: ({ currentSettings }) => currentSettings?.gpuPreference === 'low-power'
+                        ? 'low-power' : 'auto',
+                },
+            }),
+        ],
+    }),
     card('smoothStreamingSettingsCard', {
         cardKey: 'smooth-streaming',
         title: '高级流式渲染',

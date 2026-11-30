@@ -364,8 +364,21 @@ function buildSchemaFieldNode(doc, field, canonicalContext = null) {
                 const wrapper = doc.createElement('div');
                 wrapper.append(buildLabel(doc, field, field.labelStyle));
                 const hint = buildHint(doc, field, field.hintStyle ?? 4);
+                const toggle = buildSwitchControl(doc, field);
+                if (hint && field.stateText) {
+                    const input = toggle.querySelector('input');
+                    const state = doc.createElement('span');
+                    state.setAttribute('data-vcp-switch-state', '');
+                    const syncState = () => {
+                        state.textContent = `${input.checked ? field.stateText.checked : field.stateText.unchecked} · `;
+                    };
+                    input.addEventListener('change', syncState);
+                    input.addEventListener('vcp-uiux-sync', syncState);
+                    syncState();
+                    hint.prepend(state);
+                }
                 if (hint) wrapper.append(hint);
-                row.append(wrapper, buildSwitchControl(doc, field));
+                row.append(wrapper, toggle);
                 return row;
             }
             row.append(buildLabel(doc, field, field.labelStyle), buildSwitchControl(doc, field));

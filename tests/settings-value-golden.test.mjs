@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { schemaSurfaceSections } from '../modules/settings/schema-surface.js';
 import { renderSchemaSection } from '../modules/settings/render/field-renderer.js';
-import { collectSettings, clampBubbleWidthPercent } from '../modules/settings/value-semantics.js';
+import { applySettings, collectSettings, clampBubbleWidthPercent } from '../modules/settings/value-semantics.js';
 
 // —— 黄金参照：旧保存链载荷构造（逐行转写，勿"顺手修正"任何怪癖） —//
 function legacyCollect({ doc, currentSettings, settingsManager, getAppearance, normalizeChatPresentationMode }) {
@@ -255,7 +255,7 @@ function fillFormRandomly(form, rng) {
     const inputs = form.querySelectorAll('input, textarea, select');
     for (const control of inputs) {
         // The new field is covered separately; preserve the historical seed sequence.
-        if (control.id === 'contextCompactionFallbackModel' || control.id === 'mermaidRepairModel') continue;
+        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'preferHighPerformanceGpu'].includes(control.id)) continue;
         const type = control.type;
         if (type === 'file' || type === 'button' || type === 'submit' || control.disabled) continue;
         if (type === 'checkbox') {
@@ -320,6 +320,7 @@ function historicalPayload(payload) {
     delete profile.toolExpansion;
     delete profile.toolBubbleMotion;
     const historical = {...payload, appearanceProfile: profile};
+    delete historical.gpuPreference;
     for (const key of ['mermaidRepairModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
@@ -521,4 +522,31 @@ test('图表修复模型设置默认留空并按 trim 语义独立保存', () =>
     form.querySelector('#mermaidRepairModel').value = '  gpt-4o-mini  ';
     const payload = collectSettings(schemaSurfaceSections(), { form, ...makeScope(baseCurrentSettings()) });
     assert.equal(payload.mermaidRepairModel, 'gpt-4o-mini');
+});
+
+test('高性能 GPU 开关回填、状态文字与保存值一致，保留手动节能偏好', () => {
+    const sections = schemaSurfaceSections().filter(section => section.key === 'render-settings');
+    const control = form.querySelector('#preferHighPerformanceGpu');
+    const row = control.closest('.vcp-uiux-general-item');
+    const status = row.querySelector('[data-vcp-switch-state]');
+    const saved = currentSettings => collectSettings(sections, { form, currentSettings }).gpuPreference;
+    assert.equal(control.checked, false);
+    assert.match(status.textContent, /偏好已关闭/);
+    assert.equal(saved({}), 'auto');
+
+    applySettings(sections, form, { gpuPreference: 'high-performance' });
+    assert.equal(control.checked, true);
+    assert.match(status.textContent, /偏好已开启/);
+    assert.equal(saved({}), 'high-performance');
+
+    control.click();
+    assert.equal(saved({ gpuPreference: 'high-performance' }), 'auto');
+    assert.match(status.textContent, /偏好已关闭/);
+
+    for (const gpuPreference of ['low-power', 'auto', 'invalid', undefined]) {
+        applySettings(sections, form, { gpuPreference: 'high-performance' });
+        applySettings(sections, form, { gpuPreference });
+        assert.equal(control.checked, false);
+        assert.equal(saved({ gpuPreference }), gpuPreference === 'low-power' ? 'low-power' : 'auto');
+    }
 });

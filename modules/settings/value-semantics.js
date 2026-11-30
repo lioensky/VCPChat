@@ -20,7 +20,7 @@
 //   slice            — 字符串截断（旧 .slice(0,n)）；
 //   allowed          — 白名单数组，不在名单内取 fallback；
 //   checkedValue / elseValue — 开关/单选的取值映射
-//                      （checked ? checkedValue : elseValue ?? false）；
+//                      （未选中时 elseValue 可为 (scope) => value，缺省为 false）；
 //   present          — 旧 `?.checked !== false` 语义（控件缺失视为 true）；
 //   transform        — (value, scope) => value 收尾变换（如 completeVcpUrl）；
 //   collect: false   — 仅回填不收集（复合键由分区 collect 钩子统一收集，
@@ -88,7 +88,9 @@ export function collectKey(scope, id, save = {}) {
     }
     if (save.present) return value !== false;
     if (save.checkedValue !== undefined) {
-        return value === true ? save.checkedValue : (save.elseValue ?? false);
+        if (value === true) return save.checkedValue;
+        const unchecked = typeof save.elseValue === 'function' ? save.elseValue(scope) : save.elseValue;
+        return unchecked ?? false;
     }
     if (typeof value === 'string' && save.trim) value = value.trim();
     if (save.parse) {
@@ -179,7 +181,8 @@ export function applySettings(sections, form, settings) {
     let writes = 0;
     const write = (control, id, save) => {
         const value = resolvePath(settings, save?.valuePath || id);
-        if (value === undefined || value === null) return;
+        const mappedCheckbox = control.type === 'checkbox' && save?.checkedValue !== undefined;
+        if (!mappedCheckbox && (value === undefined || value === null)) return;
         if (control.type === 'radio') {
             const expected = save?.checkedValue !== undefined ? save.checkedValue : control.value;
             const next = save?.checkedValue !== undefined ? value === save.checkedValue : String(value) === expected;
@@ -191,7 +194,7 @@ export function applySettings(sections, form, settings) {
             return;
         }
         if (control.type === 'checkbox') {
-            const next = Boolean(value);
+            const next = mappedCheckbox ? value === save.checkedValue : Boolean(value);
             if (control.checked !== next) {
                 control.checked = next;
                 dispatchSync(control);
