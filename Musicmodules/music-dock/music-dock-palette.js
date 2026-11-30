@@ -200,6 +200,7 @@
                     ? [{ id: 'intro', group: '外观', icon: 'clapperboard', title: '播放完整开场', words: 'intro opening replay 开场 过场 动画 kaichang', run: () => global.MusicIntro.replay() }]
                     : []),
                 ...(openHelp ? [{ id: 'shortcuts', group: '帮助', icon: 'command', title: '快捷键', hint: '?', words: 'keys shortcuts help 快捷键 按键 帮助 kuaijiejian', run: () => openHelp() }] : []),
+                ...(global.MusicPrismSkin?.commands?.() || []),
                 { id: 'theme', group: '外观', icon: light ? 'moon' : 'sun', title: light ? '切到深色' : '切到浅色', words: 'theme dark light 深色 浅色 主题 zhuti', run: () => { app.applyTheme?.(light ? 'dark' : 'light'); app.stageHost?.updateTheme?.(); } }
             ];
         };
@@ -208,7 +209,7 @@
         let cachedCmdList = null;
         const getCommands = () => {
             const sig = `${app.isPlaying === true ? 1 : 0}|${app.isStageActive === true ? 1 : 0}|${app.currentPlayMode ?? ''}`
-                + `|${document.body.classList.contains('light-theme') ? 1 : 0}|${Math.round(readVolume() * 100)}`
+                + `|${document.body.classList.contains('light-theme') ? 1 : 0}|${global.MusicPrismSkin?.isPrism ? 1 : 0}|${Math.round(readVolume() * 100)}`
                 + `|${app.currentTrackIndex ?? -1}|${app.autoplay?.enabled === true ? 1 : 0}`
                 + `|${app.lyricsAi?.enabled === true ? 1 : 0}|${app.deviceSound?.enabled === true ? 1 : 0}`
                 + `|${app.deviceSound?.device || ''}|${app.desktopLyrics?.on === true ? 1 : 0}`;

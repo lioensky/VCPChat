@@ -339,6 +339,9 @@
             return classes.contains('light-theme');
         };
         const currentGlow = (light = dockLight()) => {
+            if (!stageActive() && document.body.classList.contains('music-skin-prism')) {
+                return light ? ['#ce546e', '#f4e6e9', '#faf8f3'] : ['#c81d3d', '#341923', '#161922'];
+            }
             const mode = stageActive() ? app.stageHost?.modeId : null;
             const custom = stageActive() && document.getElementById('music-stage')?.classList.contains('stage-theme-custom');
             return (!custom && SCENE_GLOW[light ? 'light' : 'dark'][mode]) || glowFromAccent(themeAccent(), light);
@@ -1431,6 +1434,13 @@
                 renderBody();
                 return;
             }
+            const skinSeg = target.closest('.md-seg[data-act="skin"]');
+            if (skinSeg && target.matches('button[data-i]')) {
+                const picked = global.MusicPrismSkin?.SKINS?.[Number(target.dataset.i)];
+                if (picked) global.MusicPrismSkin.setSkin(picked.value);
+                renderBody();
+                return;
+            }
             if (target.matches('.md-lyrl p')) {
                 const time = Number(target.dataset.time);
                 if (Number.isFinite(time)) { app.seekTo?.(Math.max(0, time)); kickProgress(); }
@@ -2192,6 +2202,8 @@
                 return;
             }
             if (mod) return;
+            // 抽屉拖柄（role=separator）自己用方向键改宽，不能被这里当成快退或切歌
+            if ((key === 'ArrowLeft' || key === 'ArrowRight') && t?.closest?.('[role="separator"]')) return;
             if (event.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
                 take();
                 if (event.repeat) return;
@@ -2301,8 +2313,9 @@
                 syncFluid();
             }));
         }
-        // 主题列表是异步读进来的，读完或换了主题，舞台宿主会发这个事件：重取一次播放条的颜色
+        // 主题列表是异步读进来的，读完或换了主题/皮肤，重取一次播放条的颜色
         listen(global, 'music-theme-change', () => { if (!state.destroyed) syncFluid(); });
+        listen(global, 'music-skin-change', () => { if (!state.destroyed) syncFluid(); });
         // 启动首帧再读取真实胶囊位置，避免 DOMContentLoaded 里强制同步排版。
         bootRaf = requestAnimationFrame(() => { bootRaf = 0; if (!state.destroyed) { cachedRange = null; layoutFluid(); } });
         // 预热抽屉：窗口空下来以后，在藏着的抽屉里把当前页签画一遍。第一次打开时样式规则和排版都已经算过一回，

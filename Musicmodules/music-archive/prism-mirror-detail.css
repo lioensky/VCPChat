@@ -1,0 +1,1146 @@
+/* 晶簇水镜：各分页的收尾细节（词终水线等），紧跟 prism-mirror-home.css 加载 */
+
+/* 词终：最后一句之后一道水线，水流向下一首；点它直接接上 */
+#music-prism-mirror .pm-lyr-coda {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+    margin: 44px 0 10vh 12px;
+    padding-left: 56px;
+}
+
+#music-prism-mirror .pm-lyr-coda-rule {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: min(420px, 80%);
+    font: 500 11px/1 var(--pr-font-cjk-serif);
+    letter-spacing: 0.5em;
+    color: var(--pr-muted);
+}
+
+#music-prism-mirror .pm-lyr-coda-rule i {
+    flex: 1 1 auto;
+    height: 1px;
+    /* 细线一层、流光两枚（一枚流出右端时另一枚正好从左端接上），每层都从头到尾不超过四个色标：
+       五个色标以上（或首尾不落在 0 和 100%）的渐变是另一段着色器，第一次上屏要显卡现场编译，会卡住半秒 */
+    --pm-coda-c: linear-gradient(90deg in srgb, transparent, color-mix(in srgb, var(--pr-ice-cyan, #8cbbe6) 80%, transparent), transparent);
+    background:
+        var(--pm-coda-c) 300% 0 / 80% 100% no-repeat,
+        var(--pm-coda-c) -1200% 0 / 80% 100% no-repeat,
+        linear-gradient(90deg in srgb, transparent, color-mix(in srgb, var(--pr-line) 80%, transparent) 30%, color-mix(in srgb, var(--pr-line) 80%, transparent) 70%, transparent) 0 0 / 200% 100%;
+    animation: pm-coda-flow 6s linear 2;
+}
+
+#music-prism-mirror .pm-lyr-coda-rule i:last-child { animation-direction: reverse; }
+
+@keyframes pm-coda-flow {
+    from { background-position: -200% 0, -1200% 0, 100% 0; }
+    to { background-position: 800% 0, -200% 0, -100% 0; }
+}
+
+#music-prism-mirror .pm-lyr-coda-next {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto;
+    justify-items: start;
+    gap: 4px;
+    max-width: min(520px, 90%);
+    padding: 12px 22px 14px 18px;
+    border: 1px solid transparent;
+    border-left: 2px solid var(--pr-ice-cyan, #8cbbe6);
+    border-radius: 0 10px 10px 0;
+    background: linear-gradient(90deg in srgb, color-mix(in srgb, var(--pr-ice-cyan, #8cbbe6) 10%, transparent) 0%, transparent 85%, transparent 100%);
+    color: var(--pr-ink);
+    text-align: left;
+    cursor: pointer;
+    transition: transform 260ms var(--pr-ease-expo, ease), border-color 200ms ease, background 200ms ease;
+}
+
+#music-prism-mirror .pm-lyr-coda-next small {
+    font: 10.5px/1 var(--mt-font-mono);
+    letter-spacing: 0.16em;
+    color: var(--pr-ice-cyan, #8cbbe6);
+}
+
+body.music-skin-prism.light-theme #music-prism-mirror .pm-lyr-coda-next small { color: var(--pr-ice-deep, #4a78a6); }
+
+#music-prism-mirror .pm-lyr-coda-next b {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: 600 21px/1.4 var(--pr-font-cjk-serif);
+    letter-spacing: 0.04em;
+}
+
+#music-prism-mirror .pm-lyr-coda-next em {
+    font-style: normal;
+    font-size: 12.5px;
+    color: var(--pr-muted);
+}
+
+#music-prism-mirror .pm-lyr-coda-next:hover,
+#music-prism-mirror .pm-lyr-coda-next:focus-visible {
+    transform: translateX(6px);
+    border-top-color: var(--pr-line);
+    border-right-color: var(--pr-line);
+    border-bottom-color: var(--pr-line);
+    outline: none;
+}
+
+#music-prism-mirror .pm-lyr-coda-next:hover small,
+#music-prism-mirror .pm-lyr-coda-next:focus-visible small { color: var(--pr-ruby-text); }
+
+#music-prism-mirror .pm-lyr-coda-still {
+    font: 12px/1.6 var(--pr-font-cjk-serif);
+    letter-spacing: 0.2em;
+    color: var(--pr-muted);
+    opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #music-prism-mirror .pm-lyr-coda-rule i { animation: none; }
+    #music-prism-mirror .pm-lyr-coda-next { transition: none; }
+}
+
+/* 曲库回声：每行一圈小水纹（相遇越多圈越多）+ 次数 + 上次何时；没听过的留空 */
+#music-prism-mirror .pm-track-echo {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 96px;
+    font: 10.5px/1 var(--mt-font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--pr-muted);
+    white-space: nowrap;
+    transition: opacity 200ms ease, color 200ms ease;
+}
+
+#music-prism-mirror .pm-track-echo i {
+    --ring: color-mix(in srgb, var(--pr-ice-cyan, #8cbbe6) 70%, transparent);
+    flex: none;
+    width: calc(6px + var(--r, 1) * 4px);
+    height: calc(6px + var(--r, 1) * 4px);
+    border-radius: 50%;
+    background:
+        radial-gradient(circle in srgb, var(--ring) 0 1.6px, transparent 2px),
+        repeating-radial-gradient(circle in srgb, transparent 0 3px, var(--ring) 3px 3.7px, transparent 3.7px 5px);
+    opacity: 0.85;
+}
+
+#music-prism-mirror .pm-track-echo b { font-weight: 600; color: var(--pr-ink); opacity: 0.82; }
+#music-prism-mirror .pm-track-echo small { font-size: 10px; opacity: 0.7; }
+#music-prism-mirror .pm-track-echo.is-fresh i { --ring: color-mix(in srgb, var(--pr-ruby) 80%, transparent); }
+#music-prism-mirror .pm-track-echo.is-fresh small { color: var(--pr-ruby-text); opacity: 0.9; }
+#music-prism-mirror .pm-track-echo.is-faded { opacity: 0.55; }
+#music-prism-mirror .pm-track-row:hover .pm-track-echo { opacity: 1; }
+#music-prism-mirror .pm-track-row.is-playing .pm-track-echo i { animation: pm-echo-pulse 2.4s ease-out 3; }
+
+@keyframes pm-echo-pulse {
+    0% { transform: scale(0.8); opacity: 1; }
+    100% { transform: scale(1.15); opacity: 0.5; }
+}
+
+body.music-skin-prism.light-theme #music-prism-mirror .pm-track-echo i { --ring: color-mix(in srgb, #4a78a6 70%, transparent); }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-track-echo.is-fresh i { --ring: color-mix(in srgb, var(--pr-ruby) 80%, transparent); }
+
+@media (max-width: 960px) {
+    #music-prism-mirror .pm-track-echo { display: none; }
+}
+
+/* 星环页的曲目栏只占右半，窄窗时把回声让给时长 */
+@media (max-width: 1279px) {
+    #music-prism-mirror[data-subview="playlists"] .pm-track-echo { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #music-prism-mirror .pm-track-row.is-playing .pm-track-echo i { animation: none; }
+}
+body.music-reduce-motion #music-prism-mirror .pm-track-row.is-playing .pm-track-echo i { animation: none; }
+
+/* 近 21 日水位：左上角一排刻度，从水线往上涨；今天红宝石，最满的一天冰蓝，没来过的日子一粒水珠 */
+#music-prism-mirror .pm-tally {
+    position: absolute;
+    left: var(--pm-gutter);
+    top: 78px;
+    display: grid;
+    justify-items: start;
+    gap: 7px;
+    opacity: 0.72;
+    transition: opacity 400ms ease;
+    transform: translateZ(0);
+}
+
+#music-prism-mirror .pm-tally:empty,
+#music-prism-mirror.is-subview .pm-tally { display: none; }
+#music-prism-mirror .pm-tally:hover { opacity: 1; }
+
+#music-prism-mirror .pm-tally-kicker,
+#music-prism-mirror .pm-tally-foot {
+    font: 10px/1 var(--mt-font-mono);
+    letter-spacing: 0.12em;
+    color: var(--pr-muted);
+}
+
+#music-prism-mirror .pm-tally-foot { letter-spacing: 0.06em; }
+#music-prism-mirror .pm-tally-foot b { font-weight: 500; font-size: 13px; color: var(--pr-ruby-text); margin: 0 1px; }
+
+#music-prism-mirror .pm-tally-bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 4px;
+    height: 38px;
+    padding-bottom: 1px;
+    border-bottom: 1px solid var(--pr-line);
+}
+
+#music-prism-mirror .pm-tally-bars i {
+    position: relative;
+    width: 4px;
+    height: calc(3px + var(--v) * 34px);
+    background: linear-gradient(180deg in srgb, transparent 0%, color-mix(in srgb, var(--pr-ink) 70%, transparent) 100%);
+    transform-origin: bottom;
+    animation: pm-tally-rise 900ms cubic-bezier(.2, .7, .2, 1) both;
+    animation-delay: calc(var(--k) * 28ms);
+}
+
+#music-prism-mirror .pm-tally-bars i.is-mon::after {
+    content: "";
+    position: absolute;
+    left: -2px;
+    bottom: -5px;
+    width: 1px;
+    height: 4px;
+    background: var(--pr-muted);
+    opacity: 0.6;
+}
+
+#music-prism-mirror .pm-tally-bars i.is-dry {
+    height: 2px;
+    width: 2px;
+    margin: 0 1px;
+    border-radius: 50%;
+    background: var(--pr-muted);
+    opacity: 0.5;
+}
+
+#music-prism-mirror .pm-tally-bars i.is-peak { background: linear-gradient(transparent, var(--pr-ice-cyan, #8fd0ff)); }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-tally-bars i.is-peak { background: linear-gradient(transparent, var(--pr-ice-deep, #4a78a6)); }
+
+#music-prism-mirror .pm-tally-bars i.is-today {
+    min-height: 8px;
+    background: linear-gradient(transparent, var(--pr-ruby));
+    box-shadow: 0 2px 8px color-mix(in oklab, var(--pr-ruby) 55%, transparent);
+}
+
+#music-prism-mirror .pm-tally-bars i.is-today::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: -7px;
+    width: 5px;
+    height: 5px;
+    transform: translateX(-50%) rotate(45deg);
+    background: var(--pr-ruby);
+    animation: pm-tally-bob 2.8s ease-in-out 4;
+}
+
+@keyframes pm-tally-rise { from { transform: scaleY(0); opacity: 0; } }
+@keyframes pm-tally-bob { 50% { transform: translate(-50%, -3px) rotate(45deg); } }
+
+@media (max-width: 1180px), (max-height: 760px) { #music-prism-mirror .pm-tally { display: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+    #music-prism-mirror .pm-tally-bars i,
+    #music-prism-mirror .pm-tally-bars i.is-today::before { animation: none; }
+}
+body.music-reduce-motion #music-prism-mirror .pm-tally-bars i,
+body.music-reduce-motion #music-prism-mirror .pm-tally-bars i.is-today::before { animation: none; }
+
+/* 曲库晶层：晶体脚下一块小档案，音质分层可点（只看无损）、歌手 / 专辑可点、回声最响的一首点了就放 */
+#music-prism-mirror .pm-strata {
+    position: absolute;
+    left: var(--pm-gutter);
+    bottom: 118px;
+    z-index: 3;
+    display: none;
+    width: min(250px, calc(27vw - var(--pm-gutter)));
+    gap: 8px;
+    justify-items: start;
+    opacity: 0.78;
+    transition: opacity 300ms ease;
+    transform: translateZ(0);
+}
+
+#music-prism-mirror.is-subview[data-subview="library"] .pm-strata:not(:empty) {
+    display: grid;
+    animation: pm-strata-in 700ms var(--pr-ease-expo, ease) both;
+}
+
+/* 晶簇退到左栏后，冰尖、剑穗和摆珠正好戳进「曲库 · 晶层」的标签、音质条和图例：曲库页把晶簇整体抬高一点，让出这块档案 */
+#music-prism-mirror.is-subview[data-subview="library"] .pm-anchor-shell { top: calc(50% - 4.5vh); }
+
+#music-prism-mirror .pm-strata:hover,
+#music-prism-mirror .pm-strata:focus-within { opacity: 1; }
+
+@keyframes pm-strata-in { from { opacity: 0; transform: translate3d(0, 10px, 0); } }
+
+#music-prism-mirror .pm-strata-kicker,
+#music-prism-mirror .pm-strata-legend {
+    font: 10px/1 var(--mt-font-mono);
+    letter-spacing: 0.12em;
+    color: var(--pr-muted);
+}
+
+#music-prism-mirror .pm-strata-bar {
+    display: flex;
+    gap: 2px;
+    width: 100%;
+    height: 6px;
+}
+
+#music-prism-mirror .pm-strata-seg {
+    --c: var(--pr-muted);
+    min-width: 4px;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 1px;
+    background: linear-gradient(90deg in srgb, var(--c) 0%, color-mix(in srgb, var(--c) 55%, transparent) 100%);
+    cursor: pointer;
+    transition: transform 220ms var(--pr-ease-expo, ease), filter 200ms ease;
+    transform-origin: bottom;
+}
+
+#music-prism-mirror .pm-strata-seg:hover,
+#music-prism-mirror .pm-strata-seg:focus-visible { transform: scaleY(1.9); filter: brightness(1.2); outline: none; }
+
+#music-prism-mirror .is-hi { --c: var(--pr-gold, #d9b45a); }
+#music-prism-mirror .is-ll { --c: var(--pr-ice-cyan, #8cbbe6); }
+#music-prism-mirror .is-lossy { --c: color-mix(in srgb, var(--pr-muted) 70%, transparent); }
+body.music-skin-prism.light-theme #music-prism-mirror .is-hi { --c: var(--pr-gold-deep, #a8832c); }
+body.music-skin-prism.light-theme #music-prism-mirror .is-ll { --c: var(--pr-ice-deep, #4a78a6); }
+
+#music-prism-mirror .pm-strata-legend { display: flex; align-items: center; gap: 5px; letter-spacing: 0.04em; }
+#music-prism-mirror .pm-strata-legend i { width: 6px; height: 6px; border-radius: 1px; background: var(--c); }
+#music-prism-mirror .pm-strata-legend i:not(:first-child) { margin-left: 6px; }
+
+#music-prism-mirror .pm-strata-count { display: flex; gap: 14px; }
+
+#music-prism-mirror .pm-strata-count button {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: 12px/1.4 var(--pr-font-cjk-serif);
+    color: var(--pr-muted);
+    cursor: pointer;
+    transition: color 200ms ease;
+}
+
+#music-prism-mirror .pm-strata-count b { font: 500 15px var(--mt-font-mono); color: var(--pr-ink); margin-right: 3px; }
+#music-prism-mirror .pm-strata-count button:hover,
+#music-prism-mirror .pm-strata-count button:focus-visible { color: var(--pr-ruby-text); outline: none; }
+
+#music-prism-mirror .pm-strata-top {
+    display: grid;
+    justify-items: start;
+    gap: 3px;
+    max-width: 100%;
+    margin-top: 2px;
+    padding: 6px 12px 7px 10px;
+    border: 0;
+    border-left: 2px solid var(--pr-ruby);
+    background: linear-gradient(90deg in srgb, color-mix(in srgb, var(--pr-ruby) 12%, transparent) 0%, transparent 90%, transparent 100%);
+    color: var(--pr-ink);
+    text-align: left;
+    cursor: pointer;
+    transition: transform 240ms var(--pr-ease-expo, ease);
+}
+
+#music-prism-mirror .pm-strata-top small { font: 10px/1 var(--mt-font-mono); letter-spacing: 0.1em; color: var(--pr-ruby-text); }
+#music-prism-mirror .pm-strata-top b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 15px/1.3 var(--pr-font-cjk-serif); }
+#music-prism-mirror .pm-strata-top:hover,
+#music-prism-mirror .pm-strata-top:focus-visible { transform: translateX(5px); outline: none; }
+
+@media (max-width: 1100px), (max-height: 760px) {
+    #music-prism-mirror.is-subview[data-subview="library"] .pm-strata:not(:empty) { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #music-prism-mirror .pm-strata { animation: none !important; }
+    #music-prism-mirror .pm-strata-seg, #music-prism-mirror .pm-strata-top { transition: none; }
+}
+body.music-reduce-motion #music-prism-mirror .pm-strata { animation: none !important; }
+#music-prism-mirror .pm-strata[data-f="hires"] .pm-strata-seg.is-lossy { opacity: 0.22; }
+#music-prism-mirror .pm-strata[data-f="artists"] [data-pm-filter="artists"],
+#music-prism-mirror .pm-strata[data-f="albums"] [data-pm-filter="albums"] { color: var(--pr-ruby-text); }
+
+/* 久别：一个月没见的老相识，用冰蓝、偏淡，像沉在水底 */
+#music-prism-mirror .pm-strata-top.is-lost {
+    margin-top: -2px;
+    border-left-color: var(--pr-ice-cyan, #8cbbe6);
+    background: linear-gradient(90deg in srgb, color-mix(in srgb, var(--pr-ice-cyan, #8cbbe6) 10%, transparent) 0%, transparent 90%, transparent 100%);
+    opacity: 0.8;
+}
+#music-prism-mirror .pm-strata-top.is-lost small { color: var(--pr-ice-cyan, #8cbbe6); }
+#music-prism-mirror .pm-strata-top.is-lost b { font-size: 13.5px; font-weight: 500; }
+#music-prism-mirror .pm-strata-top.is-lost:hover { opacity: 1; }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-strata-top.is-lost { border-left-color: var(--pr-ice-deep, #4a78a6); }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-strata-top.is-lost small { color: var(--pr-ice-deep, #4a78a6); }
+
+/* 本曲回声：词卷页晶体脚下，这首歌和你的交情；环是相对曲库最常听那首的分量 */
+#music-prism-mirror .pm-echo {
+    position: absolute;
+    left: var(--pm-gutter);
+    bottom: 118px;
+    z-index: 3;
+    display: none;
+    width: min(220px, calc(24vw - var(--pm-gutter)));
+    gap: 7px;
+    justify-items: start;
+    opacity: 0.8;
+    transition: opacity 300ms ease;
+    transform: translateZ(0);
+}
+#music-prism-mirror.is-subview[data-subview="lyrics"] .pm-echo:not(:empty) {
+    display: grid;
+    animation: pm-strata-in 700ms var(--pr-ease-expo, ease) both;
+}
+#music-prism-mirror .pm-echo:hover { opacity: 1; }
+#music-prism-mirror .pm-echo-kicker,
+#music-prism-mirror .pm-echo-meta,
+#music-prism-mirror .pm-echo-when {
+    font: 10px/1.5 var(--mt-font-mono);
+    letter-spacing: 0.1em;
+    color: var(--pr-muted);
+}
+#music-prism-mirror .pm-echo-meta { color: var(--pr-ink); opacity: 0.72; }
+#music-prism-mirror .pm-echo-main {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    color: var(--pr-ink);
+}
+#music-prism-mirror .pm-echo-ring {
+    align-self: center;
+    width: 26px;
+    height: 26px;
+    box-sizing: border-box;
+    border-radius: 50%;
+    border: 3.5px solid color-mix(in srgb, var(--pr-line) 70%, transparent);
+}
+/* 已听的那一段：同一圈红宝石描边，按进度裁成扇形。不用锥形渐变——那种画法第一次上屏要显卡现场编译，会卡住半秒 */
+#music-prism-mirror .pm-echo-ring::before {
+    content: '';
+    position: absolute;
+    inset: -3.5px;
+    border-radius: 50%;
+    border: 3.5px solid var(--pr-ruby);
+    --a: calc(min(var(--p), 100) * 3.6deg);
+    clip-path: polygon(50% 50%, 50% -50%,
+        calc(50% + 100% * sin(min(var(--a), 90deg))) calc(50% - 100% * cos(min(var(--a), 90deg))),
+        calc(50% + 100% * sin(min(var(--a), 180deg))) calc(50% - 100% * cos(min(var(--a), 180deg))),
+        calc(50% + 100% * sin(min(var(--a), 270deg))) calc(50% - 100% * cos(min(var(--a), 270deg))),
+        calc(50% + 100% * sin(var(--a))) calc(50% - 100% * cos(var(--a))));
+}
+#music-prism-mirror .pm-echo-main b {
+    font: 600 30px/1 var(--pr-font-cjk-serif);
+    color: var(--pr-ruby-text);
+    letter-spacing: 0.02em;
+}
+#music-prism-mirror .pm-echo-main b.is-new { font-size: 24px; color: var(--pr-ice-cyan); }
+#music-prism-mirror .pm-echo-main small {
+    font: 12px/1 var(--pr-font-cjk-serif);
+    letter-spacing: 0.16em;
+    color: var(--pr-muted);
+}
+body.music-skin-prism.light-theme #music-prism-mirror .pm-echo-main b.is-new { color: var(--pr-ice-deep); }
+@media (max-width: 1100px), (max-height: 760px) {
+    #music-prism-mirror.is-subview[data-subview="lyrics"] .pm-echo:not(:empty) { display: none; }
+}
+body.music-reduce-motion #music-prism-mirror .pm-echo { animation: none; }
+
+/* 水位还空着：整排干涸刻度压低一档，只留今天那颗菱形在跳，等第一次涨潮 */
+#music-prism-mirror .pm-tally.is-dry { opacity: 0.6; }
+#music-prism-mirror .pm-tally.is-dry:hover { opacity: 0.9; }
+#music-prism-mirror .pm-echo-meta button {
+    padding: 0 0 1px;
+    border: 0;
+    border-bottom: 1px dashed color-mix(in srgb, var(--pr-ruby) 45%, transparent);
+    background: none;
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    cursor: pointer;
+    transition: color 200ms ease, border-color 200ms ease;
+}
+#music-prism-mirror .pm-echo-meta button:hover,
+#music-prism-mirror .pm-echo-meta button:focus-visible { color: var(--pr-ruby-text); border-bottom-color: var(--pr-ruby); outline: none; }
+
+/* 歌单「听冷落的那首」：和 SHUFFLE 同一档安静按钮，前面一道冰色短竖线区分 */
+#music-prism-mirror .pm-act-quiet.is-cold {
+    position: relative;
+    z-index: 1;
+    padding-left: 14px;
+    /* 右侧描边大字「全 / 观…」的下半笔画会穿过这行字：压在它上面并垫一圈底色，字不被线割开 */
+    text-shadow: 0 0 3px var(--pr-bg), 0 0 7px var(--pr-bg), 0 0 12px var(--pr-bg);
+}
+#music-prism-mirror .pm-act-quiet.is-cold::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 1px;
+    height: 12px;
+    transform: translateY(-50%);
+    background: var(--pr-ice-cyan);
+    opacity: 0.7;
+}
+#music-prism-mirror .pm-act-quiet.is-cold:hover { color: var(--pr-ice-cyan); }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-act-quiet.is-cold::before { background: var(--pr-ice-deep); }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-act-quiet.is-cold:hover { color: var(--pr-ice-deep); }
+
+/* 又听完一遍：回声数字跃起，环外荡一圈红宝石涟漪 */
+#music-prism-mirror .pm-echo-ring { position: relative; }
+#music-prism-mirror .pm-echo.is-bump .pm-echo-main b { animation: pm-echo-pop 900ms var(--pr-ease-expo, ease) both; }
+#music-prism-mirror .pm-echo.is-bump .pm-echo-main::before {
+    content: '';
+    position: absolute;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    left: 0;
+    top: 50%;
+    margin-top: -13px;
+    border: 1px solid var(--pr-ruby);
+    pointer-events: none;
+    animation: pm-echo-ripple 1200ms ease-out both;
+}
+#music-prism-mirror .pm-echo-main { position: relative; }
+@keyframes pm-echo-pop {
+    0% { transform: translate3d(0, 6px, 0) scale(0.85); opacity: 0.2; }
+    55% { transform: translate3d(0, -3px, 0) scale(1.12); opacity: 1; }
+    100% { transform: none; }
+}
+@keyframes pm-echo-ripple {
+    from { transform: scale(1); opacity: 0.9; }
+    to { transform: scale(2.6); opacity: 0; }
+}
+body.music-reduce-motion #music-prism-mirror .pm-echo.is-bump .pm-echo-main b,
+body.music-reduce-motion #music-prism-mirror .pm-echo.is-bump .pm-echo-main::before { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+    #music-prism-mirror .pm-echo.is-bump .pm-echo-main b,
+    #music-prism-mirror .pm-echo.is-bump .pm-echo-main::before { animation: none; }
+}
+
+/* 首页水下回声同款：又听完一遍时「已相遇 N 次」的数字跃起 */
+#music-prism-mirror .pm-tide.is-bump .pm-tide-num b {
+    display: inline-block;
+    animation: pm-echo-pop 900ms var(--pr-ease-expo, ease) both, pm-tide-glow 1600ms ease-out both;
+}
+@keyframes pm-tide-glow { 0%, 40% { text-shadow: 0 0 14px color-mix(in srgb, var(--pr-ruby) 70%, transparent); } 100% { text-shadow: none; } }
+body.music-reduce-motion #music-prism-mirror .pm-tide.is-bump .pm-tide-num b { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+    #music-prism-mirror .pm-tide.is-bump .pm-tide-num b { animation: none; }
+}
+
+/* 正在放的信标：曲库 / 歌单滚远了，在正在放那首所在的方向（上沿或下沿）浮出，点一下滚回去 */
+#music-prism-mirror .pm-now-beacon {
+    position: absolute;
+    left: 50%;
+    z-index: 4;
+    max-width: min(360px, 70%);
+    padding: 6px 14px;
+    overflow: hidden;
+    font: 11px/1.3 var(--mt-font-mono);
+    letter-spacing: 0.1em;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--pr-ink);
+    background: color-mix(in oklab, var(--pr-surface) 82%, transparent);
+    border: 1px solid color-mix(in oklab, var(--pr-ruby) 55%, transparent);
+    border-radius: 2px;
+    box-shadow: 0 8px 24px -12px color-mix(in oklab, var(--pr-ruby) 60%, transparent);
+    backdrop-filter: blur(8px);
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 260ms ease, transform 420ms var(--pr-ease-expo, ease);
+}
+#music-prism-mirror .pm-now-beacon[data-dir="up"] { top: 10px; transform: translate3d(-50%, -8px, 0); }
+#music-prism-mirror .pm-now-beacon[data-dir="down"] { bottom: 14px; transform: translate3d(-50%, 8px, 0); }
+#music-prism-mirror[data-subview="library"] .pm-now-beacon.is-on,
+#music-prism-mirror[data-subview="playlists"] .pm-now-beacon.is-on {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate3d(-50%, 0, 0);
+}
+#music-prism-mirror .pm-now-beacon:hover,
+#music-prism-mirror .pm-now-beacon:focus-visible { border-color: var(--pr-ruby); color: var(--pr-ruby-text, var(--pr-ruby)); outline: none; }
+body.music-reduce-motion #music-prism-mirror .pm-now-beacon { transition: none; }
+
+/* R117 词卷倒影也跟着被红光浸透：水里的影子和水面上的那句同步，唱过的部分映成红宝石色 */
+#music-prism-mirror .pm-lyr-line.is-active .pm-lyr-orig::after {
+    color: transparent;
+    background: linear-gradient(90deg in srgb, var(--pr-ruby) 0% calc(var(--lk, 1) * 100%), color-mix(in srgb, var(--pr-ink) 62%, transparent) calc(var(--lk, 1) * 100%) 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+}
+
+/* R118 窄窗里卷宗的三颗按钮挤到右缘、压住大印：英文前缀收起，只留中文动作，按钮之间也收紧 */
+#music-prism-mirror .pm-act-en { font-style: normal; }
+@media (max-width: 1240px) {
+    #music-prism-mirror .pm-act-en { display: none; }
+    #music-prism-mirror[data-subview="playlists"] .pm-pl-actions { gap: 14px; }
+}
+
+/* R119 行内操作收进曲名下方：悬停时歌手行沉下去、三枚操作浮上来，不再常年占着一块空白，冰楔把让出来的地方接满 */
+#music-prism-mirror .pm-track-body { position: relative; }
+#music-prism-mirror .pm-track-body > .pm-track-ops {
+    position: absolute;
+    left: -4px;
+    bottom: -3px;
+    gap: 6px;
+    transform: translateY(4px);
+    transition: opacity 160ms ease, transform 220ms var(--pr-ease-expo);
+}
+#music-prism-mirror .pm-track-meta { transition: opacity 140ms ease, transform 220ms var(--pr-ease-expo); }
+#music-prism-mirror .pm-track-row:hover .pm-track-body > .pm-track-ops,
+#music-prism-mirror .pm-track-row:focus-within .pm-track-body > .pm-track-ops { transform: none; }
+#music-prism-mirror .pm-track-row:hover .pm-track-meta,
+#music-prism-mirror .pm-track-row:focus-within .pm-track-meta { opacity: 0; transform: translateY(-4px); }
+#music-prism-mirror .pm-track-row:not(:hover):not(:focus-within) .pm-track-body > .pm-track-ops { pointer-events: none; }
+#music-prism-mirror .pm-track-body > .pm-track-ops .pm-row-op:first-child { padding-left: 4px; }
+#music-prism-mirror .pm-track-row:hover .pm-track-ice:hover ~ .pm-track-dur { color: var(--pr-ruby-text); }
+body.music-reduce-motion #music-prism-mirror .pm-track-body > .pm-track-ops,
+body.music-reduce-motion #music-prism-mirror .pm-track-meta { transition: none; transform: none; }
+/* 方向键选中一行时歌手行照常显示；只有 Tab 真正进到操作按钮里才换成操作 */
+#music-prism-mirror .pm-track-row:not(:hover):not(:has(.pm-track-ops:focus-within)) .pm-track-meta { opacity: 1; transform: none; }
+#music-prism-mirror .pm-track-row:not(:hover):not(:has(.pm-track-ops:focus-within)) .pm-track-body > .pm-track-ops { opacity: 0; transform: translateY(4px); }
+
+/* R121 专辑/歌手碎晶也记着回声：说明行加「回响 N」，碎晶按回声大小微微涨缩，最响的一组角注换成金色「回声最响」 */
+#music-prism-mirror .pm-shard-ice { scale: calc(0.93 + var(--ek, 0) * 0.11); transition: scale 520ms var(--pr-ease-expo), filter 200ms ease; }
+#music-prism-mirror .pm-shard-plays { font-weight: 500; color: var(--pr-ink); opacity: 0.78; }
+#music-prism-mirror .pm-shard.is-loudest .pm-card-kicker { color: var(--pr-gold, #d8b26a); letter-spacing: 0.16em; }
+#music-prism-mirror .pm-shard.is-loudest .pm-shard-plays { color: var(--pr-gold, #d8b26a); opacity: 1; }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-shard.is-loudest .pm-card-kicker,
+body.music-skin-prism.light-theme #music-prism-mirror .pm-shard.is-loudest .pm-shard-plays { color: var(--pr-gold-deep); }
+
+/* R122 无结果且无近似：浮起回响最多的三首，点一下直接听 */
+#music-prism-mirror .pm-noresult-echo {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 168px)); gap: 12px;
+    justify-content: center; margin-top: 22px; width: min(560px, 92%);
+}
+#music-prism-mirror .pm-noresult-echo small {
+    grid-column: 1 / -1; text-align: center; font-size: 11px; letter-spacing: .18em; color: var(--pr-muted);
+}
+#music-prism-mirror .pm-echo-card {
+    position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0;
+    padding: 14px 14px 12px 16px; border: 0; cursor: pointer; font: inherit; text-align: left; color: var(--pr-ink);
+    background: linear-gradient(160deg in srgb, color-mix(in srgb, var(--pr-ice, #9cc4e8) 16%, transparent) 0%, transparent 62%, transparent 100%),
+        color-mix(in srgb, var(--pr-ink) 4%, transparent);
+    box-shadow: inset 2px 0 0 color-mix(in srgb, var(--pr-ruby) calc(70% - var(--k) * 20%), transparent);
+    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+    animation: pm-noresult-rise 640ms var(--pr-ease-expo, ease-out) both;
+    animation-delay: calc(160ms + var(--k) * 90ms);
+    transition: transform .28s var(--pr-ease-expo, ease-out), background-color .2s;
+}
+#music-prism-mirror .pm-echo-card b { max-width: 100%; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#music-prism-mirror .pm-echo-card em { max-width: 100%; font-style: normal; font-size: 12px; color: var(--pr-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#music-prism-mirror .pm-echo-card i { margin-top: 6px; font-style: normal; font-size: 10px; letter-spacing: .12em; color: var(--pr-gold, #d8b26a); }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-echo-card i { color: var(--pr-gold-deep, #9a7532); }
+#music-prism-mirror .pm-echo-card::after {
+    content: '▶'; position: absolute; right: 12px; bottom: 11px; font-size: 10px; color: var(--pr-ruby-text, var(--pr-ruby));
+    opacity: 0; transform: translateX(-4px); transition: opacity .2s, transform .28s var(--pr-ease-expo, ease-out);
+}
+#music-prism-mirror .pm-echo-card:hover,
+#music-prism-mirror .pm-echo-card:focus-visible { transform: translateY(-3px); background-color: color-mix(in srgb, var(--pr-ruby) 8%, transparent); }
+#music-prism-mirror .pm-echo-card:hover::after,
+#music-prism-mirror .pm-echo-card:focus-visible::after { opacity: 1; transform: none; }
+#music-prism-mirror .pm-echo-card:focus-visible { outline: none; box-shadow: inset 2px 0 0 var(--pr-ruby), inset 0 0 0 1px color-mix(in srgb, var(--pr-ruby) 55%, transparent); }
+@media (max-width: 1100px) { #music-prism-mirror .pm-noresult-echo { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+body.music-reduce-motion #music-prism-mirror .pm-echo-card { animation: none; transition: none; }
+
+/* R123 词终读秒：最后 15 秒水线加速、下一首卡亮起 */
+#music-prism-mirror .pm-lyr-coda.is-near .pm-lyr-coda-rule i { animation-duration: 1.6s; opacity: 1; }
+#music-prism-mirror .pm-lyr-coda.is-near .pm-lyr-coda-next {
+    border-left-color: var(--pr-ruby);
+    background: linear-gradient(90deg in srgb, color-mix(in srgb, var(--pr-ruby) 14%, transparent) 0%, transparent 85%, transparent 100%);
+    animation: pm-coda-near 1.8s ease-in-out infinite;
+}
+#music-prism-mirror .pm-lyr-coda.is-near .pm-lyr-coda-next small { color: var(--pr-ruby-text, var(--pr-ruby)); }
+@keyframes pm-coda-near { 50% { box-shadow: -6px 0 18px -6px color-mix(in srgb, var(--pr-ruby) 60%, transparent); } }
+body.music-reduce-motion #music-prism-mirror .pm-lyr-coda.is-near .pm-lyr-coda-next { animation: none; }
+
+/* R126 歌手冰片居中排版：曲名回声跟着居中，不再贴着卡片左缘 */
+#music-prism-mirror .pm-shard-grid[data-kind="artist"] .pm-shard-echo { align-self: center; max-width: 100%; }
+
+/* 冰片只有一排时（大屏）：整排冰片浮到水面中线，下半屏不再空出一大块 */
+@media (min-height: 900px) {
+    #music-prism-mirror .pm-sub-body:has(> .pm-shard-grid > .pm-shard:last-child:nth-child(-n+6)) { display: flex; flex-direction: column; }
+    #music-prism-mirror .pm-sub-body > .pm-shard-grid:has(> .pm-shard:last-child:nth-child(-n+6)) { margin-block: auto; padding-bottom: 12vh; }
+}
+
+/* 键盘挑歌落到列表尽头时，留出沉水渐隐那一截，选中行整行浮出水面，不再半透明地压在边缘 */
+#music-prism-mirror .pm-track-row,
+#music-prism-mirror .pm-shard,
+#music-prism-mirror .pm-echo-card { scroll-margin-block: 52px 80px; }
+
+/* 检索只捞起一首时：这一首浮出水面放大成题签，不再是一行细字孤零零地漂在上沿 */
+#music-prism-mirror .pm-sub-body > .pm-track-row:first-child:has(+ .pm-list-end) {
+    margin-top: 6vh;
+    padding: 22px 22px 22px 16px;
+    gap: 22px;
+    background: linear-gradient(90deg in srgb, color-mix(in srgb, var(--pr-ruby) 10%, transparent) 0%, transparent 70%, transparent 100%);
+    box-shadow: inset 2px 0 0 var(--pr-ruby);
+    animation: pm-solo-rise 620ms var(--pr-ease-expo) backwards;
+}
+#music-prism-mirror .pm-sub-body > .pm-track-row:first-child:has(+ .pm-list-end) .pm-row-cov { width: 58px; height: 58px; font-size: 26px; }
+#music-prism-mirror .pm-sub-body > .pm-track-row:first-child:has(+ .pm-list-end) .pm-track-title { font-family: var(--pr-font-cjk-serif); font-size: 26px; letter-spacing: 0.04em; }
+#music-prism-mirror .pm-sub-body > .pm-track-row:first-child:has(+ .pm-list-end) .pm-track-meta { font-size: 13px; margin-top: 4px; }
+#music-prism-mirror .pm-sub-body > .pm-track-row:first-child:has(+ .pm-list-end) .pm-track-dur { font-size: 15px; }
+#music-prism-mirror .pm-sub-body > .pm-track-row:first-child:has(+ .pm-list-end) ~ .pm-list-end { margin-top: 28px; }
+@keyframes pm-solo-rise { from { opacity: 0; transform: translateY(18px); } }
+body.music-reduce-motion #music-prism-mirror .pm-sub-body > .pm-track-row { animation: none; }
+
+/* 珍藏空格里的回响卡：点一下收进珍藏，悬停露出 ◆ 而不是 ▶，回响数换成金色印记 */
+#music-prism-mirror .pm-pl-void .pm-noresult-echo { margin-top: 34px; }
+#music-prism-mirror .pm-echo-card.is-keep::after { content: '◆'; }
+#music-prism-mirror .pm-echo-card.is-keep:hover i,
+#music-prism-mirror .pm-echo-card.is-keep:focus-visible i { color: var(--pr-ruby); }
+
+/* 顶栏页签的键盘焦点：不再套一个灰方框，改成底线半亮 + 菱形落在编号上，和行焦点同一套红宝石语汇 */
+#music-prism-mirror#music-prism-mirror .pm-tab:focus-visible { outline: none; color: var(--pr-ink); }
+#music-prism-mirror .pm-tab:focus-visible:not(.is-active)::after { transform: scaleX(0.55); opacity: 0.7; }
+#music-prism-mirror .pm-tab:focus-visible i { opacity: 1; color: var(--pr-ruby-text, var(--pr-ruby)); text-shadow: 0 0 10px color-mix(in srgb, var(--pr-ruby) 60%, transparent); }
+#music-prism-mirror .pm-tab:focus-visible::before {
+    content: ''; position: absolute; left: 50%; bottom: -9px; width: 5px; height: 5px; margin-left: -2.5px;
+    background: var(--pr-ruby); transform: rotate(45deg); box-shadow: 0 0 8px var(--pr-ruby);
+}
+
+/* 按回声 / 按时长排序时，排序依据那一列亮起来，其余列退后：一眼看出「这一列在排」 */
+#music-prism-mirror .pm-track-row.is-by-echo .pm-track-ice { opacity: 0.28; }
+#music-prism-mirror .pm-track-row.is-by-echo .pm-track-echo:not(.is-none) { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--pr-ruby) 55%, transparent)); }
+#music-prism-mirror .pm-track-row.is-by-echo .pm-track-echo b { opacity: 1; font-size: 1.15em; }
+#music-prism-mirror .pm-track-row.is-by-echo:has(.pm-track-echo.is-none):not(.is-playing) .pm-track-body { opacity: 0.55; }
+#music-prism-mirror .pm-track-row.is-by-echo:has(.pm-track-echo.is-none) .pm-track-echo.is-none::after {
+    content: '尚无回声'; font-size: 11px; letter-spacing: 0.12em; color: var(--pr-muted); opacity: 0.6;
+}
+#music-prism-mirror .pm-track-row.is-by-duration .pm-track-echo { opacity: 0.3; }
+#music-prism-mirror .pm-track-row.is-by-duration .pm-track-ice { opacity: 1; }
+#music-prism-mirror .pm-track-row.is-by-duration .pm-track-dur { color: var(--pr-ink); font-weight: 600; }
+
+/* 矮窗口里空冰晶带着「先收下这几首」时：收紧上方留白和冰片，让三张卡整张露出水面，不被底栏的雾吞掉 */
+@media (max-height: 880px) {
+    #music-prism-mirror .pm-pl-void:not(.pm-lib-void):has(.pm-noresult-echo) { padding-top: 20px; gap: 6px; }
+    #music-prism-mirror .pm-pl-void:not(.pm-lib-void):has(.pm-noresult-echo) .pm-pl-void-shard { width: 40px; height: 60px; margin-bottom: 2px; }
+    #music-prism-mirror .pm-pl-void:not(.pm-lib-void) .pm-noresult-echo { margin-top: 18px; }
+}
+
+/* 晶簇倒影被水纹切开：贴着水面还连成一片，越往深处带越窄、缝越宽、越淡，读成水里的影子而不是一张倒贴的图 */
+#music-prism-mirror.pm-root .pm-anchor-shell {
+    -webkit-box-reflect: below calc(var(--pm-cs) * -0.2) linear-gradient(transparent 58%, transparent 58.55%, rgba(0,0,0,0.005) 58.87%, rgba(0,0,0,0.005) 59.12%, transparent 59.44%, transparent 60.64%, rgba(0,0,0,0.025) 60.96%, rgba(0,0,0,0.025) 61.82%, transparent 62.14%, transparent 62.69%, rgba(0,0,0,0.042) 63.01%, rgba(0,0,0,0.042) 63.77%, transparent 64.09%, transparent 64.41%, rgba(0,0,0,0.058) 64.73%, rgba(0,0,0,0.058) 65.41%, rgba(0,0,0,0.001) 65.73%, rgba(0,0,0,0.001) 66.22%, rgba(0,0,0,0.077) 66.54%, rgba(0,0,0,0.077) 67.32%, rgba(0,0,0,0.01) 67.64%, rgba(0,0,0,0.01) 68.67%, rgba(0,0,0,0.107) 68.99%, rgba(0,0,0,0.107) 70.1%, rgba(0,0,0,0.023) 70.42%, rgba(0,0,0,0.023) 71.09%, rgba(0,0,0,0.141) 71.41%, rgba(0,0,0,0.141) 73.11%, rgba(0,0,0,0.036) 73.43%, rgba(0,0,0,0.036) 73.51%, rgba(0,0,0,0.169) 73.83%, rgba(0,0,0,0.169) 75.45%, rgba(0,0,0,0.066) 75.77%, rgba(0,0,0,0.066) 76.07%, rgba(0,0,0,0.199) 76.39%, rgba(0,0,0,0.199) 77.89%, rgba(0,0,0,0.061) 78.21%, rgba(0,0,0,0.061) 78.56%, rgba(0,0,0,0.232) 78.88%, rgba(0,0,0,0.232) 80.51%, rgba(0,0,0,0.1) 80.83%, rgba(0,0,0,0.1) 80.83%, rgba(0,0,0,0.265) 81.15%, rgba(0,0,0,0.265) 83.04%, rgba(0,0,0,0.145) 83.36%, rgba(0,0,0,0.145) 83.5%, rgba(0,0,0,0.295) 83.82%, rgba(0,0,0,0.295) 85.3%, rgba(0,0,0,0.183) 85.62%, rgba(0,0,0,0.183) 85.71%, rgba(0,0,0,0.321) 86.03%, rgba(0,0,0,0.321) 87.18%, rgba(0,0,0,0.19) 87.5%, rgba(0,0,0,0.19) 87.5%, rgba(0,0,0,0.343) 87.82%, rgba(0,0,0,0.343) 88.78%, rgba(0,0,0,0.186) 89.1%, rgba(0,0,0,0.186) 89.1%, rgba(0,0,0,0.36) 89.42%, rgba(0,0,0,0.36) 90%, rgba(0,0,0,0.36) 90.3%);
+}
+
+/* R184 面板拉开时词卷：舞台只剩一半宽，收起右侧竖排大字签（细轴留着），把让给它的那块还给歌词，长句不再一行断成三截 */
+body.music-drawer-open #music-prism-mirror[data-subview="lyrics"] .pm-lyr-scroll { margin-right: 56px; }
+body.music-drawer-open #music-prism-mirror .pm-lyr-totem-text { display: none; }
+
+/* R187 窄舞台（小窗 + 面板拉开）时页眉先让计数缩成省略号，「星环歌单」不再被挤成一字一行竖排、压到英文标题上 */
+#music-prism-mirror .pm-sub-head-l { flex: none; white-space: nowrap; }
+#music-prism-mirror .pm-sub-count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* R188 抽屉底色从左缘往外还有一段渐隐的磨砂，子页右缘多退一截，时长、计数不再埋进雾里 */
+body.music-drawer-open #music-prism-mirror .pm-subview { right: calc(var(--md-drawer-w, 360px) + 60px); }
+/* R189 曲目行按列表自身宽度收列：窄到放不下时先藏「播放次数」，时长永远留在行内（面板拉开、小窗、星环页右栏都适用） */
+#music-prism-mirror .pm-sub-body,
+#music-prism-mirror .pm-pl-tracks { container: pm-rows / inline-size; }
+@container pm-rows (max-width: 540px) {
+    #music-prism-mirror .pm-track-echo { display: none; }
+}
+/* 当前句折行时两行匀开，不再剩一个字孤零零掉到第二行 */
+#music-prism-mirror .pm-lyr-line .pm-lyr-orig { text-wrap: balance; }
+
+/* R191 抽屉拉宽后子页右缘落在远景画的月亮上：页头的计数和「检索歌词 / 进入舞台」加一圈与底色同调的晕，压住月光 */
+#music-prism-mirror .pm-sub-head .pm-sub-count,
+#music-prism-mirror .pm-sub-actions .pm-link-btn { text-shadow: 0 0 3px rgba(8, 10, 20, .98), 0 0 9px rgba(8, 10, 20, .95), 0 0 20px rgba(8, 10, 20, .85); }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-sub-head .pm-sub-count,
+body.music-skin-prism.light-theme #music-prism-mirror .pm-sub-actions .pm-link-btn { text-shadow: 0 0 6px rgba(246, 244, 250, .95), 0 0 16px rgba(246, 244, 250, .75); }
+
+/* R192 歌单档案页的小字：只在「·」处换行，不把「回响 46 次」拆成「回 / 响」 */
+#music-prism-mirror .pm-dossier-meta > span { white-space: nowrap; }
+
+/* R193 星环「常驻声部」一行放不下时，整个名字掉到看不见的第二行，不再被拦腰裁掉、只剩一个孤零零的「·」 */
+#music-prism-mirror .pm-pl-voices { flex-wrap: wrap; height: 20px; row-gap: 12px; align-content: flex-start; }
+#music-prism-mirror .pm-pl-voices > span { flex: none; line-height: 20px; }
+
+/* R194 子页已经给抽屉让了位，抽屉身后那片 680px 宽的模糊底就只会把让出来的内容（「云端」、时长）糊掉：
+   在晶簇水镜子页里把它收窄到抽屉宽度外加一道 72px 的渐隐边 */
+body.music-skin-prism:has(#music-prism-mirror.is-subview) .md-drbg {
+    width: min(100vw, calc(var(--md-drawer-w, 360px) + 72px));
+    -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 72px), transparent 100%), linear-gradient(to top, transparent 0, #000 calc(var(--music-dock-safe-bottom, 96px) + 8px));
+    mask-image: linear-gradient(to left, #000 calc(100% - 72px), transparent 100%), linear-gradient(to top, transparent 0, #000 calc(var(--music-dock-safe-bottom, 96px) + 8px));
+}
+
+/* 空状态的冰晶：用一枚生成的空心晶体（亮度转成透明度）代替虚线描边；
+   亮色下只把颜色反相，冰晶成了宣纸上的淡墨轮廓，绯红芯仍是红的 */
+#music-prism-mirror .pm-pl-void-shard {
+    width: 60px;
+    height: 200px;
+    margin-bottom: 0;
+    background: url("prism-assets/void-shard.webp") center / contain no-repeat;
+    stroke: none;
+    fill: none;
+    filter: drop-shadow(0 0 9px color-mix(in oklab, var(--pr-ruby) 28%, transparent));
+}
+#music-prism-mirror .pm-pl-void-shard path { display: none; }
+#music-prism-mirror .pm-lib-void .pm-pl-void-shard { width: 84px; height: 280px; margin: -24px 0 -8px; }
+#music-prism-mirror .pm-lib-void::before { top: calc(9vh + 151px); }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-pl-void-shard {
+    filter: invert(1) hue-rotate(180deg) saturate(1.4) contrast(1.15);
+}
+
+/* 词卷无词：「詞」字像一滴落进水镜的墨，底下荡开几圈涟漪（生成图，亮度即透明度） */
+#music-prism-mirror .pm-lyr-empty-mark { position: relative; display: block; }
+#music-prism-mirror .pm-lyr-empty-mark::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -50px;
+    width: 440px;
+    height: 90px;
+    margin-left: -220px;
+    background: url("prism-assets/ink-ripple.webp") center / contain no-repeat;
+    -webkit-text-stroke: 0;
+    opacity: 0.85;
+    pointer-events: none;
+    animation: pm-lyr-ripple 6s ease-in-out infinite;
+}
+#music-prism-mirror .pm-lyr-empty-title { position: relative; margin-top: 40px; }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-lyr-empty-mark::after {
+    filter: invert(1) hue-rotate(180deg) saturate(1.4) contrast(1.1);
+    opacity: 0.6;
+}
+@keyframes pm-lyr-ripple {
+    0%, 100% { transform: scale(0.94, 0.9); opacity: 0.6; }
+    50% { transform: scale(1.04, 1.06); opacity: 0.9; }
+}
+body.music-reduce-motion #music-prism-mirror .pm-lyr-empty-mark::after { animation: none; }
+
+/* 检索无果：「無」在水面投下一道倒影，被涟漪揉碎、往下渐隐；倒影比字慢半拍晃动 */
+#music-prism-mirror .pm-noresult .pm-noresult-mark { position: relative; margin-bottom: 0.44em; }
+#music-prism-mirror .pm-noresult .pm-noresult-mark::after {
+    content: "無";
+    position: absolute;
+    left: 0;
+    top: 100%;
+    margin-top: 4px;
+    transform: scaleY(-0.5) translateY(-100%);
+    transform-origin: 50% 0;
+    -webkit-text-stroke: 1.2px color-mix(in srgb, var(--pr-ruby) 80%, transparent);
+    -webkit-mask-image: repeating-linear-gradient(180deg, #000 0 5px, transparent 5px 7px), linear-gradient(0deg, #000 10%, transparent 95%);
+    -webkit-mask-composite: source-in;
+    mask-image: repeating-linear-gradient(180deg, #000 0 5px, transparent 5px 7px), linear-gradient(0deg, #000 10%, transparent 95%);
+    mask-composite: intersect;
+    opacity: 0.85;
+    pointer-events: none;
+    animation: pm-noresult-wave 5.5s ease-in-out infinite;
+}
+@keyframes pm-noresult-wave {
+    0%, 100% { transform: scaleY(-0.5) translateY(-100%) skewX(0deg); }
+    50% { transform: scaleY(-0.46) translateY(-100%) skewX(-4deg); }
+}
+body.music-reduce-motion #music-prism-mirror .pm-noresult .pm-noresult-mark::after { animation: none; }
+/* 倒影后面一道被揉碎的月光（生成图，亮度即透明度），从水线往下散开 */
+#music-prism-mirror .pm-noresult .pm-noresult-mark::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 100%;
+    width: 64px;
+    height: 224px;
+    margin-left: -32px;
+    background: url("prism-assets/moon-wake.webp") center top / contain no-repeat;
+    -webkit-text-stroke: 0;
+    -webkit-mask-image: linear-gradient(180deg, #000 40%, transparent);
+    mask-image: linear-gradient(180deg, #000 40%, transparent);
+    opacity: 0.7;
+    z-index: -1;
+    pointer-events: none;
+}
+body.music-skin-prism.light-theme #music-prism-mirror .pm-noresult .pm-noresult-mark::before {
+    filter: invert(1) hue-rotate(180deg) saturate(1.4) contrast(1.1);
+    opacity: 0.5;
+}
+
+/* 子页之间的过场：曲库 / 星环 / 词卷互切原来是瞬间换内容。
+   三页各用一个同样的关键帧名，data-subview 一变，名字跟着变，动画就重播一次：
+   正文从水下浮起（叠在原有的滚动沉水动画后面，各走各的时间线），英文页名收拢字距，
+   头栏底线上一道绯红光从左扫到右。正文重绘（打字检索、切筛选）时名字不变，不会重播 */
+#music-prism-mirror.is-subview .pm-sub-body {
+    animation-name: pm-edge-fade, pm-sub-in-a;
+    animation-duration: auto, 520ms;
+    animation-timing-function: linear, var(--pr-ease-expo, ease-out);
+    animation-fill-mode: both, backwards;
+    animation-delay: 0s, 60ms;
+    animation-timeline: scroll(self), auto;
+}
+#music-prism-mirror[data-subview="lyrics"] .pm-sub-body { animation-name: pm-edge-fade-lyr, pm-sub-in-c; }
+#music-prism-mirror[data-subview="library"] .pm-sub-body { animation-name: pm-edge-fade, pm-sub-in-a; }
+#music-prism-mirror[data-subview="playlists"] .pm-sub-body { animation-name: pm-edge-fade, pm-sub-in-b; }
+@keyframes pm-sub-in-a { from { opacity: 0; transform: translate3d(0, 12px, 0); } }
+@keyframes pm-sub-in-b { from { opacity: 0; transform: translate3d(0, 12px, 0); } }
+@keyframes pm-sub-in-c { from { opacity: 0; transform: translate3d(0, 12px, 0); } }
+
+#music-prism-mirror[data-subview="library"] .pm-sub-title-en { animation: pm-sub-title-a 640ms var(--pr-ease-expo, ease-out) both; }
+#music-prism-mirror[data-subview="playlists"] .pm-sub-title-en { animation: pm-sub-title-b 640ms var(--pr-ease-expo, ease-out) both; }
+#music-prism-mirror[data-subview="lyrics"] .pm-sub-title-en { animation: pm-sub-title-c 640ms var(--pr-ease-expo, ease-out) both; }
+@keyframes pm-sub-title-a { from { opacity: 0; letter-spacing: 0.5em; } }
+@keyframes pm-sub-title-b { from { opacity: 0; letter-spacing: 0.5em; } }
+@keyframes pm-sub-title-c { from { opacity: 0; letter-spacing: 0.5em; } }
+
+#music-prism-mirror .pm-sub-head { position: relative; }
+#music-prism-mirror .pm-sub-head::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -5px;
+    height: 9px;
+    background-image:
+        linear-gradient(90deg in srgb, transparent 0%, color-mix(in srgb, var(--pr-ruby) 85%, white 15%) 50%, transparent 100%),
+        radial-gradient(closest-side in srgb, color-mix(in srgb, var(--pr-ruby) 42%, transparent) 0%, transparent 100%);
+    background-size: 22% 1px, 26% 100%;
+    background-position: -40% 50%, -40% 50%;
+    background-repeat: no-repeat;
+    pointer-events: none;
+}
+#music-prism-mirror[data-subview="library"] .pm-sub-head::after { animation: pm-sub-glint-a 1100ms cubic-bezier(.3, .6, .2, 1) 120ms both; }
+#music-prism-mirror[data-subview="playlists"] .pm-sub-head::after { animation: pm-sub-glint-b 1100ms cubic-bezier(.3, .6, .2, 1) 120ms both; }
+#music-prism-mirror[data-subview="lyrics"] .pm-sub-head::after { animation: pm-sub-glint-c 1100ms cubic-bezier(.3, .6, .2, 1) 120ms both; }
+@keyframes pm-sub-glint-a { from { background-position: -40% 50%, -40% 50%; } to { background-position: 140% 50%, 140% 50%; } }
+@keyframes pm-sub-glint-b { from { background-position: -40% 50%, -40% 50%; } to { background-position: 140% 50%, 140% 50%; } }
+@keyframes pm-sub-glint-c { from { background-position: -40% 50%, -40% 50%; } to { background-position: 140% 50%, 140% 50%; } }
+
+body.music-reduce-motion #music-prism-mirror .pm-sub-title-en,
+body.music-reduce-motion #music-prism-mirror .pm-sub-head::after { animation: none; }
+body.music-reduce-motion #music-prism-mirror.is-subview .pm-sub-body { animation-duration: auto, 1ms; animation-delay: 0s, 0s; }
+
+/* R211 水底：曲库列表见底处，「水底」分隔线下铺一片沉在湖底的碎晶与焦散光，倒影行浮在它上面（静态，不加每帧重绘） */
+#music-prism-mirror[data-subview="library"] .pm-list-end { position: relative; }
+#music-prism-mirror[data-subview="library"] .pm-list-end::after {
+    content: ""; position: absolute; left: 4%; right: 4%; top: 50%; height: 190px; z-index: -1;
+    background: url("prism-assets/lakebed.webp") center 30% / cover no-repeat;
+    -webkit-mask-image: radial-gradient(ellipse 52% 60% at 50% 42%, #000 30%, transparent 100%);
+    mask-image: radial-gradient(ellipse 52% 60% at 50% 42%, #000 30%, transparent 100%);
+    opacity: 1; pointer-events: none;
+}
+body.music-skin-prism.light-theme #music-prism-mirror[data-subview="library"] .pm-list-end::after {
+    filter: invert(1) hue-rotate(180deg) saturate(1.4) contrast(1.1); opacity: 0.6;
+}
+
+/* R212 指针掠过曲目行：一道冰白—绯红的斜光从左到右扫过一次，像光线滑过冰面；只在进入时跑 760ms，停住后不再重绘。
+   R222 按首帧着色器编译的规矩改写：光带单独做成一层窄图（4 色标、首尾 0/100%、in srgb），靠 background-position 移动，底色同样 in srgb */
+#music-prism-mirror .pm-track-row:hover {
+    background-image:
+        linear-gradient(100deg in srgb, transparent 0%, color-mix(in srgb, var(--pr-ice-white) 30%, transparent) 42%, color-mix(in srgb, var(--pr-ruby) 22%, transparent) 61%, transparent 100%),
+        linear-gradient(90deg in srgb, var(--pr-ruby-wash) 0%, transparent 100%);
+    background-size: 54% 100%, 75% 100%;
+    background-repeat: no-repeat;
+    animation: pm-row-sheen 760ms cubic-bezier(.3,.6,.2,1) both;
+}
+@keyframes pm-row-sheen { from { background-position: 220% 0, 0 0; } to { background-position: -120% 0, 0 0; } }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-track-row:hover {
+    background-image:
+        linear-gradient(100deg in srgb, transparent 0%, color-mix(in srgb, var(--pr-ice-cyan) 34%, transparent) 42%, color-mix(in srgb, var(--pr-ruby) 18%, transparent) 61%, transparent 100%),
+        linear-gradient(90deg in srgb, var(--pr-ruby-wash) 0%, transparent 100%);
+}
+body.music-reduce-motion #music-prism-mirror .pm-track-row:hover { animation: none; background-position: -120% 0, 0 0; }
+
+/* R213 正在播放的那一行：标题本就是绯红，命中字改为发一点光；歌手/专辑行里的命中字照常描红（之前被 inherit 成灰色，看不出命中） */
+#music-prism-mirror .pm-track-row.is-playing .pm-track-meta .pm-hit { color: var(--pr-ruby-text, var(--pr-ruby)); }
+#music-prism-mirror .pm-track-row.is-playing .pm-track-title .pm-hit { text-shadow: 0 0 10px color-mix(in srgb, var(--pr-ruby) 65%, transparent); }
+
+/* R214 900px 上下的窗口：空珍藏冰晶下的三张回响卡底边落在正文可视区之外（827 > 808），收紧上留白和冰晶，让卡片整张浮出 */
+@media (min-height: 881px) and (max-height: 1000px) {
+    #music-prism-mirror .pm-pl-void:not(.pm-lib-void):has(.pm-noresult-echo) { padding-top: 22px; }
+    #music-prism-mirror .pm-pl-void:not(.pm-lib-void):has(.pm-noresult-echo) .pm-pl-void-shard { height: 156px; }
+    #music-prism-mirror .pm-pl-void:not(.pm-lib-void) .pm-noresult-echo { margin-top: 24px; }
+}
+
+/* 曲库列表正好横在地平线上：背景里的冰柱倒影会从行字后面透出来，
+   给曲名和副行垫一层底色晕，字从纹理里浮出来；低优先级，不压掉点亮/播放态的描边 */
+:where(#music-prism-mirror[data-subview="library"] .pm-track-row) .pm-track-title,
+:where(#music-prism-mirror[data-subview="library"] .pm-track-row) .pm-track-meta {
+    text-shadow: 0 0 2px var(--pr-bg), 0 0 8px var(--pr-bg), 0 0 14px color-mix(in srgb, var(--pr-bg) 70%, transparent);
+}
+
+/* 暂停时水面静止：词卷当前句的倒影原本一直在晃，停播也不歇，白白每帧重算；
+   和水镜页「水面静止」同一个意思，停播时倒影停在原处，一播放就接着荡 */
+#music-prism-mirror:not(.is-playing) .pm-lyr-line.is-active .pm-lyr-orig::after { animation-play-state: paused; }
+
+/* 空冰晶的预亮：手指停在「去曲库挑歌」或「收进珍藏」上时，那枚空心冰晶先亮一下、浮起一点，
+   像提前看见它装进歌之后的样子；只在悬停时过渡，不常驻动画 */
+#music-prism-mirror .pm-pl-void .pm-pl-void-shard {
+    background:
+        radial-gradient(ellipse 34% 26% at 50% 44% in srgb, color-mix(in srgb, var(--pr-ruby) 70%, transparent), color-mix(in srgb, var(--pr-ruby) 18%, transparent) 55%, transparent 100%) center 44% / 0% 0% no-repeat,
+        url("prism-assets/void-shard.webp") center / contain no-repeat;
+    filter: brightness(1) drop-shadow(0 0 9px color-mix(in oklab, var(--pr-ruby) 28%, transparent));
+    transition: filter 520ms var(--pr-ease-expo, ease-out), translate 520ms var(--pr-ease-expo, ease-out), background-size 640ms var(--pr-ease-expo, ease-out);
+}
+#music-prism-mirror .pm-pl-void:has(.pm-act-primary:hover, .pm-act-primary:focus-visible, .pm-echo-card.is-keep:hover, .pm-echo-card.is-keep:focus-visible) .pm-pl-void-shard {
+    background-size: 100% 100%, contain;
+    filter: brightness(1.9) drop-shadow(0 0 16px color-mix(in oklab, var(--pr-ruby) 75%, transparent));
+    translate: 0 -5px;
+}
+body.music-skin-prism.light-theme #music-prism-mirror .pm-pl-void .pm-pl-void-shard {
+    filter: invert(1) hue-rotate(180deg) saturate(1.4) contrast(1.15) drop-shadow(0 0 0 transparent);
+}
+body.music-skin-prism.light-theme #music-prism-mirror .pm-pl-void:has(.pm-act-primary:hover, .pm-act-primary:focus-visible, .pm-echo-card.is-keep:hover, .pm-echo-card.is-keep:focus-visible) .pm-pl-void-shard {
+    filter: invert(1) hue-rotate(180deg) saturate(1.8) contrast(1.6) drop-shadow(0 0 12px color-mix(in oklab, var(--pr-ruby) 50%, transparent));
+}
+/* 亮色下整枚冰晶要过一道反相，芯的颜色先反着调，过完滤镜才是绯红而不是荧光粉 */
+body.music-skin-prism.light-theme #music-prism-mirror .pm-pl-void .pm-pl-void-shard {
+    background-image:
+        radial-gradient(ellipse 34% 26% at 50% 44%, rgba(250, 170, 186, 0.7), rgba(250, 170, 186, 0.18) 55%, transparent 100%),
+        url("prism-assets/void-shard.webp");
+}
+body.music-reduce-motion #music-prism-mirror .pm-pl-void .pm-pl-void-shard { transition: none; translate: none; }
+
+/* R220 回水镜的过场：先前是子视图 300ms 淡出、首页 220ms 立刻淡入，两层叠着闪一下（曲库列表压在大标题上）。
+   改成子视图先 140ms 收走，首页铭文晚 110ms 再浮回来，中间只剩晶簇归位那一下 */
+#music-prism-mirror:not(.is-subview) .pm-subview {
+    transition: transform 300ms var(--pr-ease-expo), opacity 140ms ease-out, visibility 0s linear 140ms;
+}
+#music-prism-mirror:not(.is-subview) .pm-home-panel {
+    transition: opacity 380ms ease-out 110ms, visibility 0s linear 0s;
+}
+body.music-reduce-motion #music-prism-mirror .pm-home-panel { transition-duration: 1ms; transition-delay: 0s; }
+
+/* R225 子页里晶簇缩到左侧，倒影会落到操作提示和层位统计上：子页不投倒影。注意 Chrome 不认 -webkit-box-reflect: none（整条声明被丢掉，prism-mirror.css 里那条一直没生效），要写 unset */
+#music-prism-mirror.pm-root.is-subview .pm-anchor-shell { -webkit-box-reflect: unset; }
+
+/* R226 晶簇的键盘焦点：全局焦点规则（双 id、实线、外扩 3px）把它画成一整圈压过水平线的大红圆。这里同级压回去：虚线圈收进来贴着晶簇 */
+#music-prism-mirror#music-prism-mirror .pm-anchor-wrap:focus-visible:not(#messageInput) { outline: 1px dashed var(--pr-ruby); outline-offset: -52px; }
+#music-prism-mirror#music-prism-mirror.is-subview .pm-anchor-wrap:focus-visible:not(#messageInput) { outline-offset: -40px; }
+
+/* 窄窗（≤820px）曲库页和词卷页：内容铺满整宽，左栏晶簇正好压在序号、冰徽和时间戳底下，剑身从「02」「03」中间穿过去。
+   这一档把它整个收起来（返回用左上角箭头），列表干净，也省掉一块看不见的绘制 */
+@media (max-width: 820px) {
+    #music-prism-mirror.is-subview[data-subview="library"] .pm-anchor-shell,
+    #music-prism-mirror.is-subview[data-subview="lyrics"] .pm-anchor-shell {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition: opacity 240ms ease, visibility 0s linear 240ms;
+    }
+}
+
+/* 矮窗（≤720px 高）词卷：上下两段沉水是按大窗定的 128 + 140px，560 高时正文只剩三百来像素，
+   「词终 · 水流向下一首」整块泡在下沿的雾里几乎看不见。雾深改成跟窗高走 */
+@media (max-height: 720px) {
+    #music-prism-mirror[data-subview="lyrics"] .pm-sub-body { animation-name: pm-edge-fade-lyr-s, pm-sub-in-c; }
+}
+@keyframes pm-edge-fade-lyr-s {
+    0% { --pm-fade-top: 0px; --pm-fade-bot: 12vh; }
+    4% { --pm-fade-top: 11vh; }
+    96% { --pm-fade-bot: 12vh; }
+    100% { --pm-fade-top: 11vh; --pm-fade-bot: 0px; }
+}
+
+/* 词卷正在唱的一句：红光那层用 clip-path 做从左往右的浸透，上下左只留了 0.3em 的余量，
+   可 18–26px 的辉光早就溢出去了，被一刀切成一个矩形色块（浅色主题下一眼能看到粉色方框）。
+   上下左的余量放到够辉光散开；整句浸透后右边也一起放开，辉光收成一团自然的雾 */
+#music-prism-mirror .pm-lyr-line.is-active .pm-lyr-orig::before {
+    clip-path: inset(-1em calc((1 - var(--lk, 1)) * 100%) -1em -1em);
+}
+#music-prism-mirror .pm-lyr-line.is-active.is-soaked .pm-lyr-orig::before {
+    clip-path: inset(-1em -1em -1em -1em);
+}
+
+/* 词卷倒影按着色规范重写：原来是「渐变文字 + 整块 opacity 0.42 + blur(0.6px)」，
+   亚像素模糊每帧都要多一趟离屏，又和整块透明度叠成一层灰雾。横向水纹遮罩已经把字形打散，
+   模糊去掉；透明度烘进渐变色标里，元素本身保持不透明 */
+#music-prism-mirror .pm-lyr-line.is-active .pm-lyr-orig::after {
+    --pm-refl-a: 42%;
+    opacity: 1;
+    filter: none;
+    background: linear-gradient(90deg in srgb,
+        color-mix(in srgb, var(--pr-ruby) var(--pm-refl-a), transparent) 0% calc(var(--lk, 1) * 100%),
+        color-mix(in srgb, var(--pr-ink) calc(var(--pm-refl-a) * 0.62), transparent) calc(var(--lk, 1) * 100%) 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+}
+@media (max-width: 1240px), (max-height: 760px) {
+    #music-prism-mirror .pm-lyr-line.is-active .pm-lyr-orig::after { --pm-refl-a: 34%; }
+}
+
+/* 无结果页的「清空检索」原来只是一行灰字，和上面三张浮起的曲目卡不成一套。
+   做成一道水线按钮：常态下面一条从中间向两边淡出的细线，悬停时线收成实心红并向两端铺开，
+   前面一颗小菱形跟着亮起 */
+#music-prism-mirror .pm-noresult .pm-link-btn {
+    position: relative;
+    margin-top: 12px;
+    padding: 6px 14px 8px;
+    letter-spacing: 0.16em;
+    color: var(--pr-muted);
+    background-image:
+        linear-gradient(90deg in srgb, transparent 0%, color-mix(in srgb, var(--pr-ink) 34%, transparent) 50%, transparent 100%),
+        linear-gradient(90deg in srgb, var(--pr-ruby) 0%, var(--pr-ruby) 100%);
+    background-size: 100% 1px, 0% 1px;
+    background-position: 50% 100%, 50% 100%;
+    background-repeat: no-repeat;
+    transition: color 160ms ease, background-size 320ms var(--pr-ease-expo, ease-out);
+}
+#music-prism-mirror .pm-noresult .pm-link-btn::before {
+    content: "◇";
+    margin-right: 0.5em;
+    font-size: 0.8em;
+    color: var(--pr-muted);
+    transition: color 160ms ease;
+}
+#music-prism-mirror .pm-noresult .pm-link-btn:hover,
+#music-prism-mirror .pm-noresult .pm-link-btn:focus-visible {
+    color: var(--pr-ruby-text, var(--pr-ruby));
+    background-size: 100% 1px, 100% 1px;
+}
+#music-prism-mirror .pm-noresult .pm-link-btn:hover::before,
+#music-prism-mirror .pm-noresult .pm-link-btn:focus-visible::before { content: "◆"; color: var(--pr-ruby); }
+body.music-reduce-motion #music-prism-mirror .pm-noresult .pm-link-btn { transition: none; }
+
+/* R233 首屏着色规则收尾：歌手冰片的锥形高光换成两道斜向线性渐变（锥形渐变会单独编一条管线）；
+   词卷远行不再按距离逐级 0.24px 模糊（每档一个亚像素模糊核），只靠透明度和倾角拉开远近；
+   冰片封面的柔光混合改成普通叠加，强度直接写进色标 */
+#music-prism-mirror .pm-shard-grid[data-kind="artist"] .pm-shard-ice::after {
+    background:
+        linear-gradient(hsla(var(--h), 90%, 92%, 0.55), hsla(var(--h), 90%, 92%, 0.55)) top / 100% 1px no-repeat,
+        linear-gradient(125deg, hsla(var(--h), 90%, 96%, 0.16) 0%, transparent 38%, transparent 100%),
+        linear-gradient(305deg, hsla(var(--h), 90%, 96%, 0.12) 0%, transparent 42%, transparent 100%);
+}
+.pm-lyr-scroll.has-active .pm-lyr-line.is-future { filter: none; }
+.pm-shard-ice.has-cover::before {
+    background:
+        linear-gradient(128deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.12) 30%, transparent 30.2%, transparent 100%),
+        linear-gradient(to top, hsla(var(--h), 60%, 12%, 0.3) 0%, transparent 60%, transparent 100%);
+    mix-blend-mode: normal;
+}
+
+/* R234 动态模糊收尾：曲名换影（悬停下一首时旧名沉下、新名浮上）原来 blur 3–5px 随过渡变化，
+   每一帧换一个模糊核，大号曲名上很贵；只留透明度和位移，旧名直接隐去（没有模糊时残影是清晰的重字，读着乱）。
+   冰片底下的倒影光晕本身就是软边径向渐变，再叠 blur(6px) 是多编一条模糊管线，去掉后把衰减拉长。
+   悬停光束的 screen / multiply 混合改成普通叠加，色标透明度已经够轻 */
+#music-prism-mirror .pm-now-ghost,
+#music-prism-mirror .pm-inscription.is-ghosting > .pm-now-title:not(.pm-now-ghost) { filter: none; }
+#music-prism-mirror .pm-now-ghost,
+#music-prism-mirror .pm-inscription > .pm-now-title:not(.pm-now-ghost),
+#music-prism-mirror .pm-inscription .pm-now-sub { transition: opacity 260ms ease, transform 520ms var(--pr-ease-expo); }
+#music-prism-mirror .pm-inscription.is-ghosting > .pm-now-title:not(.pm-now-ghost) { opacity: 0; transform: translate3d(0, -16px, 0); }
+body.music-reduce-motion #music-prism-mirror .pm-now-ghost { transition: none; }
+.pm-shard::after {
+    background: radial-gradient(50% 50% at 50% 50%, hsla(var(--h), 80%, 60%, 0.28) 0%, hsla(var(--h), 80%, 60%, 0.1) 55%, transparent 100%);
+    filter: none;
+}
+#music-prism-mirror .pm-beam,
+body.music-skin-prism.light-theme #music-prism-mirror .pm-beam { mix-blend-mode: normal; }

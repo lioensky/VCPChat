@@ -197,7 +197,8 @@
         "tests/music-classic-empty-text.test.cjs",
         "tests/music-control-labels.test.cjs",
         "tests/music-context-submenu-fit.test.cjs",
-        "tests/music-palette-colon.test.js"
+        "tests/music-palette-colon.test.js",
+        "tests/music-prism-skin.test.cjs"
       ]
     },
     {
@@ -294,7 +295,8 @@
         "tests/kowloon-signs-placement.test.js",
         "tests/music-stage-lyric-modes.test.js",
         "tests/music-groupchat-cast.test.js",
-        "tests/music-stage-inkdraft-pixi.test.js"
+        "tests/music-stage-inkdraft-pixi.test.js",
+        "tests/music-stage-mv.test.js"
       ],
       "tools": [
         "tests/music-stage-bench/harness.js",
@@ -451,11 +453,13 @@
     ],
     "contextMenuScopeHint": [
       "Musicmodules/music-archive/archive-list.js",
+      "Musicmodules/music-archive/prism-mirror-actions.js",
       "Musicmodules/music.js"
     ],
     "contextMenuTrackIndex": [
       "Musicmodules/music-archive/archive-list.js",
       "Musicmodules/music-archive/archive-view.js",
+      "Musicmodules/music-archive/prism-mirror-actions.js",
       "Musicmodules/music.js"
     ],
     "crossfeedEnabled": [
@@ -675,7 +679,8 @@
       "Musicmodules/music-stage/modes/orbit.css",
       "Musicmodules/music-stage/modes/signal.css",
       "Musicmodules/music-stage/modes/groupchat.css",
-      "Musicmodules/music-stage/modes/impression.css"
+      "Musicmodules/music-stage/modes/impression.css",
+      "Musicmodules/music-stage/modes/mv.css"
     ],
     "archive": [
       "Musicmodules/music-archive/archive.css",

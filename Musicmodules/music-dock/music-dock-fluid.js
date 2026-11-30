@@ -447,8 +447,9 @@
             const rdx = rx - s.ring.tx;
             const rdy = ry - s.ring.ty;
             const near = s.ring.docked && (rdx * rdx + rdy * rdy) < 14400;
-            const sh = s.show.v;
-            const sz = s.size.v;
+            // 兜底：show/size 只该在 0～1.2 之间回弹，越界就当作失控，钳住免得放大成盖满全窗的隐形环吞掉点击。
+            const sh = Math.max(0, Math.min(1.2, s.show.v));
+            const sz = Math.max(0, Math.min(1.2, s.size.v));
             // 凹口跟着小环：环藏起来时凹口愈合；环落在条上方很远时也不开口。
             const touch = Math.max(0, Math.min(1, 1 - (geo.y - 2 - ry - 20) / 40));
             setHole(rx, ry, near ? HOLE_R * sh * touch * (0.45 + 0.55 * sz) : 0);
@@ -481,7 +482,8 @@
         const step = (now) => {
             frame = 0;
             // 帧间隔上限放到 0.25 秒：页面掉到很低帧率时（3D 页面占满主线程）几帧内也能收尾，不会拖成一长串零星重画。
-            const dt = Math.min(0.25, (now - last) / 1000 || 0.016);
+            // rAF 的时间戳是帧开始时刻，可能早于 kick 里记下的 last；负的 dt 会让 1 - 0.004^dt 变成负数，弹簧反向发散。
+            const dt = Math.max(0, Math.min(0.25, (now - last) / 1000 || 0.016));
             last = now;
             const instant = reduced();
             

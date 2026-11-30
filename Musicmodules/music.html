@@ -27,12 +27,17 @@
     <link rel="stylesheet" href="music-stage/modes/signal.css">
     <link rel="stylesheet" href="music-stage/modes/groupchat.css">
     <link rel="stylesheet" href="music-stage/modes/impression.css">
+    <link rel="stylesheet" href="music-stage/modes/mv.css">
     <link rel="stylesheet" href="music-stage/modes/stage-lyric-performance.css">
     <!-- 仅加载主题覆盖，并置于模块样式之后以确保主题定义生效 -->
     <link rel="stylesheet" href="../styles/themes.css">
     <!-- 新界面皮肤放在主题之后：只读令牌，不跟随主题的强调色 -->
     <link rel="stylesheet" href="music-theme/music-skin.css">
     <link rel="stylesheet" href="music-theme/music-stage-skin.css">
+    <link rel="stylesheet" href="music-theme/music-prism-tokens.css">
+    <link rel="stylesheet" href="music-archive/prism-mirror.css">
+    <link rel="stylesheet" href="music-archive/prism-mirror-home.css">
+    <link rel="stylesheet" href="music-archive/prism-mirror-detail.css">
 </head>
 
 <body>
@@ -1001,6 +1006,23 @@
     <script src="music-stage/modes/signal-manager.js"></script>
     <script src="music-stage/modes/groupchat-manager.js"></script>
     <script src="music-stage/modes/impression-manager.js"></script>
+    <script src="music-stage/modes/mv-engine.js"></script>
+    <script src="music-stage/modes/mv-motifs.js"></script>
+    <script src="music-stage/modes/mv-director.js"></script>
+    <script src="music-stage/modes/mv-plates.js"></script>
+    <script src="music-stage/modes/mv-plates-3d.js"></script>
+    <script src="music-stage/modes/mv-plates-extra.js"></script>
+    <script src="music-stage/modes/mv-plates-more.js"></script>
+    <script src="music-stage/modes/mv-plates-form.js"></script>
+    <script src="music-stage/modes/mv-plates-film.js"></script>
+    <script src="music-stage/modes/mv-plates-corridor.js"></script>
+    <script src="music-stage/modes/mv-plates-credits.js"></script>
+    <script src="music-stage/modes/mv-plates-window.js"></script>
+    <script src="music-stage/modes/poster-plates.js"></script>
+    <script src="music-stage/modes/poster-plates-more.js"></script>
+    <script src="music-stage/modes/mv-atmos.js"></script>
+    <script src="music-stage/modes/mv-board.js"></script>
+    <script src="music-stage/modes/mv-manager.js"></script>
     <script src="music-stage/music-stage-advanced-modes.js"></script>
     <script src="music-stage/music-stage-modes.js"></script>
     <script src="music-stage/music-stage-edge.js"></script>
@@ -1040,6 +1062,7 @@
     <script src="music-ui.js"></script>
     <script src="music-theme/music-skin.js"></script>
     <script src="music-theme/music-classic-list.js"></script>
+    <script src="music-theme/music-prism-skin.js"></script>
     <!-- music-archive -->
     <!-- 流体落点标记：档案页和底栏都用，要排在两者之前 -->
     <script src="music-dock/music-fluid-marker.js"></script>
@@ -1053,6 +1076,13 @@
     <script src="music-archive/archive-wall.js"></script>
     <script src="music-archive/archive-grid.js"></script>
     <script src="music-archive/archive-view.js"></script>
+    <script src="music-archive/prism-mirror-webgl.js"></script>
+    <script src="music-archive/prism-mirror-sprites.js"></script>
+    <script src="music-archive/prism-mirror-crystal.js"></script>
+    <script src="music-archive/prism-mirror-subviews.js"></script>
+    <script src="music-archive/prism-mirror-markup.js"></script>
+    <script src="music-archive/prism-mirror-actions.js"></script>
+    <script src="music-archive/prism-mirror-view.js"></script>
     <!-- /music-archive -->
     <script src="music.js"></script>
 
@@ -1064,6 +1094,7 @@
     <link rel="stylesheet" href="music-dock/music-fluid-kit.css">
     <link rel="stylesheet" href="music-dock/music-fluid-surfaces.css">
     <link rel="stylesheet" href="music-dock/music-playlist-picker.css">
+    <link rel="stylesheet" href="music-theme/music-prism-skin.css">
     <div id="music-dock-root"></div>
     <script src="music-dock/music-dock-icons.js"></script>
     <script src="music-dock/music-toast.js"></script>

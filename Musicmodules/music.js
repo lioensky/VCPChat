@@ -456,7 +456,9 @@ document.addEventListener('DOMContentLoaded', () => {
         setupUI(app);
         setupMusicStage(app);
         window.setupMusicSkin?.(app);
+        window.MusicPrismSkin?.init?.(app);
         window.MusicArchive?.init(app);
+        window.MusicPrismMirror?.init?.(app);
 
         // --- Handlers & Listeners ---
         disposeEventListeners = setupEventListeners();
