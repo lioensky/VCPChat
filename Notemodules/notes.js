@@ -118,13 +118,224 @@ document.addEventListener("DOMContentLoaded", async () => {
   let activeItemId = null;
   let selectedItems = new Set();
   let currentUsername = "defaultUser";
-  let expandedFolders = new Set();
+  const NOTES_STATE_KEYS = {
+    lastActiveNoteId: "lastActiveNoteId",
+    stageView: "notesStageView",
+    currentFolderId: "notesCurrentFolderId",
+    expandedFolders: "notesExpandedFolders",
+    sidebarWidth: "notesSidebarWidth",
+    scopeFilter: "notesScopeFilter",
+    tagFilter: "notesTagFilter",
+    sortMode: "notesSortMode",
+    searchQuery: "notesSearchQuery",
+    scrollState: "notesScrollState",
+  };
+  let expandedFolders = loadExpandedFolders();
+  let pendingRestoreNoteId =
+    localStorage.getItem(NOTES_STATE_KEYS.lastActiveNoteId) || null;
+  let pendingRestoreFolderId =
+    localStorage.getItem(NOTES_STATE_KEYS.currentFolderId) || null;
+  let pendingRestoreStage =
+    localStorage.getItem(NOTES_STATE_KEYS.stageView) || "gallery";
+  let pendingRestoreTagFilter =
+    localStorage.getItem(NOTES_STATE_KEYS.tagFilter) || "";
+  let pendingScrollRestore = loadScrollState();
   let currentFolderId = null; // null = 根目录; string = 文件夹 id
   let currentStageView = "gallery"; // 'gallery' | 'editor'
   let galleryRenderKey = null;
   let coverModalTargetNoteId = null;
   let wasSelectionListenerActive = false;
   let NOTES_DIR_CACHE = null;
+
+  const sidebarScrollEl = document.querySelector(".sidebar-scroll");
+  const galleryScrollEl = document.querySelector(".gallery-scroll");
+  const editorScrollEl = document.querySelector(".editor-scroll-surface");
+
+  function loadExpandedFolders() {
+    try {
+      const raw = localStorage.getItem(NOTES_STATE_KEYS.expandedFolders);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(
+        Array.isArray(parsed)
+          ? parsed.filter((id) => typeof id === "string" && id)
+          : []
+      );
+    } catch {
+      return new Set();
+    }
+  }
+
+  function saveExpandedFolders() {
+    try {
+      localStorage.setItem(
+        NOTES_STATE_KEYS.expandedFolders,
+        JSON.stringify([...expandedFolders])
+      );
+    } catch {
+      return;
+    }
+  }
+
+  function saveCurrentFolderState() {
+    try {
+      if (currentFolderId) {
+        localStorage.setItem(NOTES_STATE_KEYS.currentFolderId, currentFolderId);
+      } else {
+        localStorage.removeItem(NOTES_STATE_KEYS.currentFolderId);
+      }
+    } catch {
+      return;
+    }
+  }
+
+  function loadScrollState() {
+    try {
+      const raw = localStorage.getItem(NOTES_STATE_KEYS.scrollState);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveScrollState() {
+    try {
+      localStorage.setItem(
+        NOTES_STATE_KEYS.scrollState,
+        JSON.stringify({
+          noteId: activeNoteId || null,
+          folderId: currentFolderId || null,
+          sidebar: sidebarScrollEl?.scrollTop || 0,
+          gallery: galleryScrollEl?.scrollTop || 0,
+          editorSurface: editorScrollEl?.scrollTop || 0,
+          editor: noteContentInput?.scrollTop || 0,
+          preview: previewContentDiv?.scrollTop || 0,
+        })
+      );
+    } catch {
+      return;
+    }
+  }
+
+  function restoreFilterControls() {
+    const savedScope = localStorage.getItem(NOTES_STATE_KEYS.scopeFilter);
+    if (
+      savedScope &&
+      Array.from(noteScopeFilter.options).some(
+        (opt) => opt.value === savedScope
+      )
+    ) {
+      noteScopeFilter.value = savedScope;
+    }
+    const savedSort = localStorage.getItem(NOTES_STATE_KEYS.sortMode);
+    if (
+      savedSort &&
+      Array.from(noteSortSelect.options).some((opt) => opt.value === savedSort)
+    ) {
+      noteSortSelect.value = savedSort;
+    }
+    const savedQuery = localStorage.getItem(NOTES_STATE_KEYS.searchQuery);
+    if (typeof savedQuery === "string" && savedQuery) {
+      searchInput.value = savedQuery;
+    }
+  }
+
+  function restoreScrollPositions(restoredNoteId) {
+    if (!pendingScrollRestore) return;
+    const saved = pendingScrollRestore;
+    if (sidebarScrollEl && typeof saved.sidebar === "number" && saved.sidebar > 0) {
+      requestAnimationFrame(() => {
+        sidebarScrollEl.scrollTop = saved.sidebar;
+      });
+    }
+    if (
+      galleryScrollEl &&
+      currentStageView === "gallery" &&
+      (saved.folderId || null) === (currentFolderId || null) &&
+      typeof saved.gallery === "number" &&
+      saved.gallery > 0
+    ) {
+      requestAnimationFrame(() => {
+        galleryScrollEl.scrollTop = saved.gallery;
+      });
+    }
+    if (restoredNoteId && saved.noteId === restoredNoteId) {
+      if (editorScrollEl && typeof saved.editorSurface === "number" && saved.editorSurface > 0) {
+        requestAnimationFrame(() => {
+          editorScrollEl.scrollTop = saved.editorSurface;
+        });
+      }
+      if (typeof saved.editor === "number" && saved.editor > 0) {
+        requestAnimationFrame(() => {
+          noteContentInput.scrollTop = saved.editor;
+        });
+      }
+      if (typeof saved.preview === "number" && saved.preview > 0) {
+        setTimeout(() => {
+          requestAnimationFrame(() => {
+            if (activeNoteId === restoredNoteId) {
+              previewContentDiv.scrollTop = saved.preview;
+            }
+          });
+        }, 0);
+      }
+    }
+    pendingScrollRestore = null;
+  }
+
+  async function restoreLastNotesSession({ finalizeMissing = false } = {}) {
+    const combinedTree = getCombinedTree();
+    let folderWaiting = false;
+
+    if (pendingRestoreFolderId) {
+      const folder = findItemById(combinedTree, pendingRestoreFolderId);
+      if (folder && folder.type === "folder") {
+        currentFolderId = folder.id;
+        pendingRestoreFolderId = null;
+        if (pendingRestoreStage !== "editor") {
+          activeItemId = folder.id;
+          selectedItems.clear();
+          selectedItems.add(folder.id);
+        }
+        refreshDirectoryData();
+      } else if (finalizeMissing) {
+        pendingRestoreFolderId = null;
+        saveCurrentFolderState();
+      } else {
+        folderWaiting = true;
+      }
+    }
+
+    if (pendingRestoreNoteId && !activeNoteId) {
+      const targetId = pendingRestoreNoteId;
+      const item = findItemById(combinedTree, targetId);
+      if (item && item.type === "note") {
+        pendingRestoreNoteId = null;
+        selectedItems.clear();
+        selectedItems.add(item.id);
+        activeItemId = item.id;
+        await selectNote(item.id, item.path);
+        if (pendingRestoreStage === "editor") {
+          switchStageView("editor");
+        } else {
+          updateSelectionVisuals();
+        }
+        restoreScrollPositions(item.id);
+        return true;
+      }
+      if (finalizeMissing) {
+        pendingRestoreNoteId = null;
+        localStorage.removeItem(NOTES_STATE_KEYS.lastActiveNoteId);
+      } else {
+        return false;
+      }
+    }
+
+    if (!folderWaiting && (finalizeMissing || !pendingRestoreNoteId)) {
+      restoreScrollPositions(activeNoteId);
+    }
+    return false;
+  }
 
   let dragState = {
     sourceIds: null,
@@ -226,6 +437,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   function switchStageView(stage) {
     currentStageView = stage === "editor" ? "editor" : "gallery";
+    try {
+      localStorage.setItem(NOTES_STATE_KEYS.stageView, currentStageView);
+    } catch {
+      return;
+    }
     galleryView.hidden = currentStageView !== "gallery";
     editorView.hidden = currentStageView !== "editor";
     hideFloatingToolbar();
@@ -235,6 +451,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       renderGallery();
       updateSelectionVisuals();
     } else {
+      const folder = currentFolderId && findItemById(getCombinedTree(), currentFolderId);
+      backToGalleryLabel.textContent = `返回「${getFolderDisplayTitle(folder)}」`;
       updateEditorCoverDisplay();
       updateEditorStats();
     }
@@ -660,7 +878,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
       localNoteTree = result;
       if (currentFolderId && !findItemById(getCombinedTree(), currentFolderId)) {
-        currentFolderId = null;
+        if (!pendingRestoreFolderId) {
+          currentFolderId = null;
+          saveCurrentFolderState();
+        }
       }
       refreshDirectoryData();
       if (savingNote) {
@@ -670,7 +891,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const item = activeNoteId && findItemById(getCombinedTree(), activeNoteId);
       if (!editorBase || editorBase.id !== activeNoteId) {
         if (item && currentStageView === "editor") selectNote(item.id, item.path);
-        else if (!item) clearNoteEditor();
+        else if (!item && !pendingRestoreNoteId) clearNoteEditor();
         return;
       }
       const sameRevision =
@@ -819,11 +1040,16 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function refreshTagFilterOptions() {
-    const selectedTag = noteTagFilter.value;
+    const selectedTag = pendingRestoreTagFilter || noteTagFilter.value;
     const tags = getAvailableTags();
     noteTagFilter.replaceChildren(new Option("全部标签", ""));
     tags.forEach((tag) => noteTagFilter.add(new Option(`#${tag}`, tag)));
-    noteTagFilter.value = tags.includes(selectedTag) ? selectedTag : "";
+    if (tags.includes(selectedTag)) {
+      noteTagFilter.value = selectedTag;
+      pendingRestoreTagFilter = "";
+    } else {
+      noteTagFilter.value = "";
+    }
 
     sidebarTagList.innerHTML = "";
     const makeChip = (label, val) => {
@@ -832,7 +1058,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       btn.className = `tag-chip ${noteTagFilter.value === val ? "active" : ""}`;
       btn.textContent = label;
       btn.addEventListener("click", () => {
+        pendingRestoreTagFilter = "";
         noteTagFilter.value = noteTagFilter.value === val ? "" : val;
+        localStorage.setItem(NOTES_STATE_KEYS.tagFilter, noteTagFilter.value);
         refreshTagFilterOptions();
         switchStageView("gallery");
       });
@@ -984,6 +1212,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else {
       expandedFolders.add(folderId);
     }
+    saveExpandedFolders();
     renderTree();
   }
 
@@ -1282,7 +1511,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function navigateToFolder(folderId) {
+    pendingRestoreFolderId = null;
     currentFolderId = folderId || null;
+    saveCurrentFolderState();
     activeItemId = folderId || null;
     selectedItems.clear();
     if (folderId) selectedItems.add(folderId);
@@ -1322,6 +1553,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   async function selectNote(id, notePath, forceReload = false) {
+    pendingRestoreNoteId = null;
     if (!forceReload && editorBase?.id === id) return;
     cancelAutoSave();
     clearDiskConflict();
@@ -2537,6 +2769,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     let x = 0;
     let sidebarWidth = 0;
 
+    const savedSidebarWidth = parseFloat(
+      localStorage.getItem(NOTES_STATE_KEYS.sidebarWidth)
+    );
+    if (
+      Number.isFinite(savedSidebarWidth) &&
+      savedSidebarWidth >= 160 &&
+      savedSidebarWidth <= 600
+    ) {
+      sidebar.style.width = `${savedSidebarWidth}px`;
+    }
+
     const mouseMoveHandler = (e) => {
       const dx = e.clientX - x;
       sidebar.style.width = `${sidebarWidth + dx}px`;
@@ -2548,6 +2791,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     const mouseUpHandler = () => {
       document.removeEventListener("mousemove", mouseMoveHandler);
       document.removeEventListener("mouseup", mouseUpHandler);
+      const currentWidth = Math.round(sidebar.getBoundingClientRect().width);
+      if (currentWidth >= 160 && currentWidth <= 600) {
+        localStorage.setItem(
+          NOTES_STATE_KEYS.sidebarWidth,
+          String(currentWidth)
+        );
+      }
     };
 
     resizer.addEventListener("mousedown", (e) => {
@@ -2617,10 +2867,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   helpBtn.addEventListener("click", showNotesHelp);
 
   noteScopeFilter.addEventListener("change", () => {
+    localStorage.setItem(NOTES_STATE_KEYS.scopeFilter, noteScopeFilter.value);
     renderTree();
     renderGallery();
   });
-  noteSortSelect.addEventListener("change", renderGallery);
+  noteSortSelect.addEventListener("change", () => {
+    localStorage.setItem(NOTES_STATE_KEYS.sortMode, noteSortSelect.value);
+    renderGallery();
+  });
   noteTemplateSelect.addEventListener("change", async () => {
     const template = NOTE_TEMPLATES[noteTemplateSelect.value];
     noteTemplateSelect.value = "";
@@ -2786,7 +3040,29 @@ document.addEventListener("DOMContentLoaded", async () => {
     initResizer();
     initEditorPreviewResizer();
     initZenScrollbars();
-    searchInput.addEventListener("input", debounce(renderGallery, 220));
+    restoreFilterControls();
+    searchInput.addEventListener(
+      "input",
+      debounce(() => {
+        localStorage.setItem(NOTES_STATE_KEYS.searchQuery, searchInput.value);
+        renderGallery();
+      }, 220)
+    );
+
+    const debouncedSaveScroll = debounce(saveScrollState, 150);
+    [sidebarScrollEl, galleryScrollEl, editorScrollEl, noteContentInput, previewContentDiv]
+      .filter(Boolean)
+      .forEach((el) =>
+        el.addEventListener("scroll", debouncedSaveScroll, { passive: true })
+      );
+
+    window.addEventListener("beforeunload", () => {
+      saveScrollState();
+      localStorage.setItem(NOTES_STATE_KEYS.searchQuery, searchInput.value);
+      if (autoSaveEnabled && !diskConflict && editorIsDirty()) {
+        void saveCurrentNote(true);
+      }
+    });
 
     window.addEventListener("resize", () => {
       if (window.pretextBridge && window.pretextBridge.isReady()) {
@@ -2800,7 +3076,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     previewToggleBtn.addEventListener("click", togglePreviewPanel);
     minimizeNotesBtn.addEventListener("click", () => api?.minimizeWindow?.());
     maximizeNotesBtn.addEventListener("click", () => api?.maximizeWindow?.());
-    closeNotesBtn.addEventListener("click", () => {
+    closeNotesBtn.addEventListener("click", async () => {
+      saveScrollState();
+      localStorage.setItem(NOTES_STATE_KEYS.searchQuery, searchInput.value);
+      if (autoSaveEnabled && !diskConflict && editorIsDirty()) {
+        await saveCurrentNote(true);
+      }
       if (api?.closeWindow) api.closeWindow();
       else window.close();
     });
@@ -2826,18 +3107,23 @@ document.addEventListener("DOMContentLoaded", async () => {
       : [];
 
     refreshDirectoryData();
+    await restoreLastNotesSession({ finalizeMissing: false });
 
     api.scanNetworkNotes();
-    api.onNetworkNotesScanned((freshNetworkTree) => {
+    api.onNetworkNotesScanned(async (freshNetworkTree) => {
       networkNoteTree = Array.isArray(freshNetworkTree)
         ? freshNetworkTree
         : freshNetworkTree
         ? [freshNetworkTree]
         : [];
       refreshDirectoryData();
+      await restoreLastNotesSession({ finalizeMissing: true });
     });
 
     api.onSharedNoteData(async (data) => {
+      pendingRestoreNoteId = null;
+      pendingRestoreFolderId = null;
+      pendingRestoreStage = null;
       const now = new Date();
       const generatedTitleSuffix = `.${String(now.getMilliseconds()).padStart(3, "0")}`;
       const generatedTitle = `分享笔记 ${now.getFullYear()}-${String(
