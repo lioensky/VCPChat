@@ -117,6 +117,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   let expandedFolders = new Set();
   let currentFolderId = null; // null = 根目录; string = 文件夹 id
   let currentStageView = "gallery"; // 'gallery' | 'editor'
+  let galleryRenderKey = null;
   let coverModalTargetNoteId = null;
   let wasSelectionListenerActive = false;
   let NOTES_DIR_CACHE = null;
@@ -228,7 +229,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     if (currentStageView === "gallery") {
       renderGallery();
-      renderTree();
+      updateSelectionVisuals();
     } else {
       updateEditorCoverDisplay();
       updateEditorStats();
@@ -976,8 +977,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (currentFolderId && !findItemById(getCombinedTree(), currentFolderId)) {
         currentFolderId = null;
       }
-      renderTree();
-      renderGallery();
+      refreshDirectoryData();
       if (savingNote) {
         reconcileAfterSave = true;
         return;
@@ -1149,8 +1149,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       btn.addEventListener("click", () => {
         noteTagFilter.value = noteTagFilter.value === val ? "" : val;
         refreshTagFilterOptions();
-        renderGallery();
-        if (currentStageView !== "gallery") switchStageView("gallery");
+        switchStageView("gallery");
       });
       return btn;
     };
@@ -1196,8 +1195,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   // --- Left Sidebar Rendering (Folders Only) ---
   function renderTree() {
     noteList.innerHTML = "";
-    refreshTagFilterOptions();
-
     const rootDirectNotesCount = localNoteTree.filter((i) => i.type === "note").length;
     rootCountBadge.textContent = String(rootDirectNotesCount);
     rootReturnBtn.classList.toggle("active", currentFolderId === null);
@@ -1355,9 +1352,24 @@ document.addEventListener("DOMContentLoaded", async () => {
     return rawName;
   }
 
+  function refreshDirectoryData() {
+    galleryRenderKey = null;
+    refreshTagFilterOptions();
+    renderTree();
+    if (currentStageView === "gallery") {
+      renderGallery();
+    } else {
+      const folder = currentFolderId && findItemById(getCombinedTree(), currentFolderId);
+      backToGalleryLabel.textContent = `返回「${getFolderDisplayTitle(folder)}」`;
+    }
+  }
+
   function renderGallery() {
-    const query = searchInput.value.toLowerCase();
+    if (currentStageView !== "gallery") return;
+    const query = searchInput.value.trim().toLowerCase();
     const sortMode = noteSortSelect.value;
+    const key = JSON.stringify([currentFolderId, noteScopeFilter.value, noteTagFilter.value, sortMode, query]);
+    if (key === galleryRenderKey) return;
 
     // Breadcrumb
     galleryBreadcrumb.innerHTML = "";
@@ -1421,7 +1433,10 @@ document.addEventListener("DOMContentLoaded", async () => {
           getFolderDisplayTitle(sub)
         )}</span><span class="count-pill">${countDirectNotesInFolder(sub)}</span>`;
         btn.addEventListener("click", () => {
-          if (currentFolderId) expandedFolders.add(currentFolderId);
+          if (currentFolderId && !expandedFolders.has(currentFolderId)) {
+            expandedFolders.add(currentFolderId);
+            renderTree();
+          }
           navigateToFolder(sub.id);
         });
 
@@ -1470,6 +1485,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       empty
         .querySelector("#emptyCreateNoteBtn")
         .addEventListener("click", () => createNewItem("note", ".md"));
+      galleryRenderKey = key;
       return;
     }
 
@@ -1552,6 +1568,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
 
     noteCardGrid.appendChild(fragment);
+    galleryRenderKey = key;
   }
 
   function handleCardSelectionClick(event, note) {
@@ -1584,7 +1601,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     activeItemId = folderId || null;
     selectedItems.clear();
     if (folderId) selectedItems.add(folderId);
-    renderTree();
     switchStageView("gallery");
   }
 
@@ -2826,12 +2842,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     selectedItems.clear();
     activeItemId = null;
-    if (deletedActiveNote) {
-      clearNoteEditor();
-      if (currentStageView === "editor") switchStageView("gallery");
-    }
-    renderTree();
-    renderGallery();
+    if (deletedActiveNote) clearNoteEditor();
+    refreshDirectoryData();
+    if (deletedActiveNote && currentStageView === "editor") switchStageView("gallery");
   }
 
   // --- Resizer Logic ---
@@ -3127,8 +3140,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       ? [cachedNetworkNotes]
       : [];
 
-    renderTree();
-    renderGallery();
+    refreshDirectoryData();
 
     api.scanNetworkNotes();
     api.onNetworkNotesScanned((freshNetworkTree) => {
@@ -3137,8 +3149,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         : freshNetworkTree
         ? [freshNetworkTree]
         : [];
-      renderTree();
-      renderGallery();
+      refreshDirectoryData();
     });
 
     api.onSharedNoteData(async (data) => {

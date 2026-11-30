@@ -193,3 +193,39 @@ test('restoring preview ignores a legacy collapsed flag', { timeout: 3000 }, asy
   assert.equal(document.body.dataset.noteViewMode, 'preview');
   assert.equal(document.defaultView.getComputedStyle(document.querySelector('.preview-container')).display, 'flex');
 });
+
+
+test('returning reuses the directory; a disk update refreshes its cards on return', { timeout: 3000 }, async t => {
+  const f = await fixture(t, 'false');
+  const { document } = f;
+  const card = id => document.querySelector(`.note-card[data-id="${id}"]`);
+  const back = () => document.getElementById('backToGalleryBtn').click();
+  const original = card('a');
+  const sidebar = document.querySelector('#noteList > :first-child');
+  const tag = document.querySelector('#noteTagFilter > :first-child');
+  f.select('a');
+  back();
+  assert.equal(card('a'), original);
+  assert.equal(document.querySelector('#noteList > :first-child'), sidebar);
+  assert.equal(document.querySelector('#noteTagFilter > :first-child'), tag);
+  assert.ok(card('a').classList.contains('selected'));
+
+  original.click();
+  document.getElementById('rootReturnBtn').click();
+  assert.equal(card('a'), original);
+  assert.equal(document.querySelector('#noteList > :first-child'), sidebar);
+  assert.ok(!card('a').classList.contains('selected'));
+
+  f.select('a');
+  await f.externalWrite('b', 'fresh excerpt');
+  assert.equal(card('a'), original);
+  back();
+  assert.notEqual(card('a'), original);
+  assert.match(card('b').querySelector('.note-card-excerpt').textContent, /fresh excerpt/);
+
+  const sort = document.getElementById('noteSortSelect');
+  sort.value = 'title';
+  const beforeSort = card('a');
+  sort.dispatchEvent(new document.defaultView.Event('change'));
+  assert.notEqual(card('a'), beforeSort);
+});
