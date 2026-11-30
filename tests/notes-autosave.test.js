@@ -11,6 +11,7 @@ const html = load('notes.html');
 const source = load('notes.js');
 
 async function fixture(t, preference, viewMode) {
+  const { createDocumentContentSurface } = await import('../modules/renderer/documentContentSurface.js');
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://notes.test/', pretendToBeVisual: true });
   t.after(() => dom.window.close());
   const { window } = dom;
@@ -59,7 +60,10 @@ async function fixture(t, preference, viewMode) {
     },
     windowReady: ready,
   };
-  window.eval(source);
+  window.marked = new (require('marked').Marked)();
+  window.eval(readFileSync(path.join(__dirname, '../vendor/purify.min.js'), 'utf8'));
+  window.createDocumentContentSurface = createDocumentContentSurface;
+  window.eval(source.replace(/^import \{ createDocumentContentSurface \} from '[^']+';\r?\n/m, ''));
   await initialized;
   const select = id => {
     if (document.getElementById('galleryView').hidden) document.getElementById('backToGalleryBtn').click();
@@ -181,7 +185,7 @@ test('preview opens directly from zen with the unsaved draft visible', { timeout
   assert.equal(display('.editor-container'), 'none');
   assert.equal(display('.preview-container'), 'flex');
   await new Promise(resolve => setTimeout(resolve, 330));
-  assert.equal(document.getElementById('previewContent').textContent, 'latest unsaved draft');
+  assert.equal(document.getElementById('previewContent').textContent.trimEnd(), 'latest unsaved draft');
   assert.equal(f.localStorage.getItem('notesViewMode'), 'preview');
   assert.deepEqual(f.writes, []);
 });

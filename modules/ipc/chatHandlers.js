@@ -1132,7 +1132,12 @@ function initialize(mainWindow, context) {
                 const history = await fs.readJson(historyFile);
                 const message = history.find(m => m.id === messageId);
                 if (message) {
-                    return { success: true, content: message.content };
+                    return {
+                        success: true,
+                        content: message.content,
+                        ...(message.role === 'assistant' && Array.isArray(message.assistantSegments)
+                            ? { assistantSegments: message.assistantSegments } : {}),
+                    };
                 } else {
                     return { success: false, error: '在历史记录中未找到该消息' };
                 }

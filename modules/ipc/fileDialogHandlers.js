@@ -381,10 +381,20 @@ function initialize(mainWindow, context) {
         });
     });
 
-    ipcMain.handle('display-text-content-in-viewer', async (event, textContent, windowTitle, theme) => {
+    const textViewerPayloads = new Map();
+    ipcMain.handle('text-viewer:consume-payload', (event) => {
+        const sender = event.sender;
+        const payload = textViewerPayloads.get(sender);
+        if (!payload || event.senderFrame !== sender.mainFrame) return null;
+        textViewerPayloads.delete(sender);
+        return payload;
+    });
+
+    ipcMain.handle('display-text-content-in-viewer', async (event, textContent, windowTitle, theme, assistantSegments) => {
+        if (typeof textContent !== 'string') throw new TypeError('Text viewer requires a string body');
         const textViewerWindow = new BrowserWindow({
             width: 800, height: 700, minWidth: 500, minHeight: 400,
-            title: decodeURIComponent(windowTitle) || '阅读模式',
+            title: windowTitle || '阅读模式',
             modal: false, show: false,
             frame: false, // 移除原生窗口框架
             ...(process.platform === 'darwin' ? {} : { titleBarStyle: 'hidden' }), // 隐藏标题栏
@@ -397,10 +407,19 @@ function initialize(mainWindow, context) {
             }
         });
 
-        const base64Text = Buffer.from(textContent).toString('base64');
-        const viewerUrl = `file://${path.join(__dirname, '..', 'text-viewer.html')}?text=${encodeURIComponent(base64Text)}&title=${encodeURIComponent(windowTitle || '阅读模式')}&encoding=base64&theme=${encodeURIComponent(theme || 'dark')}`;
-        
-        textViewerWindow.loadURL(viewerUrl).catch(err => console.error(`[Main Process] textViewerWindow FAILED to initiate URL loading`, err));
+        const viewerContents = textViewerWindow.webContents;
+        textViewerPayloads.set(viewerContents, {
+            text: textContent,
+            ...(Array.isArray(assistantSegments) ? { assistantSegments } : {}),
+        });
+        viewerContents.once('destroyed', () => textViewerPayloads.delete(viewerContents));
+        textViewerWindow.loadFile(path.join(__dirname, '..', 'text-viewer.html'), {
+            query: { payload: 'ipc', title: windowTitle || '阅读模式', theme: theme || 'dark' },
+        }).catch(err => {
+            textViewerPayloads.delete(viewerContents);
+            if (!textViewerWindow.isDestroyed()) textViewerWindow.close();
+            console.error('[Main Process] Failed to load text viewer', err);
+        });
         
         openChildWindows.push(textViewerWindow);
         

@@ -1,3 +1,4 @@
+import { createDocumentContentSurface } from '../modules/renderer/documentContentSurface.js';
 const api = window.utilityAPI || window.electronAPI;
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -19,6 +20,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   const noteContentInput = document.getElementById("noteContent");
   const searchInput = document.getElementById("searchInput");
   const previewContentDiv = document.getElementById("previewContent");
+  const previewSurface = createDocumentContentSurface({ root: previewContentDiv, parser: window.marked, animationIslands: true,
+    sanitize: (html, options) => window.DOMPurify.sanitize(html, options) });
+  window.addEventListener('pagehide', () => previewSurface.dispose(), { once: true });
   const customContextMenu = document.getElementById("customContextMenu");
   const resizer = document.getElementById("resizer");
   const sidebar = document.querySelector(".sidebar");
@@ -482,270 +486,22 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   // --- Markdown & Preview Rendering ---
-  function deIndentHtml(text) {
-    if (typeof text !== "string") return text;
-    const lines = text.split("\n");
-    let inFence = false;
-    return lines
-      .map((line) => {
-        if (line.trim().startsWith("```")) {
-          inFence = !inFence;
-          return line;
-        }
-        if (!inFence && line.trim().startsWith("<")) {
-          return line.trimStart();
-        }
-        return line;
-      })
-      .join("\n");
-  }
-
-  function addParserBreakerBetweenDivAndCode(text) {
-    if (typeof text !== "string") return text;
-    const regex =
-      /(<\/div>)\s*(```(?=[\s\S]*?(?:<<<\[TOOL_REQUEST\]>>>|<<<DailyNoteStart>>>)))/g;
-    return text.replace(regex, "$1\n\n<!-- -->\n\n$2");
-  }
-
-  function ensureSpecialBlockFenced(text, startTag, endTag) {
-    if (typeof text !== "string" || !text.includes(startTag)) return text;
-    const regex = new RegExp(
-      `(\`\`\`[\\s\\S]*?${startTag}[\\s\\S]*?${endTag}[\\s\\S]*?\`\`\`)|(${startTag}[\\s\\S]*?${endTag})`,
-      "g"
-    );
-    return text.replace(regex, (match, fencedBlock, unfencedBlock) => {
-      if (fencedBlock) return fencedBlock;
-      if (unfencedBlock) return `\n\`\`\`\n${unfencedBlock}\n\`\`\`\n`;
-      return match;
-    });
-  }
-
-  function ensureHtmlFenced(text) {
-    if (typeof text !== "string") return text;
-    const doctypeTag = "<!DOCTYPE html>";
-    if (!text.toLowerCase().includes(doctypeTag.toLowerCase())) return text;
-    let result = "";
-    let lastIndex = 0;
-    while (true) {
-      const startIndex = text
-        .toLowerCase()
-        .indexOf(doctypeTag.toLowerCase(), lastIndex);
-      const textSegment = text.substring(
-        lastIndex,
-        startIndex === -1 ? text.length : startIndex
-      );
-      result += textSegment;
-      if (startIndex === -1) break;
-      const endIndex = text
-        .toLowerCase()
-        .indexOf("</html>", startIndex + doctypeTag.length);
-      if (endIndex === -1) {
-        result += text.substring(startIndex);
-        break;
-      }
-      const block = text.substring(startIndex, endIndex + "</html>".length);
-      const fencesInResult = (result.match(/```/g) || []).length;
-      if (fencesInResult % 2 === 0) {
-        result += `\n\`\`\`html\n${block}\n\`\`\`\n`;
-      } else {
-        result += block;
-      }
-      lastIndex = endIndex + "</html>".length;
-    }
-    return result;
-  }
-
-  function extractLatexDisplayBlocks(text) {
-    if (typeof text !== "string") return { markdown: text, blocks: [] };
-
-    const lines = text.split("\n");
-    const output = [];
-    const blocks = [];
-    let inFence = false;
-    let fenceMarker = null;
-    let mathLines = null;
-    let escapedTransport = false;
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
-
-      if (!mathLines && fenceMatch) {
-        const marker = fenceMatch[1][0];
-        if (!inFence) {
-          inFence = true;
-          fenceMarker = marker;
-        } else if (marker === fenceMarker) {
-          inFence = false;
-          fenceMarker = null;
-        }
-        output.push(line);
-        continue;
-      }
-
-      if (!inFence && !mathLines && /^(?:\\|\\\\)\[$/.test(trimmed)) {
-        mathLines = [];
-        escapedTransport = trimmed.startsWith("\\\\");
-        continue;
-      }
-
-      if (mathLines) {
-        if (/^(?:\\|\\\\)\]$/.test(trimmed)) {
-          let expression = mathLines.join("\n");
-          if (escapedTransport) expression = expression.replace(/\\\\/g, "\\");
-
-          const id = blocks.length;
-          blocks.push(expression);
-          output.push("");
-          output.push(
-            `<div class="vcp-math-placeholder" data-vcp-math-id="${id}"></div>`
-          );
-          output.push("");
-          mathLines = null;
-          escapedTransport = false;
-        } else {
-          mathLines.push(line);
-        }
-        continue;
-      }
-
-      output.push(line);
-    }
-
-    if (mathLines) {
-      output.push(escapedTransport ? "\\\\[" : "\\[");
-      output.push(...mathLines);
-    }
-
-    return { markdown: output.join("\n"), blocks };
-  }
-
-  function renderExtractedLatexBlocks(container, blocks) {
-    if (!window.katex || typeof window.katex.render !== "function") return;
-
-    container
-      .querySelectorAll(".vcp-math-placeholder[data-vcp-math-id]")
-      .forEach((node) => {
-        const id = Number(node.dataset.vcpMathId);
-        const expression = blocks[id];
-        if (typeof expression !== "string") return;
-
-        try {
-          window.katex.render(expression, node, {
-            displayMode: true,
-            throwOnError: false,
-          });
-          node.classList.add("vcp-math-display");
-        } catch (error) {
-          console.warn("[Notes] KaTeX display render error:", error);
-          node.textContent = `\\[\n${expression}\n\\]`;
-        }
-      });
-  }
-
-  function preprocessFullContent(text) {
-    if (typeof text !== "string") return text;
-
-    const htmlBlockMap = new Map();
-    let placeholderId = 0;
-
-    let processed = text.replace(/```html([\s\S]*?)```/g, (match) => {
-      const placeholder = `__VCP_HTML_BLOCK_PLACEHOLDER_${placeholderId}__`;
-      htmlBlockMap.set(placeholder, match);
-      placeholderId++;
-      return placeholder;
-    });
-
-    processed = deIndentHtml(processed);
-    processed = addParserBreakerBetweenDivAndCode(processed);
-    processed = ensureSpecialBlockFenced(
-      processed,
-      "<<<[TOOL_REQUEST]>>>",
-      "<<<[END_TOOL_REQUEST]>>>"
-    );
-    processed = ensureSpecialBlockFenced(
-      processed,
-      "<<<DailyNoteStart>>>",
-      "<<<DailyNoteEnd>>>"
-    );
-    processed = ensureHtmlFenced(processed);
-    processed = processed.replace(/~(?![\s~])/g, "~ ");
-    processed = processed.replace(/^(\s*)(```.*)/gm, "$2");
-    processed = processed.replace(
-      /(<img[^>]+>)\s*(```)/g,
-      "$1\n\n<!-- VCP-Renderer-Separator -->\n\n$2"
-    );
-
-    if (htmlBlockMap.size > 0) {
-      for (const [placeholder, block] of htmlBlockMap.entries()) {
-        processed = processed.replace(placeholder, () => block);
-      }
-    }
-
-    return processed;
-  }
-
-  function renderMarkdown(markdown) {
-    // 渲染预览时剥离顶部头图注释行
+  async function renderMarkdown(markdown) {
     const markdownWithoutCover = stripCoverComment(markdown);
-
-    if (!window.marked || !window.hljs) {
-      previewContentDiv.textContent = markdownWithoutCover;
+    const source = markdownWithoutCover.replace(/!\[(.*?)\]\(file:\/\/([^)]+)\)/g,
+      (_match, alt, url) => `![${alt}](file://${url.replace(/\\/g, "/")})`);
+    try {
+      const isCurrent = previewSurface.mount(source);
+      previewSurface.renderDiagrams(isCurrent);
+      previewContentDiv.querySelectorAll('pre code').forEach(previewSurface.highlightCode);
+      addCopyButtonsToCodeBlocks();
+      makeImagesClickable();
+      await previewSurface.renderMath(isCurrent);
+      if (!isCurrent()) return;
+    } catch (error) {
+      console.error('[Notes] Preview render failed', error);
       return;
     }
-
-    const extractedMath = extractLatexDisplayBlocks(markdownWithoutCover);
-    const processedMarkdown = preprocessFullContent(extractedMath.markdown);
-
-    const sanitizedMarkdown = processedMarkdown.replace(
-      /!\[(.*?)\]\(file:\/\/([^)]+)\)/g,
-      (match, alt, url) => {
-        const correctedUrl = url.replace(/\\/g, "/");
-        return `![${alt}](file://${correctedUrl})`;
-      }
-    );
-
-    const rawHtml = marked.parse(sanitizedMarkdown);
-
-    const styleRegex = /<style\b[^>]*>[\s\S]*?<\/style>/gi;
-    const styleBlocks = rawHtml.match(styleRegex) || [];
-    const htmlWithoutStyles = rawHtml.replace(styleRegex, "");
-
-    const cleanHtmlBody = DOMPurify.sanitize(htmlWithoutStyles, {
-      ADD_TAGS: ["img", "div"],
-      ADD_ATTR: ["style", "class", "data-vcp-math-id"],
-      ALLOW_UNKNOWN_PROTOCOLS: true,
-      FORCE_BODY: true,
-    });
-
-    previewContentDiv.innerHTML = styleBlocks.join("\n") + cleanHtmlBody;
-    renderExtractedLatexBlocks(previewContentDiv, extractedMath.blocks);
-
-    const mermaidNodes = collectMermaidNodes(previewContentDiv);
-
-    if (window.renderMathInElement) {
-      renderMathInElement(previewContentDiv, {
-        delimiters: [
-          { left: "$", right: "$", display: true },
-          { left: "\\[", right: "\\]", display: true },
-          { left: "\\(", right: "\\)", display: false },
-          { left: "$", right: "$", display: false },
-        ],
-        ignoredClasses: ["mermaid"],
-        throwOnError: false,
-      });
-    }
-    previewContentDiv
-      .querySelectorAll("pre code")
-      .forEach(hljs.highlightElement);
-    addCopyButtonsToCodeBlocks();
-    makeImagesClickable();
-
-    if (mermaidNodes.length > 0) {
-      const renderTokenId = activeNoteId;
-      renderMermaidNodes(mermaidNodes, renderTokenId);
-    }
-
     if (
       window.pretextBridge &&
       window.pretextBridge.isReady() &&
@@ -759,77 +515,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         previewWidth
       );
     }
-  }
-
-  // --- Mermaid helpers ---
-  function escapeHtmlForMermaid(text) {
-    return escapeHtml(text);
-  }
-
-  const MERMAID_CONTENT_PATTERN =
-    /^\s*(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|gitGraph|mindmap|timeline|requirementDiagram|quadrantChart|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|xychart-beta|sankey-beta|block-beta)\b/;
-  const MERMAID_LANGUAGES = new Set(["mermaid", "graph", "flowchart"]);
-
-  function collectMermaidNodes(container) {
-    const nodes = Array.from(container.querySelectorAll(".mermaid"));
-    nodes.push(...extractMermaidBlocks(container));
-    return [...new Set(nodes)];
-  }
-
-  function extractMermaidBlocks(container) {
-    const nodes = [];
-    const codeBlocks = container.querySelectorAll("pre code");
-    codeBlocks.forEach((codeBlock) => {
-      const code = (codeBlock.textContent || "").trim();
-      if (!code) return;
-
-      const langClass = Array.from(codeBlock.classList).find(
-        (c) => c.startsWith("language-") || c.startsWith("lang-")
-      );
-      const language = langClass
-        ? langClass.replace(/^(?:language-|lang-)/, "").toLowerCase()
-        : "";
-
-      const matchByLanguage = MERMAID_LANGUAGES.has(language);
-      const matchByContent = !language && MERMAID_CONTENT_PATTERN.test(code);
-
-      if (!matchByLanguage && !matchByContent) return;
-
-      const preElement = codeBlock.parentElement;
-      if (!preElement || !preElement.parentNode) return;
-
-      const mermaidContainer = document.createElement("div");
-      mermaidContainer.className = "mermaid";
-      mermaidContainer.textContent = code;
-      preElement.parentNode.replaceChild(mermaidContainer, preElement);
-      nodes.push(mermaidContainer);
-    });
-    return nodes;
-  }
-
-  function renderMermaidNodes(nodes, renderTokenId) {
-    if (!nodes || nodes.length === 0) return;
-    nodes.forEach((el) => {
-      if (!el.isConnected || renderTokenId !== activeNoteId) return;
-      const code = (el.textContent || "").trim();
-      el.classList.add("pele-diagram");
-      try {
-        if (!window.pele || typeof window.pele.render !== "function") {
-          throw new Error("本地 Pele 渲染依赖未加载。");
-        }
-        if (code.length > 100000) {
-          throw new Error("图表源码超过 100,000 字符限制。");
-        }
-        const { svg } = window.pele.render(code);
-        el.innerHTML = svg;
-      } catch (error) {
-        console.error("[Notes] Pele diagram render error:", error);
-        el.classList.add("mermaid-error");
-        el.innerHTML = `<div class="mermaid-error">Pele 图表渲染失败: ${escapeHtmlForMermaid(
-          error.message || String(error)
-        )}</div><pre>${escapeHtmlForMermaid(code)}</pre>`;
-      }
-    });
   }
 
   function addCopyButtonsToCodeBlocks() {
@@ -1671,7 +1356,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     localStorage.removeItem("lastActiveNoteId");
     noteTitleInput.value = "";
     noteContentInput.value = "";
-    previewContentDiv.innerHTML = "";
+    previewSurface.clear();
     noteTitleInput.disabled = true;
     noteContentInput.disabled = true;
     updateEditorCoverDisplay();

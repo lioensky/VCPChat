@@ -73,8 +73,9 @@ export function renderTopicRiverQuote(rows) {
 }
 
 // Shared synchronous text compiler. No DOM initialization or script execution.
-export function createRenderTemplateCompiler({ mainRendererReferences, contentProcessor, fixEmoticonUrlsInMarkdown = text => text, registerLazyTool, toolResultFullContentMap = new Map() }) {
+export function createRenderTemplateCompiler({ mainRendererReferences, contentProcessor, fixEmoticonUrlsInMarkdown = text => text, registerLazyTool, toolResultFullContentMap = null }) {
 function deferToolRequest(_block, source) {
+    if (!registerLazyTool) return null;
     const field = key => readToolRequestField(source, key);
     const name = field('tool_name') || source.match(/<tool_name>([\s\S]*?)<\/tool_name>/i)?.[1]?.trim() || '';
     if (name.toLowerCase() === 'dailynote') return null;
@@ -914,6 +915,7 @@ function renderToolResultBlock(fullMatch, ordinal = -1, deferred = true) {
     const rich = details.some(({ key, value }) =>
         /^(?:可访问URL|返回内容|url|image)$/.test(key) && /^https?:\/\/[^\s]+$/i.test(value) && /\.(jpeg|jpg|png|gif|webp)([?&#]|$)/i.test(value)
         || markdownFieldKeys.has(key) && /!\[[^\]]*\]\([^)\n]+\)/.test(value));
+    deferred = deferred && Boolean(registerLazyTool);
     const lazyId = deferred ? registerLazyTool({ type: 'result', raw: fullMatch, ordinal, meta: { preview, rich } }) : null;
     let html = `<div class="vcp-tool-result-bubble collapsible${isHidden ? ' vcp-tool-result-bubble--hidden' : ''}" data-vcp-block-type="tool-result" data-vcp-preserve-children="true"${lazyId ? ` data-vcp-lazy-tool-id="${lazyId}"` : ''} data-vcp-tool-result-index="${Number.isInteger(ordinal) ? ordinal : -1}" data-vcp-tool-result-hash="${toolResultHash}">`;
     html += `<div class="vcp-tool-result-header">`;
@@ -946,7 +948,7 @@ function renderToolResultBlock(fullMatch, ordinal = -1, deferred = true) {
             // 支持表格、代码围栏、列表等完整 Markdown 语法，不再需要 escapeHtml + <pre> 的妥协方案
 
             // 🟢 性能优化：大内容二级截断
-            const isLargeContent = value.length > TOOL_RESULT_TRUNCATE_THRESHOLD;
+            const isLargeContent = toolResultFullContentMap && value.length > TOOL_RESULT_TRUNCATE_THRESHOLD;
             let valueToRender = value;
             let truncationNotice = '';
 

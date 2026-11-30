@@ -1,35 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { JSDOM } from 'jsdom';
-import { collectToolBatchRanges } from '../modules/renderer/toolBatchRegions.js';
-import { sanitizeToolDataHtml } from '../modules/renderer/toolDataHtml.js';
-import { splitToolBatchDomains, composeToolBatchHtml } from '../modules/renderer/toolBatchDomains.js';
-import { replaceMarkdownCodeDomains } from '../modules/renderer/markdownCodeDomainScanner.js';
-import {
-    TOOL_RESULT_START_MARKER,
-    TOOL_RESULT_END_MARKER,
-    collectClosedToolResultRanges,
-} from '../modules/renderer/toolResultRegions.js';
-import { parseJevToolUse } from '../modules/renderer/jevToolUse.js';
-
-const require = createRequire(import.meta.url);
-const { marked } = require('marked');
-const source = readFileSync(new URL('../modules/text-viewer.js', import.meta.url), 'utf8');
-const functions = source.slice(source.indexOf('    function generateUniqueId()'), source.indexOf('    // --- End: Ported functions ---'));
+import { fixture } from './helpers/document-content-fixture.mjs';
 
 test('reading mode restores cards after Markdown without nested code or visible record IDs', () => {
-    const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');
+    const { root, surface, close } = fixture();
     try {
-        const render = new Function(
-            'document', 'window', 'collectToolBatchRanges', 'sanitizeToolDataHtml',
-            'replaceMarkdownCodeDomains', 'TOOL_RESULT_START_MARKER', 'TOOL_RESULT_END_MARKER',
-            'collectClosedToolResultRanges', 'parseJevToolUse', 'splitToolBatchDomains', 'composeToolBatchHtml',
-            functions + '\nreturn renderViewerContent;'
-        )(dom.window.document, { marked }, collectToolBatchRanges, sanitizeToolDataHtml,
-            replaceMarkdownCodeDomains, TOOL_RESULT_START_MARKER, TOOL_RESULT_END_MARKER,
-            collectClosedToolResultRanges, parseJevToolUse, splitToolBatchDomains, composeToolBatchHtml);
         const id = '2026-10-29T12:51:34.979Z';
         const text = [
             '# 前文', '',
@@ -46,8 +21,7 @@ test('reading mode restores cards after Markdown without nested code or visible 
             `<<<[VCP_TOOL_BATCH_END:${id}]>>>`,
             '', '## 后文',
         ].join('\n');
-        const root = dom.window.document.createElement('div');
-        root.innerHTML = render(text, 'viewer-test');
+        surface.mount(text);
         const card = root.querySelector('.vcp-tool-result-bubble');
         assert.ok(card);
         assert.equal(card.closest('pre, code'), null);
@@ -61,12 +35,46 @@ test('reading mode restores cards after Markdown without nested code or visible 
         assert.match(text, /tcr-example/);
         const receipt = text.slice(text.indexOf('<<<[VCP_TOOL_BATCH_START:'), text.indexOf('<<<[VCP_TOOL_BATCH_END:') + `<<<[VCP_TOOL_BATCH_END:${id}]>>>`.length);
         for (const opener of ['```js\nopen', '<!-- open', '<pre>open', '<div><b>open']) {
-            root.innerHTML = render(opener + '\n' + receipt + '\n\n## 独立后文', 'viewer-test');
+            surface.mount(opener + '\n' + receipt + '\n\n## 独立后文');
             assert.ok(root.querySelector('.vcp-tool-result-bubble'), opener);
             assert.equal(root.querySelector('.vcp-tool-result-bubble').closest('pre, code, b'), null, opener);
             assert.equal(root.querySelector('h2')?.textContent, '独立后文', opener);
         }
     } finally {
-        dom.window.close();
+        close();
     }
+});
+
+test('reading mode keeps FC order, tool-only messages, and legacy tool requests', () => {
+    const { root, surface, close } = fixture();
+    try {
+        const call = { id: 'call-one', function: { name: 'vcptools', arguments: JSON.stringify({ tool_name: 'Example', text: '<script>test</script>' }) } };
+        const previous = surface.mount('', { assistantSegments: [{ tool_calls: [call] }] });
+        assert.equal(root.querySelector('.vcp-hosted-tool-call .vcp-tool-name-highlight')?.textContent, 'Example');
+        assert.match(root.querySelector('.vcp-tool-details')?.textContent, /<script>test<\/script>/);
+        assert.equal(root.querySelector('script'), null);
+        surface.mount('# 前文\n# 后文', { assistantSegments: [{ content: '# 前文\n' }, { tool_calls: [call] }, { content: '# 后文' }] });
+        assert.deepEqual([...root.children].map(node => node.dataset.vcpToolCallId || node.textContent), ['前文', 'call-one', '后文']);
+        assert.equal(previous(), false);
+        surface.mount(['<<<[TOOL_REQUEST]>>>', 'JEV:「始」请使用 {联网搜索} 中的 `VSearch` 搜索【示例】「末」', '<<<[END_TOOL_REQUEST]>>>', '', '<<<[TOOL_REQUEST]>>>', 'tool_name:「始」Example「末」', '<<<[END_TOOL_REQUEST]>>>'].join('\n'));
+        assert.ok(root.querySelector('.vcp-jev-tool-use-bubble .vcp-tool-details > pre'));
+        assert.ok(root.querySelector('[data-vcp-block-type="tool-use"] .vcp-tool-details > pre'));
+    } finally { close(); }
+});
+
+test('static mounts invalidate pending math and reuse an unchanged clean template', async () => {
+    const { root, surface, window, close } = fixture();
+    try {
+        let parses = 0;
+        const parse = window.marked.parse.bind(window.marked);
+        window.marked.parse = (...args) => { parses++; return parse(...args); };
+        const old = surface.mount('旧 $x$');
+        const current = surface.mount('旧 $x$');
+        assert.equal(parses, 1);
+        surface.clear();
+        await surface.renderMath(current);
+        assert.equal(old(), false);
+        assert.equal(current(), false);
+        assert.equal(root.childNodes.length, 0);
+    } finally { close(); }
 });

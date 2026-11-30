@@ -455,7 +455,7 @@ function showContextMenu(event, messageItem, message) {
                     const currentTheme = ownerDocument.body.classList.contains('light-theme') ? 'light' : 'dark';
 
                     if (electronAPI && typeof electronAPI.openTextInNewWindow === 'function') {
-                        electronAPI.openTextInNewWindow(contentString, windowTitle, currentTheme);
+                        await electronAPI.openTextInNewWindow(contentString, windowTitle, currentTheme, result.assistantSegments);
                     }
                 } else {
                     console.error("获取原始消息内容失败:", result.error);

@@ -91,17 +91,6 @@ test('主消息渲染器以附加分支渲染 JEV 且保留旧 VCP ToolUse', () 
     assert.match(source, /data-vcp-block-type="tool-use"/);
 });
 
-test('阅读模式同步支持 JEVToolUse 并保留旧 VCP ToolUse', () => {
-    const source = fs.readFileSync(
-        path.join(root, 'modules/text-viewer.js'),
-        'utf8'
-    );
-
-    assert.match(source, /parseJevToolUse\(extractMarkedField\(content,\s*\/JEV:/);
-    assert.match(source, /vcp-jev-tool-use-bubble/);
-    assert.match(source, /displayName\s*\?\s*'JEVToolUse:'\s*:\s*'JEVToolUse'/);
-    assert.match(source, /:\s*'VCP-ToolUse:'/);
-});
 
 test('JEV 修饰样式复用原 ToolUse 组件而不覆盖旧组件规则', () => {
     const css = fs.readFileSync(

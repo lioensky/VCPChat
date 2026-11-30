@@ -714,7 +714,7 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
                     const currentTheme = document.body.classList.contains('light-theme') ? 'light' : 'dark';
 
                     if (electronAPI && typeof electronAPI.openTextInNewWindow === 'function') {
-                        electronAPI.openTextInNewWindow(contentString, windowTitle, currentTheme);
+                        return electronAPI.openTextInNewWindow(contentString, windowTitle, currentTheme, result.assistantSegments);
                     }
                 } else {
                     uiHelper.showToastNotification(`无法加载原始消息: ${result.error || '未知错误'}`, "error");

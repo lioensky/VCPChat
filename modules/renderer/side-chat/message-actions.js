@@ -243,9 +243,11 @@ export function createSideChatMessageActions({
         const openText = chatCapabilities?.electronAPI?.openTextInNewWindow;
         if (typeof openText === 'function' && !unfinished) {
             add('read-mode', 'fa-book-reader', '阅读模式', () => {
-                const text = rawText(message) || renderedText();
+                const segments = message.role === 'assistant' && Array.isArray(message.assistantSegments)
+                    ? message.assistantSegments : undefined;
+                const text = segments ? rawText(message) : rawText(message) || renderedText();
                 const theme = doc.body?.classList.contains('light-theme') ? 'light' : 'dark';
-                openText(text, `阅读: ${String(message.id || '辅助对话').slice(0, 10)}...`, theme);
+                return openText(text, `阅读: ${String(message.id || '辅助对话').slice(0, 10)}...`, theme, segments);
             }, 'info-item');
         }
 
