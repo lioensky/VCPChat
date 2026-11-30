@@ -1,3 +1,4 @@
+import { createDocumentContentSurface } from '../modules/renderer/documentContentSurface.js';
 // modules/forum.js
 
 const api = window.utilityAPI || window.electronAPI;
@@ -1179,8 +1180,8 @@ async function expandPost(post, originalCard, rectSource = originalCard) {
     expanded.style.zIndex = '2001';
     expanded.style.transition = 'all 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)';
 
-    activePostOverlay.innerHTML = '';
-    activePostOverlay.appendChild(expanded);
+    disposePostBodies(activePostOverlay);
+    activePostOverlay.replaceChildren(expanded);
 
     // 报纸版入口传来的是未挂载的临时卡片，其头像加载落在原件上；这里给克隆体补加载（有缓存，代价极低）
     expanded.querySelectorAll('.author-avatar.loading-avatar').forEach(avatarEl => {
@@ -1217,7 +1218,7 @@ async function expandPost(post, originalCard, rectSource = originalCard) {
         const data = await apiFetch(`/post/${post.uid}`);
         renderFullContent(expanded, data.content, post.uid);
     } catch (error) {
-        expanded.querySelector('.post-preview').innerHTML = `<div style="color: var(--danger-color)">Failed to load: ${error.message}</div>`;
+        if (expanded.isConnected) expanded.querySelector('.post-preview').textContent = `加载失败：${error.message}`;
     }
 }
 
@@ -1225,11 +1226,13 @@ function closeExpandedPost() {
     const expanded = activePostOverlay.querySelector('.expanded-card');
     if (expanded) {
         activePostOverlay.classList.remove('active');
+        disposePostBodies(expanded);
         expanded.style.opacity = '0';
         expanded.style.transform = 'scale(0.9)';
     }
     setTimeout(() => {
-        activePostOverlay.innerHTML = '';
+        if (activePostOverlay.classList.contains('active')) return;
+        expanded?.remove();
         document.body.style.overflow = '';
     }, 300);
 }
@@ -1254,413 +1257,45 @@ document.addEventListener('keydown', (e) => {
     }
 });
 
-// ===== Ported from text-viewer.js for advanced CSS/HTML rendering =====
+const forumBodies = new WeakMap();
 
-function generateUniqueId() {
-    const timestampPart = Date.now().toString(36);
-    const randomPart = Math.random().toString(36).substring(2, 9);
-    return `vcp-forum-${timestampPart}${randomPart}`;
+function disposeForumBody(root) {
+    forumBodies.get(root)?.dispose();
+    forumBodies.delete(root);
 }
 
-function scopeSelector(selector, scopeId) {
-    if (selector.match(/^(@|from|to|\d+%|:root|html|body)/)) {
-        return selector;
-    }
-    if (selector.match(/^::?[\w-]+$/)) {
-        return `#${scopeId}${selector}`;
-    }
-    return `#${scopeId} ${selector}`;
+window.addEventListener('pagehide', () => disposePostBodies(activePostOverlay), { once: true });
+
+function disposePostBodies(card) {
+    card?.querySelectorAll('.forum-post-body, .reply-content').forEach(disposeForumBody);
 }
 
-function scopeCss(cssString, scopeId) {
-    let css = cssString.replace(/\/\*[\s\S]*?\*\//g, '');
-    const rules = [];
-    let depth = 0;
-    let currentRule = '';
-    for (let i = 0; i < css.length; i++) {
-        const char = css[i];
-        currentRule += char;
-        if (char === '{') depth++;
-        else if (char === '}') {
-            depth--;
-            if (depth === 0) {
-                rules.push(currentRule.trim());
-                currentRule = '';
-            }
-        }
-    }
-    return rules.map(rule => {
-        const match = rule.match(/^([^{]+)\{(.+)\}$/s);
-        if (!match) return rule;
-        const [, selectors, body] = match;
-        const scopedSelectors = selectors.split(',').map(s => scopeSelector(s.trim(), scopeId)).join(', ');
-        return `${scopedSelectors} { ${body} }`;
-    }).join('\n');
-}
-
-function processAndInjectScopedCss(content, scopeId) {
-    let cssContent = '';
-    let styleInjected = false;
-    const styleRegex = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-
-    const processedContent = content.replace(styleRegex, (match, css) => {
-        cssContent += css.trim() + '\n';
-        return ''; // Remove style tag from content
-    });
-
-    if (cssContent.length > 0) {
-        try {
-            const scopedCss = scopeCss(cssContent, scopeId);
-            const styleElement = document.createElement('style');
-            styleElement.type = 'text/css';
-            styleElement.setAttribute('data-vcp-forum-scope', scopeId);
-            styleElement.textContent = scopedCss;
-            document.head.appendChild(styleElement);
-            styleInjected = true;
-        } catch (error) {
-            console.error(`[Forum] Failed to scope CSS for ID: ${scopeId}`, error);
-        }
-    }
-    return { processedContent, styleInjected };
-}
-
-function deIndentHtml(text) {
-    const lines = text.split('\n');
-    let inFence = false;
-    
-    return lines.map(line => {
-        // Check for code fences
-        if (line.trim().startsWith('```')) {
-            inFence = !inFence;
-            return line;
-        }
-        
-        // Don't process lines inside code fences (keep original indentation for code)
-        if (inFence) {
-            return line;
-        }
-        
-        // 🔥 关键修复：去除所有行的前导空格，防止被Markdown识别为缩进代码块
-        // 只有在代码围栏内才保留缩进
-        return line.trimStart();
-    }).join('\n');
-}
-
-function findUnescapedDelimiter(text, delimiter, startIndex) {
-    let index = startIndex;
-    while (index < text.length) {
-        const found = text.indexOf(delimiter, index);
-        if (found === -1) return -1;
-
-        let backslashCount = 0;
-        for (let i = found - 1; i >= 0 && text[i] === '\\'; i--) {
-            backslashCount++;
-        }
-
-        if (backslashCount % 2 === 0) {
-            return found;
-        }
-
-        index = found + delimiter.length;
-    }
-
-    return -1;
-}
-
-function looksLikeSafeForumSingleDollarMath(content) {
-    const trimmed = (content || '').trim();
-    if (!trimmed || trimmed.includes('\n') || trimmed.length > 1200) return false;
-
-    const hasExplicitMathSignal = /\\|[\^_=+\-*/<>]|[A-Za-z]\s*\(|\b(?:lim|sum|int|frac|sqrt|text|mathrm|mathbf|alpha|beta|gamma|theta|lambda|mu|sigma|pi|infty)\b/i.test(trimmed);
-    const isSimpleNumericMath = /^[+-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:\s*(?:%|\\%|‰|°))?$/.test(trimmed);
-
-    // 排除价格串、Shell 变量、模板字符串、表格跨列和普通单词。
-    // 以数字开头的长句即使中间出现减号，也不能因此被判定为数学。
-    if (/^\d/.test(trimmed) && !isSimpleNumericMath) {
-        const isCompactNumericFormula = !/\s+[A-Za-z\u4e00-\u9fff]{2,}/u.test(trimmed) && hasExplicitMathSignal;
-        if (!isCompactNumericFormula) return false;
-    }
-    if (trimmed.startsWith('/') || trimmed.includes('|')) return false;
-    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) return false;
-    if (trimmed.startsWith('{') && trimmed.endsWith('}')) return false;
-
-    return hasExplicitMathSignal || isSimpleNumericMath;
-}
-
-function protectMathExpressions(markdown) {
-    const mathMap = new Map();
-    let mathId = 0;
-
-    const protect = (mathText) => {
-        const placeholder = `@@FORUMMATH${mathId}@@`;
-        mathMap.set(placeholder, mathText);
-        mathId++;
-        return placeholder;
-    };
-
-    const protectMathInTextSegment = (source) => {
-        let output = '';
-        let i = 0;
-
-        while (i < source.length) {
-            if (source.startsWith('$$', i)) {
-                const end = findUnescapedDelimiter(source, '$$', i + 2);
-                if (end !== -1) {
-                    output += protect(source.slice(i, end + 2));
-                    i = end + 2;
-                    continue;
-                }
-            }
-
-            if (source.startsWith('\\[', i)) {
-                const end = findUnescapedDelimiter(source, '\\]', i + 2);
-                if (end !== -1) {
-                    output += protect(source.slice(i, end + 2));
-                    i = end + 2;
-                    continue;
-                }
-            }
-
-            if (source.startsWith('\\(', i)) {
-                const end = findUnescapedDelimiter(source, '\\)', i + 2);
-                if (end !== -1) {
-                    output += protect(source.slice(i, end + 2));
-                    i = end + 2;
-                    continue;
-                }
-            }
-
-            if (source[i] === '$' && source[i + 1] !== '$') {
-                const previousChar = source[i - 1] || '';
-                const nextChar = source[i + 1] || '';
-
-                if (previousChar !== '\\' && !/\w/.test(previousChar) && nextChar && !/\s/.test(nextChar)) {
-                    let end = i + 1;
-                    while ((end = findUnescapedDelimiter(source, '$', end)) !== -1) {
-                        const nextCloseChar = source[end + 1] || '';
-                        if (!/\w/.test(nextCloseChar)) break;
-                        end++;
-                    }
-
-                    if (end !== -1) {
-                        const content = source.slice(i + 1, end);
-                        if (looksLikeSafeForumSingleDollarMath(content)) {
-                            // 统一转换成明确的 KaTeX 行内定界符，后处理无需再启用宽松 `$...$`。
-                            output += protect(`\\(${content.trim()}\\)`);
-                            i = end + 1;
-                            continue;
-                        }
-                    }
-                }
-            }
-
-            output += source[i];
-            i++;
-        }
-
-        return output;
-    };
-
-    // 先保护代码围栏，再按 HTML 标签切分。数学定界符只能在同一文本片段内闭合，
-    // 不扫描标签属性，也不会把不同元素中的两个价格跨标签拼成公式。
-    const protectedCodeBlocks = [];
-    const withoutCodeBlocks = markdown.replace(/```[\s\S]*?(?:```|$)/g, (block) => {
-        const placeholder = `@@FORUMCODE${protectedCodeBlocks.length}@@`;
-        protectedCodeBlocks.push(block);
-        return placeholder;
-    });
-    const htmlTagRegex = /<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\s*\/?>/g;
-    let output = '';
-    let cursor = 0;
-    let tagMatch;
-
-    while ((tagMatch = htmlTagRegex.exec(withoutCodeBlocks)) !== null) {
-        output += protectMathInTextSegment(withoutCodeBlocks.slice(cursor, tagMatch.index));
-        output += tagMatch[0];
-        cursor = tagMatch.index + tagMatch[0].length;
-    }
-    output += protectMathInTextSegment(withoutCodeBlocks.slice(cursor));
-
-    protectedCodeBlocks.forEach((block, index) => {
-        output = output.split(`@@FORUMCODE${index}@@`).join(block);
-    });
-
-    return { markdown: output, mathMap };
-}
-
-function restoreProtectedMath(html, mathMap) {
-    if (!mathMap || mathMap.size === 0) return html;
-
-    let restored = html;
-    for (const [placeholder, mathText] of mathMap.entries()) {
-        restored = restored.replaceAll(placeholder, () => escapeHtml(mathText));
-    }
-    return restored;
-}
-
-function renderMarkdownWithProtectedMath(markdown) {
-    if (!window.marked) {
-        return `<pre>${escapeHtml(markdown)}</pre>`;
-    }
-
-    const protectedMath = protectMathExpressions(markdown);
-    const enhanced = enhanceMarkdown(protectedMath.markdown);
-    const html = marked.parse(enhanced);
-    return restoreProtectedMath(html, protectedMath.mathMap);
-}
-
-function enhanceMarkdown(markdown) {
-    // Step 1: Fix local file path images
-    markdown = markdown.replace(/(!\[[^\]]*?\]\()(file:\/\/.*?)(\))/g, (match, prefix, url, suffix) => {
-        return prefix + url.replace(/\\/g, '/') + suffix;
-    });
-
-    // Step 2: Protect code blocks before de-indenting (like text-viewer.js)
-    const codeBlockMap = new Map();
-    let placeholderId = 0;
-    
-    let processed = markdown.replace(/```\w*([\s\S]*?)```/g, (match) => {
-        const placeholder = `__FORUM_CODE_BLOCK_PLACEHOLDER_${placeholderId}__`;
-        codeBlockMap.set(placeholder, match);
-        placeholderId++;
-        return placeholder;
-    });
-
-    // Step 3: De-indent HTML AND CSS to prevent code block interpretation
-    // Now code blocks are protected, so CSS won't be affected
-    processed = deIndentHtml(processed);
-
-    // Step 4: Detect if content contains block-level HTML
-    const hasBlockHtml = /<div[\s>]|<style[\s>]/i.test(processed);
-    
-    if (hasBlockHtml) {
-        // Restore code blocks before returning
-        if (codeBlockMap.size > 0) {
-            for (const [placeholder, block] of codeBlockMap.entries()) {
-                processed = processed.replace(placeholder, () => block);
-            }
-        }
-        // For HTML-heavy content, skip text enhancement
-        return processed;
-    }
-
-    // Step 5: For regular markdown, apply text enhancements
-    // Protect HTML tags during processing
-    const htmlTags = [];
-    const htmlTagRegexGlobal = /<[^>]+>/g;
-
-    processed = processed.replace(htmlTagRegexGlobal, (match) => {
-        htmlTags.push(match);
-        return `__HTML_PLACEHOLDER_${htmlTags.length - 1}__`;
-    });
-
-    // Wrap quoted text in spans for highlighting
-    processed = processed.replace(/([""][^"]+?[""]|"[^"]+")/g, '<span class="highlighted-quote">$1</span>');
-
-    // Fix bolding for quoted text
-    processed = processed.replace(/\*\*(<span class="highlighted-quote">.+?<\/span>)\*\*/g, '<strong>$1</strong>');
-    processed = processed.replace(/\*\*([""][^"]+?[""]|"[^"]+")\*\*/g, '<strong>$1</strong>');
-
-    // Restore HTML tags
-    if (htmlTags.length > 0) {
-        processed = processed.replace(/__HTML_PLACEHOLDER_(\d+)__/g, (match, index) => {
-            return htmlTags[parseInt(index, 10)] || match;
-        });
-    }
-
-    // Step 6: Restore code blocks
-    if (codeBlockMap.size > 0) {
-        for (const [placeholder, block] of codeBlockMap.entries()) {
-            processed = processed.replace(placeholder, () => block);
-        }
-    }
-
-    return processed;
-}
-
-function applyBoldFormatting(container) {
-    const walker = document.createTreeWalker(
-        container,
-        NodeFilter.SHOW_TEXT,
-        { acceptNode: (node) => {
-            // Reject processing inside these elements
-            if (node.parentElement.closest('pre, code, script, style, .vcp-tool-use-bubble, .vcp-tool-result-bubble, a')) {
-                return NodeFilter.FILTER_REJECT;
-            }
-            // Only accept text nodes containing "**"
-            if (/\*\*/.test(node.nodeValue)) {
-                return NodeFilter.FILTER_ACCEPT;
-            }
-            return NodeFilter.FILTER_SKIP;
-        }},
-        false
-    );
-
-    const nodesToProcess = [];
-    // TreeWalker changes dynamically, so collect all nodes first
-    while (walker.nextNode()) {
-        nodesToProcess.push(walker.currentNode);
-    }
-
-    nodesToProcess.forEach(node => {
-        const parent = node.parentElement;
-        if (!parent) return;
-
-        const fragment = document.createDocumentFragment();
-        // Split text using regex, preserving delimiters
-        const parts = node.nodeValue.split(/(\*\*.*?\*\*)/g);
-
-        parts.forEach(part => {
-            if (part.startsWith('**') && part.endsWith('**')) {
-                const strong = document.createElement('strong');
-                strong.textContent = part.slice(2, -2);
-                fragment.appendChild(strong);
-            } else if (part) { // Avoid adding empty text nodes
-                fragment.appendChild(document.createTextNode(part));
-            }
-        });
-        // Replace old text node with new document fragment
-        parent.replaceChild(fragment, node);
+function mountForumBody(root, source, isMain = false) {
+    disposeForumBody(root);
+    const surface = createDocumentContentSurface({ root, parser: window.marked,
+        sanitize: (html, options) => window.DOMPurify.sanitize(html, options),
+        animationIslands: isMain ? 'on-demand' : false });
+    forumBodies.set(root, surface);
+    const isCurrent = surface.mount(source);
+    requestDeferredWork(() => {
+        if (!isCurrent()) return;
+        surface.renderDiagrams(isCurrent);
+        root.querySelectorAll('pre code').forEach(surface.highlightCode);
+        setupEmoticonFixer(root);
+        setupImageViewer(root);
+        void surface.renderMath(isCurrent).catch(error => console.error('[Forum] Formula render failed', error));
     });
 }
-
-// ===== End ported functions =====
 
 function renderFullContent(container, markdown, uid) {
+    if (!container.isConnected || !activePostOverlay.classList.contains('active')) return;
+    disposePostBodies(container);
+    container.querySelectorAll('.reply-list, .reply-area-fixed').forEach(node => node.remove());
     const previewEl = container.querySelector('.post-preview');
-    
-    // Generate unique scope ID for CSS isolation (like text-viewer.js)
-    const scopeId = generateUniqueId();
-    previewEl.id = scopeId;
-    
-    // === 关键修复：使用完整预处理流程（像 text-viewer.js） ===
-    const codeBlockMap = new Map();
-    let placeholderId = 0;
-    
-    // Step 1: 保护所有代码块（包括CSS代码块）
-    let processed = markdown.replace(/```\w*([\s\S]*?)```/g, (match) => {
-        const placeholder = `__FORUM_RENDER_CODE_BLOCK_${placeholderId}__`;
-        codeBlockMap.set(placeholder, match);
-        placeholderId++;
-        return placeholder;
-    });
-    
-    // Step 2: 提取和处理CSS（代码块已被保护）
-    const { processedContent: contentWithoutStyles } = processAndInjectScopedCss(processed, scopeId);
-    processed = contentWithoutStyles;
-    
-    // Step 3: 恢复代码块
-    if (codeBlockMap.size > 0) {
-        for (const [placeholder, block] of codeBlockMap.entries()) {
-            processed = processed.replace(placeholder, () => block);
-        }
-    }
-    // === 预处理完成 ===
-    
     const replyDelimiter = '\n\n---\n\n## 评论区\n---';
-    const parts = processed.split(replyDelimiter);
-    let mainMd = parts[0];
-    const repliesMd = parts[1] || '';
+    const split = markdown.indexOf(replyDelimiter);
+    const mainMd = split === -1 ? markdown : markdown.slice(0, split);
+    const repliesMd = split === -1 ? '' : markdown.slice(split + replyDelimiter.length);
 
     // --- NEW: Precisely extract and display specific meta fields as per user request ---
     const metaItems = [];
@@ -1693,31 +1328,16 @@ function renderFullContent(container, markdown, uid) {
     }
 
     // Prepare the main content by stripping the entire meta block
-    const postContentMd = mainMd.replace(/^(.|\n)*?---\n?/, '');
+    const metaEnd = mainMd.search(/^---[ \t]*\r?$/m);
+    const postContentMd = metaEnd !== -1 && /^\*\*(?:UID|作者)[:：]\*\*/m.test(mainMd.slice(0, metaEnd))
+        ? mainMd.slice(mainMd.indexOf('\n', metaEnd) + 1 || mainMd.length) : mainMd;
     // --- END NEW ---
 
-    previewEl.innerHTML = renderMarkdownWithProtectedMath(postContentMd);
-    previewEl.dataset.rawContent = postContentMd; // Store raw content for editing
-
-    requestDeferredWork(() => {
-        applyBoldFormatting(previewEl);
-
-        if (window.renderMathInElement) {
-            renderMathInElement(previewEl, {
-                throwOnError: false,
-                delimiters: [
-                    {left: "$$", right: "$$", display: true},
-                    // 安全的单美元公式已转换为 \(...\)；禁止 KaTeX 绕过判断器跨价格配对。
-                    {left: "\\(", right: "\\)", display: false},
-                    {left: "\\[", right: "\\]", display: true}
-                ],
-                ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
-            });
-        }
-
-        setupEmoticonFixer(previewEl);
-        setupImageViewer(previewEl);
-    });
+    const postBody = document.createElement('div');
+    postBody.className = 'forum-post-body';
+    postBody.dataset.rawContent = postContentMd;
+    previewEl.replaceChildren(postBody);
+    mountForumBody(postBody, postContentMd, true);
 
     // Add post actions (edit/delete)
     const postActions = document.createElement('div');
@@ -1727,7 +1347,7 @@ function renderFullContent(container, markdown, uid) {
         <button class="edit-btn">✏️ 编辑正文</button>
     `;
     postActions.querySelector('.delete-post-btn').addEventListener('click', () => handleDeletePost(uid));
-    postActions.querySelector('.edit-btn').addEventListener('click', (e) => toggleEditMode(e.currentTarget.closest('.expanded-card'), previewEl, uid));
+    postActions.querySelector('.edit-btn').addEventListener('click', (e) => toggleEditMode(container, postBody, uid));
     previewEl.appendChild(postActions);
 
 
@@ -1776,15 +1396,15 @@ function renderFullContent(container, markdown, uid) {
             replyItem.innerHTML = `
                 <div class="reply-header">
                     <div style="display: flex; align-items: center; gap: 10px;">
-                        <div class="reply-avatar loading-avatar" style="background: ${avatarColor}" data-author="${escapeHtml(replyUsername)}">${replyUsername ? replyUsername.slice(0,1).toUpperCase() : '#'}</div>
+                        <div class="reply-avatar loading-avatar" style="background: ${avatarColor}" data-author="${escapeHtml(replyUsername)}">${replyUsername ? escapeHtml(replyUsername.slice(0,1).toUpperCase()) : '#'}</div>
                         <span>#${floor}</span>
                     </div>
                     <div>
-                        <button class="delete-floor-btn" data-uid="${uid}" data-floor="${floor}">删除</button>
-                        <button class="edit-btn" data-uid="${uid}" data-floor="${floor}">编辑</button>
+                        <button class="delete-floor-btn" data-floor="${floor}">删除</button>
+                        <button class="edit-btn" data-floor="${floor}">编辑</button>
                     </div>
                 </div>
-                <div class="reply-content">${renderMarkdownWithProtectedMath(replyMd.trim())}</div>
+                <div class="reply-content"></div>
             `;
             replyItem.querySelector('.reply-content').dataset.rawContent = replyRawContent; // Store raw content
             replyList.appendChild(replyItem);
@@ -1795,28 +1415,9 @@ function renderFullContent(container, markdown, uid) {
                 loadAvatarForElement(avatarEl, replyUsername);
             }
             
-            // Setup emoticon fixer and bold formatting for reply content
             const replyContentEl = replyItem.querySelector('.reply-content');
-            if (replyContentEl) {
-                requestDeferredWork(() => {
-                    applyBoldFormatting(replyContentEl);
-                    setupEmoticonFixer(replyContentEl);
-                    setupImageViewer(replyContentEl);
-
-                    if (window.renderMathInElement) {
-                        renderMathInElement(replyContentEl, {
-                            throwOnError: false,
-                            delimiters: [
-                                {left: "$$", right: "$$", display: true},
-                                // 与帖子正文保持一致，不允许宽松单美元匹配破坏回复中的 HTML。
-                                {left: "\\(", right: "\\)", display: false},
-                                {left: "\\[", right: "\\]", display: true}
-                            ],
-                            ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
-                        });
-                    }
-                });
-            }
+            replyContentEl.dataset.displaySource = replyMd.trim();
+            mountForumBody(replyContentEl, replyMd.trim());
             
             // Add event listeners for action buttons
             replyItem.querySelector('.delete-floor-btn').addEventListener('click', (e) => handleDeleteFloor(uid, floor, container));
@@ -1875,10 +1476,7 @@ function toggleEditMode(card, contentEl, uid, floor = null) {
     if (isEditing) return; // Already in edit mode
 
     const rawContent = contentEl.dataset.rawContent || '';
-    const originalHtml = contentEl.innerHTML;
-
-    // Store the parent of the content element before we change it
-    const contentParent = contentEl.parentNode;
+    disposeForumBody(contentEl);
 
     contentEl.innerHTML = `
         <textarea class="edit-textarea">${escapeHtml(rawContent)}</textarea>
@@ -1896,21 +1494,7 @@ function toggleEditMode(card, contentEl, uid, floor = null) {
     }
 
     contentEl.querySelector('.cancel-edit-btn').addEventListener('click', () => {
-        contentEl.innerHTML = originalHtml;
-        // After restoring HTML, we MUST re-find the button and re-attach the listener
-        // because the old button element was destroyed.
-        let editBtn;
-        if (floor) {
-            // Find the specific edit button for this floor
-            editBtn = contentParent.querySelector(`.edit-btn[data-floor="${floor}"]`);
-        } else {
-            // Find the main post's edit button
-            editBtn = contentParent.querySelector('.post-actions .edit-btn');
-        }
-        
-        if (editBtn) {
-            editBtn.addEventListener('click', (e) => toggleEditMode(card, contentEl, uid, floor));
-        }
+        mountForumBody(contentEl, floor ? contentEl.dataset.displaySource : rawContent, !floor);
     });
 
     contentEl.querySelector('.save-edit-btn').addEventListener('click', async (e) => {
@@ -1935,7 +1519,7 @@ async function handleSaveEdit(uid, content, floor, card) {
         
         // Reload the entire post content to reflect changes
         const data = await apiFetch(`/post/${uid}`);
-        card.querySelectorAll('.reply-list, .reply-area-fixed').forEach(e => e.remove());
+
         renderFullContent(card, data.content, uid);
         await customAlert('内容已成功更新', '✅ 编辑成功');
 
@@ -1979,7 +1563,6 @@ async function handleDeleteFloor(uid, floor, container) {
         });
         // Reload the post content
         const data = await apiFetch(`/post/${uid}`);
-        container.querySelectorAll('.reply-list, .reply-area-fixed').forEach(e => e.remove());
         renderFullContent(container, data.content, uid);
         await customAlert('楼层已成功删除', '✅ 删除成功');
     } catch (error) {
@@ -2004,7 +1587,6 @@ async function handleQuickReply(uid, container) {
             body: JSON.stringify({ maid: nameInput.value.trim(), content: textInput.value.trim() })
         });
         const data = await apiFetch(`/post/${uid}`);
-        container.querySelectorAll('.reply-list, .reply-area-fixed').forEach(e => e.remove());
         renderFullContent(container, data.content, uid);
     } catch (error) {
         alert('Reply failed: ' + error.message);

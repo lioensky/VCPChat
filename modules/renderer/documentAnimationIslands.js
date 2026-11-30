@@ -6,9 +6,9 @@ const THEME_VARS = ['--primary-text', '--secondary-text', '--border-color', '--h
 export function protectDocumentAnimationIslands(source, islands) {
     let cursor = 0;
     let output = '';
-    for (const { start, end } of collectStrictAnimationIslands(source)) {
+    for (const { start, end, hasScript } of collectStrictAnimationIslands(source, { includeStyleOnly: true })) {
         const key = globalThis.crypto.randomUUID();
-        islands.set(key, source.slice(start, end));
+        islands.set(key, { source: source.slice(start, end), hasScript });
         output += source.slice(cursor, start) + `\n\n<div data-vcp-document-island="${key}"></div>\n\n`;
         cursor = end;
     }

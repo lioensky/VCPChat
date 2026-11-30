@@ -1465,3 +1465,30 @@ html[data-vcp-embedded-app="true"] .app-container { padding-top: 60px; }
     -webkit-mask-image: none;
     mask-image: none;
 }
+
+/* Expanded forum bodies only; index cards stay on their existing styles. */
+.expanded-card .vcp-animation-play {
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    background: var(--secondary-bg);
+    border-radius: 8px;
+    padding: 6px 12px;
+    cursor: pointer;
+}
+
+.expanded-card .vcp-animation-static-preview {
+    max-height: 12rem;
+    overflow: hidden;
+    opacity: .72;
+}
+
+.expanded-card .vcp-rich-content table {
+    display: block;
+    max-width: 100%;
+    overflow: auto;
+}
+
+.expanded-card .vcp-rich-content .pele-diagram svg {
+    max-width: 100%;
+    height: auto;
+}

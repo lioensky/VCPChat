@@ -49,8 +49,28 @@ export function createDocumentContentSurface({ root, parser, sanitize, animation
         unmountIslands();
         root.replaceChildren(cached.fragment.cloneNode(true));
         for (const placeholder of root.querySelectorAll('[data-vcp-document-island]')) {
-            const source = cached.islands.get(placeholder.dataset.vcpDocumentIsland);
-            if (source) mountedIslands.push(mountDocumentAnimationIsland(placeholder, source, sanitize));
+            const island = cached.islands.get(placeholder.dataset.vcpDocumentIsland);
+            if (!island) continue;
+            const { source, hasScript } = island;
+            if (!hasScript || animationIslands !== 'on-demand') {
+                mountedIslands.push(mountDocumentAnimationIsland(placeholder, source, sanitize));
+                continue;
+            }
+            const preview = sanitize(source, { RETURN_DOM_FRAGMENT: true,
+                FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'link', 'base', 'form', 'button', 'input', 'textarea', 'select'] });
+            preview.querySelectorAll('[style]').forEach(node => node.removeAttribute('style'));
+            const snapshot = document.createElement('div');
+            snapshot.className = 'vcp-animation-static-preview';
+            snapshot.inert = true;
+            snapshot.append(preview);
+            const play = document.createElement('button');
+            play.type = 'button';
+            play.className = 'vcp-animation-play';
+            play.textContent = '▶ 播放动画';
+            play.addEventListener('click', () => {
+                if (isCurrent()) mountedIslands.push(mountDocumentAnimationIsland(placeholder, source, sanitize));
+            }, { once: true });
+            placeholder.replaceChildren(play, snapshot);
         }
         for (const card of root.querySelectorAll('.vcp-tool-use-bubble')) {
             const template = card.querySelector(':scope > template.vcp-tool-details-template');

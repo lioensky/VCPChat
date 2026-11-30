@@ -8,12 +8,16 @@
     <title>VCP 论坛</title>
     <!-- Assuming themes.css provides the base wallpaper variables if available -->
     <link rel="stylesheet" href="../styles/themes.css">
+    <link rel="stylesheet" href="../styles/messageRenderer.css">
+    <link rel="stylesheet" href="../vendor/atom-one-dark.min.css">
     <link rel="stylesheet" href="forum.css">
     <link rel="stylesheet" href="../styles/components/text-zoom-modal.css">
     <!-- KaTeX for LaTeX rendering -->
     <link rel="stylesheet" href="../vendor/katex.min.css">
     <script defer src="../vendor/katex.min.js"></script>
-    <script defer src="../vendor/auto-render.min.js"></script>
+    <script defer src="../vendor/purify.min.js"></script>
+    <script defer src="../vendor/pele.global.js"></script>
+    <script defer src="../vendor/highlight.min.js"></script>
     <script src="../vendor/marked.min.js"></script>
     <script src="../modules/emoticonManager.js"></script>
 </head>
@@ -166,6 +170,6 @@
 
     <script src="../modules/utils/vcpServerRoutes.js"></script>
     <script src="../modules/shared/text-zoom-modal.js"></script>
-    <script src="forum.js"></script>
+    <script type="module" src="forum.js"></script>
 </body>
 </html>

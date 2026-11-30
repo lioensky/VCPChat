@@ -30,6 +30,7 @@ function scanIsland(source, start) {
     const stack = [];
     let cursor = start;
     let hasScript = false;
+    let hasStyle = false;
     let literalFloor = start;
     let hasTagExample = false;
     const features = /[<`]/g;
@@ -66,7 +67,7 @@ function scanIsland(source, start) {
             if (!/^<\/[a-z][a-z0-9:-]*\s*>$/i.test(tag.raw)
                 || stack.at(-1) !== tag.name) return null;
             stack.pop();
-            if (!stack.length) return { start, end: cursor, hasScript, hasTagExample };
+            if (!stack.length) return { start, end: cursor, hasScript, hasStyle, hasTagExample };
             continue;
         }
         if (VOID.has(tag.name)) continue;
@@ -82,6 +83,7 @@ function scanIsland(source, start) {
             const end = close.exec(source);
             if (!end) return null;
             if (tag.name === 'script') hasScript = true;
+            else hasStyle = true;
             cursor = close.lastIndex;
             stack.pop();
         }
@@ -95,8 +97,8 @@ function scanIsland(source, start) {
  * scripts. Incomplete/ambiguous input has no execution side effects. Browser
  * auto-closing is never evidence of source closure.
  */
-export function collectStrictAnimationIslands(source) {
-    if (typeof source !== 'string' || !/<script\b/i.test(source)) return [];
+export function collectStrictAnimationIslands(source, { includeStyleOnly = false } = {}) {
+    if (typeof source !== 'string' || !(includeStyleOnly ? /<(?:script|style)\b/i : /<script\b/i).test(source)) return [];
     // These legacy domains have differing display rules. Fail conservatively
     // rather than promoting their payloads into executable islands.
     if (/<<<\[|<<<DailyNote|\[本轮工具调用摘要:|[「{]始(?:ESCAPE)?[」}]/i.test(source)) return [];
@@ -118,8 +120,8 @@ export function collectStrictAnimationIslands(source) {
             if (!island) break;
             consumed = island.end;
             while (fences[fenceIndex]?.end <= island.start) fenceIndex++;
-            if (island.hasScript && !(island.hasTagExample && fences[fenceIndex]?.start < island.end)) {
-                result.push({ start: island.start, end: island.end, hasScript: true });
+            if ((island.hasScript || includeStyleOnly && island.hasStyle) && !(island.hasTagExample && fences[fenceIndex]?.start < island.end)) {
+                result.push({ start: island.start, end: island.end, hasScript: island.hasScript });
             }
             continue;
         }
