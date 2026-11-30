@@ -465,11 +465,13 @@ const trayManager = (function () {
         };
     }
 
+    const STANDALONE_PREFERRED_ACTIONS = new Set(['open-notes-window']);
+
     return {
         init: init,
         getApps: () => VCHAT_APPS.map(app => ({
             ...app,
-            embed: window.VCPEmbeddedAppAllowlist?.isEmbeddable?.(app.action) === true,
+            embed: !STANDALONE_PREFERRED_ACTIONS.has(app.action) && window.VCPEmbeddedAppAllowlist?.isEmbeddable?.(app.action) === true,
         })),
         getIcon: (iconName) => SVG_ICONS[iconName] || '',
         launchApp: launchApp,
