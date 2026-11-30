@@ -194,6 +194,36 @@
             g.restore();
         };
 
+        // 海报版章节卡：红块里米色字，从左边推进来
+        const posterCard = (g, f, card, lt) => {
+            const a = prog(lt, 0.15, 0.45, ease.outExpo) * (1 - prog(lt, 3.2, 3.6, ease.inCubic));
+            if (a <= 0.003) return;
+            const { W, H } = f;
+            const word = card.word || card.tag;
+            g.save();
+            g.font = font('sans', 44, 900);
+            const tw = g.measureText(word).width;
+            const w = tw + 200, h = 64, x = W / 2 - w / 2 - (1 - a) * 80, y = H * 0.075;
+            g.globalAlpha = Math.min(1, a * 1.2);
+            g.fillStyle = '#e23a2e'; g.fillRect(x, y, w * a, h);
+            g.fillStyle = '#141214'; g.fillRect(x, y + h, w * a, 6);
+            g.fillStyle = '#efe6d6';
+            g.font = font('narrow', 18, 700); g.textBaseline = 'middle';
+            g.fillText(`第 ${String(card.n).padStart(2, '0')} 章`, x + 22, y + h / 2 + 1);
+            g.font = font('sans', 44, 900);
+            g.fillText(word, x + 150, y + h / 2 + 2);
+            g.restore();
+        };
+        // 调色：按这一镜的意象给画面四周染一层颜色（小画布放大，便宜）
+        const GRADE = Object.freeze({ snow: [150, 190, 255], rain: [90, 160, 190], flower: [255, 150, 190], light: [255, 170, 90], star: [190, 160, 255], night: [110, 90, 220], sea: [80, 170, 220], sky: [170, 200, 240], city: [255, 120, 170], heart: [255, 110, 150], letter: [255, 210, 160], time: [220, 200, 150], road: [120, 220, 230], wind: [180, 230, 220], music: [255, 120, 200] });
+        const tint = mk();
+        tint.canvas.width = 32; tint.canvas.height = 18;
+        const tintCol = [0, 0, 0];
+        let tintLevel = 0, tintKey = '';
+        const gradeOf = (entry) => {
+            const m = entry?.motifs?.find(x => GRADE[x.m] && x.s >= 1.5);
+            return m ? GRADE[m.m] : null;
+        };
         const render = (target, f, tl, s = {}) => {
             const w = eng.size.w, h = eng.size.h;
             if (!w || !h) return;
@@ -210,8 +240,26 @@
                 level[k] = jump ? goal : level[k] + (goal - level[k]) * Math.min(1, dt * 1.6);
             });
             if (tl !== chaptersTl) { chaptersTl = tl; chapters = chaptersOf(tl); }
-            const card = style === 'mv' ? chapters.get(entry) : null;
+            const card = chapters.get(entry) || null;
             const lt = f.t - entry.start;
+            // 调色层：颜色和强度都慢慢跟过去
+            const gc = style === 'mv' && !s.reducedMotion ? gradeOf(entry) : null;
+            const gl = gc ? 1 : 0;
+            tintLevel = jump ? gl : tintLevel + (gl - tintLevel) * Math.min(1, dt * 1.2);
+            if (gc) for (let i = 0; i < 3; i += 1) tintCol[i] = jump || tintLevel < 0.02 ? gc[i] : tintCol[i] + (gc[i] - tintCol[i]) * Math.min(1, dt * 1.2);
+            if (tintLevel > 0.01) {
+                const key = `${tintCol.map(Math.round).join(',')}|${tintLevel.toFixed(2)}`;
+                if (key !== tintKey) {
+                    tintKey = key;
+                    const g = tint.g, c = tintCol.map(Math.round).join(',');
+                    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, 32, 18);
+                    const rg = g.createRadialGradient(16, 9, 4, 16, 9, 19);
+                    rg.addColorStop(0, `rgba(${c},0)`); rg.addColorStop(1, `rgba(${c},${0.16 * tintLevel})`);
+                    g.fillStyle = rg; g.fillRect(0, 0, 32, 18);
+                    tint.tex.needsUpdate = true;
+                }
+                eng.comp(tint.tex, target, { mode: 'normal' });
+            }
             const anyFlat = TYPES.some(k => !DRAW[k][1] && level[k] > 0.01) || (card && lt < 4.3);
             const anyGlow = TYPES.some(k => DRAW[k][1] && level[k] > 0.01);
             if (anyFlat || flat.drawn) {
@@ -219,7 +267,7 @@
                 flat.dirty = true;
                 if (anyFlat) {
                     TYPES.forEach((k) => { if (!DRAW[k][1] && level[k] > 0.01) { g.save(); DRAW[k][0](g, f, Math.min(1, level[k])); g.restore(); } });
-                    if (card && lt < 4.3) chapterCard(g, f, card, lt);
+                    if (card && lt < 4.3) (style === 'mv' ? chapterCard : posterCard)(g, f, card, lt);
                     flat.tex.needsUpdate = true;
                     eng.comp(flat.tex, target, { mode: 'normal' });
                 }
@@ -237,7 +285,7 @@
             }
         };
 
-        const dispose = () => { flat.tex.dispose(); glow.tex.dispose(); };
+        const dispose = () => { flat.tex.dispose(); glow.tex.dispose(); tint.tex.dispose(); };
         return { render, dispose, levels: level };
     };
 
