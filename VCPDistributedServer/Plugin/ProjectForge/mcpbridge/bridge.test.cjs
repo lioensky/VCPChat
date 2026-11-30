@@ -204,16 +204,19 @@ test('direct service adapter filters dangerous and topic tools by default and ne
     await bridge.close();
 });
 
-test('loadConfig validates enableTopic, vcpUrl and vcpKey / VCP_API_KEY fallback', async t => {
+test('loadConfig validates enableTopic, vcpUrl and uses only the dedicated tool key', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pf-topic-cfg-'));
     const filename = path.join(root, 'config.json');
-    const previousEnv = process.env.VCP_API_KEY;
+    const previousEnv = { VCP_TOOL_KEY: process.env.VCP_TOOL_KEY, VCP_API_KEY: process.env.VCP_API_KEY };
     t.after(async () => {
-        if (previousEnv === undefined) delete process.env.VCP_API_KEY;
-        else process.env.VCP_API_KEY = previousEnv;
+        for (const [key, value] of Object.entries(previousEnv)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
         await fs.rm(root, { recursive: true, force: true });
     });
-    delete process.env.VCP_API_KEY;
+    delete process.env.VCP_TOOL_KEY;
+    process.env.VCP_API_KEY = 'old-api-key';
 
     const base = { workspaces: [{ id: 'w1', alias: 'w1', path: root }] };
     await fs.writeFile(filename, JSON.stringify(base));
@@ -225,17 +228,17 @@ test('loadConfig validates enableTopic, vcpUrl and vcpKey / VCP_API_KEY fallback
     assert.throws(() => loadConfig(filename), /enableTopic must be boolean/);
 
     await fs.writeFile(filename, JSON.stringify({ ...base, enableTopic: true }));
-    assert.throws(() => loadConfig(filename), /enableTopic requires vcpKey or VCP_API_KEY/);
+    assert.throws(() => loadConfig(filename), /enableTopic requires vcpToolKey or VCP_TOOL_KEY/);
 
-    process.env.VCP_API_KEY = 'env-secret-key';
+    process.env.VCP_TOOL_KEY = 'env-tool-key';
     const fromEnv = loadConfig(filename);
     assert.equal(fromEnv.enableTopic, true);
-    assert.equal(fromEnv.vcpKey, 'env-secret-key');
+    assert.equal(fromEnv.vcpToolKey, 'env-tool-key');
 
-    await fs.writeFile(filename, JSON.stringify({ ...base, enableTopic: true, vcpUrl: 'http://127.0.0.1:6005///', vcpKey: 'cfg-key' }));
+    await fs.writeFile(filename, JSON.stringify({ ...base, enableTopic: true, vcpUrl: 'http://127.0.0.1:6005///', vcpToolKey: 'cfg-key' }));
     const explicit = loadConfig(filename);
     assert.equal(explicit.vcpUrl, 'http://127.0.0.1:6005');
-    assert.equal(explicit.vcpKey, 'cfg-key');
+    assert.equal(explicit.vcpToolKey, 'cfg-key');
 
     for (const badUrl of ['ftp://127.0.0.1:6005', 'http://user:pass@127.0.0.1:6005', 'http://127.0.0.1:6005?x=1']) {
         await fs.writeFile(filename, JSON.stringify({ ...base, vcpUrl: badUrl }));
@@ -266,7 +269,7 @@ test('opt-in topic tools send ESCAPE blocks with Bearer auth and map 500 plugin_
 
     const bridge = createBridge({
         workspaces: [], dbPath: 'test', maid: 'MCP',
-        enableTopic: true, vcpUrl: `http://127.0.0.1:${port}`, vcpKey: 'unit-test-token',
+        enableTopic: true, vcpUrl: `http://127.0.0.1:${port - 2}`, vcpToolKey: 'unit-test-token',
     }, {
         initialize() {},
         async processToolCall() { throw new Error('unexpected ProjectForge call'); },
@@ -468,7 +471,7 @@ test('local TopicMemo progressive disclosure, code protection and V2 river quote
 
     const bridge = createBridge({
         workspaces: [], dbPath: 'test', maid: 'MCP',
-        enableTopic: true, vcpUrl: `http://127.0.0.1:${port}`, vcpKey: 'local-key',
+        enableTopic: true, vcpUrl: `http://127.0.0.1:${port - 2}`, vcpToolKey: 'local-key',
         vcpAppDataPath: appData, topicReadMode: 'local',
     }, {
         initialize() {},
@@ -640,7 +643,7 @@ test('TopicMemo red-team boundaries: bare generics, UTF-16 surrogates, isThinkin
 
     const remoteBridge = createBridge({
         workspaces: [], dbPath: 'test', maid: 'MCP',
-        enableTopic: true, vcpUrl: `http://127.0.0.1:${port}`, vcpKey: 'remote-key',
+        enableTopic: true, vcpUrl: `http://127.0.0.1:${port - 2}`, vcpToolKey: 'remote-key',
         topicReadMode: 'http',
     }, { initialize() {}, async processToolCall() {}, async cleanup() {} });
     t.after(() => remoteBridge.close());

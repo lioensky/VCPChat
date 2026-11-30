@@ -565,10 +565,14 @@ function resolveDefaultLocalAppDataDir(config) {
 }
 
 function createTopicClient(config = {}) {
-    const baseUrl = normalizeVcpUrl(config.vcpUrl || DEFAULT_VCP_URL);
-    const endpoint = `${baseUrl}/v1/human/tool`;
-    const apiKey = typeof config.vcpKey === 'string' ? config.vcpKey.trim() : '';
-    if (!apiKey) throw new Error('enableTopic requires vcpKey or VCP_API_KEY');
+    const url = new URL(normalizeVcpUrl(config.vcpUrl || DEFAULT_VCP_URL));
+    const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80)) + 2;
+    if (port > 65535) throw new RangeError('VCP main port + 2 exceeds the HumanTool port range');
+    url.port = String(port);
+
+    const endpoint = `${url.origin}/v1/human/tool`;
+    const apiKey = typeof config.vcpToolKey === 'string' ? config.vcpToolKey.trim() : '';
+    if (!apiKey) throw new Error('enableTopic requires vcpToolKey or VCP_TOOL_KEY');
     const timeoutMs = Number.isInteger(config.topicTimeoutMs) && config.topicTimeoutMs > 0
         ? config.topicTimeoutMs
         : DEFAULT_TIMEOUT_MS;
@@ -593,6 +597,7 @@ function createTopicClient(config = {}) {
         try {
             const response = await fetch(endpoint, {
                 method: 'POST',
+                redirect: 'error',
                 headers: {
                     'Content-Type': 'text/plain; charset=utf-8',
                     'Authorization': `Bearer ${apiKey}`,

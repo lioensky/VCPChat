@@ -170,6 +170,25 @@ function switchView(viewName) {
     }
 }
 
+async function defaultForumAuthor() {
+    const custom = forumConfig.replyUsername?.trim();
+    if (custom) return custom;
+    try {
+        const settings = await api?.loadSettings?.();
+        return typeof settings?.userName === 'string' ? settings.userName.trim() : '';
+    } catch { return ''; }
+}
+
+function prefillForumAuthor(input) {
+    input.value = '';
+    let edited = false;
+    const markEdited = () => { edited = true; };
+    input.addEventListener('input', markEdited, { once: true });
+    void defaultForumAuthor().then(name => {
+        input.removeEventListener('input', markEdited);
+        if (!edited && !input.value && input.isConnected) input.value = name;
+    });
+}
 // ========== API & Auth ==========
 async function getServerUrl() {
     try {
@@ -1447,7 +1466,7 @@ function renderFullContent(container, markdown, uid) {
             badge: () => nameInput?.value || ''
         });
     }
-    nameInput.value = forumConfig.replyUsername || forumConfig.username || '';
+    prefillForumAuthor(nameInput);
     if (!nameInput.value) nameInput.placeholder = "请先在设置中指定署名";
     
     // Add emoticon button listener for reply box
@@ -1606,8 +1625,7 @@ refreshBtn.addEventListener('click', loadPosts);
 createPostBtn.addEventListener('click', () => {
     const authorInput = document.getElementById('post-author-input');
     if (authorInput) {
-        // Pre-fill author name from settings, prioritizing reply name
-        authorInput.value = forumConfig.replyUsername || forumConfig.username || '';
+        prefillForumAuthor(authorInput);
     }
     createPostModal.style.display = 'flex';
 

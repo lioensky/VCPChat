@@ -47,10 +47,7 @@
             try {
                 const settings = await window.electronAPI.invoke('vcp-ht-get-settings');
 
-                if (settings.vcpServerUrl) {
-                    this.VCP_SERVER_URL = globalThis.vcpServerRoutes.vcpServerEndpoint(settings.vcpServerUrl, 'humanTool');
-                }
-                this.VCP_API_KEY = settings.vcpApiKey || '';
+                this.toolSettings = settings;
                 this.USER_NAME = settings.userName || 'Human';
 
                 console.log('[ExecutionEngine] Settings loaded successfully');
@@ -66,8 +63,10 @@
                 return;
             }
 
-            if (!this.VCP_SERVER_URL || !this.VCP_API_KEY) {
-                throw new Error('VCP服务器配置未找到，请检查settings.json');
+            await this.loadSettings();
+            if (this.isExecuting) return;
+            if (!this.toolSettings?.vcpServerUrl || !this.toolSettings?.vcpToolKey?.trim()) {
+                throw new Error('请在 VChat 的「VCP 连接」中配置服务器地址和 VcpToolKey');
             }
 
             this.isExecuting = true;
@@ -724,44 +723,10 @@
             const startTime = Date.now();
             console.log(`[ExecutionEngine] 发送请求到服务器...`);
 
-            const response = await fetch(this.VCP_SERVER_URL, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${this.VCP_API_KEY}`
-                },
-                body: JSON.stringify({ name: node.pluginId, arguments: args })
-            });
-
-            const endTime = Date.now();
-            console.log(`[ExecutionEngine] 请求耗时: ${endTime - startTime}ms`);
-            console.log(`[ExecutionEngine] 响应状态: ${response.status} ${response.statusText}`);
-            console.log(`[ExecutionEngine] 响应头:`, Object.fromEntries(response.headers.entries()));
-
-            const responseText = await response.text();
-            console.log(`[ExecutionEngine] 原始响应文本:`, responseText);
-
-            if (!response.ok) {
-                console.error(`[ExecutionEngine] 请求失败: HTTP ${response.status}`);
-                try {
-                    const errorJson = JSON.parse(responseText);
-                    console.error(`[ExecutionEngine] 错误详情:`, errorJson);
-                    throw new Error(`HTTP ${response.status}: ${errorJson.error || responseText}`);
-                } catch (e) {
-                    console.error(`[ExecutionEngine] 解析错误响应失败:`, e);
-                    throw new Error(`HTTP ${response.status}: ${responseText}`);
-                }
-            }
-
-            let data;
-            try {
-                data = JSON.parse(responseText);
-                console.log(`[ExecutionEngine] 解析后的响应数据:`, data);
-            } catch (e) {
-                console.error(`[ExecutionEngine] 解析响应JSON失败:`, e);
-                console.log(`[ExecutionEngine] 将响应文本作为结果返回`);
-                return responseText;
-            }
+            const reply = await window.electronAPI.invoke('vcp-ht-execute-tool-proxy', { toolName: node.pluginId, args });
+            console.log(`[ExecutionEngine] 请求耗时: ${Date.now() - startTime}ms`);
+            if (!reply.success) throw new Error(reply.error || 'HumanTool 请求失败');
+            const data = reply.data;
 
             // 直接使用插件输出，不进行过滤 - 保持数据流透明
             let result = data;

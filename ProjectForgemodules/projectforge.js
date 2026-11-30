@@ -161,12 +161,11 @@ function syncSignatureChip() {
 
 async function initSignature() {
     let saved = localStorage.getItem(SIGNATURE_KEY) || '';
-    if (!saved && api?.loadForumConfig) {
-        // 与论坛模块一致：默认取回帖署名，其次登录名
+    if (!saved.trim()) {
         try {
-            const cfg = await api.loadForumConfig();
-            saved = cfg?.replyUsername || cfg?.username || '';
-        } catch (_e) { /* ignore */ }
+            const settings = await api?.loadSettings?.();
+            saved = typeof settings?.userName === 'string' ? settings.userName.trim() : '';
+        } catch { saved = ''; }
     }
     $('signature-input').value = saved;
     syncSignatureChip();

@@ -20,8 +20,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const resultContainer = document.getElementById('result-container');
 
     // --- 全局变量 ---
-    let VCP_SERVER_URL = '';
-    let VCP_API_KEY = '';
+
     let USER_NAME = 'Human';
     let settings = {};
     let MAX_FILENAME_LENGTH = 400;
@@ -82,13 +81,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function initializeApp() {
         await loadSettings();
 
-        if (settings.vcpServerUrl) {
-            try {
-                VCP_SERVER_URL = globalThis.vcpServerRoutes.vcpServerEndpoint(settings.vcpServerUrl, 'humanTool');
-            } catch (e) {
-                console.error("Invalid vcpServerUrl in settings:", settings.vcpServerUrl);
-            }
-        }VCP_API_KEY = settings.vcpApiKey || '';
+
         USER_NAME = settings.userName || 'Human';
         MAX_FILENAME_LENGTH = settings.maxFilenameLength || 400;
     // 恢复执行历史
@@ -98,8 +91,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         
         canvasHandler.setMaxFilenameLength(MAX_FILENAME_LENGTH);
 
-        if (!VCP_SERVER_URL || !VCP_API_KEY) {
-            toolGrid.innerHTML = `<div class="info-box"><p><strong>错误：无法加载配置文件 (settings.json)。请确保文件存在且格式正确。</strong></p><p>未能从settings.json 中找到 vcpServerUrl 或 vcpApiKey</p></div>`;
+        if (!settings.vcpServerUrl || !settings.vcpToolKey?.trim()) {
+            toolGrid.innerHTML = `<div class="info-box"><p>请在 VChat 的「VCP 连接」中配置服务器地址和 VcpToolKey。</p></div>`;
             return;
         }
 
@@ -840,7 +833,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${VCP_API_KEY}`
+                    'Authorization': `Bearer ${settings.vcpApiKey}`
                 },
                 body: JSON.stringify({
                     messages: messages,
@@ -1095,8 +1088,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         try {
             const result = await window.electronAPI.invoke('vcp-ht-execute-tool-proxy', {
-                url: VCP_SERVER_URL,
-                apiKey: VCP_API_KEY,
                 toolName: finalToolName,
                 args
             });

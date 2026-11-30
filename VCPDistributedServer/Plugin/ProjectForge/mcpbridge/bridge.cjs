@@ -14,7 +14,7 @@ function loadConfig(filename) {
     const raw = JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
     const allowed = new Set([
         'workspaces', 'activeWorkspaceId', 'dbPath', 'binaryPath', 'maid',
-        'enableEval', 'enablePurge', 'enableBash', 'enableTopic', 'vcpUrl', 'vcpKey',
+        'enableEval', 'enablePurge', 'enableBash', 'enableTopic', 'vcpUrl', 'vcpToolKey',
         'vcpAppDataPath', 'topicReadMode',
     ]);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Config must be an object');
@@ -47,21 +47,21 @@ function loadConfig(filename) {
     }
     if (raw.maid !== undefined && (typeof raw.maid !== 'string' || !raw.maid.trim() || raw.maid.length > 100)) throw new Error('maid must be 1–100 characters');
     const vcpUrl = raw.vcpUrl !== undefined ? normalizeVcpUrl(raw.vcpUrl) : DEFAULT_VCP_URL;
-    if (raw.vcpKey !== undefined && (typeof raw.vcpKey !== 'string' || !raw.vcpKey.trim() || /[\r\n\0]/.test(raw.vcpKey))) {
-        throw new Error('vcpKey must be a single-line non-empty string');
+    if (raw.vcpToolKey !== undefined && (typeof raw.vcpToolKey !== 'string' || !raw.vcpToolKey.trim() || /[\r\n\0]/.test(raw.vcpToolKey))) {
+        throw new Error('vcpToolKey must be a single-line non-empty string');
     }
-    const envKey = typeof process.env.VCP_API_KEY === 'string' ? process.env.VCP_API_KEY.trim() : '';
-    if (envKey && /[\r\n\0]/.test(envKey)) throw new Error('VCP_API_KEY must not contain newlines or NUL');
+    const envKey = typeof process.env.VCP_TOOL_KEY === 'string' ? process.env.VCP_TOOL_KEY.trim() : '';
+    if (envKey && /[\r\n\0]/.test(envKey)) throw new Error('VCP_TOOL_KEY must not contain newlines or NUL');
     const enableTopic = raw.enableTopic === true;
-    const vcpKey = raw.vcpKey !== undefined ? raw.vcpKey.trim() : envKey;
-    if (enableTopic && !vcpKey) throw new Error('enableTopic requires vcpKey or VCP_API_KEY');
+    const vcpToolKey = raw.vcpToolKey !== undefined ? raw.vcpToolKey.trim() : envKey;
+    if (enableTopic && !vcpToolKey) throw new Error('enableTopic requires vcpToolKey or VCP_TOOL_KEY');
     return {
         ...raw, workspaces,
         activeWorkspaceId: raw.activeWorkspaceId || workspaces.find(ws => ws.enabled).id,
         dbPath: raw.dbPath || path.resolve(__dirname, '../../../../AppData/ProjectForge/mcp-projectforge.db'),
         maid: raw.maid || 'MCP',
         enableEval: raw.enableEval === true, enablePurge: raw.enablePurge === true, enableBash: raw.enableBash === true,
-        enableTopic, vcpUrl, ...(vcpKey ? { vcpKey } : {}),
+        enableTopic, vcpUrl, ...(vcpToolKey ? { vcpToolKey } : {}),
     };
 }
 

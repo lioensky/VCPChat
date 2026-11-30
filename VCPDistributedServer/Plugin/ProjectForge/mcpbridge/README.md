@@ -73,7 +73,7 @@ npm --prefix VCPDistributedServer/Plugin/ProjectForge/mcpbridge test
 | `enableBash` | 默认 `false`；在桥的本地配置设为 `true` 后重启 MCP，再由客户端刷新工具列表 |
 | `enableTopic` | 默认 `false`；显式设为 `true` 才暴露并允许 `ts_*` / `tm_*` 话题工具 |
 | `vcpUrl` | 可选 HTTP(S) 服务根地址，默认 `http://127.0.0.1:6005`（不含路径、查询参数或凭据） |
-| `vcpKey` | 可选 VCP API Key；`enableTopic=true` 时必需，也可省略该字段改由环境变量 `VCP_API_KEY` 提供 |
+| `vcpToolKey` | 独立 HumanTool 凭据；`enableTopic=true` 时必需，也可通过环境变量 `VCP_TOOL_KEY` 提供。不使用普通 API Key |
 | `vcpAppDataPath` | 可选 VChat `AppData` 绝对目录；省略且使用默认本机 `vcpUrl` 时自动探测宿主 `AppData` 供 `TopicMemo` 本地只读直连 |
 | `topicReadMode` | 可选 `auto`（默认）、`local` 或 `http`，控制 `tm_*` 优先走本地只读直连还是远程 HTTP |
 
@@ -166,7 +166,7 @@ node VCPDistributedServer/Plugin/ProjectForge/mcpbridge/server.cjs --config /pat
 
 ### TopicSponsor 与 TopicMemo 可选话题工具
 
-仅当 `enableTopic=true` 且配置了 `vcpKey`（或环境变量 `VCP_API_KEY`）时启用，参数同样采用 MCP camelCase。本机同仓部署下 `tm_*` 优先直接只读访问本地 `AppData`（毫秒级无子进程开销，远端 URL 自动回退 HTTP），`ts_*` 通过 `POST <vcpUrl>/v1/human/tool` 转发并返回可读 Markdown 报告与 `structuredContent`：
+仅当 `enableTopic=true` 且配置了 `vcpToolKey`（或环境变量 `VCP_TOOL_KEY`）时启用，不读取旧 `vcpKey` 或 `VCP_API_KEY`。参数采用 MCP camelCase。`vcpUrl` 填主服务根地址，远端话题调用保留协议和主机，向主端口 `+2` 的 `/v1/human/tool` 发送 POST，不跟随重定向。本机同仓部署下 `tm_*` 仍优先直接只读访问本地 `AppData`；`ts_*` 通过网络转发并返回 Markdown 报告与 `structuredContent`：
 
 - **TopicSponsor（`ts_*`）**：`ts_list_agents`、`ts_list_groups`、`ts_list_recent_topics`、`ts_check_new_topics`、`ts_check_unread_messages`、`ts_check_topic_ownership`、`ts_create_topic`、`ts_create_flowlock_topic`、`ts_reply_to_topic`。
 - **TopicMemo（`tm_*` 四阶渐进阅读）**：`tm_list_topics`（关键词过滤、未读筛选与分页）、`tm_outline_topic`（轻量楼层序号与首行摘要）、`tm_search_topic`（单话题内字面/正则定位楼层）、`tm_get_topic_content`（长话题自动尾窗截断，支持 `tail`、`startSeq`–`endSeq`、`maxCharsPerTurn`、`includeTools`，完整保护 Markdown 代码缩进与泛型尖括号）。

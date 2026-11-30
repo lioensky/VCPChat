@@ -64,7 +64,7 @@ function legacyCollect({ doc, currentSettings, settingsManager, getAppearance, n
         userAvatarBorderColor: getElementById('userAvatarBorderColor')?.value || '#3d5a80',
         userNameTextColor: getElementById('userNameTextColor')?.value || '#ffffff',
         userUseThemeColorsInChat: getElementById('userUseThemeColorsInChat')?.checked || false,
-        continueWritingPrompt: getElementById('continueWritingPrompt').value.trim() || '请继续',
+        continueWritingPrompt: getElementById('continueWritingPrompt').value.trim() || '[系统提示:] 请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]] 关闭心流锁心跳。',
         flowlockContinueDelay: parseInt(getElementById('flowlockContinueDelay').value, 10) || 5,
         enableMiddleClickQuickAction: getElementById('enableMiddleClickQuickAction').checked,
         middleClickQuickAction: getElementById('middleClickQuickAction').value,
@@ -73,6 +73,8 @@ function legacyCollect({ doc, currentSettings, settingsManager, getAppearance, n
         enableRegenerateConfirmation: getElementById('enableRegenerateConfirmation').checked,
         vcpServerUrl: settingsManager.completeVcpUrl(getElementById('vcpServerUrl').value.trim()),
         vcpApiKey: getElementById('vcpApiKey').value,
+        vcpToolKey: getElementById('vcpToolKey').value.trim(),
+        vcpToolUrl: getElementById('vcpToolUrl').value.trim(),
         jevEnabled: getElementById('jevEnabled').checked,
         jevProvider: ['typesafe', 'openrouter'].includes(getElementById('jevProvider').value)
             ? getElementById('jevProvider').value
@@ -92,6 +94,7 @@ function legacyCollect({ doc, currentSettings, settingsManager, getAppearance, n
         vcpLogUrl: getElementById('vcpLogUrl').value.trim(),
         vcpLogKey: getElementById('vcpLogKey').value.trim(),
         topicSummaryModel: getElementById('topicSummaryModel').value.trim(),
+        inputOptimizationModel: getElementById('inputOptimizationModel').value.trim(),
         networkNotesPaths: networkNotesPaths,
         sidebarWidth: currentSettings.sidebarWidth,
         notificationsSidebarWidth: currentSettings.notificationsSidebarWidth,

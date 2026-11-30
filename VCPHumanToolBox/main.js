@@ -273,16 +273,9 @@ ipcMain.handle('vcp-ht-process-wallpaper', async (event, imagePath) => {
 });
 
 // --- IPC Handler for proxying tool execution requests ---
-ipcMain.handle('vcp-ht-execute-tool-proxy', async (event, { url, apiKey, toolName, args }) => {
+ipcMain.handle('vcp-ht-execute-tool-proxy', async (_event, { toolName, args }) => {
     try {
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${apiKey}`
-            },
-            body: JSON.stringify({ name: toolName, arguments: args })
-        });
+        const response = await postHumanTool(await readToolboxSettings(), toolName, args);
 
         const responseText = await response.text();
 
@@ -388,14 +381,14 @@ function registerFileSystemHandlers() {
 }
 
 // --- Settings IPC Handlers ---
-const { normalizeVcpServerUrl } = require('../modules/utils/vcpServerRoutes');
+const { normalizeVcpServerUrl, postHumanTool } = require('../modules/utils/vcpServerRoutes');
 function normalizeServerSetting(settings) {
     if (settings && Object.hasOwn(settings, 'vcpServerUrl')) {
         return { ...settings, vcpServerUrl: normalizeVcpServerUrl(settings.vcpServerUrl) };
     }
     return settings;
 }
-ipcMain.handle('vcp-ht-get-settings', async () => {
+async function readToolboxSettings() {
     // 纠正路径以匹配原始应用程序结构
     const settingsPath = path.join(app.getAppPath(), '..', 'AppData', 'settings.json');
     try {
@@ -406,7 +399,8 @@ ipcMain.handle('vcp-ht-get-settings', async () => {
         console.warn(`[Main]无法从 ${settingsPath} 读取 settings.json，返回默认值。错误:`, error.code);
         return {};
     }
-});
+}
+ipcMain.handle('vcp-ht-get-settings', readToolboxSettings);
 
 ipcMain.handle('vcp-ht-save-settings', async (event, settings) => {
     // 纠正路径以匹配原始应用程序结构

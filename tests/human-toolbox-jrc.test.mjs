@@ -7,39 +7,44 @@ import { runInNewContext } from 'node:vm';
 const mainFile = new URL('../VCPHumanToolBox/main.js', import.meta.url);
 const workflowFile = new URL('../VCPHumanToolBox/WorkflowEditormodules/WorkflowEditor_ExecutionEngine.js', import.meta.url);
 const requireMain = createRequire(mainFile);
-const vcpServerRoutes = requireMain('../modules/utils/vcpServerRoutes');
+const routesSource = readFileSync(new URL('../modules/utils/vcpServerRoutes.js', import.meta.url), 'utf8');
 const vcpServerUrl = 'http://127.0.0.1:5050';
-const url = `${vcpServerUrl}/v1/human/tool`;
-const apiKey = 'test-key';
+const url = 'http://127.0.0.1:5052/v1/human/tool';
+const toolKey = 'tool-test-key';
+const settings = { vcpServerUrl, vcpApiKey: 'api-test-key', vcpToolKey: toolKey, userName: 'Human' };
+const loadRoutes = fetch => runInNewContext(`${routesSource}\nglobalThis.vcpServerRoutes`, { URL, fetch });
 const quiet = { log() {}, warn() {}, error() {} };
 const channel = 'vcp-ht-execute-tool-proxy';
 
 function createProxy(fetch) {
     const handlers = new Map();
     const electron = {
-        app: { whenReady: () => ({ then() {} }), on() {} },
+        app: { whenReady: () => ({ then() {} }), on() {}, getAppPath: () => '.' },
         ipcMain: { handle: (name, callback) => handlers.set(name, callback), on() {} }
     };
     runInNewContext(readFileSync(mainFile, 'utf8'), {
         require(id) {
             if (id === 'electron') return electron;
+            if (id === 'fs') return { promises: { readFile: async () => JSON.stringify(settings) } };
+            if (id === '../modules/utils/vcpServerRoutes') return loadRoutes(fetch);
             if (id === 'sharp' || id === './ComfyUImodules/comfyui-ipc') return {};
             return requireMain(id);
         },
         fetch,
         console: quiet
     });
-    return args => handlers.get(channel)(null, { url, apiKey, ...args });
+    return args => handlers.get(channel)(null, { url: 'https://ignored.invalid', apiKey: 'ignored', ...args });
 }
 
 async function createWorkflow(fetch) {
+    const proxy = createProxy(fetch);
     const window = {
         electronAPI: {
-            invoke: async () => ({ vcpServerUrl, vcpApiKey: apiKey, userName: 'Human' })
+            invoke: async (name, args) => name === channel ? proxy(args) : settings
         }
     };
     runInNewContext(readFileSync(workflowFile, 'utf8'), {
-        window, fetch, vcpServerRoutes, console: quiet
+        window, fetch, vcpServerRoutes: loadRoutes(fetch), console: quiet
     });
     await window.WorkflowEditor_ExecutionEngine.loadSettings();
     return window.WorkflowEditor_ExecutionEngine;
@@ -62,7 +67,7 @@ function expectRequest(requests, name, args) {
     assert.deepEqual(requests, [{
         endpoint: url,
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${toolKey}` },
         body: { name, arguments: args }
     }]);
 }

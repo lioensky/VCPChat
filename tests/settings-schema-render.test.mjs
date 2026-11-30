@@ -143,6 +143,7 @@ test('server-connection：卡片结构与动态容器锚点', () => {
     assert.equal(form.querySelector('#vcpServerUrl').getAttribute('type'), 'url');
     assert.ok(form.querySelector('#vcpServerUrl').required);
     assert.equal(form.querySelector('#vcpApiKey').getAttribute('type'), 'password');
+    assert.equal(form.querySelector('#vcpToolKey').getAttribute('type'), 'password');
     assert.equal(form.querySelector('#addNetworkPathBtn').getAttribute('data-vcp-style'), '6');
     assert.ok(form.querySelector('#addNetworkPathBtn').classList.contains('vcp-settings-card-add-row'));
 });

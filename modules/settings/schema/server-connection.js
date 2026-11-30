@@ -33,6 +33,8 @@ export const serverConnectionSection = section('server-connection', '服务器�
                 },
             }),
             text('vcpApiKey', { inputType: 'password', label: 'VCP API Key', stacked: true }),
+            text('vcpToolKey', { inputType: 'password', label: 'VcpToolKey（HumanTool）', stacked: true, save: { trim: true } }),
+            text('vcpToolUrl', { inputType: 'url', label: 'HumanTool 独立地址（可选）', placeholder: '留空使用主端口 + 2', stacked: true, save: { trim: true } }),
             text('vcpLogUrl', { inputType: 'url', label: 'VCP WebSocket服务器 URL', stacked: true, save: { trim: true } }),
             text('fileKey', {
                 inputType: 'password',

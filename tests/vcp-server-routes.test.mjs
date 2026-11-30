@@ -13,7 +13,8 @@ test('global VCP URL is an HTTP origin; legacy paths never leak into unrelated r
         assert.equal(vcpChatUrl(input), root + '/v1/chat/completions');
         assert.equal(vcpChatUrl(input, true), root + '/v1/chatvcp/completions');
         assert.equal(vcpChatUrl(input, 'true'), root + '/v1/chat/completions');
-        for (const [route, path] of Object.entries({ models: '/v1/models', interrupt: '/v1/interrupt', humanTool: '/v1/human/tool', weather: '/admin_api/weather' })) {
+        assert.equal(vcpServerEndpoint(input, 'humanTool'), 'http://127.0.0.1:5892/v1/human/tool');
+        for (const [route, path] of Object.entries({ models: '/v1/models', interrupt: '/v1/interrupt', weather: '/admin_api/weather' })) {
             assert.equal(vcpServerEndpoint(input, route), root + path);
         }
     }
@@ -37,4 +38,29 @@ test('classic settings form normalizes legacy and bare addresses to the same roo
         assert.equal(realm.settingsManager.completeVcpUrl(input), root);
         assert.equal(realm.vcpServerRoutes.vcpChatUrl(input, true), vcpChatUrl(input, true));
     }
+});
+
+test('HumanTool uses main port + 2, preserving transport and IPv6', () => {
+    assert.equal(vcpServerEndpoint('https://[::1]:5890/v1', 'humanTool'), 'https://[::1]:5892/v1/human/tool');
+    assert.equal(vcpServerEndpoint('https://localhost', 'humanTool'), 'https://localhost:445/v1/human/tool');
+    assert.throws(() => vcpServerEndpoint('http://localhost:65534', 'humanTool'), RangeError);
+});
+
+test('HumanTool never falls back to API Key and makes no request without VcpToolKey', () => {
+    const realm = { URL, fetch() { assert.fail('must not send a request'); } };
+    runInNewContext(readFileSync(new URL('../modules/utils/vcpServerRoutes.js', import.meta.url), 'utf8'), realm);
+    assert.throws(() => realm.vcpServerRoutes.postHumanTool({ vcpServerUrl: root, vcpApiKey: 'old-key', vcpToolKey: ' ' }, 'Example', {}), /VcpToolKey 未配置/);
+});
+
+test('HumanTool honors an explicit HTTP origin without classifying its network', () => {
+    const calls = [];
+    const realm = { URL, fetch(url) { calls.push(url); } };
+    runInNewContext(readFileSync(new URL('../modules/utils/vcpServerRoutes.js', import.meta.url), 'utf8'), realm);
+    const post = vcpServerUrl => realm.vcpServerRoutes.postHumanTool({ vcpServerUrl, vcpToolKey: 'fixture' }, 'Example', {});
+    for (const host of ['192.168.2.179', '192.0.2.1', 'vcp.example.test']) post(`http://${host}:5890`);
+    assert.deepEqual(calls, [
+        'http://192.168.2.179:5892/v1/human/tool',
+        'http://192.0.2.1:5892/v1/human/tool',
+        'http://vcp.example.test:5892/v1/human/tool',
+    ]);
 });
