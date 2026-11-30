@@ -196,5 +196,25 @@ ${backdropSvg}
         };
     };
 
-    global.MusicPrismMarkup = Object.freeze({ build, escapeHtml, formatDuration, fileUrl, coverOf });
+    let opticTexture;
+    const opticMarkup = () => {
+        if (!opticTexture) {
+            const canvas = document.createElement('canvas'); canvas.width = 384; canvas.height = 128;
+            const ctx = canvas.getContext('2d'), pixels = ctx.createImageData(canvas.width, canvas.height);
+            for (let x = 0; x < canvas.width; x++) {
+                const u = x/(canvas.width-1), width = .18 + .82*u;
+                const mid = Math.sin(Math.PI*u)**2;
+                for (let y = 0; y < canvas.height; y++) {
+                    const v = ((y+.5)/canvas.height*2-1)/width, k = .46*mid*Math.exp(-2*v**4);
+                    const lobe = c => Math.exp(-5*(v-c)**2);
+                    const mix = (base, tint) => base + k*(tint-base);
+                    const i = 4*(y*canvas.width+x), alpha = (.31+.08*u)*Math.exp(-1.8*v*v-2.8*v**6);
+                    pixels.data.set([mix(232,255*lobe(-.48)+65*lobe(.72)),mix(228,250*lobe(-.02)),mix(240,255*lobe(.48)),255*alpha],i);
+                }
+            }
+            ctx.putImageData(pixels,0,0); opticTexture = canvas.toDataURL();
+        }
+        return `<svg data-axis overflow="hidden" style="overflow:hidden"><g data-fan><image x="0" y="-1" width="1" height="2" preserveAspectRatio="none" href="${opticTexture}"/></g></svg>`;
+    };
+    global.MusicPrismMarkup = Object.freeze({ build, opticMarkup, escapeHtml, formatDuration, fileUrl, coverOf });
 })(window);

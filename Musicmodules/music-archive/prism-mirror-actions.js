@@ -838,14 +838,10 @@
         const beam = document.createElementNS(SVG_NS, 'svg');
         beam.setAttribute('class', 'pm-beam');
         beam.setAttribute('aria-hidden', 'true');
-        beam.innerHTML = '<defs><linearGradient id="pm-beam-fill" gradientUnits="userSpaceOnUse">'
-            + '<stop offset="0" class="pm-beam-s0"/><stop offset="0.22" class="pm-beam-s1"/><stop offset="1" class="pm-beam-s2"/>'
-            + '</linearGradient></defs><polygon class="pm-beam-fan" fill="url(#pm-beam-fill)"/>'
-            + '<line class="pm-beam-ray is-ruby"/><line class="pm-beam-ray is-gold"/><line class="pm-beam-ray is-ice"/>';
+        beam.innerHTML = global.MusicPrismMarkup.opticMarkup();
         root.appendChild(beam);
-        const beamGrad = beam.querySelector('linearGradient');
-        const beamFan = beam.querySelector('.pm-beam-fan');
-        const beamRays = beam.querySelectorAll('.pm-beam-ray');
+        const axis = beam.querySelector('[data-axis]'), fan = beam.querySelector('[data-fan]');
+        let opticFrame = 0, heading = NaN, lastTime = 0;
         let litRow = null;
         // 同专辑的曲目跟着一起亮：指着一首，整张专辑在列表里散落的几行同时浮出冰片
         let kinRows = [];
@@ -867,44 +863,34 @@
             litRow = row;
             if (!row || (state.tab !== 'library' && state.tab !== 'playlists')) {
                 litRow = null;
+                cancelAnimationFrame(opticFrame); opticFrame = 0; heading = NaN;
                 beam.classList.remove('is-on');
                 return;
             }
             row.classList.add('is-lit');
-            aimBeam(row);
-            beam.classList.remove('is-on');
-            void beam.getBoundingClientRect();
-            beam.classList.add('is-on');
-            // 刚切页时冰晶还在往左挪：光束跟着它走到落定，不然会从半路的空处射出来
-            const shell = els.anchor.parentElement;
-            const follow = () => {
-                if (litRow !== row) return;
-                const moving = shell.getAnimations().length;
-                aimBeam(row);
-                if (moving) requestAnimationFrame(follow);
-            };
-            if (shell?.getAnimations?.().length) requestAnimationFrame(follow);
+            if (!opticFrame) opticFrame = requestAnimationFrame(drawOptics);
         };
-        const aimBeam = (row) => {
-            const rr = root.getBoundingClientRect();
-            const a = els.anchor.getBoundingClientRect();
-            const r = row.getBoundingClientRect();
-            const sx = a.left + a.width * 0.5 - rr.left;
-            const sy = a.top + a.height * (state.tab === 'playlists' ? 0.5 : 0.46) - rr.top;
-            const tx = r.left - rr.left + 2;
-            const ty0 = r.top - rr.top + 6;
-            const ty1 = r.bottom - rr.top - 6;
-            const f = (n) => n.toFixed(1);
-            beam.setAttribute('viewBox', `0 0 ${f(rr.width)} ${f(rr.height)}`);
-            beamFan.setAttribute('points', `${f(sx)},${f(sy - 2)} ${f(tx)},${f(ty0)} ${f(tx)},${f(ty1)} ${f(sx)},${f(sy + 2)}`);
-            beamGrad.setAttribute('x1', f(sx)); beamGrad.setAttribute('y1', f(sy));
-            beamGrad.setAttribute('x2', f(tx)); beamGrad.setAttribute('y2', f((ty0 + ty1) / 2));
-            for (let i = 0; i < beamRays.length; i += 1) {
-                const ty = ty0 + (ty1 - ty0) * (0.22 + i * 0.28);
-                beamRays[i].setAttribute('x1', f(sx)); beamRays[i].setAttribute('y1', f(sy));
-                beamRays[i].setAttribute('x2', f(tx)); beamRays[i].setAttribute('y2', f(ty));
-            }
+        const drawOptics = (now) => {
+            opticFrame = 0;
+            if (!litRow?.isConnected || !['library', 'playlists'].includes(state.tab)) { setLit(null); return; }
+            const rr = root.getBoundingClientRect(), a = els.anchor.getBoundingClientRect(), r = litRow.getBoundingClientRect();
+            const ty = r.top + r.height * .5 - rr.top, tx = r.left - rr.left;
+            const still = document.body.classList.contains('music-reduce-motion') || global.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            const sx = a.left + a.width * .5 - rr.left, sy = a.top + a.height * (state.tab === 'playlists' ? .5 : .46) - rr.top;
+            const dx = tx - sx, goal = Math.atan2(ty - sy, Math.max(1, dx));
+            const dt = Math.min(32, Math.max(1, now-lastTime)); lastTime = now;
+            if (still || !Number.isFinite(heading)) heading = goal;
+            else heading += Math.sign(goal-heading)*Math.min(Math.abs(goal-heading), dt*.005);
+            const dy = dx*Math.tan(heading), spread = r.height*.68;
+            axis.setAttribute('width', Math.max(0, tx));
+            axis.setAttribute('height', rr.height);
+            fan.setAttribute('transform', `matrix(${dx} ${dy} 0 ${spread} ${sx} ${sy})`);
+            
+            beam.classList.toggle('is-on', a.width > 0 && a.height > 0 && r.height > 0 && dx > 0);
+            if (Math.abs(heading-goal) > .00001 || els.anchor.parentElement?.getAnimations?.().some(anim => anim.playState === 'running' && anim.effect?.getTiming().iterations !== Infinity)) opticFrame = requestAnimationFrame(drawOptics);
         };
+        const onOpticResize = () => { if (litRow && !opticFrame) opticFrame = requestAnimationFrame(drawOptics); };
+        global.addEventListener('resize', onOpticResize);
         const onRowOver = (event) => {
             if (ringDrag) return;
             setLit(event.target.closest?.('.pm-track-row') || null);
@@ -1173,6 +1159,8 @@
             root.removeEventListener('focusout', onLyrBlur);
             root.removeEventListener('pointerleave', clearLit);
             els.subBody.removeEventListener('scroll', clearLit);
+            global.removeEventListener('resize', onOpticResize);
+            cancelAnimationFrame(opticFrame);
             beam.remove();
             root.removeEventListener('pointermove', onShardMove);
             root.removeEventListener('pointerleave', resetTilt);

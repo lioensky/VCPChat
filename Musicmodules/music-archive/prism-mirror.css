@@ -56,7 +56,7 @@
     position: absolute;
     top: 0;
     left: 0;
-    right: 210px;
+    right: var(--pm-controls-width, 210px);
     height: 44px;
     padding: 0 clamp(26px, 3.4vw, 52px);
     z-index: 10;
@@ -1512,7 +1512,7 @@ body.music-reduce-motion #music-prism-mirror .pm-subview { transition-duration: 
 body.music-reduce-motion #music-prism-mirror .pm-now-lyrics *,
 body.music-reduce-motion #music-prism-mirror .pm-inscription * { animation: none !important; }
 
-/* 棱镜分光：冰晶向悬停 / 聚焦的曲目射出一束分光，曲名轻微色散 */
+/* 色散由晶面和接收面呈现；空气只留微弱散射，曲名不参与 RGB 位移。 */
 #music-prism-mirror .pm-beam {
     position: absolute;
     inset: 0;
@@ -1525,56 +1525,14 @@ body.music-reduce-motion #music-prism-mirror .pm-inscription * { animation: none
     mix-blend-mode: screen;
     transform: translateZ(0);
 }
+@media (prefers-reduced-motion: reduce) { #music-prism-mirror .pm-beam { transition: none; } }
+body.music-reduce-motion #music-prism-mirror .pm-beam { transition: none; }
 #music-prism-mirror .pm-beam.is-on { opacity: 1; }
-.pm-beam-s0 { stop-color: #fff3f5; stop-opacity: 0.55; }
-.pm-beam-s1 { stop-color: var(--pr-ruby); stop-opacity: 0.22; }
-.pm-beam-s2 { stop-color: #7fc4ff; stop-opacity: 0.10; }
-.pm-beam-ray {
-    stroke-width: 1;
-    stroke-linecap: round;
-    stroke-dasharray: 2 14;
-    opacity: 0.9;
-    animation: pm-beam-flow 1.6s linear infinite;
-    animation-play-state: paused; /* 光束收起时不让描边动画每帧触发样式重算 */
-}
-#music-prism-mirror .pm-beam.is-on .pm-beam-ray { animation-play-state: running; }
-.pm-beam-ray.is-ruby { stroke: var(--pr-ruby); }
-.pm-beam-ray.is-gold { stroke: #e9c46a; animation-delay: -0.5s; }
-.pm-beam-ray.is-ice { stroke: #7fc4ff; animation-delay: -1s; }
-.pm-beam.is-on .pm-beam-fan { animation: pm-beam-fire 420ms var(--pr-ease-expo, ease-out) both; }
-@keyframes pm-beam-flow { to { stroke-dashoffset: -32; } }
-@keyframes pm-beam-fire { from { opacity: 0; } 30% { opacity: 1.6; } to { opacity: 1; } }
+#music-prism-mirror .pm-beam [data-hit] { isolation: isolate; }
+#music-prism-mirror .pm-beam [data-hit] path { mix-blend-mode: screen; }
 body.music-skin-prism.light-theme #music-prism-mirror .pm-beam { mix-blend-mode: multiply; }
-body.music-skin-prism.light-theme .pm-beam-s0 { stop-color: var(--pr-ruby); stop-opacity: 0.32; }
-body.music-skin-prism.light-theme .pm-beam-s1 { stop-color: var(--pr-ruby); stop-opacity: 0.12; }
-body.music-skin-prism.light-theme .pm-beam-s2 { stop-color: #3b78b8; stop-opacity: 0.06; }
-body.music-skin-prism.light-theme .pm-beam-ray.is-gold { stroke: #b8862a; }
-body.music-skin-prism.light-theme .pm-beam-ray.is-ice { stroke: #3b78b8; }
-
-.pm-track-row.is-lit { background: linear-gradient(90deg, var(--pr-ruby-wash), transparent 78%); }
-.pm-track-row.is-lit::after {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 6px;
-    bottom: 6px;
-    width: 2px;
-    background: linear-gradient(to bottom, var(--pr-ruby), #e9c46a 50%, #7fc4ff);
-    box-shadow: 0 0 10px var(--pr-ruby);
-    animation: pm-lit-in 320ms var(--pr-ease-expo, ease-out) both;
-}
-.pm-track-row.is-lit .pm-track-title {
-    text-shadow: -1px 0 rgba(255, 60, 90, 0.55), 1px 0 rgba(80, 180, 255, 0.55);
-    letter-spacing: 0.01em;
-    transition: letter-spacing 220ms ease;
-}
-body.music-skin-prism.light-theme .pm-track-row.is-lit .pm-track-title {
-    text-shadow: -0.6px 0 rgba(200, 20, 60, 0.45), 0.6px 0 rgba(40, 110, 200, 0.45);
-}
-@keyframes pm-lit-in { from { transform: scaleY(0); } to { transform: scaleY(1); } }
-body.music-reduce-motion #music-prism-mirror .pm-beam-ray,
-body.music-reduce-motion #music-prism-mirror .pm-beam-fan,
-body.music-reduce-motion .pm-track-row.is-lit::after { animation: none !important; }
+body.music-skin-prism.light-theme #music-prism-mirror .pm-beam [data-hit] path { mix-blend-mode: multiply; }
+.pm-track-row.is-lit { background: linear-gradient(90deg, var(--pr-ruby-wash), transparent 65%); }
 
 /* 冰片曲库：专辑 / 歌手档案化作错落的冰片，指针掠过时随之倾转、折出高光 */
 .pm-shard-grid {

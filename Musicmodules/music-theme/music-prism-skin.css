@@ -16,6 +16,7 @@ body.music-skin-prism #custom-title-bar {
 
 body.music-skin-prism.music-prism-home-on:not(.music-stage-active) #custom-title-bar {
     pointer-events: none;
+    -webkit-app-region: no-drag;
 }
 
 body.music-skin-prism.music-prism-home-on:not(.music-stage-active) #custom-title-bar .titlebar-actions,

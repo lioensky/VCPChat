@@ -90,6 +90,14 @@
         root.hidden = true;
         const els = Markup.build(root, Crystal);
         archiveRoot.appendChild(root);
+        const actions = document.querySelector('#custom-title-bar .titlebar-actions');
+        const reserveControls = () => {
+            if (root.hidden || !actions) return;
+            const gap = root.getBoundingClientRect().right - actions.getBoundingClientRect().left;
+            root.style.setProperty('--pm-controls-width', `${Math.max(0, Math.ceil(gap))}px`);
+        };
+        const controlsObserver = actions && new ResizeObserver(reserveControls);
+        if (controlsObserver) { controlsObserver.observe(actions); controlsObserver.observe(root); }
 
         const state = {
             visible: false,
@@ -901,6 +909,7 @@
                 root.hidden = !show;
                 document.body.classList.toggle('music-prism-home-on', show);
                 if (show) {
+                    reserveControls();
                     state.burst = 1;
                     syncTabBar();
                     syncPlaybackUi();
@@ -1094,6 +1103,7 @@
         const destroy = () => {
             if (state.destroyed) return;
             state.destroyed = true;
+            controlsObserver?.disconnect();
             document.body.classList.remove('music-prism-home-on');
             if (state.orbitRaf) {
                 global.cancelAnimationFrame(state.orbitRaf);
