@@ -14,6 +14,7 @@
  */
 
 import { createVcpParseContext } from './vcpParseContext.js';
+import { normalizeDivIslandTagLiterals } from './streamStableBoundary.js';
 import { PIPELINE_MODES } from '../chat/contentModes.js';
 import { stripEmotionTags } from '../emotion/emotionTags.js';
 import {
@@ -548,6 +549,9 @@ function createContentPipeline(deps = {}) {
         // 3. 工具请求之外不再扫描裸「始/末」标记。
         step(ctx, 'transform-mermaid-placeholders', (text) => transformMermaidPlaceholders(text));
 
+        // Compile just the HTML text-node examples; leave the DIV in the HTML domain.
+        ctx.text = normalizeDivIslandTagLiterals(ctx.text);
+
         // 4. 保护代码块
         step(ctx, 'protect-code-blocks', protectCodeBlocks);
 
@@ -632,6 +636,7 @@ function createContentPipeline(deps = {}) {
         step(ctx, 'strip-emotion-tags', text =>
             stripEmotionTagsOutsideToolResults(text, true, text.includes('<!') ? ctx.parse.index(text).toolData() : undefined));
         step(ctx, 'normalize-emoticon-urls', normalizeProseUrls);
+        ctx.text = normalizeDivIslandTagLiterals(ctx.text, { stream: true });
         step(ctx, 'protect-code-blocks', protectCodeBlocks);
         step(ctx, 'deindent-misinterpreted-code-blocks', (text) => deIndentMisinterpretedCodeBlocks(text));
         step(ctx, 'apply-common-content-processors', (text) => applyContentProcessors(text));

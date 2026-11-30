@@ -5,6 +5,7 @@ const { ipcMain } = require('electron');
 const fs = require('fs-extra');
 const path = require('path');
 const tavernEngine = require('../tavernRulesEngine');
+const { HOSTED_NATIVE_FC_RULE, HOSTED_NATIVE_FC_KEY, HOSTED_NATIVE_FC_SCOPES, normalizeDescription, hostedNativeFcRule } = require('../chat/hostedNativeFc');
 
 let TAVERN_USER_CONFIG_FILE = null;
 let TAVERN_OFFICIAL_CONFIG_FILE = null;
@@ -55,7 +56,7 @@ async function readStore() {
                 fs.readJson(TAVERN_USER_CONFIG_FILE),
                 fs.readJson(TAVERN_OFFICIAL_CONFIG_FILE)
             ]);
-            cachedStore = tavernEngine.combineRuleStores(officialStore, userStore);
+            cachedStore = combineStores(officialStore, userStore);
             cachedUserMtime = userStat.mtimeMs;
             cachedOfficialMtime = officialStat.mtimeMs;
         }
@@ -78,7 +79,7 @@ function readStoreSync() {
             userStat.mtimeMs !== cachedUserMtime ||
             officialStat.mtimeMs !== cachedOfficialMtime) {
             const stores = readBothStoresSync();
-            cachedStore = tavernEngine.combineRuleStores(stores.officialStore, stores.userStore);
+            cachedStore = combineStores(stores.officialStore, stores.userStore);
             cachedUserMtime = userStat.mtimeMs;
             cachedOfficialMtime = officialStat.mtimeMs;
         }
@@ -89,12 +90,44 @@ function readStoreSync() {
     }
 }
 
+function combineStores(officialStore, userStore) {
+    const store = tavernEngine.combineRuleStores(officialStore, userStore);
+    store.rules = store.rules.filter(rule => rule.id !== HOSTED_NATIVE_FC_RULE.id);
+    return { ...store, ...hostedPreferences(userStore) };
+}
+
+function hostedPreferences(store) {
+    return {
+        hostedNativeFcEnabled: store?.hostedNativeFcEnabled === true,
+        hostedNativeFcScope: HOSTED_NATIVE_FC_SCOPES.includes(store?.hostedNativeFcScope) ? store.hostedNativeFcScope : 'agent',
+        hostedNativeFcDescription: normalizeDescription(store?.hostedNativeFcDescription),
+    };
+}
+
+function presentStore(store) {
+    return { ...store, rules: [hostedNativeFcRule(store), ...store.rules] };
+}
+
+async function setHostedNativeFc(patch) {
+    try {
+        const userStore = await fs.readJson(TAVERN_USER_CONFIG_FILE);
+        await fs.writeJson(TAVERN_USER_CONFIG_FILE, { ...userStore, ...hostedPreferences({ ...userStore, ...patch }) }, { spaces: 2 });
+        cachedStore = null;
+        return { success: true, store: presentStore(await readStore()) };
+    } catch (error) {
+        return { success: false, error: error.message };
+    }
+}
+
 async function writeStore(store) {
     if (!TAVERN_USER_CONFIG_FILE || !TAVERN_OFFICIAL_CONFIG_FILE) {
         return { success: false, error: 'Tavern config paths not initialized.' };
     }
     try {
-        const split = tavernEngine.splitRuleStore(store);
+        const previous = await readStore();
+        const rules = (Array.isArray(store?.rules) ? store.rules : []).filter(rule => rule?.id !== HOSTED_NATIVE_FC_RULE.id);
+        const split = tavernEngine.splitRuleStore({ ...store, rules });
+        Object.assign(split.userStore, hostedPreferences(previous));
         await fs.ensureDir(path.dirname(TAVERN_USER_CONFIG_FILE));
         await Promise.all([
             fs.writeJson(TAVERN_USER_CONFIG_FILE, split.userStore, { spaces: 2 }),
@@ -106,8 +139,8 @@ async function writeStore(store) {
         ]);
         cachedUserMtime = userStat.mtimeMs;
         cachedOfficialMtime = officialStat.mtimeMs;
-        cachedStore = tavernEngine.combineRuleStores(split.officialStore, split.userStore);
-        return { success: true, store: cachedStore };
+        cachedStore = combineStores(split.officialStore, split.userStore);
+        return { success: true, store: presentStore(cachedStore) };
     } catch (error) {
         console.error('[TavernHandlers] Failed to write tavern stores:', error);
         return { success: false, error: error.message };
@@ -134,7 +167,7 @@ function initialize(context) {
 
     ipcMain.handle('tavern:get-rules', async () => {
         const store = await readStore();
-        return { success: true, store };
+        return { success: true, store: presentStore(store) };
     });
 
     ipcMain.handle('tavern:save-rules', async (_event, store) => {
@@ -143,6 +176,7 @@ function initialize(context) {
 
     ipcMain.handle('tavern:toggle-rule-enabled', async (_event, key) => mutateRules(async () => {
         const store = structuredClone(await readStore());
+        if (key === HOSTED_NATIVE_FC_KEY) return setHostedNativeFc({ hostedNativeFcEnabled: store.hostedNativeFcEnabled !== true });
         const target = store.rules.find(rule => `${rule.source}:${rule.id}` === key);
         if (!target) return { success: false, error: 'Rule not found.' };
         target.enabled = target.enabled === false;
@@ -151,12 +185,20 @@ function initialize(context) {
 
     ipcMain.handle('tavern:set-rule-enabled', async (_event, ruleId, enabled) => mutateRules(async () => {
         const store = structuredClone(await readStore());
+        if (ruleId === HOSTED_NATIVE_FC_RULE.id) return setHostedNativeFc({ hostedNativeFcEnabled: enabled === true });
         const target = (store.rules || []).find(r => r.id === ruleId);
         if (!target) {
             return { success: false, error: 'Rule not found.' };
         }
         target.enabled = !!enabled;
         return await writeStore(store);
+    }));
+
+    ipcMain.handle('tavern:save-hosted-native-fc', async (_event, patch) => mutateRules(() => {
+        if (typeof patch?.enabled !== 'boolean' || !HOSTED_NATIVE_FC_SCOPES.includes(patch.scope) || typeof patch.description !== 'string') {
+            return { success: false, error: '无效的原生 FC 设置' };
+        }
+        return setHostedNativeFc({ hostedNativeFcEnabled: patch.enabled, hostedNativeFcScope: patch.scope, hostedNativeFcDescription: patch.description });
     }));
 
     const conversationContext = require('../services/conversationContext');

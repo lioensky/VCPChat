@@ -1226,6 +1226,34 @@ test('closed stable JS island starts early and retains node, timer and initializ
     } finally { await disposeFixture(fixture); }
 });
 
+test('split tag example remains text and does not disrupt animation island adoption', async () => {
+    const fixture = await createRendererFixture('', null, true);
+    try {
+        const message = await startIslandStream(fixture, 'tag-example');
+        const prefix = '<div class="example-card"><span>example: `<script>';
+        const middle = '`</span><button type="button">click</button>';
+        const script = '<script>window.exampleRuns = (window.exampleRuns || 0) + 1;'
+            + 'const button = container.querySelector("button");'
+            + 'button.addEventListener("click", () => { button.textContent = "clicked"; });'
+            + '</script></div>';
+        await appendIslandChunk(fixture, message, prefix);
+        assert.equal(fixture.messageItem.querySelector('script'), null);
+        assert.equal(fixture.dom.window.exampleRuns, undefined);
+        await appendIslandChunk(fixture, message, middle);
+        await appendIslandChunk(fixture, message, script);
+        const node = fixture.messageItem.querySelector('.vcp-stream-stable-root .example-card');
+        assert.ok(node);
+        assert.equal(node.querySelector('code').textContent, '<script>');
+        node.querySelector('button').click();
+        assert.equal(node.querySelector('button').textContent, 'clicked');
+        assert.equal(fixture.dom.window.exampleRuns, 1);
+        await finishIslandStream(fixture, message, prefix + middle + script + '\n\nfollowing prose');
+        assert.equal(fixture.messageItem.querySelector('.example-card'), node);
+        assert.equal(node.querySelector('button').textContent, 'clicked');
+        assert.equal(fixture.dom.window.exampleRuns, 1);
+        assert.match(fixture.messageItem.textContent, /following prose/);
+    } finally { await disposeFixture(fixture); }
+});
 test('malformed and unsupported islands wait for terminal compatibility execution', async () => {
     for (const source of [
         '<div><span><script>window.fallbackRuns = (window.fallbackRuns || 0) + 1;</script></div>',

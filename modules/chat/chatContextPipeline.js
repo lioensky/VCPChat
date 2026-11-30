@@ -459,7 +459,10 @@ async function assembleRequestMessages({
         }
 
         const messagesForVCP = applyContextRules(messages, rules, engine);
-        return { messagesForVCP, conversationSnapshot: snapshot, retainedHistory };
+        const fcRule = snapshot?.rules?.find?.(rule => rule?.runtimeSwitch === true &&
+            rule.id === 'builtin_hosted_native_fc' && rule.source === 'official' && rule.enabled === true);
+        const hostedNativeFc = fcRule ? (fcRule.functionDescription || true) : false;
+        return { messagesForVCP, conversationSnapshot: snapshot, retainedHistory, hostedNativeFc };
 }
 
 function buildConversationSystemPrefix(agentConfig, topicId) {

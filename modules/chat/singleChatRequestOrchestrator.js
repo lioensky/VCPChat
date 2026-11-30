@@ -11,7 +11,7 @@ export function createSingleChatRequestOrchestrator({ electronAPI, tavernEngine 
         if (!settings || !agentConfig) throw new Error('Single chat requires settings and agentConfig');
         if (!messageId) throw new Error('Single chat messageId is required');
         if (!context?.agentId || !context?.topicId) throw new Error('Single chat context requires agentId and topicId');
-        const { messagesForVCP } = await assembleRequestMessages({
+        const { messagesForVCP, hostedNativeFc } = await assembleRequestMessages({
             ...options, electronAPI, tavernEngine, history,
         });
         return {
@@ -22,6 +22,7 @@ export function createSingleChatRequestOrchestrator({ electronAPI, tavernEngine 
                 ...context,
                 agentName: agentConfig.name || context.agentName || context.agentId,
                 isGroupMessage: false,
+                ...(hostedNativeFc ? { hostedNativeFc } : {}),
             },
         };
     }

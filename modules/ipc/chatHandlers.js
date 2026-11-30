@@ -21,6 +21,7 @@ const { hostHooks } = require('../hostHooks');
 const { describeChatRequestError, readChatHttpError, chatResponseError } = require('../chatRequestError');
 const { createSleepStreamIdle, getChatStreamDispatcher } = require('../chat/sleepStreamIdle');
 const { createSleepStreamRequests } = require('../chat/sleepStreamRequests');
+const { applyHostedNativeFc } = require('../chat/hostedNativeFc');
 
 /**
  * 若 filePath 属于已登记工作区且是文本/代码文件，创建真实路径实时引用；否则返回 null，
@@ -1407,6 +1408,9 @@ function initialize(mainWindow, context) {
             };
             if (vcpchatExtensions) {
                 requestBody.vcpchatExtensions = vcpchatExtensions;
+            }
+            if (!isGroupCall && context?.agentId && (context.hostedNativeFc === true || typeof context.hostedNativeFc === 'string')) {
+                applyHostedNativeFc(requestBody, context.hostedNativeFc);
             }
             // 同一个句柄也喂给助手的长期心情（modules/agentMood.js）：用户这句话现在算，回复结束时再算一次
             trajectoryCall = teeCall(beginTrajectoryCall({

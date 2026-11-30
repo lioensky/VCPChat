@@ -301,7 +301,8 @@ function stripInternalMessageMetadata(messages) {
     });
 }
 
-function buildGroupRequestBody(messagesForAI, modelConfig, messageId, context = null) {
+function buildGroupRequestBody(messagesForAI, modelConfig, messageId, context = null, rules = []) {
+    const { HOSTED_NATIVE_FC_RULE, applyHostedNativeFc } = require('../modules/chat/hostedNativeFc');
     const vcpchatExtensions = buildVcpChatExtensionsFromMessages(messagesForAI, context, messageId);
     const requestBody = {
         messages: stripInternalMessageMetadata(messagesForAI),
@@ -312,6 +313,8 @@ function buildGroupRequestBody(messagesForAI, modelConfig, messageId, context = 
     if (vcpchatExtensions) {
         requestBody.vcpchatExtensions = vcpchatExtensions;
     }
+    const fc = rules.find(rule => rule.runtimeSwitch === true && rule.id === HOSTED_NATIVE_FC_RULE.id && rule.enabled === true);
+    if (fc) applyHostedNativeFc(requestBody, fc.functionDescription);
     return requestBody;
 }
 
@@ -1571,7 +1574,7 @@ ${canvasData.errors || 'No errors'}
                         model: modelConfigForAgent.model,
                         temperature: modelConfigForAgent.temperature,
                         stream: modelConfigForAgent.stream
-                    }, messageIdForAgentResponse, { groupId, topicId, agentId, agentName, isGroupMessage: true })),
+                    }, messageIdForAgentResponse, { groupId, topicId, agentId, agentName, isGroupMessage: true }, tavernRules)),
                     signal: controller.signal,
                     dispatcher: getChatStreamDispatcher({ hasBodyWatchdog: modelConfigForAgent.stream })
                 });
@@ -2351,7 +2354,7 @@ ${canvasData.errors || 'No errors'}
                     temperature: modelConfigForAgent.temperature,
                     stream: modelConfigForAgent.stream,
                     max_tokens: modelConfigForAgent.max_tokens
-                }, messageIdForAgentResponse, { groupId, topicId, agentId: invitedAgentId, agentName, isGroupMessage: true })),
+                }, messageIdForAgentResponse, { groupId, topicId, agentId: invitedAgentId, agentName, isGroupMessage: true }, gameRequest ? [] : tavernRulesInvite)),
                 signal: controller.signal,
                 dispatcher: getChatStreamDispatcher({ hasBodyWatchdog: modelConfigForAgent.stream })
             });

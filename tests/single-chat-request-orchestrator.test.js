@@ -324,3 +324,25 @@ test('parallel window requests resolve their own agent and carry the same worksp
     assert.equal(requests[0].messages[0].content, 'TREE_a\n\nRULE_a');
     assert.equal(requests[1].messages[0].content, 'TREE_b\n\nRULE_b');
 });
+
+test('agent FC snapshot reaches transport without changing messages or leaking to next request', async () => {
+    const { HOSTED_NATIVE_FC_RULE } = require('../modules/chat/hostedNativeFc');
+    const { createSingleChatRequestOrchestrator } = await loadOrchestratorModule();
+    let enabled = true;
+    const { api, sent } = createApi({ resolveConversationContext: async () => ({
+        success: true,
+        rules: [{ ...HOSTED_NATIVE_FC_RULE, enabled }],
+    }) });
+    const orchestrator = createSingleChatRequestOrchestrator({ electronAPI: api, tavernEngine: engine });
+    const options = {
+        settings: { vcpServerUrl: 'http://fixture.local' }, agentConfig: { model: 'test', systemPrompt: 'unchanged' },
+        context: { agentId: 'agent-1', topicId: 'topic-1' }, messageId: 'request-1',
+        history: [{ role: 'user', content: 'hello' }],
+    };
+    await orchestrator.send(options);
+    enabled = false;
+    await orchestrator.send(options);
+    assert.equal(sent[0][6].hostedNativeFc, true);
+    assert.equal(Object.hasOwn(sent[1][6], 'hostedNativeFc'), false);
+    assert.deepEqual(sent[0][2], sent[1][2]);
+});

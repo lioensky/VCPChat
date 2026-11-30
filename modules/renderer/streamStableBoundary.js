@@ -1,6 +1,8 @@
 import { collectToolBatchRanges } from './toolBatchRegions.js';
 import { collectToolResultRanges, collectCodeDomainsOutsideToolResults, findToolResultEnd, findToolResultRangeAt, indexOfOutsideToolResults } from './toolResultRegions.js';
 import { findToolRequestEnd } from './toolRequestScanner.js';
+import { readDivIslandTagLiteral } from './divIslandTagLiteral.js';
+import { tokenizeVcpDocument } from './vcpDocumentScanner.js';
 
 const TOOL_REQUEST_START = '<<<[TOOL_REQUEST]>>>';
 const TOOL_REQUEST_END = '<<<[END_TOOL_REQUEST]>>>';
@@ -24,6 +26,10 @@ const STREAM_PARAGRAPH_SAFETY_BLOCKS = 1;
 const HTML_ISLAND_MAX_STACK_DEPTH = 128;
 const HTML_ISLAND_MAX_CHARS = 256 * 1024;
 const HTML_RAWTEXT_TAGS = new Set(['script', 'style']);
+const LITERAL_OPAQUE_TAGS = new Set([
+    'code', 'pre', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript',
+    'plaintext', 'svg', 'math', 'select', 'template',
+]);
 const HTML_VOID_TAGS = new Set([
     'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
     'link', 'meta', 'param', 'source', 'track', 'wbr'
@@ -263,22 +269,41 @@ function isBareDivIslandLineStart(text, tagStart) {
     return prefix.trim() === '';
 }
 
-function scanBareDivIslandEnd(text, startIndex) {
+function scanBareDivIslandEnd(text, startIndex, { literals, stream = false } = {}) {
     const stack = [];
     let index = startIndex;
+    let allowTagExamples = startIndex === 0 || text[startIndex - 1] === '\n';
+    let literalFloor = startIndex;
+    const features = /[<`]/g;
 
     while (index < text.length) {
         if (index - startIndex > HTML_ISLAND_MAX_CHARS) {
             return { end: -1, blocked: true, abandoned: true };
         }
 
-        const tagStart = text.indexOf('<', index);
+        const readExamples = stack.length > 0 && allowTagExamples
+            && !stack.some(name => LITERAL_OPAQUE_TAGS.has(name));
+        features.lastIndex = index;
+        const tagStart = readExamples ? (features.exec(text)?.index ?? -1) : text.indexOf('<', index);
         if (tagStart === -1) {
             return { end: -1, blocked: true };
         }
 
         if (tagStart - startIndex > HTML_ISLAND_MAX_CHARS) {
             return { end: -1, blocked: true, abandoned: true };
+        }
+
+        if (text[tagStart] === '`') {
+            const literal = tagStart >= literalFloor ? readDivIslandTagLiteral(text, tagStart, { stream }) : null;
+            if (literal?.ordinary) {
+                literalFloor = literal.end;
+                index = tagStart + 1;
+                continue;
+            }
+            if (literal) literals?.push(literal);
+            if (literal?.pending) return { end: -1, blocked: true };
+            index = literal?.end ?? tagStart + 1;
+            continue;
         }
 
         if (startsWithAt(text, tagStart, '<!--')) {
@@ -313,6 +338,9 @@ function scanBareDivIslandEnd(text, startIndex) {
             continue;
         }
 
+        // Unsupported HTML contexts keep their legacy scan behavior; do not
+        // infer text-node semantics after entering one.
+        if (LITERAL_OPAQUE_TAGS.has(name) && !HTML_ISLAND_STACK_TAGS.has(name)) allowTagExamples = false;
         const shouldPush = !isSelfClosing && !HTML_VOID_TAGS.has(name) && HTML_ISLAND_STACK_TAGS.has(name);
         if (!shouldPush) {
             index = tagEnd + 1;
@@ -355,6 +383,50 @@ function scanBareDivIslandEnd(text, startIndex) {
     return { end: -1, blocked: true };
 }
 
+// A render view only. Source ranges and animation instance keys remain raw.
+export function normalizeDivIslandTagLiterals(source, { stream = false } = {}) {
+    if (typeof source !== 'string' || !/^<div(?=[\s>])/im.test(source)
+        || !/`[ \t]*</.test(source)) return source;
+    // Preserve legacy opaque protocols that do not all have document tokens.
+    if (/<<<\[|<<<DailyNote|\[本轮工具调用摘要:/.test(source)) return source;
+    const regions = tokenizeVcpDocument(source, { mode: stream ? 'stream' : 'final' });
+    const guarded = regions.filter(({ kind }) => kind === 'code-fence' || kind === 'tool-result'
+        || kind === 'tool-batch' || kind === 'tool-request' || kind === 'desktop-push' || kind === 'thought-chain');
+    const patches = [];
+    let guardIndex = 0;
+    let consumed = 0;
+    for (const region of regions) {
+        if (region.start < consumed || region.kind !== 'html-tag') continue;
+        const token = parseHtmlTagToken(source, region.start);
+        if (token.type !== 'tag' || token.isClosing) continue;
+        if (LITERAL_OPAQUE_TAGS.has(token.name) && !token.isSelfClosing) {
+            const close = new RegExp('</' + token.name + '\\s*>', 'ig');
+            close.lastIndex = region.end;
+            consumed = token.name !== 'plaintext' && close.exec(source) ? close.lastIndex : source.length;
+            continue;
+        }
+        if (token.name !== 'div' || token.isSelfClosing
+            || (region.start > 0 && source[region.start - 1] !== '\n')) continue;
+        const literals = [];
+        const island = scanBareDivIslandEnd(source, region.start, { literals, stream });
+        consumed = island.end < 0 ? source.length : island.end;
+        if (island.abandoned || (!stream && island.end < 0) || !literals.length) continue;
+        while (guarded[guardIndex]?.end <= region.start) guardIndex++;
+        if (guarded[guardIndex]?.start < consumed) continue;
+        for (const literal of literals) patches.push(literal);
+    }
+    if (!patches.length) return source;
+    let cursor = 0;
+    const output = [];
+    for (const { start, end, payload, pending } of patches) {
+        output.push(source.slice(cursor, start));
+        if (!pending) output.push('<code>', payload.replace(/[<>]/g, char =>
+            char === '<' ? '&lt;' : '&gt;'), '</code>');
+        cursor = end;
+    }
+    output.push(source.slice(cursor));
+    return output.join('');
+}
 function findBareDivIslandStableCutoff(text, startOffset = 0, codeDomains = []) {
     if (typeof text !== 'string') {
         return { cutoff: startOffset, blocked: false };
@@ -416,7 +488,7 @@ function findBareDivIslandStableCutoff(text, startOffset = 0, codeDomains = []) 
         }
 
         if (!token.isClosing && token.name === 'div' && !token.isSelfClosing && isBareDivIslandLineStart(text, tagStart)) {
-            const island = scanBareDivIslandEnd(text, tagStart);
+            const island = scanBareDivIslandEnd(text, tagStart, { stream: true });
             if (island.end > tagStart) {
                 cutoff = island.end;
                 index = island.end;
@@ -541,7 +613,7 @@ export function findExplicitStablePrefix(text, startOffset = 0) {
         }
         // HTML islands own all inner delimiters, including Markdown-looking text.
         if (text[index] === '<' && matchAt(DIV_OPEN, text, index) && isBareDivIslandLineStart(text, index)) {
-            const island = scanBareDivIslandEnd(text, index);
+            const island = scanBareDivIslandEnd(text, index, { stream: true });
             if (island.end < 0) {
                 blockedByUnclosedExplicitBlock = true;
                 break;

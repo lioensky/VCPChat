@@ -15,5 +15,6 @@ module.exports = {
         tavernGetRules: invoke('tavern:get-rules'),
         tavernSaveRules: invoke('tavern:save-rules', 'store'),
         tavernSetRuleEnabled: invoke('tavern:set-rule-enabled', 'ruleId', 'enabled'),
+        tavernSaveHostedNativeFc: invoke('tavern:save-hosted-native-fc', 'patch'),
     },
 };

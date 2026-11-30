@@ -248,7 +248,7 @@ export function setupEventListeners(deps) {
 
         try {
             const agentConfig = currentSelectedItem.config || currentSelectedItem;
-            const { messagesForVCP } = await assembleRequestMessages({
+            const { messagesForVCP, hostedNativeFc } = await assembleRequestMessages({
                 electronAPI: chatAPI, agentConfig,
                 history: currentChatHistory.filter(msg => msg.id !== thinkingMessage.id),
                 context: { agentId: currentSelectedItem.id, topicId: currentTopicId },
@@ -282,7 +282,7 @@ export function setupEventListeners(deps) {
                 modelConfigForVCP,
                 thinkingMessage.id,
                 false,
-                context
+                hostedNativeFc ? { ...context, hostedNativeFc } : context
             );
 
             if (!useStreaming) {

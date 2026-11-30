@@ -1,5 +1,6 @@
 'use strict';
 const { normalizeOverrides, resolveOverrides } = require('./conversationOverrides');
+const { hostedNativeFcRule, HOSTED_NATIVE_FC_KEY } = require('../chat/hostedNativeFc');
 let runtime = null;
 const queues = new Map();
 
@@ -23,11 +24,16 @@ async function resolve(owner) {
     const store = await runtime.rules();
     const effective = resolveOverrides({
         overrides: owner ? config.conversationOverrides : { workspaceId: workspace.activeWorkspaceId },
-        rules: store.rules,
+        rules: visibleRules(store, owner),
         workspaces: workspace.workspaces,
         activeWorkspaceId: workspace.activeWorkspaceId,
     });
     return { success: true, owner, ...workspace, ...effective };
+}
+
+function visibleRules(store, owner) {
+    const fc = hostedNativeFcRule(store);
+    return owner && (fc.scope === 'global' || fc.scope === owner.type) ? [...store.rules, fc] : store.rules;
 }
 
 async function update(owner, patch) {
@@ -45,8 +51,9 @@ async function update(owner, patch) {
         }
         if (patch.kind === 'rule') {
             const store = await runtime.rules();
-            if (!store.rules.some(rule => `${rule.source}:${rule.id}` === patch.key) ||
-                ![true, false, null].includes(patch.value)) throw new Error('无效的规则覆盖');
+            const rules = patch.key === HOSTED_NATIVE_FC_KEY ? visibleRules(store, owner) : store.rules;
+            const exists = rules.some(rule => `${rule.source}:${rule.id}` === patch.key);
+            if (!exists || ![true, false, null].includes(patch.value)) throw new Error('无效的规则覆盖');
         }
         const result = await runtime.update(owner, current => {
             const next = normalizeOverrides(current.conversationOverrides);

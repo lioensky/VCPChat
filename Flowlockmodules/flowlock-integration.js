@@ -153,7 +153,7 @@ async function continueWritingForContextOwned(params) {
     temporaryPrompt = normalizeFlowlockHeartbeatPrompt(temporaryPrompt);
     // 此文件以 classic script 加载；显式锚定主页面，避免相对导入落到脚本目录。
     const { assembleRequestMessages } = await import(new URL('modules/chat/chatContextPipeline.js', document.baseURI).href);
-    const { messagesForVCP } = await assembleRequestMessages({
+    const { messagesForVCP, hostedNativeFc } = await assembleRequestMessages({
         electronAPI: chatAPI, agentConfig: agentConfig || {}, history: historyForVCP,
         context: { agentId, topicId }, temporaryPrompt,
     });
@@ -227,7 +227,7 @@ async function continueWritingForContextOwned(params) {
         modelConfigForVCP,
         thinkingMessageId,
         false,
-        context
+        hostedNativeFc ? { ...context, hostedNativeFc } : context
     );
 
     // 非流式处理

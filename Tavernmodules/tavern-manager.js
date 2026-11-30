@@ -282,7 +282,7 @@
             const filteredRules = rules.filter(rule => {
                 if (!q) return true;
                 const name = (rule.name || '').toLowerCase();
-                const typeText = (TYPE_LABELS[rule.type] || rule.type || '').toLowerCase();
+                const typeText = (rule.runtimeSwitch ? '请求开关' : (TYPE_LABELS[rule.type] || rule.type || '')).toLowerCase();
                 const scopeText = (SCOPE_LABELS[rule.scope || 'global'] || rule.scope || '').toLowerCase();
                 const builtinText = rule.isBuiltin ? '官方预置' : '';
                 return name.includes(q) || typeText.includes(q) || scopeText.includes(q) || builtinText.includes(q);
@@ -317,7 +317,7 @@
                     <div class="tavern-rule-info">
                         <span class="tavern-rule-name" title="${escapeHtml(rule.name || '未命名规则')}">${escapeHtml(rule.name || '未命名规则')}</span>
                         <div class="tavern-rule-meta">
-                            <span class="tavern-rule-tag ${typeTagClass}">${TYPE_LABELS[rule.type] || rule.type}</span>
+                            <span class="tavern-rule-tag ${typeTagClass}">${rule.runtimeSwitch ? '请求开关' : (TYPE_LABELS[rule.type] || rule.type)}</span>
                             <span class="tavern-rule-tag ${scopeTagClass}">${SCOPE_LABELS[rule.scope || 'global']}</span>
                             ${rule.type === 'context_inject' ? `<span class="tavern-rule-tag">${rule.role === 'assistant' ? 'AI' : '用户'} · 深度 ${rule.depth || 0}</span>` : ''}
                             ${rule.isBuiltin ? '<span class="tavern-rule-tag tag-builtin">官方预置</span>' : ''}
@@ -547,16 +547,17 @@
             rules.forEach(rule => {
                 const item = document.createElement('div');
                 item.className = 'tavern-manager-list-item';
+                if (rule.runtimeSwitch) item.classList.add('tavern-runtime-rule');
                 item.setAttribute('data-id', rule.id);
                 if (rule.id === this.selectedRuleId) item.classList.add('selected');
                 if (rule.enabled === false) item.classList.add('disabled');
                 const typeTagClass = rule.type === 'system_suffix' ? 'tag-system'
                                     : rule.type === 'user_suffix' ? 'tag-user' : 'tag-context';
                 item.innerHTML = `
-                    <span class="tavern-rule-tag ${typeTagClass}" style="flex-shrink:0;">${TYPE_LABELS[rule.type] || rule.type}</span>
+                    <span class="tavern-rule-tag ${typeTagClass}" style="flex-shrink:0;">${rule.runtimeSwitch ? '请求开关' : (TYPE_LABELS[rule.type] || rule.type)}</span>
                     ${rule.isBuiltin ? '<span class="tavern-rule-tag" style="flex-shrink:0;">官方</span>' : ''}
                     <span class="item-name">${escapeHtml(rule.name || '未命名规则')}</span>
-                    <div class="tavern-drag-handle" title="长按整行或拖拽手柄排序">
+                    ${rule.runtimeSwitch ? '' : `<div class="tavern-drag-handle" title="长按整行或拖拽手柄排序">
                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <circle cx="9" cy="12" r="1"></circle>
                             <circle cx="9" cy="5" r="1"></circle>
@@ -565,7 +566,7 @@
                             <circle cx="15" cy="5" r="1"></circle>
                             <circle cx="15" cy="19" r="1"></circle>
                         </svg>
-                    </div>
+                    </div>`}
                 `;
                 item.addEventListener('click', (e) => {
                     // 如果点击的是拖拽手柄，不触发选中
@@ -580,6 +581,7 @@
             // 初始化 Sortable
             if (window.Sortable) {
                 this.sortableInstance = window.Sortable.create(list, {
+                    draggable: '.tavern-manager-list-item:not(.tavern-runtime-rule)',
                     delay: 300, // 长按 300ms 触发拖拽
                     delayOnTouchOnly: false, // 桌面端也支持长按
                     touchStartThreshold: 5,
@@ -633,6 +635,64 @@
             const rule = (this.store.rules || []).find(r => r.id === this.selectedRuleId);
             if (!rule) {
                 panel.innerHTML = `<div class="tavern-manager-edit-empty">在左侧选择或新建一条规则</div>`;
+                return;
+            }
+            if (rule.runtimeSwitch) {
+                panel.innerHTML = `
+                    <div class="tavern-form-row">
+                        <label>${escapeHtml(rule.name)}</label>
+                        <div class="tavern-help-text">${escapeHtml(rule.description)}</div>
+                    </div>
+                    <div class="tavern-form-row-inline">
+                        <div>
+                            <label for="tavern-hosted-fc-scope">作用范围</label>
+                            <select id="tavern-hosted-fc-scope" data-field="scope">
+                                <option value="agent" ${rule.scope === 'agent' ? 'selected' : ''}>仅单聊</option>
+                                <option value="group" ${rule.scope === 'group' ? 'selected' : ''}>仅群聊</option>
+                                <option value="global" ${rule.scope === 'global' ? 'selected' : ''}>全局（单聊＋群聊）</option>
+                            </select>
+                        </div>
+                        <div class="tavern-form-toggle-cell">
+                            <label for="tavern-hosted-fc-enabled">默认启用</label>
+                            <label class="tavern-switch tavern-switch-large">
+                                <input id="tavern-hosted-fc-enabled" data-field="enabled" type="checkbox" ${rule.enabled ? 'checked' : ''}>
+                                <span class="tavern-slider"></span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="tavern-form-row tavern-form-row--content">
+                        <div class="tavern-form-row-header">
+                            <label for="tavern-hosted-fc-description">工具描述（function.description）</label>
+                            <button type="button" class="tavern-content-zoom-btn" data-action="zoom-content">放大编辑</button>
+                        </div>
+                        <textarea id="tavern-hosted-fc-description" data-field="description" maxlength="4000">${escapeHtml(rule.functionDescription)}</textarea>
+                        <div class="tavern-help-text">仅随 vcptools 工具声明发送，不追加到系统提示词；留空恢复内置描述。</div>
+                    </div>
+                    <div class="tavern-edit-actions"><button type="button" class="save-button" data-action="save">保存</button></div>`;
+                const description = panel.querySelector('[data-field="description"]');
+                window.VCPTextZoom?.attach(description, { button: panel.querySelector('[data-action="zoom-content"]'), title: '工具描述' });
+                const save = panel.querySelector('[data-action="save"]');
+                save.addEventListener('click', async () => {
+                    const modal = this.modalEl;
+                    save.disabled = true;
+                    try {
+                        const result = await getApi().tavernSaveHostedNativeFc({
+                            enabled: panel.querySelector('[data-field="enabled"]').checked,
+                            scope: panel.querySelector('[data-field="scope"]').value,
+                            description: description.value,
+                        });
+                        if (!result?.success) throw new Error(result?.error || '保存失败');
+                        if (this.modalEl !== modal) return;
+                        this.store = result.store;
+                        this._renderManagerList();
+                        if (save.isConnected) this._renderManagerEditPanel();
+                        window.uiHelperFunctions?.showToastNotification?.('原生 FC 设置已保存', 'success');
+                    } catch (error) {
+                        window.uiHelperFunctions?.showToastNotification?.(error.message, 'error');
+                    } finally {
+                        save.disabled = false;
+                    }
+                });
                 return;
             }
             const isContext = rule.type === 'context_inject';

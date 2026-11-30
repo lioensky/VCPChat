@@ -33,6 +33,7 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admi
         ['../modelTrajectory', require('../modules/modelTrajectory.js')],
         ['../chat/sleepStreamIdle', require('../modules/chat/sleepStreamIdle.js')],
         ['../chat/sleepStreamRequests', require('../modules/chat/sleepStreamRequests.js')],
+        ['../chat/hostedNativeFc', require('../modules/chat/hostedNativeFc.js')],
         // 真实的心情模块：没有配置时 observe 是空操作
         ['../agentMood', require('../modules/agentMood.js')],
         ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}],
@@ -77,6 +78,36 @@ test('root server configuration reaches the correct main-chat route with and wit
     }
 });
 
+test('main chat only advertises hosted native FC when the agent request opts in', async () => {
+    for (const enabled of [true, false]) {
+        const bodies = [];
+        const f = route(async (_url, options) => {
+            bodies.push(JSON.parse(options.body));
+            return new Response(limitError, { status: 429 });
+        });
+        if (enabled) f.context.hostedNativeFc = 'Use native VCP calls in parallel when independent.';
+        try {
+            await f.start();
+            assert.equal(bodies.length, 1);
+            const [body] = bodies;
+            assert.equal(body.vcpchatExtensions.requestContext.agentId, 'fixture-agent');
+            assert.equal(Object.hasOwn(body.vcpchatExtensions.requestContext, 'hostedNativeFc'), false);
+            if (enabled) {
+                assert.equal(body.vcpchatExtensions.hostedNativeFc, 'vcptools-v1');
+                assert.equal(body.tool_choice, 'auto');
+                assert.equal(body.tools[0].function.name, 'vcptools');
+                assert.equal(body.tools[0].function.description, f.context.hostedNativeFc);
+                assert.deepEqual(body.tools[0].function.parameters, { type: 'object', additionalProperties: true });
+            } else {
+                assert.equal(Object.hasOwn(body, 'tools'), false);
+                assert.equal(Object.hasOwn(body, 'tool_choice'), false);
+                assert.equal(Object.hasOwn(body.vcpchatExtensions, 'hostedNativeFc'), false);
+            }
+        } finally {
+            f.close();
+        }
+    }
+});
 test('object HTTP rejection has one readable error at the IPC and stream exits', async () => {
     const f = route(async () => new Response(limitError, { status: 429 }));
     try {

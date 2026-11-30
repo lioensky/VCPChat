@@ -61,6 +61,7 @@ async function fixture(t, mode, stream) {
     };
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), sandbox, { filename });
     const api = module.exports;
+    let hostedPreferences = {};
     localRequire('../modules/services/conversationContext').initialize({
         load: owner => {
             assert.equal(owner.type, 'group');
@@ -68,7 +69,7 @@ async function fixture(t, mode, stream) {
         },
         update: (owner, mutate) => api.mutateGroupConfig(owner.id, mutate),
         workspace: () => ({ workspaces: [], activeWorkspaceId: null }),
-        rules: async () => ({ rules: activeRules }),
+        rules: async () => ({ rules: activeRules, ...hostedPreferences }),
     });
     const settingsFile = path.join(root, 'settings.json');
     await fsp.writeFile(settingsFile, JSON.stringify({
@@ -99,7 +100,8 @@ async function fixture(t, mode, stream) {
     return { api, root, groupId, topicId, invoke, requests, trajectories,
         setRequestHook(hook) { requestHook = hook; },
         setResponse(factory) { responseFactory = factory; },
-        setRules(rules) { activeRules = rules; } };
+        setRules(rules) { activeRules = rules; },
+        setHostedPreferences(preferences) { hostedPreferences = preferences; } };
 }
 for (const mode of ['sequential', 'invite_only']) {
     for (const failure of ['http', 'split-stream']) {
@@ -730,5 +732,22 @@ for (const mode of ['sequential', 'invite_only']) {
         assert.match(messages[i + 3].content, /receipt-r/);
         assert.match(messages[i + 4].content[0].text, /^\[Agent A的发言\]:\s*final$/);
         assert.doesNotMatch(JSON.stringify(messages), /assistantSegments/);
+    });
+}
+
+for (const mode of ['sequential', 'invite_only']) {
+    test(`${mode} uses scoped native tool description in the actual group request`, async t => {
+        const f = await fixture(t, mode, false);
+        const description = 'Group-specific native FC instructions.';
+        f.setHostedPreferences({ hostedNativeFcEnabled: true, hostedNativeFcScope: 'group', hostedNativeFcDescription: description });
+        if (mode === 'invite_only') await f.invoke({}, () => {});
+        else await f.api.handleGroupChatMessage(f.groupId, f.topicId,
+            { id: 'probe-fc', originalUserText: 'hello', content: { text: 'hello' } }, () => {},
+            async id => ({ id, name: 'Agent A', model: 'test', streamOutput: false }));
+        assert.equal(f.requests.length, 1);
+        const [body] = f.requests;
+        assert.equal(body.tools[0].function.description, description);
+        assert.equal(body.vcpchatExtensions.hostedNativeFc, 'vcptools-v1');
+        assert.ok(!JSON.stringify(body.messages).includes(description));
     });
 }
