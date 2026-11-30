@@ -12,7 +12,7 @@
         title: '片头', snowtouch: '初雪', portrait: '肖像', paper: '表单', lake: '湖面', cloudsea: '云海', tunnel: '长廊',
         snowflake: '雪花', notebook: '笔记本', cards: '胶片塔', kinetic: '动态字', crystal: '水晶', runway: '光带',
         starroad: '星路', blackhole: '黑洞', city: '夜城', mobius: '莫比乌斯', atlas: '星图', scope: '示波器',
-        finale: '尾声', letter: '信纸', record: '唱片', credits: '片尾字幕',
+        finale: '尾声', letter: '信纸', record: '唱片', credits: '片尾字幕', fogwindow: '雾窗',
         'poster-title': '片头', poster: '海报', 'poster-grid': '分格', 'poster-kinetic': '砸字', 'poster-sphere': '球阵',
         'poster-gauge': '表盘', 'poster-finale': '片尾', 'poster-cover': '网点封面', 'poster-vertical': '竖排',
         'poster-ticket': '票根', 'poster-wall': '海报墙'

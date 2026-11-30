@@ -20,7 +20,7 @@
         snow: ['snowtouch', 'snowflake', 'finale'],
         meteors: ['starroad', 'crystal', 'blackhole', 'title', 'cloudsea'],
         embers: ['crystal'],
-        rain: [],
+        rain: ['fogwindow'],
         petals: []
     });
     const TYPES = Object.freeze(['snow', 'rain', 'petals', 'embers', 'meteors']);
@@ -224,6 +224,39 @@
             const m = entry?.motifs?.find(x => GRADE[x.m] && x.s >= 1.5);
             return m ? GRADE[m.m] : null;
         };
+        // 最后一段副歌：前面各章的关键词像回忆一样从下面慢慢飘上来（很淡）
+        let memo = null, memoTl = null;
+        const memoryOf = (tl) => {
+            if (memoTl === tl) return memo;
+            memoTl = tl;
+            const chs = [...chaptersOf(tl).entries()];
+            let last = -1;
+            tl.entries.forEach((e) => { if (e.kind === 'chorus') last = Math.max(last, e.section); });
+            const words = [];
+            chs.forEach(([e, c]) => { if (e.section !== last && c.word && !words.includes(c.word)) words.push(c.word); });
+            memo = last >= 0 && words.length >= 2 ? { section: last, words } : null;
+            return memo;
+        };
+        const memories = (g, f, mem) => {
+            const { W, H, t } = f;
+            const k = prog(f.t - f.entry.start, 0, 2.5, ease.inOutSine);
+            const n = Math.min(10, mem.words.length * 3);
+            g.save();
+            g.textAlign = 'center';
+            for (let i = 0; i < n; i += 1) {
+                const w = mem.words[i % mem.words.length];
+                const latin = /^[\x20-\x7e]+$/.test(w);
+                const size = 60 + hash(i * 4.4) * 90;
+                const period = 14 + hash(i * 2.9) * 8, ph = ((t + hash(i * 6.1) * period) % period) / period;
+                const x = W * (0.08 + hash(i * 3.3) * 0.84) + Math.sin(t * 0.3 + i) * 20;
+                const y = H * (1.1 - ph * 1.3);
+                g.globalAlpha = k * Math.sin(ph * Math.PI) * (0.06 + 0.07 * hash(i * 8.8));
+                g.font = latin ? font('serif', size, 400, 'italic') : font('serif', size, 700);
+                g.fillStyle = 'rgba(255,225,235,1)';
+                g.fillText(latin ? w.toLowerCase() : w, x, y);
+            }
+            g.restore();
+        };
         const render = (target, f, tl, s = {}) => {
             const w = eng.size.w, h = eng.size.h;
             if (!w || !h) return;
@@ -260,13 +293,16 @@
                 }
                 eng.comp(tint.tex, target, { mode: 'normal' });
             }
-            const anyFlat = TYPES.some(k => !DRAW[k][1] && level[k] > 0.01) || (card && lt < 4.3);
+            const mem = style === 'mv' && !s.reducedMotion ? memoryOf(tl) : null;
+            const recall = Boolean(mem && entry.section === mem.section && entry.kind === 'chorus');
+            const anyFlat = TYPES.some(k => !DRAW[k][1] && level[k] > 0.01) || (card && lt < 4.3) || recall;
             const anyGlow = TYPES.some(k => DRAW[k][1] && level[k] > 0.01);
             if (anyFlat || flat.drawn) {
                 const g = begin(flat, w, h, scale);
                 flat.dirty = true;
                 if (anyFlat) {
                     TYPES.forEach((k) => { if (!DRAW[k][1] && level[k] > 0.01) { g.save(); DRAW[k][0](g, f, Math.min(1, level[k])); g.restore(); } });
+                    if (recall) memories(g, f, mem);
                     if (card && lt < 4.3) (style === 'mv' ? chapterCard : posterCard)(g, f, card, lt);
                     flat.tex.needsUpdate = true;
                     eng.comp(flat.tex, target, { mode: 'normal' });

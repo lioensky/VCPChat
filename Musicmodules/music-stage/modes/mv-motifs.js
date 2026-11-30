@@ -35,7 +35,7 @@
         sea: ['lake', 'cloudsea'],
         sky: ['cloudsea', 'lake', 'starroad'],
         city: ['city', 'tunnel', 'runway'],
-        rain: ['city', 'tunnel'],
+        rain: ['fogwindow', 'city', 'tunnel'],
         light: ['crystal', 'starroad'],
         flower: ['paper', 'portrait'],
         letter: ['notebook', 'paper'],

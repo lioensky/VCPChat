@@ -20,7 +20,7 @@
         cloudsea: 'SEA OF CLOUDS', tunnel: 'SIGNAL CORRIDOR', snowflake: 'SNOWFLAKE', notebook: 'NOTEBOOK', cards: 'FILM TOWER',
         kinetic: 'TYPE IN MOTION', crystal: 'CRYSTAL', runway: 'RUNWAY', starroad: 'STAR ROAD', blackhole: 'EVENT HORIZON',
         city: 'CITY AT NIGHT', mobius: 'MÖBIUS', atlas: 'ATLAS', scope: 'OSCILLOSCOPE', finale: 'FINALE', letter: 'LETTER',
-        record: 'RECORD SLEEVE', credits: 'CREDITS'
+        record: 'RECORD SLEEVE', fogwindow: 'FOGGED WINDOW', credits: 'CREDITS'
     });
     const nameOf = id => NAMES[id] || String(id || '').toUpperCase();
 
