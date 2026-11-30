@@ -147,6 +147,7 @@
                     <input type="text" class="tavern-popover-search-input" placeholder="搜索规则名称或标签..." spellcheck="false" autocomplete="off">
                     <button type="button" class="tavern-popover-search-clear" title="清空搜索" aria-label="清空搜索">×</button>
                 </div>
+                <div class="tavern-popover-runtime" hidden></div>
                 <div class="tavern-popover-body"></div>
                 <div class="tavern-popover-footer">
                     <span>开启的规则将用于下一次回复</span>
@@ -248,6 +249,7 @@
                 const availableHeight = Math.max(80, rect.top - viewportMargin - composerGap);
                 popover.style.width = `${width}px`;
                 popover.style.maxHeight = `${availableHeight}px`;
+                this._syncRuntimePadding();
                 const top = Math.max(viewportMargin, rect.top - popover.offsetHeight - composerGap);
                 const preferredLeft = alignRight ? rect.right - width : rect.left;
                 const left = Math.max(viewportMargin, Math.min(preferredLeft, window.innerWidth - width - viewportMargin));
@@ -256,14 +258,53 @@
             } else {
                 popover.style.right = '20px';
                 popover.style.bottom = '80px';
+                this._syncRuntimePadding();
+            }
+        },
+
+        _syncRuntimePadding() {
+            if (!this.popoverEl) return;
+            const runtimeSlot = this.popoverEl.querySelector('.tavern-popover-runtime');
+            const body = this.popoverEl.querySelector('.tavern-popover-body');
+            if (!runtimeSlot || runtimeSlot.hidden || !body) return;
+            runtimeSlot.style.paddingRight = '';
+            const runtimeRow = runtimeSlot.querySelector('.tavern-rule-row');
+            const bodyRow = body.querySelector('.tavern-rule-row');
+            if (runtimeRow && bodyRow) {
+                const deltaRight = runtimeRow.getBoundingClientRect().right - bodyRow.getBoundingClientRect().right;
+                if (Math.abs(deltaRight) > 0.2) {
+                    runtimeSlot.style.paddingRight = `${4 + deltaRight}px`;
+                    return;
+                }
+            }
+            const scrollbarGap = body.offsetWidth - body.clientWidth;
+            if (scrollbarGap > 0) {
+                runtimeSlot.style.paddingRight = `${4 + scrollbarGap}px`;
             }
         },
 
         _renderPopoverList(query = '') {
             if (!this.popoverEl) return;
             const body = this.popoverEl.querySelector('.tavern-popover-body');
+            let runtimeSlot = this.popoverEl.querySelector('.tavern-popover-runtime');
+            if (!runtimeSlot && body?.parentNode) {
+                runtimeSlot = this.popoverEl.ownerDocument.createElement('div');
+                runtimeSlot.className = 'tavern-popover-runtime';
+                runtimeSlot.hidden = true;
+                body.parentNode.insertBefore(runtimeSlot, body);
+            }
+            const setRuntimeVisible = (visible) => {
+                if (!runtimeSlot) return;
+                if (!visible) runtimeSlot.innerHTML = '';
+                runtimeSlot.hidden = !visible;
+            };
+            const syncPopoverPosition = () => {
+                if (this.popoverAnchorEl) this._positionPopover(this.popoverAnchorEl);
+                else this._syncRuntimePadding();
+            };
             const rules = this.store.rules || [];
             if (rules.length === 0) {
+                setRuntimeVisible(false);
                 body.innerHTML = `
                     <div class="tavern-popover-empty">
                         <div>还没有任何规则</div>
@@ -275,6 +316,7 @@
                     this.hidePopover();
                     this.openManagerModal();
                 });
+                syncPopoverPosition();
                 return;
             }
 
@@ -289,25 +331,32 @@
             });
 
             if (filteredRules.length === 0) {
+                setRuntimeVisible(false);
                 body.innerHTML = `
                     <div class="tavern-popover-empty">
                         <div>未找到匹配的规则</div>
                     </div>
                 `;
+                syncPopoverPosition();
                 return;
             }
 
-            // 仅排序过滤后的显示副本，不改变存储及规则执行顺序。
+            // runtimeSwitch 规则固定分封在顶部独立槽，不随开启/关闭分组跳动，亦不挤占下方普通规则流。
+            const runtimeRules = filteredRules.filter(rule => rule.runtimeSwitch === true);
+            const normalRules = filteredRules.filter(rule => rule.runtimeSwitch !== true);
+            // 仅排序过滤后的普通规则显示副本，不改变存储及规则执行顺序。
             // 与开关保持一致：只有 enabled === false 才视为关闭；同组保留原顺序。
-            filteredRules.sort((a, b) => Number(a.enabled === false) - Number(b.enabled === false));
+            normalRules.sort((a, b) => Number(a.enabled === false) - Number(b.enabled === false));
 
+            if (runtimeSlot) runtimeSlot.innerHTML = '';
             body.innerHTML = '';
-            filteredRules.forEach(rule => {
+
+            const appendRuleRow = (rule, container) => {
                 // 仅捕获 ID;saveStore 后 this.store 会被整体替换,
                 // 闭包里直接持有 rule 引用会指向"游魂对象",改了也不会被持久化
                 const ruleId = rule.id;
                 const row = document.createElement('div');
-                row.className = 'tavern-rule-row';
+                row.className = rule.runtimeSwitch ? 'tavern-rule-row tavern-runtime-row' : 'tavern-rule-row';
                 row.setAttribute('role', 'option');
                 row.setAttribute('data-rule-id', ruleId);
                 const typeTagClass = rule.type === 'system_suffix' ? 'tag-system'
@@ -421,7 +470,7 @@
                     });
                     paint(selected);
                     row.appendChild(capsule);
-                    body.appendChild(row);
+                    container.appendChild(row);
                     return;
                 }
                 row.addEventListener('click', (e) => {
@@ -460,8 +509,13 @@
                         checkbox.disabled = false;
                     }
                 });
-                body.appendChild(row);
-            });
+                container.appendChild(row);
+            };
+
+            runtimeRules.forEach(rule => appendRuleRow(rule, runtimeSlot || body));
+            setRuntimeVisible(runtimeRules.length > 0);
+            normalRules.forEach(rule => appendRuleRow(rule, body));
+            syncPopoverPosition();
         },
 
         // ====================== Manager Modal ======================
