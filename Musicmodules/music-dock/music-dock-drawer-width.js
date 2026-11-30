@@ -30,6 +30,8 @@
             if (v === applied) return;
             applied = v;
             pnl.style.setProperty('--md-drawer-w', v);
+            // 也挂到根上：页面里给抽屉让位的布局（皮肤子页等）不在抽屉里面，读不到抽屉自己的变量
+            pnl.ownerDocument?.documentElement?.style?.setProperty('--md-drawer-w', v);
             grip?.setAttribute('aria-valuenow', String(width()));
         };
 
@@ -100,7 +102,11 @@
             refresh: apply,
             set: (w) => set(w, { persist: true }),
             reset: () => set(null, { persist: true }),
-            destroy: () => { grip?.remove(); pnl?.style.removeProperty('--md-drawer-w'); }
+            destroy: () => {
+                grip?.remove();
+                pnl?.style.removeProperty('--md-drawer-w');
+                pnl?.ownerDocument?.documentElement?.style?.removeProperty('--md-drawer-w');
+            }
         };
     }
 

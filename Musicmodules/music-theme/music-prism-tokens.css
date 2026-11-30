@@ -1,0 +1,217 @@
+/*
+ * 特殊播放器皮肤「晶簇水镜」（Prism Mirror）深度定制设计令牌。
+ * 仅在 body.music-skin-prism 启用时生效；默认皮肤（无此类）零改动、零残留。
+ *
+ * 浅色旗舰（body.light-theme.music-skin-prism）：宣纸象牙白水镜 × 冰晶折光焦散 × 绯红晶核 × 细古金星轨
+ * 深色夜镜（body.music-skin-prism:not(.light-theme)）：夜镜黑曜 × 霜银折光 × 炽红宝石 × 淡香槟金星轨
+ */
+
+body.music-skin-prism {
+  /* 字体分工：英文主视觉用雕版衬线；中文大标题与正唱歌词用宋体衬线，正文沿用无衬线，数字一律等宽 */
+  --pr-font-serif: "Cormorant Garamond", "Didot", "Bodoni MT", "Palatino Linotype", "Georgia", serif;
+  --pr-font-cjk-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  --pr-ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* 深色「夜镜黑曜」核心色板 */
+  --pr-bg: #0a0c12;
+  --pr-bg-radial:
+    radial-gradient(52% 54% at 24% 48%, rgba(62, 92, 122, 0.16) 0%, transparent 66%),
+    radial-gradient(40% 44% at 28% 52%, rgba(190, 26, 58, 0.10) 0%, transparent 60%),
+    radial-gradient(84% 78% at 54% 46%, rgba(20, 25, 36, 0.72) 0%, #090b10 76%, #06070b 100%);
+  --pr-surface: #12151e;
+  --pr-surface-elev: #181c28;
+  --pr-glass-panel: rgba(16, 19, 28, 0.88);
+  --pr-ink: #f3efe8;
+  --pr-ink-soft: #cac5bc;
+  --pr-muted: #989ba6;
+  --pr-line: rgba(235, 228, 218, 0.14);
+  --pr-line-strong: rgba(235, 228, 218, 0.30);
+  --pr-chart-line: rgba(226, 222, 214, 0.11);
+  --pr-ring-outer: rgba(236, 230, 220, 0.66);
+  --pr-ring-inner: rgba(236, 230, 220, 0.30);
+  --pr-ring-vernier: rgba(217, 187, 117, 0.42);
+  --pr-circuit: rgba(224, 220, 214, 0.44);
+  --pr-ruby: #e3294d;
+  --pr-ruby-deep: #8c0e28;
+  --pr-ruby-hi: #ff6b8a;
+  --pr-ruby-text: #f65877;
+  --pr-ruby-soft: rgba(227, 41, 77, 0.15);
+  --pr-ruby-wash: rgba(227, 41, 77, 0.10);
+  --pr-gold: #dec078;
+  --pr-gold-deep: #9f7c34;
+  --pr-gold-soft: rgba(222, 192, 120, 0.34);
+  --pr-caustic-cyan: rgba(114, 178, 214, 0.14);
+  --pr-caustic-rose: rgba(224, 130, 162, 0.11);
+  --pr-ripple-rgb: 214, 224, 240;
+  --pr-ripple-ruby-rgb: 238, 72, 104;
+
+  /* 冰晶切面（夜镜霜石英色调） */
+  --pr-ice-white: #e7f0f8;
+  --pr-ice-pale: #b6cde0;
+  --pr-ice-cyan: #5e90b2;
+  --pr-ice-deep: #1c2c3d;
+  --pr-ice-blush: #b67d96;
+  --pr-ice-blush-soft: #ddb7c9;
+  --pr-ice-stroke: rgba(232, 240, 248, 0.72);
+  --pr-ice-inner-stroke: rgba(224, 236, 248, 0.28);
+
+  /* 全局 --ar-* 令牌映射（经典视图、侧栏、目录、弹窗同步换装） */
+  --ar-paper: #0b0d13;
+  --ar-paper-rgb: 11, 13, 19;
+  --ar-panel: #12151d;
+  --ar-field: #191d28;
+  --ar-ink: #f3efe8;
+  --ar-ink-2: #cfc9bf;
+  --ar-muted: #9a9da8;
+  --ar-line: #343949;
+  --ar-hairline: #232836;
+  --ar-rule: #4b5061;
+  --ar-tick: #7c8294;
+  --ar-accent: #e3294d;
+  --ar-accent-text: #f65877;
+  --ar-square: #e3294d;
+  --ar-hover: #221823;
+  --ar-key: #4e5466;
+  --ar-card: #212634;
+  --ar-floor: #0f121a;
+  --ar-badge: #545b6e;
+  --ar-groove: #323848;
+  --ar-sel: #f3efe8;
+  --ar-summary: #a2a6b2;
+  --ar-hint: #9a9da8;
+  --ar-foot: #9a9da8;
+  --ar-count: #9a9da8;
+  --ar-slash: #6d7282;
+  --ar-light: #e3294d;
+  --ar-danger: #f05a65;
+  --ar-live: #dec078;
+  --ar-on-ink: #0b0d13;
+  --ar-shadow: 0 20px 52px rgba(0, 0, 0, 0.62);
+
+  /* 底栏与统一面板 --md-* 令牌（深色） */
+  --md-tp: rgb(243, 239, 232);
+  --md-tp-rgb: 243, 239, 232;
+  --md-on-tp: rgb(11, 13, 19);
+  --md-accent: #e3294d;
+  --md-on-accent: #fdfbf7;
+  --md-raise: rgba(255, 255, 255, 0.14);
+  --md-knob: #f3efe8;
+  --md-menu: #171a24;
+  --md-glass: rgba(16, 19, 28, 0.88);
+  --md-dr-glass: rgba(17, 20, 29, 0.94);
+  --md-panel-shadow: 0 30px 76px rgba(0, 0, 0, 0.66), 0 0 0 1px rgba(235, 228, 218, 0.13);
+  --md-like: #f65877;
+  --md-edge: rgba(235, 228, 218, 0.12);
+  --md-capsule-bg: rgba(15, 18, 26, 0.68);
+  --md-capsule-bg-open: rgba(19, 23, 33, 0.86);
+  --md-capsule-bg-hover: rgba(22, 26, 38, 0.80);
+  --md-capsule-border: rgba(235, 228, 218, 0.16);
+  --md-quick-bg: rgba(17, 20, 29, 0.84);
+  --md-handle-bg: rgba(17, 20, 29, 0.84);
+  --md-handle-fg: #f3efe8;
+  --md-handle-open-bg: #e3294d;
+  --md-handle-open-fg: #fdfbf7;
+}
+
+/* 旗舰浅色模式：「宣纸象牙白水镜 × 冰晶折光焦散 × 绯红晶核 × 墨黑星轨」 */
+body.light-theme.music-skin-prism {
+  --pr-bg: #faf8f3;
+  --pr-bg-radial:
+    radial-gradient(48% 52% at 24% 48%, rgba(194, 224, 238, 0.24) 0%, transparent 64%),
+    radial-gradient(36% 40% at 29% 54%, rgba(236, 190, 206, 0.16) 0%, transparent 58%),
+    radial-gradient(84% 78% at 52% 44%, #ffffff 0%, #faf8f3 58%, #f1ece2 100%);
+  --pr-surface: #f5f1e8;
+  --pr-surface-elev: #fffefb;
+  --pr-glass-panel: rgba(252, 250, 245, 0.90);
+  --pr-ink: #1a1816;
+  --pr-ink-soft: #3f3a35;
+  --pr-muted: #645e56;
+  --pr-line: rgba(26, 24, 22, 0.13);
+  --pr-line-strong: rgba(26, 24, 22, 0.30);
+  --pr-chart-line: rgba(34, 30, 26, 0.085);
+  --pr-ring-outer: rgba(24, 22, 20, 0.82);
+  --pr-ring-inner: rgba(24, 22, 20, 0.38);
+  --pr-ring-vernier: rgba(176, 138, 62, 0.56);
+  --pr-circuit: rgba(34, 30, 27, 0.56);
+  --pr-ruby: #a5142f;
+  --pr-ruby-deep: #68071a;
+  --pr-ruby-hi: #df3958;
+  --pr-ruby-text: #97112a;
+  --pr-ruby-soft: rgba(165, 20, 47, 0.085);
+  --pr-ruby-wash: rgba(165, 20, 47, 0.06);
+  --pr-gold: #b58f42;
+  --pr-gold-deep: #876624;
+  --pr-gold-soft: rgba(181, 143, 66, 0.38);
+  --pr-caustic-cyan: rgba(154, 206, 228, 0.24);
+  --pr-caustic-rose: rgba(234, 184, 202, 0.20);
+  --pr-ripple-rgb: 42, 39, 36;
+  --pr-ripple-ruby-rgb: 165, 20, 47;
+
+  /* 冰晶切面（通透冰白、浅冰青、微樱粉、墨色线稿） */
+  --pr-ice-white: #ffffff;
+  --pr-ice-pale: #edf5fa;
+  --pr-ice-cyan: #b6dbea;
+  --pr-ice-deep: #557b94;
+  --pr-ice-blush: #ecc5d6;
+  --pr-ice-blush-soft: #f8e4ed;
+  --pr-ice-stroke: #191d22;
+  --pr-ice-inner-stroke: rgba(34, 42, 52, 0.42);
+
+  /* 全局 --ar-* 令牌映射（浅色宣纸水镜） */
+  --ar-paper: #faf8f3;
+  --ar-paper-rgb: 250, 248, 243;
+  --ar-panel: #f5f1e8;
+  --ar-field: #ece7dc;
+  --ar-ink: #1a1816;
+  --ar-ink-2: #3c3833;
+  --ar-muted: #615c54;
+  --ar-line: #c7c0b4;
+  --ar-hairline: #ded8cc;
+  --ar-rule: #4d4740;
+  --ar-tick: #8b8479;
+  --ar-accent: #a5142f;
+  --ar-accent-text: #951129;
+  --ar-square: #a5142f;
+  --ar-hover: #f4e6e9;
+  --ar-key: #aaa397;
+  --ar-card: #f2ece1;
+  --ar-floor: #e7e0d4;
+  --ar-badge: #8d867b;
+  --ar-groove: #ccc4b7;
+  --ar-sel: #1a1816;
+  --ar-summary: #615c54;
+  --ar-hint: #645f57;
+  --ar-foot: #615c54;
+  --ar-count: #615c54;
+  --ar-slash: #968f84;
+  --ar-light: #a5142f;
+  --ar-danger: #b51f33;
+  --ar-live: #a27e35;
+  --ar-on-ink: #faf8f3;
+  --ar-shadow: 0 16px 40px rgba(26, 22, 18, 0.12);
+
+  /* 底栏与统一面板 --md-* 令牌（宣纸瓷白） */
+  --md-tp: rgb(26, 24, 22);
+  --md-tp-rgb: 26, 24, 22;
+  --md-on-tp: rgb(250, 248, 243);
+  --md-accent: #a5142f;
+  --md-on-accent: #fdfbf7;
+  --md-raise: #ffffff;
+  --md-knob: #ffffff;
+  --md-menu: #fffefb;
+  --md-glass: rgba(251, 249, 244, 0.88);
+  --md-dr-glass: rgba(252, 250, 245, 0.95);
+  --md-panel-shadow: 0 26px 68px rgba(26, 22, 18, 0.14), 0 0 0 1px rgba(26, 24, 22, 0.09);
+  --md-like: #b81937;
+  --md-edge: rgba(26, 24, 22, 0.09);
+  --md-capsule-bg: rgba(253, 251, 246, 0.78);
+  --md-capsule-bg-open: rgba(253, 251, 246, 0.92);
+  --md-capsule-bg-hover: rgba(255, 254, 251, 0.90);
+  --md-capsule-border: rgba(26, 24, 22, 0.12);
+  --md-quick-bg: rgba(253, 251, 246, 0.90);
+  --md-handle-bg: rgba(253, 251, 246, 0.90);
+  --md-handle-fg: #1a1816;
+  --md-handle-open-bg: #a5142f;
+  --md-handle-open-fg: #fdfbf7;
+  --md-time: rgb(88, 82, 76);
+}
