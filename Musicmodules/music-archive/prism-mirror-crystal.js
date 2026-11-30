@@ -514,7 +514,7 @@
             // 原画晶簇：以红宝石为锚点整体呼吸、视差、随节拍微绽；流光用原画自身做遮罩扫过
             const heroK = hero ? (HERO_H / hero.naturalHeight) * (1 - ob * 0.56) * (1 + bloomSmooth * 0.03) : 1;
             const heroTilt = Math.sin(time * 0.9) * 0.012 + px * 0.0004;
-            const heroDy = hero ? (HERO_ANCHOR_Y - HERO_RUBY_Y) * hero.naturalHeight * heroK : 0;
+            const heroDy = hero ? (HERO_ANCHOR_Y - (hero.parts ? 264.5 / 1220 : HERO_RUBY_Y)) * hero.naturalHeight * heroK : 0;
             const heroRubyX = rubyX + Math.sin(heroTilt) * heroDy;
             const heroRubyY = rubyY - Math.cos(heroTilt) * heroDy;
             // 剑后天光：一束自上而下的冷光照着剑，光里有细尘慢慢往上飘
@@ -572,8 +572,20 @@
                 ctx.scale(1, 5.2);
                 S.drawGlow(ctx, 'hh' + light, () => [0, light ? 'rgba(196,222,255,0.5)' : 'rgba(170,210,255,0.62)', 0.45, light ? 'rgba(196,222,255,0.14)' : 'rgba(150,190,255,0.2)', 1, 'rgba(150,190,255,0)'], 0, 0, w * 0.55);
                 ctx.restore();
-                ctx.drawImage(hero, -ax, -ay, w, h);
-                if (g2) glintCopy(heroA, hero, -ax, -ay, w, h);
+                if (hero.parts) {
+                    const still = global.MusicMotion?.reduced?.() ?? global.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+                    for (const part of hero.parts) {
+                        const {img, x, y, depth} = part;
+                        const dx = x-ax + depth*(px*.32 + Math.sin(time*.8)*2);
+                        const dy = y-ay + depth*(py*.32 + Math.sin(time*1.2)*3);
+                        ctx.drawImage(img, dx, dy);
+                        S.drawSwordLight(ctx, part, dx, dy, time, still);
+                        if (g2 && depth) glintCopy(heroA, img, dx, dy, img.naturalWidth, img.naturalHeight);
+                    }
+                } else {
+                    ctx.drawImage(hero, -ax, -ay, w, h);
+                    if (g2) glintCopy(heroA, hero, -ax, -ay, w, h);
+                }
                 ctx.restore();
             };
 
@@ -643,7 +655,7 @@
                     const starPulse = 0.74 + 0.26 * Math.sin(time * 2.1) + beat * 0.25 + chime * 0.65;
                     S.drawStarFlare(ctx, -7 + px * 0.3, -28 + py * 0.22, 13 * starPulse, 4.5, '#fff6f8', 0.94 * vecA);
                     ctx.restore();
-                    if (heroA > 0.01) S.drawStarFlare(ctx, heroRubyX - 4, heroRubyY - 6, 11 * starPulse, 4.5, '#fff6f8', 0.94 * heroA);
+                    if (heroA > 0.01 && !hero.parts) S.drawStarFlare(ctx, heroRubyX - 4, heroRubyY - 6, 11 * starPulse, 4.5, '#fff6f8', 0.94 * heroA);
 
                     // 解构星环中心标注：只登记位置，等轨道冰晶全部画完再刻在最上层，免得被转到前面的冰晶压住
                     if (ob > 0.35) coreLabel = item;

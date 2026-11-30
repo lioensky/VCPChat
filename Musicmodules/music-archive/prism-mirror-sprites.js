@@ -14,8 +14,15 @@
     // 生成的冰晶内景与红宝石内火纹理：异步载入，载好后由舞台重新烘焙部件（载不到就保持纯矢量）
     const TEX_DIR = (() => { try { return new URL('prism-assets/', global.document.currentScript.src).href; } catch (_) { return 'music-archive/prism-assets/'; } })();
     const tex = { ice: null, ruby: null, hero: null };
+    const sword = { naturalWidth: 335, naturalHeight: 1220, parts: [
+        ['ice-back',0,0,-1], ['ice-front',8,105,1], ['blade',17,7,0], ['eye',162,245,0]
+    ].map(([id,x,y,depth]) => ({id,x,y,depth})), ready: 0 };
     const loadTextures = () => {
         if (tex.ice || typeof global.Image !== 'function') return;
+        for (const part of sword.parts) {
+            const img = part.img = new global.Image(); img.decoding = 'async';
+            img.onload = () => { sword.ready++; }; img.src = `${TEX_DIR}sword-${part.id}.webp`;
+        }
         ['ice', 'ruby', 'hero'].forEach((k) => {
             const im = new global.Image();
             im.decoding = 'async';
@@ -26,7 +33,7 @@
     };
     const texturesReady = () => !!(tex.ice?.pmReady && tex.ruby?.pmReady);
     // 镜面页的整体原画晶簇（剑冠造型）；轨道页仍用可拆的矢量部件
-    const heroImage = () => (tex.hero?.pmReady ? tex.hero : null);
+    const heroImage = () => sword.ready === sword.parts.length ? sword : (tex.hero?.pmReady ? tex.hero : null);
     // 贴图只画一次：放在软件画布上生成，里面的渐变和阴影模糊就不用显卡各编一条着色器，首屏少卡一截
     const SOFT = { willReadFrequently: true };
 
@@ -753,6 +760,56 @@
     <line x1="0" y1="450" x2="1440" y2="450" stroke-opacity="0.28" stroke-dasharray="4 16"/>
   </g>
 </svg>`;
+    let bladeMask, bladeStrip;
+    function drawSwordLight(ctx, part, x, y, time, still) {
+        const {img,id} = part;
+        if (id === 'blade') {
+            // PSD 绝对 x=175 为剑脊，只取护手以下、冰线以上的窄带。
+            const left = 128, top = 258, w = 60, h = Math.floor(img.naturalHeight*2/3)-top;
+            if (!bladeMask) {
+                bladeMask = document.createElement('canvas'); bladeMask.width=w; bladeMask.height=h;
+                const m=bladeMask.getContext('2d'); m.drawImage(img,left,top,w,h,0,0,w,h);
+                m.globalCompositeOperation='source-in';
+                const ridge=m.createLinearGradient(0,0,w,0);
+                for(const [p,c] of [[0,'#ff154400'],[.30,'#ff154433'],[.50,'#ff466cff'],[.70,'#ff154433'],[1,'#ff154400']]) ridge.addColorStop(p,c);
+                m.fillStyle=ridge; m.fillRect(0,0,w,h);
+                const fade=m.createLinearGradient(0,0,0,h);
+                for(const [p,c] of [[0,'transparent'],[.06,'white'],[.76,'white'],[1,'transparent']]) fade.addColorStop(p,c);
+                m.globalCompositeOperation='destination-in'; m.fillStyle=fade; m.fillRect(0,0,w,h);
+                bladeStrip=document.createElement('canvas'); bladeStrip.width=w; bladeStrip.height=h;
+            }
+            ctx.save(); ctx.globalAlpha*=.24; ctx.drawImage(bladeMask,x+left,y+top); ctx.restore();
+            const u=(time%4.8)/2.8;
+            if(still || u>=1) return;
+            const m=bladeStrip.getContext('2d'), v=(1-u)*(h+220)-110;
+            m.globalCompositeOperation='copy'; m.drawImage(bladeMask,0,0);
+            const band=m.createLinearGradient(0,v-110,0,v+110);
+            band.addColorStop(0,'transparent'); band.addColorStop(.55,'white'); band.addColorStop(1,'transparent');
+            m.globalCompositeOperation='destination-in'; m.fillStyle=band; m.fillRect(0,0,w,h);
+            ctx.drawImage(bladeStrip,x+left,y+top);
+        } else if(id==='eye') {
+            const cx=x+img.naturalWidth/2, cy=y+img.naturalHeight/2;
+            ctx.save(); ctx.translate(cx,cy);
+            const opacity=ctx.globalAlpha, breath=still ? .38 : .35+.25*Math.cos(time*TAU/5.5);
+            // 保留红色而不把亮底滤成白；外晕与锐芯各有自己的衰减长度。
+            ctx.globalCompositeOperation='source-over'; ctx.globalAlpha=opacity*breath;
+            const ember=()=>[0,'#ff4559ef',.23,'#ff2444ba',.60,'#d6002526',.85,'#ba001b08',1,'#ba001b00'];
+            drawGlow(ctx,'eye-ember-red',ember,0,0,19,21);
+            const phase=(time+2.2)%11;
+            if (!still && phase<1.8) {
+                const rise=Math.min(1,phase/.27), tail=Math.max(0,(phase-.27)/1.53);
+                const reach=rise*rise*(3-2*rise), power=reach*(1-tail)**1.7;
+                const span=(8+158*reach)*(1-.32*tail);
+                ctx.globalAlpha=opacity*power*.75;
+                drawGlow(ctx,'eye-haze-red',ember,0,0,span*1.12,9);
+                ctx.globalAlpha=opacity*power;
+                const streak=()=>[0,'#ff716cf0',.09,'#ff4658e6',.4,'#ff2847c5',.72,'#ec183844',.90,'#d810300d',1,'#d2002100'];
+                drawGlow(ctx,'eye-streak-red',streak,0,0,span,3.2);
+                drawGlow(ctx,'eye-streak-red',streak,0,0,2.8,8+16*reach);
+            }
+            ctx.restore();
+        }
+    }
 
     global.MusicPrismSprites = Object.freeze({
         TAU,
@@ -764,7 +821,7 @@
         getPalette,
         buildLive2DSprites,
         texturesReady,
-        heroImage,
+        heroImage, drawSwordLight,
         buildCelestialBackdropSvg,
         BURST_F,
         drawBurstCore,
