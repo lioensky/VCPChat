@@ -175,8 +175,9 @@ async function getAgentConfigById(agentId) {
 
         config.avatarUrl = await findAvatarUrl(agentDir, true);
         config.id = agentId;
-        // 注入正确的用户数据目录路径，而不是Agent定义目录
-        config.agentDataPath = path.join(AGENT_DIR_CACHE.replace('Agents', 'UserData'), agentId);
+        // 注入正确的用户数据目录路径，而不是Agent定义目录（避免 replace 误改上级路径中的 "Agents" 字段）
+        const userDataRoot = USER_DATA_DIR_CACHE || path.resolve(AGENT_DIR_CACHE, '..', 'UserData');
+        config.agentDataPath = path.join(userDataRoot, agentId);
         return config;
     }
     return { error: `Agent config for ${agentId} not found.` };
@@ -270,7 +271,7 @@ function initialize(context) {
                     
                     // Inject correct paths
                     agentData.config.id = folderName;
-                    agentData.config.agentDataPath = path.join(AGENT_DIR, '..', 'UserData', folderName);
+                    agentData.config.agentDataPath = path.join(USER_DATA_DIR || path.resolve(AGENT_DIR, '..', 'UserData'), folderName);
                 } else {
                     // Default config for missing config.json
                     agentData.topics = [{ id: "default", name: "主要对话", createdAt: Date.now() }];
