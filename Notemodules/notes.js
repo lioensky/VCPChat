@@ -91,6 +91,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   const noteScopeFilter = document.getElementById("noteScopeFilter");
   const noteTagFilter = document.getElementById("noteTagFilter");
   const noteSortSelect = document.getElementById("noteSortSelect");
+  const galleryLayoutButtons = Array.from(
+    document.querySelectorAll("[data-gallery-layout]")
+  );
   const noteTemplateSelect = document.getElementById("noteTemplateSelect");
   const insertImageBtn = document.getElementById("insertImageBtn");
   const imageFileInput = document.getElementById("imageFileInput");
@@ -129,8 +132,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     sortMode: "notesSortMode",
     searchQuery: "notesSearchQuery",
     scrollState: "notesScrollState",
+    galleryLayout: "notesGalleryLayout",
   };
   let expandedFolders = loadExpandedFolders();
+  let galleryLayout = loadGalleryLayout();
   let pendingRestoreNoteId =
     localStorage.getItem(NOTES_STATE_KEYS.lastActiveNoteId) || null;
   let pendingRestoreFolderId =
@@ -217,6 +222,34 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
+  function loadGalleryLayout() {
+    try {
+      return localStorage.getItem(NOTES_STATE_KEYS.galleryLayout) === "list"
+        ? "list"
+        : "card";
+    } catch {
+      return "card";
+    }
+  }
+
+  function setGalleryLayout(layout, { persist = true } = {}) {
+    galleryLayout = layout === "list" ? "list" : "card";
+    noteCardGrid.classList.toggle("list-layout", galleryLayout === "list");
+    noteCardGrid.dataset.layout = galleryLayout;
+    galleryLayoutButtons.forEach((btn) => {
+      const active = btn.dataset.galleryLayout === galleryLayout;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    if (persist) {
+      try {
+        localStorage.setItem(NOTES_STATE_KEYS.galleryLayout, galleryLayout);
+      } catch {
+        return;
+      }
+    }
+  }
+
   function restoreFilterControls() {
     const savedScope = localStorage.getItem(NOTES_STATE_KEYS.scopeFilter);
     if (
@@ -238,6 +271,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (typeof savedQuery === "string" && savedQuery) {
       searchInput.value = savedQuery;
     }
+    setGalleryLayout(loadGalleryLayout(), { persist: false });
   }
 
   function restoreScrollPositions(restoredNoteId) {
@@ -2874,6 +2908,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   noteSortSelect.addEventListener("change", () => {
     localStorage.setItem(NOTES_STATE_KEYS.sortMode, noteSortSelect.value);
     renderGallery();
+  });
+  galleryLayoutButtons.forEach((button) => {
+    button.addEventListener("click", () =>
+      setGalleryLayout(button.dataset.galleryLayout)
+    );
   });
   noteTemplateSelect.addEventListener("change", async () => {
     const template = NOTE_TEMPLATES[noteTemplateSelect.value];

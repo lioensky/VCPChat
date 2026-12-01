@@ -189,6 +189,43 @@
                 <option value="title">标题 A-Z</option>
               </select>
 
+              <div class="gallery-layout-group" role="group" aria-label="目录视图切换">
+                <button
+                  id="galleryCardLayoutBtn"
+                  class="toolbar-button gallery-layout-btn is-active"
+                  type="button"
+                  data-gallery-layout="card"
+                  aria-pressed="true"
+                  title="卡片视图"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                    <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                    <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+                    <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+                  </svg>
+                  <span>卡片</span>
+                </button>
+                <button
+                  id="galleryListLayoutBtn"
+                  class="toolbar-button gallery-layout-btn"
+                  type="button"
+                  data-gallery-layout="list"
+                  aria-pressed="false"
+                  title="列表视图"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <line x1="8" y1="6" x2="21" y2="6"></line>
+                    <line x1="8" y1="12" x2="21" y2="12"></line>
+                    <line x1="8" y1="18" x2="21" y2="18"></line>
+                    <circle cx="4" cy="6" r="1"></circle>
+                    <circle cx="4" cy="12" r="1"></circle>
+                    <circle cx="4" cy="18" r="1"></circle>
+                  </svg>
+                  <span>列表</span>
+                </button>
+              </div>
+
               <select id="noteTemplateSelect" class="hairline-select" aria-label="从模板新建">
                 <option value="">模板新建...</option>
                 <option value="learning">学习笔记</option>
