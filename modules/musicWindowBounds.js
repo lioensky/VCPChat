@@ -55,7 +55,7 @@ function readSavedBounds(file) {
     }
 }
 
-function writeSavedBounds(file, win) {
+function writeSavedBounds(file, win, label = 'Music') {
     let tmp = null;
     try {
         if (!win || win.isDestroyed()) return;
@@ -70,7 +70,7 @@ function writeSavedBounds(file, win) {
         tmp = null;
     } catch (error) {
         if (tmp) { try { fs.unlinkSync(tmp); } catch (_) {} }
-        console.error('[Music] Failed to save window bounds:', error.message);
+        console.error(`[${label}] Failed to save window bounds:`, error.message);
     }
 }
 
