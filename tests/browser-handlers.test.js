@@ -18,11 +18,17 @@ guestSession.clearStorageData = async (options) => {
 };
 guestSession.clearCache = async () => { guestSession.cleared += 1; };
 guestSession.webRequest = { onBeforeRequest: (fn) => { guestSession.beforeRequest = fn; } };
+guestSession.getUserAgent = () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) vcp-chat-desktop/1.0.0 Chrome/152.0.7977.130 Electron/44.5.0 Safari/537.36';
+guestSession.setUserAgent = (ua, acceptLanguages) => {
+    guestSession.userAgent = ua;
+    guestSession.acceptLanguages = acceptLanguages;
+};
 
 const originalLoad = Module._load;
 Module._load = function loadWithElectronMock(request, parent, isMain) {
     if (request === 'electron') {
         return {
+            app: { isPackaged: false, getLocale: () => 'zh-CN' },
             ipcMain: {
                 handle: (channel, fn) => handlers.set(channel, fn),
                 removeHandler: (channel) => handlers.delete(channel),
@@ -145,6 +151,11 @@ test('attachToWindow locks the partition and strips privileged web preferences',
 
 test('initialize denies guest permissions and only serves the main window', async () => {
     browserHandlers.initialize();
+    assert.equal(
+        guestSession.userAgent,
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36'
+    );
+    assert.equal(guestSession.acceptLanguages, 'zh-CN,zh,en-US,en');
     let granted = null;
     guestSession.requestHandler({}, 'media', (value) => { granted = value; });
     assert.equal(granted, false);

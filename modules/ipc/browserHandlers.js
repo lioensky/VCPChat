@@ -134,8 +134,36 @@ function sanitizeBrowserUserAgent(rawUa) {
     return rawUa
         .replace(/\s+Electron\/[^\s]+/gi, '')
         .replace(/\s+vcp-chat-desktop\/[^\s]+/gi, '')
+        // 遵循桌面 Chrome UA Reduction（110+）：次要与构建版本号固定归零为 <major>.0.0.0，
+        // 避免剥离 Electron 后保留非公开完整构建号导致 Cloudflare/ScienceDirect 触发 CPE00001 硬拦截
+        .replace(/\bChrome\/(\d+)\.\d+\.\d+\.\d+/gi, 'Chrome/$1.0.0.0')
         .replace(/\s{2,}/g, ' ')
         .trim();
+}
+
+function resolveBrowserAcceptLanguages() {
+    const rawLocale = typeof app?.getLocale === 'function'
+        ? String(app.getLocale() || '').trim().replace(/_/g, '-')
+        : '';
+    const tags = [];
+    const add = (tag) => {
+        if (tag && !tags.includes(tag)) tags.push(tag);
+    };
+    if (rawLocale) {
+        add(rawLocale);
+        const base = rawLocale.split('-')[0];
+        if (base && base !== rawLocale) add(base);
+        if (base.toLowerCase() !== 'en') {
+            add('en-US');
+            add('en');
+        }
+    } else {
+        add('zh-CN');
+        add('zh');
+        add('en-US');
+        add('en');
+    }
+    return tags.join(',');
 }
 
 function getGuestSession() {
@@ -148,7 +176,7 @@ function configureGuestSession(ses) {
     configuredSessions.add(ses);
     if (typeof ses.getUserAgent === 'function' && typeof ses.setUserAgent === 'function') {
         const cleanUa = sanitizeBrowserUserAgent(ses.getUserAgent());
-        if (cleanUa) ses.setUserAgent(cleanUa);
+        if (cleanUa) ses.setUserAgent(cleanUa, resolveBrowserAcceptLanguages());
     }
     ses.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     ses.setPermissionCheckHandler(() => false);
@@ -311,4 +339,5 @@ module.exports = {
     SAFE_CLEAR_STORAGE_TYPES,
     matchSidePaneShortcut,
     sanitizeBrowserUserAgent,
+    resolveBrowserAcceptLanguages,
 };
