@@ -656,6 +656,36 @@
         return true;
     };
 
+    function isTextareaHiddenFromLayout(textarea, getStyle) {
+        let node = textarea;
+        while (node && node.nodeType === 1) {
+            if (node.hidden === true || node.style?.display === 'none') return true;
+            if (getStyle && getStyle(node)?.display === 'none') return true;
+            node = node.parentElement;
+        }
+        return false;
+    }
+
+    function ensureTextareaResizeObserver(textarea, state, win) {
+        if (state.observer) return;
+        const ResizeObserverCtor = win?.ResizeObserver || (typeof ResizeObserver === 'function' ? ResizeObserver : null);
+        if (typeof ResizeObserverCtor !== 'function') return;
+        const observer = new ResizeObserverCtor(() => {
+            if (!textarea.isConnected) {
+                observer.disconnect();
+                state.observer = null;
+                return;
+            }
+            const width = Math.round(Number(textarea.offsetWidth) || 0);
+            if (width <= 0) return;
+            if (state.pendingWhenVisible || state.lastOffsetWidth === 0 || state.lastOffsetWidth !== width) {
+                uiHelperFunctions.autoResizeTextarea(textarea);
+            }
+        });
+        state.observer = observer;
+        observer.observe(textarea);
+    }
+
     /**
      * Automatically resizes a textarea to fit its content.
      * Repeated calls in the same frame are coalesced to avoid write-read-write layout thrashing.
@@ -664,21 +694,41 @@
     uiHelperFunctions.autoResizeTextarea = function(textarea) {
         if (!textarea) return;
 
+        const win = textarea.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+        const getStyle = typeof win?.getComputedStyle === 'function'
+            ? win.getComputedStyle.bind(win)
+            : (typeof getComputedStyle === 'function' ? getComputedStyle : null);
+        const scheduleFrame = typeof win?.requestAnimationFrame === 'function'
+            ? win.requestAnimationFrame.bind(win)
+            : (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 0));
+
         let state = textareaResizeStates.get(textarea);
         if (!state) {
-            state = { frameId: 0, lastHeight: null };
+            state = { frameId: 0, lastHeight: null, lastOffsetWidth: 0, pendingWhenVisible: false, observer: null };
             textareaResizeStates.set(textarea, state);
         }
+        ensureTextareaResizeObserver(textarea, state, win);
         if (state.frameId) return;
 
-        state.frameId = requestAnimationFrame(() => {
+        state.frameId = scheduleFrame(() => {
             state.frameId = 0;
-            if (!textarea.isConnected) return;
+            if (!textarea.isConnected) {
+                state.observer?.disconnect();
+                state.observer = null;
+                return;
+            }
+
+            // 当主聊天容器处于 display: none（如切换至顶栏内嵌应用标签页或 Launchpad）时，
+            // scrollHeight 恒为 0。此时保留原内联高度并标记挂起，待恢复可见后自动重算。
+            if (isTextareaHiddenFromLayout(textarea, getStyle)) {
+                state.pendingWhenVisible = true;
+                return;
+            }
 
             // 🟢 视口锚定守护：找到向上最近的滚动容器，记录当前的 scrollTop
             const scrollContainer = textarea.closest?.('.chat-messages-container')
                 || textarea.closest?.('.sidebar-list-scroll')
-                || (textarea.parentElement && getComputedStyle(textarea.parentElement).overflowY !== 'visible' ? textarea.parentElement : null);
+                || (textarea.parentElement && getStyle && getStyle(textarea.parentElement).overflowY !== 'visible' ? textarea.parentElement : null);
             const savedScrollTop = scrollContainer ? scrollContainer.scrollTop : null;
 
             // 避免父级发生高度瞬间崩塌（利用父级临时 minHeight 或当前 clientHeight 撑住）
@@ -690,11 +740,25 @@
                 parent.style.minHeight = `${parent.clientHeight}px`;
             }
 
+            const previousInlineHeight = textarea.style.height;
             textarea.style.height = 'auto';
-            const computed = getComputedStyle(textarea);
-            const maxHeight = parseFloat(computed.maxHeight);
-            const minHeight = parseFloat(computed.minHeight) || 0;
+            const computed = getStyle ? getStyle(textarea) : null;
+            const maxHeight = computed ? parseFloat(computed.maxHeight) : NaN;
+            const minHeight = (computed ? parseFloat(computed.minHeight) : 0) || 0;
             const measuredHeight = textarea.scrollHeight;
+
+            if (measuredHeight <= 0 && textarea.value && textarea.value.length > 0) {
+                textarea.style.height = previousInlineHeight;
+                if (parent && currentHeight > 0) {
+                    parent.style.minHeight = originalParentMinHeight;
+                }
+                if (scrollContainer && savedScrollTop !== null && scrollContainer.scrollTop !== savedScrollTop) {
+                    scrollContainer.scrollTop = savedScrollTop;
+                }
+                state.pendingWhenVisible = true;
+                return;
+            }
+
             const nextHeight = Math.max(
                 minHeight,
                 Number.isFinite(maxHeight) ? Math.min(measuredHeight, maxHeight) : measuredHeight
@@ -705,6 +769,12 @@
                 state.lastHeight = nextHeight;
             } else {
                 textarea.style.height = `${state.lastHeight}px`;
+            }
+
+            state.pendingWhenVisible = false;
+            const measuredOffsetWidth = Math.round(Number(textarea.offsetWidth) || 0);
+            if (measuredOffsetWidth > 0) {
+                state.lastOffsetWidth = measuredOffsetWidth;
             }
 
             // 恢复父级 minHeight
