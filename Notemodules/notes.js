@@ -829,13 +829,16 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   function makeImagesClickable() {
     previewContentDiv.querySelectorAll("img").forEach((img) => {
+      const imageUrl = (img.getAttribute("src") || img.src || "").trim();
+      if (!imageUrl) return;
       img.style.cursor = "zoom-in";
       img.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const imageUrl = img.src || img.getAttribute("src");
+        const currentUrl = (img.getAttribute("src") || img.src || "").trim();
+        if (!currentUrl) return;
         const imageTitle = img.getAttribute("alt") || "图片预览";
-        openNoteImageInViewer(imageUrl, imageTitle);
+        openNoteImageInViewer(currentUrl, imageTitle);
       });
     });
 
