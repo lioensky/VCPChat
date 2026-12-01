@@ -747,7 +747,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function addCopyButtonsToCodeBlocks() {
-    previewContentDiv.querySelectorAll("pre code.hljs").forEach((block) => {
+        previewContentDiv.querySelectorAll("pre > code").forEach((block) => {
       const preElement = block.parentElement;
       if (preElement.querySelector(".copy-button")) return;
       preElement.style.position = "relative";
@@ -767,7 +767,33 @@ document.addEventListener("DOMContentLoaded", async () => {
           })
           .catch((err) => console.error("无法复制:", err));
       });
-      preElement.appendChild(copyButton);
+            preElement.appendChild(copyButton);
+      if (!block.classList.contains('language-html') && !/^\s*(?:<!doctype\s+html\b|<html[\s>])/i.test(block.textContent)) return;
+      const play = document.createElement('button');
+      play.type = 'button';
+      play.className = 'note-html-play';
+      play.title = '播放 HTML';
+      play.setAttribute('aria-label', play.title);
+      play.textContent = '▶';
+      preElement.append(play);
+      play.addEventListener('click', () => {
+        const panel = document.createElement('div');
+        panel.className = 'note-html-panel';
+        const frame = document.createElement('iframe');
+        frame.title = 'HTML 播放预览';
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.srcdoc = block.textContent;
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.textContent = '‹ 返回代码';
+        back.addEventListener('click', () => {
+          panel.replaceWith(preElement);
+          play.focus();
+        });
+        panel.append(back, frame);
+        preElement.replaceWith(panel);
+        back.focus({ preventScroll: true });
+      });
     });
   }
 

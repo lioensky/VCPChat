@@ -715,7 +715,8 @@ body.zen-mode .main-content {
 }
 
 body.zen-mode.zen-solid .main-content {
-  background-color: var(--notes-zen-paper);
+    background-color: var(--notes-zen-paper);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82 .58' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23888' opacity='.075' filter='url(%23p)' d='M0 0h180v180H0z'/%3E%3C/svg%3E"), linear-gradient(112deg, transparent 24%, rgb(151 131 95 / 3%), transparent 84%);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -1864,6 +1865,25 @@ body.light-theme .markdown-preview pre {
   justify-content: center;
 }
 
+.markdown-preview pre .note-html-play {
+  position: absolute;
+  top: 8px;
+  right: 40px;
+  width: 27px;
+  height: 27px;
+  border: 1px solid var(--notes-hairline);
+  border-radius: 5px;
+  background: var(--notes-surface);
+  color: var(--highlight-text);
+  cursor: pointer;
+}
+.markdown-preview .note-html-panel iframe {
+  display: block;
+  width: 100%;
+  height: clamp(220px, 58vh, 720px);
+  border: 0;
+}
+.markdown-preview pre:focus-within .copy-button,
 .markdown-preview pre:hover .copy-button {
   opacity: 1;
 }
