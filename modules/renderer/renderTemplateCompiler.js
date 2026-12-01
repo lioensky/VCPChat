@@ -98,7 +98,7 @@ function deferToolRequest(_block, source) {
     const label = jev ? (displayName ? 'JEVToolUse:' : 'JEVToolUse') : 'VCP-ToolUse:';
     const nameHtml = displayName ? ` <span class="vcp-tool-name-highlight">${escapeHtml(displayName)}</span>` : '';
     const bubbleClass = `vcp-tool-use-bubble${jev ? ' vcp-jev-tool-use-bubble' : ''}${problem.isMalformed ? ' is-malformed' : ''}`;
-    return `<div class="${bubbleClass}" data-vcp-block-type="${kind}" data-vcp-preserve-children="true" data-vcp-lazy-tool-id="${id}"><div class="vcp-tool-summary"><span class="vcp-tool-label">${label}</span>${nameHtml}${hint}</div><div class="vcp-tool-details"></div></div>`;
+    return `<div class="${bubbleClass}" data-vcp-block-type="${kind}" data-vcp-preserve-children="true" data-vcp-lazy-tool-id="${id}" data-vcp-tool-request-hash="${hashStringFNV1a(source)}"><div class="vcp-tool-summary"><span class="vcp-tool-label">${label}</span>${nameHtml}${hint}</div><div class="vcp-tool-details"></div></div>`;
 }
 let contentPipeline, contentRuntime;
 let toolResultContentIdCounter = 0;
@@ -458,6 +458,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
         // 保护阶段已把「始」「末」字段值转义过一次（日记分支仍按这份交给 Markdown）。
         // 工具气泡在输出处自己转义，必须用原文，否则引号等会显示成 &#039;。
         const source = toolRequestSourceMap?.get(match) ?? content;
+        const requestHash = hashStringFNV1a(source);
         const detectedToolName = extractMarkedField(content, /tool_name:\s*/i);
         const detectedCommand = extractMarkedField(content, /command:\s*/i);
         const detectedJev = parseJevToolUse(extractMarkedField(source, /JEV:\s*/i));
@@ -489,7 +490,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
                 target: dailyNoteTarget,
                 replace: dailyNoteReplace,
             }, renderMarkdownField);
-            return `\n\n${card}\n\n`;
+            return `\n\n${card.replace('<div ', `<div data-vcp-tool-request-hash="${requestHash}" `)}\n\n`;
         } else if (detectedJev) {
             // JEV 是自然语言工具入口的兼容展示分支，不替代既有 tool_name/XML 协议。
             // 显式单引号工具名优先；未显式指定时才展示能力名称。
@@ -499,7 +500,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
             const jevNameHtml = detectedJev.displayName
                 ? ` <span class="vcp-tool-name-highlight">${escapeHtml(detectedJev.displayName)}</span>`
                 : '';
-            return `\n\n<div class="vcp-tool-use-bubble vcp-jev-tool-use-bubble" data-vcp-block-type="jev-tool-use" data-vcp-preserve-children="true">` +
+            return `\n\n<div class="vcp-tool-use-bubble vcp-jev-tool-use-bubble" data-vcp-block-type="jev-tool-use" data-vcp-preserve-children="true" data-vcp-tool-request-hash="${requestHash}">` +
                 `<div class="vcp-tool-summary">` +
                 `<span class="vcp-tool-label">${jevLabel}</span>` +
                 jevNameHtml +
@@ -542,7 +543,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
              * <template> 的 DocumentFragment 不参与样式、布局、绘制与合成；
              * 点击展开时才将其克隆到 .vcp-tool-details，收起时再次释放。
              */
-            return `\n\n<div class="vcp-tool-use-bubble${malformedClass}" data-vcp-block-type="tool-use" data-vcp-preserve-children="true">` +
+            return `\n\n<div class="vcp-tool-use-bubble${malformedClass}" data-vcp-block-type="tool-use" data-vcp-preserve-children="true" data-vcp-tool-request-hash="${requestHash}">` +
                 `<div class="vcp-tool-summary">` +
                 `<span class="vcp-tool-label">VCP-ToolUse:</span> ` +
                 `<span class="vcp-tool-name-highlight">${escapeHtml(toolName)}</span>` +
@@ -570,7 +571,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
         // The rest of the text after "Content:", or the full text if "Content:" is not found
         const diaryContent = contentMatch ? contentMatch[1].trim() : content;
 
-        let html = `<div class="maid-diary-bubble" data-vcp-block-type="maid-diary" data-vcp-preserve-children="true">`;
+        let html = `<div class="maid-diary-bubble" data-vcp-block-type="maid-diary" data-vcp-preserve-children="true" data-vcp-legacy-note-hash="${hashStringFNV1a(match)}">`;
         html += `<div class="diary-header">`;
         html += `<span class="diary-title">Maid's Diary</span>`;
         if (date) {

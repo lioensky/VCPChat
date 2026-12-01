@@ -2672,7 +2672,9 @@ function initializeMessageRenderer(refs) {
         interruptHandler: mainRendererReferences.interruptHandler,
         showForwardModal: mainRendererReferences.showForwardModal,
         ensureAudioContext: mainRendererReferences.ensureAudioContext,
-        updateMessageContent: updateMessageContent, // 🟢 新增：传递 updateMessageContent
+        updateMessageContent,
+        hashToolCard: hashStringFNV1a,
+        isMessageActive: messageId => streamManager.isMessageActive?.(messageId),
         extractSpeakableTextFromContentElement: extractSpeakableTextFromContentElement,
     });
 
