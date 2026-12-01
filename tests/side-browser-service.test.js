@@ -145,5 +145,7 @@ test('resolveBrowserOpenRequest supports flexible engine/query and sanitizeBrows
 
     const rawUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) vcp-chat-desktop/1.0.0 Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36';
     const cleanUa = sanitizeBrowserUserAgent(rawUa);
-    assert.equal(cleanUa, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Safari/537.36');
+    assert.equal(cleanUa, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36');
+    assert.equal(sanitizeBrowserUserAgent(cleanUa), cleanUa);
+    assert.equal(sanitizeBrowserUserAgent('   '), '');
 });
