@@ -94,7 +94,7 @@ test('FC-only cancellation persists the partial call without injecting placehold
     assert.equal(saved.finishReason, 'cancelled');
 });
 
-test('request assembly sends standard messages and closes every original call ID', async () => {
+test('request assembly replays real receipts without historical native calls and synthetic results', async () => {
     const { assembleRequestMessages } = await import('../modules/chat/chatContextPipeline.js');
     const first = [call('a'), call('b')], second = [call('c')];
     const { saved } = await runStream([
@@ -111,17 +111,14 @@ test('request assembly sends standard messages and closes every original call ID
     });
     assert.equal(retainedHistory.length, 2);
     assert.deepEqual(messagesForVCP.map(message => message.role),
-        ['assistant', 'tool', 'tool', 'user', 'assistant', 'tool', 'user', 'assistant', 'user']);
-    const summary = '原始结果保留上下文摘要';
+        ['assistant', 'user', 'assistant', 'user', 'assistant', 'user']);
     assert.deepEqual(messagesForVCP.map(message => message.content[0].text),
-        ['A', summary, summary, receipt('one'), 'B', summary, receipt('two'), 'C', 'next']);
-    assert.deepEqual(messagesForVCP.filter(message => message.tool_calls).map(message => message.tool_calls), [first, second]);
-    assert.deepEqual(messagesForVCP.filter(message => message.role === 'tool').map(message => message.tool_call_id), ['a', 'b', 'c']);
-    assert.ok(messagesForVCP.every(message => !Object.hasOwn(message, '__vcpHostedHistoryCalls')));
+        ['A', receipt('one'), 'B', receipt('two'), 'C', 'next']);
+    assert.ok(messagesForVCP.every(message => !message.tool_calls && !message.tool_call_id));
 });
 
 
-test('editing model prose keeps flattened history and structured FC replay in sync', async () => {
+test('editing model prose keeps display records and real receipt replay in sync', async () => {
     const { reconcileEditedAssistantSegments, expandHostedHistoryMessage } = await import('../modules/chat/hostedToolHistory.js');
     const original = 'before' + batch('one') + 'after';
     const segments = [{ content: 'before' }, { tool_calls: [call('a')] },
@@ -132,6 +129,38 @@ test('editing model prose keeps flattened history and structured FC replay in sy
         assert.equal(edited.map(segment => segment.content ?? '').join(''), text);
         assert.equal(edited[1], segments[1]);
         const replay = expandHostedHistoryMessage(JSON.parse(JSON.stringify({ role: 'assistant', content: text, assistantSegments: edited })));
-        assert.deepEqual(replay.filter(message => message.role === 'tool').map(message => message.tool_call_id), text ? ['a'] : []);
+        assert.deepEqual(replay.filter(message => message.role === 'user').map(message => message.content), text ? [receipt('one')] : []);
+        assert.ok(replay.every(message => !message.tool_calls && !message.tool_call_id));
     }
+});
+
+test('failed or interrupted hosted calls cannot poison subsequent requests', async () => {
+    const { expandHostedHistoryMessage } = await import('../modules/chat/hostedToolHistory.js');
+    const broken = batch('broken').slice(0, -12);
+    const assistantSegments = [
+        { tool_calls: [call('ok')] }, { content: batch('ok') },
+        { tool_calls: [call('broken')] }, { content: broken },
+        { tool_calls: [call('aborted')] },
+    ];
+    const stored = { role: 'assistant', content: batch('ok') + broken, assistantSegments };
+    assert.deepEqual(expandHostedHistoryMessage(stored), [{ role: 'user', content: receipt('ok') }]);
+    assert.equal(stored.assistantSegments, assistantSegments);
+    const { projectGroupFloor } = require('../Groupmodules/groupHostedHistory.js');
+    assert.deepEqual(projectGroupFloor(stored, [], 'Nova', stored.content, msg => msg),
+        [{ role: 'user', content: receipt('ok') }]);
+});
+
+test('compaction retains receipt and extracts sealed diary locally without replaying its call', async () => {
+    const { prepareCompactionState } = await import('../modules/chat/contextCompactionState.js');
+    const diaryCall = id => ({ ...call(id), function: { name: 'vcptools', arguments: JSON.stringify({
+        tool_name: 'DailyNote', command: 'create', Content: '正文', fileName: id,
+    }) } });
+    const content = batch('ok');
+    const { messages, diaries } = prepareCompactionState([{ role: 'assistant', content, assistantSegments: [
+        { tool_calls: [diaryCall('sealed'), call('ordinary')] }, { content },
+        { tool_calls: [diaryCall('aborted')] },
+    ] }]);
+    assert.deepEqual(messages, [{ role: 'user', content: receipt('ok') }]);
+    assert.equal(diaries.length, 1);
+    assert.equal(diaries[0].content, '正文');
 });

@@ -1575,6 +1575,20 @@ body.zen-mode.zen-hide-cover .editor-cover-box {
   padding: 4px 0;
 }
 
+/* One cue per focus visit; editing and pointer movement never restart it. */
+@media not (forced-colors: active) {
+  body :is(#noteTitle, #noteContent):focus {
+    outline: 1px solid var(--highlight-text);
+    outline-offset: 2px;
+    animation: notes-writing-focus-out 320ms ease-out 1s forwards;
+  }
+  #noteTitle.editor-title-input:focus { border-bottom-color: var(--notes-hairline); }
+  @keyframes notes-writing-focus-out { to { outline-color: transparent; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  body :is(#noteTitle, #noteContent):focus { animation-duration: 1ms; }
+}
+
 body.zen-mode #noteContent {
   font-size: 16px;
   line-height: 2;
@@ -2062,8 +2076,10 @@ body.light-theme .markdown-preview pre {
   left: 6px;
   bottom: 5px;
   font-size: 10.5px;
-  color: rgba(255, 255, 255, 0.9);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  color: #fff;
+  background: rgba(27, 33, 37, 0.66);
+  border-radius: 4px;
+  padding: 2px 5px;
 }
 
 .cover-modal-actions {

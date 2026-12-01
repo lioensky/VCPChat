@@ -173,7 +173,7 @@ export function createCheckpointMessage(state, response, settings = {}, options 
     const checkpoint = validateCheckpoint(response);
     // Host-owned fidelity net under the prompt's zero-paraphrase rule (see
     // contextCompactionFidelity.js); recorded as metadata, never a blocker.
-    const fidelity = auditCheckpointFidelity(state.messages, checkpoint);
+    const fidelity = auditCheckpointFidelity([...(state.messages ?? []), ...(state.hostedAuditSources ?? [])], checkpoint);
     const continuity = auditCheckpointContinuity(state.previousCheckpoint, checkpoint);
     const config = compactionSettings(settings);
     const diaries = state.diaries.map(diary => ({ ...diary }));

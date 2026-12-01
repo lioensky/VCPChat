@@ -375,7 +375,7 @@ async function assembleRequestMessages({
     const retainedHistory = selectAgentContextHistory(effectiveContextHistory(history), agentConfig);
     const hasTemporaryPrompt = Boolean(temporaryPrompt?.trim());
     if (hasTemporaryPrompt) currentUserMessage = { role: 'user', content: temporaryPrompt };
-    const outboundHistory = retainedHistory.flatMap(expandHostedHistoryMessage);
+    const outboundHistory = retainedHistory.flatMap(message => expandHostedHistoryMessage(message));
     const effectiveHistory = hasTemporaryPrompt ? [...outboundHistory, currentUserMessage] : outboundHistory;
         let snapshot = conversationSnapshot;
         if (snapshot === undefined && typeof electronAPI.resolveConversationContext === 'function') {

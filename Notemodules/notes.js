@@ -388,43 +388,20 @@ document.addEventListener("DOMContentLoaded", async () => {
   const TOGGLE_ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="folder-toggle"><path d="m6 9 6 6 6-6"/></svg>`;
 
   // --- Cover Presets (Scheme A: <!-- cover: ... -->) ---
+  // Trusted static artwork only. Single-quoted URLs also fit the card's HTML style attribute.
+  function coverPreset(id, label, from, to, motif) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="128" viewBox="0 0 240 128"><g fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round">${motif}</g></svg>`;
+    const art = encodeURIComponent(svg).replace(/'/g, '%27');
+    return { id, label, syntax: `preset://${id}`, css: `url('data:image/svg+xml,${art}') right center / auto 100% repeat-x, linear-gradient(115deg, ${from}, ${to})` };
+  }
+
   const COVER_PRESETS = [
-    {
-      id: "mist-slate",
-      label: "雾蓝山岚",
-      syntax: "preset://mist-slate",
-      css: "linear-gradient(125deg, #273746 0%, #4b657c 54%, #92a8b8 100%)",
-    },
-    {
-      id: "warm-sand",
-      label: "暖砂宣纸",
-      syntax: "preset://warm-sand",
-      css: "linear-gradient(125deg, #4b433b 0%, #8d7f71 54%, #d5c7b8 100%)",
-    },
-    {
-      id: "dusk-violet",
-      label: "暮霭星紫",
-      syntax: "preset://dusk-violet",
-      css: "linear-gradient(125deg, #2b273b 0%, #524973 55%, #8f84b3 100%)",
-    },
-    {
-      id: "sage-paper",
-      label: "松烟青绿",
-      syntax: "preset://sage-paper",
-      css: "linear-gradient(125deg, #273832 0%, #4e6b60 54%, #9cb5aa 100%)",
-    },
-    {
-      id: "ink-wash",
-      label: "淡墨素影",
-      syntax: "preset://ink-wash",
-      css: "linear-gradient(125deg, #1b1e24 0%, #3d434f 55%, #7c8494 100%)",
-    },
-    {
-      id: "amber-clay",
-      label: "秋陶暮光",
-      syntax: "preset://amber-clay",
-      css: "linear-gradient(125deg, #452e28 0%, #865a4c 55%, #c9a18d 100%)",
-    },
+    coverPreset('mist-slate', '雾蓝山岚', '#718fa2', '#94acb8', '<path d="M0 87Q17 82 43 63T89 62Q111 69 133 45T180 43Q203 66 240 87M0 99Q31 84 61 85T122 72T177 65T240 99M20 106h36m111-28h28"/>'),
+    coverPreset('warm-sand', '暖砂宣纸', '#b19b81', '#cbbba4', '<path d="M9 26l26-3m7 1l8-1m20 26l34-5m22-22l19-3m22 66l37-6M31 94l19-2m30 22l29-5m68-77l28-4m8 77l16-3M52 62l10 2m60 17l22 2"/>'),
+    coverPreset('dusk-violet', '暮霭星紫', '#877d9e', '#a69ab6', '<path stroke-opacity=".24" d="m42 71 37-30 35 12 40-28 49 14"/><path d="m79 36 1 4 4 1-4 1-1 4-1-4-4-1 4-1zm75-15v8m-4-4h8"/><g fill="white" fill-opacity=".5" stroke="none"><circle cx="42" cy="71" r="1.6"/><circle cx="114" cy="53" r="1.6"/><circle cx="203" cy="39" r="1.6"/><circle cx="183" cy="92" r="1"/></g>'),
+    coverPreset('sage-paper', '松烟青绿', '#779489', '#9ab2a2', '<path d="M132 121q23-44 77-91m-61 65-6-23m6 23 24-8m-11-10-4-22m4 22 24-8m-10-7-2-20m2 20 21-8m-9-5 1-17m-1 17 18-6"/>'),
+    coverPreset('ink-wash', '淡墨素影', '#737e88', '#98a1a7', '<path d="M0 81q28-12 59 0t61 0 60 0 60 0M0 88q28-10 59 0t61 0 60 0 60 0M0 97q28-7 59 0t61 0 60 0 60 0"/><circle cx="174" cy="47" r="13"/>'),
+    coverPreset('amber-clay', '秋陶暮光', '#b68874', '#caa28b', '<path d="M113 93a40 40 0 0 1 80 0m-74 0a34 34 0 0 1 68 0m-62 0a28 28 0 0 1 56 0M86 98h127m-109 6h77m-43-60-2-6m18 4v-7m16 10 3-6"/>'),
   ];
 
   const COVER_COMMENT_RE = /^<!--\s*cover:\s*([^>]+?)\s*-->\s*(?:\r?\n)?/im;
@@ -1889,7 +1866,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         • 左侧栏展示文件夹树，点击顶部「返回根目录」或任意文件夹，右侧只展示该目录的直属笔记卡片。<br>
         • 卡片可直接拖拽到左侧文件夹或顶部子目录中进行移动。<br><br>
         <strong>笔记头图（随文件保存）</strong><br>
-        • 在编辑器或卡片上点「头图 / 更换头图」，支持上传本地图片、弹窗内 Ctrl+V 粘贴图片或选择极简渐变预设。<br>
+        • 在编辑器或卡片上点「头图 / 更换头图」，支持上传本地图片、弹窗内 Ctrl+V 粘贴图片或选择主题纹理预设。<br>
         • 语法为笔记顶部的 <code>&lt;!-- cover: ... --&gt;</code>，预览时自动隐藏。<br><br>
         <strong>纯写作模式与快捷键</strong><br>
         • 点击「纯写作」或按 <code>Ctrl+Shift+F</code> 进入专注模式，选中文本会浮现极简格式条；按 <code>Esc</code> 退出。<br>

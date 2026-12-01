@@ -40,7 +40,7 @@ test('parallel Forge receipts confirm only actual changes and cannot borrow proj
     ]);
 });
 
-test('compression receives a standard sealed FC turn and audits a path carried only by its arguments', () => {
+test('compression receives real receipts while the host audits paths in historical FC arguments', () => {
     const call = forge('read', 'p', 'src/request-only.js');
     const note = native('note', { tool_name: 'DailyNote', command: 'create', fileName: 'memo', Content: 'host-retained diary' });
     const input = bubble([{ tool_calls: [call, note] }, { content: wrapped('1', result('receipt evidence')) },
@@ -48,10 +48,10 @@ test('compression receives a standard sealed FC turn and audits a path carried o
     const snapshot = structuredClone(input);
     const state = prepareCompactionState([input]);
     const messages = buildCompactionMessages(state, {}).slice(1, -1);
-    assert.deepEqual(messages.map(m => m.role), ['assistant', 'tool', 'user', 'assistant']);
-    assert.deepEqual(messages[0], { role: 'assistant', content: null, tool_calls: [call] });
-    assert.equal(messages[1].tool_call_id, 'read');
-    assert.match(messages[2].content, /receipt evidence/);
+    assert.deepEqual(messages.map(m => m.role), ['user', 'assistant']);
+    assert.ok(messages.every(m => !m.tool_calls && !m.tool_call_id));
+    assert.match(messages[0].content, /receipt evidence/);
+    assert.ok(!JSON.stringify(messages).includes('src/request-only.js'));
     assert.ok(!JSON.stringify(messages).includes('src/suspended.js'));
     assert.ok(!JSON.stringify(messages).includes('host-retained diary'));
     assert.equal(state.diaries[0].content, 'host-retained diary');

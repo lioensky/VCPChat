@@ -185,41 +185,37 @@ export function prepareCompactionState(history = []) {
     const previous = isContextCheckpoint(effective[0]) ? effective[0] : null;
     const diaries = (previous?.contextCompaction.diaries || []).map(diary => ({ ...diary }));
     const warnings = [...(previous?.contextCompaction.warnings || [])];
+    const hostedAuditSources = [];
     const messages = effective.flatMap(message => {
         if (isContextCheckpoint(message)) {
             return [{ role: 'user', content: message.contextCompaction.checkpoint }];
         }
-        const projected = expandHostedHistoryMessage(message);
-        const hosted = projected[0] !== message && Array.isArray(message.assistantSegments);
-        const diaryIds = new Set();
-        return projected.flatMap(entry => {
-            if (entry.role === 'tool' && diaryIds.has(entry.tool_call_id)) return [];
-            const content = transformContent(entry.content, text => extractDiaryText(text, diaries, warnings));
-            let calls = entry.tool_calls;
-            if (hosted && entry.role === 'assistant' && Array.isArray(calls)) {
-                calls = calls.filter(call => {
-                    const args = readHostedToolFields(call);
-                    if (hostedToolName(args) !== 'dailynote') return true;
-                    diaryIds.add(call.id);
-                    const pick = (...keys) => keys.map(key => args[key]).find(value => typeof value === 'string') ?? null;
-                    const fields = {
-                        content: pick('Content', 'content'), target: pick('target'), replace: pick('replace'),
-                        fileName: pick('fileName'), folder: pick('folder'),
-                        agent: pick('maid', 'maidName', 'valet', 'valetName'), date: pick('Date', 'date'), tag: pick('Tag', 'tag'),
-                    };
-                    const command = pick('command')?.trim().toLowerCase();
-                    const update = command === 'update' || (!command && fields.target !== null && fields.replace !== null);
-                    applyDiaryEvent({ fields, command: update ? 'update' : 'create', raw: call.function.arguments }, diaries, warnings);
-                    return false;
-                });
+        const callsByReceipt = new Map();
+        const projected = expandHostedHistoryMessage(message, {
+            onSealedCalls: (calls, receipt) => callsByReceipt.set(receipt, calls),
+        });
+        return projected.map(entry => {
+            for (const call of callsByReceipt.get(entry) ?? []) {
+                const args = readHostedToolFields(call);
+                if (hostedToolName(args) !== 'dailynote') {
+                    if (typeof call?.function?.arguments === 'string') hostedAuditSources.push({ content: call.function.arguments });
+                    continue;
+                }
+                const pick = (...keys) => keys.map(key => args[key]).find(value => typeof value === 'string') ?? null;
+                const fields = {
+                    content: pick('Content', 'content'), target: pick('target'), replace: pick('replace'),
+                    fileName: pick('fileName'), folder: pick('folder'),
+                    agent: pick('maid', 'maidName', 'valet', 'valetName'), date: pick('Date', 'date'), tag: pick('Tag', 'tag'),
+                };
+                const command = pick('command')?.trim().toLowerCase();
+                const update = command === 'update' || (!command && fields.target !== null && fields.replace !== null);
+                applyDiaryEvent({ fields, command: update ? 'update' : 'create', raw: call.function.arguments }, diaries, warnings);
             }
-            const copy = { role: entry.role, content };
-            for (const key of ['name', 'tool_call_id', 'attachments']) {
+            const copy = { role: entry.role, content: transformContent(entry.content, text => extractDiaryText(text, diaries, warnings)) };
+            for (const key of ['name', 'tool_calls', 'tool_call_id', 'attachments']) {
                 if (entry[key] !== undefined) copy[key] = entry[key];
             }
-            if (calls?.length) copy.tool_calls = calls;
-            if (hosted && !calls?.length && !flattenContent(content).trim() && !copy.attachments?.length) return [];
-            return [copy];
+            return copy;
         });
     });
     // Closed loop: the previous checkpoint's audit misses are surfaced to the
@@ -231,7 +227,7 @@ export function prepareCompactionState(history = []) {
         ...((previous.contextCompaction.continuity?.anchors?.missing) || []),
     ].filter(Boolean))].slice(0, 16) : [];
     return {
-        messages, diaries, warnings: [...new Set(warnings)], sourceCount: effective.length,
+        messages, diaries, hostedAuditSources, warnings: [...new Set(warnings)], sourceCount: effective.length,
         previousCheckpoint: previous ? previous.contextCompaction.checkpoint : null,
         previousAuditMissing,
     };
