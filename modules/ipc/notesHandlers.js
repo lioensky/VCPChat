@@ -1,6 +1,7 @@
 // modules/ipc/notesHandlers.js
 
-const { ipcMain, BrowserWindow, shell, dialog, clipboard } = require('electron');
+const electron = require('electron');
+const { ipcMain, BrowserWindow, shell, dialog, clipboard } = electron;
 const path = require('path');
 const { createHash } = require('node:crypto');
 const fs = require('fs-extra');
@@ -8,6 +9,7 @@ const windowService = require('../services/windowService');
 const WINDOW_APP_IDS = require('../services/windowAppIds');
 const { PRELOAD_ROLES, resolveProjectPreload } = require('../services/preloadPaths');
 const NetworkNotesCacheStore = require('../services/networkNotesCacheStore');
+const windowBounds = require('../musicWindowBounds');
 
 let notesWindow = null;
 let noteMiniWindow = null;
@@ -15,6 +17,8 @@ let openChildWindows = []; // To keep track of open windows for broadcasting
 let APP_DATA_ROOT_IN_PROJECT;
 let NOTES_DIR;
 let SETTINGS_FILE;
+let NOTES_WINDOW_BOUNDS_FILE;
+let notesBoundsSaveTimer = null;
 let NETWORK_NOTES_CACHE_FILE;
 let NETWORK_NOTES_CACHE_DB_FILE;
 let networkNotesCacheStore = null;
@@ -517,6 +521,17 @@ function createOrFocusNoteMiniWindow() {
     return noteMiniWindow;
 }
 
+function restoreNotesWindowBounds(limits) {
+    if (!NOTES_WINDOW_BOUNDS_FILE) return null;
+    const saved = windowBounds.readSavedBounds(NOTES_WINDOW_BOUNDS_FILE);
+    if (!saved) return null;
+    let workAreas = [];
+    try {
+        workAreas = (electron.screen?.getAllDisplays?.() || []).map((d) => d.workArea);
+    } catch (_) { /* 屏幕信息获取失败时回退默认位置与尺寸 */ }
+    return windowBounds.restoreBounds(saved, workAreas, limits);
+}
+
 // --- Singleton Notes Window Creation Function ---
 function createOrFocusNotesWindow() {
     if (notesWindow && !notesWindow.isDestroyed()) {
@@ -531,9 +546,11 @@ function createOrFocusNotesWindow() {
 
     console.log('[Main Process] Creating new notes window instance.');
     startLocalNotesWatcher();
+    const restored = restoreNotesWindowBounds({ minWidth: 800, minHeight: 600 });
     notesWindow = new BrowserWindow({
-        width: 1120,
-        height: 760,
+        width: restored?.width || 1120,
+        height: restored?.height || 760,
+        ...(restored ? { x: restored.x, y: restored.y } : {}),
         minWidth: 800,
         minHeight: 600,
         title: '我的笔记',
@@ -558,11 +575,33 @@ function createOrFocusNotesWindow() {
     openChildWindows.push(notesWindow); // Add to the broadcast list
     notesWindow.setMenu(null);
 
+    const schedulePersistNotesBounds = () => {
+        if (!NOTES_WINDOW_BOUNDS_FILE || !notesWindow || notesWindow.isDestroyed()) return;
+        if (notesBoundsSaveTimer) clearTimeout(notesBoundsSaveTimer);
+        notesBoundsSaveTimer = setTimeout(() => {
+            notesBoundsSaveTimer = null;
+            if (NOTES_WINDOW_BOUNDS_FILE && notesWindow && !notesWindow.isDestroyed()) {
+                windowBounds.writeSavedBounds(NOTES_WINDOW_BOUNDS_FILE, notesWindow, 'Notes');
+            }
+        }, 300);
+    };
+
+    notesWindow.on('resize', schedulePersistNotesBounds);
+    notesWindow.on('move', schedulePersistNotesBounds);
+
     notesWindow.once('ready-to-show', () => {
+        if (restored?.maximized) notesWindow.maximize();
         notesWindow.show();
     });
 
     notesWindow.on('close', (event) => {
+        if (notesBoundsSaveTimer) {
+            clearTimeout(notesBoundsSaveTimer);
+            notesBoundsSaveTimer = null;
+        }
+        if (NOTES_WINDOW_BOUNDS_FILE) {
+            windowBounds.writeSavedBounds(NOTES_WINDOW_BOUNDS_FILE, notesWindow, 'Notes');
+        }
         if (process.platform === 'darwin' && !require('electron').app.isQuitting) {
             event.preventDefault();
             notesWindow.hide();
@@ -571,6 +610,10 @@ function createOrFocusNotesWindow() {
 
     notesWindow.on('closed', () => {
         console.log('[Main Process] Notes window has been closed.');
+        if (notesBoundsSaveTimer) {
+            clearTimeout(notesBoundsSaveTimer);
+            notesBoundsSaveTimer = null;
+        }
         stopLocalNotesWatcher();
         openChildWindows = openChildWindows.filter(win => win !== notesWindow); // Remove from broadcast list
         notesWindow = null; // Clear the reference
@@ -584,6 +627,7 @@ function initialize(options) {
     APP_DATA_ROOT_IN_PROJECT = options.APP_DATA_ROOT_IN_PROJECT;
     NOTES_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'Notemodules');
     SETTINGS_FILE = options.SETTINGS_FILE;
+    NOTES_WINDOW_BOUNDS_FILE = path.join(APP_DATA_ROOT_IN_PROJECT, 'notes-window-bounds.json');
     NETWORK_NOTES_CACHE_FILE = path.join(APP_DATA_ROOT_IN_PROJECT, 'network-notes-cache.json');
     NETWORK_NOTES_CACHE_DB_FILE = path.join(APP_DATA_ROOT_IN_PROJECT, 'network-notes-cache.sqlite');
     // SQLite cache is initialized lazily only after a non-empty network notes path is configured.
