@@ -298,6 +298,7 @@ class SettingsManager extends EventEmitter {
             gpuPreference: 'auto',
             topicSummaryModel: 'gemini-2.5-flash-preview-05-20',
             mermaidRepairModel: '',
+            enableInputOptimization: true,
             inputOptimizationModel: '',
             musicLyricsTranslateModel: '',
             desktopWidgetModel: '',

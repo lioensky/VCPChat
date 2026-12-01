@@ -258,7 +258,7 @@ function fillFormRandomly(form, rng) {
     const inputs = form.querySelectorAll('input, textarea, select');
     for (const control of inputs) {
         // The new fields are covered separately; preserve the historical seed sequence.
-        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'gpuPreference'].includes(control.id)) continue;
+        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'enableInputOptimization', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'gpuPreference'].includes(control.id)) continue;
         const type = control.type;
         if (type === 'file' || type === 'button' || type === 'submit' || control.disabled) continue;
         if (type === 'checkbox') {
@@ -324,7 +324,7 @@ function historicalPayload(payload) {
     delete profile.toolBubbleMotion;
     const historical = {...payload, appearanceProfile: profile};
     delete historical.gpuPreference;
-    for (const key of ['mermaidRepairModel', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
+    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
     return historical;
@@ -553,4 +553,12 @@ test('外语歌词翻译模型与 V桌面挂件默认模型默认留空并按 tr
     const payload = collectSettings(schemaSurfaceSections(), { form, ...makeScope(baseCurrentSettings()) });
     assert.equal(payload.musicLyricsTranslateModel, 'gemini-3.1-pro');
     assert.equal(payload.desktopWidgetModel, 'gemini-2.5-flash');
+});
+
+test('输入优化开关关闭时仍独立保存已选模型', () => {
+    form.querySelector('#enableInputOptimization').checked = false;
+    form.querySelector('#inputOptimizationModel').value = '  polish-model  ';
+    const payload = collectSettings(schemaSurfaceSections(), { form, ...makeScope(baseCurrentSettings()) });
+    assert.equal(payload.enableInputOptimization, false);
+    assert.equal(payload.inputOptimizationModel, 'polish-model');
 });

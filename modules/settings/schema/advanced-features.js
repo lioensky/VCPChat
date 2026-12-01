@@ -159,6 +159,11 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
     custom('mermaidRepairModelContainer', buildMermaidRepairModelRow, ['mermaidRepairModel'], {
         saveMap: { mermaidRepairModel: { trim: true } },
     }),
+    switchField('enableInputOptimization', {
+        label: '开启输入优化',
+        hint: '关闭后隐藏输入栏的魔法棒，保留已选模型。',
+        checked: true,
+    }),
     custom('inputOptimizationModelContainer', doc => buildModelPickerRow(doc, {
         rowId: 'inputOptimizationModelContainer',
         inputId: 'inputOptimizationModel',

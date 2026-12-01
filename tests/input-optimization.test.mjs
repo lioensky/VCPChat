@@ -26,7 +26,11 @@ test('setting renders below chart repair; mounted composer orders mic, wand, sen
     t.after(() => { delete globalThis.document; delete globalThis.window; dom.window.close(); });
     const fields = doc.createElement('div');
     fields.append(...renderSchemaSection(advancedFeaturesSection, doc));
-    assert.equal(fields.querySelector('#mermaidRepairModelContainer').nextElementSibling.id, 'inputOptimizationModelContainer');
+    const switchInput = fields.querySelector('#enableInputOptimization');
+    assert.equal(switchInput.checked, true);
+    const switchRow = fields.querySelector('#mermaidRepairModelContainer').nextElementSibling;
+    assert.ok(switchRow.contains(switchInput));
+    assert.equal(switchRow.nextElementSibling.id, 'inputOptimizationModelContainer');
     assert.equal(fields.querySelector('#inputOptimizationModel').value, '');
     const wand = doc.querySelector('#optimizeInputBtn');
     const view = new voiceView.VoiceComposerView();
@@ -109,6 +113,8 @@ test('request prompt explicitly repairs residual pinyin and speech transcription
 test('empty draft or unconfigured model makes no request; unsafe and partial replies cannot replace drafts', async () => {
     const fetchImpl = () => assert.fail('unexpected fetch');
     assert.equal(await requestInputOptimization({ draft, settings: {}, fetchImpl }), draft);
+    assert.equal(await requestInputOptimization({ draft, settings: { ...settings, enableInputOptimization: false }, fetchImpl }), draft);
+    assert.equal(await requestInputOptimization({ draft, settings: { ...settings, inputOptimizationModel: '  ' }, fetchImpl }), draft);
     assert.equal(await requestInputOptimization({ draft: ' ', settings, fetchImpl }), ' ');
     for (const [message, finish] of [
         [{ ...result, tool_calls: [{}] }], [{ ...result, function_call: {} }],
@@ -139,6 +145,30 @@ test('IME composition blocks requests without hiding the wand or marking it busy
     await tick();
     assert.equal(h.input.value, '正在组字。');
 });
+test('settings hide the wand for an off switch or blank model and discard an in-flight result', async t => {
+    const h = mount(t);
+    h.setSettings({ ...settings, enableInputOptimization: true, inputOptimizationModel: '  ' });
+    assert.equal(h.button.hidden, true);
+    assert.equal(h.button.disabled, true);
+    h.setSettings({ ...settings, enableInputOptimization: false });
+    assert.equal(h.button.hidden, true);
+    h.button.click();
+    assert.equal(h.pending.length, 0);
+    h.setSettings({ ...settings, enableInputOptimization: true });
+    assert.equal(h.button.hidden, false);
+    h.button.click();
+    const [request] = h.pending;
+    h.setSettings({ ...settings, enableInputOptimization: false });
+    assert.equal(h.button.hidden, true);
+    assert.equal(request.args.signal.aborted, true);
+    h.setSettings({ ...settings, enableInputOptimization: true });
+    request.resolve(polished);
+    await tick();
+    assert.equal(h.button.hidden, false);
+    assert.equal(h.button.disabled, false);
+    assert.equal(h.input.value, draft);
+    assert.deepEqual(h.notices, []);
+});
 function mount(t, timeoutMs) {
     const { window } = new JSDOM(`<textarea>${draft}</textarea><button type="button"></button>`);
     const button = window.document.querySelector('button');
@@ -156,7 +186,10 @@ function mount(t, timeoutMs) {
     });
     t.after(() => { surface.dispose(); window.close(); });
     return { window, input, button, authority, surface, pending, notices,
-        setSettings: value => { currentSettings = value; surface.sync(); },
+        setSettings: value => {
+            currentSettings = value;
+            window.dispatchEvent(new window.Event('global-settings-updated'));
+        },
         setAttachments: value => { attachments = Object.freeze(value); },
         edit: value => { input.value = value; input.dispatchEvent(new window.Event('input', { bubbles: true })); },
     };

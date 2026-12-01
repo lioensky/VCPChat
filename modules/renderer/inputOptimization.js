@@ -8,7 +8,8 @@ const SYSTEM_PROMPT = `[[VCPToolUse=Forbidden]]
 - 不改变、增加或删减原意；保留问题、事实、细节、限定条件和不确定性。不从附件补事实，也不把附件摘录写进草稿。如果某一处有多个合理解读，只保留那一处，其他明确错误照常修。检查确实没有要修或要整理的地方，才整段原样返回。
 仅返回一个严格 JSON 对象 {"text":"改写后的完整草稿"}，不要加代码围栏、解释或其他字段。`;
 
-const configuredModel = settings => String(settings?.inputOptimizationModel || '').trim();
+const configuredModel = settings => settings?.enableInputOptimization !== false && typeof settings?.inputOptimizationModel === 'string'
+    ? settings.inputOptimizationModel.trim() : '';
 const TOOL_MARKUP = /<<<\[\s*(?:TOOL_REQUEST|END_TOOL_REQUEST)\s*\]>>>|\[\[\s*VCPToolUse\s*=/i;
 
 export async function requestInputOptimization({ draft, attachments = [], settings, electronAPI, signal = AbortSignal.timeout(30_000),
@@ -80,10 +81,11 @@ export function mountInputOptimization({ button, input, getSettings, getAttachme
     const sync = () => {
         if (disposed) return;
         button.hidden = !configuredModel(getSettings());
-        button.disabled = Boolean(active || composing || input.disabled || input.readOnly || !input.value.trim() || getScope() == null);
+        if (button.hidden) active?.abort();
+        button.disabled = Boolean(button.hidden || active || composing || input.disabled || input.readOnly || !input.value.trim() || getScope() == null);
         if (active) button.setAttribute('aria-busy', 'true');
         else button.removeAttribute('aria-busy');
-        const label = active ? '正在优化输入…' : '输入优化（仅改草稿，不发送）';
+        const label = active ? '正在优化输入…' : '输入优化';
         button.title = label;
         button.setAttribute('aria-label', label);
     };

@@ -814,6 +814,8 @@ body.light-theme .message-item.system.welcome-bubble {
     min-height: 32px;
 }
 
+.chat-optimize-button[hidden] { display: none !important; }
+
 .chat-optimize-button:not([hidden]) {
     display: inline-grid;
     place-items: center;

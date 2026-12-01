@@ -724,6 +724,7 @@ const TYPED_FIELD_DEFINITIONS = Object.freeze({
     // canonical text value can already use the single typed save owner.
     topicSummaryModel: { path: 'topicSummaryModel', kind: 'string' },
     mermaidRepairModel: { path: 'mermaidRepairModel', kind: 'string', trimValue: true },
+    enableInputOptimization: { path: 'enableInputOptimization', kind: 'boolean' },
     inputOptimizationModel: { path: 'inputOptimizationModel', kind: 'string', trimValue: true },
     musicLyricsTranslateModel: { path: 'musicLyricsTranslateModel', kind: 'string', trimValue: true },
     desktopWidgetModel: { path: 'desktopWidgetModel', kind: 'string', trimValue: true },
@@ -822,6 +823,7 @@ function mountTypedFieldOwner(root, form) {
         set('userNameTextColor', settings.userNameTextColor || '#ffffff');
         set('userNameTextColorText', fieldRestore('userNameTextColorText', settings) ?? '');
         set('continueWritingPrompt', settings.continueWritingPrompt);
+        check('enableInputOptimization', settings.enableInputOptimization !== false);
         check('enableContextCompaction', settings.enableContextCompaction === true);
         set('contextCompactionModel', settings.contextCompactionModel ?? '');
         set('contextCompactionFallbackModel', settings.contextCompactionFallbackModel ?? '');

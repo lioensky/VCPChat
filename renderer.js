@@ -732,7 +732,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         const committedPatch = event?.detail?.patch;
         if (!committedPatch || typeof committedPatch !== 'object' || Object.keys(committedPatch).length === 0) return;
         mainChatSettingsOwner.merge(committedPatch);
-        if ('inputOptimizationModel' in committedPatch) inputOptimization.sync();
+        if ('enableInputOptimization' in committedPatch || 'inputOptimizationModel' in committedPatch) inputOptimization.sync();
         if ('enableTurnNavigator' in committedPatch) {
             syncConversationTurnNavigator();
         }
