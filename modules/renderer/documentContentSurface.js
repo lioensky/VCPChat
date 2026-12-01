@@ -7,6 +7,10 @@ import { normalizePeleSource } from './peleRepair.js';
 import { protectDocumentAnimationIslands, mountDocumentAnimationIsland } from './documentAnimationIslands.js';
 
 // A complete-document host. No conversation, preload, or stream dependencies.
+// 放行本地文档与笔记常用的 file:// 图片/附件地址，同时继续拦截 javascript: 及危险 data: 链接
+// （注：DOMPurify 原生内置了对 img[src^="data:image/"] 的安全放行，此处不向 <a> 放开 data:/blob:）
+const SAFE_DOCUMENT_URI_REGEXP = /^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i;
+
 export function createDocumentContentSurface({ root, parser, sanitize, animationIslands = false }) {
     if (typeof sanitize !== 'function') throw new TypeError('Document content requires a sanitizer');
     const document = root.ownerDocument;
@@ -42,7 +46,7 @@ export function createDocumentContentSurface({ root, parser, sanitize, animation
             const html = assistantSegments?.length
                 ? renderHostedAssistantSegments(assistantSegments, compile, document)
                 : compile(text);
-            const fragment = sanitize(html, { RETURN_DOM_FRAGMENT: true, FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'link', 'base', 'form'], ADD_ATTR: ['data-mermaid-code'] });
+            const fragment = sanitize(html, { RETURN_DOM_FRAGMENT: true, FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'link', 'base', 'form'], ADD_ATTR: ['data-mermaid-code'], ALLOWED_URI_REGEXP: SAFE_DOCUMENT_URI_REGEXP });
             fragment.querySelectorAll('.vcp-tool-result-toggle-btn').forEach(node => node.remove());
             cached = { text, segments: assistantSegments, role, fragment, islands };
         }
@@ -57,7 +61,8 @@ export function createDocumentContentSurface({ root, parser, sanitize, animation
                 continue;
             }
             const preview = sanitize(source, { RETURN_DOM_FRAGMENT: true,
-                FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'link', 'base', 'form', 'button', 'input', 'textarea', 'select'] });
+                FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'link', 'base', 'form', 'button', 'input', 'textarea', 'select'],
+                ALLOWED_URI_REGEXP: SAFE_DOCUMENT_URI_REGEXP });
             preview.querySelectorAll('[style]').forEach(node => node.removeAttribute('style'));
             const snapshot = document.createElement('div');
             snapshot.className = 'vcp-animation-static-preview';
