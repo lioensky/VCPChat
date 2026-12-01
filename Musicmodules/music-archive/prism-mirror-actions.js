@@ -1,6 +1,5 @@
 // Musicmodules/music-archive/prism-mirror-actions.js
 // 「晶簇水镜」交互委托：点击 / 右键 / 检索输入 / 快捷键 / 地平线拖动跳转。
-// 只调用 app 上已有方法；唯一写入的是右键菜单那两项共用约定（contextMenuTrackIndex / ScopeHint）。bind() 返回解绑函数。
 (function (global) {
     'use strict';
 
@@ -110,7 +109,6 @@
             event.preventDefault();
             event.stopPropagation();
         };
-        // ───────── 潮汐钟：沿环拖动跳转（12 点为起点顺时针），滚轮前后 5 秒；跨过 12 点时贴住首尾不乱跳 ─────────
         let dialDrag = null;
         const fmtAim = (sec) => {
             const s = Math.max(0, Math.floor(sec));
@@ -193,7 +191,6 @@
             app.seekTo?.(Math.max(0, Math.min(dur - 0.25, cur + step)));
         };
 
-        // ───────── 星环：拖动旋转、甩出惯性、松手吸附，最靠前的冰晶即选中的歌单 ─────────
         const Crystal = global.MusicPrismCrystal || {};
         let ringDrag = null;
         let swallowClick = false;
@@ -466,6 +463,7 @@
                 state.limit = PAGE_STEP;
                 if (state.tab !== 'library') {
                     // 从水镜题字下的艺术家 / 专辑跳过来：清掉检索，直接落在这一组
+                    state.semanticSearch.reset();
                     state.query = '';
                     switchTab('library', event);
                 } else {
@@ -493,7 +491,16 @@
                 return;
             }
 
+            if (t.closest?.('[data-pm-semantic]')) {
+                state.semanticSearch.toggle();
+                state.limit = PAGE_STEP;
+                renderActiveWorkspace();
+                els.subTools.querySelector('[data-pm-search]')?.focus({ preventScroll: true });
+                return;
+            }
+
             if (t.closest?.('[data-pm-clear]')) {
+                state.semanticSearch.reset();
                 state.query = '';
                 state.limit = PAGE_STEP;
                 renderActiveWorkspace();
@@ -610,16 +617,13 @@
         };
 
         // 曲目菜单：共用全局右键菜单，签名是 (x, y)，曲目靠 contextMenuTrackIndex 指定。
-        // 鼠标右键贴着指针开；点「···」或键盘打开就贴在按钮/行下沿，并接上方向键导航、关掉后焦点回原处
         const openTrackMenu = (event, idx, anchorEl) => {
             if (typeof app.showContextMenu !== 'function') return;
             app.contextMenuTrackIndex = idx;
-            // 「移除」的范围：歌单页里正看着某张自建歌单就只从这张歌单移除，其余都按曲库处理。
             // 一定要明确给出，不然播放器会去猜经典档案页当前那一列，可能删到别的歌单里
             const pl = state.tab === 'playlists'
                 ? app.customPlaylists?.find((p) => String(p.id) === String(state.selectedPlaylist)) : null;
             app.contextMenuScopeHint = pl ? { type: 'playlist', id: pl.id, name: pl.name } : null;
-            // 键盘或「···」打开时补一次 contextmenu，让播放器认出菜单来自档案页（右键本身已经带了）
             if (event.type !== 'contextmenu') root.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
             const byPointer = event.type === 'contextmenu' && (event.clientX || event.clientY);
             const r = anchorEl?.getBoundingClientRect?.();
@@ -643,6 +647,8 @@
             const input = event.target.closest?.('[data-pm-search]');
             if (!input) return;
             state.query = input.value;
+            state.semanticSearch.update(state.query);
+            els.subTools.querySelector('[data-pm-semantic]')?.setAttribute('aria-busy', String(state.semanticSearch.busy));
             state.limit = PAGE_STEP;
             subviews.renderLibraryBody();
             const hasClear = Boolean(els.subTools.querySelector('[data-pm-clear]'));
@@ -673,8 +679,10 @@
             }
             if (event.key === 'Escape') {
                 if (inInput && state.query) {
+                    state.semanticSearch.reset();
                     state.query = '';
                     renderActiveWorkspace();
+                    els.subTools.querySelector('[data-pm-search]')?.focus({ preventScroll: true });
                     event.preventDefault();
                     event.stopPropagation();
                     return;
@@ -691,7 +699,15 @@
                 }
                 return;
             }
-            // 曲目行键盘导航：↑↓ / J K 在行间移动（分光跟着走），Enter / 空格播放；检索框里按 ↓ 直接跳进第一行
+            if (state.tab === 'library' && state.semanticSearch.enabled && event.key === 'Enter' && event.target.matches?.('[data-pm-search]')) {
+                event.preventDefault(); event.stopPropagation();
+                state.limit = PAGE_STEP;
+                void state.semanticSearch.submit(state.query, () => {
+                    els.subTools.querySelector('[data-pm-semantic]')?.setAttribute('aria-busy', String(state.semanticSearch.busy));
+                    subviews.renderLibraryBody();
+                });
+                return;
+            }
             if ((state.tab === 'library' || state.tab === 'playlists') && !event.ctrlKey && !event.metaKey && !event.altKey) {
                 const row = event.target.closest?.('.pm-track-row');
                 const down = event.key === 'ArrowDown' || (!inInput && (event.key === 'j' || event.key === 'J'));
@@ -701,7 +717,6 @@
                     row.click();
                     return;
                 }
-                // 无结果页：检索框里 ↓ 进入近似冰片，←→ 在冰片间走，↑ 回检索框；Enter 直接采纳第一枚近似
                 const nearBtns = els.subBody.querySelectorAll('.pm-near-chip, .pm-noresult-widen, .pm-echo-card');
                 if (nearBtns.length) {
                     const inSearch = event.target.matches?.('[data-pm-search]');
@@ -762,7 +777,6 @@
                     }
                 }
             }
-            // 词卷键盘逐句：↑↓ / J K 在句间移动，竖签跟着预演那一句；Enter / 空格跳到那一句
             if (state.tab === 'lyrics' && !inInput && !event.ctrlKey && !event.metaKey && !event.altKey) {
                 const down = event.key === 'ArrowDown' || event.key === 'j' || event.key === 'J';
                 const up = event.key === 'ArrowUp' || event.key === 'k' || event.key === 'K';
@@ -801,7 +815,6 @@
                 return;
             }
 
-            // 水镜键盘涉水：焦点不在任何控件上时，← → 前后 5 秒（Shift 15 秒），新落点在水线上落一滴水
             if (state.tab === 'mirror' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
                 const focused = document.activeElement;
                 const dur = currentDuration();

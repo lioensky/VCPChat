@@ -950,7 +950,7 @@
      * kind: all | artist | album | playlist | recent（recent 后面再接 sections：[{ label, key, items }]）。有检索词时 all 按得分排成一组。
      * columnOfGroup(g)：首字母分组对应的列 id（阵列按首字母拆列时用），没有就用 'all'。
      */
-    const listRows = ({ tracks, playlists = [], recent = [], sections = [], index, kind = 'all', query = '', columnOfGroup = null, spec = null, expandedPlaylists = null }) => {
+    const listRows = ({ tracks, playlists = [], recent = [], sections = [], index, kind = 'all', query = '', columnOfGroup = null, spec = null, expandedPlaylists = null, semanticHits = null }) => {
         const list = Array.isArray(tracks) ? tracks : [];
         const q = String(query || '').trim();
         const rows = [];
@@ -960,6 +960,12 @@
         const sp = spec || sortSpec(index, { tracks: list });
         const allCtx = (i) => (columnOfGroup ? columnOfGroup(sp.group(i)) : 'all');
         const byTitle = sp.cmp; // 组内顺序跟着排序方式
+
+        if (semanticHits !== null) {
+            if (semanticHits.length) head('语义检索结果', 'search', semanticHits.length);
+            for (const i of semanticHits) push(i, allCtx(i));
+            return { rows, count };
+        }
 
         if (kind === 'recent') {
             const pool = recent.filter((i) => i >= 0 && i < list.length);

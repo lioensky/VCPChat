@@ -2765,3 +2765,39 @@ test('歌词栏左边缘可以拖宽：有上下限、记住宽度、双击恢�
     assert.equal(f.w.localStorage.getItem('musicArchiveLyricsWidth'), null);
     f.close();
 });
+
+
+test('archive globe submits semantic search and renders into the archive list', async () => {
+    const f = fixture({ setup(w, app) {
+        w.eval(read('Musicmodules/music-utils.js'));
+        w.setupUtils(app);
+    } });
+    const el = f.w.document.querySelector('.archive-list');
+    const input = el.querySelector('[data-l="input"]');
+    const globe = el.querySelector('[data-l="semantic"]');
+    assert.equal(globe.nextElementSibling, input);
+    assert.equal(globe.hidden, false);
+    let requests = 0;
+    f.app.requestSemanticSearch = async () => {
+        requests++;
+        return '--- (来源: MusicDiary)\n[路径: MusicDiary/Song 7.txt]\nSong 7';
+    };
+    input.focus();
+    assert.equal(el.classList.contains('al-sq'), true);
+    globe.click();
+    assert.equal(globe.getAttribute('aria-pressed'), 'true');
+    input.value = '雨夜的钢琴';
+    input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+    const enter = (isComposing) => input.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing }));
+    enter(true);
+    assert.equal(requests, 0);
+    enter(false);
+    await new Promise(resolve => f.w.requestAnimationFrame(resolve));
+    assert.equal(requests, 1);
+    assert.equal(globe.getAttribute('aria-busy'), 'false');
+    assert.match(el.textContent, /语义检索结果/);
+    assert.match(el.textContent, /Song 7/);
+    globe.click();
+    assert.equal(globe.getAttribute('aria-pressed'), 'false');
+    assert.doesNotMatch(el.textContent, /语义检索结果/);
+});

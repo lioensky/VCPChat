@@ -711,9 +711,10 @@ body.music-skin-prism:not(.light-theme) .pm-now-spec { color: var(--pr-gold); }
     content: ""; position: absolute; left: 0; right: 0; bottom: -2px; height: 2px; background: var(--pr-ruby);
 }
 
-.pm-sub-search { position: relative; flex: 1 1 180px; max-width: 260px; margin-left: auto; }
+.pm-sub-search { position: relative; display: flex; align-items: center; gap: 5px; flex: 1 1 180px; min-width: 0; max-width: 260px; margin-left: auto; }
+.pm-sub-search .pm-search-glyph { width: 14px; height: 14px; color: var(--pr-muted); pointer-events: none; }
 .pm-sub-search input {
-    width: 100%; padding: 4px 20px 5px 0; border: 0; border-bottom: 1px solid var(--pr-line);
+    flex: 1; min-width: 0; width: 100%; padding: 4px 20px 5px 0; border: 0; border-bottom: 1px solid var(--pr-line);
     background: transparent; color: var(--pr-ink); font: inherit; font-size: 13px; outline: none;
     transition: border-color 180ms ease;
 }

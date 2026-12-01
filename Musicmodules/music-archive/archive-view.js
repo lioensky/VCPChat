@@ -1004,6 +1004,7 @@
             if (!list) return;
             refs.hud.classList.toggle('list-open', open);
             list.el.hidden = !open;
+            if (!open) list.cancelSemanticSearch();
             refs.listBtn?.setAttribute('aria-pressed', String(open));
             if (persist) { listPref = open ? '1' : '0'; try { localStorage.setItem(LIST_KEY, listPref); } catch (e) { /* 只是记住 */ } }
             if (open) { list.render(); syncList(); }
@@ -1205,6 +1206,7 @@
             const initialTheme = on && (!state.scene || sceneQuality !== quality()) ? readTheme() : null;
             root.hidden = !on;
             app.isArchiveActive = on;
+            if (!on) list?.cancelSemanticSearch();
             // 标题栏的视图菜单：经典列表里显示「经典列表」，首页里显示当前布局
             const sel = refs.layouts?.querySelector('.archive-layout-select');
             if (sel) { const want = on ? state.layout : 'classic'; if (sel.value !== want) sel.value = want; }

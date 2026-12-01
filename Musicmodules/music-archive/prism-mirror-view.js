@@ -115,6 +115,7 @@
             orbitHover: -1,
             hoverCrystal: 0,
             query: '',
+            semanticSearch: app.createSemanticSearchSession(),
             limit: PAGE_STEP,
             elapsed: 0,
             ringOuterDeg: 0,
@@ -884,6 +885,7 @@
             const py = event && Number.isFinite(event.clientY) ? (event.clientY - rect.top) : rect.height * 0.62;
             if (target !== state.tab) water.spawnWash(px, py);
 
+            if (target !== 'library' && state.semanticSearch.busy) state.semanticSearch.reset();
             state.tab = target;
             state.limit = PAGE_STEP;
             const isSub = target !== 'mirror';
@@ -906,6 +908,7 @@
             const show = shouldShow();
             if (show !== state.visible) {
                 state.visible = show;
+                if (!show && state.semanticSearch.busy) state.semanticSearch.reset();
                 root.hidden = !show;
                 document.body.classList.toggle('music-prism-home-on', show);
                 if (show) {
@@ -1103,6 +1106,7 @@
         const destroy = () => {
             if (state.destroyed) return;
             state.destroyed = true;
+            state.semanticSearch.reset();
             controlsObserver?.disconnect();
             document.body.classList.remove('music-prism-home-on');
             if (state.orbitRaf) {

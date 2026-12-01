@@ -17,6 +17,7 @@
 <script src="/vendor/three.min.js"></script>
 <script src="/Musicmodules/music-stage/music-stage-config.js"></script>
 <script src="/Musicmodules/music-app-hooks.js"></script>
+<script src="/Musicmodules/music-utils.js"></script>
 <script src="/Musicmodules/music-archive/archive-model.js"></script>
 <script src="/Musicmodules/music-archive/archive-caption.js"></script>
 <script src="/Musicmodules/music-archive/archive-scene.js"></script>
@@ -101,6 +102,7 @@
     else if (current === 0) scanFns.start.forEach((fn) => fn({ total }));
     else scanFns.progress.forEach((fn) => fn({ current, total }));
   };
+  setupUtils(app);
   window.MusicArchive.init(app);
   window.__ready = true;
 })();

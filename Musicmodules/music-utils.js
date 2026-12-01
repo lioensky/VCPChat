@@ -207,61 +207,92 @@ function setupUtils(app) {
         } : null;
     };
 
+    app.requestSemanticSearch = async (query, { signal } = {}) => {
+        const settings = await api.loadSettings();
+        if (!settings?.vcpServerUrl) throw new Error('还没有设置 VCP 服务器地址');
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const abort = () => controller?.abort();
+        if (signal?.aborted) abort();
+        signal?.addEventListener('abort', abort, { once: true });
+        const timer = controller ? setTimeout(abort, 20000) : null;
+        try {
+            if (controller?.signal.aborted) throw controller.signal.reason;
+            const res = await globalThis.vcpServerRoutes.postHumanTool(settings, 'LightMemo', {
+                maid: 'MusicPlay', query: `[音乐检索]${query}`, k: 10, tag_boost: 0.95
+            }, controller ? { signal: controller.signal } : {});
+            if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+            const output = app.extractLightMemoOutput(await res.json());
+            if (!output) throw new Error('语义搜索没有返回结果，检查 VCP 服务器和 LightMemo 插件');
+            return output;
+        } finally {
+            if (timer) clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
+        }
+    };
+
+    const semanticError = (err) => {
+        const raw = err?.name === 'AbortError' ? 'VCP 服务器响应超时' : (err?.message || String(err));
+        return SEM_ERR_SELF_RE.test(raw) || raw.startsWith('语义搜索没有返回结果') ? raw
+            : SEM_ERR_NET_RE.test(raw) ? '连不上 VCP 服务器'
+            : SEM_ERR_AUTH_RE.test(raw) ? 'VCP 服务器拒绝了请求，检查 VcpToolKey'
+            : (globalThis.MusicErrorText ? globalThis.MusicErrorText(raw, '原因不明') : raw);
+    };
+
     app.performSemanticSearch = async (query) => {
         if (app.isSemanticSearching) return;
         app.isSemanticSearching = true;
         app.semanticSearchBtn?.classList.add('loading');
-        // 结果回来时语义搜索已经关掉、或者框里已经换了别的字：这份结果不用了，不能盖掉现在的列表。
         const stillWanted = () => app.isSemanticSearchActive && String(app.searchInput?.value || '').trim() === query;
-        const tell = (message) => { try { (globalThis.MusicToast?.show || (() => {}))({ message, kind: 'error' }); } catch (e) { /* 没有提示层 */ } };
-
         try {
-            const settings = await api.loadSettings();
-            // 没配 VCP 服务器地址时以前在这里抛 TypeError，按钮转一下就没了下文。
-            if (!settings?.vcpServerUrl) throw new Error('还没有设置 VCP 服务器地址');
-            const controller = typeof AbortController === 'function' ? new AbortController() : null;
-            const fetchTimer = controller ? setTimeout(() => controller.abort(), 20000) : null;
-            let res;
-            try {
-                res = await globalThis.vcpServerRoutes.postHumanTool(settings, 'LightMemo', {
-                    maid: 'MusicPlay',
-                    query: `[音乐检索]${query}`,
-                    k: 10,
-                    tag_boost: 0.95
-                }, controller ? { signal: controller.signal } : {});
-            } finally {
-                if (fetchTimer) clearTimeout(fetchTimer);
-            }
-
-            if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
-            
-            const data = await res.json();
-            console.log('[Music] Semantic search result:', data);
-            
-            // 兼容 LightMemo 旧格式与新版内部 JSON / MCP content 数组格式
-            const output = app.extractLightMemoOutput(data);
-
-            if (!stillWanted()) return;
-            if (output) {
-                app.processSemanticSearchResults(output);
-            } else {
-                console.error('[Music] Semantic search failed or returned empty:', data);
-                tell('语义搜索没有返回结果，检查 VCP 服务器和 LightMemo 插件');
-            }
+            const output = await app.requestSemanticSearch(query);
+            if (stillWanted()) app.processSemanticSearchResults(output);
         } catch (err) {
             console.error('[Music] Semantic search error:', err);
-            if (stillWanted()) {
-                const raw = err?.name === 'AbortError' ? 'VCP 服务器响应超时' : (err?.message || String(err));
-                const reason = SEM_ERR_SELF_RE.test(raw) ? raw
-                    : SEM_ERR_NET_RE.test(raw) ? '连不上 VCP 服务器'
-                    : SEM_ERR_AUTH_RE.test(raw) ? 'VCP 服务器拒绝了请求，检查 API Key'
-                    : (globalThis.MusicErrorText ? globalThis.MusicErrorText(raw, '原因不明') : raw);
-                tell(`语义搜索没有完成：${reason}`);
-            }
+            if (stillWanted()) globalThis.MusicToast?.show({ message: `语义搜索没有完成：${semanticError(err)}`, kind: 'error' });
         } finally {
             app.isSemanticSearching = false;
             app.semanticSearchBtn?.classList.remove('loading');
         }
+    };
+
+    app.createSemanticSearchSession = () => {
+        let enabled = false, query = '', pending = null, paths = null, error = '';
+        const reset = () => { pending?.abort(); pending = null; query = ''; paths = null; error = ''; };
+        return {
+            get enabled() { return enabled; },
+            toggle() { reset(); enabled = !enabled; },
+            reset,
+            update(text) { if (text.trim() !== query) reset(); },
+            indices(tracks) {
+                if (!paths?.length) return [];
+                const byPath = new Map(tracks.map((track, i) => [track.path, i]));
+                return paths.map(path => byPath.get(path)).filter(i => i !== undefined);
+            },
+            get busy() { return pending !== null; },
+            get status() {
+                if (pending) return '正在语义检索…';
+                if (error) return error;
+                if (paths) return '曲库中没有匹配的曲目';
+                return '描述想听的歌，按 Enter 检索';
+            },
+            async submit(text, paint) {
+                const next = text.trim();
+                if (!enabled || !next || (pending && query === next)) return;
+                reset();
+                query = next;
+                const ticket = new AbortController();
+                pending = ticket;
+                paint();
+                try {
+                    const output = await app.requestSemanticSearch(query, { signal: ticket.signal });
+                    if (pending === ticket) paths = app.matchSemanticSearchResults(output).map(track => track.path);
+                } catch (err) {
+                    if (pending === ticket) error = `语义搜索没有完成：${semanticError(err)}`;
+                } finally {
+                    if (pending === ticket) { pending = null; paint(); }
+                }
+            }
+        };
     };
 
     app.extractLightMemoOutput = (payload) => {
@@ -318,7 +349,7 @@ function setupUtils(app) {
         return String(content);
     };
 
-    app.processSemanticSearchResults = (output) => {
+    app.matchSemanticSearchResults = (output) => {
         // 解析 LightMemo 输出
         // 格式示例:
         // --- (来源: MusicDiary, 相关性: 70.7%(混合))
@@ -437,6 +468,11 @@ function setupUtils(app) {
         }
 
         console.log('[Music] Matched tracks count:', matchedTracks.length);
+        return matchedTracks;
+    };
+
+    app.processSemanticSearchResults = (output) => {
+        const matchedTracks = app.matchSemanticSearchResults(output);
 
         // 强制切换到 "全部" 视图并渲染结果
         app.currentSidebarView = 'all';

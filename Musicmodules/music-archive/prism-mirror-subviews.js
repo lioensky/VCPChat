@@ -1,8 +1,4 @@
 // Musicmodules/music-archive/prism-mirror-subviews.js
-// 「晶簇水镜」（Prism Mirror）无框版画级同空间子工作区渲染器（对标「阵列」极简克制美学）：
-// - 02 LIBRARY 曲库目录：无框下划线检索 + 「全部 / 珍藏 / 无损 / 专辑 / 歌手」裸排版筛选 + 阵列同款清爽双行曲目行
-// - 03 PLAYLISTS 星环歌单：右侧纯粹无框档案页（ARCHIVE // MEMORY XX）配左侧 3D 倾斜星环选单，告别堆砌方框
-// - 04 LYRICS 镜中词卷：静谧留白同步歌词阅读器，克制时间刻度 + 绯红焦点句
 (function (global) {
     'use strict';
 
@@ -68,6 +64,9 @@
         // ───────── 02 LIBRARY 曲库目录 ─────────
         const getLibraryEntries = () => {
             const tracks = Array.isArray(app.playlist) ? app.playlist : [];
+            if (state.semanticSearch.enabled && state.query.trim()) {
+                return { tracks, indices: state.semanticSearch.indices(tracks) };
+            }
             let indices = [];
             if (state.filter === 'likes') {
                 for (let i = 0; i < tracks.length; i += 1) if (isTrackLiked(tracks[i])) indices.push(i);
@@ -126,7 +125,7 @@
             return { tracks, indices };
         };
 
-        // 无结果时的「近似映像」：别的筛选里有就提示放宽；否则按字符二元组相似度给出最多 3 个近似曲名/歌手
+        // 无结果：按字符二元组找近似曲目
         const bigrams = (str) => {
             const s = String(str || '').toLowerCase().replace(/\s+/g, '');
             const out = new Set();
@@ -281,7 +280,7 @@
             return HUES[h % HUES.length];
         };
 
-        const renderTrackRowsHtml = (tracks, indices, limit) => {
+        const renderTrackRowsHtml = (tracks, indices, limit, { semantic = false } = {}) => {
             if (!indices.length) {
                 if (state.query) {
                     return `<div class="pm-empty-note pm-noresult"><span class="pm-noresult-mark" aria-hidden="true">無</span>`
@@ -302,7 +301,7 @@
                 return state.tab === 'library' ? libraryVoidHtml('') : '<div class="pm-empty-note">当前列表中还没有歌曲</div>';
             }
             const shown = Math.min(indices.length, limit);
-            const hitWords = state.tab === 'library' ? state.query.trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
+            const hitWords = !semantic && state.tab === 'library' ? state.query.trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
             const curIdx = Number(app.currentTrackIndex);
             let maxDur = 0;
             for (let i = 0; i < indices.length; i += 1) maxDur = Math.max(maxDur, Number(tracks[indices[i]]?.duration) || 0);
@@ -398,7 +397,9 @@
   ${extraTab}
 </div>
 <div class="pm-sub-search">
-  <input type="text" data-pm-search placeholder="检索曲名、歌手、专辑或拼音…" value="${escapeHtml(state.query)}" autocomplete="off" spellcheck="false" aria-label="检索曲目">
+  <span class="archive-glyph-search pm-search-glyph" aria-hidden="true"></span>
+  <button type="button" class="music-semantic-toggle" data-pm-semantic aria-label="语义检索" title="语义检索（LightMemo）" aria-pressed="${state.semanticSearch.enabled}" aria-busy="${state.semanticSearch.busy}"></button>
+  <input type="text" data-pm-search placeholder="${state.semanticSearch.enabled ? '描述想听的歌，按 Enter 检索' : '检索曲名、歌手、专辑或拼音…'}" value="${escapeHtml(state.query)}" autocomplete="off" spellcheck="false" aria-label="检索曲目">
   ${state.query ? '<button type="button" class="pm-sub-search-clear" data-pm-clear aria-label="清空检索">×</button>' : ''}
 </div>
 <div class="pm-sub-actions">
@@ -526,15 +527,20 @@
 
         const renderLibraryBody = () => {
             renderStrata();
-            if (state.filter === 'albums' || state.filter === 'artists') {
+            const semantic = state.semanticSearch.enabled && Boolean(state.query.trim());
+            if (!semantic && (state.filter === 'albums' || state.filter === 'artists')) {
                 renderGroupDirectory(state.filter === 'albums' ? 'album' : 'artist');
                 return;
             }
             const { tracks, indices } = getLibraryEntries();
             const durText = formatMinutesTotal(tracks, indices);
             els.subCount.textContent = durText ? `${indices.length} 首 · ${durText}` : `${indices.length} 首`;
-            const hero = state.filter === 'group' && state.groupValue && indices.length ? groupHeroHtml(tracks, indices, durText) : '';
-            els.subBody.innerHTML = hero + renderTrackRowsHtml(tracks, indices, state.limit);
+            if (semantic && !indices.length) {
+                els.subBody.innerHTML = `<div class="pm-empty-note" role="status">${escapeHtml(state.semanticSearch.status)}</div>`;
+                return;
+            }
+            const hero = !semantic && state.filter === 'group' && state.groupValue && indices.length ? groupHeroHtml(tracks, indices, durText) : '';
+            els.subBody.innerHTML = hero + renderTrackRowsHtml(tracks, indices, state.limit, { semantic });
         };
 
         // 分组档案头：从专辑 / 歌手碎晶或水镜题字潜进来，先看到这一组的封面、来历和「播放这一组」

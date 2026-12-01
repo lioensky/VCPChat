@@ -51,7 +51,7 @@
             + `<circle cx="50" cy="50" r="${R}" fill="none" stroke="currentColor" stroke-width="${w}"/><circle cx="50" cy="50" r="${(w * 1.5).toFixed(2)}" fill="currentColor"/></svg>`;
     };
     const TEMPLATE = `<div class="archive-list-brand"><h1 class="archive-list-brand-title" data-l="brandTitle"><span></span></h1><div class="archive-list-brand-sub">${brandMark()}<span>MUSIC DATABASE</span></div></div>`
-        + `<div class="archive-list-toolbar"><label class="archive-list-search"><span class="archive-glyph-search" aria-hidden="true"></span><input type="search" data-l="input" placeholder="标题、歌手、专辑、拼音首字母" autocomplete="off" spellcheck="false" aria-label="检索曲目" aria-keyshortcuts="/"><button type="button" class="archive-list-clear" data-l="clear" aria-label="清除检索" title="清除检索（Esc）"><svg class="archive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><div class="archive-list-recentq mf-glass" data-l="recentQ" role="listbox" aria-label="最近检索" hidden></div></label><div class="archive-list-import" data-l="importTools"><button type="button" class="archive-list-import-toggle" data-l="importToggle" aria-label="导入音乐" title="导入音乐" aria-expanded="false" aria-controls="archive-list-import-options"><span aria-hidden="true">+</span></button><div class="archive-list-import-options mf-glass" data-l="importOptions" id="archive-list-import-options" role="group" aria-label="导入方式" hidden><button type="button" data-act="add-local">添加本地文件夹</button><button type="button" data-act="add-cloud">从 WebDAV 导入</button></div></div></div>`
+        + `<div class="archive-list-toolbar"><div class="archive-list-search" data-l="search"><span class="archive-glyph-search" data-l="searchGlyph" aria-hidden="true"></span><button type="button" class="music-semantic-toggle" data-l="semantic" aria-label="语义检索" title="语义检索（LightMemo）" aria-pressed="false"></button><input type="search" data-l="input" placeholder="标题、歌手、专辑、拼音首字母" autocomplete="off" spellcheck="false" aria-label="检索曲目" aria-keyshortcuts="/"><button type="button" class="archive-list-clear" data-l="clear" aria-label="清除检索" title="清除检索（Esc）"><svg class="archive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><div class="archive-list-recentq mf-glass" data-l="recentQ" role="listbox" aria-label="最近检索" hidden></div></div><div class="archive-list-import" data-l="importTools"><button type="button" class="archive-list-import-toggle" data-l="importToggle" aria-label="导入音乐" title="导入音乐" aria-expanded="false" aria-controls="archive-list-import-options"><span aria-hidden="true">+</span></button><div class="archive-list-import-options mf-glass" data-l="importOptions" id="archive-list-import-options" role="group" aria-label="导入方式" hidden><button type="button" data-act="add-local">添加本地文件夹</button><button type="button" data-act="add-cloud">从 WebDAV 导入</button></div></div></div>`
         + `<div class="archive-list-kinds" role="tablist" data-l="kinds">${KINDS.map(([k, zh]) => `<button type="button" role="tab" data-kind="${k}" title="按${zh === '全部' ? '曲名' : zh}浏览">${zh}</button>`).join('')}<span class="archive-list-sort"><button type="button" data-l="sortBtn" aria-haspopup="menu" aria-expanded="false" title="排序方式（阵列跟着重排）"><span class="archive-glyph-sort" aria-hidden="true"></span><span data-l="sortName">标题</span></button><span class="archive-list-sort-menu mf-glass" role="menu" data-l="sortMenu" hidden>${SORTS.map(([k, zh]) => `<button type="button" role="menuitemradio" data-sort="${k}" aria-checked="false"><span>${zh}</span></button>`).join('')}</span></span></div>`
         + `<div class="archive-list-cols" data-l="cols"><button type="button" data-col="added" title="按添加时间排">编号</button><button type="button" data-col="title" data-l="colTitle" title="按标题排（再点一次按歌手）">曲目 / TITLE</button><button type="button" data-col="duration" title="按时长排">时长 / TIME</button></div>`
         + `<div class="archive-list-newpl" data-l="newPl" hidden><button type="button" data-pl="new">＋ 新建歌单</button></div>`
@@ -168,6 +168,8 @@
         host.appendChild(el);
         const r = {};
         el.querySelectorAll('[data-l]').forEach((n) => { r[n.dataset.l] = n; });
+        const semantic = app.createSemanticSearchSession?.();
+        r.semantic.hidden = !semantic;
 
         /*
          * 手动调宽度（低分辨率窗口里目录占比太大）：右边缘拖柄改宽，松手记住，双击恢复默认。
@@ -301,18 +303,18 @@
         const writeRecentQ = (list) => { try { localStorage.setItem(RECENT_Q_KEY, JSON.stringify(list.slice(0, RECENT_Q_MAX))); } catch (e) { /* 存不了就算了 */ } };
         const rememberQuery = () => {
             const q = String(state?.query || '').trim();
-            if (!q) return;
+            if (!q || semantic?.enabled) return;
             writeRecentQ([q, ...readRecentQ().filter((x) => x.toLowerCase() !== q.toLowerCase())]);
         };
         let lSq = false, lSqF = false;
-        const syncSq = () => {
-            const f = document.activeElement === r.input, o = f || Boolean(r.input.value || (r.recentQ && !r.recentQ.hidden));
+        const syncSq = (focused = document.activeElement) => {
+            const f = r.search.contains(focused), o = f || Boolean(r.input.value || (r.recentQ && !r.recentQ.hidden));
             if (o !== lSq) el.classList.toggle('al-sq', lSq = o);
             if (f !== lSqF) el.classList.toggle('al-sq-f', lSqF = f);
         };
         const paintRecentQ = () => {
             const box = r.recentQ;
-            const list = box && document.activeElement === r.input && !r.input.value.trim() ? readRecentQ() : null;
+            const list = !semantic?.enabled && box && document.activeElement === r.input && !r.input.value.trim() ? readRecentQ() : null;
             const show = Boolean(list && list.length);
             if (box && box.hidden !== !show) box.hidden = !show;
             syncSq();
@@ -440,7 +442,8 @@
             }
             const out = Index.listRows({
                 tracks: tracks(), playlists: app.customPlaylists, recent: opts.getRecent(), sections: state.kind === 'recent' ? statsSections() : [], index,
-                kind: state.kind, query: state.query, columnOfGroup: opts.columnOfGroup, spec: opts.getSpec?.() || null, expandedPlaylists
+                kind: state.kind, query: state.query, columnOfGroup: opts.columnOfGroup, spec: opts.getSpec?.() || null, expandedPlaylists,
+                semanticHits: semantic?.enabled && state.query.trim() ? semantic.indices(tracks()) : null
             });
             if (!skipRender && out.rows.length > 0) readViewportOnce();
             state.rows = out.rows;
@@ -478,12 +481,12 @@
             el.classList.toggle('no-rows', !out.count);
             if (!out.count) setFoot(0, 0);
             const q0 = state.query.trim();
-            const hss = !(q0 && out.count && app.createSmartPlaylist) || multi.size > 1;
+            const hss = semantic?.enabled || !(q0 && out.count && app.createSmartPlaylist) || multi.size > 1;
             if (r.saveSmart.hidden !== hss) r.saveSmart.hidden = hss;
             if (q0 !== state.lastReported || out.count !== state.lastCount) { state.lastReported = q0; state.lastCount = out.count; if (!quiet || !out.count) opts.onResults?.(q0, out.count, out.rows.find((row) => row.type === 'track') || null); }
             if (!out.count) {
                 const q = state.query.trim();
-                const [line, hint] = q ? ['没有找到「' + q + '」', 'Esc 清除检索']
+                const [line, hint] = q && semantic?.enabled ? [semantic.status, ''] : q ? ['没有找到「' + q + '」', 'Esc 清除检索']
                     : !tracks().length ? ['曲库里还没有歌曲', '']
                     : state.kind === 'playlist' ? [out.rows.length ? '歌单里还没有歌' : '还没有歌单', '在曲目上右键 → 加入歌单']
                     : state.kind === 'recent' ? ['还没有播放记录', '播放过的歌会排在这里']
@@ -836,7 +839,7 @@
             const headK = headIdx >= 0 ? heads[headIdx] : -1;
             const stuckRow = state.rows[headK];
             state.stuck = stuckRow && isLetter(stuckRow) ? headK : -1;
-            const qTrim = state.query.trim();
+            const qTrim = semantic?.enabled ? '' : state.query.trim();
             const qLow = qTrim.toLowerCase();
             const qWords = qTrim ? qLow.split(/\s+/).filter(Boolean) : null;
             let frag = null;
@@ -1202,6 +1205,8 @@
         let typeTimer = 0;
         const applyQuery = (resetScroll) => {
             state.query = r.input.value;
+            if (semantic?.enabled) semantic.update(state.query);
+            r.semantic.setAttribute('aria-busy', String(Boolean(semantic?.busy)));
             const hasQ = Boolean(state.query.trim()), vpH = viewportHeight(), curTop = resetScroll && lastRenderTop === 0 ? 0 : readScrollTop(), top = resetScroll ? 0 : curTop;
             if (resetScroll && curTop) r.viewport.scrollTop = 0;
             syncSq();
@@ -1212,7 +1217,8 @@
         r.input.addEventListener('input', () => {
             paintRecentQ();
             clearTimeout(typeTimer);
-            typeTimer = setTimeout(() => applyQuery(true), 30);
+            if (semantic?.enabled) applyQuery(true);
+            else typeTimer = setTimeout(() => applyQuery(true), 30);
         });
         // 右边 ✕ 清空检索词（显隐靠 CSS :placeholder-shown）
         r.clear?.addEventListener('mousedown', (e) => e.preventDefault());
@@ -1223,7 +1229,22 @@
             flushQuery(); r.input.focus(); paintRecentQ();
         });
         r.input.addEventListener('focus', paintRecentQ);
-        r.input.addEventListener('blur', () => { if (r.recentQ) r.recentQ.hidden = true; syncSq(); });
+        r.input.addEventListener('blur', (e) => { if (r.recentQ) r.recentQ.hidden = true; syncSq(e.relatedTarget); });
+        r.search.addEventListener('focusin', (e) => syncSq(e.target));
+        r.search.addEventListener('focusout', (e) => syncSq(e.relatedTarget));
+        r.search.addEventListener('click', (e) => {
+            if (e.target === r.search || e.target === r.searchGlyph) r.input.focus();
+        });
+        if (semantic) r.semantic.addEventListener('click', (e) => {
+            e.stopPropagation();
+            clearTimeout(typeTimer);
+            semantic.toggle();
+            r.semantic.setAttribute('aria-pressed', String(semantic.enabled));
+            r.input.placeholder = semantic.enabled ? '描述想听的歌，按 Enter 检索' : '标题、歌手、专辑、拼音首字母';
+            r.input.focus({ preventScroll: true });
+            paintRecentQ();
+            applyQuery(true);
+        });
         // 在列表里按下不让检索框失焦（否则点不到）
         r.saveSmart.addEventListener('click', () => {
             const q = state.query.trim();
@@ -1254,6 +1275,12 @@
                 return;
             }
             const inInput = e.target === r.input;
+            if (inInput && e.isComposing) { e.stopPropagation(); return; }
+            if (inInput && semantic?.enabled && e.key === 'Enter') {
+                e.preventDefault(); e.stopPropagation();
+                void semantic.submit(r.input.value, () => applyQuery(true));
+                return;
+            }
             if (inInput) flushQuery();
             const before = state.selectedRow;
             const range = e.shiftKey && !inInput;
@@ -2118,7 +2145,7 @@
         // 「转到歌手 / 转到专辑」：切分类并定位到目标组
         const goToGroup = (i, kind) => {
             if (!KINDS.some(([k]) => k === kind)) return false;
-            if (state.query) { clearTimeout(typeTimer); r.input.value = ''; state.query = ''; syncSq(); }
+            if (state.query) { clearTimeout(typeTimer); r.input.value = ''; state.query = ''; semantic?.reset(); r.semantic.setAttribute('aria-busy', 'false'); syncSq(); }
             if (kind !== state.kind) setKind(kind); else rebuild();
             const k = findRow(i, null);
             if (k < 0) return false;
@@ -2156,6 +2183,8 @@
         const disposeList = () => {
             if (listDisposed) return;
             listDisposed = true;
+            clearTimeout(typeTimer);
+            semantic?.reset();
             if (kindMarkRaf) { cancelAnimationFrame?.(kindMarkRaf); kindMarkRaf = 0; }
             if (statsTimer) { clearTimeout(statsTimer); statsTimer = null; }
             if (state.raf) { cancelAnimationFrame?.(state.raf); state.raf = 0; }
@@ -2177,6 +2206,9 @@
         return {
             el,
             captureViewport,
+            cancelSemanticSearch: () => {
+                if (semantic?.busy) { semantic.reset(); applyQuery(true); }
+            },
             rebuild,
             reveal,
             setPlaying,

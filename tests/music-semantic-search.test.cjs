@@ -7,17 +7,17 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const utils = fs.readFileSync(path.join(__dirname, '../Musicmodules/music-utils.js'), 'utf8');
-const musicJs = fs.readFileSync(path.join(__dirname, '../Musicmodules/music.js'), 'utf8');
+const musicJs = fs.readFileSync(path.join(__dirname, '../Musicmodules/music.js'), 'utf8').replace(/\r\n/g, '\n');
 const routes = fs.readFileSync(path.join(__dirname, '../modules/utils/vcpServerRoutes.js'), 'utf8');
 
 const OUTPUT = '--- (来源: MusicDiary, 相关性: 70%)\n[路径: file:///MusicDiary/Song A-Singer.txt]\nSong A';
 
-function setup({ settings = { vcpServerUrl: 'http://127.0.0.1:6005/v1/chat/completions', vcpApiKey: 'k' }, fetchImpl } = {}) {
+function setup({ settings = { vcpServerUrl: 'http://127.0.0.1:6005/v1/chat/completions', vcpToolKey: 'k' }, fetchImpl } = {}) {
     const toasts = [];
     const classList = () => ({ add() {}, remove() {}, toggle() {} });
     const context = vm.createContext({
         console: { log() {}, warn() {}, error() {} },
-        setTimeout, clearTimeout, URL,
+        setTimeout, clearTimeout, URL, AbortController,
         document: { getElementById: () => null, querySelector: () => null },
         MusicToast: { show: (o) => toasts.push(o) },
         fetch: fetchImpl || (async () => ({ ok: true, json: async () => ({ result: OUTPUT }) }))
@@ -103,4 +103,42 @@ test('Batch 70: stripAudioExtension handles .aif/.aiff and semantic playlist lin
     const output = '--- (来源: MusicDiary, 相关性: 80%)\n[路径: file:///MusicDiary/playlist.txt]\nMidnight Echo.opus\nDawn Breeze.aif\nRainy Window.wv\n';
     app.processSemanticSearchResults(output);
     assert.deepEqual(Array.from(rendered.at(-1), (t) => t.title), ['Midnight Echo', 'Dawn Breeze', 'Rainy Window']);
+});
+
+
+test('a new-view semantic session preserves recall order and does not render the classic list', async () => {
+    const { app, rendered } = setup();
+    app.requestSemanticSearch = async () => '--- (来源: MusicDiary)\n[路径: MusicDiary/Other.txt]\n' + OUTPUT;
+    const session = app.createSemanticSearchSession();
+    assert.equal(session.enabled, false);
+    session.toggle();
+    const busy = [];
+    await session.submit('rainy night', () => busy.push(session.busy));
+    assert.deepEqual(busy, [true, false]);
+    assert.deepEqual([...session.indices(app.playlist)], [1, 0]);
+    assert.deepEqual([...session.indices(app.playlist.slice(0, 1))], [0]);
+    assert.deepEqual(rendered, []);
+});
+
+test('editing and disabling a semantic search abort their own requests and ignore late results', async () => {
+    const { app } = setup();
+    const calls = [];
+    app.requestSemanticSearch = (query, { signal }) => new Promise(resolve => calls.push({ query, signal, resolve }));
+    const session = app.createSemanticSearchSession();
+    let paints = 0;
+    const paint = () => { paints += 1; };
+    session.toggle();
+    const a = session.submit('rain', paint);
+    session.update('wind');
+    const b = session.submit('wind', paint);
+    assert.equal(calls[0].signal.aborted, true);
+    calls[0].resolve(OUTPUT);
+    await a;
+    assert.equal(session.busy, true);
+    session.toggle();
+    assert.equal(calls[1].signal.aborted, true);
+    calls[1].resolve(OUTPUT);
+    await b;
+    assert.deepEqual([...session.indices(app.playlist)], []);
+    assert.equal(paints, 2);
 });

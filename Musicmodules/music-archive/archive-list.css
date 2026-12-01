@@ -296,3 +296,35 @@ body.music-reduce-motion .archive-list-row.on::after, body.music-reduce-motion .
 #track-context-menu .context-menu-item:focus, #track-context-menu .submenu-item:focus { outline: none; background: var(--hover-bg, rgba(128, 128, 128, .14)); }
 #track-context-menu .has-submenu.archive-kbd-sub .context-submenu { opacity: 1; transform: translateX(0); pointer-events: auto; }
 
+
+/* 档案 / 晶簇：小地球在放大镜后，只在搜索展开或已有查询时显示。 */
+.music-semantic-toggle {
+    display: none;
+    place-items: center;
+    flex: 0 0 20px;
+    width: 20px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--pr-muted, var(--ar-muted));
+    cursor: pointer;
+}
+
+.music-semantic-toggle::before {
+    content: '';
+    width: 14px;
+    height: 14px;
+    background: currentcolor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cellipse cx='12' cy='12' rx='4' ry='9'/%3E%3Cpath d='M3 12h18'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.music-semantic-toggle:is(:hover, :focus-visible, [aria-pressed='true']) {
+    color: var(--pr-ruby-text, var(--ar-accent-text, var(--ar-ink)));
+    background: color-mix(in srgb, currentcolor 12%, transparent);
+}
+
+.music-semantic-toggle[aria-busy='true'] { opacity: .6; }
+
+:where(.archive-list.al-sq, .pm-sub-search:focus-within, .pm-sub-search:has(input:not(:placeholder-shown))) .music-semantic-toggle:not([hidden]) { display: inline-grid; }
