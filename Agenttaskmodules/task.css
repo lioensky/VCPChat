@@ -290,6 +290,15 @@ body {
     box-shadow: 0 0 0 3px rgba(218, 165, 32, 0.16);
 }
 
+.setting-checkbox {
+    align-self: flex-start;
+    width: 1.15rem;
+    height: 1.15rem;
+    margin: auto 0 0;
+    accent-color: var(--accent-color);
+    cursor: pointer;
+}
+
 textarea.setting-input {
     width: 100%;
     min-height: 96px;

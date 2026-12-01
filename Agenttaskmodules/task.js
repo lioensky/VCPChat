@@ -25,6 +25,8 @@ const AA_DEFAULT_CONFIG = {
     delegationSystemPrompt: '',
     delegationHeartbeatPrompt: '',
     globalSystemPrompt: '',
+    nativeFcEnabled: false,
+    nativeFcDescription: '',
     agents: []
 };
 
@@ -35,7 +37,9 @@ const AA_GLOBAL_FIELD_DEFS = [
     { key: 'delegationTimeout', label: '异步委托超时（分钟）', type: 'number', unit: 'minutes', storageType: 'milliseconds', step: '0.1', description: '界面按分钟填写，保存到配置时会自动转换为毫秒；默认 5 分钟，即 300000 毫秒。' },
     { key: 'delegationSystemPrompt', label: '委托系统提示词', type: 'textarea', description: '异步委托启动时追加到目标 Agent 系统提示词后；留空使用插件内置默认值。建议保留 {{SenderName}} 与 {{TaskPrompt}}。' },
     { key: 'delegationHeartbeatPrompt', label: '委托心跳提示词', type: 'textarea', description: '异步委托每轮未完成时追加给 Agent 的 user 提示词；留空使用插件内置默认值。' },
-    { key: 'globalSystemPrompt', label: '全局系统提示词', type: 'textarea', description: '追加到每个 Agent 专属 systemPrompt 后的共享补充提示词。' }
+    { key: 'globalSystemPrompt', label: '全局系统提示词', type: 'textarea', description: '追加到每个 Agent 专属 systemPrompt 后的共享补充提示词。' },
+    { key: 'nativeFcEnabled', label: '启用原生函数调用（FC）', type: 'checkbox', description: '开启后 AgentAssistant 主动声明原生 VCP 工具；关闭时不主动声明，沿用服务端全局策略。' },
+    { key: 'nativeFcDescription', label: '原生 FC 函数说明', type: 'textarea', placeholder: '留空使用 VCP 默认函数说明', description: '启用后自定义模型看到的工具函数说明。留空使用 VCP 默认说明；不修改 Agent 的系统提示词。' }
 ];
 
 const AGENT_FIELD_DEFS = [
@@ -51,6 +55,8 @@ const AGENT_FIELD_DEFS = [
 function ensureAAConfigShape(config = {}) {
     const normalized = { ...AA_DEFAULT_CONFIG, ...config };
     normalized.agents = Array.isArray(config.agents) ? config.agents : [];
+    normalized.nativeFcEnabled = config.nativeFcEnabled === true;
+    normalized.nativeFcDescription = typeof config.nativeFcDescription === 'string' ? config.nativeFcDescription : '';
     return normalized;
 }
 
@@ -390,6 +396,7 @@ function renderAAConfig() {
                 const val = currentAAConfig[field.key] ?? '';
                 const displayVal = getGlobalFieldDisplayValue(field, val);
                 const isTextarea = field.type === 'textarea';
+                const isCheckbox = field.type === 'checkbox';
                 const valueType = field.storageType === 'milliseconds' ? field.storageType : getValueType(val, field.type);
                 return `
                     <label class="setting-row ${isTextarea ? 'setting-row-wide' : ''}">
@@ -398,9 +405,11 @@ function renderAAConfig() {
                             <span class="setting-key">${escapeHtml(field.key)}</span>
                             <span class="setting-desc">${escapeHtml(field.description || '')}</span>
                         </span>
-                        ${isTextarea
-                            ? `<textarea class="setting-input" data-key="${field.key}" placeholder="留空则使用默认行为" onchange="updateAAGlobal('${field.key}', this.value, '${valueType}')">${escapeHtml(String(displayVal))}</textarea>`
-                            : `<input class="setting-input" type="${field.type === 'number' ? 'number' : 'text'}" value="${escapeHtml(String(displayVal))}" data-key="${field.key}" ${field.step ? `step="${field.step}"` : ''} onchange="updateAAGlobal('${field.key}', this.value, '${valueType}')">`
+                        ${isCheckbox
+                            ? `<input class="setting-checkbox" type="checkbox" data-key="${field.key}" ${val === true ? 'checked' : ''} onchange="updateAAGlobal('${field.key}', this.checked)">`
+                            : isTextarea
+                                ? `<textarea class="setting-input" data-key="${field.key}" placeholder="${escapeHtml(field.placeholder || '留空则使用默认行为')}" onchange="updateAAGlobal('${field.key}', this.value, '${valueType}')">${escapeHtml(String(displayVal))}</textarea>`
+                                : `<input class="setting-input" type="${field.type === 'number' ? 'number' : 'text'}" value="${escapeHtml(String(displayVal))}" data-key="${field.key}" ${field.step ? `step="${field.step}"` : ''} onchange="updateAAGlobal('${field.key}', this.value, '${valueType}')">`
                         }
                     </label>
                 `;
