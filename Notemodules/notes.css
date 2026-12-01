@@ -802,6 +802,53 @@ body.zen-mode.zen-solid .main-content {
   flex-wrap: wrap;
 }
 
+.gallery-layout-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--notes-hairline);
+  border-radius: 7px;
+  background-color: var(--notes-surface);
+  gap: 2px;
+}
+
+.gallery-layout-group .gallery-layout-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--secondary-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.16s, color 0.16s, border-color 0.16s;
+}
+
+.gallery-layout-group .gallery-layout-btn:hover {
+  color: var(--primary-text);
+  background-color: var(--notes-surface-hover);
+}
+
+.gallery-layout-group .gallery-layout-btn.is-active {
+  color: var(--primary-text);
+  background-color: var(--notes-accent-soft);
+  border-color: var(--notes-accent-line);
+}
+
+.gallery-layout-group .gallery-layout-btn svg {
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  fill: none;
+  flex-shrink: 0;
+}
+
 .search-field {
   position: relative;
   display: flex;
@@ -870,6 +917,94 @@ body.zen-mode.zen-solid .main-content {
   grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
   gap: 16px;
   align-items: stretch;
+}
+
+.card-grid.list-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card-grid.list-layout .note-card {
+  flex-direction: row;
+  align-items: center;
+  min-height: 0;
+  padding: 9px 14px;
+  border-radius: 8px;
+  gap: 12px;
+}
+
+.card-grid.list-layout .note-card:hover {
+  transform: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+}
+
+.card-grid.list-layout .note-card.text-only {
+  padding-top: 9px;
+}
+
+.card-grid.list-layout .note-card.text-only::before {
+  display: none;
+}
+
+.card-grid.list-layout .note-card-cover-wrap {
+  display: none;
+}
+
+.card-grid.list-layout .note-card-body {
+  flex-direction: row;
+  align-items: center;
+  padding: 0;
+  gap: 14px;
+  min-width: 0;
+}
+
+.card-grid.list-layout .note-card-title {
+  flex: 0 1 240px;
+  min-width: 120px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-line-clamp: unset;
+}
+
+.card-grid.list-layout .note-card-excerpt {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  opacity: 0.72;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-line-clamp: unset;
+}
+
+.card-grid.list-layout .note-card-footer {
+  border-top: none;
+  padding-top: 0;
+  margin-top: 0;
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+.card-grid.list-layout .card-tags {
+  flex-wrap: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+}
+
+@media (max-width: 720px) {
+  .card-grid.list-layout .note-card-excerpt {
+    display: none;
+  }
+  .card-grid.list-layout .note-card-title {
+    flex: 1 1 auto;
+  }
 }
 
 .note-card {

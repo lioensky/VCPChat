@@ -139,6 +139,12 @@ test('notes window remembers folder, editor stage, selected note, expanded folde
     sortSelect.value = 'title';
     sortSelect.dispatchEvent(new session1.window.Event('change'));
 
+    const listLayoutBtn = doc1.getElementById('galleryListLayoutBtn');
+    listLayoutBtn.click();
+    assert.equal(doc1.getElementById('noteCardGrid').classList.contains('list-layout'), true);
+    assert.equal(listLayoutBtn.classList.contains('is-active'), true);
+    assert.equal(backing.get('notesGalleryLayout'), 'list');
+
     const searchInput = doc1.getElementById('searchInput');
     searchInput.value = 'Alpha';
     searchInput.dispatchEvent(new session1.window.Event('input'));
@@ -171,6 +177,8 @@ test('notes window remembers folder, editor stage, selected note, expanded folde
     assert.equal(doc2.getElementById('noteScopeFilter').value, 'local');
     assert.equal(doc2.getElementById('noteSortSelect').value, 'title');
     assert.equal(doc2.getElementById('searchInput').value, 'Alpha');
+    assert.equal(doc2.getElementById('noteCardGrid').classList.contains('list-layout'), true);
+    assert.equal(doc2.getElementById('galleryListLayoutBtn').classList.contains('is-active'), true);
     assert.equal(doc2.querySelector('li[data-id="folder-work"] .folder-toggle').classList.contains('collapsed'), false);
     assert.equal(doc2.querySelector('li[data-id="folder-work"] > .folder-header-row').classList.contains('active'), true);
     assert.equal(doc2.getElementById('editorView').hidden, false);
