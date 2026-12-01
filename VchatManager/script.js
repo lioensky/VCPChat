@@ -18,6 +18,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const AppDataPath = 'AppData/';
     let currentHistory = [];
     let currentHistoryPath = '';
+    let historyLoad = 0;
+    let historySaving = false;
     let allAgents = {};
     let allGroups = {};
     let allSettings = {};
@@ -283,20 +285,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function loadChatHistory(itemId, topicId) {
-        chatHistoryEl.innerHTML = `<p>Loading history for ${topicId}...</p>`;
-        currentHistoryPath = `${AppDataPath}UserData/${itemId}/topics/${topicId}/history.json`;
-        
+        const load = ++historyLoad;
+        const file = `${AppDataPath}UserData/${itemId}/topics/${topicId}/history.json`;
+        currentHistoryPath = '';
+        chatHistoryEl.textContent = 'Loading history…';
+        jsonEditorEl.textContent = '';
         try {
-            const historyStr = await window.api.readFile(currentHistoryPath);
-            if (!historyStr) throw new Error('History file is empty or could not be read.');
-            
-            currentHistory = JSON.parse(historyStr);
-            renderChatHistory(currentHistory);
-            renderJsonEditor(currentHistory);
+            const history = JSON.parse(await window.api.readFile(file));
+            if (!Array.isArray(history)) throw new Error('History must be a JSON array.');
+            if (load !== historyLoad) return;
+            currentHistoryPath = file;
+            currentHistory = history;
+            renderChatHistory(history);
+            renderJsonEditor();
         } catch (error) {
-            console.error(`Error loading history for ${itemId}/${topicId}:`, error);
-            chatHistoryEl.innerHTML = `<p style="color: red;">Could not load chat history: ${error.message}</p>`;
-            jsonEditorEl.innerHTML = '';
+            if (load !== historyLoad) return;
+            chatHistoryEl.textContent = `Could not load chat history: ${error.message}`;
         }
     }
 
@@ -330,7 +334,19 @@ document.addEventListener('DOMContentLoaded', () => {
         // Set initial text content
         updateMessageContent(contentDiv, message.content);
 
-        contentDiv.addEventListener('click', () => enterEditMode(contentDiv));
+        if (message.role === 'assistant' && Array.isArray(message.assistantSegments)) {
+            if (message.assistantSegments.some(segment => Array.isArray(segment?.tool_calls))) {
+                const button = document.createElement('button');
+                button.textContent = 'Edit FC JSON';
+                button.addEventListener('click', () => {
+                    renderJsonEditor(message);
+                    switchTab('json-editor');
+                });
+                headerDiv.append(button);
+            }
+        } else {
+            contentDiv.addEventListener('click', () => enterEditMode(contentDiv));
+        }
 
         messageEl.appendChild(headerDiv);
         messageEl.appendChild(contentDiv);
@@ -386,27 +402,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function saveEdit(contentDiv, newText) {
         const message = contentDiv.messageData;
-
-        // Update the in-memory history object carefully
-        if (typeof message.content === 'object' && message.content.hasOwnProperty('text')) {
-            message.content.text = newText;
-        } else {
-            message.content = newText;
-        }
-
-        // Persist changes to the file
-        const result = await window.api.writeFile(currentHistoryPath, JSON.stringify(currentHistory, null, 2));
-        if (result.success) {
-            console.log('History saved successfully.');
-            // Update the UI
-            updateMessageContent(contentDiv, message.content);
-            // Also update the JSON editor view
-            renderJsonEditor(currentHistory);
-        } else {
-            console.error('Failed to save history:', result.error);
-            // Revert UI on failure
-            cancelEdit(contentDiv, message.content); 
-            alert(`Error saving file: ${result.error}`);
+        const file = currentHistoryPath;
+        const load = historyLoad;
+        if (!file || historySaving || !currentHistory.includes(message)) return;
+        const content = typeof message.content?.text === 'string' ? { ...message.content, text: newText } : newText;
+        const next = currentHistory.map(entry => entry === message ? { ...message, content } : entry);
+        historySaving = true;
+        try {
+            const result = await window.api.writeFile(file, JSON.stringify(next, null, 2));
+            if (!result.success) throw new Error(result.error);
+            if (load !== historyLoad) return;
+            message.content = content;
+            updateMessageContent(contentDiv, content);
+        } catch (error) {
+            if (load === historyLoad) {
+                cancelEdit(contentDiv, message.content);
+                alert(`Error saving file: ${error.message}`);
+            }
+        } finally {
+            historySaving = false;
         }
     }
 
@@ -414,14 +428,81 @@ document.addEventListener('DOMContentLoaded', () => {
          updateMessageContent(contentDiv, originalContent);
     }
 
-   function renderJsonEditor(history) {
-       jsonEditorEl.innerHTML = '<h3>JSON Editor</h3>';
-       const pre = document.createElement('pre');
-       const code = document.createElement('code');
-       code.textContent = JSON.stringify(history, null, 2);
-       pre.appendChild(code);
-       jsonEditorEl.appendChild(pre);
-   }
+    function renderJsonEditor(message) {
+        const heading = document.createElement('h3');
+        heading.textContent = 'FC JSON Editor';
+        const body = document.createElement('div');
+        jsonEditorEl.replaceChildren(heading, body);
+        if (!message) {
+            const hint = document.createElement('p');
+            hint.textContent = 'Choose Edit FC JSON on a message to edit its native call arrays.';
+            const raw = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = 'Raw history JSON (read-only)';
+            raw.append(summary);
+            raw.addEventListener('toggle', () => {
+                if (!raw.open) { raw.lastElementChild?.matches('pre') && raw.lastElementChild.remove(); return; }
+                const pre = document.createElement('pre');
+                pre.textContent = JSON.stringify(currentHistory, null, 2);
+                raw.append(pre);
+            });
+            body.append(hint, raw);
+            return;
+        }
+        const status = document.createElement('p');
+        status.setAttribute('role', 'status');
+        body.append(status);
+        const file = currentHistoryPath;
+        const load = historyLoad;
+        const editor = document.createElement('div');
+        message.assistantSegments.forEach((segment, index) => {
+            if (!Array.isArray(segment?.tool_calls)) return;
+            const open = document.createElement('button');
+            open.textContent = `assistantSegments[${index}].tool_calls (${segment.tool_calls.length})`;
+            open.addEventListener('click', () => {
+                if (historySaving) return;
+                const textarea = document.createElement('textarea');
+                textarea.className = 'edit-textarea';
+                textarea.rows = 14;
+                textarea.spellcheck = false;
+                textarea.setAttribute('aria-label', open.textContent);
+                textarea.value = JSON.stringify(segment.tool_calls, null, 2);
+                const save = document.createElement('button');
+                save.textContent = 'Save FC array';
+                const cancel = document.createElement('button');
+                cancel.textContent = 'Cancel';
+                cancel.addEventListener('click', () => editor.replaceChildren());
+                save.addEventListener('click', async () => {
+                    if (historySaving || !file || load !== historyLoad || !currentHistory.includes(message)) return;
+                    historySaving = true;
+                    save.disabled = cancel.disabled = textarea.disabled = true;
+                    try {
+                        const result = await window.api.editFc(file, message.id, JSON.stringify(message), index, textarea.value);
+                        if (!result.success) throw new Error(result.error);
+                        if (load !== historyLoad) return;
+                        currentHistory = result.history;
+                        renderChatHistory(currentHistory);
+                        const saved = currentHistory.find(entry => entry.id === message.id);
+                        renderJsonEditor(saved);
+                        switchTab('json-editor');
+                        jsonEditorEl.querySelector('[role="status"]').textContent = 'Saved. Tool results were not modified.';
+                    } catch (error) {
+                        status.textContent = error.message;
+                    } finally {
+                        historySaving = false;
+                        save.disabled = cancel.disabled = textarea.disabled = false;
+                    }
+                });
+                status.textContent = '';
+                editor.replaceChildren(textarea, save, cancel);
+                textarea.focus();
+            });
+            const row = document.createElement('div');
+            row.append(open);
+            body.append(row);
+        });
+        body.append(editor);
+    }
 
     // --- Other UI Functions (Tabs, Attachments, etc.) ---
     // ... (previous functions for tabs, attachments, theme, resizer remain here) ...
