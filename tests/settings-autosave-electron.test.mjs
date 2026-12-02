@@ -171,6 +171,18 @@ test('settingsHandlers forwards side-channel settings-updated revisions to mainW
             assert.equal(saveRes.success, true);
             assert.equal(saveRes.settings.gpuPreference, 'high-performance');
             assert.equal(sentEvents.length, 1, 'mainWindow own save-settings must not echo settings-external-updated back to itself');
+
+            // 3. Untracked mainWindow bypass (no expectedRevision, e.g. appearance-studio / side-pane) must push fresh revision!
+            const bypassRes = await saveHandler(
+                { sender: mainWebContents },
+                {
+                    __vcpSettingsOps: [{ op: 'set', path: ['chatPresentationMode'], value: 'messenger' }],
+                }
+            );
+            assert.equal(bypassRes.success, true);
+            assert.equal(sentEvents.length, 2, 'untracked mainWindow bypass must push updated revision to mainWindow');
+            assert.equal(sentEvents[1].channel, 'settings-external-updated');
+            assert.equal(sentEvents[1].payload.revision, bypassRes.currentRevision);
         } finally {
             manager.stopExternalWatcher();
         }

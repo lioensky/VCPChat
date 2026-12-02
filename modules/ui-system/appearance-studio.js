@@ -924,34 +924,29 @@
 
     function syncSettingsControls() {
         if (!draft) return;
-        const homeVisual = document.getElementById('showHomeVisualBrand');
-        if (homeVisual) homeVisual.checked = draft.homeVisual !== 'hidden';
-        const homeTagline = document.getElementById('showHomeVisualTagline');
-        if (homeTagline) homeTagline.checked = draft.homeTagline !== 'hidden';
-        const homeTaglineText = document.getElementById('homeVisualTagline');
-        if (homeTaglineText) homeTaglineText.value = draft.homeTaglineText;
+        const syncCompatibilityControl = (control, property, nextValue) => {
+            if (!control || control[property] === nextValue) return;
+            control[property] = nextValue;
+            // 仅通过不冒泡的 vcp-uiux-sync 刷新原语与摘要，避免派发冒泡 change
+            // 误触 globalSettingsForm 的自动保存链与 typed 冲突检测。
+            control.dispatchEvent(new CustomEvent('vcp-uiux-sync'));
+        };
+        syncCompatibilityControl(document.getElementById('showHomeVisualBrand'), 'checked', draft.homeVisual !== 'hidden');
+        syncCompatibilityControl(document.getElementById('showHomeVisualTagline'), 'checked', draft.homeTagline !== 'hidden');
+        syncCompatibilityControl(document.getElementById('homeVisualTagline'), 'value', draft.homeTaglineText);
         Object.entries(PROFILE_CONTROL_IDS).forEach(([field, id]) => {
             const control = document.getElementById(id);
             if (control) {
-                control.value = draft.profile[field];
-                control.dispatchEvent(new Event('change', { bubbles: true }));
+                syncCompatibilityControl(control, 'value', String(draft.profile[field]));
             }
         });
-        const presentation = document.querySelector(
-            `input[name="chatPresentationMode"][value="${draft.presentation}"]`
-        );
-        if (presentation) {
-            presentation.checked = true;
-            presentation.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        const messageWidth = document.getElementById(
-            draft.messageWidth === 'wide' ? 'chatLayoutModeWide' : 'chatLayoutModeNormal'
-        );
-        if (messageWidth) {
-            messageWidth.checked = true;
-            messageWidth.dispatchEvent(new Event('change', { bubbles: true }));
-        }
+        document.querySelectorAll('input[name="chatPresentationMode"]').forEach(radio => {
+            syncCompatibilityControl(radio, 'checked', radio.value === draft.presentation);
+        });
+        syncCompatibilityControl(document.getElementById('chatLayoutModeWide'), 'checked', draft.messageWidth === 'wide');
+        syncCompatibilityControl(document.getElementById('chatLayoutModeNormal'), 'checked', draft.messageWidth !== 'wide');
         syncSettingsGeometryControls();
+        syncSettingsSummary();
     }
 
     async function save() {
@@ -1007,13 +1002,16 @@
                 uiMode: CANONICAL_UI_MODE,
                 source: 'appearance-studio-save'
             });
-            if (nextState.themeMode === 'system') {
-                api()?.setThemeMode?.('system');
-                getUiManager()?.applyTheme?.(effectiveThemeForMode('system'));
-            } else {
-                api()?.setTheme?.(nextState.themeMode);
-                getUiManager()?.applyTheme?.(nextState.themeMode);
+            if (nextState.themeMode !== snapshot?.themeMode) {
+                if (nextState.themeMode === 'system') {
+                    api()?.setThemeMode?.('system');
+                } else {
+                    api()?.setTheme?.(nextState.themeMode);
+                }
             }
+            getUiManager()?.applyTheme?.(
+                nextState.themeMode === 'system' ? effectiveThemeForMode('system') : nextState.themeMode
+            );
             if (nextState.themeFileName && nextState.themeFileName !== snapshot.themeFileName) {
                 api()?.applyTheme?.(nextState.themeFileName);
             }
@@ -1022,13 +1020,18 @@
             snapshotRevision = getAppearance()?.getRevision?.() || snapshotRevision;
             syncAccountMenuValue(nextState);
             window.dispatchEvent(new CustomEvent('global-settings-updated', {
-                detail: { settings: getSettings(), source: 'appearance-studio' }
+                detail: {
+                    settings: getSettings(),
+                    source: 'appearance-studio',
+                    ...(result?.currentRevision !== undefined ? { revision: result.currentRevision } : {})
+                }
             }));
             service('uiHelper', () => window.uiHelperFunctions)?.showToastNotification?.('外观与布局已应用。', 'success');
         } catch (error) {
             if (settingsPersisted && persistedSnapshot) {
+                let rollbackResult = null;
                 try {
-                    const rollbackResult = await saveSettingsPatch(persistedSnapshot);
+                    rollbackResult = await saveSettingsPatch(persistedSnapshot);
                     if (!rollbackResult?.success) throw new Error(rollbackResult?.error || '设置回写失败');
                 } catch (rollbackError) {
                     console.error('[AppearanceStudio] Failed to restore persisted settings:', rollbackError);
@@ -1041,6 +1044,15 @@
                     ...persistedSnapshot,
                     appearanceProfile: clone(persistedSnapshot.appearanceProfile)
                 });
+                if (rollbackResult?.success && rollbackResult?.currentRevision !== undefined) {
+                    window.dispatchEvent(new CustomEvent('global-settings-updated', {
+                        detail: {
+                            settings: getSettings(),
+                            source: 'appearance-studio',
+                            revision: rollbackResult.currentRevision
+                        }
+                    }));
+                }
             }
             await restoreSnapshot();
             if (snapshot) draft = clone(snapshot);

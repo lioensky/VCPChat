@@ -649,7 +649,7 @@ class SettingsManager extends EventEmitter {
         this.internalRevisions.add(internalRevision);
         if (this.internalRevisions.size > 32) this.internalRevisions.delete(this.internalRevisions.values().next().value);
 
-        this.emit('settings-updated', validated);
+        this.emit('settings-updated', validated, internalRevision);
         return true;
     }
 

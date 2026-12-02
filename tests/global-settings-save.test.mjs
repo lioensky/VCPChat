@@ -101,3 +101,153 @@ test('global settings saves the server URL once with canonical presentation', as
         source.window.close();
     }
 });
+
+test('global settings auto-rebases non-overlapping SETTINGS_CONFLICT and syncs revision on overlapping conflict', async () => {
+    const root = process.cwd();
+    const mainHtml = fs.readFileSync(path.join(root, 'main.html'), 'utf8');
+    const source = new JSDOM(mainHtml, { url: 'https://vcpchat.local/' });
+    const dom = new JSDOM('<!doctype html><html data-ui-mode="next"><body></body></html>', {
+        url: 'https://vcpchat.local/',
+    });
+    const template = source.window.document.getElementById('globalSettingsModalTemplate');
+    dom.window.document.body.appendChild(dom.window.document.importNode(template.content, true));
+
+    const previousGlobals = {};
+    for (const name of ['window', 'document', 'CustomEvent']) {
+        previousGlobals[name] = globalThis[name];
+    }
+    Object.assign(globalThis, {
+        window: dom.window,
+        document: dom.window.document,
+        CustomEvent: dom.window.CustomEvent,
+    });
+
+    const toasts = [];
+    const saveCalls = [];
+    const resyncEvents = [];
+    dom.window.addEventListener('global-settings-updated', event => {
+        resyncEvents.push(event.detail);
+    });
+    dom.window.VCPAppearance = {
+        normalize: profile => profile,
+        commit: profile => profile,
+    };
+    dom.window.normalizeChatPresentationMode = () => 'bubble';
+
+    let currentSettings = { vcpServerUrl: 'http://old:6005', currentThemeMode: 'dark' };
+    const deps = {
+        refs: { globalSettings: { get: () => currentSettings, set: value => { currentSettings = value; } } },
+        getCroppedFile: () => null,
+        setCroppedFile() {},
+        uiHelperFunctions: {
+            showToastNotification(msg, type) { toasts.push({ msg, type }); },
+            closeModal() {},
+        },
+        settingsManager: { completeVcpUrl: url => url },
+        normalizeChatPresentationMode: () => 'bubble',
+        applyChatPresentationMode: async () => ({ success: true, mode: 'bubble' }),
+        applyChatBubbleLayoutSettings() {},
+    };
+    const form = dom.window.document.getElementById('globalSettingsForm');
+    form.dataset.vcpSettingsRevision = 'rev-1';
+    const { applySchemaSurface, schemaSurfaceSections } = await import(
+        `${pathToFileURL(path.join(root, 'modules/settings/schema-surface.js')).href}?save-conflict=${Date.now()}`
+    );
+    const { collectSettings } = await import(
+        `${pathToFileURL(path.join(root, 'modules/settings/value-semantics.js')).href}?save-conflict=${Date.now()}`
+    );
+    applySchemaSurface(form, dom.window.document);
+    dom.window.document.getElementById('vcpServerUrl').value = 'http://old:6005';
+    currentSettings = {
+        ...collectSettings(schemaSurfaceSections(), {
+            doc: dom.window.document,
+            currentSettings: {},
+            settingsManager: deps.settingsManager,
+            getAppearance: () => dom.window.VCPAppearance,
+            normalizeChatPresentationMode: deps.normalizeChatPresentationMode,
+        }),
+        vcpServerUrl: 'http://old:6005',
+        currentThemeMode: 'dark',
+    };
+
+    try {
+        const moduleUrl = `${pathToFileURL(path.join(root, 'modules/global-settings-manager.js')).href}?save-conflict=${Date.now()}`;
+        const { handleSaveGlobalSettings } = await import(moduleUrl);
+        const event = { preventDefault() {}, currentTarget: form };
+
+        // 1) 非重叠冲突：磁盘仅改了 currentThemeMode 与 appearanceProfile.density，用户改了 vcpServerUrl -> 应自动重放成功且保留磁盘新外观，不触发版本冲突弹窗
+        dom.window.document.getElementById('vcpServerUrl').value = 'http://new:6005';
+        const diskUpdatedSettings = {
+            ...currentSettings,
+            currentThemeMode: 'light',
+            appearanceProfile: { ...(currentSettings.appearanceProfile || {}), density: 'compact' },
+        };
+        dom.window.chatAPI = {
+            async saveSettings(payload) {
+                saveCalls.push(payload);
+                if (payload.expectedRevision === 'rev-1') {
+                    return {
+                        success: false,
+                        status: 'conflict',
+                        code: 'SETTINGS_CONFLICT',
+                        currentRevision: 'rev-2',
+                        settings: diskUpdatedSettings,
+                        error: 'Settings changed since it was read',
+                    };
+                }
+                return { success: true, status: 'success', currentRevision: 'rev-3' };
+            },
+            async saveRustAssistantConfig() { return { success: true }; },
+            connectVCPLog() {},
+            disconnectVCPLog() {},
+        };
+
+        await handleSaveGlobalSettings(event, deps);
+        assert.equal(saveCalls.length, 2);
+        assert.equal(saveCalls[1].expectedRevision, 'rev-2');
+        assert.equal(saveCalls[1].vcpServerUrl, 'http://new:6005');
+        assert.equal(saveCalls[1].appearanceProfile, undefined, '非重叠重放不得拿未同步表单里的旧 appearanceProfile 覆盖磁盘新值');
+        assert.equal(currentSettings.appearanceProfile?.density, 'compact');
+        assert.equal(toasts.some(t => t.msg.includes('版本冲突')), false);
+        assert.ok(resyncEvents.some(detail => detail.source === 'settings-conflict-resync' && detail.revision === 'rev-2'));
+
+        // 2) 重叠冲突：磁盘也改了 vcpServerUrl -> 应弹窗并把当前最新配置与 revision 真正同步，重试即可成功
+        saveCalls.length = 0;
+        toasts.length = 0;
+        form.dataset.vcpSettingsRevision = 'rev-3';
+        currentSettings = { vcpServerUrl: 'http://new:6005', currentThemeMode: 'light' };
+        dom.window.document.getElementById('vcpServerUrl').value = 'http://local-edit:6005';
+        dom.window.chatAPI.saveSettings = async payload => {
+            saveCalls.push(payload);
+            if (payload.expectedRevision === 'rev-3') {
+                return {
+                    success: false,
+                    status: 'conflict',
+                    code: 'SETTINGS_CONFLICT',
+                    currentRevision: 'rev-4',
+                    settings: { vcpServerUrl: 'http://external-edit:6005', currentThemeMode: 'light' },
+                    error: 'Settings changed since it was read',
+                };
+            }
+            return { success: true, status: 'success', currentRevision: 'rev-5' };
+        };
+
+        await handleSaveGlobalSettings(event, deps);
+        assert.equal(saveCalls.length, 1);
+        assert.equal(toasts.some(t => t.msg.includes('设置发生版本冲突，已重新同步最新配置，请重试保存')), true);
+        assert.equal(form.dataset.vcpSettingsRevision, 'rev-4');
+        assert.equal(currentSettings.vcpServerUrl, 'http://external-edit:6005');
+
+        await handleSaveGlobalSettings(event, deps);
+        assert.equal(saveCalls.length, 2);
+        assert.equal(saveCalls[1].expectedRevision, 'rev-4');
+        assert.equal(saveCalls[1].vcpServerUrl, 'http://local-edit:6005');
+    } finally {
+        for (const [name, value] of Object.entries(previousGlobals)) {
+            if (value === undefined) delete globalThis[name];
+            else globalThis[name] = value;
+        }
+        dom.window.close();
+        source.window.close();
+    }
+});
