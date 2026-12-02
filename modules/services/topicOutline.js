@@ -10,6 +10,9 @@ function preview(content) {
     if (typeof text !== 'string') return '';
     return Array.from(text.trimStart().slice(0, 2048).split(/\n\s*\n/u).slice(0, 2).map(p => p.replace(/\s+/gu, ' ').trim()).join('\n')).slice(0, 220).join('');
 }
+function toolText(calls) {
+    return Array.isArray(calls) ? calls.map(c => `工具调用：${c?.function?.name || '工具'}`).join('、') : '';
+}
 function project(history, previous = []) {
     const byId = new Map(previous.filter(r => r?.id != null).map(r => [r.id, r]));
     if (!Array.isArray(history)) throw new TypeError('Invalid topic history');
@@ -20,8 +23,10 @@ function project(history, previous = []) {
         const old = byId.get(id);
         // Short exact inputs or a matching prefix: minor changes beyond the prefix may wait.
         let text = head && old?.head === head && old.role === m.role ? old.text : preview(m.content);
-        if (!text && Array.isArray(m.assistantSegments)) text = preview(m.assistantSegments.map(s => preview(s?.content) || (Array.isArray(s?.tool_calls) ? s.tool_calls.map(c => `工具调用：${c?.function?.name || '工具'}`).join('、') : '')).filter(Boolean).join('\n'));
-        return [{ id, index: i, role: m.role, speaker: m.name ?? m.agentName ?? null, text, head }];
+        if (!text && Array.isArray(m.assistantSegments)) text = preview(m.assistantSegments.map(s => preview(s?.content) || toolText(s?.tool_calls)).filter(Boolean).join('\n'));
+        if (!text && m.role === 'assistant') text = preview(toolText(m.tool_calls));
+        const speakerId = m.role === 'assistant' && typeof m.agentId === 'string' ? m.agentId : null;
+        return [{ id, index: i, role: m.role, speaker: m.name ?? m.agentName ?? null, speakerId, text, head }];
     });
 }
 async function publish(historyPath, source, rows) {
@@ -35,12 +40,36 @@ async function publish(historyPath, source, rows) {
         return doc;
     } finally { await fs.unlink(tmp).catch(() => {}); }
 }
-async function cached(historyPath) {
+async function inspectCache(historyPath) {
     try {
         const doc = JSON.parse(await fs.readFile(path.join(path.dirname(historyPath), 'outline.json'), 'utf8'));
-        if (doc?.version === VERSION && Array.isArray(doc.rows)) return doc;
-    } catch (e) { if (!(e instanceof SyntaxError) && e.code !== 'ENOENT') throw e; }
-    return null;
+        if (doc?.version === VERSION && typeof doc.source === 'string' && Array.isArray(doc.rows)
+            && doc.rows.every(row => row && ['user', 'assistant'].includes(row.role)
+                && Number.isSafeInteger(row.index) && row.index >= 0 && typeof row.text === 'string')) {
+            return { doc };
+        }
+        return { status: 'invalid' };
+    } catch (error) {
+        if (error.code === 'ENOENT') return { status: 'missing' };
+        if (error instanceof SyntaxError) return { status: 'invalid' };
+        throw error;
+    }
+}
+async function cached(historyPath) {
+    return (await inspectCache(historyPath)).doc ?? null;
+}
+// Read-only inventory: never open history contents or rebuild an outline.
+async function inspect(historyPath) {
+    let source;
+    try { source = await stat(historyPath); }
+    catch (error) {
+        if (error.code === 'ENOENT') return { status: 'history-missing', doc: null };
+        throw error;
+    }
+    const { status, doc } = await inspectCache(historyPath);
+    if (!doc) return { status, doc: null };
+    if (doc.source !== source) return { status: 'stale', doc };
+    return { status: doc.rows.some(row => row.text.trim()) ? 'ready' : 'empty', doc };
 }
 async function snapshot(historyPath) {
     const source = await stat(historyPath);
@@ -57,4 +86,4 @@ async function readOutline(historyPath) {
         catch (e) { if (e.code !== 'OUTLINE_STALE' || attempt === 2) throw e; }
     }
 }
-module.exports = { project, stat, publish, cached, snapshot, readOutline };
+module.exports = { project, stat, publish, cached, inspect, snapshot, readOutline };

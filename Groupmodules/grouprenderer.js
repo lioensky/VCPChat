@@ -477,6 +477,8 @@ window.GroupRenderer = (() => {
                 } else if (topics.error) {
                     console.error(`加载群组 ${groupId} 的话题列表失败:`, topics.error);
                     messageRenderer.renderMessage({ role: 'system', content: `加载话题列表失败: ${topics.error}`, timestamp: Date.now() });
+                } else if (groupConfig?.topicLibraryIntentionalEmpty === true) {
+                    await loadGroupChatHistory(groupId, null);
                 } else {
                     const defaultTopicResult = await electronAPI.createNewTopicForGroup(groupId, "主要群聊");
                     if (defaultTopicResult.success) {

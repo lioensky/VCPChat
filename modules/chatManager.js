@@ -1152,6 +1152,8 @@ export const chatManager = (() => {
                 console.error(`加载 ${itemType} ${itemId} 的话题列表失败`, topics.error);
                 if (messageRenderer) messageRenderer.renderMessage({ role: 'system', notice: 'error', content: `加载话题列表失败: ${topics.error}`, timestamp: Date.now() });
                 await loadOwnedHistory(null);
+            } else if (itemFullConfig?.topicLibraryIntentionalEmpty === true) {
+                await loadOwnedHistory(null);
             } else {
                 if (itemType === 'agent') {
                     const agentConfig = await electronAPI.getAgentConfig(itemId);
@@ -1381,13 +1383,21 @@ export const chatManager = (() => {
             ++activeHistoryLoadToken;
             currentTopicIdRef.set(null);
             currentChatHistoryRef.set([]);
+            if (deletionContext?.archived) {
+                chatContext?.setHistory([]);
+                notifySendStateChanged();
+                void beginHistoryWatcherOperation().catch(error => console.warn('[ChatManager] Failed to stop archived topic watcher:', error));
+            }
             notifySelectionCommitted();
             if (messageRenderer) {
                 messageRenderer.setCurrentTopicId(null);
                 messageRenderer.clearChat();
-                messageRenderer.renderMessage({ role: 'system', content: '所有话题均已删除。请创建一个新话题。', timestamp: Date.now() });
+                messageRenderer.renderMessage({ role: 'system', content: deletionContext?.archived
+                    ? '没有活跃话题。可新建话题，或从话题库恢复。'
+                    : '所有话题均已删除。请创建一个新话题。', timestamp: Date.now() });
             }
             await displayTopicTimestampBubble(currentSelectedItem.id, currentSelectedItem.type, null);
+            if (deletionContext?.archived) await _saveLastOpenState();
         }
         return true;
     }
@@ -1822,10 +1832,10 @@ export const chatManager = (() => {
 
             const topics = agentConfigForSummary.topics || [];
             const currentTopicObject = topics.find(t => t.id === currentTopicId);
-            const existingTopicTitle = currentTopicObject ? currentTopicObject.name : "主要对话";
+
             const currentAgentName = agentConfigForSummary.name || 'AI';
 
-            if (existingTopicTitle === "主要对话" || existingTopicTitle.startsWith("新话题")) {
+            if (currentTopicObject && globalThis.topicTitleInput.isUntitled(currentTopicObject.name, 'agent')) {
                 if (messageRenderer && typeof messageRenderer.summarizeTopicFromMessages === 'function') {
                     const summarizedTitle = await messageRenderer.summarizeTopicFromMessages(currentChatHistory.filter(m => !m.isThinking), currentAgentName);
                     if (summarizedTitle) {

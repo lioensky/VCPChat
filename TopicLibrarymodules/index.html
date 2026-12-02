@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src file:">
+    <title>VChat 话题库</title>
+    <link id="topic-theme" rel="stylesheet" href="../styles/themes.css">
+    <link rel="stylesheet" href="library.css">
+    <script src="library.js" defer></script>
+</head>
+<body>
+    <div class="app-shell">
+        <header class="mast">
+            <div class="mast-title">
+                <small>VCHAT / 话题索引</small>
+                <h1>话题库</h1>
+            </div>
+        </header>
+
+
+        <section class="panel filter-panel" aria-label="筛选与检索">
+            <form id="filters" class="filters-form">
+                <div class="filter-row filter-row-primary">
+                    <label class="field field-owner">
+                        <span class="field-label">归属</span>
+                        <select id="owner"></select>
+                    </label>
+                    <label class="field field-location">
+                        <span class="field-label">范围</span>
+                        <select id="location">
+                            <option value="active">活跃话题</option>
+                            <option value="archive">已归档</option>
+                        </select>
+                    </label>
+                    <label class="field field-search">
+                        <span class="field-label">搜索</span>
+                        <input id="search" type="search" maxlength="256" placeholder="搜索话题标题…">
+                    </label>
+                    <label class="toggle-chip">
+                        <input id="search-history" type="checkbox">
+                        <span>也搜历史正文</span>
+                    </label>
+                    <button type="submit" class="btn-primary">查询</button>
+                </div>
+
+                <div class="filter-row filter-row-secondary">
+                    <div class="filter-group">
+                        <label class="field field-inline">
+                            <span class="field-label">摘要</span>
+                            <select id="state">
+                                <option value="">全部</option>
+                                <option value="missing">缺摘要</option>
+                                <option value="stale">待更新</option>
+                                <option value="invalid">需重建</option>
+                                <option value="ready">可用</option>
+                                <option value="empty">空摘要</option>
+                                <option value="history-missing">无历史文件</option>
+                                <option value="read-error">读取失败</option>
+                            </select>
+                        </label>
+
+                        <label class="field field-inline">
+                            <span class="field-label">排序</span>
+                            <select id="sort">
+                                <option value="follow">跟随侧栏</option>
+                                <option value="created">创建时间</option>
+                                <option value="activity">最近对话</option>
+                                <option value="manual">手动顺序</option>
+                            </select>
+                        </label>
+
+                        <button type="button" id="range-open" class="btn-control">
+                            <span id="date-basis" class="control-prefix">创建日期</span>
+                            <span id="range-label" class="control-value">不限</span>
+                        </button>
+                        <input type="hidden" id="date-from">
+                        <input type="hidden" id="date-until">
+                    </div>
+                </div>
+                <div id="category-filter" role="group" aria-labelledby="category-filter-title">
+                    <span id="category-filter-title" class="field-label">话题分类</span>
+                    <div id="category-filter-choices"></div>
+                    <button type="button" id="category-filter-clear" class="btn-ghost btn-sm" disabled>清除筛选</button>
+                </div>
+            </form>
+        </section>
+        <aside class="panel distribution-panel" aria-labelledby="distribution-title">
+            <div class="distribution-header">
+                <h2 id="distribution-title">分类分布</h2>
+                <p id="distribution-scope" role="status">等待选择归属</p>
+            </div>
+            <div id="distribution-bar" aria-hidden="true"></div>
+            <ul id="distribution-legend" aria-label="各分类数量"></ul>
+        </aside>
+
+        <details class="panel category-panel">
+            <summary>
+                <span class="summary-title">管理当前归属的分类</span>
+                <span class="summary-hint">新建、编辑、合并或迁移旧标记</span>
+            </summary>
+            <div class="category-panel-body">
+                <form id="category-form" class="category-form">
+                    <div class="category-block">
+                        <span class="block-label">编辑 / 新建</span>
+                        <div class="block-controls">
+                            <label class="field field-inline">
+                                <span class="field-label">分类</span>
+                                <select id="category-edit"><option value="">新建或清除分类</option></select>
+                            </label>
+                            <label class="field field-inline">
+                                <span class="field-label">名称</span>
+                                <input id="category-name" maxlength="48" placeholder="输入分类名称">
+                            </label>
+                            <label class="field field-inline field-color">
+                                <span class="field-label">颜色</span>
+                                <input id="category-color" type="color" value="#6e9ceb">
+                            </label>
+                            <button id="category-save" class="btn-primary" disabled>保存分类</button>
+                            <button id="category-remove" type="button" class="btn-danger-ghost" disabled>删除分类</button>
+                        </div>
+                    </div>
+
+                    <div class="category-block">
+                        <span class="block-label">合并与批量应用</span>
+                        <div class="block-controls">
+                            <label class="field field-inline">
+                                <span class="field-label">合并至</span>
+                                <select id="category-merge-target"><option value="">选择目标</option></select>
+                            </label>
+                            <button id="category-merge" type="button" disabled>合并分类</button>
+                            <span class="v-divider" aria-hidden="true"></span>
+                            <button id="category-assign" type="button" disabled>应用到已选话题</button>
+                        </div>
+                    </div>
+                </form>
+
+                <div class="category-block category-migration">
+                    <span class="block-label">旧标记迁移</span>
+                    <div class="block-controls">
+                        <button id="marker-migrate" type="button" disabled>预览旧标记迁移</button>
+                        <button id="marker-rollback" type="button" class="btn-ghost" disabled>回退旧标记迁移</button>
+                    </div>
+                </div>
+
+                <p id="category-status" class="feedback-line" role="status"></p>
+            </div>
+        </details>
+
+        <nav class="action-bar" aria-label="批量摘要">
+            <div class="action-bar-main">
+                <div class="action-group action-group-meta">
+                    <p id="status" class="result-count" role="status"></p>
+                    <span class="v-divider" aria-hidden="true"></span>
+                    <button type="button" id="select-page" class="btn-ghost btn-sm" disabled>选择本页</button>
+                    <button type="button" id="select-all" class="btn-ghost btn-sm" disabled>选择筛选全部</button>
+                    <button type="button" id="clear-selection" class="btn-ghost btn-sm" disabled>清除选择</button>
+                    <span id="selection-count" class="selection-pill" role="status"></span>
+                </div>
+
+                <div class="action-group action-group-batch">
+                    <button type="button" id="generate" class="btn-primary btn-sm" disabled>批量生成／更新摘要</button>
+                    <button type="button" id="jev-preview" class="btn-sm" disabled>预览 JEV 分类</button>
+                    <label class="toggle-chip toggle-chip-sm">
+                        <input id="jev-overwrite" type="checkbox">
+                        <span>允许重新分类</span>
+                    </label>
+                    <span class="v-divider batch-divider" aria-hidden="true"></span>
+                    <button type="button" id="archive-move" class="btn-sm" disabled>归档已选</button>
+                    <button type="button" id="archive-purge" class="btn-danger btn-sm" hidden disabled>永久删除已选</button>
+                </div>
+            </div>
+
+            <div id="order-controls" class="order-bar" hidden>
+                <span class="order-label">手动排序</span>
+                <button type="button" id="mark-source" class="btn-sm" disabled>记为移动源</button>
+                <button type="button" id="move-before" class="btn-sm" disabled>移到选中项前</button>
+                <button type="button" id="move-after" class="btn-sm" disabled>移到选中项后</button>
+                <span id="order-source" class="order-source-pill" role="status"></span>
+            </div>
+
+            <span id="archive-result" class="feedback-line" role="status"></span>
+        </nav>
+
+        <div class="task-stack">
+            <section id="batch-section" class="task-banner" aria-label="摘要任务">
+                <div class="task-banner-row">
+                    <p id="batch-status" class="task-text" role="status"></p>
+                    <div class="task-actions">
+                        <button type="button" id="batch-resume" class="btn-primary btn-sm" hidden>恢复</button>
+                        <button type="button" id="batch-retry" class="btn-sm" hidden>仅重试失败项</button>
+                        <button type="button" id="batch-cancel" class="btn-danger-ghost btn-sm" hidden>取消剩余项</button>
+                        <button type="button" id="batch-acknowledge" class="btn-primary btn-sm" hidden>确认完成</button>
+                    </div>
+                </div>
+                <ul id="failures" class="failure-list"></ul>
+            </section>
+
+            <section id="jev-section" class="task-banner" aria-label="JEV 分类">
+                <div class="task-banner-row">
+                    <p id="jev-status" class="task-text" role="status"></p>
+                    <div class="task-actions">
+                        <button type="button" id="jev-resume" class="btn-primary btn-sm" hidden>恢复分类</button>
+                        <button type="button" id="jev-retry" class="btn-sm" hidden>仅重试分类失败项</button>
+                        <button type="button" id="jev-cancel" class="btn-danger-ghost btn-sm" hidden>取消剩余分类</button>
+                        <button type="button" id="jev-acknowledge" class="btn-primary btn-sm" hidden>确认完成</button>
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <main>
+            <section aria-label="话题列表">
+                <div id="cards"></div>
+                <nav class="pagination" aria-label="分页">
+                    <div class="pagination-controls">
+                        <button type="button" id="previous">上一页</button>
+                        <span id="page" class="page-indicator"></span>
+                        <button type="button" id="next">下一页</button>
+                    </div>
+                    <label class="field field-inline page-size-field">
+                        <span class="field-label">每页</span>
+                        <select id="page-size">
+                            <option>25</option>
+                            <option selected>50</option>
+                            <option>100</option>
+                        </select>
+                    </label>
+                </nav>
+            </section>
+
+            <dialog id="reader" class="modal modal-reader" aria-labelledby="preview-title">
+                <div class="modal-header reader-head">
+                    <div class="modal-title-group">
+                        <small>话题库 / 楼层摘要</small>
+                        <h2 id="preview-title">楼层摘要</h2>
+                    </div>
+                    <form method="dialog">
+                        <button class="btn-ghost" autofocus>关闭</button>
+                    </form>
+                </div>
+                <div id="preview" class="modal-body" aria-live="polite"></div>
+            </dialog>
+        </main>
+
+        <dialog id="jev-dialog" class="modal modal-jev" aria-labelledby="jev-dialog-title">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <small>JEV 智能分类</small>
+                    <h2 id="jev-dialog-title">确认发送分类摘要</h2>
+                </div>
+            </div>
+            <div class="modal-body">
+                <p class="dialog-notice">只向当前 JEV 服务发送分类候选和最多十条有效楼层摘要，不发送话题标题。待补项尚无可预览的最新摘要。</p>
+                <div class="jev-summary-box">
+                    <p id="jev-counts"></p>
+                    <p id="jev-options"></p>
+                </div>
+                <div id="jev-samples" class="jev-samples"></div>
+            </div>
+            <form method="dialog" class="modal-footer jev-footer">
+                <label class="field field-inline">
+                    <span class="field-label">JEV 并发</span>
+                    <input id="jev-concurrency" type="number" min="1" max="250" step="1" required value="10">
+                </label>
+                <div class="modal-actions">
+                    <button value="cancel" class="btn-ghost" formnovalidate autofocus>不发送</button>
+                    <button id="jev-ready" value="ready">仅分类已就绪</button>
+                    <button id="jev-fill" value="fill" class="btn-primary">本地补齐后分类</button>
+                </div>
+            </form>
+        </dialog>
+
+        <dialog id="calendar" class="modal modal-calendar" aria-labelledby="calendar-title">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <small>日期范围</small>
+                    <h2 id="calendar-title">圈选日期</h2>
+                </div>
+            </div>
+            <div class="modal-body">
+                <div class="month">
+                    <button type="button" id="month-prev" class="btn-icon" aria-label="上一月">‹</button>
+                    <strong id="month-name" aria-live="polite"></strong>
+                    <button type="button" id="month-next" class="btn-icon" aria-label="下一月">›</button>
+                </div>
+                <div id="days"></div>
+                <p id="range-hint" class="range-hint" role="status"></p>
+                <form id="range-form" class="range-form">
+                    <div class="range-inputs">
+                        <label class="field field-inline">
+                            <span class="field-label">从</span>
+                            <input id="draft-from" type="date">
+                        </label>
+                        <label class="field field-inline">
+                            <span class="field-label">至</span>
+                            <input id="draft-until" type="date">
+                        </label>
+                    </div>
+                    <div class="range-actions">
+                        <button type="button" id="range-clear" class="btn-ghost">不限日期</button>
+                        <div class="modal-actions">
+                            <button type="button" id="range-cancel" class="btn-ghost">取消</button>
+                            <button type="submit" class="btn-primary">应用</button>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </dialog>
+    </div>
+    <script src="calendar.js" defer></script>
+</body>
+</html>

@@ -150,6 +150,21 @@ class HistoryMutationQueue {
         if (!Array.isArray(history)) throw new TypeError('History must be an array');
         conversationKey(descriptor);
         const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
+        // Also guard late writers that were admitted before the directory moved.
+        const owner = path.dirname(path.dirname(path.dirname(historyPath)));
+        if (!descriptor.topicId.startsWith('sidechat_')) {
+            const assertAbsent = async (target, code, message) => {
+                try { await fs.lstat(target); }
+                catch (error) { if (error.code === 'ENOENT') return; throw error; }
+                throw Object.assign(new Error(message), { code });
+            };
+            await assertAbsent(path.join(owner, 'topic-archive-intents', `${descriptor.topicId}.json`),
+                'TOPIC_ARCHIVE_PENDING', '话题正在归档或恢复；请稍后重试');
+            await assertAbsent(path.join(owner, 'topic-archive-tombstones', `${descriptor.topicId}.json`),
+                'HISTORY_DELETED', '话题已永久删除');
+            await assertAbsent(path.join(owner, 'archived-topics', descriptor.topicId),
+                'TOPIC_ARCHIVED', '话题已归档；请先在桌面恢复');
+        }
         const tempPath = `${historyPath}.${process.pid}.${randomUUID()}.tmp`;
         // 辅助对话的子话题目录只由 side-chat:create-child 建（带标记文件）。目录没了说明它已被删除
         // （父话题或助手被删时，流式回复被取消后还会存一次）；这时不能顺手把目录建回来，

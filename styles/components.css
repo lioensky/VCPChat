@@ -1065,6 +1065,27 @@ body.light-theme #toggleSidebarModeBtn.active svg {
     margin-bottom: 12px;
 }
 
+.topic-list > .topic-classification-card {
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    padding: .75rem;
+    margin: .35rem;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--input-bg) 84%, var(--accent-bg));
+    color: var(--secondary-text);
+    font-size: .85rem;
+}
+
+.topic-classification-card .loading-spinner-small {
+    flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .topic-classification-card .loading-spinner-small { animation: none; }
+}
+
 .agents-header {
     display: flex;
     flex-direction: column;

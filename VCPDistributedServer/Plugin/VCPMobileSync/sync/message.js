@@ -28,6 +28,7 @@ const {
 } = require("./entity");
 const { getLogger } = require("../core/logger");
 const { acquireLock } = require("../utils/lock");
+const { assertTopicNotArchived } = require("./archiveGuard");
 const { parseJsonWithoutDuplicateKeys } = require("../protocol");
 const { canonicalizeHistory } = require("./canonical");
 const { mergeMobileMessage, projectMobileTopic } = require("./projection");
@@ -741,6 +742,7 @@ async function pushMessagesStreamRaw(req, appDataPath, res) {
           );
         }
         seenTopics.add(topicKey);
+        await assertTopicNotArchived(appDataPath, { ownerType, ownerId, topicId: safeTopicId }, "messages");
 
         const row = getTopicState({
           ownerType,

@@ -2722,7 +2722,7 @@ async function getGroupTopics(groupId, searchTerm = '') {
                  ? groupConfig.topics
                  : [];
 
-    if (topics.length === 0 && !searchTerm) { // Only add default if no search term and no topics
+    if (topics.length === 0 && !searchTerm && groupConfig.topicLibraryIntentionalEmpty !== true) {
         const defaultTopic = { id: `group_topic_${Date.now()}`, name: "主要群聊", createdAt: Date.now() };
         topics.push(defaultTopic);
         // Optionally save this default topic back to config if it was truly missing
@@ -3138,6 +3138,7 @@ module.exports = {
     deleteGroupTopic,
     saveGroupTopicTitle,
     mutateGroupConfig,
+    runGroupConfigOperation,
     regenerateGroupTopicTitle,
     getGroupChatHistory,
 };

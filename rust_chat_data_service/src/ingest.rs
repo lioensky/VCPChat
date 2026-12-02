@@ -408,7 +408,7 @@ impl Reconciler {
         else {
             return Ok(None);
         };
-        if !path.is_file() {
+        if !path.is_file() || self.topic_blocks_active_projection(&owner_id, &topic_id)? {
             return Ok(None);
         }
 
@@ -463,8 +463,38 @@ impl Reconciler {
         }
     }
 
+    fn topic_blocks_active_projection(&self, owner_id: &str, topic_id: &str) -> Result<bool> {
+        let owner = self.config.user_data_dir.join(owner_id);
+        for candidate in [
+            owner
+                .join("topic-archive-intents")
+                .join(format!("{topic_id}.json")),
+            owner.join("archived-topics").join(topic_id),
+            owner
+                .join("topic-archive-tombstones")
+                .join(format!("{topic_id}.json")),
+        ] {
+            match fs::symlink_metadata(&candidate) {
+                Ok(_) => return Ok(true),
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("cannot read topic state at {}", candidate.display())
+                    })
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn effective_owner(&self, mut configured_owner: OwnerRecord) -> Result<OwnerRecord> {
-        let physical_topic_ids = self.physical_topic_ids(&configured_owner.key.owner_id)?;
+        let owner_id = &configured_owner.key.owner_id;
+        let mut physical_topic_ids = Vec::new();
+        for topic_id in self.physical_topic_ids(owner_id)? {
+            if !self.topic_blocks_active_projection(owner_id, &topic_id)? {
+                physical_topic_ids.push(topic_id);
+            }
+        }
         let physical_topic_set = physical_topic_ids.iter().cloned().collect::<HashSet<_>>();
         let mut recovered_topics = Vec::new();
         let mut configured_topics = Vec::new();
@@ -1559,6 +1589,7 @@ mod tests {
         let config = Arc::new(
             ServiceConfig::from_cli(Cli {
                 app_data,
+                require_topic_archive_v1: false,
                 host: "127.0.0.1".to_string(),
                 port: 0,
                 notify_enabled: false,
@@ -2201,6 +2232,71 @@ mod tests {
         assert_eq!(unchanged.files_skipped, 1);
     }
 
+    #[tokio::test]
+    async fn archive_transition_does_not_tombstone_cds_history() {
+        let (_temp, config, database, reconciler) = fixture();
+        let owner_id = "agent_archive";
+        let topic_id = "topic_archive";
+        write_owner(&config, OwnerType::Agent, owner_id, "Archive", &[topic_id]);
+        write_history(
+            &config,
+            owner_id,
+            topic_id,
+            serde_json::json!([
+                {"id":"preserved","role":"user","content":"keep","timestamp":1}
+            ]),
+        );
+        reconciler.reconcile().await.expect("initial ingest");
+
+        let owner_dir = config.user_data_dir.join(owner_id);
+        let active = owner_dir.join("topics").join(topic_id);
+        let archive = owner_dir.join("archived-topics").join(topic_id);
+        let journal = owner_dir
+            .join("topic-archive-intents")
+            .join(format!("{topic_id}.json"));
+        fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        fs::write(&journal, b"{}").unwrap();
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        fs::rename(&active, &archive).unwrap();
+        assert_eq!(reconciler.reconcile().await.unwrap().topics_seen, 0);
+        write_owner(&config, OwnerType::Agent, owner_id, "Archive", &[]);
+        fs::remove_file(&journal).unwrap();
+        assert_eq!(reconciler.reconcile().await.unwrap().topics_seen, 0);
+
+        let key = TopicKey {
+            owner_type: OwnerType::Agent,
+            owner_id: owner_id.into(),
+            topic_id: topic_id.into(),
+        };
+        assert!(!database.topic_is_tombstoned(&key).unwrap());
+        assert!(database.message_tombstone_ids(&key).unwrap().is_empty());
+        // A stale active copy must neither be re-registered nor consumed by a late watcher event.
+        fs::create_dir_all(&active).unwrap();
+        let stale = active.join("history.json");
+        fs::write(
+            &stale,
+            br#"[{"id":"stale","role":"user","content":"ignore","timestamp":2}]"#,
+        )
+        .unwrap();
+        assert!(reconciler
+            .ingest_path(&stale, "watcher")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(reconciler.reconcile().await.unwrap().topics_seen, 0);
+        assert_eq!(database.stats().unwrap().messages, 1);
+        fs::remove_dir_all(&active).unwrap();
+        fs::rename(&archive, &active).unwrap();
+        write_owner(&config, OwnerType::Agent, owner_id, "Archive", &[topic_id]);
+        assert_eq!(reconciler.reconcile().await.unwrap().topics_seen, 1);
+        assert!(!database.topic_is_tombstoned(&key).unwrap());
+        let detached = owner_dir.join("probe-gap");
+        fs::rename(&active, &detached).unwrap();
+        assert_eq!(reconciler.reconcile().await.unwrap().topics_seen, 0);
+        assert!(!database.topic_is_tombstoned(&key).unwrap());
+        assert_eq!(database.stats().unwrap().messages, 1);
+        fs::rename(&detached, &active).unwrap();
+    }
     #[tokio::test]
     async fn config_deletion_preserves_tombstone_and_ignores_config_only_topic() {
         let (_temp, config, database, reconciler) = fixture();

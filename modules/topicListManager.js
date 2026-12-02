@@ -21,6 +21,14 @@ window.topicListManager = (() => {
     let isManageMode = false;
     let selectedTopicIds = new Set();
     let displayedTopics = [];
+    const categoryFilter = new Set();
+    const unreadFilter = Symbol('unread');
+    const correspondenceFilter = Symbol('correspondence');
+    const untitledFilter = Symbol('untitled');
+    const pinnedFilter = Symbol('pinned');
+    const pendingFilter = Symbol('pending');
+    let pendingTopics = new Set();
+    let categoryPanelKey = null;
     let availableTopics = [];
     let currentItemConfig = null;
     let managedItemKey = '';
@@ -32,6 +40,10 @@ window.topicListManager = (() => {
     let activityDuringDrag = false;
     let stopTopicActivity = null;
     let stopAgentTopicsChanged = null;
+    let stopLibraryOwnerChanged = null;
+    let classificationActivity = null;
+    let classificationEpoch = 0;
+    const isClassifying = item => !!classificationActivity && item?.type === classificationActivity.itemType && item?.id === classificationActivity.itemId;
     let stopTopicMarkerSettings = null;
     let activityTimes = new Map();
     let topicMarkerSettings = createDefaultTopicMarkerSettings();
@@ -60,6 +72,61 @@ window.topicListManager = (() => {
             showHoverTooltip: true,
             confirmColoredDelete: true,
         };
+    }
+
+    function displayedMarker(topic, config, itemType) {
+        const original = itemType === 'agent' ? normalizeMarkerLocal(topic?.marker) : null;
+        const category = config?.topicCategories?.find?.(row => row?.id === topic?.categoryId);
+        return category ? { ...original, color: category.color, label: category.name }
+            : original?.note || original?.deleteProtected ? { ...original, color: null, label: '' } : null;
+    }
+
+    function syncCategoryFilter(config) {
+        const rows = Array.isArray(config?.topicCategories) ? config.topicCategories.filter(row => typeof row?.id === 'string') : [];
+        const states = [{ id: pinnedFilter, name: '置顶话题' }, { id: pendingFilter, name: '待续话题' },
+            { id: unreadFilter, name: '未读话题' }, { id: correspondenceFilter, name: '通讯话题' }, { id: untitledFilter, name: '无标题' }];
+        const choices = config ? [...states, { id: null, name: '未分类' }, ...rows] : [];
+        const valid = new Set(choices.map(row => row.id));
+        for (const id of categoryFilter) if (!valid.has(id)) categoryFilter.delete(id);
+        const grid = document.querySelector('#topicCategoryPopover .topic-category-grid');
+        const trigger = document.getElementById('nextUiManageTopicsBtn');
+        if (!grid || !trigger) return;
+        const key = JSON.stringify([managedItemKey, choices]);
+        if (categoryPanelKey !== key) {
+            categoryPanelKey = key;
+            const labels = choices.map(({ id, name, color }) => {
+                const label = document.createElement('label');
+                const check = document.createElement('input');
+                check.type = 'checkbox';
+                const swatch = document.createElement('span');
+                swatch.className = 'topic-category-swatch';
+                swatch.setAttribute('aria-hidden', 'true');
+                if (/^#[a-f0-9]{6}$/i.test(color)) swatch.style.backgroundColor = color;
+                const text = document.createElement('span');
+                text.textContent = label.title = name;
+                check.addEventListener('change', () => {
+                    if (check.checked) categoryFilter.add(id);
+                    else categoryFilter.delete(id);
+                    syncCategoryFilter(config);
+                    void loadTopicList();
+                });
+                label.append(check);
+                if (typeof id !== 'symbol') label.append(swatch);
+                label.append(text);
+                return label;
+            });
+            const group = (name, entries) => {
+                const field = document.createElement('fieldset');
+                const legend = document.createElement('legend');
+                legend.textContent = name;
+                field.append(legend, ...entries);
+                return field;
+            };
+            grid.replaceChildren(...(config ? [group('状态', labels.slice(0, states.length)), group('分类', labels.slice(states.length))] : []));
+        }
+        [...grid.querySelectorAll('input')].forEach((check, index) => { check.checked = categoryFilter.has(choices[index].id); });
+        trigger.classList.toggle('has-category-filter', categoryFilter.size > 0);
+        trigger.setAttribute('aria-label', categoryFilter.size ? `分类筛选（${categoryFilter.size} 项）；右键管理话题` : '分类筛选；右键管理话题');
     }
 
     function normalizeMarkerLocal(raw) {
@@ -181,7 +248,7 @@ window.topicListManager = (() => {
         if (!anchorEl?.isConnected || isManageMode || draggingTopic) return;
         if (topicMarkerSettings.showHoverTooltip === false) return;
         if (document.getElementById('topicContextMenu')) return;
-        const marker = normalizeMarkerLocal(topic?.marker);
+        const marker = displayedMarker(topic, currentItemConfig, anchorEl.dataset.itemType);
         if (!marker) return;
 
         hideTopicMarkerTooltip();
@@ -246,7 +313,7 @@ window.topicListManager = (() => {
 
     function scheduleTopicMarkerTooltip(anchorEl, topic, delayMs = 160) {
         if (topicMarkerSettings.showHoverTooltip === false || isManageMode || draggingTopic) return;
-        const marker = normalizeMarkerLocal(topic?.marker);
+        const marker = displayedMarker(topic, currentItemConfig, anchorEl.dataset.itemType);
         if (!marker) return;
         if (topicMarkerTooltipTimer) {
             clearTimeout(topicMarkerTooltipTimer);
@@ -355,6 +422,7 @@ window.topicListManager = (() => {
         // 设置鼠标快捷键
         setupMouseShortcuts();
         setupNextUiTopicTools();
+        
         const sortControl = document.getElementById('topicSortMode');
         if (sortControl) {
             const stored = readSortPreference('vcp.topicSortMode');
@@ -375,6 +443,45 @@ window.topicListManager = (() => {
         stopTopicActivity = electronAPI.onTopicActivityChanged?.(onTopicActivityChanged);
         stopAgentTopicsChanged?.();
         stopAgentTopicsChanged = electronAPI.onAgentTopicsChanged?.(onAgentTopicsChanged);
+        stopLibraryOwnerChanged?.();
+        stopLibraryOwnerChanged = electronAPI.onTopicLibraryOwnerChanged?.(payload => {
+            if (payload?.kind === 'classification-activity') {
+                classificationEpoch++;
+                const wasCurrent = isClassifying(currentSelectedItemRef.get());
+                if (payload.active) classificationActivity = payload;
+                else if (classificationActivity?.id === payload.id) classificationActivity = null;
+                if (wasCurrent !== isClassifying(currentSelectedItemRef.get())) void loadTopicList();
+                return;
+            }
+            if (payload?.kind === 'purge' && payload.topicIds?.length) mainRendererFunctions.onTopicsDeleted?.(payload);
+            const item = currentSelectedItemRef.get();
+            if (item?.type !== payload?.itemType || item?.id !== payload?.itemId) return;
+            snapshotDirty = true;
+            if (payload.kind === 'archive' && payload.topicIds?.includes(currentTopicIdRef.get())) {
+                const previousId = currentTopicIdRef.get();
+                const read = item.type === 'agent' ? electronAPI.getAgentConfig(item.id) : electronAPI.getAgentGroupConfig(item.id);
+                void Promise.resolve(read).then(async config => {
+                    const current = currentSelectedItemRef.get();
+                    if (current?.id !== item.id || current.type !== item.type || currentTopicIdRef.get() !== previousId) return;
+                    if (!Array.isArray(config?.topics)) return;
+                    const remaining = config.topics.filter(row => typeof row?.id === 'string' && !row.id.startsWith('sidechat_'));
+                    if (remaining.some(row => row.id === previousId)) return;
+                    mainRendererFunctions.updateCurrentItemConfig(config);
+                    await mainRendererFunctions.handleTopicDeletion(remaining, { id: item.id, type: item.type,
+                        topicId: previousId, fallbackTopicId: sortTopics(remaining)[0]?.id, archived: true });
+                }).catch(error => console.error('[TopicListManager] Failed to switch archived topic:', error));
+            }
+            if (draggingTopic) activityDuringDrag = true;
+            else if (!isInlineTitleEditing()) void loadTopicList({ sortChanged: payload.kind === 'order' });
+        });
+        const activityEpoch = ++classificationEpoch;
+        const readActivity = electronAPI.getTopicLibraryClassificationActivity?.();
+        readActivity?.then(activity => {
+            if (activityEpoch !== classificationEpoch) return;
+            const wasCurrent = isClassifying(currentSelectedItemRef.get());
+            classificationActivity = activity;
+            if (wasCurrent !== isClassifying(currentSelectedItemRef.get())) void loadTopicList();
+        }).catch(error => console.warn('[TopicListManager] Failed to read classification activity:', error));
         stopTopicMarkerSettings?.();
         stopTopicMarkerSettings = electronAPI.onTopicMarkerSettingsUpdated?.((nextSettings) => {
             topicMarkerSettings = normalizeMarkerSettingsLocal(nextSettings);
@@ -500,7 +607,7 @@ window.topicListManager = (() => {
      * 读取各话题历史，并将未读话题稳定地移到顶部。
      * 未读组与已读组内部均保留用户自定义顺序。
      */
-    async function prioritizeUnreadTopics(topics, currentSelectedItem) {
+    async function projectSidebarFacets(topics, currentSelectedItem, wantUnread, maintainUnread) {
         const generation = topicListRenderGeneration;
         const results = new Array(topics.length);
         let cursor = 0;
@@ -515,21 +622,16 @@ window.topicListManager = (() => {
                     console.warn(`[TopicListManager] 读取话题 ${topic.id} 的未读状态失败:`, error);
                 }
                 if (generation !== topicListRenderGeneration || !isTopicSurfaceVisible()) return;
-                const calculatedUnreadCount = countUnreadMessages(history);
-                const isUnread = calculatedUnreadCount > 0 || hasValidPersistentUnreadMarker(topic, history);
-                await clearStalePersistentUnreadMarker(topic, currentSelectedItem.id, history);
-                results[index] = { topic, isUnread, calculatedUnreadCount };
+                const calculatedUnreadCount = wantUnread ? countUnreadMessages(history) : 0;
+                const isUnread = wantUnread && (calculatedUnreadCount > 0 || hasValidPersistentUnreadMarker(topic, history));
+                const firstSpeaker = Array.isArray(history) && history.find(message => message && !message.isThinking
+                    && (message.role === 'user' || message.role === 'assistant'));
+                if (maintainUnread) await clearStalePersistentUnreadMarker(topic, currentSelectedItem.id, history);
+                results[index] = { topic, isUnread, calculatedUnreadCount, correspondence: firstSpeaker?.role === 'assistant' };
             }
         };
         await Promise.all(Array.from({ length: Math.min(TOPIC_COUNT_CONCURRENCY, topics.length) }, worker));
-        if (generation !== topicListRenderGeneration) return topics;
-        const unreadTopics = [];
-        const readTopics = [];
-        results.forEach(({ topic, isUnread, calculatedUnreadCount }) => {
-            topic.__calculatedUnreadCount = calculatedUnreadCount;
-            (isUnread ? unreadTopics : readTopics).push(topic);
-        });
-        return unreadTopics.concat(readTopics);
+        return results;
     }
 
     function ensureTopicUnreadIndicator(li, unreadCount = -1) {
@@ -593,6 +695,7 @@ window.topicListManager = (() => {
             cancelPendingTopicSearch();
             cleanupProgressiveTopicRendering();
             closeTopicContextMenu();
+            document.getElementById('topicCategoryPopover')?.hidePopover?.();
             document.getElementById('topicList')?.replaceChildren();
             return;
         }
@@ -717,11 +820,37 @@ window.topicListManager = (() => {
         try { return window.localStorage.getItem(key); } catch { return null; }
     }
 
+    function librarySortPreferences() {
+        const overrides = [];
+        try {
+            const storage = window.localStorage;
+            for (let i = 0; i < storage.length; i++) {
+                const key = storage.key(i);
+                if (key?.startsWith('vcp.topicManual.') || key?.startsWith('vcp.topicPins.')) {
+                    overrides.push([key, storage.getItem(key)]);
+                }
+            }
+        } catch { /* Current in-memory mode still works if local storage is disabled. */ }
+        return { preferred: preferredSortMode, current: managedItemKey, mode: topicSortMode,
+            pins: [...pinnedPositions], overrides };
+    }
+
+    let librarySortQueued = false;
+    function publishLibrarySort() {
+        if (!electronAPI?.updateTopicLibrarySort || librarySortQueued) return;
+        librarySortQueued = true;
+        queueMicrotask(() => {
+            librarySortQueued = false;
+            electronAPI?.updateTopicLibrarySort?.(librarySortPreferences());
+        });
+    }
+
     function writeSortPreference(key, value) {
         try {
             if (value === null) window.localStorage.removeItem(key);
             else window.localStorage.setItem(key, value);
         } catch { /* Keep the current session usable without persistent storage. */ }
+        publishLibrarySort();
     }
 
     function nextBellMode() {
@@ -739,21 +868,12 @@ window.topicListManager = (() => {
         bell.setAttribute('aria-label', '话题排序：' + bell.title);
     }
 
-    // Insert fixed rows at their full-list positions; search filters this order afterwards.
     function keepPinnedPositions(topics) {
-        if (!pinnedPositions.size) return topics;
-        const fixed = topics.filter(t => pinnedPositions.has(t.id))
-            .sort((a, b) => pinnedPositions.get(a.id) - pinnedPositions.get(b.id));
-        const result = topics.filter(t => !pinnedPositions.has(t.id));
-        for (const topic of fixed) result.splice(Math.min(pinnedPositions.get(topic.id), result.length), 0, topic);
-        return result;
+        return window.topicOrder.keepPinnedPositions(topics, pinnedPositions);
     }
 
     function sortTopics(topics) {
-        if (topicSortMode === 'manual') return keepPinnedPositions(topics);
-        return keepPinnedPositions([...topics].sort((a, b) =>
-            (topicSortMode === 'activity' && ((activityTimes.get(b.id) || 0) - (activityTimes.get(a.id) || 0)))
-            || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)));
+        return window.topicOrder.sortTopics(topics, { mode: topicSortMode, activity: activityTimes, pins: pinnedPositions });
     }
 
     function onTopicActivityChanged({ itemId, itemType, topicId, time }) {
@@ -767,6 +887,11 @@ window.topicListManager = (() => {
                 snapshotDirty = true;
                 return;
             }
+            void loadTopicList();
+            return;
+        }
+        if ((categoryFilter.has(unreadFilter) || categoryFilter.has(correspondenceFilter)) && !isInlineTitleEditing()) {
+            activityTimes.set(topicId, time);
             void loadTopicList();
             return;
         }
@@ -883,6 +1008,8 @@ window.topicListManager = (() => {
         const topicTitleDisplay = document.createElement('span');
         topicTitleDisplay.classList.add('topic-title-display');
         topicTitleDisplay.textContent = displayTopicTitle;
+        topicTitleDisplay.classList.toggle('is-pending-topic', pendingTopics.has(topic.id));
+        if (pendingTopics.has(topic.id)) topicTitleDisplay.setAttribute('aria-label', `${displayTopicTitle}（待续）`);
 
         const messageCountSpan = document.createElement('span');
         messageCountSpan.classList.add('message-count');
@@ -895,7 +1022,7 @@ window.topicListManager = (() => {
         li.appendChild(selectionIcon);
         li.appendChild(avatarImg);
 
-        const marker = currentSelectedItem.type === 'agent' ? normalizeMarkerLocal(topic.marker) : null;
+        const marker = displayedMarker(topic, currentItemConfig, currentSelectedItem.type);
         if (marker) {
             if (marker.color || marker.note || marker.label) {
                 const markerDot = document.createElement('span');
@@ -947,7 +1074,7 @@ window.topicListManager = (() => {
         if (pinnedPositions.has(topic.id)) {
             const pin = document.createElement('span');
             pin.className = 'topic-position-icon';
-            pin.title = '排序位置已固定';
+            pin.title = '已置顶';
             pin.setAttribute('aria-label', pin.title);
             const icon = document.createElement('span');
             icon.className = 'vcp-ui-icon';
@@ -1005,7 +1132,7 @@ window.topicListManager = (() => {
     }
 
     function renderTopicListProgressively(topicListUl, topicsToProcess, currentSelectedItem, currentTopicId, itemConfigFull, searchTerm, sortChanged = false) {
-        if (!topicListUl || !isTopicSurfaceVisible()) return;
+        if (!topicListUl || !isTopicSurfaceVisible() || isClassifying(currentSelectedItem)) return;
         const renderGeneration = topicListRenderGeneration;
         const scrollContainer = getTopicScrollContainer(topicListUl);
         const spacer = () => {
@@ -1123,7 +1250,7 @@ window.topicListManager = (() => {
         } else {
             schedule();
         }
-        if (currentSelectedItem.id && typeof Sortable !== 'undefined' && !searchTerm && !isManageMode) {
+        if (currentSelectedItem.id && typeof Sortable !== 'undefined' && !searchTerm && !isManageMode && !categoryFilter.size) {
             initializeTopicSortable(currentSelectedItem.id, currentSelectedItem.type);
         }
     }
@@ -1224,6 +1351,17 @@ window.topicListManager = (() => {
             return;
         }
         surfaceActive = true;
+        const currentSelectedItem = currentSelectedItemRef.get();
+        const classifying = isClassifying(currentSelectedItem);
+        const shownActivity = topicListContainer.querySelector('.topic-classification-card')?.dataset.jobId;
+        if (classifying && shownActivity === classificationActivity.id) return;
+        for (const control of topicListContainer.querySelectorAll('.topics-header-container, .topics-header, .next-ui-topic-manage-panel, #topicCategoryPopover')) {
+            control.inert = classifying;
+        }
+        if (classifying) {
+            closeTopicContextMenu();
+            document.getElementById('topicCategoryPopover')?.hidePopover?.();
+        }
         savedScrollTop = virtualView?.scrollContainer.scrollTop ?? savedScrollTop;
         snapshotDirty = true;
         topicSummaryCache.clear();
@@ -1249,11 +1387,20 @@ window.topicListManager = (() => {
             topicListContainer.appendChild(topicListUl);
         }
 
-        const currentSelectedItem = currentSelectedItemRef.get();
+        if (classifying) {
+            renderTopicListStatus(topicListUl, '分类中 · 完成或取消后恢复列表', { loading: true });
+            const card = topicListUl.firstElementChild;
+            card.classList.add('topic-classification-card');
+            card.dataset.jobId = classificationActivity.id;
+            card.setAttribute('role', 'status');
+            return;
+        }
         if (!currentSelectedItem.id) {
             availableTopics = [];
             displayedTopics = [];
             currentItemConfig = null;
+            categoryFilter.clear();
+            syncCategoryFilter(null);
             managedItemKey = '';
             selectedTopicIds.clear();
             syncManageUi();
@@ -1263,15 +1410,23 @@ window.topicListManager = (() => {
 
         const nextItemKey = `${currentSelectedItem.type}:${currentSelectedItem.id}`;
         const sameItem = managedItemKey === nextItemKey;
-        if (managedItemKey && !sameItem) {
-            selectedTopicIds.clear();
+        if (!sameItem) {
+            document.getElementById('topicCategoryPopover')?.hidePopover?.();
+            categoryFilter.clear();
+            if (managedItemKey) selectedTopicIds.clear();
         }
-        if (managedItemKey !== nextItemKey && document.getElementById('topicSortMode')) {
+        if (!sameItem) {
             try {
-                pinnedPositions = new Map(JSON.parse(readSortPreference('vcp.topicPins.' + nextItemKey) || '[]'));
+                pinnedPositions = new Map(JSON.parse(readSortPreference('vcp.topicPins.' + nextItemKey) || '[]')
+                    .filter(([id, rank]) => typeof id === 'string' && Number.isSafeInteger(rank) && rank >= 0));
             } catch { pinnedPositions = new Map(); }
-            topicSortMode = readSortPreference('vcp.topicManual.' + nextItemKey) === '1' ? 'manual' : preferredSortMode;
-            syncSortBell();
+            try {
+                pendingTopics = new Set(JSON.parse(readSortPreference('vcp.topicPending.' + nextItemKey) || '[]').filter(id => typeof id === 'string'));
+            } catch { pendingTopics = new Set(); }
+            if (document.getElementById('topicSortMode')) {
+                topicSortMode = readSortPreference('vcp.topicManual.' + nextItemKey) === '1' ? 'manual' : preferredSortMode;
+                syncSortBell();
+            }
         }
         managedItemKey = nextItemKey;
 
@@ -1327,13 +1482,14 @@ window.topicListManager = (() => {
             renderTopicListStatus(topicListUl, `无法加载 ${itemNameForLoading} 的配置信息: ${itemConfigFull?.error || '未知错误'}`);
         } else {
             let topicsToProcess = itemConfigFull.topics || [];
-            if (currentSelectedItem.type === 'agent' && topicsToProcess.length === 0) {
+            if (currentSelectedItem.type === 'agent' && topicsToProcess.length === 0 && itemConfigFull.topicLibraryIntentionalEmpty !== true) {
                 const defaultAgentTopic = { id: "default", name: "主要对话", createdAt: Date.now() };
                 topicsToProcess.push(defaultAgentTopic);
             }
 
             availableTopics = [...topicsToProcess];
             currentItemConfig = itemConfigFull;
+            syncCategoryFilter(itemConfigFull);
             const availableTopicIds = new Set(availableTopics.map(topic => topic.id));
             selectedTopicIds = new Set([...selectedTopicIds].filter(topicId => availableTopicIds.has(topicId)));
 
@@ -1354,6 +1510,15 @@ window.topicListManager = (() => {
             }
 
             topicsToProcess = sortTopics(topicsToProcess);
+            const filterUnread = categoryFilter.has(unreadFilter);
+            const filterCorrespondence = categoryFilter.has(correspondenceFilter);
+            const filterStates = [pinnedFilter, pendingFilter, unreadFilter, correspondenceFilter, untitledFilter].some(id => categoryFilter.has(id));
+            const filterCategories = [...categoryFilter].some(id => typeof id !== 'symbol');
+            const matchesState = topic => (categoryFilter.has(pinnedFilter) && pinnedPositions.has(topic.id))
+                || (categoryFilter.has(pendingFilter) && pendingTopics.has(topic.id))
+                || (categoryFilter.has(untitledFilter) && globalThis.topicTitleInput.isUntitled(topic.name, currentSelectedItem.type));
+            if (filterCategories) topicsToProcess = topicsToProcess.filter(topic => categoryFilter.has(topic.categoryId ?? null));
+            if (filterStates && !filterUnread && !filterCorrespondence) topicsToProcess = topicsToProcess.filter(matchesState);
             if (contentQueryTerm) {
                 let frontendFilteredTopics = topicsToProcess.filter(topic => {
                     const normalizedTopicTitle = normalizeTopicTitle(topic.name || '');
@@ -1386,8 +1551,21 @@ window.topicListManager = (() => {
                 topicsToProcess = topicsToProcess.filter(topic => finalFilteredTopicIds.has(topic.id));
             }
 
-            if (searchQuery.prioritizeUnread) {
-                topicsToProcess = await prioritizeUnreadTopics(topicsToProcess, currentSelectedItem);
+            if (searchQuery.prioritizeUnread || filterUnread || filterCorrespondence) {
+                const facets = await projectSidebarFacets(topicsToProcess, currentSelectedItem,
+                    searchQuery.prioritizeUnread || filterUnread, searchQuery.prioritizeUnread);
+                if (loadGeneration !== topicListRenderGeneration || !isTopicSurfaceVisible()) return;
+                const matched = facets.filter(row => row && (!filterStates || matchesState(row.topic)
+                    || (filterUnread && row.isUnread) || (filterCorrespondence && row.correspondence)));
+                if (searchQuery.prioritizeUnread) matched.sort((a, b) => {
+                    const pinnedA = pinnedPositions.has(a.topic.id);
+                    const pinnedB = pinnedPositions.has(b.topic.id);
+                    return Number(pinnedB) - Number(pinnedA) || (pinnedA ? 0 : Number(b.isUnread) - Number(a.isUnread));
+                });
+                topicsToProcess = matched.map(row => {
+                    if (searchQuery.prioritizeUnread || filterUnread) row.topic.__calculatedUnreadCount = row.calculatedUnreadCount;
+                    return row.topic;
+                });
             }
 
             if (loadGeneration !== topicListRenderGeneration ||
@@ -1479,7 +1657,28 @@ window.topicListManager = (() => {
                 clientY: event.clientY
             }));
         });
-        addListener(manageButton, 'click', () => setManageMode(!isManageMode));
+        const categoryPanel = document.getElementById('topicCategoryPopover');
+        addListener(manageButton, 'click', () => {
+            if (!categoryPanel?.togglePopover) return;
+            const bounds = topicsHeader.getBoundingClientRect();
+            const icon = manageButton.getBoundingClientRect();
+            const sideInset = 8;
+            categoryPanel.style.left = `${bounds.left + sideInset}px`;
+            categoryPanel.style.top = `${icon.bottom + 5}px`;
+            categoryPanel.style.width = `${Math.max(0, bounds.width - sideInset * 2)}px`;
+            categoryPanel.style.maxHeight = `${Math.max(0, window.innerHeight - icon.bottom - 12)}px`;
+            categoryPanel.togglePopover({ source: manageButton });
+        });
+        if (categoryPanel) addListener(categoryPanel, 'toggle', event => manageButton.setAttribute('aria-expanded', String(event.newState === 'open')));
+        const toggleManage = event => {
+            event.preventDefault();
+            categoryPanel?.hidePopover?.();
+            setManageMode(!isManageMode);
+        };
+        addListener(manageButton, 'contextmenu', toggleManage);
+        addListener(manageButton, 'keydown', event => {
+            if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) toggleManage(event);
+        });
         addListener(searchButton, 'click', () => setSearchMode(true, false));
         addListener(searchCloseButton, 'click', () => setSearchMode(false, true));
         addListener(searchInput, 'keydown', (event) => {
@@ -1589,7 +1788,7 @@ window.topicListManager = (() => {
 
         const markedTopicsForWarning = currentSelectedItem.type === 'agent' && topicMarkerSettings.confirmColoredDelete !== false
             ? topicsToDelete
-                .map(topic => ({ topic, marker: normalizeMarkerLocal(topic.marker) }))
+                .map(topic => ({ topic, marker: displayedMarker(topic, currentItemConfig, currentSelectedItem.type) }))
                 .filter(({ marker }) => Boolean(marker && (marker.color || marker.label || marker.note)))
             : [];
 
@@ -1729,10 +1928,12 @@ window.topicListManager = (() => {
                 topicSortMode = 'manual';
                 syncSortBell();
                 activityDuringDrag = false;
-                availableTopics = reordered;
+                const ordinary = reordered.filter(topic => !pinnedPositions.has(topic.id));
+                let offset = 0;
+                availableTopics = availableTopics.map(topic => pinnedPositions.has(topic.id) ? topic : ordinary[offset++]);
                 displayedTopics.splice(0, displayedTopics.length, ...reordered);
-                if (currentItemConfig) currentItemConfig.topics = reordered;
-                const orderedTopicIds = reordered.map(topic => topic.id);
+                if (currentItemConfig) currentItemConfig.topics = availableTopics;
+                const orderedTopicIds = availableTopics.map(topic => topic.id);
                 virtualView?.setDragging(false);
                 try {
                     let result;
@@ -1743,6 +1944,7 @@ window.topicListManager = (() => {
                     }
 
                     if (!result?.success) throw new Error(result?.error || '未知错误');
+                    publishLibrarySort();
                 } catch (error) {
                     if (sortGeneration === topicListRenderGeneration && topicSortMode === 'manual') {
                         writeSortPreference(manualKey, previousPreference);
@@ -1757,6 +1959,7 @@ window.topicListManager = (() => {
         });
     }
 
+    let markerOpenRequest = 0;
     function showTopicContextMenu(event, topicItemElement, itemFullConfig, topic, itemType) {
         // closeContextMenu(); // This function is not available in this module
         closeTopicContextMenu();
@@ -1899,17 +2102,40 @@ window.topicListManager = (() => {
             markerOption.onclick = async () => {
                 closeTopicContextMenu();
                 hideTopicMarkerTooltip();
-                await ensureTopicMarkerSettingsLoaded();
-                if (!topicListContainer) return;
+                const request = ++markerOpenRequest;
+                const ownsView = () => {
+                    const current = currentSelectedItemRef.get();
+                    return request === markerOpenRequest && topicListContainer && isTopicSurfaceVisible()
+                        && current?.id === targetItemId && current?.type === targetItemType;
+                };
+                let latestConfig;
+                try {
+                    [, latestConfig] = await Promise.all([
+                        ensureTopicMarkerSettingsLoaded(), electronAPI.getAgentConfig(targetItemId),
+                    ]);
+                } catch (error) {
+                    if (ownsView()) uiHelper?.showToastNotification?.(`无法读取当前 Agent 的话题配置：${error.message}`, 'error');
+                    return;
+                }
+                if (!ownsView()) return;
+                const latestTopic = latestConfig?.topics?.find(row => row.id === targetTopicId);
+                if (!latestTopic || latestConfig.error) {
+                    uiHelper?.showToastNotification?.('无法读取当前话题配置，请刷新列表后重试', 'error');
+                    return;
+                }
                 if (!window.topicMarkerModal?.open) {
                     uiHelper?.showToastNotification?.('话题标记弹窗未就绪', 'error');
                     return;
                 }
                 window.topicMarkerModal.open({
                     agentId: targetItemId,
-                    agentName: itemFullConfig.name || currentSelectedItemRef.get()?.name || '',
-                    topic,
+                    agentName: latestConfig.name || currentSelectedItemRef.get()?.name || '',
+                    topic: latestTopic,
                     markerSettings: topicMarkerSettings,
+                    categories: Array.isArray(latestConfig.topicCategories) ? latestConfig.topicCategories : [],
+                    onApplyCategory: electronAPI.assignTopicLibraryCategory ? categoryId => electronAPI.assignTopicLibraryCategory({
+                        itemType: targetItemType, itemId: targetItemId, topicId: targetTopicId, categoryId,
+                    }) : null,
                     electronAPI,
                     uiHelper,
                     onSaved: ({ marker, markerSettings, topics }) => {
@@ -1974,21 +2200,38 @@ window.topicListManager = (() => {
         const positionOption = document.createElement('div');
         positionOption.className = 'context-menu-item';
         const isPinned = pinnedPositions.has(targetTopicId);
-        positionOption.innerHTML = isPinned ? '<i class="fas fa-thumbtack"></i> 取消固定排序位置' :
-            '<i class="fas fa-thumbtack"></i> 固定排序位置';
+        positionOption.innerHTML = isPinned ? '<i class="fas fa-thumbtack"></i> 取消置顶' :
+            '<i class="fas fa-thumbtack"></i> 置顶话题';
         positionOption.onclick = () => {
             closeTopicContextMenu();
             if (managedItemKey !== targetItemType + ':' + targetItemId) return;
             if (isPinned) pinnedPositions.delete(targetTopicId);
             else {
-                const index = sortTopics(availableTopics).findIndex(t => t.id === targetTopicId);
-                if (index < 0) return;
-                pinnedPositions.set(targetTopicId, index);
+                if (!availableTopics.some(t => t.id === targetTopicId)) return;
+                pinnedPositions.set(targetTopicId, [...pinnedPositions.values()].reduce((max, rank) => Math.max(max, rank), -1) + 1);
             }
             writeSortPreference('vcp.topicPins.' + managedItemKey, JSON.stringify([...pinnedPositions]));
             void loadTopicList();
         };
         menu.appendChild(positionOption);
+
+        const pendingOption = document.createElement('div');
+        pendingOption.className = 'context-menu-item';
+        const isPending = pendingTopics.has(targetTopicId);
+        pendingOption.innerHTML = isPending ? '<i class="fas fa-underline"></i> 取消待续' : '<i class="fas fa-underline"></i> 标记为待续';
+        pendingOption.onclick = () => {
+            closeTopicContextMenu();
+            if (managedItemKey !== `${targetItemType}:${targetItemId}` || !availableTopics.some(t => t.id === targetTopicId)) return;
+            if (isPending) pendingTopics.delete(targetTopicId);
+            else pendingTopics.add(targetTopicId);
+            try {
+                const key = 'vcp.topicPending.' + managedItemKey;
+                if (pendingTopics.size) window.localStorage.setItem(key, JSON.stringify([...pendingTopics]));
+                else window.localStorage.removeItem(key);
+            } catch { /* Keep state usable in this session. */ }
+            void loadTopicList();
+        };
+        menu.appendChild(pendingOption);
 
         // Part C: 标记为未读/已读选项
         const toggleUnreadOption = document.createElement('div');
@@ -2038,7 +2281,7 @@ window.topicListManager = (() => {
                 return;
             }
 
-            const topicMarker = targetItemType === 'agent' ? normalizeMarkerLocal(topic.marker) : null;
+            const topicMarker = displayedMarker(topic, itemFullConfig, targetItemType);
             if (topicMarker?.deleteProtected === true) {
                 uiHelper.showToastNotification(
                     `话题“${topic.name}”已开启防误删保护，请先在“颜色标记与备注”中取消保护勾选后再删除。`,
@@ -2429,6 +2672,10 @@ window.topicListManager = (() => {
         stopTopicActivity = null;
         stopAgentTopicsChanged?.();
         stopAgentTopicsChanged = null;
+        stopLibraryOwnerChanged?.();
+        stopLibraryOwnerChanged = null;
+        classificationActivity = null;
+        classificationEpoch++;
         stopTopicMarkerSettings?.();
         stopTopicMarkerSettings = null;
         activityTimes.clear();
@@ -2450,14 +2697,23 @@ window.topicListManager = (() => {
         displayedTopics = [];
         availableTopics = [];
         currentItemConfig = null;
+        categoryPanelKey = null;
+        categoryFilter.clear();
+        document.getElementById('topicCategoryPopover')?.hidePopover?.();
         managedItemKey = '';
         topicListContainer = null;
         listenerOwner = null;
     }
 
+    function openLibrary() {
+        const item = currentSelectedItemRef?.get?.();
+        electronAPI?.openTopicLibrary?.(item?.id ? { itemType: item.type, itemId: item.id } : null, librarySortPreferences());
+    }
+
     // --- Public API ---
     return {
         init,
+        openLibrary,
         loadTopicList,
         setupTopicSearch,
         syncSurfaceVisibility,

@@ -364,6 +364,7 @@ let openChildWindows = [];
 let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
 let chatDataService = null; // Optional VCP-CDS shadow service.
+let topicArchiveStartup = Promise.resolve();
 let historyMutationQueue = null;
 let topicAdmissionHost = null;
 let topicConversationResolver = null;
@@ -549,6 +550,7 @@ function startDistributedServerAfterRenderer() {
                 console.log('[Main] Distributed server is disabled in settings.');
                 return null;
             }
+            await topicArchiveStartup;
             if (isFinalizingQuit || app.isQuitting || !mainWindow || mainWindow.isDestroyed()) {
                 return null;
             }
@@ -567,6 +569,7 @@ function startDistributedServerAfterRenderer() {
                 handleFlowlockControl: desktopRemoteHandlers.handleFlowlockControl,
                 handleDesktopRemoteControl: desktopRemoteHandlers.handleDesktopRemoteControl,
                 chatDataService,
+                appDataRoot: APP_DATA_ROOT_IN_PROJECT,
                 loomManager,
                 scriptoriumAgentControl,
                 pluginAgentOperationService,
@@ -1383,15 +1386,41 @@ if (!gotTheLock) {
             logger: console
         });
 
+        const { getArchiveFence } = require('./VCPDistributedServer/Plugin/VCPMobileSync/sync/archiveFence');
+        const { createTopicArchiveHost } = require('./modules/services/topicArchiveHost');
+        const archiveFence = getArchiveFence(APP_DATA_ROOT_IN_PROJECT);
+        configureSharedRecorder({ rootDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'ModelTrajectory') });
+        const archiveGroupDir = path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups');
+        const archiveSingleInstance = !process.argv.includes('--allow-multiple-instances');
+        // A verified child holds the root's native CDS lock; a disabled setting does not.
+        const archiveMayMove = () => archiveSingleInstance && chatDataService?.isAvailable
+            && chatDataService.lifecycle.handshake?.topicArchiveV1 === true;
+        const archiveHost = createTopicArchiveHost({ agentDir: AGENT_DIR, groupDir: archiveGroupDir,
+            historyQueue: historyMutationQueue, agentConfigManager, admission: topicAdmissionHost.service,
+            runGroupConfigOperation: require('./Groupmodules/groupchat').runGroupConfigOperation,
+            withExclusiveSync: (scope, operation) => {
+                if (!archiveMayMove() || isFinalizingQuit || app.isQuitting) throw Object.assign(new Error('归档搬移需要独占桌面实例及兼容的 CDS 协调器'), { code: 'TOPIC_ARCHIVE_COORDINATOR_UNVERIFIED' });
+                return archiveFence.withExclusiveArchive(scope, operation);
+            },
+        });
+
         // Phase 1: VCP-CDS runs only as an optional shadow mirror. Start it in
         // the background so database reconciliation can never delay the window
         // or the existing history.json chat path.
         try {
             const cdsSettings = await appSettingsManager.readSettings();
+            const recoverArchives = async () => {
+                if (!archiveMayMove()) return;
+                try {
+                    const { failures } = await archiveHost.recoverPending();
+                    if (failures.length) console.warn('[TopicArchive] Unresolved archive intents:', failures);
+                } catch (error) { console.error('[TopicArchive] Could not scan pending operations:', error); }
+            };
             if (cdsSettings.ChatDataServiceEnabled !== false) {
                 chatDataService = new ChatDataServiceFacade({
                     appDataPath: APP_DATA_ROOT_IN_PROJECT,
                     enabled: true,
+                    requireTopicArchive: true,
                     notifyEnabled: cdsSettings.ChatDataServiceNotifyEnabled !== false,
                     tantivyEnabled: cdsSettings.ChatDataServiceTantivyEnabled !== false,
                     mobileSyncUseCentralIndex: cdsSettings.MobileSyncUseCentralIndex !== false,
@@ -1400,7 +1429,11 @@ if (!gotTheLock) {
                 // CDS health must never delay the normal Chat window. The
                 // MobileSync plugin awaits this same idempotent start promise
                 // only when a new central-sync session is opened.
-                void chatDataService.startShadowMode();
+                chatDataService.lifecycle.on('ready', () => {
+                    topicArchiveStartup = topicArchiveStartup.then(recoverArchives);
+                });
+                const starting = chatDataService.startShadowMode();
+                topicArchiveStartup = starting.then(() => undefined);
             }
         } catch (error) {
             chatDataService = null;
@@ -1733,8 +1766,6 @@ if (!gotTheLock) {
             init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, workspaceService: workspaceHandlers.workspaceService, getMainWindow: () => mainWindow }),
             dispose: mod => mod.disposeAll(),
         });
-        // 记录器必须早于 chatHandlers.initialize：聊天请求一发出就要有记录器；查看轨迹的 IPC 才按需激活
-        configureSharedRecorder({ rootDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'ModelTrajectory') });
         // 助手的长期心情（Agents/<id>/mood.json）：聊天请求经 chatHandlers 喂进来，变化广播给所有窗口（侧栏立绘和其他显示助手形象的界面）
         configureAgentMood({
             agentDir: AGENT_DIR,
@@ -1829,6 +1860,18 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             historyMutationQueue,
             topicAdmission: topicAdmissionHost.service
+        });
+        require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
+            getMainWindow: () => mainWindow, agentDir: AGENT_DIR, groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
+            userAvatarFile: USER_AVATAR_FILE, openChildWindows,
+            historyQueue: historyMutationQueue, agentConfigManager, jev: globalJevService,
+            archiveHost: { move: async (...args) => {
+                const pending = topicArchiveStartup;
+                await pending;
+                if (pending !== topicArchiveStartup) await topicArchiveStartup;
+                return archiveHost.move(...args);
+            } },
+            statePath: path.join(APP_DATA_ROOT_IN_PROJECT, 'topic-library', 'outline-batch.json'),
         });
         domainActivator.register('sideChat', {
             allowSender: sidePaneGuard('sideChat'),

@@ -2703,6 +2703,7 @@ mod tests {
         let config = Arc::new(
             ServiceConfig::from_cli(Cli {
                 app_data,
+                require_topic_archive_v1: false,
                 host: "127.0.0.1".to_string(),
                 port: 0,
                 notify_enabled: false,

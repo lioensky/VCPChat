@@ -34,6 +34,7 @@ const trayManager = (function () {
         { id: 'vchat-app-main', name: 'VChat', icon: 'chat', action: 'show-main-window' },
         { id: 'vchat-app-memo', name: '记忆', icon: 'memo', action: 'open-memo-window' },
         { id: 'vchat-app-forum', name: '论坛', icon: 'forum', action: 'open-forum-window' },
+        { id: 'vchat-app-topic-library', name: '话题库', icon: 'topic-library', action: 'open-topic-library' },
         { id: 'vchat-app-log', name: '日志', icon: 'log', action: 'open-log-window' },
         { id: 'vchat-app-dice', name: '骰子', icon: 'dice', action: 'open-dice-window' },
         { id: 'vchat-app-rag-observer', name: '监听', icon: 'rag', action: 'open-rag-observer-window' },
@@ -50,6 +51,7 @@ const trayManager = (function () {
 
     // SVG 图标定义 (Lucide 风格)
     const SVG_ICONS = {
+        'topic-library': `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 16H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v1"/><path d="M9 7h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 3v-3H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2Z"/><path d="M9 12h8m-8 3h5"/></svg>`,
         mijia: `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 16a4 4 0 0 1 6 0M12 19h.01"/></svg>`,
         game: `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7h12c3 0 4 4 4 9s-3 4-6 0H8c-3 4-6 5-6 0s1-9 4-9Z"/><path d="M6 10v4m-2-2h4m8-1h.01m3 3h.01"/></svg>`,
         chat: `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-message-square"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
@@ -179,7 +181,10 @@ const trayManager = (function () {
         // 动态获取最新的 API 引用
         const currentApi = window.chatAPI || window.electronAPI;
 
-        if (app.action === 'open-loom-manager' && currentApi?.loomOpenManager) {
+        if (app.action === 'open-topic-library') {
+            if (window.topicListManager?.openLibrary) window.topicListManager.openLibrary();
+            else currentApi?.openTopicLibrary?.();
+        } else if (app.action === 'open-loom-manager' && currentApi?.loomOpenManager) {
             try {
                 const result = await currentApi.loomOpenManager();
                 if (!result?.success) {

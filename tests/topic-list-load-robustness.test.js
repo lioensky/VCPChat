@@ -17,7 +17,9 @@ function mountTopicList({ item, electronAPI }) {
     </body></html>`, { url: 'https://vcpchat.local/main.html', runScripts: 'outside-only' });
     const { window } = dom;
     window.requestAnimationFrame = callback => setTimeout(callback, 0);
+    window.cancelAnimationFrame = clearTimeout;
     window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+    window.eval(fs.readFileSync(path.join(root, 'modules/shared/topicOrder.js'), 'utf8'));
     window.eval(source);
     const configUpdates = [];
     window.topicListManager.init({
@@ -111,4 +113,42 @@ test('Enter searches at once and cancels the pending debounced reload', async ()
     assert.equal(configCalls, 1, 'the earlier keystroke must not reload again');
     window.topicListManager.dispose();
     dom.window.close();
+});
+
+
+test('classification lifecycle freezes only the matching sidebar and reads it once at settlement', async t => {
+    const item = { id: 'agent-a', type: 'agent', name: 'Alice' };
+    let ownerChanged, resolveSnapshot;
+    const snapshot = new Promise(resolve => { resolveSnapshot = resolve; });
+    const reads = [];
+    const { dom, window, list } = mountTopicList({ item, electronAPI: {
+        onTopicLibraryOwnerChanged: callback => { ownerChanged = callback; },
+        getTopicLibraryClassificationActivity: () => snapshot,
+        getAgentConfig: async id => { reads.push(id); return { topics: [] }; }
+    } });
+    t.after(() => { window.topicListManager.dispose(); dom.window.close(); });
+    const load = () => window.topicListManager.loadTopicList();
+    const activity = { kind: 'classification-activity', id: 'job-a', itemId: 'agent-a', itemType: 'agent' };
+    await load();
+    ownerChanged({ ...activity, active: true });
+    resolveSnapshot(null);
+    const card = list.querySelector('.topic-classification-card');
+    assert.match(card.textContent, /分类中/);
+    assert.equal(window.document.querySelector('.topics-header').inert, true);
+    for (let i = 0; i < 5; i++) await load();
+    assert.equal(list.firstElementChild, card);
+    assert.deepEqual(reads, ['agent-a']);
+    item.id = 'agent-b';
+    await load();
+    assert.equal(list.querySelector('.topic-classification-card'), null);
+    assert.equal(window.document.querySelector('.topics-header').inert, false);
+    item.id = 'agent-a';
+    await load();
+    assert.ok(list.querySelector('.topic-classification-card'));
+    ownerChanged({ ...activity, id: 'old-job', active: false });
+    assert.ok(list.querySelector('.topic-classification-card'));
+    ownerChanged({ ...activity, active: false });
+    await wait(0);
+    assert.equal(list.querySelector('.topic-classification-card'), null);
+    assert.deepEqual(reads, ['agent-a', 'agent-b', 'agent-a']);
 });

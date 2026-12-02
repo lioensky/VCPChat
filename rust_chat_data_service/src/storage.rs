@@ -664,7 +664,9 @@ impl Database {
         drop(statement);
 
         for topic_id in known {
-            if !active_topic_ids.contains(topic_id.as_str()) {
+            if !active_topic_ids.contains(topic_id.as_str())
+                && !topic_has_archive_protection(owner, &topic_id)?
+            {
                 mark_topic_deleted(
                     &transaction,
                     &TopicKey {
@@ -2554,6 +2556,60 @@ fn mark_owner_deleted(
     Ok(true)
 }
 
+// This is a tombstone veto, not an admission lock or an active topic projection.
+fn topic_has_archive_protection(owner: &OwnerRecord, topic_id: &str) -> Result<bool> {
+    fn is_segment(value: &str) -> bool {
+        let mut parts = Path::new(value).components();
+        matches!(parts.next(), Some(std::path::Component::Normal(part)) if part == std::ffi::OsStr::new(value))
+            && parts.next().is_none()
+            && !value.contains(['\\', '/'])
+    }
+    if !is_segment(&owner.key.owner_id) || !is_segment(topic_id) {
+        return Ok(false);
+    }
+    let Some(root) = owner
+        .config_path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+    else {
+        return Ok(false);
+    };
+    let dir = root.join("UserData").join(&owner.key.owner_id);
+    for candidate in [
+        dir.join("topic-archive-intents")
+            .join(format!("{topic_id}.json")),
+        dir.join("archived-topics").join(topic_id),
+        // Recovery can have finished between the projection snapshot and this recheck.
+        dir.join("topics").join(topic_id).join("history.json"),
+    ] {
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("cannot check archive protection at {}", candidate.display())
+                })
+            }
+        }
+    }
+    // The directory probes do not form a snapshot. The atomic owner config
+    // keeps this ID in one of the two lists across every archive/restore.
+    let bytes = match fs::read(&owner.config_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("cannot recheck topic membership before deletion"),
+    };
+    let config: Value = serde_json::from_slice(&bytes)
+        .context("cannot verify topic membership in invalid owner config")?;
+    Ok(["topics", "archivedTopics"].into_iter().any(|field| {
+        config[field].as_array().is_some_and(|topics| {
+            topics
+                .iter()
+                .any(|row| row["id"].as_str() == Some(topic_id))
+        })
+    }))
+}
 fn mark_topic_deleted(
     transaction: &Transaction<'_>,
     key: &TopicKey,

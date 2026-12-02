@@ -205,6 +205,7 @@ function requestStage(req) {
   return "startup";
 }
 
+const { getArchiveFence } = require('../sync/archiveFence');
 /**
  * 注册 HTTP 路由
  * @param {object} app - Express 应用
@@ -220,6 +221,8 @@ function registerRoutes(app, {
 }) {
   const router = express.Router();
   const logger = getLogger();
+  const fence = getArchiveFence(appDataPath);
+  const inSync = handler => (req, res, next) => fence.runSync(() => handler(req, res)).catch(next);
 
   // CORS 和认证中间件
   router.use(async (req, res, next) => {
@@ -279,7 +282,7 @@ function registerRoutes(app, {
   });
 
   // 1. 批量 Pull 实体
-  router.post("/entities/pull", express.json({ limit: "10mb" }), async (req, res) => {
+  router.post('/entities/pull', express.json({ limit: '10mb' }), inSync(async (req, res) => {
     const { items } = req.body || {};
     if (
       !req.body ||
@@ -324,13 +327,13 @@ function registerRoutes(app, {
         stage: "owner_metadata",
       });
     }
-  });
+  }));
 
   // 2. 批量 Push 实体；内部仍按 Owner 单写、Topic 按父 config 分组写。
   router.post(
     "/entities/push",
     express.json({ limit: "10mb" }),
-    async (req, res) => {
+    inSync(async (req, res) => {
       const { items } = req.body || {};
       if (
         !req.body ||
@@ -445,14 +448,14 @@ function registerRoutes(app, {
           stage: entityContractStage(items),
         });
       }
-    },
+    }),
   );
 
   // 3. 流式批量下载消息 (NDJSON) — Phase 3 万级话题 Pull 优化
   router.post(
     "/messages/pull",
     express.json({ limit: 34 * 1024 * 1024 }),
-    async (req, res) => {
+    inSync(async (req, res) => {
       const { topics } = req.body || {};
       if (
         !req.body ||
@@ -488,13 +491,13 @@ function registerRoutes(app, {
           await finishStreamWithError(res, e, streamErrorFallback(centralSync));
         }
       }
-    },
+    }),
   );
 
   // 4. 批量上传消息 (NDJSON 流式)
   router.post(
     "/messages/push",
-    async (req, res) => {
+    inSync(async (req, res) => {
       try {
         if (centralSync) {
           await centralSync.pushMessagesStreamRaw(req, res);
@@ -508,7 +511,7 @@ function registerRoutes(app, {
           await finishStreamWithError(res, e, streamErrorFallback(centralSync));
         }
       }
-    },
+    }),
   );
 
   // 5. Pull 头像原始二进制
@@ -545,7 +548,7 @@ function registerRoutes(app, {
   router.post(
     "/avatars/push",
     express.raw({ type: "*/*", limit: "20mb" }),
-    async (req, res) => {
+    inSync(async (req, res) => {
       let ownerType;
       let ownerId;
       try {
@@ -573,7 +576,7 @@ function registerRoutes(app, {
           stage: "owner_metadata",
         });
       }
-    },
+    }),
   );
 
   // Keep parser failures and unknown MobileSync routes inside the same Wire

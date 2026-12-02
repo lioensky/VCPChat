@@ -2,16 +2,21 @@
 
 // 单聊：话题、聊天记录、发送与流式事件、附件（粘贴/拖拽/选择）、聊天记录文件监听。
 // 主进程：modules/ipc/chatHandlers.js、main.js（export-topic-as-markdown、watcher:*）、modules/ipc/musicHandlers.js（add-file-to-input）
-const { invoke, on } = require('../core/define');
+const { invoke, on, send } = require('../core/define');
 
 module.exports = {
-    handlers: ['modules/ipc/chatHandlers.js', 'main.js'],
+    handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/topicLibraryHandlers.js', 'main.js'],
     roles: ['chat'],
     api: {
         // 话题
+        openTopicLibrary: send('open-topic-library', 'scope', 'sortPreferences'),
+        updateTopicLibrarySort: send('topic-library:sort-source-changed', 'sortPreferences'),
         getTopicActivityTimes: invoke('get-topic-activity-times', 'itemId', 'topicIds'),
         onTopicActivityChanged: on('topic-activity-changed'),
         onAgentTopicsChanged: on('agent-topics-changed'),
+        onTopicLibraryOwnerChanged: on('topic-library:owner-changed'),
+        getTopicLibraryClassificationActivity: invoke('topic-library:classification-activity'),
+        assignTopicLibraryCategory: invoke('topic-library:main-assign-category', 'request'),
         getAgentTopics: invoke('get-agent-topics', 'agentId'),
         createNewTopicForAgent: invoke('create-new-topic-for-agent', 'agentId', 'topicName', 'isBranch'),
         saveAgentTopicTitle: invoke('save-agent-topic-title', 'agentId', 'topicId', 'newTitle'),

@@ -311,13 +311,16 @@
                             <span class="vcp-ui-icon bell-ringing" aria-hidden="true">notifications_active</span>
                         </button>
                         <button id="nextUiManageTopicsBtn" class="next-ui-topic-icon-trigger" type="button"
-                            title="管理话题" aria-label="管理话题" aria-pressed="false">
+                            title="左键筛选分类 · 右键管理话题" aria-label="分类筛选；右键管理话题" aria-controls="topicCategoryPopover" aria-expanded="false" aria-pressed="false">
                             <span class="vcp-ui-icon" aria-hidden="true">list-checks</span>
                         </button>
                         <button id="nextUiTopicSearchTrigger" class="next-ui-topic-icon-trigger" type="button"
                             title="搜索话题" aria-label="搜索话题" aria-controls="topicSearchInput" aria-expanded="false">
                             <span class="vcp-ui-icon" aria-hidden="true">search</span>
                         </button>
+                    </div>
+                    <div id="topicCategoryPopover" class="topic-category-filter" popover="auto" role="group" aria-label="分类筛选">
+                        <div class="topic-category-grid"></div>
                     </div>
                     <div class="sidebar-subtab-item sidebar-search-subtab">
                         <div class="topic-search-container">
@@ -1355,6 +1358,7 @@
     <script type="module" src="modules/renderer/model-picker-popup.js"></script>
 
     <script src="modules/utils/vcpServerRoutes.js"></script>
+    <script src="modules/shared/topicTitleInput.js"></script>
     <script src="modules/topicSummarizer.js"></script>
     <script src="modules/notificationRenderer.js"></script>
     <script src="modules/notificationCenter.js"></script>
@@ -1371,6 +1375,7 @@
     <script src="modules/inputEnhancer.js"></script>
     <script src="modules/itemListManager.js"></script>
     <script src="modules/topicMarkerModal.js"></script>
+    <script src="modules/shared/topicOrder.js"></script>
     <script src="modules/topicListManager.js"></script>
     <script src="modules/ui-system/sidebar-resizer.js"></script>
     <script src="modules/uiManager.js"></script>

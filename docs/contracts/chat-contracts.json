@@ -469,7 +469,7 @@
     "dynamicSites": [
       {
         "file": "modules/ipc/musicHandlers.js",
-        "line": 751,
+        "line": 422,
         "kind": "event-send",
         "match": "event.sender.send(channel"
       }
@@ -626,19 +626,19 @@
     "dynamicSites": [
       {
         "file": "modules/messageRenderer.js",
-        "line": 698,
+        "line": 762,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       },
       {
         "file": "modules/messageRenderer.js",
-        "line": 2790,
+        "line": 2277,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       },
       {
         "file": "modules/messageRenderer.js",
-        "line": 3546,
+        "line": 3060,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       }
@@ -739,19 +739,19 @@
     "dynamicSites": [
       {
         "file": "modules/settingsManager.js",
-        "line": 805,
+        "line": 791,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       },
       {
         "file": "modules/settingsManager.js",
-        "line": 2321,
+        "line": 2359,
         "kind": "custom-event-listener",
         "match": "element.addEventListener(eventName"
       },
       {
         "file": "modules/settingsManager.js",
-        "line": 2350,
+        "line": 2389,
         "kind": "custom-event-listener",
         "match": "systemPromptContainer.addEventListener(eventName"
       }
@@ -770,13 +770,13 @@
     "dynamicSites": [
       {
         "file": "modules/topicListManager.js",
-        "line": 39,
+        "line": 355,
         "kind": "custom-event-listener",
         "match": "target?.addEventListener?.(type"
       },
       {
         "file": "modules/topicListManager.js",
-        "line": 44,
+        "line": 360,
         "kind": "custom-event-listener",
         "match": "target?.addEventListener?.(type"
       }
@@ -820,13 +820,13 @@
       },
       {
         "file": "modules/ui-system/appearance-studio.js",
-        "line": 1153,
+        "line": 1165,
         "kind": "custom-event-listener",
         "match": "root.addEventListener(type"
       },
       {
         "file": "modules/ui-system/appearance-studio.js",
-        "line": 1351,
+        "line": 1363,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       }
@@ -940,7 +940,7 @@
     "dynamicSites": [
       {
         "file": "modules/ui-system/conversation-turn-navigator.js",
-        "line": 568,
+        "line": 677,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       }
@@ -1054,7 +1054,7 @@
     "dynamicSites": [
       {
         "file": "modules/ui-system/next-shell/launchpad-icons.js",
-        "line": 52,
+        "line": 53,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       }
@@ -1117,13 +1117,13 @@
     "dynamicSites": [
       {
         "file": "modules/ui-system/settings-bridge.js",
-        "line": 491,
+        "line": 499,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       },
       {
         "file": "modules/ui-system/settings-bridge.js",
-        "line": 783,
+        "line": 791,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       }
@@ -1229,7 +1229,7 @@
     "dynamicSites": [
       {
         "file": "modules/ui-system/typed-field-owners.js",
-        "line": 462,
+        "line": 500,
         "kind": "custom-event-listener",
         "match": "form.addEventListener(type"
       }
@@ -1431,7 +1431,7 @@
     "dynamicSites": [
       {
         "file": "modules/ipc/browserHandlers.js",
-        "line": 249,
+        "line": 277,
         "kind": "event-listener",
         "match": "ipcMain.handle(channel"
       }
@@ -1469,7 +1469,7 @@
     "dynamicSites": [
       {
         "file": "modules/notificationRenderer.js",
-        "line": 1282,
+        "line": 1494,
         "kind": "custom-event-listener",
         "match": "target.addEventListener(type"
       }
@@ -1494,7 +1494,7 @@
       },
       {
         "file": "modules/ipc/gameHandlers.js",
-        "line": 261,
+        "line": 262,
         "kind": "event-listener",
         "match": "ipcMain.handle(channel"
       }
@@ -1532,6 +1532,25 @@
     ],
     "evidence": [
       "Source review of existing upstream main 38b3c883 and petContext.fromMain sender identity check; exact operations only, with no event wildcard."
+    ]
+  },
+  {
+    "id": "source.dynamic.desktop.baseline.discovered-sites",
+    "kind": "source-review",
+    "owner": "main.js",
+    "status": "reviewed",
+    "dynamic": true,
+    "review": "Exact baseline source inventory: MacPowerShell auxiliary preload exposes renderer-selected subscription/send and limits invoke to its clipboard allowlist (inventory only, not an authorization endorsement). Mijia and topic admission wrap main-side registration with sender checks. Music and desktop lyrics forward to the selected window; visibility subscribes to four literal lifecycle events. Animation mount delegates DOM listeners and owns teardown.",
+    "dynamicSites": [
+      { "file": "VCPDistributedServer/Plugin/MacPowerShell/gui/preload.js", "line": 18, "kind": "event-listener", "match": "ipcRenderer.on(channel" },
+      { "file": "VCPDistributedServer/Plugin/MacPowerShell/gui/preload.js", "line": 32, "kind": "event-send", "match": "ipcRenderer.send(channel" },
+      { "file": "VCPDistributedServer/Plugin/MacPowerShell/gui/preload.js", "line": 44, "kind": "event-send", "match": "ipcRenderer.invoke(channel" },
+      { "file": "modules/ipc/mijiaHandlers.js", "line": 168, "kind": "event-listener", "match": "ipcMain.handle(channel" },
+      { "file": "modules/ipc/musicDesktopLyrics.js", "line": 103, "kind": "event-send", "match": "win.webContents.send(channel" },
+      { "file": "modules/ipc/musicHandlers.js", "line": 41, "kind": "event-send", "match": "win.webContents.send(channel" },
+      { "file": "modules/ipc/musicHandlers.js", "line": 264, "kind": "event-listener", "match": "musicWindow.on(eventName" },
+      { "file": "modules/renderer/animationMountController.js", "line": 109, "kind": "custom-event-listener", "match": "target.addEventListener(type" },
+      { "file": "modules/services/topicMessageAdmissionHost.js", "line": 84, "kind": "event-listener", "match": "ipcMain.handle(channel" }
     ]
   }
 ]

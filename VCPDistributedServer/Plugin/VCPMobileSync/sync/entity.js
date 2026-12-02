@@ -31,6 +31,7 @@ const {
   createGroupTopic,
 } = require("../config/defaults");
 const { acquireLock } = require("../utils/lock");
+const { assertTopicNotArchived, readArchiveProtection } = require("./archiveGuard");
 const { getExtensionFromType } = require("../utils/mime");
 const { getLogger } = require("../core/logger");
 const {
@@ -432,6 +433,12 @@ async function uploadEntitiesBatch(
       continue;
     }
     seenTopics.add(identityKey);
+    try {
+      await assertTopicNotArchived(appDataPath, { ownerType, ownerId, topicId: safeId }, "topic_metadata");
+    } catch (error) {
+      results.push(entityFailure(error, { code: "SYNC_ENTITY_WRITE_FAILED", stage: "topic_metadata", failedTopicIds: [safeId] }, entityResultIdentity(item)));
+      continue;
+    }
     const expectedConfigPath = path.join(
       appDataPath,
       ownerType === "group" ? "AgentGroups" : "Agents",
@@ -691,6 +698,13 @@ async function uploadEntity({
     }, resultIdentity);
   }
   const phase = isTopic ? "topic_metadata" : "owner_metadata";
+  if (isTopic) {
+    try {
+      await assertTopicNotArchived(appDataPath, { ownerType: topicOwnerType, ownerId: topicOwnerId, topicId: safeId }, phase);
+    } catch (error) {
+      return entityFailure(error, { code: "SYNC_ENTITY_WRITE_FAILED", stage: phase, failedTopicIds: [safeId] }, resultIdentity);
+    }
+  }
 
   // 1. 查找现有配置文件路径
   let row = getEntityState(
@@ -1354,8 +1368,10 @@ async function scanPhysicalTopicTree(appDataPath) {
       }
       continue;
     }
+    const protection = await readArchiveProtection(appDataPath, ownerId);
+    owner.archiveProtection = protection;
     for (const topicId of topicIds) {
-      owner.physicalTopics.add(topicId);
+      if (!protection.archivedIds.has(topicId)) owner.physicalTopics.add(topicId);
     }
   }
   return owners;
@@ -1376,6 +1392,7 @@ async function repairTopicProjectionsFromDisk(
   const stats = { ownersChanged: 0, topicsAdded: 0, topicsRemoved: 0 };
   for (const ownerKey of [...owners.keys()].sort()) {
     const owner = owners.get(ownerKey);
+    if (owner.archiveProtection?.pendingIds.size) continue;
     const result = await repairOwnerTopicProjection({
       appDataPath,
       ownerId: owner.ownerId,
@@ -1417,8 +1434,8 @@ async function reconcileMissingPhysicalIndexes(
   for (const owner of owners.values()) {
     const ownerKey = `${owner.ownerType}\0${owner.ownerId}`;
     liveOwners.add(ownerKey);
-    for (const topicId of owner.physicalTopics) {
-      liveTopics.set(`${ownerKey}\0${topicId}`, true);
+    for (const ids of [owner.physicalTopics, owner.archiveProtection?.archivedIds, owner.archiveProtection?.pendingIds]) {
+      for (const topicId of ids ?? []) liveTopics.set(`${ownerKey}\0${topicId}`, true);
     }
   }
 

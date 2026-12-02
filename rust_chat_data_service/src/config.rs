@@ -13,6 +13,10 @@ pub struct Cli {
     #[arg(long, env = "VCP_CDS_APP_DATA")]
     pub app_data: PathBuf,
 
+    /// Require stable-ID archive handling before opening the desktop projection.
+    #[arg(long)]
+    pub require_topic_archive_v1: bool,
+
     /// Loopback address. Non-loopback addresses are rejected.
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,

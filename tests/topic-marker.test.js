@@ -208,6 +208,7 @@ test('topicListManager renders marker dots/protection lock for agent only, shows
     window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
     window.eval(uiHelpersSource);
     window.eval(topicMarkerModalSource);
+    window.eval(fs.readFileSync(path.join(root, 'modules/shared/topicOrder.js'), 'utf8'));
     window.eval(topicListManagerSource);
 
     let currentItem = { id: 'agent-a', type: 'agent', name: 'Nova' };
@@ -250,7 +251,8 @@ test('topicListManager renders marker dots/protection lock for agent only, shows
     let agentTopicsChangedListener = null;
 
     const electronAPI = {
-        getAgentConfig: async () => ({ id: 'agent-a', name: 'Nova', topics: agentTopics }),
+        getAgentConfig: async () => ({ id: 'agent-a', name: 'Nova', topics: agentTopics.map(topic => topic.id === 't1' ? { ...topic, categoryId: 'local' } : topic),
+            topicCategories: [{ id: 'local', name: '知识路标', color: '#83a6ed' }] }),
         getAgentGroupConfig: async () => ({
             id: 'group-1',
             name: 'DevGroup',
@@ -321,7 +323,8 @@ test('topicListManager renders marker dots/protection lock for agent only, shows
     const lockIdx = children1.findIndex(el => el.classList.contains('topic-protection-icon'));
     const titleIdx = children1.findIndex(el => el.classList.contains('topic-title-display'));
     assert.ok(dotIdx > 0 && lockIdx === dotIdx + 1 && titleIdx > lockIdx);
-    assert.equal(row1.querySelector('.topic-marker-dot').style.getPropertyValue('--topic-marker-color'), '#8b5cf6');
+    assert.equal(row1.querySelector('.topic-marker-dot').style.getPropertyValue('--topic-marker-color'), '#83a6ed');
+    assert.equal(row2.querySelector('.topic-marker-dot').style.getPropertyValue('--topic-marker-color'), '');
     assert.equal(row2.querySelector('.topic-protection-icon'), null);
 
     // Hover tooltip shows escaped note and protection badge
@@ -352,11 +355,12 @@ test('topicListManager renders marker dots/protection lock for agent only, shows
         .find(el => el.textContent.includes('删除此话题'));
     await deleteOption2.onclick();
     assert.equal(confirmCalls.length, 1);
-    assert.equal(confirmCalls[0].options.warningItems[0].label, '工程项目');
+    assert.equal(confirmCalls[0].options.warningItems[0].label, '');
+    assert.equal(confirmCalls[0].options.warningItems[0].color, null);
     assert.equal(confirmCalls[0].options.warningItems[0].note, '待复查接口边界');
 
     // Batch manage mode blocks protected selection
-    window.document.getElementById('nextUiManageTopicsBtn').click();
+    window.document.getElementById('nextUiManageTopicsBtn').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     row1.click();
     await window.document.getElementById('nextUiDeleteTopicsBtn').click();
     assert.equal(deletedCalls.length, 0);
@@ -379,15 +383,13 @@ test('topicListManager renders marker dots/protection lock for agent only, shows
     noteInput.value = '已加锁的新备注';
     noteInput.dispatchEvent(new window.Event('input', { bubbles: true }));
 
-    const presetTextInputs = modalOverlay.querySelectorAll('.topic-marker-preset-row input[type="text"]');
-    const firstPresetLabel = presetTextInputs[1];
-    firstPresetLabel.value = '核心记忆';
-    firstPresetLabel.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(modalOverlay.querySelector('.topic-marker-preset-row'), null, 'no global palette editor');
 
     modalOverlay.querySelector('.topic-marker-btn-primary').click();
     await wait(30);
     assert.equal(window.document.getElementById('topicMarkerModal'), null, 'modal closes after save');
-    assert.equal(markerSettings.presets[0].label, '核心记忆');
+    assert.equal(markerSettings.presets[0].label, '知识路标');
+    assert.equal(agentTopics.find(topic => topic.id === 't2').marker.color, '#3b82f6');
     const updatedRow2 = window.document.querySelector('.topic-item[data-topic-id="t2"]');
     assert.ok(updatedRow2.querySelector('.topic-protection-icon'), 'updated topic row displays lock badge');
 

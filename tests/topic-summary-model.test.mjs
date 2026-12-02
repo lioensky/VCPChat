@@ -6,6 +6,7 @@ import test from 'node:test';
 import routes from '../modules/utils/vcpServerRoutes.js';
 
 globalThis.vcpServerRoutes = routes;
+globalThis.topicTitleInput = (await import('../modules/shared/topicTitleInput.js')).default;
 
 test('missing topicSummaryModel uses the settings-page default', async () => {
     const root = process.cwd();
@@ -22,6 +23,7 @@ test('missing topicSummaryModel uses the settings-page default', async () => {
     const previousWindow = globalThis.window;
     const previousFetch = globalThis.fetch;
     let requestBody;
+    let requestFails = false;
     globalThis.window = {
         chatAPI: {
             async loadSettings() {
@@ -32,6 +34,7 @@ test('missing topicSummaryModel uses the settings-page default', async () => {
     globalThis.fetch = async (url, options) => {
         assert.equal(url, 'https://vcpchat.test/v1/chat/completions');
         requestBody = JSON.parse(options.body);
+        if (requestFails) return { ok: false, status: 413, async text() { return 'test rejection'; } };
         return { ok: true, async json() { return { choices: [{ message: { content: '测试标题' } }] }; } };
     };
     try {
@@ -41,11 +44,20 @@ test('missing topicSummaryModel uses the settings-page default', async () => {
         const title = await globalThis.window.summarizeTopicFromMessages([
             { role: 'user', content: '你好' },
             { role: 'assistant', content: '你好' },
-            { role: 'user', content: '请总结' },
-            { role: 'assistant', content: '好的' },
+            { role: 'user', content: { text: '长问题'.repeat(400) } },
+            { role: 'assistant', content: '😀'.repeat(1200) },
         ], '助手');
         assert.equal(title, '测试标题');
         assert.equal(requestBody.model, 'gemini-2.5-flash-preview-05-20');
+        assert.equal(requestBody.messages[1].content, ['用户: 你好', '助手: 你好',
+            `用户: ${'长问题'.repeat(166)}长…`, `助手: ${'😀'.repeat(499)}…`].join('\n'));
+        requestFails = true;
+        assert.equal(await globalThis.window.summarizeTopicFromMessages([
+            { role: 'user', content: '旧问题' },
+            { role: 'assistant', content: '旧回答' },
+            { role: 'user', content: { text: '长问题'.repeat(400) } },
+            { role: 'assistant', content: '回答' },
+        ], '助手'), '关于 "长问题长问题长问题长问题长问题..." (备用)');
     } finally {
         if (previousWindow === undefined) delete globalThis.window;
         else globalThis.window = previousWindow;

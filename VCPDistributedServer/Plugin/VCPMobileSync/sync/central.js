@@ -10,6 +10,7 @@ const {
 } = require("./diff");
 const { validateSyncManifestRequest } = require("./manifest");
 const { projectMobileTopic } = require("./projection");
+const { assertTopicNotArchived } = require("./archiveGuard");
 const {
   createSyncError,
   normalizeSyncError,
@@ -1007,6 +1008,7 @@ class CentralSyncAdapter {
 
         let projected;
         try {
+          await assertTopicNotArchived(this.appDataPath, { ownerType, ownerId, topicId }, "messages");
           projected = await projectMobileTopic({
             topicId,
             ownerType: frame.ownerType,

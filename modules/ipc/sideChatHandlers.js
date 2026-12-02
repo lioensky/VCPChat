@@ -656,7 +656,7 @@ async function isAbandonedCreation(entryDir, marker) {
 }
 
 // 删除父话题时一并删除挂在它下面的辅助对话；只认带侧聊标记且父话题匹配的目录
-async function removeSideChatChildrenOfParent({ USER_DATA_DIR, agentId, parentTopicId }) {
+async function removeSideChatChildrenOfParent({ USER_DATA_DIR, agentId, parentTopicId, strict = false }) {
     const safeAgentId = validateSegment(String(agentId || ''));
     const safeParentId = validateSegment(String(parentTopicId || ''));
     if (!USER_DATA_DIR || !safeAgentId || !safeParentId) return 0;
@@ -666,15 +666,22 @@ async function removeSideChatChildrenOfParent({ USER_DATA_DIR, agentId, parentTo
         const stat = await fs.lstat(topicsDir);
         if (!stat.isDirectory() || stat.isSymbolicLink()) return 0;
         entries = await fs.readdir(topicsDir, { withFileTypes: true });
-    } catch { return 0; }
+    } catch (error) {
+        if (strict && error.code !== 'ENOENT') throw error;
+        return 0;
+    }
     let removed = 0;
     for (const entry of entries) {
-        if (!entry.isDirectory() || !validateSegment(entry.name)) continue;
+        if (!entry.isDirectory() || !validateSegment(entry.name) || (strict && !CHILD_ID_PATTERN.test(entry.name))) continue;
         const entryDir = path.join(topicsDir, entry.name);
         let marker = null;
         try {
             marker = await fs.readJson(path.join(entryDir, CHILD_MARKER_FILE));
-        } catch {
+        } catch (error) {
+            if (strict) {
+                if (error.code !== 'ENOENT') throw error;
+                continue;
+            }
             // 没有标记的空侧聊目录顺手清掉；非空的一律不碰
             if (await removeEmptyChildDir(entryDir, entry.name)) removed += 1;
             continue;
@@ -682,11 +689,12 @@ async function removeSideChatChildrenOfParent({ USER_DATA_DIR, agentId, parentTo
         try {
             if (marker?.schemaVersion !== 1 || marker.ephemeral !== true ||
                 marker.agentId !== safeAgentId || marker.topicId !== entry.name) continue;
-            if (marker.parentTopicId !== safeParentId && !await isAbandonedCreation(entryDir, marker)) continue;
+            if (marker.parentTopicId !== safeParentId && (strict || !await isAbandonedCreation(entryDir, marker))) continue;
+            if (strict) await clearTrajectoryOf({ agentId: safeAgentId, topicId: entry.name }, { strict: true });
             await removeChildDir(entryDir);
-            await clearTrajectoryOf({ agentId: safeAgentId, topicId: entry.name });
+            if (!strict) await clearTrajectoryOf({ agentId: safeAgentId, topicId: entry.name });
             removed += 1;
-        } catch {}
+        } catch (error) { if (strict) throw error; }
     }
     return removed;
 }

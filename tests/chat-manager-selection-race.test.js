@@ -801,6 +801,30 @@ test('a deletion completed for an old assistant cannot rewrite the new assistant
     fixture.dom.window.close();
 });
 
+test('archiving the last topic clears selection, and revisiting its owner does not create a default', async t => {
+    const f = createFixture();
+    t.after(() => f.dom.window.close());
+    const config = f.configs['agent-a'];
+    const select = () => f.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, config);
+    const first = select();
+    await new Promise(resolve => setImmediate(resolve));
+    f.topicRequests.get('agent-a').resolve(config.topics);
+    await first;
+    assert.equal(f.state().topicId, 'topic-a');
+    config.topicLibraryIntentionalEmpty = true;
+    config.topics = [];
+    await f.chatManager.handleTopicDeletion([], { id: 'agent-a', type: 'agent', topicId: 'topic-a', archived: true });
+    assert.equal(f.state().topicId, null);
+    assert.equal(f.state().history.length, 0);
+    assert.equal(f.savedSettings.at(-1).__vcpSettingsOps.find(op => op.path[0] === 'lastOpenTopicId').value, null);
+    const revisit = select();
+    await new Promise(resolve => setImmediate(resolve));
+    f.topicRequests.get('agent-a').resolve([]);
+    await revisit;
+    assert.equal(f.state().topicId, null);
+    assert.equal(f.createTopicRequests.has('agent-a'), false);
+});
+
 test('ChatManager dispose retracts Canvas subscriptions and ignores late Canvas events', async () => {
     const fixture = createFixture();
     const input = fixture.window.document.getElementById('messageInput');

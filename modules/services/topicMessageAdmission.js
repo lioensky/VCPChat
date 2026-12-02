@@ -49,6 +49,18 @@ class TopicMessageAdmission {
         return task;
     }
 
+    // Must wrap the config/history locks, not run while holding either of them.
+    withIdleTopic(scope, operation) {
+        const key = conversationKey(scope);
+        if (typeof operation !== 'function') throw new TypeError('Topic operation required');
+        return this.run(() => {
+            if (!this.ready || this.leases.has(key) || this.relayAttempts.has(key)
+                || this.entries.some(entry => conversationKey(entry.scope) === key)) {
+                throw Object.assign(new Error('话题正在生成或有待处理消息'), { code: 'TOPIC_BUSY' });
+            }
+            return operation();
+        });
+    }
     async initialize() {
         return this.run(async () => {
             if (this.ready) return;
@@ -153,6 +165,7 @@ class TopicMessageAdmission {
             return { success: false, code: 'MESSAGES_PENDING' };
         }
         if (!existing) {
+            await this.validate(copy(scope));
             const lease = { scope: copy(scope), token, acquiredAt: Date.now() };
             try {
                 await this.save(this.entries, [...this.standaloneLeases, lease]);

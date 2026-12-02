@@ -881,6 +881,44 @@ test("Topic 上传会补建缺失 history，且更新既有 Topic 不覆盖真�
   }
 });
 
+test('topic metadata upload rejects archived IDs before creating an active config or history row', async t => {
+  const { database, entity } = loadSqliteModules();
+  const db = database.initDb(':memory:');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-sync-archive-inbound-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  try {
+    const ownerId = 'agent-archive';
+    const topicId = 'topic-archive';
+    const configPath = path.join(root, 'Agents', ownerId, 'config.json');
+    const archive = path.join(root, 'UserData', ownerId, 'archived-topics', topicId);
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.mkdirSync(archive, { recursive: true });
+    const stored = JSON.stringify({ topics: [], archivedTopics: [{ id: topicId }] });
+    fs.writeFileSync(configPath, stored);
+    fs.writeFileSync(path.join(archive, 'history.json'), '[]');
+    insertEntity(db, { id: ownerId, type: 'agent', filePath: configPath });
+    const identity = { id: topicId, ownerType: 'agent', ownerId };
+    const row = { ...identity, type: 'agent_topic', data: { ...identity, name: 'Do not recreate', createdAt: 1, updatedAt: 2, configHash: 'a'.repeat(64) } };
+    const [batch] = await entity.uploadEntitiesBatch([row], root);
+    const single = await entity.uploadEntity({ ...row, appDataPath: root });
+    for (const result of [batch, single]) {
+      assert.equal(result.success, false);
+      assert.equal(result.error.code, 'TOPIC_ARCHIVED');
+    }
+    assert.equal(fs.existsSync(path.join(root, 'UserData', ownerId, 'topics', topicId)), false);
+    assert.equal(fs.readFileSync(configPath, 'utf8'), stored);
+    assert.equal(fs.readFileSync(path.join(archive, 'history.json'), 'utf8'), '[]');
+    const tombstones = path.join(root, 'UserData', ownerId, 'topic-archive-tombstones');
+    fs.mkdirSync(tombstones);
+    fs.writeFileSync(path.join(tombstones, `${topicId}.json`), '{}');
+    fs.rmSync(archive, { recursive: true });
+    fs.writeFileSync(configPath, JSON.stringify({ topics: [], archivedTopics: [] }));
+    const [deleted] = await entity.uploadEntitiesBatch([row], root);
+    assert.equal(deleted.error.code, 'TOPIC_DELETED');
+    assert.equal(fs.existsSync(path.join(root, 'UserData', ownerId, 'topics', topicId)), false);
+  } finally { db.close(); }
+});
+
 test("从未见过的 Topic 删除会用显式 Owner 身份保存墓碑", async (t) => {
   const { database, entity } = loadSqliteModules();
   const db = database.initDb(":memory:");
@@ -1308,6 +1346,33 @@ test("legacy reconcile 把物理已消失的 Owner/Topic 及消息收敛为墓�
   } finally {
     db.close();
   }
+});
+
+test('legacy reconcile now preserves an archived row without repairing it into the active projection', async t => {
+  const { database, entity } = loadSqliteModules();
+  const db = database.initDb(':memory:');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-sync-archive-blocker-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  try {
+    const config = path.join(root, 'Agents', 'a', 'config.json');
+    const active = path.join(root, 'UserData', 'a', 'topics', 't');
+    const archived = path.join(root, 'UserData', 'a', 'archived-topics', 't');
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.mkdirSync(active, { recursive: true });
+    fs.mkdirSync(path.dirname(archived), { recursive: true });
+    fs.writeFileSync(config, JSON.stringify({ topics: [{ id: 't' }] }));
+    fs.writeFileSync(path.join(active, 'history.json'), '[]');
+    insertEntity(db, { id: 'a', type: 'agent', filePath: config });
+    insertEntity(db, { id: 't', type: 'topic', filePath: config });
+    assert.equal((await entity.reconcileMissingPhysicalIndexes(root, null, db, 899)).topicsDeleted, 0);
+    fs.renameSync(active, archived);
+    fs.writeFileSync(config, JSON.stringify({ topics: [], archivedTopics: [{ id: 't' }] }));
+    assert.equal((await entity.reconcileMissingPhysicalIndexes(root, null, db, 900)).topicsDeleted, 0);
+    assert.equal(entityRow(db, 't', 'topic').deleted_at, null);
+    assert.equal((await entity.repairTopicProjectionsFromDisk(root)).topicsAdded, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')).topics, []);
+    assert.equal(fs.readFileSync(path.join(archived, 'history.json'), 'utf8'), '[]');
+  } finally { db.close(); }
 });
 
 test("运行时 config 摄取按有效 Topic 配置收敛旧索引", async (t) => {

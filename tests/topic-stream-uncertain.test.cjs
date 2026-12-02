@@ -9,10 +9,11 @@ const source = fs.readFileSync(path.join(__dirname, '../modules/renderer/mainCha
 const begin = source.indexOf('function createStreamCapabilities(');
 const end = source.indexOf('/** Main-window composition owner.', begin);
 assert.ok(begin >= 0 && end > begin);
-const createCapabilities = vm.runInNewContext(
+const loadCapabilities = vm.runInNewContext(
     `${source.slice(begin, end)}; createStreamCapabilities`,
     { console, isSideChatChildTopicId: () => false },
 );
+const createCapabilities = (root, services) => loadCapabilities(root, services, { retain() {} });
 
 for (const mode of ['saved', 'failed', 'journal-rejected', 'journal-threw', 'no-token']) {
     test(`stream terminal uncertainty uses actual adapter capability: ${mode}`, async () => {

@@ -14,7 +14,7 @@ const {
 const topicTitleManager = require('../../Groupmodules/topicTitleManager');
 const { beginTrajectoryCall, clearTrajectoryOf, normalizeUsage, sessionKeyFromContext, sourceFromContext } = require('../modelTrajectory');
 const { observeAgentMood, teeCall } = require('../agentMood');
-const { HistoryMutationQueue } = require('../services/historyMutationQueue');
+const { HistoryMutationQueue, conversationKey } = require('../services/historyMutationQueue');
 const workspaceHandlers = require('./workspaceHandlers');
 const { removeSideChatChildrenOfParent } = require('./sideChatHandlers');
 const { hostHooks } = require('../hostHooks');
@@ -520,26 +520,20 @@ function initialize(mainWindow, context) {
         if (!groupId || !Array.isArray(orderedTopicIds)) {
             return { success: false, error: '无效的 groupId 或 topic IDs' };
         }
-        const groupConfigPath = path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups', groupId, 'config.json');
         try {
-            const groupConfig = await fs.readJson(groupConfigPath);
-            if (!Array.isArray(groupConfig.topics)) groupConfig.topics = [];
-
-            const newTopicsArray = [];
-            const topicMap = new Map(groupConfig.topics.map(topic => [topic.id, topic]));
-
-            orderedTopicIds.forEach(id => {
-                if (topicMap.has(id)) {
-                    newTopicsArray.push(topicMap.get(id));
-                    topicMap.delete(id);
+            conversationKey({ itemType: 'group', itemId: groupId, topicId: 'order' });
+            const { mutateGroupConfig } = require('../../Groupmodules/groupchat');
+            const result = await mutateGroupConfig(groupId, config => {
+                const byId = new Map((Array.isArray(config.topics) ? config.topics : []).map(topic => [topic.id, topic]));
+                const topics = [];
+                for (const id of orderedTopicIds) {
+                    if (!byId.has(id)) continue;
+                    topics.push(byId.get(id));
+                    byId.delete(id);
                 }
+                return { topics: [...topics, ...byId.values()] };
             });
-
-            newTopicsArray.push(...topicMap.values());
-            groupConfig.topics = newTopicsArray;
-
-            await fs.writeJson(groupConfigPath, groupConfig, { spaces: 2 });
-            return { success: true };
+            return result.success ? { success: true } : result;
         } catch (error) {
             console.error(`Error saving topic order for group ${groupId}:`, error);
             return { success: false, error: error.message };

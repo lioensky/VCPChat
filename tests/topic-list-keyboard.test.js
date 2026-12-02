@@ -18,6 +18,7 @@ async function mountTopics() {
     const { window } = dom;
     window.requestAnimationFrame = callback => setTimeout(callback, 0);
     window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+    window.eval(fs.readFileSync(path.join(root, 'modules/shared/topicOrder.js'), 'utf8'));
     window.eval(source);
     const selected = [];
     window.topicListManager.init({

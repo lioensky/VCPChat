@@ -34,6 +34,7 @@ function setupTestEnvironment({ topics = [], activeTopicId = 'topic-1', activity
         disconnect() {}
     };
 
+    window.eval(fs.readFileSync(path.join(root, 'modules/shared/topicOrder.js'), 'utf8'));
     window.eval(source);
 
     const savedHistories = new Map();
@@ -165,17 +166,17 @@ test('创建时间、最近对话与手动顺序独立，持久化成功的新�
             assert.ok(option);
             option.click();
         };
-        setPin('recent', '固定排序位置');
+        setPin('recent', '置顶话题');
         await waitForRows();
         await waitForRows();
         bell.click();
         await waitForRows();
         await waitForRows();
-        assert.deepEqual(order(), ['old', 'recent', 'empty'], 'pinned row retains slot two');
+        assert.deepEqual(order(), ['recent', 'old', 'empty'], 'pinned row stays at the top');
         notify({ itemId: 'agent-1', itemType: 'agent', topicId: 'recent', time: 500 });
         await waitForRows();
-        assert.deepEqual(order(), ['old', 'recent', 'empty']);
-        setPin('recent', '取消固定排序位置');
+        assert.deepEqual(order(), ['recent', 'old', 'empty']);
+        setPin('recent', '取消置顶');
         await waitForRows();
         await waitForRows();
         assert.deepEqual(order(), ['recent', 'old', 'empty']);

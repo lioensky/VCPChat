@@ -26,12 +26,13 @@ function fixture(options = {}) {
     };
     let healthCalls = 0;
     let spawnOptions;
+    let spawnArgs;
     const module = { exports: {} };
     vm.runInNewContext(source, {
         module,
         require(name) {
             if (name === 'child_process') return {
-                spawn(binary, args, opts) { spawnOptions = opts; return child; }
+                spawn(binary, args, opts) { spawnArgs = args; spawnOptions = opts; return child; }
             };
             if (name === './client') return {
                 ...realClient,
@@ -56,9 +57,9 @@ function fixture(options = {}) {
     });
     const send = frame => child.stdout.write(`${JSON.stringify(frame)}\n`);
     const progress = stage => send({ type: 'startup_progress', protocolVersion: 3, stage });
-    const ready = () => send({
+    const ready = fields => send({
         type: 'ready', protocolVersion: 3, schemaVersion: 3,
-        port: 12345, authToken: 'test-only', instanceId: 'fixture'
+        port: 12345, authToken: 'test-only', instanceId: 'fixture', ...fields
     });
     async function cleanup() {
         lifecycle.enabled = false;
@@ -73,7 +74,8 @@ function fixture(options = {}) {
     return {
         lifecycle, child, send, progress, ready, cleanup,
         get healthCalls() { return healthCalls; },
-        get spawnOptions() { return spawnOptions; }
+        get spawnOptions() { return spawnOptions; },
+        get spawnArgs() { return spawnArgs; }
     };
 }
 
@@ -188,4 +190,19 @@ test('stop during pending health cannot publish ready', async t => {
     assert.equal(readyCount, 0);
     assert.equal(f.lifecycle.isReady, false);
     assert.equal(f.lifecycle.restartTimer, null);
+});
+
+test('archive-managed CDS requires the launch switch and a matching runtime capability', async t => {
+    const old = fixture({ requireTopicArchive: true });
+    const current = fixture({ requireTopicArchive: true });
+    t.after(() => Promise.all([old.cleanup(), current.cleanup()]));
+    const unsupported = old.lifecycle.start();
+    old.ready();
+    await assert.rejects(unsupported, { code: 'CDS_ARCHIVE_UNSUPPORTED' });
+    assert.equal(old.healthCalls, 0);
+    assert.ok(old.spawnArgs.includes('--require-topic-archive-v1'));
+    const supported = current.lifecycle.start();
+    current.ready({ topicArchiveV1: true });
+    assert.ok(await supported);
+    assert.equal(current.lifecycle.handshake.topicArchiveV1, true);
 });

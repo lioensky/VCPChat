@@ -765,7 +765,8 @@ function getAgentConfigManager() {
 module.exports = {
     initialize,
     getAgentConfigById,
-    getAgentConfigManager
+    getAgentConfigManager,
+    findAvatarUrl
 };
 
 // recoverSettingsFromCorruptedFile 已由 SettingsManager 处理，无需此函数

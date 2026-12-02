@@ -31,6 +31,7 @@ const {
 const {
   registerRoutes: registerHttpRoutes,
 } = require("./transport/routes");
+const { getArchiveFence } = require('./sync/archiveFence');
 const {
   handleSyncManifest,
 } = require("./sync/manifest");
@@ -137,16 +138,23 @@ function normalizeCdsStartupFailure(error) {
   });
 }
 
+
 /**
  * 注册插件
  */
 async function registerRoutes(app, pluginConfig, projectBasePath, services = {}) {
+  const appDataPath = services.appDataRoot
+    ? path.resolve(services.appDataRoot)
+    : path.resolve(projectBasePath, '..', 'AppData');
+  const fence = getArchiveFence(appDataPath);
+  return fence.runSync(() => registerRoutesInSync(app, pluginConfig, appDataPath, services, fence));
+}
+
+async function registerRoutesInSync(app, pluginConfig, appDataPath, services, fence) {
   const syncToken = pluginConfig.MobileSyncToken;
   if (typeof syncToken !== "string" || syncToken.trim().length === 0) {
     throw new Error("MobileSyncToken must be configured before starting VCPMobileSync");
   }
-  // 最终修正：AppData 位于 projectBasePath (VCPDistributedServer) 的上一级目录
-  const appDataPath = path.resolve(projectBasePath, "..", "AppData");
   const wsPort = parseInt(pluginConfig.MobileSyncPort) || 5975;
   const centralRequested = resolveCentralIndexPreference(
     pluginConfig,
@@ -227,7 +235,7 @@ async function registerRoutes(app, pluginConfig, projectBasePath, services = {})
   await startWsServer({
     port: wsPort,
     syncToken,
-    onMessage: async (payload) => {
+    onMessage: payload => fence.runSync(async () => {
       const logger = getLogger();
 
       switch (payload.type) {
@@ -397,6 +405,11 @@ async function registerRoutes(app, pluginConfig, projectBasePath, services = {})
             failedTopicIds: isTopicDelete || isMessageDelete ? [topicId] : [],
           };
 
+          if (isTopicDelete || isMessageDelete) {
+            const { assertTopicNotArchived } = require('./sync/archiveGuard');
+            await assertTopicNotArchived(appDataPath, { ownerType, ownerId, topicId }, entityDeleteContext.stage);
+          }
+
           if (centralSync) {
             if (isMessageDelete) {
               await centralSync.deleteMessage({
@@ -504,7 +517,7 @@ async function registerRoutes(app, pluginConfig, projectBasePath, services = {})
             { code: "SYNC_PROTOCOL_INVALID" },
           );
       }
-    },
+    }),
   });
 
   if (backendFailure) {
@@ -1149,7 +1162,8 @@ function startFileWatcher(appDataPath) {
   const logger = getLogger();
   logger.logInfo("watcher", `文件监听已启动: path=${appDataPath}`);
 
-  watcher.on("all", async (event, filePath) => {
+  const fence = getArchiveFence(appDataPath);
+  watcher.on('all', (event, filePath) => void fence.runSync(async () => {
     if (event === "unlinkDir") {
       const relative = path.relative(appDataPath, filePath);
       const parts = relative.split(path.sep).filter(Boolean);
@@ -1329,7 +1343,7 @@ function startFileWatcher(appDataPath) {
     } catch (e) {
       logger.logOperation("watcher", "file", id, "error", `${event} failed: ${e.message}`);
     }
-  });
+  }).catch(error => logger.logOperation('watcher', 'file', filePath, 'error', error.message)));
 }
 
 /**
@@ -1375,6 +1389,9 @@ async function ingestConfigToDbUnlocked(configPath, type, appDataPath) {
   try {
     const content = await fs.readFile(configPath, "utf-8");
     const config = JSON.parse(content);
+    const { readArchiveProtection } = require("./sync/archiveGuard");
+    const { archivedIds, pendingIds } = await readArchiveProtection(appDataPath, ownerId, config);
+    if (pendingIds.size) return [];
     const now = Date.now();
     const id = path.basename(path.dirname(configPath));
     const topicsDir = path.join(appDataPath, "UserData", ownerId, "topics");
@@ -1400,7 +1417,7 @@ async function ingestConfigToDbUnlocked(configPath, type, appDataPath) {
       for (const topic of config.topics) {
         if (
           sanitizeId(topic?.id) !== topic?.id ||
-          !physicalTopics.has(topic.id)
+          !physicalTopics.has(topic.id) || archivedIds.has(topic.id)
         ) {
           continue;
         }
@@ -1475,7 +1492,7 @@ async function ingestConfigToDbUnlocked(configPath, type, appDataPath) {
       );
       const deletedTopicIds = [];
       for (const row of existingRows) {
-        if (row.deleted_at !== null || physicalTopics.has(row.topic_id)) continue;
+        if (row.deleted_at !== null || physicalTopics.has(row.topic_id) || archivedIds.has(row.topic_id)) continue;
         deleteTopic.run(now, type, ownerId, row.topic_id);
         deleteMessages.run(now, type, ownerId, row.topic_id);
         deleteSource.run(type, ownerId, row.topic_id);

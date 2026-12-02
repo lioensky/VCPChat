@@ -344,6 +344,82 @@
     gap: 6px;
 }
 
+.topic-marker-category {
+    padding: 12px;
+    border: 1px solid var(--vcp-ui-border);
+    border-radius: var(--vcp-ui-radius-md, 10px);
+    background: var(--vcp-ui-bg-1);
+}
+
+.topic-marker-category-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+}
+
+.topic-marker-category-select {
+    min-width: 0;
+    min-height: 34px;
+    padding: 5px 10px;
+    border: 1px solid var(--vcp-ui-border);
+    border-radius: var(--vcp-ui-radius-md, 10px);
+    background: var(--vcp-ui-bg-1);
+    color: var(--vcp-ui-text-0);
+    font: inherit;
+}
+
+.topic-marker-category-select:focus-visible {
+    outline: 2px solid var(--vcp-ui-accent);
+    outline-offset: 2px;
+}
+
+@supports (appearance: base-select) {
+    .topic-marker-category-select,
+    .topic-marker-category-select::picker(select) {
+        appearance: base-select;
+    }
+
+    .topic-marker-category-select::picker(select) {
+        max-height: min(280px, 50vh);
+        margin-block: 4px;
+        padding: 4px;
+        overscroll-behavior: contain;
+        border: 1px solid var(--vcp-ui-border);
+        border-radius: var(--vcp-ui-radius-md, 10px);
+        background: var(--vcp-ui-bg-1);
+        color: var(--vcp-ui-text-0);
+        box-shadow: var(--vcp-ui-shadow-lg);
+    }
+
+    .topic-marker-category-select::picker-icon { color: var(--vcp-ui-text-1); }
+
+    .topic-marker-category-select option {
+        gap: 8px;
+        min-height: 32px;
+        padding: 5px 8px;
+        border-radius: 6px;
+        overflow-wrap: anywhere;
+    }
+
+    .topic-marker-category-select option::before {
+        width: 8px;
+        height: 8px;
+        flex: 0 0 8px;
+        border-radius: 50%;
+        background: var(--topic-marker-color, var(--vcp-ui-text-3));
+        content: '';
+    }
+
+    .topic-marker-category-select option:is(:hover, :focus-visible, :checked) { background: var(--vcp-ui-selection-bg); }
+}
+
+.topic-marker-legacy > summary {
+    color: var(--vcp-ui-text-1);
+    cursor: pointer;
+}
+
+.topic-marker-legacy[open] > summary { margin-block-end: 8px; }
+
 .topic-marker-field-label-row {
     display: flex;
     align-items: center;
@@ -439,16 +515,16 @@
     transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.topic-marker-text-input:focus,
-.topic-marker-textarea:focus {
-    border-color: var(--vcp-ui-accent);
-    box-shadow: 0 0 0 2px var(--vcp-ui-focus-ring);
-}
-
 .topic-marker-textarea {
     min-height: 96px;
     resize: vertical;
     line-height: 1.5;
+}
+
+.topic-marker-text-input:focus,
+.topic-marker-textarea:focus {
+    border-color: var(--vcp-ui-accent);
+    box-shadow: 0 0 0 2px var(--vcp-ui-focus-ring);
 }
 
 /* Protection card */

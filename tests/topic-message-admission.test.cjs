@@ -529,3 +529,30 @@ test('admission records real deferral separately from durable acceptance', async
     await service.submit({ scope: other, message: msg('idle', 'user') });
     assert.equal(service.snapshot(other).find(entry => entry.message.id === 'idle').deferred, false);
 });
+
+test('the idle topic barrier refuses busy and staged topics, and serializes new admission', async () => {
+    let archived = false;
+    const { service } = await fixture({ validate: async () => {
+        if (archived) throw Object.assign(new Error('archived'), { code: 'TOPIC_ARCHIVED' });
+    } });
+    assert.equal((await service.acquire(scope, 'lease')).success, true);
+    await assert.rejects(service.withIdleTopic(scope, () => assert.fail('moved busy topic')), { code: 'TOPIC_BUSY' });
+    const queued = await service.submit({ scope, message: msg('staged') });
+    await assert.rejects(service.withIdleTopic(scope, () => assert.fail('moved staged topic')), { code: 'TOPIC_BUSY' });
+    await service.withdraw(scope, queued.entryId);
+    await service.release(scope, 'lease');
+    let finish;
+    const move = service.withIdleTopic(scope, async () => {
+        await new Promise(resolve => { finish = resolve; });
+        archived = true;
+    });
+    await tick();
+    let settled = false;
+    const late = service.acquire(scope, 'late').finally(() => { settled = true; });
+    const rejected = assert.rejects(late, { code: 'TOPIC_ARCHIVED' });
+    await tick();
+    assert.equal(settled, false);
+    finish();
+    await move;
+    await rejected;
+});

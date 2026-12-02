@@ -724,11 +724,23 @@ mainChatSettingsPresentationOwner.configureStartup({
             messagesRoot: chatMessagesDiv,
             outlineScope: () => [currentSelectedItemRef.get()?.id, currentTopicIdRef.get()],
             readOutline: (...args) => chatAPI.getTopicOutline(...args),
-            releaseFollow: () => uiHelperFunctions.releaseChatScrollFollow?.()
+            releaseFollow: () => uiHelperFunctions.releaseChatScrollFollow?.(),
+            onJumpUnavailable: () => uiHelperFunctions.showToastNotification('目标楼层尚未就绪或已变更，请稍后重试。', 'info'),
         });
         conversationTurnNavigator.mount();
     };
     syncConversationTurnNavigator();
+    if (chatAPI.onTopicActivityChanged) {
+        ownedRendererSubscriptions.add(createOwnedPreloadSubscription({
+            subscribe: chatAPI.onTopicActivityChanged,
+            consume: ({ itemType, itemId, topicId }) => {
+                const selected = currentSelectedItemRef.get();
+                if (selected?.type === itemType && selected.id === itemId && currentTopicIdRef.get() === topicId) {
+                    conversationTurnNavigator?.invalidateOutline();
+                }
+            },
+        }));
+    }
     window.addEventListener('global-settings-updated', syncConversationTurnNavigator);
     const handleTypedSettingsCommitted = event => {
         const committedPatch = event?.detail?.patch;
@@ -1291,6 +1303,9 @@ mainChatSettingsPresentationOwner.configureStartup({
             uiHelperFunctions.showToastNotification("聊天记录已同步。", "info");
             if (chatManager && typeof chatManager.syncHistoryFromFile === 'function') {
                 await chatManager.syncHistoryFromFile(agentId, selectedItem.type, topicId);
+                if (lifecycle.isActive() && currentSelectedItemRef.get()?.id === agentId && currentTopicIdRef.get() === topicId) {
+                    conversationTurnNavigator?.invalidateOutline();
+                }
             }
         }
         },

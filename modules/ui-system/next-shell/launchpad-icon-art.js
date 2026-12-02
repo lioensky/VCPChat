@@ -174,6 +174,15 @@ box(c,60,80,32,6,3,'#eaa57c');box(c,68,86,16,5,1,'#b86b53');box(c,63,91,26,4,2,'
 c.globalAlpha=1;
 for(let i=0;i<4;i++){const p=(t*.8+i*.25)%1;c.globalAlpha=e*(1-p);circle(c,82+Math.sin(i*2.3+t*2)*6,43-p*22,1.7,'#ffe6a8')}
 c.globalAlpha=1;
+}else if(type==='topic-library'){
+// Two enamel conversation cards with colored category tabs.
+c.save();c.translate(59,58);c.rotate(-.14-b*.025);
+box(c,-37,-34,74,58,11,gradient(c,-37,-34,37,24,['#d4e4ff','#7a92d4','#515b9f']));
+c.shadowBlur=0;box(c,-28,-22,35,5,2.5,'#586caf');c.restore();
+box(c,36,45,66,49,10,gradient(c,36,45,102,94,['#f4f3ff','#c4cafa','#95a4dd']));
+c.shadowBlur=0;c.beginPath();c.moveTo(46,89);c.lineTo(46,104);c.lineTo(65,91);c.closePath();c.fillStyle='#a8b4e8';c.fill();
+box(c,47,58,39,5,2.5,'#6476b3');box(c,47,70,29,4,2,'#8796cb');
+box(c,84,49,15,10,4,'#ffba9f');box(c,89,63,13,9,4,'#a3e0cd');
 }else if(type==='warped-field-atlas'){
 // Enamel survey dial. Orthogonal circular arcs form a Poincaré disk grid.
 c.save();c.translate(64,63);c.rotate(-.12);

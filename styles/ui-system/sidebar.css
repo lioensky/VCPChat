@@ -287,6 +287,104 @@
         background: var(--vcp-ui-port-color-rgba-0-0-0-0-05);
     }
 
+    html .vcp-ui-scope .topic-category-filter {
+        position: fixed;
+        inset: auto;
+        box-sizing: border-box;
+        margin: 0;
+        padding: 8px;
+        overflow: auto;
+        border: 1px solid var(--border-color);
+        border-radius: 12px;
+        background: var(--secondary-bg);
+        color: var(--primary-text);
+        box-shadow: 0 8px 24px rgb(0 0 0 / 24%);
+    }
+
+    html .vcp-ui-scope .topic-category-filter:popover-open {
+        animation: topic-category-enter 140ms ease-out;
+    }
+
+    @keyframes topic-category-enter {
+        from {
+            opacity: 0;
+            transform: translateY(-4px);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        html .vcp-ui-scope .topic-category-filter:popover-open { animation: none; }
+    }
+
+    html .vcp-ui-scope .topic-category-grid {
+        display: grid;
+        gap: 8px;
+    }
+
+    html .vcp-ui-scope .topic-category-grid fieldset {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, max(5.5rem, 30%)), 1fr));
+        gap: 4px;
+        min-inline-size: 0;
+        margin: 0;
+        padding: 4px;
+        border: 1px solid var(--border-color);
+        border-radius: 7px;
+    }
+
+    html .vcp-ui-scope .topic-category-grid fieldset:first-child {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    html .vcp-ui-scope .topic-category-grid legend {
+        padding-inline: 4px;
+        color: var(--secondary-text);
+        font-size: .72rem;
+    }
+
+    html .vcp-ui-scope .topic-title-display.is-pending-topic {
+        text-decoration: underline;
+        text-decoration-color: var(--secondary-text);
+        text-underline-offset: .22em;
+    }
+
+    html .vcp-ui-scope .topic-category-grid label {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+        padding: 5px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        cursor: pointer;
+        font-size: .8rem;
+    }
+
+    html .vcp-ui-scope .topic-category-grid label:is(:hover, :has(input:checked)) {
+        border-color: var(--border-color);
+        background: var(--accent-bg);
+    }
+
+    html .vcp-ui-scope .topic-category-grid input {
+        flex: none;
+        margin: 0;
+        accent-color: var(--button-bg);
+    }
+
+    html .vcp-ui-scope .topic-category-swatch {
+        flex: 0 0 7px;
+        height: 7px;
+        border-radius: 2px;
+        background: var(--secondary-text);
+    }
+
+    html .vcp-ui-scope .topic-category-grid label span:last-child {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    html .vcp-ui-scope .next-ui-topic-icon-trigger.has-category-filter { color: var(--highlight-text); }
+
     html .vcp-ui-scope .next-ui-create-item-trigger:focus-visible,
     html .vcp-ui-scope .next-ui-agent-search-trigger:focus-visible,
     html .vcp-ui-scope .next-ui-agent-search-close:focus-visible,

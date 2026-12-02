@@ -17,6 +17,7 @@ class ChatDataServiceLifecycle extends EventEmitter {
         this.appDataPath = options.appDataPath;
         this.binaryPath = options.binaryPath || resolveDefaultBinaryPath();
         this.enabled = options.enabled !== false;
+        this.requireTopicArchive = options.requireTopicArchive === true;
         this.notifyEnabled = options.notifyEnabled !== false;
         this.tantivyEnabled = options.tantivyEnabled !== false;
         this.startupTimeoutMs = options.startupTimeoutMs || 30_000;
@@ -101,6 +102,7 @@ class ChatDataServiceLifecycle extends EventEmitter {
                 '--notify-enabled', String(this.notifyEnabled),
                 '--tantivy-enabled', String(this.tantivyEnabled)
             ];
+            if (this.requireTopicArchive) args.push('--require-topic-archive-v1');
             const child = spawn(this.binaryPath, args, {
                 cwd: path.dirname(this.binaryPath),
                 windowsHide: true,
@@ -164,6 +166,11 @@ class ChatDataServiceLifecycle extends EventEmitter {
                         return;
                     }
                     validateHandshake(frame);
+                    if (this.requireTopicArchive && frame.topicArchiveV1 !== true) {
+                        throw new ChatDataServiceError('VCP-CDS does not support topic archive reconciliation.', {
+                            code: 'CDS_ARCHIVE_UNSUPPORTED', retryable: false
+                        });
+                    }
                     healthPending = true;
                     stage = 'health';
                     const client = new ChatDataServiceClient({

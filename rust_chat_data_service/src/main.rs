@@ -191,6 +191,7 @@ async fn run() -> Result<()> {
             port: address.port(),
             instance_id,
             auth_token,
+            topic_archive_v1: true,
         })?
     );
     std::io::stdout().flush()?;

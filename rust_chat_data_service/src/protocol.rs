@@ -70,6 +70,7 @@ pub struct ReadyHandshake {
     pub port: u16,
     pub instance_id: Uuid,
     pub auth_token: String,
+    pub topic_archive_v1: bool,
 }
 
 #[derive(Debug, Serialize)]

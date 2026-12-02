@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue');
-const { readOutline } = require('../modules/services/topicOutline');
+const { inspect, readOutline } = require('../modules/services/topicOutline');
 for (const itemType of ['agent', 'group']) test(`${itemType}: outline follows committed history`, async t => {
  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'outline-')); t.after(() => fs.rm(root,{recursive:true,force:true}));
  const queue = new HistoryMutationQueue({ userDataDir: root }); const scope = { itemType,itemId:'owner',topicId:'topic' };
@@ -16,4 +16,32 @@ for (const itemType of ['agent', 'group']) test(`${itemType}: outline follows co
  await fs.writeFile(cache,'{'); assert.equal((await readOutline(p)).rows.length,1);
  await fs.rm(cache); assert.equal((await readOutline(p)).rows.length,1);
  await fs.rm(path.dirname(p),{recursive:true}); await assert.rejects(readOutline(p),{code:'ENOENT'}); await assert.rejects(fs.access(cache));
+});
+
+test('inventory reports cache state without repairing files or parsing history', async t => {
+ const root = await fs.mkdtemp(path.join(os.tmpdir(), 'outline-inventory-'));
+ t.after(() => fs.rm(root, { recursive: true, force: true }));
+ const history = path.join(root, 'history.json');
+ const cache = path.join(root, 'outline.json');
+ assert.deepEqual(await inspect(history), { status: 'history-missing', doc: null });
+ await fs.writeFile(history, 'not JSON');
+ assert.deepEqual(await inspect(history), { status: 'missing', doc: null });
+ await assert.rejects(fs.access(cache), { code: 'ENOENT' });
+ for (const invalid of ['{', '{"version":999,"rows":[]}', '{"version":1,"source":"x","rows":[null]}']) {
+  await fs.writeFile(cache, invalid);
+  assert.deepEqual(await inspect(history), { status: 'invalid', doc: null });
+  assert.equal(await fs.readFile(cache, 'utf8'), invalid);
+ }
+ await fs.writeFile(history, '[]');
+ await readOutline(history);
+ assert.equal((await inspect(history)).status, 'empty');
+ await fs.writeFile(history, JSON.stringify([{ role: 'assistant', content: 'AI-only standalone preview' }]));
+ await readOutline(history);
+ assert.equal((await inspect(history)).status, 'ready');
+ const previous = await fs.readFile(cache, 'utf8');
+ await fs.writeFile(history, 'not JSON again');
+ const stale = await inspect(history);
+ assert.equal(stale.status, 'stale');
+ assert.equal(stale.doc.rows[0].text, 'AI-only standalone preview');
+ assert.equal(await fs.readFile(cache, 'utf8'), previous);
 });

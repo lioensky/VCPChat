@@ -118,6 +118,8 @@
             electronAPI,
             uiHelper,
             onSaved,
+            categories = [],
+            onApplyCategory,
         } = options;
 
         if (!agentId || !topic?.id) return null;
@@ -161,7 +163,7 @@
 
         const titleEl = doc.createElement('h2');
         titleEl.id = 'topicMarkerModalTitle';
-        titleEl.textContent = '话题标记与全局预设';
+        titleEl.textContent = '话题分类与备注';
 
         const subtitleEl = doc.createElement('div');
         subtitleEl.className = 'topic-marker-modal-subtitle';
@@ -199,13 +201,13 @@
         leftTitle.textContent = '当前话题备注与保护';
         const leftDesc = doc.createElement('p');
         leftDesc.className = 'topic-marker-section-desc';
-        leftDesc.textContent = '设置此单聊话题的颜色圆点、语义标签、悬浮备注与防误删保护。';
+        leftDesc.textContent = '设置此话题的悬浮备注与防误删保护。分类色签在话题库中创建。';
         leftHeadingCopy.append(leftTitle, leftDesc);
 
         const clearTopicBtn = doc.createElement('button');
         clearTopicBtn.type = 'button';
         clearTopicBtn.className = 'topic-marker-mini-btn is-danger';
-        clearTopicBtn.textContent = '清除此话题标记';
+        clearTopicBtn.textContent = '清除备注与保护';
         leftHeading.append(leftHeadingCopy, clearTopicBtn);
 
         // Preview Card
@@ -231,54 +233,6 @@
         previewBadge.className = 'topic-marker-preview-badge';
         previewRow.append(previewAvatar, previewDot, previewLock, previewTitle, previewBadge);
         previewCard.append(previewCaption, previewRow);
-
-        // Preset Quick Picker
-        const swatchGroup = doc.createElement('div');
-        swatchGroup.className = 'topic-marker-field-group';
-        const swatchLabelRow = doc.createElement('div');
-        swatchLabelRow.className = 'topic-marker-field-label-row';
-        const swatchLabel = doc.createElement('span');
-        swatchLabel.className = 'topic-marker-field-label';
-        swatchLabel.textContent = '快速选择预设色板（自动填入预设语义）';
-        swatchLabelRow.appendChild(swatchLabel);
-        const swatchGrid = doc.createElement('div');
-        swatchGrid.className = 'topic-marker-swatch-grid';
-        swatchGroup.append(swatchLabelRow, swatchGrid);
-
-        // Custom color + Semantic label
-        const customGroup = doc.createElement('div');
-        customGroup.className = 'topic-marker-field-group';
-        const customLabelRow = doc.createElement('div');
-        customLabelRow.className = 'topic-marker-field-label-row';
-        const customLabel = doc.createElement('label');
-        customLabel.className = 'topic-marker-field-label';
-        customLabel.setAttribute('for', 'topicMarkerLabelInput');
-        customLabel.textContent = '自定义颜色与当前话题语义';
-        customLabelRow.appendChild(customLabel);
-
-        const customRow = doc.createElement('div');
-        customRow.className = 'topic-marker-custom-row';
-        const colorPicker = doc.createElement('input');
-        colorPicker.type = 'color';
-        colorPicker.className = 'topic-marker-color-input';
-        colorPicker.setAttribute('aria-label', '选择话题标记颜色');
-
-        const hexInput = doc.createElement('input');
-        hexInput.type = 'text';
-        hexInput.className = 'topic-marker-text-input';
-        hexInput.placeholder = '#8b5cf6';
-        hexInput.maxLength = 7;
-        hexInput.setAttribute('aria-label', '十六进制颜色值');
-
-        const labelInput = doc.createElement('input');
-        labelInput.type = 'text';
-        labelInput.id = 'topicMarkerLabelInput';
-        labelInput.className = 'topic-marker-text-input';
-        labelInput.placeholder = '输入语义名称，如：知识路标 / 进行中';
-        labelInput.maxLength = MAX_LABEL_LENGTH;
-
-        customRow.append(colorPicker, hexInput, labelInput);
-        customGroup.append(customLabelRow, customRow);
 
         // Delete Protection Toggle
         const protectionCard = doc.createElement('label');
@@ -318,9 +272,65 @@
         noteTextarea.placeholder = '输入鼠标悬停在该话题或标记圆点上时展示的备注内容（支持换行）...';
         noteGroup.append(noteLabelRow, noteTextarea);
 
-        leftPane.append(leftHeading, previewCard, swatchGroup, customGroup, protectionCard, noteGroup);
+        const categoryById = new Map(categories.map(category => [category.id, category]));
+        let savedCategoryId = categoryById.has(topic.categoryId) ? topic.categoryId : '';
+        if (onApplyCategory) {
+            const categoryGroup = doc.createElement('div');
+            categoryGroup.className = 'topic-marker-field-group topic-marker-category';
+            const label = doc.createElement('label');
+            label.className = 'topic-marker-field-label';
+            label.htmlFor = 'topicMarkerCategory';
+            label.textContent = `${agentName || '当前 Agent'}的分类`;
+            const select = doc.createElement('select');
+            select.id = label.htmlFor;
+            select.className = 'topic-marker-category-select';
+            for (const category of [{ id: '', name: '未分类' }, ...categoryById.values()]) {
+                const option = doc.createElement('option');
+                option.value = category.id;
+                option.textContent = category.name;
+                const color = normalizeHexColor(category.color);
+                if (color) option.style.setProperty('--topic-marker-color', color);
+                select.append(option);
+            }
+            select.value = savedCategoryId;
+            const apply = doc.createElement('button');
+            apply.type = 'button';
+            apply.className = 'topic-marker-mini-btn';
+            apply.textContent = '应用分类';
+            const status = doc.createElement('span');
+            status.className = 'topic-marker-section-desc';
+            status.setAttribute('role', 'status');
+            const hint = categories.length ? '仅影响此话题的分类，不改备注或防误删保护。' : '该 Agent 还没有分类，可在话题库中创建。';
+            const syncCategory = () => {
+                apply.disabled = select.disabled || select.value === savedCategoryId;
+                status.textContent = hint;
+            };
+            select.addEventListener('change', syncCategory);
+            apply.addEventListener('click', async () => {
+                const next = select.value;
+                apply.disabled = select.disabled = true;
+                try {
+                    const result = await onApplyCategory(next || null);
+                    if (!result?.success) throw new Error(result?.error || '未能保存分类');
+                    savedCategoryId = next;
+                    syncPreviewAndInputs();
+                    status.textContent = '分类已保存';
+                } catch (error) { status.textContent = error.message; }
+                finally {
+                    select.disabled = false;
+                    apply.disabled = select.value === savedCategoryId;
+                }
+            });
+            syncCategory();
+            const controls = doc.createElement('div');
+            controls.className = 'topic-marker-category-controls';
+            controls.append(select, apply);
+            categoryGroup.append(label, controls, status);
+            leftPane.append(categoryGroup);
+        }
+        leftPane.append(leftHeading, previewCard, protectionCard, noteGroup);
 
-        // Right Pane: Global Presets & Behavior Settings
+        // Right pane: global behavior only, never a source of topic colors.
         const rightPane = doc.createElement('div');
         rightPane.className = 'topic-marker-pane topic-marker-pane-global';
 
@@ -329,28 +339,12 @@
         const rightHeadingCopy = doc.createElement('div');
         const rightTitle = doc.createElement('h3');
         rightTitle.className = 'topic-marker-section-title';
-        rightTitle.textContent = '总体设置与自定义预设';
+        rightTitle.textContent = '全局行为设置';
         const rightDesc = doc.createElement('p');
         rightDesc.className = 'topic-marker-section-desc';
-        rightDesc.textContent = '自定义全局色板与语义标签，并配置悬浮注释与删除确认行为。';
+        rightDesc.textContent = '配置悬浮备注与删除确认行为，不影响各 Agent 的分类。';
         rightHeadingCopy.append(rightTitle, rightDesc);
         rightHeading.appendChild(rightHeadingCopy);
-
-        const presetList = doc.createElement('div');
-        presetList.className = 'topic-marker-preset-list';
-
-        const presetActions = doc.createElement('div');
-        presetActions.className = 'topic-marker-preset-actions';
-        const addPresetBtn = doc.createElement('button');
-        addPresetBtn.type = 'button';
-        addPresetBtn.className = 'topic-marker-mini-btn';
-        addPresetBtn.append(createIcon('add'), doc.createTextNode('添加预设'));
-
-        const resetPresetsBtn = doc.createElement('button');
-        resetPresetsBtn.type = 'button';
-        resetPresetsBtn.className = 'topic-marker-mini-btn';
-        resetPresetsBtn.append(createIcon('restore'), doc.createTextNode('恢复默认预设'));
-        presetActions.append(addPresetBtn, resetPresetsBtn);
 
         const globalOptions = doc.createElement('div');
         globalOptions.className = 'topic-marker-global-options';
@@ -375,7 +369,7 @@
 
         globalOptions.append(hoverOptionLabel, confirmOptionLabel);
 
-        rightPane.append(rightHeading, presetList, presetActions, globalOptions);
+        rightPane.append(rightHeading, globalOptions);
         body.append(leftPane, rightPane);
 
         // --- Footer ---
@@ -384,7 +378,7 @@
 
         const footerHint = doc.createElement('span');
         footerHint.className = 'topic-marker-footer-hint';
-        footerHint.textContent = '点击“保存全部设置”将同时保存当前话题标记与全局预设';
+        footerHint.textContent = '话题分类单独应用；此处保存备注、防误删保护和全局行为设置。';
 
         const footerButtons = doc.createElement('div');
         footerButtons.className = 'topic-marker-footer-buttons';
@@ -396,7 +390,7 @@
         const saveBtn = doc.createElement('button');
         saveBtn.type = 'button';
         saveBtn.className = 'topic-marker-btn topic-marker-btn-primary';
-        saveBtn.textContent = '保存全部设置';
+        saveBtn.textContent = '保存备注与设置';
         footerButtons.append(cancelBtn, saveBtn);
         footer.append(footerHint, footerButtons);
 
@@ -405,17 +399,6 @@
 
         // --- Render / Sync helpers ---
         function syncPreviewAndInputs() {
-            const color = normalizeHexColor(draftMarker.color);
-            const fallbackPickerColor = color || draftSettings.presets[0]?.color || '#8b5cf6';
-            if (colorPicker.value.toLowerCase() !== fallbackPickerColor) {
-                colorPicker.value = fallbackPickerColor;
-            }
-            if (doc.activeElement !== hexInput) {
-                hexInput.value = color || '';
-            }
-            if (doc.activeElement !== labelInput) {
-                labelInput.value = draftMarker.label || '';
-            }
             if (doc.activeElement !== noteTextarea) {
                 noteTextarea.value = draftMarker.note || '';
             }
@@ -423,16 +406,18 @@
             protectionCard.classList.toggle('is-protected', draftMarker.deleteProtected === true);
             noteCount.textContent = `${(draftMarker.note || '').length} / ${MAX_NOTE_LENGTH}`;
 
-            const hasNoteOnly = !color && Boolean(draftMarker.note.trim() || draftMarker.label.trim());
-            previewDot.hidden = !color && !hasNoteOnly;
+            const category = categoryById.get(savedCategoryId);
+            const displayColor = normalizeHexColor(category?.color);
+            const hasNoteOnly = !displayColor && Boolean(draftMarker.note.trim());
+            previewDot.hidden = !displayColor && !hasNoteOnly;
             previewDot.classList.toggle('is-note-only', hasNoteOnly);
-            if (color) {
-                previewDot.style.setProperty('--topic-marker-color', color);
+            if (displayColor) {
+                previewDot.style.setProperty('--topic-marker-color', displayColor);
             } else {
                 previewDot.style.removeProperty('--topic-marker-color');
             }
             previewLock.hidden = !draftMarker.deleteProtected;
-            const trimmedLabel = draftMarker.label.trim();
+            const trimmedLabel = category?.name || '';
             previewBadge.hidden = !trimmedLabel;
             previewBadge.textContent = trimmedLabel;
 
@@ -440,200 +425,6 @@
             confirmOptionCheckbox.checked = draftSettings.confirmColoredDelete !== false;
         }
 
-        function renderSwatchGrid() {
-            swatchGrid.replaceChildren();
-            const currentColor = normalizeHexColor(draftMarker.color);
-            const currentLabel = normalizeLabel(draftMarker.label);
-
-            draftSettings.presets.forEach((preset) => {
-                const chip = doc.createElement('button');
-                chip.type = 'button';
-                chip.className = 'topic-marker-swatch-chip';
-                const isSelected = currentColor === preset.color && (!currentLabel || currentLabel === preset.label);
-                chip.classList.toggle('is-selected', isSelected);
-
-                const dot = doc.createElement('span');
-                dot.className = 'topic-marker-swatch-dot';
-                dot.style.setProperty('--topic-marker-color', preset.color);
-
-                const text = doc.createElement('span');
-                text.textContent = preset.label;
-                chip.append(dot, text);
-
-                chip.addEventListener('click', () => {
-                    draftMarker.color = preset.color;
-                    draftMarker.label = preset.label;
-                    syncPreviewAndInputs();
-                    renderSwatchGrid();
-                });
-                swatchGrid.appendChild(chip);
-            });
-
-            const noneChip = doc.createElement('button');
-            noneChip.type = 'button';
-            noneChip.className = 'topic-marker-swatch-chip';
-            noneChip.classList.toggle('is-selected', !currentColor);
-            const noneDot = doc.createElement('span');
-            noneDot.className = 'topic-marker-swatch-dot is-none';
-            const noneText = doc.createElement('span');
-            noneText.textContent = '无颜色';
-            noneChip.append(noneDot, noneText);
-            noneChip.addEventListener('click', () => {
-                draftMarker.color = null;
-                syncPreviewAndInputs();
-                renderSwatchGrid();
-            });
-            swatchGrid.appendChild(noneChip);
-        }
-
-        function renderPresetEditor({ focusIndex = -1 } = {}) {
-            presetList.replaceChildren();
-            if (draftSettings.presets.length === 0) {
-                const empty = doc.createElement('div');
-                empty.className = 'topic-marker-preset-empty';
-                empty.textContent = '暂无预设色板，可点击下方“添加预设”或“恢复默认预设”。';
-                presetList.appendChild(empty);
-                addPresetBtn.disabled = false;
-                return;
-            }
-
-            addPresetBtn.disabled = draftSettings.presets.length >= MAX_PRESETS;
-
-            draftSettings.presets.forEach((preset, index) => {
-                const row = doc.createElement('div');
-                row.className = 'topic-marker-preset-row';
-
-                const rowColor = doc.createElement('input');
-                rowColor.type = 'color';
-                rowColor.className = 'topic-marker-color-input';
-                rowColor.value = preset.color;
-                rowColor.setAttribute('aria-label', `预设 ${index + 1} 颜色`);
-
-                const rowHex = doc.createElement('input');
-                rowHex.type = 'text';
-                rowHex.className = 'topic-marker-text-input';
-                rowHex.maxLength = 7;
-                rowHex.value = preset.color;
-                rowHex.setAttribute('aria-label', `预设 ${index + 1} 十六进制颜色`);
-
-                const rowLabel = doc.createElement('input');
-                rowLabel.type = 'text';
-                rowLabel.className = 'topic-marker-text-input';
-                rowLabel.maxLength = MAX_LABEL_LENGTH;
-                rowLabel.value = preset.label;
-                rowLabel.placeholder = '语义标签';
-                rowLabel.setAttribute('aria-label', `预设 ${index + 1} 语义名称`);
-
-                const applyBtn = doc.createElement('button');
-                applyBtn.type = 'button';
-                applyBtn.className = 'topic-marker-mini-btn';
-                applyBtn.textContent = '应用';
-                applyBtn.title = '将该预设颜色与语义应用到左侧当前话题';
-
-                const removeBtn = doc.createElement('button');
-                removeBtn.type = 'button';
-                removeBtn.className = 'topic-marker-mini-btn is-danger';
-                removeBtn.setAttribute('aria-label', `删除预设 ${preset.label}`);
-                removeBtn.title = '删除该预设';
-                removeBtn.appendChild(createIcon('delete'));
-
-                rowColor.addEventListener('input', () => {
-                    const normalized = normalizeHexColor(rowColor.value);
-                    if (!normalized) return;
-                    preset.color = normalized;
-                    rowHex.value = normalized;
-                    renderSwatchGrid();
-                });
-
-                rowHex.addEventListener('input', () => {
-                    const normalized = normalizeHexColor(rowHex.value);
-                    if (!normalized) return;
-                    preset.color = normalized;
-                    rowColor.value = normalized;
-                    renderSwatchGrid();
-                });
-
-                rowHex.addEventListener('change', () => {
-                    const normalized = normalizeHexColor(rowHex.value);
-                    if (normalized) {
-                        preset.color = normalized;
-                        rowColor.value = normalized;
-                        rowHex.value = normalized;
-                        renderSwatchGrid();
-                    } else {
-                        rowHex.value = preset.color;
-                    }
-                });
-
-                rowLabel.addEventListener('input', () => {
-                    preset.label = normalizeLabel(rowLabel.value) || '未命名标记';
-                    renderSwatchGrid();
-                });
-
-                rowLabel.addEventListener('blur', () => {
-                    rowLabel.value = preset.label;
-                });
-
-                applyBtn.addEventListener('click', () => {
-                    draftMarker.color = preset.color;
-                    draftMarker.label = preset.label;
-                    syncPreviewAndInputs();
-                    renderSwatchGrid();
-                });
-
-                removeBtn.addEventListener('click', () => {
-                    draftSettings.presets.splice(index, 1);
-                    renderPresetEditor();
-                    renderSwatchGrid();
-                });
-
-                row.append(rowColor, rowHex, rowLabel, applyBtn, removeBtn);
-                presetList.appendChild(row);
-
-                if (index === focusIndex) {
-                    queueMicrotask(() => {
-                        rowLabel.focus();
-                        rowLabel.select();
-                    });
-                }
-            });
-        }
-
-        // --- Bind Left Pane Events ---
-        colorPicker.addEventListener('input', () => {
-            const normalized = normalizeHexColor(colorPicker.value);
-            if (!normalized) return;
-            draftMarker.color = normalized;
-            hexInput.value = normalized;
-            syncPreviewAndInputs();
-            renderSwatchGrid();
-        });
-
-        hexInput.addEventListener('input', () => {
-            const raw = hexInput.value.trim();
-            if (!raw) {
-                draftMarker.color = null;
-                syncPreviewAndInputs();
-                renderSwatchGrid();
-                return;
-            }
-            const normalized = normalizeHexColor(raw);
-            if (normalized) {
-                draftMarker.color = normalized;
-                syncPreviewAndInputs();
-                renderSwatchGrid();
-            }
-        });
-
-        hexInput.addEventListener('blur', () => {
-            hexInput.value = normalizeHexColor(draftMarker.color) || '';
-        });
-
-        labelInput.addEventListener('input', () => {
-            draftMarker.label = labelInput.value.slice(0, MAX_LABEL_LENGTH);
-            syncPreviewAndInputs();
-            renderSwatchGrid();
-        });
 
         protectionCheckbox.addEventListener('change', () => {
             draftMarker.deleteProtected = protectionCheckbox.checked;
@@ -646,35 +437,10 @@
         });
 
         clearTopicBtn.addEventListener('click', () => {
-            draftMarker.color = null;
-            draftMarker.label = '';
             draftMarker.note = '';
             draftMarker.deleteProtected = false;
-            labelInput.value = '';
             noteTextarea.value = '';
-            hexInput.value = '';
             syncPreviewAndInputs();
-            renderSwatchGrid();
-        });
-
-        // --- Bind Right Pane Events ---
-        addPresetBtn.addEventListener('click', () => {
-            if (draftSettings.presets.length >= MAX_PRESETS) return;
-            const paletteCycle = ['#8b5cf6', '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#06b6d4', '#84cc16'];
-            const nextColor = paletteCycle[draftSettings.presets.length % paletteCycle.length];
-            draftSettings.presets.push({
-                id: `preset_${Math.random().toString(36).slice(2, 10)}`,
-                color: nextColor,
-                label: `自定义标记 ${draftSettings.presets.length + 1}`,
-            });
-            renderPresetEditor({ focusIndex: draftSettings.presets.length - 1 });
-            renderSwatchGrid();
-        });
-
-        resetPresetsBtn.addEventListener('click', () => {
-            draftSettings.presets = DEFAULT_PRESETS.map(preset => ({ ...preset }));
-            renderPresetEditor();
-            renderSwatchGrid();
         });
 
         hoverOptionCheckbox.addEventListener('change', () => {
@@ -727,7 +493,7 @@
                     topics: savedTopics,
                 });
 
-                uiHelper?.showToastNotification?.('话题标记与预设已保存', 'success');
+                                uiHelper?.showToastNotification?.('话题备注与设置已保存', 'success');
                 close();
             } catch (error) {
                 console.error('[TopicMarkerModal] Save failed:', error);
@@ -753,7 +519,7 @@
         const handleKeydown = (event) => {
             if (!overlay.isConnected) return;
             if (event.key === 'Escape') {
-                if (doc.getElementById('confirm-dialog-overlay')) return;
+                if (doc.getElementById('confirm-dialog-overlay') || (doc.defaultView?.CSS?.supports('selector(:open)') && modal.querySelector('select:open'))) return;
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 if (!saving) close();
@@ -793,8 +559,6 @@
 
         activeSession = { overlay, modal, cleanup };
 
-        renderPresetEditor();
-        renderSwatchGrid();
         syncPreviewAndInputs();
 
         doc.body.appendChild(overlay);

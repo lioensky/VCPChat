@@ -44,6 +44,7 @@ async function fixture({ count = 10000, history, config, activityTimes } = {}) {
         constructor(element, options) { this.options = options; sorts.push(this); }
         destroy() {}
     };
+    window.eval(fs.readFileSync('modules/shared/topicOrder.js', 'utf8'));
     window.eval(source);
     let configCalls = 0;
     let historyCalls = 0;
@@ -171,7 +172,7 @@ test('count reads are bounded and hiding cancels queued work and late DOM public
 test('selection belongs to the full filtered model and survives row recycling', async () => {
     const f = await fixture();
     try {
-        f.doc.getElementById('nextUiManageTopicsBtn').click();
+        f.doc.getElementById('nextUiManageTopicsBtn').dispatchEvent(new f.doc.defaultView.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
         f.doc.getElementById('nextUiSelectAllTopicsBtn').click();
         assert.match(f.doc.getElementById('nextUiTopicSelectionCount').textContent, /10000/);
         await f.scroll(38000);
