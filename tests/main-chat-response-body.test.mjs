@@ -34,6 +34,7 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admi
         ['../chat/sleepStreamIdle', require('../modules/chat/sleepStreamIdle.js')],
         ['../chat/sleepStreamRequests', require('../modules/chat/sleepStreamRequests.js')],
         ['../chat/hostedNativeFc', require('../modules/chat/hostedNativeFc.js')],
+        ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
         // 真实的心情模块：没有配置时 observe 是空操作
         ['../agentMood', require('../modules/agentMood.js')],
         ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}],

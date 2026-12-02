@@ -191,6 +191,32 @@
         --vcp-ui-icon-size: 12px;
     }
 
+    html .vcp-ui-scope.sidebar .topic-list .topic-item .topic-marker-dot {
+        flex: 0 0 8px;
+        width: 8px;
+        height: 8px;
+        margin-right: 6px;
+        border-radius: var(--vcp-ui-radius-full, 9999px);
+        background-color: var(--topic-marker-color, var(--vcp-ui-accent));
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--topic-marker-color, var(--vcp-ui-accent)) 24%, transparent);
+    }
+
+    html .vcp-ui-scope.sidebar .topic-list .topic-item .topic-marker-dot.is-note-only {
+        background-color: transparent;
+        border: 1.5px solid var(--vcp-ui-text-2);
+        box-shadow: none;
+    }
+
+    html .vcp-ui-scope.sidebar .topic-list .topic-item .topic-protection-icon {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-right: 6px;
+        color: var(--vcp-ui-warning);
+        --vcp-ui-icon-size: 12px;
+    }
+
     html .vcp-ui-scope .topic-sort-bell {
         position: relative;
     }

@@ -583,10 +583,14 @@ const uiManager = (() => {
 
         document.addEventListener('pointerdown', (event) => {
             if (!leftSidebar.classList.contains('compact-topics-open')) return;
-            // The topic context menu is mounted under body, outside the drawer DOM.
+            // The topic context menu and modal overlays are mounted under body, outside the drawer DOM.
             const topicContextMenu = document.getElementById('topicContextMenu');
+            const topicMarkerModalEl = document.getElementById('topicMarkerModal');
+            const confirmDialogEl = document.getElementById('confirm-dialog-overlay');
             if (topicsPanel.contains(event.target) || navigation.contains(event.target) ||
-                topicContextMenu?.contains(event.target)) return;
+                topicContextMenu?.contains(event.target) ||
+                topicMarkerModalEl?.contains(event.target) ||
+                confirmDialogEl?.contains(event.target)) return;
             closeTopicDrawer();
         });
 

@@ -1318,6 +1318,30 @@ if (!gotTheLock) {
         // settings.json 读取，因此全局设置保存后无需重启应用。
         globalThis.vcpJev = globalJevService;
         const agentConfigManager = new AgentConfigManager(AGENT_DIR);
+        const lastAgentTopicsSignature = new Map();
+        agentConfigManager.on('agent-config-updated', (agentId, config) => {
+            try {
+                if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+                const topics = Array.isArray(config?.topics) ? config.topics : [];
+                const signature = JSON.stringify(topics.map(topic => ({
+                    id: topic?.id ?? null,
+                    name: topic?.name ?? '',
+                    unread: topic?.unread === true,
+                    unreadSource: topic?.unreadSource || null,
+                    marker: topic?.marker || null,
+                    createdAt: topic?.createdAt ?? null,
+                })));
+                if (lastAgentTopicsSignature.get(agentId) === signature) return;
+                lastAgentTopicsSignature.set(agentId, signature);
+                mainWindow.webContents.send('agent-topics-changed', {
+                    itemId: agentId,
+                    itemType: 'agent',
+                    topics,
+                });
+            } catch (error) {
+                console.warn('[Main] Failed to forward agent-topics-changed:', error?.message || error);
+            }
+        });
         historyMutationQueue = new HistoryMutationQueue({
             userDataDir: USER_DATA_DIR,
             onActivity: activity => {
