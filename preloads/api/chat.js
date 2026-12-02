@@ -11,6 +11,7 @@ module.exports = {
         // 话题
         getTopicActivityTimes: invoke('get-topic-activity-times', 'itemId', 'topicIds'),
         onTopicActivityChanged: on('topic-activity-changed'),
+        onAgentTopicsChanged: on('agent-topics-changed'),
         getAgentTopics: invoke('get-agent-topics', 'agentId'),
         createNewTopicForAgent: invoke('create-new-topic-for-agent', 'agentId', 'topicName', 'isBranch'),
         saveAgentTopicTitle: invoke('save-agent-topic-title', 'agentId', 'topicId', 'newTitle'),

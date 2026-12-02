@@ -31,7 +31,23 @@ window.topicListManager = (() => {
     let draggingTopic = false;
     let activityDuringDrag = false;
     let stopTopicActivity = null;
+    let stopAgentTopicsChanged = null;
     let activityTimes = new Map();
+
+    function buildTopicsSignature(topics) {
+        if (!Array.isArray(topics)) return '[]';
+        return JSON.stringify(topics.map(topic => ({
+            id: topic?.id ?? null,
+            name: topic?.name ?? '',
+            unread: topic?.unread === true,
+            unreadSource: topic?.unreadSource || null,
+            createdAt: topic?.createdAt ?? null,
+        })));
+    }
+
+    function isInlineTitleEditing() {
+        return Boolean(document.querySelector('#topicList .topic-title-edit-input'));
+    }
 
     const TOPIC_OVERSCAN = 8;
     const TOPIC_COUNT_CONCURRENCY = 4;
@@ -145,6 +161,8 @@ window.topicListManager = (() => {
         }
         stopTopicActivity?.();
         stopTopicActivity = electronAPI.onTopicActivityChanged?.(onTopicActivityChanged);
+        stopAgentTopicsChanged?.();
+        stopAgentTopicsChanged = electronAPI.onAgentTopicsChanged?.(onAgentTopicsChanged);
 
         chatRepositorySubscription?.();
         chatRepositorySubscription = null;
@@ -521,12 +539,21 @@ window.topicListManager = (() => {
 
     function onTopicActivityChanged({ itemId, itemType, topicId, time }) {
         const selected = currentSelectedItemRef.get();
-        if (topicSortMode !== 'activity' || selected?.id !== itemId || selected.type !== itemType) return;
+        if (selected?.id !== itemId || selected.type !== itemType) return;
+        if (draggingTopic) { activityDuringDrag = true; return; }
+        if (!surfaceActive || !isTopicSurfaceVisible()) { snapshotDirty = true; return; }
+        if (snapshotDirty || managedItemKey !== `${itemType}:${itemId}`) return;
+        if (!/^sidechat_/.test(String(topicId || '')) && !availableTopics.some(topic => topic.id === topicId)) {
+            if (isInlineTitleEditing()) {
+                snapshotDirty = true;
+                return;
+            }
+            void loadTopicList();
+            return;
+        }
+        if (topicSortMode !== 'activity') return;
         if (activityTimes.get(topicId) === time) return;
         activityTimes.set(topicId, time);
-        if (draggingTopic) { activityDuringDrag = true; return; }
-        if (!surfaceActive) { snapshotDirty = true; return; }
-        if (snapshotDirty || managedItemKey !== `${itemType}:${itemId}`) return;
         if (parseTopicSearchQuery(snapshotSearch).prioritizeUnread) { void loadTopicList(); return; }
         const visibleIds = new Set(displayedTopics.map(topic => topic.id));
         const sorted = sortTopics(availableTopics).filter(topic => visibleIds.has(topic.id));
@@ -535,6 +562,22 @@ window.topicListManager = (() => {
         cleanupProgressiveTopicRendering();
         displayedTopics = sorted;
         renderTopicListProgressively(document.getElementById('topicList'), sorted, selected, currentTopicIdRef.get(), currentItemConfig, snapshotSearch);
+    }
+
+    function onAgentTopicsChanged(payload) {
+        if (!payload || payload.itemType !== 'agent' || !payload.itemId) return;
+        itemListManager?.refreshUnreadCounts?.();
+
+        const selected = currentSelectedItemRef?.get?.();
+        if (!selected || selected.type !== 'agent' || selected.id !== payload.itemId) return;
+        if (Array.isArray(payload.topics) && managedItemKey === `agent:${payload.itemId}`) {
+            if (buildTopicsSignature(payload.topics) === buildTopicsSignature(availableTopics)) return;
+        }
+        if (!isTopicSurfaceVisible() || draggingTopic || isInlineTitleEditing()) {
+            snapshotDirty = true;
+            return;
+        }
+        void loadTopicList();
     }
 
     function findTopicListItem(topicId) {
@@ -1372,14 +1415,14 @@ window.topicListManager = (() => {
                 if (insertion < 0) insertion = oldIndex;
                 if (insertion === oldIndex) {
                     virtualView?.setDragging(false);
-                    if (activityDuringDrag) void loadTopicList();
+                    if (activityDuringDrag || snapshotDirty) void loadTopicList();
                     return;
                 }
                 reordered.splice(insertion, 0, displayedTopics[oldIndex]);
                 reordered = keepPinnedPositions(reordered);
                 if (reordered.every((topic, i) => topic === displayedTopics[i])) {
                     virtualView?.setDragging(false);
-                    if (activityDuringDrag) void loadTopicList();
+                    if (activityDuringDrag || snapshotDirty) void loadTopicList();
                     return;
                 }
                 const priorMode = topicSortMode;
@@ -1519,6 +1562,7 @@ window.topicListManager = (() => {
                 }
                 titleDisplayElement.style.display = '';
                 inputWrapper.replaceWith(titleDisplayElement);
+                if (snapshotDirty) void loadTopicList();
             };
 
             const cancelButton = document.createElement('button');
@@ -1529,6 +1573,7 @@ window.topicListManager = (() => {
                 e.stopPropagation();
                 titleDisplayElement.style.display = '';
                 inputWrapper.replaceWith(titleDisplayElement);
+                if (snapshotDirty) void loadTopicList();
             };
 
             inputWrapper.appendChild(inputField);
@@ -2007,6 +2052,8 @@ window.topicListManager = (() => {
     function dispose() {
         stopTopicActivity?.();
         stopTopicActivity = null;
+        stopAgentTopicsChanged?.();
+        stopAgentTopicsChanged = null;
         activityTimes.clear();
         if (typeof chatRepositorySubscription === 'function') {
             chatRepositorySubscription();
