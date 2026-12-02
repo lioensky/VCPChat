@@ -84,6 +84,44 @@ function patchToOps(patch, prefix = []) {
     });
 }
 
+function jsonEqual(left, right) {
+    try { return JSON.stringify(left) === JSON.stringify(right); } catch { return Object.is(left, right); }
+}
+
+function changedPaths(before, after, prefix = []) {
+    if (jsonEqual(before, after)) return [];
+    const beforeObject = before && typeof before === 'object' && !Array.isArray(before);
+    const afterObject = after && typeof after === 'object' && !Array.isArray(after);
+    if (!beforeObject || !afterObject) return [prefix];
+    const paths = [];
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        paths.push(...changedPaths(before[key], after[key], [...prefix, key]));
+    }
+    return paths.length ? paths : [prefix];
+}
+
+function pathsOverlap(left, right) {
+    return left.every((part, index) => right[index] === part) || right.every((part, index) => left[index] === part);
+}
+
+function deepMerge(base, patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+    const output = base && typeof base === 'object' && !Array.isArray(base) ? { ...base } : {};
+    for (const [key, value] of Object.entries(patch)) {
+        output[key] = value && typeof value === 'object' && !Array.isArray(value)
+            ? deepMerge(output[key], value)
+            : value;
+    }
+    return output;
+}
+
+function isConflictResult(result) {
+    const error = result?.error || '';
+    return result?.status === 'conflict'
+        || result?.code === 'SETTINGS_CONFLICT'
+        || String(error).includes('Settings changed since it was read');
+}
+
 async function saveGlobalSettings(deps, settingsForm) {
     const chatAPI = window.chatAPI || window.electronAPI;
     const autosaveSubmission = settingsForm?.dataset.vcpAutosaveSubmission === 'true';
@@ -257,23 +295,64 @@ async function saveGlobalSettings(deps, settingsForm) {
     // result cannot continue this operation because the bounded await has
     // already rejected and the form lock is released by the outer finally.
     const typedSettingsService = window.VCPUISettingsBridge?.getTypedService?.();
-    const operationId = settingsForm?.dataset.vcpSettingsOperationId || `global-${Date.now().toString(36)}`;
-    const settingsPatch = buildSettingsPatch(currentSettings, newSettings) || {};
-    const savePayload = typedSettingsService?.save?.execute
-        ? settingsPatch
-        : { ...settingsPatch, __vcpSettingsOps: patchToOps(settingsPatch), __vcpSettingsOperationId: operationId, expectedRevision: settingsForm?.dataset.vcpSettingsRevision || undefined, operationId };
-    const saveOperation = typedSettingsService?.save?.execute
-        ? typedSettingsService.save.execute(savePayload)
-        : chatAPI.saveSettings(savePayload);
-    let result;
-    try {
-        result = await awaitWithTimeout(saveOperation, deps.saveTimeoutMs);
-    } catch (error) {
-        // A bounded UI timeout is a terminal owner transition. Invalidate the
-        // typed command generation so a late IPC result cannot republish the
-        // timed-out patch into SettingsRoot.
-        typedSettingsService?.cancelPendingSaves?.();
-        throw error;
+    let activeBaseSettings = currentSettings;
+    let effectiveNewSettings = newSettings;
+    const settingsPatch = buildSettingsPatch(activeBaseSettings, newSettings) || {};
+    const executeSave = async (patch) => {
+        const operationId = settingsForm?.dataset.vcpSettingsOperationId || `global-${Date.now().toString(36)}`;
+        const savePayload = typedSettingsService?.save?.execute
+            ? patch
+            : { ...patch, __vcpSettingsOps: patchToOps(patch), __vcpSettingsOperationId: operationId, expectedRevision: settingsForm?.dataset.vcpSettingsRevision || undefined, operationId };
+        const saveOperation = typedSettingsService?.save?.execute
+            ? typedSettingsService.save.execute(savePayload)
+            : chatAPI.saveSettings(savePayload);
+        try {
+            return await awaitWithTimeout(saveOperation, deps.saveTimeoutMs);
+        } catch (error) {
+            // A bounded UI timeout is a terminal owner transition. Invalidate the
+            // typed command generation so a late IPC result cannot republish the
+            // timed-out patch into SettingsRoot.
+            typedSettingsService?.cancelPendingSaves?.();
+            throw error;
+        }
+    };
+    let result = await executeSave(settingsPatch);
+    if (!result?.success && isConflictResult(result)) {
+        const latestSettings = result?.settings && typeof result.settings === 'object'
+            ? {
+                ...(activeBaseSettings?.userAvatarUrl !== undefined && !('userAvatarUrl' in result.settings)
+                    ? { userAvatarUrl: activeBaseSettings.userAvatarUrl }
+                    : {}),
+                ...result.settings,
+            }
+            : null;
+        const latestRevision = result?.currentRevision;
+        if (latestSettings) {
+            refs.globalSettings.set?.(latestSettings);
+        }
+        if (settingsForm && latestRevision !== undefined) {
+            settingsForm.dataset.vcpSettingsRevision = String(latestRevision);
+        }
+        if (latestSettings || latestRevision !== undefined) {
+            window.dispatchEvent(new CustomEvent('global-settings-updated', {
+                detail: {
+                    ...(latestSettings ? { settings: latestSettings } : {}),
+                    ...(latestRevision !== undefined ? { revision: latestRevision } : {}),
+                    source: 'settings-conflict-resync',
+                },
+            }));
+        }
+        if (latestSettings && latestRevision !== undefined) {
+            const externalChanges = changedPaths(activeBaseSettings, latestSettings);
+            const localPaths = patchToOps(settingsPatch).map(operation => operation.path);
+            const overlaps = localPaths.some(localPath => externalChanges.some(externalPath => pathsOverlap(localPath, externalPath)));
+            if (!overlaps) {
+                activeBaseSettings = latestSettings;
+                // 只重放用户相对原基准真正改动的 settingsPatch，避免用未同步表单的全量快照覆盖磁盘非重叠变更
+                effectiveNewSettings = deepMerge(latestSettings, settingsPatch);
+                result = await executeSave(settingsPatch);
+            }
+        }
     }
     if (result?.success) {
         if (chatAPI?.saveRustAssistantConfig) {
@@ -298,14 +377,18 @@ async function saveGlobalSettings(deps, settingsForm) {
         }
 
         try {
-            newSettings.appearanceProfile = getAppearance()?.commit(
-                newSettings.appearanceProfile,
+            effectiveNewSettings.appearanceProfile = getAppearance()?.commit(
+                effectiveNewSettings.appearanceProfile,
                 { uiMode: 'next', source: 'settings-save' }
-            ) || newSettings.appearanceProfile;
-            const committedSettings = { ...currentSettings, ...newSettings };
+            ) || effectiveNewSettings.appearanceProfile;
+            const committedSettings = { ...activeBaseSettings, ...effectiveNewSettings };
             refs.globalSettings.set?.(committedSettings);
             window.dispatchEvent(new CustomEvent('global-settings-updated', {
-                detail: { settings: committedSettings, source: 'settings-save' }
+                detail: {
+                    settings: committedSettings,
+                    source: 'settings-save',
+                    ...(result?.currentRevision !== undefined ? { revision: result.currentRevision } : {}),
+                }
             }));
             if (typeof applyChatBubbleLayoutSettings === 'function') {
                 applyChatBubbleLayoutSettings(committedSettings);
@@ -357,17 +440,9 @@ async function saveGlobalSettings(deps, settingsForm) {
         }
    } else {
        const error = result?.error || '保存接口未返回成功结果';
-       const isConflict = result?.status === 'conflict' || result?.code === 'SETTINGS_CONFLICT' || String(error).includes('Settings changed since it was read');
+       const isConflict = isConflictResult(result);
        reportSaveResult(false, error, isConflict ? 'conflict' : 'failed', { code: result?.code, currentRevision: result?.currentRevision });
        if (isConflict) {
-           if (result?.currentRevision !== undefined && settingsForm) {
-               settingsForm.dataset.vcpSettingsRevision = String(result.currentRevision);
-           }
-           if (result?.settings && typeof result.settings === 'object') {
-               window.dispatchEvent(new CustomEvent('global-settings-updated', {
-                   detail: { settings: result.settings, revision: result.currentRevision, source: 'settings-reload' }
-               }));
-           }
            uiHelperFunctions.showToastNotification('设置发生版本冲突，已重新同步最新配置，请重试保存', 'warning');
        } else {
            uiHelperFunctions.showToastNotification(`保存全局设置失败: ${error}`, 'error');

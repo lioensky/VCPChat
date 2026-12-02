@@ -265,6 +265,55 @@ test('typed rapid edits advance the durable revision before stale publication', 
     }
 });
 
+test('onSettingsExternalUpdated syncs typedSettingsRevision for untracked bypass writes when form is clean', async () => {
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    const previousCustomEvent = globalThis.CustomEvent;
+    const dom = new JSDOM('<!doctype html><form id="globalSettingsForm"></form>', { url: 'http://localhost' });
+    globalThis.window = dom.window;
+    globalThis.document = dom.window.document;
+    globalThis.CustomEvent = dom.window.CustomEvent;
+    const adapter = await import('../modules/uiux/generated/adapters/settings.js');
+    const savedPayloads = [];
+    let externalUpdatedListener = null;
+    window.VCPUIUX = { createSettingsUiService: adapter.createSettingsUiService };
+    window.chatAPI = {
+        async loadSettings() { return { userName: 'A', currentThemeMode: 'dark', __vcpSettingsRevision: 'r0' }; },
+        async saveSettings(payload) {
+            savedPayloads.push(payload);
+            return { success: true, status: 'success', currentRevision: 'r2', settings: { userName: 'B', currentThemeMode: 'light' } };
+        },
+        onSettingsExternalUpdated(listener) {
+            externalUpdatedListener = listener;
+            return () => { externalUpdatedListener = null; };
+        },
+    };
+    const form = document.getElementById('globalSettingsForm');
+    claimSaveCoordinator(form);
+    const owners = await import(`../modules/ui-system/typed-field-owners.js?internal-sync=${Date.now()}`);
+    const service = owners.ensureTypedSettingsService();
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(typeof externalUpdatedListener, 'function');
+
+        // 模拟旁路（如 appearance-studio / set-theme / side-pane）更新磁盘
+        externalUpdatedListener({ settings: { userName: 'A', currentThemeMode: 'light' }, revision: 'r1' });
+        assert.equal(claimSaveCoordinator(form).getSnapshot().durableRevision, 'r1');
+        assert.equal(form.dataset.vcpSettingsConflict, undefined);
+
+        // 后续在全局设置提交时必须带上最新 r1，而非陈旧 r0
+        const res = await service.save.execute({ userName: 'B' });
+        assert.equal(res.status, 'success');
+        assert.equal(savedPayloads[0].expectedRevision, 'r1');
+    } finally {
+        await service.dispose?.();
+        dom.window.close();
+        globalThis.window = previousWindow;
+        globalThis.document = previousDocument;
+        globalThis.CustomEvent = previousCustomEvent;
+    }
+});
+
 test('coordinator operation resolves only from its matching terminal result', async () => {
     const form = new FakeForm();
     const coordinator = claimSaveCoordinator(form);

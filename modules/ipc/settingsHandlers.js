@@ -26,11 +26,11 @@ function initialize(paths) {
     // 旁路 IPC（如主题切换、音乐注入胶囊、V桌面联动、插件管理器等）在主进程内修改持久设置时，
     // externalWatcher 会因 internalRevisions 自抑而不发通知；此处向主窗口补推权威版本与快照，
     // 防止主窗口持陈旧 revision 在下次保存设置时误报 SETTINGS_CONFLICT。
-    settingsManager?.on?.('settings-updated', updatedSettings => {
+    settingsManager?.on?.('settings-updated', (updatedSettings, internalRevision) => {
         if (mainRendererSavingDepth > 0) return;
         const win = resolveMainWindow();
         if (!win?.isDestroyed?.() && !win?.webContents?.isDestroyed?.()) {
-            const revision = settingsManager.getRevision?.(updatedSettings);
+            const revision = internalRevision ?? settingsManager.getRevision?.(updatedSettings);
             win.webContents.send('settings-external-updated', { settings: updatedSettings, revision });
         }
     });
@@ -177,13 +177,18 @@ function initialize(paths) {
             }
 
             const win = resolveMainWindow();
-            const isFromMainRenderer = Boolean(win && !win.isDestroyed() && event?.sender === win.webContents);
-            if (isFromMainRenderer) mainRendererSavingDepth += 1;
+            // 仅对携带 expectedRevision 的 CAS 保存（如设置表单 / typed 字段）抑制回声；
+            // 主窗口内未带 expectedRevision 的旁路写入（如外观工作台、侧栏拖拽、主题切换等）
+            // 仍需向渲染进程同步最新 revision，防止后续保存持有过期版本号触发 SETTINGS_CONFLICT。
+            const isTrackedMainRendererSave = Boolean(
+                win && !win.isDestroyed() && event?.sender === win.webContents && expectedRevision !== undefined
+            );
+            if (isTrackedMainRendererSave) mainRendererSavingDepth += 1;
             let result;
             try {
                 result = await settingsManager.updateSettings(ops ? { __vcpSettingsOps: ops } : settingsToSave, { expectedRevision, operationId });
             } finally {
-                if (isFromMainRenderer) mainRendererSavingDepth = Math.max(0, mainRendererSavingDepth - 1);
+                if (isTrackedMainRendererSave) mainRendererSavingDepth = Math.max(0, mainRendererSavingDepth - 1);
             }
             return result;
         } catch (error) {
