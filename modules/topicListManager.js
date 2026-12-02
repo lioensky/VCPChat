@@ -32,21 +32,233 @@ window.topicListManager = (() => {
     let activityDuringDrag = false;
     let stopTopicActivity = null;
     let stopAgentTopicsChanged = null;
+    let stopTopicMarkerSettings = null;
     let activityTimes = new Map();
+    let topicMarkerSettings = createDefaultTopicMarkerSettings();
+    let topicMarkerSettingsLoaded = false;
+    let topicMarkerSettingsPromise = null;
+    let topicMarkerTooltip = null;
+    let topicMarkerTooltipTimer = null;
+    let topicMarkerTooltipTarget = null;
+
+    function createDefaultTopicMarkerSettings() {
+        if (window.topicMarkerModal?.DEFAULT_SETTINGS) {
+            return {
+                presets: window.topicMarkerModal.DEFAULT_SETTINGS.presets.map(preset => ({ ...preset })),
+                showHoverTooltip: true,
+                confirmColoredDelete: true,
+            };
+        }
+        return {
+            presets: [
+                { id: 'knowledge', color: '#8b5cf6', label: '知识路标' },
+                { id: 'project', color: '#3b82f6', label: '工程项目' },
+                { id: 'archived', color: '#10b981', label: '定案归档' },
+                { id: 'pending', color: '#f59e0b', label: '待续未完' },
+                { id: 'pinned', color: '#ef4444', label: '重点置顶' },
+            ],
+            showHoverTooltip: true,
+            confirmColoredDelete: true,
+        };
+    }
+
+    function normalizeMarkerLocal(raw) {
+        if (window.topicMarkerModal?.normalizeMarker) {
+            return window.topicMarkerModal.normalizeMarker(raw);
+        }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const color = typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color.trim())
+            ? raw.color.trim().toLowerCase()
+            : null;
+        const label = typeof raw.label === 'string' ? raw.label.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+        const note = typeof raw.note === 'string' ? raw.note.replace(/\r\n?/g, '\n').trim().slice(0, 1000) : '';
+        const deleteProtected = raw.deleteProtected === true;
+        if (!color && !label && !note && !deleteProtected) return null;
+        return { color, label, note, deleteProtected, updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now() };
+    }
+
+    function normalizeMarkerSettingsLocal(raw) {
+        if (window.topicMarkerModal?.normalizeMarkerSettings) {
+            return window.topicMarkerModal.normalizeMarkerSettings(raw);
+        }
+        const fallback = createDefaultTopicMarkerSettings();
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
+        return {
+            presets: Array.isArray(raw.presets) ? raw.presets : fallback.presets,
+            showHoverTooltip: raw.showHoverTooltip !== false,
+            confirmColoredDelete: raw.confirmColoredDelete !== false,
+        };
+    }
 
     function buildTopicsSignature(topics) {
         if (!Array.isArray(topics)) return '[]';
-        return JSON.stringify(topics.map(topic => ({
-            id: topic?.id ?? null,
-            name: topic?.name ?? '',
-            unread: topic?.unread === true,
-            unreadSource: topic?.unreadSource || null,
-            createdAt: topic?.createdAt ?? null,
-        })));
+        return JSON.stringify(topics.map(topic => {
+            const marker = normalizeMarkerLocal(topic?.marker);
+            return {
+                id: topic?.id ?? null,
+                name: topic?.name ?? '',
+                unread: topic?.unread === true,
+                unreadSource: topic?.unreadSource || null,
+                marker: marker
+                    ? {
+                        color: marker.color,
+                        label: marker.label,
+                        note: marker.note,
+                        deleteProtected: marker.deleteProtected,
+                    }
+                    : null,
+                createdAt: topic?.createdAt ?? null,
+            };
+        }));
     }
 
     function isInlineTitleEditing() {
         return Boolean(document.querySelector('#topicList .topic-title-edit-input'));
+    }
+
+    async function ensureTopicMarkerSettingsLoaded() {
+        if (topicMarkerSettingsLoaded) return topicMarkerSettings;
+        if (topicMarkerSettingsPromise) return topicMarkerSettingsPromise;
+        if (typeof electronAPI?.getTopicMarkerSettings !== 'function') {
+            topicMarkerSettingsLoaded = true;
+            return topicMarkerSettings;
+        }
+        topicMarkerSettingsPromise = Promise.resolve()
+            .then(() => electronAPI.getTopicMarkerSettings())
+            .then(result => {
+                if (result?.success && result.settings) {
+                    topicMarkerSettings = normalizeMarkerSettingsLocal(result.settings);
+                }
+                topicMarkerSettingsLoaded = true;
+                return topicMarkerSettings;
+            })
+            .catch(error => {
+                console.warn('[TopicListManager] Failed to load topic marker settings:', error);
+                return topicMarkerSettings;
+            })
+            .finally(() => {
+                topicMarkerSettingsPromise = null;
+            });
+        return topicMarkerSettingsPromise;
+    }
+
+    function hideTopicMarkerTooltip() {
+        if (topicMarkerTooltipTimer) {
+            clearTimeout(topicMarkerTooltipTimer);
+            topicMarkerTooltipTimer = null;
+        }
+        topicMarkerTooltipTarget = null;
+        if (topicMarkerTooltip) {
+            topicMarkerTooltip.classList.remove('is-visible');
+            topicMarkerTooltip.remove();
+            topicMarkerTooltip = null;
+        }
+    }
+
+    function positionTopicMarkerTooltip(tooltipEl, anchorEl) {
+        const rect = anchorEl.getBoundingClientRect();
+        const margin = 10;
+        const viewportW = window.innerWidth || 1280;
+        const viewportH = window.innerHeight || 800;
+
+        tooltipEl.style.left = `${Math.round(rect.right + margin)}px`;
+        tooltipEl.style.top = `${Math.round(rect.top)}px`;
+
+        const tipRect = tooltipEl.getBoundingClientRect();
+        let left = rect.right + margin;
+        if (left + tipRect.width > viewportW - 12) {
+            left = Math.max(12, rect.left - tipRect.width - margin);
+        }
+        let top = Math.max(12, rect.top);
+        if (top + tipRect.height > viewportH - 12) {
+            top = Math.max(12, viewportH - tipRect.height - 12);
+        }
+        tooltipEl.style.left = `${Math.round(left)}px`;
+        tooltipEl.style.top = `${Math.round(top)}px`;
+    }
+
+    function showTopicMarkerTooltip(anchorEl, topic) {
+        if (!anchorEl?.isConnected || isManageMode || draggingTopic) return;
+        if (topicMarkerSettings.showHoverTooltip === false) return;
+        if (document.getElementById('topicContextMenu')) return;
+        const marker = normalizeMarkerLocal(topic?.marker);
+        if (!marker) return;
+
+        hideTopicMarkerTooltip();
+        topicMarkerTooltipTarget = anchorEl;
+
+        const tooltip = document.createElement('div');
+        tooltip.id = 'topicMarkerHoverTooltip';
+        tooltip.className = 'topic-marker-tooltip vcp-ui-scope';
+        tooltip.setAttribute('role', 'tooltip');
+
+        const header = document.createElement('div');
+        header.className = 'topic-marker-tooltip-header';
+        if (marker.color) {
+            const dot = document.createElement('span');
+            dot.className = 'topic-marker-tooltip-dot';
+            dot.style.setProperty('--topic-marker-color', marker.color);
+            header.appendChild(dot);
+        }
+        const label = document.createElement('span');
+        label.className = 'topic-marker-tooltip-label';
+        label.textContent = marker.label || (marker.color ? '已标记颜色' : '话题备注');
+        header.appendChild(label);
+
+        if (marker.deleteProtected) {
+            const lockBadge = document.createElement('span');
+            lockBadge.className = 'topic-marker-tooltip-lock';
+            const lockIcon = window.VCPIcons?.create
+                ? window.VCPIcons.create('lock', { size: 11 })
+                : (() => {
+                    const icon = document.createElement('span');
+                    icon.className = 'vcp-ui-icon';
+                    icon.setAttribute('aria-hidden', 'true');
+                    icon.textContent = 'lock';
+                    return icon;
+                })();
+            lockBadge.append(lockIcon, document.createTextNode('防误删保护'));
+            header.appendChild(lockBadge);
+        }
+        tooltip.appendChild(header);
+
+        if (marker.note) {
+            const note = document.createElement('div');
+            note.className = 'topic-marker-tooltip-note';
+            note.textContent = marker.note;
+            tooltip.appendChild(note);
+        }
+
+        const hint = document.createElement('div');
+        hint.className = 'topic-marker-tooltip-hint';
+        hint.textContent = '右键可编辑标记或调整全局预设';
+        tooltip.appendChild(hint);
+
+        document.body.appendChild(tooltip);
+        topicMarkerTooltip = tooltip;
+        positionTopicMarkerTooltip(tooltip, anchorEl);
+        requestAnimationFrame(() => {
+            if (topicMarkerTooltip === tooltip && tooltip.isConnected) {
+                tooltip.classList.add('is-visible');
+            }
+        });
+    }
+
+    function scheduleTopicMarkerTooltip(anchorEl, topic, delayMs = 160) {
+        if (topicMarkerSettings.showHoverTooltip === false || isManageMode || draggingTopic) return;
+        const marker = normalizeMarkerLocal(topic?.marker);
+        if (!marker) return;
+        if (topicMarkerTooltipTimer) {
+            clearTimeout(topicMarkerTooltipTimer);
+            topicMarkerTooltipTimer = null;
+        }
+        topicMarkerTooltipTarget = anchorEl;
+        topicMarkerTooltipTimer = setTimeout(() => {
+            topicMarkerTooltipTimer = null;
+            if (topicMarkerTooltipTarget === anchorEl && anchorEl.isConnected) {
+                showTopicMarkerTooltip(anchorEl, topic);
+            }
+        }, delayMs);
     }
 
     const TOPIC_OVERSCAN = 8;
@@ -163,6 +375,12 @@ window.topicListManager = (() => {
         stopTopicActivity = electronAPI.onTopicActivityChanged?.(onTopicActivityChanged);
         stopAgentTopicsChanged?.();
         stopAgentTopicsChanged = electronAPI.onAgentTopicsChanged?.(onAgentTopicsChanged);
+        stopTopicMarkerSettings?.();
+        stopTopicMarkerSettings = electronAPI.onTopicMarkerSettingsUpdated?.((nextSettings) => {
+            topicMarkerSettings = normalizeMarkerSettingsLocal(nextSettings);
+            topicMarkerSettingsLoaded = true;
+        });
+        void ensureTopicMarkerSettingsLoaded();
 
         chatRepositorySubscription?.();
         chatRepositorySubscription = null;
@@ -390,6 +608,7 @@ window.topicListManager = (() => {
 
     function cleanupProgressiveTopicRendering() {
         topicListRenderGeneration++;
+        hideTopicMarkerTooltip();
         topicSortFade?.cancel();
         topicSortFade = null;
         draggingTopic = false;
@@ -676,6 +895,51 @@ window.topicListManager = (() => {
         li.appendChild(selectionIcon);
         li.appendChild(avatarImg);
 
+        const marker = currentSelectedItem.type === 'agent' ? normalizeMarkerLocal(topic.marker) : null;
+        if (marker) {
+            if (marker.color || marker.note || marker.label) {
+                const markerDot = document.createElement('span');
+                markerDot.className = 'topic-marker-dot';
+                if (marker.color) {
+                    markerDot.style.setProperty('--topic-marker-color', marker.color);
+                } else {
+                    markerDot.classList.add('is-note-only');
+                }
+                markerDot.setAttribute('aria-hidden', 'true');
+                li.appendChild(markerDot);
+            }
+            if (marker.deleteProtected) {
+                const lockBadge = document.createElement('span');
+                lockBadge.className = 'topic-protection-icon';
+                lockBadge.title = '已开启防误删保护';
+                lockBadge.setAttribute('aria-label', '已开启防误删保护');
+                const lockIcon = window.VCPIcons?.create
+                    ? window.VCPIcons.create('lock', { size: 12 })
+                    : (() => {
+                        const icon = document.createElement('span');
+                        icon.className = 'vcp-ui-icon';
+                        icon.textContent = 'lock';
+                        icon.setAttribute('aria-hidden', 'true');
+                        return icon;
+                    })();
+                lockBadge.appendChild(lockIcon);
+                li.appendChild(lockBadge);
+            }
+
+            li.addEventListener('mouseenter', (event) => {
+                const overMarker = Boolean(event.target?.closest?.('.topic-marker-dot, .topic-protection-icon'));
+                scheduleTopicMarkerTooltip(li, topic, overMarker ? 60 : 180);
+            });
+            li.addEventListener('mousemove', (event) => {
+                if (topicMarkerTooltipTarget !== li || topicMarkerTooltip) return;
+                if (event.target?.closest?.('.topic-marker-dot, .topic-protection-icon')) {
+                    scheduleTopicMarkerTooltip(li, topic, 50);
+                }
+            });
+            li.addEventListener('mouseleave', hideTopicMarkerTooltip);
+            li.addEventListener('mousedown', hideTopicMarkerTooltip);
+        }
+
         li.appendChild(topicTitleDisplay);
         if (isPersistentlyUnread) {
             ensureTopicUnreadIndicator(li, topic.__calculatedUnreadCount);
@@ -814,6 +1078,7 @@ window.topicListManager = (() => {
             for (const [id, row] of rows) row.tabIndex = id === stopId ? 0 : -1;
         };
         const schedule = () => {
+            hideTopicMarkerTooltip();
             if (!isTopicSurfaceVisible()) return;
             savedScrollTop = scrollContainer.scrollTop;
             if (renderFrame !== null || dragging) return;
@@ -1232,6 +1497,7 @@ window.topicListManager = (() => {
 
     function setManageMode(active) {
         isManageMode = active;
+        if (active) hideTopicMarkerTooltip();
         if (!active) selectedTopicIds.clear();
 
         const topicListUl = document.getElementById('topicList');
@@ -1308,12 +1574,42 @@ window.topicListManager = (() => {
             return;
         }
 
+        if (currentSelectedItem.type === 'agent') {
+            const protectedTopics = topicsToDelete.filter(topic => normalizeMarkerLocal(topic.marker)?.deleteProtected === true);
+            if (protectedTopics.length > 0) {
+                const names = protectedTopics.slice(0, 3).map(topic => `“${topic.name}”`).join('、');
+                const suffix = protectedTopics.length > 3 ? ` 等 ${protectedTopics.length} 个话题` : '';
+                uiHelper.showToastNotification(
+                    `选中的 ${names}${suffix} 已开启防误删保护，无法删除。请先取消对应话题的保护勾选。`,
+                    'warning'
+                );
+                return;
+            }
+        }
+
+        const markedTopicsForWarning = currentSelectedItem.type === 'agent' && topicMarkerSettings.confirmColoredDelete !== false
+            ? topicsToDelete
+                .map(topic => ({ topic, marker: normalizeMarkerLocal(topic.marker) }))
+                .filter(({ marker }) => Boolean(marker && (marker.color || marker.label || marker.note)))
+            : [];
+
         const confirmed = await uiHelper.showConfirmDialog(
             `确定要永久删除选中的 ${topicsToDelete.length} 个话题吗？此操作不可撤销。`,
             '批量删除话题',
             '删除',
             '取消',
-            true
+            true,
+            markedTopicsForWarning.length > 0
+                ? {
+                    warningTitle: `其中包含 ${markedTopicsForWarning.length} 个已标记颜色或备注的话题：`,
+                    warningItems: markedTopicsForWarning.map(({ topic, marker }) => ({
+                        name: topic.name,
+                        color: marker.color,
+                        label: marker.label,
+                        note: marker.note,
+                    })),
+                }
+                : null
         );
         if (!confirmed) return;
 
@@ -1380,6 +1676,7 @@ window.topicListManager = (() => {
             dragClass: 'sortable-drag-topic',
             onStart: async function (evt) {
                 draggingTopic = true;
+                hideTopicMarkerTooltip();
                 virtualView?.setDragging(true);
                 // Check original state, store it, and then disable if it was active.
                 if (electronAPI?.getSelectionListenerStatus) {
@@ -1463,6 +1760,7 @@ window.topicListManager = (() => {
     function showTopicContextMenu(event, topicItemElement, itemFullConfig, topic, itemType) {
         // closeContextMenu(); // This function is not available in this module
         closeTopicContextMenu();
+        hideTopicMarkerTooltip();
 
         const menu = document.createElement('div');
         menu.id = 'topicContextMenu';
@@ -1594,6 +1892,57 @@ window.topicListManager = (() => {
         menu.appendChild(editTitleOption);
         menu.appendChild(regenerateTitleOption);
 
+        if (targetItemType === 'agent') {
+            const markerOption = document.createElement('div');
+            markerOption.classList.add('context-menu-item');
+            markerOption.innerHTML = `<i class="fas fa-palette"></i> 颜色标记与备注`;
+            markerOption.onclick = async () => {
+                closeTopicContextMenu();
+                hideTopicMarkerTooltip();
+                await ensureTopicMarkerSettingsLoaded();
+                if (!topicListContainer) return;
+                if (!window.topicMarkerModal?.open) {
+                    uiHelper?.showToastNotification?.('话题标记弹窗未就绪', 'error');
+                    return;
+                }
+                window.topicMarkerModal.open({
+                    agentId: targetItemId,
+                    agentName: itemFullConfig.name || currentSelectedItemRef.get()?.name || '',
+                    topic,
+                    markerSettings: topicMarkerSettings,
+                    electronAPI,
+                    uiHelper,
+                    onSaved: ({ marker, markerSettings, topics }) => {
+                        if (markerSettings) {
+                            topicMarkerSettings = normalizeMarkerSettingsLocal(markerSettings);
+                            topicMarkerSettingsLoaded = true;
+                        }
+                        if (marker) {
+                            topic.marker = marker;
+                        } else {
+                            delete topic.marker;
+                        }
+                        if (Array.isArray(topics)) {
+                            itemFullConfig.topics = topics;
+                        } else if (Array.isArray(itemFullConfig.topics)) {
+                            const targetInConfig = itemFullConfig.topics.find(item => item.id === topic.id);
+                            if (targetInConfig) {
+                                if (marker) targetInConfig.marker = marker;
+                                else delete targetInConfig.marker;
+                            }
+                        }
+                        if (managedItemKey === `${targetItemType}:${targetItemId}`) {
+                            if (Array.isArray(topics)) {
+                                availableTopics = [...topics];
+                            }
+                            void loadTopicList();
+                        }
+                    },
+                });
+            };
+            menu.appendChild(markerOption);
+        }
+
         const copyTopicIdOption = document.createElement('div');
         copyTopicIdOption.classList.add('context-menu-item');
         copyTopicIdOption.innerHTML = `<i class="fas fa-copy"></i> 复制话题ID`;
@@ -1689,13 +2038,39 @@ window.topicListManager = (() => {
                 return;
             }
 
+            const topicMarker = targetItemType === 'agent' ? normalizeMarkerLocal(topic.marker) : null;
+            if (topicMarker?.deleteProtected === true) {
+                uiHelper.showToastNotification(
+                    `话题“${topic.name}”已开启防误删保护，请先在“颜色标记与备注”中取消保护勾选后再删除。`,
+                    'warning'
+                );
+                return;
+            }
+
+            const hasMarkerWarning = Boolean(
+                topicMarker
+                && topicMarkerSettings.confirmColoredDelete !== false
+                && (topicMarker.color || topicMarker.label || topicMarker.note)
+            );
+
             // 使用自定义确认对话框替代原生 confirm()，避免 Electron 焦点问题
             const confirmed = await uiHelper.showConfirmDialog(
                 `确定要永久删除话题 "${topic.name}" 吗？此操作不可撤销。`,
                 '删除话题',
                 '删除',
                 '取消',
-                true // isDanger
+                true, // isDanger
+                hasMarkerWarning
+                    ? {
+                        warningTitle: '此话题包含颜色标记或备注信息：',
+                        warningItems: [{
+                            name: topic.name,
+                            color: topicMarker.color,
+                            label: topicMarker.label,
+                            note: topicMarker.note,
+                        }],
+                    }
+                    : null
             );
             if (confirmed) {
                 let result;
@@ -2054,6 +2429,8 @@ window.topicListManager = (() => {
         stopTopicActivity = null;
         stopAgentTopicsChanged?.();
         stopAgentTopicsChanged = null;
+        stopTopicMarkerSettings?.();
+        stopTopicMarkerSettings = null;
         activityTimes.clear();
         if (typeof chatRepositorySubscription === 'function') {
             chatRepositorySubscription();
@@ -2063,6 +2440,10 @@ window.topicListManager = (() => {
         surfaceObserver = null;
         cancelPendingTopicSearch();
         cleanupProgressiveTopicRendering();
+        hideTopicMarkerTooltip();
+        window.topicMarkerModal?.close?.();
+        topicMarkerSettingsLoaded = false;
+        topicMarkerSettingsPromise = null;
         topicSummaryCache.clear();
         closeTopicContextMenu();
         selectedTopicIds.clear();

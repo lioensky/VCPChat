@@ -1328,6 +1328,7 @@ if (!gotTheLock) {
                     name: topic?.name ?? '',
                     unread: topic?.unread === true,
                     unreadSource: topic?.unreadSource || null,
+                    marker: topic?.marker || null,
                     createdAt: topic?.createdAt ?? null,
                 })));
                 if (lastAgentTopicsSignature.get(agentId) === signature) return;

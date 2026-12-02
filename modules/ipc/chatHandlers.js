@@ -22,6 +22,7 @@ const { describeChatRequestError, readChatHttpError, chatResponseError } = requi
 const { createSleepStreamIdle, getChatStreamDispatcher } = require('../chat/sleepStreamIdle');
 const { createSleepStreamRequests } = require('../chat/sleepStreamRequests');
 const { applyHostedNativeFc } = require('../chat/hostedNativeFc');
+const { createTopicMarkerStore, normalizeTopicMarker } = require('../services/topicMarkerStore');
 
 /**
  * 若 filePath 属于已登记工作区且是文本/代码文件，创建真实路径实时引用；否则返回 null，
@@ -822,8 +823,16 @@ function initialize(mainWindow, context) {
                 if (!currentConfig.topics || !Array.isArray(currentConfig.topics)) {
                     return { error: `配置文件损坏或缺少话题列表。` };
                 }
-                if (!currentConfig.topics.some(t => t.id === topicIdToDelete)) {
+                const targetTopic = currentConfig.topics.find(t => t.id === topicIdToDelete);
+                if (!targetTopic) {
                     return { error: `未找到要删除的话题 ID: ${topicIdToDelete}` };
+                }
+                if (targetTopic.marker?.deleteProtected === true) {
+                    return {
+                        success: false,
+                        code: 'TOPIC_DELETE_PROTECTED',
+                        error: `话题 "${targetTopic.name || topicIdToDelete}" 已开启防误删保护，请先解除保护后再删除。`
+                    };
                 }
 
                 const replacementTimestamp = Date.now();
@@ -831,6 +840,12 @@ function initialize(mainWindow, context) {
                 let replacementCreated = false;
                 let remainingTopics;
                 await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
+                    const lockedTopic = (existingConfig.topics || []).find(topic => topic.id === topicIdToDelete);
+                    if (lockedTopic?.marker?.deleteProtected === true) {
+                        const protectionError = new Error(`话题 "${lockedTopic.name || topicIdToDelete}" 已开启防误删保护，请先解除保护后再删除。`);
+                        protectionError.code = 'TOPIC_DELETE_PROTECTED';
+                        throw protectionError;
+                    }
                     let filtered = (existingConfig.topics || []).filter(topic => topic.id !== topicIdToDelete);
                     if (filtered.length === 0) {
                         filtered = [{
@@ -881,7 +896,11 @@ function initialize(mainWindow, context) {
             }
         } catch (error) {
             console.error(`删除Agent ${agentId} 的话题 ${topicIdToDelete} 失败:`, error);
-            return { error: error.message };
+            return {
+                success: false,
+                ...(error?.code ? { code: error.code } : {}),
+                error: error.message
+            };
         }
     });
 
@@ -1857,6 +1876,78 @@ function initialize(mainWindow, context) {
             };
         } catch (error) {
             console.error('[setTopicUnread] Error:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
+    const topicMarkerStore = createTopicMarkerStore({
+        settingsPath: path.join(APP_DATA_ROOT_IN_PROJECT, 'topic-marker-settings.json')
+    });
+
+    ipcMain.handle('get-topic-marker-settings', async () => {
+        try {
+            const settings = await topicMarkerStore.readSettings();
+            return { success: true, settings };
+        } catch (error) {
+            console.error('[getTopicMarkerSettings] Error:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('save-topic-marker-settings', async (_event, nextSettings) => {
+        try {
+            const settings = await topicMarkerStore.updateSettings(nextSettings);
+            if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+                mainWindow.webContents.send('topic-marker-settings-updated', settings);
+            }
+            return { success: true, settings };
+        } catch (error) {
+            console.error('[saveTopicMarkerSettings] Error:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('save-agent-topic-marker', async (_event, agentId, topicId, rawMarker) => {
+        try {
+            if (!agentId || !topicId) {
+                return { success: false, error: '缺少有效的 agentId 或 topicId 参数。' };
+            }
+            if (!agentConfigManager) {
+                return { success: false, error: 'AgentConfigManager 未初始化，无法安全保存话题标记。' };
+            }
+
+            const normalizedMarker = normalizeTopicMarker(rawMarker);
+            let savedTopics = null;
+            await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
+                if (!Array.isArray(existingConfig.topics)) {
+                    throw new Error('配置文件损坏或缺少话题列表');
+                }
+                let found = false;
+                const topics = existingConfig.topics.map(topic => {
+                    if (topic.id !== topicId) return topic;
+                    found = true;
+                    const updatedTopic = { ...topic };
+                    if (normalizedMarker) {
+                        updatedTopic.marker = normalizedMarker;
+                    } else {
+                        delete updatedTopic.marker;
+                    }
+                    return updatedTopic;
+                });
+                if (!found) {
+                    throw new Error(`未找到话题 ${topicId}`);
+                }
+                savedTopics = topics;
+                return { ...existingConfig, topics };
+            });
+
+            return {
+                success: true,
+                marker: normalizedMarker,
+                topics: savedTopics
+            };
+        } catch (error) {
+            console.error('[saveAgentTopicMarker] Error:', error);
             return { success: false, error: error.message };
         }
     });

@@ -1400,9 +1400,10 @@
      * @param {string} [confirmText='确定'] - 确认按钮文字
      * @param {string} [cancelText='取消'] - 取消按钮文字
      * @param {boolean} [isDanger=false] - 是否为危险操作（红色确认按钮）
+     * @param {object} [options] - 附加提示选项（如 warningTitle, warningItems）
      * @returns {Promise<boolean>} - 用户点击确认返回 true，取消返回 false
      */
-    uiHelperFunctions.showConfirmDialog = function(message, title = '确认', confirmText = '确定', cancelText = '取消', isDanger = false) {
+    uiHelperFunctions.showConfirmDialog = function(message, title = '确认', confirmText = '确定', cancelText = '取消', isDanger = false, options = null) {
         return new Promise((resolve) => {
             const previousFocus = document.activeElement;
             // 创建模态框容器
@@ -1430,6 +1431,54 @@
             messageEl.className = 'confirm-dialog-message';
             messageEl.textContent = message;
             dialog.appendChild(messageEl);
+
+            if (Array.isArray(options?.warningItems) && options.warningItems.length > 0) {
+                const warningBox = document.createElement('div');
+                warningBox.className = 'confirm-dialog-warning-box';
+                if (options.warningTitle) {
+                    const warningHeading = document.createElement('div');
+                    warningHeading.className = 'confirm-dialog-warning-heading';
+                    warningHeading.textContent = options.warningTitle;
+                    warningBox.appendChild(warningHeading);
+                }
+                const list = document.createElement('ul');
+                list.className = 'confirm-dialog-warning-list';
+                options.warningItems.forEach((item) => {
+                    const li = document.createElement('li');
+                    li.className = 'confirm-dialog-warning-item';
+
+                    const header = document.createElement('div');
+                    header.className = 'confirm-dialog-warning-item-header';
+                    if (item?.color) {
+                        const dot = document.createElement('span');
+                        dot.className = 'confirm-dialog-warning-dot';
+                        dot.style.setProperty('--topic-warning-color', item.color);
+                        header.appendChild(dot);
+                    }
+                    const nameSpan = document.createElement('span');
+                    nameSpan.className = 'confirm-dialog-warning-name';
+                    nameSpan.textContent = item?.name || '未命名话题';
+                    header.appendChild(nameSpan);
+
+                    if (item?.label) {
+                        const labelSpan = document.createElement('span');
+                        labelSpan.className = 'confirm-dialog-warning-label';
+                        labelSpan.textContent = item.label;
+                        header.appendChild(labelSpan);
+                    }
+                    li.appendChild(header);
+
+                    if (item?.note) {
+                        const noteDiv = document.createElement('div');
+                        noteDiv.className = 'confirm-dialog-warning-note';
+                        noteDiv.textContent = item.note;
+                        li.appendChild(noteDiv);
+                    }
+                    list.appendChild(li);
+                });
+                warningBox.appendChild(list);
+                dialog.appendChild(warningBox);
+            }
             
             // 按钮容器
             const buttonsEl = document.createElement('div');

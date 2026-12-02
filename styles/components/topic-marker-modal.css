@@ -1,0 +1,665 @@
+/* styles/components/topic-marker-modal.css */
+
+.topic-marker-tooltip.vcp-ui-scope {
+    position: fixed;
+    z-index: var(--vcp-ui-z-dropdown, 1300);
+    width: max-content;
+    min-width: 200px;
+    max-width: 340px;
+    padding: 10px 12px;
+    border-radius: var(--vcp-ui-radius-md, 10px);
+    border: 1px solid var(--vcp-ui-border);
+    background: var(--vcp-ui-bg-1);
+    color: var(--vcp-ui-text-0);
+    box-shadow: var(--vcp-ui-shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.28));
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(2px);
+    transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.topic-marker-tooltip.vcp-ui-scope.is-visible {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.topic-marker-tooltip-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.topic-marker-tooltip-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    flex: 0 0 10px;
+    background-color: var(--topic-marker-color, var(--vcp-ui-accent));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--topic-marker-color, var(--vcp-ui-accent)) 24%, transparent);
+}
+
+.topic-marker-tooltip-label {
+    font-size: var(--vcp-ui-font-helper, 13px);
+    font-weight: 600;
+    color: var(--vcp-ui-text-0);
+}
+
+.topic-marker-tooltip-lock {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: var(--vcp-ui-font-micro, 10px);
+    font-weight: 600;
+    color: var(--vcp-ui-warning);
+    background: var(--vcp-ui-warning-bg);
+    border: 1px solid color-mix(in srgb, var(--vcp-ui-warning) 35%, transparent);
+}
+
+.topic-marker-tooltip-lock .vcp-ui-icon {
+    --vcp-ui-icon-size: 11px;
+}
+
+.topic-marker-tooltip-note {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--vcp-ui-border);
+    font-size: var(--vcp-ui-font-caption, 12px);
+    line-height: 1.5;
+    color: var(--vcp-ui-text-1);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 200px;
+    overflow: hidden;
+}
+
+.topic-marker-tooltip-hint {
+    margin-top: 6px;
+    font-size: var(--vcp-ui-font-micro, 10px);
+    color: var(--vcp-ui-text-3);
+}
+
+/* --- Large Topic Marker & Global Presets Modal --- */
+
+.topic-marker-modal-overlay.vcp-ui-scope {
+    position: fixed;
+    inset: 0;
+    z-index: var(--vcp-ui-z-overlay, 1400);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: var(--vcp-ui-backdrop, rgba(0, 0, 0, 0.56));
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    opacity: 0;
+    transition: opacity 0.16s ease;
+}
+
+.topic-marker-modal-overlay.vcp-ui-scope.active {
+    opacity: 1;
+}
+
+.topic-marker-modal {
+    width: min(940px, calc(100vw - 40px));
+    max-height: min(700px, calc(100vh - 48px));
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--vcp-ui-radius-lg, 14px);
+    border: 1px solid var(--vcp-ui-border);
+    background: var(--vcp-ui-bg-1);
+    color: var(--vcp-ui-text-0);
+    box-shadow: var(--vcp-ui-shadow-lg, 0 22px 56px rgba(0, 0, 0, 0.36));
+    overflow: hidden;
+}
+
+.topic-marker-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--vcp-ui-border);
+    background: var(--vcp-ui-bg-2);
+}
+
+.topic-marker-modal-title-group {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.topic-marker-modal-title-group h2 {
+    margin: 0;
+    font-size: var(--vcp-ui-font-title, 18px);
+    font-weight: 650;
+    color: var(--vcp-ui-text-0);
+}
+
+.topic-marker-modal-subtitle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: var(--vcp-ui-font-caption, 12px);
+    color: var(--vcp-ui-text-2);
+}
+
+.topic-marker-modal-target-pill {
+    display: inline-flex;
+    align-items: center;
+    max-width: 480px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--vcp-ui-fill-1);
+    border: 1px solid var(--vcp-ui-border);
+    color: var(--vcp-ui-text-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.topic-marker-modal-close {
+    width: 32px;
+    height: 32px;
+    flex: 0 0 32px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--vcp-ui-radius-md, 8px);
+    background: transparent;
+    color: var(--vcp-ui-text-2);
+    cursor: pointer;
+    transition: background var(--vcp-ui-transition-fast), color var(--vcp-ui-transition-fast);
+}
+
+.topic-marker-modal-close:hover {
+    background: var(--vcp-ui-fill-1);
+    color: var(--vcp-ui-text-0);
+}
+
+.topic-marker-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    overflow: hidden;
+}
+
+@media (max-width: 780px) {
+    .topic-marker-modal-body {
+        grid-template-columns: minmax(0, 1fr);
+        overflow-y: auto;
+    }
+}
+
+.topic-marker-pane {
+    min-height: 0;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--vcp-ui-scrollbar-thumb) transparent;
+}
+
+.topic-marker-pane-global {
+    border-left: 1px solid var(--vcp-ui-border);
+    background: color-mix(in srgb, var(--vcp-ui-bg-0) 42%, transparent);
+}
+
+@media (max-width: 780px) {
+    .topic-marker-pane {
+        overflow: visible;
+    }
+
+    .topic-marker-pane-global {
+        border-left: 0;
+        border-top: 1px solid var(--vcp-ui-border);
+    }
+}
+
+.topic-marker-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.topic-marker-section-title {
+    margin: 0;
+    font-size: var(--vcp-ui-font-emphasis, 15px);
+    font-weight: 600;
+    color: var(--vcp-ui-text-0);
+}
+
+.topic-marker-section-desc {
+    margin: 2px 0 0;
+    font-size: var(--vcp-ui-font-caption, 12px);
+    color: var(--vcp-ui-text-2);
+}
+
+/* Live topic row preview */
+.topic-marker-preview-card {
+    padding: 10px 12px;
+    border-radius: var(--vcp-ui-radius-md, 10px);
+    border: 1px solid var(--vcp-ui-border);
+    background: var(--vcp-ui-fill-0);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.topic-marker-preview-caption {
+    font-size: var(--vcp-ui-font-micro, 10px);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--vcp-ui-text-3);
+}
+
+.topic-marker-preview-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 6px 10px;
+    border-radius: var(--vcp-ui-radius-md, 8px);
+    background: var(--vcp-ui-selection-bg);
+}
+
+.topic-marker-preview-avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    flex: 0 0 24px;
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--vcp-ui-accent);
+    color: var(--vcp-ui-on-accent);
+}
+
+.topic-marker-preview-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    flex: 0 0 10px;
+    background-color: var(--topic-marker-color, var(--vcp-ui-accent));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--topic-marker-color, var(--vcp-ui-accent)) 24%, transparent);
+}
+
+.topic-marker-preview-dot.is-note-only {
+    background-color: transparent;
+    border: 2px solid var(--vcp-ui-text-2);
+    box-shadow: none;
+}
+
+.topic-marker-preview-lock {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--vcp-ui-warning);
+    flex: 0 0 auto;
+}
+
+.topic-marker-preview-lock .vcp-ui-icon {
+    --vcp-ui-icon-size: 13px;
+}
+
+.topic-marker-preview-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--vcp-ui-font-helper, 13px);
+    font-weight: 600;
+    color: var(--vcp-ui-text-0);
+}
+
+.topic-marker-preview-badge {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--vcp-ui-fill-1);
+    color: var(--vcp-ui-text-1);
+    border: 1px solid var(--vcp-ui-border);
+}
+
+/* Preset quick picker */
+.topic-marker-field-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.topic-marker-field-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.topic-marker-field-label {
+    font-size: var(--vcp-ui-font-caption, 12px);
+    font-weight: 600;
+    color: var(--vcp-ui-text-1);
+}
+
+.topic-marker-char-count {
+    font-size: 11px;
+    color: var(--vcp-ui-text-3);
+}
+
+.topic-marker-swatch-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+}
+
+.topic-marker-swatch-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--vcp-ui-border);
+    background: var(--vcp-ui-bg-2);
+    color: var(--vcp-ui-text-1);
+    font-size: var(--vcp-ui-font-caption, 12px);
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 0.14s ease, background 0.14s ease, transform 0.1s ease;
+}
+
+.topic-marker-swatch-chip:hover {
+    background: var(--vcp-ui-fill-1);
+    color: var(--vcp-ui-text-0);
+}
+
+.topic-marker-swatch-chip.is-selected {
+    border-color: var(--vcp-ui-accent);
+    background: var(--vcp-ui-selection-bg);
+    color: var(--vcp-ui-text-0);
+    font-weight: 600;
+}
+
+.topic-marker-swatch-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    flex: 0 0 10px;
+    background-color: var(--topic-marker-color, transparent);
+}
+
+.topic-marker-swatch-dot.is-none {
+    border: 1.5px dashed var(--vcp-ui-text-3);
+}
+
+/* Custom color & label row */
+.topic-marker-custom-row {
+    display: grid;
+    grid-template-columns: auto 104px minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+}
+
+.topic-marker-color-input {
+    width: 38px;
+    height: 34px;
+    padding: 2px;
+    border-radius: var(--vcp-ui-radius-sm, 6px);
+    border: 1px solid var(--vcp-ui-border);
+    background: var(--vcp-ui-bg-input);
+    cursor: pointer;
+}
+
+.topic-marker-text-input,
+.topic-marker-textarea {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: var(--vcp-ui-radius-sm, 6px);
+    border: 1px solid var(--vcp-ui-control-border, var(--vcp-ui-border));
+    background: var(--vcp-ui-bg-input);
+    color: var(--vcp-ui-text-0);
+    font: inherit;
+    font-size: var(--vcp-ui-font-helper, 13px);
+    outline: none;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.topic-marker-text-input:focus,
+.topic-marker-textarea:focus {
+    border-color: var(--vcp-ui-accent);
+    box-shadow: 0 0 0 2px var(--vcp-ui-focus-ring);
+}
+
+.topic-marker-textarea {
+    min-height: 96px;
+    resize: vertical;
+    line-height: 1.5;
+}
+
+/* Protection card */
+.topic-marker-protection-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--vcp-ui-radius-md, 8px);
+    border: 1px solid var(--vcp-ui-border);
+    background: var(--vcp-ui-fill-0);
+    cursor: pointer;
+    transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.topic-marker-protection-card.is-protected {
+    border-color: color-mix(in srgb, var(--vcp-ui-warning) 55%, var(--vcp-ui-border));
+    background: color-mix(in srgb, var(--vcp-ui-warning) 10%, transparent);
+}
+
+.topic-marker-protection-card input[type="checkbox"] {
+    margin-top: 3px;
+    flex: 0 0 auto;
+    accent-color: var(--vcp-ui-warning);
+    cursor: pointer;
+}
+
+.topic-marker-protection-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.topic-marker-protection-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--vcp-ui-font-helper, 13px);
+    font-weight: 600;
+    color: var(--vcp-ui-text-0);
+}
+
+.topic-marker-protection-title .vcp-ui-icon {
+    --vcp-ui-icon-size: 14px;
+    color: var(--vcp-ui-warning);
+}
+
+.topic-marker-protection-desc {
+    font-size: var(--vcp-ui-font-caption, 12px);
+    color: var(--vcp-ui-text-2);
+    line-height: 1.4;
+}
+
+/* Right pane: Presets editor */
+.topic-marker-preset-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.topic-marker-preset-row {
+    display: grid;
+    grid-template-columns: 36px 88px minmax(0, 1fr) auto auto;
+    gap: 7px;
+    align-items: center;
+    padding: 6px 8px;
+    border-radius: var(--vcp-ui-radius-sm, 8px);
+    border: 1px solid var(--vcp-ui-border);
+    background: var(--vcp-ui-bg-2);
+}
+
+.topic-marker-preset-row .topic-marker-color-input {
+    width: 34px;
+    height: 30px;
+}
+
+.topic-marker-preset-row .topic-marker-text-input {
+    padding: 5px 8px;
+    font-size: var(--vcp-ui-font-caption, 12px);
+}
+
+.topic-marker-preset-empty {
+    padding: 16px 12px;
+    text-align: center;
+    font-size: var(--vcp-ui-font-caption, 12px);
+    color: var(--vcp-ui-text-2);
+    border: 1px dashed var(--vcp-ui-border);
+    border-radius: var(--vcp-ui-radius-md, 8px);
+}
+
+.topic-marker-mini-btn {
+    height: 28px;
+    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border-radius: var(--vcp-ui-radius-sm, 6px);
+    border: 1px solid var(--vcp-ui-border);
+    background: transparent;
+    color: var(--vcp-ui-text-1);
+    font: inherit;
+    font-size: var(--vcp-ui-font-caption, 12px);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.topic-marker-mini-btn:hover {
+    background: var(--vcp-ui-fill-1);
+    color: var(--vcp-ui-text-0);
+}
+
+.topic-marker-mini-btn.is-danger:hover {
+    color: var(--vcp-ui-danger);
+    border-color: color-mix(in srgb, var(--vcp-ui-danger) 48%, transparent);
+    background: var(--vcp-ui-danger-bg);
+}
+
+.topic-marker-mini-btn .vcp-ui-icon {
+    --vcp-ui-icon-size: 13px;
+}
+
+.topic-marker-preset-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.topic-marker-global-options {
+    margin-top: 4px;
+    padding-top: 12px;
+    border-top: 1px solid var(--vcp-ui-border);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.topic-marker-option-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: var(--vcp-ui-font-caption, 12px);
+    color: var(--vcp-ui-text-1);
+    line-height: 1.45;
+    cursor: pointer;
+}
+
+.topic-marker-option-check input[type="checkbox"] {
+    margin-top: 2px;
+    flex: 0 0 auto;
+    accent-color: var(--vcp-ui-accent);
+    cursor: pointer;
+}
+
+/* Footer */
+.topic-marker-modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 20px;
+    border-top: 1px solid var(--vcp-ui-border);
+    background: var(--vcp-ui-bg-2);
+}
+
+.topic-marker-footer-hint {
+    font-size: var(--vcp-ui-font-caption, 12px);
+    color: var(--vcp-ui-text-2);
+}
+
+.topic-marker-footer-buttons {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.topic-marker-btn {
+    min-height: 34px;
+    padding: 0 16px;
+    border-radius: var(--vcp-ui-radius-sm, 8px);
+    border: 1px solid var(--vcp-ui-border);
+    font: inherit;
+    font-size: var(--vcp-ui-font-helper, 13px);
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.topic-marker-btn-secondary {
+    background: transparent;
+    color: var(--vcp-ui-text-1);
+}
+
+.topic-marker-btn-secondary:hover {
+    background: var(--vcp-ui-fill-1);
+    color: var(--vcp-ui-text-0);
+}
+
+.topic-marker-btn-primary {
+    border-color: var(--vcp-ui-accent);
+    background: var(--vcp-ui-accent);
+    color: var(--vcp-ui-on-accent);
+}
+
+.topic-marker-btn-primary:hover:not(:disabled) {
+    background: var(--vcp-ui-accent-hover);
+}
+
+.topic-marker-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
