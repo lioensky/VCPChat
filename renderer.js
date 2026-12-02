@@ -722,6 +722,8 @@ mainChatSettingsPresentationOwner.configureStartup({
         conversationTurnNavigator = createConversationTurnNavigator({
             document,
             messagesRoot: chatMessagesDiv,
+            outlineScope: () => [currentSelectedItemRef.get()?.id, currentTopicIdRef.get()],
+            readOutline: (...args) => chatAPI.getTopicOutline(...args),
             releaseFollow: () => uiHelperFunctions.releaseChatScrollFollow?.()
         });
         conversationTurnNavigator.mount();

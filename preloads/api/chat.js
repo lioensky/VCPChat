@@ -29,6 +29,7 @@ module.exports = {
 
         // 聊天记录
         getChatHistory: invoke('get-chat-history', 'agentId', 'topicId'),
+        getTopicOutline: invoke('get-topic-outline', 'ownerId', 'topicId', 'mode'),
         saveChatHistory: invoke('save-chat-history', 'agentId', 'topicId', 'history', 'options'),
         getOriginalMessageContent: invoke('get-original-message-content', 'itemId', 'itemType', 'topicId', 'messageId'),
         onHistoryFileUpdated: on('history-file-updated'),

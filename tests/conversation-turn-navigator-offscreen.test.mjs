@@ -169,3 +169,17 @@ test('independent roots with the same message IDs never share previews', async (
         assert.equal(b.navigator().getItems()[0].assistantPreview, '另一个窗口的回答');
     } finally { a.close(); b.close(); }
 });
+
+test('outline displays snapshot before refresh and discards cross-topic refresh', async () => {
+    const f = fixture(); let topic = 'a', finish;
+    const rows = text => [{id:'m0', role:'user', text}];
+    const nav = createConversationTurnNavigator({ document:f.doc, messagesRoot:f.root,
+        outlineScope:()=>['owner',topic], readOutline: async (_,id,mode) => mode === 'snapshot'
+            ? { rows:rows(id), stale:id==='a' } : new Promise(resolve=>{finish=resolve;}) });
+    try {
+        nav.mount(); await wait(); assert.equal(nav.getItems()[0].userPreview,'a');
+        topic='b'; nav.refresh(); await wait(); finish({rows:rows('late')}); await wait();
+        assert.equal(nav.getItems()[0].userPreview,'b');
+        f.root.prepend(f.items[2]); nav.refresh(); assert.equal(nav.getItems()[0].key,'m2');
+    } finally { nav.dispose(); f.close(); }
+});

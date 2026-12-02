@@ -1,6 +1,7 @@
 const fs = require('fs-extra');
 const path = require('path');
 const { randomUUID } = require('crypto');
+const topicOutline = require('./topicOutline');
 
 // 同 sideChatHandlers.js 的 CHILD_ID_PATTERN
 const SIDE_CHAT_CHILD_ID = /^sidechat_\d+_[0-9a-f]+$/;
@@ -162,13 +163,24 @@ class HistoryMutationQueue {
             await fs.ensureDir(path.dirname(historyPath));
         }
         if (this.fileWatcher) this.fileWatcher.signalInternalSave?.();
+        let writtenStamp;
         try {
             await fs.writeJson(tempPath, clone(history), { spaces: 2 });
+            writtenStamp = await topicOutline.stat(tempPath).catch(() => null);
             await fs.rename(tempPath, historyPath);
         } catch (error) {
             await fs.remove(tempPath).catch(() => {});
             throw error;
         }
+        try {
+            const current = await topicOutline.stat(historyPath);
+            // rename may change ctime; inode, size and mtime identify our committed temp file.
+            if (writtenStamp && current.split(':').slice(0, 3).join(':') === writtenStamp.split(':').slice(0, 3).join(':')) {
+                const prior = await topicOutline.cached(historyPath);
+                await topicOutline.publish(historyPath, current, topicOutline.project(history, prior?.rows));
+            } else await topicOutline.readOutline(historyPath);
+        }
+        catch (error) { this.logger.warn('Topic outline deferred:', error.message); }
         this.activityCache.delete(historyPath);
         try {
             this.onActivity?.({ itemId: descriptor.itemId, itemType: descriptor.itemType || 'agent',

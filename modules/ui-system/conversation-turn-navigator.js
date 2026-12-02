@@ -169,8 +169,10 @@ const readMessageText = readMessagePreviewText;
  * textCache（WeakMap）+ dirty（WeakSet，不留住已经移出列表的消息）让没有变化的消息不必每次都克隆一遍 DOM：
  * 只有被标记为 dirty 的消息才会重新读取文字。
  */
-export function collectTurnEntries(messagesRoot, { textCache = null, dirty = null } = {}) {
+export function collectTurnEntries(messagesRoot, { textCache = null, dirty = null, saved = null, live = null } = {}) {
     const textOf = (element) => {
+        const row = saved?.get(element.dataset.messageId);
+        if (row && element.classList.contains(row.role) && !live?.has(element) && !element.classList.contains('streaming')) return row.text;
         // Cold bodies own a bounded snapshot even if this navigator mounted late.
         // Never keep a former full-body cache entry merely because eviction is quiet.
         if (!textCache || element.dataset.vcpDomEvicted === 'true') return readMessageText(element);
@@ -208,6 +210,7 @@ export function createConversationTurnNavigator({
     messagesRoot = null,
     scrollRoot = null,
     minWidthPx = TURN_NAVIGATOR_MIN_WIDTH_PX,
+    outlineScope = null, readOutline = null,
     releaseFollow = null // 主聊天传 uiHelperFunctions.releaseChatScrollFollow
 } = {}) {
     const win = doc.defaultView;
@@ -438,12 +441,43 @@ export function createConversationTurnNavigator({
         frame = win.requestAnimationFrame(updateActive);
     }
 
+    let scopeKey, epoch = 0, waiting = false, saved = new Map(), live = new WeakSet();
+    function syncOutline() {
+        if (!readOutline || !outlineScope) return;
+        const scope = outlineScope();
+        const key = JSON.stringify(scope);
+        if (key === scopeKey) return;
+        scopeKey = key;
+        const token = ++epoch;
+        saved = new Map(); live = new WeakSet(); waiting = false;
+        if (!scope?.every(Boolean)) return;
+        waiting = true;
+        const valid = () => !disposed && epoch === token && JSON.stringify(outlineScope()) === key;
+        const apply = doc => {
+            if (!valid()) return;
+            const next = new Map();
+            for (const row of doc?.rows || []) {
+                if (row?.id == null || typeof row.text !== 'string' || !['user','assistant'].includes(row.role)) continue;
+                const id = String(row.id);
+                next.set(id, next.has(id) ? null : row); // ambiguous IDs fall back to this element's own text
+            }
+            saved = next; waiting = false; refresh();
+        };
+        void (async () => {
+            const doc = await readOutline(...scope, 'snapshot');
+            if (!valid()) return;
+            if (doc) apply(doc);
+            if (!doc || doc.stale) apply(await readOutline(...scope));
+        })().catch(() => { if (valid()) { waiting = false; refresh(); } });
+    }
+
     function refresh() {
         refreshTimer = null;
         if (disposed || !mounted) return;
         const cardKey = items[cardIndex]?.key;
         const interactionKey = items[interactionIndex]?.key;
-        entries = collectTurnEntries(messages, { textCache, dirty });
+        syncOutline();
+        entries = waiting ? [] : collectTurnEntries(messages, { textCache, dirty, saved, live });
         items = buildItems(entries);
         const nextSignature = items.map(item => item.key).join('|');
         const show = items.length >= 2;
@@ -480,7 +514,10 @@ export function createConversationTurnNavigator({
         for (const record of records) {
             const node = record.target?.nodeType === 1 ? record.target : record.target?.parentElement;
             const item = node?.closest?.('.message-item');
-            if (item) dirty.add(item);
+            if (item) {
+                dirty.add(item);
+                if (record.type !== 'attributes' || item.classList.contains('streaming')) live.add(item);
+            }
         }
     }
 

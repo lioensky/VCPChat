@@ -704,6 +704,12 @@ function initialize(mainWindow, context) {
         }
     });
 
+    ipcMain.handle('get-topic-outline', async (_event, ownerId, topicId, mode) => {
+        const historyPath = historyMutationQueue.getHistoryPath(ownerId, topicId);
+        const service = require('../services/topicOutline');
+        return mode === 'snapshot' ? service.snapshot(historyPath) : service.readOutline(historyPath);
+    });
+
     ipcMain.handle('get-chat-history', async (event, agentId, topicId) => {
         if (!topicId) return { error: `获取Agent ${agentId} 聊天历史失败: topicId 未提供。` };
         try {
