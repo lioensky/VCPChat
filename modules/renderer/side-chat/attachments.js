@@ -7,8 +7,11 @@
 'use strict';
 
 import '../../shared/oversize-file-modal.js';
+import '../../shared/attachment-edit-modal.js';
 import '../../shared/source-link-helper.js';
 import '../../shared/code-context-format.js';
+
+let sideComposerUidSeq = 0;
 
 export function createSideChatAttachments({
     chatCapabilities,
@@ -26,13 +29,117 @@ export function createSideChatAttachments({
     const chatAPI = chatCapabilities?.electronAPI;
     const uiHelper = chatCapabilities?.uiHelper;
 
+    function openPendingAttachment(af, index) {
+        if (disposed || !af) return;
+        const editHelper = globalThis.VCPAttachmentEditHelper;
+        const ownerDoc = previewArea?.ownerDocument || getWindow?.()?.document || null;
+        const theme = ownerDoc?.body?.classList?.contains('light-theme') ? 'light' : 'dark';
+        const scope = {
+            itemType: 'agent',
+            itemId: descriptor?.child?.itemId || null,
+            topicId: descriptor?.child?.topicId || null,
+        };
+        const fileType = af.file?.type || af._fileManagerData?.type || '';
+        if (fileType.startsWith('image/')) {
+            if (editHelper?.openImageAttachment) {
+                editHelper.openImageAttachment({
+                    attachment: af,
+                    targetKind: 'side-composer',
+                    attachmentIndex: index,
+                    scope,
+                    theme,
+                    electronAPI: chatAPI,
+                    uiHelper,
+                });
+            } else if (chatAPI?.openImageViewer) {
+                chatAPI.openImageViewer({ src: af.localPath, title: af.originalName || af.file?.name, theme });
+            }
+            return;
+        }
+        const itemHash = String(af.hash || af._fileManagerData?.hash || '').toLowerCase();
+        const pendingExtraCount = itemHash
+            ? files.filter(f => !(f.isLiveReference || f._fileManagerData?.isLiveReference)
+                && String(f.hash || f._fileManagerData?.hash || '').toLowerCase() === itemHash).length
+            : 1;
+        editHelper?.openFileAttachment?.({
+            attachment: af,
+            targetKind: 'side-composer',
+            attachmentIndex: index,
+            scope,
+            pendingExtraCount,
+            electronAPI: chatAPI,
+            uiHelper,
+            doc: ownerDoc,
+        });
+    }
+
     function render() {
         if (disposed || !previewArea) return;
         if (typeof uiHelper?.updateAttachmentPreview === 'function') {
-            uiHelper.updateAttachmentPreview(files, previewArea, removeAt);
+            uiHelper.updateAttachmentPreview(files, previewArea, removeAt, {
+                onOpenAttachment: openPendingAttachment,
+            });
         }
         previewArea.hidden = files.length === 0;
         onChange?.();
+    }
+
+    function toUpdatedSideEntry(prev, updatedFileData) {
+        const fm = updatedFileData && typeof updatedFileData === 'object' ? updatedFileData : {};
+        const uid = prev?._clientEditUid || fm._clientEditUid || `side_att_${Date.now().toString(36)}_${++sideComposerUidSeq}`;
+        const isLive = fm.isLiveReference === true;
+        const name = fm.name || prev?.originalName || prev?.file?.name || '未命名文件';
+        const type = fm.type || prev?.file?.type || 'application/octet-stream';
+        const size = typeof fm.size === 'number' ? fm.size : (prev?.file?.size || 0);
+        return {
+            ...prev,
+            file: { name, type, size },
+            localPath: fm.internalPath || prev?.localPath,
+            originalName: name,
+            isLiveReference: isLive,
+            _clientEditUid: uid,
+            _fileManagerData: {
+                ...fm,
+                _clientEditUid: uid,
+            },
+        };
+    }
+
+    function replaceByTarget({ clientEditUid = null, attachmentIndex = -1, src = '' } = {}, updatedFileData) {
+        if (disposed || !updatedFileData) return false;
+        let idx = -1;
+        if (clientEditUid) {
+            idx = files.findIndex(item => item?._clientEditUid === clientEditUid || item?._fileManagerData?._clientEditUid === clientEditUid);
+        }
+        if (idx < 0 && src) {
+            idx = files.findIndex(item => item?.localPath === src || item?._fileManagerData?.internalPath === src);
+        }
+        if (idx < 0 && Number.isInteger(attachmentIndex) && attachmentIndex >= 0 && attachmentIndex < files.length) {
+            idx = attachmentIndex;
+        }
+        if (idx < 0) return false;
+        files = files.map((item, i) => (i === idx ? toUpdatedSideEntry(item, updatedFileData) : item));
+        render();
+        return true;
+    }
+
+    function replaceByHash(oldHash, updatedFileData) {
+        if (disposed || !oldHash || !updatedFileData) return 0;
+        const normalizedOldHash = String(oldHash).toLowerCase();
+        let count = 0;
+        const next = files.map(item => {
+            const isLive = item?.isLiveReference === true || item?._fileManagerData?.isLiveReference === true;
+            if (isLive) return item;
+            const itemHash = String(item?.hash || item?._fileManagerData?.hash || '').toLowerCase();
+            if (itemHash !== normalizedOldHash) return item;
+            count += 1;
+            return toUpdatedSideEntry(item, updatedFileData);
+        });
+        if (count > 0) {
+            files = next;
+            render();
+        }
+        return count;
     }
 
     function removeAt(index) {
@@ -110,12 +217,14 @@ export function createSideChatAttachments({
                 }
                 if (key) existingKeys.add(key);
             }
+            const uid = att._clientEditUid || `side_att_${Date.now().toString(36)}_${++sideComposerUidSeq}`;
             added.push({
                 file: { name: att.name, type: att.type, size: att.size },
                 localPath: att.internalPath,
                 originalName: att.name,
                 isLiveReference: att.isLiveReference === true,
-                _fileManagerData: att
+                _clientEditUid: uid,
+                _fileManagerData: { ...att, _clientEditUid: uid }
             });
         }
         if (added.length > 0) {
@@ -208,6 +317,8 @@ export function createSideChatAttachments({
     return Object.freeze({
         get count() { return files.length; },
         getFiles() { return [...files]; },
+        replaceByTarget,
+        replaceByHash,
         acceptStored(stored, options) {
             if (disposed || !Array.isArray(stored) || stored.length === 0) {
                 return { attached: 0, skipped: 0, total: files.length };

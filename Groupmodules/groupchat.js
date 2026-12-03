@@ -1276,6 +1276,7 @@ ${canvasData.errors || 'No errors'}
                 textForAIContext = (typeof msg.content === 'string') ? msg.content : '';
                 if (msg.attachments && msg.attachments.length > 0) {
                     for (const att of msg.attachments) {
+                        if (att?.hiddenInContext === true) continue;
                         const fileManagerData = att && att._fileManagerData ? att._fileManagerData : {};
                         // 🟢 同步：多级路径探测。优先使用 internalPath (物理路径)
                         // 兼容上下文编辑/拖拽追加后附件元数据位于顶层，或 _fileManagerData 丢失的历史结构。
@@ -1327,6 +1328,7 @@ ${canvasData.errors || 'No errors'}
             // msg.attachments contains _fileManagerData which has internalPath
             if (msg.attachments && msg.attachments.length > 0) {
                 for (const att of msg.attachments) {
+                    if (att?.hiddenInContext === true) continue;
                     const fileManagerData = att && att._fileManagerData ? att._fileManagerData : {};
                     const effectiveImageFrames = fileManagerData.imageFrames || att?.imageFrames;
                     if (Array.isArray(effectiveImageFrames) && effectiveImageFrames.length > 0) {
@@ -2048,6 +2050,7 @@ ${canvasData.errors || 'No errors'}
 
         if (msg.attachments && msg.attachments.length > 0) {
             for (const att of msg.attachments) {
+                if (att?.hiddenInContext === true) continue;
                 const fileManagerData = att && att._fileManagerData ? att._fileManagerData : {};
                 // 🟢 极其关键：直接强取物理路径，不给文件名回退的机会
                 // 兼容上下文编辑/拖拽追加后附件元数据位于顶层，或 _fileManagerData 丢失的历史结构。
@@ -2096,6 +2099,7 @@ ${canvasData.errors || 'No errors'}
 
         if (msg.attachments && msg.attachments.length > 0) {
             for (const att of msg.attachments) {
+                if (att?.hiddenInContext === true) continue;
                 const fileManagerData = att && att._fileManagerData ? att._fileManagerData : {};
                 const effectiveImageFrames = fileManagerData.imageFrames || att?.imageFrames;
                 if (Array.isArray(effectiveImageFrames) && effectiveImageFrames.length > 0) {

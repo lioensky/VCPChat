@@ -206,6 +206,7 @@ function initialize(mainWindow, openChildWindows) {
             title: payload.title,
             theme: payload.theme,
             ...(payload.gallery ? { gallery: payload.gallery, index: payload.index } : {}),
+            ...(payload.editTarget ? { editTarget: payload.editTarget } : {}),
         };
     });
 
@@ -270,8 +271,9 @@ function initialize(mainWindow, openChildWindows) {
         const theme = imageTheme(payload.theme);
         const galleryFields = sanitizeImageGallery(payload.gallery, payload.index, src);
 
-        // 图片列表、data URL 和超长地址用令牌传递，避免被窗口 URL 截断。
-        const needsToken = galleryFields.gallery || /^data:/i.test(src) || src.length > 1500;
+        const editTarget = payload?.editTarget && typeof payload.editTarget === 'object' ? payload.editTarget : null;
+        // 图片列表、data URL、超长地址或附件写回目标均用令牌传递，避免被窗口 URL 截断。
+        const needsToken = Boolean(editTarget) || galleryFields.gallery || /^data:/i.test(src) || src.length > 1500;
 
         let token = null;
         if (needsToken) {
@@ -282,6 +284,7 @@ function initialize(mainWindow, openChildWindows) {
                 title,
                 theme,
                 ...galleryFields,
+                ...(editTarget ? { editTarget } : {}),
                 createdAt: Date.now(),
             });
         }

@@ -35,7 +35,7 @@ export function createSideChatMessageActions({
         if (!contentDiv) return '';
         const clone = contentDiv.cloneNode(true);
         clone.querySelectorAll?.(
-            '.vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-tool-call-summary-bubble, .vcp-flowlock-bubble, .vcp-role-divider, .vcp-thought-chain-bubble, .message-attachments, .message-attachment-remove-btn, style, script'
+            '.vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-tool-call-summary-bubble, .vcp-flowlock-bubble, .vcp-role-divider, .vcp-thought-chain-bubble, .message-attachments, .message-attachment-remove-btn, .message-attachment-eye-btn, .message-attachment-hidden-badge, style, script'
         )?.forEach?.(el => el.remove());
         return (clone.innerText || clone.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
     }

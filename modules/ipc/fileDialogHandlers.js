@@ -6,6 +6,8 @@ const fs = require('fs-extra');
 const path = require('path');
 const fileManager = require('../fileManager');
 const { PRELOAD_ROLES, resolveAppPreload } = require('../services/preloadPaths');
+const { AttachmentEditSessionManager } = require('../services/attachmentEditSessionManager');
+const attachmentReferenceIndex = require('../services/attachmentReferenceIndex');
 // sharp is now lazy-loaded
 
 /**
@@ -18,12 +20,53 @@ const { PRELOAD_ROLES, resolveAppPreload } = require('../services/preloadPaths')
  * @param {Array<BrowserWindow>} context.openChildWindows - Array of open child windows.
  */
 let ipcHandlersRegistered = false;
+let attachmentEditSessionManager = null;
+
+function disposeAttachmentEditSessions() {
+    if (attachmentEditSessionManager) {
+        return attachmentEditSessionManager.disposeAllSessions();
+    }
+    return Promise.resolve();
+}
+
+function disposeAttachmentEditSessionsSync() {
+    if (attachmentEditSessionManager) {
+        attachmentEditSessionManager.disposeAllSessionsSync();
+    } else {
+        attachmentReferenceIndex.closeAllIndexStores();
+    }
+}
 
 function initialize(mainWindow, context) {
     let { openChildWindows } = context;
 
     if (ipcHandlersRegistered) {
         return;
+    }
+
+    attachmentEditSessionManager = new AttachmentEditSessionManager({
+        userDataDir: context.USER_DATA_DIR,
+        appDataDir: context.APP_DATA_ROOT_IN_PROJECT,
+        agentDir: context.AGENT_DIR || null,
+        groupDir: context.GROUP_DIR || null,
+        historyMutationQueue: context.historyMutationQueue || null,
+        topicAdmission: context.topicAdmission || null,
+        shell,
+        onCommitted: (commitPayload) => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('attachment-edit-committed', commitPayload);
+            }
+        },
+    });
+    // 启动后延迟 1.5s 在后台分片预热纯内存附件引用倒排索引（无额外磁盘数据库，清理旧测试数据库）
+    if (context.USER_DATA_DIR) {
+        attachmentReferenceIndex.scheduleBackgroundIndexWarmup({
+            userDataDir: context.USER_DATA_DIR,
+            appDataDir: context.APP_DATA_ROOT_IN_PROJECT,
+            agentDir: context.AGENT_DIR || null,
+            groupDir: context.GROUP_DIR || null,
+            delayMs: 1500,
+        });
     }
 
     ipcMain.handle('select-avatar', async () => {
@@ -293,6 +336,42 @@ function initialize(mainWindow, context) {
         }
     });
 
+    ipcMain.handle('query-attachment-references', async (_event, payload = {}) => {
+        try {
+            if (!attachmentEditSessionManager) {
+                return { success: false, error: '附件编辑服务尚未初始化' };
+            }
+            return await attachmentEditSessionManager.queryReferencesAndState(payload);
+        } catch (error) {
+            console.error('[Main Process] query-attachment-references error:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('open-attachment-for-edit', async (_event, payload = {}) => {
+        try {
+            if (!attachmentEditSessionManager) {
+                return { success: false, error: '附件编辑服务尚未初始化' };
+            }
+            return await attachmentEditSessionManager.openAttachmentForEdit(payload);
+        } catch (error) {
+            console.error('[Main Process] open-attachment-for-edit error:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('commit-image-viewer-attachment-edit', async (_event, payload = {}) => {
+        try {
+            if (!attachmentEditSessionManager) {
+                return { success: false, error: '附件编辑服务尚未初始化' };
+            }
+            return await attachmentEditSessionManager.commitEditedBuffer(payload);
+        } catch (error) {
+            console.error('[Main Process] commit-image-viewer-attachment-edit error:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
     ipcMain.on('show-image-context-menu', (event, imageUrl) => {
         console.log(`[Main Process] Received show-image-context-menu for URL: ${imageUrl}`);
         const template = [
@@ -446,5 +525,7 @@ function initialize(mainWindow, context) {
 }
 
 module.exports = {
-    initialize
+    initialize,
+    disposeAttachmentEditSessions,
+    disposeAttachmentEditSessionsSync,
 };

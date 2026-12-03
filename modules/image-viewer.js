@@ -7,6 +7,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const copyButton = document.getElementById('copyButton');
     const downloadButton = document.getElementById('downloadButton');
     const saveEditedButton = document.getElementById('saveEditedButton');
+    const applyAttachmentEditButton = document.getElementById('applyAttachmentEditButton');
     const canvas = document.getElementById('drawingCanvas');
     const ctx = canvas.getContext('2d');
     const imageContainer = document.getElementById('imageContainer');
@@ -80,6 +81,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 同一话题里的图片，可左右翻页（payload.gallery，来自 renderer/imageHandler.js）。
     let gallery = [];
     let galleryIndex = 0;
+    let attachmentEditTarget = null;
 
     applyTheme(initialTheme);
 
@@ -99,6 +101,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (Array.isArray(payload.gallery) && payload.gallery.length > 1) {
                     gallery = payload.gallery.filter(item => item && typeof item.src === 'string');
                     galleryIndex = Math.max(0, Math.min(gallery.length - 1, Number(payload.index) || 0));
+                }
+                if (payload.editTarget && typeof payload.editTarget === 'object') {
+                    attachmentEditTarget = payload.editTarget;
+                    if (applyAttachmentEditButton) {
+                        applyAttachmentEditButton.style.display = '';
+                    }
                 }
                 console.log('[ImageViewer] Loaded payload via token. src length:', payload.src.length);
             } else {
@@ -755,6 +763,83 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // ========== 保存和导出功能 ==========
+
+    // 将画布标注写回聊天附件（支持单点 CoW 与多引用级联热更新）
+    if (applyAttachmentEditButton) {
+        applyAttachmentEditButton.addEventListener('click', async () => {
+            if (!attachmentEditTarget || !imgElement.naturalWidth) return;
+            if (!viewerAPI || typeof viewerAPI.commitImageViewerAttachmentEdit !== 'function') return;
+            const originalHtml = applyAttachmentEditButton.innerHTML;
+            try {
+                let chosenMode = 'cow-single';
+                let refs = attachmentEditTarget.references || null;
+                let declaredHash = attachmentEditTarget.oldHash || '';
+                if (typeof viewerAPI.queryAttachmentReferences === 'function') {
+                    try {
+                        const res = await viewerAPI.queryAttachmentReferences({
+                            attachment: {
+                                name: attachmentEditTarget.name || decodedTitle,
+                                src: attachmentEditTarget.src,
+                                internalPath: attachmentEditTarget.src,
+                                hash: declaredHash,
+                            },
+                            currentScope: attachmentEditTarget.scope || null,
+                            maxSamples: 20,
+                        });
+                        if (res?.references) refs = res.references;
+                        if (res?.state?.declaredHash) declaredHash = res.state.declaredHash;
+                    } catch {
+                        // 查询失败时回退为安全单点写回
+                    }
+                }
+                if ((Number(refs?.totalReferences) || 0) >= 2 && globalThis.VCPAttachmentEditModal?.promptAttachmentEditScope) {
+                    chosenMode = await globalThis.VCPAttachmentEditModal.promptAttachmentEditScope({
+                        kind: 'hash',
+                        actionVerb: '写回',
+                        fileName: attachmentEditTarget.name || decodedTitle,
+                        declaredHash,
+                        references: refs,
+                        currentScope: attachmentEditTarget.scope || null,
+                        currentTargetKind: attachmentEditTarget.targetKind || 'message',
+                        currentMessageId: attachmentEditTarget.messageId || null,
+                        currentAttachmentIndex: Number.isInteger(attachmentEditTarget.attachmentIndex) ? attachmentEditTarget.attachmentIndex : null,
+                        document,
+                    });
+                    if (!chosenMode) return;
+                }
+                attachmentEditTarget.oldHash = declaredHash;
+
+                const mergedCanvas = renderExportCanvas();
+                const blob = await new Promise(resolve => mergedCanvas.toBlob(resolve, 'image/png'));
+                if (!blob) throw new Error('无法导出标注图像');
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                const baseName = String(attachmentEditTarget.name || 'annotated.png').replace(/\.[^.]+$/, '') + '.png';
+
+                const result = await viewerAPI.commitImageViewerAttachmentEdit({
+                    buffer: bytes,
+                    originalName: baseName,
+                    mimeType: 'image/png',
+                    mode: chosenMode,
+                    oldHash: attachmentEditTarget.oldHash || '',
+                    target: attachmentEditTarget,
+                    activeTopics: Array.isArray(attachmentEditTarget.activeTopics) ? attachmentEditTarget.activeTopics : [],
+                });
+                if (!result?.success) {
+                    throw new Error(result?.error || '写回附件失败');
+                }
+                if (result.updatedAttachment?.hash) {
+                    attachmentEditTarget.oldHash = result.updatedAttachment.hash;
+                }
+                applyAttachmentEditButton.innerHTML = '<svg viewBox="0 0 24 24" style="width:18px; height:18px; fill:currentColor;"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"></path></svg> 已写回';
+                setTimeout(() => {
+                    applyAttachmentEditButton.innerHTML = originalHtml;
+                }, 2000);
+            } catch (err) {
+                console.error('[ImageViewer] Failed to commit annotated image to attachment:', err);
+                applyAttachmentEditButton.innerHTML = originalHtml;
+            }
+        });
+    }
 
     // 保存编辑后的图片
     saveEditedButton.addEventListener('click', async () => {

@@ -1140,8 +1140,9 @@
      * @param {Array} attachedFiles Array of attached file objects.
      * @param {HTMLElement} attachmentPreviewArea The preview area element.
      * @param {function(number): boolean} [removeAttachmentAt] Owner command for immutable attachment state.
+     * @param {object} [options] Optional preview handlers (e.g. onOpenAttachment).
      */
-    uiHelperFunctions.updateAttachmentPreview = function(attachedFiles, attachmentPreviewArea, removeAttachmentAt = null) {
+    uiHelperFunctions.updateAttachmentPreview = function(attachedFiles, attachmentPreviewArea, removeAttachmentAt = null, options = null) {
         if (!attachmentPreviewArea) {
             console.error('[UI Helper] updateAttachmentPreview: attachmentPreviewArea is null or undefined!');
             return;
@@ -1180,7 +1181,47 @@
             } else if (isPdf && pdfMeta?.totalPages) {
                 previewTitle += ` (PDF·共${pdfMeta.totalPages}页)`;
             }
-            prevDiv.title = previewTitle;
+            prevDiv.title = `${previewTitle} · 点击预览或编辑`;
+            prevDiv.setAttribute('role', 'button');
+            prevDiv.tabIndex = 0;
+            const handleOpenPreviewAttachment = (event) => {
+                if (event?.target?.closest?.('.file-preview-remove-btn')) return;
+                event?.preventDefault?.();
+                event?.stopPropagation?.();
+                if (typeof options?.onOpenAttachment === 'function') {
+                    options.onOpenAttachment(af, index);
+                    return;
+                }
+                const editHelper = globalThis.VCPAttachmentEditHelper;
+                const ownerDoc = attachmentPreviewArea.ownerDocument || document;
+                const currentTheme = ownerDoc?.body?.classList?.contains('light-theme') ? 'light' : 'dark';
+                if (fileType.startsWith('image/')) {
+                    if (editHelper?.openImageAttachment) {
+                        editHelper.openImageAttachment({
+                            attachment: af,
+                            targetKind: 'composer',
+                            attachmentIndex: index,
+                            theme: currentTheme,
+                            uiHelper: uiHelperFunctions,
+                        });
+                        return;
+                    }
+                } else if (editHelper?.openFileAttachment) {
+                    editHelper.openFileAttachment({
+                        attachment: af,
+                        targetKind: 'composer',
+                        attachmentIndex: index,
+                        uiHelper: uiHelperFunctions,
+                        doc: ownerDoc,
+                    });
+                }
+            };
+            prevDiv.addEventListener('click', handleOpenPreviewAttachment);
+            prevDiv.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    handleOpenPreviewAttachment(event);
+                }
+            });
     
             if (fileType.startsWith('image/')) {
                 const thumbnailImg = document.createElement('img');

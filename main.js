@@ -1366,10 +1366,21 @@ if (!gotTheLock) {
                 console.warn('[Main] Failed to forward agent-topics-changed:', error?.message || error);
             }
         });
+        const attachmentReferenceIndex = require('./modules/services/attachmentReferenceIndex');
+        const GROUP_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups');
         historyMutationQueue = new HistoryMutationQueue({
             userDataDir: USER_DATA_DIR,
             onActivity: activity => {
                 if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('topic-activity-changed', activity);
+            },
+            onHistoryWritten: written => {
+                attachmentReferenceIndex.notifyTopicHistoryWritten({
+                    userDataDir: USER_DATA_DIR,
+                    appDataDir: APP_DATA_ROOT_IN_PROJECT,
+                    agentDir: AGENT_DIR,
+                    groupDir: GROUP_DIR,
+                    ...written,
+                });
             },
             fileWatcher,
             logger: console
@@ -1843,6 +1854,12 @@ if (!gotTheLock) {
         await assistantHandlers.initialize({ SETTINGS_FILE });
         reportLauncherProgress('assistant-ready', 0.56, '小助手已经醒来');
         fileDialogHandlers.initialize(mainWindow, {
+            USER_DATA_DIR,
+            APP_DATA_ROOT_IN_PROJECT,
+            AGENT_DIR,
+            GROUP_DIR: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
+            historyMutationQueue,
+            topicAdmission: topicAdmissionHost?.service || null,
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
@@ -2350,8 +2367,9 @@ if (!gotTheLock) {
 
         // 5. Distributed server cleanup is handled in before-quit.
 
-        // 6. Stop the dice server
+        // 6. Stop the dice server & synchronously clean temporary attachment edit sessions
         diceHandlers.stopDiceServer();
+        fileDialogHandlers.disposeAttachmentEditSessionsSync?.();
 
         // 7. Audio engine cleanup is handled in before-quit.
 

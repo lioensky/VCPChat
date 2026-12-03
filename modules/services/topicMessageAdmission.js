@@ -741,6 +741,73 @@ class TopicMessageAdmission {
         for (const wake of [...this.waiters]) wake(new Error('Admission disposed'));
         await this.tail.catch(() => {});
     }
+
+    /**
+     * 在 Admission 串行锁内原地更新尚未提交进 history.json 的在途排队消息附件（支持单点匹配与 Hash 级联）。
+     * 绝不修改已提交（committed === true）或处于诊断/不完整状态的条目。
+     */
+    mutateQueuedMessageAttachments({ mode = 'single', target = null, oldHash = '', mapAttachment } = {}) {
+        if (typeof mapAttachment !== 'function') {
+            return Promise.resolve({ updatedEntries: 0, updatedAttachments: 0, touchedScopes: [] });
+        }
+        return this.run(async () => {
+            if (!this.ready || !Array.isArray(this.entries) || this.entries.length === 0) {
+                return { updatedEntries: 0, updatedAttachments: 0, touchedScopes: [] };
+            }
+            const normalizedOldHash = typeof oldHash === 'string' ? oldHash.trim().toLowerCase() : '';
+            const targetScopeKey = target?.scope?.itemId && target?.scope?.topicId
+                ? conversationKey({ itemType: target.scope.itemType || 'agent', itemId: target.scope.itemId, topicId: target.scope.topicId })
+                : '';
+
+            let updatedEntries = 0;
+            let updatedAttachments = 0;
+            const touchedScopes = [];
+
+            const nextEntries = this.entries.map(entry => {
+                if (entry.committed === true || !Array.isArray(entry.message?.attachments) || entry.message.attachments.length === 0) {
+                    return entry;
+                }
+                if (mode === 'single') {
+                    if (targetScopeKey && conversationKey(entry.scope) !== targetScopeKey) return entry;
+                    if (target?.messageId && entry.message.id !== target.messageId) return entry;
+                }
+
+                let entryChanged = false;
+                const nextAttachments = entry.message.attachments.map((att, idx) => {
+                    if (mode === 'single' && entryChanged) return att;
+                    if (mode === 'cascade') {
+                        const isLive = att?.isLiveReference === true || att?._fileManagerData?.isLiveReference === true;
+                        if (isLive) return att;
+                        const attHash = String(att?.hash || att?._fileManagerData?.hash || '').toLowerCase();
+                        if (!normalizedOldHash || attHash !== normalizedOldHash) return att;
+                    }
+                    const nextAtt = mapAttachment(att, idx, entry);
+                    if (nextAtt && nextAtt !== att) {
+                        entryChanged = true;
+                        updatedAttachments += 1;
+                        return nextAtt;
+                    }
+                    return att;
+                });
+
+                if (!entryChanged) return entry;
+                updatedEntries += 1;
+                touchedScopes.push(copy(entry.scope));
+                return {
+                    ...entry,
+                    message: {
+                        ...entry.message,
+                        attachments: nextAttachments,
+                    },
+                };
+            });
+
+            if (updatedEntries > 0) {
+                await this.save(nextEntries);
+            }
+            return { updatedEntries, updatedAttachments, touchedScopes };
+        });
+    }
 }
 
 module.exports = { TopicMessageAdmission };
