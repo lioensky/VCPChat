@@ -1,8 +1,18 @@
 const INTERRUPT_BUTTON_HTML = '<svg class="chat-stop-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor"></rect></svg>';
+const QUEUE_SEND_FALLBACK_HTML = '<svg class="vcp-ui-icon lucide lucide-clock-arrow-up" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-lucide="clock-arrow-up" data-vcp-icon="clock-arrow-up" focusable="false"><path d="M12 6v6l1.56.78"></path><path d="M13.227 21.925a10 10 0 1 1 8.767-9.588"></path><path d="m14 18 4-4 4 4"></path><path d="M18 22v-8"></path></svg>';
+
+function renderQueueSendIconHtml() {
+    if (typeof window !== 'undefined' && typeof window.VCPIcons?.markup === 'function' && window.lucide?.icons?.ClockArrowUp) {
+        return window.VCPIcons.markup('clock-arrow-up', { size: 20 });
+    }
+    return QUEUE_SEND_FALLBACK_HTML;
+}
 
 /** Owns main-chat send/interrupt policy and its button projection. */
 export function createMainChatSendOwner({
     button,
+    inputElement = null,
+    isInputFocused = null,
     messagesRoot,
     historyRef,
     selectedItemRef,
@@ -20,7 +30,32 @@ export function createMainChatSendOwner({
 }) {
     const defaultButtonHtml = button?.innerHTML || '';
     const composerCard = button?.closest?.('.chat-input-card');
+    const cleanupListeners = [];
     let disposed = false;
+    let inputEngaged = Boolean(
+        inputElement && inputElement.ownerDocument?.activeElement === inputElement
+    );
+    let preservingButtonClick = false;
+
+    const isFocusTargetButton = target => Boolean(
+        target && button && (target === button || button.contains?.(target))
+    );
+    const isFocusTargetInput = target => Boolean(
+        target && inputElement && (target === inputElement || inputElement.contains?.(target))
+    );
+    const isEditingDraft = () => {
+        if (typeof isInputFocused === 'function') return Boolean(isInputFocused());
+        if (!inputElement) return true;
+        const doc = inputElement.ownerDocument;
+        if (doc && 'activeElement' in doc && doc.activeElement) {
+            if (isFocusTargetInput(doc.activeElement)) return true;
+            if (preservingButtonClick || (inputEngaged && isFocusTargetButton(doc.activeElement))) {
+                return true;
+            }
+            return false;
+        }
+        return inputEngaged;
+    };
 
     const isContextCurrent = context => {
         const selected = selectedItemRef.get();
@@ -74,13 +109,20 @@ export function createMainChatSendOwner({
     const update = () => {
         if (disposed || !button) return false;
         const projection = getCurrentProjection();
-        composerCard?.classList.toggle('has-streaming-reply', Boolean(projection.messageId && isContextCurrent(projection.context)));
+        const active = getInterruptibleMessage(projection);
+        const activeQueue = active ? null : getActiveGroupQueueScope();
+        composerCard?.classList.toggle(
+            'has-streaming-reply',
+            Boolean((projection.messageId && isContextCurrent(projection.context)) || activeQueue)
+        );
         const compacting = getChatManager()?.isContextCompacting?.() === true;
         button.classList.toggle('context-compacting', compacting);
         if (compacting) {
             button.disabled = false;
             button.classList.toggle('interrupt-mode', true);
+            button.classList.toggle('queue-send-mode', false);
             button.dataset.mode = 'compacting';
+            button.dataset.queueSend = 'false';
             button.setAttribute('aria-busy', 'true');
             button.setAttribute('aria-label', '中止上下文压缩');
             button.title = '上下文压缩中，点击中止压缩';
@@ -88,19 +130,27 @@ export function createMainChatSendOwner({
             return true;
         }
         if (button.dataset.mode === 'compacting') button.disabled = false;
-        const active = getInterruptibleMessage(projection);
-        const activeQueue = active ? null : getActiveGroupQueueScope();
-        const mode = (active || activeQueue) && !hasDraft() ? 'interrupt' : 'send';
+        const hasActiveRun = Boolean(active || activeQueue);
+        const queueSend = Boolean(hasActiveRun && hasDraft() && isEditingDraft());
+        const mode = hasActiveRun && !queueSend ? 'interrupt' : 'send';
         button.dataset.mode = mode;
+        button.dataset.queueSend = String(queueSend);
         button.classList.toggle('interrupt-mode', mode === 'interrupt');
+        button.classList.toggle('queue-send-mode', queueSend);
         // The send control is the main-chat composer status surface. Keep its
         // busy state synchronized with the same interruptible-stream decision
         // used for the command projection so assistive technology observes
         // the operation without relying on CSS classes or button labels.
         button.setAttribute('aria-busy', String(mode === 'interrupt'));
-        button.innerHTML = mode === 'interrupt' ? INTERRUPT_BUTTON_HTML : defaultButtonHtml;
-        button.title = mode === 'interrupt' ? '中止回复' : '发送消息/右键回复设置';
-        button.setAttribute('aria-label', mode === 'interrupt' ? '中止回复' : '发送消息');
+        button.innerHTML = mode === 'interrupt'
+            ? INTERRUPT_BUTTON_HTML
+            : (queueSend ? renderQueueSendIconHtml() : defaultButtonHtml);
+        button.title = mode === 'interrupt'
+            ? '中止回复'
+            : (queueSend ? '回复进行中，点击加入发送队列（点击框外可切回停止）' : '发送消息/右键回复设置');
+        button.setAttribute('aria-label', mode === 'interrupt'
+            ? '中止回复'
+            : (queueSend ? '回复进行中，加入发送队列' : '发送消息'));
         return true;
     };
 
@@ -176,6 +226,66 @@ export function createMainChatSendOwner({
         return true;
     };
 
+    if (inputElement && typeof inputElement.addEventListener === 'function') {
+        const bind = (target, type, handler) => {
+            if (!target || typeof target.addEventListener !== 'function') return;
+            target.addEventListener(type, handler);
+            cleanupListeners.push(() => target.removeEventListener?.(type, handler));
+        };
+        const clearPreservingLatch = () => {
+            preservingButtonClick = false;
+        };
+        bind(inputElement, 'focusin', () => {
+            inputEngaged = true;
+            preservingButtonClick = false;
+            update();
+        });
+        bind(inputElement, 'focusout', event => {
+            if (preservingButtonClick || isFocusTargetButton(event?.relatedTarget)) {
+                preservingButtonClick = true;
+                return;
+            }
+            inputEngaged = false;
+            update();
+        });
+        if (button && typeof button.addEventListener === 'function') {
+            bind(button, 'pointerdown', event => {
+                if ((event?.button === undefined || event.button === 0) && isEditingDraft() && hasDraft()) {
+                    preservingButtonClick = true;
+                }
+            });
+            bind(button, 'blur', event => {
+                clearPreservingLatch();
+                if (!isFocusTargetInput(event?.relatedTarget)) {
+                    inputEngaged = false;
+                    update();
+                }
+            });
+            const doc = inputElement.ownerDocument;
+            if (doc && typeof doc.addEventListener === 'function') {
+                const releaseLatch = event => {
+                    const wasPreservingClick = preservingButtonClick;
+                    const releasedOutsideButton = wasPreservingClick && (
+                        event?.type === 'pointercancel'
+                        || (event?.target && !isFocusTargetButton(event.target))
+                    );
+                    queueMicrotask(() => {
+                        if (disposed) return;
+                        preservingButtonClick = false;
+                        const activeEl = 'activeElement' in doc ? doc.activeElement : null;
+                        if ((releasedOutsideButton && !isFocusTargetInput(activeEl))
+                            || (activeEl && !isFocusTargetInput(activeEl) && !isFocusTargetButton(activeEl))) {
+                            inputEngaged = false;
+                            update();
+                        }
+                    });
+                };
+                bind(doc, 'pointerup', releaseLatch);
+                bind(doc, 'pointercancel', releaseLatch);
+            }
+        }
+    }
+
     return Object.freeze({
         getInterruptibleMessage,
         update,
@@ -191,13 +301,25 @@ export function createMainChatSendOwner({
                 else notify?.('压缩结果正在保存，无法撤销已开始的写入。', 'info');
                 return cancelled === true;
             }
-            if ((getInterruptibleMessage() || getActiveGroupQueueScope()) && !hasDraft()) return interrupt();
+            const shouldInterrupt = Boolean(
+                (getInterruptibleMessage() || getActiveGroupQueueScope())
+                && !(hasDraft() && isEditingDraft())
+            );
+            preservingButtonClick = false;
+            if (shouldInterrupt) return interrupt();
             await getChatManager()?.handleSendMessage?.();
+            if (!disposed && !hasDraft()) {
+                inputEngaged = isFocusTargetInput(inputElement?.ownerDocument?.activeElement);
+                update();
+            }
             return true;
         },
         dispose() {
             if (disposed) return;
             disposed = true;
+            preservingButtonClick = false;
+            inputEngaged = false;
+            while (cleanupListeners.length) cleanupListeners.pop()();
             composerCard?.classList.remove('has-streaming-reply');
         },
     });

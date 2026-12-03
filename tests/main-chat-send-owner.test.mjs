@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
 import { createMainChatSendOwner } from '../modules/renderer/mainChatSendOwner.js';
 
 const ref = value => ({ get: () => value, set: next => (value = next) });
@@ -288,4 +289,122 @@ test('composer rail follows the visible stream, not drafts, stale bubbles or bac
     topic.set('B'); check(true);
     owner.dispose();
     assert.equal(classes.size, 0);
+});
+
+test('focus-following switches between queue-send and interrupt while keeping draft intact and guarding direct button clicks', async () => {
+    const dom = new JSDOM(`
+        <div class="chat-input-card">
+            <textarea id="messageInput"></textarea>
+            <button id="sendMessageBtn" type="button"><span>send</span></button>
+        </div>
+        <div id="outside" tabindex="0"></div>
+    `);
+    try {
+        const { document, Event, FocusEvent } = dom.window;
+        const card = document.querySelector('.chat-input-card');
+        const input = document.getElementById('messageInput');
+        const sendButton = document.getElementById('sendMessageBtn');
+        const outside = document.getElementById('outside');
+        const calls = [];
+        const message = { id: 'active-msg', role: 'assistant', isThinking: true };
+        const messageEl = { isConnected: true, classList: { contains: () => true } };
+
+        input.value = '下一句草稿';
+        const owner = createMainChatSendOwner({
+            button: sendButton,
+            inputElement: input,
+            messagesRoot: { querySelector: () => messageEl },
+            historyRef: ref([message]),
+            selectedItemRef: ref({ id: 'agent-a', type: 'agent' }),
+            topicIdRef: ref('topic-a'),
+            streamProjection: {
+                getActiveStreamingMessageId: () => 'active-msg',
+                getActiveStreamingContext: () => ({ agentId: 'agent-a', topicId: 'topic-a' }),
+            },
+            chatAPI: {},
+            hasDraft: () => Boolean(input.value.trim()),
+            getChatManager: () => ({
+                handleSendMessage: async () => {
+                    calls.push(['send', input.value]);
+                    input.value = '';
+                    owner.update();
+                },
+            }),
+            interruptHandler: { interrupt: async id => (calls.push(['interrupt', id]), { success: true }) },
+            notify: () => {},
+        });
+
+        // 1. Input unfocused at start: even with draft, button stays in interrupt mode.
+        owner.update();
+        assert.equal(card.classList.contains('has-streaming-reply'), true);
+        assert.equal(sendButton.dataset.mode, 'interrupt');
+        assert.equal(sendButton.dataset.queueSend, 'false');
+
+        // 2. Focusing input with draft switches to queue-send mode with clock-arrow-up icon.
+        input.focus();
+        input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        assert.equal(sendButton.dataset.mode, 'send');
+        assert.equal(sendButton.dataset.queueSend, 'true');
+        assert.equal(sendButton.classList.contains('queue-send-mode'), true);
+        assert.match(sendButton.innerHTML, /lucide-clock-arrow-up/);
+        assert.match(sendButton.title, /加入发送队列/);
+
+        // 3. Clicking outside blurs input -> immediately returns to interrupt mode while preserving draft.
+        outside.focus();
+        input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }));
+        assert.equal(sendButton.dataset.mode, 'interrupt');
+        assert.equal(sendButton.dataset.queueSend, 'false');
+        assert.equal(sendButton.classList.contains('queue-send-mode'), false);
+        assert.equal(input.value, '下一句草稿');
+
+        // Clicking interrupt while outside-focused stops the reply and preserves the draft.
+        sendButton.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        sendButton.focus();
+        await owner.handleAction();
+        assert.deepEqual(calls, [['interrupt', 'active-msg']]);
+        assert.equal(input.value, '下一句草稿');
+
+        // 4. Focus back in input -> queue-send; pressing directly on sendButton does NOT flip to interrupt.
+        input.focus();
+        input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        assert.equal(sendButton.dataset.mode, 'send');
+        assert.equal(sendButton.dataset.queueSend, 'true');
+
+        sendButton.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        sendButton.focus();
+        input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: sendButton }));
+        assert.equal(sendButton.dataset.mode, 'send');
+        assert.equal(sendButton.dataset.queueSend, 'true');
+
+        await owner.handleAction();
+        document.dispatchEvent(new Event('pointerup', { bubbles: true }));
+        await Promise.resolve();
+        assert.deepEqual(calls, [['interrupt', 'active-msg'], ['send', '下一句草稿']]);
+        // Draft was cleared by send -> button returns to interrupt while stream is still active.
+        assert.equal(sendButton.dataset.mode, 'interrupt');
+        assert.equal(sendButton.dataset.queueSend, 'false');
+
+        // 5. Clicking/dragging inside input preserves queue-send; drag-cancelling off button reverts to interrupt.
+        input.value = '另一段草稿';
+        input.focus();
+        input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        assert.equal(sendButton.dataset.mode, 'send');
+        assert.equal(sendButton.dataset.queueSend, 'true');
+
+        input.dispatchEvent(new Event('pointerup', { bubbles: true }));
+        await Promise.resolve();
+        assert.equal(sendButton.dataset.mode, 'send', 'pointerup inside input must keep queue-send mode');
+
+        sendButton.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        sendButton.focus();
+        input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: sendButton }));
+        outside.dispatchEvent(new Event('pointerup', { bubbles: true }));
+        await Promise.resolve();
+        assert.equal(sendButton.dataset.mode, 'interrupt', 'drag-cancelling off sendButton must revert to interrupt');
+
+        owner.dispose();
+        assert.equal(card.classList.contains('has-streaming-reply'), false);
+    } finally {
+        dom.window.close();
+    }
 });

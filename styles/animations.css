@@ -47,22 +47,33 @@
   content: "";
   position: absolute;
   inset-block-start: 0;
-  inset-inline: 7%;
-  height: 2px;
+  inset-inline: 22px;
+  height: 2.5px;
   border-radius: 999px;
-  background: linear-gradient(90deg, transparent, var(--highlight-text) 45%, var(--highlight-text) 55%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 18%, transparent) 0%,
+    color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 58%, transparent) 30%,
+    var(--vcp-ui-accent, var(--highlight-text)) 50%,
+    color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 58%, transparent) 70%,
+    color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 18%, transparent) 100%
+  );
+  background-size: 200% 100%;
+  box-shadow: 0 1px 8px color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 36%, transparent);
   pointer-events: none;
-  opacity: .8;
-  animation: vcp-composer-breathe 2.8s ease-in-out infinite;
+  z-index: 2;
+  opacity: .95;
+  animation: vcp-composer-sweep 1.8s ease-in-out infinite;
 }
 
-@keyframes vcp-composer-breathe {
-  0%, 100% { opacity: .32; }
-  50% { opacity: .92; }
+@keyframes vcp-composer-sweep {
+  0% { background-position: 180% 0; opacity: .72; }
+  50% { opacity: 1; }
+  100% { background-position: -80% 0; opacity: .72; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-input-card.has-streaming-reply::before { animation: none; }
+  .chat-input-card.has-streaming-reply::before { animation: none; opacity: .9; }
 }
 
 /* Themes can pulse the bubble itself; keep child content animations intact. */
