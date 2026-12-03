@@ -17,6 +17,9 @@
             <button type="button" id="copyButton" class="control-button" data-tooltip="复制" aria-label="复制">
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"></path></svg>
             </button>
+            <button type="button" id="applyAttachmentEditButton" class="control-button" data-tooltip="将标注结果写回附件" aria-label="将标注结果写回附件" style="display:none;">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>
+            </button>
             <button type="button" id="saveEditedButton" class="control-button" data-tooltip="复制标注后的图" aria-label="复制标注后的图">
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/></svg>
             </button>
@@ -151,6 +154,7 @@
         </div>
     </footer>
 
+    <script src="shared/attachment-edit-modal.js"></script>
     <script src="image-viewer.js"></script>
 </body>
 </html>

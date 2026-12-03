@@ -387,6 +387,220 @@ export async function mountSideChatSurface(container, {
         conversation: enhancedConversation
     });
 
+    const editHelper = globalThis.VCPAttachmentEditHelper;
+    let unregisterSideActiveTopic = null;
+    let unsubscribeSideAttachmentCommit = null;
+    if (editHelper) {
+        const sideScope = {
+            itemType: 'agent',
+            itemId: descriptor.child.itemId,
+            topicId: descriptor.child.topicId,
+        };
+        unregisterSideActiveTopic = editHelper.registerActiveTopicsProvider?.(() => (isDisposed ? null : sideScope));
+        unsubscribeSideAttachmentCommit = editHelper.subscribeEditCommitted?.(async (eventPayload) => {
+            if (isDisposed || !eventPayload?.updatedAttachment) return;
+            const {
+                mode,
+                oldHash,
+                target = {},
+                updatedAttachment,
+                persistedInMain = false,
+                reboundCount = 0,
+                orphanedTarget = false,
+                touchedScopes = [],
+            } = eventPayload;
+            const scopeMatchesSide = Boolean(
+                target.scope?.itemId === sideScope.itemId
+                && target.scope?.topicId === sideScope.topicId
+            );
+            const sideScopeTouched = Array.isArray(touchedScopes) && touchedScopes.some(s =>
+                s?.itemId === sideScope.itemId && s?.topicId === sideScope.topicId
+            );
+
+            if (persistedInMain) {
+                if (mode === 'cow-cascade' && oldHash) {
+                    attachmentsOwner.replaceByHash?.(oldHash, updatedAttachment);
+                }
+                if (sideScopeTouched || (mode !== 'cow-cascade' && scopeMatchesSide && reboundCount > 0)) {
+                    try {
+                        const freshHistory = await repository.getHistory(sideScope.itemId, 'agent', sideScope.topicId);
+                        if (!isDisposed && Array.isArray(freshHistory)) {
+                            const prevById = new Map((enhancedConversation.historyRef.get() || []).map(m => [m.id, m]));
+                            enhancedConversation.historyRef.set(freshHistory);
+                            for (const msg of freshHistory) {
+                                const prev = prevById.get(msg.id);
+                                if (!prev || JSON.stringify(prev.attachments || []) !== JSON.stringify(msg.attachments || [])) {
+                                    await renderer.updateMessageUI?.(msg.id, msg);
+                                }
+                            }
+                        }
+                    } catch (err) {
+                        console.warn('[SideChat] 主进程持久化后重读刷新失败:', err.message);
+                    }
+                }
+                if (scopeMatchesSide && mode !== 'cow-cascade') {
+                    if (reboundCount > 0) {
+                        chatCapabilities?.uiHelper?.showToastNotification?.(`副屏附件「${updatedAttachment.name}」已保存并刷新上下文`, 'success');
+                    } else if (orphanedTarget) {
+                        chatCapabilities?.uiHelper?.showToastNotification?.(
+                            `已保存「${updatedAttachment.name}」至本地附件库，因原消息已移除未绑定到副屏对话`,
+                            'info'
+                        );
+                    }
+                }
+                return;
+            }
+
+            if (mode === 'cow-cascade' && oldHash) {
+                attachmentsOwner.replaceByHash?.(oldHash, updatedAttachment);
+                const normalizedOldHash = String(oldHash).toLowerCase();
+                const historyNow = enhancedConversation.historyRef.get() || [];
+                const touchedIds = new Set();
+                const nextHistory = historyNow.map(msg => {
+                    if (!Array.isArray(msg?.attachments) || msg.attachments.length === 0) return msg;
+                    let changed = false;
+                    const nextAtts = msg.attachments.map(att => {
+                        const isLive = att?.isLiveReference === true || att?._fileManagerData?.isLiveReference === true;
+                        if (isLive) return att;
+                        const attHash = String(att?.hash || att?._fileManagerData?.hash || '').toLowerCase();
+                        if (attHash !== normalizedOldHash) return att;
+                        changed = true;
+                        return {
+                            ...att,
+                            id: updatedAttachment.id || att.id,
+                            name: updatedAttachment.name || att.name,
+                            type: updatedAttachment.type || att.type,
+                            size: typeof updatedAttachment.size === 'number' ? updatedAttachment.size : att.size,
+                            src: updatedAttachment.internalPath || updatedAttachment.src || att.src,
+                            internalPath: updatedAttachment.internalPath || att.internalPath,
+                            hash: updatedAttachment.hash ?? att.hash ?? null,
+                            isLiveReference: false,
+                            extractedText: updatedAttachment.extractedText ?? null,
+                            imageFrames: updatedAttachment.imageFrames ?? null,
+                            pdfMeta: updatedAttachment.pdfMeta ?? null,
+                            _fileManagerData: {
+                                ...updatedAttachment,
+                                ...(att._clientEditUid ? { _clientEditUid: att._clientEditUid } : {}),
+                            },
+                        };
+                    });
+                    if (!changed) return msg;
+                    touchedIds.add(msg.id);
+                    return { ...msg, attachments: nextAtts };
+                });
+                if (touchedIds.size > 0) {
+                    await saveOwnedHistory(nextHistory);
+                    if (!isDisposed) {
+                        enhancedConversation.historyRef.set(nextHistory);
+                        for (const msg of nextHistory) {
+                            if (touchedIds.has(msg.id)) await renderer.updateMessageUI?.(msg.id, msg);
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (target.targetKind === 'side-composer' && scopeMatchesSide) {
+                const replacedPending = attachmentsOwner.replaceByTarget?.(target, updatedAttachment);
+                if (replacedPending) {
+                    chatCapabilities?.uiHelper?.showToastNotification?.(`副屏暂存附件「${updatedAttachment.name}」已保存并热更新`, 'success');
+                    return;
+                }
+                if (target.clientEditUid || target.src) {
+                    const historyNow = enhancedConversation.historyRef.get() || [];
+                    let hitMsgId = null;
+                    const nextHistory = historyNow.map(msg => {
+                        if (hitMsgId || !Array.isArray(msg?.attachments)) return msg;
+                        let matched = false;
+                        const nextAtts = msg.attachments.map(att => {
+                            if (!matched && ((target.clientEditUid && (att._clientEditUid === target.clientEditUid || att._fileManagerData?._clientEditUid === target.clientEditUid))
+                                || (target.src && (att.src === target.src || att.internalPath === target.src)))) {
+                                matched = true;
+                                hitMsgId = msg.id;
+                                return {
+                                    ...att,
+                                    id: updatedAttachment.id || att.id,
+                                    name: updatedAttachment.name || att.name,
+                                    type: updatedAttachment.type || att.type,
+                                    size: typeof updatedAttachment.size === 'number' ? updatedAttachment.size : att.size,
+                                    src: updatedAttachment.internalPath || updatedAttachment.src || att.src,
+                                    internalPath: updatedAttachment.internalPath || att.internalPath,
+                                    hash: updatedAttachment.isLiveReference ? null : (updatedAttachment.hash ?? att.hash ?? null),
+                                    isLiveReference: updatedAttachment.isLiveReference === true,
+                                    extractedText: updatedAttachment.extractedText ?? null,
+                                    imageFrames: updatedAttachment.imageFrames ?? null,
+                                    pdfMeta: updatedAttachment.pdfMeta ?? null,
+                                    _fileManagerData: {
+                                        ...updatedAttachment,
+                                        ...(att._clientEditUid ? { _clientEditUid: att._clientEditUid } : {}),
+                                    },
+                                };
+                            }
+                            return att;
+                        });
+                        return matched ? { ...msg, attachments: nextAtts } : msg;
+                    });
+                    if (hitMsgId) {
+                        await saveOwnedHistory(nextHistory);
+                        if (!isDisposed) {
+                            enhancedConversation.historyRef.set(nextHistory);
+                            const updatedMsg = nextHistory.find(m => m.id === hitMsgId);
+                            if (updatedMsg) await renderer.updateMessageUI?.(hitMsgId, updatedMsg);
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (target.targetKind === 'message' && scopeMatchesSide && target.messageId) {
+                const historyNow = enhancedConversation.historyRef.get() || [];
+                let hit = false;
+                const nextHistory = historyNow.map(msg => {
+                    if (msg.id !== target.messageId || !Array.isArray(msg.attachments)) return msg;
+                    const nextAtts = msg.attachments.map((att, idx) => {
+                        if (!hit && (
+                            (target.clientEditUid && (att._clientEditUid === target.clientEditUid || att._fileManagerData?._clientEditUid === target.clientEditUid))
+                            || (target.attachmentId && (att.id === target.attachmentId || att._fileManagerData?.id === target.attachmentId))
+                            || (target.src && (att.src === target.src || att.internalPath === target.src))
+                            || (Number.isInteger(target.attachmentIndex) && idx === target.attachmentIndex)
+                        )) {
+                            hit = true;
+                            return {
+                                ...att,
+                                id: updatedAttachment.id || att.id,
+                                name: updatedAttachment.name || att.name,
+                                type: updatedAttachment.type || att.type,
+                                size: typeof updatedAttachment.size === 'number' ? updatedAttachment.size : att.size,
+                                src: updatedAttachment.internalPath || updatedAttachment.src || att.src,
+                                internalPath: updatedAttachment.internalPath || att.internalPath,
+                                hash: updatedAttachment.isLiveReference ? null : (updatedAttachment.hash ?? att.hash ?? null),
+                                isLiveReference: updatedAttachment.isLiveReference === true,
+                                extractedText: updatedAttachment.extractedText ?? null,
+                                imageFrames: updatedAttachment.imageFrames ?? null,
+                                pdfMeta: updatedAttachment.pdfMeta ?? null,
+                                _fileManagerData: {
+                                    ...updatedAttachment,
+                                    ...(att._clientEditUid ? { _clientEditUid: att._clientEditUid } : {}),
+                                },
+                            };
+                        }
+                        return att;
+                    });
+                    return hit ? { ...msg, attachments: nextAtts } : msg;
+                });
+                if (hit) {
+                    await saveOwnedHistory(nextHistory);
+                    if (!isDisposed) {
+                        enhancedConversation.historyRef.set(nextHistory);
+                        const updatedMsg = nextHistory.find(m => m.id === target.messageId);
+                        if (updatedMsg) await renderer.updateMessageUI?.(target.messageId, updatedMsg);
+                        chatCapabilities?.uiHelper?.showToastNotification?.(`副屏附件「${updatedAttachment.name}」已保存并刷新上下文`, 'success');
+                    }
+                }
+            }
+        }, chatCapabilities?.electronAPI);
+    }
+
     // Composer event handling
     textarea.addEventListener('compositionstart', () => { isComposing = true; });
     textarea.addEventListener('compositionend', () => { isComposing = false; });
@@ -597,12 +811,16 @@ export async function mountSideChatSurface(container, {
         }
         const question = history[questionIndex];
         const text = typeof question.content === 'string' ? question.content : (question.content?.text || '');
-        const attachments = (Array.isArray(question.attachments) ? question.attachments : []).map(att => ({
-            file: { name: att.name, type: att.type, size: att.size },
-            localPath: att.src,
-            originalName: att.name,
-            _fileManagerData: att._fileManagerData || {}
-        }));
+        const attachments = (Array.isArray(question.attachments) ? question.attachments : [])
+            .filter(att => att?.hiddenInContext !== true)
+            .map(att => ({
+                file: { name: att.name, type: att.type, size: att.size },
+                localPath: att.src,
+                originalName: att.name,
+                isLiveReference: att.isLiveReference === true || att._fileManagerData?.isLiveReference === true,
+                ...(att._clientEditUid ? { _clientEditUid: att._clientEditUid } : {}),
+                _fileManagerData: att._fileManagerData || {}
+            }));
         const kept = history.slice(0, questionIndex);
         // 截断落盘期间就算这一轮在忙：否则这时按回车会另起一轮，两轮抢同一个停止按钮和内存里的历史
         form.setAttribute('aria-busy', 'true');
@@ -1034,6 +1252,8 @@ export async function mountSideChatSurface(container, {
         messageActionsOwner.dispose();
         messageEditor.dispose();
         referencesOwner.dispose();
+        unregisterSideActiveTopic?.();
+        unsubscribeSideAttachmentCommit?.();
         persistenceOwner.dispose();
         modelPickerOwner.dispose();
         attachmentsOwner.dispose();

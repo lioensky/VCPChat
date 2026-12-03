@@ -1472,6 +1472,7 @@ window.GroupRenderer = (() => {
                     name: af.originalName,
                     size: af.file.size,
                     ...(isLiveRef ? { isLiveReference: true } : {}),
+                    ...(af._clientEditUid ? { _clientEditUid: af._clientEditUid } : {}),
                     // Crucially, pass _fileManagerData so groupchat.js can access extractedText and internalPath
                     _fileManagerData: af._fileManagerData
                 };
