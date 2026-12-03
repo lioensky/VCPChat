@@ -42,6 +42,7 @@ module.exports = {
         sendOpenExternalLink: send('open-external-link', 'url').roles('chat', 'utility', 'desktop'),
 
         getTextContent: invoke('get-text-content', 'filePath', 'fileType'),
+        readLiveReference: invoke('read-live-reference', 'attachmentData').roles('chat', 'utility'),
         getFileAsBase64: invoke('get-file-as-base64', 'filePath').roles('chat'),
         openPythonAttachmentInTextEditor: invoke('open-python-attachment-in-text-editor', 'fileUrl').roles('chat'),
         executePythonCode: invoke('execute-python-code', 'code').roles('utility'),

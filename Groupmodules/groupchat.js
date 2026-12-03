@@ -1280,23 +1280,26 @@ ${canvasData.errors || 'No errors'}
                         // 🟢 同步：多级路径探测。优先使用 internalPath (物理路径)
                         // 兼容上下文编辑/拖拽追加后附件元数据位于顶层，或 _fileManagerData 丢失的历史结构。
                         const effectiveType = fileManagerData.type || att?.type || '';
-                        // @笔记实时引用：从笔记区真实文件重新读取最新内容。
-                        const isLiveNote = fileManagerData.isLiveReference === true || att?.isLiveReference === true;
-                        let effectiveExtractedText = fileManagerData.extractedText || att?.extractedText || '';
+                        // 实时引用（工作区 / 笔记区 / 外部源文件）：重读最新状态快照并处理失踪/二进制兜底。
+                        const isLiveRef = fileManagerData.isLiveReference === true || att?.isLiveReference === true;
+                        const effectiveExtractedText = fileManagerData.extractedText || att?.extractedText || '';
                         const effectiveImageFrames = fileManagerData.imageFrames || att?.imageFrames;
-                        if (isLiveNote) {
-                            const liveText = await fileManager.readLiveReferenceText({ ...att, ...fileManagerData, isLiveReference: true });
-                            if (typeof liveText === 'string') effectiveExtractedText = liveText;
-                        }
+                        const mergedLiveData = { ...att, ...fileManagerData, isLiveReference: isLiveRef };
+                        const liveSnapshot = isLiveRef ? await fileManager.readLiveReferenceSnapshot(mergedLiveData) : null;
                         const effectiveInternalPath = fileManagerData.internalPath || att?.internalPath;
                         const filePathForContext = effectiveInternalPath ||
                                                    att?.localPath ||
                                                    att?.src ||
                                                    (att?.name || '未知文件');
 
-                        if (isLiveNote) {
-                            const liveLabel = fileManager.describeLiveReference({ ...att, ...fileManagerData });
-                            textForAIContext += `\n\n[附加文件: ${filePathForContext} (${liveLabel})]\n${effectiveExtractedText}\n[/附加文件结束: ${att?.name || '未知文件'}]`;
+                        if (isLiveRef) {
+                            textForAIContext += `\n\n${fileManager.formatLiveReferenceContextBlock({
+                                filePath: filePathForContext,
+                                name: att?.name || fileManagerData.name || '未知文件',
+                                data: mergedLiveData,
+                                snapshot: liveSnapshot,
+                                fallbackText: effectiveExtractedText,
+                            })}`;
                         } else if (Array.isArray(effectiveImageFrames) && effectiveImageFrames.length > 0) {
                             textForAIContext += `\n\n[附加文件: ${filePathForContext} (扫描版/图像型PDF，已内联 ${effectiveImageFrames.length} 页多模态图像)]\n${effectiveExtractedText || ''}`;
                         } else if (typeof effectiveExtractedText === 'string' && effectiveExtractedText.trim() !== '') {
@@ -2049,23 +2052,26 @@ ${canvasData.errors || 'No errors'}
                 // 🟢 极其关键：直接强取物理路径，不给文件名回退的机会
                 // 兼容上下文编辑/拖拽追加后附件元数据位于顶层，或 _fileManagerData 丢失的历史结构。
                 const effectiveType = fileManagerData.type || att?.type || '';
-                // @笔记实时引用：从笔记区真实文件重新读取最新内容。
-                const isLiveNote = fileManagerData.isLiveReference === true || att?.isLiveReference === true;
-                let effectiveExtractedText = fileManagerData.extractedText || att?.extractedText || '';
+                // 实时引用（工作区 / 笔记区 / 外部源文件）：重读最新状态快照并处理失踪/二进制兜底。
+                const isLiveRef = fileManagerData.isLiveReference === true || att?.isLiveReference === true;
+                const effectiveExtractedText = fileManagerData.extractedText || att?.extractedText || '';
                 const effectiveImageFrames = fileManagerData.imageFrames || att?.imageFrames;
-                if (isLiveNote) {
-                    const liveText = await fileManager.readLiveReferenceText({ ...att, ...fileManagerData, isLiveReference: true });
-                    if (typeof liveText === 'string') effectiveExtractedText = liveText;
-                }
+                const mergedLiveData = { ...att, ...fileManagerData, isLiveReference: isLiveRef };
+                const liveSnapshot = isLiveRef ? await fileManager.readLiveReferenceSnapshot(mergedLiveData) : null;
                 const effectiveInternalPath = fileManagerData.internalPath || att?.internalPath;
                 const filePathForContext = effectiveInternalPath ||
                                            att?.localPath ||
                                            att?.src ||
                                            (att?.name || '未知文件');
 
-                if (isLiveNote) {
-                    const liveLabel = fileManager.describeLiveReference({ ...att, ...fileManagerData });
-                    textForAIContext += `\n\n[附加文件: ${filePathForContext} (${liveLabel})]\n${effectiveExtractedText}\n[/附加文件结束: ${att?.name || '未知文件'}]`;
+                if (isLiveRef) {
+                    textForAIContext += `\n\n${fileManager.formatLiveReferenceContextBlock({
+                        filePath: filePathForContext,
+                        name: att?.name || fileManagerData.name || '未知文件',
+                        data: mergedLiveData,
+                        snapshot: liveSnapshot,
+                        fallbackText: effectiveExtractedText,
+                    })}`;
                 } else if (Array.isArray(effectiveImageFrames) && effectiveImageFrames.length > 0) {
                     textForAIContext += `\n\n[附加文件: ${filePathForContext} (扫描版/图像型PDF，已内联 ${effectiveImageFrames.length} 页多模态图像)]\n${effectiveExtractedText || ''}`;
                 } else if (typeof effectiveExtractedText === 'string' && effectiveExtractedText.trim() !== '') {

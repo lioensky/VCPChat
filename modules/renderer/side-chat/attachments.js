@@ -6,6 +6,9 @@
  */
 'use strict';
 
+import '../../shared/oversize-file-modal.js';
+import '../../shared/source-link-helper.js';
+
 export function createSideChatAttachments({
     chatCapabilities,
     descriptor,
@@ -38,25 +41,49 @@ export function createSideChatAttachments({
         return true;
     }
 
-    async function pick() {
-        if (disposed || attachBtn.disabled) return;
+    async function pick(linkMode = 'default') {
+        if (disposed || attachBtn?.disabled) return;
         if (typeof chatAPI?.selectFilesToSend !== 'function') {
             uiHelper?.showToastNotification?.('当前环境不支持添加附件', 'warning');
             return;
         }
+        const helper = globalThis.VCPSourceLinkHelper;
+        const ownerDoc = attachBtn?.ownerDocument || getWindow?.()?.document || null;
         let result;
         try {
-            result = await chatAPI.selectFilesToSend(descriptor.child.itemId, descriptor.child.topicId);
+            result = helper?.pickFilesWithSourceSupport
+                ? await helper.pickFilesWithSourceSupport({
+                    chatAPI,
+                    agentId: descriptor.child.itemId,
+                    topicId: descriptor.child.topicId,
+                    itemType: 'agent',
+                    linkMode,
+                    doc: ownerDoc,
+                    onItemError: (att) => {
+                        uiHelper?.showToastNotification?.(`处理文件 ${att?.name || '未知文件'} 失败: ${att?.error || '未知错误'}`, 'error');
+                    },
+                })
+                : await chatAPI.selectFilesToSend(descriptor.child.itemId, descriptor.child.topicId);
         } catch (error) {
             uiHelper?.showToastNotification?.(`选择文件时出错: ${error?.message || error}`, 'error');
             return;
         }
         if (disposed) return;
-        if (result?.success && Array.isArray(result.attachments) && result.attachments.length > 0) {
+        if (result && Array.isArray(result.attachments) && result.attachments.length > 0) {
             accept(result.attachments);
         } else if (result?.error) {
             uiHelper?.showToastNotification?.(`选择文件时出错: ${result.error}`, 'error');
         }
+    }
+
+    function onAttachClick() {
+        return pick('default');
+    }
+
+    function onAttachContextMenu(event) {
+        event?.preventDefault?.();
+        if (disposed || attachBtn?.disabled) return;
+        return pick('source');
     }
 
     function accept(stored) {
@@ -70,6 +97,7 @@ export function createSideChatAttachments({
                 file: { name: att.name, type: att.type, size: att.size },
                 localPath: att.internalPath,
                 originalName: att.name,
+                isLiveReference: att.isLiveReference === true,
                 _fileManagerData: att
             });
         }
@@ -152,7 +180,8 @@ export function createSideChatAttachments({
         manager.togglePanel(emoticonBtn, textarea);
     }
 
-    attachBtn?.addEventListener('click', pick);
+    attachBtn?.addEventListener('click', onAttachClick);
+    attachBtn?.addEventListener('contextmenu', onAttachContextMenu);
     emoticonBtn?.addEventListener('click', toggleEmoticons);
     textarea?.addEventListener('paste', onPaste);
     dropTarget?.addEventListener('dragover', onDragOver);
@@ -179,7 +208,8 @@ export function createSideChatAttachments({
         },
         dispose() {
             disposed = true;
-            attachBtn?.removeEventListener('click', pick);
+            attachBtn?.removeEventListener('click', onAttachClick);
+            attachBtn?.removeEventListener('contextmenu', onAttachContextMenu);
             emoticonBtn?.removeEventListener('click', toggleEmoticons);
             textarea?.removeEventListener('paste', onPaste);
             dropTarget?.removeEventListener('dragover', onDragOver);

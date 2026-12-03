@@ -36,7 +36,7 @@ export function createSideChatShell({
             <div class="attachment-preview-area side-chat-attachment-preview" hidden aria-label="附件"></div>
             <textarea class="chat-message-input side-chat-textarea" placeholder="输入消息... (Enter 发送, Shift+Enter 换行)" rows="1" aria-label="辅助对话输入框" disabled></textarea>
             <div class="chat-input-actions side-chat-input-actions">
-              <button type="button" class="chat-quick-new-button side-chat-attach-btn" title="添加附件" aria-label="添加附件" disabled>
+              <button type="button" class="chat-quick-new-button side-chat-attach-btn" title="添加附件（左键常规添加 · 右键以源文件链路引用）" aria-label="添加附件（左键常规添加，右键以源文件链路引用）" disabled>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
               </button>
               <button type="button" class="chat-emoticon-button side-chat-emoticon-btn" title="打开表情包" aria-label="打开表情包" disabled>

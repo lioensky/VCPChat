@@ -7,6 +7,8 @@ import { syncDependentRows } from './ui-system/settings/dependent-rows.js';
 import { assembleRequestMessages } from './chat/chatContextPipeline.js';
 import { shouldCompactContext, assertContextWithinLimit } from './chat/contextCompactionService.js';
 import { installAppFeatures } from './renderer/appFeatures.js';
+import './shared/oversize-file-modal.js';
+import './shared/source-link-helper.js';
 
 let eventListenersBound = false;
 
@@ -466,16 +468,32 @@ export function setupEventListeners(deps) {
         }
     });
 
-    addListener(attachFileBtn, 'click', async () => {
+    const triggerAttachFilePicker = async (linkMode = 'default') => {
+        if (attachFileBtn?.disabled) return;
         const currentSelectedItem = refs.currentSelectedItem.get();
         const currentTopicId = refs.currentTopicId.get();
         if (!currentSelectedItem.id || !currentTopicId) {
             uiHelperFunctions.showToastNotification("请先选择一个项目和话题以上传附件。", 'error');
             return;
         }
-        const result = await chatAPI.selectFilesToSend(currentSelectedItem.id, currentTopicId);
+        const helper = globalThis.VCPSourceLinkHelper;
+        const itemType = currentSelectedItem.type === 'group' ? 'group' : 'agent';
+        const result = helper?.pickFilesWithSourceSupport
+            ? await helper.pickFilesWithSourceSupport({
+                chatAPI,
+                agentId: currentSelectedItem.id,
+                topicId: currentTopicId,
+                itemType,
+                linkMode,
+                doc: document,
+                onItemError: (att) => {
+                    console.error(`Error processing selected file ${att?.name || 'unknown'}: ${att?.error}`);
+                    uiHelperFunctions.showToastNotification(`处理文件 ${att?.name || '未知文件'} 失败: ${att?.error}`, 'error');
+                },
+            })
+            : await chatAPI.selectFilesToSend(currentSelectedItem.id, currentTopicId);
 
-        if (result && result.success && result.attachments && result.attachments.length > 0) {
+        if (result && Array.isArray(result.attachments) && result.attachments.length > 0) {
             result.attachments.forEach(att => {
                 if (att.error) {
                     console.error(`Error processing selected file ${att.name || 'unknown'}: ${att.error}`);
@@ -485,16 +503,22 @@ export function setupEventListeners(deps) {
                         file: { name: att.name, type: att.type, size: att.size },
                         localPath: att.internalPath,
                         originalName: att.name,
+                        isLiveReference: att.isLiveReference === true,
                         _fileManagerData: att
                     });
                 }
             });
             updateAttachmentPreview();
-        } else if (result && !result.success && result.attachments && result.attachments.length === 0) {
-            console.log('[Renderer] File selection cancelled or no files selected.');
         } else if (result && result.error) {
             uiHelperFunctions.showToastNotification(`选择文件时出错: ${result.error}`, 'error');
         }
+    };
+
+    addListener(attachFileBtn, 'click', () => triggerAttachFilePicker('default'));
+    addListener(attachFileBtn, 'contextmenu', (e) => {
+        e.preventDefault();
+        if (attachFileBtn?.disabled) return;
+        void triggerAttachFilePicker('source');
     });
 
     // The modal is template-backed.  Do not rely solely on its one-time

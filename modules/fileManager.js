@@ -6,11 +6,49 @@ function describeLiveReference(data) {
         const location = ref?.alias && ref?.relPath ? ` ${ref.alias}: ${ref.relPath}` : '';
         return `工作区${location}，实时文件，可直接修改`;
     }
+    if (data?.liveSource === 'external') {
+        return '外部源文件实时引用，可直接修改';
+    }
     return '笔记区实时文件，可直接修改';
+}
+
+function describeLiveReferenceOrigin(data) {
+    const ref = data?.workspaceRef;
+    if (data?.liveSource === 'workspace' || ref) {
+        const location = ref?.alias && ref?.relPath ? ` ${ref.alias}: ${ref.relPath}` : '';
+        return `工作区${location}`;
+    }
+    if (data?.liveSource === 'external') {
+        return '外部源文件引用';
+    }
+    return '笔记区实时文件';
+}
+
+function formatLiveReferenceContextBlock({ filePath, name, data, snapshot, fallbackText = '' }) {
+    const displayPath = filePath || data?.internalPath || name || '未知文件';
+    const displayName = name || data?.name || '未知文件';
+    const status = snapshot?.status || (data?.binarySkipped ? 'binary_skipped' : (data?.oversizePathOnly ? 'oversize_path_only' : 'live'));
+
+    if (status === 'binary_skipped' || data?.binarySkipped === true) {
+        return `[附加文件: ${displayPath} (${describeLiveReferenceOrigin(data)} · 二进制文件数据已拦截未内联，可按需通过工具读取该路径)]`;
+    }
+    if (status === 'oversize_path_only' || data?.oversizePathOnly === true) {
+        return `[附加文件: ${displayPath} (${describeLiveReferenceOrigin(data)} · 超大文件未内联全文，可按需通过工具分片读取该路径)]`;
+    }
+    if (status === 'missing') {
+        if (typeof fallbackText === 'string' && fallbackText.length > 0) {
+            return `[附加文件: ${displayPath} (${describeLiveReferenceOrigin(data)} · 源文件当前未在原路径找到，以下为附加时的历史快照)]\n${fallbackText}\n[/附加文件结束: ${displayName}]`;
+        }
+        return `[附加文件: ${displayPath} (${describeLiveReferenceOrigin(data)} · 源文件当前未在原路径找到，无可用文本快照)]`;
+    }
+
+    const bodyText = typeof snapshot?.text === 'string' ? snapshot.text : (fallbackText || '');
+    return `[附加文件: ${displayPath} (${describeLiveReference(data)})]\n${bodyText}\n[/附加文件结束: ${displayName}]`;
 }
 const fs = require('fs-extra');
 const path = require('path');
 const os = require('os');
+const { fileURLToPath } = require('url');
 const crypto = require('crypto'); // 引入 crypto 模块
 const iconv = require('iconv-lite');
 const pdfAttachmentService = require('./services/pdfAttachmentService');
@@ -172,40 +210,142 @@ const WORKSPACE_TEXT_EXTENSIONS = new Set([
     '.sql', '.graphql', '.gql', '.proto', '.prisma',
     '.csv', '.tsv', '.log', '.diff', '.patch', '.lock',
     '.gitignore', '.gitattributes', '.editorconfig', '.npmrc', '.nvmrc', '.dockerignore', '.eslintrc', '.prettierrc',
+    '.env', '.cmake', '.glsl', '.hlsl', '.wgsl', '.bashrc', '.zshrc', '.bash_profile', '.zprofile', '.profile',
+    '.clang-format', '.clang-tidy', '.htaccess', '.service', '.socket', '.timer', '.desktop', '.nix', '.typ',
 ]);
 // 无扩展名但约定为文本的文件名。
 const WORKSPACE_TEXT_FILENAMES = new Set([
-    'makefile', 'dockerfile', 'containerfile', 'rakefile', 'gemfile', 'procfile', 'vagrantfile',
+    'makefile', 'dockerfile', 'containerfile', 'rakefile', 'gemfile', 'procfile', 'vagrantfile', 'justfile',
     'license', 'licence', 'readme', 'changelog', 'authors', 'codeowners', 'cmakelists.txt',
 ]);
-// 工作区单文件实时引用上限，避免把巨型生成文件整份塞进上下文。
+// 维持既有 storeFile 多媒体与富文档管线的扩展名集合（即使在源文件链路模式下也不改走文本直链）。
+const MANAGED_MEDIA_AND_OFFICE_EXTENSIONS = new Set([
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.tiff', '.tif', '.avif',
+    '.mp3', '.wav', '.ogg', '.flac', '.aac', '.aiff', '.m4a', '.opus',
+    '.mp4', '.webm', '.mkv', '.mov', '.avi',
+    '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+]);
+// 实时引用常规确认阈值（1 MiB），超出时进入用户勾选确认弹窗。
 const WORKSPACE_LIVE_MAX_BYTES = 1024 * 1024;
+// 单文件内联文本硬性安全上限（32 MiB），防止极端超大文件撑爆渲染进程内存。
+const MAX_OVERSIZE_LIVE_BYTES = 32 * 1024 * 1024;
+const BINARY_SNIFF_SAMPLE_BYTES = 8192;
+
+function isManagedMediaOrOfficeFile(filePath) {
+    if (typeof filePath !== 'string' || !filePath) return false;
+    return MANAGED_MEDIA_AND_OFFICE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
 
 function isWorkspaceTextFile(filePath) {
     if (typeof filePath !== 'string' || !filePath) return false;
     const baseName = path.basename(filePath).toLowerCase();
     if (WORKSPACE_TEXT_FILENAMES.has(baseName)) return true;
+    if (baseName === '.env' || (baseName.startsWith('.env.') && !isManagedMediaOrOfficeFile(baseName))) return true;
     // 以点开头的配置文件（.gitignore 等）path.extname 返回空串，按全名判断。
     if (baseName.startsWith('.') && WORKSPACE_TEXT_EXTENSIONS.has(baseName)) return true;
     return WORKSPACE_TEXT_EXTENSIONS.has(path.extname(baseName));
 }
 
 /**
+ * 嗅探前 8KB 字节流是否为可读文本（兼容 UTF-8 / UTF-16 BOM / 无 BOM UTF-16 / GB18030，拦截含 NUL 或高密控制符的二进制）。
+ */
+function inspectBufferTextuality(buffer) {
+    if (!buffer || buffer.length === 0) return { isText: true, reason: 'empty' };
+    if (buffer.length >= 3 && buffer[0] === 0xEF && buffer[1] === 0xBB && buffer[2] === 0xBF) {
+        return { isText: true, reason: 'utf8_bom' };
+    }
+    if (buffer.length >= 2 && ((buffer[0] === 0xFF && buffer[1] === 0xFE) || (buffer[0] === 0xFE && buffer[1] === 0xFF))) {
+        return { isText: true, reason: 'utf16_bom' };
+    }
+
+    const sampleLength = Math.min(buffer.length, BINARY_SNIFF_SAMPLE_BYTES);
+    let evenNulls = 0;
+    let oddNulls = 0;
+    let suspiciousControls = 0;
+
+    for (let i = 0; i < sampleLength; i++) {
+        const byte = buffer[i];
+        if (byte === 0) {
+            if (i % 2 === 0) evenNulls++;
+            else oddNulls++;
+        } else if (byte < 0x20 && byte !== 0x09 && byte !== 0x0A && byte !== 0x0D && byte !== 0x0C && byte !== 0x08 && byte !== 0x1B) {
+            suspiciousControls++;
+        }
+    }
+
+    const pairCount = Math.floor(sampleLength / 2);
+    if (pairCount > 0 && oddNulls / pairCount > 0.3 && evenNulls / pairCount < 0.05) {
+        return { isText: true, reason: 'utf16le_nobom' };
+    }
+    if (pairCount > 0 && evenNulls / pairCount > 0.3 && oddNulls / pairCount < 0.05) {
+        return { isText: true, reason: 'utf16be_nobom' };
+    }
+    if (evenNulls + oddNulls > 0) {
+        return { isText: false, reason: 'nul_byte' };
+    }
+    if (suspiciousControls / sampleLength > 0.1) {
+        return { isText: false, reason: 'control_bytes' };
+    }
+    return { isText: true, reason: 'plain_text' };
+}
+
+async function readSampleBytes(filePath, maxBytes = BINARY_SNIFF_SAMPLE_BYTES) {
+    const fd = await fs.open(filePath, 'r');
+    try {
+        const buf = Buffer.allocUnsafe(maxBytes);
+        const { bytesRead } = await fs.read(fd, buf, 0, maxBytes, 0);
+        return buf.subarray(0, bytesRead);
+    } finally {
+        await fs.close(fd).catch(() => {});
+    }
+}
+
+/**
  * 判断路径能否以实时引用方式附加。
  * - 笔记（默认）：仅 .md / .txt；
- * - 工作区（options.workspace 为真）：文本 / 代码类文件。
+ * - 工作区或外部显式源文件（options.workspace / options.external 为真）：文本 / 代码类文件。
  */
 function isLiveReferenceCandidate(filePath, options = {}) {
     if (typeof filePath !== 'string') return false;
-    if (options.workspace) return isWorkspaceTextFile(filePath);
+    if (options.workspace || options.external) return isWorkspaceTextFile(filePath);
     return LIVE_REFERENCE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
-function cleanFileSource(sourcePath) {
-    let cleanSource = sourcePath.startsWith('file://') ? sourcePath.substring(7) : sourcePath;
-    try { cleanSource = decodeURIComponent(cleanSource); } catch { /* 保留原值 */ }
-    if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(cleanSource)) cleanSource = cleanSource.substring(1);
-    return path.resolve(cleanSource);
+function cleanFileSource(sourcePath, options = {}) {
+    if (typeof sourcePath !== 'string') return '';
+    let raw = sourcePath.trim();
+    if (!raw) return '';
+
+    if (raw.startsWith('file://')) {
+        try {
+            const converted = fileURLToPath(raw);
+            if (converted) return path.resolve(converted);
+        } catch {
+            // 兼容形如 file://D:\a\b.js 的非标准本地拼接形式
+            let cleanUrl = raw.substring(7);
+            try { cleanUrl = decodeURIComponent(cleanUrl); } catch { /* 保留原值 */ }
+            if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(cleanUrl)) {
+                cleanUrl = cleanUrl.substring(1);
+            }
+            return path.resolve(cleanUrl);
+        }
+    }
+
+    // 跨平台支持 ~ 与 ~/ 主目录展开（Linux / macOS / Windows PowerShell 通用习惯）
+    if (raw === '~') {
+        return path.resolve(os.homedir());
+    }
+    if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+        return path.resolve(os.homedir(), raw.slice(2));
+    }
+
+    if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(raw)) {
+        raw = raw.substring(1);
+    }
+    if (options.baseDir && !path.isAbsolute(raw)) {
+        return path.resolve(options.baseDir, raw);
+    }
+    return path.resolve(raw);
 }
 
 /**
@@ -222,36 +362,81 @@ async function createLiveFileReference(sourcePath, originalName, fileTypeHint = 
         throw new Error('实时引用需要有效的文件路径。');
     }
     const workspace = options.workspace && typeof options.workspace === 'object' ? options.workspace : null;
-    const resolvedPath = cleanFileSource(sourcePath);
-    if (!isLiveReferenceCandidate(resolvedPath, { workspace: Boolean(workspace) })) {
-        throw new Error(workspace
-            ? `该文件类型不支持工作区实时引用: ${resolvedPath}`
-            : `仅支持实时引用 .md / .txt 笔记文件: ${resolvedPath}`);
-    }
+    const isExternal = !workspace && options.external === true;
+    const allowOversize = options.allowOversize === true;
+    const allowBinaryPathOnly = options.allowBinaryPathOnly === true;
+    const allowSniffText = options.allowSniffText === true || isExternal;
+    const resolvedPath = cleanFileSource(sourcePath, { baseDir: options.baseDir });
 
     const stat = await fs.stat(resolvedPath);
     if (!stat.isFile()) {
         throw new Error(`实时引用的路径不是普通文件: ${resolvedPath}`);
     }
-    if (workspace && stat.size > WORKSPACE_LIVE_MAX_BYTES) {
-        throw new Error(`工作区文件超过 ${Math.round(WORKSPACE_LIVE_MAX_BYTES / 1024)}KB 实时引用上限: ${resolvedPath}`);
+
+    let isCandidate = isLiveReferenceCandidate(resolvedPath, {
+        workspace: Boolean(workspace),
+        external: isExternal,
+    });
+    let binarySkipped = false;
+
+    if (!isCandidate && (allowSniffText || allowBinaryPathOnly) && !isManagedMediaOrOfficeFile(resolvedPath)) {
+        const sample = await readSampleBytes(resolvedPath);
+        const sniff = inspectBufferTextuality(sample);
+        if (sniff.isText) {
+            isCandidate = true;
+        } else if (allowBinaryPathOnly) {
+            binarySkipped = true;
+        }
+    } else if (isCandidate && (workspace || isExternal)) {
+        // 即使扩展名形似文本（如 .dat/.log 混入二进制数据），仍用前 8KB 探针拦截真实二进制防乱码。
+        const sample = await readSampleBytes(resolvedPath);
+        const sniff = inspectBufferTextuality(sample);
+        if (!sniff.isText) {
+            if (allowBinaryPathOnly) {
+                binarySkipped = true;
+            } else {
+                throw new Error(`文件内容包含二进制字节流，无法作为纯文本实时展开: ${resolvedPath}`);
+            }
+        }
     }
 
+    if (!isCandidate && !binarySkipped) {
+        throw new Error(workspace
+            ? `该文件类型不支持工作区实时引用: ${resolvedPath}`
+            : (isExternal
+                ? `该文件类型不支持外部文本实时引用: ${resolvedPath}`
+                : `仅支持实时引用 .md / .txt 笔记文件: ${resolvedPath}`));
+    }
+
+    if (!binarySkipped && (workspace || isExternal) && !allowOversize && stat.size > WORKSPACE_LIVE_MAX_BYTES) {
+        const prefix = workspace ? '工作区文件' : '源文件';
+        const err = new Error(`${prefix}超过 ${Math.round(WORKSPACE_LIVE_MAX_BYTES / 1024)}KB 实时引用上限: ${resolvedPath}`);
+        err.code = 'LIVE_REFERENCE_OVERSIZE';
+        err.fileSize = stat.size;
+        err.filePath = resolvedPath;
+        throw err;
+    }
+
+    const oversizePathOnly = !binarySkipped && stat.size > MAX_OVERSIZE_LIVE_BYTES;
     const name = originalName || path.basename(resolvedPath);
     const pathHash = crypto.createHash('sha256').update(resolvedPath).digest('hex');
-    const mimeType = (fileTypeHint && fileTypeHint !== 'application/octet-stream' && fileTypeHint.startsWith('text/'))
-        ? fileTypeHint
-        : 'text/plain';
+    const liveSource = workspace ? 'workspace' : (isExternal ? 'external' : 'note');
+    const idPrefix = workspace ? 'live_ws' : (isExternal ? 'live_ext' : 'live_note');
+    const mimeType = binarySkipped
+        ? (fileTypeHint && fileTypeHint !== 'text/plain' ? fileTypeHint : 'application/octet-stream')
+        : ((fileTypeHint && fileTypeHint !== 'application/octet-stream' && fileTypeHint.startsWith('text/'))
+            ? fileTypeHint
+            : 'text/plain');
 
     const attachmentData = {
-        id: `${workspace ? 'live_ws' : 'live_note'}_${pathHash}`,
+        id: `${idPrefix}_${pathHash}`,
         name,
         internalFileName: path.basename(resolvedPath),
         // 与 storeFile 保持相同的 file:// 格式，方便现有读取逻辑复用。
         internalPath: `file://${resolvedPath}`,
         sourcePath: resolvedPath,
         isLiveReference: true,
-        liveSource: workspace ? 'workspace' : 'note',
+        liveSource,
         type: mimeType,
         size: stat.size,
         hash: null,
@@ -259,6 +444,8 @@ async function createLiveFileReference(sourcePath, originalName, fileTypeHint = 
         modifiedAt: stat.mtimeMs,
         extractedText: null,
         imageFrames: null,
+        ...(binarySkipped ? { binarySkipped: true } : {}),
+        ...(oversizePathOnly ? { oversizePathOnly: true } : {}),
     };
     if (workspace) {
         attachmentData.workspaceRef = {
@@ -268,12 +455,14 @@ async function createLiveFileReference(sourcePath, originalName, fileTypeHint = 
         };
     }
 
-    const textContentResult = await getTextContent(resolvedPath, mimeType);
-    if (textContentResult && typeof textContentResult.text === 'string') {
-        attachmentData.extractedText = textContentResult.text;
+    if (!binarySkipped && !oversizePathOnly) {
+        const textContentResult = await getTextContent(resolvedPath, mimeType);
+        if (textContentResult && typeof textContentResult.text === 'string') {
+            attachmentData.extractedText = textContentResult.text;
+        }
     }
 
-    console.log(`[FileManager] Created live ${attachmentData.liveSource} reference: ${resolvedPath}`);
+    console.log(`[FileManager] Created live ${attachmentData.liveSource} reference: ${resolvedPath}${binarySkipped ? ' (binary-path-only)' : ''}${oversizePathOnly ? ' (oversize-path-only)' : ''}`);
     return attachmentData;
 }
 
@@ -305,19 +494,62 @@ async function resolveLiveReferencePath(attachmentData) {
 }
 
 /**
+ * 读取实时引用的结构化状态快照：区分在线文本、源文件失踪、二进制拦截与超大仅路径模式。
+ */
+async function readLiveReferenceSnapshot(attachmentData) {
+    if (!attachmentData?.isLiveReference) {
+        return { status: 'not_live', text: null, resolvedPath: null };
+    }
+    const sourcePath = await resolveLiveReferencePath(attachmentData);
+    if (attachmentData.binarySkipped === true) {
+        const exists = sourcePath ? await fs.pathExists(sourcePath) : false;
+        return {
+            status: exists ? 'binary_skipped' : 'missing',
+            text: null,
+            resolvedPath: sourcePath,
+        };
+    }
+    if (attachmentData.oversizePathOnly === true) {
+        const exists = sourcePath ? await fs.pathExists(sourcePath) : false;
+        return {
+            status: exists ? 'oversize_path_only' : 'missing',
+            text: null,
+            resolvedPath: sourcePath,
+        };
+    }
+    if (!sourcePath || !(await fs.pathExists(sourcePath))) {
+        return { status: 'missing', text: null, resolvedPath: sourcePath };
+    }
+    try {
+        const stat = await fs.stat(sourcePath);
+        if (!stat.isFile()) {
+            return { status: 'missing', text: null, resolvedPath: sourcePath };
+        }
+        if (stat.size > MAX_OVERSIZE_LIVE_BYTES) {
+            return { status: 'oversize_path_only', text: null, resolvedPath: sourcePath };
+        }
+        const sample = await readSampleBytes(sourcePath);
+        if (!inspectBufferTextuality(sample).isText) {
+            return { status: 'binary_skipped', text: null, resolvedPath: sourcePath };
+        }
+        const result = await getTextContent(sourcePath, attachmentData.type || 'text/plain');
+        return {
+            status: result && typeof result.text === 'string' ? 'live' : 'missing',
+            text: result && typeof result.text === 'string' ? result.text : null,
+            resolvedPath: sourcePath,
+        };
+    } catch (error) {
+        console.warn(`[FileManager] Failed to refresh live reference ${sourcePath}:`, error);
+        return { status: 'missing', text: null, resolvedPath: sourcePath };
+    }
+}
+
+/**
  * 读取实时引用附件的最新文本。失败时返回 null，由调用方回退到快照文本。
  */
 async function readLiveReferenceText(attachmentData) {
-    if (!attachmentData?.isLiveReference) return null;
-    const sourcePath = await resolveLiveReferencePath(attachmentData);
-    if (!sourcePath) return null;
-    try {
-        const result = await getTextContent(sourcePath, attachmentData.type || 'text/plain');
-        return result && typeof result.text === 'string' ? result.text : null;
-    } catch (error) {
-        console.warn(`[FileManager] Failed to refresh live reference ${sourcePath}:`, error);
-        return null;
-    }
+    const snapshot = await readLiveReferenceSnapshot(attachmentData);
+    return snapshot.status === 'live' && typeof snapshot.text === 'string' ? snapshot.text : null;
 }
 
 // Placeholder for future functions
@@ -499,12 +731,19 @@ module.exports = {
     storeFile,
     createLiveFileReference,
     readLiveReferenceText,
+    readLiveReferenceSnapshot,
     resolveLiveReferencePath,
     describeLiveReference,
+    describeLiveReferenceOrigin,
+    formatLiveReferenceContextBlock,
     isLiveReferenceCandidate,
     isWorkspaceTextFile,
+    isManagedMediaOrOfficeFile,
+    inspectBufferTextuality,
+    cleanFileSource,
     setWorkspaceReferenceResolver,
     WORKSPACE_LIVE_MAX_BYTES,
+    MAX_OVERSIZE_LIVE_BYTES,
     getFileAsBase64, // Exposing for now, might be internalized later
     getTextContent,   // Exposing for now
 };

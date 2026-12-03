@@ -7,6 +7,9 @@ import {
 import { publishConversationSelection } from './ui-system/sources/conversation-current.js';
 import { createContextCompactionService, shouldCompactContext, contextExceedsCompactableBudget, preflightContextSend, assertContextWithinLimit, providerUsageAnchor } from './chat/contextCompactionService.js';
 import { effectiveContextHistory, isContextCheckpoint, summarizeCompactionInput } from './chat/contextCompactionState.js';
+import './shared/brace-path-mentions.js';
+import './shared/oversize-file-modal.js';
+import './shared/source-link-helper.js';
 
 // 上游接受中止后等它自己收尾的上限；过了仍没有终态就在本地停止，保留已收到的部分
 const INTERRUPT_SETTLE_MS = 3000;
@@ -1901,7 +1904,8 @@ export const chatManager = (() => {
         const { messageInput } = elements;
         const renderTarget = request?.domRenderer || messageRenderer;
         const input = request?.input || messageInput;
-        let content = typeof request?.content === 'string' ? request.content : input.value; // Use let as it might be modified
+        const rawInputSnapshot = typeof request?.content === 'string' ? request.content : input.value;
+        let content = rawInputSnapshot; // Use let as it might be modified
         const attachedFiles = Array.isArray(request?.attachments) ? request.attachments : attachedFilesRef.get();
         const sendSelectedItemRef = request?.conversation?.selectedItemRef || currentSelectedItemRef;
         const sendTopicIdRef = request?.conversation?.topicIdRef || currentTopicIdRef;
@@ -1984,15 +1988,39 @@ export const chatManager = (() => {
         }
         pendingSendContexts.add(sendSignature);
         try {
+        let effectiveAttachedFiles = attachedFiles;
+        // 仅当由主输入框真实草稿发起（!request）时才展开 @{...} 路径引用，免疫渲染气泡 data-send 快捷回复注入
+        if (!request && content && content.includes('@{') && globalThis.VCPSourceLinkHelper?.expandDraftBraceMentions) {
+            const expanded = await globalThis.VCPSourceLinkHelper.expandDraftBraceMentions({
+                draftText: content,
+                chatAPI: electronAPI,
+                agentId: sendContext.agentId,
+                topicId: sendContext.topicId,
+                itemType: 'agent',
+                doc: typeof document !== 'undefined' ? document : null,
+                toast: (msg, ty) => uiHelper?.showToastNotification?.(msg, ty),
+            });
+            if (!isSendContextCurrent() || expanded.aborted) return;
+            content = expanded.cleanedText;
+            if (expanded.composerAttachments?.length > 0) {
+                effectiveAttachedFiles = [...attachedFiles, ...expanded.composerAttachments];
+            }
+            if (!content && effectiveAttachedFiles.length === 0) {
+                uiHelper?.showToastNotification?.('已跳过超限文件，当前没有可发送的内容', 'info');
+                return;
+            }
+        }
+
         const uiAttachments = [];
-        if (attachedFiles.length > 0) {
-            for (const af of attachedFiles) {
+        if (effectiveAttachedFiles.length > 0) {
+            for (const af of effectiveAttachedFiles) {
                 const fileManagerData = af._fileManagerData || {};
                 uiAttachments.push({
                     type: fileManagerData.type || af.file.type,
                     src: af.localPath,
                     name: af.originalName,
                     size: af.file.size,
+                    ...(af.isLiveReference || fileManagerData.isLiveReference ? { isLiveReference: true } : {}),
                     _fileManagerData: fileManagerData
                 });
             }
@@ -2068,7 +2096,7 @@ export const chatManager = (() => {
                 if (!accepted?.success) {
                     throw new Error(accepted?.error || accepted?.code || '消息暂挂失败');
                 }
-                if (isSendContextCurrent() && input.value === content
+                if (isSendContextCurrent() && input.value === rawInputSnapshot
                     && (request || attachedFilesRef.get() === attachedFiles)) {
                     if (!request) {
                         input.value = '';
@@ -2131,7 +2159,7 @@ export const chatManager = (() => {
         // attachment added while the save was pending cannot be discarded.
         if (
             isSendContextCurrent()
-            && input.value === content
+            && input.value === rawInputSnapshot
             && (request || attachedFilesRef.get() === attachedFiles)
         ) {
             if (!request) {

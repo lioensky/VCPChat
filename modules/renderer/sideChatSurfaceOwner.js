@@ -21,6 +21,9 @@ import { buildBranchNote } from './side-chat/note-exporter.js';
 import { createChatSurface } from '../chat/chatSurface.js';
 import { createChatOperations } from '../chat/chatOperation.js';
 import { validateReferenceList } from '../ui-system/side-pane/selection-reference.js';
+import '../shared/brace-path-mentions.js';
+import '../shared/oversize-file-modal.js';
+import '../shared/source-link-helper.js';
 
 /**
  * Mounts a full interactive side-chat surface into container.
@@ -419,19 +422,43 @@ export async function mountSideChatSurface(container, {
         const rawText = textarea.value.trim();
         if (!rawText && references.length === 0 && attachmentsOwner.count === 0) return;
 
+        let effectiveText = rawText;
+        let braceAttachments = [];
+        if (rawText && rawText.includes('@{') && globalThis.VCPSourceLinkHelper?.expandDraftBraceMentions) {
+            const expanded = await globalThis.VCPSourceLinkHelper.expandDraftBraceMentions({
+                draftText: rawText,
+                chatAPI: chatCapabilities?.electronAPI,
+                agentId: descriptor.child.itemId,
+                topicId: descriptor.child.topicId,
+                itemType: 'agent',
+                doc,
+                toast: (msg, ty) => chatCapabilities?.uiHelper?.showToastNotification?.(msg, ty),
+            });
+            if (isDisposed || form.hasAttribute('aria-busy')) return;
+            if (expanded.aborted) return;
+            effectiveText = expanded.cleanedText;
+            braceAttachments = expanded.composerAttachments || [];
+        }
+
+        if (!effectiveText && references.length === 0 && attachmentsOwner.count === 0 && braceAttachments.length === 0) {
+            chatCapabilities?.uiHelper?.showToastNotification?.('已跳过超限文件，当前没有可发送的内容', 'info');
+            return;
+        }
+
         const submittedText = rawText;
         const submittedReferenceIds = new Set(references.map(r => r.id));
         const submittedReferences = [...references];
-        const submittedAttachments = attachmentsOwner.take();
+        const pickedAttachments = attachmentsOwner.take();
+        const submittedAttachments = [...pickedAttachments, ...braceAttachments];
 
         // Compose payload with references if present
-        let payload = rawText;
+        let payload = effectiveText;
         if (references.length > 0) {
             // 用户气泡按纯文本显示，用「」包住引用原文，不用 Markdown 引用块
             const refContent = references
                 .map((r, i) => `${references.length > 1 ? `引用 ${i + 1}` : '引用'}：「${r.text}」`)
                 .join('\n\n');
-            payload = rawText ? `${refContent}\n\n${rawText}` : refContent;
+            payload = effectiveText ? `${refContent}\n\n${effectiveText}` : refContent;
         }
 
         // Clear composer draft and remove submitted references from composer view
@@ -452,7 +479,7 @@ export async function mountSideChatSurface(container, {
             for (const ref of submittedReferences) {
                 if (!references.some(r => r.id === ref.id)) references.unshift(ref);
             }
-            attachmentsOwner.restore(submittedAttachments);
+            attachmentsOwner.restore(pickedAttachments);
             renderReferences();
             scheduleInputSave();
         });

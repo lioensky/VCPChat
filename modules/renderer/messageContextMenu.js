@@ -962,14 +962,29 @@ function toggleEditMode(messageItem, message) {
     }
 }
 
-// 实时引用上下文标签（与 singleChatRequestOrchestrator.describeLiveReference 同构）。
+// 实时引用上下文标签（与 chatContextPipeline.describeLiveReference 同构）。
 function describeLiveReferenceForContext(data) {
     const ref = data?.workspaceRef;
     if (data?.liveSource === 'workspace' || ref) {
         const location = ref?.alias && ref?.relPath ? ` ${ref.alias}: ${ref.relPath}` : '';
         return `工作区${location}，实时文件，可直接修改`;
     }
+    if (data?.liveSource === 'external') {
+        return '外部源文件实时引用，可直接修改';
+    }
     return '笔记区实时文件，可直接修改';
+}
+
+function describeLiveReferenceOriginForContext(data) {
+    const ref = data?.workspaceRef;
+    if (data?.liveSource === 'workspace' || ref) {
+        const location = ref?.alias && ref?.relPath ? ` ${ref.alias}: ${ref.relPath}` : '';
+        return `工作区${location}`;
+    }
+    if (data?.liveSource === 'external') {
+        return '外部源文件引用';
+    }
+    return '笔记区实时文件';
 }
 
 
@@ -1270,9 +1285,36 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
 
                     const isLiveReference = fileManagerData.isLiveReference === true || att.isLiveReference === true;
                     if (isLiveReference) {
-                        // 与单聊主路径一致：实时引用始终带来源标签，告知 AI 可直接修改真实文件。
-                        const liveLabel = describeLiveReferenceForContext({ ...att, ...fileManagerData });
-                        historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${liveLabel})]\n${effectiveExtractedText || ''}\n[/附加文件结束: ${att.name || '未知文件'}]`;
+                        const mergedLive = { ...att, ...fileManagerData, isLiveReference: true };
+                        const fallbackSnapshot = fileManagerData.extractedText || att.extractedText || '';
+                        let liveStatus = mergedLive.binarySkipped ? 'binary_skipped' : (mergedLive.oversizePathOnly ? 'oversize_path_only' : 'live');
+                        if (!mergedLive.binarySkipped && !mergedLive.oversizePathOnly && typeof electronAPI?.readLiveReference === 'function') {
+                            try {
+                                const snap = await electronAPI.readLiveReference(mergedLive);
+                                if (snap && typeof snap.status === 'string') {
+                                    liveStatus = snap.status;
+                                    if (typeof snap.text === 'string') effectiveExtractedText = snap.text;
+                                }
+                            } catch {
+                                liveStatus = 'missing';
+                            }
+                        }
+                        const origin = describeLiveReferenceOriginForContext(mergedLive);
+                        const displayName = att.name || fileManagerData.name || '未知文件';
+                        if (liveStatus === 'binary_skipped') {
+                            historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${origin} · 二进制文件数据已拦截未内联，可按需通过工具读取该路径)]`;
+                        } else if (liveStatus === 'oversize_path_only') {
+                            historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${origin} · 超大文件未内联全文，可按需通过工具分片读取该路径)]`;
+                        } else if (liveStatus === 'missing') {
+                            if (fallbackSnapshot) {
+                                historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${origin} · 源文件当前未在原路径找到，以下为附加时的历史快照)]\n${fallbackSnapshot}\n[/附加文件结束: ${displayName}]`;
+                            } else {
+                                historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${origin} · 源文件当前未在原路径找到，无可用文本快照)]`;
+                            }
+                        } else {
+                            const liveLabel = describeLiveReferenceForContext(mergedLive);
+                            historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${liveLabel})]\n${effectiveExtractedText || ''}\n[/附加文件结束: ${displayName}]`;
+                        }
                     } else if (effectiveImageFrames && effectiveImageFrames.length > 0) {
                         const totalPages = fileManagerData?.pdfMeta?.totalPages;
                         const pageHint = totalPages
