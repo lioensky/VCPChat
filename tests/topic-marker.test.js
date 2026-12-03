@@ -22,6 +22,71 @@ const topicListManagerSource = fs.readFileSync(path.join(root, 'modules/topicLis
 const uiHelpersSource = fs.readFileSync(path.join(root, 'modules/ui-helpers.js'), 'utf8');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+test('marker modal tiles categories, applies immediately and restores the last saved choice on failure', async t => {
+    const { window } = new JSDOM('<body></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+    t.after(() => window.close());
+    window.eval(topicMarkerModalSource);
+    const calls = [];
+    const settings = [];
+    const markers = [];
+    let settle;
+    const { modal } = window.topicMarkerModal.open({
+        agentId: 'a1',
+        topic: { id: 't1', categoryId: 'a' },
+        categories: [{ id: 'a', name: '方案', color: '#f00' }, { id: 'b', name: '施工', color: '#0f0' }],
+        onApplyCategory(id) {
+            calls.push(id);
+            return new Promise(resolve => { settle = resolve; });
+        },
+        electronAPI: {
+            async saveTopicMarkerSettings(value) { settings.push(value); return { success: true }; },
+            async saveAgentTopicMarker(agentId, topicId, value) { markers.push(value); return { success: true }; },
+        },
+    });
+    const fieldset = modal.querySelector('.topic-marker-pane-options > fieldset');
+    const global = fieldset.nextElementSibling;
+    assert.equal(global.querySelectorAll('input[type="checkbox"]').length, 2);
+    assert.equal(modal.querySelector('select'), null);
+    const [none, a, b] = fieldset.querySelectorAll('input[type="radio"]');
+    const checked = () => [...fieldset.querySelectorAll(':checked')].map(input => input.value);
+    const badge = modal.querySelector('.topic-marker-preview-badge');
+    const save = modal.querySelector('.topic-marker-btn-primary');
+    const note = modal.querySelector('textarea');
+    assert.deepEqual(checked(), ['a']);
+    a.click();
+    assert.deepEqual(calls, []);
+    note.value = '保留草稿';
+    note.dispatchEvent(new window.Event('input', { bubbles: true }));
+    global.querySelector('input').click();
+    b.click();
+    assert.deepEqual(calls, ['b']);
+    assert.equal(fieldset.disabled, true);
+    assert.equal(save.disabled, true);
+    none.click();
+    assert.deepEqual(calls, ['b']);
+    settle({ success: false, error: '分类不存在' });
+    await wait(0);
+    assert.deepEqual(checked(), ['a']);
+    assert.equal(badge.textContent, '方案');
+    assert.match(fieldset.querySelector('[role="status"]').textContent, /分类不存在/);
+    b.click();
+    settle({ success: true });
+    await wait(0);
+    assert.deepEqual(checked(), ['b']);
+    assert.equal(badge.textContent, '施工');
+    none.click();
+    settle({ success: true });
+    await wait(0);
+    assert.deepEqual(calls, ['b', 'b', null]);
+    assert.deepEqual(checked(), ['']);
+    assert.equal(badge.hidden, true);
+    assert.deepEqual(settings, []);
+    assert.deepEqual(markers, []);
+    save.click();
+    await wait(0);
+    assert.equal(settings[0].showHoverTooltip, false);
+    assert.equal(markers[0].note, '保留草稿');
+});
 function loadChatHandlersWithMockElectron() {
     const handlers = new Map();
     const ipcMain = {

@@ -274,77 +274,80 @@
 
         const categoryById = new Map(categories.map(category => [category.id, category]));
         let savedCategoryId = categoryById.has(topic.categoryId) ? topic.categoryId : '';
-        if (onApplyCategory) {
-            const categoryGroup = doc.createElement('div');
-            categoryGroup.className = 'topic-marker-field-group topic-marker-category';
-            const label = doc.createElement('label');
-            label.className = 'topic-marker-field-label';
-            label.htmlFor = 'topicMarkerCategory';
-            label.textContent = `${agentName || '当前 Agent'}的分类`;
-            const select = doc.createElement('select');
-            select.id = label.htmlFor;
-            select.className = 'topic-marker-category-select';
-            for (const category of [{ id: '', name: '未分类' }, ...categoryById.values()]) {
-                const option = doc.createElement('option');
-                option.value = category.id;
-                option.textContent = category.name;
-                const color = normalizeHexColor(category.color);
-                if (color) option.style.setProperty('--topic-marker-color', color);
-                select.append(option);
-            }
-            select.value = savedCategoryId;
-            const apply = doc.createElement('button');
-            apply.type = 'button';
-            apply.className = 'topic-marker-mini-btn';
-            apply.textContent = '应用分类';
-            const status = doc.createElement('span');
-            status.className = 'topic-marker-section-desc';
-            status.setAttribute('role', 'status');
-            const hint = categories.length ? '仅影响此话题的分类，不改备注或防误删保护。' : '该 Agent 还没有分类，可在话题库中创建。';
-            const syncCategory = () => {
-                apply.disabled = select.disabled || select.value === savedCategoryId;
-                status.textContent = hint;
-            };
-            select.addEventListener('change', syncCategory);
-            apply.addEventListener('click', async () => {
-                const next = select.value;
-                apply.disabled = select.disabled = true;
-                try {
-                    const result = await onApplyCategory(next || null);
-                    if (!result?.success) throw new Error(result?.error || '未能保存分类');
-                    savedCategoryId = next;
-                    syncPreviewAndInputs();
-                    status.textContent = '分类已保存';
-                } catch (error) { status.textContent = error.message; }
-                finally {
-                    select.disabled = false;
-                    apply.disabled = select.value === savedCategoryId;
-                }
-            });
-            syncCategory();
-            const controls = doc.createElement('div');
-            controls.className = 'topic-marker-category-controls';
-            controls.append(select, apply);
-            categoryGroup.append(label, controls, status);
-            leftPane.append(categoryGroup);
-        }
+        let applyingCategory = false;
         leftPane.append(leftHeading, previewCard, protectionCard, noteGroup);
 
-        // Right pane: global behavior only, never a source of topic colors.
         const rightPane = doc.createElement('div');
-        rightPane.className = 'topic-marker-pane topic-marker-pane-global';
+        rightPane.className = 'topic-marker-pane topic-marker-pane-options';
+        let categoryFieldset;
+        if (typeof onApplyCategory === 'function') {
+            categoryFieldset = doc.createElement('fieldset');
+            categoryFieldset.className = 'topic-marker-category';
+            const legend = doc.createElement('legend');
+            legend.className = 'topic-marker-section-title';
+            legend.textContent = `${agentName || '当前 Agent'}的分类`;
+            const hint = doc.createElement('p');
+            hint.className = 'topic-marker-section-desc';
+            hint.textContent = categories.length ? '单选，即选即保存。' : '还没有分类，可在话题库中创建。';
+            const status = doc.createElement('p');
+            status.className = 'topic-marker-section-desc topic-marker-category-status';
+            status.setAttribute('role', 'status');
+            const choices = doc.createElement('div');
+            choices.className = 'topic-marker-category-choices';
+            const radios = new Map();
+            for (const category of [{ id: '', name: '未分类' }, ...categoryById.values()]) {
+                const choice = doc.createElement('label');
+                choice.className = 'topic-marker-category-choice';
+                const radio = doc.createElement('input');
+                radio.type = 'radio';
+                radio.name = `topicMarkerCategory-${generation}`;
+                radio.value = category.id;
+                radio.checked = category.id === savedCategoryId;
+                radios.set(category.id, radio);
+                const dot = doc.createElement('span');
+                dot.className = 'topic-marker-swatch-dot';
+                dot.setAttribute('aria-hidden', 'true');
+                const color = normalizeHexColor(category.color);
+                if (color) dot.style.setProperty('--topic-marker-color', color);
+                else dot.classList.add('is-none');
+                const name = doc.createElement('span');
+                name.textContent = category.name;
+                choice.append(radio, dot, name);
+                choices.append(choice);
+                radio.addEventListener('change', async () => {
+                    if (!radio.checked || applyingCategory || saving || category.id === savedCategoryId) return;
+                    const hadFocus = doc.activeElement === radio;
+                    applyingCategory = true;
+                    categoryFieldset.disabled = saveBtn.disabled = true;
+                    status.textContent = '正在保存分类…';
+                    try {
+                        const result = await onApplyCategory(category.id || null);
+                        if (!result?.success) throw new Error(result?.error || '未能保存分类');
+                        savedCategoryId = category.id;
+                        syncPreviewAndInputs();
+                        status.textContent = '分类已保存';
+                    } catch (error) {
+                        status.textContent = `分类保存失败：${error?.message || '请重试'}`;
+                    } finally {
+                        const savedRadio = radios.get(savedCategoryId);
+                        savedRadio.checked = true;
+                        applyingCategory = false;
+                        categoryFieldset.disabled = saveBtn.disabled = false;
+                        if (hadFocus && overlay.isConnected && (doc.activeElement === doc.body || doc.activeElement === radio)) {
+                            savedRadio.focus({ preventScroll: true });
+                        }
+                    }
+                });
+            }
+            categoryFieldset.append(legend, hint, choices, status);
+            rightPane.append(categoryFieldset);
+        }
 
-        const rightHeading = doc.createElement('div');
-        rightHeading.className = 'topic-marker-section-header';
-        const rightHeadingCopy = doc.createElement('div');
-        const rightTitle = doc.createElement('h3');
-        rightTitle.className = 'topic-marker-section-title';
-        rightTitle.textContent = '全局行为设置';
-        const rightDesc = doc.createElement('p');
-        rightDesc.className = 'topic-marker-section-desc';
-        rightDesc.textContent = '配置悬浮备注与删除确认行为，不影响各 Agent 的分类。';
-        rightHeadingCopy.append(rightTitle, rightDesc);
-        rightHeading.appendChild(rightHeadingCopy);
+        const globalSection = doc.createElement('section');
+        globalSection.className = 'topic-marker-global-settings';
+        const globalTitle = doc.createElement('h3');
+        globalTitle.className = 'topic-marker-section-title';
+        globalTitle.textContent = '全局行为设置';
 
         const globalOptions = doc.createElement('div');
         globalOptions.className = 'topic-marker-global-options';
@@ -369,7 +372,8 @@
 
         globalOptions.append(hoverOptionLabel, confirmOptionLabel);
 
-        rightPane.append(rightHeading, globalOptions);
+        globalSection.append(globalTitle, globalOptions);
+        rightPane.append(globalSection);
         body.append(leftPane, rightPane);
 
         // --- Footer ---
@@ -378,7 +382,7 @@
 
         const footerHint = doc.createElement('span');
         footerHint.className = 'topic-marker-footer-hint';
-        footerHint.textContent = '话题分类单独应用；此处保存备注、防误删保护和全局行为设置。';
+        footerHint.textContent = '分类选中即保存；下方按钮只保存备注、防误删保护和全局设置。';
 
         const footerButtons = doc.createElement('div');
         footerButtons.className = 'topic-marker-footer-buttons';
@@ -455,8 +459,9 @@
         let saving = false;
 
         async function handleSave() {
-            if (saving) return;
+            if (saving || applyingCategory) return;
             saving = true;
+            if (categoryFieldset) categoryFieldset.disabled = true;
             saveBtn.disabled = true;
             cancelBtn.disabled = true;
             closeBtn.disabled = true;
@@ -499,6 +504,7 @@
                 console.error('[TopicMarkerModal] Save failed:', error);
                 uiHelper?.showToastNotification?.(`保存失败: ${error.message}`, 'error');
                 saving = false;
+                if (categoryFieldset) categoryFieldset.disabled = false;
                 saveBtn.disabled = false;
                 cancelBtn.disabled = false;
                 closeBtn.disabled = false;
@@ -507,11 +513,12 @@
         }
 
         saveBtn.addEventListener('click', handleSave);
-        cancelBtn.addEventListener('click', () => { if (!saving) close(); });
-        closeBtn.addEventListener('click', () => { if (!saving) close(); });
+        const canClose = () => !saving && !applyingCategory;
+        cancelBtn.addEventListener('click', () => { if (canClose()) close(); });
+        closeBtn.addEventListener('click', () => { if (canClose()) close(); });
 
         overlay.addEventListener('mousedown', (event) => {
-            if (event.target === overlay && !saving) {
+            if (event.target === overlay && canClose()) {
                 close();
             }
         });
@@ -519,10 +526,10 @@
         const handleKeydown = (event) => {
             if (!overlay.isConnected) return;
             if (event.key === 'Escape') {
-                if (doc.getElementById('confirm-dialog-overlay') || (doc.defaultView?.CSS?.supports('selector(:open)') && modal.querySelector('select:open'))) return;
+                if (doc.getElementById('confirm-dialog-overlay')) return;
                 event.preventDefault();
                 event.stopImmediatePropagation();
-                if (!saving) close();
+                if (canClose()) close();
                 return;
             }
             if (event.key === 'Tab') {
