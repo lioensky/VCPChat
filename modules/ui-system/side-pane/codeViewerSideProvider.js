@@ -18,6 +18,7 @@ import { computeLineDiff } from '../line-diff.js';
 import { detectLanguage } from './code-viewer/helpers.js';
 import { toWorkspaceRelative } from '../git-file-diff.js';
 import { createSidePaneRootScope } from './side-pane-occurrence.js';
+import '../../shared/code-context-format.js';
 export { detectLanguage } from './code-viewer/helpers.js';
 export { escapeHtml } from '../text-escape.js';
 
@@ -152,12 +153,14 @@ export function createCodeViewerSideProvider({
             copyBtn.setAttribute('aria-label', '复制代码');
             copyBtn.innerHTML = '<span class="vcp-ui-icon" aria-hidden="true">content_copy</span>';
 
-            // Insert to Chat Button
+            // Insert to Chat Button（有选区发精准行号选区，无选区且有文件路径发零复制实时引用胶囊；右键可发往辅助对话）
             const insertBtn = doc.createElement('button');
             insertBtn.type = 'button';
             insertBtn.className = 'side-code-action-btn';
             insertBtn.setAttribute('data-action', 'insert-chat');
-            insertBtn.title = '插入到主聊天输入框';
+            insertBtn.title = filePath
+                ? '发送到对话（划选代码发精准行区间 / 未划选发实时文件引用 · 右键发送到辅助对话）'
+                : '插入到主聊天输入框（划选则仅插入选区）';
             insertBtn.setAttribute('aria-label', '插入聊天');
             insertBtn.innerHTML = '<span class="vcp-ui-icon" aria-hidden="true">format_quote</span>';
 
@@ -251,7 +254,7 @@ export function createCodeViewerSideProvider({
                 readFile: isFileBacked ? (options) => readFileForViewer(api, filePath, options) : null,
                 renderDiffView: (...args) => renderDiffView(...args)
             });
-            const { setBodyMessage, renderCodeView, refreshView, reload } = editorOwner;
+            const { setBodyMessage, renderCodeView, refreshView, reload, getSelectionLines } = editorOwner;
             if (restoredState?.outsideWorkspaceAllowed === true) editorOwner.allowOutsideWorkspace();
 
             const diffViewOwner = createCodeViewerDiffView({
@@ -293,12 +296,82 @@ export function createCodeViewerSideProvider({
                 }
             });
 
-            own.listen(insertBtn, 'click', () => {
-                const commands = (doc.defaultView || globalThis).VCPContributions?.commands;
+            const sendViewerContextToChat = async (targetMode = 'main') => {
+                const win = doc.defaultView || globalThis;
+                const commands = win.VCPContributions?.commands;
+                const selection = getSelectionLines();
+                const acceptCmd = commands?.get?.('composer.accept-code-context');
+
+                if (acceptCmd && (selection || filePath)) {
+                    const effectiveFilePath = filePath || '';
+                    if (selection) {
+                        const res = await commands.execute('composer.accept-code-context', {
+                            kind: 'code-selection',
+                            target: targetMode,
+                            focusComposer: true,
+                            items: [{
+                                relPath: effectiveFilePath || titleLabel.title || titleLabel.textContent || '',
+                                startLine: selection.startLine,
+                                endLine: selection.endLine,
+                                language: currentLang,
+                                snippetText: selection.text,
+                                bufferState: 'clean',
+                            }],
+                        });
+                        if (res?.ok) {
+                            const lineRange = selection.endLine > selection.startLine
+                                ? `L${selection.startLine}-L${selection.endLine}`
+                                : `L${selection.startLine}`;
+                            uiHelper?.showToastNotification?.(`已插入选中代码 (${lineRange}) 到${targetMode === 'side-chat' ? '辅助对话' : '主'}输入框`, 'success');
+                        } else if (res?.error) {
+                            uiHelper?.showToastNotification?.(res.error, 'warning');
+                        }
+                        return;
+                    }
+
+                    // 无选区且有物理文件路径：直接附加为零复制实时文件引用胶囊，避免把数千行全文撑爆输入框
+                    const res = await commands.execute('composer.accept-code-context', {
+                        kind: 'file-live-ref',
+                        target: targetMode,
+                        focusComposer: false,
+                        items: [{ absPath: effectiveFilePath, relPath: effectiveFilePath }],
+                    });
+                    if (res?.ok) {
+                        const dest = targetMode === 'side-chat' ? '辅助对话' : '主对话';
+                        if (res.attachedCount === 0 && res.skippedDuplicates > 0) {
+                            uiHelper?.showToastNotification?.(`${titleLabel.textContent} 已在${dest}待发区中`, 'info');
+                        } else {
+                            uiHelper?.showToastNotification?.(`已将 ${titleLabel.textContent} 作为实时引用加入${dest}`, 'success');
+                        }
+                        return;
+                    }
+                    // 若调用环境未接通 resolveSourceLinks（如精简测试夹具），平滑回退到旧式代码块插入
+                    if (res?.code !== 'MISSING_API') {
+                        if (res?.error && !res?.cancelled) uiHelper?.showToastNotification?.(res.error, 'warning');
+                        return;
+                    }
+                }
+
                 if (!commands?.get('composer.insert-text')) return;
-                const formatted = `\`\`\`${currentLang}\n${currentCode}\n\`\`\`\n`;
+                const snippet = selection ? selection.text : currentCode;
+                const formatter = globalThis.VCPCodeContextFormat;
+                const formatted = selection && formatter?.formatCodeSnippetBlock
+                    ? `${formatter.formatCodeSnippetBlock({
+                        relPath: filePath || titleLabel.textContent || '',
+                        startLine: selection.startLine,
+                        endLine: selection.endLine,
+                        language: currentLang,
+                        snippetText: snippet,
+                    })}\n`
+                    : `${formatter?.escalateCodeFence ? formatter.escalateCodeFence(snippet) : '```'}${currentLang}\n${snippet}\n${formatter?.escalateCodeFence ? formatter.escalateCodeFence(snippet) : '```'}\n`;
                 const result = commands.execute('composer.insert-text', formatted, { gap: 'line' });
                 if (result?.inserted) uiHelper?.showToastNotification?.('代码片段已插入主输入框', 'success');
+            };
+
+            own.listen(insertBtn, 'click', () => { void sendViewerContextToChat('main'); });
+            own.listen(insertBtn, 'contextmenu', (e) => {
+                e.preventDefault();
+                void sendViewerContextToChat('side-chat');
             });
 
             if (modeToggleBtn) {

@@ -46,5 +46,9 @@ module.exports = {
         sourceReadFile: invoke('source:read-file', 'workspaceId', 'relPath'),
         sourceWriteFile: invoke('source:write-file', 'workspaceId', 'relPath', 'payload'),
         sourceCheck: invoke('source:check', 'relPath', 'text'),
+        // 施工台 / 侧栏源码向主对话或辅助对话投递代码上下文（整文件实时引用 / 行区间选区 / 诊断问诊）
+        sourceSendToChat: invoke('source:send-to-chat', 'payload'),
+        sourceChatHandoffAck: invoke('source:chat-handoff-ack', 'requestId', 'result').roles('chat'),
+        onSourceChatHandoff: on('source:chat-handoff').roles('chat'),
     },
 };

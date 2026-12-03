@@ -770,7 +770,32 @@ mainChatSettingsPresentationOwner.configureStartup({
         selectedItemRef: currentSelectedItemRef,
         topicIdRef: currentTopicIdRef,
         uiHelper: uiHelperFunctions,
+        chatAPI,
+        attachedFilesRef: mainChatAttachmentOwner.ref,
+        updateAttachmentPreview: mainChatAttachmentOwner.syncPreview,
+        getSidePaneController: () => workspaceSidePaneController,
     }));
+    if (typeof chatAPI?.onSourceChatHandoff === 'function') {
+        ownedRendererSubscriptions.add(createOwnedPreloadSubscription({
+            subscribe: chatAPI.onSourceChatHandoff,
+            consume: async (envelope) => {
+                const requestId = envelope?.requestId;
+                let result;
+                try {
+                    const commands = window.VCPContributions?.commands;
+                    const cmd = commands?.get?.('composer.accept-code-context');
+                    result = cmd
+                        ? await commands.execute('composer.accept-code-context', envelope)
+                        : { ok: false, code: 'NO_HANDLER', error: '主窗口尚未就绪。' };
+                } catch (error) {
+                    result = { ok: false, code: 'HANDLER_ERROR', error: error?.message || String(error) };
+                }
+                if (requestId && typeof chatAPI.sourceChatHandoffAck === 'function') {
+                    await chatAPI.sourceChatHandoffAck(requestId, result).catch(() => {});
+                }
+            },
+        }));
+    }
 
     const auxiliaryEventOwner = createMainChatAuxiliaryEventOwner({
         subscriptions: {

@@ -1035,3 +1035,87 @@ body.light-theme .bp-dyn { --bp-op-mix: 45%; }
     .bp-pop { animation: none; }
     .bp-live-dot { animation: none; }
 }
+/* ---------- 源码视窗一键发送到对话 ---------- */
+#source-send-chat-btn.has-selection {
+    border-color: var(--pf-accent);
+    color: var(--pf-text);
+    background: color-mix(in srgb, var(--pf-accent) 18%, transparent);
+}
+
+.source-file {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.source-file-list .source-file .source-open {
+    flex: 1;
+    min-width: 0;
+}
+
+.source-row-send {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    margin-right: 4px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--pf-sub);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    font-size: 13px;
+    opacity: 0;
+}
+
+.source-row-send:hover,
+.source-row-send:focus-visible {
+    opacity: 1;
+    color: var(--pf-text);
+    background: var(--pf-hover);
+    outline: 1px solid var(--pf-accent);
+}
+
+.source-file:hover .source-row-send,
+.source-file:focus-within .source-row-send,
+.source-file.active .source-row-send {
+    opacity: 0.85;
+}
+
+.source-problem-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.source-problem-row .source-problem {
+    flex: 1;
+    min-width: 0;
+}
+
+.source-problem-ask {
+    flex: none;
+    padding: 2px 8px;
+    border: 1px solid var(--pf-border);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--pf-sub);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.source-problem-ask:hover,
+.source-problem-ask:focus-visible {
+    color: var(--pf-text);
+    border-color: var(--pf-accent);
+    background: var(--pf-hover);
+}
+
+.pf-git-file-menu .pf-menu-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--pf-border, rgb(128 128 128 / 25%));
+}

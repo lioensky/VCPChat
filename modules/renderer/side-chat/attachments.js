@@ -8,6 +8,7 @@
 
 import '../../shared/oversize-file-modal.js';
 import '../../shared/source-link-helper.js';
+import '../../shared/code-context-format.js';
 
 export function createSideChatAttachments({
     chatCapabilities,
@@ -86,12 +87,28 @@ export function createSideChatAttachments({
         return pick('source');
     }
 
-    function accept(stored) {
+    function pathKeyOf(item) {
+        const raw = item?._fileManagerData?.sourcePath || item?._fileManagerData?.internalPath || item?.sourcePath || item?.internalPath || item?.localPath || '';
+        const norm = globalThis.VCPCodeContextFormat?.normalizePathKey;
+        return typeof norm === 'function' ? norm(raw) : String(raw || '').toLowerCase();
+    }
+
+    function accept(stored, { dedupe = false } = {}) {
+        const existingKeys = dedupe ? new Set(files.map(pathKeyOf).filter(Boolean)) : null;
         const added = [];
+        let skipped = 0;
         for (const att of stored) {
             if (!att || att.error) {
                 uiHelper?.showToastNotification?.(`处理文件 ${att?.name || '未知文件'} 失败: ${att?.error || '未知错误'}`, 'error');
                 continue;
+            }
+            if (existingKeys) {
+                const key = pathKeyOf(att);
+                if (key && existingKeys.has(key)) {
+                    skipped += 1;
+                    continue;
+                }
+                if (key) existingKeys.add(key);
             }
             added.push({
                 file: { name: att.name, type: att.type, size: att.size },
@@ -105,6 +122,7 @@ export function createSideChatAttachments({
             files = [...files, ...added];
             render();
         }
+        return { attached: added.length, skipped, total: files.length };
     }
 
     // 粘贴截图、拖进文件：和主输入框走同一个 handle-file-drop 通道，存到辅助话题下
@@ -189,6 +207,13 @@ export function createSideChatAttachments({
 
     return Object.freeze({
         get count() { return files.length; },
+        getFiles() { return [...files]; },
+        acceptStored(stored, options) {
+            if (disposed || !Array.isArray(stored) || stored.length === 0) {
+                return { attached: 0, skipped: 0, total: files.length };
+            }
+            return accept(stored, { dedupe: true, ...options });
+        },
         /** Hands the current files to a send and clears the composer. */
         take() {
             const taken = files;

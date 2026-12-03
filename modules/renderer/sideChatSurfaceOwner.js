@@ -931,6 +931,39 @@ export async function mountSideChatSurface(container, {
             updateComposerState();
             scheduleInputSave();
         },
+        insertText(text, { gap = 'line', focus = false } = {}) {
+            if (isDisposed || typeof text !== 'string' || !text || !textarea?.isConnected || textarea.disabled) {
+                return { inserted: false };
+            }
+            const current = textarea.value || '';
+            if (gap === 'paragraph') {
+                const trimmed = current.trim();
+                textarea.value = trimmed ? `${trimmed}\n\n${text}` : text;
+            } else {
+                const separator = current.length > 0 && !current.endsWith('\n') ? '\n' : '';
+                textarea.value = current + separator + text;
+            }
+            const EventClass = textarea.ownerDocument?.defaultView?.Event || globalThis.Event;
+            textarea.dispatchEvent(new EventClass('input', { bubbles: true }));
+            updateComposerState();
+            scheduleInputSave();
+            if (focus) textarea.focus();
+            return { inserted: true };
+        },
+        attachStoredFiles(stored) {
+            if (isDisposed) return { attached: 0, skipped: 0, total: 0 };
+            return attachmentsOwner.acceptStored(stored);
+        },
+        getAttachmentFiles() {
+            return attachmentsOwner.getFiles();
+        },
+        getChildTarget() {
+            return {
+                itemId: currentDescriptor?.child?.itemId || descriptor?.child?.itemId || null,
+                topicId: currentDescriptor?.child?.topicId || descriptor?.child?.topicId || null,
+                title: currentDescriptor?.title || descriptor?.title || '辅助对话',
+            };
+        },
         getUnsavedStatus() {
             return { hasUnsavedChanges, error: lastPersistenceError };
         },
