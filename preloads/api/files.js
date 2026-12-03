@@ -2,7 +2,7 @@
 
 // 剪贴板、图片/文本查看器、外部链接、本地文件读取、拖拽文件真实路径、Python 执行。
 // 主进程：modules/ipc/fileDialogHandlers.js、modules/ipc/windowHandlers.js（image-viewer:*）、main.js（execute-python-code）
-const { invoke, send, custom } = require('../core/define');
+const { invoke, send, on, custom } = require('../core/define');
 
 module.exports = {
     handlers: ['modules/ipc/fileDialogHandlers.js', 'modules/ipc/windowHandlers.js', 'main.js'],
@@ -45,6 +45,10 @@ module.exports = {
         readLiveReference: invoke('read-live-reference', 'attachmentData').roles('chat', 'utility'),
         getFileAsBase64: invoke('get-file-as-base64', 'filePath').roles('chat'),
         openPythonAttachmentInTextEditor: invoke('open-python-attachment-in-text-editor', 'fileUrl').roles('chat'),
+        queryAttachmentReferences: invoke('query-attachment-references', 'payload').roles('chat', 'utility'),
+        openAttachmentForEdit: invoke('open-attachment-for-edit', 'payload').roles('chat'),
+        commitImageViewerAttachmentEdit: invoke('commit-image-viewer-attachment-edit', 'payload').roles('utility', 'chat'),
+        onAttachmentEditCommitted: on('attachment-edit-committed').roles('chat'),
         executePythonCode: invoke('execute-python-code', 'code').roles('utility'),
 
         // 同步返回拖拽 File 对应的本地路径；非本地文件（如浏览器拖入的数据）返回 ''。不经过 IPC。

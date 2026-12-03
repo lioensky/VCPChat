@@ -52,11 +52,12 @@ function clone(value) {
  * 另行提供版本校验或基于最新历史的变更意图。此队列不提供跨进程锁。
  */
 class HistoryMutationQueue {
-    constructor({ userDataDir, fileWatcher = null, onActivity = null, logger = console } = {}) {
+    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, logger = console } = {}) {
         if (!userDataDir) throw new TypeError('HistoryMutationQueue requires userDataDir');
         this.userDataDir = userDataDir;
         this.fileWatcher = fileWatcher;
         this.onActivity = onActivity;
+        this.onHistoryWritten = typeof onHistoryWritten === 'function' ? onHistoryWritten : null;
         this.activityCache = new Map();
         this.logger = logger;
         this.queues = new Map();
@@ -202,6 +203,17 @@ class HistoryMutationQueue {
                 topicId: descriptor.topicId, time: lastConversationTime(history) });
         } catch (error) {
             this.logger.warn('Cannot notify topic activity:', error.message);
+        }
+        try {
+            this.onHistoryWritten?.({
+                itemId: descriptor.itemId,
+                itemType: descriptor.itemType || 'agent',
+                topicId: descriptor.topicId,
+                history,
+                historyPath,
+            });
+        } catch (error) {
+            this.logger.warn('Cannot notify history written hook:', error.message);
         }
         return { success: true };
     }
