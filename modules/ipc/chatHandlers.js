@@ -425,6 +425,7 @@ function initialize(mainWindow, context) {
         fileWatcher,
         agentConfigManager,
         settingsManager,
+        composerDraftStore = null,
         historyMutationQueue = new HistoryMutationQueue({ userDataDir: USER_DATA_DIR, fileWatcher })
     } = context;
 
@@ -452,6 +453,15 @@ function initialize(mainWindow, context) {
     if (ipcHandlersRegistered) {
         return;
     }
+
+    ipcMain.handle('composer-drafts:take', async () => {
+        if (!composerDraftStore) return { success: true, drafts: {} };
+        return composerDraftStore.takePersisted();
+    });
+
+    ipcMain.on('composer-drafts:sync', (_event, drafts) => {
+        composerDraftStore?.setSnapshot(drafts);
+    });
 
     ipcMain.handle('claim-pending-flowlock-topic', async (event, agentId, constraints = {}) => {
         if (!agentId) {

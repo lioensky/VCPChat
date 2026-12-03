@@ -70,7 +70,7 @@ module.exports = {
         interruptVcpRequest: invoke('interrupt-vcp-request', 'data'),
         setToolLoopCompressionReady: invoke('tool-loop:compression-ready', 'messageId', 'needed'),
 
-        // 附件
+        // 附件与按话题草稿
         handleFilePaste: invoke('handle-file-paste', 'agentId', 'topicId', 'fileData'),
         handleTextPasteAsFile: invoke('handle-text-paste-as-file', 'agentId', 'topicId', 'textContent'),
         handleFileDrop: invoke('handle-file-drop', 'agentId', 'topicId', 'droppedFilesData').roles('chat', 'desktop'),
@@ -79,5 +79,7 @@ module.exports = {
         )),
         resolveSourceLinks: invoke('resolve-source-links', (agentId, topicId, paths, options = {}) => [agentId, topicId, paths, options]),
         onAddFileToInput: on('add-file-to-input'),
+        takeComposerDrafts: invoke('composer-drafts:take'),
+        syncComposerDrafts: send('composer-drafts:sync', 'drafts'),
     },
 };

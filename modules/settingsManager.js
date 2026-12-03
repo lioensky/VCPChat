@@ -853,6 +853,7 @@ const settingsManager = (() => {
             }
 
             if (result && result.success) {
+                const deletedItem = { itemId: currentSelectedItem.id, itemType: currentSelectedItem.type };
                 if (currentSelectedItem.type === 'agent') {
                     unsavedAgentDrafts.delete(currentSelectedItem.id);
                     if (settledAgentId === currentSelectedItem.id) settledAgentId = '';
@@ -865,7 +866,7 @@ const settingsManager = (() => {
 
                 // Call back to renderer to update UI
                 if (mainRendererFunctions.onItemDeleted) {
-                    mainRendererFunctions.onItemDeleted();
+                    mainRendererFunctions.onItemDeleted(deletedItem);
                 }
             } else {
                 reportSettingsDeleteResult(agentSettingsForm, false, { error: result?.error || 'unknown-error' });

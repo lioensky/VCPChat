@@ -117,6 +117,7 @@ const desktopRemoteHandlers = require('./modules/ipc/desktopRemoteHandlers'); //
 const tavernHandlers = require('./modules/ipc/tavernHandlers'); // Import VCPChatTarven (advanced reply) handlers
 const { ScriptoriumAgentControlService } = require('./modules/services/scriptoriumAgentControlService');
 const { GlobalJevService } = require('./modules/services/globalJevService');
+const { createComposerDraftStore } = require('./modules/services/composerDraftStore');
 // docxHandlers 依赖链较重（mammoth/cheerio/marked/jszip 等），冷启动不加载。
 // 仅在首次真正使用文坊时（IPC 打开、V 桌面图标、Agent 调用）按需加载。
 const windowService = require('./modules/services/windowService');
@@ -384,6 +385,8 @@ let audioEngineStopPromise = null;
 let isAudioEngineStopping = false;
 let appQuitCleanupPromise = null;
 let isFinalizingQuit = false;
+let receivedShutdownSignal = false;
+const composerDraftStore = createComposerDraftStore({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
 const MAIN_RENDERER_CRASH_WINDOW_MS = 60_000;
 const MAIN_RENDERER_STABLE_RESET_MS = 30_000;
 const MAIN_RENDERER_MAX_RECOVERIES = 3;
@@ -792,6 +795,24 @@ async function performQuitCleanup() {
     }
 
     appQuitCleanupPromise = (async () => {
+        try {
+            if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+                const flushedDrafts = await Promise.race([
+                    mainWindow.webContents.executeJavaScript(
+                        'typeof window.__vcpFlushComposerDrafts === "function" ? window.__vcpFlushComposerDrafts() : null',
+                        true
+                    ),
+                    new Promise(resolve => setTimeout(() => resolve(null), 250)),
+                ]);
+                if (flushedDrafts && typeof flushedDrafts === 'object') {
+                    composerDraftStore.setSnapshot(flushedDrafts);
+                }
+            }
+        } catch (error) {
+            console.warn('[Main] Failed to flush live composer drafts before quit:', error?.message || error);
+        }
+        composerDraftStore.persistOnExitSync();
+
         await historyWatcherLeases.dispose();
         await getAgentMoodStore()?.flush().catch(() => {});
         await appFeatures.disposeAll();
@@ -1858,6 +1879,7 @@ if (!gotTheLock) {
             fileWatcher, // 注入文件监控器
             agentConfigManager,
             settingsManager: appSettingsManager,
+            composerDraftStore,
             historyMutationQueue,
             topicAdmission: topicAdmissionHost.service
         });
@@ -2257,6 +2279,21 @@ if (!gotTheLock) {
             app.quit();
         }
     });
+
+    const handleGracefulShutdownSignal = (signal) => {
+        if (receivedShutdownSignal) return;
+        receivedShutdownSignal = true;
+        console.log(`[Main] Received ${signal}, initiating graceful quit...`);
+        app.isQuitting = true;
+        if (app.isReady()) {
+            app.quit();
+        } else {
+            try { composerDraftStore.persistOnExitSync(); } catch {}
+            process.exit(0);
+        }
+    };
+    process.on('SIGTERM', () => handleGracefulShutdownSignal('SIGTERM'));
+    process.on('SIGINT', () => handleGracefulShutdownSignal('SIGINT'));
 
     app.on('before-quit', async (event) => {
         if (isFinalizingQuit) {
