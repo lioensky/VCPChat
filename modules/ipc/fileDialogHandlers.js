@@ -99,6 +99,15 @@ function initialize(mainWindow, context) {
         }
     });
 
+    ipcMain.handle('read-live-reference', async (_event, attachmentData) => {
+        try {
+            return await fileManager.readLiveReferenceSnapshot(attachmentData);
+        } catch (error) {
+            console.error('[Main Process] Error reading live reference snapshot:', error);
+            return { status: 'missing', text: null, resolvedPath: null, error: error.message };
+        }
+    });
+
     ipcMain.handle('get-file-as-base64', async (event, filePath) => {
         try {
             console.log(`[Main - get-file-as-base64] ===== REQUEST START ===== Received raw filePath: "${filePath}"`);

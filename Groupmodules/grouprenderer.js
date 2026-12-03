@@ -1409,7 +1409,7 @@ window.GroupRenderer = (() => {
 
     async function handleSendGroupMessage() {
         const rawDraft = mainRendererElements.messageInput.value;
-        const content = rawDraft.trim();
+        let content = rawDraft.trim();
         const attachedFiles = mainRendererFunctions.getAttachedFiles(); // Get from renderer.js
 
         if (!content && attachedFiles.length === 0) return;
@@ -1436,31 +1436,70 @@ window.GroupRenderer = (() => {
             return;
         }
 
+        let effectiveAttachedFiles = attachedFiles;
+        if (content && content.includes('@{') && globalThis.VCPSourceLinkHelper?.expandDraftBraceMentions) {
+            const expanded = await globalThis.VCPSourceLinkHelper.expandDraftBraceMentions({
+                draftText: content,
+                chatAPI: electronAPI,
+                agentId: currentSelected.id,
+                topicId: currentTopic,
+                itemType: 'group',
+                doc: typeof document !== 'undefined' ? document : null,
+                toast: (msg, ty) => uiHelper?.showToastNotification?.(msg, ty),
+            });
+            if (expanded.aborted) return;
+            content = expanded.cleanedText;
+            if (expanded.composerAttachments?.length > 0) {
+                effectiveAttachedFiles = [...attachedFiles, ...expanded.composerAttachments];
+            }
+            if (!content && effectiveAttachedFiles.length === 0) {
+                uiHelper?.showToastNotification?.('已跳过超限文件，当前没有可发送的内容', 'info');
+                return;
+            }
+        }
+
         let combinedTextContent = content;
         const uiAttachments = []; // For UI rendering and passing full metadata
 
-        if (attachedFiles.length > 0) {
-            for (const af of attachedFiles) {
+        if (effectiveAttachedFiles.length > 0) {
+            for (const af of effectiveAttachedFiles) {
+                const fileManagerData = af._fileManagerData || {};
+                const isLiveRef = af.isLiveReference === true || fileManagerData.isLiveReference === true;
                 // af should contain _fileManagerData which has originalName, internalPath, type, size, extractedText
                 const attachmentInfoForUI = {
                     type: af.file.type, // From the original File object
                     src: af.localPath,   // Internal file:// path
                     name: af.originalName,
                     size: af.file.size,
+                    ...(isLiveRef ? { isLiveReference: true } : {}),
                     // Crucially, pass _fileManagerData so groupchat.js can access extractedText and internalPath
                     _fileManagerData: af._fileManagerData
                 };
                 uiAttachments.push(attachmentInfoForUI);
 
                 // 🔴 关键修复：在群聊发送前就准备好完整路径
-                const fileManagerData = af._fileManagerData || {};
                 // 🟢 极其关键：优先使用 internalPath (物理路径)
                 const filePathForContext = (fileManagerData && fileManagerData.internalPath) ||
                                            af.localPath ||
                                            af.src ||
                                            af.originalName;
 
-                if (af._fileManagerData && af._fileManagerData.extractedText) {
+                if (isLiveRef) {
+                    const wsRef = fileManagerData.workspaceRef;
+                    const originLabel = (fileManagerData.liveSource === 'workspace' || wsRef)
+                        ? `工作区${wsRef?.alias && wsRef?.relPath ? ` ${wsRef.alias}: ${wsRef.relPath}` : ''}`
+                        : (fileManagerData.liveSource === 'external' ? '外部源文件引用' : '笔记区实时文件');
+                    if (fileManagerData.binarySkipped === true) {
+                        combinedTextContent += `\n\n[附加文件: ${filePathForContext} (${originLabel} · 二进制文件数据已拦截未内联，可按需通过工具读取该路径)]`;
+                    } else if (fileManagerData.oversizePathOnly === true) {
+                        combinedTextContent += `\n\n[附加文件: ${filePathForContext} (${originLabel} · 超大文件未内联全文，可按需通过工具分片读取该路径)]`;
+                    } else {
+                        const liveDesc = (fileManagerData.liveSource === 'workspace' || wsRef)
+                            ? `${originLabel}，实时文件，可直接修改`
+                            : (fileManagerData.liveSource === 'external' ? '外部源文件实时引用，可直接修改' : '笔记区实时文件，可直接修改');
+                        combinedTextContent += `\n\n[附加文件: ${filePathForContext} (${liveDesc})]\n${fileManagerData.extractedText || ''}\n[/附加文件结束: ${af.originalName}]`;
+                    }
+                } else if (af._fileManagerData && af._fileManagerData.extractedText) {
                     combinedTextContent += `\n\n[附加文件: ${filePathForContext}]\n${af._fileManagerData.extractedText}\n[/附加文件结束: ${af.originalName}]`;
                 } else if (af.file.type.startsWith('audio/')) {
                     combinedTextContent += `\n\n[附加音频: ${filePathForContext}]`;

@@ -1166,8 +1166,15 @@
             const hasImageFrames = (af._fileManagerData?.imageFrames?.length > 0) || (af.imageFrames?.length > 0);
             const isScannedPdf = isPdf && (pdfMeta?.isScanned === true || hasImageFrames);
 
+            const isLiveRef = af.isLiveReference === true || af._fileManagerData?.isLiveReference === true;
+            const liveSourcePath = af._fileManagerData?.sourcePath || '';
+            const isBinarySkipped = af._fileManagerData?.binarySkipped === true;
+
             let previewTitle = af.originalName || af.file.name;
-            if (isScannedPdf) {
+            if (isLiveRef) {
+                const modeNote = isBinarySkipped ? '源文件链路·二进制仅路径引用' : '源文件实时引用';
+                previewTitle += liveSourcePath ? ` (${modeNote}: ${liveSourcePath})` : ` (${modeNote})`;
+            } else if (isScannedPdf) {
                 const pages = pdfMeta?.totalPages || af._fileManagerData?.imageFrames?.length || af.imageFrames?.length;
                 previewTitle += pages ? ` (扫描版PDF·共${pages}页已转图像)` : ` (扫描版PDF·已转图像)`;
             } else if (isPdf && pdfMeta?.totalPages) {

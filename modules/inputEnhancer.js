@@ -142,7 +142,9 @@ function initializeInputEnhancer(refs) {
                         name: file.name,
                         type: file.type || 'application/octet-stream',
                         size: file.size,
-                        path: realPath
+                        path: realPath,
+                        checkOversize: true,
+                        ...(event.altKey ? { linkMode: 'source' } : {}),
                     }));
                     continue;
                 }
@@ -206,15 +208,33 @@ function initializeInputEnhancer(refs) {
                 if (!isActive()) return;
                 console.log('[InputEnhancer] Results from handleFileDrop:', results);
                 if (results && results.length > 0) {
+                    const oversizeCandidates = [];
                     results.forEach(result => {
                         if (result.success && result.attachment) {
                             appendAttachment(result.attachment);
                             console.log(`[InputEnhancer] Successfully attached dropped file: ${result.attachment.name}`);
+                        } else if (result.oversizeCandidate) {
+                            oversizeCandidates.push(result.oversizeCandidate);
                         } else if (result.error) {
                             console.error(`[InputEnhancer] Error processing dropped file ${result.name || 'unknown'}: ${result.error}`);
                             alert('处理拖拽的文件 ' + (result.name || '未知文件') + ' 失败: ' + result.error);
                         }
                     });
+                    if (oversizeCandidates.length > 0 && globalThis.VCPSourceLinkHelper?.resolveOversizeBatch) {
+                        const owner = refs.getConversationOwner?.();
+                        const oversizeRes = await globalThis.VCPSourceLinkHelper.resolveOversizeBatch({
+                            chatAPI: localElectronAPI,
+                            agentId,
+                            topicId,
+                            itemType: owner?.type === 'group' ? 'group' : 'agent',
+                            candidates: oversizeCandidates,
+                            defaultLinkMode: event.altKey ? 'source' : 'default',
+                            doc: typeof document !== 'undefined' ? document : null,
+                        });
+                        if (isActive() && Array.isArray(oversizeRes.attachments)) {
+                            oversizeRes.attachments.forEach(att => appendAttachment(att));
+                        }
+                    }
                     updateAttachmentPreviewRef();
                 }
             } catch (err) {
@@ -392,8 +412,19 @@ function initializeInputEnhancer(refs) {
     // @ 前必须是行首、空白或常见标点，避免把邮箱 a@b.com 当成提及。
     const MENTION_PATTERN = /(?:^|[\s(（\[【"'“‘，。、；：,;:])@([^\s@]*)$/;
 
+    function isInsideUnclosedBracePath(text, cursorPos) {
+        if (globalThis.VCPBracePathMentions?.isCursorInsideBraceMention) {
+            return globalThis.VCPBracePathMentions.isCursorInsideBraceMention(text, cursorPos);
+        }
+        const before = String(text || '').slice(0, cursorPos);
+        const lastOpen = before.lastIndexOf('@{');
+        if (lastOpen === -1) return false;
+        return !before.slice(lastOpen + 2).includes('}');
+    }
+
     function getMentionMatch() {
         const cursorPos = messageInput.selectionStart;
+        if (isInsideUnclosedBracePath(messageInput.value, cursorPos)) return null;
         const before = messageInput.value.substring(0, cursorPos);
         const match = before.match(MENTION_PATTERN);
         if (!match) return null;

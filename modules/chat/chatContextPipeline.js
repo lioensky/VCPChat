@@ -83,44 +83,102 @@ function isLiveReferenceAttachment(attachment, data) {
     return attachment?.isLiveReference === true || data?.isLiveReference === true;
 }
 
-// 实时引用标签：工作区文件附带工作区别名与相对路径，帮助 AI 理解项目结构。
+// 实时引用标签：工作区文件附带工作区别名与相对路径，外部文件注明源文件实时引用。
 function describeLiveReference(data) {
     const ref = data?.workspaceRef;
     if (data?.liveSource === 'workspace' || ref) {
         const location = ref?.alias && ref?.relPath ? ` ${ref.alias}: ${ref.relPath}` : '';
         return `工作区${location}，实时文件，可直接修改`;
     }
+    if (data?.liveSource === 'external') {
+        return '外部源文件实时引用，可直接修改';
+    }
     return '笔记区实时文件，可直接修改';
 }
 
-// @笔记实时引用：每次构建上下文都从笔记区真实文件重新读取，保证内容与用户最新编辑一致。
-async function refreshLiveReferenceText(electronAPI, attachment, data) {
+function describeLiveReferenceOrigin(data) {
+    const ref = data?.workspaceRef;
+    if (data?.liveSource === 'workspace' || ref) {
+        const location = ref?.alias && ref?.relPath ? ` ${ref.alias}: ${ref.relPath}` : '';
+        return `工作区${location}`;
+    }
+    if (data?.liveSource === 'external') {
+        return '外部源文件引用';
+    }
+    return '笔记区实时文件';
+}
+
+// 实时引用状态快照刷新：优先走主进程 readLiveReference（含工作区搬家重定位与存在性判定），向后兼容单测 getTextContent 桩。
+async function refreshLiveReferenceSnapshot(electronAPI, attachment, data) {
     if (!isLiveReferenceAttachment(attachment, data)) return null;
+    if (data?.binarySkipped === true) {
+        return { status: 'binary_skipped', text: null };
+    }
+    if (data?.oversizePathOnly === true) {
+        return { status: 'oversize_path_only', text: null };
+    }
+    if (electronAPI && typeof electronAPI.readLiveReference === 'function') {
+        try {
+            const snap = await electronAPI.readLiveReference({ ...attachment, ...data, isLiveReference: true });
+            if (snap && typeof snap.status === 'string') {
+                return snap;
+            }
+        } catch (error) {
+            console.warn('[SingleChatRequestOrchestrator] readLiveReference 调用异常，回退快照:', error);
+            return { status: 'missing', text: null };
+        }
+    }
     if (!electronAPI || typeof electronAPI.getTextContent !== 'function') return null;
     const source = data?.sourcePath || data?.internalPath || attachment?.internalPath || attachment?.src;
-    if (!source) return null;
+    if (!source) return { status: 'missing', text: null };
     try {
         const result = await electronAPI.getTextContent(source, getAttachmentType(attachment, data));
-        return result && typeof result.text === 'string' ? result.text : null;
+        if (result && typeof result.text === 'string') {
+            return { status: 'live', text: result.text };
+        }
+        return { status: 'missing', text: null };
     } catch (error) {
         console.warn(
-            `[SingleChatRequestOrchestrator] 刷新实时笔记 ${attachment?.name || source} 失败，使用快照内容:`,
+            `[SingleChatRequestOrchestrator] 刷新实时引用 ${attachment?.name || source} 失败，使用快照内容:`,
             error
         );
-        return null;
+        return { status: 'missing', text: null };
     }
 }
 
-function appendAttachmentContext(text, attachment, data, liveText = null) {
+async function refreshLiveReferenceText(electronAPI, attachment, data) {
+    const snap = await refreshLiveReferenceSnapshot(electronAPI, attachment, data);
+    return snap?.status === 'live' && typeof snap.text === 'string' ? snap.text : null;
+}
+
+function appendAttachmentContext(text, attachment, data, liveSnapshotOrText = null) {
     const path = getAttachmentPath(attachment, data);
     const name = attachment?.name || data?.name || '未知文件';
     const type = getAttachmentType(attachment, data);
     const imageFrames = data?.imageFrames || attachment?.imageFrames;
-    const extractedText = typeof liveText === 'string'
-        ? liveText
-        : (data?.extractedText || attachment?.extractedText);
+    const liveSnapshot = (liveSnapshotOrText && typeof liveSnapshotOrText === 'object')
+        ? liveSnapshotOrText
+        : (typeof liveSnapshotOrText === 'string' ? { status: 'live', text: liveSnapshotOrText } : null);
+    const fallbackSnapshot = data?.extractedText || attachment?.extractedText || '';
+    const extractedText = typeof liveSnapshot?.text === 'string'
+        ? liveSnapshot.text
+        : fallbackSnapshot;
 
     if (isLiveReferenceAttachment(attachment, data)) {
+        const status = liveSnapshot?.status || (data?.binarySkipped ? 'binary_skipped' : (data?.oversizePathOnly ? 'oversize_path_only' : 'live'));
+        const origin = describeLiveReferenceOrigin(data);
+        if (status === 'binary_skipped' || data?.binarySkipped === true) {
+            return `${text}\n\n[附加文件: ${path} (${origin} · 二进制文件数据已拦截未内联，可按需通过工具读取该路径)]`;
+        }
+        if (status === 'oversize_path_only' || data?.oversizePathOnly === true) {
+            return `${text}\n\n[附加文件: ${path} (${origin} · 超大文件未内联全文，可按需通过工具分片读取该路径)]`;
+        }
+        if (status === 'missing') {
+            if (fallbackSnapshot) {
+                return `${text}\n\n[附加文件: ${path} (${origin} · 源文件当前未在原路径找到，以下为附加时的历史快照)]\n${fallbackSnapshot}\n[/附加文件结束: ${name}]`;
+            }
+            return `${text}\n\n[附加文件: ${path} (${origin} · 源文件当前未在原路径找到，无可用文本快照)]`;
+        }
         return `${text}\n\n[附加文件: ${path} (${describeLiveReference(data)})]\n${extractedText || ''}\n[/附加文件结束: ${name}]`;
     }
 
@@ -218,8 +276,8 @@ async function buildDefaultMessageContent({ message, electronAPI, includeAttachm
 
     for (const attachment of attachments) {
         const data = getAttachmentData(attachment);
-        const liveText = await refreshLiveReferenceText(electronAPI, attachment, data);
-        text = appendAttachmentContext(text, attachment, data, liveText);
+        const liveSnap = await refreshLiveReferenceSnapshot(electronAPI, attachment, data);
+        text = appendAttachmentContext(text, attachment, data, liveSnap);
         if (!includeAttachmentFrames) continue;
         const framePayload = await readAttachmentFrames(electronAPI, attachment, data);
         if (!framePayload) continue;
