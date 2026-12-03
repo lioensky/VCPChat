@@ -220,8 +220,16 @@
         transition: color var(--vcp-ui-transition-fast), background var(--vcp-ui-transition-fast), border-color var(--vcp-ui-transition-fast);
     }
 
-    html .vcp-ui-scope .chat-input-actions .vcp-model-select[hidden] ~ #interruptStreamingBtn:not([hidden]) {
+    html .vcp-ui-scope .chat-input-actions #interruptStreamingBtn:not([hidden]) {
         margin-left: auto;
+    }
+
+    html .vcp-ui-scope .chat-input-actions .vcp-model-select:not([hidden]) ~ #interruptStreamingBtn:not([hidden]) {
+        margin-left: 0;
+    }
+
+    html .vcp-ui-scope .chat-input-actions #interruptStreamingBtn:not([hidden]) ~ :is(#sendMessageBtn, .chat-send-button) {
+        margin-left: 0;
     }
 
     html .vcp-ui-scope .chat-input-actions #interruptStreamingBtn[hidden] {

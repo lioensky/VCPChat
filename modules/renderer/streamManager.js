@@ -1134,7 +1134,14 @@ function renderStreamFrame(messageId) {
             const sealed = Boolean(segment.tool_calls || segment.receipt || index < segmentState.hostedSegments.length - 1);
             
             const node = previous?.node ?? contentDiv.ownerDocument.createElement('div');
-            if (!previous) contentDiv.append(node);
+            if (!previous) {
+                const awaitingEl = messageRoot.querySelector?.('.vcp-stream-awaiting-indicator');
+                if (awaitingEl && awaitingEl.parentNode === contentDiv) {
+                    contentDiv.insertBefore(node, awaitingEl);
+                } else {
+                    contentDiv.append(node);
+                }
+            }
             if (!sealed) {
                 activeTail = node;
                 frameOffset = segmentState.hostedSealedChars;
