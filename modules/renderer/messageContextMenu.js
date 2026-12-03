@@ -200,10 +200,8 @@ function showContextMenu(event, messageItem, message) {
         }
     }
 
-    const toolCard = !isThinkingOrStreaming && message.role === 'assistant'
-        && !messageItem.classList.contains('message-item-editing')
-        && identifyToolCard(event.target, messageItem);
-    if (toolCard) {
+    const createDeleteToolCardOption = (toolCard) => {
+        if (!toolCard) return null;
         const { hashToolCard, isMessageActive, updateMessageContent } = contextMenuDependencies;
         const { historyMutationAuthority } = mainRefs;
         const itemId = currentSelectedItemVal?.id;
@@ -221,8 +219,8 @@ function showContextMenu(event, messageItem, message) {
         const result = toolCard.kind === 'result';
         const option = ownerDocument.createElement('div');
         option.classList.add('context-menu-item', 'danger-item');
-        option.textContent = result ? '仅删除此工具结果' : '仅删除此工具调用';
-        option.title = result ? '保留工具调用及其他结果' : '保留工具结果；不会撤销工具已执行的操作';
+        option.innerHTML = `<i class="fas fa-eraser" aria-hidden="true"></i> ${result ? '仅删结果' : '仅删工具'}`;
+        option.title = result ? '仅删除此工具结果（保留工具调用及其他结果）' : '仅删除此工具调用（保留工具结果；不会撤销工具已执行的操作）';
         option.addEventListener('click', async () => {
             closeContextMenu();
             try {
@@ -251,9 +249,11 @@ function showContextMenu(event, messageItem, message) {
                 uiHelper?.showToastNotification?.(error.message, 'warning');
             }
         });
-        menu.appendChild(option);
+        return option;
+    };
+
     // For non-thinking/non-streaming messages (including errors and completed messages)
-    } else if (!isThinkingOrStreaming) {
+    if (!isThinkingOrStreaming) {
         const isEditing = messageItem.classList.contains('message-item-editing');
         const textarea = isEditing ? messageItem.querySelector('.message-edit-textarea') : null;
 
@@ -619,6 +619,14 @@ function showContextMenu(event, messageItem, message) {
         }
 
         menu.appendChild(deleteOption);
+
+        const toolCard = message.role === 'assistant'
+            && !isEditing
+            && identifyToolCard(event.target, messageItem);
+        const deleteToolCardOption = createDeleteToolCardOption(toolCard);
+        if (deleteToolCardOption) {
+            menu.appendChild(deleteToolCardOption);
+        }
     }
 
     // 超过 8 个选项时使用双列布局，先应用布局再测量，确保边缘避让尺寸正确。

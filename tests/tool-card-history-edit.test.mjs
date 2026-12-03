@@ -68,36 +68,87 @@ test('ambiguous, quoted and unclosed targets fail closed', () => {
     assert.equal(removeToolCard(model([{ tool_calls: [call('a')] }, { tool_calls: [call('a')] }]), { kind: 'fc', key: 'a' }, hash), null);
 });
 
-test('tool-card menu persists only the target and rejects old history before writing', async t => {
-    const original = model([{ content: request }, { content: '\n' + receipt }]);
+test('tool-card menu appends delete-card after 删除消息 in full action menu and rejects old history before writing', async t => {
+    const original = model([{ content: `intro\n\n${request}` }, { tool_calls: [call('fc-1', 'Lookup')] }, { content: '\n' + receipt }]);
     const { document, chat, item, root, hash } = fixture(t, original);
     let history = [original];
     let refreshed = 0;
     const messages = [];
     const menu = createMessageContextMenu();
+    document.defaultView.VCPContributions = {
+        commands: {
+            list: pattern => [
+                { id: 'message-menu.copy-image', label: '复制为图片', icon: 'fas fa-image', handler: () => {} },
+                { id: 'message-menu.pick', label: '多选', icon: 'fas fa-check-double', handler: () => {} },
+            ].filter(pattern),
+            get: id => id === 'sidepane.open-trajectory',
+            execute: () => {},
+        },
+    };
+    document.defaultView.openSideChatWithSelection = async () => {};
     menu.initializeContextMenu({
         chatMessagesDiv: chat,
         currentSelectedItemRef: { get: () => ({ id: 'agent', type: 'agent' }) },
         currentTopicIdRef: { get: () => 'topic' },
         currentChatHistoryRef: { get: () => history, set: next => { history = next; } },
         historyMutationAuthority: { mutate: async (_scope, update) => ({ history: update(history) }) },
+        handleCreateBranch: () => {},
         uiHelper: { showToastNotification: (text, type) => messages.push({ text, type }) },
-    }, { hashToolCard: hash, updateMessageContent: () => refreshed++ });
-    const target = root.querySelector('.vcp-tool-result-name');
-    const openTargetMenu = () => menu.showContextMenu({ target, clientX: 0, clientY: 0 }, item, original);
+    }, { hashToolCard: hash, compactContext: async () => {}, updateMessageContent: () => refreshed++ });
+
+    const menuLabels = () => [...document.querySelectorAll('#chatContextMenu .context-menu-item')].map(el => el.textContent.trim());
+    const findMenuItem = label => [...document.querySelectorAll('#chatContextMenu .context-menu-item')].find(el => el.textContent.trim() === label);
+    const openMenuAt = target => menu.showContextMenu({ target, clientX: 0, clientY: 0 }, item, original);
     const flush = () => new Promise(resolve => setImmediate(resolve));
-    openTargetMenu();
-    assert.equal(document.querySelector('#chatContextMenu').textContent, '仅删除此工具结果');
+
+    // 1. 普通正文上右键：保留常规操作栏，不显示“仅删工具/仅删结果”
+    openMenuAt(root.querySelector('p'));
+    const plainLabels = menuLabels();
+    assert.ok(plainLabels.includes('编辑消息'));
+    assert.equal(plainLabels.at(-1), '删除消息');
+    assert.equal(findMenuItem('仅删工具'), undefined);
+    assert.equal(findMenuItem('仅删结果'), undefined);
+
+    // 2. 工具结果卡上右键：保留常规操作栏、触发双列布局，且“仅删结果”紧跟在“删除消息”下一项
+    const resultTarget = root.querySelector('.vcp-tool-result-name');
+    openMenuAt(resultTarget);
+    const resultLabels = menuLabels();
+    const deleteIdx = resultLabels.indexOf('删除消息');
+    assert.ok(deleteIdx >= 0);
+    assert.equal(resultLabels[deleteIdx + 1], '仅删结果');
+    assert.equal(resultLabels.length > 8, true);
+    assert.equal(document.querySelector('#chatContextMenu').classList.contains('context-menu--two-columns'), true);
+    const deleteResultOption = findMenuItem('仅删结果');
+    assert.ok(deleteResultOption.querySelector('i.fas.fa-eraser'));
+    assert.ok(deleteResultOption.classList.contains('danger-item'));
+    assert.match(deleteResultOption.title, /仅删除此工具结果/);
+
     history = [{ ...original, updatedAt: 2 }];
-    document.querySelector('#chatContextMenu .context-menu-item').click();
+    deleteResultOption.click();
     await flush();
     assert.equal(messages.at(-1).type, 'warning');
     assert.equal(refreshed, 0);
+
     history = [original];
-    openTargetMenu();
-    document.querySelector('#chatContextMenu .context-menu-item').click();
+    openMenuAt(resultTarget);
+    findMenuItem('仅删结果').click();
     await flush();
     assert.equal(messages.at(-1).type, 'success');
     assert.equal(refreshed, 1);
     assert.equal(history[0].content, original.content.replace(result('first'), ''));
+
+    // 3. 结构化工具调用（fc）上右键：同样并入双列操作栏并支持单删
+    const currentModel = history[0];
+    item._vcpMessageModel = currentModel;
+    menu.showContextMenu({ target: root.querySelector('[data-vcp-tool-call-id="fc-1"] .vcp-tool-summary'), clientX: 0, clientY: 0 }, item, currentModel);
+    const fcLabels = menuLabels();
+    assert.equal(fcLabels[fcLabels.indexOf('删除消息') + 1], '仅删工具');
+    const deleteCallOption = findMenuItem('仅删工具');
+    assert.ok(deleteCallOption.querySelector('i.fas.fa-eraser'));
+    assert.match(deleteCallOption.title, /仅删除此工具调用/);
+    deleteCallOption.click();
+    await flush();
+    assert.equal(messages.at(-1).type, 'success');
+    assert.equal(refreshed, 2);
+    assert.equal(history[0].assistantSegments.some(s => Array.isArray(s.tool_calls)), false);
 });
