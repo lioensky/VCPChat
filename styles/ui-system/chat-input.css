@@ -183,6 +183,69 @@
         stroke: none;
     }
 
+    html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button).queue-send-mode {
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--vcp-ui-accent) 26%, transparent);
+        animation: vcp-queue-send-pulse 2.4s ease-in-out infinite;
+    }
+
+    @keyframes vcp-queue-send-pulse {
+        0%, 100% {
+            box-shadow: 0 0 0 2px color-mix(in srgb, var(--vcp-ui-accent) 18%, transparent);
+        }
+        50% {
+            box-shadow: 0 0 0 4px color-mix(in srgb, var(--vcp-ui-accent) 36%, transparent);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button).queue-send-mode {
+            animation: none;
+        }
+    }
+
+    html .vcp-ui-scope .chat-input-actions #interruptStreamingBtn {
+        width: var(--vcp-ui-control-sm);
+        height: var(--vcp-ui-control-sm);
+        margin: 0;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        border: 1px solid color-mix(in srgb, var(--vcp-ui-danger) 28%, transparent);
+        border-radius: 8px;
+        color: var(--vcp-ui-danger);
+        background: color-mix(in srgb, var(--vcp-ui-danger) 8%, transparent);
+        cursor: pointer;
+        transition: color var(--vcp-ui-transition-fast), background var(--vcp-ui-transition-fast), border-color var(--vcp-ui-transition-fast);
+    }
+
+    html .vcp-ui-scope .chat-input-actions .vcp-model-select[hidden] ~ #interruptStreamingBtn:not([hidden]) {
+        margin-left: auto;
+    }
+
+    html .vcp-ui-scope .chat-input-actions #interruptStreamingBtn[hidden] {
+        display: none;
+    }
+
+    html .vcp-ui-scope .chat-input-actions #interruptStreamingBtn:hover:not(:disabled) {
+        color: var(--vcp-ui-on-accent);
+        background: var(--vcp-ui-danger);
+        border-color: var(--vcp-ui-danger);
+    }
+
+    html .vcp-ui-scope .chat-input-actions #interruptStreamingBtn:focus-visible {
+        outline: 2px solid var(--vcp-ui-focus-ring);
+        outline-offset: 2px;
+    }
+
+    html .vcp-ui-scope .chat-input-actions #interruptStreamingBtn svg.chat-stop-glyph {
+        width: 14px;
+        height: 14px;
+        fill: currentColor;
+        stroke: none;
+    }
+
     html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):disabled, html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button):disabled, html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button):disabled, html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button):disabled {
         border-color: transparent;
         color: var(--vcp-ui-text-disabled);

@@ -3228,3 +3228,20 @@ body[data-vcp-theme="light"] .vcp-flowlock-bubble.state-prompt .vcp-flowlock-ico
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+
+.vcp-stream-awaiting-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 2px 2px;
+    font-size: 0.85em;
+    color: var(--secondary-text, var(--vcp-ui-text-2, #8b949e));
+    opacity: 0.9;
+    user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vcp-stream-awaiting-indicator .thinking-indicator-dots {
+        animation: none;
+    }
+}

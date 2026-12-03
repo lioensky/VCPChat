@@ -1,8 +1,10 @@
 const INTERRUPT_BUTTON_HTML = '<svg class="chat-stop-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor"></rect></svg>';
+const QUEUE_SEND_BUTTON_HTML = '<svg class="chat-queue-send-glyph" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19V5"></path><path d="m4 10 5-5 5 5"></path><path d="M16 14h5"></path><path d="M16 18h5"></path></svg>';
 
 /** Owns main-chat send/interrupt policy and its button projection. */
 export function createMainChatSendOwner({
     button,
+    interruptButton = null,
     messagesRoot,
     historyRef,
     selectedItemRef,
@@ -80,27 +82,51 @@ export function createMainChatSendOwner({
         if (compacting) {
             button.disabled = false;
             button.classList.toggle('interrupt-mode', true);
+            button.classList.toggle('queue-send-mode', false);
             button.dataset.mode = 'compacting';
+            button.dataset.queueSend = 'false';
             button.setAttribute('aria-busy', 'true');
             button.setAttribute('aria-label', '中止上下文压缩');
             button.title = '上下文压缩中，点击中止压缩';
             button.innerHTML = '<span class="vcp-compaction-spinner" aria-hidden="true"></span>';
+            if (interruptButton) {
+                interruptButton.hidden = true;
+                interruptButton.disabled = true;
+            }
             return true;
         }
         if (button.dataset.mode === 'compacting') button.disabled = false;
         const active = getInterruptibleMessage(projection);
         const activeQueue = active ? null : getActiveGroupQueueScope();
-        const mode = (active || activeQueue) && !hasDraft() ? 'interrupt' : 'send';
+        const hasActiveRun = Boolean(active || activeQueue);
+        const draftPresent = Boolean(hasDraft());
+        const mode = hasActiveRun && !draftPresent ? 'interrupt' : 'send';
+        const queueSend = mode === 'send' && hasActiveRun && draftPresent;
         button.dataset.mode = mode;
+        button.dataset.queueSend = String(queueSend);
         button.classList.toggle('interrupt-mode', mode === 'interrupt');
+        button.classList.toggle('queue-send-mode', queueSend);
         // The send control is the main-chat composer status surface. Keep its
         // busy state synchronized with the same interruptible-stream decision
         // used for the command projection so assistive technology observes
         // the operation without relying on CSS classes or button labels.
         button.setAttribute('aria-busy', String(mode === 'interrupt'));
-        button.innerHTML = mode === 'interrupt' ? INTERRUPT_BUTTON_HTML : defaultButtonHtml;
-        button.title = mode === 'interrupt' ? '中止回复' : '发送消息/右键回复设置';
-        button.setAttribute('aria-label', mode === 'interrupt' ? '中止回复' : '发送消息');
+        button.innerHTML = mode === 'interrupt'
+            ? INTERRUPT_BUTTON_HTML
+            : (queueSend ? QUEUE_SEND_BUTTON_HTML : defaultButtonHtml);
+        button.title = mode === 'interrupt'
+            ? '中止回复'
+            : (queueSend ? '回复进行中，点击加入发送队列（右键回复设置）' : '发送消息/右键回复设置');
+        button.setAttribute('aria-label', mode === 'interrupt'
+            ? '中止回复'
+            : (queueSend ? '回复进行中，加入发送队列' : '发送消息'));
+        if (interruptButton) {
+            interruptButton.hidden = !queueSend;
+            interruptButton.disabled = !queueSend;
+            const stopLabel = activeQueue && !active ? '停止后续群聊队列' : '中止当前回复';
+            interruptButton.title = `${stopLabel}（保留草稿）`;
+            interruptButton.setAttribute('aria-label', stopLabel);
+        }
         return true;
     };
 
@@ -199,6 +225,10 @@ export function createMainChatSendOwner({
             if (disposed) return;
             disposed = true;
             composerCard?.classList.remove('has-streaming-reply');
+            if (interruptButton) {
+                interruptButton.hidden = true;
+                interruptButton.disabled = true;
+            }
         },
     });
 }

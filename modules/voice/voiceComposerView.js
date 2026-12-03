@@ -118,7 +118,8 @@ html .vcp-ui-scope .chat-input-actions #mainVoiceInputBtn ~ :is(#sendMessageBtn,
 html .vcp-ui-scope .chat-input-actions #mainVoiceInputBtn + :is(#sendMessageBtn, .chat-send-button),
 .chat-input-actions:has(#mainVoiceInputBtn) :is(#sendMessageBtn, .chat-send-button),
 .chat-input-actions #mainVoiceInputBtn ~ :is(#sendMessageBtn, .chat-send-button),
-.chat-input-actions #mainVoiceInputBtn + :is(#sendMessageBtn, .chat-send-button) {
+.chat-input-actions #mainVoiceInputBtn + :is(#sendMessageBtn, .chat-send-button),
+.chat-input-actions #interruptStreamingBtn:not([hidden]) ~ #mainVoiceInputBtn {
     margin-left: 0 !important;
 }
 /* Let the action-row gap space the mic and wand, without the legacy

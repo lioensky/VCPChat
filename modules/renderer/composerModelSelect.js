@@ -51,7 +51,8 @@
         trigger.append(labelEl, chevron);
         wrap.appendChild(trigger);
 
-        const anchor = document.getElementById('mainVoiceInputBtn')
+        const anchor = document.getElementById('interruptStreamingBtn')
+            || document.getElementById('mainVoiceInputBtn')
             || actions.querySelector(':scope > #optimizeInputBtn')
             || sendMessageBtn
             || document.getElementById('sendMessageBtn');

@@ -195,6 +195,36 @@ test('an atomic hosted call leaves subsequent prose on the ordinary smooth frame
         for (let ts = 1200; ts <= 20000; ts += 100) clock.flushFrames(ts);
         assert.equal(item.querySelector('.vcp-stream-tail-root').textContent, prose);
         assert.equal(item.querySelector('[data-vcp-tool-call-id="lookup"]'), card);
+        assert.equal(item.querySelector('.vcp-stream-awaiting-indicator'), null);
+    } finally {
+        await projection.dispose();
+        dom.window.close();
+    }
+});
+
+test('hosted tool call gap renders awaiting indicator until next-round prose arrives', async () => {
+    const { createStreamProjection, createStreamTransientHistory } = await loadFactory();
+    const dom = new JSDOM('<div id="chat"><article class="message-item" data-message-id="gap"><div class="md-content"></div></article></div>', { pretendToBeVisual: true });
+    const clock = installVisibilityControl(dom);
+    clock.set('visible');
+    const projection = createStreamProjection();
+    projection.attachStreamProjection(createHarness(dom, createStreamTransientHistory));
+    try {
+        const item = dom.window.document.querySelector('article');
+        const context = { agentId: 'visible-agent', topicId: 'visible-topic' };
+        await projection.startStreamingMessage({ id: 'gap', content: '', ...context }, item);
+        projection.appendStreamChunk('gap', {
+            vcpHostedToolCalls: [{ id: 'tool-1', type: 'function', function: { name: 'FileOperator', arguments: '{}' } }],
+        }, context);
+        clock.flushFrames(1000);
+        const awaiting = item.querySelector('.vcp-stream-awaiting-indicator');
+        assert.ok(awaiting, 'awaiting indicator must appear between hosted tool rounds before prose resumes');
+        assert.match(awaiting.textContent, /正在等待下一轮响应/);
+
+        projection.appendStreamChunk('gap', { content: '继续审查结论' }, context);
+        for (let ts = 1100; ts <= 2000; ts += 100) clock.flushFrames(ts);
+        assert.equal(item.querySelector('.vcp-stream-awaiting-indicator'), null, 'awaiting indicator must disappear once prose renders');
+        assert.match(item.querySelector('.vcp-stream-tail-root').textContent, /继续审查结论/);
     } finally {
         await projection.dispose();
         dom.window.close();

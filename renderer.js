@@ -126,7 +126,7 @@ const getGlobalSettings = () => mainChatSettingsOwner.get();
 // --- Main-window composition bindings ---
 const {
     itemListUl, currentChatNameH3, chatMessagesDiv, messageInput, sendMessageBtn,
-    attachFileBtn, emoticonTriggerBtn, quickNewTopicBtn, attachmentPreviewArea,
+    interruptStreamingBtn, attachFileBtn, emoticonTriggerBtn, quickNewTopicBtn, attachmentPreviewArea,
     chatInputCard, globalSettingsBtn, itemSettingsContainerTitle,
     selectedItemNameForSettingsSpan, agentSettingsContainer, agentSettingsForm,
     editingAgentIdInput, agentNameInput, agentAvatarInput, agentAvatarPreview,
@@ -222,12 +222,14 @@ const topicListDomListenerOwner = createDomListenerOwner();
 const mainChatAttachmentOwner = createMainChatAttachmentOwner({
     renderPreview: (files, removeAttachmentAt) => {
         uiHelperFunctions.updateAttachmentPreview(files, attachmentPreviewArea, removeAttachmentAt);
+        mainChatSendOwner?.update?.();
     },
 });
 const mainChatSendOwner = createMainChatSendOwner({
     hasDraft: () => ['agent', 'group'].includes(currentSelectedItemRef.get()?.type)
         && Boolean(messageInput.value.trim() || mainChatAttachmentOwner.ref.get().length),
     button: sendMessageBtn,
+    interruptButton: interruptStreamingBtn,
     messagesRoot: chatMessagesDiv,
     historyRef: mainHistoryRef,
     selectedItemRef: currentSelectedItemRef,
@@ -1162,6 +1164,8 @@ mainChatSettingsPresentationOwner.configureStartup({
             filterAgentList: uiHelperFunctions.filterAgentList,
             addNetworkPathInput: uiHelperFunctions.addNetworkPathInput,
             sendButtonAction: mainChatSendOwner.handleAction,
+            interruptStreamingBtn,
+            interruptButtonAction: mainChatSendOwner.interrupt,
             notifySendStateChanged: mainChatSendOwner.update,
             normalizeChatPresentationMode,
             applyChatPresentationMode,

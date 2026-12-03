@@ -47,13 +47,13 @@
   content: "";
   position: absolute;
   inset-block-start: 0;
-  inset-inline: 7%;
+  inset-inline: 5%;
   height: 2px;
   border-radius: 999px;
-  background: linear-gradient(90deg, transparent, var(--highlight-text) 45%, var(--highlight-text) 55%, transparent);
+  background: linear-gradient(90deg, transparent, var(--vcp-ui-accent, var(--highlight-text)) 35%, var(--vcp-ui-accent, var(--highlight-text)) 65%, transparent);
   pointer-events: none;
-  opacity: .8;
-  animation: vcp-composer-breathe 2.8s ease-in-out infinite;
+  opacity: .85;
+  animation: vcp-composer-breathe 2.4s ease-in-out infinite;
 }
 
 @keyframes vcp-composer-breathe {

@@ -1037,6 +1037,31 @@ function publishStreamScopedCss(segmentState, scopeId, messageItem) {
     segmentState.scopedCssDirty = false;
 }
 
+function syncHostedAwaitingIndicator(messageRoot, awaiting) {
+    if (!messageRoot) return;
+    const existing = messageRoot.querySelector?.('.vcp-stream-awaiting-indicator');
+    if (!awaiting) {
+        existing?.remove?.();
+        return;
+    }
+    const doc = messageRoot.ownerDocument || ownerDocument();
+    if (!doc) return;
+    let indicator = existing;
+    if (!indicator) {
+        indicator = doc.createElement('div');
+        indicator.className = 'vcp-stream-awaiting-indicator';
+        indicator.setAttribute('aria-live', 'polite');
+        indicator.append('正在等待下一轮响应');
+        const dots = doc.createElement('span');
+        dots.className = 'thinking-indicator-dots';
+        dots.textContent = '...';
+        indicator.appendChild(dots);
+    }
+    if (indicator.parentNode !== messageRoot || indicator.nextElementSibling) {
+        messageRoot.appendChild(indicator);
+    }
+}
+
 /**
  * Renders a single frame of the streaming message using morphdom for efficient DOM updates.
  * This version performs minimal processing to keep it fast and avoid destroying JS state.
@@ -1146,7 +1171,10 @@ function renderStreamFrame(messageId) {
         messageItem.classList.add('streaming');
         messageItem.classList.remove('thinking');
         if (toolsChanged) refs.presentStreamTools?.(messageRoot);
-        if (!activeTail) return true;
+        if (!activeTail) {
+            syncHostedAwaitingIndicator(messageRoot, true);
+            return true;
+        }
         contentDiv = activeTail;
         if (segmentState.activeHostedTail !== activeTail) {
             segmentState.activeHostedTail = activeTail;
@@ -1167,7 +1195,10 @@ function renderStreamFrame(messageId) {
         ? Math.max(0, segmentState.visibleTextLength - frameOffset)
         : frameText.length;
     let textForRendering = frameText.slice(0, visibleTextLength);
-    if (segmentState.hostedSegments && !textForRendering.trim()) return true;
+    if (segmentState.hostedSegments && !textForRendering.trim()) {
+        syncHostedAwaitingIndicator(segmentState.hostedRoot, true);
+        return true;
+    }
     const gate = segmentState.islandGate.update(textForRendering, {
         epoch: segmentState.sourceEpoch,
         owner: contentDiv,
@@ -1187,6 +1218,7 @@ function renderStreamFrame(messageId) {
         }, gate.delay);
     }
     if (!gate.commit) return false;
+    if (segmentState.hostedSegments) syncHostedAwaitingIndicator(segmentState.hostedRoot, false);
     textForRendering = textForRendering.slice(0, gate.length);
 
     const boundary = segmentState.boundaryScanner.update(textForRendering, {
@@ -2277,6 +2309,7 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
             messageItem.classList.remove('streaming', 'thinking');
 
             const contentDiv = messageItem.querySelector('.md-content');
+            syncHostedAwaitingIndicator(contentDiv, false);
             if (contentDiv) {
                 // Replacement owns cleanup, including island-instance preservation.
 

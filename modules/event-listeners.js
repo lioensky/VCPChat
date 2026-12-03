@@ -21,7 +21,7 @@ export function setupEventListeners(deps) {
     const chatAPI = window.chatAPI || window.electronAPI;
     const {
         // DOM Elements from a future dom-elements.js or passed directly
-        chatMessagesDiv, sendMessageBtn, messageInput, attachFileBtn, globalSettingsBtn,
+        chatMessagesDiv, sendMessageBtn, interruptStreamingBtn, messageInput, attachFileBtn, globalSettingsBtn,
         globalSettingsForm, userAvatarInput,
         currentItemActionBtn, toggleNotificationsBtn,
         notificationsSidebar, agentSearchInput, addNetworkPathBtn,
@@ -34,7 +34,7 @@ export function setupEventListeners(deps) {
         // Modules and helper functions
         uiHelperFunctions, chatManager, messageRenderer, historyMutationAuthority, itemListManager, settingsManager, uiManager, topicListManager,
         getCroppedFile, setCroppedFile, updateAttachmentPreview, filterAgentList,
-        addNetworkPathInput, sendButtonAction, notifySendStateChanged, listenerOwner, syncSettingsToUI
+        addNetworkPathInput, sendButtonAction, interruptButtonAction, notifySendStateChanged, listenerOwner, syncSettingsToUI
     } = deps;
     const addListener = (target, type, handler, options) => listenerOwner?.add(target, type, handler, options) || target?.addEventListener?.(type, handler, options);
     const setOwnedTimeout = (callback, delay) => listenerOwner?.timeout?.(callback, delay) ?? setTimeout(callback, delay);
@@ -422,6 +422,12 @@ export function setupEventListeners(deps) {
         }
         chatManager.handleSendMessage();
     });
+
+    if (interruptStreamingBtn && typeof interruptButtonAction === 'function') {
+        addListener(interruptStreamingBtn, 'click', async () => {
+            await interruptButtonAction();
+        });
+    }
 
     // 高级回复主入口在输入框左侧加号；发送按钮右键保留为快捷入口。
     addListener(sendMessageBtn, 'contextmenu', (e) => {

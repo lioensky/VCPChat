@@ -289,3 +289,70 @@ test('composer rail follows the visible stream, not drafts, stale bubbles or bac
     owner.dispose();
     assert.equal(classes.size, 0);
 });
+
+test('active reply with a draft projects queue-send mode and reveals secondary stop button without dropping draft control', async () => {
+    let draft = true;
+    let compacting = false;
+    const calls = [];
+    const sendButton = button();
+    const secondaryStop = { ...button(), hidden: true, disabled: true };
+    const message = { id: 'active-msg', role: 'assistant', isThinking: true };
+    const element = { isConnected: true, classList: { contains: () => true } };
+    const owner = createMainChatSendOwner({
+        button: sendButton,
+        interruptButton: secondaryStop,
+        messagesRoot: { querySelector: () => element },
+        historyRef: ref([message]),
+        selectedItemRef: ref({ id: 'agent-a', type: 'agent' }),
+        topicIdRef: ref('topic-a'),
+        streamProjection: {},
+        chatAPI: {},
+        hasDraft: () => draft,
+        getChatManager: () => ({
+            isContextCompacting: () => compacting,
+            handleSendMessage: async () => calls.push('send'),
+        }),
+        interruptHandler: { interrupt: async id => (calls.push(['interrupt', id]), { success: true }) },
+        notify: () => {},
+    });
+
+    owner.update();
+    assert.equal(sendButton.dataset.mode, 'send');
+    assert.equal(sendButton.dataset.queueSend, 'true');
+    assert.equal(sendButton.classList.contains('queue-send-mode'), true);
+    assert.match(sendButton.innerHTML, /chat-queue-send-glyph/);
+    assert.match(sendButton.title, /加入发送队列/);
+    assert.equal(secondaryStop.hidden, false);
+    assert.equal(secondaryStop.disabled, false);
+    assert.match(secondaryStop.title, /保留草稿/);
+
+    // Secondary stop button can abort active reply directly while draft remains.
+    await owner.interrupt();
+    assert.deepEqual(calls, [['interrupt', 'active-msg']]);
+
+    // Compaction hides secondary stop and clears queue-send mode.
+    compacting = true;
+    owner.update();
+    assert.equal(sendButton.dataset.mode, 'compacting');
+    assert.equal(sendButton.classList.contains('queue-send-mode'), false);
+    assert.equal(secondaryStop.hidden, true);
+    assert.equal(secondaryStop.disabled, true);
+    compacting = false;
+
+    // Clearing draft restores primary stop button and hides secondary stop.
+    draft = false;
+    owner.update();
+    assert.equal(sendButton.dataset.mode, 'interrupt');
+    assert.equal(sendButton.dataset.queueSend, 'false');
+    assert.equal(sendButton.classList.contains('queue-send-mode'), false);
+    assert.equal(secondaryStop.hidden, true);
+    assert.equal(secondaryStop.disabled, true);
+
+    // Dispose resets secondary stop visibility.
+    draft = true;
+    owner.update();
+    assert.equal(secondaryStop.hidden, false);
+    owner.dispose();
+    assert.equal(secondaryStop.hidden, true);
+    assert.equal(secondaryStop.disabled, true);
+});

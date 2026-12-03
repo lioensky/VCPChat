@@ -16,6 +16,7 @@ export function createMainChatDomBindings(document) {
         chatMessagesDiv: byId(document, 'chatMessages'),
         messageInput: byId(document, 'messageInput'),
         sendMessageBtn: byId(document, 'sendMessageBtn'),
+        interruptStreamingBtn: byId(document, 'interruptStreamingBtn'),
         attachFileBtn: byId(document, 'attachFileBtn'),
         emoticonTriggerBtn: byId(document, 'emoticonTriggerBtn'),
         quickNewTopicBtn: byId(document, 'quickNewTopicBtn'),
