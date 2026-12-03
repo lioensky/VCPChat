@@ -3140,6 +3140,43 @@ function getAttachmentFileVisualDescriptor(name = '', type = '') {
     };
 }
 
+const ATTACHMENT_HOLD_VISUAL_DELAY_MS = 180;
+const ATTACHMENT_HOLD_DELETE_MS = 2000;
+const ATTACHMENT_HOLD_RING_SVG = `<svg class="message-attachment-hold-ring" viewBox="0 0 28 28" aria-hidden="true"><circle class="hold-ring-track" cx="14" cy="14" r="12" /><circle class="hold-ring-progress" cx="14" cy="14" r="12" /></svg>`;
+
+function syncAttachmentVisibilityDom(wrapper, eyeBtn, targetHidden) {
+    if (!wrapper) return;
+    const hidden = targetHidden === true;
+    wrapper.classList.toggle('is-hidden', hidden);
+    wrapper.dataset.vcpAttachmentHidden = hidden ? 'true' : 'false';
+
+    if (eyeBtn) {
+        const title = hidden
+            ? '当前已从上下文隐藏（左键恢复注入 · 右键或长按2秒移除）'
+            : '当前已注入上下文（左键隐藏 · 右键或长按2秒移除）';
+        eyeBtn.classList.toggle('is-hidden', hidden);
+        eyeBtn.dataset.vcpHidden = hidden ? 'true' : 'false';
+        eyeBtn.title = title;
+        eyeBtn.setAttribute('aria-label', title);
+        eyeBtn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+        const iconSlot = eyeBtn.querySelector('.message-attachment-eye-icon');
+        if (iconSlot) {
+            iconSlot.innerHTML = hidden ? TOOL_RESULT_HIDE_ICON : TOOL_RESULT_SHOW_ICON;
+        }
+    }
+
+    let badge = wrapper.querySelector(':scope > .message-attachment-hidden-badge');
+    if (hidden && !badge) {
+        badge = wrapper.ownerDocument.createElement('span');
+        badge.className = 'message-attachment-hidden-badge';
+        badge.textContent = '已隐藏';
+        badge.title = '此附件已从上下文隐藏，不会发送给AI（点击小眼睛可随时恢复）';
+        wrapper.appendChild(badge);
+    } else if (!hidden && badge) {
+        badge.remove();
+    }
+}
+
 async function renderAttachments(message, contentDiv) {
     const { electronAPI } = mainRendererReferences;
     if (message.attachments && message.attachments.length > 0) {
@@ -3150,17 +3187,50 @@ async function renderAttachments(message, contentDiv) {
         message.attachments.forEach((att, index) => {
             const wrapper = ownerDocument.createElement('div');
             wrapper.classList.add('message-attachment-wrapper');
+            wrapper.dataset.attachmentIndex = String(index);
+            if (att._clientEditUid) wrapper.dataset.clientEditUid = String(att._clientEditUid);
+
+            const isLiveRef = att.isLiveReference === true || att._fileManagerData?.isLiveReference === true;
+            const liveSourcePath = att.sourcePath || att._fileManagerData?.sourcePath || '';
+            const getCurrentScope = () => ({
+                itemType: mainRendererReferences.currentSelectedItemRef?.get?.()?.type || 'agent',
+                itemId: mainRendererReferences.currentSelectedItemRef?.get?.()?.id || null,
+                topicId: mainRendererReferences.currentTopicIdRef?.get?.() || null,
+            });
+            const isMessageMutatingLocked = () => {
+                const msgEl = wrapper.closest?.('.message-item');
+                return Boolean(
+                    msgEl?.classList?.contains('streaming')
+                    || msgEl?.classList?.contains('thinking')
+                    || streamManager?.isMessageActive?.(message.id)
+                );
+            };
 
             let attachmentElement;
             if (att.type.startsWith('image/')) {
                 attachmentElement = ownerDocument.createElement('img');
                 attachmentElement.src = att.src;
                 attachmentElement.alt = `附件图片: ${att.name}`;
-                attachmentElement.title = `点击在新窗口预览: ${att.name}`;
+                attachmentElement.title = `点击预览或标注编辑: ${att.name}`;
                 attachmentElement.classList.add('message-attachment-image-thumbnail');
                 const onImageClick = (e) => {
                     e.stopPropagation();
                     const currentTheme = ownerDocument.body?.classList.contains('light-theme') ? 'light' : 'dark';
+                    const editHelper = globalThis.VCPAttachmentEditHelper;
+                    if (editHelper?.openImageAttachment) {
+                        editHelper.openImageAttachment({
+                            attachment: att,
+                            targetKind: 'message',
+                            messageId: message.id,
+                            attachmentIndex: index,
+                            scope: getCurrentScope(),
+                            theme: currentTheme,
+                            electronAPI,
+                            uiHelper: mainRendererReferences.uiHelper,
+                            doc: ownerDocument,
+                        });
+                        return;
+                    }
                     electronAPI.openImageViewer({ src: att.src, title: att.name, theme: currentTheme });
                 };
                 const onImageContextMenu = (e) => {
@@ -3196,14 +3266,43 @@ async function renderAttachments(message, contentDiv) {
                         }
                     })();
                 attachmentElement.classList.add('message-attachment-file', `message-attachment-file--${fileVisual.kind}`);
-                attachmentElement.title = isPythonAttachment
-                    ? `使用记事本打开（不会执行）: ${att.name}`
-                    : `点击打开文件: ${att.name}`;
+                attachmentElement.title = isLiveRef
+                    ? `点击编辑实时源文件: ${liveSourcePath || att.name}`
+                    : (isPythonAttachment
+                        ? `安全文本编辑器打开（不会执行）: ${att.name}`
+                        : `点击打开或编辑附件: ${att.name}`);
                 const onFileClick = async (e) => {
                     e.preventDefault();
                     // 阻止聊天区的全局链接委托再次按系统文件关联打开同一个附件。
-                    // 对 .py 而言，二次打开可能直接触发 Python 解释器执行。
+                    // 对 .py/.bat/.ps1/.js 等可执行脚本而言，二次打开可能触发脚本执行。
                     e.stopPropagation();
+
+                    const editHelper = globalThis.VCPAttachmentEditHelper;
+                    if (editHelper?.openFileAttachment) {
+                        await editHelper.openFileAttachment({
+                            attachment: att,
+                            targetKind: 'message',
+                            messageId: message.id,
+                            attachmentIndex: index,
+                            scope: getCurrentScope(),
+                            electronAPI,
+                            uiHelper: mainRendererReferences.uiHelper,
+                            doc: ownerDocument,
+                            onReplaceAttachment: async (updatedFileData) => {
+                                await mainRendererReferences.messageCommands.replaceAttachmentInMessage?.(
+                                    message.id,
+                                    {
+                                        clientEditUid: att._clientEditUid || att._fileManagerData?._clientEditUid,
+                                        attachmentId: att.id || att._fileManagerData?.id,
+                                        src: att.src,
+                                        attachmentIndex: index,
+                                    },
+                                    updatedFileData
+                                );
+                            },
+                        });
+                        return;
+                    }
 
                     if (!att.src.startsWith('file://')) {
                         console.warn("Cannot open local file attachment", att.src);
@@ -3220,7 +3319,7 @@ async function renderAttachments(message, contentDiv) {
                             }
                         } catch (error) {
                             console.error('[MessageRenderer] Failed to open Python attachment safely:', error);
-                                mainRendererReferences.uiHelper?.showToastNotification?.(`无法用记事本打开 Python 附件: ${error.message}`, 'error');
+                            mainRendererReferences.uiHelper?.showToastNotification?.(`无法用记事本打开 Python 附件: ${error.message}`, 'error');
                         }
                     } else if (electronAPI.sendOpenExternalLink) {
                         electronAPI.sendOpenExternalLink(att.src);
@@ -3243,7 +3342,7 @@ async function renderAttachments(message, contentDiv) {
                 if (isScannedPdf) {
                     const pages = pdfMeta?.totalPages || att.imageFrames?.length || att._fileManagerData?.imageFrames?.length;
                     displayName += pages ? ` [扫描件·${pages}页]` : ` [扫描件]`;
-                    attachmentElement.title = `点击打开文件: ${att.name} (扫描版·已提供多模态图像)`;
+                    attachmentElement.title = `点击打开或编辑文件: ${att.name} (扫描版·已提供多模态图像)`;
                 } else if (isPdf && pdfMeta?.totalPages) {
                     displayName += ` [${pdfMeta.totalPages}页]`;
                 }
@@ -3253,20 +3352,130 @@ async function renderAttachments(message, contentDiv) {
             }
             if (attachmentElement) {
                 wrapper.appendChild(attachmentElement);
-                // 添加删除按钮
-                const removeBtn = ownerDocument.createElement('div');
-                removeBtn.className = 'message-attachment-remove-btn';
-                removeBtn.innerHTML = '&times;';
-                removeBtn.title = '移除此附件';
-                const onRemoveClick = (e) => {
-                    e.preventDefault(); e.stopPropagation();
-                    if (mainRendererReferences.messageCommands.removeAttachmentFromMessage) {
-                        mainRendererReferences.messageCommands.removeAttachmentFromMessage(message.id, index);
+                // 添加小眼睛显隐按钮（左键切换上下文显隐，右键直删，左键长按 2 秒蓄力删除）
+                const eyeBtn = ownerDocument.createElement('button');
+                eyeBtn.type = 'button';
+                eyeBtn.className = 'message-attachment-eye-btn';
+                const eyeIconSpan = ownerDocument.createElement('span');
+                eyeIconSpan.className = 'message-attachment-eye-icon';
+                eyeBtn.appendChild(eyeIconSpan);
+                eyeBtn.insertAdjacentHTML('beforeend', ATTACHMENT_HOLD_RING_SVG);
+
+                let isHidden = att.hiddenInContext === true;
+                syncAttachmentVisibilityDom(wrapper, eyeBtn, isHidden);
+
+                let visualTimer = null;
+                let deleteTimer = null;
+                let holdEngaged = false;
+                let suppressNextClick = false;
+                let toggleBusy = false;
+
+                const clearHoldTimers = () => {
+                    if (visualTimer !== null) {
+                        clearTimeout(visualTimer);
+                        visualTimer = null;
+                    }
+                    if (deleteTimer !== null) {
+                        clearTimeout(deleteTimer);
+                        deleteTimer = null;
+                    }
+                    eyeBtn.classList.remove('is-charging');
+                };
+
+                const triggerDelete = () => {
+                    if (isMessageMutatingLocked()) {
+                        mainRendererReferences.uiHelper?.showToastNotification?.('消息正在生成中，暂时无法移除附件', 'warning');
+                        return;
+                    }
+                    mainRendererReferences.messageCommands.removeAttachmentFromMessage?.(message.id, index);
+                };
+
+                const onPointerDown = (e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    clearHoldTimers();
+                    holdEngaged = false;
+                    suppressNextClick = false;
+
+                    visualTimer = setTimeout(() => {
+                        visualTimer = null;
+                        holdEngaged = true;
+                        eyeBtn.classList.add('is-charging');
+                    }, ATTACHMENT_HOLD_VISUAL_DELAY_MS);
+
+                    deleteTimer = setTimeout(() => {
+                        deleteTimer = null;
+                        suppressNextClick = true;
+                        holdEngaged = false;
+                        eyeBtn.classList.remove('is-charging');
+                        triggerDelete();
+                    }, ATTACHMENT_HOLD_DELETE_MS);
+                };
+
+                const onPointerCancelOrUp = (e) => {
+                    if (e?.type === 'pointerup' && e.button !== 0) return;
+                    if (holdEngaged) {
+                        suppressNextClick = true;
+                    }
+                    holdEngaged = false;
+                    clearHoldTimers();
+                };
+
+                const onEyeClick = async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (suppressNextClick) {
+                        suppressNextClick = false;
+                        return;
+                    }
+                    if (toggleBusy) return;
+                    if (isMessageMutatingLocked()) {
+                        mainRendererReferences.uiHelper?.showToastNotification?.('消息正在生成中，暂时无法修改附件显隐状态', 'warning');
+                        return;
+                    }
+                    const toggleCmd = mainRendererReferences.messageCommands.toggleAttachmentVisibilityInMessage;
+                    if (typeof toggleCmd !== 'function') {
+                        triggerDelete();
+                        return;
+                    }
+                    toggleBusy = true;
+                    const nextHidden = !isHidden;
+                    try {
+                        const result = await toggleCmd(message.id, index, nextHidden);
+                        if (result?.success) {
+                            isHidden = result.hiddenInContext === true;
+                            syncAttachmentVisibilityDom(wrapper, eyeBtn, isHidden);
+                        }
+                    } finally {
+                        toggleBusy = false;
                     }
                 };
-                removeBtn.addEventListener('click', onRemoveClick);
-                removeBtn._vcpAttachmentCleanup = () => removeBtn.removeEventListener('click', onRemoveClick);
-                wrapper.appendChild(removeBtn);
+
+                const onEyeContextMenu = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    clearHoldTimers();
+                    holdEngaged = false;
+                    suppressNextClick = false;
+                    triggerDelete();
+                };
+
+                eyeBtn.addEventListener('pointerdown', onPointerDown);
+                eyeBtn.addEventListener('pointerup', onPointerCancelOrUp);
+                eyeBtn.addEventListener('pointerleave', onPointerCancelOrUp);
+                eyeBtn.addEventListener('pointercancel', onPointerCancelOrUp);
+                eyeBtn.addEventListener('click', onEyeClick);
+                eyeBtn.addEventListener('contextmenu', onEyeContextMenu);
+                eyeBtn._vcpAttachmentCleanup = () => {
+                    clearHoldTimers();
+                    eyeBtn.removeEventListener('pointerdown', onPointerDown);
+                    eyeBtn.removeEventListener('pointerup', onPointerCancelOrUp);
+                    eyeBtn.removeEventListener('pointerleave', onPointerCancelOrUp);
+                    eyeBtn.removeEventListener('pointercancel', onPointerCancelOrUp);
+                    eyeBtn.removeEventListener('click', onEyeClick);
+                    eyeBtn.removeEventListener('contextmenu', onEyeContextMenu);
+                };
+                wrapper.appendChild(eyeBtn);
                 attachmentsContainer.appendChild(wrapper);
             }
         });

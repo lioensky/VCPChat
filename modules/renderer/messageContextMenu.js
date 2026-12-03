@@ -312,7 +312,7 @@ function showContextMenu(event, messageItem, message) {
                 const contentClone = contentDiv.cloneNode(true);
                 // 移除不应参与复制的渲染辅助节点，避免把附件删除按钮的 × 一起复制进去
                 contentClone.querySelectorAll(
-                    '.vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-tool-call-summary-bubble, .vcp-flowlock-bubble, .vcp-role-divider, .vcp-thought-chain-bubble, .message-attachments, .message-attachment-remove-btn, style, script'
+                    '.vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-tool-call-summary-bubble, .vcp-flowlock-bubble, .vcp-role-divider, .vcp-thought-chain-bubble, .message-attachments, .message-attachment-remove-btn, .message-attachment-eye-btn, .message-attachment-hidden-badge, style, script'
                 ).forEach(el => el.remove());
                 // 修复：清理多余的空行，确保最多只有一个空行
                 textToCopy = contentClone.innerText.replace(/\n{3,}/g, '\n\n').trim();
@@ -1249,6 +1249,7 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
             if (msg.attachments && msg.attachments.length > 0) {
                 let historicalAppendedText = "";
                 for (const att of msg.attachments) {
+                    if (att?.hiddenInContext === true) continue;
                     const fileManagerData = att._fileManagerData || {};
                     // 兼容两种附件结构：正常发送的附件数据位于 _fileManagerData，
                     // 后续添加到消息的附件数据则可能直接位于 att 顶层。
@@ -1334,8 +1335,9 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
 
 
             if (msg.attachments && msg.attachments.length > 0) {
+                const visibleAttachments = msg.attachments.filter(att => att?.hiddenInContext !== true);
                 // --- IMAGE PROCESSING ---
-                const imageAttachmentsPromises = msg.attachments.map(async att => {
+                const imageAttachmentsPromises = visibleAttachments.map(async att => {
                     const fileManagerData = att._fileManagerData || {};
                     // 兼容读取：优先从 _fileManagerData 读取，回退到 att 顶层字段
                     const effectiveImageFrames = fileManagerData.imageFrames || att.imageFrames;
@@ -1376,7 +1378,7 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
 
                 // --- AUDIO PROCESSING ---
                 const supportedAudioTypes = ['audio/wav', 'audio/mpeg', 'audio/mp3', 'audio/aiff', 'audio/aac', 'audio/ogg', 'audio/flac'];
-                const audioAttachmentsPromises = msg.attachments
+                const audioAttachmentsPromises = visibleAttachments
                     .filter(att => att.type && supportedAudioTypes.includes(att.type))
                     .map(async att => {
                         try {
@@ -1402,7 +1404,7 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
                 vcpAudioAttachmentsPayload.push(...nestedAudioAttachments.flat().filter(Boolean));
 
                 // --- VIDEO PROCESSING ---
-                const videoAttachmentsPromises = msg.attachments
+                const videoAttachmentsPromises = visibleAttachments
                     .filter(att => att.type && att.type.startsWith('video/'))
                     .map(async att => {
                         try {

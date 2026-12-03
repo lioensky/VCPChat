@@ -692,6 +692,153 @@ body.light-theme .message-item.system.welcome-bubble {
     transform: scale(0.9);
 }
 
+/* User 块附件无损小眼睛显隐与长按 2s 蓄力删除 */
+.message-attachment-wrapper.is-hidden > :not(.message-attachment-eye-btn, .message-attachment-hidden-badge) {
+    opacity: 0.48;
+    filter: grayscale(0.45);
+    transition: opacity 0.18s ease, filter 0.18s ease;
+}
+
+.message-attachment-wrapper.is-hidden:hover > :not(.message-attachment-eye-btn, .message-attachment-hidden-badge) {
+    opacity: 0.72;
+}
+
+.message-item .md-content .message-attachment-wrapper.is-hidden .message-attachment-file {
+    border-style: dashed;
+}
+
+.message-item .md-content .message-attachment-wrapper.is-hidden .message-attachment-file-name {
+    text-decoration: line-through;
+}
+
+.message-attachment-hidden-badge {
+    position: absolute;
+    left: 6px;
+    bottom: 4px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--primary-text);
+    background-color: color-mix(in srgb, var(--panel-bg-dark, #1e1f26) 86%, transparent);
+    border: 1px dashed color-mix(in srgb, var(--border-color) 65%, transparent);
+    pointer-events: none;
+    z-index: 8;
+}
+
+.message-attachment-eye-btn {
+    position: absolute;
+    top: -7px;
+    right: -7px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background-color: color-mix(in srgb, var(--panel-bg-dark, #22242c) 92%, var(--accent-bg, #2e3240));
+    color: var(--primary-text);
+    border: 1.5px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.18s ease, transform 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+    z-index: 12;
+    box-shadow: 0 2px 6px rgb(0 0 0 / 28%);
+    padding: 0;
+    line-height: 1;
+    user-select: none;
+}
+
+.message-attachment-eye-btn:hover {
+    color: var(--highlight-text);
+    border-color: var(--highlight-text);
+    transform: scale(1.08);
+}
+
+.message-attachment-eye-btn:active {
+    transform: scale(0.95);
+}
+
+.message-attachment-eye-btn.is-hidden {
+    color: var(--warning-color, #ff9f43);
+    border-color: color-mix(in srgb, var(--warning-color, #ff9f43) 70%, transparent);
+}
+
+.message-attachment-eye-btn.is-charging {
+    color: var(--danger-color, #ff4d4f);
+    border-color: var(--danger-color, #ff4d4f);
+}
+
+.message-attachment-eye-btn.is-hidden,
+.message-attachment-eye-btn.is-charging,
+.message-attachment-eye-btn:focus-visible,
+.message-attachment-wrapper:hover .message-attachment-eye-btn,
+.message-attachment-wrapper:focus-within .message-attachment-eye-btn {
+    opacity: 1;
+}
+
+body.light-theme .message-attachment-eye-btn {
+    background-color: color-mix(in srgb, var(--panel-bg-light, #fff) 94%, var(--accent-bg, #eef1f6));
+}
+
+.message-attachment-eye-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+    pointer-events: none;
+}
+
+.message-attachment-eye-icon > * {
+    width: 13px;
+    height: 13px;
+}
+
+.message-attachment-hold-ring {
+    position: absolute;
+    inset: -3px;
+    width: 28px;
+    height: 28px;
+    pointer-events: none;
+    opacity: 0;
+    transform: rotate(-90deg);
+}
+
+.message-attachment-hold-ring .hold-ring-track {
+    fill: none;
+    stroke: rgb(255 77 79 / 25%);
+    stroke-width: 2.4;
+}
+
+.message-attachment-hold-ring .hold-ring-progress {
+    fill: none;
+    stroke: var(--danger-color, #ff4d4f);
+    stroke-width: 2.6;
+    stroke-linecap: round;
+    stroke-dasharray: 75.4;
+    stroke-dashoffset: 75.4;
+}
+
+.message-attachment-eye-btn.is-charging .message-attachment-hold-ring {
+    opacity: 1;
+}
+
+.message-attachment-eye-btn.is-charging .hold-ring-progress {
+    animation: vcp-attachment-hold-delete 1.82s linear forwards;
+}
+
+@keyframes vcp-attachment-hold-delete {
+    from {
+        stroke-dashoffset: 75.4;
+    }
+
+    to {
+        stroke-dashoffset: 0;
+    }
+}
+
 /* Drag over feedback for message bubbles */
 .message-item.user .md-content.drag-over {
     box-shadow: 0 0 0 2px var(--button-bg), 0 4px 12px rgba(0,0,0,0.15);
@@ -1014,7 +1161,7 @@ body.light-theme .message-edit-controls button {
     font-size: 0.86em;
     box-shadow: 0 1px 2px rgba(0,0,0,0.05);
     transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
-    cursor: default;
+    cursor: pointer;
     min-width: 0;
     max-width: min(240px, 100%);
 }

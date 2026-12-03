@@ -246,6 +246,7 @@ export async function buildDraftAttachmentParts(attachments, electronAPI, signal
     const parts = [];
     for (const attachment of attachments) {
         signal.throwIfAborted();
+        if (attachment?.hiddenInContext === true) continue;
         const data = getAttachmentData(attachment);
         const type = getAttachmentType(attachment, data);
         if (/^(audio|video)\//.test(type)) continue;
@@ -274,7 +275,9 @@ async function buildDefaultMessageContent({ message, electronAPI, includeAttachm
     const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
     const mediaParts = originalParts.filter(part => part?.type !== 'text');
 
+    const allAttachmentsHidden = attachments.length > 0 && attachments.every(att => att?.hiddenInContext === true);
     for (const attachment of attachments) {
+        if (attachment?.hiddenInContext === true) continue;
         const data = getAttachmentData(attachment);
         const liveSnap = await refreshLiveReferenceSnapshot(electronAPI, attachment, data);
         text = appendAttachmentContext(text, attachment, data, liveSnap);
@@ -296,7 +299,12 @@ async function buildDefaultMessageContent({ message, electronAPI, includeAttachm
     if (text.trim()) parts.push({ type: 'text', text });
     parts.push(...mediaParts);
     if (parts.length === 0 && message?.role === 'user') {
-        parts.push({ type: 'text', text: '(用户发送了附件，但无文本或可内联内容)' });
+        parts.push({
+            type: 'text',
+            text: allAttachmentsHidden
+                ? '(用户消息中的附件已从上下文隐藏)'
+                : '(用户发送了附件，但无文本或可内联内容)',
+        });
     }
     return parts;
 }

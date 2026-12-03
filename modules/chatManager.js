@@ -7,9 +7,6 @@ import {
 import { publishConversationSelection } from './ui-system/sources/conversation-current.js';
 import { createContextCompactionService, shouldCompactContext, contextExceedsCompactableBudget, preflightContextSend, assertContextWithinLimit, providerUsageAnchor } from './chat/contextCompactionService.js';
 import { effectiveContextHistory, isContextCheckpoint, summarizeCompactionInput } from './chat/contextCompactionState.js';
-import './shared/brace-path-mentions.js';
-import './shared/oversize-file-modal.js';
-import './shared/source-link-helper.js';
 
 // 上游接受中止后等它自己收尾的上限；过了仍没有终态就在本地停止，保留已收到的部分
 const INTERRUPT_SETTLE_MS = 3000;
@@ -1591,18 +1588,210 @@ export const chatManager = (() => {
         }
     }
 
-    async function mutateMessageAttachments(item, topicId, messageId, transform) {
+    async function mutateMessageAttachments(item, topicId, messageId, transform, { skipUiRefresh = false } = {}) {
         if (!historyMutationAuthority?.mutate) throw new Error('附件修改缺少历史写入权限');
         const commit = await historyMutationAuthority.mutate({
             itemId: item.id, itemType: item.type, topicId, category: 'message-attachments',
         }, latest => latest.map(message => message.id === messageId ? transform(message) : message));
         if (disposed || currentSelectedItemRef.get()?.id !== item.id
-            || currentSelectedItemRef.get()?.type !== item.type || currentTopicIdRef.get() !== topicId) return;
+            || currentSelectedItemRef.get()?.type !== item.type || currentTopicIdRef.get() !== topicId) return null;
         const updated = commit.history.find(message => message.id === messageId);
-        if (!updated) return;
+        if (!updated) return null;
         currentChatHistoryRef.set(currentChatHistoryRef.get().map(message =>
             message.id === messageId ? { ...message, attachments: updated.attachments, content: updated.content } : message));
-        await messageRenderer?.updateMessageUI?.(messageId, updated);
+        if (!skipUiRefresh) {
+            await messageRenderer?.updateMessageUI?.(messageId, updated);
+        }
+        return updated;
+    }
+
+    function buildNormalizedMessageAttachment(existingAttachment, updatedFileData) {
+        const prev = existingAttachment && typeof existingAttachment === 'object' ? existingAttachment : {};
+        const fm = updatedFileData && typeof updatedFileData === 'object' ? updatedFileData : {};
+        const nextSrc = fm.internalPath || fm.src || prev.src;
+        const nextName = fm.name || prev.name;
+        const nextType = fm.type || prev.type;
+        const nextSize = typeof fm.size === 'number' ? fm.size : prev.size;
+        const nextIsLive = fm.isLiveReference === true;
+        return {
+            ...prev,
+            id: fm.id || prev.id,
+            name: nextName,
+            type: nextType,
+            size: nextSize,
+            src: nextSrc,
+            internalPath: fm.internalPath || nextSrc,
+            hash: nextIsLive ? null : (fm.hash ?? prev.hash ?? null),
+            isLiveReference: nextIsLive,
+            ...(nextIsLive ? {
+                liveSource: fm.liveSource || prev.liveSource,
+                sourcePath: fm.sourcePath || prev.sourcePath,
+            } : {
+                liveSource: undefined,
+                sourcePath: undefined,
+                workspaceRef: undefined,
+                binarySkipped: undefined,
+                oversizePathOnly: undefined,
+            }),
+            extractedText: fm.extractedText ?? null,
+            imageFrames: fm.imageFrames ?? null,
+            pdfMeta: fm.pdfMeta ?? null,
+            ...(prev.hiddenInContext === true ? { hiddenInContext: true } : {}),
+            ...(prev._clientEditUid ? { _clientEditUid: prev._clientEditUid } : {}),
+            _fileManagerData: {
+                ...fm,
+                ...(prev._clientEditUid ? { _clientEditUid: prev._clientEditUid } : {}),
+            },
+        };
+    }
+
+    async function toggleAttachmentVisibilityInMessage(messageId, attachmentIndex, targetHidden = null) {
+        const currentChatHistory = currentChatHistoryRef.get();
+        const currentTopicId = currentTopicIdRef.get();
+        const currentSelectedItem = currentSelectedItemRef.get();
+        if (!currentChatHistory || !currentTopicId || !currentSelectedItem) {
+            return { success: false, error: '当前会话状态不可用' };
+        }
+        const message = currentChatHistory.find(m => m.id === messageId);
+        if (!message || !Array.isArray(message.attachments) || !message.attachments[attachmentIndex]) {
+            return { success: false, error: '未找到目标附件' };
+        }
+        const targetAtt = message.attachments[attachmentIndex];
+        const nextHidden = typeof targetHidden === 'boolean' ? targetHidden : targetAtt.hiddenInContext !== true;
+        const identity = targetAtt._clientEditUid || targetAtt.id || targetAtt.src || targetAtt.internalPath || targetAtt.name;
+
+        try {
+            const updated = await mutateMessageAttachments(currentSelectedItem, currentTopicId, messageId, latest => {
+                const list = Array.isArray(latest.attachments) ? [...latest.attachments] : [];
+                let idx = list.findIndex(att =>
+                    (att._clientEditUid || att.id || att.src || att.internalPath || att.name) === identity);
+                if (idx < 0 && attachmentIndex >= 0 && attachmentIndex < list.length) idx = attachmentIndex;
+                if (idx < 0) return latest;
+                const current = list[idx];
+                const nextAtt = { ...current };
+                if (nextHidden) {
+                    nextAtt.hiddenInContext = true;
+                } else {
+                    delete nextAtt.hiddenInContext;
+                }
+                list[idx] = nextAtt;
+                return { ...latest, attachments: list };
+            }, { skipUiRefresh: true });
+
+            if (!updated) return { success: false, error: '会话已切换或消息不存在' };
+            uiHelper?.showToastNotification?.(
+                nextHidden ? '附件已从上下文隐藏（再次点击小眼睛可恢复）' : '附件已恢复注入上下文',
+                'info'
+            );
+            return { success: true, hiddenInContext: nextHidden, message: updated };
+        } catch (error) {
+            console.error('[ChatManager] Failed to toggle attachment visibility:', error);
+            uiHelper?.showToastNotification?.(`切换附件显隐失败: ${error.message}`, 'error');
+            return { success: false, error: error.message };
+        }
+    }
+
+    async function replaceAttachmentInMessage(messageId, matcherOrIndex, updatedFileData) {
+        const currentChatHistory = currentChatHistoryRef.get();
+        const currentTopicId = currentTopicIdRef.get();
+        const currentSelectedItem = currentSelectedItemRef.get();
+        if (!currentChatHistory || !currentTopicId || !currentSelectedItem || !updatedFileData) {
+            return { success: false, error: '缺少替换附件所需会话信息' };
+        }
+        const matchesTarget = (att, idx) => {
+            if (typeof matcherOrIndex === 'number') return idx === matcherOrIndex;
+            if (!matcherOrIndex || typeof matcherOrIndex !== 'object') return false;
+            if (matcherOrIndex.clientEditUid && (att._clientEditUid === matcherOrIndex.clientEditUid || att._fileManagerData?._clientEditUid === matcherOrIndex.clientEditUid)) return true;
+            if (matcherOrIndex.targetKind === 'message' && Number.isInteger(matcherOrIndex.attachmentIndex)) {
+                return idx === matcherOrIndex.attachmentIndex;
+            }
+            if (matcherOrIndex.attachmentId && (att.id === matcherOrIndex.attachmentId || att._fileManagerData?.id === matcherOrIndex.attachmentId)) return true;
+            if (matcherOrIndex.src && (att.src === matcherOrIndex.src || att.internalPath === matcherOrIndex.src || att._fileManagerData?.internalPath === matcherOrIndex.src)) return true;
+            if (Number.isInteger(matcherOrIndex.attachmentIndex) && idx === matcherOrIndex.attachmentIndex) return true;
+            return false;
+        };
+        let targetMsgId = messageId;
+        if (!targetMsgId && matcherOrIndex?.clientEditUid) {
+            const matchedMsg = currentChatHistory.find(m => Array.isArray(m.attachments) && m.attachments.some(matchesTarget));
+            if (matchedMsg) targetMsgId = matchedMsg.id;
+        }
+        if (!targetMsgId) return { success: false, error: '未定位到目标消息' };
+
+        try {
+            let replacedCount = 0;
+            const updated = await mutateMessageAttachments(currentSelectedItem, currentTopicId, targetMsgId, latest => {
+                const list = Array.isArray(latest.attachments) ? [...latest.attachments] : [];
+                let changed = false;
+                const nextList = list.map((att, idx) => {
+                    if (!changed && matchesTarget(att, idx)) {
+                        changed = true;
+                        replacedCount += 1;
+                        return buildNormalizedMessageAttachment(att, updatedFileData);
+                    }
+                    return att;
+                });
+                return changed ? { ...latest, attachments: nextList } : latest;
+            });
+            return { success: replacedCount > 0 && Boolean(updated), replacedCount, message: updated };
+        } catch (error) {
+            console.error('[ChatManager] Failed to replace attachment in message:', error);
+            return { success: false, error: error.message };
+        }
+    }
+
+    async function cascadeRebindHashInCurrentHistory(oldHash, updatedFileData) {
+        if (!oldHash || !updatedFileData || !historyMutationAuthority?.mutate) {
+            return { success: false, updatedMessages: 0, updatedAttachments: 0 };
+        }
+        const currentTopicId = currentTopicIdRef.get();
+        const currentSelectedItem = currentSelectedItemRef.get();
+        if (!currentTopicId || !currentSelectedItem) {
+            return { success: false, updatedMessages: 0, updatedAttachments: 0 };
+        }
+        const normalizedOldHash = String(oldHash).toLowerCase();
+        const touchedMessageIds = new Set();
+        let updatedAttachments = 0;
+        const commit = await historyMutationAuthority.mutate({
+            itemId: currentSelectedItem.id,
+            itemType: currentSelectedItem.type,
+            topicId: currentTopicId,
+            category: 'message-attachments-cascade',
+        }, latest => latest.map(message => {
+            if (!Array.isArray(message?.attachments) || message.attachments.length === 0) return message;
+            let msgChanged = false;
+            const nextAttachments = message.attachments.map(att => {
+                const isLive = att?.isLiveReference === true || att?._fileManagerData?.isLiveReference === true;
+                if (isLive) return att;
+                const attHash = String(att?.hash || att?._fileManagerData?.hash || '').toLowerCase();
+                if (attHash !== normalizedOldHash) return att;
+                msgChanged = true;
+                updatedAttachments += 1;
+                return buildNormalizedMessageAttachment(att, updatedFileData);
+            });
+            if (!msgChanged) return message;
+            touchedMessageIds.add(message.id);
+            return { ...message, attachments: nextAttachments };
+        }));
+
+        if (disposed || currentSelectedItemRef.get()?.id !== currentSelectedItem.id
+            || currentSelectedItemRef.get()?.type !== currentSelectedItem.type
+            || currentTopicIdRef.get() !== currentTopicId) {
+            return { success: true, updatedMessages: touchedMessageIds.size, updatedAttachments };
+        }
+
+        if (touchedMessageIds.size > 0) {
+            const byId = new Map(commit.history.map(m => [m.id, m]));
+            currentChatHistoryRef.set(currentChatHistoryRef.get().map(msg => {
+                if (!touchedMessageIds.has(msg.id)) return msg;
+                const fresh = byId.get(msg.id);
+                return fresh ? { ...msg, attachments: fresh.attachments, content: fresh.content } : msg;
+            }));
+            for (const msgId of touchedMessageIds) {
+                const fresh = byId.get(msgId);
+                if (fresh) await messageRenderer?.updateMessageUI?.(msgId, fresh);
+            }
+        }
+        return { success: true, updatedMessages: touchedMessageIds.size, updatedAttachments };
     }
 
     async function removeAttachmentFromMessage(messageId, attachmentIndex) {
@@ -2015,12 +2204,14 @@ export const chatManager = (() => {
         if (effectiveAttachedFiles.length > 0) {
             for (const af of effectiveAttachedFiles) {
                 const fileManagerData = af._fileManagerData || {};
+                const editUid = af._clientEditUid || fileManagerData._clientEditUid;
                 uiAttachments.push({
                     type: fileManagerData.type || af.file.type,
                     src: af.localPath,
                     name: af.originalName,
                     size: af.file.size,
                     ...(af.isLiveReference || fileManagerData.isLiveReference ? { isLiveReference: true } : {}),
+                    ...(editUid ? { _clientEditUid: editUid } : {}),
                     _fileManagerData: fileManagerData
                 });
             }
@@ -2903,13 +3094,15 @@ export const chatManager = (() => {
                     groupRenderer?.acknowledgePendingUserMessage?.(oldMsg.id);
                 }
                 // Message exists, check for MODIFICATION
-                if (oldMsg.content !== newMsgData.content
+                const contentChanged = oldMsg.content !== newMsgData.content
                     && (typeof oldMsg.content === 'string' && typeof newMsgData.content === 'string'
-                        || JSON.stringify(oldMsg.content) !== JSON.stringify(newMsgData.content))) {
-                    if (typeof messageRenderer.updateMessageContent === 'function') {
-                        messageRenderer.updateMessageContent(oldMsg.id, newMsgData.content); // Update UI
-                    }
-                    }
+                        || JSON.stringify(oldMsg.content) !== JSON.stringify(newMsgData.content));
+                const attachmentsChanged = JSON.stringify(oldMsg.attachments || []) !== JSON.stringify(newMsgData.attachments || []);
+                if (attachmentsChanged && typeof messageRenderer.updateMessageUI === 'function') {
+                    await messageRenderer.updateMessageUI(oldMsg.id, newMsgData);
+                } else if (contentChanged && typeof messageRenderer.updateMessageContent === 'function') {
+                    messageRenderer.updateMessageContent(oldMsg.id, newMsgData.content); // Update UI
+                }
                 // Durable metadata can change without changing rendered text.
                 const indexToUpdate = historyInMem.findIndex(m => m.id === oldMsg.id);
                 if (indexToUpdate > -1) historyInMem[indexToUpdate] = newMsgData;
@@ -3021,6 +3214,9 @@ export const chatManager = (() => {
         handleCreateBranch,
         handleForwardMessage,
         removeAttachmentFromMessage,
+        toggleAttachmentVisibilityInMessage,
+        replaceAttachmentInMessage,
+        cascadeRebindHashInCurrentHistory,
         addAttachmentsToMessage,
         processFilesData,
         syncHistoryFromFile, // Expose the new function
