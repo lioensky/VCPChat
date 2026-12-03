@@ -186,6 +186,8 @@ export function createCodeViewerEditor({
 
             const text = doc.createElement('div');
             text.className = 'side-code-chunk';
+            text.dataset.startLine = String(start + 1);
+            text.dataset.endLine = String(end);
             // 块末尾补一个换行：块尾的换行不会多画一行，但 textContent 和复制出来的文本保持原样
             const tail = end < lineCount ? '\n' : '';
             if (lineHtml) text.innerHTML = lineHtml.slice(start, end).join('\n') + tail;
@@ -215,11 +217,62 @@ export function createCodeViewerEditor({
         }
     }
 
+    function countNewlinesBeforePoint(chunkEl, containerNode, offset) {
+        try {
+            const probe = doc.createRange();
+            probe.setStart(chunkEl, 0);
+            probe.setEnd(containerNode, offset);
+            const prefix = probe.toString();
+            let nl = 0;
+            for (let i = prefix.indexOf('\n'); i !== -1; i = prefix.indexOf('\n', i + 1)) nl += 1;
+            return nl;
+        } catch {
+            return 0;
+        }
+    }
+
+    /**
+     * 基于分块 DOM 的 data-start-line 精确推算当前鼠标选区对应的 1-based 行号区间，
+     * 再直接从 store.currentCode 原文切片，彻底避免行号栏数字混入或跨块缩进损坏。
+     */
+    function getSelectionLines() {
+        const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+        const sel = win?.getSelection?.();
+        if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+        const pre = body.querySelector('.side-code-pre');
+        if (!pre) return null;
+        const range = sel.getRangeAt(0);
+        const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+        const endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+        if (!startEl || !endEl || !pre.contains(startEl) || !pre.contains(endEl)) return null;
+
+        const startChunk = startEl.closest?.('.side-code-chunk[data-start-line]');
+        const endChunk = endEl.closest?.('.side-code-chunk[data-start-line]');
+        if (!startChunk || !endChunk) return null;
+
+        const baseStart = Number(startChunk.dataset.startLine) || 1;
+        const baseEnd = Number(endChunk.dataset.startLine) || baseStart;
+        const startLine = baseStart + countNewlinesBeforePoint(startChunk, range.startContainer, range.startOffset);
+        let endLine = baseEnd + countNewlinesBeforePoint(endChunk, range.endContainer, range.endOffset);
+        // 若选区刚好拖到下一行开头（选区文本以 \n 结尾），末行回退一行
+        const rawSelText = sel.toString();
+        if (endLine > startLine && rawSelText.endsWith('\n')) {
+            endLine -= 1;
+        }
+        const fullLines = String(store.currentCode || '').replace(/\r\n?/g, '\n').split('\n');
+        const clampedStart = Math.max(1, Math.min(fullLines.length, startLine));
+        const clampedEnd = Math.max(clampedStart, Math.min(fullLines.length, endLine));
+        const text = fullLines.slice(clampedStart - 1, clampedEnd).join('\n');
+        if (!text.trim()) return null;
+        return { startLine: clampedStart, endLine: clampedEnd, text };
+    }
+
     return Object.freeze({
         setBodyMessage,
         loadFileContent,
         renderCodeView,
         refreshView,
+        getSelectionLines,
         // 文件标签被重新打开或点了刷新：重新读盘
         reload: () => refreshView({ force: true, keepScroll: true }),
         get outsideWorkspaceAllowed() { return outsideWorkspaceAllowed; },

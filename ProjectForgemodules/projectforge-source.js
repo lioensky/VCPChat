@@ -161,12 +161,288 @@
         renderStatus();
     }
 
+    function getEditorSelectionRange() {
+        const cm = src.editor;
+        if (!cm || !src.file || !cm.somethingSelected()) return null;
+        const from = cm.getCursor('from');
+        const to = cm.getCursor('to');
+        const rawText = cm.getSelection();
+        if (!rawText || !rawText.trim()) return null;
+        const startLine = from.line + 1;
+        // 若选区刚好拉到下一行第 0 列（整行三击常见），结束行回退到上一行避免多算一行
+        const endLine = (to.line > from.line && to.ch === 0) ? to.line : (to.line + 1);
+        return { startLine, endLine: Math.max(startLine, endLine), text: rawText };
+    }
+
+    function syncSendButton() {
+        const btn = $('source-send-chat-btn');
+        if (!btn) return;
+        const available = Boolean(src.file && src.workspaceId && typeof api?.sourceSendToChat === 'function');
+        btn.disabled = !available;
+        if (!available) {
+            btn.classList.remove('has-selection');
+            btn.textContent = '⇢ 发送到对话';
+            return;
+        }
+        const sel = getEditorSelectionRange();
+        if (sel) {
+            btn.classList.add('has-selection');
+            btn.textContent = sel.endLine > sel.startLine
+                ? `⇢ 引用选区 (L${sel.startLine}-L${sel.endLine})`
+                : `⇢ 引用选区 (L${sel.startLine})`;
+        } else {
+            btn.classList.remove('has-selection');
+            btn.textContent = '⇢ 发送文件';
+        }
+    }
+
     function updateCursor() {
         const cm = src.editor;
-        if (!cm || !src.file) return;
+        if (!cm || !src.file) {
+            syncSendButton();
+            return;
+        }
         const c = cm.getCursor();
         const selected = cm.getSelection().length;
         $('source-status-cursor').textContent = selected ? `已选择 ${selected} 字符` : `行 ${c.line + 1}，列 ${c.ch + 1}`;
+        syncSendButton();
+    }
+
+    function currentWorkspaceMeta() {
+        return src.workspaces.find(w => w.id === src.workspaceId) || null;
+    }
+
+    function formatHandoffSuccessToast(ack, fallbackLabel) {
+        const dest = ack?.target === 'side-chat'
+            ? `辅助对话「${ack.targetTitle || 'Side-Chat'}」`
+            : `主对话「${ack.targetTitle || '当前话题'}」`;
+        if (ack?.inserted) {
+            return `已插入${dest}输入框：${fallbackLabel}`;
+        }
+        const attached = Number(ack?.attachedCount) || 0;
+        const skipped = Number(ack?.skippedDuplicates) || 0;
+        const total = Number(ack?.totalPending);
+        const totalHint = Number.isFinite(total) ? `（待发共 ${total} 项）` : '';
+        if (attached === 0 && skipped > 0) {
+            return `${fallbackLabel} 已在${dest}待发区中，未重复添加`;
+        }
+        if (skipped > 0) {
+            return `已向${dest}添加 ${attached} 项实时引用，跳过 ${skipped} 项重复${totalHint}`;
+        }
+        return `已作为实时引用加入${dest}：${fallbackLabel}${totalHint}`;
+    }
+
+    async function relayToChat(payload, label = '文件') {
+        if (typeof api?.sourceSendToChat !== 'function') {
+            toast('当前环境不支持向对话发送源码', 'error');
+            return null;
+        }
+        let ack;
+        try {
+            ack = await srcCall(api.sourceSendToChat(payload));
+        } catch (error) {
+            toast(`发送失败：${error.message}`, 'error');
+            return null;
+        }
+
+        // 内嵌 WebContentsView 下由发起端本地弹 >1MB 勾选确认框，彻底杜绝遮挡主窗口弹窗导致的挂起死锁
+        if (ack?.status === 'needs_oversize_confirm') {
+            const modalApi = window.VCPOversizeFileModal;
+            const candidates = Array.isArray(ack.oversizeCandidates) ? ack.oversizeCandidates : [];
+            const readySet = new Set(Array.isArray(ack.readyRelPaths) ? ack.readyRelPaths : []);
+            let approvedPaths = [];
+            if (typeof modalApi?.confirmOversizeSourceFiles === 'function') {
+                const decision = await modalApi.confirmOversizeSourceFiles(candidates, { document });
+                if (!decision.confirmed) return null;
+                approvedPaths = decision.selectedPaths || [];
+            } else {
+                approvedPaths = candidates.filter(c => !c.hardCapExceeded).map(c => c.path);
+            }
+            const approvedRelSet = new Set(
+                candidates.filter(c => approvedPaths.includes(c.path)).map(c => c.relPath)
+            );
+            const nextItems = (payload.items || [])
+                .filter(it => readySet.has(it.relPath) || approvedRelSet.has(it.relPath))
+                .map(it => ({ ...it, allowOversize: approvedRelSet.has(it.relPath) || it.allowOversize === true }));
+            if (nextItems.length === 0) {
+                toast('已跳过全部超限文件，未添加到待发区');
+                return null;
+            }
+            return relayToChat({ ...payload, items: nextItems }, label);
+        }
+
+        if (!ack?.ok) {
+            if (!ack?.cancelled) {
+                toast(ack?.error || '未能发送到对话', ack?.code === 'NO_ACTIVE_CONVERSATION' || ack?.code === 'NO_ACTIVE_SIDE_CHAT' ? 'info' : 'error');
+            }
+            return ack;
+        }
+        toast(formatHandoffSuccessToast(ack, label), 'success');
+        return ack;
+    }
+
+    async function sendWorkspaceFilesToChat(workspaceId, relPaths, { target = 'main', focusComposer = false } = {}) {
+        const unique = [...new Set((Array.isArray(relPaths) ? relPaths : [relPaths]).filter(Boolean))];
+        if (!workspaceId || unique.length === 0) return null;
+        const label = unique.length === 1 ? baseName(unique[0]) : `${unique.length} 个文件`;
+        return relayToChat({
+            kind: 'file-live-ref',
+            target,
+            focusComposer,
+            workspaceId,
+            items: unique.map(relPath => ({ relPath })),
+        }, label);
+    }
+
+    async function sendCurrentFileToChat({ target = 'main', focusComposer = false } = {}) {
+        if (!src.file || !src.workspaceId) return;
+        if (isDirty()) {
+            const shouldSave = await confirmDialog('文件有未保存的修改', `
+                <div><code>${escapeHtml(src.file.path)}</code> 在编辑器中还有未保存的更改。</div>
+                <div style="margin-top:6px">实时引用会读取磁盘上的最新内容，建议先保存后再发送。</div>`, '保存并发送');
+            if (shouldSave) {
+                await saveCurrent();
+                if (isDirty()) return; // 保存失败或冲突被取消，中止发送避免版本错位
+            }
+        }
+        await sendWorkspaceFilesToChat(src.workspaceId, [src.file.path], { target, focusComposer });
+    }
+
+    async function sendCurrentSelectionToChat({ target = 'main', focusComposer = false } = {}) {
+        if (!src.file || !src.workspaceId) return;
+        const sel = getEditorSelectionRange();
+        if (!sel) {
+            await sendCurrentFileToChat({ target, focusComposer });
+            return;
+        }
+        if (src.file.encodingError) {
+            toast('当前文件不是 UTF-8 编码，已自动改用整文件实时引用以保持无损编码');
+            await sendCurrentFileToChat({ target, focusComposer });
+            return;
+        }
+        const scale = window.VCPCodeContextFormat?.inspectSelectionScale?.(sel.text);
+        if (scale?.isLarge) {
+            const useLiveRef = await confirmDialog('选区内容较长', `
+                <div>你选择了 <b>${scale.lines}</b> 行（${scale.chars.toLocaleString()} 字符），直接塞入输入框可能拖慢编辑体验。</div>
+                <div style="margin-top:6px">推荐改为挂入<b>零复制整文件实时引用</b>，并在输入框附带行号定位 <code>#L${sel.startLine}-L${sel.endLine}</code>。</div>`, '改为实时文件引用（推荐）');
+            if (useLiveRef) {
+                await sendCurrentFileToChat({ target, focusComposer: false });
+                const ws = currentWorkspaceMeta();
+                const anchor = window.VCPCodeContextFormat?.formatLocationAnchor?.({
+                    workspaceAlias: ws?.alias || '',
+                    relPath: src.file.path,
+                    startLine: sel.startLine,
+                    endLine: sel.endLine,
+                }) || `${src.file.path}#L${sel.startLine}-L${sel.endLine}`;
+                await relayToChat({
+                    kind: 'code-selection',
+                    target,
+                    focusComposer,
+                    workspaceId: src.workspaceId,
+                    items: [{
+                        relPath: src.file.path,
+                        startLine: sel.startLine,
+                        endLine: sel.endLine,
+                        language: 'text',
+                        snippetText: `重点关注区间：${anchor}`,
+                        bufferState: isDirty() ? 'dirty' : 'clean',
+                    }],
+                }, `${baseName(src.file.path)}#L${sel.startLine}-L${sel.endLine}`);
+                return;
+            }
+        }
+        const label = sel.endLine > sel.startLine
+            ? `${baseName(src.file.path)}#L${sel.startLine}-L${sel.endLine}`
+            : `${baseName(src.file.path)}#L${sel.startLine}`;
+        await relayToChat({
+            kind: 'code-selection',
+            target,
+            focusComposer,
+            workspaceId: src.workspaceId,
+            items: [{
+                relPath: src.file.path,
+                startLine: sel.startLine,
+                endLine: sel.endLine,
+                language: window.VCPCodeContextFormat?.inferFenceLanguage?.(src.file.path) || '',
+                snippetText: sel.text,
+                bufferState: isDirty() ? 'dirty' : 'clean',
+            }],
+        }, label);
+    }
+
+    async function sendDiagnosticToChat(index, { target = 'main', focusComposer = false } = {}) {
+        const list = src.diagnostics?.diagnostics;
+        const diag = Array.isArray(list) ? list[index] : null;
+        if (!diag || !src.file || !src.workspaceId || !src.editor) return;
+        const fullText = src.editor.getValue();
+        const line = Number(diag.line) || 1;
+        const slice = window.VCPCodeContextFormat?.extractLineRangeFromText?.(fullText, Math.max(1, line - 6), line + 6)
+            || { startLine: line, endLine: line, text: src.editor.getLine(line - 1) || '' };
+        await relayToChat({
+            kind: 'diagnostic-context',
+            target,
+            focusComposer,
+            workspaceId: src.workspaceId,
+            items: [{
+                relPath: src.file.path,
+                startLine: slice.startLine,
+                endLine: slice.endLine,
+                language: window.VCPCodeContextFormat?.inferFenceLanguage?.(src.file.path) || '',
+                snippetText: slice.text,
+                bufferState: isDirty() ? 'dirty' : 'clean',
+                diagnostic: {
+                    line: diag.line,
+                    column: diag.column,
+                    severity: diag.severity,
+                    message: diag.message,
+                },
+            }],
+        }, `${baseName(src.file.path)} L${line} 诊断`);
+    }
+
+    let sourceMenu = null;
+    let sourceMenuOrigin = null;
+
+    function closeSourceMenu(restoreFocus = false) {
+        sourceMenu?.remove();
+        sourceMenu = null;
+        if (restoreFocus) sourceMenuOrigin?.focus?.();
+        sourceMenuOrigin = null;
+    }
+
+    function openSourceContextMenu(event, entries, originEl = null) {
+        event?.preventDefault?.();
+        closeSourceMenu();
+        const menu = document.createElement('div');
+        sourceMenu = menu;
+        sourceMenuOrigin = originEl;
+        menu.className = 'pf-git-file-menu';
+        menu.setAttribute('role', 'menu');
+        for (const item of entries) {
+            if (item === 'sep') {
+                const sep = document.createElement('div');
+                sep.className = 'pf-menu-sep';
+                menu.appendChild(sep);
+                continue;
+            }
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = item.label;
+            btn.disabled = Boolean(item.disabled);
+            btn.setAttribute('role', 'menuitem');
+            btn.addEventListener('click', async () => {
+                closeSourceMenu();
+                try { await item.run(); } catch (err) { toast(err?.message || String(err), 'error'); }
+            });
+            menu.appendChild(btn);
+        }
+        document.body.appendChild(menu);
+        const rect = originEl?.getBoundingClientRect?.();
+        const x = event?.clientX || rect?.left || 16;
+        const y = event?.clientY || rect?.bottom || 48;
+        menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`;
+        menu.style.top = `${Math.max(0, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`;
+        menu.querySelector('button:not(:disabled)')?.focus();
     }
 
     function syncWrapButton() {
@@ -249,13 +525,14 @@
             if (result.errorCount) parts.push(`${result.errorCount} 个错误`);
             if (result.warningCount) parts.push(`${result.warningCount} 个警告`);
             $('source-problems-title').textContent = `${result.language} · ${parts.join('，')}${result.truncated ? '（仅显示前 100 条）' : ''}`;
-            list.innerHTML = result.diagnostics.map(d => `
-                <li>
+            list.innerHTML = result.diagnostics.map((d, idx) => `
+                <li class="source-problem-row">
                     <button type="button" class="source-problem ${d.severity === 'warning' ? 'warning' : 'error'}" data-line="${d.line}" data-column="${d.column}">
                         <span class="sev">${d.severity === 'warning' ? '⚠' : '✕'}</span>
                         <span class="msg">${escapeHtml(d.message)}</span>
                         <span class="pos">行 ${d.line}，列 ${d.column}</span>
                     </button>
+                    <button type="button" class="source-problem-ask" data-ask-problem="${idx}" title="将此报错与前后代码上下文一键发送到对话排障">⇢ 问 AI</button>
                 </li>`).join('');
         }
         renderStatus();
@@ -508,6 +785,7 @@
                     <span class="git-name">${highlight(base, tokens)}</span>
                     ${flat && dir ? `<span class="git-dir">${highlight(dir, tokens)}</span>` : ''}
                 </button>
+                <button type="button" class="source-row-send" data-source-send="${escapeHtml(p)}" title="作为实时文件引用发送到主对话（Shift+点击切回聊天）" aria-label="发送到对话">⇢</button>
             </li>`;
     }
 
@@ -667,6 +945,7 @@
         $('source-meta').innerHTML = '';
         highlightActiveRow();
         syncDirty();
+        syncSendButton();
     }
 
     async function openFile(relPath, { reload = false } = {}) {
@@ -723,6 +1002,7 @@
                 ? `二进制文件，无法以文本方式打开（${fmtSize(data.size)}）。`
                 : `文件超过 ${fmtSize(data.limit)}，为避免卡顿不在此打开（${fmtSize(data.size)}）。`);
             syncDirty();
+            syncSendButton();
             return;
         }
         if (data.encodingError) showNotice('⚠ 文件不是有效的 UTF-8 编码，已以只读方式打开，避免保存时损坏内容。', 'warn');
@@ -860,10 +1140,32 @@
 
         const list = $('source-file-list');
         list.addEventListener('click', e => {
+            const sendBtn = e.target.closest('.source-row-send');
+            if (sendBtn && src.workspaceId) {
+                e.stopPropagation();
+                void sendWorkspaceFilesToChat(src.workspaceId, [sendBtn.dataset.sourceSend], {
+                    target: 'main',
+                    focusComposer: e.shiftKey,
+                });
+                return;
+            }
             const row = e.target.closest('.source-row');
             if (!row) return;
             if (row.dataset.dir !== undefined) toggleDir(row.dataset.dir);
             else if (row.dataset.path) openFile(row.dataset.path);
+        });
+        list.addEventListener('contextmenu', e => {
+            const row = e.target.closest('.source-row.source-file');
+            if (!row || !row.dataset.path || !src.workspaceId) return;
+            const relPath = row.dataset.path;
+            const wsId = src.workspaceId;
+            openSourceContextMenu(e, [
+                { label: '⇢ 作为实时引用发送到主对话', run: () => sendWorkspaceFilesToChat(wsId, [relPath], { target: 'main' }) },
+                { label: '⇢ 发送到主对话并切回聊天', run: () => sendWorkspaceFilesToChat(wsId, [relPath], { target: 'main', focusComposer: true }) },
+                { label: '⇢ 发送到右侧辅助对话 (Side-Chat)', run: () => sendWorkspaceFilesToChat(wsId, [relPath], { target: 'side-chat' }) },
+                'sep',
+                { label: '在资源管理器中显示', disabled: !api?.gitRevealPath, run: () => srcCall(api.gitRevealPath(wsId, relPath, 'workspace')) },
+            ], row.querySelector('.source-open'));
         });
         list.addEventListener('keydown', e => {
             if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
@@ -902,6 +1204,47 @@
         $('source-collapse-btn').addEventListener('click', collapseAll);
         $('source-reveal-btn').addEventListener('click', revealCurrent);
 
+        const sendChatBtn = $('source-send-chat-btn');
+        if (sendChatBtn) {
+            sendChatBtn.addEventListener('click', e => {
+                const sel = getEditorSelectionRange();
+                if (sel) void sendCurrentSelectionToChat({ target: 'main', focusComposer: e.shiftKey });
+                else void sendCurrentFileToChat({ target: 'main', focusComposer: e.shiftKey });
+            });
+            sendChatBtn.addEventListener('contextmenu', e => {
+                if (!src.file || !src.workspaceId) return;
+                const sel = getEditorSelectionRange();
+                const selLabel = sel ? (sel.endLine > sel.startLine ? `L${sel.startLine}-L${sel.endLine}` : `L${sel.startLine}`) : '';
+                openSourceContextMenu(e, [
+                    ...(sel ? [
+                        { label: `⇢ 插入选中代码 (${selLabel}) 到主对话`, run: () => sendCurrentSelectionToChat({ target: 'main' }) },
+                        { label: `⇢ 插入选中代码 (${selLabel}) 到辅助对话 (Side-Chat)`, run: () => sendCurrentSelectionToChat({ target: 'side-chat' }) },
+                        'sep',
+                    ] : []),
+                    { label: '⇢ 发送整文件实时引用到主对话', run: () => sendCurrentFileToChat({ target: 'main' }) },
+                    { label: '⇢ 发送整文件到主对话并切回聊天', run: () => sendCurrentFileToChat({ target: 'main', focusComposer: true }) },
+                    { label: '⇢ 发送整文件到右侧辅助对话 (Side-Chat)', run: () => sendCurrentFileToChat({ target: 'side-chat' }) },
+                ], sendChatBtn);
+            });
+        }
+        $('source-editor').addEventListener('contextmenu', e => {
+            if (!src.file || !src.workspaceId) return;
+            const sel = getEditorSelectionRange();
+            if (!sel) return;
+            const selLabel = sel.endLine > sel.startLine ? `L${sel.startLine}-L${sel.endLine}` : `L${sel.startLine}`;
+            openSourceContextMenu(e, [
+                { label: `⇢ 引用选中代码 (${selLabel}) 到主对话 (Ctrl+L)`, run: () => sendCurrentSelectionToChat({ target: 'main' }) },
+                { label: `⇢ 引用选中代码 (${selLabel}) 到主对话并切回聊天`, run: () => sendCurrentSelectionToChat({ target: 'main', focusComposer: true }) },
+                { label: `⇢ 引用选中代码 (${selLabel}) 到辅助对话 (Side-Chat)`, run: () => sendCurrentSelectionToChat({ target: 'side-chat' }) },
+                'sep',
+                { label: '⇢ 发送整文件实时引用到主对话 (Ctrl+Shift+L)', run: () => sendCurrentFileToChat({ target: 'main' }) },
+            ]);
+        });
+        document.addEventListener('pointerdown', e => {
+            if (sourceMenu && !sourceMenu.contains(e.target)) closeSourceMenu();
+        });
+        window.addEventListener('blur', () => closeSourceMenu());
+
         $('source-save-btn').addEventListener('click', () => saveCurrent());
         $('source-wrap-btn').addEventListener('click', toggleWrap);
         $('source-check-btn').addEventListener('click', runCheck);
@@ -910,6 +1253,12 @@
             src.editor?.refresh();
         });
         $('source-problems-list').addEventListener('click', e => {
+            const askBtn = e.target.closest('.source-problem-ask');
+            if (askBtn) {
+                e.stopPropagation();
+                void sendDiagnosticToChat(Number(askBtn.dataset.askProblem), { target: 'main', focusComposer: e.shiftKey });
+                return;
+            }
             const item = e.target.closest('.source-problem');
             if (item) jumpTo(Number(item.dataset.line), Number(item.dataset.column));
         });
@@ -928,10 +1277,22 @@
         });
 
         document.addEventListener('keydown', e => {
-            if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 's' || !isSourceTab()) return;
+            if (sourceMenu && e.key === 'Escape') {
+                e.preventDefault();
+                closeSourceMenu(true);
+                return;
+            }
+            if (!(e.ctrlKey || e.metaKey) || e.altKey || !isSourceTab()) return;
             if (!$('node-modal').hidden || !$('confirm-modal').hidden) return;
-            e.preventDefault();
-            saveCurrent();
+            const key = e.key.toLowerCase();
+            if (key === 's') {
+                e.preventDefault();
+                saveCurrent();
+            } else if (key === 'l' && src.file) {
+                e.preventDefault();
+                if (e.shiftKey) void sendCurrentFileToChat({ target: 'main' });
+                else void sendCurrentSelectionToChat({ target: 'main' });
+            }
         });
 
         window.addEventListener('focus', () => {
@@ -950,6 +1311,7 @@
 
     // Git 等分页只传工作区与工作区相对路径，不另建编辑器。
     window.ProjectForgeSource = Object.freeze({
+        sendFilesToChat: sendWorkspaceFilesToChat,
         async open(workspaceId, relPath) {
             if (!src.enabled || src.saving) return;
             if (isDirty() && !(await confirmDiscard())) return;

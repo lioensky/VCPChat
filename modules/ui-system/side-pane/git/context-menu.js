@@ -91,7 +91,34 @@ export function createGitContextMenu({
         const menu = doc.createElement('div');
         menu.className = 'side-git-context-menu vcp-ui-scope';
         menu.setAttribute('role', 'menu');
+        async function sendItemToChat(targetMode) {
+            const commands = win?.VCPContributions?.commands;
+            if (!commands?.get?.('composer.accept-code-context')) {
+                toast('当前对话输入框尚未就绪', 'warning');
+                return;
+            }
+            const absPath = absolutePathOf(item);
+            const res = await commands.execute('composer.accept-code-context', {
+                kind: 'file-live-ref',
+                target: targetMode,
+                focusComposer: false,
+                items: [{ absPath, relPath: item.path }],
+            });
+            if (res?.ok) {
+                const dest = targetMode === 'side-chat' ? '辅助对话' : '主对话';
+                if (res.attachedCount === 0 && res.skippedDuplicates > 0) {
+                    toast(`${item.path} 已在${dest}待发区中`, 'info');
+                } else {
+                    toast(`已作为实时引用加入${dest}：${item.path}`, 'success');
+                }
+            } else if (res?.error && !res?.cancelled) {
+                toast(res.error, 'warning');
+            }
+        }
+        const canSend = item.status !== 'D' && Boolean(win?.VCPContributions?.commands?.get?.('composer.accept-code-context'));
         const entries = [
+            { action: 'send-main', icon: 'attach_file', label: '作为实时引用发送到主对话', disabled: !canSend, run: () => { void sendItemToChat('main'); } },
+            { action: 'send-side', icon: 'chat', label: '发送到辅助对话 (Side-Chat)', disabled: !canSend, run: () => { void sendItemToChat('side-chat'); } },
             { action: 'reveal', icon: 'folder_open', label: '在文件管理器中打开', disabled: typeof api?.gitRevealPath !== 'function' || item.status === 'D', run: () => revealInFileManager(item) },
             { action: 'copy-abs', icon: 'content_copy', label: '复制绝对路径', run: () => copyText(absolutePathOf(item), '绝对路径') },
             { action: 'copy-rel', icon: 'content_copy', label: '复制相对路径', run: () => copyText(item.path, '相对路径') }

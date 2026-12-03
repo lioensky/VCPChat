@@ -164,6 +164,7 @@
                         <div id="source-meta" class="node-meta"></div>
                     </div>
                     <div class="modal-tools">
+                        <button id="source-send-chat-btn" class="btn small" type="button" title="发送到对话（左键：无选区发实时引用 / 有选区发精准行区间，Ctrl+L · Shift+点击切回聊天 · 右键更多目标）" disabled>⇢ 发送到对话</button>
                         <button id="source-check-btn" class="btn small" type="button" title="检查语法 / 格式" disabled>✓ 格式检查</button>
                         <button id="source-wrap-btn" class="btn small toggle-btn" type="button" aria-pressed="false" title="切换自动换行">↩ 自动换行</button>
                         <button id="source-save-btn" class="btn small primary" type="button" title="保存 (Ctrl+S)" disabled>保存</button>
@@ -252,6 +253,8 @@
     <script src="../node_modules/codemirror/addon/merge/merge.js"></script>
     <script src="projectforge.js"></script>
     <script src="../modules/shared/text-zoom-modal.js"></script>
+    <script src="../modules/shared/code-context-format.js"></script>
+    <script src="../modules/shared/oversize-file-modal.js"></script>
     <script src="projectforge-blueprint.js"></script>
     <script src="projectforge-sidetabs.js"></script>
     <script src="projectforge-layout.js"></script>

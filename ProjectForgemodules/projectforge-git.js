@@ -601,7 +601,23 @@
         const prefix = git.status?.prefix || '';
         const sourcePath = prefix && relPath.startsWith(`${prefix}/`)
             ? relPath.slice(prefix.length + 1) : (prefix ? null : relPath);
-        const deleted = findEntry(row.dataset.group, relPath)?.status === 'D';
+        const group = row.dataset.group;
+        const deleted = findEntry(group, relPath)?.status === 'D';
+        const toWorkspaceRel = (p) => (prefix && p.startsWith(`${prefix}/`) ? p.slice(prefix.length + 1) : (prefix ? null : p));
+        // 若右键行位于多选集合内，则支持一次性批量发送所有已勾选且未删除的文件
+        const selectedSet = git.selected?.[group];
+        const rawBatch = (selectedSet && selectedSet.size > 1 && selectedSet.has(relPath))
+            ? [...selectedSet].filter(p => findEntry(group, p)?.status !== 'D')
+            : (deleted ? [] : [relPath]);
+        const sendablePaths = rawBatch.map(toWorkspaceRel).filter(Boolean);
+        const canSend = sendablePaths.length > 0 && typeof window.ProjectForgeSource?.sendFilesToChat === 'function';
+        const sendMainLabel = sendablePaths.length > 1
+            ? `⇢ 发送已选 ${sendablePaths.length} 个文件到主对话`
+            : '⇢ 作为实时引用发送到主对话';
+        const sendSideLabel = sendablePaths.length > 1
+            ? `⇢ 发送已选 ${sendablePaths.length} 个文件到辅助对话`
+            : '⇢ 发送到右侧辅助对话 (Side-Chat)';
+
         menuOrigin = row.querySelector('.git-open');
         const menu = document.createElement('div');
         fileMenu = menu;
@@ -609,6 +625,8 @@
         menu.setAttribute('role', 'menu');
         const actions = [
             ['open', '跳转到文件', deleted || !sourcePath || !window.ProjectForgeSource],
+            ['send-main', sendMainLabel, !canSend],
+            ['send-side', sendSideLabel, !canSend],
             ['reveal', '在资源管理器中显示', deleted || !api.gitRevealPath],
         ];
         for (const [action, label, disabled] of actions) {
@@ -622,6 +640,8 @@
                 closeFileMenu();
                 try {
                     if (action === 'open') await window.ProjectForgeSource.open(workspaceId, sourcePath);
+                    else if (action === 'send-main') await window.ProjectForgeSource.sendFilesToChat(workspaceId, sendablePaths, { target: 'main' });
+                    else if (action === 'send-side') await window.ProjectForgeSource.sendFilesToChat(workspaceId, sendablePaths, { target: 'side-chat' });
                     else await gitCall(api.gitRevealPath(workspaceId, relPath, 'repo'));
                 } catch (error) {
                     toast(`${label}失败：${error.message}`, 'error');

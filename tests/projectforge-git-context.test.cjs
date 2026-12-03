@@ -16,7 +16,7 @@ test('Git file menu reuses source and native reveal, preserving workspace-relati
         w.document.addEventListener = (name, ...args) => {
             if (name !== 'DOMContentLoaded') add(name, ...args);
         };
-        const opened = [], revealed = [], errors = [];
+        const opened = [], revealed = [], sent = [], errors = [];
         w.api = { gitRevealPath: async (...args) => {
             revealed.push(args); return { success: true, data: {} };
         } };
@@ -29,7 +29,10 @@ test('Git file menu reuses source and native reveal, preserving workspace-relati
             }
             return el;
         };
-        w.window.ProjectForgeSource = { open: async (...args) => opened.push(args) };
+        w.window.ProjectForgeSource = {
+            open: async (...args) => opened.push(args),
+            sendFilesToChat: async (...args) => sent.push(args),
+        };
         const script = fs.readFileSync(path.join(__dirname, '../ProjectForgemodules/projectforge-git.js'), 'utf8')
             .replace(/\}\)\(\);\s*$/, 'window.__gitTest = { git, bindGitEvents }; })();');
         w.eval(script);
@@ -44,7 +47,12 @@ test('Git file menu reuses source and native reveal, preserving workspace-relati
             bubbles: true, cancelable: true, clientX: 10, clientY: 10,
         }));
         show();
-        assert.equal(menu().querySelectorAll('[role="menuitem"]').length, 2);
+        assert.equal(menu().querySelectorAll('[role="menuitem"]').length, 4);
+        menu().querySelector('[data-action="send-main"]').click();
+        await Promise.resolve();
+        assert.deepEqual(JSON.parse(JSON.stringify(sent)), [['ws1', ['src/a.js'], { target: 'main' }]]);
+        assert.equal(menu(), null);
+        show();
         menu().querySelector('[data-action="open"]').click();
         await Promise.resolve();
         assert.deepEqual(opened, [['ws1', 'src/a.js']]);
