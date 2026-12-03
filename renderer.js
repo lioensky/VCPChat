@@ -17,6 +17,7 @@ import { createDomListenerOwner } from './modules/renderer/domListenerOwner.js';
 import { createMainChatThemeOwner } from './modules/renderer/mainChatThemeOwner.js';
 import { createMainChatSettingsPresentationOwner } from './modules/renderer/mainChatSettingsPresentationOwner.js';
 import { createMainChatAttachmentOwner } from './modules/renderer/mainChatAttachmentOwner.js';
+import { createMainChatDraftOwner } from './modules/renderer/mainChatDraftOwner.js';
 import { mountInputOptimization } from './modules/renderer/inputOptimization.js';
 import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
@@ -219,10 +220,22 @@ const toGroupQueueScopeKey = (groupId, topicId) => (groupId && topicId ? `${grou
 const ownedRendererSubscriptions = new Set();
 const mainChatDomListenerOwner = createDomListenerOwner();
 const topicListDomListenerOwner = createDomListenerOwner();
+let inputOptimizationController = null;
 const mainChatAttachmentOwner = createMainChatAttachmentOwner({
     renderPreview: (files, removeAttachmentAt) => {
         uiHelperFunctions.updateAttachmentPreview(files, attachmentPreviewArea, removeAttachmentAt);
+        mainChatDraftOwner?.onAttachmentsChanged?.();
     },
+});
+const mainChatDraftOwner = createMainChatDraftOwner({
+    inputElement: messageInput,
+    attachmentOwner: mainChatAttachmentOwner,
+    selectedItemRef: currentSelectedItemRef,
+    topicIdRef: currentTopicIdRef,
+    autoResize: () => uiHelperFunctions?.autoResizeTextarea?.(messageInput),
+    notifySendStateChanged: () => mainChatSendOwner?.update?.(),
+    syncInputOptimization: () => inputOptimizationController?.sync?.(),
+    chatAPI,
 });
 const mainChatSendOwner = createMainChatSendOwner({
     hasDraft: () => ['agent', 'group'].includes(currentSelectedItemRef.get()?.type)
@@ -266,9 +279,14 @@ ownedRendererSubscriptions.add(mainChatSettingsPresentationOwner);
 ownedRendererSubscriptions.add(mainChatDomListenerOwner);
 ownedRendererSubscriptions.add(topicListDomListenerOwner);
 ownedRendererSubscriptions.add(mainChatAttachmentOwner);
+ownedRendererSubscriptions.add(mainChatDraftOwner);
 ownedRendererSubscriptions.add(mainChatSendOwner);
 mainChatSendOwner.update();
-mainChatDomListenerOwner.add(messageInput, 'input', mainChatSendOwner.update);
+mainChatDomListenerOwner.add(messageInput, 'input', () => {
+    mainChatDraftOwner.onInput();
+    mainChatSendOwner.update();
+});
+mainChatDomListenerOwner.add(window, 'beforeunload', () => mainChatDraftOwner.flushSnapshot());
 ownedRendererSubscriptions.add({
     async dispose() {
         const receipt = { promise: Promise.resolve() };
@@ -707,6 +725,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         electronAPI: chatAPI,
         notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
     });
+    inputOptimizationController = inputOptimization;
     ownedRendererSubscriptions.add(inputOptimization);
 
     // 「显示提问导航条」设置：关掉时整个卸载（不留观察器），设置加载或保存后按新值挂上或卸下
@@ -897,6 +916,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                 },
                 // 侧栏晚于话题列表初始化，删话题时再取
                 onTopicsDeleted: (deletion) => {
+                    mainChatDraftOwner.deleteTopics(deletion);
                     void workspaceSidePaneController?.discardTabsOfDeletedTopics(deletion)
                         .catch(error => console.error('[RENDERER] Failed to drop side pane tabs of deleted topics:', error));
                 },
@@ -960,6 +980,8 @@ mainChatSettingsPresentationOwner.configureStartup({
             isContextCompacting: () => chatManager.isContextCompacting(),
         });
         ownedRendererSubscriptions.add(chatManager);
+        ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionIntent(scope => mainChatDraftOwner.syncScope(scope)) });
+        ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionChange(scope => mainChatDraftOwner.syncScope(scope)) });
         ownedRendererSubscriptions.add({ dispose: () => window.topicListManager.dispose?.() });
         window.dispatchEvent(new CustomEvent('vcp-main-chat-commands-configure', { detail: {
             chatManager,
@@ -1028,7 +1050,8 @@ mainChatSettingsPresentationOwner.configureStartup({
                     if (window.vcpChatHeader && typeof text === 'string') window.vcpChatHeader.setTitle({ classic: text });
                     else currentChatNameH3.textContent = text;
                 },
-                onItemDeleted: async () => {
+                onItemDeleted: async (deletedItem) => {
+                    if (deletedItem) mainChatDraftOwner.deleteItem(deletedItem);
                     chatManager.displayNoItemSelected();
                     await window.itemListManager.loadItems();
                 }
@@ -1053,6 +1076,7 @@ mainChatSettingsPresentationOwner.configureStartup({
             startupThemeGate.release({ mode: 'system', message: error?.message || '设置加载失败，已使用系统主题' });
         }
         await window.itemListManager.loadItems(); // Load both agents and groups
+        await mainChatDraftOwner.hydrate();
         await chatManager.restoreLastOpenState(getGlobalSettings());
 
         // Initialize UI Manager after settings are loaded to ensure correct theme, widths, etc.
