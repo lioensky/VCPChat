@@ -183,6 +183,10 @@
         stroke: none;
     }
 
+    html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button).queue-send-mode {
+        box-shadow: 0 0 0 2px var(--vcp-ui-bg-1), 0 0 0 4px color-mix(in srgb, var(--vcp-ui-accent) 48%, transparent);
+    }
+
     html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):disabled, html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button):disabled, html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button):disabled, html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button):disabled {
         border-color: transparent;
         color: var(--vcp-ui-text-disabled);

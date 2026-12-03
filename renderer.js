@@ -222,12 +222,14 @@ const topicListDomListenerOwner = createDomListenerOwner();
 const mainChatAttachmentOwner = createMainChatAttachmentOwner({
     renderPreview: (files, removeAttachmentAt) => {
         uiHelperFunctions.updateAttachmentPreview(files, attachmentPreviewArea, removeAttachmentAt);
+        mainChatSendOwner?.update?.();
     },
 });
 const mainChatSendOwner = createMainChatSendOwner({
     hasDraft: () => ['agent', 'group'].includes(currentSelectedItemRef.get()?.type)
         && Boolean(messageInput.value.trim() || mainChatAttachmentOwner.ref.get().length),
     button: sendMessageBtn,
+    inputElement: messageInput,
     messagesRoot: chatMessagesDiv,
     historyRef: mainHistoryRef,
     selectedItemRef: currentSelectedItemRef,
