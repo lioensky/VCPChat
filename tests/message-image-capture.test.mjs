@@ -89,7 +89,7 @@ function createFakeElectron({ rects = [{ x: 0, y: 0, width: 100, height: 40 }], 
 }
 
 test('captureEngine 复用离屏窗口并在空闲超时后自动销毁，dispose 立即释放', async () => {
-    const fake = createFakeElectron({ rects: [{ x: 0, y: 0, width: 120, height: 60 }] });
+    const fake = createFakeElectron({ rects: [{ x: 4, y: 4, width: 120, height: 60 }] });
     const engine = createCaptureEngine({
         BrowserWindow: fake.FakeBrowserWindow,
         nativeImage: fake.nativeImage,
@@ -468,3 +468,35 @@ test('captureEngine 在 loadFile 失败后销毁坏窗口并允许下次重试�
     assert.equal(fake.windows.length, 2);
     engine.dispose();
 });
+
+for (const mode of ['abort', 'timeout']) {
+    test(`captureEngine retires a stalled Chromium generation on ${mode}`, { timeout: 2000 }, async () => {
+        let markStarted;
+        const started = new Promise((resolve) => { markStarted = resolve; });
+        const fake = createFakeElectron({
+            onScreenshot: (_params, win) => {
+                if (win !== fake.windows[0]) return;
+                markStarted();
+                return new Promise(() => {});
+            },
+        });
+        const engine = createCaptureEngine({ BrowserWindow: fake.FakeBrowserWindow, nativeImage: fake.nativeImage, jobMs: 100 });
+        const payload = { items: [{ html: '<div>test</div>', width: 100 }] };
+        try {
+            const first = assert.rejects(engine.render({ ...payload, requestId: 'stalled' }),
+                mode === 'abort' ? { name: 'AbortError' } : /超时/);
+            await started;
+            const ignored = assert.rejects(engine.render({ ...payload, requestId: 'queued-cancel' }), { name: 'AbortError' });
+            const second = engine.render({ ...payload, requestId: 'next' });
+            assert.equal(engine.abort('queued-cancel'), true);
+            assert.equal(fake.windows[0].destroyed, false);
+            if (mode === 'abort') assert.equal(engine.abort('stalled'), true);
+            await Promise.all([first, ignored]);
+            assert.ok((await second).length);
+            assert.deepEqual(fake.events, ['create', 'destroy', 'create']);
+            assert.equal(engine.abort('stalled'), false);
+        } finally {
+            engine.dispose();
+        }
+    });
+}

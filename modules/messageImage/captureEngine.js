@@ -12,6 +12,7 @@ const SLICE = 16000;
 const GAP = 8;
 const VIEWPORT_HEIGHT = 1200;
 const DEFAULT_IDLE_MS = 30_000;
+const DEFAULT_JOB_MS = 30_000;
 const MAX_ITEMS = 500;
 const MAX_SCALE = 2;
 
@@ -64,7 +65,6 @@ function buildInjectScript(payload, background, { padCss = 0 } = {}) {
     const headNodes = Array.isArray(payload.headNodes) ? payload.headNodes : [];
     const baseHref = String(payload.baseHref || '');
     const serialized = JSON.stringify({
-        requestId: payload?.requestId ?? null,
         baseHref,
         headSig: headSignature(headNodes, baseHref),
         headNodes,
@@ -170,37 +170,17 @@ function buildInjectScript(payload, background, { padCss = 0 } = {}) {
             targets.push(el);
         }
 
-        let aborted = false;
-        const abortRace = new Promise((resolve) => {
-            window.__vcpCaptureAbort = (targetId) => {
-                if (targetId != null && targetId !== data.requestId) return;
-                aborted = true;
-                resolve();
-            };
-        });
-        if (linkPromises.length) await Promise.race([Promise.all(linkPromises), abortRace]);
-        if (aborted) return [];
+        if (linkPromises.length) await Promise.all(linkPromises);
         if (document.fonts?.ready) {
-            await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2000)), abortRace]);
+            await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2000))]);
         }
-        if (aborted) return [];
         const imgs = [...parent.querySelectorAll('img')].filter((img) => img.getClientRects().length > 0);
-        if (imgs.length) {
-            await Promise.race([
-                Promise.all(imgs.map((img) => {
-                    img.loading = 'eager';
-                    return Promise.race([
-                        img.decode().catch(() => {}),
-                        new Promise((r) => setTimeout(r, 2500)),
-                    ]);
-                })),
-                abortRace,
-            ]);
-        }
-        window.__vcpCaptureAbort = null;
-        if (aborted) return [];
+        await Promise.all(imgs.map((img) => {
+            img.loading = 'eager';
+            return Promise.race([img.decode().catch(() => {}), new Promise((r) => setTimeout(r, 2500))]);
+        }));
 
-        // 把每条消息的垂直起点对齐到整数 CSS 像素，消除分段拼接跨整数像素时的亚像素接缝。
+        // 把每条消息的垂直起点对齐到整数 CSS 像素。
         for (let i = 0; i < targets.length; i += 1) {
             const el = targets[i];
             const rect = el.getBoundingClientRect();
@@ -228,14 +208,17 @@ function createCaptureEngine({
     hostFilePath = path.join(__dirname, 'captureHost.html'),
     idleMs = DEFAULT_IDLE_MS,
     defaultSliceLimit = SLICE,
+    jobMs = DEFAULT_JOB_MS,
+    captureSession,
+    prepare,
 } = {}) {
     let win = null;
     let hostReadyPromise = null;
     let idleTimer = null;
     let disposed = false;
     let queue = Promise.resolve();
-    let activeRequestId = null;
-    const abortedIds = new Set();
+    let active = null;
+    const jobs = new Map();
 
     function clearIdleTimer() {
         if (!idleTimer) return;
@@ -273,11 +256,11 @@ function createCaptureEngine({
         if (disposed) throw createAbortError();
         clearIdleTimer();
         if (win && !win.isDestroyed()) {
+            const current = win;
             await hostReadyPromise;
-            if (!win.webContents.debugger.isAttached()) {
-                win.webContents.debugger.attach('1.3');
-            }
-            return win;
+            if (win !== current || current.isDestroyed()) throw createAbortError();
+            if (!current.webContents.debugger.isAttached()) current.webContents.debugger.attach('1.3');
+            return current;
         }
         win = new BrowserWindow({
             width: 900,
@@ -288,6 +271,7 @@ function createCaptureEngine({
             useContentSize: true,
             backgroundColor: '#14110e',
             webPreferences: {
+                session: captureSession,
                 offscreen: true,
                 backgroundThrottling: false,
                 contextIsolation: true,
@@ -296,7 +280,13 @@ function createCaptureEngine({
             },
         });
         const current = win;
-        current.webContents?.setAudioMuted?.(true);
+        const contents = current.webContents;
+        contents.setAudioMuted?.(true);
+        contents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+        const denyNavigation = (event) => event.preventDefault();
+        contents.on?.('will-frame-navigate', denyNavigation);
+        contents.on?.('will-redirect', denyNavigation);
+        contents.on?.('will-attach-webview', denyNavigation);
         current.once('closed', () => {
             if (win === current) {
                 win = null;
@@ -308,6 +298,7 @@ function createCaptureEngine({
         });
         hostReadyPromise = (async () => {
             await current.loadFile(hostFilePath);
+            if (win !== current || current.isDestroyed()) throw createAbortError();
             if (!current.webContents.debugger.isAttached()) {
                 current.webContents.debugger.attach('1.3');
             }
@@ -322,36 +313,20 @@ function createCaptureEngine({
     async function clearHostDom(targetWin) {
         if (!targetWin || targetWin.isDestroyed() || targetWin.webContents.isDestroyed()) return;
         try {
-            await targetWin.webContents.executeJavaScript('window.__vcpCaptureAbort = null; document.body.replaceChildren();');
+            await targetWin.webContents.executeJavaScript('document.body.replaceChildren();');
         } catch { /* ignore cleanup error if window closed */ }
     }
 
-    function isAborted(requestId) {
-        return disposed || (requestId != null && abortedIds.has(requestId));
-    }
-
-    function throwIfAborted(requestId) {
-        if (isAborted(requestId)) throw createAbortError();
-    }
-
     function abortRequest(requestId) {
-        if (requestId == null) return false;
-        abortedIds.add(requestId);
-        if (abortedIds.size > 200) {
-            const first = abortedIds.values().next().value;
-            abortedIds.delete(first);
-        }
-        if (activeRequestId === requestId && win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-            const cmd = `window.__vcpCaptureAbort?.(${JSON.stringify(requestId)})`;
-            Promise.resolve(win.webContents.executeJavaScript(cmd)).catch(() => {});
-        }
-        return activeRequestId === requestId;
+        const job = requestId == null ? null : jobs.get(requestId);
+        if (!job) return false;
+        job.abort(createAbortError());
+        return true;
     }
 
-    async function runCapture(payload) {
+    async function runCapture(payload, signal) {
         const tStart = Date.now();
-        const requestId = payload?.requestId ?? null;
-        throwIfAborted(requestId);
+        signal.throwIfAborted();
         const items = Array.isArray(payload?.items) ? payload.items : [];
         if (!items.length || items.length > MAX_ITEMS) {
             throw new Error(`一次请选择 1 至 ${MAX_ITEMS} 条消息。`);
@@ -370,9 +345,11 @@ function createCaptureEngine({
         const viewportWidth = Math.max(hostViewportWidth, Math.ceil(maxWidth + 2 * padCss));
         const sliceLimit = clampInt(payload.sliceLimit, 64, SLICE, defaultSliceLimit);
 
+        if (prepare) await prepare(signal);
+        signal.throwIfAborted();
         const targetWin = await ensureWindow();
         const tWin = Date.now();
-        throwIfAborted(requestId);
+        signal.throwIfAborted();
 
         const dbg = targetWin.webContents.debugger;
         try {
@@ -386,65 +363,64 @@ function createCaptureEngine({
                 mobile: false,
             });
             const tMetrics = Date.now();
-            throwIfAborted(requestId);
+            signal.throwIfAborted();
 
             const rects = await targetWin.webContents.executeJavaScript(buildInjectScript(payload, background, { padCss }));
             const tInject = Date.now();
-            throwIfAborted(requestId);
+            signal.throwIfAborted();
 
             if (!Array.isArray(rects) || rects.length !== items.length) {
                 throw new Error('有一条消息没有内容可画。');
             }
 
-            let maxW = 0;
-            let totalH = 0;
-            for (const rect of rects) {
-                const w = Math.round(Number(rect?.width || 0) * scale);
-                const h = Math.round(Math.ceil(Number(rect?.height || 0)) * scale);
-                if (!w || !h) throw new Error('有一条消息没有内容可画。');
-                if (w > 32767) throw new Error('图片过宽，请减小排版宽度或降低清晰度。');
-                maxW = Math.max(maxW, w);
-                totalH += h;
-            }
-            if ((maxW + 2 * padPx) * (totalH + 2 * padPx + (rects.length - 1) * gapPx) > MAX_PIXELS) {
+            // Both paths crop the same box. A single item includes padding in the
+            // Chromium clip even when tiled; rounding each padding edge separately
+            // in stitchBitmaps changes the result at fractional DPR.
+            const clips = rects.map((rect) => {
+                const { x, y, width, height } = rect;
+                if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+                    throw new Error('有一条消息没有内容可画。');
+                }
+                const left = Math.max(0, Math.floor(x - padCss));
+                const top = Math.max(0, Math.floor(y - padCss));
+                return {
+                    x: left, y: top,
+                    width: Math.ceil(x + width + padCss) - left,
+                    height: Math.ceil(y + height + padCss) - top,
+                    scale: 1,
+                };
+            });
+            const stitchPad = items.length === 1 ? 0 : padPx;
+            const maxW = Math.max(...clips.map((clip) => Math.ceil(clip.width * scale)));
+            const totalH = clips.reduce((sum, clip) => sum + Math.ceil(clip.height * scale), 0);
+            if (maxW + 2 * stitchPad > 32767) throw new Error('图片过宽，请减小排版宽度或降低清晰度。');
+            if ((maxW + 2 * stitchPad) * (totalH + 2 * stitchPad + (clips.length - 1) * gapPx) > MAX_PIXELS) {
                 throw new Error('图片超过像素上限，请降低清晰度、减小排版宽度或减少消息。');
             }
 
             const step = sliceHeight(scale, sliceLimit);
-            if (items.length === 1 && Math.max(1, Math.ceil(rects[0].height)) <= step) {
-                const full = Math.max(1, Math.ceil(rects[0].height));
+            const screenshot = async (clip) => {
+                signal.throwIfAborted();
                 const shot = await dbg.sendCommand('Page.captureScreenshot', {
-                    format: 'png',
-                    captureBeyondViewport: true,
-                    clip: {
-                        x: Math.max(0, rects[0].x - padCss),
-                        y: Math.max(0, rects[0].y - padCss),
-                        width: rects[0].width + 2 * padCss,
-                        height: full + 2 * padCss,
-                        scale: 1,
-                    },
+                    format: 'png', captureBeyondViewport: true, clip,
                 });
-                throwIfAborted(requestId);
-                const directPng = Buffer.from(shot.data, 'base64');
+                signal.throwIfAborted();
+                return Buffer.from(shot.data, 'base64');
+            };
+            if (clips.length === 1 && clips[0].height <= step) {
+                const directPng = await screenshot(clips[0]);
                 if (directPng.length >= 24 && directPng.readUInt32BE(0) === 0x89504e47 && directPng.toString('ascii', 12, 16) === 'IHDR') {
                     const pngW = directPng.readUInt32BE(16);
                     const pngH = directPng.readUInt32BE(20);
                     if (!pngW || !pngH || pngW * pngH > MAX_PIXELS) {
                         throw new Error('图片超过像素上限，请降低清晰度、减小排版宽度或减少消息。');
                     }
-                    const tShots = Date.now();
                     if (process.env.VCPCHAT_MSGIMG_PROFILE === '1') {
+                        const now = Date.now();
                         console.log('[MsgImgPerf]', JSON.stringify({
-                            winMs: tWin - tStart,
-                            metricsMs: tMetrics - tWin,
-                            injectMs: tInject - tMetrics,
-                            shotsMs: tShots - tInject,
-                            stitchPngMs: 0,
-                            totalMs: tShots - tStart,
-                            slices: 1,
-                            fastPath: true,
-                            headNodes: (payload.headNodes || []).length,
-                            htmlKB: Math.round(items.reduce((s, it) => s + String(it?.html || '').length, 0) / 1024),
+                            winMs: tWin - tStart, metricsMs: tMetrics - tWin,
+                            injectMs: tInject - tMetrics, shotsMs: now - tInject,
+                            stitchPngMs: 0, totalMs: now - tStart, slices: 1, fastPath: true,
                         }));
                     }
                     return directPng;
@@ -454,27 +430,14 @@ function createCaptureEngine({
             const parts = [];
             const gaps = [];
 
-            for (let i = 0; i < rects.length; i += 1) {
-                const rect = rects[i];
-                const full = Math.max(1, Math.ceil(rect.height));
+            for (const clip of clips) {
                 let itemSliceWidth = null;
                 let sliceIndex = 0;
-                for (let top = 0; top < full; top += step) {
-                    throwIfAborted(requestId);
-                    const sliceH = Math.min(step, full - top);
-                    const shot = await dbg.sendCommand('Page.captureScreenshot', {
-                        format: 'png',
-                        captureBeyondViewport: true,
-                        clip: {
-                            x: rect.x,
-                            y: rect.y + top,
-                            width: rect.width,
-                            height: sliceH,
-                            scale: 1,
-                        },
+                for (let top = 0; top < clip.height; top += step) {
+                    const bytes = await screenshot({
+                        ...clip, y: clip.y + top, height: Math.min(step, clip.height - top),
                     });
-                    throwIfAborted(requestId);
-                    const image = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'));
+                    const image = nativeImage.createFromBuffer(bytes);
                     if (image.isEmpty()) throw new Error('有一条消息没画出来。');
                     const size = image.getSize();
                     const data = image.toBitmap();
@@ -489,9 +452,9 @@ function createCaptureEngine({
                 }
             }
 
-            throwIfAborted(requestId);
+            signal.throwIfAborted();
             const tShots = Date.now();
-            const stitched = stitchBitmaps(parts, { pad: padPx, gap: gapPx, gaps, background });
+            const stitched = stitchBitmaps(parts, { pad: stitchPad, gap: gapPx, gaps, background });
             const png = nativeImage.createFromBitmap(stitched.data, { width: stitched.width, height: stitched.height }).toPNG();
             if (process.env.VCPCHAT_MSGIMG_PROFILE === '1') {
                 const tEnd = Date.now();
@@ -509,20 +472,42 @@ function createCaptureEngine({
             }
             return png;
         } finally {
-            await clearHostDom(targetWin);
-            scheduleIdleDestroy();
+            if (win === targetWin && !signal.aborted) await clearHostDom(targetWin);
+            if (win === targetWin && !signal.aborted) scheduleIdleDestroy();
         }
     }
 
     function render(payload) {
+        if (disposed) return Promise.reject(createAbortError());
         const requestId = payload?.requestId ?? null;
+        if (requestId != null && (typeof requestId !== 'string' || !requestId || requestId.length > 128 || jobs.has(requestId))) {
+            return Promise.reject(new Error('无效或重复的截图请求。'));
+        }
+        const controller = new AbortController();
+        const { signal } = controller;
+        if (requestId != null) jobs.set(requestId, controller);
         const job = queue.then(async () => {
-            activeRequestId = requestId;
+            let timer;
+            let stop;
             try {
-                return await runCapture(payload);
+                if (disposed) throw createAbortError();
+                signal.throwIfAborted();
+                active = controller;
+                const interrupted = new Promise((_, reject) => {
+                    stop = () => {
+                        reject(signal.reason);
+                        // Retire this generation before allowing the next job to start.
+                        destroyWindow();
+                    };
+                    signal.addEventListener('abort', stop, { once: true });
+                });
+                timer = setTimeout(() => controller.abort(new Error('生成消息图片超时，请重试。')), jobMs);
+                return await Promise.race([interrupted, runCapture(payload, signal)]);
             } finally {
-                if (activeRequestId === requestId) activeRequestId = null;
-                if (requestId != null) abortedIds.delete(requestId);
+                clearTimeout(timer);
+                if (stop) signal.removeEventListener('abort', stop);
+                if (active === controller) active = null;
+                if (requestId != null) jobs.delete(requestId);
             }
         });
         queue = job.catch(() => {});
@@ -531,7 +516,7 @@ function createCaptureEngine({
 
     function dispose() {
         disposed = true;
-        if (activeRequestId != null) abortedIds.add(activeRequestId);
+        active?.abort(createAbortError());
         destroyWindow();
     }
 

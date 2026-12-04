@@ -6,8 +6,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeImage, session } = require('electron');
+const { createApplicationSenderGuard } = require('../ipc/applicationSender');
+const { createCaptureSession } = require('./captureSession');
 const { MAX_PIXELS } = require('./stitch');
 const { createCaptureEngine } = require('./captureEngine');
 
@@ -49,16 +50,23 @@ async function output(event, action, bytes) {
     }
 }
 
-function register({ projectRoot }) {
-    const page = pathToFileURL(path.join(projectRoot, 'main.html')).href;
+function register({ projectRoot, appDataRoot, readSettings }) {
+    const isChat = createApplicationSenderGuard({ projectRoot });
     const fromChat = (handler) => (event, ...args) => {
-        if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url.split(/[?#]/)[0] !== page) {
-            throw new Error('This action is only available in the main chat.');
-        }
+        if (!isChat(event)) throw new Error('This action is only available in the main chat.');
         return handler(event, ...args);
     };
 
-    const engine = createCaptureEngine({ BrowserWindow, nativeImage });
+    const hostFilePath = path.join(__dirname, 'captureHost.html');
+    const capture = createCaptureSession({ session, projectRoot, appDataRoot, hostFilePath });
+    const engine = createCaptureEngine({
+        BrowserWindow, nativeImage, hostFilePath, captureSession: capture.session,
+        prepare: async (signal) => {
+            const settings = await Promise.resolve().then(() => readSettings?.()).catch(() => null);
+            signal.throwIfAborted();
+            capture.setSettings(settings);
+        },
+    });
     const onBeforeQuit = () => engine.dispose();
     app.once('before-quit', onBeforeQuit);
 

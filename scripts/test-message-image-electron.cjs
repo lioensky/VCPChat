@@ -1,6 +1,10 @@
 // Run with Electron: electron scripts/test-message-image-electron.cjs
 // Only the save dialog is substituted; the feature renders offscreen, previews and writes a real PNG.
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, nativeImage, session } = require('electron');
+const http = require('node:http');
+const { once } = require('node:events');
+const { createCaptureEngine } = require('../modules/messageImage/captureEngine');
+const { createCaptureSession } = require('../modules/messageImage/captureSession');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -9,9 +13,73 @@ const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'message-image-'));
 app.setPath('userData', path.join(tmp, 'profile'));
+app.on('window-all-closed', () => {}); // test() owns shutdown between independent cases
+
+async function testSlices() {
+    const engine = createCaptureEngine({ BrowserWindow, nativeImage });
+    try {
+        const item = {
+            width: 321,
+            html: '<div style="width:321px;height:251px;background:#194d80"><div style="height:81px;background:#f00"></div><div style="height:86px;background:#0f0"></div></div>',
+        };
+        for (const scale of [1, 1.2, 1.25, 1.5, 2]) {
+            const input = { items: [item], scale, pad: 16 };
+            const one = nativeImage.createFromBuffer(await engine.render(input));
+            const many = nativeImage.createFromBuffer(await engine.render({ ...input, sliceLimit: 100 }));
+            assert.deepEqual(one.getSize(), many.getSize(), `DPR ${scale}: clip size`);
+            assert.ok(one.toBitmap().equals(many.toBitmap()), `DPR ${scale}: tiles must preserve rows`);
+        }
+        console.log('Single/split exports match dimensions and pixels at five scales');
+    } finally {
+        engine.dispose();
+    }
+}
+
+async function testCaptureResources() {
+    const image = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const projectRoot = path.join(tmp, 'project');
+    const appDataRoot = path.join(projectRoot, 'AppData');
+    const attachments = path.join(appDataRoot, 'UserData', 'attachments');
+    fs.mkdirSync(attachments, { recursive: true });
+    const allowed = path.join(attachments, 'allowed.gif');
+    const outside = path.join(appDataRoot, 'outside.gif');
+    for (const file of [allowed, outside]) fs.writeFileSync(file, image);
+    const requests = [];
+    const server = http.createServer((req, res) => {
+        requests.push(req.url);
+        res.writeHead(200, { 'Content-Type': 'image/gif' });
+        res.end(image);
+    });
+    server.listen(0, '127.0.0.1');
+    let win;
+    try {
+        await once(server, 'listening');
+        const vcpServerUrl = `http://127.0.0.1:${server.address().port}`;
+        const hostFilePath = path.join(root, 'modules/messageImage/captureHost.html');
+        const capture = createCaptureSession({ session, projectRoot, appDataRoot, hostFilePath });
+        capture.setSettings({ vcpServerUrl, fileKey: 'test' });
+        assert.notEqual(capture.session, session.defaultSession);
+        win = new BrowserWindow({ show: false, webPreferences: { session: capture.session, sandbox: true } });
+        await win.loadFile(hostFilePath);
+        const sources = [pathToFileURL(allowed).href, pathToFileURL(outside).href,
+            `${vcpServerUrl}/pw=test/images/category/allowed.gif`, `${vcpServerUrl}/outside.gif`];
+        const results = await win.webContents.executeJavaScript(`Promise.all(${JSON.stringify(sources)}.map(src => {
+            const image = new Image();
+            image.src = src;
+            return image.decode().then(() => true, () => false);
+        }))`);
+        assert.deepEqual(results, [true, false, true, false]);
+        assert.deepEqual(requests, ['/pw=test/images/category/allowed.gif']);
+        console.log('Capture session allows managed attachments and configured image route only');
+    } finally {
+        win?.destroy();
+        await new Promise((resolve) => server.close(resolve));
+    }
+}
 
 async function test() {
     await app.whenReady();
+    await testSlices();
     const base = pathToFileURL(root + path.sep).href;
     fs.writeFileSync(path.join(tmp, 'main.html'), `<base href="${base}"><div id="chatMessages"><div class="message-item assistant" data-message-id="1" style="width:700px"><div class="md-content">Example message</div><div class="message-timestamp">12:30</div></div></div><div class="chat-input-area"><div class="chat-input-card"></div></div>`);
     fs.writeFileSync(path.join(tmp, 'preload.cjs'), `const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('chatAPI',{messageImageRender:(...args)=>ipcRenderer.invoke('message-image:render',...args),messageImageAbort:(...args)=>ipcRenderer.invoke('message-image:abort',...args),messageImageOutput:(...args)=>ipcRenderer.invoke('message-image:output',...args)});`);
@@ -30,6 +98,7 @@ async function test() {
         handle.dispose();
         win.destroy();
     }
+    await testCaptureResources();
 }
 
 test().then(() => app.exit(0), (err) => { console.error(err); app.exit(1); });

@@ -1298,6 +1298,7 @@ if (!gotTheLock) {
                 // <webview> guests (side-pane browser) route their popups through modules/ipc/browserHandlers.js
                 if (contents.getType() === 'webview') return;
                 contents.setWindowOpenHandler(({ url }) => {
+                    if (contents.isOffscreen()) return { action: 'deny' };
                     if (url.startsWith('http:') || url.startsWith('https:')) {
                         shell.openExternal(url);
                         return { action: 'deny' };
