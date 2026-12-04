@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createLibrary, groupResults } from '../modules/scholar/library.js';
+import { structured } from '../modules/scholar/sources.js';
 import { layoutPdfPage } from '../modules/services/pdfRegionLayout.mjs';
 
 const arxiv = {source:'arxiv',id:'1512.03385',arxiv:'1512.03385v1',doi:'10.48550/arxiv.1512.03385',title:'Residual learning',date:'2015-12-10',authors:['Author'],tags:['cs.CV'],abstract:'Abstract'};
@@ -43,6 +44,7 @@ test('search, late source, files, folder and original revision survive offline r
     assert.throws(()=>service.asset(id,'../outside','pdf'),/无效/);
     service.close(); service=createLibrary({root,provider:{download:()=>assert.fail('offline must not download')}});
     assert.equal(service.list({folder}).items[0].artifacts.length,2);
+    await fs.rename(path.join(root,'objects',one.hash+'.reading-v4.json'),path.join(root,'objects',one.hash+'.reading-v3.json'));
     assert.deepEqual((await service.read({id,...one})).map(block=>block.text),['Title','1512.03385v1']);
     assert.equal((await service.download({id})).artifact.hash,two.hash);
 });
@@ -81,4 +83,21 @@ test('rotated cropped viewport maps image coordinates to the same page canvas',(
     const operatorList={fnArray:[12,85],argsArray:[[90,0,0,100,70,100],[]]};
     const result=layoutPdfPage({viewport,textContent,operatorList,ops:{transform:12,paintImageXObject:85},pageNumber:1});
     assert.deepEqual(result.blocks.find(block=>block.type==='figure').box,[.2,.1,.45,.25]);
+});
+
+test('structured reading preserves real HTML/TEI tables and math without importing source markup', () => {
+    const blocks = structured(Buffer.from(`<article><h2>Model Variations</h2>
+        <p>A <math alttext="d_{model}"><mi>d</mi></math> model.</p>
+        <figure><figcaption>Table 3</figcaption><table onclick="ignore()"><thead><tr><td rowspan="2">Size</td><th colspan="2">Score</th></tr><tr><th>BLEU</th><th>PPL</th></tr></thead>
+        <tbody><tr><td><math alttext="n^{2}"/><script>discard me</script></td><td>25.8</td><td></td></tr></tbody></table></figure></article>`), 'html');
+    assert.deepEqual(blocks.map(b => b.type), ['heading','paragraph','caption','table']);
+    assert.deepEqual(blocks[1].parts, ['A ',{tex:'d_{model}'},' model.']);
+    const [head, , data] = blocks[3].rows;
+    assert.equal(head.group,'thead'); assert.equal(head.cells[0].header,true);
+    assert.equal(head.cells[0].rowSpan,2); assert.equal(head.cells[1].colSpan,2);
+    assert.deepEqual(data.cells.map(c => c.text), ['n^{2}','25.8','']);
+    assert.doesNotMatch(JSON.stringify(blocks),/onclick|discard me/);
+    const tei = structured(Buffer.from('<TEI><text><body><head>Results</head><figure><table><row role="label"><cell cols="2">Combined</cell></row><row><cell>A</cell><cell>B</cell></row></table></figure></body></text></TEI>'), 'tei');
+    assert.equal(tei[1].rows[0].cells[0].colSpan,2);
+    assert.equal(tei[1].rows[0].cells[0].header,true);
 });

@@ -1,8 +1,18 @@
 import { layoutPdfPage, cropPdfRegion } from '../services/pdfRegionLayout.mjs';
+import { setupPaperFind, findInBody, findInPdf } from './paperFind.mjs';
 
 const api = window.scholar;
 const el = id => document.getElementById(id);
+const scheme = window.matchMedia('(prefers-color-scheme: light)');
+const applyTheme = () => document.body.classList.toggle('light-theme', scheme.matches);
+applyTheme();
+scheme.addEventListener('change', applyTheme);
+if (api.isMac) document.body.classList.add('mac-titlebar');
+api.onThemeStylesheetUpdated(revision => {
+    if (Number.isSafeInteger(revision)) el('scholar-theme').href = `../../styles/themes.css?v=${revision}`;
+});
 const detail = el('detail');
+const paperFind = setupPaperFind(detail.parentElement);
 const notice = value => { el('notice').textContent = value; };
 const msg = error => error?.message?.replace(/^Error invoking remote method 'scholar:request': Error: /, '') || '操作失败';
 const make = (tag, text, cls) => {
@@ -33,6 +43,7 @@ function closePdf() {
 function resetDetail() {
     selected++;
     closePdf();
+    paperFind.setSource(null);
     detail.replaceChildren(make('p','选择一篇论文以查看书目、下载并阅读原文。','empty'));
 }
 function showRows(items, local, append = false) {
@@ -74,6 +85,7 @@ async function search(append = false) {
     } catch (error) { if (own === requestNumber) notice(msg(error)); }
 }
 function header(record) {
+    paperFind.setSource(null);
     detail.replaceChildren(make('h1',record.title));
     detail.parentElement.scrollTop = 0;
     detail.append(make('p',[record.date,record.authors.join('、')].filter(Boolean).join(' · '),'muted'));
@@ -159,21 +171,64 @@ async function showPaper(item, artifact, warnings = []) {
                 const body = make('article', null, 'paper-body');
                 for (const block of blocks) body.append(readingBlock(block));
                 reader.append(body);
+                paperFind.setSource({ scan: value => findInBody(body, value) });
             }
         }
     } catch (error) { if (own===selected) reader.append(make('p',msg(error),'muted')); }
 }
+function renderMath(node, tex, displayMode) {
+    if (!tex || tex.length > 12_000 || !window.katex) return;
+    try { window.katex.render(tex, node, { displayMode, trust: false, maxExpand: 400, maxSize: 20 }); }
+    catch { node.textContent = tex; }
+}
+function renderInline(node, block) {
+    if (!block.parts) { node.textContent = block.text; return node; }
+    for (const part of block.parts) {
+        if (typeof part === 'string') node.append(part);
+        else {
+            const math = make('span', part.tex, 'inline-math');
+            renderMath(math, part.tex, false);
+            node.append(math);
+        }
+    }
+    return node;
+}
+function readingTable(block) {
+    const scroll = make('div', null, 'paper-table-scroll');
+    scroll.tabIndex = 0;
+    scroll.setAttribute('role', 'region');
+    scroll.setAttribute('aria-label', block.caption || '论文表格');
+    const table = make('table', null, 'paper-table');
+    if (block.caption) table.append(make('caption', block.caption, 'paper-caption'));
+    let group, section;
+    for (const row of block.rows) {
+        const tag = row.group === 'thead' || row.group === 'tfoot' ? row.group : 'tbody';
+        if (tag !== group) {
+            group = tag;
+            section = make(group);
+            table.append(section);
+        }
+        const tr = make('tr');
+        for (const cell of row.cells) {
+            const td = renderInline(make(cell.header ? 'th' : 'td'), cell);
+            td.colSpan = cell.colSpan; td.rowSpan = cell.rowSpan;
+            if (!cell.header && /^[-+−]?(?:\d+(?:[.,]\d+)*|\.\d+)%?$/.test(cell.text)) td.dataset.number = '';
+            tr.append(td);
+        }
+        section.append(tr);
+    }
+    scroll.append(table);
+    return scroll;
+}
 function readingBlock(block) {
-    if (block.type === 'heading') return make(`h${Math.min(5, Math.max(2, Number(block.level) || 2))}`, block.text);
-    if (block.type !== 'equation') return make('p', block.text);
+    if (block.type === 'heading') return renderInline(make(`h${Math.min(5, Math.max(2, Number(block.level) || 2))}`), block);
+    if (block.type === 'table') return readingTable(block);
+    if (block.type !== 'equation') return renderInline(make('p', null, block.type === 'caption' ? 'paper-caption' : ''), block);
     const row = make('div', null, 'equation');
     const math = make('div', block.text, 'equation-content');
     math.tabIndex = 0;
     math.setAttribute('aria-label', '公式');
-    if (block.tex && block.tex.length <= 12_000 && window.katex) {
-        try { window.katex.render(block.tex, math, { displayMode: true, trust: false, maxExpand: 400, maxSize: 20 }); }
-        catch { math.textContent = block.text; }
-    }
+    renderMath(math, block.tex, true);
     row.append(math);
     if (block.number) row.append(make('span', block.number, 'equation-number'));
     return row;
@@ -198,6 +253,13 @@ async function openPdf(id, hash, reader, own) {
     const prev=button('上一页',()=>turn(-1)), next=button('下一页',()=>turn(1));
     const source=button('原版',()=>switchMode(false)), regions=button('文字 + 图表',()=>switchMode(true));
     toolbar.append(prev,marker,next,source,regions); reader.append(toolbar,status,stage);
+    paperFind.setSource(findInPdf(doc, hit => {
+        if (session !== pdfSession) return;
+        toolbar.scrollIntoView({ block: 'start' });
+        if (hit === number) return;
+        number = hit;
+        void render();
+    }));
     async function turn(delta) { number=Math.max(1,Math.min(doc.numPages,number+delta)); await render(); }
     async function switchMode(value) { mixed=value; await render(); }
     async function render() {

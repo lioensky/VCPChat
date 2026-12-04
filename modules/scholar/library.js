@@ -24,6 +24,7 @@ function preferred(rows) {
     return [...rows].sort((a, b) => Number(b.source === 'arxiv') - Number(a.source === 'arxiv') || versionNumber(b.arxiv) - versionNumber(a.arxiv))[0];
 }
 
+const READING_SUFFIX = '.reading-v4.json';
 function createLibrary({ root, key, provider = sources({ key }) }) {
     const files = path.join(root, 'objects');
     fs.mkdirSync(files, { recursive: true });
@@ -147,7 +148,7 @@ function createLibrary({ root, key, provider = sources({ key }) }) {
                     await put(hash, `.${kind}`, bytes);
                     if (projection) {
                         await put(hash, '.json', JSON.stringify(projection));
-                        await put(hash, '.reading-v3.json', JSON.stringify(projection));
+                        await put(hash, READING_SUFFIX, JSON.stringify(projection));
                         await put(hash, '.md', projection.map(block => (block.type === 'heading' ? '## ' : '') + block.text).join('\n\n'));
                     }
                     db.prepare('INSERT OR IGNORE INTO artifact VALUES (?,?,?,?)').run(id, revision, kind, hash);
@@ -162,10 +163,10 @@ function createLibrary({ root, key, provider = sources({ key }) }) {
     async function read({ id, hash, kind }) {
         const original = asset(id, hash, kind);
         if (!['html','tei'].includes(kind)) throw new Error('此制品不是结构化正文');
-        try { return JSON.parse(await fsp.readFile(path.join(files, hash + '.reading-v3.json'), 'utf8')); }
+        try { return JSON.parse(await fsp.readFile(path.join(files, hash + READING_SUFFIX), 'utf8')); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
         const blocks = structured(await fsp.readFile(original), kind);
-        await put(hash, '.reading-v3.json', JSON.stringify(blocks));
+        await put(hash, READING_SUFFIX, JSON.stringify(blocks));
         return blocks;
     }
     return { search, save, list, move, createFolder, download, read, asset, get: id => view(paper(id)), close: () => db.close() };

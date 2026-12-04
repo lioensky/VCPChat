@@ -68,6 +68,7 @@ function parseAtom(xml) {
     }).filter(Boolean);
 }
 
+const tableSpan = value => /^[1-9]\d{0,2}$/.test(value || '') ? Math.min(100, Number(value)) : 1;
 function structured(buffer, kind) {
     const xml = kind === 'tei';
     const $ = load(buffer.toString('utf8'), xml ? { xmlMode: true } : {});
@@ -105,27 +106,64 @@ function structured(buffer, kind) {
             blocks.push({ type: 'equation', text: tex || normalize(text(expression)), tex, number: index === math.length - 1 ? number : '' });
         }
     }
+    function inline(node, parts) {
+        if (ignore.has(node.name)) return;
+        const tail = parts.at(-1);
+        const append = value => {
+            if (typeof tail === 'string') parts[parts.length - 1] += value;
+            else parts.push(value);
+        };
+        if (node.type === 'text') append(node.data.replace(/\s+/g, ' '));
+        else if (node.name === 'br') append(' ');
+        else if (node.name === 'math') {
+            const tex = mathTex(node);
+            if (tex) parts.push({ tex });
+            else append(text(node));
+        } else for (const child of node.children || []) inline(child, parts);
+    }
+    function table(node) {
+        const rows = $(node).find(xml ? 'row' : 'tr').filter((_, row) => $(row).closest('table')[0] === node).toArray().map(row => {
+            const group = xml ? 'tbody' : row.parent?.name;
+            const cells = $(row).children(xml ? 'cell' : 'th, td').toArray().map(cell => {
+                const parts = [];
+                inline(cell, parts);
+                return { text: normalize(text(cell)), ...(parts.some(part => typeof part !== 'string') ? { parts } : {}),
+                    header: group === 'thead' || cell.name === 'th' || $(row).attr('role') === 'label' || $(cell).attr('role') === 'label',
+                    colSpan: tableSpan($(cell).attr(xml ? 'cols' : 'colspan')), rowSpan: tableSpan($(cell).attr(xml ? 'rows' : 'rowspan')) };
+            });
+            return { group: group === 'thead' || group === 'tfoot' ? group : 'tbody', cells };
+        }).filter(row => row.cells.length);
+        const caption = normalize(text($(node).children('caption').first()[0] || {}));
+        if (rows.length) blocks.push({ type: 'table', caption, rows,
+            text: [caption, ...rows.map(row => row.cells.map(cell => cell.text).join(' | '))].filter(Boolean).join('\n') });
+        else if (caption) blocks.push({ type: 'caption', text: caption });
+    }
     function visit(node) {
         if (ignore.has(node.name)) return;
         if (display(node)) { formula(node); return; }
-        if (!preserve.has(node.name) || node.name === 'table') {
+        if (node.name === 'table') { table(node); return; }
+        if (!preserve.has(node.name)) {
             for (const child of node.children || []) visit(child);
             return;
         }
         const heading = /^h[1-5]$|^head$/.test(node.name);
-        let value = '';
+        let value = '', parts = [];
         const flush = () => {
             const content = normalize(value);
-            if (content) blocks.push({ type: heading ? 'heading' : 'paragraph', text: content, ...(heading ? { level: Number(node.name[1]) || 2 } : {}) });
-            value = '';
+            const type = heading ? 'heading' : ['figcaption', 'figDesc', 'caption'].includes(node.name) ? 'caption' : 'paragraph';
+            if (content) blocks.push({ type, text: content, ...(heading ? { level: Number(node.name[1]) || 2 } : {}),
+                ...(parts.some(part => typeof part !== 'string') ? { parts } : {}) });
+            value = ''; parts = [];
         };
         function collect(child) {
             if (ignore.has(child.name)) return;
             if (display(child)) { flush(); formula(child); return; }
             if (child !== node && preserve.has(child.name) && !['math','formula'].includes(child.name)) { flush(); visit(child); return; }
-            if (child.type === 'text' || ['math','br','tr','row'].includes(child.name)) value += text(child);
-            else {
-                if (xml && child.name === 's' && child.prev?.name === 's') value += ' ';
+            if (child.type === 'text' || ['math','br','tr','row'].includes(child.name)) {
+                value += text(child);
+                inline(child, parts);
+            } else {
+                if (xml && child.name === 's' && child.prev?.name === 's') { value += ' '; parts.push(' '); }
                 for (const nested of child.children || []) collect(nested);
             }
         }

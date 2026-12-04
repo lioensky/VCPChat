@@ -6,12 +6,13 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>学术 · VChat</title>
 <link rel="stylesheet" href="../../vendor/katex.min.css">
+<link id="scholar-theme" rel="stylesheet" href="../../styles/themes.css">
 <link rel="stylesheet" href="./scholar.css">
 <script defer src="../../vendor/katex.min.js"></script>
 <script type="module" src="./scholar.mjs"></script>
 </head>
 <body>
-<header><strong>学术</strong><span>V SCHOLAR</span><button id="catalog-toggle" type="button" aria-controls="catalog" aria-expanded="true">隐藏目录</button><button id="settings" type="button">设置</button></header>
+<header><strong>学术</strong><span>V SCHOLAR</span><button id="catalog-toggle" type="button" aria-controls="catalog" aria-expanded="true">隐藏目录</button><button id="find-toggle" type="button" aria-controls="paper-find" aria-expanded="false" aria-keyshortcuts="Control+f Meta+f" disabled>文内查找</button><button id="settings" type="button">设置</button></header>
 <main>
 <section id="catalog" class="catalog" aria-label="论文检索与馆藏">
 <nav aria-label="浏览模式"><button id="discover" aria-pressed="true">在线检索</button><button id="library" aria-pressed="false">本地馆藏</button></nav>
@@ -21,7 +22,16 @@
 <ul id="results" aria-label="论文结果"></ul>
 <button id="more" type="button" hidden>下一页</button>
 </section>
-<section class="reading" aria-label="论文阅读" tabindex="0"><div id="detail" class="empty">选择一篇论文以查看书目、下载并阅读原文。</div></section>
+<section class="reader-pane" aria-label="论文阅读">
+<div id="paper-find" role="search" aria-label="当前论文查找" hidden>
+<input id="paper-find-input" type="search" aria-label="文内关键词" placeholder="在当前正文查找" autocomplete="off" maxlength="300">
+<button id="paper-find-prev" type="button" aria-label="上一个匹配" title="上一个（Shift+Enter）" disabled>↑</button>
+<button id="paper-find-next" type="button" aria-label="下一个匹配" title="下一个（Enter）" disabled>↓</button>
+<button id="paper-find-close" type="button" aria-label="关闭查找" title="关闭（Esc）">×</button>
+<output id="paper-find-count" role="status"></output>
+</div>
+<div class="reading" tabindex="0"><div id="detail"><p class="empty">选择一篇论文以查看书目、下载并阅读原文。</p></div></div>
+</section>
 </main>
 <dialog id="preferences">
 <h2>学术设置</h2>
