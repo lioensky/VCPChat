@@ -92,3 +92,24 @@ test('disk restart clears interrupted ownership and staging without history repl
     assert.equal(cleaned.entries[0].scope.topicId, 'other');
     assert.equal((await recovered.acquire(scope, 'retry')).success, true);
 });
+
+test('admission lends state only to a journal that snapshots synchronously', async () => {
+    const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');
+    for (const snapshotsBeforeAwait of [false, true]) {
+        let received;
+        const entries = [{ message: { imageFrames: ['AAAA'] } }];
+        const service = new TopicMessageAdmission({
+            commit() {}, validate() {}, store: {
+                snapshotsBeforeAwait,
+                load: async () => [],
+                async save(next) {
+                    received = next;
+                    if (!snapshotsBeforeAwait) next[0].message.imageFrames.push('cannot escape');
+                },
+            },
+        });
+        await service.writeJournal(entries, [], []);
+        assert.equal(received === entries, snapshotsBeforeAwait);
+        assert.deepEqual(entries[0].message.imageFrames, ['AAAA']);
+    }
+});

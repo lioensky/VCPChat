@@ -459,8 +459,8 @@ function initialize(mainWindow, context) {
         return composerDraftStore.takePersisted();
     });
 
-    ipcMain.on('composer-drafts:sync', (_event, drafts) => {
-        composerDraftStore?.setSnapshot(drafts);
+    ipcMain.on('composer-drafts:patch', (_event, patch) => {
+        composerDraftStore?.applyPatch(patch);
     });
 
     ipcMain.handle('claim-pending-flowlock-topic', async (event, agentId, constraints = {}) => {

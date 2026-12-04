@@ -62,7 +62,7 @@ export function toDraftScopeKey(item, topicId) {
 
 /**
  * Owns per-topic composer drafts (text + attachments) purely in memory while running,
- * and exchanges lightweight RAM snapshots with main process for exit-time persistence.
+ * and sends changed fields to the main-process mirror for exit-time persistence.
  */
 export function createMainChatDraftOwner({
     inputElement,
@@ -77,6 +77,10 @@ export function createMainChatDraftOwner({
     windowRef = typeof window !== 'undefined' ? window : null,
 } = {}) {
     const drafts = new Map();
+    const pending = new Map();
+    const deletedItemPrefixes = new Set();
+    let attachmentSource;
+    let readyToSync = typeof chatAPI?.takeComposerDrafts !== 'function';
     let activeKey = toDraftScopeKey(selectedItemRef?.get?.(), topicIdRef?.get?.());
     let syncTimer = null;
     let disposed = false;
@@ -96,40 +100,61 @@ export function createMainChatDraftOwner({
         return payload;
     };
 
-    const sendSnapshotToMain = () => {
-        if (syncTimer) {
+    const syncChanges = () => {
+        if (syncTimer !== null) {
             clearTimeout(syncTimer);
             syncTimer = null;
         }
-        const snapshot = serializeDrafts();
+        if (!readyToSync || !pending.size || typeof chatAPI?.patchComposerDrafts !== 'function') return;
         try {
-            chatAPI?.syncComposerDrafts?.(snapshot);
+            chatAPI.patchComposerDrafts(Object.fromEntries(pending));
+            pending.clear();
         } catch (error) {
-            console.warn('[MainChatDraftOwner] Failed to sync draft snapshot:', error);
+            console.warn('[MainChatDraftOwner] Failed to sync draft changes:', error);
         }
-        return snapshot;
     };
 
     const scheduleSyncToMain = () => {
-        if (disposed || typeof chatAPI?.syncComposerDrafts !== 'function') return;
-        if (syncTimer) clearTimeout(syncTimer);
+        if (disposed || !readyToSync || !pending.size || typeof chatAPI?.patchComposerDrafts !== 'function') return;
+        if (syncTimer !== null) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
             syncTimer = null;
-            if (!disposed) sendSnapshotToMain();
+            if (!disposed) syncChanges();
         }, syncDebounceMs);
     };
 
-    const captureKey = (key) => {
+    const deleteDraft = key => {
+        if (!drafts.delete(key)) return false;
+        pending.set(key, null);
+        return true;
+    };
+
+    const captureKey = key => {
         if (!key || !inputElement) return;
+        const previous = drafts.get(key);
         const text = typeof inputElement.value === 'string' ? inputElement.value : '';
-        const attachments = (attachmentOwner?.get?.() || [])
-            .map(serializeAttachment)
-            .filter(Boolean);
+        const source = attachmentOwner?.get?.();
+        // The attachment owner replaces its frozen array on add/remove/edit.
+        let attachments = previous?.attachments ?? [];
+        if (source !== attachmentSource) {
+            const next = (source || []).map(serializeAttachment).filter(Boolean);
+            if (next.length || attachments.length) attachments = next;
+            attachmentSource = source;
+        }
         if (!text.trim() && attachments.length === 0) {
-            drafts.delete(key);
+            deleteDraft(key);
             return;
         }
+        const textChanged = previous?.text !== text;
+        const attachmentsChanged = previous ? previous.attachments !== attachments : attachments.length > 0;
+        if (!textChanged && !attachmentsChanged) return;
+        const queued = pending.get(key);
+        const patch = { ...queued };
+        if (textChanged) patch.text = text;
+        // Recreating a deleted draft before the flush must not inherit old attachments.
+        if (attachmentsChanged || queued === null) patch.attachments = attachments;
         drafts.set(key, { text, attachments });
+        pending.set(key, patch);
     };
 
     const projectEntryToDom = (entry) => {
@@ -144,6 +169,7 @@ export function createMainChatDraftOwner({
             }
             if (attachmentOwner) {
                 attachmentOwner.ref.set(nextAttachments);
+                attachmentSource = attachmentOwner.get();
                 attachmentOwner.syncPreview();
             }
             autoResize?.();
@@ -166,7 +192,7 @@ export function createMainChatDraftOwner({
         }
         activeKey = nextKey;
         projectEntryToDom(nextKey ? drafts.get(nextKey) : null);
-        sendSnapshotToMain();
+        syncChanges();
         return true;
     };
 
@@ -187,7 +213,7 @@ export function createMainChatDraftOwner({
         }
         if (!activeKey) return;
         captureKey(activeKey);
-        sendSnapshotToMain();
+        syncChanges();
     };
 
     const deleteTopics = ({ itemId, itemType, topicIds = [] } = {}) => {
@@ -198,25 +224,26 @@ export function createMainChatDraftOwner({
         for (const topicId of topicIds) {
             const key = toDraftScopeKey({ id: itemId, type: itemType }, topicId);
             if (!key) continue;
-            if (drafts.delete(key)) changed = true;
+            if (deleteDraft(key)) changed = true;
+            else if (!readyToSync) pending.set(key, null);
             if (activeKey === key) {
                 activeKey = null;
                 projectEntryToDom(null);
                 changed = true;
             }
         }
-        if (changed) sendSnapshotToMain();
+        if (changed) syncChanges();
         return changed;
     };
 
     const deleteItem = ({ itemId, itemType } = {}) => {
         if (disposed || !itemId || !itemType) return false;
         const prefix = `${itemType}:${itemId}:`;
+        if (!readyToSync) deletedItemPrefixes.add(prefix);
         let changed = false;
         for (const key of [...drafts.keys()]) {
             if (key.startsWith(prefix)) {
-                drafts.delete(key);
-                changed = true;
+                changed = deleteDraft(key) || changed;
             }
         }
         if (activeKey && activeKey.startsWith(prefix)) {
@@ -224,17 +251,23 @@ export function createMainChatDraftOwner({
             projectEntryToDom(null);
             changed = true;
         }
-        if (changed) sendSnapshotToMain();
+        if (changed) syncChanges();
         return changed;
     };
 
-    const flushSnapshot = () => {
-        if (disposed) return {};
+    const flushChanges = () => {
+        if (disposed) return;
         if (!activeKey) {
             activeKey = toDraftScopeKey(selectedItemRef?.get?.(), topicIdRef?.get?.());
         }
         if (activeKey) captureKey(activeKey);
-        return sendSnapshotToMain();
+        syncChanges();
+    };
+
+    const flushSnapshot = () => {
+        if (disposed) return {};
+        flushChanges();
+        return serializeDrafts();
     };
 
     const hydrate = async () => {
@@ -248,7 +281,17 @@ export function createMainChatDraftOwner({
             if (disposed) return {};
             const persisted = response?.drafts && typeof response.drafts === 'object' ? response.drafts : {};
             for (const [key, entry] of Object.entries(persisted)) {
-                if (drafts.has(key)) continue;
+                if (pending.has(key)) {
+                    // A local pre-hydration edit replaces the restored draft,
+                    // including an explicit empty attachment list.
+                    const local = drafts.get(key);
+                    if (local) pending.set(key, local);
+                    continue;
+                }
+                if ([...deletedItemPrefixes].some(prefix => key.startsWith(prefix))) {
+                    pending.set(key, null);
+                    continue;
+                }
                 const text = typeof entry?.text === 'string' ? entry.text : '';
                 const attachments = Array.isArray(entry?.attachments)
                     ? entry.attachments.map(serializeAttachment).filter(Boolean)
@@ -265,10 +308,14 @@ export function createMainChatDraftOwner({
                     projectEntryToDom(drafts.get(currentKey));
                 }
             }
-            return sendSnapshotToMain();
+            return persisted;
         } catch (error) {
             console.warn('[MainChatDraftOwner] Failed to hydrate persisted drafts:', error);
             return {};
+        } finally {
+            readyToSync = true;
+            deletedItemPrefixes.clear();
+            if (!disposed) syncChanges();
         }
     };
 
@@ -283,6 +330,7 @@ export function createMainChatDraftOwner({
         onAttachmentsChanged,
         deleteTopics,
         deleteItem,
+        flushChanges,
         flushSnapshot,
         getDraft: (item, topicId) => {
             const key = toDraftScopeKey(item, topicId);
@@ -292,7 +340,7 @@ export function createMainChatDraftOwner({
         size: () => drafts.size,
         dispose() {
             if (disposed) return;
-            flushSnapshot();
+            flushChanges();
             disposed = true;
             if (syncTimer) {
                 clearTimeout(syncTimer);

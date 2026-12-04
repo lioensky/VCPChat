@@ -199,7 +199,7 @@ function appendAttachmentContext(text, attachment, data, liveSnapshotOrText = nu
     return `${text}\n\n[附加文件: ${path}]`;
 }
 
-async function readAttachmentFrames(electronAPI, attachment, data) {
+async function readAttachmentFrames(electronAPI, attachment, data, attachmentReads) {
     const embeddedFrames = data?.imageFrames || attachment?.imageFrames;
     if (Array.isArray(embeddedFrames) && embeddedFrames.length > 0) {
         return {
@@ -219,8 +219,17 @@ async function readAttachmentFrames(electronAPI, attachment, data) {
     const source = attachment?.src || attachment?.internalPath || data?.internalPath;
     if (!source) return null;
 
+    // Only content-addressed files from the managed attachment store qualify.
+    const { hash, internalFileName, internalPath } = data;
+    const cacheable = attachmentReads && !isLiveReferenceAttachment(attachment, data)
+        && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)
+        && source === internalPath && typeof source === 'string' && source.startsWith('file://')
+        && typeof internalFileName === 'string'
+        && source.replaceAll('\\', '/').endsWith(`/attachments/${internalFileName}`)
+        && (internalFileName === hash || internalFileName.startsWith(`${hash}.`));
     try {
-        const result = await electronAPI.getFileAsBase64(source);
+        const result = (cacheable ? attachmentReads.get(source) : undefined)
+            ?? await electronAPI.getFileAsBase64(source);
         if (!result?.success || !Array.isArray(result.base64Frames)) {
             console.warn(
                 `[SingleChatRequestOrchestrator] 跳过无法读取的附件 ${attachment?.name || source}:`,
@@ -228,6 +237,7 @@ async function readAttachmentFrames(electronAPI, attachment, data) {
             );
             return null;
         }
+        if (cacheable) attachmentReads.set(source, result);
         return {
             type: type.startsWith('image/') ? 'image/jpeg' : type,
             frames: result.base64Frames,
@@ -269,7 +279,7 @@ export async function buildDraftAttachmentParts(attachments, electronAPI, signal
     return parts;
 }
 
-async function buildDefaultMessageContent({ message, electronAPI, includeAttachmentFrames = true }) {
+async function buildDefaultMessageContent({ message, electronAPI, includeAttachmentFrames = true, attachmentReads }) {
     const originalParts = normalizeContentParts(message?.content);
     let text = stripHiddenToolResults(originalParts.filter(part => part?.type === 'text').map(part => normalizeText(part.text)).join('\n'));
     const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
@@ -282,7 +292,7 @@ async function buildDefaultMessageContent({ message, electronAPI, includeAttachm
         const liveSnap = await refreshLiveReferenceSnapshot(electronAPI, attachment, data);
         text = appendAttachmentContext(text, attachment, data, liveSnap);
         if (!includeAttachmentFrames) continue;
-        const framePayload = await readAttachmentFrames(electronAPI, attachment, data);
+        const framePayload = await readAttachmentFrames(electronAPI, attachment, data, attachmentReads);
         if (!framePayload) continue;
 
         for (const frame of framePayload.frames) {
@@ -456,6 +466,7 @@ async function assembleRequestMessages({
             ? tavernRules
             : snapshot ? (Array.isArray(snapshot.rules) ? snapshot.rules : []) : await loadTavernRules(electronAPI);
         const contentBuilder = buildMessageContent || buildDefaultMessageContent;
+        const attachmentReads = contentBuilder === buildDefaultMessageContent ? new Map() : undefined;
         const messages = [];
 
         for (let index = 0; index < effectiveHistory.length; index += 1) {
@@ -467,6 +478,7 @@ async function assembleRequestMessages({
                 index,
                 history: effectiveHistory,
                 electronAPI,
+                ...(attachmentReads ? { attachmentReads } : {}),
             });
             content = normalizeContentParts(content);
 

@@ -108,7 +108,7 @@ class TopicMessageAdmission {
             // Drop the entire interrupted topic's staging, not durable chat history.
             this.entries = saved.filter(entry => !interrupted.has(conversationKey(entry.scope)))
                 .map(entry => ({ ...copy(entry), state: 'recovered', error: null }));
-            if (interrupted.size) await this.store.save(copy(this.entries), [], copy([...this.dispatchReceipts.values()]));
+            if (interrupted.size) await this.writeJournal(this.entries, [], [...this.dispatchReceipts.values()]);
             this.ready = true;
             this.notify();
         });
@@ -161,11 +161,18 @@ class TopicMessageAdmission {
         return result;
     }
 
+    writeJournal(entries, leases, receipts) {
+        // A store may opt in only if it captures an isolated snapshot synchronously.
+        // Other stores still get their own detached copy; never lend out mutable state.
+        if (this.store.snapshotsBeforeAwait === true) return this.store.save(entries, leases, receipts);
+        return this.store.save(copy(entries), copy(leases), copy(receipts));
+    }
+
     async save(next, standaloneLeases = this.standaloneLeases, dispatchReceipt = null) {
         const receipts = [...this.dispatchReceipts.values()];
         if (dispatchReceipt) receipts.push(dispatchReceipt);
         this.savingEntries = next;
-        try { await this.store.save(copy(next), copy(standaloneLeases), copy(receipts)); }
+        try { await this.writeJournal(next, standaloneLeases, receipts); }
         finally { this.savingEntries = null; }
         if (dispatchReceipt) this.dispatchReceipts.set(dispatchReceipt.key, dispatchReceipt);
         this.entries = next;
@@ -497,11 +504,11 @@ class TopicMessageAdmission {
                 conversationKey(entry.scope) === key && entry.leaseToken === token
                     ? { ...entry, leaseToken: candidate.token } : entry);
             // Do not publish/wake during the tentative journal write.
-            await this.store.save(copy(next), copy(nextLeases));
+            await this.writeJournal(next, nextLeases);
             const current = this.findWaitingHandoff(scope, handoffOwner);
             if (!current || current.token !== candidate.token) {
                 // Recovery is paused on restart even if this restoration itself fails.
-                await this.store.save(copy(previous), copy(previousLeases));
+                await this.writeJournal(previous, previousLeases);
                 return { success: false, code: 'HANDOFF_CANCELLED' };
             }
             this.entries = next;

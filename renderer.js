@@ -461,7 +461,7 @@ mainChatDomListenerOwner.add(messageInput, 'input', () => {
     mainChatDraftOwner.onInput();
     mainChatSendOwner.update();
 });
-mainChatDomListenerOwner.add(window, 'beforeunload', () => mainChatDraftOwner.flushSnapshot());
+mainChatDomListenerOwner.add(window, 'beforeunload', () => mainChatDraftOwner.flushChanges());
 ownedRendererSubscriptions.add({
     async dispose() {
         const receipt = { promise: Promise.resolve() };

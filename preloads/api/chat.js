@@ -81,6 +81,6 @@ module.exports = {
         resolveSourceLinks: invoke('resolve-source-links', (agentId, topicId, paths, options = {}) => [agentId, topicId, paths, options]),
         onAddFileToInput: on('add-file-to-input'),
         takeComposerDrafts: invoke('composer-drafts:take'),
-        syncComposerDrafts: send('composer-drafts:sync', 'drafts'),
+        patchComposerDrafts: send('composer-drafts:patch', 'patch'),
     },
 };

@@ -35,6 +35,7 @@ function createTopicMessageAdmissionStore(filePath) {
             ...(data.version === 3 ? { dispatchReceipts: data.dispatchReceipts } : {}) };
     };
     return {
+        snapshotsBeforeAwait: true,
         loadState,
         // Legacy consumers read messages only. The central owner uses loadState.
         async load() { return (await loadState()).entries; },

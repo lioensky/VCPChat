@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import draftStoreModule from '../modules/services/composerDraftStore.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createMainChatAttachmentOwner } from '../modules/renderer/mainChatAttachmentOwner.js';
 import { createMainChatDraftOwner } from '../modules/renderer/mainChatDraftOwner.js';
 
@@ -58,8 +62,8 @@ test('mainChatDraftOwner isolates text and attachments per topic and across agen
                         },
                     },
                 }),
-                syncComposerDrafts: snapshot => {
-                    syncedSnapshots.push(snapshot);
+                patchComposerDrafts: patch => {
+                    syncedSnapshots.push(patch);
                 },
             },
         });
@@ -80,6 +84,7 @@ test('mainChatDraftOwner isolates text and attachments per topic and across agen
 
         assert.equal(input.value, '');
         assert.equal(attachmentOwner.get().length, 0);
+        assert.deepEqual(syncedSnapshots.at(-1), { 'agent:nova:topic_a': { text: 'Edited A' } });
 
         // Type in Topic B and switch to Group chat (restores persisted group draft).
         input.value = 'Draft B';
@@ -118,7 +123,8 @@ test('mainChatDraftOwner isolates text and attachments per topic and across agen
         draftOwner.deleteItem({ itemId: 'grp_1', itemType: 'group' });
         assert.equal(input.value, '');
         assert.equal(draftOwner.size(), 0);
-        assert.deepEqual(syncedSnapshots.at(-1), {});
+        assert.deepEqual(syncedSnapshots.at(-1), { 'group:grp_1:topic_g': null });
+        assert.deepEqual(dom.window.__vcpFlushComposerDrafts(), {});
 
         // Flush hook on window works and dispose cleans it up.
         assert.equal(typeof dom.window.__vcpFlushComposerDrafts, 'function');
@@ -127,4 +133,87 @@ test('mainChatDraftOwner isolates text and attachments per topic and across agen
     } finally {
         dom.window.close();
     }
+});
+
+test('draft patches carry only changed fields; exit persists intact attachments and final text', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'vcp-draft-patch-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const pdf = join(root, 'scan.pdf');
+    writeFileSync(pdf, 'fixture');
+    const store = draftStoreModule.createComposerDraftStore({ appDataRoot: root });
+    const input = { value: '' };
+    const attachmentOwner = createMainChatAttachmentOwner();
+    const item = { id: 'a', type: 'agent' };
+    const topicIdRef = ref('other');
+    const key = 'agent:a:scan';
+    const other = 'agent:a:other';
+    const patches = [];
+    const owner = createMainChatDraftOwner({ inputElement: input, attachmentOwner, selectedItemRef: ref(item),
+        topicIdRef, windowRef: null, syncDebounceMs: 5, chatAPI: {
+            patchComposerDrafts: patch => { patches.push(patch); store.applyPatch(patch); },
+        } });
+    t.after(() => owner.dispose());
+    input.value = 'other topic';
+    owner.onInput();
+    topicIdRef.set('scan');
+    owner.syncScope();
+    const imageFrames = ['A'.repeat(512 * 1024)];
+    attachmentOwner.ref.append({ localPath: pdf, originalName: 'scan.pdf', _fileManagerData: { imageFrames } });
+    owner.onAttachmentsChanged();
+    assert.deepEqual(patches.at(-1)[key].attachments[0]._fileManagerData.imageFrames, imageFrames);
+    input.value = 'typed';
+    owner.onInput();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(patches.at(-1), { [key]: { text: 'typed' } });
+    assert.equal(store.getSnapshot()[other].text, 'other topic');
+    input.value = 'last character';
+    const snapshot = owner.flushSnapshot();
+    assert.deepEqual(patches.at(-1), { [key]: { text: 'last character' } });
+    assert.deepEqual(snapshot[key].attachments[0]._fileManagerData.imageFrames, imageFrames);
+    assert.equal(store.persistOnExitSync().wrote, true);
+    const restored = draftStoreModule.createComposerDraftStore({ appDataRoot: root }).takePersisted().drafts;
+    assert.deepEqual(restored, snapshot);
+
+    input.value = '';
+    attachmentOwner.clear();
+    owner.onInput();
+    input.value = 'recreated before flush';
+    owner.onInput();
+    owner.flushChanges();
+    assert.deepEqual(patches.at(-1), { [key]: { text: input.value, attachments: [] } });
+    assert.deepEqual(store.getSnapshot()[key], { text: input.value, attachments: [] });
+});
+
+test('late hydration does not overwrite a changed draft or resurrect a deleted item', async () => {
+    let resolveDrafts;
+    const read = new Promise(resolve => { resolveDrafts = resolve; });
+    const input = { value: '' };
+    const attachmentOwner = createMainChatAttachmentOwner();
+    const patches = [];
+    const owner = createMainChatDraftOwner({ inputElement: input, attachmentOwner, windowRef: null,
+        selectedItemRef: ref({ id: 'a', type: 'agent' }), topicIdRef: ref('topic'), chatAPI: {
+            takeComposerDrafts: () => read,
+            patchComposerDrafts: patch => patches.push(patch),
+        } });
+    try {
+        const hydration = owner.hydrate();
+        input.value = 'local edit';
+        owner.onInput();
+        owner.deleteItem({ itemId: 'removed', itemType: 'agent' });
+        owner.flushChanges();
+        assert.deepEqual(patches, []);
+        resolveDrafts({ drafts: {
+            'agent:a:topic': { text: 'stale', attachments: [{ localPath: '/tmp/stale.pdf' }] },
+            'agent:removed:t': { text: 'deleted', attachments: [] },
+            'group:g:t': { text: 'keep', attachments: [] },
+        } });
+        await hydration;
+        assert.deepEqual(patches, [{
+            'agent:a:topic': { text: 'local edit', attachments: [] },
+            'agent:removed:t': null,
+        }]);
+        assert.equal(owner.size(), 2);
+        assert.equal(input.value, 'local edit');
+        assert.deepEqual(attachmentOwner.get(), []);
+    } finally { owner.dispose(); }
 });

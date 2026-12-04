@@ -147,6 +147,25 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
         return Object.keys(inMemoryDrafts).length;
     }
 
+    function applyPatch(patch) {
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+        hasHydratedOrSynced = true;
+        for (const [key, change] of Object.entries(patch)) {
+            if (!VALID_KEY_PATTERN.test(key)) continue;
+            if (change === null) {
+                delete inMemoryDrafts[key];
+                continue;
+            }
+            if (!change || typeof change !== 'object' || Array.isArray(change)) continue;
+            const previous = inMemoryDrafts[key];
+            const text = typeof change.text === 'string' ? change.text : previous?.text ?? '';
+            const attachments = Array.isArray(change.attachments)
+                ? change.attachments.map(item => sanitizeAttachment(item)).filter(Boolean)
+                : previous?.attachments ?? [];
+            if (!text.trim() && attachments.length === 0) delete inMemoryDrafts[key];
+            else inMemoryDrafts[key] = { text, attachments };
+        }
+    }
     function getSnapshot() {
         return cloneJsonSafe(inMemoryDrafts) || {};
     }
@@ -212,6 +231,7 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
     return {
         filePath,
         setSnapshot,
+        applyPatch,
         getSnapshot,
         takePersisted,
         persistOnExitSync,

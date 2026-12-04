@@ -709,7 +709,7 @@ for (const mode of ['invite_only', 'sequential']) {
 }
 
 for (const mode of ['sequential', 'invite_only']) {
-    test(`${mode}: persisted parallel hosted FC reaches the next group request`, async t => {
+    test(`${mode}: persists parallel hosted FC locally and replays only its receipt and prose`, async t => {
         const f = await fixture(t, mode, true);
         await f.api.mutateGroupConfig(f.groupId, config => ({ ...config, contextMessageWindowSize: 2 }));
         const receipt = '<<<[VCP_TOOL_BATCH_START:r]>>>\nreceipt-r\n<<<[VCP_TOOL_BATCH_END:r]>>>\n';
@@ -720,17 +720,22 @@ for (const mode of ['sequential', 'invite_only']) {
             { id, originalUserText: id, content: { text: id } }, () => {}, async agentId => ({ id: agentId, name: 'Agent A', model: 'test', streamOutput: true }));
         await turn('one');
         const history = await f.api.getGroupChatHistory(f.groupId, f.topicId);
-        assert.ok(history.at(-1).assistantSegments);
+        const segments = history.at(-1).assistantSegments;
+        assert.ok(Array.isArray(segments));
+        const persistedCalls = segments.flatMap(segment => segment.tool_calls || []);
+        assert.deepEqual(persistedCalls.map(c => [c.id, c.function.arguments]), [['a0', '{}'], ['b1', '{}']]);
+
         await turn('two');
         const messages = f.requests.at(-1).messages;
-        const i = messages.findIndex(m => m.tool_calls);
-        assert.notEqual(i, -1);
-        assert.equal(messages[i].content, null);
-        assert.deepEqual(messages[i].tool_calls.map(c => [c.id, c.function.arguments]), [['a0', '{}'], ['b1', '{}']]);
-        assert.deepEqual(messages.slice(i + 1, i + 3).map(m => [m.role, m.tool_call_id]), [['tool', 'a0'], ['tool', 'b1']]);
-        assert.equal(messages[i + 3].role, 'user');
-        assert.match(messages[i + 3].content, /receipt-r/);
-        assert.match(messages[i + 4].content[0].text, /^\[Agent A的发言\]:\s*final$/);
+        assert.ok(messages.every(m => m.role !== 'tool' && !Object.hasOwn(m, 'tool_calls')
+            && !Object.hasOwn(m, 'tool_call_id')));
+        const replayed = messages.filter(m => m.role === 'user' && typeof m.content === 'string'
+            && m.content.includes('receipt-r'));
+        assert.equal(replayed.length, 1);
+        assert.equal(replayed[0].content.trim(), receipt.trim());
+        const prose = messages[messages.indexOf(replayed[0]) + 1];
+        assert.equal(prose?.role, 'assistant');
+        assert.match(prose.content[0].text, /^\[Agent A的发言\]:\s*final$/);
         assert.doesNotMatch(JSON.stringify(messages), /assistantSegments/);
     });
 }

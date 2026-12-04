@@ -165,3 +165,44 @@ test('POSIX agentDataPath uses forward slashes for history.json while preserving
         /当前聊天记录文件路径: \/home\/spike\/workspace\/Agents-Driven-Projects\/vcp-chat\/AppData\/UserData\/Nova_1\/topics\/t\/history\.json/
     );
 });
+
+test('request-local media reuse preserves every outbound part and excludes live references', async () => {
+    const f = fixture();
+    const hash = 'a'.repeat(64);
+    const file = `${hash}.png`;
+    const source = `file://H:\\Users\\attachments\\${file}`;
+    const managed = { src: source, type: 'image/png', _fileManagerData: { hash, internalPath: source, internalFileName: file } };
+    const live = { ...managed, isLiveReference: true };
+    const external = { ...managed, src: `/other/${file}` };
+    const reads = [];
+    let liveReads = 0;
+    f.electronAPI.readLiveReference = async () => ({ status: 'live', text: `live-${++liveReads}` });
+    f.electronAPI.getFileAsBase64 = async path => {
+        reads.push(path);
+        return { success: true, base64Frames: ['AAAA'] };
+    };
+    const options = { ...f, context, tavernEngine: engine, history: [
+        { id: 'u1', role: 'user', content: 'one', attachments: [managed, external, live] },
+        { id: 'u2', role: 'user', content: 'two', attachments: [{ ...managed, type: 'video/mp4' }, live] },
+    ] };
+    const run = async () => (await assembleRequestMessages(options)).messagesForVCP;
+    const first = await run();
+    assert.deepEqual(reads, [source, external.src, source, source]);
+    assert.equal(liveReads, 2);
+    const outboundUrls = first.filter(m => m.role === 'user').map(m => m.content.flatMap(p => p.image_url?.url ?? []));
+    assert.deepEqual(outboundUrls, [
+        Array(3).fill('data:image/jpeg;base64,AAAA'),
+        ['data:video/mp4;base64,AAAA', 'data:image/jpeg;base64,AAAA'],
+    ]);
+    await run();
+    assert.equal(reads.length, 8);
+    assert.equal(liveReads, 4);
+
+    let attempts = 0;
+    f.electronAPI.getFileAsBase64 = async () => ++attempts === 1
+        ? { success: false, error: 'fixture temporary failure' } : { success: true, base64Frames: ['AAAA'] };
+    options.history = [{ id: 'u3', role: 'user', content: 'retry', attachments: [managed, managed, managed] }];
+    const retried = await run();
+    assert.equal(attempts, 2);
+    assert.equal(retried.find(m => m.role === 'user').content.filter(p => p.image_url).length, 2);
+});
