@@ -1294,8 +1294,10 @@ export const chatManager = (() => {
             // Persist the selection intent before watcher/history work. A
             // renderer reload or crash during that work must restore the
             // topic the user actually selected, not the previous durable one.
-            await _saveLastOpenState();
-            const lease = await beginHistoryWatcherOperation();
+            const [, lease] = await Promise.all([
+                _saveLastOpenState(),
+                beginHistoryWatcherOperation(),
+            ]);
             if (!isTopicSelectionCurrent() || lease?.stale || lease?.success === false) return;
             watcherLeaseToken = lease.token || null;
             // Persist the user's selection intent at the same point as the
@@ -1454,16 +1456,24 @@ export const chatManager = (() => {
             watcherLeaseToken = lease.token || null;
         }
 
-        // 核心修改：使用 await 确保加载消息被渲染
+        let loadingBubbleTimer = null;
         if (messageRenderer) {
-            await messageRenderer.renderMessage({ role: 'system', name: '系统', content: '加载聊天记录中...', timestamp: Date.now(), isThinking: true, id: 'loading_history' });
-        }
-        if (abortIfStale()) {
-            if (messageRenderer) messageRenderer.removeMessageById('loading_history');
-            return;
+            loadingBubbleTimer = setTimeout(() => {
+                loadingBubbleTimer = null;
+                if (!isLoadStillActive()) return;
+                void messageRenderer.renderMessage({ role: 'system', name: '系统', content: '加载聊天记录中...', timestamp: Date.now(), isThinking: true, id: 'loading_history' });
+            }, 80);
         }
 
-        const historyResult = await getHistory(itemId, itemType, topicId);
+        let historyResult;
+        try {
+            historyResult = await getHistory(itemId, itemType, topicId);
+        } finally {
+            if (loadingBubbleTimer) {
+                clearTimeout(loadingBubbleTimer);
+                loadingBubbleTimer = null;
+            }
+        }
 
         if (abortIfStale()) {
             if (messageRenderer) messageRenderer.removeMessageById('loading_history');
@@ -1974,15 +1984,24 @@ export const chatManager = (() => {
         }
 
         try {
-            let itemConfigFull;
-            if (itemType === 'agent') {
-                itemConfigFull = await electronAPI.getAgentConfig(itemId);
-            } else if (itemType === 'group') {
-                itemConfigFull = await electronAPI.getAgentGroupConfig(itemId);
+            const currentSelectedItem = currentSelectedItemRef?.get?.();
+            let itemConfigFull = (currentSelectedItem?.id === itemId && currentSelectedItem?.type === itemType)
+                ? (currentSelectedItem.config || currentSelectedItem)
+                : null;
+            let currentTopicObj = itemConfigFull?.topics?.find?.(t => t.id === topicId);
+
+            if (!currentTopicObj?.createdAt) {
+                if (itemType === 'agent') {
+                    itemConfigFull = await electronAPI.getAgentConfig(itemId);
+                } else if (itemType === 'group') {
+                    itemConfigFull = await electronAPI.getAgentGroupConfig(itemId);
+                }
+                currentTopicObj = itemConfigFull && !itemConfigFull.error && itemConfigFull.topics
+                    ? itemConfigFull.topics.find(t => t.id === topicId)
+                    : null;
             }
 
             if (itemConfigFull && !itemConfigFull.error && itemConfigFull.topics) {
-                const currentTopicObj = itemConfigFull.topics.find(t => t.id === topicId);
                 if (currentTopicObj && currentTopicObj.createdAt) {
                     const date = new Date(currentTopicObj.createdAt);
                     const formattedDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;

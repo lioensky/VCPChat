@@ -29,7 +29,11 @@ import { initWorkspaceSidePane } from './modules/renderer/sidePaneWiring.js';
 import { registerComposerCommands } from './modules/renderer/composerCommands.js';
 
 const streamManager = createStreamProjection();
-const messageRenderer = createMessageRenderer({ streamManager });
+const messageRenderer = createMessageRenderer({
+    streamManager,
+    renderHtmlCacheMaxEntries: 2500,
+    renderHtmlCacheMaxBytes: 64 * 1024 * 1024,
+});
 import { chatManager } from './modules/chatManager.js';
 
 window.VCPLifecycleInspector?.setStreamDiagnosticsProvider?.(() => streamManager.getDiagnostics());

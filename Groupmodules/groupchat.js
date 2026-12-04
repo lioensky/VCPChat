@@ -2803,7 +2803,9 @@ async function deleteGroupTopicUnlocked(groupId, topicIdToDelete) {
     const topicDataDir = path.join(mainAppPaths.USER_DATA_DIR, groupId, 'topics', topicIdToDelete);
     const removeHistory = () => fs.remove(topicDataDir);
     if (groupHistoryMutationQueue) {
-        await groupHistoryMutationQueue.run(getGroupHistoryDescriptor(groupId, topicIdToDelete), removeHistory);
+        const desc = getGroupHistoryDescriptor(groupId, topicIdToDelete);
+        await groupHistoryMutationQueue.run(desc, removeHistory);
+        groupHistoryMutationQueue.invalidateCache?.(desc);
     } else {
         await removeHistory();
     }
@@ -2884,6 +2886,16 @@ async function saveGroupTopicTitle(groupId, topicId, newTitle, options = {}) {
 
 async function getGroupChatHistory(groupId, topicId) {
     if (!mainAppPaths.USER_DATA_DIR) return { error: "Paths not initialized" };
+    if (groupHistoryMutationQueue?.readCached) {
+        try {
+            return await groupHistoryMutationQueue.readCached(
+                { itemId: groupId, itemType: 'group', topicId },
+                { clone: true }
+            );
+        } catch (e) {
+            return [];
+        }
+    }
     const historyFile = path.join(mainAppPaths.USER_DATA_DIR, groupId, 'topics', topicId, 'history.json');
     if (await fs.pathExists(historyFile)) {
         try {

@@ -921,12 +921,10 @@ function initialize(mainWindow, context) {
     ipcMain.handle('get-chat-history', async (event, agentId, topicId) => {
         if (!topicId) return { error: `获取Agent ${agentId} 聊天历史失败: topicId 未提供。` };
         try {
-            const historyFile = path.join(USER_DATA_DIR, agentId, 'topics', topicId, 'history.json');
-            // 只读获取历史绝不创建目录，防止已删除的话题被并发的列表未读统计或懒加载重新创建出空文件夹
-            if (await fs.pathExists(historyFile)) {
-                return await fs.readJson(historyFile);
-            }
-            return [];
+            return await historyMutationQueue.readCached(
+                { itemId: agentId, itemType: 'agent', topicId },
+                { clone: false }
+            );
         } catch (error) {
             console.error(`获取Agent ${agentId} 话题 ${topicId} 聊天历史失败:`, error);
             return { error: error.message };
@@ -1083,6 +1081,7 @@ function initialize(mainWindow, context) {
                         { itemId: agentId, itemType: 'agent', topicId: topicIdToDelete },
                         () => fs.remove(topicDataDir)
                     );
+                    historyMutationQueue.invalidateCache({ itemId: agentId, itemType: 'agent', topicId: topicIdToDelete });
                 } });
                 const topicBackupPath = path.join(AGENT_DIR, agentId, 'config.topic.backup.json');
                 if (await fs.pathExists(topicBackupPath)) {

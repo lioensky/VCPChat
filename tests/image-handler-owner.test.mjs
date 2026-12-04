@@ -50,3 +50,33 @@ test('clicking a linked image opens one viewer without navigating the chat', () 
         dom.window.close();
     }
 });
+
+test('image dimension cache self-heals reserved aspect ratio when overwritten image loads with new ratio', () => {
+    const dom = new JSDOM('<section></section>', { url: 'file:///chat/main.html' });
+    const root = dom.window.document.querySelector('section');
+    const handler = createImageHandler();
+    try {
+        handler.initialize({ chatMessagesDiv: root, electronAPI: { openImageViewer() {} } });
+
+        // First load caches 400x200 (2 / 1)
+        handler.setContentAndProcessImages(root, '<img class="message-attachment-image-thumbnail" src="file:///annotated.png">', 'm1');
+        const img1 = root.querySelector('img');
+        Object.defineProperty(img1, 'naturalWidth', { get: () => 400, configurable: true });
+        Object.defineProperty(img1, 'naturalHeight', { get: () => 200, configurable: true });
+        img1.dispatchEvent(new dom.window.Event('load'));
+
+        // Re-render applies cached 400x200 reservation, then same-URL image loads at 200x400 (cropped/rotated)
+        handler.setContentAndProcessImages(root, '<img class="message-attachment-image-thumbnail" src="file:///annotated.png">', 'm2');
+        const img2 = root.querySelector('img');
+        assert.equal(img2.style.aspectRatio, '400 / 200');
+        Object.defineProperty(img2, 'naturalWidth', { get: () => 200, configurable: true });
+        Object.defineProperty(img2, 'naturalHeight', { get: () => 400, configurable: true });
+        img2.dispatchEvent(new dom.window.Event('load'));
+        assert.equal(img2.style.aspectRatio, '200 / 400');
+        assert.equal(img2.getAttribute('width'), '75');
+        assert.equal(img2.getAttribute('height'), '150');
+    } finally {
+        handler.dispose();
+        dom.window.close();
+    }
+});

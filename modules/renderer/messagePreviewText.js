@@ -53,6 +53,10 @@ export function retainMessagePreview(content) {
     coldPreviews.set(content, readBodyText(content));
 }
 
+export function retainMessagePreviewText(content, text) {
+    if (content) coldPreviews.set(content, typeof text === 'string' ? text : '');
+}
+
 export function releaseMessagePreview(content) {
     if (content) coldPreviews.delete(content);
 }

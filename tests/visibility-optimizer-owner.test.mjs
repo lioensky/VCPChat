@@ -150,3 +150,54 @@ test('RAF callbacks survive resume then pause again before the scheduled frame r
         dom.window.close();
     }
 });
+
+test('static prose/icon messages skip expensive getAnimations subtree scans while animated islands still scan and recheckMessageVisibility scopes to one item', () => {
+    const dom = new JSDOM(`
+        <main id="root">
+            <article class="message-item" id="static"><div class="md-content"><svg viewBox="0 0 24 24"></svg></div></article>
+            <article class="message-item" id="island"><div class="md-content"><style>@keyframes x {}</style></div></article>
+        </main>
+    `);
+    const keys = ['window', 'Element', 'IntersectionObserver', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame'];
+    const previous = Object.fromEntries(keys.map(key => [key, globalThis[key]]));
+    class FakeIntersectionObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    }
+    Object.assign(globalThis, {
+        window: dom.window, Element: dom.window.Element,
+        IntersectionObserver: FakeIntersectionObserver, MutationObserver: dom.window.MutationObserver,
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame() {},
+    });
+    const owner = createVisibilityOptimizer();
+    try {
+        const root = dom.window.document.getElementById('root');
+        const staticMsg = dom.window.document.getElementById('static');
+        const islandMsg = dom.window.document.getElementById('island');
+        let staticScans = 0;
+        let islandScans = 0;
+        staticMsg.getAnimations = () => { staticScans += 1; return []; };
+        islandMsg.getAnimations = () => { islandScans += 1; return []; };
+        root.getBoundingClientRect = () => ({ top: 0, bottom: 800 });
+        staticMsg.getBoundingClientRect = () => ({ top: 1000, bottom: 1200 });
+        islandMsg.getBoundingClientRect = () => ({ top: 100, bottom: 200 });
+
+        owner.initializeVisibilityOptimizer(root);
+        owner.recheckMessageVisibility(staticMsg);
+        assert.equal(staticScans, 0, 'static message without style/island/SMIL must skip getAnimations');
+        assert.equal(staticMsg.classList.contains('vcp-paused'), true);
+        assert.equal(islandMsg.classList.contains('vcp-paused'), false, 'recheckMessageVisibility must not sweep unrelated messages');
+
+        owner.pauseMessageAnimations(islandMsg);
+        assert.ok(islandScans >= 1, 'message with <style> must still scan Web Animations');
+    } finally {
+        owner.destroyVisibilityOptimizer();
+        for (const [key, value] of Object.entries(previous)) {
+            if (value === undefined) delete globalThis[key];
+            else globalThis[key] = value;
+        }
+        dom.window.close();
+    }
+});
