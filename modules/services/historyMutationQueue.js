@@ -2,6 +2,7 @@ const fs = require('fs-extra');
 const path = require('path');
 const { randomUUID } = require('crypto');
 const topicOutline = require('./topicOutline');
+const { createTopicHistoryCache } = require('./topicHistoryCache');
 
 // 同 sideChatHandlers.js 的 CHILD_ID_PATTERN
 const SIDE_CHAT_CHILD_ID = /^sidechat_\d+_[0-9a-f]+$/;
@@ -52,13 +53,14 @@ function clone(value) {
  * 另行提供版本校验或基于最新历史的变更意图。此队列不提供跨进程锁。
  */
 class HistoryMutationQueue {
-    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, logger = console } = {}) {
+    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, topicHistoryCache = null, logger = console } = {}) {
         if (!userDataDir) throw new TypeError('HistoryMutationQueue requires userDataDir');
         this.userDataDir = userDataDir;
         this.fileWatcher = fileWatcher;
         this.onActivity = onActivity;
         this.onHistoryWritten = typeof onHistoryWritten === 'function' ? onHistoryWritten : null;
         this.activityCache = new Map();
+        this.topicHistoryCache = topicHistoryCache || createTopicHistoryCache({ maxEntries: 10 });
         this.logger = logger;
         this.queues = new Map();
         this.ownerBarriers = new Map();
@@ -135,7 +137,25 @@ class HistoryMutationQueue {
         current.finally(() => {
             if (this.ownerBarriers.get(owner) === current) this.ownerBarriers.delete(owner);
         }).catch(() => {});
-        return current;
+        return current.finally(() => {
+            this.topicHistoryCache?.invalidatePrefix(owner);
+        });
+    }
+
+    async readCached(descriptor, { clone: shouldClone = true } = {}) {
+        conversationKey(descriptor);
+        const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
+        const history = await this.topicHistoryCache.read(historyPath, { clone: shouldClone });
+        if (!Array.isArray(history)) throw new Error(`历史记录不是数组: ${historyPath}`);
+        return history;
+    }
+
+    invalidateCache(descriptor) {
+        if (!descriptor?.itemId) return 0;
+        if (!descriptor.topicId) {
+            return this.topicHistoryCache?.invalidatePrefix(path.resolve(this.userDataDir, validateSegment(descriptor.itemId))) || 0;
+        }
+        return this.topicHistoryCache?.invalidate(this.getHistoryPath(descriptor.itemId, descriptor.topicId)) ? 1 : 0;
     }
 
     async read(descriptor) {
@@ -198,6 +218,7 @@ class HistoryMutationQueue {
         }
         catch (error) { this.logger.warn('Topic outline deferred:', error.message); }
         this.activityCache.delete(historyPath);
+        this.topicHistoryCache?.invalidate(historyPath);
         try {
             this.onActivity?.({ itemId: descriptor.itemId, itemType: descriptor.itemType || 'agent',
                 topicId: descriptor.topicId, time: lastConversationTime(history) });
@@ -268,6 +289,7 @@ class HistoryMutationQueue {
         await Promise.allSettled([...this.queues.values(), ...this.ownerBarriers.values()]);
         this.queues.clear();
         this.ownerBarriers.clear();
+        this.topicHistoryCache?.clear();
     }
 }
 

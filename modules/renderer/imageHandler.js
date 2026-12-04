@@ -3,6 +3,155 @@ import { prepareChatMediaHtml, cleanupChatMedia } from './mediaLifecycle.js';
 
 const MAX_GALLERY_IMAGES = 200;
 const MIN_GALLERY_EDGE = 48;
+const MAX_DIMENSION_CACHE_ENTRIES = 1000;
+const DIMENSION_STORAGE_KEY = 'vcp_img_dims_v1';
+const MAX_PERSISTED_DIMENSION_ENTRIES = 250;
+const imageDimensionCache = new Map();
+let dimensionCacheHydrated = false;
+let dimensionPersistTimer = null;
+
+function getSafeDimensionStorage() {
+    try {
+        return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+    } catch {
+        return null;
+    }
+}
+
+function hydratePersistedDimensions() {
+    if (dimensionCacheHydrated) return;
+    dimensionCacheHydrated = true;
+    const storage = getSafeDimensionStorage();
+    if (!storage) return;
+    try {
+        const raw = storage.getItem(DIMENSION_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return;
+        for (const item of parsed) {
+            if (!Array.isArray(item) || item.length !== 3) continue;
+            const [key, w, h] = item;
+            if (typeof key === 'string' && key && Number(w) > 0 && Number(h) > 0) {
+                imageDimensionCache.set(key, { width: Number(w), height: Number(h) });
+            }
+        }
+    } catch {
+        // Ignore corrupt persisted image dimension hints.
+    }
+}
+
+function schedulePersistDimensions() {
+    const storage = getSafeDimensionStorage();
+    if (!storage || dimensionPersistTimer) return;
+    const setTimer = typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+        ? window.setTimeout.bind(window)
+        : setTimeout;
+    dimensionPersistTimer = setTimer(() => {
+        dimensionPersistTimer = null;
+        try {
+            const entries = [...imageDimensionCache.entries()]
+                .filter(([key]) => typeof key === 'string' && key.length <= 512 && !key.startsWith('data:'))
+                .slice(-MAX_PERSISTED_DIMENSION_ENTRIES);
+            const compact = entries.map(([key, dims]) => [key, dims.width, dims.height]);
+            storage.setItem(DIMENSION_STORAGE_KEY, JSON.stringify(compact));
+        } catch {
+            // Ignore quota or storage unavailability.
+        }
+    }, 800);
+}
+
+function rememberImageDimensions(src, img) {
+    if (!src || !img || !(img.naturalWidth > 0) || !(img.naturalHeight > 0)) return;
+    hydratePersistedDimensions();
+    const prev = imageDimensionCache.get(src);
+    const changed = !prev || prev.width !== img.naturalWidth || prev.height !== img.naturalHeight;
+    if (prev) {
+        imageDimensionCache.delete(src);
+    }
+    imageDimensionCache.set(src, { width: img.naturalWidth, height: img.naturalHeight });
+    while (imageDimensionCache.size > MAX_DIMENSION_CACHE_ENTRIES) {
+        const oldestKey = imageDimensionCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        imageDimensionCache.delete(oldestKey);
+    }
+    if (changed) schedulePersistDimensions();
+}
+
+function applyReservedImageDimensions(img, src) {
+    if (!img || !src) return;
+    hydratePersistedDimensions();
+    const cached = imageDimensionCache.get(src);
+    if (!cached) return;
+    imageDimensionCache.delete(src);
+    imageDimensionCache.set(src, cached);
+
+    const { width: nw, height: nh } = cached;
+    if (!img.style.aspectRatio) {
+        img.style.aspectRatio = `${nw} / ${nh}`;
+        img.dataset.vcpReservedAspect = `${nw}x${nh}`;
+    }
+    const widthAttr = img.getAttribute('width');
+    if (widthAttr && !img.hasAttribute('height')) {
+        const parsedWidth = Number.parseFloat(widthAttr);
+        if (Number.isFinite(parsedWidth) && parsedWidth > 0) {
+            img.setAttribute('height', String(Math.max(1, Math.round(parsedWidth * (nh / nw)))));
+            img.dataset.vcpReservedDims = 'height';
+        }
+    } else if (img.classList?.contains('message-attachment-image-thumbnail')
+        && !img.hasAttribute('width') && !img.hasAttribute('height')) {
+        const scale = Math.min(1, 150 / nw, 150 / nh);
+        img.setAttribute('width', String(Math.max(1, Math.round(nw * scale))));
+        img.setAttribute('height', String(Math.max(1, Math.round(nh * scale))));
+        img.dataset.vcpReservedDims = 'thumb';
+    }
+}
+
+function syncReservedImageDimensions(img) {
+    if (!img || !(img.naturalWidth > 0) || !(img.naturalHeight > 0)) return;
+    const nw = img.naturalWidth;
+    const nh = img.naturalHeight;
+    const actualKey = `${nw}x${nh}`;
+    if (img.dataset?.vcpReservedAspect && img.dataset.vcpReservedAspect !== actualKey) {
+        img.style.aspectRatio = `${nw} / ${nh}`;
+        img.dataset.vcpReservedAspect = actualKey;
+    }
+    if (img.dataset?.vcpReservedDims === 'height' && img.hasAttribute('width')) {
+        const parsedWidth = Number.parseFloat(img.getAttribute('width'));
+        if (Number.isFinite(parsedWidth) && parsedWidth > 0) {
+            img.setAttribute('height', String(Math.max(1, Math.round(parsedWidth * (nh / nw)))));
+        }
+    } else if (img.dataset?.vcpReservedDims === 'thumb') {
+        const scale = Math.min(1, 150 / nw, 150 / nh);
+        img.setAttribute('width', String(Math.max(1, Math.round(nw * scale))));
+        img.setAttribute('height', String(Math.max(1, Math.round(nh * scale))));
+    }
+}
+
+function bindDimensionObserver(img, keys, listenerDisposers) {
+    if (!img) return;
+    if (!img.decoding) img.decoding = 'async';
+    if (!img.hasAttribute('loading') && !img.closest?.('.chat-avatar, .message-avatar, .avatar')) {
+        img.loading = 'lazy';
+    }
+    for (const key of keys) {
+        if (key) applyReservedImageDimensions(img, key);
+    }
+    if (img.complete && img.naturalWidth > 0) {
+        syncReservedImageDimensions(img);
+        for (const key of keys) rememberImageDimensions(key, img);
+        return;
+    }
+    const onLoad = () => {
+        const current = img.currentSrc || img.src;
+        syncReservedImageDimensions(img);
+        for (const key of keys) rememberImageDimensions(key, img);
+        if (current) rememberImageDimensions(current, img);
+    };
+    img.addEventListener('load', onLoad, { once: true });
+    if (Array.isArray(listenerDisposers)) {
+        listenerDisposers.push(() => img.removeEventListener('load', onLoad));
+    }
+}
 
 function describeImage(image, src) {
     const fileName = /^data:/i.test(src) ? '' : src.split(/[?#]/, 1)[0].split('/').pop();
@@ -45,6 +194,7 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
         if (!refs?.electronAPI || !refs?.chatMessagesDiv) {
             throw new TypeError('ImageHandler requires Electron transport and a Surface root');
         }
+        hydratePersistedDimensions();
         imageHandlerRefs = Object.freeze({
             electronAPI: refs.electronAPI,
             uiHelper: refs.uiHelper || null,
@@ -71,6 +221,7 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
     // 🟢 然后对所有 <img> 添加事件监听
     const images = contentDiv.querySelectorAll('img');
     images.forEach((img, index) => {
+        const rawSrc = img.getAttribute('src') || img.src;
         let src = img.src;
         
         // 修复表情包 URL
@@ -81,6 +232,8 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
                 src = fixedSrc;
             }
         }
+
+        bindDimensionObserver(img, [src, rawSrc], listenerDisposers);
         
         // 添加交互事件
         img.style.cursor = 'pointer';
@@ -110,10 +263,25 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
     if (listenerDisposers.length > 0) ownedContentListeners.set(contentDiv, listenerDisposers);
 }
 
+    function prepareAttachmentImage(img, src) {
+        const disposers = [];
+        bindDimensionObserver(img, [src, img?.getAttribute?.('src')], disposers);
+        return () => disposers.splice(0).forEach(fn => fn());
+    }
+
     function dispose() {
         [...ownedContentListeners.keys()].forEach(cleanupContent);
+        if (dimensionPersistTimer) {
+            const clearTimer = typeof window !== 'undefined' && typeof window.clearTimeout === 'function'
+                ? window.clearTimeout.bind(window)
+                : clearTimeout;
+            clearTimer(dimensionPersistTimer);
+            dimensionPersistTimer = null;
+        }
+        imageDimensionCache.clear();
+        dimensionCacheHydrated = false;
         imageHandlerRefs = null;
     }
 
-    return Object.freeze({ initialize, setContentAndProcessImages, cleanupContent, dispose });
+    return Object.freeze({ initialize, setContentAndProcessImages, prepareAttachmentImage, cleanupContent, dispose });
 }

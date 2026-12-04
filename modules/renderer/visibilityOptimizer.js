@@ -251,7 +251,9 @@ function observeMessage(messageItem) {
     }
 
     visibilityObserver.observe(messageItem);
-    rememberMessageHeightLater(messageItem);
+    if (messageItem.dataset?.vcpDomEvicted !== 'true') {
+        rememberMessageHeightLater(messageItem);
+    }
 
     // 🔑 延迟扫描，确保脚本已执行完毕
     const messageWindow = messageItem.ownerDocument?.defaultView || ownerWindow || window;
@@ -269,6 +271,17 @@ function observeMessage(messageItem) {
 /**
  * 🔍 扫描并缓存消息内的所有动态元素
  */
+function mayHaveWebAnimations(messageItem, contentDiv, state) {
+    if (state?.webAnimations?.length > 0 || state?.animationMounts?.size > 0) return true;
+    if (messageItem?.classList?.contains('thinking') || messageItem?.classList?.contains('streaming')) return true;
+    if (!contentDiv) return false;
+    if (contentDiv.getElementsByTagName?.('style')?.length > 0) return true;
+    if (contentDiv.querySelector?.('.vcp-island, [data-vcp-island], .mermaid-viewer, .vcp-animated')) {
+        return true;
+    }
+    return false;
+}
+
 function scanAnimatedElements(messageItem) {
     const state = messageAnimationStates.get(messageItem);
     if (!state) return;
@@ -276,48 +289,63 @@ function scanAnimatedElements(messageItem) {
     const contentDiv = messageItem.querySelector('.md-content');
     if (!contentDiv) return;
 
-    // 1. 🔑 主动扫描所有 Web Animations（包括已经在运行的）
-    try {
-        const allWebAnims = messageItem.getAnimations({ subtree: true });
-        allWebAnims.forEach(anim => {
-            if (!state.webAnimations.includes(anim)) {
-                state.webAnimations.push(anim);
-            }
-        });
-    } catch (e) {
-        // getAnimations 可能在某些环境不可用
-        console.warn('[VisibilityOptimizer] getAnimations not supported:', e);
+    // 1. 🔑 仅在存在 CSS 动画/动画岛迹象时才扫描 Web Animations，避免 Chromium 强制全子树样式重算
+    if (mayHaveWebAnimations(messageItem, contentDiv, state)) {
+        try {
+            const allWebAnims = messageItem.getAnimations({ subtree: true });
+            allWebAnims.forEach(anim => {
+                if (!state.webAnimations.includes(anim)) {
+                    state.webAnimations.push(anim);
+                }
+            });
+        } catch (e) {
+            // getAnimations 可能在某些环境不可用
+            console.warn('[VisibilityOptimizer] getAnimations not supported:', e);
+        }
     }
 
     // 2. 扫描媒体元素
-    state.mediaElements = Array.from(
-        contentDiv.querySelectorAll('video, audio')
-    );
+    const videos = contentDiv.getElementsByTagName('video');
+    const audios = contentDiv.getElementsByTagName('audio');
+    state.mediaElements = videos.length || audios.length
+        ? [...videos, ...audios]
+        : [];
 
-    // 3. 扫描 SVG 元素 (SMIL 动画)
-    state.svgElements = Array.from(
-        contentDiv.querySelectorAll('svg')
-    );
+    // 3. 扫描含 SMIL 动画元素的 SVG（跳过普通 Lucide 图标）
+    const smilNodes = contentDiv.querySelectorAll('svg animate, svg animateMotion, svg animateTransform, svg set');
+    if (smilNodes.length > 0) {
+        const smilSvgs = new Set();
+        for (let i = 0; i < smilNodes.length; i++) {
+            const ownerSvg = smilNodes[i].ownerSVGElement || smilNodes[i].closest?.('svg');
+            if (ownerSvg) smilSvgs.add(ownerSvg);
+        }
+        state.svgElements = Array.from(smilSvgs);
+    } else {
+        state.svgElements = [];
+    }
 
     // 4. 扫描 GIF/WebP 动图
-    state.gifImages = Array.from(
-        contentDiv.querySelectorAll('img[src$=".gif"], img[src$=".webp"]')
-    );
+    const imgs = contentDiv.getElementsByTagName('img');
+    const gifs = [];
+    for (let i = 0; i < imgs.length; i++) {
+        const src = imgs[i].getAttribute?.('src') || '';
+        if (src.endsWith('.gif') || src.endsWith('.webp')) gifs.push(imgs[i]);
+    }
+    state.gifImages = gifs;
 
     // 5. 扫描 canvas 元素（用于 rAF 动画识别）
-    const canvases = contentDiv.querySelectorAll('canvas');
-    canvases.forEach(canvas => {
-        // 检查是否已经有上下文（由 animation.js 注册）
+    const canvases = contentDiv.getElementsByTagName('canvas');
+    for (let i = 0; i < canvases.length; i++) {
+        const canvas = canvases[i];
         const existingCtx = state.canvasContexts.find(c => c.canvas === canvas);
         if (!existingCtx) {
-            // 标记为未注册的 canvas（可能有 rAF 动画）
             state.canvasContexts.push({
                 canvas,
                 isRegistered: false,
                 isPaused: false
             });
         }
-    });
+    }
 
     state.isInitialized = true;
 
@@ -353,8 +381,13 @@ function rememberMessageHeight(messageItem) {
 function applyMessageHeight(messageItem, height) {
     const messageId = messageItem.dataset?.messageId || messageItem.id;
     if (height > 0) {
-        messageItem.dataset.vcpMeasuredHeight = String(height);
-        messageItem.style.containIntrinsicSize = `auto ${height}px`;
+        if (messageItem.dataset?.vcpDomEvicted !== 'true') {
+            const previous = Number.parseFloat(messageItem.dataset?.vcpMeasuredHeight);
+            if (!(Number.isFinite(previous) && previous > 0 && Math.abs(previous - height) <= 1)) {
+                messageItem.dataset.vcpMeasuredHeight = String(height);
+                messageItem.style.containIntrinsicSize = `auto ${height}px`;
+            }
+        }
         if (window.pretextBridge && typeof window.pretextBridge.rememberHeight === 'function' && messageId) {
             try {
                 window.pretextBridge.rememberHeight(messageId, height);
@@ -570,7 +603,9 @@ function pauseMessageAnimations(messageItem) {
     cleanupFinishedAnimations(state);
 
     // [新增] 固化实测高度，辅助 content-visibility / 后续墓碑占位更好地工作
-    rememberMessageHeightLater(messageItem);
+    if (messageItem.dataset?.vcpDomEvicted !== 'true' && !(Number.parseFloat(messageItem.dataset?.vcpMeasuredHeight) > 0)) {
+        rememberMessageHeightLater(messageItem);
+    }
 
     applyPauseToState(messageItem, state);
     state.isPaused = true;
@@ -585,15 +620,18 @@ function applyPauseToState(messageItem, state) {
     messageItem.classList.add('vcp-paused');
 
     // 2. Web Animations API
-    // 重新扫描以捕获新创建的动画
-    try {
-        const currentAnims = messageItem.getAnimations({ subtree: true });
-        currentAnims.forEach(anim => {
-            if (!state.webAnimations.includes(anim)) {
-                state.webAnimations.push(anim);
-            }
-        });
-    } catch (e) { }
+    // 仅在消息存在动画迹象时重新扫描，避免静止消息在滚动时触发 Chromium 全子树强制重算。
+    const contentDiv = messageItem.querySelector('.md-content');
+    if (mayHaveWebAnimations(messageItem, contentDiv, state)) {
+        try {
+            const currentAnims = messageItem.getAnimations({ subtree: true });
+            currentAnims.forEach(anim => {
+                if (!state.webAnimations.includes(anim)) {
+                    state.webAnimations.push(anim);
+                }
+            });
+        } catch (e) { }
+    }
 
     state.webAnimations.forEach(anim => {
         try {
@@ -706,10 +744,14 @@ function resumeMessageAnimations(messageItem) {
     if (!state) return;
 
     activateHeavyIfNeeded(messageItem, state);
-    rememberMessageHeightLater(messageItem);
+    if (messageItem.dataset?.vcpDomEvicted !== 'true' && !(Number.parseFloat(messageItem.dataset?.vcpMeasuredHeight) > 0)) {
+        rememberMessageHeightLater(messageItem);
+    }
 
     if (!state.isPaused) {
-        scanAnimatedElements(messageItem);
+        if (!state.isInitialized) {
+            scanAnimatedElements(messageItem);
+        }
         resumePixiIfEligible(messageItem, state);
         return;
     }
@@ -1156,6 +1198,15 @@ function isMessageInHotZone(messageItem, margin = 200) {
     }
 }
 
+function recheckMessageVisibility(messageItem) {
+    if (!chatContainerRef || !messageItem || !messageItem.isConnected) return;
+    if (isMessageInHotZone(messageItem, 200)) {
+        resumeMessageAnimations(messageItem);
+    } else {
+        pauseMessageAnimations(messageItem);
+    }
+}
+
 /**
  * 🔄 手动触发可见性检查
  */
@@ -1228,6 +1279,7 @@ publicApi = Object.freeze({
     createPausableTimerAPI,
     unobserveMessage,
     isMessageInHotZone,
+    recheckMessageVisibility,
     recheckVisibility,
     destroyVisibilityOptimizer,
     captureWebAnimation,

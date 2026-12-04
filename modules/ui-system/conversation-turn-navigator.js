@@ -720,6 +720,10 @@ export function createConversationTurnNavigator({
             observer.observe(messages, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'data-vcp-dom-evicted'] });
             cleanups.push(() => observer.disconnect());
         }
+        on(messages, 'vcp:history-render-settled', () => {
+            win.clearTimeout(refreshTimer);
+            refresh();
+        });
         if (typeof win.ResizeObserver === 'function') {
             const resizeObserver = new win.ResizeObserver(() => { measureOverlay(); scheduleActiveUpdate(); });
             resizeObserver.observe(scroller);

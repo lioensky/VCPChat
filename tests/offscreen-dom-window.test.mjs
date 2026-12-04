@@ -126,3 +126,137 @@ test('layout invalidation restores rather than using stale tombstone height', as
         assert.equal(f.items[0].style.height, '');
     } finally { f.close(); }
 });
+
+test('setEvictionDeferred pauses far eviction while keeping near wake active, and supports custom evictBatchSize + onEvicted', async () => {
+    const evictedSizes = [];
+    const f = fixture(10, {
+        evictBatchSize: 6,
+        onEvicted: (_item, dims) => evictedSizes.push(dims.shellHeight),
+    });
+    try {
+        // Evict one item first, then bring it near while eviction is deferred.
+        f.owner.setEvictionDeferred(true);
+        await f.owner.check();
+        assert.equal(f.owner.getStats().cold, 0, 'deferred mode must hold off far evictions');
+
+        f.owner.setEvictionDeferred(false);
+        await f.owner.check();
+        assert.equal(f.owner.getStats().cold, 6, 'custom evictBatchSize must evict 6 items in one pass');
+        assert.equal(evictedSizes.length, 6);
+
+        // With eviction deferred again, moving a cold item near still wakes it cleanly.
+        f.owner.setEvictionDeferred(true);
+        f.items[0].top = 100;
+        await f.owner.check();
+        await Promise.resolve();
+        assert.equal(f.owner.getStats().cold, 5);
+        assert.equal(f.items[0].textContent, 'restored');
+    } finally { f.close(); }
+});
+
+test('known-dimension items evict without forcing contentVisibility layout measurements', async () => {
+    const f = fixture(5);
+    try {
+        Object.defineProperty(f.root, 'clientWidth', { value: 900, configurable: true });
+        let forcedMeasReads = 0;
+        for (const item of f.items) {
+            item.dataset.vcpKnownShellHeight = '1234';
+            item.dataset.vcpKnownContentHeight = '1100';
+            item.dataset.vcpKnownWidth = '900';
+            const content = item.firstChild;
+            content.getBoundingClientRect = () => {
+                forcedMeasReads++;
+                return { height: 400 };
+            };
+        }
+        await f.owner.check();
+        assert.equal(f.owner.getStats().cold, 5);
+        assert.equal(forcedMeasReads, 0, 'evicting known-dimension items must not force content layout reads');
+        assert.equal(f.items[0].style.height, '1234px');
+        assert.equal(f.items[0].style.contentVisibility, '');
+    } finally { f.close(); }
+});
+
+test('observeCold registers pre-measured cold shell and wakes cleanly when scrolled near', async () => {
+    const f = fixture(1);
+    try {
+        Object.defineProperty(f.root, 'clientWidth', { value: 900, configurable: true });
+        const item = f.items[0];
+        f.owner.unobserve(item);
+        const content = item.firstChild;
+        content.replaceChildren();
+        const mounted = f.owner.observeCold(item, {
+            shellHeight: 888,
+            contentHeight: 800,
+            content,
+            rootWidth: 900,
+        });
+        assert.equal(mounted, true);
+        assert.equal(f.owner.getStats().cold, 1);
+        assert.equal(item.dataset.vcpDomEvicted, 'true');
+        assert.equal(item.style.height, '888px');
+        assert.equal(content.style.height, '800px');
+
+        item.top = 120;
+        await f.owner.check();
+        await Promise.resolve();
+        assert.equal(f.owner.getStats().cold, 0);
+        assert.equal(item.dataset.vcpDomEvicted, undefined);
+        assert.equal(item.style.height, '');
+        assert.equal(item.textContent, 'restored');
+    } finally { f.close(); }
+});
+
+test('wakeHeightBudget limits heavy cold shells to one per pass while batching small shells normally', async () => {
+    const f = fixture(4, { batchSize: 3, wakeHeightBudget: 2400 });
+    try {
+        for (const item of f.items) item.top = -8000;
+        f.items[0].getBoundingClientRect = () => ({ top: f.items[0].top, bottom: f.items[0].top + 3000, height: 3000 });
+        f.items[1].getBoundingClientRect = () => ({ top: f.items[1].top, bottom: f.items[1].top + 3000, height: 3000 });
+        f.items[2].getBoundingClientRect = () => ({ top: f.items[2].top, bottom: f.items[2].top + 400, height: 400 });
+        f.items[3].getBoundingClientRect = () => ({ top: f.items[3].top, bottom: f.items[3].top + 400, height: 400 });
+
+        // Evict all 4 items first
+        await f.owner.check();
+        await f.owner.check();
+        assert.equal(f.owner.getStats().cold, 4);
+
+        // Move both massive shells (>2400px) near viewport
+        f.items[0].top = 100;
+        f.items[1].top = 120;
+        await f.owner.check();
+        await Promise.resolve();
+        assert.equal(f.owner.getStats().restored, 1, 'only 1 massive cold shell should wake per frame');
+        assert.equal(f.owner.getStats().cold, 3);
+
+        await f.owner.check();
+        await Promise.resolve();
+        assert.equal(f.owner.getStats().restored, 2, 'second massive cold shell wakes on next pass');
+
+        // Remaining two lightweight items (400px each) fit together within wakeHeightBudget
+        f.items[2].top = 140;
+        f.items[3].top = 160;
+        await f.owner.check();
+        await Promise.resolve();
+        assert.equal(f.owner.getStats().restored, 4, 'both lightweight items wake in one pass');
+    } finally { f.close(); }
+});
+
+test('canEvict runs across the entire measure batch before any contentVisibility write', async () => {
+    let mutatedBeforeCheck = false;
+    const f = fixture(4, {
+        evictBatchSize: 4,
+        canEvict: (item, ctx) => {
+            if (f.items.some(node => node.style.contentVisibility === 'visible')) {
+                mutatedBeforeCheck = true;
+            }
+            assert.ok(ctx && 'selection' in ctx && 'activeElement' in ctx);
+            return Boolean(item);
+        },
+    });
+    try {
+        await f.owner.check();
+        assert.equal(mutatedBeforeCheck, false, 'no item may mutate contentVisibility before all canEvict checks finish');
+        assert.equal(f.owner.getStats().cold, 4);
+    } finally { f.close(); }
+});

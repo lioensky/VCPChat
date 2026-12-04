@@ -54,6 +54,7 @@ import {
 
 import { createContentProcessor } from './renderer/contentProcessor.js';
 import { createMessageContextMenu } from './renderer/messageContextMenu.js';
+import { readMessagePreviewText, retainMessagePreviewText } from './renderer/messagePreviewText.js';
 
 
 import { createMiddleClickHandler } from './renderer/middleClickHandler.js';
@@ -278,8 +279,16 @@ function releaseLazyTools(root, incomingHtml = '') {
 // Cache inert HTML templates + lazy tool descriptors, never DOM / postprocessing /
 // message objects. Runtime registrations are regenerated on every cache hit.
 const RENDER_PIPELINE_VERSION = '2026-11-29-inline-dollar-v4';
-const RENDER_HTML_CACHE_MAX_BYTES = 20 * 1024 * 1024;
-const RENDER_HTML_CACHE_MAX_ENTRIES = 500;
+const DEFAULT_RENDER_HTML_CACHE_MAX_BYTES = 20 * 1024 * 1024;
+const DEFAULT_RENDER_HTML_CACHE_MAX_ENTRIES = 500;
+const RENDER_HTML_CACHE_MAX_BYTES = Math.max(
+    1024 * 1024,
+    Number(options.renderHtmlCacheMaxBytes) || DEFAULT_RENDER_HTML_CACHE_MAX_BYTES
+);
+const RENDER_HTML_CACHE_MAX_ENTRIES = Math.max(
+    10,
+    Number(options.renderHtmlCacheMaxEntries) || DEFAULT_RENDER_HTML_CACHE_MAX_ENTRIES
+);
 const RENDER_HTML_CACHE_MAX_SINGLE_BYTES = 1024 * 1024;
 const RENDER_HTML_CACHE_MAX_TEXT_LENGTH = 512 * 1024;
 const renderHtmlCache = new Map();
@@ -1471,6 +1480,182 @@ function setRenderHtmlCache(key, template) {
 function clearRenderHtmlCache() {
     renderHtmlCache.clear();
     renderHtmlCacheBytes = 0;
+    knownMessageHeights.clear();
+    cachedShellWidth = 0;
+    cachedOverflowShellWidth = 0;
+    cachedScrollbarWidth = 0;
+    cachedVerticalChrome = null;
+}
+
+const KNOWN_MESSAGE_HEIGHT_MAX_ENTRIES = 2500;
+const knownMessageHeights = new Map();
+let cachedShellWidth = 0;
+let cachedOverflowShellWidth = 0;
+let cachedScrollbarWidth = 0;
+let cachedVerticalChrome = null;
+
+function refreshCachedScrollbarMetrics(renderRoot = null) {
+    const root = renderRoot || mainRendererReferences?.chatMessagesDiv;
+    if (!root) return 0;
+    const scrollContainer = root.closest?.('.chat-messages-container') || root;
+    const rootWidth = root.clientWidth || 0;
+    if (rootWidth > 0 && scrollContainer.scrollHeight > scrollContainer.clientHeight) {
+        const sb = Math.max(0, (scrollContainer.offsetWidth || 0) - (scrollContainer.clientWidth || 0));
+        if (sb >= 0 && sb <= 32) cachedScrollbarWidth = sb;
+        cachedOverflowShellWidth = rootWidth;
+        cachedShellWidth = rootWidth;
+    }
+    return rootWidth;
+}
+
+function resolveExpectedOverflowShellWidth(renderRoot = null, messageCount = 0) {
+    const root = renderRoot || mainRendererReferences?.chatMessagesDiv;
+    const liveWidth = root?.clientWidth || cachedShellWidth || 0;
+    if (!(liveWidth > 0)) return cachedOverflowShellWidth || 0;
+    const scrollContainer = root?.closest?.('.chat-messages-container') || root;
+    if (scrollContainer && scrollContainer.scrollHeight > scrollContainer.clientHeight) {
+        return liveWidth;
+    }
+    if (messageCount > 5 && cachedScrollbarWidth > 0) {
+        const predicted = Math.max(1, liveWidth - cachedScrollbarWidth);
+        if (cachedOverflowShellWidth > 0 && Math.abs(cachedOverflowShellWidth - predicted) <= 2) {
+            return cachedOverflowShellWidth;
+        }
+        return predicted;
+    }
+    return liveWidth;
+}
+
+function matchesShellWidth(knownWidth, targetWidth, altWidth = 0) {
+    if (!(knownWidth > 0)) return false;
+    if (targetWidth > 0 && Math.abs(knownWidth - targetWidth) <= 2) return true;
+    if (altWidth > 0 && Math.abs(knownWidth - altWidth) <= 2) return true;
+    return false;
+}
+
+function readVerticalChromeOnce(item) {
+    if (cachedVerticalChrome !== null) return cachedVerticalChrome;
+    const view = item?.ownerDocument?.defaultView;
+    if (!view?.getComputedStyle) return 0;
+    const cs = view.getComputedStyle(item);
+    const total = (Number.parseFloat(cs.paddingTop) || 0)
+        + (Number.parseFloat(cs.paddingBottom) || 0)
+        + (Number.parseFloat(cs.borderTopWidth) || 0)
+        + (Number.parseFloat(cs.borderBottomWidth) || 0);
+    cachedVerticalChrome = Number.isFinite(total) && total >= 0 ? total : 0;
+    return cachedVerticalChrome;
+}
+
+function computeMessageSourceSignature(message) {
+    if (!message || typeof message !== 'object') return '';
+    const contentSig = typeof message.content === 'string'
+        ? `s:${buildRenderSourceFingerprint(message.content)}`
+        : `o:${typeof message.content?.text === 'string' ? buildRenderSourceFingerprint(message.content.text) : '0'}`;
+    let segSig = 'g:0';
+    if (Array.isArray(message.assistantSegments)) {
+        const parts = [String(message.assistantSegments.length)];
+        for (let i = 0; i < message.assistantSegments.length; i++) {
+            const seg = message.assistantSegments[i];
+            if (typeof seg?.content === 'string') {
+                parts.push(`c:${buildRenderSourceFingerprint(seg.content)}`);
+            } else if (Array.isArray(seg?.tool_calls)) {
+                const tcSig = seg.tool_calls.map(tc => {
+                    const name = tc?.function?.name || tc?.name || '';
+                    const args = typeof tc?.function?.arguments === 'string'
+                        ? tc.function.arguments
+                        : JSON.stringify(tc?.function?.arguments ?? tc?.arguments ?? '');
+                    return `${tc?.id || ''}:${name}:${buildRenderSourceFingerprint(args)}`;
+                }).join(',');
+                parts.push(`t:${seg.tool_calls.length}:${tcSig}`);
+            } else {
+                parts.push(`k:${seg?.type || ''}`);
+            }
+        }
+        segSig = `g:${parts.join(';')}`;
+    }
+    let attSig = 'a:0';
+    if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+        const parts = message.attachments.map(att => {
+            const fp = `${att?.id || ''}|${att?._clientEditUid || ''}|${att?.name || ''}|${att?.type || ''}|${att?.src || ''}|${att?.internalPath || ''}|${att?.size || ''}|${att?.hiddenInContext === true ? 1 : 0}|${att?.excludedFromContext === true ? 1 : 0}|${att?.isLiveReference === true ? 1 : 0}|${att?.updatedAt || ''}`;
+            return buildRenderSourceFingerprint(fp);
+        });
+        attSig = `a:${message.attachments.length}:${parts.join(';')}`;
+    }
+    return `${message.role || ''}|${message.isThinking ? 1 : 0}|${message.excludedFromContext === true ? 1 : 0}|${contentSig}|${segSig}|${attSig}`;
+}
+
+function recordKnownMessageHeight(item, explicitDims = null) {
+    const id = item?.dataset?.messageId;
+    const renderRoot = mainRendererReferences?.chatMessagesDiv;
+    const rootWidth = Number.isFinite(explicitDims?.shellWidth) && explicitDims.shellWidth > 0
+        ? explicitDims.shellWidth
+        : (renderRoot?.clientWidth || cachedShellWidth || (Number.isFinite(explicitDims?.rootWidth) ? explicitDims.rootWidth : 0));
+    const containerWidth = Number.isFinite(explicitDims?.rootWidth) && explicitDims.rootWidth > 0
+        ? explicitDims.rootWidth
+        : (renderRoot?.closest?.('.chat-messages-container')?.clientWidth || rootWidth);
+    if (!id || !(rootWidth > 0)) return;
+    const explicitHeight = typeof explicitDims === 'number' ? explicitDims : explicitDims?.shellHeight;
+    const explicitContent = typeof explicitDims === 'object' && explicitDims ? explicitDims.contentHeight : null;
+    const height = Number.isFinite(explicitHeight) && explicitHeight > 0
+        ? explicitHeight
+        : Number.parseFloat(item.dataset?.vcpMeasuredHeight);
+    if (!Number.isFinite(height) || !(height > 0)) return;
+    const reliable = (Number.isFinite(explicitHeight) && explicitHeight > 0)
+        || item.dataset?.vcpDomEvicted === 'true'
+        || height > 120
+        || visibilityOptimizer.isMessageInHotZone?.(item) === true;
+    if (!reliable) return;
+    const prev = knownMessageHeights.get(id);
+    const sameWidthPrev = prev && Math.abs(prev.width - rootWidth) <= 2 ? prev : null;
+    const contentHeight = Number.isFinite(explicitContent) && explicitContent > 0
+        ? explicitContent
+        : (sameWidthPrev?.contentHeight ?? null);
+    const chrome = readVerticalChromeOnce(item);
+    const intrinsicHeight = Math.max(1, height - chrome);
+    const evictable = explicitDims?.evictable === true ? true : Boolean(sameWidthPrev?.evictable);
+    const previewText = typeof explicitDims?.previewText === 'string'
+        ? explicitDims.previewText
+        : (sameWidthPrev?.previewText ?? null);
+    const signature = typeof explicitDims?.signature === 'string'
+        ? explicitDims.signature
+        : (sameWidthPrev?.signature ?? null);
+    if (knownMessageHeights.has(id)) knownMessageHeights.delete(id);
+    knownMessageHeights.set(id, {
+        shellHeight: height,
+        contentHeight,
+        intrinsicHeight,
+        width: rootWidth,
+        containerWidth,
+        evictable,
+        previewText,
+        signature,
+    });
+    while (knownMessageHeights.size > KNOWN_MESSAGE_HEIGHT_MAX_ENTRIES) {
+        const oldest = knownMessageHeights.keys().next().value;
+        if (oldest === undefined) break;
+        knownMessageHeights.delete(oldest);
+    }
+}
+
+function applyKnownMessageHeight(messageItem, messageId, renderRoot, expectedWidthHint = 0) {
+    if (!messageItem || !messageId) return;
+    const known = knownMessageHeights.get(messageId);
+    if (!known) return;
+    const liveWidth = renderRoot?.clientWidth || cachedShellWidth || 0;
+    const expectedWidth = expectedWidthHint > 0
+        ? expectedWidthHint
+        : resolveExpectedOverflowShellWidth(renderRoot, mainRendererReferences?.currentChatHistoryRef?.get?.()?.length || 0);
+    if (!matchesShellWidth(known.width, expectedWidth, liveWidth)) return;
+    knownMessageHeights.delete(messageId);
+    knownMessageHeights.set(messageId, known);
+    const intrinsic = known.intrinsicHeight > 0 ? known.intrinsicHeight : known.shellHeight;
+    messageItem.style.containIntrinsicSize = `auto ${intrinsic}px`;
+    messageItem.dataset.vcpMeasuredHeight = String(known.shellHeight);
+    if (known.contentHeight > 0) {
+        messageItem.dataset.vcpKnownShellHeight = String(known.shellHeight);
+        messageItem.dataset.vcpKnownContentHeight = String(known.contentHeight);
+        messageItem.dataset.vcpKnownWidth = String(known.containerWidth || known.width);
+    }
 }
 
 const renderMarkdownToHtmlUncached = (...args) => templateCompiler.renderMarkdownToHtmlUncached(...args);
@@ -2080,26 +2265,98 @@ function observeRenderedMessage(item) {
     visibilityOptimizer.observeMessage(item);
     offscreenWindow?.observe(item);
 }
-function canEvictMessage(item) {
+const historyIndexByArray = new WeakMap();
+
+function findMessageInHistory(history, id) {
+    if (!Array.isArray(history) || !id) return undefined;
+    let map = historyIndexByArray.get(history);
+    if (!map || map.size !== history.length) {
+        map = new Map();
+        for (const msg of history) {
+            if (msg?.id) map.set(msg.id, msg);
+        }
+        historyIndexByArray.set(history, map);
+    }
+    return map.get(id);
+}
+
+function canEvictMessage(item, evictContext = null) {
     const id = item.dataset.messageId;
-    const content = item.querySelector('.md-content');
-    const model = mainRendererReferences.currentChatHistoryRef.get().find(message => message.id === id);
-    if (!model || model.isThinking || streamManager.isMessageActive?.(id)
-        || item.matches('.streaming, .thinking, .editing')
-        || !content || content.dataset.vcpOffscreenReady !== 'true'
-        || item.dataset.vcpHeavyActivating === 'true'
-        || item.querySelector('textarea, input, select, [contenteditable]:not([contenteditable="false"]), iframe, canvas, video, audio, script, details[open], .preview-mode, .vcp-thought-chain-bubble.expanded, .mermaid-viewer[data-scale]:not([data-scale="1"])')
-        || /<\s*(?:script|canvas|iframe|video|audio)\b/i.test(typeof model.content === 'string' ? model.content : model.content?.text || '')
-        || item.contains(item.ownerDocument.activeElement)) return false;
-    const source = typeof model.content === 'string' ? model.content : model.content?.text || '';
-    if (/\son[a-z]+\s*=/i.test(source)) return false;
-    if ([content, ...content.querySelectorAll('pre, .mermaid-viewer-viewport')].some(node => node.scrollTop || node.scrollLeft)) return false;
+    if (item.classList.contains('streaming')
+        || item.classList.contains('thinking')
+        || item.classList.contains('editing')
+        || item.dataset.vcpHeavyActivating === 'true') return false;
+    if (item.hasAttribute('contenteditable') && item.getAttribute('contenteditable') !== 'false') return false;
+    const history = mainRendererReferences.currentChatHistoryRef.get();
+    const model = findMessageInHistory(history, id);
+    if (!model || model.isThinking || streamManager.isMessageActive?.(id)) return false;
+    const content = item.getElementsByClassName('md-content')[0];
+    if (!content || content.dataset.vcpOffscreenReady !== 'true') return false;
+    if (content.hasAttribute('contenteditable') && content.getAttribute('contenteditable') !== 'false') return false;
+    const activeEl = evictContext && 'activeElement' in evictContext
+        ? evictContext.activeElement
+        : (item.ownerDocument.activeElement !== item.ownerDocument.body ? item.ownerDocument.activeElement : null);
+    if (activeEl && item.contains(activeEl)) return false;
+    if (content.getElementsByTagName('textarea').length > 0
+        || content.getElementsByTagName('input').length > 0
+        || content.getElementsByTagName('select').length > 0
+        || content.getElementsByTagName('iframe').length > 0
+        || content.getElementsByTagName('canvas').length > 0
+        || content.getElementsByTagName('video').length > 0
+        || content.getElementsByTagName('audio').length > 0
+        || content.getElementsByTagName('script').length > 0
+        || content.getElementsByClassName('preview-mode').length > 0) return false;
+
+    const details = content.getElementsByTagName('details');
+    for (let i = 0; i < details.length; i++) {
+        if (details[i].open) return false;
+    }
+    const thoughts = content.getElementsByClassName('vcp-thought-chain-bubble');
+    for (let i = 0; i < thoughts.length; i++) {
+        if (thoughts[i].classList.contains('expanded')) return false;
+    }
+    const mermaids = content.getElementsByClassName('mermaid-viewer');
+    for (let i = 0; i < mermaids.length; i++) {
+        const scale = mermaids[i].dataset?.scale;
+        if (scale && scale !== '1') return false;
+    }
+
+    if (content.dataset.vcpUnsafeSource === undefined) {
+        const source = typeof model.content === 'string' ? model.content : model.content?.text || '';
+        const unsafe = /<\s*(?:script|canvas|iframe|video|audio)\b/i.test(source) || /\son[a-z]+\s*=/i.test(source);
+        content.dataset.vcpUnsafeSource = unsafe ? '1' : '0';
+        content.dataset.vcpMaybeEditable = /contenteditable/i.test(source) ? '1' : '0';
+    }
+    if (content.dataset.vcpUnsafeSource === '1') return false;
+    if (content.dataset.vcpMaybeEditable === '1'
+        && item.querySelector('[contenteditable]:not([contenteditable="false"])')) return false;
+
+    if (item.dataset.vcpHasInnerScroll === '1') {
+        if (content.scrollTop || content.scrollLeft) return false;
+        const pres = content.getElementsByTagName('pre');
+        for (let i = 0; i < pres.length; i++) {
+            if (pres[i].scrollTop || pres[i].scrollLeft) return false;
+        }
+        const viewports = content.getElementsByClassName('mermaid-viewer-viewport');
+        for (let i = 0; i < viewports.length; i++) {
+            if (viewports[i].scrollTop || viewports[i].scrollLeft) return false;
+        }
+    }
     // Legacy disclosures have no persisted presentation keys. Preserve their state.
-    if (content.dataset.vcpToolPresentation === 'legacy' && content.querySelector('.expanded')) return false;
-    const selection = item.ownerDocument.defaultView.getSelection?.();
-    if (selection && !selection.isCollapsed) {
-        for (let i = 0; i < selection.rangeCount; i++) {
-            if (selection.getRangeAt(i).intersectsNode(item)) return false;
+    if (content.dataset.vcpToolPresentation === 'legacy' && content.getElementsByClassName('expanded').length > 0) return false;
+    if (evictContext && 'selection' in evictContext) {
+        const selection = evictContext.selection;
+        if (selection) {
+            for (let i = 0; i < selection.rangeCount; i++) {
+                if (selection.getRangeAt(i).intersectsNode(item)) return false;
+            }
+        }
+    } else {
+        const selection = item.ownerDocument.defaultView.getSelection?.();
+        if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+            for (let i = 0; i < selection.rangeCount; i++) {
+                if (selection.getRangeAt(i).intersectsNode(item)) return false;
+            }
         }
     }
     return true;
@@ -2144,7 +2401,13 @@ async function restoreMessageContent(item, isValid) {
         messageId: model.id, message: model, renderSessionId: session,
         includeAttachments: true, runHeavy: true,
     });
-    if (isValid()) visibilityOptimizer.recheckVisibility?.();
+    if (isValid()) {
+        if (typeof visibilityOptimizer.recheckMessageVisibility === 'function') {
+            visibilityOptimizer.recheckMessageVisibility(item);
+        } else {
+            visibilityOptimizer.recheckVisibility?.();
+        }
+    }
 }
 let templateCompiler = null;
 
@@ -2429,12 +2692,22 @@ function clearChat(root = mainRendererReferences.chatMessagesDiv) {
 
     if (root) {
         // --- NEW: Cleanup all messages before clearing the container ---
-        const allMessages = root.querySelectorAll('.message-item');
-        allMessages.forEach(item => {
-            cleanupMessageDomResources(item, item.dataset?.messageId || null);
-        });
+        // Pass 1 (pure read while DOM is untouched): record layout metrics and heights.
+        refreshCachedScrollbarMetrics(root);
+        const shellWidth = root.clientWidth || cachedShellWidth;
+        const containerWidth = root.closest?.('.chat-messages-container')?.clientWidth || shellWidth;
+        cachedShellWidth = shellWidth;
+        const allMessages = [...root.querySelectorAll('.message-item')];
+        for (let i = 0; i < allMessages.length; i++) {
+            recordKnownMessageHeight(allMessages[i], { shellWidth, rootWidth: containerWidth });
+        }
 
-        root.innerHTML = '';
+        // Pass 2 (detach once, then release resources off-DOM without 80x reflow/restyle).
+        root.replaceChildren();
+        for (let i = 0; i < allMessages.length; i++) {
+            const item = allMessages[i];
+            cleanupMessageDomResources(item, item.dataset?.messageId || null);
+        }
     }
     mainRendererReferences.currentChatHistoryRef.set([]); // Clear the history array via its ref
     mainRendererReferences.messageCommands.updateSendButtonState?.();
@@ -2485,7 +2758,24 @@ function initializeMessageRenderer(refs) {
     visibilityOptimizer.initializeVisibilityOptimizer(scrollContainer || mainRendererReferences.chatMessagesDiv);
     offscreenWindow?.destroy();
     offscreenWindow = options.enableOffscreenEviction === false ? null : createOffscreenDomWindow({
-        canEvict: canEvictMessage, evict: evictMessageContent, restore: restoreMessageContent,
+        canEvict: canEvictMessage,
+        evict: evictMessageContent,
+        restore: restoreMessageContent,
+        evictBatchSize: options.offscreenEvictBatchSize ?? 12,
+        onEvicted: (item, dims) => {
+            const id = item?.dataset?.messageId;
+            const history = mainRendererReferences.currentChatHistoryRef?.get?.();
+            const model = findMessageInHistory(history, id);
+            const renderRoot = mainRendererReferences?.chatMessagesDiv;
+            if (!cachedOverflowShellWidth) refreshCachedScrollbarMetrics(renderRoot);
+            recordKnownMessageHeight(item, {
+                ...dims,
+                shellWidth: cachedOverflowShellWidth || cachedShellWidth || dims?.rootWidth,
+                evictable: true,
+                previewText: readMessagePreviewText(item),
+                signature: computeMessageSourceSignature(model),
+            });
+        },
     });
     offscreenWindow?.initialize(scrollContainer || mainRendererReferences.chatMessagesDiv);
 
@@ -2504,6 +2794,14 @@ function initializeMessageRenderer(refs) {
     });
 
     // --- Event Delegation ---
+    ownRendererListener(mainRendererReferences.chatMessagesDiv, 'scroll', (e) => {
+        const target = e.target;
+        if (!target || target === mainRendererReferences.chatMessagesDiv) return;
+        const msg = target.closest?.('.message-item');
+        if (msg && (target.scrollTop || target.scrollLeft)) {
+            msg.dataset.vcpHasInnerScroll = '1';
+        }
+    }, { capture: true, passive: true });
     ownRendererListener(mainRendererReferences.chatMessagesDiv, 'click', (e) => {
         // 0. 工具结果删除按钮（位于 header 内，必须先于折叠逻辑处理）
         const toolResultDeleteBtn = e.target.closest('.vcp-tool-result-delete-btn');
@@ -3213,6 +3511,7 @@ async function renderAttachments(message, contentDiv) {
                 attachmentElement.alt = `附件图片: ${att.name}`;
                 attachmentElement.title = `点击预览或标注编辑: ${att.name}`;
                 attachmentElement.classList.add('message-attachment-image-thumbnail');
+                const releaseImageDims = imageHandler.prepareAttachmentImage?.(attachmentElement, att.src);
                 const onImageClick = (e) => {
                     e.stopPropagation();
                     const currentTheme = ownerDocument.body?.classList.contains('light-theme') ? 'light' : 'dark';
@@ -3240,6 +3539,7 @@ async function renderAttachments(message, contentDiv) {
                 attachmentElement.addEventListener('click', onImageClick);
                 attachmentElement.addEventListener('contextmenu', onImageContextMenu);
                 attachmentElement._vcpAttachmentCleanup = () => {
+                    releaseImageDims?.();
                     attachmentElement.removeEventListener('click', onImageClick);
                     attachmentElement.removeEventListener('contextmenu', onImageContextMenu);
                 };
@@ -3585,10 +3885,12 @@ async function renderPostProcessedHtml(contentDiv, rawHtml, options = {}) {
             });
             existingAttachments.remove();
         }
-        await renderAttachments(message, contentDiv);
-        // 不在旧任务中扫描删除附件：同一节点可能已被新 revision 重新挂载。
-        // 新渲染开始时的统一 DOM 资源清理负责释放旧附件。
-        if (!isStillValid()) return;
+        if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+            await renderAttachments(message, contentDiv);
+            // 不在旧任务中扫描删除附件：同一节点可能已被新 revision 重新挂载。
+            // 新渲染开始时的统一 DOM 资源清理负责释放旧附件。
+            if (!isStillValid()) return;
+        }
         contentDiv.dataset.vcpAttachmentsProcessed = 'true';
     }
 
@@ -3707,6 +4009,7 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
         currentSelectedItem,
         { document: mainRendererReferences.document, window: mainRendererReferences.window }
     );
+    applyKnownMessageHeight(messageItem, message.id, renderRoot);
     renderContext.batchOwned?.add(messageItem);
     // DOM 气泡拥有只用于交互解析的消息快照。JEV 的历史同步可能在右键事件
     // 到达时正处于替换窗口，不能因此让一个仍可见的气泡失去上下文菜单。
@@ -3867,7 +4170,20 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
         || message.content === undefined
         || (typeof message.content === 'string' && message.content.trim() === ''));
 
-    if (message.isThinking || (isActiveStreamRequest && messageTextIsEmpty)) {
+    const preEvictKnown = !appendToDom && renderContext.preEvictMap?.get?.(message.id);
+    if (preEvictKnown && !isActiveStreamRequest && !message.isThinking) {
+        contentDiv._vcpRenderRevision = 1;
+        messageItem._vcp_mountCold = () => {
+            retainMessagePreviewText(contentDiv, preEvictKnown.previewText);
+            return offscreenWindow?.observeCold?.(messageItem, {
+                shellHeight: preEvictKnown.shellHeight,
+                contentHeight: preEvictKnown.contentHeight,
+                content: contentDiv,
+                rootWidth: preEvictKnown.containerWidth || preEvictKnown.width,
+            }) === true;
+        };
+        messageItem._vcp_renderSessionId = renderSessionId;
+    } else if (message.isThinking || (isActiveStreamRequest && messageTextIsEmpty)) {
         contentDiv.innerHTML = `<span class="thinking-indicator">${message.content || '思考中'}<span class="thinking-indicator-dots">...</span></span>`;
         messageItem.classList.add(message.isThinking ? 'thinking' : 'streaming');
     } else {
@@ -4529,6 +4845,7 @@ function prepareUserMessageText(text) {
  */
 async function renderHistory(history, options = {}) {
     const renderRoot = options.root || mainRendererReferences.chatMessagesDiv;
+    cachedShellWidth = renderRoot?.clientWidth || cachedShellWidth;
     renderRoot.setAttribute('data-vcp-projectforge-root', '');
     projectForgeTopicSurface.replaceHistory(renderRoot, history || []);
     const renderSessionId = invalidateRenderSession(renderRoot);
@@ -4561,10 +4878,12 @@ async function renderHistory(history, options = {}) {
             return Promise.resolve();
         }
 
+        const expectedShellWidth = resolveExpectedOverflowShellWidth(renderRoot, history.length);
         const renderContext = {
             depthMap: buildTurnDepthMap(history),
             root: options.root || null,
             deferHeavy: true,
+            expectedShellWidth,
             onFirstBatchMounted: async () => {
                 if (!isRenderSessionActive(renderSessionId)) return;
                 if (lockHistoryPhase) {
@@ -4592,20 +4911,72 @@ async function renderHistory(history, options = {}) {
             return await renderHistoryLegacy(history, renderSessionId, renderContext);
         }
 
-        console.debug(`[MessageRenderer] 开始分批渲染 ${history.length} 条消息，首批 ${initialBatch} 条，后续每批 ${batchSize} 条`);
+        // 若已知尾部少于 initialBatch 条消息的累计实测高度已超 3200px，则 initialBatch 内
+        // 更靠上的已淘汰大消息不必先全量挂载再立即回收，直接归入 olderMessages 走冷壳直出。
+        let effectiveInitialCount = Math.min(initialBatch, history.length);
+        if (offscreenWindow && expectedShellWidth > 0 && effectiveInitialCount > 2) {
+            const liveWidth = renderRoot?.clientWidth || cachedShellWidth || 0;
+            let tailHeight = 0;
+            let keepCount = 0;
+            for (let i = history.length - 1; i >= history.length - effectiveInitialCount; i--) {
+                const msg = history[i];
+                const known = msg?.id ? knownMessageHeights.get(msg.id) : null;
+                const widthMatches = Boolean(known && matchesShellWidth(known.width, expectedShellWidth, liveWidth));
+                if (keepCount >= 2
+                    && tailHeight > 3200
+                    && widthMatches
+                    && known.evictable === true
+                    && known.shellHeight > 0
+                    && known.contentHeight > 0
+                    && typeof known.previewText === 'string'
+                    && !msg.isThinking
+                    && !streamManager.isMessageActive?.(msg.id)
+                    && known.signature === computeMessageSourceSignature(msg)) {
+                    break;
+                }
+                keepCount++;
+                tailHeight += widthMatches ? known.shellHeight : 180;
+            }
+            if (keepCount >= 2 && keepCount < effectiveInitialCount) {
+                effectiveInitialCount = keepCount;
+            }
+        }
+
+        console.debug(`[MessageRenderer] 开始分批渲染 ${history.length} 条消息，首批 ${effectiveInitialCount} 条，后续每批 ${batchSize} 条`);
 
         // 分离最新的消息和历史消息
-        const latestMessages = history.slice(-initialBatch);
-        const olderMessages = history.slice(0, -initialBatch);
+        const latestMessages = history.slice(-effectiveInitialCount);
+        const olderMessages = history.slice(0, -effectiveInitialCount);
 
         // 第一阶段：立即渲染最新的消息
+        const hitsBeforeInitial = renderHtmlCacheStats.hits;
+        const missesBeforeInitial = renderHtmlCacheStats.misses;
+        const skipsBeforeInitial = renderHtmlCacheStats.skips;
         await renderMessageBatch(latestMessages, true, renderSessionId, renderContext);
         if (!isRenderSessionActive(renderSessionId)) return;
+        const initialCacheSignal = {
+            hits: renderHtmlCacheStats.hits - hitsBeforeInitial,
+            misses: renderHtmlCacheStats.misses - missesBeforeInitial,
+            skips: renderHtmlCacheStats.skips - skipsBeforeInitial,
+        };
         console.debug(`[MessageRenderer] 首批 ${latestMessages.length} 条最新消息已渲染`);
 
         // 第二阶段：分批渲染历史消息（从旧到新）
         if (olderMessages.length > 0) {
-            await renderOlderMessagesInBatches(olderMessages, batchSize, batchDelay, renderSessionId, renderContext);
+            const deferEvictionForWarm = (initialCacheSignal.hits > 0
+                && initialCacheSignal.misses === 0
+                && initialCacheSignal.skips === 0)
+                || olderMessages.some(msg => msg?.id && knownMessageHeights.get(msg.id)?.evictable === true);
+            if (deferEvictionForWarm) offscreenWindow?.setEvictionDeferred?.(true);
+            try {
+                await renderOlderMessagesInBatches(olderMessages, batchSize, batchDelay, renderSessionId, {
+                    ...renderContext,
+                    latestMessages,
+                    initialCacheSignal,
+                });
+            } finally {
+                if (deferEvictionForWarm) offscreenWindow?.setEvictionDeferred?.(false);
+            }
         }
 
         if (!isRenderSessionActive(renderSessionId)) return;
@@ -4622,6 +4993,12 @@ async function renderHistory(history, options = {}) {
         if (isRenderSessionActive(renderSessionId)
             && renderRoot.dataset.vcpHistoryPresentation === 'preparing') {
             delete renderRoot.dataset.vcpHistoryPresentation;
+        }
+        if (isRenderSessionActive(renderSessionId)) {
+            const Ev = renderRoot?.ownerDocument?.defaultView?.CustomEvent;
+            if (typeof Ev === 'function') {
+                renderRoot.dispatchEvent(new Ev('vcp:history-render-settled'));
+            }
         }
     }
 }
@@ -4644,8 +5021,16 @@ function processDeferredMessageElement(el, renderSessionId, renderContext = {}) 
         if (typeof el._vcp_process === 'function') {
             delete el._vcp_process;
         }
+        delete el._vcp_mountCold;
         delete el._vcp_renderSessionId;
         return;
+    }
+
+    if (typeof el._vcp_mountCold === 'function') {
+        const mountedCold = el._vcp_mountCold();
+        delete el._vcp_mountCold;
+        delete el._vcp_renderSessionId;
+        if (mountedCold) return;
     }
 
     observeRenderedMessage(el);
@@ -4673,7 +5058,7 @@ async function renderMessageBatch(messages, scrollToBottom = false, renderSessio
     };
     try {
         const snapshots = [];
-        if (context.prependHistory) {
+        if (context.prependHistory && context.warmBatch !== true) {
             for (const msg of messages) {
                 if (!isRenderSessionActive(renderSessionId)) return;
                 snapshots.push(await build(msg));
@@ -4681,7 +5066,9 @@ async function renderMessageBatch(messages, scrollToBottom = false, renderSessio
         } else snapshots.push(...await Promise.all(messages.map(build)));
         if (!isRenderSessionActive(renderSessionId)) return;
 
-        const schedule = context.prependHistory ? renderTaskOwner.idle : renderTaskOwner.animationFrame;
+        const schedule = (context.prependHistory && context.warmBatch !== true)
+            ? renderTaskOwner.idle
+            : renderTaskOwner.animationFrame;
         return await schedule(renderRoot, async () => {
             if (!isRenderSessionActive(renderSessionId)) return;
             const fragment = renderRoot.ownerDocument.createDocumentFragment();
@@ -4733,25 +5120,93 @@ async function renderMessageBatch(messages, scrollToBottom = false, renderSessio
  */
 async function renderOlderMessagesInBatches(olderMessages, batchSize, batchDelay, renderSessionId = null, renderContext = {}) {
     renderSessionId ||= getActiveRenderSessionId(renderContext.root || mainRendererReferences.chatMessagesDiv);
-    const totalBatches = Math.ceil(olderMessages.length / batchSize);
+    const initialSignal = renderContext.initialCacheSignal;
+    let warmMode = Boolean(
+        initialSignal && initialSignal.hits > 0 && initialSignal.misses === 0 && initialSignal.skips === 0
+    );
+    const safeBatchSize = Math.max(1, Number(batchSize) || 10);
+    const baseWarmBatchSize = batchDelay > 0 ? Math.max(safeBatchSize * 6, 72) : safeBatchSize;
+    const preEvictMap = new Map();
+    const batchRenderRoot = renderContext.root || mainRendererReferences.chatMessagesDiv;
+    refreshCachedScrollbarMetrics(batchRenderRoot);
+    const totalHistoryCount = (Array.isArray(renderContext.latestMessages) ? renderContext.latestMessages.length : 0) + olderMessages.length;
+    const expectedWidth = renderContext.expectedShellWidth || resolveExpectedOverflowShellWidth(batchRenderRoot, totalHistoryCount);
+    const liveWidth = batchRenderRoot?.clientWidth || cachedShellWidth || 0;
+    if (offscreenWindow && (expectedWidth > 0 || liveWidth > 0)) {
+        let distanceBelow = 0;
+        const latestList = Array.isArray(renderContext.latestMessages) ? renderContext.latestMessages : [];
+        for (const latestMsg of latestList) {
+            const knownLatest = latestMsg?.id ? knownMessageHeights.get(latestMsg.id) : null;
+            distanceBelow += (knownLatest && matchesShellWidth(knownLatest.width, expectedWidth, liveWidth))
+                ? knownLatest.shellHeight
+                : 180;
+        }
+        for (let i = olderMessages.length - 1; i >= 0; i--) {
+            const msg = olderMessages[i];
+            const known = msg?.id ? knownMessageHeights.get(msg.id) : null;
+            const widthMatches = Boolean(known && matchesShellWidth(known.width, expectedWidth, liveWidth));
+            if (distanceBelow > 3200
+                && widthMatches
+                && known.evictable === true
+                && known.shellHeight > 0
+                && known.contentHeight > 0
+                && typeof known.previewText === 'string'
+                && !msg.isThinking
+                && !streamManager.isMessageActive?.(msg.id)
+                && known.signature === computeMessageSourceSignature(msg)) {
+                preEvictMap.set(msg.id, known);
+            }
+            distanceBelow += widthMatches ? known.shellHeight : 180;
+        }
+    }
+    const warmBatchSize = (batchDelay > 0 && preEvictMap.size > 0 && preEvictMap.size >= olderMessages.length * 0.5)
+        ? Math.max(baseWarmBatchSize, 160)
+        : baseWarmBatchSize;
+    let cursor = olderMessages.length;
 
-    for (let i = totalBatches - 1; i >= 0; i--) {
+    while (cursor > 0) {
         if (!isRenderSessionActive(renderSessionId)) return;
 
-        const startIndex = i * batchSize;
-        const endIndex = Math.min(startIndex + batchSize, olderMessages.length);
-        const batch = olderMessages.slice(startIndex, endIndex);
+        const step = warmMode ? warmBatchSize : safeBatchSize;
+        const startIndex = Math.max(0, cursor - step);
+        const batch = olderMessages.slice(startIndex, cursor);
+        cursor = startIndex;
+
+        const hitsBefore = renderHtmlCacheStats.hits;
+        const missesBefore = renderHtmlCacheStats.misses;
+        const skipsBefore = renderHtmlCacheStats.skips;
+        let preEvictedInBatch = 0;
+        if (preEvictMap.size > 0) {
+            for (const msg of batch) {
+                if (preEvictMap.has(msg?.id)) preEvictedInBatch++;
+            }
+        }
 
         const renderRoot = renderContext.root || mainRendererReferences.chatMessagesDiv;
         await renderMessageBatch(batch, false, renderSessionId, {
-            ...renderContext, prependHistory: true, deferHeavy: true,
+            ...renderContext,
+            preEvictMap,
+            prependHistory: true,
+            deferHeavy: true,
+            warmBatch: warmMode,
         });
 
         if (!isRenderSessionActive(renderSessionId)) return;
 
-        // 动态调整延迟：如果批次小，减少延迟
-        if (i > 0 && batchDelay > 0) {
-            const actualDelay = batch.length < batchSize / 2 ? batchDelay / 2 : batchDelay;
+        const batchHits = renderHtmlCacheStats.hits - hitsBefore;
+        const batchMisses = renderHtmlCacheStats.misses - missesBefore;
+        const batchSkips = renderHtmlCacheStats.skips - skipsBefore;
+        const batchFullyCached = (batchHits + preEvictedInBatch) > 0 && batchMisses === 0 && batchSkips === 0;
+
+        if (batchMisses > 0 || batchSkips > 0) {
+            warmMode = false;
+        } else if (batchFullyCached) {
+            warmMode = true;
+        }
+
+        // 冷渲染维持温和退避；已命中模板缓存的批次元数据就绪，仅靠动画帧让出绘制窗口即可，不再空等 80ms。
+        if (cursor > 0 && batchDelay > 0 && !batchFullyCached) {
+            const actualDelay = batch.length < safeBatchSize / 2 ? batchDelay / 2 : batchDelay;
             const ownerWindow = renderRoot.ownerDocument?.defaultView;
             if (typeof ownerWindow?.setTimeout !== 'function') return;
             await new Promise(resolve => ownerWindow.setTimeout(resolve, actualDelay));
@@ -4768,6 +5223,11 @@ async function renderHistoryLegacy(history, renderSessionId = null, renderContex
 }
 
 function refreshLayoutDependentState() {
+    knownMessageHeights.clear();
+    cachedShellWidth = 0;
+    cachedOverflowShellWidth = 0;
+    cachedScrollbarWidth = 0;
+    cachedVerticalChrome = null;
     offscreenWindow?.invalidateLayout();
     const chatMessagesDiv = mainRendererReferences.chatMessagesDiv;
     if (!chatMessagesDiv) return;
