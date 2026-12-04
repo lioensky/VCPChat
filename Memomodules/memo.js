@@ -9,7 +9,7 @@ const api = window.utilityAPI || window.electronAPI;
 
 let apiAuthHeader = null;
 let serverBaseUrl = '';
-let forumConfig = null;
+let memoUserName = '';
 let currentFolder = '';
 let allMemos = [];
 let currentMemo = null; // 当前正在编辑的日记 { folder, file, content }
@@ -138,8 +138,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 async function initApp() {
     try {
-        // 1. 获取服务器地址
+        // 用户署名来自主设置，与论坛鉴权无关。
         const settings = await api.loadSettings();
+        memoUserName = settings?.userName?.trim() || '';
         if (!settings?.vcpServerUrl) {
             blockStartup('请先在主设置中配置 VCP 服务器 URL');
             return;
@@ -149,7 +150,7 @@ async function initApp() {
         if (!serverBaseUrl.endsWith('/')) serverBaseUrl += '/';
 
         // 2. 读取论坛配置获取 Auth
-        forumConfig = await api.loadForumConfig();
+        const forumConfig = await api.loadForumConfig();
         if (forumConfig && forumConfig.username && forumConfig.password) {
             apiAuthHeader = `Basic ${btoa(`${forumConfig.username}:${forumConfig.password}`)}`;
         } else {
@@ -292,7 +293,7 @@ function setupEventListeners() {
     document.getElementById('create-memo-btn').onclick = () => {
         const now = new Date();
         newMemoDateInput.value = now.toISOString().split('T')[0];
-        newMemoMaidInput.value = forumConfig?.replyUsername || forumConfig?.username || '';
+        newMemoMaidInput.value = memoUserName || '用户';
         createModal.style.display = 'flex';
     };
 

@@ -1,3 +1,4 @@
+/* global memoUserName */
 /**
  * Memomodules/memo-workbench.js
  * 日记工作台逻辑模块 - 负责多日记整合与参考阅读
@@ -168,11 +169,7 @@ const DiaryWorkbench = {
             const now = new Date();
             this.newDateInput.value = now.toISOString().split('T')[0];
 
-            if (forumConfig) {
-                this.newFolderInput.value = forumConfig.replyUsername || forumConfig.username || '整合记忆';
-            } else {
-                this.newFolderInput.value = '整合记忆';
-            }
+            this.newFolderInput.value = memoUserName || '整合记忆';
         }
 
         if (this.overlay && (this.overlay.style.display === 'flex' || this.selectedMemos.length > 0)) {
