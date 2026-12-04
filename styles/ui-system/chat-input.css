@@ -176,6 +176,33 @@
         background: var(--vcp-ui-accent-hover);
     }
 
+    html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button).interrupt-mode.stopping-mode {
+        box-shadow: 0 0 0 2px var(--vcp-ui-bg-1), 0 0 0 4px color-mix(in srgb, var(--vcp-ui-accent) 72%, transparent), 0 0 14px color-mix(in srgb, var(--vcp-ui-accent) 48%, transparent);
+        animation: vcp-stopping-pulse var(--vcp-motion-duration-spinner) var(--vcp-motion-ease-standard) infinite;
+    }
+
+    html body:is([data-vcp-theme="light"], .light-theme) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button).interrupt-mode.stopping-mode {
+        box-shadow: 0 0 0 2px var(--vcp-ui-composer-input), 0 0 0 4px color-mix(in srgb, var(--vcp-ui-accent) 82%, transparent), 0 0 12px color-mix(in srgb, var(--vcp-ui-accent) 38%, transparent);
+    }
+
+    @keyframes vcp-stopping-pulse {
+        0%, 100% {
+            opacity: 1;
+            filter: brightness(1.16);
+        }
+        50% {
+            opacity: 0.72;
+            filter: brightness(0.96);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button).interrupt-mode.stopping-mode {
+            animation: none;
+            filter: brightness(1.14);
+        }
+    }
+
     html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button) svg.chat-stop-glyph {
         width: 16px;
         height: 16px;
