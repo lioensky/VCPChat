@@ -46,8 +46,22 @@ export function snapBoxes(root, zoom = 1) {
 export const SLICE = 16000;
 export function sliceHeight(scale, limit = SLICE) {
     // 每段的 CSS 高度乘清晰度要是整数像素，接缝处才不会多一行或少一行。
-    for (let css = Math.floor(limit / scale); css > 0; css -= 1) {
-        if (Math.abs(css * scale - Math.round(css * scale)) < 1e-6) return css;
+    // 同时对 Chromium 32-bit float DPR（如 1.2000000476837158）按合理精度取整，避免误差累积把段高缩成几十像素。
+    const maxCss = Math.max(1, Math.floor(limit / scale));
+    const snappedScale = Math.round(scale * 1000) / 1000;
+    const effectiveScale = Math.abs(scale - snappedScale) < 1e-5 ? snappedScale : scale;
+    const minPreferredCss = Math.max(1, Math.floor(maxCss * 0.5));
+    for (let css = maxCss; css >= minPreferredCss; css -= 1) {
+        if (Math.abs(css * effectiveScale - Math.round(css * effectiveScale)) < 1e-6) return css;
     }
-    return Math.floor(limit / scale);
+    let bestCss = maxCss;
+    let bestErr = Infinity;
+    for (let css = maxCss; css >= Math.max(1, maxCss - 200); css -= 1) {
+        const err = Math.abs(css * scale - Math.round(css * scale));
+        if (err < bestErr) {
+            bestErr = err;
+            bestCss = css;
+        }
+    }
+    return bestCss;
 }

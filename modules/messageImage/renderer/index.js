@@ -349,7 +349,7 @@ async function exportItems(items, how) {
         const { openPreview } = await import('./preview.js');
         return await openPreview({
             initialWidth: Math.max(...items.map(contentWidth)),
-            initialScale: Math.min(MAX_SCALE, Math.max(1, window.devicePixelRatio || 1)),
+            initialScale: Math.round(Math.min(MAX_SCALE, Math.max(1, window.devicePixelRatio || 1)) * 100) / 100,
             primaryAction: how,
             count: items.length,
             available: contentKinds(items),
