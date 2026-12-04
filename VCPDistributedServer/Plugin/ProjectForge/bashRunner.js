@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const runner = require('./evalProcess');
 const { isPathInside, toPosixRelative } = require('../../shared/fileKit/paths');
 
@@ -144,30 +145,169 @@ function isBashExecutableName(fileName) {
     return /^bash(?:-?[0-9]+(?:\.[0-9]+)*)?(?:-static)?$/u.test(fileName);
 }
 
-function bashCandidates(env = process.env) {
+function getEnvCI(env, targetKey) {
+    if (!env || typeof env !== 'object') return undefined;
+    if (Object.prototype.hasOwnProperty.call(env, targetKey) && env[targetKey] !== undefined) {
+        return env[targetKey];
+    }
+    const upper = targetKey.toUpperCase();
+    for (const [key, value] of Object.entries(env)) {
+        if (key.toUpperCase() === upper && value !== undefined) return value;
+    }
+    return undefined;
+}
+
+function isRegularFile(file) {
+    try {
+        return fs.statSync(file).isFile();
+    } catch {
+        return false;
+    }
+}
+
+function pushGitRootCandidates(candidates, rootDir, includeDirect = false) {
+    if (typeof rootDir !== 'string' || !rootDir.trim() || rootDir.includes('\0')) return;
+    const clean = rootDir.trim().replace(/^"(.*)"$/u, '$1').trim();
+    if (!clean || !path.isAbsolute(clean) || isAsarPath(clean)) return;
+    candidates.push(path.join(clean, 'usr', 'bin', 'bash.exe'));
+    candidates.push(path.join(clean, 'bin', 'bash.exe'));
+    if (includeDirect) candidates.push(path.join(clean, 'bash.exe'));
+}
+
+function splitWindowsPathEntries(env) {
+    const raw = getEnvCI(env, 'PATH');
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    const dirs = [];
+    for (const part of raw.split(path.delimiter)) {
+        const clean = part.trim().replace(/^"(.*)"$/u, '$1').trim();
+        if (!clean || clean.includes('\0') || !path.isAbsolute(clean) || isAsarPath(clean)) continue;
+        dirs.push(clean);
+    }
+    return dirs;
+}
+
+function deriveWinPathCandidates(env) {
+    const derived = [];
+    const dirs = splitWindowsPathEntries(env);
+    for (const dir of dirs) {
+        // 轨 A：PATH 中直接存在非 WSL 的 bash.exe（若位于 <root>\bin 则优先同根 usr\bin\bash.exe）
+        const directBash = path.join(dir, 'bash.exe');
+        if (!isWslLauncher(directBash) && isRegularFile(directBash)) {
+            if (path.basename(dir).toLowerCase() === 'bin') {
+                const parent = path.dirname(dir);
+                if (path.basename(parent).toLowerCase() !== 'usr') {
+                    derived.push(path.join(parent, 'usr', 'bin', 'bash.exe'));
+                }
+            }
+            derived.push(directBash);
+        }
+
+        // 轨 B：PATH 中存在 git.exe（如 D:\Git\cmd\git.exe、mingw64\bin\git.exe 或便携/软链目录），
+        // 向上反推最多 3 层父目录的 Git 安装根。
+        const gitExe = path.join(dir, 'git.exe');
+        if (isRegularFile(gitExe)) {
+            const anchors = [dir];
+            try {
+                const realGit = fs.realpathSync.native(gitExe);
+                const realDir = path.dirname(realGit);
+                if (realDir.toLowerCase() !== dir.toLowerCase()) anchors.push(realDir);
+            } catch {
+                // 保持词法路径继续推导
+            }
+            for (const anchor of anchors) {
+                let cursor = anchor;
+                for (let depth = 0; depth <= 3; depth += 1) {
+                    pushGitRootCandidates(derived, cursor, false);
+                    const next = path.dirname(cursor);
+                    if (!next || next === cursor) break;
+                    cursor = next;
+                }
+            }
+        }
+    }
+    return derived;
+}
+
+let cachedRegistryGitRoots = null;
+function queryWindowsGitRegistryRoots(env = process.env) {
+    if (cachedRegistryGitRoots !== null) return cachedRegistryGitRoots;
+    const roots = [];
+    const sysRoot = getEnvCI(env, 'SystemRoot') || getEnvCI(env, 'WINDIR') || 'C:\\Windows';
+    const regExe = path.join(sysRoot, 'System32', 'reg.exe');
+    if (!isRegularFile(regExe)) {
+        cachedRegistryGitRoots = roots;
+        return roots;
+    }
+    const keys = [
+        'HKLM\\SOFTWARE\\GitForWindows',
+        'HKCU\\SOFTWARE\\GitForWindows',
+        'HKLM\\SOFTWARE\\WOW6432Node\\GitForWindows',
+    ];
+    for (const regKey of keys) {
+        try {
+            const out = execFileSync(regExe, ['query', regKey, '/v', 'InstallPath'], {
+                encoding: 'utf8',
+                timeout: 1500,
+                windowsHide: true,
+                stdio: ['ignore', 'pipe', 'ignore'],
+            });
+            const match = /^\s*InstallPath\s+REG_(?:SZ|EXPAND_SZ)\s+(.+)$/im.exec(out);
+            if (match && match[1]) {
+                const installPath = match[1].trim();
+                if (installPath && path.isAbsolute(installPath) && !isAsarPath(installPath)) {
+                    roots.push(installPath);
+                }
+            }
+        } catch {
+            // 键不存在或超时则静默跳过，交由下一兜底项
+        }
+    }
+    cachedRegistryGitRoots = roots;
+    return roots;
+}
+
+function bashCandidates(env = process.env, options = {}) {
     const candidates = [];
     // L2: 类 JAVA_HOME 的根目录环境变量契约（BASH_HOME / PF_SHELL_HOME / GIT_INSTALL_ROOT）
-    const homeRoots = [env.BASH_HOME, env.PF_SHELL_HOME, env.GIT_INSTALL_ROOT]
+    const homeRoots = [
+        getEnvCI(env, 'BASH_HOME'),
+        getEnvCI(env, 'PF_SHELL_HOME'),
+        getEnvCI(env, 'GIT_INSTALL_ROOT'),
+    ]
         .filter(v => typeof v === 'string' && v.trim() && !v.includes('\0'))
         .map(v => v.trim());
     if (process.platform === 'win32') {
         for (const root of homeRoots) {
-            if (!path.isAbsolute(root)) continue;
-            candidates.push(path.join(root, 'usr', 'bin', 'bash.exe'));
-            candidates.push(path.join(root, 'bin', 'bash.exe'));
-            candidates.push(path.join(root, 'bash.exe'));
+            pushGitRootCandidates(candidates, root, true);
         }
+        // L3: 从 PATH 中的非 WSL bash.exe 与 git.exe 向上反推真实安装根（覆盖 D:\Git、PortableGit 等）
+        candidates.push(...deriveWinPathCandidates(env));
+        // L4: 标准 ProgramFiles / LOCALAPPDATA / Scoop / MSYS2 常见安装位置
         const programDirs = [
-            env.ProgramFiles,
-            env['ProgramFiles(x86)'],
-            env.ProgramW6432,
-            env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'Programs') : null,
+            getEnvCI(env, 'ProgramFiles'),
+            getEnvCI(env, 'ProgramFiles(x86)'),
+            getEnvCI(env, 'ProgramW6432'),
+            getEnvCI(env, 'LOCALAPPDATA') ? path.join(getEnvCI(env, 'LOCALAPPDATA'), 'Programs') : null,
         ].filter(Boolean);
         for (const dir of programDirs) {
-            candidates.push(path.join(dir, 'Git', 'usr', 'bin', 'bash.exe'));
-            candidates.push(path.join(dir, 'Git', 'bin', 'bash.exe'));
+            pushGitRootCandidates(candidates, path.join(dir, 'Git'), false);
         }
+        const scoopDirs = [
+            getEnvCI(env, 'SCOOP'),
+            getEnvCI(env, 'USERPROFILE') ? path.join(getEnvCI(env, 'USERPROFILE'), 'scoop') : null,
+        ].filter(Boolean);
+        for (const scoop of scoopDirs) {
+            pushGitRootCandidates(candidates, path.join(scoop, 'apps', 'git', 'current'), false);
+            pushGitRootCandidates(candidates, path.join(scoop, 'apps', 'msys2', 'current'), false);
+        }
+        pushGitRootCandidates(candidates, 'C:\\msys64', false);
         candidates.push(...GIT_BASH_CANDIDATES);
+        // L5: 仅在调用方显式请求或宿主兜底阶段引入注册表路径
+        if (options.includeRegistry === true) {
+            for (const regRoot of queryWindowsGitRegistryRoots(env)) {
+                pushGitRootCandidates(candidates, regRoot, false);
+            }
+        }
     } else {
         for (const root of homeRoots) {
             if (!path.isAbsolute(root)) continue;
@@ -205,7 +345,7 @@ function bashCandidates(env = process.env) {
 }
 
 function resolveBash(executable, env = process.env) {
-    const explicit = executable ?? env.PF_BASH ?? env.FORGE_BASH_PATH;
+    const explicit = executable ?? getEnvCI(env, 'PF_BASH') ?? getEnvCI(env, 'FORGE_BASH_PATH');
     if (explicit !== undefined && explicit !== null) {
         if (typeof explicit !== 'string' || !explicit.trim() || explicit.includes('\0')) {
             fail('BASH_EXECUTABLE', 'executable must be a nonempty absolute path without NUL');
@@ -222,9 +362,23 @@ function resolveBash(executable, env = process.env) {
         // 提前 fail() 会破坏该契约。
         return explicit;
     }
-    for (const candidate of bashCandidates(env)) {
-        if (!fs.existsSync(candidate) || isWslLauncher(candidate)) continue;
-        return candidate;
+    const checkList = (list) => {
+        for (const candidate of list) {
+            if (isAsarPath(candidate) || isWslLauncher(candidate)) continue;
+            if (!isRegularFile(candidate)) continue;
+            return candidate;
+        }
+        return null;
+    };
+    const fastHit = checkList(bashCandidates(env, { includeRegistry: false }));
+    if (fastHit) return fastHit;
+    if (process.platform === 'win32' && env === process.env) {
+        const regCandidates = [];
+        for (const regRoot of queryWindowsGitRegistryRoots(env)) {
+            pushGitRootCandidates(regCandidates, regRoot, false);
+        }
+        const regHit = checkList(regCandidates);
+        if (regHit) return regHit;
     }
     return null;
 }
@@ -420,4 +574,15 @@ async function cleanup() {
     await runner.cleanup();
 }
 
-module.exports = { runBash, cleanup };
+module.exports = {
+    runBash,
+    cleanup,
+    resolveBash,
+    _test: {
+        bashCandidates,
+        deriveWinPathCandidates,
+        isWslLauncher,
+        queryWindowsGitRegistryRoots,
+        resetRegistryCache: () => { cachedRegistryGitRoots = null; },
+    },
+};

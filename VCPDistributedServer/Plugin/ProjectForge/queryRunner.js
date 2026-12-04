@@ -36,7 +36,7 @@ const DEFAULT_MAX_HEAP_MIB = 128;
 const DEFAULT_MAX_PRIMITIVE_STEPS = 64;
 const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024;
 const DEFAULT_MAX_FILE_BYTES = 256 * 1024;
-const DEFAULT_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const IPC_ERROR_BYTES = 8 * 1024;
 const OOM_RE = /JavaScript heap out of memory|Allocation failed|Fatal error in|Reached heap limit|OOM/i;
 
@@ -311,6 +311,7 @@ function runQuery(options = {}) {
     let code;
     let indexer;
     let signal;
+    let onDiagnostics;
     let effectiveLimits;
 
     try {
@@ -334,6 +335,7 @@ function runQuery(options = {}) {
         code = options.code;
         indexer = options.indexer;
         signal = options.signal;
+        onDiagnostics = typeof options.onDiagnostics === 'function' ? options.onDiagnostics : null;
         effectiveLimits = normalizeLimits(options.limits, options.timeoutMs);
     } catch (error) {
         return Promise.reject(normalizeQueryError(error, 'QUERY_INVALID_ARGUMENTS'));
@@ -374,12 +376,22 @@ function runQuery(options = {}) {
             await disposePrimitives(handle);
         }
 
+        function emitDiagnostics() {
+            if (!onDiagnostics || !primitives || typeof primitives.getDiagnostics !== 'function') return;
+            try {
+                onDiagnostics(primitives.getDiagnostics());
+            } catch {
+                // Diagnostic observers must never break query settlement.
+            }
+        }
+
         function finishError(error, fallbackCode) {
             if (settled) return;
             settled = true;
             cleanup();
             try { ac.abort(); } catch { /* no-op */ }
             killChild();
+            emitDiagnostics();
             const normalized = normalizeQueryError(error, fallbackCode || 'QUERY_ERROR');
             const bounded = makeQueryError(
                 normalized.code,
@@ -406,6 +418,7 @@ function runQuery(options = {}) {
             settled = true;
             cleanup();
             killChild();
+            emitDiagnostics();
             void disposeOnce(primitives);
             resolve(value);
         }
@@ -631,6 +644,7 @@ function runQuery(options = {}) {
                 indexer,
                 signal: ac.signal,
                 limits: effectiveLimits,
+                cacheScan: true,
             });
         });
 

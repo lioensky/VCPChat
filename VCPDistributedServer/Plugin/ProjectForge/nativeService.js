@@ -961,11 +961,72 @@ function createNativeService(options = {}) {
         return textResult(rendered.result, mergeDiffDetails(rendered.details, diff));
     }
 
+    function formatQueryDiagnosticsNote(diag, value) {
+        const { formatBytesHuman } = require('./queryPrimitives');
+        const notes = [];
+        const searches = Array.isArray(diag?.searches) ? diag.searches : [];
+        let recommendCodeSearcher = false;
+        if (searches.length > 0) {
+            const totalCandidates = searches.reduce((sum, s) => sum + (s.candidateFiles || 0), 0);
+            const totalScanned = searches.reduce((sum, s) => sum + (s.scannedFiles || 0), 0);
+            const totalSkippedLarge = searches.reduce((sum, s) => sum + (s.skippedLargeFiles || 0), 0);
+            const totalSkippedBinary = searches.reduce((sum, s) => sum + (s.skippedBinaryFiles || 0), 0);
+            const hitLimitedCount = searches.filter((s) => s.hitLimitReached).length;
+            const samples = [];
+            for (const s of searches) {
+                for (const sample of (s.skippedLargeSamples || [])) {
+                    if (samples.length < 3 && !samples.some((x) => x.path === sample.path)) samples.push(sample);
+                }
+            }
+            const parts = [];
+            if (typeof diag.workspaceTotalFiles === 'number') {
+                parts.push(`工程共索引 ${diag.workspaceTotalFiles} 个文件${diag.workspaceScanTruncated ? `（已达 ${diag.maxFiles} 文件扫描上限）` : ''}`);
+            }
+            parts.push(`本次 q.search 共 ${searches.length} 次，匹配候选 ${totalCandidates} 文件次、实扫 ${totalScanned} 文件次`);
+            parts.push(`累计读盘 ${formatBytesHuman(diag.totalBytesUsed)} / ${formatBytesHuman(diag.maxTotalBytes)} 上限`);
+            if (hitLimitedCount > 0) {
+                parts.push(`有 ${hitLimitedCount} 次达到单次命中上限提前收束`);
+            }
+            if (totalSkippedLarge > 0) {
+                const sampleText = samples.length
+                    ? `（如 ${samples.map((s) => `${s.path} [${formatBytesHuman(s.size)}]`).join('、')}${totalSkippedLarge > samples.length ? ' 等' : ''}）`
+                    : '';
+                parts.push(`静默跳过 >${formatBytesHuman(diag.maxFileBytes)} 大文件 ${totalSkippedLarge} 次${sampleText}`);
+                recommendCodeSearcher = true;
+            }
+            if (totalSkippedBinary > 0) {
+                parts.push(`跳过二进制文件 ${totalSkippedBinary} 次`);
+            }
+            if (diag.totalBytesUsed >= diag.maxTotalBytes * 0.5 || diag.workspaceScanTruncated) {
+                recommendCodeSearcher = true;
+            }
+            notes.push(parts.join('，') + '。');
+        } else if (diag?.workspaceScanTruncated) {
+            notes.push(`工程文件数超过 ${diag.maxFiles} 个扫描上限，列表已截断。`);
+        }
+        if (value && typeof value === 'object' && value._truncated === true) {
+            notes.push(`返回 JSON 超过输出软上限（原始 ${formatBytesHuman(value.totalBytes)}，已展示 ${formatBytesHuman(value.shownBytes)}），可在脚本内先聚合或分页。`);
+        }
+        if (recommendCodeSearcher) {
+            notes.push('若需全仓或超大文件高速文本检索，请使用 CodeSearcher 系列插件。');
+        }
+        return notes.length ? `[Query 机制摘要] ${notes.join(' ')}` : '';
+    }
+
     async function queryCmd(args, _context, signal) {
         const { project, rootInfo } = await projectOf(args);
-        const value = await require('./queryRunner').runQuery({ root: rootInfo.root, code: args.code,
-            indexer: runtime.indexer, timeoutMs: args.timeoutms, limits: options.queryLimits, signal });
-        return textResult(JSON.stringify(value), { command: 'Query', projectId: project.id, value });
+        let diagnostics = null;
+        const value = await require('./queryRunner').runQuery({
+            root: rootInfo.root, code: args.code, indexer: runtime.indexer,
+            timeoutMs: args.timeoutms, limits: options.queryLimits, signal,
+            onDiagnostics: (diag) => { diagnostics = diag; },
+        });
+        const note = formatQueryDiagnosticsNote(diagnostics, value);
+        const text = note ? `${JSON.stringify(value)}\n\n${note}` : JSON.stringify(value);
+        return textResult(text, {
+            command: 'Query', projectId: project.id, value,
+            ...(diagnostics ? { diagnostics } : {}),
+        });
     }
 
     async function bashCmd(args, context, signal) {

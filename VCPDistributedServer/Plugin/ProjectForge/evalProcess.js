@@ -136,10 +136,39 @@ class TailCapture {
     }
 }
 
-function msysShellEnv() {
+function msysUsrBinOf(shell) {
+    if (typeof shell !== 'string' || !shell.trim()) return [];
+    const shellDir = path.dirname(path.resolve(shell));
+    let gitRoot = path.dirname(shellDir);
+    if (path.basename(gitRoot).toLowerCase() === 'usr') gitRoot = path.dirname(gitRoot);
+    const dirs = [
+        path.join(gitRoot, 'usr', 'bin'),
+        shellDir,
+    ];
+    const seen = new Set();
+    return dirs.filter(dir => {
+        const key = dir.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        try { return fs.statSync(dir).isDirectory(); } catch { return false; }
+    });
+}
+
+function msysShellEnv(shell) {
     const env = { ...process.env };
     delete env.BASH_ENV;
     delete env.ENV;
+    if (process.platform === 'win32' && shell) {
+        const bins = msysUsrBinOf(shell);
+        if (bins.length) {
+            const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH');
+            const ambient = pathKey ? env[pathKey] : '';
+            for (const key of Object.keys(env)) {
+                if (key.toUpperCase() === 'PATH') delete env[key];
+            }
+            env.PATH = [...bins, ambient].filter(Boolean).join(path.delimiter);
+        }
+    }
     return env;
 }
 
@@ -151,14 +180,17 @@ function msysShellEnv() {
 function msysPgidOf(shell, winpid) {
     try {
         const result = spawnSync(shell, ['--noprofile', '--norc', '-c', 'ps -l'], {
-            windowsHide: true, shell: false, timeout: 3000, encoding: 'utf8', env: msysShellEnv(),
+            windowsHide: true, shell: false, timeout: 3000, encoding: 'utf8', env: msysShellEnv(shell),
         });
         if (result.status !== 0 || !result.stdout) return null;
         for (const line of result.stdout.split(/\r?\n/u)) {
             const cols = line.trim().split(/\s+/u);
             if (cols.length < 5) continue;
-            if (!/^\d+$/u.test(cols[3]) || Number(cols[3]) !== winpid) continue;
-            const pgid = Number(cols[2]);
+            // MSYS ps -l 在进程带状态标记（如 I/S/O）时会在行首多出一列非数字标记，动态对齐列偏移
+            const offset = /^\d+$/u.test(cols[0]) ? 0 : (/^[A-Za-z]$/u.test(cols[0]) && /^\d+$/u.test(cols[1]) ? 1 : -1);
+            if (offset < 0 || cols.length < offset + 4) continue;
+            if (!/^\d+$/u.test(cols[offset + 3]) || Number(cols[offset + 3]) !== winpid) continue;
+            const pgid = Number(cols[offset + 2]);
             return Number.isSafeInteger(pgid) && pgid > 0 ? pgid : null;
         }
     } catch { /* fall through to taskkill */ }
@@ -171,7 +203,7 @@ function killMsysGroup(shell, winpid) {
     if (!pgid) return false;
     try {
         const result = spawnSync(shell, ['--noprofile', '--norc', '-c', `kill -9 -${pgid}`], {
-            windowsHide: true, shell: false, timeout: 3000, stdio: 'ignore', env: msysShellEnv(),
+            windowsHide: true, shell: false, timeout: 3000, stdio: 'ignore', env: msysShellEnv(shell),
         });
         return result.status === 0;
     } catch {
