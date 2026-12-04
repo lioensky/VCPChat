@@ -22,31 +22,33 @@
     <nav id="top-nav-bar" class="glass">
         <div class="nav-left">
             <div class="nav-title">VCP Memo</div>
-            <div style="width: 1px; height: 20px; background: var(--glass-border); margin: 0 10px;"></div>
-            <div class="search-container" style="display: flex; align-items: center; gap: 8px;">
-                <input type="search" id="search-memos" class="search-glass" placeholder="🔍 搜索日记...">
+            <div class="nav-divider"></div>
+            <div class="search-container">
+                <input type="search" id="search-memos" class="search-glass" placeholder="搜索日记内容或关键词...">
                 <button id="search-scope-btn" class="nav-icon-btn scope-toggle-btn" title="当前范围：文件夹内">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                 </button>
-                <button type="button" id="thread-open" class="nav-icon-btn scope-toggle-btn" title="查询记忆脉络" aria-label="查询记忆脉络" aria-haspopup="dialog" aria-controls="thread-config">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M5 8v3a3 3 0 0 0 3 3h1a3 3 0 0 1 3 2m7-8v3a3 3 0 0 1-3 3h-1a3 3 0 0 0-3 2"/></svg>
+                <button type="button" id="thread-open" class="nav-pill-btn" title="记忆探索 · 查询事件脉络" aria-label="记忆探索 · 查询脉络" aria-haspopup="dialog" aria-controls="thread-config">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M5 8v3a3 3 0 0 0 3 3h1a3 3 0 0 1 3 2m7-8v3a3 3 0 0 1-3 3h-1a3 3 0 0 0-3 2"/></svg>
+                    <span>记忆脉络</span>
                 </button>
             </div>
         </div>
         <div class="nav-right">
-            <button id="create-memo-btn" class="jelly-btn" style="width: auto; padding: 8px 20px; font-size: 0.9rem;">
-                + 新建日记
+            <button id="create-memo-btn" class="jelly-btn nav-create-btn">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                新建日记
             </button>
-            
-            <div style="width: 1px; height: 20px; background: var(--glass-border); margin: 0 10px;"></div>
-            
+
+            <div class="nav-divider"></div>
+
             <button id="minimize-memo-btn" class="nav-icon-btn" title="最小化">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
             </button>
             <button id="maximize-memo-btn" class="nav-icon-btn" title="最大化">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect></svg>
             </button>
-            <button id="close-memo-btn" class="nav-icon-btn" title="关闭" style="color: var(--danger-color); opacity: 1;">
+            <button id="close-memo-btn" class="nav-icon-btn nav-close-btn" title="关闭">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
         </div>
@@ -57,22 +59,21 @@
         <aside class="sidebar">
             <div class="sidebar-header">
                 <span>文件夹</span>
-                <button id="refresh-folders-btn" class="nav-icon-btn" title="刷新">
+                <button id="refresh-folders-btn" class="nav-icon-btn" title="刷新文件夹列表">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                 </button>
             </div>
             <div class="sidebar-search">
-                <input type="text" id="folder-search-input" class="folder-search-input" placeholder="搜索文件夹...">
+                <input type="text" id="folder-search-input" class="folder-search-input" placeholder="过滤文件夹...">
             </div>
             <div id="folder-list" class="folder-list">
-                <!-- 文件夹项将由 JS 动态生成 -->
                 <div class="folder-item active">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                     <span>加载中...</span>
                 </div>
             </div>
-            <div class="sidebar-footer" style="padding: 10px; border-top: 1px solid var(--glass-border);">
-                <button id="manage-hidden-btn" class="glass-btn" style="width: 100%; justify-content: center;">
+            <div class="sidebar-footer">
+                <button id="manage-hidden-btn" class="glass-btn">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                     管理隐藏文件夹
                 </button>
@@ -83,22 +84,22 @@
         <main class="main-content">
             <div class="content-header">
                 <div id="current-folder-name" class="folder-title">所有日记</div>
-                <div class="header-actions" style="display: flex; gap: 10px;">
+                <div class="header-actions">
                     <button id="batch-edit-btn" class="glass-btn">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                         批量管理
                     </button>
-                    <div id="batch-actions" style="display: none; gap: 10px; align-items: center; background: rgba(255,255,255,0.05); padding: 5px 15px; border-radius: 10px; border: 1px solid var(--glass-border);">
-                        <span id="selected-count" style="font-size: 0.85rem; color: var(--accent-color); font-weight: bold;">已选 0 项</span>
-                        <div style="display: flex; align-items: center; gap: 5px;">
-                            <span style="font-size: 0.75rem; color: var(--text-secondary);">移动到:</span>
-                            <select id="batch-move-select" class="glass-input" style="padding: 2px 10px; font-size: 0.8rem; width: auto; margin-bottom: 0;">
+                    <div id="batch-actions" class="batch-actions-bar">
+                        <span id="selected-count" class="batch-selected-badge">已选 0 项</span>
+                        <div class="batch-move-group">
+                            <span class="batch-move-label">移动到</span>
+                            <select id="batch-move-select" class="glass-input batch-move-select">
                                 <option value="">-- 选择文件夹 --</option>
                             </select>
                         </div>
-                        <button id="batch-delete-btn" class="glass-btn danger" style="padding: 5px 12px; font-size: 0.85rem;">🗑️ 批量删除</button>
-                        <button id="batch-workbench-btn" class="glass-btn primary" style="padding: 5px 12px; font-size: 0.85rem;">🛠️ 进入工作台</button>
-                        <button id="cancel-batch-btn" class="nav-icon-btn" title="取消">&times;</button>
+                        <button id="batch-delete-btn" class="glass-btn danger sm">删除</button>
+                        <button id="batch-workbench-btn" class="glass-btn primary sm">进入工作台</button>
+                        <button id="cancel-batch-btn" class="nav-icon-btn" title="退出批量模式">&times;</button>
                     </div>
                 </div>
             </div>
@@ -124,196 +125,241 @@
                             <line x1="4" y1="6" x2="4" y2="18"></line>
                         </svg>
                     </button>
-                    <button id="close-editor-btn" class="nav-icon-btn" style="font-size: 1.5rem;">&times;</button>
+                    <button id="close-editor-btn" class="nav-icon-btn" title="关闭编辑器">&times;</button>
                 </div>
             </div>
             <div class="editor-body">
-                <textarea id="editor-textarea" class="editor-textarea" placeholder="开始记录你的灵感... (支持 Markdown)"></textarea>
+                <textarea id="editor-textarea" class="editor-textarea" placeholder="开始记录你的灵感... (支持 Markdown & LaTeX)"></textarea>
                 <div id="editor-preview" class="editor-preview markdown-body"></div>
             </div>
             <div class="editor-footer">
-                <p id="editor-status" style="margin-right: auto; font-size: 0.8rem; color: var(--text-secondary);"></p>
-                <button id="delete-memo-btn" class="glass-btn danger">🗑️ 删除</button>
-                <button id="save-memo-btn" class="glass-btn primary">💾 保存修改</button>
+                <p id="editor-status"></p>
+                <button id="delete-memo-btn" class="glass-btn danger">删除</button>
+                <button id="save-memo-btn" class="glass-btn primary">保存修改</button>
             </div>
         </div>
     </div>
 
     <!-- 新建日记 弹窗 -->
-    <div id="create-modal" class="modal" style="display: none; align-items: center; justify-content: center; position: fixed; top:0; left:0; right:0; bottom:0; z-index: 3000; background: rgba(0,0,0,0.6); backdrop-filter: blur(10px);">
-        <div class="modal-glass-content glass" style="width: 90%; max-width: 600px; padding: 30px; border-radius: 20px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                <h2 style="margin: 0;">📝 新建日记</h2>
-                <button id="close-create-modal-btn" class="nav-icon-btn" style="font-size: 1.5rem;">&times;</button>
+    <div id="create-modal" class="modal memo-modal-backdrop">
+        <div class="memo-modal-card">
+            <div class="memo-modal-header">
+                <div class="memo-modal-title-group">
+                    <span class="memo-modal-eyebrow">DailyNote</span>
+                    <h2>新建日记</h2>
+                </div>
+                <button id="close-create-modal-btn" class="nav-icon-btn" title="关闭">&times;</button>
             </div>
-            <div style="margin-bottom: 15px;">
-                <label style="display: block; margin-bottom: 5px; font-size: 0.9rem; color: var(--text-secondary);">日期</label>
-                <input type="date" id="new-memo-date" class="glass-input" style="width: 100%;">
+            <div class="memo-modal-body">
+                <div class="memo-field-grid">
+                    <div class="memo-field">
+                        <label for="new-memo-date">日期</label>
+                        <input type="date" id="new-memo-date" class="glass-input">
+                    </div>
+                    <div class="memo-field">
+                        <label for="new-memo-maid">署名 <span class="field-hint">maid</span></label>
+                        <input type="text" id="new-memo-maid" class="glass-input" placeholder="如：Nova">
+                    </div>
+                </div>
+                <div class="memo-field-grid">
+                    <div class="memo-field">
+                        <label for="new-memo-folder">目标文件夹 <span class="field-hint">可选</span></label>
+                        <input type="text" id="new-memo-folder" class="glass-input" placeholder="留空写入默认日记本">
+                    </div>
+                    <div class="memo-field">
+                        <label for="new-memo-filename">文件名 <span class="field-hint">可选</span></label>
+                        <input type="text" id="new-memo-filename" class="glass-input" placeholder="留空自动生成">
+                    </div>
+                </div>
+                <div class="memo-field">
+                    <label for="new-memo-tags">标签 <span class="field-hint">逗号分隔</span></label>
+                    <input type="text" id="new-memo-tags" class="glass-input" placeholder="如：日记系统重构, RAG语义检索, 提示词工程">
+                </div>
+                <div class="memo-field">
+                    <label for="new-memo-content">内容</label>
+                    <textarea id="new-memo-content" class="glass-input" style="min-height: 150px; resize: vertical;" placeholder="写下今天的故事..."></textarea>
+                </div>
             </div>
-            <div style="margin-bottom: 15px;">
-                <label style="display: block; margin-bottom: 5px; font-size: 0.9rem; color: var(--text-secondary);">署名 <span style="opacity: 0.5; font-size: 0.8rem;">(maid)</span></label>
-                <input type="text" id="new-memo-maid" class="glass-input" style="width: 100%;" placeholder="如：Nova">
-            </div>
-            <div style="margin-bottom: 15px;">
-                <label style="display: block; margin-bottom: 5px; font-size: 0.9rem; color: var(--text-secondary);">目标文件夹 <span style="opacity: 0.5; font-size: 0.8rem;">(folder, 可选，留空写入默认日记本)</span></label>
-                <input type="text" id="new-memo-folder" class="glass-input" style="width: 100%;" placeholder="如：Nova的知识">
-            </div>
-            <div style="margin-bottom: 15px;">
-                <label style="display: block; margin-bottom: 5px; font-size: 0.9rem; color: var(--text-secondary);">文件名 <span style="opacity: 0.5; font-size: 0.8rem;">(可选，留空自动生成)</span></label>
-                <input type="text" id="new-memo-filename" class="glass-input" style="width: 100%;" placeholder="自定义文件名，如：日记提示词哲学">
-            </div>
-            <div style="margin-bottom: 15px;">
-                <label style="display: block; margin-bottom: 5px; font-size: 0.9rem; color: var(--text-secondary);">标签 <span style="opacity: 0.5; font-size: 0.8rem;">(必选，逗号分隔)</span></label>
-                <input type="text" id="new-memo-tags" class="glass-input" style="width: 100%;" placeholder="如：日记系统重构, RAG语义检索, 提示词工程">
-            </div>
-            <div style="margin-bottom: 20px;">
-                <label style="display: block; margin-bottom: 5px; font-size: 0.9rem; color: var(--text-secondary);">内容</label>
-                <textarea id="new-memo-content" class="glass-input" style="width: 100%; min-height: 150px; resize: vertical;" placeholder="写下今天的故事..."></textarea>
-            </div>
-            <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                <button id="submit-new-memo-btn" class="jelly-btn" style="width: auto; padding: 10px 30px;">🚀 发布</button>
+            <div class="memo-modal-footer">
+                <button id="submit-new-memo-btn" class="glass-btn primary" style="padding: 0 24px;">发布日记</button>
             </div>
         </div>
     </div>
 
-
     <!-- 自定义确认弹窗 -->
-    <div id="custom-confirm-modal" class="modal" style="display: none; align-items: center; justify-content: center; position: fixed; top:0; left:0; right:0; bottom:0; z-index: 10100; background: rgba(0,0,0,0.6); backdrop-filter: blur(10px);">
-        <div class="modal-glass-content glass" style="max-width: 450px; width: 90%; text-align: center; padding: 30px; border-radius: 20px;">
-            <h3 id="confirm-title" style="margin-top: 0; margin-bottom: 15px; color: var(--accent-color);">确认操作</h3>
-            <p id="confirm-message" style="margin-bottom: 25px; line-height: 1.6; color: var(--text-primary);"></p>
-            <div style="display: flex; gap: 15px; justify-content: center;">
-                <button id="confirm-cancel-btn" class="glass-btn" style="width: auto; padding: 10px 30px;">取消</button>
-                <button id="confirm-ok-btn" class="jelly-btn" style="width: auto; padding: 10px 30px; background: var(--danger-color);">确定</button>
+    <div id="custom-confirm-modal" class="modal memo-modal-backdrop high-z">
+        <div class="memo-modal-card compact">
+            <div class="memo-modal-body">
+                <h3 id="confirm-title" style="margin: 0; color: var(--accent-color);">确认操作</h3>
+                <p id="confirm-message" style="margin: 0; line-height: 1.65; color: var(--text-primary); white-space: pre-line;"></p>
+            </div>
+            <div class="memo-modal-footer">
+                <button id="confirm-cancel-btn" class="glass-btn" style="padding: 0 22px;">取消</button>
+                <button id="confirm-ok-btn" class="glass-btn primary" style="padding: 0 22px; background: var(--danger-color);">确定</button>
             </div>
         </div>
     </div>
 
     <!-- 自定义提示弹窗 -->
-    <div id="custom-alert-modal" class="modal" style="display: none; align-items: center; justify-content: center; position: fixed; top:0; left:0; right:0; bottom:0; z-index: 10100; background: rgba(0,0,0,0.6); backdrop-filter: blur(10px);">
-        <div class="modal-glass-content glass" style="max-width: 400px; width: 90%; text-align: center; padding: 30px; border-radius: 20px;">
-            <h3 id="alert-title" style="margin-top: 0; margin-bottom: 15px; color: var(--accent-color);">提示</h3>
-            <p id="alert-message" style="margin-bottom: 25px; line-height: 1.6; color: var(--text-primary);"></p>
-            <button id="alert-ok-btn" class="jelly-btn" style="width: auto; padding: 10px 40px;">确定</button>
+    <div id="custom-alert-modal" class="modal memo-modal-backdrop high-z">
+        <div class="memo-modal-card compact">
+            <div class="memo-modal-body">
+                <h3 id="alert-title" style="margin: 0; color: var(--accent-color);">提示</h3>
+                <p id="alert-message" style="margin: 0; line-height: 1.65; color: var(--text-primary); white-space: pre-line;"></p>
+            </div>
+            <div class="memo-modal-footer">
+                <button id="alert-ok-btn" class="glass-btn primary" style="padding: 0 28px;">确定</button>
+            </div>
         </div>
     </div>
 
     <!-- 隐藏文件夹管理弹窗 -->
-    <div id="hidden-folders-modal" class="modal" style="display: none; align-items: center; justify-content: center; position: fixed; top:0; left:0; right:0; bottom:0; z-index: 3000; background: rgba(0,0,0,0.6); backdrop-filter: blur(10px);">
-        <div class="modal-glass-content glass" style="width: 90%; max-width: 500px; padding: 30px; border-radius: 20px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                <h2 style="margin: 0;">🙈 隐藏文件夹管理</h2>
-                <button id="close-hidden-modal-btn" class="nav-icon-btn" style="font-size: 1.5rem;">&times;</button>
+    <div id="hidden-folders-modal" class="modal memo-modal-backdrop">
+        <div class="memo-modal-card">
+            <div class="memo-modal-header">
+                <div class="memo-modal-title-group">
+                    <span class="memo-modal-eyebrow">Folder Visibility</span>
+                    <h2>隐藏文件夹管理</h2>
+                </div>
+                <button id="close-hidden-modal-btn" class="nav-icon-btn" title="关闭">&times;</button>
             </div>
-            <div id="hidden-folders-list" style="max-height: 300px; overflow-y: auto; margin-bottom: 20px;">
-                <!-- 隐藏文件夹列表将由 JS 动态生成 -->
+            <div class="memo-modal-body">
+                <div id="hidden-folders-list" style="max-height: 320px; overflow-y: auto;"></div>
             </div>
-            <div style="display: flex; justify-content: flex-end;">
-                <button id="hidden-modal-ok-btn" class="jelly-btn" style="width: auto; padding: 10px 40px;">完成</button>
+            <div class="memo-modal-footer">
+                <button id="hidden-modal-ok-btn" class="glass-btn primary" style="padding: 0 26px;">完成</button>
             </div>
         </div>
     </div>
 
     <!-- 工作台发布后旧日记处理弹窗 -->
-    <div id="post-publish-modal" class="modal" style="display: none; align-items: center; justify-content: center; position: fixed; top:0; left:0; right:0; bottom:0; z-index: 10200; background: rgba(0,0,0,0.6); backdrop-filter: blur(10px);">
-        <div class="modal-glass-content glass" style="max-width: 500px; width: 90%; text-align: center; padding: 30px; border-radius: 20px;">
-            <h3 style="margin-top: 0; margin-bottom: 10px; color: var(--accent-color);">✅ 整合日记发布成功</h3>
-            <p style="margin-bottom: 20px; line-height: 1.6; color: var(--text-secondary); font-size: 0.9rem;">如何处理已引用的 <strong id="post-publish-count">0</strong> 篇原始日记？</p>
-            <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 10px;">
-                <button id="post-publish-keep-btn" class="glass-btn" style="width: 100%; padding: 12px; justify-content: center; font-size: 0.95rem;">
-                    📌 保留原位 — 不做任何变动
-                </button>
-                <button id="post-publish-archive-btn" class="glass-btn primary" style="width: 100%; padding: 12px; justify-content: center; font-size: 0.95rem;">
-                    📦 归档到「已整理」文件夹
-                </button>
-                <button id="post-publish-delete-btn" class="glass-btn danger" style="width: 100%; padding: 12px; justify-content: center; font-size: 0.95rem;">
-                    🗑️ 删除原始日记（不可撤销）
-                </button>
+    <div id="post-publish-modal" class="modal memo-modal-backdrop high-z">
+        <div class="memo-modal-card compact" style="width: min(500px, 100%);">
+            <div class="memo-modal-body">
+                <h3 style="margin: 0; color: var(--memo-success);">整合日记发布成功</h3>
+                <p style="margin: 0; line-height: 1.6; color: var(--text-secondary); font-size: 0.88rem;">
+                    如何处理已引用的 <strong id="post-publish-count" style="color: var(--text-primary);">0</strong> 篇原始日记？
+                </p>
+                <div class="post-publish-options">
+                    <button id="post-publish-keep-btn" class="glass-btn post-publish-option">
+                        <span class="opt-text">
+                            <span class="opt-title">保留原位</span>
+                            <span class="opt-desc">保持所有原始日记不变</span>
+                        </span>
+                    </button>
+                    <button id="post-publish-archive-btn" class="glass-btn primary post-publish-option">
+                        <span class="opt-text">
+                            <span class="opt-title">归档到「已整理」文件夹</span>
+                            <span class="opt-desc">移出当前目录以便沉淀，随时可回溯</span>
+                        </span>
+                    </button>
+                    <button id="post-publish-delete-btn" class="glass-btn danger post-publish-option">
+                        <span class="opt-text">
+                            <span class="opt-title">删除原始日记</span>
+                            <span class="opt-desc">永久清理已合并的碎片记录（不可撤销）</span>
+                        </span>
+                    </button>
+                </div>
             </div>
         </div>
     </div>
 
     <!-- 右键菜单 -->
-    <div id="context-menu" class="context-menu glass" style="display: none; position: fixed; z-index: 5000; min-width: 120px; padding: 5px 0; border-radius: 10px; box-shadow: 0 10px 25px rgba(0,0,0,0.3);">
-        <!-- 菜单项将由 JS 动态生成 -->
-    </div>
+    <div id="context-menu" class="context-menu" style="display: none; position: fixed; z-index: 5000;"></div>
 
     <!-- 批量操作悬浮条 -->
-    <div id="batch-floating-bar" class="batch-floating-bar glass">
+    <div id="batch-floating-bar" class="batch-floating-bar">
         <div class="batch-bar-header">
             <span id="batch-bar-count">已选择 0 项</span>
-            <button id="batch-bar-clear" class="glass-btn" style="padding: 2px 8px; font-size: 0.7rem;">清空</button>
+            <button id="batch-bar-clear" class="glass-btn sm">清空</button>
         </div>
-        <div id="batch-bar-items" class="batch-bar-items">
-            <!-- 选中项将在这里显示 -->
-        </div>
+        <div id="batch-bar-items" class="batch-bar-items"></div>
     </div>
 
-    <!-- 日记工作台 (Diary Workbench) 顶格模态框 -->
+    <!-- 日记工作台 (Diary Workbench) -->
     <div id="workbench-overlay" class="workbench-overlay" style="display: none;">
-        <div class="workbench-container glass">
+        <div class="workbench-container">
             <div class="workbench-header">
                 <div class="header-left">
-                    <h2 style="margin: 0; display: flex; align-items: center; gap: 10px;">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
+                    <h2>
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
                         日记工作台
                     </h2>
                     <span id="workbench-count-tag" class="workbench-count-tag">共引用 0 篇日记</span>
                 </div>
-                <div style="display: flex; align-items: center; gap: 10px;">
-                    <button id="workbench-fullread-btn" class="glass-btn" style="padding: 6px 16px; font-size: 0.9rem;" title="在独立阅读窗口中查看所有引用日记的完整内容">
-                        📖 完整阅读
+
+                <div class="workbench-segmented" role="tablist" aria-label="工作台模式切换">
+                    <button id="wb-writing" type="button" class="glass-btn active" role="tab" aria-selected="true">参考与创作</button>
+                    <button id="wb-thread" type="button" class="glass-btn" role="tab" aria-selected="false">脉络与历史</button>
+                </div>
+
+                <div class="workbench-header-right">
+                    <button id="workbench-fullread-btn" class="glass-btn sm" title="在独立阅读窗口中查看所有引用日记的完整内容">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+                        完整阅读
                     </button>
-                    <button id="close-workbench-btn" class="nav-icon-btn" style="font-size: 1.5rem;">&times;</button>
+                    <button id="close-workbench-btn" class="nav-icon-btn" title="关闭工作台">&times;</button>
                 </div>
             </div>
-            
+
             <div class="workbench-body">
-                <!-- 上半部分：参考区 -->
-                <div class="workbench-reference-section">
+                <!-- 左栏：参考资料区 -->
+                <aside class="workbench-reference-section">
                     <div class="section-header">
-                        <span>📚 参考资料 (点击卡片可编辑/查看全文)</span>
+                        <span class="section-header-title">参考资料</span>
+                        <button id="workbench-clear-refs-btn" type="button" class="glass-btn sm" title="清空当前引用列表">清空</button>
                     </div>
                     <div id="workbench-reference-grid" class="workbench-reference-grid">
                         <!-- 参考卡片动态生成 -->
                     </div>
-                </div>
+                </aside>
 
-                <!-- 下半部分：创作区 -->
-                <div class="workbench-creation-section">
+                <!-- 右栏：整合创作区 -->
+                <section class="workbench-creation-section">
                     <div class="section-header">
-                        <span>✍️ 整合创作</span>
+                        <span class="section-header-title">整合创作</span>
+                        <span class="small-text">支持 Markdown 与点击左侧卡片快速插入引用</span>
                     </div>
-                    <div class="creation-form glass">
+                    <div class="creation-form">
                         <div class="form-row">
                             <div class="form-group">
-                                <label>日期</label>
+                                <label for="workbench-new-date">日期</label>
                                 <input type="date" id="workbench-new-date" class="glass-input">
                             </div>
                             <div class="form-group">
-                                <label>署名 / 目标文件夹 <span style="opacity: 0.5; font-size: 0.8rem;">(maid)</span></label>
+                                <label for="workbench-new-folder">署名 / 目标文件夹 <span class="field-hint">(maid)</span></label>
                                 <input type="text" id="workbench-new-folder" class="glass-input" placeholder="如：Nova 或 [Nova的知识]Nova">
                             </div>
                         </div>
                         <div class="form-row">
                             <div class="form-group">
-                                <label>文件名 <span style="opacity: 0.5; font-size: 0.8rem;">(可选)</span></label>
+                                <label for="workbench-new-filename">文件名 <span class="field-hint">(可选)</span></label>
                                 <input type="text" id="workbench-new-filename" class="glass-input" placeholder="自定义文件名，留空自动生成">
                             </div>
                             <div class="form-group">
-                                <label>标签 <span style="opacity: 0.5; font-size: 0.8rem;">(必选，逗号分隔)</span></label>
+                                <label for="workbench-new-tags">标签 <span class="field-hint">(逗号分隔)</span></label>
                                 <input type="text" id="workbench-new-tags" class="glass-input" placeholder="如：整合记忆, 多源归纳">
                             </div>
                         </div>
-                        <div class="form-group" style="flex: 1; display: flex; flex-direction: column;">
-                            <label>整合内容</label>
-                            <textarea id="workbench-new-content" class="glass-input" style="flex: 1; min-height: 200px; resize: none;" placeholder="基于上方参考资料，写下你的整合发现..."></textarea>
+                        <div class="wb-editor-group">
+                            <div class="wb-editor-bar">
+                                <label for="workbench-new-content" style="font-size: 0.8rem; font-weight: 600; color: var(--text-secondary);">整合内容</label>
+                                <div class="wb-editor-tools">
+                                    <span id="workbench-char-count" class="wb-char-count">0 字</span>
+                                    <button id="workbench-preview-toggle" type="button" class="glass-btn sm">预览渲染</button>
+                                </div>
+                            </div>
+                            <div class="wb-editor-stage">
+                                <textarea id="workbench-new-content" class="glass-input" placeholder="基于左侧参考资料，整理你的归纳与新洞察..."></textarea>
+                                <div id="workbench-preview-pane" class="wb-preview-pane markdown-body" hidden></div>
+                            </div>
                         </div>
                         <div class="form-footer">
-                            <button id="workbench-submit-btn" class="jelly-btn" style="width: auto; padding: 12px 40px;">🚀 发布整合日记</button>
+                            <span class="wb-footer-tip">发布后可选择保留、归档或清理已引用的原始日记</span>
+                            <button id="workbench-submit-btn" class="glass-btn primary" style="padding: 0 28px; height: 38px;">发布整合日记</button>
                         </div>
                     </div>
-                </div>
+                </section>
             </div>
         </div>
     </div>
@@ -326,159 +372,342 @@
     <script src="memo-graph.js"></script>
     <script src="memo-workbench.js"></script>
 
-    <!-- 联想配置弹窗 (提升 z-index 并优化尺寸) -->
-    <div id="assoc-config-modal" class="modal" style="display: none; align-items: center; justify-content: center; position: fixed; top:0; left:0; right:0; bottom:0; z-index: 6800; background: rgba(0,0,0,0.6); backdrop-filter: blur(15px);">
-        <div class="modal-glass-content glass" style="width: 90%; max-width: 650px; padding: 35px; border-radius: 20px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 25px;">
-                <h2 style="margin: 0; display: flex; align-items: center; gap: 12px;">
-                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--accent-color);"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .52 8.125A5.002 5.002 0 0 0 14 18a5 5 0 0 0 5-5A3 3 0 0 0 12 5Z"/><path d="M12 18v-2a2 2 0 0 0-2-2H8"/><path d="M16 8a2 2 0 0 0-2 2v2"/></svg>
-                    联想参数配置
-                </h2>
-                <button id="close-assoc-config-btn" class="nav-icon-btn" style="font-size: 1.5rem;">&times;</button>
-            </div>
-            
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-bottom: 30px;">
-                <div class="assoc-input-group">
-                    <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
-                        <label style="font-size: 0.9rem; color: var(--secondary-text, var(--text-secondary));">联想深度 (Recall Count)</label>
-                        <span id="label-k-value" style="color: var(--accent-color); font-weight: bold;">10</span>
+    <!-- 记忆探索区域：联想配置、神经图谱与事件脉络 -->
+    <section id="memo-exploration" aria-label="记忆探索">
+        <!-- 联想配置弹窗 -->
+        <div id="assoc-config-modal" class="modal memo-modal-backdrop assoc-z">
+            <div class="memo-modal-card wide">
+                <div class="memo-modal-header">
+                    <div class="memo-modal-title-group">
+                        <span class="memo-modal-eyebrow">Associative Discovery</span>
+                        <h2>
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--accent-color);"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .52 8.125A5.002 5.002 0 0 0 14 18a5 5 0 0 0 5-5A3 3 0 0 0 12 5Z"/><path d="M12 18v-2a2 2 0 0 0-2-2H8"/><path d="M16 8a2 2 0 0 0-2 2v2"/></svg>
+                            记忆探索 · 日记联想
+                        </h2>
                     </div>
-                    <input type="range" id="input-assoc-k" min="1" max="100" value="10" class="glass-range" style="width: 100%;">
-                    <p class="small-text" style="margin-top: 5px; color: var(--secondary-text, var(--text-secondary));">控制返回的关联日记数量上限</p>
+                    <button id="close-assoc-config-btn" class="nav-icon-btn" title="关闭">&times;</button>
                 </div>
 
-                <div class="assoc-input-group">
-                    <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
-                        <label style="font-size: 0.9rem; color: var(--secondary-text, var(--text-secondary));">联想强度 (Tag Boost)</label>
+                <div class="memo-modal-body">
+                    <div class="assoc-param-grid">
+                        <div class="assoc-param-card">
+                            <div class="assoc-param-head">
+                                <label for="input-assoc-k">联想深度 (Recall Count)</label>
+                                <span id="label-k-value" class="assoc-value-pill">10</span>
+                            </div>
+                            <input type="range" id="input-assoc-k" min="1" max="100" value="10" class="glass-range">
+                            <span class="small-text">控制单次返回的关联日记数量上限</span>
+                        </div>
+
+                        <div class="assoc-param-card">
+                            <div class="assoc-param-head">
+                                <label for="input-assoc-boost">联想强度 (Tag Boost)</label>
+                            </div>
+                            <div class="assoc-boost-row">
+                                <input type="text" id="input-assoc-boost" value="0.6+" class="glass-input" placeholder="如 0.6 或 0.6+">
+                                <button type="button" id="assoc-v8-toggle" class="assoc-v8-toggle active" title="切换浪潮V8测地线深度追忆引擎 (+)">V8+</button>
+                            </div>
+                            <span class="small-text">数值控制标签权重，带 + 启用浪潮V8深度引擎</span>
+                        </div>
                     </div>
-                    <input type="text" id="input-assoc-boost" value="0.6+" class="glass-input" style="width: 100%; margin-bottom: 0;" placeholder="0.6 或 0.6+ (启用浪潮V8深度引擎)">
-                    <p class="small-text" style="margin-top: 5px; color: var(--secondary-text, var(--text-secondary));">输入数值如 0.6，加 + 号启用浪潮V8测地线深度追忆引擎</p>
-                </div>
-            </div>
 
-            <div style="margin-bottom: 25px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                    <label style="font-size: 0.9rem; color: var(--secondary-text, var(--text-secondary)); margin-bottom: 0;">搜索文件夹范围</label>
-                    <input type="text" id="assoc-folder-search" placeholder="快速过滤文件夹..." class="glass-input" style="width: 200px; padding: 5px 12px; font-size: 0.8rem; margin-bottom: 0;">
+                    <div class="memo-field">
+                        <div class="assoc-scope-header">
+                            <label for="assoc-folder-search" style="font-size: 0.86rem; font-weight: 600; color: var(--text-primary);">搜索文件夹范围</label>
+                            <div class="assoc-scope-tools">
+                                <input type="text" id="assoc-folder-search" placeholder="过滤文件夹..." class="glass-input assoc-scope-search">
+                                <button type="button" id="assoc-select-all-btn" class="glass-btn sm">全选</button>
+                                <button type="button" id="assoc-clear-all-btn" class="glass-btn sm">清空</button>
+                            </div>
+                        </div>
+                        <div id="assoc-folder-tags" class="folder-tag-cloud"></div>
+                        <div class="assoc-scope-meta">
+                            <span id="assoc-selected-hint">未手动选择时默认检索当前源日记所在文件夹</span>
+                        </div>
+                    </div>
                 </div>
-                <div id="assoc-folder-tags" class="folder-tag-cloud" style="max-height: 200px;">
-                    <!-- 动态生成 -->
-                </div>
-            </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 12px; border-top: 1px solid var(--glass-border); padding-top: 25px; margin-top: 10px;">
-                <button id="start-assoc-btn" class="jelly-btn" style="width: 100%; padding: 14px; font-weight: bold; font-size: 1.1rem;">🚀 开启视觉化联想</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- 神经联想网络渲染界面 -->
-    <div id="neural-graph-overlay" class="graph-overlay" style="display: none;">
-        <!-- 神经加载过渡动画 -->
-        <div id="neural-loading-overlay" class="neural-loading-overlay">
-            <div class="loader-content">
-                <div class="neural-core">
-                    <div class="pulse-ring"></div>
-                    <div class="pulse-ring"></div>
-                    <div class="pulse-ring"></div>
-                    <svg class="brain-icon" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .52 8.125A5.002 5.002 0 0 0 14 18a5 5 0 0 0 5-5A3 3 0 0 0 12 5Z"/><path d="M12 18v-2a2 2 0 0 0-2-2H8"/><path d="M16 8a2 2 0 0 0-2 2v2"/></svg>
-                </div>
-                <div class="loader-text">
-                    <h3>正在深度溯源...</h3>
-                    <p id="loader-source-name">神经网络正在遍历记忆星图</p>
+                <div class="memo-modal-footer">
+                    <button id="start-assoc-btn" class="glass-btn primary" style="width: 100%; height: 42px; font-size: 0.96rem;">开启视觉化联想</button>
                 </div>
             </div>
         </div>
 
-        <div class="graph-header glass">
-            <div class="header-left">
-                <button id="close-graph-btn" class="nav-icon-btn" title="退出联想视图">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+        <!-- 神经联想网络与脉络探索界面 -->
+        <div id="neural-graph-overlay" class="graph-overlay" style="display: none;">
+            <!-- 神经加载过渡动画 -->
+            <div id="neural-loading-overlay" class="neural-loading-overlay">
+                <div class="loader-content">
+                    <div class="neural-core">
+                        <div class="pulse-ring"></div>
+                        <div class="pulse-ring"></div>
+                        <div class="pulse-ring"></div>
+                        <svg class="brain-icon" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .52 8.125A5.002 5.002 0 0 0 14 18a5 5 0 0 0 5-5A3 3 0 0 0 12 5Z"/><path d="M12 18v-2a2 2 0 0 0-2-2H8"/><path d="M16 8a2 2 0 0 0-2 2v2"/></svg>
+                    </div>
+                    <div class="loader-text">
+                        <h3>正在深度溯源...</h3>
+                        <p id="loader-source-name">神经网络正在遍历记忆星图</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="graph-header">
+                <div class="header-left">
+                    <button id="close-graph-btn" class="nav-icon-btn" title="退出探索视图">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+                    </button>
+                    <div class="source-info">
+                        <span id="graph-mode-label" class="label">记忆探索 / 日记联想</span>
+                        <span id="graph-source-title" class="title">加载中...</span>
+                    </div>
+                </div>
+
+                <!-- 脉络视图三态切换器（仅脉络模式下显示） -->
+                <div id="thread-view-tabs" class="workbench-segmented thread-view-tabs" role="tablist" aria-label="脉络视图切换" hidden>
+                    <button id="thread-tab-reader" type="button" class="glass-btn" role="tab" aria-selected="false">全景阅读</button>
+                    <button id="thread-tab-graph" type="button" class="glass-btn active" role="tab" aria-selected="true">脉络图谱</button>
+                    <button id="thread-tab-queue" type="button" class="glass-btn" role="tab" aria-selected="false">队列日志</button>
+                </div>
+
+                <div class="header-right">
+                    <button id="network-thread-drawer-btn" type="button" class="glass-btn sm" hidden title="切换到全景阅读">全景阅读</button>
+                    <button id="network-history" type="button" class="glass-btn sm">查询历史</button>
+                    <button id="network-writing" type="button" class="glass-btn sm">工作台</button>
+                    <div class="graph-stats">
+                        <span id="node-count-stat">0 关联节点</span>
+                    </div>
+                </div>
+            </div>
+
+            <canvas id="neural-canvas"></canvas>
+
+            <div id="node-detail-panel" class="node-detail-panel hidden">
+                <div class="panel-header">
+                    <h3>节点详情</h3>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <button id="node-locate-reader-btn" type="button" class="glass-btn sm" hidden title="在全景阅读时间线中定位此块">在阅读中定位</button>
+                        <button id="close-panel-btn" type="button" class="nav-icon-btn" aria-label="关闭节点详情">&times;</button>
+                    </div>
+                </div>
+                <div class="panel-content">
+                    <div class="detail-section detail-hero">
+                        <h4 id="detail-title">文件名</h4>
+                        <p id="detail-path"></p>
+                        <div class="score-display">
+                            <span id="detail-score-label" class="score-label">关联度</span>
+                            <span id="detail-score" class="score-value">0.00</span>
+                        </div>
+                    </div>
+                    <div class="detail-section">
+                        <label>记忆正文</label>
+                        <div id="detail-chunks" class="chunks-list"></div>
+                    </div>
+                    <div class="detail-section">
+                        <label>匹配标签</label>
+                        <div id="detail-tags" class="tag-list"></div>
+                    </div>
+                </div>
+                <div class="panel-footer">
+                    <div class="panel-footer-row primary-row">
+                        <button id="node-add-workbench-btn" type="button" class="glass-btn primary">加入工作台</button>
+                        <button id="node-edit-btn" type="button" class="glass-btn">编辑原文</button>
+                    </div>
+                    <div class="panel-footer-row secondary-row">
+                        <button id="node-relink-btn" type="button" class="glass-btn">继续联想</button>
+                        <button id="node-thread-btn" type="button" class="glass-btn">查脉络</button>
+                        <button id="node-delete-btn" type="button" class="glass-btn danger" title="删除此日记">删除</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="graph-controls">
+                <button id="reset-graph-btn" class="nav-icon-btn" title="重置视角">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v4M12 18v4M2 12h4M18 12h4"></path></svg>
                 </button>
-                <div class="source-info">
-                    <span class="label">当前源节点:</span>
-                    <span id="graph-source-title" class="title">加载中...</span>
+                <div class="nav-divider" style="height: 16px; margin: 0 2px;"></div>
+                <button id="zoom-out-btn" class="nav-icon-btn" title="缩小">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                </button>
+                <span id="graph-zoom-label" class="graph-zoom-label">100%</span>
+                <button id="zoom-in-btn" class="nav-icon-btn" title="放大">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                </button>
+
+                <!-- 脉络图谱专属工具：布局切换 + 边密度切换 -->
+                <div id="graph-thread-tools" class="graph-thread-tools" hidden>
+                    <div class="nav-divider" style="height: 16px; margin: 0 2px;"></div>
+                    <button id="graph-layout-toggle" type="button" class="graph-tool-pill" title="切换图谱排布方式：时间轴泳道 / 召回层级网格">布局：时间轴</button>
+                    <button id="graph-edge-toggle" type="button" class="graph-tool-pill" title="切换连线显示策略：聚焦主干边（流畅清晰）/ 全部召回边">连线：聚焦主干</button>
                 </div>
-            </div>
-            <div class="header-right">
-                <div class="graph-stats">
-                    <span id="node-count-stat">0 关联节点</span>
-                </div>
+
+                <span class="graph-controls-hint">拖拽画布 · 滚轮缩放 · Ctrl+点击多选</span>
             </div>
         </div>
-        
-        <canvas id="neural-canvas"></canvas>
 
-        <div id="node-detail-panel" class="node-detail-panel glass hidden">
-            <div class="panel-header">
-                <h3>节点详情</h3>
-                <button id="close-panel-btn" class="nav-icon-btn">&times;</button>
-            </div>
-            <div class="panel-content">
-                <div class="detail-section">
-                    <h4 id="detail-title">文件名</h4>
-                    <p id="detail-path" class="small-text"></p>
+        <!-- 记忆脉络配置弹窗 -->
+        <dialog id="thread-config" aria-labelledby="thread-heading">
+            <form id="thread-form" class="thread-form">
+                <header class="thread-dialog-header">
+                    <div class="thread-dialog-title-group">
+                        <span class="thread-dialog-eyebrow">记忆探索 / 事件脉络</span>
+                        <h2 id="thread-heading">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M5 8v3a3 3 0 0 0 3 3h1a3 3 0 0 1 3 2m7-8v3a3 3 0 0 1-3 3h-1a3 3 0 0 0-3 2"/></svg>
+                            记忆脉络查询
+                        </h2>
+                    </div>
+                    <button type="button" id="thread-close-config" class="nav-icon-btn scope-toggle-btn" title="关闭" aria-label="关闭">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                    </button>
+                </header>
+
+                <div class="thread-dialog-body">
+                    <div class="thread-field">
+                        <label for="thread-query">主查询</label>
+                        <textarea id="thread-query" class="glass-input" maxlength="4000" rows="2" placeholder="描述你想追踪的事件、人物关系或时间线问题..." required></textarea>
+                    </div>
+
+                    <div class="thread-subs-box">
+                        <div class="thread-subs-head">
+                            <span class="thread-subs-title">副查询 <span id="thread-subs-count" class="small-text">(0/8)</span></span>
+                            <button type="button" id="thread-add" class="glass-btn">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                                添加副查询
+                            </button>
+                        </div>
+                        <div id="thread-subs"></div>
+                    </div>
+
+                    <div class="thread-field">
+                        <label for="thread-scope">检索范围</label>
+                        <select id="thread-scope" class="glass-input">
+                            <option value="all">全库索引</option>
+                            <option value="selected">手动勾选指定索引</option>
+                        </select>
+                    </div>
+
+                    <div id="thread-manual" hidden>
+                        <div class="thread-manual-bar">
+                            <input id="thread-index-search" class="glass-input" type="search" placeholder="搜索索引名称…" aria-label="搜索索引" autocomplete="off">
+                            <div class="thread-manual-actions">
+                                <button type="button" id="thread-index-all" class="glass-btn sm">全选</button>
+                                <button type="button" id="thread-index-clear" class="glass-btn sm">清空</button>
+                            </div>
+                        </div>
+                        <div id="thread-diaries"></div>
+                        <p id="thread-index-empty" hidden>没有匹配的索引。</p>
+                    </div>
+
+                    <label class="thread-checkbox-card">
+                        <input id="thread-refresh" type="checkbox">
+                        <span>重新检索，不复用历史结果</span>
+                    </label>
+
+                    <p id="thread-form-error" role="alert"></p>
                 </div>
-                <div class="detail-section">
-                    <div class="score-display">
-                        <span class="score-label">关联度得分:</span>
-                        <span id="detail-score" class="score-value">0.00</span>
+
+                <footer class="thread-dialog-footer">
+                    <button type="button" id="thread-history" class="glass-btn">查询历史</button>
+                    <button type="submit" class="glass-btn primary" style="padding: 0 24px;">开始查询</button>
+                </footer>
+            </form>
+        </dialog>
+
+        <!-- 记忆脉络全屏工作区（全景阅读 / 队列日志 / 查询历史） -->
+        <section id="thread-overlay" hidden aria-label="记忆脉络阅读与队列" data-mode="queue">
+            <header class="thread-subbar">
+                <div class="thread-subbar-left">
+                    <button type="button" id="thread-back" class="nav-icon-btn" title="返回脉络图谱或退出">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14"/></svg>
+                    </button>
+                    <div class="thread-subbar-info">
+                        <span id="thread-subbar-label" class="thread-subbar-label">记忆脉络</span>
+                        <strong id="thread-title"></strong>
                     </div>
                 </div>
-                <div class="detail-section">
-                    <label>联想片段 / 完整文本:</label>
-                    <div id="detail-chunks" class="chunks-list" style="white-space: pre-wrap; font-family: var(--font-family); line-height: 1.6; max-height: 400px; overflow-y: auto; padding: 10px; background: rgba(0,0,0,0.2); border-radius: 8px;"></div>
+                <div class="thread-actions">
+                    <button type="button" id="thread-overlay-history" class="glass-btn sm">历史</button>
+                    <button type="button" id="thread-cancel" class="glass-btn danger sm" hidden>取消任务</button>
                 </div>
-                <div class="detail-section">
-                    <label>匹配标签:</label>
-                    <div id="detail-tags" class="tag-list"></div>
-                </div>
-            </div>
-            <div class="panel-footer">
-                <button id="node-edit-btn" class="glass-btn">✏️ 编辑内容</button>
-                <button id="node-relink-btn" class="glass-btn primary">🧠 继续联想</button>
-                <button id="node-delete-btn" class="glass-btn danger">🗑️ 删除</button>
-                <button id="node-add-workbench-btn" class="glass-btn primary">🛠️ 加入工作台</button>
-            </div>
-        </div>
+            </header>
 
-        <div class="graph-controls glass">
-            <button id="reset-graph-btn" class="nav-icon-btn" title="重置视角">🎯</button>
-            <div style="width: 1px; height: 16px; background: var(--glass-border);"></div>
-            <button id="zoom-in-btn" class="nav-icon-btn" title="放大">+</button>
-            <button id="zoom-out-btn" class="nav-icon-btn" title="缩小">-</button>
-        </div>
-    </div>
-    <dialog id="thread-config" class="glass" aria-labelledby="thread-heading">
-        <form id="thread-form" class="thread-form">
-            <header class="thread-actions thread-dialog-header"><h2 id="thread-heading">记忆脉络</h2><button type="button" id="thread-close-config" class="nav-icon-btn scope-toggle-btn" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
-            <label>主查询<textarea id="thread-query" class="glass-input" maxlength="4000" rows="2" required></textarea></label>
-            <div id="thread-subs"></div>
-            <button type="button" id="thread-add" class="glass-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加副查询</button>
-            <label>检索范围<select id="thread-scope" class="glass-input"><option value="all">全库</option><option value="selected">手动勾选索引</option></select></label>
-            <fieldset id="thread-manual" hidden>
-                <legend>检索索引</legend>
-                <input id="thread-index-search" class="glass-input" type="search" placeholder="搜索索引…" aria-label="搜索索引" autocomplete="off">
-                <div id="thread-diaries"></div>
-                <p id="thread-index-empty" hidden>没有匹配的索引。</p>
-            </fieldset>
-            <label><input id="thread-refresh" type="checkbox"> 重新检索，不复用历史结果</label>
-            <p id="thread-form-error" role="alert"></p>
-            <footer class="thread-actions thread-dialog-footer"><button type="button" id="thread-history" class="glass-btn">查询历史</button><button type="submit" class="glass-btn primary">开始查询</button></footer>
-        </form>
-    </dialog>
-    <section id="thread-overlay" class="graph-overlay" hidden aria-label="记忆脉络队列">
-        <header class="graph-header glass">
-            <div class="header-left"><button type="button" id="thread-back" class="nav-icon-btn" title="收起观察，不取消查询"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14"/></svg></button><div class="source-info"><span class="label">记忆脉络</span><strong id="thread-title" class="title"></strong></div></div>
-            <div class="thread-actions"><button type="button" id="thread-overlay-history" class="glass-btn">历史</button><button type="button" id="thread-cancel" class="glass-btn danger" hidden>取消任务</button></div>
-        </header>
-        <div class="thread-body">
-            <aside class="thread-pane glass"><h3>检索与审查队列</h3><p id="thread-status" role="status"></p><dl id="thread-stats"></dl><ol id="thread-events"></ol></aside>
-            <main class="thread-pane glass">
-                <section id="thread-result"><h3>原始块时间线</h3><div id="thread-chunks"></div></section>
-                <section id="thread-history-panel" hidden><h3>查询历史</h3><form id="thread-history-form" class="thread-actions"><input id="thread-history-q" class="glass-input" type="search" maxlength="4000" placeholder="按主查询筛选" aria-label="历史查询关键词"><button class="glass-btn">搜索</button></form><div id="thread-history-list"></div><button type="button" id="thread-more" class="glass-btn" hidden>加载更多</button></section>
-            </main>
-        </div>
+            <div class="thread-body">
+                <!-- 队列与实时审查日志面板 -->
+                <aside class="thread-pane thread-queue-pane">
+                    <h3>检索与审查队列</h3>
+                    <p id="thread-status" role="status"></p>
+                    <dl id="thread-stats"></dl>
+                    <ol id="thread-events"></ol>
+                </aside>
+
+                <!-- 主区域：全景阅读 / 查询历史 -->
+                <main class="thread-pane thread-main-pane">
+                    <!-- 全景阅读模式 -->
+                    <section id="thread-result" class="thread-reader-shell">
+                        <!-- 左侧大纲目录 -->
+                        <aside class="thread-reader-toc" aria-label="时间线目录与筛选">
+                            <div class="toc-section">
+                                <div class="toc-title">
+                                    <span>时间脉络目录</span>
+                                    <span id="thread-reader-progress" class="toc-progress">0/0</span>
+                                </div>
+                                <div id="thread-toc-periods" class="toc-list"></div>
+                            </div>
+                            <div class="toc-section">
+                                <div class="toc-title">
+                                    <span>来源知识库</span>
+                                </div>
+                                <div id="thread-toc-folders" class="toc-folder-chips"></div>
+                            </div>
+                            <div class="toc-kbd-hint">
+                                <span><kbd>J</kbd>/<kbd>K</kbd> 上下一块</span>
+                                <span><kbd>Space</kbd> 选入工作台</span>
+                            </div>
+                        </aside>
+
+                        <!-- 右侧宽屏阅读流 -->
+                        <div class="thread-reader-main">
+                            <div class="thread-reader-toolbar">
+                                <div class="reader-toolbar-left">
+                                    <input type="search" id="thread-reader-search" class="glass-input reader-search-input" placeholder="页内筛选关键词（高亮匹配）…">
+                                    <select id="thread-reader-sort" class="glass-input reader-sort-select" aria-label="排序方式">
+                                        <option value="time-asc">时间正序 ↑</option>
+                                        <option value="time-desc">时间倒序 ↓</option>
+                                        <option value="recall">原始召回序</option>
+                                    </select>
+                                    <button id="thread-reader-compact" type="button" class="glass-btn sm" title="切换全文展开与紧凑摘要模式">紧凑视图</button>
+                                    <button id="thread-reader-picked" type="button" class="glass-btn sm" title="只看已勾选的记忆块">仅看已选</button>
+                                </div>
+                                <div class="reader-toolbar-right">
+                                    <span id="thread-reader-count" class="small-text">0 块</span>
+                                    <button id="thread-select-all" type="button" class="glass-btn sm" hidden>全选</button>
+                                    <button id="thread-reader-fullread" type="button" class="glass-btn sm" title="在独立阅读窗口中打开当前筛选的全部记忆块">独立阅读</button>
+                                    <button id="thread-collect" type="button" disabled class="glass-btn primary sm">挂入工作台 (0)</button>
+                                </div>
+                            </div>
+
+                            <div id="thread-reader-scroll" class="thread-reader-scroll">
+                                <div id="thread-chunks" class="thread-reader-stream"></div>
+                                <div id="thread-chunks-more-wrap" class="thread-more-wrap" hidden>
+                                    <button id="thread-chunks-more" type="button" class="glass-btn sm">继续加载下一批</button>
+                                    <button id="thread-chunks-all" type="button" class="glass-btn sm">全部展开</button>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 查询历史模式 -->
+                    <section id="thread-history-panel" hidden>
+                        <h3>查询历史</h3>
+                        <form id="thread-history-form">
+                            <input id="thread-history-q" class="glass-input" type="search" maxlength="4000" placeholder="按主查询关键词筛选…" aria-label="历史查询关键词">
+                            <button class="glass-btn sm">搜索</button>
+                        </form>
+                        <div id="thread-history-list"></div>
+                        <button type="button" id="thread-more" class="glass-btn sm" hidden>加载更多</button>
+                    </section>
+                </main>
+            </div>
+        </section>
     </section>
     <script src="memo-thread.js"></script>
 </body>
