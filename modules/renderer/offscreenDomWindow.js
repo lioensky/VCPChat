@@ -77,7 +77,6 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
         const rootWidth = root.clientWidth;
         let wakeCount = 0;
         let wakeHeight = 0;
-        let coldLayoutCount = 0;
         let remaining = false;
         let savedAnchor = null;
         const toWake = [];
@@ -117,12 +116,9 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
                 && Number.isFinite(knownWidth) && rootWidth > 0
                 && Math.abs(knownWidth - rootWidth) <= 2;
             if (hasKnownDims) {
-                if (toEvictKnown.length >= knownBudget) { remaining = true; continue; }
                 toEvictKnown.push({ item, entry, shellHeight: knownShell, contentHeight: knownContent });
                 continue;
             }
-            if (coldLayoutCount >= effectiveEvictBatchSize) { remaining = true; continue; }
-            coldLayoutCount++;
             toEvictMeasure.push([item, entry]);
         }
 
@@ -148,6 +144,7 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
                 if (!canEvict?.(item, evictContext)) { stats.protected++; continue; }
                 const content = item.querySelector('.md-content');
                 if (!content) continue;
+                if (ready.length >= knownBudget) { remaining = true; break; }
                 ready.push({
                     item,
                     entry,
@@ -166,6 +163,7 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
                     if (!canEvict?.(item, evictContext)) { stats.protected++; continue; }
                     const content = item.querySelector('.md-content');
                     if (!content) continue;
+                    if (candidates.length >= effectiveEvictBatchSize) { remaining = true; break; }
                     candidates.push({
                         item,
                         entry,

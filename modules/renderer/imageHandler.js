@@ -18,6 +18,10 @@ function getSafeDimensionStorage() {
     }
 }
 
+function cacheableDimensionKey(key) {
+    return typeof key === 'string' && key.length > 0 && key.length <= 512 && !/^\s*(?:data|blob):/i.test(key);
+}
+
 function hydratePersistedDimensions() {
     if (dimensionCacheHydrated) return;
     dimensionCacheHydrated = true;
@@ -31,7 +35,7 @@ function hydratePersistedDimensions() {
         for (const item of parsed) {
             if (!Array.isArray(item) || item.length !== 3) continue;
             const [key, w, h] = item;
-            if (typeof key === 'string' && key && Number(w) > 0 && Number(h) > 0) {
+            if (cacheableDimensionKey(key) && Number(w) > 0 && Number(h) > 0) {
                 imageDimensionCache.set(key, { width: Number(w), height: Number(h) });
             }
         }
@@ -50,7 +54,6 @@ function schedulePersistDimensions() {
         dimensionPersistTimer = null;
         try {
             const entries = [...imageDimensionCache.entries()]
-                .filter(([key]) => typeof key === 'string' && key.length <= 512 && !key.startsWith('data:'))
                 .slice(-MAX_PERSISTED_DIMENSION_ENTRIES);
             const compact = entries.map(([key, dims]) => [key, dims.width, dims.height]);
             storage.setItem(DIMENSION_STORAGE_KEY, JSON.stringify(compact));
@@ -61,7 +64,7 @@ function schedulePersistDimensions() {
 }
 
 function rememberImageDimensions(src, img) {
-    if (!src || !img || !(img.naturalWidth > 0) || !(img.naturalHeight > 0)) return;
+    if (!cacheableDimensionKey(src) || !img || !(img.naturalWidth > 0) || !(img.naturalHeight > 0)) return;
     hydratePersistedDimensions();
     const prev = imageDimensionCache.get(src);
     const changed = !prev || prev.width !== img.naturalWidth || prev.height !== img.naturalHeight;
@@ -78,7 +81,7 @@ function rememberImageDimensions(src, img) {
 }
 
 function applyReservedImageDimensions(img, src) {
-    if (!img || !src) return;
+    if (!img || !cacheableDimensionKey(src)) return;
     hydratePersistedDimensions();
     const cached = imageDimensionCache.get(src);
     if (!cached) return;

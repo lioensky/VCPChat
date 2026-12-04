@@ -1637,7 +1637,8 @@ function recordKnownMessageHeight(item, explicitDims = null) {
     }
 }
 
-function applyKnownMessageHeight(messageItem, messageId, renderRoot, expectedWidthHint = 0) {
+function applyKnownMessageHeight(messageItem, message, renderRoot, expectedWidthHint = 0) {
+    const messageId = message?.id;
     if (!messageItem || !messageId) return;
     const known = knownMessageHeights.get(messageId);
     if (!known) return;
@@ -1651,7 +1652,7 @@ function applyKnownMessageHeight(messageItem, messageId, renderRoot, expectedWid
     const intrinsic = known.intrinsicHeight > 0 ? known.intrinsicHeight : known.shellHeight;
     messageItem.style.containIntrinsicSize = `auto ${intrinsic}px`;
     messageItem.dataset.vcpMeasuredHeight = String(known.shellHeight);
-    if (known.contentHeight > 0) {
+    if (known.contentHeight > 0 && known.signature && known.signature === computeMessageSourceSignature(message)) {
         messageItem.dataset.vcpKnownShellHeight = String(known.shellHeight);
         messageItem.dataset.vcpKnownContentHeight = String(known.contentHeight);
         messageItem.dataset.vcpKnownWidth = String(known.containerWidth || known.width);
@@ -4009,7 +4010,7 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
         currentSelectedItem,
         { document: mainRendererReferences.document, window: mainRendererReferences.window }
     );
-    applyKnownMessageHeight(messageItem, message.id, renderRoot);
+    applyKnownMessageHeight(messageItem, message, renderRoot, renderContext.expectedShellWidth);
     renderContext.batchOwned?.add(messageItem);
     // DOM 气泡拥有只用于交互解析的消息快照。JEV 的历史同步可能在右键事件
     // 到达时正处于替换窗口，不能因此让一个仍可见的气泡失去上下文菜单。

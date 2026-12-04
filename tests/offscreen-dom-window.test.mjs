@@ -260,3 +260,22 @@ test('canEvict runs across the entire measure batch before any contentVisibility
         assert.equal(f.owner.getStats().cold, 4);
     } finally { f.close(); }
 });
+
+for (const known of [false, true]) {
+    test(`protected prefix permits tail eviction and rAF settles (known=${known})`, () => {
+        const f = fixture(known ? 65 : 13, { evictBatchSize: 12, canEvict: item => item === f.items.at(-1) });
+        try {
+            Object.defineProperty(f.root, 'clientWidth', { value: 900 });
+            if (known) for (const item of f.items) Object.assign(item.dataset, {
+                vcpKnownWidth: '900', vcpKnownContentHeight: '400', vcpKnownShellHeight: '500',
+            });
+            for (let n = 0; n < 4 && f.frames.size; n++) {
+                const [id, tick] = f.frames.entries().next().value;
+                f.frames.delete(id);
+                tick();
+            }
+            assert.equal(f.items.at(-1).dataset.vcpDomEvicted, 'true');
+            assert.equal(f.frames.size, 0);
+        } finally { f.close(); }
+    });
+}

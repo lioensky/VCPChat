@@ -317,6 +317,20 @@ test('warm far-offscreen messages mount directly as pre-measured cold shells wit
 
         const { readMessagePreviewText } = await import('../modules/renderer/messagePreviewText.js');
         assert.match(readMessagePreviewText(firstCold), /Pre-cold message #0/);
+
+        renderer.clearChat();
+        const edited = history.map((msg, i) => i ? msg : { ...msg, content: 'short' });
+        historyRef.set(edited);
+        await renderer.renderHistory(edited, { initialBatch: 5, batchSize: 16, batchDelay: 0 });
+        const changed = root.querySelector('[data-message-id="pre_cold_0"]');
+        assert.equal(changed.dataset.vcpKnownShellHeight, undefined);
+        changed.getBoundingClientRect = () => ({ top: -9000, bottom: -8920, height: 80 });
+        const body = changed.querySelector('.md-content');
+        body.getBoundingClientRect = () => ({ height: 60 });
+        body.dataset.vcpOffscreenReady = 'true';
+        container.dispatchEvent(new env.dom.window.Event('scroll'));
+        await new Promise(r => setTimeout(r, 50));
+        assert.equal(changed.style.height, '80px');
     } finally {
         await env.restore(renderer);
     }

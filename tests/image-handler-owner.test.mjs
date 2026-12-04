@@ -80,3 +80,21 @@ test('image dimension cache self-heals reserved aspect ratio when overwritten im
         dom.window.close();
     }
 });
+
+test('dimension hints do not retain inline, blob or oversized source keys', () => {
+    const dom = new JSDOM('<section></section>');
+    const handler = createImageHandler();
+    try {
+        for (const src of ['data:image/png;base64,AAAA', 'blob:https://example.test/token', 'https://example.test/' + 'x'.repeat(512)]) {
+            const img = dom.window.document.createElement('img');
+            const release = handler.prepareAttachmentImage(img, src);
+            Object.defineProperties(img, { naturalWidth: { value: 20 }, naturalHeight: { value: 10 } });
+            img.dispatchEvent(new dom.window.Event('load'));
+            release();
+            const next = dom.window.document.createElement('img');
+            const cleanup = handler.prepareAttachmentImage(next, src);
+            assert.equal(next.style.aspectRatio, '');
+            cleanup();
+        }
+    } finally { handler.dispose(); dom.window.close(); }
+});
