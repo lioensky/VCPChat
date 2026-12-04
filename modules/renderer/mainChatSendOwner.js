@@ -1,6 +1,8 @@
 const INTERRUPT_BUTTON_HTML = '<svg class="chat-stop-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor"></rect></svg>';
 const QUEUE_SEND_FALLBACK_HTML = '<svg class="vcp-ui-icon lucide lucide-clock-arrow-up" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-lucide="clock-arrow-up" data-vcp-icon="clock-arrow-up" focusable="false"><path d="M12 6v6l1.56.78"></path><path d="M13.227 21.925a10 10 0 1 1 8.767-9.588"></path><path d="m14 18 4-4 4 4"></path><path d="M18 22v-8"></path></svg>';
 
+const PARKED_LIGHT_DELAY_MS = 1500;
+
 function renderQueueSendIconHtml() {
     if (typeof window !== 'undefined' && typeof window.VCPIcons?.markup === 'function' && window.lucide?.icons?.ClockArrowUp) {
         return window.VCPIcons.markup('clock-arrow-up', { size: 20 });
@@ -33,6 +35,7 @@ export function createMainChatSendOwner({
     const cleanupListeners = [];
 
     let disposed = false;
+    let parkedLight = null;
     let inputEngaged = Boolean(
         inputElement && inputElement.ownerDocument?.activeElement === inputElement
     );
@@ -107,10 +110,35 @@ export function createMainChatSendOwner({
             : null;
     };
 
-    const updateFrameActivity = ({ messageId, context } = getCurrentProjection()) => {
-        if (disposed) return;
-        const parked = Boolean(messageId && isContextCurrent(context) && streamProjection?.isStreamFrameParked?.(messageId));
-        composerCard?.classList.toggle('has-parked-stream', parked);
+    const getParkedLightKey = ({ messageId, context }) => {
+        if (!messageId || !isContextCurrent(context) || !streamProjection?.isStreamFrameParked?.(messageId)) return null;
+        return JSON.stringify([context.groupId || context.agentId, context.topicId, messageId, context.streamOperationId]);
+    };
+
+    const clearParkedLight = () => {
+        if (parkedLight === null) return;
+        clearTimeout(parkedLight.timer);
+        parkedLight = null;
+        composerCard.classList.remove('has-parked-stream');
+    };
+
+    const updateFrameActivity = (projection = getCurrentProjection()) => {
+        if (disposed || !composerCard) return;
+        const key = getParkedLightKey(projection);
+        if (key === parkedLight?.key) return;
+        clearParkedLight();
+        if (key === null) return;
+
+        // Frame parking is immediate, but short token gaps must not restart the animation.
+        const candidate = { key, timer: setTimeout(() => {
+            if (disposed || parkedLight !== candidate) return;
+            if (getParkedLightKey(getCurrentProjection()) !== key) {
+                clearParkedLight();
+                return;
+            }
+            composerCard.classList.toggle('has-parked-stream', true);
+        }, PARKED_LIGHT_DELAY_MS) };
+        parkedLight = candidate;
     };
 
     const update = () => {
@@ -330,7 +358,7 @@ export function createMainChatSendOwner({
             inputEngaged = false;
             while (cleanupListeners.length) cleanupListeners.pop()();
             composerCard?.classList.remove('has-streaming-reply');
-            composerCard?.classList.remove('has-parked-stream');
+            clearParkedLight();
         },
     });
 }

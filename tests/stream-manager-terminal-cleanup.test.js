@@ -981,7 +981,8 @@ test('navigation during terminal history await releases runtime without writing 
 });
 
 for (const smooth of [true, false]) {
-    test(`tool wait parks all frames and wakes on receipt (smooth=${smooth})`, async () => {
+    test(`frame parking stays immediate while the split light ignores short gaps (smooth=${smooth})`, async t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
         const factory = await loadFactory();
         const { createMainChatSendOwner } = await import('../modules/renderer/mainChatSendOwner.js');
         const dom = new JSDOM('<div id="chat"><article class="message-item" data-message-id="wait"><div class="md-content"></div></article></div><div class="chat-input-card"><button></button></div>', { pretendToBeVisual: true });
@@ -1022,14 +1023,26 @@ for (const smooth of [true, false]) {
             drain();
             assert.equal(projection.getDiagnostics().renderTimers, 0);
             assert.equal(projection.isMessageActive(msg.id), true);
+            assert.equal(projection.isStreamFrameParked(msg.id), true);
+            for (const word of [' for', ' the', ' receipt']) {
+                t.mock.timers.tick(1000);
+                assert.equal(isSplit(), false);
+                projection.appendStreamChunk(msg.id, word, msg);
+                assert.equal(frames.size, 1);
+                assert.equal(projection.isStreamFrameParked(msg.id), false);
+                drain();
+            }
+            assert.equal(dom.window.document.querySelector('.md-content').textContent, 'waiting for the receipt');
+            t.mock.timers.tick(1499);
+            owner.update(); // Other UI updates must not renew the same animation deadline.
+            assert.equal(isSplit(), false);
+            t.mock.timers.tick(1);
             assert.equal(isSplit(), true);
-            projection.appendStreamChunk(msg.id, ' receipt', msg);
-            assert.equal(frames.size, 1);
+            projection.appendStreamChunk(msg.id, '!', msg);
             assert.equal(isSplit(), false);
             drain();
-            assert.equal(dom.window.document.querySelector('.md-content').textContent, 'waiting receipt');
-            assert.equal(isSplit(), true);
             projection.discardStreamingMessage(msg.id);
+            t.mock.timers.tick(1500);
             assert.equal(isSplit(), false);
         } finally {
             owner.dispose();
