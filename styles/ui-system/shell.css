@@ -154,7 +154,7 @@
         background: var(--vcp-ui-port-color-rgba-255-255-255-0-05);
     }
 
-    html .vcp-ui-scope .next-ui-icon-button:is(.active, .is-active, [aria-expanded="true"], [aria-pressed="true"]) {
+    html .vcp-ui-scope .next-ui-icon-button:where(:not(.next-ui-window-button)):is(.active, .is-active, [aria-expanded="true"], [aria-pressed="true"]) {
         color: var(--vcp-ui-port-color-ffffff);
         background: var(--vcp-ui-port-color-rgba-255-255-255-0-10);
     }
@@ -168,7 +168,7 @@
         background: var(--vcp-ui-port-color-rgba-0-0-0-0-05);
     }
 
-    html:is([data-vcp-theme="light"], .light-theme) .vcp-ui-scope .next-ui-icon-button:is(.active, .is-active, [aria-expanded="true"], [aria-pressed="true"]), html body.light-theme .vcp-ui-scope .next-ui-icon-button:is(.active, .is-active, [aria-expanded="true"], [aria-pressed="true"]) {
+    html:is([data-vcp-theme="light"], .light-theme) .vcp-ui-scope .next-ui-icon-button:where(:not(.next-ui-window-button)):is(.active, .is-active, [aria-expanded="true"], [aria-pressed="true"]), html body.light-theme .vcp-ui-scope .next-ui-icon-button:where(:not(.next-ui-window-button)):is(.active, .is-active, [aria-expanded="true"], [aria-pressed="true"]) {
         color: var(--vcp-ui-port-color-000000);
         background: var(--vcp-ui-port-color-rgba-0-0-0-0-08);
     }
@@ -264,20 +264,20 @@
         background: transparent;
     }
 
-    html .vcp-ui-scope .next-ui-window-button {
-        color: var(--next-muted);
+    /* Keep focus inside each 28px tile; the action gap is only 2px. */
+    .next-ui-topbar.vcp-ui-scope .next-ui-topbar-actions .next-ui-icon-button:focus-visible {
+        outline: 2px solid #3f70ff;
+        outline-offset: -2px;
     }
 
-    html .vcp-ui-scope .next-ui-window-button:hover {
-        color: var(--next-text);
+    .next-ui-topbar.vcp-ui-scope .next-ui-icon-button.next-ui-close-button:hover {
+        color: #fff;
+        background: #e81123;
     }
 
-    html .vcp-ui-scope .next-ui-window-button .vcp-ui-icon {
-        --vcp-ui-icon-size: 15px;
-    }
-
-    html .vcp-ui-scope .next-ui-close-button .vcp-ui-icon {
-        --vcp-ui-icon-size: 18px;
+    .next-ui-topbar.vcp-ui-scope .next-ui-icon-button.next-ui-close-button:active {
+        color: #fff;
+        background: #c50e1f;
     }
 
     html .vcp-ui-scope .next-ui-tab-close .vcp-ui-icon,

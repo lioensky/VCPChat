@@ -194,8 +194,7 @@ html .next-ui-chat-presentation-switcher.is-open {
 
 .next-ui-tab,
 .next-ui-add-tab,
-.next-ui-icon-button,
-html .next-ui-window-button {
+.next-ui-icon-button {
     -webkit-app-region: no-drag;
     border: 0;
     color: inherit;
@@ -248,8 +247,7 @@ html #nextUiHomeTab > span:last-child {
 .next-ui-tab:hover,
 .next-ui-add-tab.active,
 .next-ui-add-tab:hover,
-.next-ui-icon-button:hover,
-.next-ui-window-button:hover {
+.next-ui-icon-button:hover {
     color: var(--next-text);
     background: var(--next-surface);
 }
@@ -313,7 +311,7 @@ html #nextUiHomeTab > span:last-child {
 
 .next-ui-add-tab > svg,
 .next-ui-icon-button > svg,
-.next-ui-window-button > svg,
+
 .next-ui-app-icon svg {
     width: 16px;
     height: 16px;
@@ -473,47 +471,10 @@ html .next-ui-embedded-app-status.is-error .vcp-ui-icon {
 /* The compact 28px "+" sizing and its muted/hover colors live in
    vcp-ui.components (shell.css) so the base-layer button color reset cannot
    override them. Only the base flex sizing stays here. */
-html .next-ui-window-button {
-    width: 46px;
-    height: var(--next-topbar-height);
-    padding: 0;
-    display: grid;
-    place-items: center;
-    border-radius: 0;
-    flex: 0 0 46px;
-    transition: background-color var(--vcp-motion-duration-standard) var(--vcp-motion-ease-standard), color var(--vcp-motion-duration-standard) var(--vcp-motion-ease-standard);
-}
-
 html .next-ui-topbar-actions {
     margin-left: auto;
-    gap: 2px;
     flex: 0 0 auto;
     align-self: stretch;
-}
-
-html .next-ui-topbar-actions > .next-ui-presentation-switcher,
-html .next-ui-topbar-actions > #nextUiThemeStoreBtn {
-    margin-right: 0;
-}
-
-html .next-ui-window-button:hover {
-    color: var(--next-text);
-    background: color-mix(in srgb, var(--next-text) 15%, transparent);
-}
-
-html .next-ui-window-button:active {
-    color: var(--next-text);
-    background: color-mix(in srgb, var(--next-text) 21%, transparent);
-}
-
-html .next-ui-close-button:hover {
-    color: #ffffff;
-    background: #e81123;
-}
-
-html .next-ui-close-button:active {
-    color: #ffffff;
-    background: #c50e1f;
 }
 
 html .container {
@@ -1615,8 +1576,7 @@ body[data-vcp-theme="light"] .next-ui-nova-panel::before {
 .next-ui-tab:focus-visible,
 .next-ui-tab-label-button:focus-visible,
 .next-ui-add-tab:focus-visible,
-.next-ui-icon-button:focus-visible,
-.next-ui-window-button:focus-visible {
+.next-ui-icon-button:focus-visible {
     outline: 2px solid #3f70ff;
     outline-offset: 2px;
 }
@@ -1655,7 +1615,7 @@ body[data-vcp-theme="light"] .next-ui-nova-panel::before {
         min-width: 92px;
     }
 
-    .next-ui-topbar-actions .next-ui-icon-button {
+    .next-ui-topbar-actions .next-ui-icon-button:not(.next-ui-window-button) {
         display: none;
     }
 
