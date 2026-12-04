@@ -1337,39 +1337,28 @@ mainChatSettingsPresentationOwner.configureStartup({
                 appearanceStudio: window.VCPAppearanceStudio,
                 topTabManager: window.topTabManager,
                 closeGuard: async () => {
-                    let mainState = { willQuitApp: true, hasActiveChat: false };
-                    if (typeof chatAPI?.getMainCloseGuardState === 'function') {
-                        try {
-                            const queried = await chatAPI.getMainCloseGuardState();
-                            if (queried && typeof queried === 'object') {
-                                mainState = {
-                                    willQuitApp: queried.willQuitApp !== false,
-                                    hasActiveChat: queried.hasActiveChat === true,
-                                };
-                            }
-                        } catch (error) {
-                            console.warn('[CloseGuard] Failed to query main close guard state:', error);
-                        }
-                    }
-                    if (!mainState.willQuitApp) {
-                        return 'close';
-                    }
                     const hasRendererActive = Boolean(
                         chatManager.hasActiveWork?.()
                         || workspaceSidePaneController?.hasActiveChatWork?.()
                         || (streamManager?.getStreamDiagnostics?.()?.activeMessageIds?.length > 0)
                         || activeGroupQueueScopes.size > 0
                     );
-                    if (!mainState.hasActiveChat && !hasRendererActive) {
-                        return 'close';
-                    }
+                    const result = await chatAPI.requestMainWindowClose(hasRendererActive ? 'busy' : 'idle');
+                    if (result === 'hidden' || result === 'quitting') return true;
+                    if (result !== 'confirm') throw new Error('主窗口关闭请求未获批准。');
                     const modal = window.VCPCloseConfirmModal;
-                    if (typeof modal?.promptActiveChatCloseConfirm !== 'function') {
-                        return 'close';
-                    }
-                    return modal.promptActiveChatCloseConfirm({
+                    if (typeof modal?.promptActiveChatCloseConfirm !== 'function') throw new Error('关闭确认窗尚未就绪。');
+                    const choice = await modal.promptActiveChatCloseConfirm({
                         allowMinimizeToTray: typeof chatAPI?.minimizeToTray === 'function',
                     });
+                    if (choice === 'minimize-to-tray') {
+                        chatAPI.minimizeToTray();
+                        return true;
+                    }
+                    if (choice !== 'close') return false;
+                    const confirmed = await chatAPI.requestMainWindowClose('confirmed');
+                    if (confirmed !== 'quitting') throw new Error('主窗口退出请求未获批准。');
+                    return true;
                 },
             },
         } }));

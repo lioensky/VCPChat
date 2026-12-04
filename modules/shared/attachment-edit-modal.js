@@ -84,9 +84,7 @@
             return Promise.resolve(kind === 'live' ? (exists ? 'live-direct' : 'cow-single') : 'cow-single');
         }
         const shell = resolveModalShell();
-        if (!shell) {
-            return Promise.resolve(kind === 'live' ? (exists ? 'live-direct' : 'cow-single') : 'cow-single');
-        }
+        if (!shell) return Promise.resolve(null);
         ensureStyles(doc);
 
         const persistedRefs = Array.isArray(references?.references) ? references.references : [];

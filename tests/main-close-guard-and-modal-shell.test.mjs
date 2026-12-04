@@ -66,10 +66,10 @@ test('VCPModalShell：acquireOverlay 正常申请/释放、提前关闭迟到 re
     assert.equal(events.length, 1);
     document.querySelector('.vcp-modal-shell-cancel').click();
     assert.equal(await p2, null);
-    assert.equal(events.length, 1, '尚未完成 acquire 时不提前 release');
+    assert.equal(events.length, 2, '关闭时即释放，不等原生隐藏回执');
     resolveDelayedAcquire();
     await new Promise(r => setTimeout(r, 0));
-    assert.equal(events.length, 2, '迟到 resolve 后必须补释一次');
+    assert.equal(events.length, 2, '迟到 resolve 不得二次释放');
     assert.equal(events[1][0], 'release');
     assert.equal(events[1][1], events[0][1]);
 
@@ -77,7 +77,7 @@ test('VCPModalShell：acquireOverlay 正常申请/释放、提前关闭迟到 re
     window.topTabManager = {
         isMounted: () => true,
         acquireOverlay: async () => { throw new Error('overlay-boom'); },
-        releaseOverlay: () => { throw new Error('should-not-release'); },
+        releaseOverlay: () => {},
     };
     const p3 = modalShell.openActionDialog({ title: '错误降级测试', document });
     await new Promise(r => setTimeout(r, 0));
@@ -89,6 +89,39 @@ test('VCPModalShell：acquireOverlay 正常申请/释放、提前关闭迟到 re
     assert.ok(document.querySelector('[data-vcp-modal-shell="true"]'));
     document.querySelector('.vcp-modal-shell-cancel').click();
     assert.equal(await p4, null);
+});
+
+test('closing the shell releases a real coordinator before hide IPC returns', async () => {
+    const { OverlayCoordinator } = require('../modules/ui-system/next-shell/overlay-coordinator.js');
+    const dom = new JSDOM('<!doctype html><body></body>');
+    const { window } = dom;
+    let resolveHide;
+    const hide = new Promise(resolve => { resolveHide = resolve; });
+    let reconciles = 0;
+    const coordinator = new OverlayCoordinator({
+        document: window.document,
+        hideEmbeddedView: () => hide,
+        reconcileEmbeddedView: () => { reconciles++; },
+    });
+    coordinator.mount();
+    window.topTabManager = { acquireOverlay: owner => coordinator.acquire(owner), releaseOverlay: owner => coordinator.release(owner) };
+    try {
+        const result = modalShell.openActionDialog({ document: window.document });
+        await Promise.resolve();
+        assert.equal(coordinator.active, true);
+        window.document.querySelector('.vcp-modal-shell-cancel').click();
+        assert.equal(await result, null);
+        assert.equal(coordinator.active, false, 'native lease must not await hide IPC');
+        assert.equal(reconciles, 1);
+        resolveHide();
+        await Promise.resolve();
+        assert.equal(coordinator.active, false);
+        assert.equal(reconciles, 2, 'late hide result is reconciled by the coordinator');
+    } finally {
+        resolveHide();
+        coordinator.dispose();
+        window.close();
+    }
 });
 
 test('VCPModalShell：window 捕获级 Escape 抢先于已先挂在 document 的 EscapeDispatcher，且 singletonKey 防重入', async () => {
@@ -242,22 +275,24 @@ test('contextCompactionService.hasAnyBusy()：跨话题感知后台压缩活跃�
     service.dispose();
 });
 
-test('windowHandlers get-main-close-guard-state 契约与权限隔离：仅主窗可查、桌面存活豁免、异常降级', () => {
+test('right-corner close atomically hides, asks, or quits in main; errors never quit', () => {
     const { describeApis } = require('../preloads/core/registry.js');
-    const apiDecl = describeApis().find(api => api.name === 'getMainCloseGuardState');
-    assert.ok(apiDecl, 'preload registry 必须声明 getMainCloseGuardState');
-    assert.equal(apiDecl.channel, 'get-main-close-guard-state');
+    const apiDecl = describeApis().find(api => api.name === 'requestMainWindowClose');
+    assert.equal(apiDecl.channel, 'request-main-window-close');
     assert.deepEqual(apiDecl.roles, ['chat']);
 
     const ipc = new EventEmitter();
     const handlers = new Map();
     ipc.handle = (channel, fn) => handlers.set(channel, fn);
-
-    const mainWebContents = { id: 101 };
-    const childWebContents = { id: 202 };
-    const mainWindow = { webContents: mainWebContents, isDestroyed: () => false };
-    let desktopAlive = false;
-    let activeWork = false;
+    let hideCount = 0;
+    let quitCount = 0;
+    const createWindow = () => ({ webContents: { mainFrame: {} }, isDestroyed: () => false, hide: () => { hideCount++; } });
+    const mainWindow = createWindow();
+    let currentWindow = mainWindow;
+    const app = { getAppPath: () => ROOT, quit: () => { quitCount++; } };
+    const desktopWindow = { isDestroyed: () => !desktopAlive };
+    let desktopAlive = true;
+    let activeWork = true;
     let throwOnProbe = false;
 
     const modulePath = require.resolve('../modules/ipc/windowHandlers.js');
@@ -265,116 +300,105 @@ test('windowHandlers get-main-close-guard-state 契约与权限隔离：仅主�
     const originalLoad = Module._load;
     try {
         Module._load = function (request, parent, isMain) {
-            if (request === 'electron') {
-                return { ipcMain: ipc, app: { getAppPath: () => ROOT }, BrowserWindow: { fromWebContents: () => mainWindow }, clipboard: {}, screen: {} };
-            }
+            if (request === 'electron') return {
+                ipcMain: ipc, app, BrowserWindow: { getAllWindows: () => [currentWindow] }, clipboard: {}, screen: {},
+            };
             if (request === '../services/windowPinService') return { setupGlobalWindowPinObserver() {} };
-            if (request === './desktopHandlers') {
-                return { getDesktopWindow: () => (desktopAlive ? { isDestroyed: () => false } : null) };
-            }
+            if (request === './desktopHandlers') return { getDesktopWindow: () => desktopWindow };
             return originalLoad.call(this, request, parent, isMain);
         };
-        const wh = require('../modules/ipc/windowHandlers.js');
-        wh.initialize(mainWindow, [], {
+        require('../modules/ipc/windowHandlers.js').initialize(mainWindow, [], {
+            getMainWindow: () => currentWindow,
             hasActiveMainChatWork: () => {
                 if (throwOnProbe) throw new Error('probe-failed');
                 return activeWork;
             },
         });
-
-        const handler = handlers.get('get-main-close-guard-state');
-        assert.equal(typeof handler, 'function');
-
-        // 非主窗口/内嵌页调用必须拒绝返回空闲
-        assert.deepEqual(handler({ sender: childWebContents }), { willQuitApp: false, hasActiveChat: false });
-
-        // 桌面窗口存活时点 × 仅隐藏托盘，直接返回 willQuitApp: false
-        desktopAlive = true;
-        activeWork = true;
-        assert.deepEqual(handler({ sender: mainWebContents }), { willQuitApp: false, hasActiveChat: false });
-
-        // 桌面窗口不存在时按活跃态精确返回
+        const handle = handlers.get('request-main-window-close');
+        const eventFor = win => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+        const event = eventFor(mainWindow);
+        assert.equal(handle({ ...event, senderFrame: {} }, 'confirmed'), 'denied');
+        assert.equal(handle(eventFor(createWindow()), 'confirmed'), 'denied');
+        assert.equal(handle(event, 'bogus'), 'denied');
+        assert.equal(handle(event, 'idle'), 'hidden');
         desktopAlive = false;
+        assert.equal(hideCount, 1);
+        assert.equal(quitCount, 0, 'desktop disappearing after a hide cannot upgrade the action to quit');
+        assert.equal(handle(event, 'idle'), 'confirm', 'main-process activity is checked at execution');
         activeWork = false;
-        assert.deepEqual(handler({ sender: mainWebContents }), { willQuitApp: true, hasActiveChat: false });
-
-        activeWork = true;
-        assert.deepEqual(handler({ sender: mainWebContents }), { willQuitApp: true, hasActiveChat: true });
-
-        // 探针抛异常安全降级不崩溃
+        assert.equal(handle(event, 'busy'), 'confirm', 'renderer-only activity also needs confirmation');
         throwOnProbe = true;
-        assert.deepEqual(handler({ sender: mainWebContents }), { willQuitApp: true, hasActiveChat: false });
+        assert.throws(() => handle(event, 'idle'), /probe-failed/);
+        assert.equal(quitCount, 0);
+        currentWindow = createWindow();
+        assert.equal(handle(event, 'confirmed'), 'denied', 'old main window cannot close its replacement');
+        assert.equal(handle(eventFor(currentWindow), 'confirmed'), 'quitting');
+        assert.equal(quitCount, 1);
+        app.isQuitting = false;
+        throwOnProbe = false;
+        assert.equal(handle(eventFor(currentWindow), 'idle'), 'quitting');
+        assert.equal(quitCount, 2);
     } finally {
         Module._load = originalLoad;
         delete require.cache[modulePath];
     }
 });
 
-test('MainChatCommands.close()：三路分流、单实例防重入锁与异常安全兜底', async () => {
-    const mainChatCommandsSource = fs.readFileSync(path.join(ROOT, 'modules/mainChatCommands.js'), 'utf8');
-    const dom = new JSDOM('<!doctype html><html><body></body></html>', {
-        url: 'https://vcpchat.local/',
-        runScripts: 'outside-only',
-    });
-    const calls = { close: 0, tray: 0 };
-    dom.window.chatAPI = {
-        closeWindow: () => { calls.close += 1; },
-        minimizeToTray: () => { calls.tray += 1; },
-    };
-    dom.window.eval(mainChatCommandsSource);
+test('MainChatCommands.close() deduplicates and keeps the window open on guard failure', async () => {
+    const source = fs.readFileSync(path.join(ROOT, 'modules/mainChatCommands.js'), 'utf8');
+    const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+    try {
+        const { window } = dom;
+        let directCloses = 0;
+        let notices = 0;
+        window.chatAPI = { closeWindow: () => { directCloses++; } };
+        window.uiHelperFunctions = { showToastNotification: () => { notices++; } };
+        window.eval(source);
+        assert.equal(await window.MainChatCommands.close(), false);
+        let calls = 0;
+        let finish;
+        let guard = () => new Promise(resolve => { finish = resolve; });
+        window.dispatchEvent(new window.CustomEvent('vcp-main-chat-commands-configure', {
+            detail: { chatManager: { selectItem() {} }, capabilities: { closeGuard: () => { calls++; return guard(); } } },
+        }));
+        const a = window.MainChatCommands.close();
+        assert.equal(window.MainChatCommands.close(), a);
+        await Promise.resolve();
+        assert.equal(calls, 1);
+        finish(true);
+        assert.equal(await a, true);
+        guard = async () => { throw new Error('guard failed'); };
+        assert.equal(await window.MainChatCommands.close(), false);
+        assert.equal(directCloses, 0);
+        assert.equal(notices, 2);
+    } finally {
+        dom.window.close();
+    }
+});
 
-    // 1. 未注册 closeGuard 前保持原样同步直关
-    dom.window.MainChatCommands.close();
-    assert.equal(calls.close, 1);
-
-    // 2. 注册 closeGuard 测试取消 / 托盘 / 退出 / 重入 / 异常
-    let guardImpl = async () => null;
-    let guardCalls = 0;
-    dom.window.dispatchEvent(new dom.window.CustomEvent('vcp-main-chat-commands-configure', {
-        detail: {
-            chatManager: { selectItem: async () => {}, isReady: () => true },
-            capabilities: {
-                closeGuard: () => {
-                    guardCalls += 1;
-                    return guardImpl();
-                },
-            },
-        },
-    }));
-
-    // 取消：不关不藏
-    guardImpl = async () => null;
-    await dom.window.MainChatCommands.close();
-    assert.deepEqual(calls, { close: 1, tray: 0 });
-
-    // 最小化到托盘
-    guardImpl = async () => 'minimize-to-tray';
-    await dom.window.MainChatCommands.close();
-    assert.deepEqual(calls, { close: 1, tray: 1 });
-
-    // 确认关闭
-    guardImpl = async () => 'close';
-    await dom.window.MainChatCommands.close();
-    assert.deepEqual(calls, { close: 2, tray: 1 });
-
-    // 连点 3 次防重入
-    guardCalls = 0;
-    let releaseDeferred;
-    guardImpl = () => new Promise(resolve => { releaseDeferred = resolve; });
-    const r1 = dom.window.MainChatCommands.close();
-    const r2 = dom.window.MainChatCommands.close();
-    const r3 = dom.window.MainChatCommands.close();
-    assert.equal(r1, r2);
-    assert.equal(r2, r3);
-    await Promise.resolve();
-    assert.equal(guardCalls, 1, '在途期间连点绝不能重入触发多次守卫');
-    releaseDeferred(null);
-    await r1;
-
-    // 守卫抛错兜底直关，绝不锁死
-    guardImpl = async () => { throw new Error('unexpected-guard-error'); };
-    await dom.window.MainChatCommands.close();
-    assert.equal(calls.close, 3);
+test('loading modal-shell twice reuses one stack; Escape follows visual priority', async () => {
+    const source = fs.readFileSync(path.join(ROOT, 'modules/shared/modal-shell.js'), 'utf8');
+    const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+    try {
+        const { window } = dom;
+        const { document } = window;
+        window.eval(source);
+        const shell = window.VCPModalShell;
+        const a = shell.openActionDialog({ title: 'visually on top', zIndex: 20000 });
+        const focus = document.activeElement;
+        window.eval(source);
+        assert.equal(window.VCPModalShell, shell);
+        const b = window.VCPModalShell.openActionDialog({ title: 'opened later' });
+        assert.equal(document.activeElement, focus);
+        const escape = () => document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        escape();
+        assert.equal(document.querySelector('.vcp-modal-shell-title')?.textContent, 'opened later');
+        assert.equal(await a, null);
+        escape();
+        assert.equal(await b, null);
+    } finally {
+        dom.window.close();
+    }
 });
 
 test('groupchat.hasActiveGroupWork() 与 sidePaneController.hasActiveChatWork() 精确导出且默认空闲为 false', async () => {

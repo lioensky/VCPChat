@@ -1836,6 +1836,7 @@ if (!gotTheLock) {
         // open-rag-observer-window handler is registered once above and reuses openRagObserverWindow()
 
         windowHandlers.initialize(mainWindow, openChildWindows, {
+            getMainWindow: () => mainWindow,
             hasActiveMainChatWork: () => Boolean(
                 topicAdmissionHost?.service?.hasActiveWork?.()
                 || groupChat.hasActiveGroupWork?.()

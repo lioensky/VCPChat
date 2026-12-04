@@ -9,7 +9,7 @@
 
 (function installVCPModalShell(root, factory) {
     'use strict';
-    const api = factory(root);
+    const api = root?.VCPModalShell || factory(root);
     if (typeof module === 'object' && module.exports) {
         module.exports = api;
     }
@@ -76,7 +76,9 @@
             stackState = { entries: [], detach: null };
             activeModalStacks.set(doc, stackState);
         }
-        stackState.entries.push(entry);
+        // Equal priority keeps opening order; explicit z-index also determines Escape/focus.
+        const next = stackState.entries.findIndex(item => item.zIndex > entry.zIndex);
+        stackState.entries.splice(next < 0 ? stackState.entries.length : next, 0, entry);
         if (!stackState.detach) {
             const keyTarget = (win && typeof win.addEventListener === 'function') ? win : doc;
             const seenEvents = new WeakSet();
@@ -101,7 +103,8 @@
                 }
             };
         }
-        return () => {
+        const isTop = () => stackState.entries.at(-1) === entry;
+        const release = () => {
             const idx = stackState.entries.indexOf(entry);
             if (idx >= 0) {
                 stackState.entries.splice(idx, 1);
@@ -111,6 +114,7 @@
                 stackState.detach = null;
             }
         };
+        return { isTop, release, top: () => stackState.entries.at(-1) };
     }
 
     function getFocusableNodes(dialog) {
@@ -141,7 +145,7 @@
         const promise = new Promise((resolve) => {
             const previousFocus = doc.activeElement;
             const overlayOwner = Symbol(`vcp-modal-shell:${singletonKey || 'dialog'}`);
-            let overlayAcquired = false;
+            let overlayRequested = false;
             let settled = false;
 
             const topTabManager = win?.topTabManager || globalRoot?.topTabManager || null;
@@ -151,8 +155,8 @@
                 && (typeof topTabManager.isMounted !== 'function' || topTabManager.isMounted() === true)
             );
             const releaseOverlayOnce = () => {
-                if (!overlayAcquired) return;
-                overlayAcquired = false;
+                if (!overlayRequested) return;
+                overlayRequested = false;
                 try {
                     topTabManager?.releaseOverlay?.(overlayOwner);
                 } catch (err) {
@@ -160,25 +164,12 @@
                 }
             };
 
-            if (canAcquireOverlay) {
-                Promise.resolve()
-                    .then(() => topTabManager.acquireOverlay(overlayOwner))
-                    .then(() => {
-                        overlayAcquired = true;
-                        if (settled) releaseOverlayOnce();
-                    })
-                    .catch((err) => {
-                        console.warn('[VCPModalShell] acquireOverlay failed:', err);
-                    });
-            }
-
             const overlay = doc.createElement('div');
             overlay.className = ['vcp-modal-shell-overlay', options.overlayClass || ''].filter(Boolean).join(' ');
             overlay.dataset.vcpModalShell = 'true';
             if (singletonKey) overlay.dataset.vcpModalKey = singletonKey;
-            if (Number.isFinite(options.zIndex)) {
-                overlay.style.zIndex = String(Math.round(options.zIndex));
-            }
+            const zIndex = Number.isFinite(options.zIndex) ? Math.round(options.zIndex) : 12100;
+            overlay.style.zIndex = String(zIndex);
 
             const dialog = doc.createElement('div');
             dialog.className = ['vcp-modal-shell-dialog', options.dialogClass || ''].filter(Boolean).join(' ');
@@ -315,21 +306,20 @@
                 }
             };
 
-            const popStack = pushModalStack(doc, win, { onKeyDown });
+            const focusInitial = () => (choiceButtons.find(btn => !btn.disabled) || cancelBtn).focus();
+            const stack = pushModalStack(doc, win, { onKeyDown, zIndex, dialog, focusInitial });
 
             function finish(result) {
                 if (settled) return;
                 settled = true;
-                popStack();
+                const wasTop = stack.isTop();
+                stack.release();
                 overlay.remove();
                 releaseOverlayOnce();
-                if (singletonMap && singletonMap.get(singletonKey) === promise) {
-                    singletonMap.delete(singletonKey);
-                }
                 try {
-                    if (previousFocus && typeof previousFocus.focus === 'function' && previousFocus.isConnected !== false) {
-                        previousFocus.focus();
-                    }
+                    const next = stack.top();
+                    if (wasTop && next && !next.dialog.contains(previousFocus)) next.focusInitial();
+                    else if (wasTop && previousFocus?.isConnected) previousFocus.focus();
                 } catch {
                     // ignore focus restoration failure
                 }
@@ -356,9 +346,19 @@
             }
 
             doc.body.appendChild(overlay);
-            const firstEnabledChoice = choiceButtons.find(btn => !btn.disabled);
+            // The coordinator registers the owner before waiting for hide IPC.
+            if (canAcquireOverlay && !settled) {
+                void Promise.resolve().then(() => {
+                    if (settled) return;
+                    overlayRequested = true;
+                    return topTabManager.acquireOverlay(overlayOwner);
+                }).catch(err => {
+                    releaseOverlayOnce();
+                    console.warn('[VCPModalShell] acquireOverlay failed:', err);
+                });
+            }
             try {
-                (firstEnabledChoice || cancelBtn).focus();
+                if (stack.isTop()) focusInitial();
             } catch {
                 // ignore focus errors in headless DOM
             }
@@ -366,6 +366,10 @@
 
         if (singletonMap) {
             singletonMap.set(singletonKey, promise);
+            const clear = () => {
+                if (singletonMap.get(singletonKey) === promise) singletonMap.delete(singletonKey);
+            };
+            void promise.then(clear, clear);
         }
         return promise;
     }

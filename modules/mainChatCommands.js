@@ -20,28 +20,17 @@
     }
 
     function close() {
-        const executeClose = () => windowCommand('close', () => api()?.closeWindow?.());
-        const closeGuard = capability('closeGuard');
-        if (typeof closeGuard !== 'function') {
-            return executeClose();
-        }
-        if (closeGuardInFlight) {
-            return closeGuardInFlight;
-        }
+        if (closeGuardInFlight) return closeGuardInFlight;
         const task = Promise.resolve()
-            .then(() => closeGuard())
-            .then((decision) => {
-                if (decision === 'minimize-to-tray') {
-                    return minimizeToTray();
-                }
-                if (decision === 'close' || decision === true) {
-                    return executeClose();
-                }
-                return false;
+            .then(() => {
+                const closeGuard = capability('closeGuard');
+                if (typeof closeGuard !== 'function') throw new Error('关闭保护尚未就绪。');
+                return closeGuard();
             })
             .catch((error) => {
-                console.warn('[MainChatCommands] closeGuard failed; falling back to direct close:', error);
-                return executeClose();
+                console.warn('[MainChatCommands] closeGuard failed:', error);
+                notify('未关闭窗口：关闭保护暂不可用，请重试。');
+                return false;
             })
             .finally(() => {
                 if (closeGuardInFlight === task) closeGuardInFlight = null;

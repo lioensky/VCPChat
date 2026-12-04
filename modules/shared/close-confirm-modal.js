@@ -41,7 +41,7 @@
         const shell = resolveModalShell();
         const doc = docArg || globalRoot?.document;
         if (!shell || !doc || !doc.body) {
-            return Promise.resolve('close');
+            return Promise.reject(new Error('关闭确认窗尚未就绪。'));
         }
 
         const choices = [];
