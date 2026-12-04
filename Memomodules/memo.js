@@ -19,6 +19,7 @@ let selectedMemos = new Set(); // Set of "folder:::name" strings
 let hiddenFolders = new Set(); // Set of hidden folder names
 let collapsedCategories = new Set(); // Set of collapsed category IDs
 let folderOrder = []; // Array of folder names for UI sorting
+
 let draggedFolder = null; // Currently dragged folder name
 let memoStartupBlocked = false;
 
@@ -542,6 +543,7 @@ async function apiFetch(endpoint, options = {}) {
 async function loadFolders() {
     try {
         const data = await apiFetch('/folders');
+        globalThis.memoFolderCatalog = Object.freeze([...new Set(data.folders)]);
         renderFolders(data.folders);
         if (!currentFolder) {
             if (folderOrder.length > 0) {

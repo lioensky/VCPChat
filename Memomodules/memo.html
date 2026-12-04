@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="../styles/themes.css">
     <link rel="stylesheet" href="../Forummodules/forum.css">
     <link rel="stylesheet" href="memo.css">
+    <link rel="stylesheet" href="memo-thread.css">
     <link rel="stylesheet" href="../styles/components/text-zoom-modal.css">
     <!-- KaTeX for LaTeX rendering -->
     <link rel="stylesheet" href="../vendor/katex.min.css">
@@ -26,6 +27,9 @@
                 <input type="search" id="search-memos" class="search-glass" placeholder="🔍 搜索日记...">
                 <button id="search-scope-btn" class="nav-icon-btn scope-toggle-btn" title="当前范围：文件夹内">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                </button>
+                <button type="button" id="thread-open" class="nav-icon-btn scope-toggle-btn" title="查询记忆脉络" aria-label="查询记忆脉络" aria-haspopup="dialog" aria-controls="thread-config">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M5 8v3a3 3 0 0 0 3 3h1a3 3 0 0 1 3 2m7-8v3a3 3 0 0 1-3 3h-1a3 3 0 0 0-3 2"/></svg>
                 </button>
             </div>
         </div>
@@ -445,5 +449,37 @@
             <button id="zoom-out-btn" class="nav-icon-btn" title="缩小">-</button>
         </div>
     </div>
+    <dialog id="thread-config" class="glass" aria-labelledby="thread-heading">
+        <form id="thread-form" class="thread-form">
+            <header class="thread-actions thread-dialog-header"><h2 id="thread-heading">记忆脉络</h2><button type="button" id="thread-close-config" class="nav-icon-btn scope-toggle-btn" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+            <label>主查询<textarea id="thread-query" class="glass-input" maxlength="4000" rows="2" required></textarea></label>
+            <div id="thread-subs"></div>
+            <button type="button" id="thread-add" class="glass-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加副查询</button>
+            <label>检索范围<select id="thread-scope" class="glass-input"><option value="all">全库</option><option value="selected">手动勾选索引</option></select></label>
+            <fieldset id="thread-manual" hidden>
+                <legend>检索索引</legend>
+                <input id="thread-index-search" class="glass-input" type="search" placeholder="搜索索引…" aria-label="搜索索引" autocomplete="off">
+                <div id="thread-diaries"></div>
+                <p id="thread-index-empty" hidden>没有匹配的索引。</p>
+            </fieldset>
+            <label><input id="thread-refresh" type="checkbox"> 重新检索，不复用历史结果</label>
+            <p id="thread-form-error" role="alert"></p>
+            <footer class="thread-actions thread-dialog-footer"><button type="button" id="thread-history" class="glass-btn">查询历史</button><button type="submit" class="glass-btn primary">开始查询</button></footer>
+        </form>
+    </dialog>
+    <section id="thread-overlay" class="graph-overlay" hidden aria-label="记忆脉络队列">
+        <header class="graph-header glass">
+            <div class="header-left"><button type="button" id="thread-back" class="nav-icon-btn" title="收起观察，不取消查询"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14"/></svg></button><div class="source-info"><span class="label">记忆脉络</span><strong id="thread-title" class="title"></strong></div></div>
+            <div class="thread-actions"><button type="button" id="thread-overlay-history" class="glass-btn">历史</button><button type="button" id="thread-cancel" class="glass-btn danger" hidden>取消任务</button></div>
+        </header>
+        <div class="thread-body">
+            <aside class="thread-pane glass"><h3>检索与审查队列</h3><p id="thread-status" role="status"></p><dl id="thread-stats"></dl><ol id="thread-events"></ol></aside>
+            <main class="thread-pane glass">
+                <section id="thread-result"><h3>原始块时间线</h3><div id="thread-chunks"></div></section>
+                <section id="thread-history-panel" hidden><h3>查询历史</h3><form id="thread-history-form" class="thread-actions"><input id="thread-history-q" class="glass-input" type="search" maxlength="4000" placeholder="按主查询筛选" aria-label="历史查询关键词"><button class="glass-btn">搜索</button></form><div id="thread-history-list"></div><button type="button" id="thread-more" class="glass-btn" hidden>加载更多</button></section>
+            </main>
+        </div>
+    </section>
+    <script src="memo-thread.js"></script>
 </body>
 </html>

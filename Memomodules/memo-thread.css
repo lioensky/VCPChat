@@ -1,0 +1,256 @@
+#thread-open {
+    flex: none;
+    -webkit-app-region: no-drag;
+}
+
+#thread-config {
+    box-sizing: border-box;
+    width: min(560px, calc(100vw - 32px));
+    max-height: min(88vh, calc(100vh - 24px));
+    overflow: auto;
+    color: var(--primary-text, var(--text-primary));
+    background: var(--panel-bg, var(--primary-bg, #171b22));
+    border: 1px solid var(--glass-border);
+    border-radius: 16px;
+    padding: 20px;
+}
+
+#thread-config::backdrop {
+    background: rgb(0 0 0 / 58%);
+    backdrop-filter: blur(6px);
+}
+
+.thread-form,
+.thread-form label,
+#thread-subs {
+    display: grid;
+    gap: 8px;
+}
+
+.thread-form { gap: 12px; }
+
+.thread-form label:has(input[type="checkbox"]) {
+    display: flex;
+    align-items: center;
+}
+
+.thread-form input[type="checkbox"] {
+    flex: none;
+    margin: 0;
+    accent-color: var(--accent-color);
+}
+
+.thread-form .glass-input,
+#thread-history-form input {
+    min-width: 0;
+    width: 100%;
+    margin: 0;
+    box-sizing: border-box;
+    min-height: 36px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font: inherit;
+}
+
+.thread-form textarea {
+    min-height: 64px;
+    resize: vertical;
+}
+
+.thread-form .glass-btn,
+#thread-overlay .glass-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    font: inherit;
+}
+
+#thread-add {
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    gap: 6px;
+}
+
+#thread-add svg {
+    width: 16px;
+    height: 16px;
+}
+
+#thread-add:disabled {
+    opacity: .5;
+    cursor: default;
+    transform: none;
+}
+
+#thread-config :is(button, input, textarea, select):focus-visible,
+#thread-overlay :is(button, input, summary):focus-visible,
+#thread-open:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: 2px;
+    box-shadow: none;
+}
+
+.thread-dialog-header {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--glass-border);
+}
+
+.thread-actions.thread-dialog-footer {
+    padding-top: 10px;
+    border-top: 1px solid var(--glass-border);
+    justify-content: flex-end;
+}
+
+.thread-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.thread-actions h2,
+.thread-pane h3,
+#thread-form-error { margin: 0; }
+
+#thread-form-error { color: var(--danger-color); }
+#thread-form-error:empty { display: none; }
+
+.thread-sub {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(64px, 82px) 36px;
+    gap: 8px;
+    align-items: end;
+}
+
+#thread-overlay { user-select: text; }
+
+#thread-overlay .header-left,
+#thread-overlay .source-info { min-width: 0; }
+
+#thread-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.thread-body {
+    position: absolute;
+    inset: 72px 12px 12px;
+    display: grid;
+    grid-template-columns: minmax(190px, 29%) minmax(0, 1fr);
+    gap: 12px;
+    z-index: 1;
+}
+
+.thread-pane {
+    overflow: auto;
+    padding: 14px;
+    border-radius: 12px;
+}
+
+#thread-stats {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 8px;
+}
+
+#thread-stats dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+#thread-events {
+    padding-inline-start: 24px;
+    font-size: .86em;
+    overflow-wrap: anywhere;
+}
+
+.thread-chunk,
+.thread-history-row {
+    border-top: 1px solid var(--glass-border);
+    padding-block: 12px;
+}
+
+.thread-chunk pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: inherit;
+    line-height: 1.55;
+    margin-bottom: 0;
+}
+
+.thread-chunk header,
+.thread-history-row small {
+    color: var(--secondary-text, var(--text-secondary));
+    overflow-wrap: anywhere;
+}
+
+.thread-chunk details {
+    margin-top: 8px;
+    font-size: .85em;
+}
+
+.thread-history-row {
+    display: grid;
+    justify-items: start;
+    gap: 4px;
+    overflow-wrap: anywhere;
+}
+
+.thread-history-row button {
+    max-width: 100%;
+    white-space: normal;
+    text-align: left;
+}
+
+#thread-history-form { margin-block: 12px; }
+
+@media (width <= 620px) {
+    .thread-body {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(110px, 34%) minmax(0, 1fr);
+    }
+}
+
+#thread-manual {
+    min-inline-size: 0;
+    margin: 0;
+    padding: 8px 10px 10px;
+    border: 1px solid var(--glass-border);
+    border-radius: 8px;
+}
+
+#thread-manual legend {
+    padding-inline: 4px;
+}
+
+#thread-manual #thread-index-search {
+    margin-bottom: 8px;
+}
+
+#thread-index-empty {
+    margin: 0;
+    color: var(--secondary-text, var(--text-secondary));
+}
+
+#thread-diaries label[hidden] {
+    display: none;
+}
+
+#thread-diaries {
+    max-height: 13rem;
+    overflow: auto;
+}
+
+#thread-diaries label {
+    padding: 5px 6px;
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+#thread-diaries label:hover,
+#thread-diaries label:focus-within {
+    background: var(--glass-shine, var(--glass-bg));
+}
