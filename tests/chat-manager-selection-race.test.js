@@ -111,13 +111,15 @@ function createFixture(options = {}) {
             return element;
         },
         removeMessageById(id) { chatMessages.querySelector(`[data-message-id="${id}"]`)?.remove(); },
-        async renderHistory(messages) {
+        async renderHistory(messages, renderOptions = {}) {
+            options.onRenderHistory?.(messages, renderOptions);
             for (const message of messages) {
                 const element = window.document.createElement('div');
                 element.className = 'message-item';
                 element.dataset.messageId = message.id;
                 chatMessages.append(element);
             }
+            renderOptions.onFirstRevealSettled?.();
         },
         async startStreamingMessage(_message, element) {
             element?.classList.add('streaming');
@@ -260,6 +262,7 @@ function createFixture(options = {}) {
         electronAPI,
         flowlockManager: options.flowlockManager,
         uiHelper: { showToastNotification: options.showToastNotification || (() => {}), autoResizeTextarea() {}, openModal() {} },
+        scrollOwner: options.scrollOwner || null,
         modules: {
             messageRenderer,
             streamManager: options.streamProjection || null,
@@ -1725,3 +1728,73 @@ test('ordinary send preflight counts expanded text before compaction or admissio
         }
     }
 });
+
+test('selectTopic saves viewport under previous activeRenderedScopeKey before currentTopicIdRef flips, and searchFocus overrides target', async () => {
+    const renderCalls = [];
+    const savedScopes = [];
+    let activeScope = null;
+    let settled = false;
+    const savedMap = new Map();
+    const scopeKey = scope => (scope?.itemId && scope?.topicId ? `${scope.itemType || 'agent'}:${scope.itemId}:${scope.topicId}` : null);
+    const scrollOwner = {
+        setRenderedScope(scope, opts = {}) {
+            activeScope = scopeKey(scope);
+            settled = Boolean(activeScope && opts.settled);
+        },
+        markFirstRevealSettled(scope) {
+            if (scopeKey(scope) === activeScope) settled = true;
+        },
+        saveActiveViewportNow() {
+            if (!activeScope || !settled) return false;
+            const currentTopic = fixture.window.document ? activeScope : activeScope;
+            savedScopes.push(currentTopic);
+            savedMap.set(currentTopic, { mode: 'anchor', messageId: `${currentTopic}-anchor`, messageIndex: 0, offset: -18, distanceFromBottom: 300 });
+            return true;
+        },
+        clearRenderedScope() {
+            activeScope = null;
+            settled = false;
+        },
+        getTargetForScope(scope) {
+            return savedMap.get(scopeKey(scope)) || null;
+        },
+        deleteScope(scope) {
+            savedMap.delete(scopeKey(scope));
+        },
+    };
+    const fixture = createFixture({
+        scrollOwner,
+        onRenderHistory: (_msgs, renderOpts) => {
+            renderCalls.push(renderOpts);
+        },
+    });
+    try {
+        const selectB = fixture.chatManager.selectItem('agent-b', 'agent', 'Agent B', '', fixture.configs['agent-b']);
+        await new Promise(resolve => setImmediate(resolve));
+        fixture.topicRequests.get('agent-b').resolve([{ id: 'topic-b', createdAt: 2 }, { id: 'topic-b-2', createdAt: 3 }]);
+        await selectB;
+
+        assert.equal(renderCalls.length, 1);
+        assert.equal(renderCalls[0].scrollTarget, null);
+
+        await fixture.chatManager.selectTopic('topic-b-2');
+        assert.deepEqual(savedScopes, ['agent:agent-b:topic-b']);
+        assert.equal(renderCalls.length, 2);
+        assert.equal(renderCalls[1].scrollTarget, null);
+
+        await fixture.chatManager.selectTopic('topic-b');
+        assert.deepEqual(savedScopes, ['agent:agent-b:topic-b', 'agent:agent-b:topic-b-2']);
+        assert.equal(renderCalls.length, 3);
+        assert.equal(renderCalls[2].scrollTarget.messageId, 'agent:agent-b:topic-b-anchor');
+        assert.equal(renderCalls[2].scrollTarget.offset, -18);
+
+        await fixture.chatManager.selectTopic('topic-b-2', { focusMessageId: 'b2-message' });
+        assert.equal(renderCalls.length, 4);
+        assert.equal(renderCalls[3].scrollTarget.mode, 'searchFocus');
+        assert.equal(renderCalls[3].scrollTarget.messageId, 'b2-message');
+    } finally {
+        await fixture.chatManager.dispose();
+        fixture.dom.window.close();
+    }
+});
+

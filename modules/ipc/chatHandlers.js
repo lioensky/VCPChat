@@ -426,6 +426,7 @@ function initialize(mainWindow, context) {
         agentConfigManager,
         settingsManager,
         composerDraftStore = null,
+        topicScrollStateStore = null,
         historyMutationQueue = new HistoryMutationQueue({ userDataDir: USER_DATA_DIR, fileWatcher })
     } = context;
 
@@ -461,6 +462,15 @@ function initialize(mainWindow, context) {
 
     ipcMain.on('composer-drafts:patch', (_event, patch) => {
         composerDraftStore?.applyPatch(patch);
+    });
+
+    ipcMain.handle('topic-scroll-states:take', async () => {
+        if (!topicScrollStateStore) return { success: true, states: {} };
+        return topicScrollStateStore.takePersisted();
+    });
+
+    ipcMain.on('topic-scroll-states:sync', (_event, states) => {
+        topicScrollStateStore?.setSnapshot(states);
     });
 
     ipcMain.handle('claim-pending-flowlock-topic', async (event, agentId, constraints = {}) => {

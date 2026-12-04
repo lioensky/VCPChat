@@ -82,5 +82,7 @@ module.exports = {
         onAddFileToInput: on('add-file-to-input'),
         takeComposerDrafts: invoke('composer-drafts:take'),
         patchComposerDrafts: send('composer-drafts:patch', 'patch'),
+        takeTopicScrollStates: invoke('topic-scroll-states:take'),
+        syncTopicScrollStates: send('topic-scroll-states:sync', 'states'),
     },
 };

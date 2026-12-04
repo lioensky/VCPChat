@@ -32,6 +32,7 @@ export const chatManager = (() => {
     let groupRenderer;
     let streamProjection;
     let interruptCapability;
+    let scrollOwner = null;
 
     // References to state in renderer.js
     let currentSelectedItemRef;
@@ -791,6 +792,7 @@ export const chatManager = (() => {
         groupRenderer = config.modules.groupRenderer;
         streamProjection = config.modules.streamManager || null;
         interruptCapability = config.modules.interruptHandler || null;
+        scrollOwner = config.scrollOwner || null;
 
         // State References
         currentSelectedItemRef = config.refs.currentSelectedItemRef;
@@ -965,6 +967,14 @@ export const chatManager = (() => {
         }
     }
 
+    function clearChatWithScrollSave() {
+        scrollOwner?.saveActiveViewportNow?.();
+        scrollOwner?.clearRenderedScope?.();
+        if (messageRenderer) {
+            messageRenderer.clearChat();
+        }
+    }
+
     function displayNoItemSelected() {
         const selectedItem = currentSelectedItemRef?.get?.();
         if (pendingItemSelectionToken !== null || selectedItem?.id) {
@@ -983,7 +993,7 @@ export const chatManager = (() => {
         const voiceChatBtn = document.getElementById('voiceChatBtn');
         if (window.vcpChatHeader) window.vcpChatHeader.clear('选择一个 Agent 或群组开始聊天');
         else currentChatNameH3.textContent = '选择一个 Agent 或群组开始聊天';
-        messageRenderer?.clearChat();
+        clearChatWithScrollSave();
         const chatAgentAvatar = document.getElementById('chatAgentAvatar');
         if (chatAgentAvatar) {
             chatAgentAvatar.src = 'assets/icon.png';
@@ -1022,7 +1032,10 @@ export const chatManager = (() => {
             itemType,
             topicId,
             isSelectionCurrent,
-            watcherLeaseToken
+            watcherLeaseToken,
+            (options?.focusMessageId && (!options?.preferredTopicId || options.preferredTopicId === topicId))
+                ? { focusMessageId: options.focusMessageId }
+                : undefined
         );
         setNextUiEmptyStateActive(false);
 
@@ -1038,7 +1051,7 @@ export const chatManager = (() => {
         }
 
         // Stop old media immediately, before asynchronous watcher/topic loading.
-        messageRenderer?.clearChat();
+        clearChatWithScrollSave();
 
         // Flowlock 只绑定目标 Agent 的 Topic，不再阻止用户切换到其他 Agent。
         // 当重新进入已锁 Agent 时，下面会优先恢复它的锁定 Topic。
@@ -1241,7 +1254,7 @@ export const chatManager = (() => {
         return selectedItem?.id === item.id && selectedItem?.type === item.type;
     }
 
-    async function selectTopic(topicId) {
+    async function selectTopic(topicId, topicOptions = {}) {
         setNextUiEmptyStateActive(false);
         const selectedItemForLock = currentSelectedItemRef.get();
         const lockedTopicId = selectedItemForLock?.type === 'agent'
@@ -1285,6 +1298,8 @@ export const chatManager = (() => {
         let watcherLeaseToken = null;
 
         try {
+            scrollOwner?.saveActiveViewportNow?.();
+            scrollOwner?.clearRenderedScope?.();
             currentTopicIdRef.set(topicId);
             if (messageRenderer) {
                 messageRenderer.setCurrentTopicId(topicId);
@@ -1318,7 +1333,8 @@ export const chatManager = (() => {
                 currentSelectedItem.type,
                 topicId,
                 isTopicSelectionCurrent,
-                watcherLeaseToken
+                watcherLeaseToken,
+                topicOptions?.focusMessageId ? { focusMessageId: topicOptions.focusMessageId } : undefined
             );
             if (!isTopicSelectionCurrent()) return;
             if (currentSelectedItem.type === 'group') {
@@ -1393,8 +1409,8 @@ export const chatManager = (() => {
             }
             notifySelectionCommitted();
             if (messageRenderer) {
+                clearChatWithScrollSave();
                 messageRenderer.setCurrentTopicId(null);
-                messageRenderer.clearChat();
                 messageRenderer.renderMessage({ role: 'system', content: deletionContext?.archived
                     ? '没有活跃话题。可新建话题，或从话题库恢复。'
                     : '所有话题均已删除。请创建一个新话题。', timestamp: Date.now() });
@@ -1405,7 +1421,7 @@ export const chatManager = (() => {
         return true;
     }
 
-    async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, watcherLeaseToken = null) {
+    async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, watcherLeaseToken = null, loadOptions = {}) {
         const loadToken = ++activeHistoryLoadToken;
         setNextUiEmptyStateActive(false);
         projectingHistoryLoads.add(loadToken);
@@ -1423,7 +1439,7 @@ export const chatManager = (() => {
 
         suspendAssistantListenerForTopicLoad(topicId);
 
-        if (messageRenderer) messageRenderer.clearChat();
+        clearChatWithScrollSave();
         currentChatHistoryRef.set([]);
         notifySendStateChanged();
 
@@ -1545,11 +1561,21 @@ export const chatManager = (() => {
             currentChatHistoryRef.set(historyForProjection);
             notifySendStateChanged();
             if (messageRenderer) {
+                const scope = { itemType, itemId, topicId };
+                scrollOwner?.setRenderedScope?.(scope, { settled: false });
+                const scrollTarget = loadOptions?.focusMessageId
+                    ? { mode: 'searchFocus', messageId: loadOptions.focusMessageId }
+                    : scrollOwner?.getTargetForScope?.(scope) || null;
                 // 使用优化的分批渲染策略
                 const renderOptions = {
                     initialBatch: 5,    // 首先显示最新的5条消息
                     batchSize: 10,      // 后续每批10条消息
-                    batchDelay: 80      // 批次间延迟 80ms，平衡性能和用户体验
+                    batchDelay: 80,     // 批次间延迟 80ms，平衡性能和用户体验
+                    scrollTarget,
+                    onFirstRevealSettled: () => {
+                        if (!isLoadStillActive()) return;
+                        scrollOwner?.markFirstRevealSettled?.(scope);
+                    },
                 };
 
                 console.log(`[ChatManager] 开始加载话题历史，共 ${historyForProjection.length} 条消息`);
@@ -1560,6 +1586,8 @@ export const chatManager = (() => {
 
         } else if (historyResult) { // History is empty
             currentChatHistoryRef.set([]);
+            scrollOwner?.deleteScope?.({ itemType, itemId, topicId });
+            scrollOwner?.setRenderedScope?.({ itemType, itemId, topicId }, { settled: true });
             notifySendStateChanged();
             const activeItem = currentSelectedItemRef.get();
             if (
@@ -2800,8 +2828,8 @@ export const chatManager = (() => {
                 notifySendStateChanged();
 
                 if (messageRenderer) {
+                    clearChatWithScrollSave();
                     messageRenderer.setCurrentTopicId(result.topicId);
-                    messageRenderer.clearChat();
                     // messageRenderer.renderMessage({ role: 'system', content: `新话题 "${result.topicName}" 已开始。`, timestamp: Date.now() });
                 }
                 setNextUiEmptyStateActive(true, 'empty-topic');
@@ -3081,6 +3109,24 @@ export const chatManager = (() => {
         const newHistoryMap = new Map(newHistory.map(msg => [msg.id, msg]));
         const protectedStreamingIds = new Set([...activeStreamingIdsAtRead, ...collectActiveIds()]);
 
+        const syncScrollContainer = elements?.chatMessagesDiv?.closest?.('.chat-messages-container') || null;
+        const syncScrollMeta = syncScrollContainer ? uiHelper?.getChatScrollSnapshotMeta?.(syncScrollContainer) : null;
+        let syncAnchorEl = null;
+        let syncAnchorBeforeTop = 0;
+        if (syncScrollContainer && syncScrollMeta?.followBottom === false) {
+            const containerRect = syncScrollContainer.getBoundingClientRect();
+            const items = elements.chatMessagesDiv.querySelectorAll('.message-item');
+            for (let i = 0; i < items.length; i += 1) {
+                const candidate = items[i];
+                const rect = candidate.getBoundingClientRect();
+                if (rect.bottom > containerRect.top + 2) {
+                    syncAnchorEl = candidate;
+                    syncAnchorBeforeTop = rect.top;
+                    break;
+                }
+            }
+        }
+
         // --- Perform UI and Memory updates ---
 
         // 2. Handle DELETED and MODIFIED messages
@@ -3158,6 +3204,17 @@ export const chatManager = (() => {
         // 5. Keep memory and mounted bubbles in the same authoritative order.
         currentChatHistoryRef.set(orderedHistory);
         orderRenderedHistory(elements.chatMessagesDiv, orderedHistory);
+
+        if (syncScrollContainer && syncAnchorEl && syncAnchorEl.isConnected) {
+            const afterTop = syncAnchorEl.getBoundingClientRect().top;
+            const delta = afterTop - syncAnchorBeforeTop;
+            if (Math.abs(delta) > 0.2) {
+                uiHelper?.adjustChatScrollTop?.(delta, {
+                    container: syncScrollContainer,
+                    keepFollowBottom: true,
+                });
+            }
+        }
     }
 
 

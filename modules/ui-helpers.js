@@ -552,8 +552,8 @@
      * the ResizeObserver pull the view back to the bottom. Reaching the bottom
      * again re-enables follow as usual.
      */
-    uiHelperFunctions.releaseChatScrollFollow = function() {
-        const container = getChatScrollContainer();
+    uiHelperFunctions.releaseChatScrollFollow = function(options = {}) {
+        const container = options?.container || getChatScrollContainer();
         if (!container) return;
         const state = getChatScrollState(container);
         state.generation += 1;
@@ -654,6 +654,68 @@
             commitScroll();
         });
         return true;
+    };
+
+    uiHelperFunctions.getChatScrollSnapshotMeta = function(containerArg = null) {
+        const container = containerArg || getChatScrollContainer();
+        if (!container) return null;
+        const state = getChatScrollState(container);
+        return {
+            followBottom: Boolean(state.followBottom),
+            generation: state.generation,
+            programmatic: Boolean(state.programmatic),
+            distanceFromBottom: getDistanceFromChatBottom(container),
+        };
+    };
+
+    uiHelperFunctions.setChatScrollTop = function(targetTop, options = {}) {
+        const container = options?.container || getChatScrollContainer();
+        if (!container) return false;
+        const state = getChatScrollState(container);
+        const expectedGeneration = Number.isInteger(options?.expectedGeneration)
+            ? options.expectedGeneration
+            : null;
+        if (expectedGeneration !== null && state.generation !== expectedGeneration) {
+            return false;
+        }
+
+        if (options?.keepFollowBottom !== true) {
+            if (state.frameId) {
+                cancelAnimationFrame(state.frameId);
+                state.frameId = 0;
+            }
+            if (state.layoutFrameId) {
+                cancelAnimationFrame(state.layoutFrameId);
+                state.layoutFrameId = 0;
+            }
+            state.requestedGeneration = null;
+            if (state.followBottom) {
+                setChatFollowBottom(container, state, false);
+            }
+        }
+
+        const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+        const clampedTop = Math.max(0, Math.min(maxScroll, Number(targetTop) || 0));
+        const token = (state.programmaticToken || 0) + 1;
+        state.programmaticToken = token;
+        state.programmatic = true;
+        container.scrollTop = clampedTop;
+        state.lastScrollTop = container.scrollTop;
+        requestAnimationFrame(() => {
+            if (state.programmaticToken === token) {
+                state.programmatic = false;
+            }
+        });
+        return true;
+    };
+
+    uiHelperFunctions.adjustChatScrollTop = function(deltaTop, options = {}) {
+        const container = options?.container || getChatScrollContainer();
+        if (!container || !Number.isFinite(deltaTop) || deltaTop === 0) return false;
+        return uiHelperFunctions.setChatScrollTop(container.scrollTop + deltaTop, {
+            ...options,
+            container,
+        });
     };
 
     function isTextareaHiddenFromLayout(textarea, getStyle) {

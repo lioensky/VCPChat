@@ -118,6 +118,7 @@ const tavernHandlers = require('./modules/ipc/tavernHandlers'); // Import VCPCha
 const { ScriptoriumAgentControlService } = require('./modules/services/scriptoriumAgentControlService');
 const { GlobalJevService } = require('./modules/services/globalJevService');
 const { createComposerDraftStore } = require('./modules/services/composerDraftStore');
+const { createTopicScrollStateStore } = require('./modules/services/topicScrollStateStore');
 // docxHandlers 依赖链较重（mammoth/cheerio/marked/jszip 等），冷启动不加载。
 // 仅在首次真正使用文坊时（IPC 打开、V 桌面图标、Agent 调用）按需加载。
 const windowService = require('./modules/services/windowService');
@@ -388,6 +389,7 @@ let appQuitCleanupPromise = null;
 let isFinalizingQuit = false;
 let receivedShutdownSignal = false;
 const composerDraftStore = createComposerDraftStore({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
+const topicScrollStateStore = createTopicScrollStateStore({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
 const MAIN_RENDERER_CRASH_WINDOW_MS = 60_000;
 const MAIN_RENDERER_STABLE_RESET_MS = 30_000;
 const MAIN_RENDERER_MAX_RECOVERIES = 3;
@@ -799,21 +801,28 @@ async function performQuitCleanup() {
     appQuitCleanupPromise = (async () => {
         try {
             if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-                const flushedDrafts = await Promise.race([
+                const flushedState = await Promise.race([
                     mainWindow.webContents.executeJavaScript(
-                        'typeof window.__vcpFlushComposerDrafts === "function" ? window.__vcpFlushComposerDrafts() : null',
+                        `({
+                            drafts: typeof window.__vcpFlushComposerDrafts === "function" ? window.__vcpFlushComposerDrafts() : null,
+                            scrollStates: typeof window.__vcpFlushTopicScrollStates === "function" ? window.__vcpFlushTopicScrollStates() : null
+                        })`,
                         true
                     ),
                     new Promise(resolve => setTimeout(() => resolve(null), 250)),
                 ]);
-                if (flushedDrafts && typeof flushedDrafts === 'object') {
-                    composerDraftStore.setSnapshot(flushedDrafts);
+                if (flushedState?.drafts && typeof flushedState.drafts === 'object') {
+                    composerDraftStore.setSnapshot(flushedState.drafts);
+                }
+                if (flushedState?.scrollStates && typeof flushedState.scrollStates === 'object') {
+                    topicScrollStateStore.setSnapshot(flushedState.scrollStates);
                 }
             }
         } catch (error) {
-            console.warn('[Main] Failed to flush live composer drafts before quit:', error?.message || error);
+            console.warn('[Main] Failed to flush live composer drafts/scroll states before quit:', error?.message || error);
         }
         composerDraftStore.persistOnExitSync();
+        topicScrollStateStore.persistOnExitSync();
 
         await historyWatcherLeases.dispose();
         await getAgentMoodStore()?.flush().catch(() => {});
@@ -1899,6 +1908,7 @@ if (!gotTheLock) {
             agentConfigManager,
             settingsManager: appSettingsManager,
             composerDraftStore,
+            topicScrollStateStore,
             historyMutationQueue,
             topicAdmission: topicAdmissionHost.service
         });
@@ -2311,6 +2321,7 @@ if (!gotTheLock) {
             app.quit();
         } else {
             try { composerDraftStore.persistOnExitSync(); } catch {}
+            try { topicScrollStateStore.persistOnExitSync(); } catch {}
             process.exit(0);
         }
     };
