@@ -19,21 +19,25 @@
     const activeTopicProviders = new Set();
     let ipcBoundApis = new WeakSet();
 
+    function resolveModalShell() {
+        if (globalRoot?.VCPModalShell?.openActionDialog) {
+            return globalRoot.VCPModalShell;
+        }
+        if (typeof require === 'function') {
+            try {
+                return require('./modal-shell.js');
+            } catch {
+                return null;
+            }
+        }
+        return null;
+    }
+
     function ensureStyles(doc) {
         if (!doc || doc.getElementById(STYLE_ID)) return;
         const style = doc.createElement('style');
         style.id = STYLE_ID;
         style.textContent = [
-            '.vcp-att-edit-overlay{position:fixed;inset:0;z-index:10060;display:flex;align-items:center;justify-content:center;padding:20px;background:var(--dsw-alias-bg-mask-1,rgba(0,0,0,0.48));backdrop-filter:blur(4px);}',
-            '.vcp-att-edit-dialog{width:min(580px,96vw);max-height:84vh;display:flex;flex-direction:column;border-radius:18px;background:var(--dsw-alias-bg-layer-2,var(--secondary-bg,#1e1f26));color:var(--dsw-alias-label-primary,var(--primary-text,#f2f3f5));border:1px solid var(--border-color,rgba(255,255,255,0.12));box-shadow:0 18px 48px rgba(0,0,0,0.42);overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}',
-            '.vcp-att-edit-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 22px 12px;border-bottom:1px solid var(--border-color,rgba(255,255,255,0.08));}',
-            '.vcp-att-edit-title-wrap{display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;}',
-            '.vcp-att-edit-title{margin:0;font-size:16px;font-weight:600;line-height:1.4;}',
-            '.vcp-att-edit-badge{font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:999px;background:rgba(92,225,230,0.14);color:#67e8f9;border:1px solid rgba(92,225,230,0.34);white-space:nowrap;}',
-            '.vcp-att-edit-close{width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary,var(--secondary-text,#9ca3af));cursor:pointer;font-size:18px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex:none;}',
-            '.vcp-att-edit-close:hover{background:rgba(128,128,128,0.16);}',
-            '.vcp-att-edit-body{padding:14px 22px 12px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;}',
-            '.vcp-att-edit-desc{margin:0;font-size:13px;line-height:1.62;color:var(--dsw-alias-label-secondary,var(--secondary-text,#b5bac1));}',
             '.vcp-att-edit-path{font-family:Consolas,"JetBrains Mono",monospace;font-size:11.8px;padding:7px 10px;border-radius:9px;background:var(--panel-bg,rgba(128,128,128,0.08));border:1px solid var(--border-color,rgba(128,128,128,0.18));word-break:break-all;line-height:1.45;}',
             '.vcp-att-edit-notice{padding:8px 12px;border-radius:10px;font-size:12.4px;line-height:1.55;background:rgba(255,159,67,0.12);border:1px solid rgba(255,159,67,0.36);color:#ffd29d;}',
             '.vcp-att-edit-details{border-radius:10px;border:1px solid var(--border-color,rgba(128,128,128,0.2));background:var(--panel-bg,rgba(128,128,128,0.06));padding:7px 11px;font-size:12.2px;}',
@@ -41,18 +45,9 @@
             '.vcp-att-edit-ref-list{list-style:none;margin:8px 0 2px;padding:0;display:flex;flex-direction:column;gap:4px;max-height:150px;overflow-y:auto;}',
             '.vcp-att-edit-ref-item{display:flex;align-items:center;gap:6px;font-size:11.8px;color:var(--dsw-alias-label-secondary,var(--secondary-text,#b5bac1));}',
             '.vcp-att-edit-ref-current{font-size:10.5px;font-weight:600;padding:0 5px;border-radius:4px;background:rgba(255,159,67,0.18);color:#ffb366;}',
-            '.vcp-att-edit-options{display:flex;flex-direction:column;gap:8px;}',
-            '.vcp-att-edit-choice{text-align:left;width:100%;display:flex;align-items:flex-start;gap:11px;padding:11px 14px;border-radius:12px;border:1px solid var(--border-color,rgba(128,128,128,0.24));background:var(--panel-bg,rgba(128,128,128,0.06));color:inherit;cursor:pointer;transition:border-color 0.16s ease,background-color 0.16s ease,transform 0.12s ease;}',
-            '.vcp-att-edit-choice:hover:not(:disabled){border-color:rgba(255,159,67,0.62);background:rgba(255,159,67,0.1);transform:translateY(-1px);}',
-            '.vcp-att-edit-choice.is-primary{border-color:rgba(255,159,67,0.46);background:rgba(255,159,67,0.08);}',
-            '.vcp-att-edit-choice:disabled{opacity:0.48;cursor:not-allowed;}',
-            '.vcp-att-edit-choice-icon{font-size:16px;line-height:1.3;flex:none;}',
-            '.vcp-att-edit-choice-body{display:flex;flex-direction:column;gap:2px;min-width:0;}',
-            '.vcp-att-edit-choice-title{font-size:13.4px;font-weight:600;}',
-            '.vcp-att-edit-choice-desc{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,var(--secondary-text,#9ca3af));}',
-            '.vcp-att-edit-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:11px 22px 16px;border-top:1px solid var(--border-color,rgba(255,255,255,0.08));}',
-            '.vcp-att-edit-cancel{border-radius:9px;padding:7px 16px;font-size:13px;font-weight:600;cursor:pointer;border:1px solid var(--border-color,rgba(128,128,128,0.3));background:transparent;color:inherit;}',
-            '.vcp-att-edit-cancel:hover{background:rgba(128,128,128,0.14);}',
+            ':is(body.light-theme,html.light-theme,[data-vcp-theme="light"]) .vcp-att-edit-notice{background:rgba(245,158,11,0.12);border-color:rgba(217,119,6,0.38);color:#9a3412;}',
+            ':is(body.light-theme,html.light-theme,[data-vcp-theme="light"]) .vcp-att-edit-details summary{color:var(--highlight-text,#b45309);}',
+            ':is(body.light-theme,html.light-theme,[data-vcp-theme="light"]) .vcp-att-edit-ref-current{background:rgba(245,158,11,0.18);color:#b45309;}',
         ].join('\n');
         (doc.head || doc.documentElement).appendChild(style);
     }
@@ -88,6 +83,10 @@
         if (!doc || !doc.body) {
             return Promise.resolve(kind === 'live' ? (exists ? 'live-direct' : 'cow-single') : 'cow-single');
         }
+        const shell = resolveModalShell();
+        if (!shell) {
+            return Promise.resolve(kind === 'live' ? (exists ? 'live-direct' : 'cow-single') : 'cow-single');
+        }
         ensureStyles(doc);
 
         const persistedRefs = Array.isArray(references?.references) ? references.references : [];
@@ -95,229 +94,138 @@
         const totalTopics = Number(references?.totalTopics) || 0;
         const totalCount = Math.max(1, totalPersisted + (Number(pendingExtraCount) || 0));
 
-        return new Promise((resolve) => {
-            const previousFocus = doc.activeElement;
-            const overlay = doc.createElement('div');
-            overlay.className = 'vcp-att-edit-overlay';
+        const bodyNodes = [];
+        if (resolvedPath && kind === 'live') {
+            const pathBox = doc.createElement('div');
+            pathBox.className = 'vcp-att-edit-path';
+            pathBox.textContent = resolvedPath;
+            bodyNodes.push(pathBox);
+        }
 
-            const dialog = doc.createElement('div');
-            dialog.className = 'vcp-att-edit-dialog';
-            dialog.setAttribute('role', 'dialog');
-            dialog.setAttribute('aria-modal', 'true');
-            const titleId = `vcp-att-edit-title-${Date.now()}`;
-            dialog.setAttribute('aria-labelledby', titleId);
+        if (kind === 'live' && !exists) {
+            const missingNote = doc.createElement('div');
+            missingNote.className = 'vcp-att-edit-notice';
+            missingNote.textContent = '原磁盘路径当前未找到该文件。你可以选择下方「另存为独立快照副本」基于历史快照继续编辑。';
+            bodyNodes.push(missingNote);
+        }
 
-            const head = doc.createElement('div');
-            head.className = 'vcp-att-edit-head';
-            const titleWrap = doc.createElement('div');
-            titleWrap.className = 'vcp-att-edit-title-wrap';
-            const title = doc.createElement('h3');
-            title.id = titleId;
-            title.className = 'vcp-att-edit-title';
-            title.textContent = kind === 'live'
-                ? `${actionVerb}实时引用源文件`
-                : `${actionVerb}共享快照附件 · 选择作用范围`;
-            titleWrap.appendChild(title);
+        if (kind === 'hash' && driftedFromHash) {
+            const driftNote = doc.createElement('div');
+            driftNote.className = 'vcp-att-edit-notice';
+            driftNote.textContent = '检测到磁盘快照文件曾被直接修改过（内容与旧哈希不一致）。本次保存后将自动归正为新哈希并刷新关联提取文本缓存，不会删除旧文件。';
+            bodyNodes.push(driftNote);
+        }
 
-            if (totalTopics > 0 || totalCount > 1) {
-                const badge = doc.createElement('span');
-                badge.className = 'vcp-att-edit-badge';
-                badge.textContent = totalTopics > 0
-                    ? `共 ${totalTopics} 个话题 · ${totalCount} 处引用`
-                    : `共 ${totalCount} 处引用`;
-                titleWrap.appendChild(badge);
+        if (persistedRefs.length > 0) {
+            const details = doc.createElement('details');
+            details.className = 'vcp-att-edit-details';
+            const summary = doc.createElement('summary');
+            summary.textContent = references?.truncated
+                ? `查看引用位置明细（共 ${totalPersisted} 处，展示前 ${persistedRefs.length} 条）`
+                : `查看全部 ${persistedRefs.length} 处对话引用明细`;
+            details.appendChild(summary);
+
+            const msgRefCounts = new Map();
+            for (const ref of persistedRefs) {
+                const k = `${ref.ownerId}::${ref.topicId}::${ref.messageId || ref.floorOrdinal || ''}`;
+                msgRefCounts.set(k, (msgRefCounts.get(k) || 0) + 1);
             }
-
-            const closeBtn = doc.createElement('button');
-            closeBtn.type = 'button';
-            closeBtn.className = 'vcp-att-edit-close';
-            closeBtn.setAttribute('aria-label', '取消');
-            closeBtn.textContent = '×';
-            head.append(titleWrap, closeBtn);
-
-            const body = doc.createElement('div');
-            body.className = 'vcp-att-edit-body';
-
-            const desc = doc.createElement('p');
-            desc.className = 'vcp-att-edit-desc';
-            desc.textContent = kind === 'live'
-                ? `附件「${fileName}」为磁盘源文件实时引用。请在打开外部程序前选择本次${actionVerb}的影响范围：`
-                : `附件「${fileName}」${declaredHash ? ` (SHA-256: ${shortHash(declaredHash)})` : ''} 为内容寻址快照。保存后将自动重算新哈希并刷新 AI 提取文本缓存：`;
-            body.appendChild(desc);
-
-            if (resolvedPath && kind === 'live') {
-                const pathBox = doc.createElement('div');
-                pathBox.className = 'vcp-att-edit-path';
-                pathBox.textContent = resolvedPath;
-                body.appendChild(pathBox);
-            }
-
-            if (kind === 'live' && !exists) {
-                const missingNote = doc.createElement('div');
-                missingNote.className = 'vcp-att-edit-notice';
-                missingNote.textContent = '原磁盘路径当前未找到该文件。你可以选择下方「另存为独立快照副本」基于历史快照继续编辑。';
-                body.appendChild(missingNote);
-            }
-
-            if (kind === 'hash' && driftedFromHash) {
-                const driftNote = doc.createElement('div');
-                driftNote.className = 'vcp-att-edit-notice';
-                driftNote.textContent = '检测到磁盘快照文件曾被直接修改过（内容与旧哈希不一致）。本次保存后将自动归正为新哈希并刷新关联提取文本缓存，不会删除旧文件。';
-                body.appendChild(driftNote);
-            }
-
-            if (persistedRefs.length > 0) {
-                const details = doc.createElement('details');
-                details.className = 'vcp-att-edit-details';
-                const summary = doc.createElement('summary');
-                summary.textContent = references?.truncated
-                    ? `查看引用位置明细（共 ${totalPersisted} 处，展示前 ${persistedRefs.length} 条）`
-                    : `查看全部 ${persistedRefs.length} 处对话引用明细`;
-                details.appendChild(summary);
-
-                const msgRefCounts = new Map();
-                for (const ref of persistedRefs) {
-                    const k = `${ref.ownerId}::${ref.topicId}::${ref.messageId || ref.floorOrdinal || ''}`;
-                    msgRefCounts.set(k, (msgRefCounts.get(k) || 0) + 1);
+            const ul = doc.createElement('ul');
+            ul.className = 'vcp-att-edit-ref-list';
+            for (const ref of persistedRefs) {
+                const li = doc.createElement('li');
+                li.className = 'vcp-att-edit-ref-item';
+                const isCurrent = Boolean(
+                    currentTargetKind === 'message'
+                    && currentScope
+                    && currentMessageId
+                    && ref.ownerId === currentScope.itemId
+                    && ref.topicId === currentScope.topicId
+                    && ref.messageId === currentMessageId
+                    && (!Number.isInteger(currentAttachmentIndex) || ref.attachmentIndex === currentAttachmentIndex)
+                );
+                if (isCurrent) {
+                    const cur = doc.createElement('span');
+                    cur.className = 'vcp-att-edit-ref-current';
+                    cur.textContent = '当前';
+                    li.appendChild(cur);
                 }
-                const ul = doc.createElement('ul');
-                ul.className = 'vcp-att-edit-ref-list';
-                for (const ref of persistedRefs) {
-                    const li = doc.createElement('li');
-                    li.className = 'vcp-att-edit-ref-item';
-                    const isCurrent = Boolean(
-                        currentTargetKind === 'message'
-                        && currentScope
-                        && currentMessageId
-                        && ref.ownerId === currentScope.itemId
-                        && ref.topicId === currentScope.topicId
-                        && ref.messageId === currentMessageId
-                        && (!Number.isInteger(currentAttachmentIndex) || ref.attachmentIndex === currentAttachmentIndex)
-                    );
-                    if (isCurrent) {
-                        const cur = doc.createElement('span');
-                        cur.className = 'vcp-att-edit-ref-current';
-                        cur.textContent = '当前';
-                        li.appendChild(cur);
-                    }
-                    const prefix = ref.ownerType === 'group' ? '群聊' : '助手';
-                    const floorText = ref.floorOrdinal
-                        ? ` · 第 #${ref.floorOrdinal} 楼`
-                        : (ref.fromAdmissionQueue ? ' · 发送排队中' : '');
-                    const countKey = `${ref.ownerId}::${ref.topicId}::${ref.messageId || ref.floorOrdinal || ''}`;
-                    const slotText = (msgRefCounts.get(countKey) || 0) > 1 && Number.isInteger(ref.attachmentIndex)
-                        ? ` · 附件 #${ref.attachmentIndex + 1}`
-                        : '';
-                    const textNode = doc.createTextNode(`${prefix} ${ref.ownerName} / 「${ref.topicTitle}」${floorText}${slotText}`);
-                    li.appendChild(textNode);
-                    ul.appendChild(li);
-                }
-                details.appendChild(ul);
-                body.appendChild(details);
+                const prefix = ref.ownerType === 'group' ? '群聊' : '助手';
+                const floorText = ref.floorOrdinal
+                    ? ` · 第 #${ref.floorOrdinal} 楼`
+                    : (ref.fromAdmissionQueue ? ' · 发送排队中' : '');
+                const countKey = `${ref.ownerId}::${ref.topicId}::${ref.messageId || ref.floorOrdinal || ''}`;
+                const slotText = (msgRefCounts.get(countKey) || 0) > 1 && Number.isInteger(ref.attachmentIndex)
+                    ? ` · 附件 #${ref.attachmentIndex + 1}`
+                    : '';
+                const textNode = doc.createTextNode(`${prefix} ${ref.ownerName} / 「${ref.topicTitle}」${floorText}${slotText}`);
+                li.appendChild(textNode);
+                ul.appendChild(li);
             }
+            details.appendChild(ul);
+            bodyNodes.push(details);
+        }
 
-            const optionsBox = doc.createElement('div');
-            optionsBox.className = 'vcp-att-edit-options';
-
-            const makeChoice = ({ value, icon, titleText, descText, primary = false, disabled = false }) => {
-                const btn = doc.createElement('button');
-                btn.type = 'button';
-                btn.className = `vcp-att-edit-choice${primary ? ' is-primary' : ''}`;
-                btn.dataset.editChoice = value;
-                btn.disabled = disabled;
-
-                const ic = doc.createElement('span');
-                ic.className = 'vcp-att-edit-choice-icon';
-                ic.textContent = icon;
-                const b = doc.createElement('span');
-                b.className = 'vcp-att-edit-choice-body';
-                const t = doc.createElement('span');
-                t.className = 'vcp-att-edit-choice-title';
-                t.textContent = titleText;
-                const d = doc.createElement('span');
-                d.className = 'vcp-att-edit-choice-desc';
-                d.textContent = descText;
-                b.append(t, d);
-                btn.append(ic, b);
-                btn.addEventListener('click', () => finish(value));
-                return btn;
-            };
-
-            if (kind === 'live') {
-                optionsBox.appendChild(makeChoice({
+        const choices = kind === 'live'
+            ? [
+                {
                     value: 'live-direct',
                     icon: '⚡',
-                    titleText: '直接编辑原磁盘文件（实时同步）',
-                    descText: exists
+                    title: '直接编辑原磁盘文件（实时同步）',
+                    description: exists
                         ? '保存变动将直接写入原磁盘文件；所有实时引用该文件的历史与后续对话都会实时读到最新内容。'
                         : '原磁盘文件当前不存在，无法直接编辑原盘。',
                     primary: exists,
                     disabled: !exists,
-                }));
-                optionsBox.appendChild(makeChoice({
+                    dataset: { editChoice: 'live-direct' },
+                },
+                {
                     value: 'cow-single',
                     icon: '🗂️',
-                    titleText: '另存为 VChat 独立快照副本后编辑（不影响原盘）',
-                    descText: '仅将当前这一处附件脱离原盘转为独立内容寻址快照；原磁盘文件与其他引用它的对话保持不变。',
+                    title: '另存为 VChat 独立快照副本后编辑（不影响原盘）',
+                    description: '仅将当前这一处附件脱离原盘转为独立内容寻址快照；原磁盘文件与其他引用它的对话保持不变。',
                     primary: !exists,
-                }));
-            } else {
-                optionsBox.appendChild(makeChoice({
+                    dataset: { editChoice: 'cow-single' },
+                },
+            ]
+            : [
+                {
                     value: 'cow-single',
                     icon: '🔒',
-                    titleText: '仅更新当前这一处附件（独立写时复制）',
-                    descText: '保存后仅为当前附件生成独立的新哈希快照与最新提取文本；其他历史引用保持原样互不干扰。',
+                    title: '仅更新当前这一处附件（独立写时复制）',
+                    description: '保存后仅为当前附件生成独立的新哈希快照与最新提取文本；其他历史引用保持原样互不干扰。',
                     primary: true,
-                }));
-                optionsBox.appendChild(makeChoice({
+                    dataset: { editChoice: 'cow-single' },
+                },
+                {
                     value: 'cow-cascade',
                     icon: '🔄',
-                    titleText: `全局联动更新全部 ${totalCount} 处同源快照（跨话题热同步）`,
-                    descText: '保存后将所有引用此快照的对话楼层统一重绑至新哈希，并同步刷新它们的 AI 提取文本与预览图（已打开话题实时热生效）。',
-                }));
-            }
-            body.appendChild(optionsBox);
+                    title: `全局联动更新全部 ${totalCount} 处同源快照（跨话题热同步）`,
+                    description: '保存后将所有引用此快照的对话楼层统一重绑至新哈希，并同步刷新它们的 AI 提取文本与预览图（已打开话题实时热生效）。',
+                    dataset: { editChoice: 'cow-cascade' },
+                },
+            ];
 
-            const foot = doc.createElement('div');
-            foot.className = 'vcp-att-edit-foot';
-            const cancelBtn = doc.createElement('button');
-            cancelBtn.type = 'button';
-            cancelBtn.className = 'vcp-att-edit-cancel';
-            cancelBtn.textContent = '取消';
-            foot.appendChild(cancelBtn);
-
-            dialog.append(head, body, foot);
-            overlay.appendChild(dialog);
-
-            let settled = false;
-            const onKeyDown = (event) => {
-                if (event.key === 'Escape') {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    finish(null);
-                }
-            };
-
-            function finish(choice) {
-                if (settled) return;
-                settled = true;
-                doc.removeEventListener('keydown', onKeyDown, true);
-                overlay.remove();
-                try {
-                    previousFocus?.focus?.();
-                } catch {
-                    // ignore
-                }
-                resolve(choice);
-            }
-
-            closeBtn.addEventListener('click', () => finish(null));
-            cancelBtn.addEventListener('click', () => finish(null));
-            overlay.addEventListener('click', (event) => {
-                if (event.target === overlay) finish(null);
-            });
-            doc.addEventListener('keydown', onKeyDown, true);
-            doc.body.appendChild(overlay);
+        return shell.openActionDialog({
+            title: kind === 'live'
+                ? `${actionVerb}实时引用源文件`
+                : `${actionVerb}共享快照附件 · 选择作用范围`,
+            badgeText: (totalTopics > 0 || totalCount > 1)
+                ? (totalTopics > 0 ? `共 ${totalTopics} 个话题 · ${totalCount} 处引用` : `共 ${totalCount} 处引用`)
+                : '',
+            description: kind === 'live'
+                ? `附件「${fileName}」为磁盘源文件实时引用。请在打开外部程序前选择本次${actionVerb}的影响范围：`
+                : `附件「${fileName}」${declaredHash ? ` (SHA-256: ${shortHash(declaredHash)})` : ''} 为内容寻址快照。保存后将自动重算新哈希并刷新 AI 提取文本缓存：`,
+            bodyNodes,
+            choices,
+            cancelText: '取消',
+            cancelValue: null,
+            overlayClass: 'vcp-att-edit-overlay',
+            dialogClass: 'vcp-att-edit-dialog',
+            cancelClass: 'vcp-att-edit-cancel',
+            choiceClass: 'vcp-att-edit-choice',
+            maxWidth: 580,
+            document: doc,
         });
     }
 

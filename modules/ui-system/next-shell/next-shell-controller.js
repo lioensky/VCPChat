@@ -780,7 +780,7 @@
             isActive: () => {
                 const modal = document.getElementById('globalSettingsModal');
                 if (modal?.classList.contains('active') !== true) return false;
-                return !document.querySelector('.vcp-ui-modal-overlay, wa-dialog[open], .confirm-dialog-overlay.visible');
+                return !document.querySelector('.vcp-ui-modal-overlay, wa-dialog[open], .confirm-dialog-overlay.visible, [data-vcp-modal-shell="true"]');
             },
             close: () => {
                 if (typeof window.uiHelperFunctions?.closeModal !== 'function') return false;
