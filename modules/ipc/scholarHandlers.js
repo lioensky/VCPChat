@@ -53,7 +53,7 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
         if (window && !window.isDestroyed()) { window.show(); window.focus(); return; }
         const overlay = () => ({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#eeeeee' : '#343941', height: 44 });
         const hasOverlay = process.platform !== 'darwin';
-        const win = new BrowserWindow({ title: '学术', width: 1220, height: 820, minWidth: 690, minHeight: 460, show: false,
+        const win = new BrowserWindow({ title: '学术', width: 1440, height: 800, minWidth: 690, minHeight: 460, show: false,
             titleBarStyle: 'hidden', ...(hasOverlay ? { titleBarOverlay: overlay() } : {}),
             webPreferences: { preload: path.join(__dirname, '../../preloads/scholar.js'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
         const updateOverlay = () => { if (!win.isDestroyed()) win.setTitleBarOverlay(overlay()); };
