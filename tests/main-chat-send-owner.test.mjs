@@ -408,3 +408,126 @@ test('focus-following switches between queue-send and interrupt while keeping dr
         dom.window.close();
     }
 });
+
+test('Stop enters stopping-mode immediately, deduplicates in-flight clicks, and clears when reply ends or fails', async () => {
+    const calls = [];
+    let resolveInterrupt1;
+    let resolveInterrupt2;
+    let currentMsg = { id: 'msg-a', role: 'assistant', isThinking: true };
+    let callCount = 0;
+    const sendButton = button();
+    const owner = createMainChatSendOwner({
+        button: sendButton,
+        messagesRoot: { querySelector: () => (currentMsg ? { isConnected: true, classList: { contains: () => true } } : null) },
+        historyRef: { get: () => (currentMsg ? [currentMsg] : []), set: () => {} },
+        selectedItemRef: ref({ id: 'agent-a', type: 'agent' }),
+        topicIdRef: ref('topic-a'),
+        streamProjection: {
+            getActiveStreamingMessageId: () => currentMsg?.id || null,
+            getActiveStreamingContext: () => (currentMsg ? { agentId: 'agent-a', topicId: 'topic-a' } : null),
+            isMessageActive: id => currentMsg?.id === id,
+            discardStreamingMessage: id => calls.push(['discard', id]),
+        },
+        chatAPI: {},
+        interruptHandler: {
+            interrupt: id => {
+                calls.push(['interrupt', id]);
+                callCount += 1;
+                return new Promise(resolve => {
+                    if (callCount === 1) resolveInterrupt1 = resolve;
+                    else resolveInterrupt2 = resolve;
+                });
+            },
+        },
+        getAdapter: () => ({ cancelStream: async (id, reason) => (calls.push(['cancel', id, reason]), { kind: 'cancelled' }) }),
+        getChatManager: () => null,
+        messageRenderer: { removeMessageById: (id, p) => calls.push(['remove', id, p]) },
+        notify: (msg, type) => calls.push(['notify', msg, type]),
+    });
+
+    owner.update();
+    assert.equal(sendButton.dataset.stopping, 'false');
+    assert.equal(sendButton.classList.contains('stopping-mode'), false);
+
+    // First Stop click lights up stopping-mode immediately; duplicate click while in-flight is deduplicated.
+    const first = owner.interrupt();
+    assert.equal(sendButton.dataset.stopping, 'true');
+    assert.equal(sendButton.classList.contains('stopping-mode'), true);
+    assert.equal(sendButton.title, '正在中止回复…');
+    assert.equal(sendButton.attributes['aria-label'], '正在中止回复');
+
+    await owner.interrupt();
+    assert.equal(calls.filter(c => c[0] === 'interrupt').length, 1);
+
+    // After server ACK, stays lit until stream finishes.
+    resolveInterrupt1({ success: true });
+    await first;
+    assert.equal(sendButton.dataset.stopping, 'true');
+    currentMsg = null;
+    owner.update();
+    assert.equal(sendButton.dataset.stopping, 'false');
+    assert.equal(sendButton.classList.contains('stopping-mode'), false);
+
+    // On failed interrupt, local fallback runs and clears stopping-mode immediately.
+    calls.length = 0;
+    currentMsg = { id: 'msg-b', role: 'assistant', isThinking: true };
+    owner.update();
+    const second = owner.interrupt();
+    assert.equal(sendButton.dataset.stopping, 'true');
+    resolveInterrupt2({ success: false, error: 'timeout' });
+    await second;
+    assert.equal(sendButton.dataset.stopping, 'false');
+    assert.equal(sendButton.classList.contains('stopping-mode'), false);
+    assert.equal(calls.some(c => c[0] === 'cancel' && c[1] === 'msg-b' && c[2] === 'timeout'), true);
+
+    // Dispose clears any active stopping state cleanly.
+    currentMsg = { id: 'msg-c', role: 'assistant', isThinking: true };
+    owner.update();
+    const third = owner.interrupt();
+    assert.equal(sendButton.dataset.stopping, 'true');
+    owner.dispose();
+    assert.equal(sendButton.dataset.stopping, 'false');
+    assert.equal(sendButton.classList.contains('stopping-mode'), false);
+    resolveInterrupt2?.({ success: true });
+    await third;
+});
+
+test('DOM-fallback thinking message keeps stopping-mode lit even if streamProjection.isMessageActive returns false', async () => {
+    let resolveInterrupt;
+    const domMsg = { id: 'msg-dom-only', role: 'assistant', isThinking: true };
+    const history = ref([domMsg]);
+    const sendButton = button();
+    const domItem = { isConnected: true, classList: { contains: () => false }, dataset: { messageId: 'msg-dom-only' } };
+    const owner = createMainChatSendOwner({
+        button: sendButton,
+        messagesRoot: { querySelector: () => (history.get().length ? domItem : null) },
+        historyRef: history,
+        selectedItemRef: ref({ id: 'agent-a', type: 'agent' }),
+        topicIdRef: ref('topic-a'),
+        streamProjection: {
+            getActiveStreamingMessageId: () => null,
+            getActiveStreamingContext: () => null,
+            isMessageActive: () => false,
+        },
+        chatAPI: {},
+        interruptHandler: {
+            interrupt: () => new Promise(resolve => { resolveInterrupt = resolve; }),
+        },
+        getAdapter: () => null,
+        getChatManager: () => null,
+        messageRenderer: {},
+        notify: () => {},
+    });
+
+    owner.update();
+    const pending = owner.interrupt();
+    assert.equal(sendButton.dataset.stopping, 'true');
+    resolveInterrupt({ success: true });
+    await pending;
+    assert.equal(sendButton.dataset.stopping, 'true', 'stays lit while DOM fallback message is still active');
+
+    history.set([]);
+    owner.update();
+    assert.equal(sendButton.dataset.stopping, 'false');
+    owner.dispose();
+});
