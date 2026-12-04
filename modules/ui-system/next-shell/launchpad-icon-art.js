@@ -174,6 +174,33 @@ box(c,60,80,32,6,3,'#eaa57c');box(c,68,86,16,5,1,'#b86b53');box(c,63,91,26,4,2,'
 c.globalAlpha=1;
 for(let i=0;i<4;i++){const p=(t*.8+i*.25)%1;c.globalAlpha=e*(1-p);circle(c,82+Math.sin(i*2.3+t*2)*6,43-p*22,1.7,'#ffe6a8')}
 c.globalAlpha=1;
+}else if(type==='scholar'){
+// An enamel-bound journal with an amber loupe inspecting the chart.
+c.save();c.translate(58,62);c.rotate(-.13);
+box(c,-39,-37,76,83,11,gradient(c,-39,-37,37,46,['#8ed6df','#397991','#24526d']));
+c.shadowBlur=0;
+box(c,-31,-31,63,71,8,gradient(c,-31,-31,32,40,['#fff8df','#e4ecdb','#a9c5c2']));
+box(c,-31,-35,63,70,8,gradient(c,-31,-35,32,35,['#fffbe9','#f3efdc']));
+line(c,[[-27,-32],[-27,31]],'#9bc2c3',2);
+box(c,-18,-23,37,5,2.5,'#427b89');
+box(c,-18,-13,27,3,1.5,'#91a8a1');
+box(c,-18,-6,36,3,1.5,'#a9bbb0');
+line(c,[[-17,5],[-17,24],[18,24]],'#94b2ac',1.8);
+line(c,[[-13,20],[-5,14],[3,17],[14,7]],'#42968e',2.5);
+circle(c,14,7,2.1,'#42968e');
+c.restore();
+const lx=82+Math.sin(t*2.4)*e*5+s.x*e*2,ly=76+b*3;
+c.save();c.translate(lx,ly);c.rotate(-b*.09);
+line(c,[[12,13],[25,27]],'#995a40',12);
+line(c,[[12,12],[25,25]],'#e1a56a',8);
+line(c,[[15,14],[24,23]],'#ffe0ac',2);
+circle(c,0,1,20,'#a1674c');
+circle(c,0,0,20,gradient(c,-15,-17,18,17,['#fff3bf','#f1bd75','#b16e4a']));
+circle(c,0,0,14.8,gradient(c,-10,-13,13,12,['#edfff7','#abd9cf','#6eaab6']));
+line(c,[[-10,5],[-4,0],[2,2],[8,-6]],'#397d81',2.4);
+circle(c,8,-6,1.8,'#f7fff0');
+c.beginPath();c.arc(0,0,11,-2.86,-1.58);c.strokeStyle='#ffffffa8';c.lineWidth=2;c.stroke();
+c.restore();
 }else if(type==='topic-library'){
 // Two enamel conversation cards with colored category tabs.
 c.save();c.translate(59,58);c.rotate(-.14-b*.025);

@@ -1900,6 +1900,9 @@ if (!gotTheLock) {
             historyMutationQueue,
             topicAdmission: topicAdmissionHost.service
         });
+        require('./modules/ipc/scholarHandlers').initializeScholar({
+            appDataRoot: APP_DATA_ROOT_IN_PROJECT, getMainWindow: () => mainWindow, openChildWindows
+        });
         require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
             getMainWindow: () => mainWindow, agentDir: AGENT_DIR, groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
             userAvatarFile: USER_AVATAR_FILE, openChildWindows,

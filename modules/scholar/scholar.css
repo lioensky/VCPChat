@@ -1,0 +1,213 @@
+:root {
+    color-scheme: light dark;
+    --surface: light-dark(#f6f7fa, #171a20);
+    --paper: light-dark(#fff, #222630);
+    --ink: light-dark(#202537, #e6ebf7);
+    --muted: light-dark(#535e74, #adb8cf);
+    --line: light-dark(#d8ddea, #3b4356);
+    --accent: light-dark(#204b9e, #a7c4ff);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+    margin: 0;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    color: var(--ink);
+    font: 14px/1.5 system-ui, sans-serif;
+}
+header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--line);
+}
+header strong { font-size: 20px; }
+header span {
+    color: var(--muted);
+    letter-spacing: .18em;
+    font-size: 11px;
+}
+#catalog-toggle { margin-left: auto; }
+main {
+    display: grid;
+    grid-template-columns: clamp(190px, 27vw, 288px) minmax(0, 1fr);
+    flex: 1;
+    min-height: 0;
+}
+.catalog, .reading {
+    min-height: 0;
+    overflow: auto;
+    padding: 18px;
+}
+.catalog { border-right: 1px solid var(--line); }
+.reading {
+    background: var(--paper);
+    padding: clamp(22px, 4vw, 52px) clamp(18px, 4vw, 60px);
+}
+button, input, select {
+    font: inherit;
+    color: inherit;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 6px 10px;
+    background: var(--paper);
+}
+button { cursor: pointer; }
+button:disabled {
+    opacity: .53;
+    cursor: default;
+}
+button[aria-pressed="true"] {
+    color: var(--accent);
+    border-color: currentcolor;
+}
+:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+nav, form, #local, .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+#query {
+    flex: 1;
+    min-width: 110px;
+}
+#notice, .muted, .empty, figcaption { color: var(--muted); }
+#results {
+    padding: 0;
+    list-style: none;
+}
+#results button {
+    width: 100%;
+    text-align: left;
+    margin-bottom: 7px;
+    overflow-wrap: anywhere;
+    padding: 9px 10px;
+    background: transparent;
+    line-height: 1.4;
+}
+#results small {
+    display: block;
+    color: var(--muted);
+    margin-top: 4px;
+}
+h1, h2, h3 { line-height: 1.3; }
+h1 {
+    margin-top: 0;
+    font-size: clamp(22px, 3vw, 36px);
+    overflow-wrap: anywhere;
+}
+h2 { margin-top: 28px; }
+p { overflow-wrap: anywhere; }
+.prose {
+    margin: 26px 0 0;
+    line-height: 1.75;
+}
+.pdf-text { margin: .15rem 0; }
+canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: auto;
+}
+figure { margin: 18px 0; }
+figcaption {
+    text-align: center;
+    margin-top: 5px;
+}
+label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+dialog {
+    width: min(430px, 90vw);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--paper);
+    padding: 20px;
+}
+dialog::backdrop { background: #151c2a80; }
+dialog h2 { margin: 0 0 14px; }
+dialog fieldset {
+    margin-bottom: 16px;
+    border: 1px solid var(--line);
+}
+dialog fieldset label { display: flex; }
+dialog form p, #key, #folder-name {
+    width: 100%;
+    margin: 3px 0;
+}
+
+main.reading-only { grid-template-columns: minmax(0, 1fr); }
+
+#detail {
+    max-width: 760px;
+    margin-inline: auto;
+}
+
+#detail > .actions {
+    margin-block: 14px;
+}
+
+
+
+#results button:hover { background: var(--paper); }
+
+.paper-body {
+    font: 16px/1.75 Georgia, 'Noto Serif CJK SC', serif;
+    overflow-wrap: break-word;
+}
+
+.paper-body p {
+    margin: 0 0 1em;
+    overflow-wrap: break-word;
+}
+
+.paper-body :is(h2, h3, h4, h5) {
+    margin: 1.6em 0 .55em;
+    font-family: system-ui, sans-serif;
+    line-height: 1.35;
+}
+
+.paper-body h2 { font-size: 1.3em; }
+
+.paper-body h3 { font-size: 1.12em; }
+
+.equation {
+    display: flex;
+    align-items: center;
+    padding: .6em .85em;
+    gap: .7em;
+    margin-block: 1.05em;
+    border-inline-start: 2px solid var(--line);
+    background: var(--surface);
+}
+
+.equation-content {
+    flex: 1;
+    min-width: 0;
+    overflow: auto hidden;
+    white-space: pre;
+}
+
+.equation-content .katex-display {
+    display: inline-block;
+    min-width: 100%;
+    margin: 0;
+}
+
+.equation-number {
+    flex: none;
+    color: var(--muted);
+    font: 12px system-ui, sans-serif;
+}

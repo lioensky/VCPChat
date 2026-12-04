@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>学术 · VChat</title>
+<link rel="stylesheet" href="../../vendor/katex.min.css">
+<link rel="stylesheet" href="./scholar.css">
+<script defer src="../../vendor/katex.min.js"></script>
+<script type="module" src="./scholar.mjs"></script>
+</head>
+<body>
+<header><strong>学术</strong><span>V SCHOLAR</span><button id="catalog-toggle" type="button" aria-controls="catalog" aria-expanded="true">隐藏目录</button><button id="settings" type="button">设置</button></header>
+<main>
+<section id="catalog" class="catalog" aria-label="论文检索与馆藏">
+<nav aria-label="浏览模式"><button id="discover" aria-pressed="true">在线检索</button><button id="library" aria-pressed="false">本地馆藏</button></nav>
+<form id="search"><input id="query" type="search" aria-label="论文检索词" placeholder="论文题目、主题或 arXiv ID" maxlength="300"><button>检索</button></form>
+<div id="local" hidden><label>分类 <select id="folders"></select></label><button id="new-folder" type="button">新建文件夹</button></div>
+<div id="notice" role="status" aria-live="polite"></div>
+<ul id="results" aria-label="论文结果"></ul>
+<button id="more" type="button" hidden>下一页</button>
+</section>
+<section class="reading" aria-label="论文阅读" tabindex="0"><div id="detail" class="empty">选择一篇论文以查看书目、下载并阅读原文。</div></section>
+</main>
+<dialog id="preferences">
+<h2>学术设置</h2>
+<form id="credentials">
+<label for="key">OpenAlex API Key</label><input id="key" type="password" autocomplete="off" maxlength="256" placeholder="填写新的密钥">
+<p id="key-status" role="status"></p>
+<button>保存密钥</button><button id="clear-key" type="button">清除</button>
+</form>
+<fieldset disabled><legend>后续支持</legend><label><input type="checkbox" role="switch"> 论文翻译</label><label><input type="checkbox" role="switch"> AI 伴读</label></fieldset>
+<form method="dialog"><button>关闭</button></form>
+</dialog>
+<dialog id="folder-dialog"><h2>新建文件夹</h2><form id="folder-form"><label for="folder-name">名称</label><input id="folder-name" maxlength="80" required><p id="folder-status" role="status"></p><button>创建</button><button id="cancel-folder" type="button">取消</button></form></dialog>
+</body>
+</html>

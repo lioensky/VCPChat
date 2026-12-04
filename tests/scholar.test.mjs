@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createLibrary, groupResults } from '../modules/scholar/library.js';
+import { layoutPdfPage } from '../modules/services/pdfRegionLayout.mjs';
+
+const arxiv = {source:'arxiv',id:'1512.03385',arxiv:'1512.03385v1',doi:'10.48550/arxiv.1512.03385',title:'Residual learning',date:'2015-12-10',authors:['Author'],tags:['cs.CV'],abstract:'Abstract'};
+const oa = {...arxiv,source:'openalex',id:'W2949650786',arxiv:'1512.03385',xml:true,pdf:true};
+const journal = {...oa,id:'W2194775991',arxiv:'',doi:'10.1109/cvpr.2016.90'};
+
+test('strong IDs unify a preprint, not a similar titled journal article', () => {
+    const groups=groupResults([arxiv,journal,oa]);
+    assert.equal(groups.length,2);
+    assert.ok(groups.some(group=>group.length===2 && group.includes(arxiv) && group.includes(oa)));
+});
+
+test('search, late source, files, folder and original revision survive offline reopen',async t=>{
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'vscholar-test-'));
+    let service;
+    t.after(async()=>{service?.close();await fs.rm(root,{recursive:true,force:true});});
+    let current=arxiv, delayed=true;
+    const provider={searchArxiv:async()=>[current],searchOpenAlex:async()=>{if(delayed)throw new Error('offline');return [oa,journal];},
+        download:async(row,kind)=>{if(kind==='pdf')return Buffer.from('%PDF-1.7\n');
+            if(kind==='html') return Buffer.from(`<article><h1>Title</h1><p>${row.arxiv}</p><script>alert(1)</script></article>`);
+            throw new Error('not available');}};
+    service=createLibrary({root,provider});
+    const first=await service.search({query:'Residual'});
+    assert.equal(first.warnings.length,1);
+    const {id}=service.save(first.items[0].token);
+    const {artifact:one}=await service.download({id});
+    delayed=false;
+    current={...current,arxiv:'1512.03385v2'};
+    const later=await service.search({query:'Residual'});
+    assert.equal(later.items.filter(item=>item.saved).length,1);
+    assert.equal(service.save(later.items.find(item=>item.saved).token).id,id);
+    assert.equal(service.list().items.length,1);
+    const [{id:folder}]=service.createFolder('视觉');
+    service.move({id,folder});
+    const {artifact:two}=await service.download({id});
+    assert.notEqual(one.hash,two.hash);
+    assert.throws(()=>service.asset(id,'../outside','pdf'),/无效/);
+    service.close(); service=createLibrary({root,provider:{download:()=>assert.fail('offline must not download')}});
+    assert.equal(service.list({folder}).items[0].artifacts.length,2);
+    assert.deepEqual((await service.read({id,...one})).map(block=>block.text),['Title','1512.03385v1']);
+    assert.equal((await service.download({id})).artifact.hash,two.hash);
+});
+
+test('PDF text uses column order, bitmap stays a region, sparse scan falls back',()=>{
+    const viewport={width:600,height:800,transform:[1,0,0,-1,0,800]};
+    const lines=['This first paragraph is useful','There is a second line of text','And a third line of the column'];
+    const textContent={items:[30,330].flatMap((x,column)=>lines.map((str,i)=>({str:`${column?'R':'L'} ${str}`,transform:[11,0,0,11,x,740-i*18],width:180,height:11})))};
+    const ops={transform:12,paintImageXObject:85};
+    const operatorList={fnArray:[12,85],argsArray:[[200,0,0,180,30,200],[]]};
+    const layout=layoutPdfPage({viewport,operatorList,ops,textContent,pageNumber:2});
+    assert.equal(layout.pageNumber,2);
+    assert.deepEqual(layout.blocks.filter(block=>block.type==='text').map(block=>block.text[0]),['L','L','L','R','R','R']);
+    assert.deepEqual(layout.blocks.find(block=>block.type==='figure').box,[.05,.525,230/600,.75]);
+    const scan=layoutPdfPage({viewport,operatorList,ops,textContent:{items:[]},pageNumber:3});
+    assert.deepEqual(scan.blocks,[{type:'page-image',box:[0,0,1,1]}]);
+});
+
+test('OpenAlex-only result with explicit arXiv identity can fetch versioned HTML',async t=>{
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'vscholar-resolve-'));
+    const provider={searchArxiv:async query=>query===oa.arxiv?[arxiv]:[],searchOpenAlex:async()=>[oa],
+        download:async (row,kind)=>{assert.equal(row.arxiv,'1512.03385v1');assert.equal(kind,'html');return Buffer.from('<article><h1>Title</h1><p>Body</p></article>');}};
+    const service=createLibrary({root,provider});
+    t.after(async()=>{service.close();await fs.rm(root,{recursive:true,force:true});});
+    const search=await service.search({query:'Only mirrored entry'});
+    assert.deepEqual(search.items[0].sources,['openalex']);
+    const {id}=service.save(search.items[0].token);
+    const result=await service.download({id});
+    assert.equal(result.artifact.revision,'arXiv 1512.03385v1');
+    assert.equal(result.item.record.source,'arxiv');
+});
+
+test('rotated cropped viewport maps image coordinates to the same page canvas',()=>{
+    const viewport={width:400,height:600,transform:[0,1,1,0,-20,-10]};
+    const textContent={items:[{str:'This page still has native selectable text.',transform:[10,0,0,10,50,80],width:210,height:10}]};
+    const operatorList={fnArray:[12,85],argsArray:[[90,0,0,100,70,100],[]]};
+    const result=layoutPdfPage({viewport,textContent,operatorList,ops:{transform:12,paintImageXObject:85},pageNumber:1});
+    assert.deepEqual(result.blocks.find(block=>block.type==='figure').box,[.2,.1,.45,.25]);
+});

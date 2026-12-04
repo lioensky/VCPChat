@@ -1,0 +1,181 @@
+const { load } = require('cheerio');
+
+const limit = 80 * 1024 * 1024;
+const normalizeDoi = value => String(value || '').replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '').trim().toLowerCase();
+const arxivPattern = /^(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*\/\d{7})(v[1-9]\d*)?$/i;
+const arxivId = value => { const s = String(value || '').replace(/^https?:\/\/(?:export\.)?arxiv\.org\/(?:abs|pdf)\//i, '').replace(/\.pdf$/i, ''); return arxivPattern.test(s) ? s.toLowerCase() : ''; };
+const baseArxiv = id => id.replace(/v\d+$/, '');
+const openalexId = value => /^W\d+$/.test(String(value)) ? value : '';
+const versionNumber = id => Number(id?.match(/v(\d+)$/)?.[1] || 0);
+const vendor = { arxiv: ['arxiv.org', 'export.arxiv.org'], openalex: ['api.openalex.org', 'content.openalex.org'] };
+
+async function request(fetcher, address, source, maxSize, headers = {}) {
+    const signal = AbortSignal.timeout(25_000);
+    let url = new URL(address);
+    for (let redirects = 0; redirects < 4; redirects++) {
+        if (url.protocol !== 'https:' || url.username || url.password || url.port || !(vendor[source].includes(url.hostname) || (source === 'openalex' && redirects && /^[a-f0-9]+\.r2\.cloudflarestorage\.com$/.test(url.hostname)))) throw new Error('不支持此下载来源');
+        const res = await fetcher(url, { signal, redirect: 'manual', headers });
+        if ([301, 302, 303, 307, 308].includes(res.status)) {
+            const target = res.headers.get('location');
+            await res.body?.cancel();
+            if (!target) throw new Error('空重定向');
+            const next = new URL(target, url);
+            if (next.origin !== url.origin) { headers = {}; next.searchParams.delete('api_key'); }
+            url = next;
+            continue;
+        }
+        if (!res.ok) { await res.body?.cancel(); throw new Error(`HTTP ${res.status}`); }
+        if (Number(res.headers.get('content-length')) > maxSize) { await res.body?.cancel(); throw new Error('文件超过下载上限'); }
+        const buffers = []; let size = 0;
+        for await (const chunk of res.body) {
+            size += chunk.byteLength;
+            if (size > maxSize) throw new Error('文件超过下载上限');
+            buffers.push(Buffer.from(chunk));
+        }
+        return Buffer.concat(buffers, size);
+    }
+    throw new Error('重定向次数超限');
+}
+
+function normalizeOpenAlex(work) {
+    const id = openalexId(String(work.id || '').split('/').pop());
+    if (!id) return null;
+    const doi = normalizeDoi(work.doi);
+    // 只有 arXiv DOI 或直接标识这个预印本的主来源才用于合并，不能把 related location 当同一版本。
+    const preprint = doi.startsWith('10.48550/arxiv.') ? arxivId(doi.slice('10.48550/arxiv.'.length)) : '';
+    const words = [];
+    for (const [word, positions] of Object.entries(work.abstract_inverted_index || {})) {
+        for (const i of positions) if (Number.isInteger(i) && i >= 0 && i < 16000) words[i] = word;
+    }
+    return { source: 'openalex', id, arxiv: preprint, doi, title: work.display_name || work.title || id,
+        date: work.publication_date || '', abstract: words.filter(Boolean).join(' '),
+        authors: (work.authorships || []).map(x => x.author?.display_name).filter(Boolean),
+        tags: [...(work.keywords || []), ...(work.topics || [])].slice(0, 10).map(x => x.display_name).filter(Boolean),
+        pdf: Boolean(work.content_urls?.pdf || work.has_content?.pdf), xml: Boolean(work.content_urls?.grobid_xml || work.has_content?.grobid_xml) };
+}
+
+function parseAtom(xml) {
+    const $ = load(xml, { xmlMode: true });
+    return $('entry').toArray().map(entry => {
+        const node = $(entry);
+        const id = arxivId(node.children('id').text());
+        if (!id) return null;
+        const clean = name => node.children(name).text().replace(/\s+/g, ' ').trim();
+        return { source: 'arxiv', id: baseArxiv(id), arxiv: id, doi: `10.48550/arxiv.${baseArxiv(id)}`,
+            title: clean('title'), date: clean('published').slice(0, 10), abstract: clean('summary'),
+            authors: node.children('author').children('name').toArray().map(a => $(a).text()),
+            tags: node.children('category').toArray().map(a => $(a).attr('term')).filter(Boolean) };
+    }).filter(Boolean);
+}
+
+function structured(buffer, kind) {
+    const xml = kind === 'tei';
+    const $ = load(buffer.toString('utf8'), xml ? { xmlMode: true } : {});
+    const root = xml ? $('TEI > text > body').first() : $('article').first();
+    if (!root.length) throw new Error('未找到结构化正文');
+    const blocks = [];
+    const preserve = new Set(xml ? ['head', 'p', 'formula', 'figDesc', 'caption', 'item', 'row']
+        : ['h1','h2','h3','h4','h5','p','figcaption','caption','li','tr','pre','math','table']);
+    const ignore = new Set(['script','style','template','nav','iframe','object','svg','annotation-xml','noscript','button','img']);
+    const normalize = value => value.replace(/\s+/g, ' ').trim();
+    const mathTex = node => $(node).find('annotation').filter((_, a) => /tex/i.test($(a).attr('encoding') || '')).first().text() || $(node).attr('alttext') || '';
+    function text(node) {
+        if (node.type === 'text') return node.data;
+        if (ignore.has(node.name)) return '';
+        if (node.name === 'math') return mathTex(node) || $(node).text();
+        if (node.name === 'br') return ' ';
+        return (node.children || []).map(text).join(['tr','row'].includes(node.name) ? ' | ' : '');
+    }
+    const display = node => $(node).hasClass('ltx_equation') || $(node).hasClass('ltx_equationgroup') ||
+        (node.name === 'math' && $(node).attr('display') === 'block') || (xml && node.name === 'formula' && node.parent?.name !== 'p');
+    function formula(node) {
+        const math = node.name === 'math' ? [node] : $(node).find('math').toArray();
+        const number = normalize($(node).find('.ltx_tag_equation, .ltx_tag_equationgroup, label').text());
+        if (!math.length) {
+            const label = xml ? normalize($(node).children('label').last().text()) : '';
+            const previous = xml ? $(node).prev() : null;
+            if (xml && normalize(text(node)) === ')' && previous.is('formula') && /\(\s*\d+(?:\.\d+)*$/.test(previous.text().trim()) && blocks.at(-1)?.number) return;
+            const tail = xml && /^\d+(?:\.\d+)*$/.test(label) && $(node).children().last().is('label');
+            const value = normalize(tail ? (node.children || []).filter(child => child.name !== 'label').map(text).join('') : text(node));
+            if (value) blocks.push({ type: 'equation', text: tail ? value.replace(/\(\s*$/, '').trimEnd() : value, ...(tail ? { number: `(${label})` } : {}) });
+            return;
+        }
+        for (const [index, expression] of math.entries()) {
+            const tex = mathTex(expression);
+            blocks.push({ type: 'equation', text: tex || normalize(text(expression)), tex, number: index === math.length - 1 ? number : '' });
+        }
+    }
+    function visit(node) {
+        if (ignore.has(node.name)) return;
+        if (display(node)) { formula(node); return; }
+        if (!preserve.has(node.name) || node.name === 'table') {
+            for (const child of node.children || []) visit(child);
+            return;
+        }
+        const heading = /^h[1-5]$|^head$/.test(node.name);
+        let value = '';
+        const flush = () => {
+            const content = normalize(value);
+            if (content) blocks.push({ type: heading ? 'heading' : 'paragraph', text: content, ...(heading ? { level: Number(node.name[1]) || 2 } : {}) });
+            value = '';
+        };
+        function collect(child) {
+            if (ignore.has(child.name)) return;
+            if (display(child)) { flush(); formula(child); return; }
+            if (child !== node && preserve.has(child.name) && !['math','formula'].includes(child.name)) { flush(); visit(child); return; }
+            if (child.type === 'text' || ['math','br','tr','row'].includes(child.name)) value += text(child);
+            else {
+                if (xml && child.name === 's' && child.prev?.name === 's') value += ' ';
+                for (const nested of child.children || []) collect(nested);
+            }
+        }
+        collect(node);
+        flush();
+    }
+    visit(root[0]);
+    if (blocks.length < 2) throw new Error('结构化正文内容不足');
+    return blocks;
+}
+
+function sources({ fetcher = fetch, key = () => '' } = {}) {
+    let nextArxiv = 0;
+    async function searchArxiv(query, page) {
+        const exact = arxivId(query);
+        if (exact && page > 1) return [];
+        const now = Date.now();
+        const wait = Math.max(0, nextArxiv - now);
+        if (wait > 6500) throw new Error('arXiv 搜索繁忙，请稍后重试');
+        nextArxiv = now + wait + 3100;
+        if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+        const terms = query.replace(/["\\]/g, ' ').trim().split(/\s+/).filter(Boolean).slice(0, 16);
+        if (!exact && !terms.length) return [];
+        const params = new URLSearchParams(exact ? { id_list: exact } : { search_query: terms.map(term => `all:"${term}"`).join(' AND '), start: String((page - 1) * 20), max_results: '20' });
+        const rows = parseAtom((await request(fetcher, `https://export.arxiv.org/api/query?${params}`, 'arxiv', 4 << 20)).toString());
+        if (exact && !rows.length && page === 1) throw new Error('arXiv 未返回该版本');
+        return rows;
+    }
+    async function searchOpenAlex(query, page) {
+        const params = new URLSearchParams({ search: query, 'per-page': '20', page: String(page) });
+        if (key()) params.set('api_key', key());
+        const data = JSON.parse(await request(fetcher, `https://api.openalex.org/works?${params}`, 'openalex', 8 << 20));
+        if (!Array.isArray(data.results)) throw new Error('OpenAlex 响应格式错误');
+        return data.results.map(normalizeOpenAlex).filter(Boolean);
+    }
+    async function download(record, kind) {
+        if (kind === 'tex' && !versionNumber(record.arxiv)) throw new Error('没有明确的 arXiv 源码版本');
+        if (record.source === 'arxiv' && versionNumber(record.arxiv)) {
+            const route = { html: 'html', pdf: 'pdf', tex: 'src' }[kind];
+            if (!route || !arxivId(record.arxiv)) throw new Error('不支持的 arXiv 制品');
+            return request(fetcher, `https://arxiv.org/${route}/${record.arxiv}`, 'arxiv', kind === 'html' ? 12 << 20 : limit);
+        }
+        if (record.source !== 'openalex' || !openalexId(record.id) || !['tei','pdf'].includes(kind)) throw new Error('未提供此正文');
+        const token = key();
+        if (!token) throw new Error('OpenAlex 全文下载需要 API key，请在学术设置填写');
+        const url = new URL(`https://content.openalex.org/works/${record.id}.${kind === 'tei' ? 'grobid-xml' : 'pdf'}`);
+        url.searchParams.set('api_key', token);
+        return request(fetcher, url, 'openalex', kind === 'tei' ? 12 << 20 : limit);
+    }
+    return { searchArxiv, searchOpenAlex, download };
+}
+
+module.exports = { sources, structured, versionNumber, baseArxiv, normalizeOpenAlex, parseAtom };

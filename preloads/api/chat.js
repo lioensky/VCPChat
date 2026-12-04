@@ -10,6 +10,7 @@ module.exports = {
     api: {
         // 话题
         openTopicLibrary: send('open-topic-library', 'scope', 'sortPreferences'),
+        openScholar: send('open-scholar'),
         updateTopicLibrarySort: send('topic-library:sort-source-changed', 'sortPreferences'),
         getTopicActivityTimes: invoke('get-topic-activity-times', 'itemId', 'topicIds'),
         onTopicActivityChanged: on('topic-activity-changed'),
