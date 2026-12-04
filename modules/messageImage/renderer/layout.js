@@ -40,7 +40,31 @@ function staticItem(doc, source, settings) {
     return copy;
 }
 
-export async function withExportLayout(items, settings, draw) {
+function createAbortError() {
+    const error = new Error('已取消生成消息图片');
+    error.name = 'AbortError';
+    return error;
+}
+
+function throwIfAborted(signal) {
+    if (signal?.aborted) throw createAbortError();
+}
+
+function awaitAbortable(promise, signal) {
+    throwIfAborted(signal);
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+        const onAbort = () => reject(createAbortError());
+        signal.addEventListener('abort', onAbort, { once: true });
+        Promise.resolve(promise).then(
+            (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+            (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+        );
+    });
+}
+
+export async function withExportLayout(items, settings, draw, { signal } = {}) {
+    throwIfAborted(signal);
     if (settings.width == null && settings.tools && settings.thoughts && settings.timestamps !== false) return draw(items);
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', 'allow-same-origin');
@@ -49,19 +73,21 @@ export async function withExportLayout(items, settings, draw) {
     frame.style.cssText = `position:fixed;pointer-events:none;left:-100000px;top:0;border:0;width:${innerWidth}px;height:${innerHeight}px`;
     document.body.append(frame);
     try {
+        throwIfAborted(signal);
         const doc = frame.contentDocument;
         copyAttributes(document.documentElement, doc.documentElement);
         copyAttributes(document.body, doc.body);
         const base = doc.createElement('base');
         base.href = document.baseURI;
         doc.head.append(base);
-        await Promise.all([...document.querySelectorAll('head style, head link[rel="stylesheet"]')].map(node => new Promise(resolve => {
+        await awaitAbortable(Promise.all([...document.querySelectorAll('head style, head link[rel="stylesheet"]')].map(node => new Promise(resolve => {
             const clone = doc.importNode(node, true);
             const wait = clone.localName === 'link' && !node.disabled;
             if (wait) clone.onload = clone.onerror = resolve;
             doc.head.append(clone);
             if (!wait) resolve();
-        })));
+        }))), signal);
+        throwIfAborted(signal);
         const ancestors = [];
         for (let p = items[0].parentElement; p && p !== document.body; p = p.parentElement) ancestors.unshift(p);
         let parent = doc.body;
@@ -73,10 +99,11 @@ export async function withExportLayout(items, settings, draw) {
         const copies = items.map(item => staticItem(doc, item, settings));
         parent.append(...copies);
         copies[0].getBoundingClientRect();
-        await Promise.all([doc.fonts.ready, ...copies.flatMap(copy => [...copy.querySelectorAll('img')].map(img => {
+        await awaitAbortable(Promise.all([doc.fonts.ready, ...copies.flatMap(copy => [...copy.querySelectorAll('img')].map(img => {
             img.loading = 'eager';
             return img.decode().catch(() => {});
-        }))]);
+        }))]), signal);
+        throwIfAborted(signal);
         return await draw(copies);
     } finally {
         frame.remove();

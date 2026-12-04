@@ -68,18 +68,64 @@ function fontFaceRules() {
 const faceKey = (family, weight, style, range) => [family, weight, style, range]
     .map((part) => String(part || '').replace(/["']/g, '').replace(/\s+/g, '').toLowerCase()).join('|');
 
-async function asDataUrl(url) {
-    const blob = await (await fetch(url)).blob();
+function createAbortError() {
+    const error = new Error('已取消生成消息图片');
+    error.name = 'AbortError';
+    return error;
+}
+
+function throwIfAborted(signal) {
+    if (signal?.aborted) throw createAbortError();
+}
+
+function waitAbortable(ms, signal) {
+    throwIfAborted(signal);
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(createAbortError());
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
+}
+
+function awaitAbortable(promise, signal) {
+    throwIfAborted(signal);
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+        const onAbort = () => reject(createAbortError());
+        signal.addEventListener('abort', onAbort, { once: true });
+        Promise.resolve(promise).then(
+            (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+            (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+        );
+    });
+}
+
+async function asDataUrl(url, signal) {
+    throwIfAborted(signal);
+    const blob = await (await fetch(url, { signal })).blob();
+    throwIfAborted(signal);
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
+        const onAbort = () => {
+            try { reader.abort(); } catch {}
+            reject(createAbortError());
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        reader.onload = () => { signal?.removeEventListener('abort', onAbort); resolve(reader.result); };
+        reader.onerror = () => { signal?.removeEventListener('abort', onAbort); reject(reader.error); };
         reader.readAsDataURL(blob);
     });
 }
 
 let fontCache = { key: '', cssText: '' };
-async function loadedFontCss() {
+async function loadedFontCss(signal) {
+    throwIfAborted(signal);
     const loaded = new Set([...document.fonts].filter((face) => face.status === 'loaded')
         .map((face) => faceKey(face.family, face.weight, face.style, face.unicodeRange)));
     const picked = fontFaceRules().filter((rule) => loaded.has(faceKey(rule.style.getPropertyValue('font-family'),
@@ -88,19 +134,23 @@ async function loadedFontCss() {
     const key = picked.map((rule) => rule.cssText).join('\n');
     if (key === fontCache.key) return fontCache.cssText;
     const texts = await Promise.all(picked.map(async (rule) => {
+        throwIfAborted(signal);
         const base = rule.parentStyleSheet?.href || document.baseURI;
         const urls = [...rule.style.getPropertyValue('src').matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/g)].map((match) => match[1]);
         let cssText = rule.cssText;
         for (const url of urls) {
             if (url.startsWith('data:')) continue;
+            throwIfAborted(signal);
             try {
-                cssText = cssText.split(url).join(await asDataUrl(new URL(url, base).href));
+                cssText = cssText.split(url).join(await asDataUrl(new URL(url, base).href, signal));
             } catch (error) {
+                if (error?.name === 'AbortError') throw error;
                 console.warn('[MessageImage] 字体读不到，图里会用别的字体:', url, error);
             }
         }
         return cssText;
     }));
+    throwIfAborted(signal);
     fontCache = { key, cssText: texts.join('\n') };
     return fontCache.cssText;
 }
@@ -137,7 +187,8 @@ let sliceLimit = SLICE; // 测试可调小，验证分段接缝
 
 // zoom：克隆按屏幕的缩放（devicePixelRatio）排版，和 Chromium 在高分屏上按设备像素排版一致；
 // 否则细边框（0.667px）在图里变成 1px，标签、按钮这类刚好装下字的框就会把最后一个字挤到下一行。
-async function rasterize(svg, { width, height, top, full, zoom, scale, background, redraws }) {
+async function rasterize(svg, { width, height, top, full, zoom, scale, background, redraws, signal }) {
+    throwIfAborted(signal);
     svg.setAttribute('width', String(width * zoom));
     svg.setAttribute('height', String(height * zoom));
     svg.setAttribute('viewBox', `0 ${top * zoom} ${width * zoom} ${height * zoom}`);
@@ -151,34 +202,48 @@ async function rasterize(svg, { width, height, top, full, zoom, scale, backgroun
     image.decoding = 'sync';
     // 先等 load 再 decode（截图库同样如此）：SVG 里内嵌的字体要到 load 才就绪，只等 decode 第一次画会用后备字体。
     await new Promise((resolve, reject) => {
-        image.onload = resolve;
-        image.onerror = () => reject(new Error('有一条消息没画出来。'));
+        const onAbort = () => {
+            image.onload = image.onerror = null;
+            image.src = '';
+            reject(createAbortError());
+        };
+        if (signal?.aborted) return onAbort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        image.onload = () => { signal?.removeEventListener('abort', onAbort); resolve(); };
+        image.onerror = () => { signal?.removeEventListener('abort', onAbort); reject(new Error('有一条消息没画出来。')); };
         image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
     });
-    await image.decode();
+    await awaitAbortable(image.decode(), signal);
     const canvas = document.createElement('canvas');
-    canvas.width = Math.ceil(width * scale - 1e-6);
-    canvas.height = Math.ceil(height * scale - 1e-6);
-    if (Math.max(canvas.width, canvas.height) > 32767) throw new Error('图片过宽，请减小排版宽度或降低清晰度。');
-    const context = canvas.getContext('2d');
-    const draw = () => {
-        context.fillStyle = `rgb(${background.r}, ${background.g}, ${background.b})`;
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    };
-    draw();
-    // Chromium 第一次画含内嵌图片的 SVG 时偶尔漏图（截图库的 fixSvgXmlDecode 也这么补）：隔一会儿再画一遍。
-    for (let i = 0; i < Math.min(redraws, 3); i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 100 + i));
+    try {
+        canvas.width = Math.ceil(width * scale - 1e-6);
+        canvas.height = Math.ceil(height * scale - 1e-6);
+        if (Math.max(canvas.width, canvas.height) > 32767) throw new Error('图片过宽，请减小排版宽度或降低清晰度。');
+        const context = canvas.getContext('2d');
+        const draw = () => {
+            context.fillStyle = `rgb(${background.r}, ${background.g}, ${background.b})`;
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        };
         draw();
+        // Chromium 第一次画含内嵌图片的 SVG 时偶尔漏图（截图库的 fixSvgXmlDecode 也这么补）：隔一会儿再画一遍。
+        for (let i = 0; i < Math.min(redraws, 3); i += 1) {
+            await waitAbortable(100 + i, signal);
+            draw();
+        }
+        throwIfAborted(signal);
+        const blob = await awaitAbortable(new Promise((resolve) => canvas.toBlob(resolve, 'image/png')), signal);
+        if (!blob) throw new Error('有一条消息没画出来。');
+        return new Uint8Array(await awaitAbortable(blob.arrayBuffer(), signal));
+    } finally {
+        canvas.width = 0;
+        canvas.height = 0;
     }
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    if (!blob) throw new Error('有一条消息没画出来。');
-    return new Uint8Array(await blob.arrayBuffer());
 }
 
 // 只画消息本身：去掉多选时加的左边一列、提亮和勾选框。返回一段或几段 PNG（长消息分段）。
-async function drawItem(item, scale, background, fontCss) {
+async function drawItem(item, scale, background, fontCss, { signal } = {}) {
+    throwIfAborted(signal);
     item.dataset.messageImageDrawing = ''; // 离屏的消息也要排版（shareImage.css）
     try {
         const style = getComputedStyle(item);
@@ -189,7 +254,7 @@ async function drawItem(item, scale, background, fontCss) {
         let images = 0;
         const zoom = layoutZoom();
         const broken = new Set([...item.querySelectorAll('img')].filter((img) => img.complete && !img.naturalWidth).map((img) => img.currentSrc || img.src));
-        const svg = await domToForeignObjectSvg(item, {
+        const svg = await awaitAbortable(domToForeignObjectSvg(item, {
             scale,
             width: Math.ceil(width),
             height: Math.ceil(height),
@@ -210,13 +275,14 @@ async function drawItem(item, scale, background, fontCss) {
                 clone.prepend(hide);
             },
             onEmbedNode: (clone) => { images = clone.querySelectorAll('img, image').length; },
-        });
+        }), signal);
         const full = Math.ceil(height);
         const step = sliceHeight(scale, sliceLimit);
         const parts = [];
         for (let top = 0; top < full; top += step) {
+            throwIfAborted(signal);
             parts.push(await rasterize(svg, {
-                width: Math.ceil(width), height: Math.min(step, full - top), top, full, zoom, scale, background, redraws: images,
+                width: Math.ceil(width), height: Math.min(step, full - top), top, full, zoom, scale, background, redraws: images, signal,
             }));
         }
         return parts;
@@ -225,25 +291,30 @@ async function drawItem(item, scale, background, fontCss) {
     }
 }
 
-async function renderPreview(items, settings) {
+async function renderPreview(items, settings, { signal } = {}) {
+    throwIfAborted(signal);
     const background = backgroundOf(document.getElementById('chatMessages'));
-    const fontCss = fontCssFor(await loadedFontCss(), codePoints(items));
+    const fontCss = fontCssFor(await loadedFontCss(signal), codePoints(items));
+    throwIfAborted(signal);
     return withExportLayout(items, settings, async nodes => {
+        throwIfAborted(signal);
         checkSize(nodes, settings.pad, settings.scale);
         const parts = [];
         const gaps = [];
         for (const node of nodes) {
-            const pieces = await drawItem(node, settings.scale, background, fontCss);
+            throwIfAborted(signal);
+            const pieces = await drawItem(node, settings.scale, background, fontCss, { signal });
             pieces.forEach((piece, index) => {
                 if (parts.length) gaps.push(index ? 0 : Math.round(GAP * settings.scale));
                 parts.push(piece);
             });
         }
+        throwIfAborted(signal);
         return chatAPI.messageImagePrepare(parts, {
             pad: Math.round(settings.pad * settings.scale), gap: Math.round(GAP * settings.scale), gaps,
             background: [background.r, background.g, background.b],
         });
-    });
+    }, { signal });
 }
 
 // 消息离开视口太远时，正文会被回收（offscreenDomWindow），公式、图表也要滚到附近才补画。
@@ -282,7 +353,8 @@ async function exportItems(items, how) {
             primaryAction: how,
             count: items.length,
             available: contentKinds(items),
-            render: settings => renderPreview(items, settings),
+            autoPreview: false,
+            render: (settings, ctx) => renderPreview(items, settings, ctx),
             output: (action, bytes) => chatAPI.messageImageOutput(action, bytes),
             isCurrent: () => topic === topicKey() && items.every(node => node.isConnected),
         });

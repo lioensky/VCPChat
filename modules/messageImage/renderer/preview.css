@@ -110,7 +110,19 @@
 .message-image-preview-stage[data-zoom="fit"] img { max-width: 100%; }
 .message-image-preview-stage[data-zoom="actual"] { justify-content: safe center; }
 .message-image-preview-stage[data-zoom="actual"] img { max-width: none; }
-.message-image-preview-stage[data-state="updating"] img { opacity: .45; }
+.message-image-preview-stage[data-state="updating"] img,
+.message-image-preview-stage[data-state="stale"] img { opacity: .45; }
+
+.message-image-preview-idle {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin: auto;
+    padding: 24px;
+    text-align: center;
+}
 
 .message-image-preview-options {
     display: grid;
