@@ -124,9 +124,8 @@ export function createMainChatSendOwner({
         const activeQueue = active ? null : getActiveGroupQueueScope();
         if (stoppingMessageIds.size > 0) {
             for (const id of [...stoppingMessageIds]) {
-                const stillActive = typeof streamProjection?.isMessageActive === 'function'
-                    ? streamProjection.isMessageActive(id) === true
-                    : active?.id === id;
+                const stillActive = active?.id === id
+                    || (typeof streamProjection?.isMessageActive === 'function' && streamProjection.isMessageActive(id) === true);
                 if (!stillActive) {
                     stoppingMessageIds.delete(id);
                     inFlightInterruptIds.delete(id);
@@ -261,9 +260,8 @@ export function createMainChatSendOwner({
                 return false;
             }
             if (result?.success) {
-                const stillActive = typeof streamProjection?.isMessageActive === 'function'
-                    ? streamProjection.isMessageActive(activeMessage.id) === true
-                    : getInterruptibleMessage()?.id === activeMessage.id;
+                const stillActive = getInterruptibleMessage()?.id === activeMessage.id
+                    || (typeof streamProjection?.isMessageActive === 'function' && streamProjection.isMessageActive(activeMessage.id) === true);
                 if (!stillActive) {
                     stoppingMessageIds.delete(activeMessage.id);
                 }
