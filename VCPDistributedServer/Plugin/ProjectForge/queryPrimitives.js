@@ -27,10 +27,37 @@ const DEFAULT_LIMITS = Object.freeze({
     maxContextLines: 20,
     maxFileBytes: 256 * 1024,
     maxTotalBytes: 16 * 1024 * 1024,
+    maxSearchFileBytes: 1024 * 1024,
+    maxSearchBytes: 256 * 1024 * 1024,
+    maxSearchLineChars: 1000,
     maxAstFileBytes: 8 * 1024 * 1024,
     maxSymbolResults: 200,
     preloadTimeoutMs: 5000,
 });
+
+const SEARCH_BATCH_SIZE = 4;
+const SEARCH_TEXT_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const SEARCH_TEXT_CACHE_SINGLE_MAX_BYTES = 512 * 1024;
+
+function hasLimitValue(value) {
+    return value !== undefined && value !== null && value !== '';
+}
+
+function clipSearchLine(line, matchIndex, maxChars) {
+    if (!maxChars || line.length <= maxChars) return line;
+    const lead = Math.min(200, Math.floor(maxChars * 0.25));
+    const safeIdx = Number.isInteger(matchIndex) && matchIndex >= 0 ? matchIndex : 0;
+    const start = Math.max(0, Math.min(safeIdx - lead, line.length - maxChars));
+    const end = Math.min(line.length, start + maxChars);
+    const prefix = start > 0 ? '…' : '';
+    const suffix = end < line.length ? '…' : '';
+    return `${prefix}${line.slice(start, end)}${suffix} ⟪整行 ${line.length} 字符，已截取匹配窗口⟫`;
+}
+
+function clipContextLine(line, maxChars) {
+    if (!maxChars || line.length <= maxChars) return line;
+    return `${line.slice(0, maxChars)}…`;
+}
 
 const FILE_ENTRY_STRING_METHODS = Object.freeze([
     'startsWith', 'endsWith', 'includes', 'split', 'slice', 'substring',
@@ -112,13 +139,25 @@ function firstDefined(...values) {
 
 function normalizeLimits(input) {
     const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const maxFileBytes = positiveInt(source.maxFileBytes, DEFAULT_LIMITS.maxFileBytes, 1);
+    const maxTotalBytes = positiveInt(source.maxTotalBytes, DEFAULT_LIMITS.maxTotalBytes, 1);
+    const maxSearchFileBytes = hasLimitValue(source.maxSearchFileBytes)
+        ? positiveInt(source.maxSearchFileBytes, DEFAULT_LIMITS.maxSearchFileBytes, 1)
+        : (hasLimitValue(source.maxFileBytes) ? maxFileBytes : DEFAULT_LIMITS.maxSearchFileBytes);
+    const maxSearchBytes = hasLimitValue(source.maxSearchBytes)
+        ? positiveInt(source.maxSearchBytes, DEFAULT_LIMITS.maxSearchBytes, 1)
+        : (hasLimitValue(source.maxTotalBytes) ? maxTotalBytes : DEFAULT_LIMITS.maxSearchBytes);
+    const maxSearchLineChars = positiveInt(source.maxSearchLineChars, DEFAULT_LIMITS.maxSearchLineChars, 80);
     return Object.freeze({
         maxPrimitiveSteps: positiveInt(source.maxPrimitiveSteps, DEFAULT_LIMITS.maxPrimitiveSteps, 1),
         maxFiles: positiveInt(source.maxFiles, DEFAULT_LIMITS.maxFiles, 1),
         maxSearchResults: positiveInt(source.maxSearchResults, DEFAULT_LIMITS.maxSearchResults, 1),
         maxContextLines: positiveInt(source.maxContextLines, DEFAULT_LIMITS.maxContextLines, 0),
-        maxFileBytes: positiveInt(source.maxFileBytes, DEFAULT_LIMITS.maxFileBytes, 1),
-        maxTotalBytes: positiveInt(source.maxTotalBytes, DEFAULT_LIMITS.maxTotalBytes, 1),
+        maxFileBytes,
+        maxTotalBytes,
+        maxSearchFileBytes,
+        maxSearchBytes,
+        maxSearchLineChars,
         maxAstFileBytes: positiveInt(source.maxAstFileBytes, DEFAULT_LIMITS.maxAstFileBytes, 1),
         maxSymbolResults: positiveInt(source.maxSymbolResults, DEFAULT_LIMITS.maxSymbolResults, 1),
         preloadTimeoutMs: positiveInt(source.preloadTimeoutMs, DEFAULT_LIMITS.preloadTimeoutMs, 1),
@@ -370,7 +409,12 @@ async function createPrimitives(options = {}) {
 
     let stepsUsed = 0;
     let totalBytesUsed = 0;
+    let searchBytesUsed = 0;
     let cachedScan = null;
+    const seenSearchBytes = new Map();
+    const searchMetaCache = new Map();
+    const searchTextCache = new Map();
+    let searchTextCacheBytes = 0;
     const telemetry = {
         workspaceTotalFiles: null,
         workspaceScanTruncated: false,
@@ -378,6 +422,33 @@ async function createPrimitives(options = {}) {
         readCalls: 0,
         searches: [],
     };
+
+    function getCachedSearchText(rel) {
+        if (!searchTextCache.has(rel)) return undefined;
+        const entry = searchTextCache.get(rel);
+        searchTextCache.delete(rel);
+        searchTextCache.set(rel, entry);
+        return entry;
+    }
+
+    function putCachedSearchText(rel, text, bytes) {
+        if (!cacheScan || bytes > SEARCH_TEXT_CACHE_SINGLE_MAX_BYTES) return;
+        const existing = searchTextCache.get(rel);
+        if (existing) {
+            searchTextCacheBytes -= existing.bytes;
+            searchTextCache.delete(rel);
+        }
+        while (searchTextCache.size > 0 && searchTextCacheBytes + bytes > SEARCH_TEXT_CACHE_MAX_BYTES) {
+            const oldestKey = searchTextCache.keys().next().value;
+            const oldest = searchTextCache.get(oldestKey);
+            searchTextCache.delete(oldestKey);
+            if (oldest) searchTextCacheBytes -= oldest.bytes;
+        }
+        if (searchTextCacheBytes + bytes <= SEARCH_TEXT_CACHE_MAX_BYTES) {
+            searchTextCache.set(rel, { text, bytes });
+            searchTextCacheBytes += bytes;
+        }
+    }
 
     function primitiveError(op, code, message) {
         const error = new Error(`q.${op}: ${message}`);
@@ -577,6 +648,8 @@ async function createPrimitives(options = {}) {
             glob: options.glob || '',
             candidateFiles: paths.length,
             scannedFiles: 0,
+            diskReads: 0,
+            cacheHits: 0,
             skippedLargeFiles: 0,
             skippedLargeSamples: [],
             skippedBinaryFiles: 0,
@@ -588,86 +661,188 @@ async function createPrimitives(options = {}) {
         };
         telemetry.searches.push(searchDiag);
 
-        const reserveSearchBytes = (amount) => {
+        const reserveSearchFileBytes = (rel, byteCount) => {
+            const amount = Math.max(0, Math.floor(Number(byteCount) || 0));
+            const prev = seenSearchBytes.get(rel) || 0;
+            const delta = Math.max(0, amount - prev);
+            if (delta === 0) return 0;
+            if (searchBytesUsed + delta > limits.maxSearchBytes) {
+                searchDiag.budgetExceeded = true;
+                const skipNote = searchDiag.skippedLargeFiles > 0
+                    ? `（期间跳过 >${formatBytesHuman(limits.maxSearchFileBytes)} 大文件 ${searchDiag.skippedLargeFiles} 个）`
+                    : '';
+                const scanNote = scanTruncated ? `（已达 ${limits.maxFiles} 文件扫描上限）` : '';
+                throw primitiveError(
+                    'search',
+                    'QUERY_READ_BUDGET_EXCEEDED',
+                    `cumulative read budget ${limits.maxSearchBytes} bytes exceeded ` +
+                    `(used ${searchBytesUsed}, requested ${delta})；工程共索引 ${totalFiles} 个文件${scanNote}，` +
+                    `当前 glob 匹配 ${paths.length} 个，本次已扫描 ${searchDiag.scannedFiles} 个文件后触发 ` +
+                    `${formatBytesHuman(limits.maxSearchBytes)} 唯一文件扫描保护${skipNote}。` +
+                    `请缩小 glob 目录范围；若需全仓或超大文件高速文本检索，请使用 CodeSearcher 系列插件。`,
+                );
+            }
+            searchBytesUsed += delta;
+            seenSearchBytes.set(rel, prev + delta);
+            searchDiag.readBytes += delta;
+            return delta;
+        };
+
+        const statFileMeta = async (rel) => {
+            if (cacheScan && searchMetaCache.has(rel)) {
+                return searchMetaCache.get(rel);
+            }
+            const abs = path.join(realRoot, ...rel.split('/'));
             try {
-                const reserved = reserveBytes('search', amount);
-                searchDiag.readBytes += reserved;
-                return reserved;
-            } catch (error) {
-                if (error && error.code === 'QUERY_READ_BUDGET_EXCEEDED') {
-                    searchDiag.budgetExceeded = true;
-                    const coreMsg = error.message.replace(/^q\.search:\s*/, '');
-                    const skipNote = searchDiag.skippedLargeFiles > 0
-                        ? `（期间跳过 >${formatBytesHuman(limits.maxFileBytes)} 大文件 ${searchDiag.skippedLargeFiles} 个）`
-                        : '';
-                    const scanNote = scanTruncated ? `（已达 ${limits.maxFiles} 文件扫描上限）` : '';
-                    throw primitiveError(
-                        'search',
-                        'QUERY_READ_BUDGET_EXCEEDED',
-                        `${coreMsg}；工程共索引 ${totalFiles} 个文件${scanNote}，当前 glob 匹配 ${paths.length} 个，` +
-                        `已扫描 ${searchDiag.scannedFiles} 个文件后触发 ${formatBytesHuman(limits.maxTotalBytes)} 累计读盘保护${skipNote}。` +
-                        `请缩小 glob 目录范围；若需全仓或超大文件高速文本检索，请使用 CodeSearcher 系列插件。`,
-                    );
-                }
-                throw error;
+                const entry = await fs.lstat(abs);
+                const meta = { isFile: entry.isFile(), size: entry.size, binary: false };
+                if (cacheScan) searchMetaCache.set(rel, meta);
+                return meta;
+            } catch {
+                return null;
+            }
+        };
+
+        const readUncachedFile = async (rel) => {
+            const abs = path.join(realRoot, ...rel.split('/'));
+            try {
+                const buffer = await fs.readFile(abs);
+                const isBinary = buffer.indexOf(0) !== -1;
+                return { buffer, bytes: buffer.length, isBinary };
+            } catch {
+                return null;
             }
         };
 
         const hits = [];
-        for (const rel of paths) {
-            if (hits.length >= options.maxResults) {
-                searchDiag.hitLimitReached = true;
-                break;
-            }
-            throwIfAborted('search');
-            const abs = path.join(realRoot, ...rel.split('/'));
-            let entry;
-            try {
-                entry = await fs.lstat(abs);
-            } catch {
-                continue;
-            }
-            if (!entry.isFile()) continue;
-            if (entry.size > limits.maxFileBytes) {
-                searchDiag.skippedLargeFiles += 1;
-                if (searchDiag.skippedLargeSamples.length < 3) {
-                    searchDiag.skippedLargeSamples.push({ path: rel, size: entry.size });
-                }
-                continue;
-            }
-            reserveSearchBytes(entry.size);
-            let buffer;
-            try {
-                buffer = await fs.readFile(abs);
-            } catch {
-                continue;
-            }
-            if (buffer.length > entry.size) {
-                reserveSearchBytes(buffer.length - entry.size);
-            }
-            searchDiag.scannedFiles += 1;
-            if (buffer.indexOf(0) !== -1) {
-                searchDiag.skippedBinaryFiles += 1;
-                continue;
-            }
-            const text = buffer.toString('utf8');
+        const matchFileText = (rel, text) => {
             if ((!hasEndAnchor || !text.includes('\r')) && !precheckRegex.test(text)) {
-                continue;
+                return;
             }
             const lines = text.split(/\r?\n/);
             for (let i = 0; i < lines.length && hits.length < options.maxResults; i += 1) {
-                if (!regex.test(lines[i])) continue;
-                const hit = { path: rel, line: i + 1, text: lines[i] };
+                const matched = regex.exec(lines[i]);
+                if (!matched) continue;
+                const hit = {
+                    path: rel,
+                    line: i + 1,
+                    text: clipSearchLine(lines[i], matched.index, limits.maxSearchLineChars),
+                };
                 if (options.contextLines > 0) {
                     const context = [];
                     const from = Math.max(0, i - options.contextLines);
                     const to = Math.min(lines.length - 1, i + options.contextLines);
                     for (let j = from; j <= to; j += 1) {
-                        if (j !== i) context.push(`${j + 1}: ${lines[j]}`);
+                        if (j !== i) context.push(`${j + 1}: ${clipContextLine(lines[j], limits.maxSearchLineChars)}`);
                     }
                     if (context.length > 0) hit.context = context;
                 }
                 hits.push(hit);
+            }
+        };
+
+        for (let offset = 0; offset < paths.length; offset += SEARCH_BATCH_SIZE) {
+            if (hits.length >= options.maxResults) {
+                searchDiag.hitLimitReached = true;
+                break;
+            }
+            throwIfAborted('search');
+            const batch = paths.slice(offset, offset + SEARCH_BATCH_SIZE);
+            const metas = await Promise.all(batch.map(statFileMeta));
+            throwIfAborted('search');
+
+            // 预估本波未计费字节增量；仅当预算充裕时执行波内 4 路并发读盘，
+            // 预算紧张时退回波内逐个顺序读取，确保预算触发点与字典序 100% 确定一致。
+            let batchDelta = 0;
+            for (let k = 0; k < batch.length; k += 1) {
+                const meta = metas[k];
+                if (!meta || !meta.isFile || meta.binary || meta.size > limits.maxSearchFileBytes) continue;
+                const prev = seenSearchBytes.get(batch[k]) || 0;
+                if (meta.size > prev) batchDelta += (meta.size - prev);
+            }
+            const canParallelRead = (searchBytesUsed + batchDelta) <= limits.maxSearchBytes;
+
+            let prefetched = null;
+            if (canParallelRead) {
+                prefetched = await Promise.all(batch.map(async (rel, idx) => {
+                    const meta = metas[idx];
+                    if (!meta || !meta.isFile || meta.binary || meta.size > limits.maxSearchFileBytes) return null;
+                    const cached = cacheScan ? getCachedSearchText(rel) : undefined;
+                    if (cached !== undefined) return { cached: true, text: cached.text, bytes: cached.bytes, isBinary: false };
+                    const raw = await readUncachedFile(rel);
+                    if (!raw) return null;
+                    return { cached: false, ...raw };
+                }));
+                throwIfAborted('search');
+            }
+
+            for (let k = 0; k < batch.length; k += 1) {
+                if (hits.length >= options.maxResults) {
+                    searchDiag.hitLimitReached = true;
+                    break;
+                }
+                throwIfAborted('search');
+                const rel = batch[k];
+                const meta = metas[k];
+                if (!meta || !meta.isFile) continue;
+                if (meta.size > limits.maxSearchFileBytes) {
+                    searchDiag.skippedLargeFiles += 1;
+                    if (searchDiag.skippedLargeSamples.length < 3) {
+                        searchDiag.skippedLargeSamples.push({ path: rel, size: meta.size });
+                    }
+                    continue;
+                }
+                if (meta.binary) {
+                    searchDiag.scannedFiles += 1;
+                    searchDiag.skippedBinaryFiles += 1;
+                    continue;
+                }
+
+                let text;
+                if (prefetched) {
+                    const loaded = prefetched[k];
+                    if (!loaded) continue;
+                    reserveSearchFileBytes(rel, Math.max(meta.size, loaded.bytes));
+                    searchDiag.scannedFiles += 1;
+                    if (loaded.cached) {
+                        searchDiag.cacheHits += 1;
+                        text = loaded.text;
+                    } else {
+                        searchDiag.diskReads += 1;
+                        if (loaded.isBinary) {
+                            meta.binary = true;
+                            searchDiag.skippedBinaryFiles += 1;
+                            continue;
+                        }
+                        text = loaded.buffer.toString('utf8');
+                        putCachedSearchText(rel, text, loaded.bytes);
+                    }
+                } else {
+                    const cached = cacheScan ? getCachedSearchText(rel) : undefined;
+                    if (cached !== undefined) {
+                        reserveSearchFileBytes(rel, Math.max(meta.size, cached.bytes));
+                        searchDiag.scannedFiles += 1;
+                        searchDiag.cacheHits += 1;
+                        text = cached.text;
+                    } else {
+                        reserveSearchFileBytes(rel, meta.size);
+                        const raw = await readUncachedFile(rel);
+                        if (!raw) continue;
+                        if (raw.bytes > meta.size) {
+                            reserveSearchFileBytes(rel, raw.bytes);
+                        }
+                        searchDiag.scannedFiles += 1;
+                        searchDiag.diskReads += 1;
+                        if (raw.isBinary) {
+                            meta.binary = true;
+                            searchDiag.skippedBinaryFiles += 1;
+                            continue;
+                        }
+                        text = raw.buffer.toString('utf8');
+                        putCachedSearchText(rel, text, raw.bytes);
+                    }
+                }
+                matchFileText(rel, text);
             }
         }
         searchDiag.hitsCount = hits.length;
@@ -973,6 +1148,11 @@ async function createPrimitives(options = {}) {
             totalBytesUsed,
             maxTotalBytes: limits.maxTotalBytes,
             maxFileBytes: limits.maxFileBytes,
+            searchBytesUsed,
+            maxSearchBytes: limits.maxSearchBytes,
+            maxSearchFileBytes: limits.maxSearchFileBytes,
+            uniqueSearchFiles: seenSearchBytes.size,
+            searchCacheBytes: searchTextCacheBytes,
             filesCalls: telemetry.filesCalls,
             readCalls: telemetry.readCalls,
             searches: telemetry.searches.map((item) => ({
@@ -980,6 +1160,18 @@ async function createPrimitives(options = {}) {
                 skippedLargeSamples: item.skippedLargeSamples.map((s) => ({ ...s })),
             })),
         }),
+        enumerable: false,
+        configurable: false,
+        writable: false,
+    });
+    Object.defineProperty(q, 'dispose', {
+        value: () => {
+            cachedScan = null;
+            seenSearchBytes.clear();
+            searchMetaCache.clear();
+            searchTextCache.clear();
+            searchTextCacheBytes = 0;
+        },
         enumerable: false,
         configurable: false,
         writable: false,
@@ -1001,6 +1193,7 @@ module.exports = {
         compileGlobSegment,
         decorateFileEntry,
         unwrapPathArg,
+        clipSearchLine,
         normalizeLimits,
     },
 };

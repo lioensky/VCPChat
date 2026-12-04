@@ -37,6 +37,8 @@ const DEFAULT_MAX_PRIMITIVE_STEPS = 64;
 const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024;
 const DEFAULT_MAX_FILE_BYTES = 256 * 1024;
 const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_SEARCH_FILE_BYTES = 1024 * 1024;
+const DEFAULT_MAX_SEARCH_BYTES = 256 * 1024 * 1024;
 const IPC_ERROR_BYTES = 8 * 1024;
 const OOM_RE = /JavaScript heap out of memory|Allocation failed|Fatal error in|Reached heap limit|OOM/i;
 
@@ -57,6 +59,8 @@ const LIMITS = Object.freeze({
     maxOutputBytes: DEFAULT_MAX_OUTPUT_BYTES,
     maxFileBytes: DEFAULT_MAX_FILE_BYTES,
     maxTotalBytes: DEFAULT_MAX_TOTAL_BYTES,
+    maxSearchFileBytes: DEFAULT_MAX_SEARCH_FILE_BYTES,
+    maxSearchBytes: DEFAULT_MAX_SEARCH_BYTES,
 });
 
 function makeQueryError(code, message, cause) {
@@ -111,11 +115,18 @@ function normalizeLimits(limits = {}, timeoutMs) {
     if (typeof limits !== 'object' || Array.isArray(limits)) {
         throw makeQueryError('QUERY_ARGUMENT', 'limits must be a plain object');
     }
+    const hasExplicit = (value) => value !== undefined && value !== null && value !== '';
     const maxHeapMiB = positiveLimit(limits.maxHeapMiB, DEFAULT_MAX_HEAP_MIB, 1, 'limits.maxHeapMiB');
     const maxPrimitiveSteps = positiveLimit(limits.maxPrimitiveSteps, DEFAULT_MAX_PRIMITIVE_STEPS, 1, 'limits.maxPrimitiveSteps');
     const maxOutputBytes = positiveLimit(limits.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, 1, 'limits.maxOutputBytes');
     const maxFileBytes = positiveLimit(limits.maxFileBytes, DEFAULT_MAX_FILE_BYTES, 1, 'limits.maxFileBytes');
     const maxTotalBytes = positiveLimit(limits.maxTotalBytes, DEFAULT_MAX_TOTAL_BYTES, 1, 'limits.maxTotalBytes');
+    const maxSearchFileBytes = hasExplicit(limits.maxSearchFileBytes)
+        ? positiveLimit(limits.maxSearchFileBytes, DEFAULT_MAX_SEARCH_FILE_BYTES, 1, 'limits.maxSearchFileBytes')
+        : (hasExplicit(limits.maxFileBytes) ? maxFileBytes : DEFAULT_MAX_SEARCH_FILE_BYTES);
+    const maxSearchBytes = hasExplicit(limits.maxSearchBytes)
+        ? positiveLimit(limits.maxSearchBytes, DEFAULT_MAX_SEARCH_BYTES, 1, 'limits.maxSearchBytes')
+        : (hasExplicit(limits.maxTotalBytes) ? maxTotalBytes : DEFAULT_MAX_SEARCH_BYTES);
 
     return Object.freeze({
         timeoutMs: normalizeTimeout(timeoutMs),
@@ -125,6 +136,8 @@ function normalizeLimits(limits = {}, timeoutMs) {
         maxOutputBytes,
         maxFileBytes,
         maxTotalBytes,
+        maxSearchFileBytes,
+        maxSearchBytes,
     });
 }
 
