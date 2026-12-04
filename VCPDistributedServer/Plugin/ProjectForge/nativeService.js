@@ -969,38 +969,43 @@ function createNativeService(options = {}) {
         if (searches.length > 0) {
             const totalCandidates = searches.reduce((sum, s) => sum + (s.candidateFiles || 0), 0);
             const totalScanned = searches.reduce((sum, s) => sum + (s.scannedFiles || 0), 0);
+            const totalCacheHits = searches.reduce((sum, s) => sum + (s.cacheHits || 0), 0);
             const totalSkippedLarge = searches.reduce((sum, s) => sum + (s.skippedLargeFiles || 0), 0);
-            const totalSkippedBinary = searches.reduce((sum, s) => sum + (s.skippedBinaryFiles || 0), 0);
             const hitLimitedCount = searches.filter((s) => s.hitLimitReached).length;
-            const samples = [];
-            for (const s of searches) {
-                for (const sample of (s.skippedLargeSamples || [])) {
-                    if (samples.length < 3 && !samples.some((x) => x.path === sample.path)) samples.push(sample);
+            const searchUsed = Number(diag.searchBytesUsed) || 0;
+            const searchMax = Number(diag.maxSearchBytes) || Number(diag.maxTotalBytes) || 1;
+            const singleMax = Number(diag.maxSearchFileBytes) || Number(diag.maxFileBytes) || 1;
+            const nearBudget = searchUsed >= searchMax * 0.5;
+            const hasSearchBoundary = totalSkippedLarge > 0 || hitLimitedCount > 0 || diag.workspaceScanTruncated || nearBudget;
+            if (hasSearchBoundary) {
+                const samples = [];
+                for (const s of searches) {
+                    for (const sample of (s.skippedLargeSamples || [])) {
+                        if (samples.length < 3 && !samples.some((x) => x.path === sample.path)) samples.push(sample);
+                    }
                 }
+                const parts = [];
+                if (typeof diag.workspaceTotalFiles === 'number') {
+                    parts.push(`工程共索引 ${diag.workspaceTotalFiles} 个文件${diag.workspaceScanTruncated ? `（已达 ${diag.maxFiles} 文件扫描上限）` : ''}`);
+                }
+                const uniqueFiles = Number(diag.uniqueSearchFiles) || 0;
+                const cacheNote = totalCacheHits > 0 ? `，缓存复用 ${totalCacheHits} 次` : '';
+                parts.push(`本次 q.search 共 ${searches.length} 次（候选 ${totalCandidates}、实扫 ${totalScanned}、唯一文件 ${uniqueFiles}${cacheNote}），唯一扫描 ${formatBytesHuman(searchUsed)} / ${formatBytesHuman(searchMax)} 上限`);
+                if (hitLimitedCount > 0) {
+                    parts.push(`有 ${hitLimitedCount} 次达到单次命中上限提前收束`);
+                }
+                if (totalSkippedLarge > 0) {
+                    const sampleText = samples.length
+                        ? `（如 ${samples.map((s) => `${s.path} [${formatBytesHuman(s.size)}]`).join('、')}${totalSkippedLarge > samples.length ? ' 等' : ''}）`
+                        : '';
+                    parts.push(`静默跳过 >${formatBytesHuman(singleMax)} 大文件 ${totalSkippedLarge} 次${sampleText}`);
+                    recommendCodeSearcher = true;
+                }
+                if (nearBudget || diag.workspaceScanTruncated) {
+                    recommendCodeSearcher = true;
+                }
+                notes.push(parts.join('，') + '。');
             }
-            const parts = [];
-            if (typeof diag.workspaceTotalFiles === 'number') {
-                parts.push(`工程共索引 ${diag.workspaceTotalFiles} 个文件${diag.workspaceScanTruncated ? `（已达 ${diag.maxFiles} 文件扫描上限）` : ''}`);
-            }
-            parts.push(`本次 q.search 共 ${searches.length} 次，匹配候选 ${totalCandidates} 文件次、实扫 ${totalScanned} 文件次`);
-            parts.push(`累计读盘 ${formatBytesHuman(diag.totalBytesUsed)} / ${formatBytesHuman(diag.maxTotalBytes)} 上限`);
-            if (hitLimitedCount > 0) {
-                parts.push(`有 ${hitLimitedCount} 次达到单次命中上限提前收束`);
-            }
-            if (totalSkippedLarge > 0) {
-                const sampleText = samples.length
-                    ? `（如 ${samples.map((s) => `${s.path} [${formatBytesHuman(s.size)}]`).join('、')}${totalSkippedLarge > samples.length ? ' 等' : ''}）`
-                    : '';
-                parts.push(`静默跳过 >${formatBytesHuman(diag.maxFileBytes)} 大文件 ${totalSkippedLarge} 次${sampleText}`);
-                recommendCodeSearcher = true;
-            }
-            if (totalSkippedBinary > 0) {
-                parts.push(`跳过二进制文件 ${totalSkippedBinary} 次`);
-            }
-            if (diag.totalBytesUsed >= diag.maxTotalBytes * 0.5 || diag.workspaceScanTruncated) {
-                recommendCodeSearcher = true;
-            }
-            notes.push(parts.join('，') + '。');
         } else if (diag?.workspaceScanTruncated) {
             notes.push(`工程文件数超过 ${diag.maxFiles} 个扫描上限，列表已截断。`);
         }

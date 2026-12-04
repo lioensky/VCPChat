@@ -709,3 +709,73 @@ test('q.search diagnostics report skipped large files and budget error guides to
     assert.equal(diag.searches.length, 1);
     assert.equal(diag.searches[0].budgetExceeded, true);
 });
+
+test('orthogonal read/search budgets deduplicate repeated searches, clip minified lines, and clear on dispose()', async (t) => {
+    const root = await makeWorkspace(t);
+    for (let i = 0; i < 6; i += 1) {
+        await writeFile(root, `mod/f${i}.js`, `// padding ${'x'.repeat(20 * 1024)}\nconst token_${i} = "HIT_${i}";\n`);
+    }
+    await writeFile(root, 'mod/mid-390k.js', `${'a'.repeat(390 * 1024)}\nconst bigSourceHit = "MID_OK";\n`);
+    await writeFile(root, 'mod/minified.js', `${'z'.repeat(2500)}NEEDLE_IN_MINIFIED${'w'.repeat(2500)}\n`);
+
+    const q = await createPrimitives({ root, indexer: makeIndexer(), cacheScan: true });
+    // 同目录连续搜索 6 次：唯一文件计费仅计 1 遍，后 5 次全走热缓存，且绝不扣减 q.read 载荷预算
+    for (let i = 0; i < 6; i += 1) {
+        const hits = await q.search(`HIT_${i}`, { glob: 'mod/**/*.js' });
+        assert.equal(hits.length, 1);
+        assert.equal(hits[0].path, `mod/f${i}.js`);
+    }
+    // 390 KiB 源码文件（>256 KiB 且 <=1 MiB）可被 q.search 正常检出
+    const midHits = await q.search('MID_OK', { glob: 'mod/**/*.js' });
+    assert.deepEqual(midHits.map((h) => h.path), ['mod/mid-390k.js']);
+
+    // 超长 minified 单行命中必须围绕匹配点截断，防止撑爆 IPC 帧
+    const miniHits = await q.search('NEEDLE_IN_MINIFIED', { glob: 'mod/minified.js' });
+    assert.equal(miniHits.length, 1);
+    assert.match(miniHits[0].text, /NEEDLE_IN_MINIFIED/);
+    assert.match(miniHits[0].text, /已截取匹配窗口/);
+    assert.ok(miniHits[0].text.length < 1100);
+
+    // 验证载荷池与扫描池完全正交：8 次搜索后 totalBytesUsed 依然为 0
+    const beforeDispose = q.getDiagnostics();
+    assert.equal(beforeDispose.totalBytesUsed, 0);
+    assert.equal(beforeDispose.uniqueSearchFiles, 8);
+    assert.ok(beforeDispose.searchBytesUsed < 1024 * 1024);
+    assert.ok(beforeDispose.searches.slice(1, 6).every((s) => s.diskReads === 0 && s.cacheHits >= 6));
+    assert.ok(beforeDispose.searchCacheBytes > 0);
+
+    // dispose() 钩子必须彻底清零缓存与去重账本
+    q.dispose();
+    const afterDispose = q.getDiagnostics();
+    assert.equal(afterDispose.uniqueSearchFiles, 0);
+    assert.equal(afterDispose.searchCacheBytes, 0);
+});
+
+test('runQuery supports repeated overlapping q.search across the same files without draining q.read budget', async (t) => {
+    const root = await makeWorkspace(t);
+    for (let i = 0; i < 5; i += 1) {
+        await writeFile(root, `src/s${i}.js`, `const marker_${i} = ${i};\n${'x'.repeat(30 * 1024)}\n`);
+    }
+    let diag = null;
+    const value = await runQuery({
+        root,
+        indexer: makeIndexer(),
+        onDiagnostics: (d) => { diag = d; },
+        code: `
+            const h0 = await q.search('marker_0', { glob: 'src/**/*.js' });
+            const h1 = await q.search('marker_1', { glob: 'src/**/*.js' });
+            const h2 = await q.search('marker_2', { glob: 'src/**/*.js' });
+            const h3 = await q.search('marker_3', { glob: 'src/**/*.js' });
+            const h4 = await q.search('marker_4', { glob: 'src/**/*.js' });
+            const slice = await q.read('src/s0.js:1-1');
+            return { counts: [h0.length, h1.length, h2.length, h3.length, h4.length], slice };
+        `,
+    });
+    assert.deepEqual(value.counts, [1, 1, 1, 1, 1]);
+    assert.equal(value.slice, 'const marker_0 = 0;');
+    assert.equal(diag.uniqueSearchFiles, 5);
+    assert.equal(diag.totalBytesUsed, Buffer.byteLength('const marker_0 = 0;', 'utf8'));
+    assert.equal(diag.searches[0].diskReads, 5);
+    assert.equal(diag.searches[4].diskReads, 0);
+    assert.equal(diag.searches[4].cacheHits, 5);
+});
