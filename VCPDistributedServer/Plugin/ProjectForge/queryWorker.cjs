@@ -266,8 +266,46 @@ function vmBootstrap() {
 
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
+    const FILE_ENTRY_STRING_METHODS = [
+        'startsWith', 'endsWith', 'includes', 'split', 'slice', 'substring',
+        'substr', 'replace', 'replaceAll', 'match', 'matchAll', 'search',
+        'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd',
+        'indexOf', 'lastIndexOf', 'charAt', 'charCodeAt', 'at',
+        'padStart', 'padEnd', 'localeCompare', 'concat',
+    ];
+
+    function unwrapPathArg(value) {
+        if (value && typeof value === 'object' && typeof value.path === 'string') {
+            return value.path;
+        }
+        return value;
+    }
+
+    function decorateFileEntry(item) {
+        const entry = {
+            path: String(item && item.path != null ? item.path : ''),
+            size: Number(item && item.size) || 0,
+        };
+        const descriptors = {
+            toString: { value() { return this.path; }, enumerable: false, configurable: true },
+            valueOf: { value() { return this.path; }, enumerable: false, configurable: true },
+            [Symbol.toPrimitive]: { value() { return this.path; }, enumerable: false, configurable: true },
+        };
+        for (const method of FILE_ENTRY_STRING_METHODS) {
+            if (typeof String.prototype[method] === 'function') {
+                descriptors[method] = {
+                    value(...args) { return String.prototype[method].apply(this.path, args); },
+                    enumerable: false,
+                    configurable: true,
+                };
+            }
+        }
+        return Object.defineProperties(entry, descriptors);
+    }
+
     function toPosixRel(value) {
-        return String(value == null ? '' : value)
+        const unwrapped = unwrapPathArg(value);
+        return String(unwrapped == null ? '' : unwrapped)
             .split('\\').join('/')
             .replace(/^(\.\/)+/, '');
     }
@@ -354,24 +392,28 @@ function vmBootstrap() {
 
     const q = Object.freeze({
         async files(glob) {
-            return await invokeHost('files', glob === undefined ? [] : [glob]);
+            const list = await invokeHost('files', glob === undefined ? [] : [glob]);
+            return Array.isArray(list) ? list.map(decorateFileEntry) : list;
         },
         async outline(targetPath) {
-            return await invokeHost('outline', [targetPath]);
+            return await invokeHost('outline', [unwrapPathArg(targetPath)]);
         },
         async symbols(opts) {
             return await invokeHost('symbols', opts === undefined ? [] : [opts]);
         },
         async graph(options) {
+            if (typeof options === 'string') {
+                return makeGraphHandle(await invokeHost('graph', [options]));
+            }
             if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options))) {
-                throw new Error('q.graph: options must be an object');
+                throw new Error('q.graph: options must be a glob string or an object');
             }
             const glob = options && options.glob;
             const args = glob === undefined ? [] : [glob];
             return makeGraphHandle(await invokeHost('graph', args));
         },
         async read(target) {
-            return await invokeHost('read', [target]);
+            return await invokeHost('read', [unwrapPathArg(target)]);
         },
         async search(query, opts) {
             return await invokeHost('search', opts === undefined ? [query] : [query, opts]);

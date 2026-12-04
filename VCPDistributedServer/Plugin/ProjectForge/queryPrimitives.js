@@ -26,11 +26,55 @@ const DEFAULT_LIMITS = Object.freeze({
     maxSearchResults: 50,
     maxContextLines: 20,
     maxFileBytes: 256 * 1024,
-    maxTotalBytes: 4 * 1024 * 1024,
+    maxTotalBytes: 16 * 1024 * 1024,
     maxAstFileBytes: 8 * 1024 * 1024,
     maxSymbolResults: 200,
     preloadTimeoutMs: 5000,
 });
+
+const FILE_ENTRY_STRING_METHODS = Object.freeze([
+    'startsWith', 'endsWith', 'includes', 'split', 'slice', 'substring',
+    'substr', 'replace', 'replaceAll', 'match', 'matchAll', 'search',
+    'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd',
+    'indexOf', 'lastIndexOf', 'charAt', 'charCodeAt', 'at',
+    'padStart', 'padEnd', 'localeCompare', 'concat',
+]);
+
+function unwrapPathArg(value) {
+    if (value && typeof value === 'object' && typeof value.path === 'string') {
+        return value.path;
+    }
+    return value;
+}
+
+function decorateFileEntry(item) {
+    const entry = {
+        path: String(item && item.path != null ? item.path : ''),
+        size: Number(item && item.size) || 0,
+    };
+    const descriptors = {
+        toString: { value() { return this.path; }, enumerable: false, configurable: true },
+        valueOf: { value() { return this.path; }, enumerable: false, configurable: true },
+        [Symbol.toPrimitive]: { value() { return this.path; }, enumerable: false, configurable: true },
+    };
+    for (const method of FILE_ENTRY_STRING_METHODS) {
+        if (typeof String.prototype[method] === 'function') {
+            descriptors[method] = {
+                value(...args) { return String.prototype[method].apply(this.path, args); },
+                enumerable: false,
+                configurable: true,
+            };
+        }
+    }
+    return Object.defineProperties(entry, descriptors);
+}
+
+function formatBytesHuman(bytes) {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KiB`;
+    return `${Math.round(n)} B`;
+}
 
 function toPosixRel(value) {
     return String(value == null ? '' : value)
@@ -101,27 +145,56 @@ function splitGlobPatterns(glob) {
     return parts;
 }
 
-function matchSimpleGlob(relPath, glob) {
-    if (glob === undefined || glob === null) return true;
-    if (typeof glob !== 'string') throw new Error('glob must be a string');
-    const cleanGlob = glob.trim().replace(/\\/g, '/').replace(/^\.\/+/, '');
-    if (!cleanGlob || cleanGlob === '*' || cleanGlob === '**/*') return true;
+function findMatchingBrace(text, openIndex) {
+    let depth = 0;
+    for (let i = openIndex; i < text.length; i += 1) {
+        if (text[i] === '{') depth += 1;
+        else if (text[i] === '}') {
+            depth -= 1;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
+function splitBraceAlternatives(inner) {
+    const parts = [];
+    let depth = 0;
+    let current = '';
+    for (const ch of inner) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}' && depth > 0) depth -= 1;
+        if (ch === ',' && depth === 0) {
+            parts.push(current.trim());
+            current = '';
+            continue;
+        }
+        current += ch;
+    }
+    parts.push(current.trim());
+    return parts;
+}
+
+function compileGlobSegment(segment, braceDepth = 0) {
     let regexStr = '';
-    for (let i = 0; i < cleanGlob.length; i++) {
-        const ch = cleanGlob[i];
-        if (ch === '{') {
-            const close = cleanGlob.indexOf('}', i + 1);
+    for (let i = 0; i < segment.length; i += 1) {
+        const ch = segment[i];
+        if (ch === '{' && braceDepth < 8) {
+            const close = findMatchingBrace(segment, i);
             if (close !== -1) {
-                const alts = cleanGlob.slice(i + 1, close).split(',').map((part) =>
-                    part.trim().replace(/[.+^${}()|[\]\\]/g, '\\$&'));
-                regexStr += `(?:${alts.join('|')})`;
-                i = close;
-                continue;
+                const inner = segment.slice(i + 1, close);
+                if (inner.length > 0) {
+                    const alts = splitBraceAlternatives(inner).map((part) =>
+                        compileGlobSegment(part, braceDepth + 1));
+                    regexStr += `(?:${alts.join('|')})`;
+                    i = close;
+                    continue;
+                }
             }
         }
         if (ch === '*') {
-            if (cleanGlob[i + 1] === '*') {
-                if (cleanGlob[i + 2] === '/') {
+            if (segment[i + 1] === '*') {
+                if (segment[i + 2] === '/') {
                     regexStr += '(?:.+/)?';
                     i += 2;
                 } else {
@@ -139,6 +212,15 @@ function matchSimpleGlob(relPath, glob) {
             regexStr += ch;
         }
     }
+    return regexStr;
+}
+
+function matchSimpleGlob(relPath, glob) {
+    if (glob === undefined || glob === null) return true;
+    if (typeof glob !== 'string') throw new Error('glob must be a string');
+    const cleanGlob = glob.trim().replace(/\\/g, '/').replace(/^\.\/+/, '');
+    if (!cleanGlob || cleanGlob === '*' || cleanGlob === '**/*') return true;
+    const regexStr = compileGlobSegment(cleanGlob, 0);
     return new RegExp(`^${regexStr}$`, 'i').test(toPosixRel(relPath));
 }
 
@@ -271,7 +353,7 @@ function setOwn(target, key, value) {
 }
 
 async function createPrimitives(options = {}) {
-    const { root, indexer, signal, limits: rawLimits } = options || {};
+    const { root, indexer, signal, limits: rawLimits, cacheScan = false } = options || {};
     if (typeof root !== 'string' || !root.trim()) {
         throw new Error('q.init: project root must be a non-empty string');
     }
@@ -288,6 +370,14 @@ async function createPrimitives(options = {}) {
 
     let stepsUsed = 0;
     let totalBytesUsed = 0;
+    let cachedScan = null;
+    const telemetry = {
+        workspaceTotalFiles: null,
+        workspaceScanTruncated: false,
+        filesCalls: 0,
+        readCalls: 0,
+        searches: [],
+    };
 
     function primitiveError(op, code, message) {
         const error = new Error(`q.${op}: ${message}`);
@@ -394,19 +484,24 @@ async function createPrimitives(options = {}) {
      */
     async function scanProjectFiles(op, glob) {
         throwIfAborted(op);
-        let scanned;
-        try {
-            scanned = await scanWorkspace(realRoot, {
-                maxFiles: limits.maxFiles,
-                shouldStop: () => Boolean(signal && signal.aborted),
-            });
-        } catch (error) {
-            throw primitiveError(op, 'QUERY_SCAN_ERROR', `workspace scan failed: ${error.message}`);
+        let scanned = cacheScan && cachedScan && !(signal && signal.aborted) ? cachedScan : null;
+        if (!scanned) {
+            try {
+                scanned = await scanWorkspace(realRoot, {
+                    maxFiles: limits.maxFiles,
+                    shouldStop: () => Boolean(signal && signal.aborted),
+                });
+            } catch (error) {
+                throw primitiveError(op, 'QUERY_SCAN_ERROR', `workspace scan failed: ${error.message}`);
+            }
+            if (scanned === null) {
+                throwIfAborted(op);
+                throw primitiveError(op, 'QUERY_SCAN_ABORTED', 'workspace scan stopped before completion');
+            }
+            if (cacheScan) cachedScan = scanned;
         }
-        if (scanned === null) {
-            throwIfAborted(op);
-            throw primitiveError(op, 'QUERY_SCAN_ABORTED', 'workspace scan stopped before completion');
-        }
+        telemetry.workspaceTotalFiles = scanned.files.size;
+        if (scanned.truncated) telemetry.workspaceScanTruncated = true;
         if (glob !== undefined && glob !== null && typeof glob !== 'string') {
             throw primitiveError(op, 'QUERY_ARGUMENT', 'glob must be a string');
         }
@@ -423,10 +518,11 @@ async function createPrimitives(options = {}) {
             if (matched) paths.push(toPosixRel(rel));
         }
         paths.sort((a, b) => a.localeCompare(b));
-        return { paths, truncated: Boolean(scanned.truncated) };
+        return { paths, totalFiles: scanned.files.size, truncated: Boolean(scanned.truncated) };
     }
 
     async function walkFiles(glob) {
+        telemetry.filesCalls += 1;
         const { paths } = await scanProjectFiles('files', glob);
         const results = [];
         for (const rel of paths) {
@@ -435,7 +531,7 @@ async function createPrimitives(options = {}) {
             try {
                 const entry = await fs.lstat(abs);
                 if (!entry.isFile()) continue;
-                results.push({ path: rel, size: entry.size });
+                results.push(decorateFileEntry({ path: rel, size: entry.size }));
             } catch {
                 continue;
             }
@@ -473,11 +569,56 @@ async function createPrimitives(options = {}) {
         } catch {
             regex = new RegExp(escapeRegExpText(query), flags);
         }
+        const precheckRegex = new RegExp(regex.source, `${flags}m`);
+        const hasEndAnchor = regex.source.includes('$');
 
-        const { paths } = await scanProjectFiles('search', options.glob);
+        const { paths, totalFiles, truncated: scanTruncated } = await scanProjectFiles('search', options.glob);
+        const searchDiag = {
+            glob: options.glob || '',
+            candidateFiles: paths.length,
+            scannedFiles: 0,
+            skippedLargeFiles: 0,
+            skippedLargeSamples: [],
+            skippedBinaryFiles: 0,
+            hitsCount: 0,
+            maxResults: options.maxResults,
+            hitLimitReached: false,
+            readBytes: 0,
+            budgetExceeded: false,
+        };
+        telemetry.searches.push(searchDiag);
+
+        const reserveSearchBytes = (amount) => {
+            try {
+                const reserved = reserveBytes('search', amount);
+                searchDiag.readBytes += reserved;
+                return reserved;
+            } catch (error) {
+                if (error && error.code === 'QUERY_READ_BUDGET_EXCEEDED') {
+                    searchDiag.budgetExceeded = true;
+                    const coreMsg = error.message.replace(/^q\.search:\s*/, '');
+                    const skipNote = searchDiag.skippedLargeFiles > 0
+                        ? `（期间跳过 >${formatBytesHuman(limits.maxFileBytes)} 大文件 ${searchDiag.skippedLargeFiles} 个）`
+                        : '';
+                    const scanNote = scanTruncated ? `（已达 ${limits.maxFiles} 文件扫描上限）` : '';
+                    throw primitiveError(
+                        'search',
+                        'QUERY_READ_BUDGET_EXCEEDED',
+                        `${coreMsg}；工程共索引 ${totalFiles} 个文件${scanNote}，当前 glob 匹配 ${paths.length} 个，` +
+                        `已扫描 ${searchDiag.scannedFiles} 个文件后触发 ${formatBytesHuman(limits.maxTotalBytes)} 累计读盘保护${skipNote}。` +
+                        `请缩小 glob 目录范围；若需全仓或超大文件高速文本检索，请使用 CodeSearcher 系列插件。`,
+                    );
+                }
+                throw error;
+            }
+        };
+
         const hits = [];
         for (const rel of paths) {
-            if (hits.length >= options.maxResults) break;
+            if (hits.length >= options.maxResults) {
+                searchDiag.hitLimitReached = true;
+                break;
+            }
             throwIfAborted('search');
             const abs = path.join(realRoot, ...rel.split('/'));
             let entry;
@@ -487,8 +628,14 @@ async function createPrimitives(options = {}) {
                 continue;
             }
             if (!entry.isFile()) continue;
-            if (entry.size > limits.maxFileBytes) continue;
-            reserveBytes('search', entry.size);
+            if (entry.size > limits.maxFileBytes) {
+                searchDiag.skippedLargeFiles += 1;
+                if (searchDiag.skippedLargeSamples.length < 3) {
+                    searchDiag.skippedLargeSamples.push({ path: rel, size: entry.size });
+                }
+                continue;
+            }
+            reserveSearchBytes(entry.size);
             let buffer;
             try {
                 buffer = await fs.readFile(abs);
@@ -496,10 +643,17 @@ async function createPrimitives(options = {}) {
                 continue;
             }
             if (buffer.length > entry.size) {
-                reserveBytes('search', buffer.length - entry.size);
+                reserveSearchBytes(buffer.length - entry.size);
             }
-            if (buffer.indexOf(0) !== -1) continue;
+            searchDiag.scannedFiles += 1;
+            if (buffer.indexOf(0) !== -1) {
+                searchDiag.skippedBinaryFiles += 1;
+                continue;
+            }
             const text = buffer.toString('utf8');
+            if ((!hasEndAnchor || !text.includes('\r')) && !precheckRegex.test(text)) {
+                continue;
+            }
             const lines = text.split(/\r?\n/);
             for (let i = 0; i < lines.length && hits.length < options.maxResults; i += 1) {
                 if (!regex.test(lines[i])) continue;
@@ -516,6 +670,7 @@ async function createPrimitives(options = {}) {
                 hits.push(hit);
             }
         }
+        searchDiag.hitsCount = hits.length;
         return hits;
     }
 
@@ -541,10 +696,12 @@ async function createPrimitives(options = {}) {
 
         async read(target) {
             return runPrimitive('read', async () => {
-                if (typeof target !== 'string' || !target.trim()) {
+                telemetry.readCalls += 1;
+                const rawTarget = unwrapPathArg(target);
+                if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
                     throw new Error('q.read: target string is required');
                 }
-                const cleanTarget = target.trim();
+                const cleanTarget = rawTarget.trim();
                 const hashIdx = cleanTarget.indexOf('#');
                 if (hashIdx !== -1) {
                     const filePath = cleanTarget.slice(0, hashIdx).trim();
@@ -630,10 +787,12 @@ async function createPrimitives(options = {}) {
 
         async outline(targetPath) {
             return runPrimitive('outline', async () => {
-                if (typeof targetPath !== 'string' || !targetPath.trim()) {
+                const resolvedPath = unwrapPathArg(targetPath);
+                if (typeof resolvedPath !== 'string' || !resolvedPath.trim()) {
                     throw new Error('q.outline: targetPath must be a non-empty string');
                 }
-                const { abs } = await assertInside('outline', targetPath);
+                const { abs } = await assertInside('outline', resolvedPath);
+                targetPath = resolvedPath;
                 const stat = await fs.stat(abs);
                 if (!stat.isFile()) throw new Error(`q.outline: "${targetPath}" is not a regular file`);
                 if (stat.size > limits.maxAstFileBytes) {
@@ -684,8 +843,12 @@ async function createPrimitives(options = {}) {
             });
         },
 
-        async graph(glob) {
+        async graph(optionsOrGlob) {
             return runPrimitive('graph', async () => {
+                let glob = optionsOrGlob;
+                if (glob !== undefined && glob !== null && typeof glob === 'object' && !Array.isArray(glob)) {
+                    glob = glob.glob;
+                }
                 if (glob !== undefined && glob !== null && typeof glob !== 'string') {
                     throw new Error('q.graph: glob must be a string');
                 }
@@ -800,6 +963,27 @@ async function createPrimitives(options = {}) {
         configurable: false,
         writable: false,
     });
+    Object.defineProperty(q, 'getDiagnostics', {
+        value: () => ({
+            workspaceTotalFiles: telemetry.workspaceTotalFiles,
+            workspaceScanTruncated: telemetry.workspaceScanTruncated,
+            maxFiles: limits.maxFiles,
+            stepsUsed,
+            maxPrimitiveSteps: limits.maxPrimitiveSteps,
+            totalBytesUsed,
+            maxTotalBytes: limits.maxTotalBytes,
+            maxFileBytes: limits.maxFileBytes,
+            filesCalls: telemetry.filesCalls,
+            readCalls: telemetry.readCalls,
+            searches: telemetry.searches.map((item) => ({
+                ...item,
+                skippedLargeSamples: item.skippedLargeSamples.map((s) => ({ ...s })),
+            })),
+        }),
+        enumerable: false,
+        configurable: false,
+        writable: false,
+    });
     return Object.freeze(q);
 }
 
@@ -807,12 +991,16 @@ module.exports = {
     createPrimitives,
     DEFAULT_LIMITS,
     normalizeLimits,
+    formatBytesHuman,
     _test: {
         toPosixRel,
         inside,
         matchSimpleGlob,
         matchGlobList,
         splitGlobPatterns,
+        compileGlobSegment,
+        decorateFileEntry,
+        unwrapPathArg,
         normalizeLimits,
     },
 };
