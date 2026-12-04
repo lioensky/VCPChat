@@ -461,6 +461,7 @@ export function createContextCompactionService({
 
     return Object.freeze({
         isBusy,
+        hasAnyBusy: () => pending.size > 0,
         cancel,
         compact,
         dispose() {

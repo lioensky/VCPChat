@@ -39,6 +39,7 @@ module.exports = {
         isWindowPinned: invoke('is-window-pinned').roles('utility'),
         onWindowPinnedChanged: on('window-pinned-changed').roles('utility'),
         minimizeToTray: send('minimize-to-tray').roles('chat', 'utility'),
+        getMainCloseGuardState: invoke('get-main-close-guard-state').roles('chat'),
         closeApp: send('close-app').roles('chat'),
         windowReady: send('window-lifecycle:ready', (appId, payload = {}) => [{ appId, ...payload }]).roles('utility'),
 

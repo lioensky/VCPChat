@@ -161,6 +161,22 @@ class TopicMessageAdmission {
         return result;
     }
 
+    hasActiveWork() {
+        if (!this.ready || this.closed) return false;
+        if (this.leases.size > 0 || this.relayAttempts.size > 0) return true;
+        const pausedKeys = new Set();
+        for (const entry of this.entries) {
+            if (['recovered', 'failed', 'uncertain'].includes(entry.state)) {
+                pausedKeys.add(conversationKey(entry.scope));
+            }
+        }
+        for (const entry of this.entries) {
+            if (entry.state === 'advancing') return true;
+            if (entry.state === 'queued' && !pausedKeys.has(conversationKey(entry.scope))) return true;
+        }
+        return false;
+    }
+
     writeJournal(entries, leases, receipts) {
         // A store may opt in only if it captures an isolated snapshot synchronously.
         // Other stores still get their own detached copy; never lend out mutable state.

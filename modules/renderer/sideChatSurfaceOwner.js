@@ -1105,6 +1105,12 @@ export async function mountSideChatSurface(container, {
                 || hasUnsavedChanges || attachmentsOwner.count > 0 || messageEditor.isEditing()
                 || form.hasAttribute('aria-busy'));
         },
+        // 仅报告真正在途的请求/重生成/持久化写盘，排除纯草稿/附件/编辑框状态，供主窗口关闭守卫使用
+        hasActiveOperation() {
+            return !isDisposed && (Boolean(activeSendController) || isRegenerating || isDeletingMessage
+                || isSavingMessageEdit || pendingHistoryWrites.size > 0
+                || form.hasAttribute('aria-busy'));
+        },
         focus() {
             if (!isDisposed && isHistoryLoaded) {
                 textarea.focus();

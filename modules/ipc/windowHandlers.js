@@ -54,10 +54,26 @@ const cleanupExpiredImagePayloads = () => {
     }
 };
 
-function initialize(mainWindow, openChildWindows) {
+function initialize(mainWindow, openChildWindows, options = {}) {
     if (ipcHandlersRegistered) {
         return;
     }
+
+    const hasActiveMainChatWork = typeof options?.hasActiveMainChatWork === 'function'
+        ? options.hasActiveMainChatWork
+        : () => false;
+
+    const isDesktopWindowAlive = () => {
+        try {
+            const desktopHandlers = require('./desktopHandlers');
+            const desktopWindow = desktopHandlers.getDesktopWindow?.();
+            return Boolean(desktopWindow && !desktopWindow.isDestroyed());
+        } catch {
+            return false;
+        }
+    };
+
+    const willMainWindowCloseQuitApp = () => !isDesktopWindowAlive();
 
     // --- Window Control IPC Handlers ---
     ipcMain.on('minimize-window', (event) => {
@@ -110,6 +126,23 @@ function initialize(mainWindow, openChildWindows) {
         if (event.sender !== win.webContents) return false;
         if (windowPinService.isExcludedWindow?.(win, mainWindow)) return false;
         return windowPinService.isPinned(win);
+    });
+
+    ipcMain.handle('get-main-close-guard-state', (event) => {
+        if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+            return { willQuitApp: false, hasActiveChat: false };
+        }
+        const willQuitApp = willMainWindowCloseQuitApp();
+        if (!willQuitApp) {
+            return { willQuitApp: false, hasActiveChat: false };
+        }
+        let hasActiveChat = false;
+        try {
+            hasActiveChat = Boolean(hasActiveMainChatWork());
+        } catch (error) {
+            console.warn('[WindowHandlers] Failed to probe main active chat work:', error?.message || error);
+        }
+        return { willQuitApp: true, hasActiveChat };
     });
 
     ipcMain.on('close-window', (event) => {
