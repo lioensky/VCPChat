@@ -35,7 +35,31 @@ async function verify() {
     };
     const children=[];
     const parent=new BrowserWindow({show:false,webPreferences:{preload:path.join(__dirname,'scholar-launch-preload.cjs'),sandbox:true,contextIsolation:true}});
-    initializeScholar({appDataRoot:root,getMainWindow:()=>parent,openChildWindows:children});
+    const scholarAgent = initializeScholar({appDataRoot:root,getMainWindow:()=>parent,openChildWindows:children});
+    const plugin = require('../../VCPDistributedServer/Plugin/ScholarController/ScholarControllerService');
+    plugin.initialize({services:{scholarAgent}});
+        const call = async (command, args) => {
+        const { content, details } = await plugin.processToolCall({ ...args, command });
+        assert.ok(Array.isArray(content));
+        assert.equal(content[0].type, 'text');
+        assert.match(content[0].text, /^## /);
+        assert.ok(details && typeof details === 'object');
+        if (command === 'Search') assert.ok(content[0].text.includes(details.items[0].token));
+        if (command === 'SearchText') assert.ok(content[0].text.includes(details.items[0].text));
+        if (command === 'Read' && details.nextOffset != null) assert.ok(content[0].text.includes(`nextOffset：${details.nextOffset}`));
+        return details;
+    };
+    const online = await call('Search', {query:'test'});
+    assert.equal(online.items.length, 1);
+    const saved = await call('Save', {token:online.items[0].token});
+    await call('Download', {id:saved.id});
+    const pdfArtifact = (await call('Download', {id:saved.id, mode:'pdf'})).artifact;
+    const category = await call('CreateFolder', {name:'Agent 分类'});
+    await call('Move', {id:saved.id, folder:String(category[0].id)});
+    assert.equal((await call('List', {folder:String(category[0].id)})).items[0].id,saved.id);
+    const pdfHit = await call('SearchText', {id:saved.id, hash:pdfArtifact.hash, page:'1', pages:'1', query:'vector graph'});
+    assert.equal(pdfHit.items[0].page, 1);
+    assert.equal(children.length, 0);
     await parent.loadURL('about:blank');
     const open=async()=>{
         await parent.webContents.executeJavaScript('window.openScholar()');
@@ -67,6 +91,9 @@ async function verify() {
     assert.ok(result.captions.some(text=>text.startsWith('Figure 1')));
     assert.ok(result.text.findIndex(text=>text.startsWith('R'))>result.text.findLastIndex(text=>text.startsWith('L')));
     network=false;
+    const hit = await call('SearchText', {id:saved.id, query:'Text after'});
+    assert.equal(hit.items[0].section, 'Exact counts');
+    assert.ok((await call('Read', {id:saved.id, limit:'1'})).nextOffset);
     win.destroy();
     win=await open();
     await win.webContents.executeJavaScript("document.querySelector('#library').click()");
@@ -77,7 +104,7 @@ async function verify() {
     await wait(win,"[...document.querySelector('#folders').options].some(o=>o.textContent==='图表验证')");
     await win.webContents.executeJavaScript("document.querySelector('#results button').click()");
     await wait(win,"[...document.querySelector('#detail select').options].some(o=>o.textContent==='图表验证')");
-    await win.webContents.executeJavaScript("{const s=document.querySelector('#detail select');s.value=s.options[1].value;s.dispatchEvent(new Event('change'));}");
+    await win.webContents.executeJavaScript("{const s=document.querySelector('#detail select');s.value=[...s.options].find(o=>o.textContent==='图表验证').value;s.dispatchEvent(new Event('change'));}");
     await wait(win,"!document.querySelector('#detail select').disabled");
     await win.webContents.executeJavaScript("{const s=document.querySelector('#folders');s.value=[...s.options].find(o=>o.textContent==='图表验证').value;s.dispatchEvent(new Event('change'));}");
     await wait(win,"document.querySelector('#results')?.textContent.includes('Scholar fixture')");

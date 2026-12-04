@@ -92,5 +92,6 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
         }
         throw new Error('未知的学术操作');
     });
+    return require('../scholar/agent').createScholarAgent(getLibrary);
 }
 module.exports = { initializeScholar };

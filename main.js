@@ -376,6 +376,7 @@ let appSettingsManager = null;
 let globalJevService = null;
 let loomManager = null;
 let scriptoriumAgentControl = null;
+let scholarAgent = null;
 let networkNotesTreeCache = null; // In-memory cache for the network notes
 let cachedModels = []; // Cache for models fetched from VCP server
 const NOTES_MODULE_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'Notemodules');
@@ -575,6 +576,7 @@ function startDistributedServerAfterRenderer() {
                 appDataRoot: APP_DATA_ROOT_IN_PROJECT,
                 loomManager,
                 scriptoriumAgentControl,
+                scholarAgent,
                 pluginAgentOperationService,
                 chartService,
                 gameService,
@@ -1900,7 +1902,7 @@ if (!gotTheLock) {
             historyMutationQueue,
             topicAdmission: topicAdmissionHost.service
         });
-        require('./modules/ipc/scholarHandlers').initializeScholar({
+        scholarAgent = require('./modules/ipc/scholarHandlers').initializeScholar({
             appDataRoot: APP_DATA_ROOT_IN_PROJECT, getMainWindow: () => mainWindow, openChildWindows
         });
         require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({

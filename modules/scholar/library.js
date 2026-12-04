@@ -168,6 +168,6 @@ function createLibrary({ root, key, provider = sources({ key }) }) {
         await put(hash, '.reading-v3.json', JSON.stringify(blocks));
         return blocks;
     }
-    return { search, save, list, move, createFolder, download, read, asset, close: () => db.close() };
+    return { search, save, list, move, createFolder, download, read, asset, get: id => view(paper(id)), close: () => db.close() };
 }
 module.exports = { createLibrary, groupResults };

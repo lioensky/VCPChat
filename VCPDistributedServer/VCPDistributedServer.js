@@ -59,6 +59,7 @@ class DistributedServer {
         this.appDataRoot = config.appDataRoot || null;
         this.loomManager = config.loomManager || null; // Shared VCP Loom manager owned by Electron.
         this.scriptoriumAgentControl = config.scriptoriumAgentControl || null;
+        this.scholarAgent = config.scholarAgent || null;
         this.pluginAgentOperationService = config.pluginAgentOperationService || null;
         this.chartService = config.chartService || null;
         this.gameService = config.gameService || null;
@@ -162,6 +163,7 @@ class DistributedServer {
             appDataRoot: this.appDataRoot,
             loomManager: this.loomManager,
             scriptoriumAgentControl: this.scriptoriumAgentControl,
+            scholarAgent: this.scholarAgent,
             pluginAgentOperationService: this.pluginAgentOperationService,
             chartService: this.chartService,
             gameService: this.gameService,
