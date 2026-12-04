@@ -270,8 +270,21 @@ function initialize() {
     registered = true;
 }
 
+function hasActiveGameWork() {
+    if (gameRuntime?.orchestrator?.sessions) {
+        for (const session of gameRuntime.orchestrator.sessions.values()) {
+            if (session?.promise) return true;
+        }
+    }
+    if (vtrade?.orchestrator?.running?.size > 0) {
+        return true;
+    }
+    return false;
+}
+
 module.exports = {
     initialize, isHallSender, configureRuntime,
     clampGameAgentConfig, GAME_TURN_MAX_OUTPUT_TOKENS,
     getRuntime: () => gameRuntime,
+    hasActiveGameWork,
 };

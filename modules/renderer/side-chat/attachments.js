@@ -7,6 +7,7 @@
 'use strict';
 
 import '../../shared/oversize-file-modal.js';
+import '../../shared/modal-shell.js';
 import '../../shared/attachment-edit-modal.js';
 import '../../shared/source-link-helper.js';
 import '../../shared/code-context-format.js';

@@ -1188,6 +1188,20 @@ export function createSidePaneController({
             if (state.visible && !visibility.isAnimating()) visibility.writeWidth();
         },
 
+        hasActiveChatWork() {
+            if (isDisposed) return false;
+            for (const [tabId, entry] of mountedTabMap.entries()) {
+                const tab = state.tabs.find(item => item.id === tabId);
+                if (!tab || tab.kind !== 'chat') continue;
+                try {
+                    if (entry.handle?.hasActiveOperation?.() === true) return true;
+                } catch {
+                    // ignore individual tab probe failure
+                }
+            }
+            return false;
+        },
+
         async dispose() {
             if (isDisposed) return;
             isDisposed = true;

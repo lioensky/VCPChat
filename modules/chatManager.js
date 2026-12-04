@@ -365,6 +365,13 @@ export const chatManager = (() => {
                 && value.itemType === scope?.itemType && value.topicId === scope?.topicId);
     }
 
+    function hasActiveWork() {
+        if (contextCompactionService?.hasAnyBusy?.() === true) return true;
+        if ([...streamCompactionRequests.values()].some(value => !value?.cancelled)) return true;
+        if (pendingSendContexts.size > 0) return true;
+        return false;
+    }
+
     function cancelContextCompaction(scope = currentCompactionScope()) {
         let cancelled = contextCompactionService?.cancel?.(scope) === true;
         for (const value of streamCompactionRequests.values()) {
@@ -3212,6 +3219,7 @@ export const chatManager = (() => {
         handleSendMessage,
         compactContext,
         isContextCompacting,
+        hasActiveWork,
         cancelContextCompaction,
         prepareFlowlockContext,
         createRequestTextOptions,

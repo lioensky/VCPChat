@@ -3132,6 +3132,16 @@ async function interruptGroupChatQueue(groupId, topicId) {
 }
 
 
+function hasActiveGroupWork() {
+    if (activeRequestControllers.size > 0 || ordinaryGroupRuns.size > 0) return true;
+    if (jevSessionOrchestrator?.sessions) {
+        for (const session of jevSessionOrchestrator.sessions.values()) {
+            if (session?.runPromise) return true;
+        }
+    }
+    return false;
+}
+
 module.exports = {
     noteToolApprovalMessage,
     DEFAULT_GROUP_CONTEXT_MESSAGE_WINDOW_SIZE,
@@ -3154,6 +3164,7 @@ module.exports = {
     continueJevGroupChat,
     enqueueJevGroupAgent,
     getJevGroupChatState,
+    hasActiveGroupWork,
     saveAgentGroupAvatar,
     getGroupTopics,
     createNewTopicForGroup,

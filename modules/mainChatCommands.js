@@ -1,6 +1,7 @@
 (() => {
     let chatManagerProvider = null;
     let capabilities = Object.create(null);
+    let closeGuardInFlight = null;
     const api = () => window.chatAPI || window.electronAPI;
     const capability = (name, fallback) => capabilities[name] || fallback?.();
     const windowCommand = (name, fallback) => window.VCPWindowState?.[name]
@@ -19,7 +20,34 @@
     }
 
     function close() {
-        return windowCommand('close', () => api()?.closeWindow?.());
+        const executeClose = () => windowCommand('close', () => api()?.closeWindow?.());
+        const closeGuard = capability('closeGuard');
+        if (typeof closeGuard !== 'function') {
+            return executeClose();
+        }
+        if (closeGuardInFlight) {
+            return closeGuardInFlight;
+        }
+        const task = Promise.resolve()
+            .then(() => closeGuard())
+            .then((decision) => {
+                if (decision === 'minimize-to-tray') {
+                    return minimizeToTray();
+                }
+                if (decision === 'close' || decision === true) {
+                    return executeClose();
+                }
+                return false;
+            })
+            .catch((error) => {
+                console.warn('[MainChatCommands] closeGuard failed; falling back to direct close:', error);
+                return executeClose();
+            })
+            .finally(() => {
+                if (closeGuardInFlight === task) closeGuardInFlight = null;
+            });
+        closeGuardInFlight = task;
+        return task;
     }
 
     function openSettings() {
