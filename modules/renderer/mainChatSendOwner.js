@@ -31,6 +31,7 @@ export function createMainChatSendOwner({
     const defaultButtonHtml = button?.innerHTML || '';
     const composerCard = button?.closest?.('.chat-input-card');
     const cleanupListeners = [];
+
     let disposed = false;
     let inputEngaged = Boolean(
         inputElement && inputElement.ownerDocument?.activeElement === inputElement
@@ -106,9 +107,16 @@ export function createMainChatSendOwner({
             : null;
     };
 
+    const updateFrameActivity = ({ messageId, context } = getCurrentProjection()) => {
+        if (disposed) return;
+        const parked = Boolean(messageId && isContextCurrent(context) && streamProjection?.isStreamFrameParked?.(messageId));
+        composerCard?.classList.toggle('has-parked-stream', parked);
+    };
+
     const update = () => {
         if (disposed || !button) return false;
         const projection = getCurrentProjection();
+        updateFrameActivity(projection);
         const active = getInterruptibleMessage(projection);
         const activeQueue = active ? null : getActiveGroupQueueScope();
         composerCard?.classList.toggle(
@@ -288,6 +296,7 @@ export function createMainChatSendOwner({
 
     return Object.freeze({
         getInterruptibleMessage,
+        updateFrameActivity,
         update,
         interrupt,
         async handleAction() {
@@ -321,6 +330,7 @@ export function createMainChatSendOwner({
             inputEngaged = false;
             while (cleanupListeners.length) cleanupListeners.pop()();
             composerCard?.classList.remove('has-streaming-reply');
+            composerCard?.classList.remove('has-parked-stream');
         },
     });
 }

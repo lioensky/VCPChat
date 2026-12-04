@@ -983,7 +983,8 @@ test('navigation during terminal history await releases runtime without writing 
 for (const smooth of [true, false]) {
     test(`tool wait parks all frames and wakes on receipt (smooth=${smooth})`, async () => {
         const factory = await loadFactory();
-        const dom = new JSDOM('<div id="chat"><article class="message-item" data-message-id="wait"><div class="md-content"></div></article></div>', { pretendToBeVisual: true });
+        const { createMainChatSendOwner } = await import('../modules/renderer/mainChatSendOwner.js');
+        const dom = new JSDOM('<div id="chat"><article class="message-item" data-message-id="wait"><div class="md-content"></div></article></div><div class="chat-input-card"><button></button></div>', { pretendToBeVisual: true });
         const frames = new Map();
         let sequence = 0;
         dom.window.requestAnimationFrame = fn => { frames.set(++sequence, fn); return sequence; };
@@ -996,23 +997,42 @@ for (const smooth of [true, false]) {
             }
             assert.equal(frames.size, 0, 'no idle animation frame is retained');
         };
-        const projection = factory();
-        projection.attachStreamProjection(createDependencies(dom, {
+        const projection = factory({ onFrameActivityChanged: () => owner.updateFrameActivity() });
+        const dependencies = createDependencies(dom, {
             globalSettingsRef: { get: () => ({ enableSmoothStreaming: smooth }) },
             parseTail: text => text,
-        }));
+        });
+        projection.attachStreamProjection(dependencies);
+        const button = dom.window.document.querySelector('.chat-input-card > button');
+        const owner = createMainChatSendOwner({
+            button, streamProjection: projection,
+            historyRef: dependencies.currentChatHistoryRef,
+            selectedItemRef: dependencies.currentSelectedItemRef,
+            topicIdRef: dependencies.currentTopicIdRef,
+            getChatManager: () => null,
+        });
+        const isSplit = () => button.parentElement.classList.contains('has-parked-stream');
         try {
             const msg = { id: 'wait', agentId: 'visible-agent', topicId: 'visible-topic' };
             await projection.startStreamingMessage(msg);
+            owner.update();
+            assert.equal(isSplit(), false);
             projection.appendStreamChunk(msg.id, 'waiting', msg);
+            assert.equal(isSplit(), false);
             drain();
             assert.equal(projection.getDiagnostics().renderTimers, 0);
             assert.equal(projection.isMessageActive(msg.id), true);
+            assert.equal(isSplit(), true);
             projection.appendStreamChunk(msg.id, ' receipt', msg);
             assert.equal(frames.size, 1);
+            assert.equal(isSplit(), false);
             drain();
             assert.equal(dom.window.document.querySelector('.md-content').textContent, 'waiting receipt');
+            assert.equal(isSplit(), true);
+            projection.discardStreamingMessage(msg.id);
+            assert.equal(isSplit(), false);
         } finally {
+            owner.dispose();
             await projection.dispose();
             dom.window.close();
         }

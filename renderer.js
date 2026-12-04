@@ -28,7 +28,9 @@ import { createChatComposerInset } from './modules/ui-system/chat-composer-inset
 import { initWorkspaceSidePane } from './modules/renderer/sidePaneWiring.js';
 import { registerComposerCommands } from './modules/renderer/composerCommands.js';
 
-const streamManager = createStreamProjection();
+const streamManager = createStreamProjection({
+    onFrameActivityChanged: () => mainChatSendOwner.updateFrameActivity(),
+});
 const messageRenderer = createMessageRenderer({
     streamManager,
     renderHtmlCacheMaxEntries: 2500,
@@ -948,6 +950,7 @@ mainChatSettingsPresentationOwner.configureStartup({
             interrupt: mainChatSendOwner.interrupt,
             dispatchTerminal: detail => window.dispatchEvent(new CustomEvent('vcp-chat-stream-terminal', { detail })),
             notifySendStateChanged: mainChatSendOwner.update,
+
             showForwardModal,
             provideCapabilities: window.VCPNextShellController?.provideChatCapabilities,
             capabilitySnapshot: () => Object.freeze({

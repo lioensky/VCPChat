@@ -47,33 +47,125 @@
   content: "";
   position: absolute;
   inset-block-start: 0;
-  inset-inline: 22px;
-  height: 2.5px;
+  inset-inline: 7%;
+  height: 2px;
   border-radius: 999px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 18%, transparent) 0%,
-    color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 58%, transparent) 30%,
-    var(--vcp-ui-accent, var(--highlight-text)) 50%,
-    color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 58%, transparent) 70%,
-    color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 18%, transparent) 100%
-  );
-  background-size: 200% 100%;
-  box-shadow: 0 1px 8px color-mix(in srgb, var(--vcp-ui-accent, var(--highlight-text)) 36%, transparent);
+  background: linear-gradient(90deg, transparent, var(--highlight-text) 45%, var(--highlight-text) 55%, transparent);
   pointer-events: none;
-  z-index: 2;
-  opacity: .95;
-  animation: vcp-composer-sweep 1.8s ease-in-out infinite;
+  opacity: .8;
+  animation: vcp-composer-breathe 2.8s ease-in-out infinite;
 }
 
-@keyframes vcp-composer-sweep {
-  0% { background-position: 180% 0; opacity: .72; }
-  50% { opacity: 1; }
-  100% { background-position: -80% 0; opacity: .72; }
+@keyframes vcp-composer-breathe {
+  0%, 100% { opacity: .32; }
+  50% { opacity: .92; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-input-card.has-streaming-reply::before { animation: none; opacity: .9; }
+  .chat-input-card.has-streaming-reply::before { animation: none; }
+}
+
+.chat-input-card.has-parked-stream::before {
+  display: none;
+}
+
+.composer-tool-light {
+  display: none;
+  position: absolute;
+  inset: 0 7% auto;
+  height: 7px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.chat-input-card.has-parked-stream > .composer-tool-light {
+  display: block;
+}
+
+.composer-tool-light-half {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 50%;
+  height: 100%;
+}
+
+.composer-tool-light-mirror {
+  left: 0;
+  transform: scaleX(-1);
+}
+
+.composer-tool-light-travel {
+  position: absolute;
+  inset: 0;
+  transform: translateX(46%);
+}
+
+.composer-tool-light-drop {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  width: clamp(14px, 5vw, 32px);
+  height: 3px;
+  border-radius: 999px;
+  transform-origin: left center;
+  transform: scale(.56, .68);
+  opacity: .7;
+  background: linear-gradient(90deg, transparent, var(--highlight-text) 77%, transparent);
+  filter: drop-shadow(0 0 3px var(--highlight-text));
+}
+
+.composer-tool-light-seed {
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  width: 34px;
+  height: 3px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, var(--highlight-text), transparent 72%);
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .composer-tool-light-travel { animation: vcp-composer-split-out 2.5s cubic-bezier(.22, .58, .35, 1) infinite; }
+  .composer-tool-light-drop { animation: vcp-composer-split-taper 2.5s ease-out infinite; }
+  .composer-tool-light-seed { animation: vcp-composer-split-seed 2.5s ease-in-out infinite; }
+}
+
+@keyframes vcp-composer-split-out {
+  0%, 14% { transform: translateX(0); }
+  73%, 100% { transform: translateX(88%); }
+}
+
+@keyframes vcp-composer-split-taper {
+  0%, 8% {
+    opacity: 0;
+    transform: scale(1.12, 1.05);
+  }
+  17% { opacity: .96; }
+  48% {
+    opacity: .75;
+    transform: scale(.6, .72);
+  }
+  73%, 100% {
+    opacity: 0;
+    transform: scale(.19, .4);
+  }
+}
+
+@keyframes vcp-composer-split-seed {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) scaleX(.45);
+  }
+  12% {
+    opacity: .95;
+    transform: translateX(-50%) scaleX(1);
+  }
+  28%, 100% {
+    opacity: 0;
+    transform: translateX(-50%) scaleX(.65);
+  }
 }
 
 /* Themes can pulse the bubble itself; keep child content animations intact. */

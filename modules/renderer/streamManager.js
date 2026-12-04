@@ -19,7 +19,7 @@ import {
 } from './toolResultRegions.js';
 
 /** Creates one DOM stream projection owner for one renderer Surface. */
-export function createStreamProjection() {
+export function createStreamProjection({ onFrameActivityChanged } = {}) {
 const runtime = createStreamProjectionRuntime();
 const {
     messageRuntimeKeys, streamingChunkQueues, streamingTimers, accumulatedStreamText,
@@ -1589,15 +1589,27 @@ function processAndRenderSmoothChunk(messageId) {
     }
 }
 
+function isStreamFrameParked(messageId) {
+    if (disposed || !activeStreamingMessages.has(messageId) || terminalProjectingMessages.has(String(messageId))
+        || streamingTimers.has(messageId)) return false;
+    const segment = streamSegmentStates.get(messageId);
+    // No scheduled frame before the first content is not a parked stream.
+    return Boolean(segment?.visibleTextLength || segment?.hostedSegments?.length);
+}
+
+function wakeStreamFrames(messageId) {
+    if (streamingTimers.has(messageId)) return;
+    streamingTimers.set(messageId, true);
+    startGlobalRenderLoop();
+    onFrameActivityChanged?.();
+}
+
 function renderChunkDirectlyToDOM(messageId, textToAppend) {
     // 非平滑流式不再每个网络 chunk 立即渲染；只标记为 dirty，由全局 rAF 循环按 TARGET_FPS 合帧。
     const segmentState = getOrCreateStreamSegmentState(messageId);
     segmentState.visibleTextLength = (accumulatedStreamText.get(messageId) || '').length;
     pendingDirectRenderMessages.add(messageId);
-    if (!streamingTimers.has(messageId)) {
-        streamingTimers.set(messageId, true);
-        startGlobalRenderLoop();
-    }
+    wakeStreamFrames(messageId);
 }
 
 function conversationIdentityMatches(context, identity = {}) {
@@ -1850,6 +1862,7 @@ function startGlobalRenderLoop() {
                 // A tool wait is idle, not terminal. Preserve the empty smooth
                 // queue, operation identity, DOM and visible prefix for wakeup.
                 streamingTimers.delete(messageId);
+                onFrameActivityChanged?.();
             }
         }
 
@@ -2109,10 +2122,7 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
         }
 
         // 🟢 使用全局循环替代单独的定时器
-        if (!streamingTimers.has(messageId)) {
-            streamingTimers.set(messageId, true); // 只是标记，不存储实际的 timerId
-            startGlobalRenderLoop(); // 启动或确保全局循环正在运行
-        }
+        wakeStreamFrames(messageId);
     } else {
         renderChunkDirectlyToDOM(messageId, textToAppend);
     }
@@ -2435,9 +2445,11 @@ function discardStreamingMessage(messageId) {
     messageContextMap.delete(messageId);
     viewContextCache.delete(messageId);
     cleanupDesktopPushState(messageId);
+    const wasActive = activeStreamingMessages.has(messageId);
     activeStreamingMessages.delete(messageId);
     messageRuntimeKeys.delete(String(messageId));
     streamMessageModels.delete(messageId);
+    if (wasActive) onFrameActivityChanged?.();
 }
 
 async function dispose() {
@@ -2582,6 +2594,7 @@ return Object.freeze({
     isMessageActive,
     getActiveStreamingMessageId,
     getActiveStreamingContext,
+    isStreamFrameParked,
     snapshotConversation,
     reconcileConversation: (...args) => trackAsyncOperation(reconcileConversation(...args)),
     isMessageInitialized: (messageId) => {
