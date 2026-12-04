@@ -8,7 +8,8 @@ module.exports = {
     handlers: ['modules/messageImage/index.js'],
     roles: ['chat'],
     api: {
-        messageImagePrepare: invoke('message-image:prepare', 'parts', 'options'),
+        messageImageRender: invoke('message-image:render', 'payload'),
+        messageImageAbort: invoke('message-image:abort', 'requestId'),
         messageImageOutput: invoke('message-image:output', 'action', 'bytes'),
     },
 };
