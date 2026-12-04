@@ -13,7 +13,7 @@ const copy = value => structuredClone(value);
  * store.save is an atomic durable replacement; store.load returns an array.
  */
 class TopicMessageAdmission {
-    constructor({ commit, advance, validate, store, publish = () => {}, logger = console,
+    constructor({ commit, advance, validate, store, publish = null, logger = console,
         maxAutoRounds = 8, verifyTerminal = null } = {}) {
         if (typeof commit !== 'function' || typeof validate !== 'function'
             || !store?.load || !store?.save) {
@@ -130,13 +130,35 @@ class TopicMessageAdmission {
             catch (error) { this.logger.warn?.('[Admission] subscriber failed', error); }
         }
         for (const wake of [...this.waiters]) wake();
-        try { this.publish(this.snapshot()); }
+        try { this.publish?.(this.queuePreview()); }
         catch (error) { this.logger.warn?.('[Admission] publish failed', error); }
     }
 
     snapshot(scope) {
         const key = scope ? conversationKey(scope) : null;
         return copy(this.entries.filter(entry => !key || conversationKey(entry.scope) === key));
+    }
+
+    // List/push expose the same control-plane view. Do not clone the data plane
+    // first: embedded PDF frames may outweigh the rest of the journal by orders of magnitude.
+    queuePreview(scope) {
+        const key = scope ? conversationKey(scope) : null;
+        const clip = (value, limit) => typeof value !== 'string' ? undefined
+            : value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+        const result = [];
+        for (const entry of this.entries) {
+            if (key && conversationKey(entry.scope) !== key) continue;
+            const { entryId, kind, state, committed, commitStarted, deferred, message } = entry;
+            result.push({ entryId, kind, state, committed, commitStarted, deferred,
+                scope: copy(entry.scope), error: clip(entry.error, 1024),
+                message: {
+                    name: clip(message?.name, 256),
+                    avatarUrl: message?.avatarUrl,
+                    content: clip(typeof message?.content === 'string' ? message.content : message?.content?.text, 512) || '',
+                },
+            });
+        }
+        return result;
     }
 
     async save(next, standaloneLeases = this.standaloneLeases, dispatchReceipt = null) {

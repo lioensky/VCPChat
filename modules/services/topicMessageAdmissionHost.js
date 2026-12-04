@@ -89,7 +89,7 @@ async function createTopicMessageAdmissionHost({
         channels.push(channel);
     };
     register('topic-admission:list', (_event, scope) => ({
-        success: true, entries: service.snapshot(scope),
+        success: true, entries: service.queuePreview(scope),
     }));
     register('topic-admission:submit', (_event, request) => service.submit(request));
     register('topic-admission:persist-assistant', async (_event, scope, message) => {

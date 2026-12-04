@@ -4,6 +4,7 @@ import {
     createSingleChatRequestOrchestrator,
     updateFirstTextPart,
 } from './chat/singleChatRequestOrchestrator.js';
+import { equalHistoryJson } from './chat/historyJsonEquality.js';
 import { publishConversationSelection } from './ui-system/sources/conversation-current.js';
 import { createContextCompactionService, shouldCompactContext, contextExceedsCompactableBudget, preflightContextSend, assertContextWithinLimit, providerUsageAnchor } from './chat/contextCompactionService.js';
 import { effectiveContextHistory, isContextCheckpoint, summarizeCompactionInput } from './chat/contextCompactionState.js';
@@ -3075,16 +3076,16 @@ export const chatManager = (() => {
         }
 
         const oldHistory = currentChatHistoryRef.get();
-        let historyInMem = [...oldHistory]; // Create a mutable copy to work with
-
-        const oldHistoryMap = new Map(oldHistory.map(msg => [msg.id, msg]));
+        const historyInMem = [...oldHistory];
+        const oldHistoryIds = new Set(oldHistory.map(msg => msg.id));
         const newHistoryMap = new Map(newHistory.map(msg => [msg.id, msg]));
         const protectedStreamingIds = new Set([...activeStreamingIdsAtRead, ...collectActiveIds()]);
 
         // --- Perform UI and Memory updates ---
 
         // 2. Handle DELETED and MODIFIED messages
-        for (const oldMsg of oldHistory) {
+        for (let index = 0; index < oldHistory.length; index++) {
+            const oldMsg = oldHistory[index];
             if (protectedStreamingIds.has(oldMsg.id)
                 || oldMsg.isThinking === true) {
                 continue; // Active local placeholders are not file-side deletions.
@@ -3104,33 +3105,28 @@ export const chatManager = (() => {
             if (!newMsgData) {
                 // Message was DELETED from the file
                 messageRenderer.removeMessageById(oldMsg.id, false); // Update UI
-                const indexToRemove = historyInMem.findIndex(m => m.id === oldMsg.id);
-                if (indexToRemove > -1) {
-                    historyInMem.splice(indexToRemove, 1); // Update Memory
-                }
+                historyInMem[index] = null;
             } else {
                 if (isPendingGroupUserMessage) {
                     groupRenderer?.acknowledgePendingUserMessage?.(oldMsg.id);
                 }
                 // Message exists, check for MODIFICATION
-                const contentChanged = oldMsg.content !== newMsgData.content
-                    && (typeof oldMsg.content === 'string' && typeof newMsgData.content === 'string'
-                        || JSON.stringify(oldMsg.content) !== JSON.stringify(newMsgData.content));
-                const attachmentsChanged = JSON.stringify(oldMsg.attachments || []) !== JSON.stringify(newMsgData.attachments || []);
+                const contentChanged = !equalHistoryJson(oldMsg.content, newMsgData.content);
+                const attachmentsChanged = !equalHistoryJson(oldMsg.attachments || [], newMsgData.attachments || []);
                 if (attachmentsChanged && typeof messageRenderer.updateMessageUI === 'function') {
                     await messageRenderer.updateMessageUI(oldMsg.id, newMsgData);
+                    if (!isSyncCurrent()) return;
                 } else if (contentChanged && typeof messageRenderer.updateMessageContent === 'function') {
                     messageRenderer.updateMessageContent(oldMsg.id, newMsgData.content); // Update UI
                 }
                 // Durable metadata can change without changing rendered text.
-                const indexToUpdate = historyInMem.findIndex(m => m.id === oldMsg.id);
-                if (indexToUpdate > -1) historyInMem[indexToUpdate] = newMsgData;
+                historyInMem[index] = newMsgData;
             }
         }
 
         // 3. Handle ADDED messages
         for (const newMsg of newHistory) {
-            if (!oldHistoryMap.has(newMsg.id)) {
+            if (!oldHistoryIds.has(newMsg.id)) {
                 // Message was ADDED
                 const allowAutoMermaidRepair = Boolean(
                     (syncOptions?.autoRepairMessageId === newMsg.id || syncOptions?.autoRepairMessageIds?.has?.(newMsg.id))
@@ -3151,7 +3147,8 @@ export const chatManager = (() => {
         // 4. Preserve durable floor order: a newly created checkpoint may belong
         // in the middle of history. Timestamp sorting would silently break relay.
         const durableOrder = new Map(newHistory.map((message, index) => [message.id, index]));
-        historyInMem.sort((a, b) => {
+        const orderedHistory = historyInMem.filter(message => message !== null);
+        orderedHistory.sort((a, b) => {
             if (protectedStreamingIds.has(a.id) !== protectedStreamingIds.has(b.id)) {
                 return protectedStreamingIds.has(a.id) ? 1 : -1;
             }
@@ -3159,8 +3156,8 @@ export const chatManager = (() => {
         });
 
         // 5. Keep memory and mounted bubbles in the same authoritative order.
-        currentChatHistoryRef.set(historyInMem);
-        orderRenderedHistory(elements.chatMessagesDiv, historyInMem);
+        currentChatHistoryRef.set(orderedHistory);
+        orderRenderedHistory(elements.chatMessagesDiv, orderedHistory);
     }
 
 

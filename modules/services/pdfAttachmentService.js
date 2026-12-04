@@ -310,8 +310,8 @@ function evaluatePdfDocument(pages, numPages) {
  * @param {object} options
  * @returns {Promise<{ imageFrames: Array<string>, totalPages: number, convertedCount: number }>}
  */
-async function convertPdfToMultiModalImages(pdfPath, options = {}) {
-    const maxPages = Number.isInteger(options.maxPages) && options.maxPages > 0
+async function convertPdfToMultiModalImages(pdfPath, options = {}, parsedPageCount) {
+    const maxPages = Number.isSafeInteger(options.maxPages) && options.maxPages > 0
         ? options.maxPages
         : MAX_IMAGE_PAGES;
 
@@ -320,11 +320,10 @@ async function convertPdfToMultiModalImages(pdfPath, options = {}) {
 
     try {
         console.log(`[PdfAttachmentService] 开始 Poppler 转图渲染: ${pdfPath}`);
-        const { rasterizePdf } = require('./pdfRasterizer');
-        const imageFiles = await rasterizePdf(pdfPath, tempDir, 'page');
-
-        const totalRendered = imageFiles.length;
-        const selectedFiles = imageFiles.slice(0, maxPages);
+        const { rasterizePdf, readPdfPageCount } = require('./pdfRasterizer');
+        const totalPages = parsedPageCount ?? await readPdfPageCount(pdfPath);
+        const selectedFiles = await rasterizePdf(pdfPath, tempDir, 'page', { maxPages: Math.min(maxPages, totalPages) });
+        if (selectedFiles.length === 0) throw new Error('PDF 转图未生成任何页面');
         const imageFrames = [];
 
         for (const file of selectedFiles) {
@@ -346,10 +345,10 @@ async function convertPdfToMultiModalImages(pdfPath, options = {}) {
             imageFrames.push(compressedBuffer.toString('base64'));
         }
 
-        console.log(`[PdfAttachmentService] 成功转换并压缩 ${imageFrames.length} 页图片（原 PDF 共 ${totalRendered} 页）`);
+        console.log(`[PdfAttachmentService] 成功转换并压缩 ${imageFrames.length} 页图片（原 PDF 共 ${totalPages} 页）`);
         return {
             imageFrames,
-            totalPages: totalRendered,
+            totalPages,
             convertedCount: imageFrames.length
         };
     } finally {
@@ -417,7 +416,8 @@ async function processPdfAttachment(cleanFilePath, originalName = '', options = 
 
         // 判定为扫描件或纯图表，转为多模态图片
         try {
-            const convertResult = await convertPdfToMultiModalImages(cleanFilePath, options);
+            const parsedPageCount = Number.isSafeInteger(numPages) && numPages > 0 ? numPages : undefined;
+            const convertResult = await convertPdfToMultiModalImages(cleanFilePath, options, parsedPageCount);
             const summaryHint = `[VChat 附件说明: 本文件为扫描版/图像型 PDF《${fileName}》（共 ${convertResult.totalPages} 页，已内联前 ${convertResult.convertedCount} 页多模态高清图像供识别）。]`;
             return {
                 text: summaryHint,

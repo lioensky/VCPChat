@@ -30,13 +30,22 @@ test('host IPC enforces sender, commits in admission order and acknowledges adva
     const invoke = (name, ...args) => handlers.get(`topic-admission:${name}`)({ sender: contents }, ...args);
     assert.equal((await handlers.get('topic-admission:list')({ sender: {} })).code, 'FORBIDDEN');
     await invoke('acquire', scope, 'existing-round');
+    const content = '发送'.repeat(1024);
+    const attachments = [{ _fileManagerData: { imageFrames: ['AAAA'.repeat(65536)] } }];
     const pending = await invoke('submit', {
         scope, message: { id: 'withdraw', role: 'user', timestamp: 1, content: '不要发送' },
     });
     assert.equal((await invoke('withdraw', scope, pending.entryId)).success, true);
     await invoke('submit', {
-        scope, message: { id: 'human', role: 'user', timestamp: 1, content: '发送' }, triggerPolicy: 'reply',
+        scope, message: { id: 'human', role: 'user', timestamp: 1, content, attachments }, triggerPolicy: 'reply',
     });
+    const { entries: [preview] } = await invoke('list', scope);
+    assert.deepEqual(events.filter(event => event.channel === 'topic-admission:changed').at(-1).payload, [preview]);
+    assert.equal(preview.state, 'queued');
+    assert.equal(preview.deferred, true);
+    assert.equal(preview.message.content, `${content.slice(0, 511)}…`);
+    assert.equal(Object.hasOwn(preview.message, 'attachments'), false);
+    assert.deepEqual(host.service.snapshot(scope)[0].message.attachments, attachments);
     await invoke('release', scope, 'existing-round');
     for (let i = 0; i < 100 && !events.some(event => event.channel === 'topic-admission:advance'); i++) {
         await new Promise(resolve => setTimeout(resolve, 5));
@@ -46,6 +55,8 @@ test('host IPC enforces sender, commits in admission order and acknowledges adva
     const history = await fs.readJson(file);
     assert.deepEqual(history.map(message => message.id), ['previous', 'human']);
     assert.ok(history[1].timestamp > history[0].timestamp);
+    assert.equal(history[1].content, content);
+    assert.deepEqual(history[1].attachments, attachments);
     assert.equal((await invoke('ack', advance.token)).success, true);
     await tick();
     assert.equal((await invoke('ack', advance.token)).code, 'STALE_REQUEST');
