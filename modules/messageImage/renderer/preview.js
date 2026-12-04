@@ -22,7 +22,7 @@ function readPreferences(defaults) {
         return {
             width: bounded(saved.width, WIDTH_MIN, WIDTH_MAX) ? widthInRange(saved.width) : defaults.width,
             pad: bounded(saved.pad, 0, PAD_MAX) ? Math.round(saved.pad) : defaults.pad,
-            scale: bounded(saved.scale, 1, 2) ? saved.scale : defaults.scale,
+            scale: bounded(saved.scale, 1, 2) ? Math.round(saved.scale * 100) / 100 : defaults.scale,
             ...Object.fromEntries(CONTENT_KEYS.map(key => [key, typeof saved[key] === 'boolean' ? saved[key] : defaults[key]])),
         };
     } catch {
@@ -80,6 +80,10 @@ function buildPanel({ primaryAction, scales, count, available }) {
                         </div>
                     </div>
                     <div class="message-image-preview-stage" data-zoom="fit">
+                        <div class="message-image-preview-idle" hidden>
+                            <p class="message-image-preview-note">调好右侧设置后，点击生成预览</p>
+                            <button type="button" class="message-image-preview-button is-primary" data-action="generate-stage">生成预览</button>
+                        </div>
                         <img alt="待导出的消息图片" hidden>
                     </div>
                 </section>
@@ -124,6 +128,7 @@ function buildPanel({ primaryAction, scales, count, available }) {
                 <span role="status" class="message-image-preview-status"></span>
                 <div class="message-image-preview-actions">
                     <button type="button" class="message-image-preview-button" data-action="retry" hidden>重试预览</button>
+                    <button type="button" class="message-image-preview-button" data-action="generate" hidden>生成预览</button>
                     <button type="button" class="message-image-preview-button" data-action="cancel">取消</button>
                 </div>
             </footer>
@@ -149,7 +154,7 @@ function buildPanel({ primaryAction, scales, count, available }) {
     return dialog;
 }
 
-export async function openPreview({ initialWidth, initialScale, primaryAction, count = 1, available = {}, render, output, isCurrent }) {
+export async function openPreview({ initialWidth, initialScale, primaryAction, count = 1, available = {}, autoPreview = true, render, output, isCurrent }) {
     if (!isCurrent()) return CANCELLED;
     const scale = Number.isFinite(initialScale) && initialScale > 0 ? initialScale : 1;
     const originalWidth = Number.isFinite(initialWidth) && initialWidth > 0 ? initialWidth : WIDTH_MIN;
@@ -173,9 +178,12 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     const image = $('img');
     const status = $('[role="status"]');
     const stage = $('.message-image-preview-stage');
+    const idleBox = $('.message-image-preview-idle');
     const busy = $('.message-image-preview-busy');
     const options = $('fieldset');
     const retry = $('[data-action="retry"]');
+    const generate = $('[data-action="generate"]');
+    const generateStage = $('[data-action="generate-stage"]');
     const cancel = $('[data-action="cancel"]');
     const buttons = [...dialog.querySelectorAll('[data-action="copy"], [data-action="save"]')];
     const width = $('[data-setting="width"]');
@@ -183,17 +191,29 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     let closed = false;
     let rendering = false;
     let writing = false;
+    let failed = false;
     let revision = 0;
     let shown = -1; // 当前显示的图对应的设置版本；不等于 revision 时图已过时，不能导出
     let waiting = false;
     let delay;
     let watcher;
+    let activeAbort = null;
     let png;
     let imageUrl;
     let imageScale = scale;
     let settle;
     const result = new Promise((resolve) => { settle = resolve; });
     const current = () => Boolean(png) && shown === revision;
+    const yieldPaint = () => (typeof requestAnimationFrame === 'function'
+        ? new Promise((resolve) => requestAnimationFrame(resolve))
+        : Promise.resolve());
+
+    function abortActiveRender() {
+        if (activeAbort) {
+            activeAbort.abort();
+            activeAbort = null;
+        }
+    }
 
     function clearImage() {
         png = undefined;
@@ -208,7 +228,10 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     function close(value) {
         if (closed) return;
         closed = true;
+        waiting = false;
+        abortActiveRender();
         clearTimeout(delay);
+        delay = undefined;
         clearInterval(watcher);
         window.removeEventListener('keydown', onKey, true);
         dialog.removeEventListener('cancel', onCancel);
@@ -255,18 +278,46 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     }
 
     function syncOutput() {
-        const updating = !closed && (waiting || rendering) && Boolean(png);
-        stage.dataset.state = !png ? 'empty' : updating ? 'updating' : 'ready';
-        busy.hidden = !(waiting || rendering);
+        const active = !closed && (waiting || rendering);
+        const updating = active && Boolean(png);
+        const stale = !active && Boolean(png) && shown !== revision;
+        const showIdle = !autoPreview && !active && !png && !failed;
+        stage.dataset.state = !png ? (showIdle ? 'idle' : 'empty') : updating ? 'updating' : stale ? 'stale' : 'ready';
+        idleBox.hidden = !showIdle;
+        busy.hidden = !active;
         $('[data-value="busy"]').textContent = png ? '正在更新预览' : '正在生成预览';
-        for (const button of buttons) button.disabled = !current() || writing;
+        const showFooterGenerate = !autoPreview && !active && !failed && stale;
+        generate.hidden = !showFooterGenerate;
+        generate.disabled = writing || active;
+        generate.textContent = '重新生成预览';
+        generate.classList.toggle('is-primary', showFooterGenerate);
+        generateStage.disabled = writing || active;
+        for (const button of buttons) {
+            button.disabled = !current() || writing;
+            button.classList.toggle('is-primary', !showIdle && !showFooterGenerate && button.dataset.action === defaultAction);
+        }
         cancel.disabled = writing;
         options.disabled = writing;
     }
 
+    function markManualStale() {
+        abortActiveRender();
+        clearTimeout(delay);
+        delay = undefined;
+        waiting = false;
+        failed = false;
+        retry.hidden = true;
+        revision++;
+        syncSettings();
+        stage.setAttribute('aria-busy', 'false');
+        say(png ? '设置已修改，点击「重新生成预览」查看新效果' : '调好右侧设置后点击「生成预览」');
+        syncOutput();
+    }
+
     function changeSettings(immediate = true) {
         preferenceHint = '成功导出后记住设置';
-        requestRender(immediate);
+        if (!autoPreview) markManualStale();
+        else requestRender(immediate);
     }
 
     function resetSettings() {
@@ -274,16 +325,22 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         Object.assign(settings, defaults);
         customWidth = widthInRange(originalWidth);
         preferenceHint = '已恢复默认 · 成功导出后记住';
-        if (changed) requestRender(true);
-        else syncSettings();
+        if (changed) {
+            if (!autoPreview) markManualStale();
+            else requestRender(true);
+        } else {
+            syncSettings();
+        }
     }
 
     function requestRender(immediate = false) {
         if (!checkCurrent()) return;
         revision++;
+        abortActiveRender();
         clearTimeout(delay);
         delay = undefined;
         waiting = true;
+        failed = false;
         retry.hidden = true;
         syncSettings();
         stage.setAttribute('aria-busy', 'true');
@@ -298,7 +355,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
 
     // 拖动滑块时只在停顿后重画；松开（change）就不再等。
     function flush() {
-        if (!delay) return;
+        if (!autoPreview || !delay) return;
         clearTimeout(delay);
         delay = undefined;
         void paint();
@@ -311,9 +368,15 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         syncOutput();
         const version = revision;
         const snapshot = { ...settings };
-        const valid = () => checkCurrent() && version === revision;
+        const controller = new AbortController();
+        activeAbort = controller;
+        const valid = () => checkCurrent() && version === revision && !controller.signal.aborted;
         try {
-            const bytes = await serializeRender(() => valid() ? render(snapshot) : undefined);
+            if (!autoPreview) {
+                await yieldPaint();
+                if (!valid()) return;
+            }
+            const bytes = await serializeRender(() => (valid() ? render(snapshot, { signal: controller.signal }) : undefined));
             if (!valid()) return;
             if (!(bytes instanceof Uint8Array) || !bytes.byteLength) throw new Error('未收到 PNG 图片。');
             const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
@@ -335,19 +398,22 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
             image.src = url;
             png = bytes;
             shown = version;
+            failed = false;
             imageScale = snapshot.scale;
             image.hidden = false;
             syncView();
             $('[data-value="size"]').textContent = `${next.naturalWidth} × ${next.naturalHeight} 像素 · ${megabytes(bytes.byteLength)}`;
             say('');
         } catch (error) {
-            if (!valid()) return;
+            if (error?.name === 'AbortError' || !valid()) return;
+            failed = true;
             clearImage();
             say(`无法生成预览。${error?.message || '请调整参数后重试。'}`, 'error');
             retry.hidden = false;
         } finally {
+            if (activeAbort === controller) activeAbort = null;
             rendering = false;
-            if (valid()) stage.setAttribute('aria-busy', 'false');
+            if (checkCurrent() && !waiting && !rendering) stage.setAttribute('aria-busy', 'false');
             if (!closed) syncOutput();
             if (!closed && waiting && !delay) void paint();
         }
@@ -382,7 +448,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         if (!button || button.disabled || !checkCurrent() || writing) return;
         const { action, mode, zoom: nextZoom, scale: nextScale } = button.dataset;
         if (action === 'cancel') close(CANCELLED);
-        else if (action === 'retry') requestRender(true);
+        else if (action === 'retry' || action === 'generate' || action === 'generate-stage') requestRender(true);
         else if (action === 'reset') resetSettings();
         else if (action) void write(action);
         else if (nextZoom) {
@@ -432,7 +498,8 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         if (key === 'Escape' && !ctrl) act = 'cancel';
         else if (key === 'Enter' && !ctrl && !event.altKey) {
             if (event.target?.closest?.('button') && dialog.contains(event.target)) return;
-            act = defaultAction;
+            if (!autoPreview && !current()) act = 'generate';
+            else act = defaultAction;
         } else if (ctrl && !event.altKey && !event.shiftKey && key === 's') act = 'save';
         else if (ctrl && !event.altKey && !event.shiftKey && key === 'c' && !String(window.getSelection?.() || '')) act = 'copy';
         if (!act || !checkCurrent()) return;
@@ -440,7 +507,9 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         event.stopImmediatePropagation();
         if (event.repeat) return;
         if (act === 'cancel') onCancel(event);
-        else void write(act);
+        else if (act === 'generate') {
+            if (!waiting && !rendering && !writing && !failed) requestRender(true);
+        } else void write(act);
     }
 
     document.body.append(dialog);
@@ -461,6 +530,10 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     dialog.addEventListener('close', onClose);
     window.addEventListener('keydown', onKey, true);
     watcher = setInterval(checkCurrent, 100);
-    requestRender(true);
+    if (autoPreview) {
+        requestRender(true);
+    } else {
+        say('调好右侧设置后点击「生成预览」');
+    }
     return result;
 }

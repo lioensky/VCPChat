@@ -4,7 +4,7 @@
 // 拼好的交给 nativeImage.createFromBitmap。不依赖 Electron，测试直接用。
 // 拼在主进程而不是页面的画布上：画布单边上限约 32767 像素，几条长回复就超了。
 
-const MAX_PIXELS = 80_000_000; // 约 320 MB；页面按这个上限算缩放（renderer/index.js 的 MAX_PIXELS 同值）
+const MAX_PIXELS = 80_000_000; // 约 320 MB；与 captureEngine.js 共用同一上限
 
 // gaps：可选，逐个接缝的间隔（长消息分段画时，同一条消息的段与段之间是 0）；不给就都用 gap。
 function stitchBitmaps(parts, { gap = 0, gaps = null, pad = 0, background = [0, 0, 0] } = {}) {

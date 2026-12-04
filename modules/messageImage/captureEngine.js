@@ -1,0 +1,556 @@
+'use strict';
+
+// 原生离屏光栅化引擎：复用单个 offscreen BrowserWindow + CDP 精确设备缩放比，
+// 配合 Page.captureScreenshot(captureBeyondViewport) 绕开前端 DOM 样式克隆与 foreignObject SVG，
+// 并按空闲时长自动销毁回收内存。
+
+const crypto = require('crypto');
+const path = require('path');
+const { stitchBitmaps, MAX_PIXELS } = require('./stitch');
+
+const SLICE = 16000;
+const GAP = 8;
+const VIEWPORT_HEIGHT = 1200;
+const DEFAULT_IDLE_MS = 30_000;
+const MAX_ITEMS = 500;
+const MAX_SCALE = 2;
+
+function clampInt(value, min, max, fallback = 0) {
+    const parsed = Math.round(Number(value));
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(min, Math.min(max, parsed));
+}
+
+function normalizeScale(rawScale) {
+    const parsed = Number(rawScale);
+    if (!Number.isFinite(parsed)) return 1;
+    return Math.round(Math.min(MAX_SCALE, Math.max(1, parsed)) * 100) / 100;
+}
+
+function gcd(a, b) {
+    while (b) [a, b] = [b, a % b];
+    return a;
+}
+
+function sliceHeight(scale, limit = SLICE) {
+    const unit = Math.round(Number(scale) * 100);
+    if (!Number.isFinite(unit) || unit <= 0) return limit;
+    const step = 100 / gcd(100, unit);
+    const maxPx = Math.floor(limit / (step * scale)) * step;
+    return Math.max(step, maxPx || step);
+}
+
+function createAbortError() {
+    const error = new Error('已取消生成消息图片');
+    error.name = 'AbortError';
+    return error;
+}
+
+function headSignature(headNodes, baseHref) {
+    const hash = crypto.createHash('sha1');
+    hash.update(String(baseHref || ''));
+    for (const n of headNodes) {
+        if (n?.type === 'link') {
+            hash.update(`\0L:${n.href || ''}`);
+        } else {
+            hash.update(`\0S:${n?.id || ''}:`);
+            hash.update(String(n?.text || ''));
+        }
+    }
+    return hash.digest('hex');
+}
+
+function buildInjectScript(payload, background, { padCss = 0 } = {}) {
+    const headNodes = Array.isArray(payload.headNodes) ? payload.headNodes : [];
+    const baseHref = String(payload.baseHref || '');
+    const serialized = JSON.stringify({
+        requestId: payload?.requestId ?? null,
+        baseHref,
+        headSig: headSignature(headNodes, baseHref),
+        headNodes,
+        htmlAttrs: Array.isArray(payload.htmlAttrs) ? payload.htmlAttrs : [],
+        bodyAttrs: Array.isArray(payload.bodyAttrs) ? payload.bodyAttrs : [],
+        ancestors: Array.isArray(payload.ancestors) ? payload.ancestors : [],
+        items: Array.isArray(payload.items) ? payload.items : [],
+        bgCss: `rgb(${background[0]}, ${background[1]}, ${background[2]})`,
+        gap: clampInt(payload.gap, 0, 200, GAP),
+        padCss: Number(padCss) > 0 ? Number(padCss) : 0,
+    });
+
+    return `(async () => {
+        const data = ${serialized};
+        const resetAttrs = (el, pairs) => {
+            for (const attr of [...el.attributes]) {
+                if (attr.name !== 'lang') el.removeAttribute(attr.name);
+            }
+            for (const [name, value] of pairs) {
+                if (!name || String(name).toLowerCase().startsWith('on')) continue;
+                try { el.setAttribute(name, value); } catch {}
+            }
+        };
+
+        const linkPromises = [];
+        if (window.__vcpHeadSig !== data.headSig) {
+            for (const node of [...document.head.children]) {
+                if (node.tagName === 'META') continue;
+                node.remove();
+            }
+            if (data.baseHref) {
+                const base = document.createElement('base');
+                base.href = data.baseHref;
+                document.head.append(base);
+            }
+            for (const entry of data.headNodes) {
+                if (entry?.type === 'link' && entry.href) {
+                    const link = document.createElement('link');
+                    link.rel = 'stylesheet';
+                    link.href = entry.href;
+                    linkPromises.push(new Promise((resolve) => {
+                        const timer = setTimeout(resolve, 2500);
+                        link.onload = link.onerror = () => { clearTimeout(timer); resolve(); };
+                    }));
+                    document.head.append(link);
+                } else if (entry?.type === 'style' && typeof entry.text === 'string') {
+                    const style = document.createElement('style');
+                    if (entry.id) style.id = entry.id;
+                    style.textContent = entry.text;
+                    document.head.append(style);
+                }
+            }
+            window.__vcpHeadSig = data.headSig;
+        }
+
+        let overrideStyle = document.getElementById('vcp-message-image-capture-overrides');
+        if (!overrideStyle) {
+            overrideStyle = document.createElement('style');
+            overrideStyle.id = 'vcp-message-image-capture-overrides';
+            document.head.append(overrideStyle);
+        }
+        overrideStyle.textContent = [
+            'html, body { display: block !important; margin: 0 !important; padding: 0 !important; width: auto !important; height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; background-image: none !important; background-color: ' + data.bgCss + ' !important; }',
+            '.chat-messages-container, #chatMessages, [data-message-image-ancestor] { display: flex !important; flex-direction: column !important; align-items: flex-start !important; position: static !important; width: auto !important; max-width: none !important; min-width: 0 !important; height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; gap: 0 !important; background: transparent !important; background-image: none !important; border: none !important; box-shadow: none !important; }',
+            '#chatMessages[data-message-image-pad] { padding: ' + data.padCss + 'px !important; }',
+            '.chat-messages::before { display: none !important; content: none !important; }',
+            '*, *::before, *::after { animation: none !important; transition: none !important; scrollbar-width: none !important; }',
+            '*::-webkit-scrollbar { display: none !important; }',
+        ].join('\\n');
+
+        resetAttrs(document.documentElement, data.htmlAttrs);
+        resetAttrs(document.body, data.bodyAttrs);
+        document.body.replaceChildren();
+
+        let parent = document.body;
+        for (const ancestor of data.ancestors) {
+            const tag = /^[a-z][a-z0-9-]*$/i.test(ancestor?.tag || '') ? ancestor.tag : 'div';
+            const el = document.createElement(tag);
+            for (const [name, value] of (ancestor?.attrs || [])) {
+                if (!name || String(name).toLowerCase().startsWith('on')) continue;
+                try { el.setAttribute(name, value); } catch {}
+            }
+            if (el.id === 'chatMessages') {
+                el.classList.remove('message-image-picking');
+                if (data.padCss > 0) el.setAttribute('data-message-image-pad', '');
+            }
+            el.setAttribute('data-message-image-ancestor', '');
+            parent.append(el);
+            parent = el;
+        }
+        if (data.padCss > 0 && !data.ancestors.length) {
+            parent.style.setProperty('padding', data.padCss + 'px', 'important');
+        }
+
+        const targets = [];
+        for (const item of data.items) {
+            const tpl = document.createElement('template');
+            tpl.innerHTML = String(item?.html || '');
+            const el = tpl.content.firstElementChild;
+            if (!el) continue;
+            el.setAttribute('data-message-image-target', String(targets.length));
+            parent.append(el);
+            targets.push(el);
+        }
+
+        let aborted = false;
+        const abortRace = new Promise((resolve) => {
+            window.__vcpCaptureAbort = (targetId) => {
+                if (targetId != null && targetId !== data.requestId) return;
+                aborted = true;
+                resolve();
+            };
+        });
+        if (linkPromises.length) await Promise.race([Promise.all(linkPromises), abortRace]);
+        if (aborted) return [];
+        if (document.fonts?.ready) {
+            await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2000)), abortRace]);
+        }
+        if (aborted) return [];
+        const imgs = [...parent.querySelectorAll('img')].filter((img) => img.getClientRects().length > 0);
+        if (imgs.length) {
+            await Promise.race([
+                Promise.all(imgs.map((img) => {
+                    img.loading = 'eager';
+                    return Promise.race([
+                        img.decode().catch(() => {}),
+                        new Promise((r) => setTimeout(r, 2500)),
+                    ]);
+                })),
+                abortRace,
+            ]);
+        }
+        window.__vcpCaptureAbort = null;
+        if (aborted) return [];
+
+        // 把每条消息的垂直起点对齐到整数 CSS 像素，消除分段拼接跨整数像素时的亚像素接缝。
+        for (let i = 0; i < targets.length; i += 1) {
+            const el = targets[i];
+            const rect = el.getBoundingClientRect();
+            const snapBottom = Math.ceil(rect.bottom) - rect.bottom;
+            el.style.setProperty('margin-bottom', (snapBottom + data.gap) + 'px', 'important');
+        }
+
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+        return targets.map((el) => {
+            const rect = el.getBoundingClientRect();
+            return {
+                x: rect.left + window.scrollX,
+                y: rect.top + window.scrollY,
+                width: rect.width,
+                height: rect.height,
+            };
+        });
+    })()`;
+}
+
+function createCaptureEngine({
+    BrowserWindow,
+    nativeImage,
+    hostFilePath = path.join(__dirname, 'captureHost.html'),
+    idleMs = DEFAULT_IDLE_MS,
+    defaultSliceLimit = SLICE,
+} = {}) {
+    let win = null;
+    let hostReadyPromise = null;
+    let idleTimer = null;
+    let disposed = false;
+    let queue = Promise.resolve();
+    let activeRequestId = null;
+    const abortedIds = new Set();
+
+    function clearIdleTimer() {
+        if (!idleTimer) return;
+        clearTimeout(idleTimer);
+        idleTimer = null;
+    }
+
+    function scheduleIdleDestroy() {
+        clearIdleTimer();
+        if (disposed || !win || win.isDestroyed() || idleMs <= 0) return;
+        idleTimer = setTimeout(() => {
+            idleTimer = null;
+            destroyWindow();
+        }, idleMs);
+        idleTimer.unref?.();
+    }
+
+    function destroyWindow() {
+        clearIdleTimer();
+        const target = win;
+        win = null;
+        hostReadyPromise = null;
+        if (!target || target.isDestroyed()) return;
+        try {
+            if (target.webContents && !target.webContents.isDestroyed() && target.webContents.debugger.isAttached()) {
+                target.webContents.debugger.detach();
+            }
+        } catch { /* window already tearing down */ }
+        try {
+            target.destroy();
+        } catch { /* ignore destroy error */ }
+    }
+
+    async function ensureWindow() {
+        if (disposed) throw createAbortError();
+        clearIdleTimer();
+        if (win && !win.isDestroyed()) {
+            await hostReadyPromise;
+            if (!win.webContents.debugger.isAttached()) {
+                win.webContents.debugger.attach('1.3');
+            }
+            return win;
+        }
+        win = new BrowserWindow({
+            width: 900,
+            height: VIEWPORT_HEIGHT,
+            show: false,
+            skipTaskbar: true,
+            focusable: false,
+            useContentSize: true,
+            backgroundColor: '#14110e',
+            webPreferences: {
+                offscreen: true,
+                backgroundThrottling: false,
+                contextIsolation: true,
+                sandbox: true,
+                nodeIntegration: false,
+            },
+        });
+        const current = win;
+        current.webContents?.setAudioMuted?.(true);
+        current.once('closed', () => {
+            if (win === current) {
+                win = null;
+                hostReadyPromise = null;
+            }
+        });
+        current.webContents.once('render-process-gone', () => {
+            if (win === current) destroyWindow();
+        });
+        hostReadyPromise = (async () => {
+            await current.loadFile(hostFilePath);
+            if (!current.webContents.debugger.isAttached()) {
+                current.webContents.debugger.attach('1.3');
+            }
+        })().catch((err) => {
+            if (win === current) destroyWindow();
+            throw err;
+        });
+        await hostReadyPromise;
+        return current;
+    }
+
+    async function clearHostDom(targetWin) {
+        if (!targetWin || targetWin.isDestroyed() || targetWin.webContents.isDestroyed()) return;
+        try {
+            await targetWin.webContents.executeJavaScript('window.__vcpCaptureAbort = null; document.body.replaceChildren();');
+        } catch { /* ignore cleanup error if window closed */ }
+    }
+
+    function isAborted(requestId) {
+        return disposed || (requestId != null && abortedIds.has(requestId));
+    }
+
+    function throwIfAborted(requestId) {
+        if (isAborted(requestId)) throw createAbortError();
+    }
+
+    function abortRequest(requestId) {
+        if (requestId == null) return false;
+        abortedIds.add(requestId);
+        if (abortedIds.size > 200) {
+            const first = abortedIds.values().next().value;
+            abortedIds.delete(first);
+        }
+        if (activeRequestId === requestId && win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+            const cmd = `window.__vcpCaptureAbort?.(${JSON.stringify(requestId)})`;
+            Promise.resolve(win.webContents.executeJavaScript(cmd)).catch(() => {});
+        }
+        return activeRequestId === requestId;
+    }
+
+    async function runCapture(payload) {
+        const tStart = Date.now();
+        const requestId = payload?.requestId ?? null;
+        throwIfAborted(requestId);
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        if (!items.length || items.length > MAX_ITEMS) {
+            throw new Error(`一次请选择 1 至 ${MAX_ITEMS} 条消息。`);
+        }
+
+        const scale = normalizeScale(payload.scale);
+        const pad = clampInt(payload.pad, 0, 200, 0);
+        const gap = clampInt(payload.gap, 0, 200, GAP);
+        const padPx = Math.round(pad * scale);
+        const gapPx = Math.round(gap * scale);
+        const rawBg = Array.isArray(payload.background) ? payload.background.slice(0, 3) : [20, 17, 14];
+        const background = rawBg.map((v) => clampInt(v, 0, 255, 0));
+        const padCss = items.length === 1 && pad > 0 ? pad : 0;
+        const maxWidth = Math.max(1, ...items.map((item) => Number(item?.width) || 0));
+        const hostViewportWidth = clampInt(payload.viewportWidth, 0, 4096, 0);
+        const viewportWidth = Math.max(hostViewportWidth, Math.ceil(maxWidth + 2 * padCss));
+        const sliceLimit = clampInt(payload.sliceLimit, 64, SLICE, defaultSliceLimit);
+
+        const targetWin = await ensureWindow();
+        const tWin = Date.now();
+        throwIfAborted(requestId);
+
+        const dbg = targetWin.webContents.debugger;
+        try {
+            await dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride', {
+                color: { r: background[0], g: background[1], b: background[2], a: 1 },
+            });
+            await dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
+                width: viewportWidth,
+                height: VIEWPORT_HEIGHT,
+                deviceScaleFactor: scale,
+                mobile: false,
+            });
+            const tMetrics = Date.now();
+            throwIfAborted(requestId);
+
+            const rects = await targetWin.webContents.executeJavaScript(buildInjectScript(payload, background, { padCss }));
+            const tInject = Date.now();
+            throwIfAborted(requestId);
+
+            if (!Array.isArray(rects) || rects.length !== items.length) {
+                throw new Error('有一条消息没有内容可画。');
+            }
+
+            let maxW = 0;
+            let totalH = 0;
+            for (const rect of rects) {
+                const w = Math.round(Number(rect?.width || 0) * scale);
+                const h = Math.round(Math.ceil(Number(rect?.height || 0)) * scale);
+                if (!w || !h) throw new Error('有一条消息没有内容可画。');
+                if (w > 32767) throw new Error('图片过宽，请减小排版宽度或降低清晰度。');
+                maxW = Math.max(maxW, w);
+                totalH += h;
+            }
+            if ((maxW + 2 * padPx) * (totalH + 2 * padPx + (rects.length - 1) * gapPx) > MAX_PIXELS) {
+                throw new Error('图片超过像素上限，请降低清晰度、减小排版宽度或减少消息。');
+            }
+
+            const step = sliceHeight(scale, sliceLimit);
+            if (items.length === 1 && Math.max(1, Math.ceil(rects[0].height)) <= step) {
+                const full = Math.max(1, Math.ceil(rects[0].height));
+                const shot = await dbg.sendCommand('Page.captureScreenshot', {
+                    format: 'png',
+                    captureBeyondViewport: true,
+                    clip: {
+                        x: Math.max(0, rects[0].x - padCss),
+                        y: Math.max(0, rects[0].y - padCss),
+                        width: rects[0].width + 2 * padCss,
+                        height: full + 2 * padCss,
+                        scale: 1,
+                    },
+                });
+                throwIfAborted(requestId);
+                const directPng = Buffer.from(shot.data, 'base64');
+                if (directPng.length >= 24 && directPng.readUInt32BE(0) === 0x89504e47 && directPng.toString('ascii', 12, 16) === 'IHDR') {
+                    const pngW = directPng.readUInt32BE(16);
+                    const pngH = directPng.readUInt32BE(20);
+                    if (!pngW || !pngH || pngW * pngH > MAX_PIXELS) {
+                        throw new Error('图片超过像素上限，请降低清晰度、减小排版宽度或减少消息。');
+                    }
+                    const tShots = Date.now();
+                    if (process.env.VCPCHAT_MSGIMG_PROFILE === '1') {
+                        console.log('[MsgImgPerf]', JSON.stringify({
+                            winMs: tWin - tStart,
+                            metricsMs: tMetrics - tWin,
+                            injectMs: tInject - tMetrics,
+                            shotsMs: tShots - tInject,
+                            stitchPngMs: 0,
+                            totalMs: tShots - tStart,
+                            slices: 1,
+                            fastPath: true,
+                            headNodes: (payload.headNodes || []).length,
+                            htmlKB: Math.round(items.reduce((s, it) => s + String(it?.html || '').length, 0) / 1024),
+                        }));
+                    }
+                    return directPng;
+                }
+            }
+
+            const parts = [];
+            const gaps = [];
+
+            for (let i = 0; i < rects.length; i += 1) {
+                const rect = rects[i];
+                const full = Math.max(1, Math.ceil(rect.height));
+                let itemSliceWidth = null;
+                let sliceIndex = 0;
+                for (let top = 0; top < full; top += step) {
+                    throwIfAborted(requestId);
+                    const sliceH = Math.min(step, full - top);
+                    const shot = await dbg.sendCommand('Page.captureScreenshot', {
+                        format: 'png',
+                        captureBeyondViewport: true,
+                        clip: {
+                            x: rect.x,
+                            y: rect.y + top,
+                            width: rect.width,
+                            height: sliceH,
+                            scale: 1,
+                        },
+                    });
+                    throwIfAborted(requestId);
+                    const image = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'));
+                    if (image.isEmpty()) throw new Error('有一条消息没画出来。');
+                    const size = image.getSize();
+                    const data = image.toBitmap();
+                    if (!size.width || !size.height) throw new Error('有一条消息没画出来。');
+                    if (itemSliceWidth == null) itemSliceWidth = size.width;
+                    else if (size.width !== itemSliceWidth) {
+                        throw new Error('分段截图宽度不一致，请重试。');
+                    }
+                    if (parts.length) gaps.push(sliceIndex ? 0 : gapPx);
+                    parts.push({ width: size.width, height: size.height, data });
+                    sliceIndex += 1;
+                }
+            }
+
+            throwIfAborted(requestId);
+            const tShots = Date.now();
+            const stitched = stitchBitmaps(parts, { pad: padPx, gap: gapPx, gaps, background });
+            const png = nativeImage.createFromBitmap(stitched.data, { width: stitched.width, height: stitched.height }).toPNG();
+            if (process.env.VCPCHAT_MSGIMG_PROFILE === '1') {
+                const tEnd = Date.now();
+                console.log('[MsgImgPerf]', JSON.stringify({
+                    winMs: tWin - tStart,
+                    metricsMs: tMetrics - tWin,
+                    injectMs: tInject - tMetrics,
+                    shotsMs: tShots - tInject,
+                    stitchPngMs: tEnd - tShots,
+                    totalMs: tEnd - tStart,
+                    slices: parts.length,
+                    headNodes: (payload.headNodes || []).length,
+                    htmlKB: Math.round(items.reduce((s, it) => s + String(it?.html || '').length, 0) / 1024),
+                }));
+            }
+            return png;
+        } finally {
+            await clearHostDom(targetWin);
+            scheduleIdleDestroy();
+        }
+    }
+
+    function render(payload) {
+        const requestId = payload?.requestId ?? null;
+        const job = queue.then(async () => {
+            activeRequestId = requestId;
+            try {
+                return await runCapture(payload);
+            } finally {
+                if (activeRequestId === requestId) activeRequestId = null;
+                if (requestId != null) abortedIds.delete(requestId);
+            }
+        });
+        queue = job.catch(() => {});
+        return job;
+    }
+
+    function dispose() {
+        disposed = true;
+        if (activeRequestId != null) abortedIds.add(activeRequestId);
+        destroyWindow();
+    }
+
+    return {
+        render,
+        abort: abortRequest,
+        dispose,
+        _debug: {
+            hasWindow: () => Boolean(win && !win.isDestroyed()),
+        },
+    };
+}
+
+module.exports = {
+    SLICE,
+    GAP,
+    VIEWPORT_HEIGHT,
+    DEFAULT_IDLE_MS,
+    normalizeScale,
+    sliceHeight,
+    createCaptureEngine,
+};

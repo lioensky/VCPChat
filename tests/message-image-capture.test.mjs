@@ -1,0 +1,470 @@
+// 消息图片原生离屏光栅化引擎与静态负载收集单元测试（modules/messageImage/captureEngine.js & renderer/layout.js）。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { setTimeout as pause } from 'node:timers/promises';
+import { JSDOM } from 'jsdom';
+import { collectCapturePayload } from '../modules/messageImage/renderer/layout.js';
+
+const require = createRequire(import.meta.url);
+const { createCaptureEngine } = require('../modules/messageImage/captureEngine.js');
+
+function createFakeElectron({ rects = [{ x: 0, y: 0, width: 100, height: 40 }], sliceWidth = 100, sliceHeight = 40, onScreenshot } = {}) {
+    const events = [];
+    const windows = [];
+    class FakeBrowserWindow {
+        constructor(options) {
+            this.options = options;
+            this.destroyed = false;
+            this.loadedFile = null;
+            this.debuggerAttached = false;
+            this.listeners = new Map();
+            this.commands = [];
+            this.executed = [];
+            this.webContents = {
+                isDestroyed: () => this.destroyed,
+                once: (name, fn) => {
+                    if (!this.listeners.has(name)) this.listeners.set(name, []);
+                    this.listeners.get(name).push(fn);
+                },
+                debugger: {
+                    isAttached: () => this.debuggerAttached,
+                    attach: () => { this.debuggerAttached = true; },
+                    detach: () => { this.debuggerAttached = false; },
+                    sendCommand: async (method, params) => {
+                        this.commands.push({ method, params });
+                        if (method === 'Page.captureScreenshot') {
+                            if (onScreenshot) await onScreenshot(params, this);
+                            const w = Math.max(1, Math.round(params.clip.width * (this.lastDpr || 1)));
+                            const h = Math.max(1, Math.round(params.clip.height * (this.lastDpr || 1)));
+                            return { data: Buffer.from(`png:${w}x${h}:${params.clip.y}`).toString('base64') };
+                        }
+                        if (method === 'Emulation.setDeviceMetricsOverride') {
+                            this.lastDpr = params.deviceScaleFactor;
+                        }
+                        return {};
+                    },
+                },
+                executeJavaScript: async (code) => {
+                    this.executed.push(code);
+                    if (code.includes('data-message-image-target')) return rects;
+                    return null;
+                },
+            };
+            windows.push(this);
+            events.push('create');
+        }
+        once(name, fn) {
+            if (!this.listeners.has(name)) this.listeners.set(name, []);
+            this.listeners.get(name).push(fn);
+        }
+        isDestroyed() { return this.destroyed; }
+        async loadFile(filePath) { this.loadedFile = filePath; }
+        destroy() {
+            this.destroyed = true;
+            events.push('destroy');
+        }
+    }
+
+    const nativeImage = {
+        createFromBuffer(buf) {
+            const text = buf.toString('utf8');
+            const m = text.match(/^png:(\d+)x(\d+):/);
+            const width = m ? Number(m[1]) : sliceWidth;
+            const height = m ? Number(m[2]) : sliceHeight;
+            return {
+                isEmpty: () => false,
+                getSize: () => ({ width, height }),
+                toBitmap: () => Buffer.alloc(width * height * 4, 255),
+            };
+        },
+        createFromBitmap(data, { width, height }) {
+            return {
+                toPNG: () => Buffer.from(JSON.stringify({ width, height, bytes: data.length })),
+            };
+        },
+    };
+
+    return { FakeBrowserWindow, nativeImage, windows, events };
+}
+
+test('captureEngine 复用离屏窗口并在空闲超时后自动销毁，dispose 立即释放', async () => {
+    const fake = createFakeElectron({ rects: [{ x: 0, y: 0, width: 120, height: 60 }] });
+    const engine = createCaptureEngine({
+        BrowserWindow: fake.FakeBrowserWindow,
+        nativeImage: fake.nativeImage,
+        hostFilePath: '/tmp/captureHost.html',
+        idleMs: 60,
+    });
+
+    const payload = {
+        requestId: 'r1',
+        items: [{ html: '<div class="message-item">hi</div>', width: 120 }],
+        background: [10, 20, 30],
+        scale: 1.5,
+        pad: 4,
+        gap: 8,
+    };
+
+    const out1 = await engine.render(payload);
+    const meta1 = JSON.parse(out1.toString('utf8'));
+    assert.equal(meta1.width, 180 + 12); // 120*1.5 + 2*round(4*1.5)
+    assert.equal(meta1.height, 90 + 12);
+    assert.equal(fake.windows.length, 1);
+    assert.equal(engine._debug.hasWindow(), true);
+
+    // 在空闲阈值内发起第二次渲染：应复用同一离屏窗口，不重复创建；且等长主题变量改动必须使 headSig 失效
+    await engine.render({
+        ...payload,
+        requestId: 'r2',
+        scale: 1,
+        headNodes: [{ type: 'style', id: 'theme', text: ':root{--a:#112233;}' }],
+    });
+    const out3 = await engine.render({
+        ...payload,
+        requestId: 'r2b',
+        scale: 1,
+        headNodes: [{ type: 'style', id: 'theme', text: ':root{--a:#aabbcc;}' }],
+    });
+    assert.ok(out3.length > 0);
+    assert.equal(fake.windows.length, 1);
+    assert.deepEqual(fake.events, ['create']);
+    const sigs = fake.windows[0].executed
+        .filter((s) => s.includes('"headSig":"'))
+        .map((s) => s.match(/"headSig":"([^"]+)"/)?.[1]);
+    assert.equal(new Set(sigs).size, 3);
+
+    // 等待超过 60ms 空闲期：窗口应自动销毁释放
+    await pause(110);
+    assert.equal(engine._debug.hasWindow(), false);
+    assert.deepEqual(fake.events, ['create', 'destroy']);
+
+    // 再次渲染会自动重建，dispose() 立刻销毁
+    await engine.render({ ...payload, requestId: 'r3' });
+    assert.equal(fake.windows.length, 2);
+    assert.equal(engine._debug.hasWindow(), true);
+    engine.dispose();
+    assert.equal(engine._debug.hasWindow(), false);
+});
+
+test('captureEngine 支持超长消息分段零缝拼接与 abort 中途打断', async () => {
+    const shots = [];
+    const fake = createFakeElectron({
+        rects: [{ x: 0, y: 0, width: 100, height: 150 }],
+        onScreenshot: async (params) => {
+            shots.push(params.clip);
+        },
+    });
+    const engine = createCaptureEngine({
+        BrowserWindow: fake.FakeBrowserWindow,
+        nativeImage: fake.nativeImage,
+        hostFilePath: '/tmp/captureHost.html',
+        idleMs: 500,
+    });
+
+    const out = await engine.render({
+        requestId: 'tall-1',
+        items: [{ html: '<div>tall</div>', width: 100 }],
+        background: [0, 0, 0],
+        scale: 1.5,
+        pad: 0,
+        gap: 8,
+        sliceLimit: 100, // step = 66 (66 * 1.5 = 99 px), 150 -> 66 + 66 + 18
+    });
+    const meta = JSON.parse(out.toString('utf8'));
+    assert.equal(shots.length, 3);
+    assert.equal(shots[0].height, 66);
+    assert.equal(shots[1].y, 66);
+    assert.equal(shots[2].height, 18);
+    assert.equal(meta.width, 150);
+    assert.equal(meta.height, 225);
+
+    // 模拟中途取消：第一个切片后触发 abort，立即抛出 AbortError 且不拍后续切片
+    let shotCount = 0;
+    const fakeAbort = createFakeElectron({
+        rects: [{ x: 0, y: 0, width: 100, height: 200 }],
+        onScreenshot: async () => {
+            shotCount += 1;
+            if (shotCount === 1) abortEngine.abort('abort-1');
+        },
+    });
+    const abortEngine = createCaptureEngine({
+        BrowserWindow: fakeAbort.FakeBrowserWindow,
+        nativeImage: fakeAbort.nativeImage,
+        hostFilePath: '/tmp/captureHost.html',
+        idleMs: 500,
+    });
+    await assert.rejects(
+        () => abortEngine.render({
+            requestId: 'abort-1',
+            items: [{ html: '<div>tall</div>', width: 100 }],
+            background: [0, 0, 0],
+            scale: 1,
+            pad: 0,
+            sliceLimit: 80,
+        }),
+        (err) => err?.name === 'AbortError',
+    );
+    assert.equal(shotCount, 1);
+    engine.dispose();
+    abortEngine.dispose();
+});
+
+test('collectCapturePayload 静态提取：剥离脚本/隐藏子树/拾取框、快照 canvas、过滤开关与修复裂图', () => {
+    const dom = new JSDOM(`<!DOCTYPE html>
+    <html data-vcp-theme="dark">
+    <head>
+        <link rel="stylesheet" href="style.css">
+        <style id="vcpAppearanceLayoutVariables">:root{--x:1;}</style>
+    </head>
+    <body class="chat-body">
+        <div class="chat-messages-container">
+            <div id="chatMessages" class="chat-messages message-image-picking">
+                <div class="message-item assistant" data-message-id="1" data-message-image-picked="">
+                    <span class="message-image-pick-box">✓</span>
+                    <div class="vcp-tool-use-bubble">tool</div>
+                    <div class="vcp-thought-chain-bubble">thought</div>
+                    <div class="hidden-node" style="display:none"><span>secret hidden</span></div>
+                    <canvas id="anim" width="40" height="20"></canvas>
+                    <img id="good" src="assets/ok.png" loading="lazy">
+                    <img id="bad" src="assets/missing.png">
+                    <script>alert(1)</script>
+                    <svg viewBox="0 0 10 10"><script>alert(2)</script><rect width="10" height="10"/></svg>
+                    <iframe src="x.html"></iframe>
+                    <div class="message-timestamp" onclick="evil()">12:00</div>
+                </div>
+            </div>
+        </div>
+    </body></html>`, { url: 'file:///app/main.html', pretendToBeVisual: true });
+
+    const { window } = dom;
+    const { document } = window;
+    const item = document.querySelector('.message-item');
+    item.getBoundingClientRect = () => ({ width: 700, height: 120 });
+    const canvas = document.getElementById('anim');
+    canvas.toDataURL = () => 'data:image/png;base64,AAA=';
+    canvas.getBoundingClientRect = () => ({ width: 40, height: 20 });
+
+    const goodImg = document.getElementById('good');
+    Object.defineProperty(goodImg, 'complete', { value: true });
+    Object.defineProperty(goodImg, 'naturalWidth', { value: 100 });
+    const badImg = document.getElementById('bad');
+    Object.defineProperty(badImg, 'complete', { value: true });
+    Object.defineProperty(badImg, 'naturalWidth', { value: 0 });
+
+    const prevWindow = globalThis.window;
+    const prevGetComputedStyle = globalThis.getComputedStyle;
+    globalThis.window = window;
+    globalThis.getComputedStyle = window.getComputedStyle;
+    try {
+        const payload = collectCapturePayload(
+            [item],
+            { width: 640, tools: false, thoughts: false, timestamps: false, pad: 16, scale: 1.5 },
+            { background: { r: 10, g: 11, b: 12 }, gap: 8 },
+        );
+        assert.equal(payload.baseHref, 'file:///app/main.html');
+        assert.equal(payload.headNodes.length, 2);
+        assert.equal(payload.headNodes[0].href, 'file:///app/style.css');
+        assert.equal(payload.ancestors.length, 2);
+        assert.deepEqual(payload.ancestors[1].attrs.find(([k]) => k === 'class'), ['class', 'chat-messages']);
+        const html = payload.items[0].html;
+        assert.doesNotMatch(html, /message-image-pick-box/);
+        assert.doesNotMatch(html, /vcp-tool-use-bubble/);
+        assert.doesNotMatch(html, /vcp-thought-chain-bubble/);
+        assert.doesNotMatch(html, /message-timestamp/);
+        assert.doesNotMatch(html, /secret hidden/);
+        assert.doesNotMatch(html, /<script/);
+        assert.doesNotMatch(html, /<iframe/);
+        assert.match(html, /data:image\/png;base64,AAA=/);
+        assert.match(html, /file:\/\/\/app\/assets\/ok\.png/);
+        assert.match(html, /data:image\/gif;base64,R0lGOD/);
+    } finally {
+        globalThis.window = prevWindow;
+        globalThis.getComputedStyle = prevGetComputedStyle;
+        window.close();
+    }
+});
+
+test('captureEngine 单消息单切片走直出 PNG 快路径，免重复解码拼接', async () => {
+    const validPngHeader = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]),
+        Buffer.from('IHDR'),
+        Buffer.from([0x00, 0x00, 0x01, 0x90, 0x00, 0x00, 0x00, 0xc8, 0x08, 0x06, 0x00, 0x00, 0x00]),
+    ]);
+    let decodeCalls = 0;
+    const fake = createFakeElectron({ rects: [{ x: 16, y: 16, width: 200, height: 100 }] });
+    fake.nativeImage.createFromBuffer = () => {
+        decodeCalls += 1;
+        throw new Error('fast path should not decode PNG');
+    };
+    const origCreate = fake.FakeBrowserWindow;
+    class DirectPngWindow extends origCreate {
+        constructor(opts) {
+            super(opts);
+            const origSend = this.webContents.debugger.sendCommand.bind(this.webContents.debugger);
+            this.webContents.debugger.sendCommand = async (method, params) => {
+                if (method === 'Page.captureScreenshot') {
+                    this.commands.push({ method, params });
+                    return { data: validPngHeader.toString('base64') };
+                }
+                return origSend(method, params);
+            };
+        }
+    }
+    const engine = createCaptureEngine({
+        BrowserWindow: DirectPngWindow,
+        nativeImage: fake.nativeImage,
+        hostFilePath: '/tmp/captureHost.html',
+        idleMs: 200,
+    });
+    const out = await engine.render({
+        requestId: 'fast-1',
+        items: [{ html: '<div>fast</div>', width: 200 }],
+        background: [20, 17, 14],
+        scale: 1.5,
+        pad: 16,
+        gap: 8,
+    });
+    assert.equal(decodeCalls, 0);
+    assert.deepEqual(out, validPngHeader);
+    const shotCmd = fake.windows[0].commands.find((c) => c.method === 'Page.captureScreenshot');
+    assert.deepEqual(shotCmd.params.clip, { x: 0, y: 0, width: 232, height: 132, scale: 1 });
+
+    // 窄宽度排版（如 500px < 768px）必须沿用主窗口视口宽度，防止误触 @media (max-width: 768px) 窄屏样式。
+    await engine.render({
+        requestId: 'narrow-1',
+        viewportWidth: 1440,
+        items: [{ html: '<div>narrow</div>', width: 500 }],
+        background: [20, 17, 14],
+        scale: 1,
+        pad: 16,
+        gap: 8,
+    });
+    const metricsCmd = fake.windows[0].commands.filter((c) => c.method === 'Emulation.setDeviceMetricsOverride').at(-1);
+    assert.equal(metricsCmd.params.width, 1440);
+    engine.dispose();
+});
+
+test('renderer 延后 hold 到生成阶段、对已回收消息保守放开开关、并在 AbortSignal 时通知主进程中止', async () => {
+    const dom = new JSDOM(`<!DOCTYPE html><html><body>
+        <div id="chatMessages">
+            <div class="message-item assistant" data-message-id="m1" data-vcp-dom-evicted="true" style="width:700px"></div>
+        </div>
+    </body></html>`, { url: 'file:///app/main.html', pretendToBeVisual: true });
+    const { window } = dom;
+    const { document } = window;
+    const item = document.querySelector('.message-item');
+    item.getBoundingClientRect = () => ({ width: 700, height: 200 });
+
+    const prevGlobals = {
+        window: globalThis.window,
+        document: globalThis.document,
+        getComputedStyle: globalThis.getComputedStyle,
+    };
+    globalThis.window = window;
+    globalThis.document = document;
+    globalThis.getComputedStyle = window.getComputedStyle;
+    window.HTMLCanvasElement.prototype.getContext = () => ({
+        fillStyle: '',
+        fillRect() {},
+        getImageData: () => ({ data: [20, 17, 14, 255] }),
+    });
+
+    const events = [];
+    const abortedIds = [];
+    let resolveRender;
+    try {
+        const mod = await import(`../modules/messageImage/renderer/index.js?t=${Date.now()}`);
+        mod.install({
+            chatAPI: {
+                messageImageRender: (payload) => {
+                    events.push(`render:${payload.requestId}`);
+                    return new Promise((r) => { resolveRender = r; });
+                },
+                messageImageAbort: (id) => {
+                    abortedIds.push(id);
+                    return Promise.resolve(true);
+                },
+                messageImageOutput: async () => ({ ok: true }),
+            },
+            messageRenderer: {
+                holdMessagesForCapture: async (items) => {
+                    events.push('hold');
+                    items.forEach((n) => { delete n.dataset.vcpDomEvicted; });
+                    return () => { events.push('release'); };
+                },
+            },
+        });
+
+        assert.deepEqual(mod._test.contentKinds([item]), { tools: true, thoughts: true, timestamps: true });
+
+        const ac = new AbortController();
+        const promise = mod._test.renderPreview([item], { width: 700, tools: true, thoughts: true, timestamps: true, pad: 16, scale: 1 }, { signal: ac.signal });
+        for (let i = 0; i < 20 && !events.some((e) => e.startsWith('render:')); i += 1) {
+            await pause(10);
+        }
+        assert.deepEqual(events.slice(0, 2), ['hold', 'release']);
+        ac.abort();
+        await assert.rejects(() => promise, (err) => err?.name === 'AbortError');
+        assert.equal(abortedIds.length, 1);
+        assert.match(abortedIds[0], /^msgimg-/);
+        resolveRender?.(new Uint8Array());
+
+        // 若在 holdMessagesForCapture 尚未 resolve 时就触发 abort，随后 resolve 时也必须自动释放 hold，不泄漏持锁计数。
+        let pendingRelease = null;
+        let leakedReleased = false;
+        mod.install({
+            chatAPI: {
+                messageImageRender: async () => new Uint8Array(),
+                messageImageAbort: async () => true,
+                messageImageOutput: async () => ({ ok: true }),
+            },
+            messageRenderer: {
+                holdMessagesForCapture: () => new Promise((r) => { pendingRelease = r; }),
+            },
+        });
+        const ac2 = new AbortController();
+        const holdPromise = mod._test.holdItems([item], ac2.signal);
+        ac2.abort();
+        await assert.rejects(() => holdPromise, (err) => err?.name === 'AbortError');
+        pendingRelease(() => { leakedReleased = true; });
+        await pause(10);
+        assert.equal(leakedReleased, true);
+    } finally {
+        globalThis.window = prevGlobals.window;
+        globalThis.document = prevGlobals.document;
+        globalThis.getComputedStyle = prevGlobals.getComputedStyle;
+        window.close();
+    }
+});
+
+test('captureEngine 在 loadFile 失败后销毁坏窗口并允许下次重试恢复', async () => {
+    const fake = createFakeElectron({ rects: [{ x: 0, y: 0, width: 100, height: 40 }] });
+    let attempts = 0;
+    class FlakyWindow extends fake.FakeBrowserWindow {
+        async loadFile(filePath) {
+            attempts += 1;
+            if (attempts === 1) throw new Error('disk hiccup');
+            return super.loadFile(filePath);
+        }
+    }
+    const engine = createCaptureEngine({
+        BrowserWindow: FlakyWindow,
+        nativeImage: fake.nativeImage,
+        hostFilePath: '/tmp/captureHost.html',
+        idleMs: 200,
+    });
+    const payload = {
+        requestId: 'recover-1',
+        items: [{ html: '<div>ok</div>', width: 100 }],
+        background: [10, 20, 30],
+        scale: 1,
+        pad: 0,
+    };
+    await assert.rejects(() => engine.render(payload), /disk hiccup/);
+    assert.equal(engine._debug.hasWindow(), false);
+    const out = await engine.render({ ...payload, requestId: 'recover-2' });
+    assert.ok(out.length > 0);
+    assert.equal(fake.windows.length, 2);
+    engine.dispose();
+});

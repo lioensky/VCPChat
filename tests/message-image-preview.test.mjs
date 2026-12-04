@@ -366,3 +366,80 @@ test('成功导出的内容与版式下次沿用；无时间的消息不覆盖�
     await reset.result;
     assert.deepEqual(saved(), defaults);
 });
+
+test('manual preview mode does not render until generate is clicked and aborts on cancel', async (t) => {
+    const storage = new Map();
+    storage.set('message-image.exportPreferences.v1', JSON.stringify({
+        width: 720, tools: false, thoughts: true, timestamps: false, pad: 16, scale: 1,
+    }));
+    const renders = [];
+    const signals = [];
+    let releaseSecond = null;
+    const f = fixture(t, {
+        autoPreview: false,
+        render: async (settings, ctx) => {
+            renders.push(settings);
+            signals.push(ctx?.signal);
+            if (renders.length >= 2) {
+                await new Promise((resolve, reject) => {
+                    releaseSecond = resolve;
+                    ctx?.signal?.addEventListener('abort', () => {
+                        const err = new Error('aborted');
+                        err.name = 'AbortError';
+                        reject(err);
+                    }, { once: true });
+                });
+            }
+            return renders.length === 1 ? first : second;
+        },
+    }, storage);
+
+    await pause(30);
+    assert.equal(renders.length, 0, 'opening in manual mode must not start rendering automatically');
+    assert.equal(f.$('.message-image-preview-stage').dataset.state, 'idle');
+    assert.equal(f.action('generate').hidden, true, 'footer generate stays hidden while idle stage button is shown');
+    assert.equal(f.action('generate-stage').hidden, false);
+    assert.equal(f.$('[data-value="width"]').textContent, '720 px');
+    assert.equal(f.$('[data-setting="tools"]').checked, false);
+
+    // Adjusting settings before generating must not trigger render
+    f.input('width', 680);
+    f.input('pad', 24);
+    await pause(20);
+    assert.equal(renders.length, 0);
+
+    // Explicit generate runs once with final settings
+    f.action('generate-stage').click();
+    await until(() => !f.action('copy').disabled);
+    assert.equal(renders.length, 1);
+    assert.equal(renders[0].width, 680);
+    assert.equal(renders[0].pad, 24);
+    assert.equal(renders[0].tools, false);
+    assert.equal(renders[0].timestamps, false);
+
+    // Editing settings afterwards marks preview stale without auto-rendering
+    f.input('width', 700);
+    await pause(20);
+    assert.equal(renders.length, 1);
+    assert.equal(f.$('.message-image-preview-stage').dataset.state, 'stale');
+    assert.equal(f.action('copy').disabled, true);
+    assert.equal(f.action('generate').hidden, false);
+
+    // Triggering second render then editing a setting must abort signal and clear aria-busy
+    f.action('generate').click();
+    await until(() => renders.length === 2);
+    assert.equal(signals[1]?.aborted, false);
+    f.input('width', 740);
+    await pause(20);
+    assert.equal(signals[1]?.aborted, true, 'changing settings mid-render in manual mode must abort active render');
+    assert.equal(f.$('.message-image-preview-stage').getAttribute('aria-busy'), 'false');
+
+    // Triggering third render then canceling must immediately abort signal
+    f.action('generate').click();
+    await until(() => renders.length === 3);
+    assert.equal(signals[2]?.aborted, false);
+    f.action('cancel').click();
+    assert.equal(signals[2]?.aborted, true, 'cancel must abort active render signal immediately');
+    assert.deepEqual(await f.result, { canceled: true });
+    releaseSecond?.();
+});
