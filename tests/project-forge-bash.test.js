@@ -9,20 +9,7 @@ const { runProcess } = require('../VCPDistributedServer/Plugin/ProjectForge/eval
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-bash-test-'));
 const spills = new Set();
-const BASH_CANDIDATES = [
-    process.env.PF_BASH,
-    process.env.FORGE_BASH_PATH,
-    'E:/App/Git/usr/bin/bash.exe',
-    'E:/App/Git/bin/bash.exe',
-    'C:/Program Files/Git/usr/bin/bash.exe',
-    'C:/Program Files/Git/bin/bash.exe',
-    'C:/Program Files (x86)/Git/usr/bin/bash.exe',
-    'C:/Program Files (x86)/Git/bin/bash.exe',
-    '/bin/bash',
-    '/usr/bin/bash',
-];
-const bashPath = BASH_CANDIDATES.find(file => file && path.isAbsolute(file) && fs.existsSync(file)
-    && !/(?:system32|syswow64|windowsapps)[\\/].*bash\.exe$/iu.test(file)) || null;
+const bashPath = BR.resolveBash();
 const skip = bashPath ? false : 'Git Bash unavailable';
 
 function remember(value) {
@@ -96,6 +83,45 @@ test('detect: WSL launcher is rejected before spawn', { skip: process.platform !
         run('echo x', { executable: 'C:\\Windows\\System32\\bash.exe' }),
         error => error.code === 'BASH_WSL',
     );
+});
+
+test('detect: derives Git Bash from Windows PATH git.exe, quoted PATH, Scoop and skips WSL/directories', {
+    skip: process.platform !== 'win32' && 'Windows only',
+}, () => {
+    const fakeEnvRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-bash-detect-'));
+    try {
+        // 1) 模拟自定义盘符/目录的 Git 安装：cmd/git.exe -> usr/bin/bash.exe（优先于 bin/bash.exe）
+        const customGit = path.join(fakeEnvRoot, 'MyGit');
+        fs.mkdirSync(path.join(customGit, 'cmd'), { recursive: true });
+        fs.mkdirSync(path.join(customGit, 'usr', 'bin'), { recursive: true });
+        fs.mkdirSync(path.join(customGit, 'bin'), { recursive: true });
+        fs.writeFileSync(path.join(customGit, 'cmd', 'git.exe'), '');
+        const expectedUsrBash = path.join(customGit, 'usr', 'bin', 'bash.exe');
+        fs.writeFileSync(expectedUsrBash, '');
+        fs.writeFileSync(path.join(customGit, 'bin', 'bash.exe'), '');
+
+        // 模拟 PATH 含双引号及干扰目录（名为 bash.exe 的文件夹不得误判为可执行文件）
+        const decoyDir = path.join(fakeEnvRoot, 'decoy');
+        fs.mkdirSync(path.join(decoyDir, 'bash.exe'), { recursive: true });
+
+        const resolvedFromGit = BR.resolveBash(undefined, {
+            Path: `"${decoyDir}";"C:\\Windows\\System32";"${path.join(customGit, 'cmd')}"`,
+        });
+        assert.equal(resolvedFromGit, expectedUsrBash);
+
+        // 2) 模拟仅存在 Scoop 安装的 Git
+        const fakeScoop = path.join(fakeEnvRoot, 'scoop');
+        const scoopBash = path.join(fakeScoop, 'apps', 'git', 'current', 'usr', 'bin', 'bash.exe');
+        fs.mkdirSync(path.dirname(scoopBash), { recursive: true });
+        fs.writeFileSync(scoopBash, '');
+        const resolvedFromScoop = BR.resolveBash(undefined, {
+            PATH: '',
+            SCOOP: fakeScoop,
+        });
+        assert.equal(resolvedFromScoop, scoopBash);
+    } finally {
+        fs.rmSync(fakeEnvRoot, { recursive: true, force: true });
+    }
 });
 
 test('run: real exit code, split streams, cwd containment, non-interactive stdin', { skip }, async () => {
