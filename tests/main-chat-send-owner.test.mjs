@@ -408,3 +408,132 @@ test('focus-following switches between queue-send and interrupt while keeping dr
         dom.window.close();
     }
 });
+
+test('first Stop enters stopping-mode immediately; second Stop force-cancels without waiting; TTFT auto-fallbacks only when no output arrived', async () => {
+    const calls = [];
+    let resolveInterrupt1;
+    let resolveInterrupt2;
+    let resolveInterrupt3;
+    const message1 = { id: 'msg-force', role: 'assistant', isThinking: true };
+    const message2 = { id: 'msg-ttft', role: 'assistant', isThinking: true };
+    const message3 = { id: 'msg-output', role: 'assistant', isThinking: true };
+    let currentMsg = message1;
+    const hasOutputIds = new Set(['msg-output']);
+    const sendButton = button();
+
+    let callIdx = 0;
+    const owner = createMainChatSendOwner({
+        button: sendButton,
+        messagesRoot: { querySelector: () => ({ isConnected: true, classList: { contains: () => true } }) },
+        historyRef: ref([message1, message2, message3]),
+        selectedItemRef: ref({ id: 'agent-a', type: 'agent' }),
+        topicIdRef: ref('topic-a'),
+        ttftAutoFallbackMs: 40,
+        streamProjection: {
+            getActiveStreamingMessageId: () => currentMsg?.id || null,
+            getActiveStreamingContext: () => currentMsg ? { agentId: 'agent-a', topicId: 'topic-a' } : null,
+            hasMessageOutput: id => hasOutputIds.has(id),
+            isMessageActive: id => currentMsg?.id === id,
+            discardStreamingMessage: id => calls.push(['discard', id]),
+        },
+        chatAPI: {
+            interruptVcpRequest: async payload => (calls.push(['ipc-local-cancel', payload]), { success: true }),
+        },
+        interruptHandler: {
+            interrupt: id => {
+                calls.push(['interrupt', id]);
+                callIdx++;
+                if (callIdx === 1) return new Promise(r => { resolveInterrupt1 = r; });
+                if (callIdx === 2) return new Promise(r => { resolveInterrupt2 = r; });
+                return new Promise(r => { resolveInterrupt3 = r; });
+            },
+        },
+        getAdapter: () => ({ cancelStream: async (id, reason) => (calls.push(['cancel', id, reason]), { kind: 'cancelled' }) }),
+        getChatManager: () => null,
+        messageRenderer: { removeMessageById: (id, p) => calls.push(['remove', id, p]) },
+        notify: (msg, type) => calls.push(['notify', msg, type]),
+    });
+
+    // Case 1: First click enters stopping-mode immediately; repeated clicks force-stop once without double notify
+    owner.update();
+    const firstStop = owner.interrupt();
+    assert.equal(sendButton.dataset.stopping, 'true');
+    assert.equal(sendButton.classList.contains('stopping-mode'), true);
+    const secondStop = owner.interrupt();
+    const thirdStop = owner.interrupt();
+    await Promise.all([secondStop, thirdStop]);
+    assert.equal(calls.filter(c => c[0] === 'cancel' && c[1] === 'msg-force' && c[2] === 'user-force-stop').length, 1);
+    assert.equal(calls.filter(c => c[0] === 'ipc-local-cancel' && c[1].messageId === 'msg-force' && c[1].localOnly === true && c[1].reason === 'user-force-stop').length, 1);
+    assert.equal(calls.filter(c => c[0] === 'notify' && c[1] === '已强制停止回复。').length, 1);
+    currentMsg = null;
+    resolveInterrupt1({ success: true });
+    await firstStop;
+    assert.equal(calls.filter(c => c[0] === 'cancel' && c[1] === 'msg-force').length, 1, 'late /v1/interrupt ACK must not double-cancel');
+
+    // Case 2: No output yet -> auto-fallbacks after ttftAutoFallbackMs without waiting for hanging interrupt
+    calls.length = 0;
+    currentMsg = message2;
+    owner.update();
+    const ttftStop = owner.interrupt();
+    await new Promise(r => setTimeout(r, 70));
+    assert.equal(calls.some(c => c[0] === 'cancel' && c[1] === 'msg-ttft' && c[2] === 'ttft-interrupt-timeout'), true);
+    assert.equal(calls.some(c => c[0] === 'ipc-local-cancel' && c[1].messageId === 'msg-ttft' && c[1].localOnly === true && c[1].reason === 'ttft-interrupt-timeout'), true);
+    currentMsg = null;
+    resolveInterrupt2({ success: false, error: 'timeout' });
+    await ttftStop;
+
+    // Case 3: Output has already arrived -> does NOT auto-cut after ttftAutoFallbackMs, waits gracefully for server ACK
+    calls.length = 0;
+    currentMsg = message3;
+    owner.update();
+    const gracefulStop = owner.interrupt();
+    await new Promise(r => setTimeout(r, 70));
+    assert.equal(calls.some(c => c[0] === 'cancel'), false, 'must not auto-cut when streaming output already started');
+    assert.equal(sendButton.dataset.stopping, 'true');
+    resolveInterrupt3({ success: true });
+    await gracefulStop;
+    assert.equal(sendButton.dataset.stopping, 'true', 'stays stopping until SSE end actually settles');
+    assert.equal(calls.some(c => c[0] === 'notify' && c[1] === '已发送中止信号。'), true);
+    currentMsg = null;
+    owner.update();
+    assert.equal(sendButton.dataset.stopping, 'false');
+    owner.dispose();
+});
+
+test('Stop during pending pre-dispatch send withdraws pending send and aborts admission preparation', async () => {
+    const calls = [];
+    let pending = true;
+    const sendButton = button();
+    const owner = createMainChatSendOwner({
+        button: sendButton,
+        isInputFocused: () => true,
+        hasDraft: () => true, // unconsumed draft is still in input while preflight/submit is running
+        messagesRoot: { querySelector: () => null },
+        historyRef: ref([]),
+        selectedItemRef: ref({ id: 'agent-a', type: 'agent' }),
+        topicIdRef: ref('topic-a'),
+        streamProjection: {},
+        chatAPI: {
+            topicAdmissionCancelPending: async scope => (calls.push(['cancel-pending', scope]), { success: true }),
+        },
+        getChatManager: () => ({
+            isPendingSendActive: scope => (scope.itemId === 'agent-a' && scope.topicId === 'topic-a' && pending),
+            cancelPendingSend: scope => { calls.push(['cancel-send', scope]); pending = false; return true; },
+        }),
+        notify: (msg, type) => calls.push(['notify', msg, type]),
+    });
+    owner.setAdmissionAbort(scope => { calls.push(['abort-prepare', scope]); return true; });
+    owner.update();
+    assert.equal(sendButton.dataset.mode, 'interrupt', 'initiating send must show Stop even before draft is consumed');
+    assert.equal(sendButton.dataset.queueSend, 'false');
+    assert.equal(sendButton.classList.contains('interrupt-mode'), true);
+    assert.equal(await owner.handleAction(), true);
+    assert.equal(sendButton.dataset.mode, 'send');
+    assert.deepEqual(calls, [
+        ['cancel-send', { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' }],
+        ['abort-prepare', { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' }],
+        ['cancel-pending', { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' }],
+        ['notify', '已撤回待发送消息。', 'info'],
+    ]);
+    owner.dispose();
+});

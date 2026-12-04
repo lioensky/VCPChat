@@ -1725,3 +1725,38 @@ test('ordinary send preflight counts expanded text before compaction or admissio
         }
     }
 });
+
+test('cancelPendingSend during in-flight topicAdmissionSubmit withdraws accepted.entryId and preserves draft', async () => {
+    const fixture = createFixture();
+    const submitGate = deferred();
+    const withdrawn = [];
+    try {
+        await selectAdmissionFixture(fixture);
+        fixture.electronAPI.topicAdmissionSubmit = async () => submitGate.promise;
+        fixture.electronAPI.topicAdmissionWithdraw = async (scope, entryId) => {
+            withdrawn.push({ scope, entryId });
+            return { success: true };
+        };
+        const input = fixture.window.document.getElementById('messageInput');
+        input.value = '误发送的消息';
+
+        const sending = fixture.chatManager.handleSendMessage();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(fixture.chatManager.isPendingSendActive({ itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' }), true);
+        assert.equal(fixture.chatManager.cancelPendingSend({ itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' }), true);
+
+        submitGate.resolve({ success: true, queued: true, entryId: 'entry-race-123' });
+        await sending;
+
+        assert.equal(withdrawn.length, 1);
+        assert.equal(withdrawn[0].entryId, 'entry-race-123');
+        assert.equal(withdrawn[0].scope.itemId, 'agent-a');
+        assert.equal(withdrawn[0].scope.itemType, 'agent');
+        assert.equal(withdrawn[0].scope.topicId, 'topic-a');
+        assert.equal(input.value, '误发送的消息', 'withdrawn send must keep draft in input');
+        assert.equal(fixture.chatManager.isPendingSendActive({ itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' }), false);
+    } finally {
+        await fixture.chatManager.dispose();
+        fixture.dom.window.close();
+    }
+});

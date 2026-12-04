@@ -54,7 +54,7 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admi
     const context = { agentId: 'fixture-agent', topicId: 'fixture-topic', admissionToken: token };
     return { sent, warnings, sender, context, tasks: () => module.exports.getVcpStreamTaskSnapshot(),
         start: (url = 'http://controlled.invalid/v1/chat/completions', messages = []) => handlers.get('send-to-vcp')({ sender }, url, '', messages, { stream: true }, 'same-message', false, context),
-        interrupt: (caller = sender) => handlers.get('interrupt-vcp-request')({ sender: caller }, { messageId: 'same-message' }),
+        interrupt: (caller = sender, extra = {}) => handlers.get('interrupt-vcp-request')({ sender: caller }, { messageId: 'same-message', ...extra }),
         compression: (needed, caller = sender) => handlers.get('tool-loop:compression-ready')({ sender: caller }, 'same-message', needed),
         close: () => sender.emit('destroyed'),
     };
@@ -498,4 +498,42 @@ test('the stream end event carries the first upstream usage of a tool loop', asy
         assert.equal(end.usage.inputTokens, 1000);
         assert.equal(end.usage.outputTokens, 5);
     } finally { f.close(); if (!body.locked) await body.cancel().catch(() => {}); }
+});
+
+test('localOnly interrupt-vcp-request cancels active stream fetch immediately without calling /v1/interrupt', async () => {
+    let interruptCalls = 0;
+    let fetchEntered = false;
+    let fetchAborted = false;
+    const f = route((url, options) => {
+        if (url.endsWith('/v1/interrupt')) {
+            interruptCalls += 1;
+            return Promise.resolve(new Response(JSON.stringify({ message: 'ok' }), { status: 200 }));
+        }
+        fetchEntered = true;
+        return new Promise((_resolve, reject) => {
+            const abort = () => {
+                fetchAborted = true;
+                const err = new Error('aborted');
+                err.name = 'AbortError';
+                reject(err);
+            };
+            if (options.signal?.aborted) return abort();
+            options.signal?.addEventListener('abort', abort, { once: true });
+        });
+    }, { settings: { vcpServerUrl: 'http://controlled.invalid/v1/chat/completions' } });
+    try {
+        const startPromise = f.start();
+        await waitFor(() => fetchEntered && f.tasks().length === 1);
+        const res = await f.interrupt(f.sender, { localOnly: true, reason: 'user-force-stop' });
+        assert.equal(res.success, true);
+        assert.equal(res.cancelled, true);
+        assert.equal(res.localOnly, true);
+        assert.equal(interruptCalls, 0);
+        await waitFor(() => fetchAborted);
+        const startOutcome = await startPromise;
+        assert.equal(startOutcome.streamError, true);
+        assert.equal(f.tasks().length, 0);
+    } finally {
+        f.close();
+    }
 });

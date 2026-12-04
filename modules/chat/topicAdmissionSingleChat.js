@@ -3,15 +3,24 @@ import { normalizeContextUsage } from './streamTransientHistory.js';
 
 export const DEFAULT_TOPIC_REPLY_INVITE = '[系统提示:] 话题中有新的伙伴留言，现在请结合上下文回应。需要回信时可自行调用 TopicSponsor；无需回信时正常回复即可。';
 
+function throwIfAborted(signal) {
+    if (!signal?.aborted) return;
+    const err = new Error('已取消发送');
+    err.name = 'AbortError';
+    throw err;
+}
+
 /** Prepare before acknowledging acceptance. No GUI selection or Flowlock session mutation. */
 export async function prepareTopicAdmissionSingleChat({
-    request, api, settings, persistAssistant, onCommitted, onFinalized, onStarting, createRequestTextOptions,
+    request, api, settings, persistAssistant, onCommitted, onFinalized, onStarting, createRequestTextOptions, signal = null,
 }) {
+    throwIfAborted(signal);
     if (request.scope.itemType !== 'agent') throw new TypeError('Single chat requires agent target');
     const { itemId: agentId, topicId } = request.scope;
     const [agentConfig, history] = await Promise.all([
         api.getAgentConfig(agentId), api.getChatHistory(agentId, topicId),
     ]);
+    throwIfAborted(signal);
     if (!agentConfig || agentConfig.error || !Array.isArray(history)) {
         throw new Error(agentConfig?.error || '无法读取目标话题');
     }
@@ -33,6 +42,7 @@ export async function prepareTopicAdmissionSingleChat({
         currentUserMessageId: request.automatic ? undefined : request.messageId,
         temporaryPrompt: request.automatic ? request.invitePrompt || DEFAULT_TOPIC_REPLY_INVITE : undefined,
     });
+    throwIfAborted(signal);
     if (!settings.vcpServerUrl) throw new Error('VCP 服务器 URL 未配置');
     return {
         messageId,

@@ -1976,9 +1976,13 @@ function initialize(mainWindow, context) {
         return { success: true };
     });
 
-    ipcMain.handle('interrupt-vcp-request', async (event, { messageId }) => {
+    ipcMain.handle('interrupt-vcp-request', async (event, { messageId, localOnly = false, reason = 'interrupt-local-fallback' }) => {
         const reservation = activeHandoffs.get(messageId);
         if (reservation?.sender === event.sender) reservation.handle.seal();
+        if (localOnly) {
+            const cancelled = vcpStreamTasks.cancel(event.sender, messageId, reason);
+            return { success: true, cancelled, localOnly: true };
+        }
         let upstreamAccepted = false;
         try {
             const settingsPath = path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json');

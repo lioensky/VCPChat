@@ -2514,6 +2514,19 @@ function getActiveStreamingContext() {
     return messageId ? activeStreamingMessages.get(messageId) || null : null;
 }
 
+function hasMessageOutput(messageId) {
+    if (!messageId) return false;
+    const text = accumulatedStreamText.get(messageId) || '';
+    if (text.length > 0 && text !== '思考中') return true;
+    const pre = preBufferedChunks.get(messageId);
+    if (Array.isArray(pre) && pre.length > 0) return true;
+    const segState = streamSegmentStates.get(messageId);
+    if (segState?.hostedSegments?.length > 0) return true;
+    const queue = streamingChunkQueues.get(messageId);
+    if (Array.isArray(queue) && queue.length > 0) return true;
+    return false;
+}
+
 function snapshotConversation(identity) {
     if (disposed) return Object.freeze([]);
     const snapshots = [];
@@ -2595,6 +2608,7 @@ return Object.freeze({
     getActiveStreamingMessageId,
     getActiveStreamingContext,
     isStreamFrameParked,
+    hasMessageOutput,
     snapshotConversation,
     reconcileConversation: (...args) => trackAsyncOperation(reconcileConversation(...args)),
     isMessageInitialized: (messageId) => {

@@ -1700,11 +1700,45 @@ mainChatSettingsPresentationOwner.configureStartup({
     const stopAdmissionCommitted = chatAPI.onTopicAdmissionCommitted(({ scope }) => {
         syncAdmissionHistory(scope).catch(error => console.error('[Admission] sync failed', error));
     });
+    const admissionAbortRegistry = new Map();
+    const admissionScopeKey = scope => scope?.itemId && scope?.topicId ? `${scope.itemType || 'agent'}:${scope.itemId}:${scope.topicId}` : '';
+    const trackAdmissionAbort = (scope, controller, messageId = null) => {
+        if (messageId && chatManager.consumeCancelledPendingMessage?.(messageId)) {
+            controller?.abort('user-cancelled-pending-send');
+            return () => {};
+        }
+        const key = admissionScopeKey(scope);
+        if (!key || !controller) return () => {};
+        admissionAbortRegistry.set(key, controller);
+        mainChatSendOwner.update();
+        return () => {
+            if (admissionAbortRegistry.get(key) === controller) {
+                admissionAbortRegistry.delete(key);
+                mainChatSendOwner.update();
+            }
+        };
+    };
+    mainChatSendOwner.setAdmissionAbort?.((scope) => {
+        const key = admissionScopeKey(scope);
+        const controller = key ? admissionAbortRegistry.get(key) : null;
+        if (!controller || controller.signal.aborted) return false;
+        controller.abort('user-cancelled-admission-prepare');
+        mainChatSendOwner.update();
+        return true;
+    }, (scope) => {
+        const key = admissionScopeKey(scope);
+        const controller = key ? admissionAbortRegistry.get(key) : null;
+        return Boolean(controller && !controller.signal.aborted);
+    });
     const stopAdmissionAdvance = chatAPI.onTopicAdmissionAdvance(request => {
         void (async () => {
             let acknowledged = false;
             let placeholder = null;
             let streaming = false;
+            const admissionAbort = typeof AbortController === 'function' ? new AbortController() : null;
+            const releaseAdmissionAbort = (admissionAbort && typeof trackAdmissionAbort === 'function')
+                ? trackAdmissionAbort(request.scope, admissionAbort, request.messageId)
+                : null;
             const isVisible = () => {
                 const selected = currentSelectedItemRef.get();
                 return selected?.id === request.scope.itemId && selected.type === request.scope.itemType
@@ -1720,6 +1754,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                 const operation = await prepareTopicAdmissionSingleChat({
                     request, api: chatAPI, settings: mainChatSettingsOwner.get(),
                     createRequestTextOptions: chatManager.createRequestTextOptions,
+                    ...(admissionAbort ? { signal: admissionAbort.signal } : {}),
                     persistAssistant: async (scope, message) => {
                         const result = await chatRepository.persistAssistant(scope, message);
                         if (!result?.success) throw new Error(result?.error || '终稿保存失败');
@@ -1746,6 +1781,12 @@ mainChatSettingsPresentationOwner.configureStartup({
                     },
                     onFinalized: event => window.flowlockManager?.handleFinalizedMessage?.(event),
                 });
+                if (admissionAbort?.signal.aborted) {
+                    const abortErr = new Error('已取消发送');
+                    abortErr.name = 'AbortError';
+                    throw abortErr;
+                }
+                releaseAdmissionAbort?.();
                 const receipt = await chatAPI.topicAdmissionAck(request.token);
                 if (!receipt?.success) return;
                 acknowledged = true;
@@ -1753,6 +1794,10 @@ mainChatSettingsPresentationOwner.configureStartup({
                     request.scope.itemId, request.scope.topicId, operation.messageId, request.relayFrom);
                 await operation.start();
             } catch (error) {
+                if (error?.name === 'AbortError' && !acknowledged) {
+                    await chatAPI.topicAdmissionAck(request.token, '已取消发送');
+                    return;
+                }
                 const detail = error.message || String(error);
                 if (placeholder) {
                     if (streaming) {
@@ -1768,6 +1813,8 @@ mainChatSettingsPresentationOwner.configureStartup({
                 if (acknowledged) await chatAPI.topicAdmissionUncertain(request.scope, request.token, detail);
                 else await chatAPI.topicAdmissionAck(request.token, detail);
                 console.error('[Admission] advance paused', error);
+            } finally {
+                releaseAdmissionAbort?.();
             }
         })().catch(error => console.error('[Admission] failure reporting failed', error));
     });

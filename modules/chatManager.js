@@ -513,6 +513,8 @@ export const chatManager = (() => {
         });
     }
     const pendingSendContexts = new Set();
+    const activeSendControllers = new Map();
+    const cancelledPendingMessageIds = new Set();
     const deferredHistorySyncs = new Map();
     const projectingHistoryLoads = new Set();
     const historySyncKey = (itemId, itemType, topicId) => JSON.stringify([itemType, itemId, topicId]);
@@ -2196,6 +2198,16 @@ export const chatManager = (() => {
             return;
         }
         pendingSendContexts.add(sendSignature);
+        const sendScopeAbort = !request?.conversation ? new AbortController() : null;
+        if (sendScopeAbort) {
+            if (request?.signal) {
+                if (request.signal.aborted) sendScopeAbort.abort(request.signal.reason);
+                else request.signal.addEventListener('abort', () => sendScopeAbort.abort(request.signal.reason), { once: true });
+            }
+            activeSendControllers.set(sendSignature, sendScopeAbort);
+            notifySendState();
+        }
+        const isSendAborted = () => Boolean(request?.signal?.aborted || sendScopeAbort?.signal?.aborted);
         try {
         let effectiveAttachedFiles = attachedFiles;
         // 仅当由主输入框真实草稿发起（!request）时才展开 @{...} 路径引用，免疫渲染气泡 data-send 快捷回复注入
@@ -2209,7 +2221,7 @@ export const chatManager = (() => {
                 doc: typeof document !== 'undefined' ? document : null,
                 toast: (msg, ty) => uiHelper?.showToastNotification?.(msg, ty),
             });
-            if (!isSendContextCurrent() || expanded.aborted) return;
+            if (!isSendContextCurrent() || expanded.aborted || isSendAborted()) return;
             content = expanded.cleanedText;
             if (expanded.composerAttachments?.length > 0) {
                 effectiveAttachedFiles = [...attachedFiles, ...expanded.composerAttachments];
@@ -2252,6 +2264,7 @@ export const chatManager = (() => {
             id: `msg_${Date.now()}_user_${Math.random().toString(36).substring(2, 9)}`,
             attachments: uiAttachments
         };
+        if (sendScopeAbort) sendScopeAbort._userMessageId = userMessage.id;
 
         const agentConfig = currentSelectedItem.config || currentSelectedItem;
         const getExtraContextHistory = () => typeof request?.conversation?.getContextHistory === 'function'
@@ -2265,7 +2278,7 @@ export const chatManager = (() => {
             });
             try {
                 const { shouldCompact } = await preflight(false);
-                if (!isSendContextCurrent() || request?.signal?.aborted) return;
+                if (!isSendContextCurrent() || isSendAborted()) return;
                 if (shouldCompact) {
                     const preview = summarizeCompactionInput(sendHistoryRef.get());
                     const previewDetail = `${preview.sourceCount} 条历史 · ${preview.anchors} 个标识符锚点`
@@ -2280,20 +2293,22 @@ export const chatManager = (() => {
                     } catch (error) {
                         throw new Error(`自动压缩失败：${error.message}`, { cause: error });
                     }
-                    if (!isSendContextCurrent() || request?.signal?.aborted) return;
+                    if (!isSendContextCurrent() || isSendAborted()) return;
                     await preflight(true);
-                    if (!isSendContextCurrent() || request?.signal?.aborted) return;
+                    if (!isSendContextCurrent() || isSendAborted()) return;
                 }
             } catch (error) {
-                if (!isSendContextCurrent() || request?.signal?.aborted) return;
+                if (!isSendContextCurrent() || isSendAborted()) return;
                 uiHelper.showToastNotification(`发送失败，草稿已保留：${error.message}`, 'error');
                 if (request?.propagateError) throw error;
                 return;
             }
         }
+        if (isSendAborted()) return;
         if (!request?.conversation && !request?.checkpointMessageId
             && typeof electronAPI.topicAdmissionSubmit === 'function') {
             try {
+                if (isSendAborted()) return;
                 const accepted = await electronAPI.topicAdmissionSubmit({
                     scope: {
                         itemId: sendContext.agentId,
@@ -2307,6 +2322,12 @@ export const chatManager = (() => {
                 if (!accepted?.success) {
                     throw new Error(accepted?.error || accepted?.code || '消息暂挂失败');
                 }
+                if (isSendAborted()) {
+                    await electronAPI.topicAdmissionWithdraw?.({
+                        itemType: 'agent', itemId: sendContext.agentId, topicId: sendContext.topicId,
+                    }, accepted.entryId ?? accepted.entry?.entryId).catch(() => {});
+                    return;
+                }
                 if (isSendContextCurrent() && input.value === rawInputSnapshot
                     && (request || attachedFilesRef.get() === attachedFiles)) {
                     if (!request) {
@@ -2319,7 +2340,7 @@ export const chatManager = (() => {
                 notifySendState();
                 return accepted;
             } catch (error) {
-                if (isSendContextCurrent()) {
+                if (isSendContextCurrent() && !isSendAborted()) {
                     uiHelper.showToastNotification(`发送失败，草稿已保留：${error.message}`, 'error');
                 }
                 if (request?.propagateError) throw error;
@@ -2504,14 +2525,14 @@ export const chatManager = (() => {
 
         const cancelPreparedSend = async () => {
             await removeThinkingFromSource();
-            const terminal = { event: { type: 'cancelled', reason: request.signal.reason || 'surface-operation-cancelled' } };
+            const terminal = { event: { type: 'cancelled', reason: request?.signal?.reason || sendScopeAbort?.signal?.reason || 'surface-operation-cancelled' } };
             settleOwnedStreamOperation?.(terminal);
             return Object.freeze({ messageId: thinkingMessage.id, terminal });
         };
 
         try {
             // 独立 Surface 可在历史落盘或请求准备期间取消，尚未发出的请求不再交给上游。
-            if (request?.signal?.aborted) return await cancelPreparedSend();
+            if (isSendAborted()) return await cancelPreparedSend();
             const historySnapshotForVCP = [
                 ...getExtraContextHistory(),
                 ...sendHistory.filter(msg => !msg.isThinking)
@@ -2528,7 +2549,7 @@ export const chatManager = (() => {
                 buildMessageContent: buildDefaultMessageContent,
             });
             const useStreaming = orchestrated.modelConfig.stream === true;
-            if (request?.signal?.aborted) return await cancelPreparedSend();
+            if (isSendAborted()) return await cancelPreparedSend();
 
             if (useStreaming) {
                 if (messageRenderer) {
@@ -2608,7 +2629,7 @@ export const chatManager = (() => {
             }
 
             const context = orchestrated.context;
-            if (request?.signal?.aborted) return await cancelPreparedSend();
+            if (isSendAborted()) return await cancelPreparedSend();
             const sending = singleChatRequestOrchestrator.sendPrepared(
                 orchestrated,
                 globalSettings
@@ -2744,7 +2765,9 @@ export const chatManager = (() => {
             if (request?.propagateError) throw error;
         }
         } finally {
+            if (activeSendControllers.get(sendSignature) === sendScopeAbort) activeSendControllers.delete(sendSignature);
             pendingSendContexts.delete(sendSignature);
+            notifySendState();
             await flushDeferredHistorySync(sendContext.agentId, sendContext.itemType, sendContext.topicId);
         }
     }
@@ -3195,8 +3218,41 @@ export const chatManager = (() => {
         ]);
         outgoingPersistenceQueues.clear();
         pendingSendContexts.clear();
+        activeSendControllers.clear();
+        cancelledPendingMessageIds.clear();
         deferredHistorySyncs.clear();
         projectingHistoryLoads.clear();
+    }
+
+    function isPendingSendActive(scope = currentCompactionScope()) {
+        if (!scope?.itemId || !scope?.topicId) return false;
+        const sig = `${scope.itemId}:${scope.topicId}`;
+        const controller = activeSendControllers.get(sig);
+        return Boolean(pendingSendContexts.has(sig) && controller && !controller.signal.aborted);
+    }
+
+    function cancelPendingSend(scope = currentCompactionScope()) {
+        if (!scope?.itemId || !scope?.topicId) return false;
+        const sig = `${scope.itemId}:${scope.topicId}`;
+        const controller = activeSendControllers.get(sig);
+        if (!controller || controller.signal.aborted) return false;
+        if (controller._userMessageId) {
+            cancelledPendingMessageIds.add(controller._userMessageId);
+            while (cancelledPendingMessageIds.size > 32) {
+                const oldest = cancelledPendingMessageIds.values().next().value;
+                if (oldest === undefined) break;
+                cancelledPendingMessageIds.delete(oldest);
+            }
+        }
+        controller.abort('user-cancelled-pending-send');
+        notifySendStateChanged?.();
+        return true;
+    }
+
+    function consumeCancelledPendingMessage(messageId) {
+        if (!messageId || !cancelledPendingMessageIds.has(messageId)) return false;
+        cancelledPendingMessageIds.delete(messageId);
+        return true;
     }
 
     // --- Public API ---
@@ -3210,6 +3266,9 @@ export const chatManager = (() => {
         handleTopicDeletion,
         loadChatHistory,
         handleSendMessage,
+        isPendingSendActive,
+        cancelPendingSend,
+        consumeCancelledPendingMessage,
         compactContext,
         isContextCompacting,
         cancelContextCompaction,
