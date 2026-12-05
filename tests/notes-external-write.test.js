@@ -41,8 +41,16 @@ async function fixture(t) {
     await fs.rm(root, { recursive: true, force: true });
   });
   const notePath = path.join(root, 'Notemodules', 'original.md');
-  const invoke = (name, data) => ipc.get(name)(null, data);
-  return { notePath, invoke, async openWindow() {
+  const invoke = (name, data, sender) => ipc.get(name)(sender ? { sender } : null, data);
+  return { notePath, invoke, async openTab() {
+    const tab = new EventEmitter();
+    tab.send = channel => tab.emit(channel);
+    tab.isDestroyed = () => false;
+    await invoke('read-notes-tree', undefined, tab);
+    await ready;
+    t.after(() => tab.emit('destroyed'));
+    return tab;
+  }, async openWindow() {
     const win = mod.exports.createOrFocusNotesWindow();
     await ready;
     return win;
@@ -57,6 +65,16 @@ test('an in-place external write emits the existing local note signal', { timeou
   await fs.writeFile(f.notePath, 'original-test-123\nnew value');
   await signal;
   assert.equal((await f.invoke('read-notes-tree'))[0].content, 'new value');
+});
+
+test('the notes tab receives external changes without a standalone notes window', { timeout: 8000 }, async t => {
+  const f = await fixture(t);
+  await fs.writeFile(f.notePath, 'original-test-123\nold');
+  const tab = await f.openTab();
+  const signal = once(tab, 'local-notes-changed');
+  await fs.writeFile(f.notePath, 'original-test-123\nnew tab value');
+  await signal;
+  assert.equal((await f.invoke('read-notes-tree'))[0].content, 'new tab value');
 });
 
 test('stale content saves and renames reject same-size external edits and deleted notes', async t => {

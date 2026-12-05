@@ -204,6 +204,7 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
             mountIcon: iconSet.mount(app.icon, tray?.getIcon?.(app.icon) || ''),
             open: inSidePane ? openMijiaTab
                 : () => (app.embed && shell?.openEmbeddedApp ? shell.openEmbeddedApp(app) : tray?.launchApp?.(app)),
+            openWindow: () => tray?.launchApp?.(app),
         };
     };
     const appIcons = createLauncherIconSet();
@@ -219,6 +220,7 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
             title: app.title,
             mountIcon: appIcons.mount(app.id === 'ui-component-library' ? 'widgets' : app.launchpadIcon, app.iconSvg || ''),
             open: () => shell?.openInternalApp?.(app.id),
+            openWindow: app.openWindow,
         }));
         return [...external, ...internal];
     };

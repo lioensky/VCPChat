@@ -56,9 +56,18 @@
                 this.abortController = new AbortControllerConstructor();
             }
             this.renderScope = this.scope?.child('next:app-grid') || null;
-            const listen = (target, handler) => this.renderScope
-                ? this.renderScope.listen(target, 'click', handler, undefined, 'launchpad:click')
-                : target.addEventListener('click', handler, { signal: this.abortController.signal });
+            const listen = (target, type, handler) => this.renderScope
+                ? this.renderScope.listen(target, type, handler, undefined, `launchpad:${type}`)
+                : target.addEventListener(type, handler, { signal: this.abortController.signal });
+            const bindApp = (button, open, openWindow) => {
+                listen(button, 'click', open);
+                if (typeof openWindow !== 'function') return;
+                listen(button, 'contextmenu', event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openWindow();
+                });
+            };
             const listenKeydown = target => {
                 const handler = event => {
                     if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -97,7 +106,7 @@
                 label.textContent = app.name;
                 button.append(icon, label);
                 this.icons?.attach(button, icon, app.icon);
-                listen(button, () => app.embed ? this.openEmbedded(app) : this.openExternal(app));
+                bindApp(button, () => app.embed ? this.openEmbedded(app) : this.openExternal(app), () => this.openExternal(app));
                 grid.append(button);
             });
             listenKeydown(grid);
@@ -114,7 +123,7 @@
                 label.textContent = app.title;
                 button.append(icon, label);
                 this.icons?.attach(button, icon, app.id === 'ui-component-library' ? 'widgets' : app.launchpadIcon);
-                listen(button, () => this.openInternal(app.id));
+                bindApp(button, () => this.openInternal(app.id), app.openWindow);
                 grid.append(button);
             });
             this.icons?.setActive(this.active);

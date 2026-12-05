@@ -486,10 +486,16 @@ function mountShowcase(container, context = {}) {
     };
 }
 
-register({
-    id: 'ui-component-library',
-    title: 'UI 组件库',
-    icon: 'widgets',
-    kind: 'internal',
-    mount: mountShowcase
-});
+const standaloneHost = document.getElementById('componentShowcaseWindow');
+if (standaloneHost) {
+    mountShowcase(standaloneHost);
+} else {
+    register({
+        id: 'ui-component-library',
+        title: 'UI 组件库',
+        icon: 'widgets',
+        kind: 'internal',
+        mount: mountShowcase,
+        openWindow: () => (window.chatAPI || window.electronAPI)?.desktopLaunchVchatApp?.('open-component-showcase-window'),
+    });
+}

@@ -26,6 +26,7 @@ let pendingAutoSpawnQueue = []; // 🌟 开门迎客离线挂件待上屏队列
 
 // --- 独立 Electron App 子进程引用（防止重复启动） ---
 const standaloneAppProcesses = new Map(); // appDir -> child_process
+let componentShowcaseWindow = null;
 let standaloneProcessCleanupRegistered = false;
 
 // --- VChat 内部子窗口单例引用 ---
@@ -880,6 +881,37 @@ async function launchVchatApp(appAction) {
         if (appId) {
             await windowService.open(appId);
             return { success: true, appId };
+        }
+
+        if (appAction === 'open-component-showcase-window') {
+            if (componentShowcaseWindow && !componentShowcaseWindow.isDestroyed()) {
+                if (componentShowcaseWindow.isMinimized()) componentShowcaseWindow.restore();
+                componentShowcaseWindow.show();
+                componentShowcaseWindow.focus();
+                return { success: true };
+            }
+            const win = new BrowserWindow({
+                width: 1140, height: 800, minWidth: 640, minHeight: 480,
+                title: 'UI 组件库', show: false,
+                webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+            });
+            componentShowcaseWindow = win;
+            openChildWindows.push(win);
+            win.setMenu(null);
+            win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+            win.webContents.on('will-navigate', event => event.preventDefault());
+            win.on('closed', () => {
+                removeFromOpenChildWindows(win);
+                if (componentShowcaseWindow === win) componentShowcaseWindow = null;
+            });
+            try {
+                await win.loadFile(path.join(app.getAppPath(), 'modules', 'ui-system', 'component-showcase.html'));
+                if (!win.isDestroyed()) win.show();
+            } catch (error) {
+                if (!win.isDestroyed()) win.destroy();
+                throw error;
+            }
+            return { success: true };
         }
 
         if (appAction === 'launch-human-toolbox') {

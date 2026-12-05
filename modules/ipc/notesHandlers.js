@@ -23,6 +23,7 @@ let NETWORK_NOTES_CACHE_FILE;
 let NETWORK_NOTES_CACHE_DB_FILE;
 let networkNotesCacheStore = null;
 let networkNotesTreeCache = null; // In-memory cache
+const localNotesReaders = new Set();
 let localNotesWatcher = null;
 let localNotesWatchRefreshTimer = null;
 const LOCAL_NOTES_WATCH_DEBOUNCE_MS = 250;
@@ -190,8 +191,10 @@ function notifyLocalNotesChanged() {
 
     localNotesWatchRefreshTimer = setTimeout(() => {
         localNotesWatchRefreshTimer = null;
-        if (notesWindow && !notesWindow.isDestroyed()) {
-            notesWindow.webContents.send('local-notes-changed');
+        const windowContents = notesWindow && !notesWindow.isDestroyed() ? notesWindow.webContents : null;
+        windowContents?.send('local-notes-changed');
+        for (const contents of localNotesReaders) {
+            if (contents !== windowContents && !contents.isDestroyed()) contents.send('local-notes-changed');
         }
     }, LOCAL_NOTES_WATCH_DEBOUNCE_MS);
 }
@@ -614,7 +617,7 @@ function createOrFocusNotesWindow() {
             clearTimeout(notesBoundsSaveTimer);
             notesBoundsSaveTimer = null;
         }
-        stopLocalNotesWatcher();
+        if (localNotesReaders.size === 0) stopLocalNotesWatcher();
         openChildWindows = openChildWindows.filter(win => win !== notesWindow); // Remove from broadcast list
         notesWindow = null; // Clear the reference
     });
@@ -638,7 +641,16 @@ function initialize(options) {
     // --- Start of New/Updated Notes IPC Handlers ---
 
     // IPC handler to read only the LOCAL note tree structure for fast initial load
-    ipcMain.handle('read-notes-tree', async () => {
+    ipcMain.handle('read-notes-tree', async (event) => {
+        const sender = event?.sender;
+        if (sender && sender !== notesWindow?.webContents && !localNotesReaders.has(sender)) {
+            localNotesReaders.add(sender);
+            sender.once('destroyed', () => {
+                localNotesReaders.delete(sender);
+                if (localNotesReaders.size === 0 && (!notesWindow || notesWindow.isDestroyed())) stopLocalNotesWatcher();
+            });
+        }
+        if (sender) startLocalNotesWatcher();
         try {
             return await readDirectoryStructure(NOTES_DIR);
         } catch (error) {

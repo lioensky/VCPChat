@@ -512,7 +512,7 @@ test('Parity: the new tab page switches between tools and apps', async () => {
     assert.equal(tabs.hidden, true, '没有应用来源时只有工具页');
     let providerCalls = 0;
     let appList = [
-        { id: 'notes', label: '笔记', open: () => opened.push('notes'), mountIcon: (btn, host) => mounted.push([btn.getAttribute('data-launcher-app'), host]) },
+        { id: 'notes', label: '笔记', open: () => opened.push('notes'), openWindow: () => opened.push('notes:window'), mountIcon: (btn, host) => mounted.push([btn.getAttribute('data-launcher-app'), host]) },
         { id: 'dice', label: '骰子', open: () => opened.push('dice') }
     ];
     ctrl.setLauncherAppsProvider(() => {
@@ -537,6 +537,9 @@ test('Parity: the new tab page switches between tools and apps', async () => {
     cards[1].click();
     await tick();
     assert.deepEqual(opened, ['dice']);
+    const menu = new dom.window.MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true });
+    assert.equal(mounted[0][1].dispatchEvent(menu), false);
+    assert.deepEqual(opened, ['dice', 'notes:window']);
 
     // 再次打开新标签页停在应用页并刷新列表
     appList = [{ id: 'music', label: '音乐', open() {} }];

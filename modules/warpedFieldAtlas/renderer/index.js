@@ -9,14 +9,16 @@ const ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" vie
 export function install(context = {}) {
     const chatAPI = context.chatAPI || window.chatAPI || null;
     if (!chatAPI?.warpedFieldAtlasOpen) return;
+    const openWindow = () => chatAPI.warpedFieldAtlasOpen();
     const register = () => window.nextUiApps.register({
         id: 'warped-field-atlas',
         title: '双曲场图',
         kind: 'internal',
         launchpadIcon: 'warped-field-atlas',
         iconSvg: ICON,
+        openWindow,
         mount(container, app) {
-            chatAPI.warpedFieldAtlasOpen();
+            openWindow();
             // 等登记表把这一页记下之后再收：这样它不会留在标签里，也不会被记进“上次打开的标签”。
             setTimeout(() => app?.close?.(), 0);
             return () => {};

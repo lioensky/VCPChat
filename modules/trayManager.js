@@ -139,7 +139,7 @@ const trayManager = (function () {
                 ${SVG_ICONS[app.icon] || ''}
                 <span class="notes-button-label" aria-hidden="true">${app.name}</span>
             `;
-            btn.onclick = () => launchApp(app);
+            bindAppButton(btn, app);
             container.appendChild(btn);
         });
     }
@@ -165,17 +165,32 @@ const trayManager = (function () {
                 ${SVG_ICONS[app.icon] || ''}
                 <span class="notes-button-label">${app.name}</span>
             `;
-            item.onclick = (e) => {
-                e.stopPropagation();
-                launchApp(app);
-                toggleDrawer(false);
-            };
+            bindAppButton(item, app, () => toggleDrawer(false));
             grid.appendChild(item);
         });
     }
 
+    function bindAppButton(button, app, afterLaunch) {
+        button.addEventListener('click', event => {
+            if (afterLaunch) event.stopPropagation();
+            const shell = window.VCPNextShellController;
+            if (app.action === 'open-notes-window' && isEmbeddable(app) && shell?.openEmbeddedApp) {
+                void shell.openEmbeddedApp({ ...app, embed: true });
+            } else {
+                void launchApp(app);
+            }
+            afterLaunch?.();
+        });
+        button.addEventListener('contextmenu', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            void launchApp(app);
+            afterLaunch?.();
+        });
+    }
+
     /**
-     * 启动应用
+     * 启动应用的独立窗口；不按标签页偏好分流。
      */
     async function launchApp(app) {
         console.log(`[TrayManager] Launching app: ${app.name} (${app.action})`);
@@ -474,13 +489,13 @@ const trayManager = (function () {
         };
     }
 
-    const STANDALONE_PREFERRED_ACTIONS = new Set(['open-notes-window']);
+    const isEmbeddable = app => window.VCPEmbeddedAppAllowlist?.isEmbeddable?.(app.action) === true;
 
     return {
         init: init,
         getApps: () => VCHAT_APPS.map(app => ({
             ...app,
-            embed: !STANDALONE_PREFERRED_ACTIONS.has(app.action) && window.VCPEmbeddedAppAllowlist?.isEmbeddable?.(app.action) === true,
+            embed: isEmbeddable(app),
         })),
         getIcon: (iconName) => SVG_ICONS[iconName] || '',
         launchApp: launchApp,

@@ -268,13 +268,12 @@ export function createSidePaneLauncher({
         else renderRecommended();
     }
 
-    async function runApp(appId, registry) {
-        const app = registry.get(appId);
-        if (!app || disposed) return;
+    async function runApp(app, open) {
+        if (typeof open !== 'function' || disposed) return;
         try {
-            await app.open();
+            await open();
         } catch (error) {
-            console.error(`[SidePaneLauncher] Failed to open app "${appId}":`, error);
+            console.error(`[SidePaneLauncher] Failed to open app "${app.id}":`, error);
         }
     }
 
@@ -294,6 +293,8 @@ export function createSidePaneLauncher({
     }
 
     if (view) {
+        const getAppForButton = button => (recommendedRow?.contains(button) ? recommended : apps)
+            .get(button.getAttribute('data-launcher-app'));
         const onViewClick = (e) => {
             const entryBtn = e.target.closest('[data-open-tab-entry]');
             if (entryBtn) {
@@ -307,7 +308,8 @@ export function createSidePaneLauncher({
             }
             const appBtn = e.target.closest('[data-launcher-app]');
             if (appBtn) {
-                runApp(appBtn.getAttribute('data-launcher-app'), recommendedRow?.contains(appBtn) ? recommended : apps);
+                const app = getAppForButton(appBtn);
+                void runApp(app, app?.open);
                 return;
             }
             if (recommendedAction?.contains(e.target)) {
@@ -318,8 +320,19 @@ export function createSidePaneLauncher({
                 }
             }
         };
+        const onAppContextMenu = event => {
+            const button = event.target.closest('[data-launcher-app]');
+            if (!button) return;
+            const app = getAppForButton(button);
+            if (typeof app?.openWindow !== 'function') return;
+            event.preventDefault();
+            event.stopPropagation();
+            void runApp(app, app.openWindow);
+        };
         view.addEventListener('click', onViewClick);
+        view.addEventListener('contextmenu', onAppContextMenu);
         cleanups.push(() => view.removeEventListener('click', onViewClick));
+        cleanups.push(() => view.removeEventListener('contextmenu', onAppContextMenu));
     }
 
     if (noticeCard) {

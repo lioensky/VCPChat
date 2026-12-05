@@ -12,7 +12,7 @@ test('launchpad renders shared catalogs and preserves embedded/window actions', 
             { id: 'notes', name: '笔记', icon: 'notes', embed: true },
             { id: 'theme', name: '主题', icon: 'theme', embed: false },
         ],
-        getInternalApps: () => [{ id: 'showcase', title: '组件库', icon: 'widgets' }],
+        getInternalApps: () => [{ id: 'showcase', title: '组件库', icon: 'widgets', openWindow: () => opened.push('window:showcase') }],
         getIcon: icon => `<svg data-icon="${icon}"></svg>`,
         openEmbedded: app => opened.push(`embedded:${app.id}`),
         openExternal: app => opened.push(`window:${app.id}`),
@@ -23,6 +23,11 @@ test('launchpad renders shared catalogs and preserves embedded/window actions', 
     assert.equal(buttons.length, 3);
     buttons.forEach(button => button.click());
     assert.deepEqual(opened, ['embedded:notes', 'window:theme', 'internal:showcase']);
+    for (const button of buttons) {
+        const event = new dom.window.MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true });
+        assert.equal(button.lastElementChild.dispatchEvent(event), false);
+    }
+    assert.deepEqual(opened.slice(3), ['window:notes', 'window:theme', 'window:showcase']);
     buttons[0].focus();
     buttons[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     assert.equal(dom.window.document.activeElement, buttons[2]);
