@@ -86,7 +86,7 @@
         margin-top: 6px;
     }
 
-    html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button), html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button), html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button), html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button), html .vcp-ui-scope :is(#workspacePickerBtn, .chat-workspace-button) {
+    html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button), html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button), html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button), html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button), html .vcp-ui-scope :is(#workspacePickerBtn, .chat-workspace-button), html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button) {
         /* Same 28px box, 8px radius and hover fill as the model picker and
            mic button on the right of this row. */
         width: var(--vcp-ui-control-sm);
@@ -117,9 +117,11 @@
         #quickNewTopicBtn,
         #emoticonTriggerBtn,
         #workspacePickerBtn,
+        #topicScrollToggleBtn,
         .chat-attach-button,
         .chat-quick-new-button,
-        .chat-emoticon-button
+        .chat-emoticon-button,
+        .chat-topic-scroll-button
     ) svg {
         width: 16px;
         height: 16px;
@@ -136,7 +138,7 @@
         flex: 0 0 auto;
     }
 
-    html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button):hover:not(:disabled), html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button):hover:not(:disabled), html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button):hover:not(:disabled), html .vcp-ui-scope :is(#workspacePickerBtn, .chat-workspace-button):hover:not(:disabled) {
+    html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button):hover:not(:disabled), html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button):hover:not(:disabled), html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button):hover:not(:disabled), html .vcp-ui-scope :is(#workspacePickerBtn, .chat-workspace-button):hover:not(:disabled), html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button):hover:not(:disabled) {
         color: var(--vcp-ui-text-0);
         background: var(--vcp-ui-interactive-hover, var(--vcp-ui-composer-control-hover));
     }
@@ -214,7 +216,7 @@
         box-shadow: 0 0 0 2px var(--vcp-ui-bg-1), 0 0 0 4px color-mix(in srgb, var(--vcp-ui-accent) 48%, transparent);
     }
 
-    html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):disabled, html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button):disabled, html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button):disabled, html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button):disabled {
+    html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):disabled, html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button):disabled, html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button):disabled, html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button):disabled, html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button):disabled {
         border-color: transparent;
         color: var(--vcp-ui-text-disabled);
         background: var(--vcp-ui-disabled-bg);
@@ -231,7 +233,7 @@
         opacity: 0.55;
     }
 
-    html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):focus-visible, html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button):focus-visible, html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button):focus-visible, html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button):focus-visible, html .vcp-ui-scope :is(#workspacePickerBtn, .chat-workspace-button):focus-visible {
+    html .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):focus-visible, html .vcp-ui-scope :is(#attachFileBtn, .chat-attach-button):focus-visible, html .vcp-ui-scope :is(#quickNewTopicBtn, .chat-quick-new-button):focus-visible, html .vcp-ui-scope :is(#emoticonTriggerBtn, .chat-emoticon-button):focus-visible, html .vcp-ui-scope :is(#workspacePickerBtn, .chat-workspace-button):focus-visible, html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button):focus-visible {
         outline: 2px solid var(--vcp-ui-focus-ring);
         outline-offset: 2px;
     }
@@ -246,6 +248,43 @@
     }
 
     html .vcp-ui-scope :is(#workspacePickerBtn, .chat-workspace-button).has-active-workspace::after {
+        content: "";
+        position: absolute;
+        top: 5px;
+        right: 5px;
+        width: 5px;
+        height: 5px;
+        border-radius: var(--vcp-ui-radius-full);
+        background: var(--vcp-ui-accent);
+    }
+
+    /* 本话题阅读位置记忆开关：紧邻发送按钮左侧，关闭呈柔和图标，开启呈强调色 + 右上角点。 */
+    html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button) {
+        position: relative;
+        margin-left: auto;
+    }
+
+    html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button)[hidden] {
+        display: none;
+    }
+
+    html .vcp-ui-scope :is(#mainVoiceInputBtn, .chat-optimize-button:not([hidden])) ~ :is(#topicScrollToggleBtn, .chat-topic-scroll-button) {
+        margin-left: 0;
+    }
+
+    html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button):not([hidden]) ~ :is(#sendMessageBtn, .chat-send-button) {
+        margin-left: 0;
+    }
+
+    html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button).is-enabled {
+        color: var(--vcp-ui-accent);
+    }
+
+    html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button).is-enabled svg {
+        fill: color-mix(in srgb, var(--vcp-ui-accent) 22%, transparent);
+    }
+
+    html .vcp-ui-scope :is(#topicScrollToggleBtn, .chat-topic-scroll-button).is-enabled::after {
         content: "";
         position: absolute;
         top: 5px;

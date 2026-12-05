@@ -2233,6 +2233,21 @@ window.topicListManager = (() => {
         };
         menu.appendChild(pendingOption);
 
+        if (typeof mainRendererFunctions.toggleTopicScrollMemory === 'function') {
+            const scrollMemoryOption = document.createElement('div');
+            scrollMemoryOption.className = 'context-menu-item';
+            const scrollScope = { itemType: targetItemType, itemId: targetItemId, topicId: targetTopicId };
+            const isRemembered = Boolean(mainRendererFunctions.isTopicScrollMemoryEnabled?.(scrollScope));
+            scrollMemoryOption.innerHTML = isRemembered
+                ? '<i class="fas fa-bookmark"></i> 记住阅读位置 ✓'
+                : '<i class="far fa-bookmark"></i> 记住阅读位置';
+            scrollMemoryOption.onclick = () => {
+                closeTopicContextMenu();
+                mainRendererFunctions.toggleTopicScrollMemory(scrollScope);
+            };
+            menu.appendChild(scrollMemoryOption);
+        }
+
         // Part C: 标记为未读/已读选项
         const toggleUnreadOption = document.createElement('div');
         toggleUnreadOption.classList.add('context-menu-item');

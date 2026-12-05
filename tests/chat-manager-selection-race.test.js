@@ -1725,3 +1725,53 @@ test('ordinary send preflight counts expanded text before compaction or admissio
         }
     }
 });
+
+test('chatManager emits read-only beforeViewportLeave (before topicId flip), topicCreated, selectionIntent skipScrollRestore, and userMessageSent', async () => {
+    const fixture = createFixture();
+    const events = [];
+    const unsubs = [
+        fixture.chatManager.onBeforeViewportLeave(scope => {
+            events.push({ type: 'leave', itemId: scope.item?.id, topicId: scope.topicId });
+        }),
+        fixture.chatManager.onTopicCreated(scope => {
+            events.push({ type: 'created', itemId: scope.itemId, topicId: scope.topicId });
+        }),
+        fixture.chatManager.onSelectionIntent(payload => {
+            events.push({ type: 'intent', itemId: payload.item?.id, topicId: payload.topicId, skip: payload.skipScrollRestore });
+        }),
+        fixture.chatManager.onUserMessageSent(scope => {
+            events.push({ type: 'sent', itemId: scope.itemId, topicId: scope.topicId });
+        }),
+    ];
+    try {
+        const selectB = fixture.chatManager.selectItem('agent-b', 'agent', 'Agent B', '', fixture.configs['agent-b']);
+        await new Promise(resolve => setImmediate(resolve));
+        fixture.topicRequests.get('agent-b').resolve([{ id: 'topic-b', createdAt: 2 }, { id: 'topic-b-2', createdAt: 3 }]);
+        await selectB;
+
+        await fixture.chatManager.selectTopic('topic-b-2');
+        const leaveEvent = events.find(e => e.type === 'leave');
+        assert.deepEqual(leaveEvent, { type: 'leave', itemId: 'agent-b', topicId: 'topic-b' });
+
+        await fixture.chatManager.selectTopic('topic-b', { skipScrollRestore: true });
+        assert.deepEqual(events.at(-1), { type: 'intent', itemId: 'agent-b', topicId: 'topic-b', skip: true });
+
+        const createPending = fixture.chatManager.createNewTopicForItem('agent-b', 'agent');
+        await new Promise(resolve => setImmediate(resolve));
+        const createReq = fixture.createTopicRequests.get('agent-b').shift();
+        createReq.resolve({ success: true, topicId: 'topic-b-new', topicName: 'New' });
+        await createPending;
+
+        assert.ok(events.some(e => e.type === 'created' && e.topicId === 'topic-b-new'));
+        assert.ok(events.some(e => e.type === 'leave' && e.topicId === 'topic-b'));
+
+        const input = fixture.window.document.getElementById('messageInput');
+        input.value = 'hello';
+        await fixture.chatManager.handleSendMessage();
+        assert.ok(events.some(e => e.type === 'sent' && e.topicId === 'topic-b-new'));
+    } finally {
+        unsubs.forEach(fn => fn());
+        await fixture.chatManager.dispose();
+        fixture.dom.window.close();
+    }
+});

@@ -25,6 +25,7 @@ import { prepareTopicAdmissionSingleChat } from './modules/chat/topicAdmissionSi
 import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
 import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.js';
 import { createChatComposerInset } from './modules/ui-system/chat-composer-inset.js';
+import { createTopicScrollMemory } from './modules/ui-system/topic-scroll-memory.js';
 import { initWorkspaceSidePane } from './modules/renderer/sidePaneWiring.js';
 import { registerComposerCommands } from './modules/renderer/composerCommands.js';
 
@@ -1101,6 +1102,82 @@ mainChatSettingsPresentationOwner.configureStartup({
     const chatComposerInset = createChatComposerInset({ document, uiHelper: uiHelperFunctions });
     chatComposerInset.mount();
     ownedRendererSubscriptions.add({ dispose: () => chatComposerInset.dispose() });
+
+    const topicScrollMemory = createTopicScrollMemory({
+        document,
+        messagesRoot: chatMessagesDiv,
+        uiHelper: uiHelperFunctions,
+        getCurrentScope: () => {
+            const selected = currentSelectedItemRef.get();
+            const topicId = currentTopicIdRef.get();
+            if (!selected?.id || !topicId) return null;
+            return { itemId: selected.id, itemType: selected.type || 'agent', topicId };
+        },
+        getGlobalDefault: () => Boolean(getGlobalSettings()?.rememberTopicScrollDefault),
+        onToggleFeedback: (enabled) => {
+            uiHelperFunctions?.showToastNotification?.(
+                enabled ? '已为本话题开启阅读位置记忆' : '已为本话题关闭阅读位置记忆',
+                'info'
+            );
+        },
+    });
+    topicScrollMemory.mount();
+    window.vcpTopicScrollMemory = topicScrollMemory;
+    window.vcpTopicScrollMemoryBulk = {
+        enableAllExisting: async () => {
+            const scopes = [];
+            try {
+                const api = window.electronAPI || chatAPI;
+                const [agents, groups] = await Promise.all([
+                    api?.getAgents?.().catch(() => []),
+                    api?.getAgentGroups?.().catch(() => []),
+                ]);
+                if (Array.isArray(agents)) {
+                    for (const agent of agents) {
+                        if (!agent?.id) continue;
+                        const topics = Array.isArray(agent.topics)
+                            ? agent.topics
+                            : await api?.getAgentTopics?.(agent.id).catch(() => []);
+                        if (Array.isArray(topics)) {
+                            for (const t of topics) {
+                                if (t?.id) scopes.push({ itemType: 'agent', itemId: agent.id, topicId: t.id });
+                            }
+                        }
+                    }
+                }
+                if (Array.isArray(groups)) {
+                    for (const group of groups) {
+                        if (!group?.id) continue;
+                        const topics = Array.isArray(group.topics)
+                            ? group.topics
+                            : await api?.getGroupTopics?.(group.id).catch(() => []);
+                        if (Array.isArray(topics)) {
+                            for (const t of topics) {
+                                if (t?.id) scopes.push({ itemType: 'group', itemId: group.id, topicId: t.id });
+                            }
+                        }
+                    }
+                }
+            } catch (error) {
+                console.warn('[TopicScrollMemory] Failed to enumerate existing topics:', error);
+            }
+            const added = topicScrollMemory.bulkSetTopicsEnabled(scopes, true);
+            uiHelperFunctions?.showToastNotification?.(`已为全部 ${scopes.length} 个已有话题开启阅读位置记忆（新增 ${added} 个）`, 'success');
+            return { total: scopes.length, added };
+        },
+        disableAllExisting: () => {
+            const removed = topicScrollMemory.bulkSetTopicsEnabled([], false);
+            uiHelperFunctions?.showToastNotification?.(`已关闭全部话题的阅读位置记忆（共清理 ${removed} 个）`, 'info');
+            return { removed };
+        },
+    };
+    ownedRendererSubscriptions.add({
+        dispose: () => {
+            if (window.vcpTopicScrollMemory === topicScrollMemory) delete window.vcpTopicScrollMemory;
+            delete window.vcpTopicScrollMemoryBulk;
+            topicScrollMemory.dispose();
+        },
+    });
     ownedRendererSubscriptions.add(registerComposerCommands({
         win: window,
         messageInput,
@@ -1260,9 +1337,12 @@ mainChatSettingsPresentationOwner.configureStartup({
                 // 侧栏晚于话题列表初始化，删话题时再取
                 onTopicsDeleted: (deletion) => {
                     mainChatDraftOwner.deleteTopics(deletion);
+                    topicScrollMemory.deleteTopics(deletion);
                     void workspaceSidePaneController?.discardTabsOfDeletedTopics(deletion)
                         .catch(error => console.error('[RENDERER] Failed to drop side pane tabs of deleted topics:', error));
                 },
+                isTopicScrollMemoryEnabled: (scope) => topicScrollMemory.isTopicEnabled(scope),
+                toggleTopicScrollMemory: (scope) => topicScrollMemory.toggleTopic(scope, { notify: true }),
                 selectTopic: (topicId) => {
                     if (chatManager) {
                         return chatManager.selectTopic(topicId);
@@ -1323,8 +1403,13 @@ mainChatSettingsPresentationOwner.configureStartup({
             isContextCompacting: () => chatManager.isContextCompacting(),
         });
         ownedRendererSubscriptions.add(chatManager);
+        ownedRendererSubscriptions.add({ dispose: chatManager.onBeforeViewportLeave(scope => topicScrollMemory.onBeforeViewportLeave(scope)) });
         ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionIntent(scope => mainChatDraftOwner.syncScope(scope)) });
+        ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionIntent(scope => topicScrollMemory.onSelectionIntent(scope)) });
         ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionChange(scope => mainChatDraftOwner.syncScope(scope)) });
+        ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionChange(scope => topicScrollMemory.onSelectionChange(scope)) });
+        ownedRendererSubscriptions.add({ dispose: chatManager.onTopicCreated(scope => topicScrollMemory.onTopicCreated(scope)) });
+        ownedRendererSubscriptions.add({ dispose: chatManager.onUserMessageSent(scope => topicScrollMemory.onUserMessageSent(scope)) });
         ownedRendererSubscriptions.add({ dispose: () => window.topicListManager.dispose?.() });
         window.dispatchEvent(new CustomEvent('vcp-main-chat-commands-configure', { detail: {
             chatManager,
@@ -1418,7 +1503,10 @@ mainChatSettingsPresentationOwner.configureStartup({
                     else currentChatNameH3.textContent = text;
                 },
                 onItemDeleted: async (deletedItem) => {
-                    if (deletedItem) mainChatDraftOwner.deleteItem(deletedItem);
+                    if (deletedItem) {
+                        mainChatDraftOwner.deleteItem(deletedItem);
+                        topicScrollMemory.deleteItem(deletedItem);
+                    }
                     chatManager.displayNoItemSelected();
                     await window.itemListManager.loadItems();
                 }
