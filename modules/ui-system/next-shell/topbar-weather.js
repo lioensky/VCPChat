@@ -1,5 +1,7 @@
 (() => {
     const REFRESH_MS = 30 * 60_000;
+    const chinaDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
+    const localClock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
     function weatherIcon(code, text) {
         const icon = Number(code);
@@ -19,7 +21,7 @@
             ? `${Number(value)}°` : '';
     }
 
-    function renderForecast(panel, weather, now = Date.now()) {
+    function renderForecast(panel, weather, current, observed, now) {
         const doc = panel.ownerDocument;
         const hourMs = 60 * 60_000;
         const future = (Array.isArray(weather.hourly) ? weather.hourly : [])
@@ -39,37 +41,99 @@
         });
         const days = (Array.isArray(weather.daily) ? weather.daily : [])
             .filter(item => /^\d{4}-\d{2}-\d{2}$/.test(item?.fxDate))
+            .sort((a, b) => a.fxDate.localeCompare(b.fxDate))
             .slice(0, 3);
-        const nodes = [];
-        function addSection(label, entries) {
-            if (!entries.length) return;
-            const heading = doc.createElement('strong');
-            heading.textContent = label;
-            nodes.push(heading);
-            for (const [when, code, text, range] of entries) {
-                const row = doc.createElement('div');
-                row.className = 'next-ui-weather-forecast-row';
-                const time = doc.createElement('span');
-                time.textContent = when;
-                const icon = window.VCPIcons?.create?.(weatherIcon(code, text));
-                const condition = doc.createElement('span');
-                condition.className = 'next-ui-weather-forecast-condition';
-                condition.textContent = text || '—';
-                const temperature = doc.createElement('span');
-                temperature.textContent = range || '—';
-                row.append(time, icon || doc.createElement('span'), condition, temperature);
-                nodes.push(row);
+        const el = (tag, className, text) => {
+            const node = doc.createElement(tag);
+            if (className) node.className = className;
+            if (text != null) node.textContent = text;
+            return node;
+        };
+        const clock = value => {
+            if (!Number.isFinite(Date.parse(value))) return '';
+            return /[+-]\d{2}:?\d{2}$/.test(value) ? value.slice(11, 16) : localClock.format(new Date(value));
+        };
+        const icon = item => window.VCPIcons?.create?.(weatherIcon(item.icon, item.text)) || el('span');
+        const today = chinaDate.format(now);
+        const header = el('div', 'next-weather-header');
+        const summary = el('div', 'next-weather-summary');
+        const place = el('div', 'next-weather-place', [weather.city, observed ? '实况' : '逐时参考'].filter(Boolean).join(' · '));
+        const reading = el('div', 'next-weather-reading');
+        reading.append(el('strong', '', formatTemp(current.temp)), el('span', '', current.text));
+        summary.append(place, reading);
+        const meta = el('div', 'next-weather-meta');
+        const aqi = weather.airQuality?.aqi;
+        if (aqi != null && aqi !== '') meta.append(el('span', 'next-weather-aqi', `AQI ${aqi}`));
+        if (observed) {
+            const humidity = current.humidity != null && current.humidity !== '' ? `湿度 ${current.humidity}%` : '';
+            const wind = [current.windDir, current.windScale != null && current.windScale !== '' ? `${current.windScale}级` : ''].filter(Boolean).join(' ');
+            if (humidity || wind) meta.append(el('span', '', [humidity, wind].filter(Boolean).join(' / ')));
+        }
+        const stamp = clock(observed ? current.obsTime : current.fxTime);
+        if (stamp) meta.append(el('span', '', `${stamp} ${observed ? '观测' : '预报'}`));
+        header.append(summary, meta);
+        const nodes = [header];
+        function section(title, note, className) {
+            const block = el('section', 'next-weather-section');
+            const heading = el('div', 'next-weather-section-title');
+            heading.append(el('span', '', title), el('span', '', note));
+            const body = el('div', className);
+            block.append(heading, body);
+            nodes.push(block);
+            return body;
+        }
+        if (hours.length) {
+            const condition = hours[0].item.text;
+            const same = hours.length > 1 && condition && hours.every(({ item }) => item.text === condition);
+            const grid = section('每隔约 3 小时', same ? `均为${condition}` : '', 'next-weather-hours');
+            for (const { item } of hours) {
+                const tile = el('div', 'next-weather-hour');
+                tile.append(el('span', '', clock(item.fxTime)), icon(item), el('strong', '', formatTemp(item.temp) || '—'), el('span', '', item.text || '—'));
+                grid.append(tile);
             }
         }
-        addSection('未来约 8 小时', hours.map(({ item }) => [
-            String(item.fxTime).slice(11, 16), item.icon, item.text, formatTemp(item.temp),
-        ]));
-        addSection('近 3 日', days.map(item => [
-            item.fxDate.slice(5).replace('-', '/'), item.iconDay, item.textDay,
-            [formatTemp(item.tempMin), formatTemp(item.tempMax)].filter(Boolean).join(' / '),
-        ]));
+        const ranges = days.map(day => {
+            const low = formatTemp(day.tempMin);
+            const high = formatTemp(day.tempMax);
+            return { day, low, high, valid: Boolean(low && high && Number(day.tempMin) <= Number(day.tempMax)) };
+        });
+        const valid = ranges.filter(row => row.valid);
+        const min = Math.min(...valid.map(({ day }) => Number(day.tempMin)));
+        const max = Math.max(...valid.map(({ day }) => Number(day.tempMax)));
+        if (days.length) {
+            const list = section('近 3 日', valid.length ? `共轴温区 ${min}° ~ ${max}°` : '', 'next-weather-days');
+            for (const { day, low, high, valid } of ranges) {
+                const row = el('div', 'next-weather-day');
+                const date = el(day.fxDate === today ? 'strong' : 'span', '', day.fxDate === today ? '今天' : day.fxDate.slice(5).replace('-', '/'));
+                const symbol = icon({ icon: day.iconDay, text: day.textDay });
+                const track = el('span', 'next-weather-track');
+                if (day.textDay) {
+                    const description = el('span', 'next-weather-sr', day.textDay);
+                    track.append(description);
+                    row.title = day.textDay;
+                }
+                if (valid) {
+                    const bar = el('span', 'next-weather-range');
+                    const scale = max - min || 1;
+                    bar.style.setProperty('--range-start', `${max === min ? 50 : (Number(day.tempMin) - min) / scale * 100}%`);
+                    bar.style.setProperty('--range-size', `${(Number(day.tempMax) - Number(day.tempMin)) / scale * 100}%`);
+                    track.append(bar);
+                }
+                row.append(date, symbol, el('span', '', low || '—'), track, el('strong', '', high || '—'));
+                list.append(row);
+            }
+        }
+        const provider = { qweather: '和风天气', uapi: 'UAPI' }[weather.provider];
+        const first = ranges[0];
+        const last = ranges.at(-1);
+        const drop = first?.valid && last?.valid && first !== last ? Number(first.day.tempMax) - Number(last.day.tempMax) : 0;
+        if (provider || drop > 0) {
+            const footer = el('div', 'next-weather-footer');
+            footer.append(el('span', '', provider), el('strong', '', drop > 0 ? `↘ 最高温下降 ${drop}°` : ''));
+            nodes.push(footer);
+        }
         panel.replaceChildren(...nodes);
-        panel.hidden = nodes.length === 0;
+        panel.hidden = false;
     }
 
     function startPolling(element, api, initialSettings) {
@@ -112,7 +176,7 @@
                 const source = observed ? '天气实况' : `${String(current.fxTime).slice(11, 16)} 天气预报`;
                 element.setAttribute('aria-label', [source, weather.city, text, `${Number(current.temp)}摄氏度`].filter(Boolean).join('，'));
                 if (panel) {
-                    renderForecast(panel, weather);
+                    renderForecast(panel, weather, current, observed, now);
                     if (panel.hidden) element.removeAttribute('aria-describedby');
                     else element.setAttribute('aria-describedby', panel.id);
                 }

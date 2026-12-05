@@ -512,40 +512,159 @@ html .next-ui-topbar-actions {
 .next-ui-weather-forecast {
     position: absolute;
     z-index: 2;
-    inset-block-start: 100%;
+    inset-block-start: calc(100% + 6px);
     inset-inline-end: 0;
     display: none;
-    width: 264px;
-    padding: 12px 14px;
+    box-sizing: border-box;
+    width: min(360px, calc(100vw - 24px));
+    padding: 16px 18px;
     border: 1px solid var(--next-border);
-    border-radius: 10px;
+    border-radius: 16px;
     background: var(--secondary-bg, var(--primary-bg, Canvas));
     color: var(--next-text);
+    font: 400 13px / 1.4 var(--vcp-ui-font-family, system-ui, sans-serif);
+    font-variant-numeric: tabular-nums;
     box-shadow: var(--next-shadow);
-    line-height: 1.4;
+}
+
+/* Bridge the visual gap without moving the chip or closing on pointer transit. */
+.next-ui-weather-forecast::before {
+    position: absolute;
+    inset: -7px 0 auto;
+    height: 7px;
+    content: "";
 }
 
 .next-ui-weather:not([data-forecast-dismissed]):is(:hover, :focus-visible) > .next-ui-weather-forecast:not([hidden]) {
     display: grid;
-    gap: 4px;
+    gap: 14px;
 }
 
-.next-ui-weather-forecast > strong:not(:first-child) {
-    margin-block-start: 6px;
-    padding-block-start: 8px;
-    border-block-start: 1px solid var(--next-border);
-}
-
-.next-ui-weather-forecast-row {
-    display: grid;
-    grid-template-columns: 54px 16px minmax(0, 1fr) auto;
-    align-items: center;
+.next-weather-header,
+.next-weather-reading,
+.next-weather-section-title,
+.next-weather-footer {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
     gap: 8px;
 }
 
-.next-ui-weather-forecast-condition {
+.next-weather-reading {
+    justify-content: start;
+    align-items: baseline;
+}
+
+.next-weather-reading strong {
+    font-size: 34px;
+    font-weight: 650;
+    line-height: 1.1;
+}
+
+.next-weather-meta {
+    display: grid;
+    justify-items: end;
+    gap: 3px;
+    font-size: 12px;
+}
+
+.next-weather-place,
+.next-weather-meta,
+.next-weather-section-title,
+.next-weather-footer {
+    color: var(--next-muted);
+}
+
+.next-weather-place::before {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-inline-end: 6px;
+    border-radius: 50%;
+    background: var(--vcp-ui-text-accent, Highlight);
+    content: "";
+}
+
+.next-weather-aqi {
+    padding: 2px 8px;
+    border: 1px solid var(--next-border);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--next-text) 6%, transparent);
+    color: var(--next-text);
+}
+
+.next-weather-section,
+.next-weather-footer {
+    padding-block-start: 12px;
+    border-block-start: 1px solid var(--next-border);
+}
+
+.next-weather-section-title {
+    margin-block-end: 8px;
+}
+
+.next-weather-hours {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: 8px;
+}
+
+.next-weather-hour {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    padding: 9px 2px;
+    border: 1px solid var(--next-border);
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--next-text) 3%, transparent);
+    color: var(--next-muted);
+}
+
+.next-weather-hour strong,
+.next-weather-day strong {
+    color: var(--next-text);
+}
+
+.next-weather-days {
+    display: grid;
+    gap: 8px;
+}
+
+.next-weather-day {
+    display: grid;
+    grid-template-columns: 54px 16px 4ch minmax(0, 1fr) 4ch;
+    align-items: center;
+    gap: 8px;
+    color: var(--next-muted);
+}
+
+.next-weather-track {
+    position: relative;
+    height: 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--next-text) 10%, transparent);
+}
+
+.next-weather-range {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: clamp(0px, var(--range-start), calc(100% - 3px));
+    width: max(3px, var(--range-size));
+    border-radius: inherit;
+    background: linear-gradient(90deg, #79b1e6, #b49fda, #d7a995);
+}
+
+.next-weather-footer strong {
+    color: var(--vcp-ui-text-accent, var(--next-text));
+}
+
+.next-weather-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
     overflow: hidden;
-    text-overflow: ellipsis;
+    clip-path: inset(50%);
 }
 
 html .container {
