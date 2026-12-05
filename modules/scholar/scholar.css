@@ -471,6 +471,33 @@ main.workspace.full-view {
     white-space: nowrap;
 }
 
+.library-import {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    width: 100%;
+    margin-top: 8px;
+    padding: 6px 8px;
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.library-import:hover:not(:disabled) { background: var(--surface-3); }
+
+.library-import svg {
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentcolor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
 /* Discover Source Filter Row */
 .discover-filters {
     display: flex;
@@ -857,90 +884,85 @@ main.workspace.full-view {
     font-weight: 600;
 }
 
-/* AI Executive Dossier Card */
-.ai-dossier {
-    margin: 18px 0 24px;
-    border: 1px solid var(--accent-border);
+/* Agent results: shared surface for review and comments. */
+.ai-dossier, .paper-comments-section {
+    border: 1px solid var(--line);
     border-radius: var(--radius-lg);
-    background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 6%, var(--surface)) 0%, var(--surface) 100%);
-    overflow: hidden;
+    background: var(--surface);
+    font-family: var(--font-sans);
 }
+
+.ai-dossier { margin: 18px 0 24px; }
+.paper-comments-section { margin-top: 36px; }
 
 .ai-dossier-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 11px 15px;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 12px 16px;
     border-bottom: 1px solid var(--line-subtle);
 }
 
-.ai-dossier-title {
+.ai-dossier-head h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 680;
+}
+
+.scholar-discussion-heading {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12.5px;
-    font-weight: 650;
-    color: var(--ink);
-}
-
-.ai-spark-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.ai-dossier-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    padding: 13px 15px;
-}
-
-.ai-dossier-cell {
-    background: var(--paper);
-    border: 1px solid var(--line-subtle);
-    border-radius: var(--radius-md);
-    padding: 10px 12px;
-}
-
-.ai-dossier-cell small {
-    display: block;
-    font-size: 11px;
-    font-weight: 650;
-    color: var(--muted);
-    margin-bottom: 5px;
-    text-transform: uppercase;
-    letter-spacing: .04em;
-}
-
-.ai-dossier-cell div {
-    font-size: 12.5px;
-    line-height: 1.55;
-    color: var(--ink-soft);
-}
-
-.ai-scores-bar {
-    display: flex;
-    align-items: center;
-    gap: 14px;
+    align-items: baseline;
     flex-wrap: wrap;
-    padding: 9px 15px;
-    border-top: 1px solid var(--line-subtle);
-    background: color-mix(in srgb, var(--paper) 65%, transparent);
+    gap: 3px 10px;
+    min-width: 0;
+}
+
+.scholar-discussion-meta, .scholar-discussion-empty {
+    margin: 0;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.scholar-discussion-meta { font-size: 11.5px; }
+.scholar-discussion-empty { font-size: 13px; }
+.scholar-discussion-meta.is-error { color: var(--accent); }
+
+.scholar-discussion-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
     font-size: 12px;
 }
 
-.score-metric {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--muted);
+.scholar-discussion-action, .scholar-discussion-actions a {
+    padding: 4px 7px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    text-decoration: none;
+    white-space: nowrap;
 }
 
-.score-metric strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.scholar-discussion-action { color: var(--ink-soft); }
+.scholar-discussion-actions a { color: var(--accent); }
+.scholar-discussion-action:hover:not(:disabled), .scholar-discussion-actions a:hover { background: var(--accent-soft); }
+
+.scholar-discussion-list { padding: 11px 16px; }
+.scholar-discussion-entry {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.scholar-discussion-entry + .scholar-discussion-entry {
+    border-top: 1px solid var(--line-subtle);
+    margin-top: 10px;
+    padding-top: 10px;
+}
 
 /* ==========================================================================
    Paper Body + Paragraph-Level AI Annotation System (逐字段批注)
@@ -1277,12 +1299,6 @@ figcaption { text-align: center; margin-top: 6px; color: var(--muted); font-size
 /* ==========================================================================
    Bottom Multi-Agent Seminar & Comment Section (底部论文 AI 评论区)
    ========================================================================== */
-.paper-comments-section {
-    margin-top: 44px;
-    padding-top: 28px;
-    border-top: 2px solid var(--line-subtle);
-    font-family: var(--font-sans);
-}
 
 .comments-header {
     display: flex;
@@ -1537,6 +1553,7 @@ figcaption { text-align: center; margin-top: 6px; color: var(--muted); font-size
 }
 
 .studio-tab:hover { color: var(--ink); background: var(--surface-2); }
+
 .studio-tab[aria-selected="true"] {
     background: var(--paper);
     color: var(--ink);
@@ -1890,7 +1907,6 @@ dialog h2 { margin: 0 0 14px; font-size: 17px; font-weight: 700; }
     main.workspace:not(.studio-hidden) {
         grid-template-columns: clamp(240px, 24vw, 290px) minmax(0, 1fr) 300px;
     }
-    .ai-dossier-grid { grid-template-columns: 1fr; }
     .cmd-trigger { min-width: 180px; }
 }
 
@@ -1911,5 +1927,3 @@ dialog h2 { margin: 0 0 14px; font-size: 17px; font-weight: 700; }
 }
 .scholar-annotation-trigger { margin-block: .35rem; }
 .hide-annotations .scholar-annotation-trigger { display: none; }
-.ai-dossier .ai-dossier-head { flex-wrap: wrap; }
-#local .folder-row { flex-wrap: wrap; }

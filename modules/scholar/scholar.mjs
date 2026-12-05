@@ -233,7 +233,7 @@ function renderPaperHero(record, extraKicker = []) {
 }
 
 function discussionEntry(row) {
-    const card = make('article', null, 'studio-card');
+    const card = make('article', null, 'scholar-discussion-entry');
     card.append(make('strong', row.author, 'agent-name'), make('div', row.text, 'thread-msg-text scholarly-text'));
     return card;
 }
@@ -248,10 +248,11 @@ function wrapAnnotatableBlock(contentNode, blockId) {
 
 function drawDiscussion(ctx) {
     const { scope, rows, dossier, comments, reader, status } = ctx;
-    status.textContent = ctx.error || (scope ? `${rows.length} 条 · ${scope.kind.toUpperCase()} 当前制品` : '入库并取得正文后可接收 Agent 成果');
-    for (const [host, type, empty] of [[dossier, 'review', '暂无 Agent 审阅。'], [comments, 'comment', '暂无 Agent 评论。']]) {
+    status.textContent = ctx.error || (scope ? `${scope.kind.toUpperCase()} · ${rows.filter(row => row.type === 'review').length} 条审阅` : '尚无本地正文');
+    status.classList.toggle('is-error', Boolean(ctx.error));
+    for (const [host, type, empty] of [[dossier, 'review', '还没有 Agent 审阅'], [comments, 'comment', '还没有 Agent 评论']]) {
         const cards = rows.filter(row => row.type === type).map(discussionEntry);
-        host.replaceChildren(...(cards.length ? cards : [make('p', empty, 'muted')]));
+        host.replaceChildren(...(cards.length ? cards : [make('p', scope ? empty : '入库并获取正文后，Agent 可以发布成果。', 'scholar-discussion-empty')]));
     }
     if (scope && scope.kind !== 'pdf') {
         const byTarget = new Map();
@@ -294,27 +295,43 @@ async function refreshDiscussion(ctx, force = false) {
         if (currentPaperContext === ctx) {
             ctx.error = `讨论读取失败：${msg(error)}`;
             ctx.status.textContent = ctx.error;
+            ctx.status.classList.add('is-error');
         }
     } finally { ctx.busy = false; }
 }
 
 function beginDiscussion(scope, reader, outline) {
-    const dossier = make('div', null, 'ai-dossier-grid');
-    const comments = make('div');
-    const status = make('p', null, 'muted');
+    const dossier = make('div', null, 'scholar-discussion-list');
+    const comments = make('div', null, 'scholar-discussion-list');
+    const status = make('p', null, 'scholar-discussion-meta');
     status.setAttribute('role', 'status');
     const ctx = { scope, reader, outline, dossier, comments, status, rows: [], openBlocks: new Set() };
     currentPaperContext = ctx;
     const review = make('section', null, 'ai-dossier');
     const head = make('div', null, 'ai-dossier-head');
     const forum = make('section', null, 'paper-comments-section');
-    head.append(make('strong', 'AI 审阅'), button('直达 AI 评论区 ↓', () => forum.scrollIntoView({ block: 'start' })));
-    if (scope) head.append(button('刷新成果', () => refreshDiscussion(ctx, true)), button('复制制品标识', async () => {
+    const heading = make('div', null, 'scholar-discussion-heading');
+    heading.append(make('h2', 'AI 审阅'), status);
+    const actions = make('div', null, 'scholar-discussion-actions');
+    if (scope) actions.append(button('复制制品标识', async () => {
         await navigator.clipboard.writeText(JSON.stringify(scope));
         notice('已复制馆藏 ID、hash 与 kind，可交给 Agent 阅读并发布。');
-    }));
-    review.append(head, status, dossier);
-    forum.append(make('h2', 'AI 评论区'), comments);
+    }, 'scholar-discussion-action'), button('刷新', () => refreshDiscussion(ctx, true), 'scholar-discussion-action'));
+    const jump = make('a', '评论区 ↓');
+    jump.href = '#scholar-comments';
+    jump.addEventListener('click', event => {
+        event.preventDefault();
+        forum.focus({ preventScroll: true });
+        forum.scrollIntoView({ block: 'start' });
+    });
+    actions.append(jump);
+    head.append(heading, actions);
+    review.append(head, dossier);
+    forum.id = 'scholar-comments';
+    forum.tabIndex = -1;
+    const forumHead = make('div', null, 'ai-dossier-head');
+    forumHead.append(make('h2', 'AI 评论区'));
+    forum.append(forumHead, comments);
     reader.before(review);
     reader.after(forum);
     drawDiscussion(ctx);
@@ -699,6 +716,7 @@ function renderStudio() {
     if (!notes.length) body.append(make('p', '暂无 Agent 批注。', 'muted'));
     for (const row of notes) {
         const card = discussionEntry(row);
+        card.classList.add('studio-card');
         const pdf = scope.kind === 'pdf';
         card.prepend(button(pdf ? `第 ${row.target} 页` : `正文块 ${row.target}`, () => pdf ? pdfSession?.jumpToPage?.(row.target) : jumpToBlock(`block-${row.target}`), 'studio-card-quote'));
         body.append(card);

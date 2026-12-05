@@ -112,6 +112,13 @@ async function verify() {
         })()`);
         assert.ok(chrome.visible && chrome.right <= chrome.bound && chrome.button === 'no-drag' && chrome.bar === 'drag', JSON.stringify(chrome));
     }
+    assert.equal(await win.webContents.executeJavaScript(`(() => {
+        const box = document.querySelector('.ai-dossier');
+        const title = box.querySelector('h2').getBoundingClientRect();
+        const text = box.querySelector('.scholar-discussion-entry').getBoundingClientRect();
+        const actions = box.querySelector('.scholar-discussion-actions').getBoundingClientRect();
+        return Math.abs(title.left - text.left) < 1 && actions.right < box.getBoundingClientRect().right;
+    })()`), true);
     const tableStats = await win.webContents.executeJavaScript(`(() => {
         const table = document.querySelector('.paper-table');
         const reading = document.querySelector('.reading');
@@ -181,6 +188,12 @@ async function verify() {
     await wait(win,"document.querySelector('#results')?.textContent.includes('Scholar fixture')");
     const file = path.join(root, 'Local fixture.pdf');
     await fs.writeFile(file, bytes);
+    win.setContentSize(1180, 760);
+    await wait(win, `(() => {
+        const folder = document.querySelector('.folder-row').getBoundingClientRect();
+        const add = document.querySelector('#import-pdf').getBoundingClientRect();
+        return folder.width > 0 && add.top > folder.bottom && Math.abs(add.left - folder.left) < 1 && Math.abs(add.width - folder.width) < 1;
+    })()`);
     const picker = dialog.showOpenDialog;
     try {
         dialog.showOpenDialog = async (owner, options) => {
