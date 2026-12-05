@@ -305,10 +305,13 @@ body:is(.light-theme, [data-vcp-theme="light"]):not(.chat-presentation-panel):no
    High-Contrast Button & Composer Calibration
    ========================================================= */
 
-html body:not(.light-theme):not([data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button) {
+html body:not(.light-theme):not([data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):not(:disabled) {
     background: linear-gradient(135deg, #FF8DA1 0%, #FFA89E 100%) !important;
     color: #131C31 !important;
-    box-shadow: 0 4px 14px rgba(255, 141, 161, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
+}
+
+html body:not(.light-theme):not([data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):not(.stopping-mode, .queue-send-mode, :disabled) {
+    box-shadow: 0 4px 14px rgba(255, 141, 161, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
 html body:not(.light-theme):not([data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button) svg,
@@ -317,10 +320,13 @@ html body:not(.light-theme):not([data-vcp-theme="light"]) .vcp-ui-scope :is(#sen
     stroke: #131C31 !important;
 }
 
-html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button) {
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):not(:disabled) {
     background: linear-gradient(135deg, #38ADA9 0%, #2E4A7D 100%) !important;
     color: #FFFFFF !important;
-    box-shadow: 0 4px 14px rgba(56, 173, 169, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):not(.stopping-mode, .queue-send-mode, :disabled) {
+    box-shadow: 0 4px 14px rgba(56, 173, 169, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
 html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button) svg,

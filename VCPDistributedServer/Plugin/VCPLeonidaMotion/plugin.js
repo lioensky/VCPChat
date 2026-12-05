@@ -1,23 +1,21 @@
 /**
- * VCPLeonidaMotion · 雷奥奈达 × Bluma 全域动效伴生插件 (v2 · 零侵入视口叠层架构)
+ * VCPLeonidaMotion · 雷奥奈达 × Bluma 全域动效伴生插件 (v2.1 · 零侵入视口叠层与按需生命周期架构)
  * pluginType: renderer | 自动通过 --vcp-theme-id: "leonida" 与 themes雷奥奈达.css 门控握手
  *
  * 【架构自洽原则】：
  * 1. 绝不修改 .chat-input-card 的 overflow（保障 .vcp-model-picker-popup 向上弹层 100% 可用）
  * 2. 绝不向任何 VCP 工具卡片内部插入 DOM 或附加 transform/backdrop-filter（零冲突适配全部 5 种原生工具呈现模式）
- * 3. Afterglow 触点余晖与发送跨屏光粒统一绘制于全屏视口叠层 #vcpLeonidaFlightCanvas，自动裁剪在 #chatMessages 可视区域内
+ * 3. 非雷奥奈达主题下零全局捕获监听、零轮询定时器；仅在 active === true 时按需挂载并在 destroy() 中完整回收
  *
  * 【DIY 指南 · 如何将底部圆点光海 (Dots) 切换为字符光海 (ASCII)】：
- * 搜索 [ASCII-MOD-GUIDE]：将下方 `const USE_ASCII_MODE = false;` 改为 `true` 保存并刷新窗口即可！
+ * 搜索 [ASCII-MOD-GUIDE]：将第 20 行 `const USE_ASCII_MODE = false;` 改为 `true` 保存并刷新窗口即可！
  */
 (() => {
     'use strict';
 
     const ID = 'vcp-leonida-motion';
     if (window.VCPFrontendPlugins?.get(ID)) return;
-
     const STORE_KEY = 'vcpLeonidaMotion.settings.v1';
-
     /* ===== [ASCII-MOD-GUIDE] false = 纯净圆点光海 (Dots) | true = 等宽字符光海 (ASCII) ===== */
     const USE_ASCII_MODE = false;
     const ASCII_RAMP = ['.', ':', '~', '+', '*', 'x', 'o', 'O', '#', '@'];
@@ -32,12 +30,14 @@
 
     const settings = loadSettings();
     let active = false;
+    let destroyed = false;
     let rafId = 0;
     let lastCausticsDraw = 0;
     let audioCtx = null;
     let composing = false;
     let prevInputVal = '';
     let pendingSendBurst = false;
+    let activationCheckScheduled = false;
     let ptrX = 0.5;
     let ptrEnergy = 0.2;
 
@@ -45,6 +45,7 @@
     const charFlyers = [];
     const stageFlyers = [];
     const afterglowRuns = [];
+    const pendingTimers = new Set();
 
     let causticsCv = null;
     let flightCv = null;
@@ -56,7 +57,60 @@
     let topbarWrap = null;
     let resizeObs = null;
     let chatMutObs = null;
-    let themeCheckTimer = null;
+    let headThemeObs = null;
+    let activeEventsAbort = null;
+    let lifecycleAbort = new AbortController();
+    let unsubThemeUpdated = null;
+    let hookedInputEl = null;
+    let valueSyncQueued = false;
+
+    function hookInputValueSetter(input) {
+        if (!input || hookedInputEl === input) return;
+        unhookInputValueSetter();
+        const proto = Object.getPrototypeOf(input);
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value')
+            || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement?.prototype || {}, 'value');
+        if (!desc?.get || !desc?.set) return;
+        Object.defineProperty(input, 'value', {
+            configurable: true,
+            enumerable: desc.enumerable,
+            get() {
+                return desc.get.call(this);
+            },
+            set(nextVal) {
+                desc.set.call(this, nextVal);
+                if (active && !destroyed && !composing && !valueSyncQueued) {
+                    valueSyncQueued = true;
+                    queueMicrotask(() => {
+                        valueSyncQueued = false;
+                        if (active && !destroyed && !composing) syncMirrorGeometry();
+                    });
+                }
+            }
+        });
+        hookedInputEl = input;
+    }
+
+    function unhookInputValueSetter() {
+        if (!hookedInputEl) return;
+        try { delete hookedInputEl.value; } catch { /* ignore */ }
+        hookedInputEl = null;
+        valueSyncQueued = false;
+    }
+
+    function trackTimeout(fn, ms) {
+        const id = setTimeout(() => {
+            pendingTimers.delete(id);
+            if (!destroyed) fn();
+        }, ms);
+        pendingTimers.add(id);
+        return id;
+    }
+
+    function clearTrackedTimers() {
+        for (const id of pendingTimers) clearTimeout(id);
+        pendingTimers.clear();
+    }
 
     function loadSettings() {
         try {
@@ -142,12 +196,44 @@
     /* =========================================================
        DOM Mount & Single-Box Mirror Geometry Sync
        ========================================================= */
+    function syncTrailingNewlinePad(val) {
+        if (!mirrorEl) return;
+        mirrorEl.querySelector('[data-leo-nl-pad]')?.remove();
+        if (val && val.endsWith('\n')) {
+            const pad = document.createElement('span');
+            pad.dataset.leoNlPad = '1';
+            pad.textContent = '\u200B';
+            mirrorEl.appendChild(pad);
+        }
+    }
+
+    function setMirrorPlainText(val) {
+        if (!mirrorEl) return;
+        mirrorEl.textContent = val || '';
+        syncTrailingNewlinePad(val);
+    }
+
     function syncMirrorGeometry() {
         const input = document.getElementById('messageInput');
         const card = input?.closest('.chat-input-card');
         if (!input || !card || !mirrorEl) return;
 
-        if (!active || !settings.murmurDots || composing || input.disabled) {
+        // CRITICAL for Chinese/CJK IME: while composing Pinyin, keep prevInputVal frozen at its
+        // pre-composition baseline so compositionend can diff & launch Dots curves for committed chars!
+        if (composing) {
+            card.classList.remove('leo-mirror-engaged');
+            mirrorEl.style.display = 'none';
+            return;
+        }
+
+        const currentVal = input.value || '';
+        if (currentVal !== prevInputVal) {
+            setMirrorPlainText(currentVal);
+            prevInputVal = currentVal;
+            charFlyers.length = 0;
+        }
+
+        if (!active || !settings.murmurDots || prefersReducedMotion() || input.disabled) {
             card.classList.remove('leo-mirror-engaged');
             mirrorEl.style.display = 'none';
             return;
@@ -162,18 +248,34 @@
         mirrorEl.style.font = cs.font;
         mirrorEl.style.lineHeight = cs.lineHeight;
         mirrorEl.style.letterSpacing = cs.letterSpacing;
-        mirrorEl.scrollTop = input.scrollTop;
+        mirrorEl.style.transform = cs.transform;
+        mirrorEl.style.transformOrigin = cs.transformOrigin;
 
-        if (input.value.length > 0) {
+        if (currentVal.length > 0) {
             card.classList.add('leo-mirror-engaged');
             mirrorEl.style.display = 'block';
+            mirrorEl.scrollTop = input.scrollTop;
         } else {
             card.classList.remove('leo-mirror-engaged');
             mirrorEl.style.display = 'none';
+            mirrorEl.scrollTop = 0;
         }
     }
 
-    function launchDotsToCharSpan(spanEl, card) {
+    function schedulePostSendSync() {
+        queueMicrotask(() => {
+            if (!destroyed) syncMirrorGeometry();
+        });
+        requestAnimationFrame(() => {
+            if (destroyed) return;
+            syncMirrorGeometry();
+            requestAnimationFrame(() => {
+                if (!destroyed) syncMirrorGeometry();
+            });
+        });
+    }
+
+    function launchDotsToCharSpan(spanEl, card, count = 5) {
         const cRect = card.getBoundingClientRect();
         const sRect = spanEl.getBoundingClientRect();
         if (cRect.width < 10 || (sRect.width === 0 && sRect.height === 0)) {
@@ -186,7 +288,8 @@
         swells.push({ x: nx, amp: 0.92, t: performance.now() });
 
         const sy = cRect.height - 6;
-        for (let k = 0; k < 5; k++) {
+        const revealIdx = Math.floor(count / 2);
+        for (let k = 0; k < count; k++) {
             const sx = Math.max(8, Math.min(cRect.width - 8, tx + (Math.random() - 0.5) * 58));
             charFlyers.push({
                 sx,
@@ -199,10 +302,36 @@
                 ch: ASCII_RAMP[3 + Math.floor(Math.random() * (ASCII_RAMP.length - 3))],
                 t0: performance.now() + k * 14,
                 dur: 220 + Math.random() * 70,
-                span: k === 2 ? spanEl : null
+                span: k === revealIdx ? spanEl : null
             });
         }
         playFoley(480 + Math.random() * 120, 680, 18, 0.022);
+    }
+
+    function launchCondensingSpans(spans, card) {
+        if (!spans.length) return;
+        const total = spans.length;
+        const flyersPerChar = total <= 6 ? 5 : total <= 14 ? 3 : 2;
+        const stepMs = Math.min(28, Math.max(8, Math.floor(220 / total)));
+        requestAnimationFrame(() => {
+            if (!active || destroyed || composing) {
+                spans.forEach(sp => sp.classList.remove('is-condensing'));
+                return;
+            }
+            spans.forEach((sp, idx) => {
+                if (idx === 0) {
+                    if (sp.isConnected && active) launchDotsToCharSpan(sp, card, flyersPerChar);
+                } else {
+                    trackTimeout(() => {
+                        if (sp.isConnected && active && !composing) {
+                            launchDotsToCharSpan(sp, card, flyersPerChar);
+                        } else {
+                            sp.classList.remove('is-condensing');
+                        }
+                    }, idx * stepMs);
+                }
+            });
+        });
     }
 
     function updateMirrorContent(animateTail = false) {
@@ -210,39 +339,88 @@
         const card = input?.closest('.chat-input-card');
         if (!input || !card || !mirrorEl) return;
 
-        const val = input.value || '';
-        if (!val || !settings.murmurDots || composing) {
-            mirrorEl.textContent = val;
-            prevInputVal = val;
+        if (composing) {
             syncMirrorGeometry();
             return;
         }
 
-        const addedLen = val.length - prevInputVal.length;
-        if (animateTail && val.startsWith(prevInputVal) && addedLen > 0 && addedLen <= 16) {
-            if (!prevInputVal) mirrorEl.innerHTML = '';
-            const tailChars = [...val.slice(prevInputVal.length)];
-            tailChars.forEach((ch, idx) => {
-                const sp = document.createElement('span');
-                if (ch === '\n' || ch === ' ') {
-                    sp.textContent = ch;
-                    mirrorEl.appendChild(sp);
-                } else {
-                    sp.className = 'leo-mirror-char is-condensing';
-                    sp.textContent = ch;
-                    mirrorEl.appendChild(sp);
-                    requestAnimationFrame(() => {
-                        setTimeout(() => {
-                            if (sp.isConnected) launchDotsToCharSpan(sp, card);
-                        }, idx * 28);
-                    });
-                }
-            });
-        } else {
-            mirrorEl.textContent = val;
-            if (animateTail) swells.push({ x: 0.5, amp: 0.65, t: performance.now() });
+        const val = input.value || '';
+        if (!val || !settings.murmurDots || prefersReducedMotion()) {
+            setMirrorPlainText(val);
+            prevInputVal = val;
+            charFlyers.length = 0;
+            syncMirrorGeometry();
+            return;
         }
 
+        // Idempotent guard: TSF/Windows IMEs may fire a duplicate 'input' right after 'compositionend'
+        // with the exact same value; keep live .leo-mirror-char spans intact so curves don't get aborted!
+        if (val === prevInputVal) {
+            const rawMirror = (mirrorEl.textContent || '').replace(/\u200B/g, '');
+            if (rawMirror !== val) setMirrorPlainText(val);
+            syncMirrorGeometry();
+            return;
+        }
+
+        if (animateTail) {
+            const oldChars = [...prevInputVal];
+            const newChars = [...val];
+            let pfx = 0;
+            while (pfx < oldChars.length && pfx < newChars.length && oldChars[pfx] === newChars[pfx]) {
+                pfx++;
+            }
+            let sfx = 0;
+            while (
+                sfx < (oldChars.length - pfx) &&
+                sfx < (newChars.length - pfx) &&
+                oldChars[oldChars.length - 1 - sfx] === newChars[newChars.length - 1 - sfx]
+            ) {
+                sfx++;
+            }
+            const inserted = newChars.slice(pfx, newChars.length - sfx);
+
+            if (inserted.length > 0 && inserted.length <= 36) {
+                const condensingSpans = [];
+                const makeSpan = (ch) => {
+                    const sp = document.createElement('span');
+                    if (ch === '\n' || ch === ' ' || ch === '\t') {
+                        sp.textContent = ch;
+                    } else {
+                        sp.className = 'leo-mirror-char is-condensing';
+                        sp.textContent = ch;
+                        condensingSpans.push(sp);
+                    }
+                    return sp;
+                };
+
+                if (sfx === 0 && pfx === oldChars.length) {
+                    if (!prevInputVal) {
+                        mirrorEl.innerHTML = '';
+                    } else {
+                        mirrorEl.querySelector('[data-leo-nl-pad]')?.remove();
+                    }
+                    inserted.forEach(ch => mirrorEl.appendChild(makeSpan(ch)));
+                } else {
+                    mirrorEl.innerHTML = '';
+                    if (pfx > 0) {
+                        mirrorEl.appendChild(document.createTextNode(oldChars.slice(0, pfx).join('')));
+                    }
+                    inserted.forEach(ch => mirrorEl.appendChild(makeSpan(ch)));
+                    if (sfx > 0) {
+                        mirrorEl.appendChild(document.createTextNode(newChars.slice(newChars.length - sfx).join('')));
+                    }
+                }
+
+                syncTrailingNewlinePad(val);
+                prevInputVal = val;
+                syncMirrorGeometry();
+                launchCondensingSpans(condensingSpans, card);
+                return;
+            }
+        }
+
+        setMirrorPlainText(val);
+        if (animateTail) swells.push({ x: 0.5, amp: 0.65, t: performance.now() });
         prevInputVal = val;
         syncMirrorGeometry();
     }
@@ -408,6 +586,10 @@
             thinkBadge.append(grid, lbl);
             card.appendChild(thinkBadge);
 
+        }
+
+        if (input && card) {
+            hookInputValueSetter(input);
             if (!resizeObs && typeof ResizeObserver === 'function') {
                 resizeObs = new ResizeObserver(() => syncMirrorGeometry());
                 resizeObs.observe(input);
@@ -454,18 +636,17 @@
                 pop.classList.toggle('is-open');
                 playFoley(560, 760, 22);
             });
-            document.addEventListener('click', (e) => {
-                if (pop.classList.contains('is-open') && !topbarWrap.contains(e.target)) {
-                    pop.classList.remove('is-open');
-                }
-            });
         }
 
         if (causticsCv) causticsCv.style.display = settings.caustics ? 'block' : 'none';
         updateMirrorContent(false);
     }
 
-    function wireGlobalEvents() {
+    function mountActiveListeners() {
+        if (activeEventsAbort) return;
+        activeEventsAbort = new AbortController();
+        const { signal } = activeEventsAbort;
+
         document.addEventListener('mousemove', (e) => {
             if (!active) return;
             const card = e.target?.closest?.('.chat-input-card');
@@ -475,7 +656,6 @@
                 ptrEnergy = 0.85;
             }
             if (settings.holoAndTabs) {
-                // Only apply gentle tilt to standalone maid diary cards (never tool cards!)
                 const holo = e.target?.closest?.('.maid-diary-bubble');
                 if (holo) {
                     const r = holo.getBoundingClientRect();
@@ -492,56 +672,77 @@
                     });
                 }
             }
-        }, { passive: true });
+        }, { passive: true, signal });
 
         document.addEventListener('compositionstart', (e) => {
             if (e.target?.id === 'messageInput') {
                 composing = true;
+                mirrorEl?.querySelectorAll('.is-condensing').forEach(el => el.classList.remove('is-condensing'));
                 syncMirrorGeometry();
             }
-        }, true);
+        }, { capture: true, signal });
 
         document.addEventListener('compositionend', (e) => {
             if (e.target?.id === 'messageInput') {
                 composing = false;
                 updateMirrorContent(true);
             }
-        }, true);
+        }, { capture: true, signal });
+
+        document.addEventListener('focusout', (e) => {
+            if (e.target?.id === 'messageInput' && composing) {
+                composing = false;
+                updateMirrorContent(false);
+            }
+        }, { capture: true, signal });
 
         document.addEventListener('input', (e) => {
             if (e.target?.id === 'messageInput') {
                 if (!active) return;
-                if (composing) syncMirrorGeometry();
-                else updateMirrorContent(true);
+                if (composing || e.isComposing) {
+                    composing = true;
+                    syncMirrorGeometry();
+                } else {
+                    updateMirrorContent(true);
+                }
             }
-        }, true);
+        }, { capture: true, signal });
 
         document.addEventListener('scroll', (e) => {
             if (e.target?.id === 'messageInput' && mirrorEl) {
                 mirrorEl.scrollTop = e.target.scrollTop;
             }
-        }, true);
+        }, { capture: true, signal });
 
         document.addEventListener('keydown', (e) => {
             if (!active || e.target?.id !== 'messageInput') return;
-            if (e.key === 'Enter' && !e.shiftKey && !composing && e.target.value.trim()) {
-                pendingSendBurst = true;
-                setTimeout(() => { pendingSendBurst = false; }, 1200);
+            if (e.key === 'Enter' && !e.shiftKey && !composing) {
+                if (e.target.value.trim()) {
+                    pendingSendBurst = true;
+                    trackTimeout(() => { pendingSendBurst = false; }, 1200);
+                }
+                schedulePostSendSync();
             }
-        }, true);
+        }, { capture: true, signal });
 
-        // Capture phase: observe clicks cleanly without ever modifying native event propagation
         document.addEventListener('click', (e) => {
             if (!active) return;
             const target = e.target;
+            const pop = topbarWrap?.querySelector('.leo-topbar-popover');
+            if (pop?.classList.contains('is-open') && !topbarWrap.contains(target)) {
+                pop.classList.remove('is-open');
+            }
             if (!target?.closest) return;
 
             if (target.closest('#sendMessageBtn, .chat-send-button')) {
-                pendingSendBurst = true;
-                setTimeout(() => { pendingSendBurst = false; }, 1200);
+                const input = document.getElementById('messageInput');
+                if (input?.value.trim()) {
+                    pendingSendBurst = true;
+                    trackTimeout(() => { pendingSendBurst = false; }, 1200);
+                }
+                schedulePostSendSync();
             }
 
-            // Zero-Invasion Viewport Afterglow across ALL 5 native tool presentation modes
             if (settings.afterglow && !prefersReducedMotion()) {
                 const hit = resolveToolAfterglowTarget(target);
                 if (hit?.el) {
@@ -562,12 +763,11 @@
                 }
             }
 
-            // Dash Tabs 13deg inertia on topbar tabs
             if (settings.holoAndTabs && !prefersReducedMotion()) {
                 const tab = target.closest('.next-ui-tab');
                 if (tab && speedlineEl) {
                     const r = tab.getBoundingClientRect();
-                    tab.animate([
+                    tab.animate?.([
                         { transform: 'skewX(-13deg) scaleX(1.07)' },
                         { transform: 'skewX(4deg) scaleX(0.96)', offset: 0.68 },
                         { transform: 'none' }
@@ -576,7 +776,9 @@
                     speedlineEl.style.left = `${Math.max(8, r.left - 18)}px`;
                     speedlineEl.style.width = `${r.width + 36}px`;
                     speedlineEl.style.opacity = '0.9';
-                    setTimeout(() => { speedlineEl.style.opacity = '0'; }, 220);
+                    trackTimeout(() => {
+                        if (speedlineEl) speedlineEl.style.opacity = '0';
+                    }, 220);
                     playFoley(590, 380, 24, 0.028);
                 }
             }
@@ -584,7 +786,7 @@
             if (target.closest('.copy-code-button')) {
                 playFoley(640, 940, 34, 0.03);
             }
-        }, true);
+        }, { capture: true, signal });
 
         const chatMessages = document.getElementById('chatMessages');
         if (chatMessages && !chatMutObs) {
@@ -597,7 +799,9 @@
                         md.classList.add('leo-velvet-enter');
                         if (pendingSendBurst && node.classList.contains('user')) {
                             pendingSendBurst = false;
-                            requestAnimationFrame(() => triggerCrossScreenConvergence(md));
+                            requestAnimationFrame(() => {
+                                if (active && !destroyed) triggerCrossScreenConvergence(md);
+                            });
                         }
                     }
                 }
@@ -606,15 +810,51 @@
         }
     }
 
+    function unmountActiveRuntime() {
+        if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+        }
+        if (activeEventsAbort) {
+            activeEventsAbort.abort();
+            activeEventsAbort = null;
+        }
+        unhookInputValueSetter();
+        resizeObs?.disconnect();
+        resizeObs = null;
+        chatMutObs?.disconnect();
+        chatMutObs = null;
+        composing = false;
+        pendingSendBurst = false;
+        swells.length = 0;
+        charFlyers.length = 0;
+        stageFlyers.length = 0;
+        afterglowRuns.length = 0;
+        document.querySelector('.chat-input-card')?.classList.remove('leo-mirror-engaged');
+        topbarWrap?.querySelector('.leo-topbar-popover')?.classList.remove('is-open');
+        document.querySelectorAll('[data-leo-tilted="1"]').forEach(el => {
+            el.style.transform = '';
+            delete el.dataset.leoTilted;
+        });
+        if (mirrorEl) mirrorEl.style.display = 'none';
+        if (flightCv) flightCv.getContext('2d')?.clearRect(0, 0, flightCv.width, flightCv.height);
+        if (murmurCv) murmurCv.getContext('2d')?.clearRect(0, 0, murmurCv.width, murmurCv.height);
+    }
+
     /* =========================================================
        Main Render Loop (Auto-Sleeps When Theme Inactive)
        ========================================================= */
     function renderLoop(now) {
-        if (!active) {
+        if (!active || destroyed) {
             rafId = 0;
             return;
         }
+        const liveInput = document.getElementById('messageInput');
+        if (!composing && liveInput && liveInput.value !== prevInputVal) {
+            syncMirrorGeometry();
+        }
         if (prefersReducedMotion()) {
+            syncMirrorGeometry();
             rafId = requestAnimationFrame(renderLoop);
             return;
         }
@@ -627,6 +867,7 @@
         if (causticsCv && settings.caustics && (now - lastCausticsDraw >= 50)) {
             lastCausticsDraw = now;
             const cctx = causticsCv.getContext('2d');
+            if (cctx) {
             const w = causticsCv.width;
             const h = causticsCv.height;
             cctx.clearRect(0, 0, w, h);
@@ -672,15 +913,16 @@
                 cctx.fillRect(0, 0, w, h);
             }
             cctx.restore();
+            }
         }
 
         // 2. Bottom-Edge Pure Dots Ocean + Single-Box Condensation Flyers
         const card = murmurCv?.parentElement;
         if (murmurCv && card && settings.murmurDots) {
             const cRect = card.getBoundingClientRect();
-            if (cRect.width > 20 && cRect.height > 20) {
+            const ctx = cRect.width > 20 && cRect.height > 20 ? murmurCv.getContext('2d') : null;
+            if (ctx) {
                 const dpr = syncCanvasDpr(murmurCv, cRect.width, cRect.height);
-                const ctx = murmurCv.getContext('2d');
                 ctx.save();
                 ctx.scale(dpr, dpr);
                 ctx.clearRect(0, 0, cRect.width, cRect.height);
@@ -762,9 +1004,11 @@
         }
 
         // 3. Unified Viewport Overlay: Cross-Screen Send Flyers + Zero-Invasion Tool Afterglow
-        if (flightCv && (stageFlyers.length > 0 || afterglowRuns.length > 0)) {
+        const fctx = flightCv && (stageFlyers.length > 0 || afterglowRuns.length > 0)
+            ? flightCv.getContext('2d')
+            : null;
+        if (fctx) {
             const dpr = syncCanvasDpr(flightCv, window.innerWidth, window.innerHeight);
-            const fctx = flightCv.getContext('2d');
             fctx.save();
             fctx.scale(dpr, dpr);
             fctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
@@ -895,9 +1139,13 @@
     }
 
     function refreshActivation() {
+        if (destroyed) return;
         const shouldBeActive = isLeonidaThemeActive();
         if (shouldBeActive === active) {
-            if (active) syncMirrorGeometry();
+            if (active) {
+                mountDomLayers();
+                syncMirrorGeometry();
+            }
             return;
         }
         active = shouldBeActive;
@@ -905,25 +1153,109 @@
 
         if (active) {
             mountDomLayers();
+            mountActiveListeners();
             syncMirrorGeometry();
             if (!rafId) rafId = requestAnimationFrame(renderLoop);
         } else {
-            if (rafId) {
-                cancelAnimationFrame(rafId);
-                rafId = 0;
+            unmountActiveRuntime();
+        }
+    }
+
+    function scheduleActivationRefresh() {
+        if (destroyed || activationCheckScheduled) return;
+        activationCheckScheduled = true;
+        queueMicrotask(() => {
+            activationCheckScheduled = false;
+            refreshActivation();
+        });
+    }
+
+    function observeThemeSignals() {
+        const signal = lifecycleAbort.signal;
+        window.addEventListener('vcp-wallpaper-scope-changed', scheduleActivationRefresh, { signal });
+        window.addEventListener('ui-mode-changed', scheduleActivationRefresh, { signal });
+
+        const unsub = window.electronAPI?.onThemeUpdated?.(() => {
+            scheduleActivationRefresh();
+            trackTimeout(refreshActivation, 60);
+        });
+        if (typeof unsub === 'function') {
+            unsubThemeUpdated = unsub;
+        }
+
+        if (typeof MutationObserver === 'function') {
+            const bindStylesheetLoad = (node) => {
+                if (node?.nodeType === 1 && (node.tagName === 'LINK' || node.tagName === 'STYLE')) {
+                    if (node.tagName === 'LINK') {
+                        node.addEventListener('load', scheduleActivationRefresh, { signal });
+                    }
+                    scheduleActivationRefresh();
+                }
+            };
+            headThemeObs = new MutationObserver((mutations) => {
+                for (const m of mutations) {
+                    if (m.type === 'childList') {
+                        m.addedNodes.forEach(bindStylesheetLoad);
+                        if (m.removedNodes.length > 0) scheduleActivationRefresh();
+                    } else if (m.type === 'attributes') {
+                        scheduleActivationRefresh();
+                    }
+                }
+            });
+            if (document.head) {
+                document.head.querySelectorAll('link[rel="stylesheet"]').forEach(link => {
+                    link.addEventListener('load', scheduleActivationRefresh, { signal });
+                });
+                headThemeObs.observe(document.head, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['href', 'disabled']
+                });
             }
-            document.querySelector('.chat-input-card')?.classList.remove('leo-mirror-engaged');
+            headThemeObs.observe(document.documentElement, {
+                attributes: true,
+                attributeFilter: ['class', 'style', 'data-ui-mode', 'data-vcp-theme']
+            });
+            if (document.body) {
+                headThemeObs.observe(document.body, {
+                    attributes: true,
+                    attributeFilter: ['class', 'data-vcp-theme', 'data-theme-pending']
+                });
+            }
         }
     }
 
     function destroy() {
+        if (destroyed) return;
+        destroyed = true;
         active = false;
-        if (rafId) cancelAnimationFrame(rafId);
-        if (themeCheckTimer) clearInterval(themeCheckTimer);
-        resizeObs?.disconnect();
-        chatMutObs?.disconnect();
-        document.body.classList.remove('vcp-leonida-motion-active');
-        document.querySelector('.chat-input-card')?.classList.remove('leo-mirror-engaged');
+
+        unmountActiveRuntime();
+        clearTrackedTimers();
+
+        if (lifecycleAbort) {
+            lifecycleAbort.abort();
+            lifecycleAbort = null;
+        }
+        if (headThemeObs) {
+            headThemeObs.disconnect();
+            headThemeObs = null;
+        }
+        if (typeof unsubThemeUpdated === 'function') {
+            try { unsubThemeUpdated(); } catch { /* ignore */ }
+            unsubThemeUpdated = null;
+        }
+        if (audioCtx) {
+            try {
+                if (audioCtx.state !== 'closed') {
+                    Promise.resolve(audioCtx.close()).catch(() => {});
+                }
+            } catch { /* ignore */ }
+            audioCtx = null;
+        }
+
+        document.body?.classList.remove('vcp-leonida-motion-active');
         causticsCv?.remove();
         flightCv?.remove();
         murmurCv?.remove();
@@ -931,17 +1263,28 @@
         thinkBadge?.remove();
         speedlineEl?.remove();
         topbarWrap?.remove();
+        causticsCv = null;
+        flightCv = null;
+        murmurCv = null;
+        mirrorEl = null;
+        thinkBadge = null;
+        thinkDots = [];
+        speedlineEl = null;
+        topbarWrap = null;
+
+        window.VCPFrontendPlugins?.registry?.delete?.(ID);
     }
 
-    wireGlobalEvents();
+    observeThemeSignals();
     refreshActivation();
-    window.addEventListener('vcp-wallpaper-scope-changed', refreshActivation);
-    window.electronAPI?.onThemeUpdated?.(() => setTimeout(refreshActivation, 60));
-    themeCheckTimer = setInterval(refreshActivation, 1500);
 
     window.VCPFrontendPlugins?.register(ID, {
         destroy,
         refreshActivation,
+        syncMirrorGeometry,
+        isActive: () => active,
+        hasActiveListeners: () => Boolean(activeEventsAbort),
+        getCharFlyerCount: () => charFlyers.length,
         settings: () => ({ ...settings })
     });
 })();

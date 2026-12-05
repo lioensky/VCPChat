@@ -2,7 +2,7 @@
 
 > **插件类型**：`renderer`（前端渲染层注入插件）
 > **配对主题**：`styles/themes/themes雷奥奈达.css`
-> **自动门控协议**：实时检测 `:root` 中的 `--vcp-theme-id: "leonida"`。切换到「雷奥奈达 · 晚霞与礁岛」主题时自动唤醒全部动效；切回其他任意主题时自动休眠（零样式污染、零 RAF 算力消耗）。
+> **自动门控协议**：实时检测 `:root` 中的 `--vcp-theme-id: "leonida"`。切换到「雷奥奈达 · 晚霞与礁岛」主题时按需挂载交互监听并唤醒动效；切回其他任意主题时立即通过 `AbortController` 卸载全局交互监听并休眠（零样式污染、零轮询定时器、零 RAF 算力消耗）。
 
 ## 内置动效模块（可通过窗口右上角 `🌴 Leonida` 胶囊随时开关）
 
@@ -25,7 +25,7 @@
 本插件默认锁定为最清爽的 **纯 `Dots` 圆点光海**。若你偏爱极客感的等宽字符密度海浪（`Murmur` 原生 ASCII 风格），只需 1 步修改：
 
 1. 打开 `VCPDistributedServer/Plugin/VCPLeonidaMotion/plugin.js`；
-2. 找到第 **18** 行：
+2. 找到第 **20** 行：
    ```js
    const USE_ASCII_MODE = false;
    ```
@@ -33,4 +33,4 @@
    ```js
    const USE_ASCII_MODE = true;
    ```
-3. 保存文件并在 VCPChat 中按 `Ctrl + R` 刷新窗口，底边波浪与飞升凝字粒子即刻变为 `. : ~ + * x o O # @` 等宽字符光海！（也可自由修改第 19 行 `ASCII_RAMP` 数组定制专属字符集。）
+3. 保存文件并在 VCPChat 中按 `Ctrl + R` 刷新窗口，底边波浪与飞升凝字粒子即刻变为 `. : ~ + * x o O # @` 等宽字符光海！（也可自由修改第 21 行 `ASCII_RAMP` 数组定制专属字符集。）
