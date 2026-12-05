@@ -10,3 +10,10 @@
 - 返回：direct 插件返回 `{ content, details }`，`content` 是标准 VCP 内容块数组，文本块用可读 Markdown，稳定 ID、版本、翻页字段也在正文显示；程序取 `details`，不解析文本块里的 JSON。未来若返回图像，按 FileOperator 的 `image_url` 内容块与文本并列，不重复写入 `details`。
 
 验收：`node --test tests/scholar.test.mjs`；`node scripts/test-scholar-electron.mjs`（窗口与插件共享馆藏，关闭网络仍能按版本读取）。
+
+## 本地文献与 Agent 成果
+
+- 本地馆藏 → 导入 PDF：原生选择，可多选，每次最多 32 个、每个 80 MiB。复制到馆藏，完全相同的文件复用本地条目；不按文件名或 DOI 猜测合并。原件可在离线状态阅读，扫描件无 OCR。
+- 由用户在 Agent 对话里发起任务：在学术窗口复制制品标识，交给 Agent 用 `Read` 读同一 `id + hash + kind`，再用 `Publish` 提交 `type=annotation|review|comment` 与 `text`。批注另传 `target`（从 1 起的 PDF 页码或 HTML/TEI 块号）；审阅、评论不传 `target`。
+- `Publish` 沿用 `maid` / `valet` 调用署名，`valt` 兼容输入；署名是调用声明，不是身份认证。窗口没有代写或模拟回复。成果在阅读窗口自动刷新，也可手动刷新。`ListDiscussion` 用 `nextAfter` 续页。
+- 导入或打开论文不会自动派工、上传或调用模型。Agent 读取时，文本按现有 VCP 工具链送入当前会话。

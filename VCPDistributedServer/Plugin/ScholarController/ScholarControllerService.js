@@ -4,7 +4,9 @@ const fields = new Map(Object.entries({
     search: ['query', 'page'], save: ['token'], list: ['query', 'folder', 'offset', 'limit'], get: ['id'],
     createfolder: ['name'], move: ['id', 'folder'], download: ['id', 'mode'],
     read: ['id', 'hash', 'kind', 'page', 'pages', 'offset', 'limit'],
-    searchtext: ['id', 'hash', 'kind', 'page', 'pages', 'offset', 'limit', 'query']
+    searchtext: ['id', 'hash', 'kind', 'page', 'pages', 'offset', 'limit', 'query'],
+    listdiscussion: ['id', 'hash', 'kind', 'after'],
+    publish: ['id', 'hash', 'kind', 'type', 'target', 'text']
 }));
 function initialize({ services } = {}) { dispatch = services?.scholarAgent; }
 
@@ -30,6 +32,9 @@ function render(command, data) {
     case 'createfolder': return lines('## 已处理分类创建', folders(data));
     case 'move': return lines('## 已移动馆藏', paper(data), field('目标分类', data.folder ?? '未分类'));
     case 'download': return lines('## 已下载入库', paper(data.item), artifact(data.artifact), data.warnings);
+    case 'publish': return lines('## 已发布学术条目', field('序号', data.seq), field('类别', data.type), field('位置', data.target), field('署名', data.author));
+    case 'listdiscussion': return lines('## 学术讨论', field('nextAfter', data.nextAfter), data.items.length ? data.items.map(row =>
+        lines(`### #${row.seq} · ${row.type}`, field('署名', row.author), field('位置', row.target), sourceText(row.text))) : '暂无内容。');
     case 'get': case 'save': return lines(command === 'get' ? '## 馆藏详情' : '## 已收藏书目', paper(data),
         data.artifacts.length ? data.artifacts.map(row => `\n${artifact(row)}`) : '仅书目，尚无本地制品。');
     case 'read': case 'searchtext': return lines(command === 'read' ? '## 论文正文' : '## 正文检索',
@@ -48,9 +53,14 @@ async function processToolCall(args) {
     const params = Object.fromEntries(fields.get(command).flatMap(key => {
         if (!Object.hasOwn(args, key)) return [];
         const value = args[key];
-        if ((typeof value !== 'string' && typeof value !== 'number') || String(value).length > 512) throw new Error(`无效参数：${key}`);
+        if ((typeof value !== 'string' && typeof value !== 'number') || String(value).length > (key === 'text' ? 6000 : 512)) throw new Error(`无效参数：${key}`);
         return [[key, value]];
     }));
+    if (command === 'publish') {
+        const names = [...new Set([args.maid, args.valet, args.valt].filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()))];
+        if (names.length !== 1) throw new Error('请用 maid 或 valet 提供唯一署名（兼容 valt）');
+        params.author = names[0];
+    }
     const data = await dispatch(command, params);
     return { content: [{ type: 'text', text: render(command, data) }], details: data };
 }

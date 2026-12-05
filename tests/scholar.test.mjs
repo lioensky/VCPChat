@@ -101,3 +101,38 @@ test('structured reading preserves real HTML/TEI tables and math without importi
     assert.equal(tei[1].rows[0].cells[0].colSpan,2);
     assert.equal(tei[1].rows[0].cells[0].header,true);
 });
+
+
+test('local PDF import preserves an offline copy and deduplicates only equal bytes', async t => {
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'vscholar-import-'));
+    const root = path.join(temp, 'library');
+    let service = createLibrary({ root, provider: {} });
+    t.after(async () => { service.close(); await fs.rm(temp, { recursive: true, force: true }); });
+    const original = path.join(temp, '研究.PDF');
+    const duplicate = path.join(temp, '副本.pdf');
+    const bytes = Buffer.from('%PDF-1.7\nfixture bytes for storage');
+    await fs.writeFile(original, bytes);
+    await fs.writeFile(duplicate, bytes);
+    const first = await service.importPdf(original);
+    const again = await service.importPdf(duplicate);
+    assert.equal(first.item.id, again.item.id);
+    assert.equal(again.item.record.title, '研究');
+    assert.equal(again.item.record.source, 'local');
+    await fs.writeFile(duplicate, '%PDF-1.7\nnew content');
+    const other = await service.importPdf(duplicate);
+    assert.notEqual(other.item.id, first.item.id);
+    const scope = { id: first.item.id, hash: first.artifact.hash, kind: 'pdf' };
+    for (let i = 0; i < 51; i++) await service.publishDiscussion({ ...scope, type:'comment', author:'Kerr', text:`Note ${i}` });
+    assert.equal(service.listDiscussion({ id:other.item.id, hash:other.artifact.hash, kind:'pdf' }).items.length, 0);
+    assert.throws(() => service.listDiscussion({ ...scope, id:other.item.id }), /不属于/);
+    await fs.writeFile(duplicate, '<html>not PDF');
+    await assert.rejects(service.importPdf(duplicate), /PDF 文件头/);
+    await fs.unlink(original);
+    service.close();
+    service = createLibrary({ root, provider: {} });
+    assert.equal(service.list().items.length, 2);
+    const firstPage = service.listDiscussion(scope);
+    assert.equal(firstPage.items.length, 50);
+    assert.deepEqual(service.listDiscussion({ ...scope, after:firstPage.nextAfter }).items.map(row => [row.author, row.text]), [['Kerr', 'Note 50']]);
+    assert.deepEqual(await fs.readFile(service.asset(first.item.id, first.artifact.hash, 'pdf')), bytes);
+});

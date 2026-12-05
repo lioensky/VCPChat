@@ -2,7 +2,7 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
-const { BrowserWindow, ipcMain, nativeTheme, safeStorage } = require('electron');
+const { BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage } = require('electron');
 
 function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
     const root = path.join(appDataRoot, 'Scholar');
@@ -11,6 +11,7 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
     let credentialError = '';
     let keyWrite = false;
     let pdfRead = false;
+    let importing = false;
     function canEncrypt() {
         return safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
     }
@@ -72,11 +73,30 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
         });
         win.loadFile(path.join(__dirname, '../scholar/index.html')).catch(() => { if (!win.isDestroyed()) win.destroy(); });
     });
-    const allowed = new Set(['search','save','list','createFolder','move','download','read']);
+    const allowed = new Set(['search','save','list','createFolder','move','download','read','listDiscussion']);
     ipcMain.handle('scholar:request', async (event, operation, request) => {
         if (!from(event, window)) throw new Error('不允许的学术窗口来源');
         const service = await getLibrary();
         if (!from(event, window)) throw new Error('学术窗口已关闭');
+        if (operation === 'importPdf') {
+            if (importing) throw new Error('已有文献正在导入');
+            importing = true;
+            try {
+                const result = await dialog.showOpenDialog(window, {
+                    title: '导入本地文献', properties: ['openFile', 'multiSelections'],
+                    filters: [{ name: 'PDF 文献', extensions: ['pdf'] }]
+                });
+                if (result.canceled || !from(event, window)) return null;
+                if (result.filePaths.length > 32) throw new Error('每次最多导入 32 份 PDF');
+                const items = [], failures = [];
+                for (const file of result.filePaths) {
+                    if (!from(event, window)) break;
+                    try { items.push(await service.importPdf(file)); }
+                    catch (error) { failures.push({ name: path.basename(file), error: error.code ? '无法读取或保存此文件' : error.message }); }
+                }
+                return { items, failures };
+            } finally { importing = false; }
+        }
         if (allowed.has(operation)) return service[operation](request);
         if (operation === 'keyStatus') return keyStatus();
         if (operation === 'setKey') return setKey(request);

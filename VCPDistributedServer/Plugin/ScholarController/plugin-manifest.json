@@ -7,6 +7,8 @@
   "communication": { "protocol": "direct", "timeout": 150000 },
   "entryPoint": { "type": "nodejs", "script": "ScholarControllerService.js" },
   "capabilities": { "invocationCommands": [
+    { "command": "Publish", "description": "发布当前 Agent 的学术成果。必填 id、hash、kind、type、text（≤6000 字符），用 maid 或 valet 署名（兼容 valt）。type=annotation 时必填 target（PDF 页码或 HTML/TEI 块号，均从 1 起）；type=review 或 comment 不传 target。先用 Read 核对相同版本的证据。" },
+    { "command": "ListDiscussion", "description": "读取 id、hash、kind 对应版本的批注、审阅和评论。可传 after（上次 nextAfter 回执）续页。" },
     { "command": "Search", "description": "双源在线检索。query 必填，page 可选。返回可供 Save 使用的临时 token。" },
     { "command": "Save", "description": "以 Search 的 token 收藏书目，返回稳定馆藏 id，不自动下载。" },
     { "command": "List", "description": "搜索本地书目：可选 query（匹配标题、摘要、作者、标签）、folder（all、none 或文件夹 ID）、offset、limit。列出分类和命中。" },

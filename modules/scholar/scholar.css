@@ -640,6 +640,7 @@ main.workspace.full-view {
 .reader-pane {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
     background: var(--paper);
@@ -1208,6 +1209,7 @@ body.hide-annotations .inline-thread-drawer {
 }
 
 .equation-content {
+    position: relative;
     flex: 1;
     min-width: 0;
     overflow: auto hidden;
@@ -1893,9 +1895,21 @@ dialog h2 { margin: 0 0 14px; font-size: 17px; font-weight: 700; }
 }
 
 @media (max-width: 900px) {
+    .topbar { gap: 6px; }
+    .topbar :is(.brand-text, .cmd-trigger span, .cmd-trigger kbd, #nav-radar, #nav-matrix, .topbar-tools .icon-btn span) { display: none; }
+    .topbar .cmd-trigger { min-width: 0; }
     main.workspace { grid-template-columns: minmax(0, 1fr) !important; }
     .catalog, .studio-pane { display: none; }
     .radar-layout { grid-template-columns: 1fr; }
 }
 
 .muted, .empty { color: var(--muted); }
+
+.scholarly-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.scholar-annotation-trigger { margin-block: .35rem; }
+.hide-annotations .scholar-annotation-trigger { display: none; }
+.ai-dossier .ai-dossier-head { flex-wrap: wrap; }
+#local .folder-row { flex-wrap: wrap; }

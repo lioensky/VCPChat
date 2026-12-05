@@ -44,14 +44,6 @@ function button(text, run, cls = '') {
 
 const option = (text, value) => Object.assign(make('option', text), { value });
 
-const AGENTS = [
-    { id: 'critic', name: '审稿人 #2', short: 'R2', role: '毒舌审稿', color: 'var(--agent-critic)', stance: '质疑实验与假设' },
-    { id: 'theory', name: 'Euler', short: 'Eu', role: '理论推导', color: 'var(--agent-theory)', stance: '数学直觉与边界' },
-    { id: 'coder', name: 'Kernel', short: 'Ke', role: '工程复现', color: 'var(--agent-coder)', stance: '算力与代码落地' },
-    { id: 'historian', name: 'Clio', short: 'Cl', role: '脉络史官', color: 'var(--agent-historian)', stance: '先驱工作与演进' },
-    { id: 'tldr', name: 'Nova', short: 'Nv', role: '速读伴读', color: 'var(--agent-tldr)', stance: '直白提炼与翻译' }
-];
-const agentById = id => AGENTS.find(a => a.id === id) || AGENTS[0];
 
 /* ==========================================================================
    App State
@@ -64,13 +56,10 @@ let query = '';
 let folders = [];
 let smartFilter = 'all';
 let studioTab = 'annotations';
-let bilingualOn = false;
 let activeRowKey = '';
-let currentPaperContext = null; // { key, title, blocksMeta, container }
+let currentPaperContext = null; // 仅持有当前正文版本的讨论和阅读节点
 let pdfSession;
 
-const paperDiscussions = new Map();
-const studioChatHistory = new Map();
 
 const kindNames = {
     html: '原生正文 · HTML',
@@ -79,114 +68,6 @@ const kindNames = {
     tex: 'TeX 源包（已归档）'
 };
 
-/* ==========================================================================
-   Seed Realistic Multi-Agent Discussions for Any Opened Paper
-   ========================================================================== */
-function getPaperDiscussion(paperKey, record) {
-    if (paperDiscussions.has(paperKey)) return paperDiscussions.get(paperKey);
-    const shortTitle = (record?.title || '当前论文').slice(0, 48);
-    const state = {
-        invitedAgents: new Set(['critic', 'theory', 'coder', 'historian']),
-        filter: 'all',
-        blockThreads: new Map([
-            ['abstract', [
-                {
-                    agent: 'tldr',
-                    time: '刚刚 · 自动预审',
-                    text: `一句话核心：这篇《${shortTitle}》试图在核心瓶颈上用更简洁的建模替代传统启发式流程。建议重点盯住作者在实验部分的消融对比。`
-                },
-                {
-                    agent: 'critic',
-                    time: '刚刚',
-                    text: '摘要里的性能提升幅度写得很漂亮，但没说明评测基准是否对齐了最新开源基线的推理算力预算。我先打个问号，去正文核对 Table。'
-                }
-            ]],
-            ['block-2', [
-                {
-                    agent: 'theory',
-                    time: '2 分钟前',
-                    text: '这段提出的形式化假设其实隐含了局部平滑性前提。如果分布发生长尾偏移，收敛上界会退化；可以看看后面定理证明有没有放宽这个条件。'
-                },
-                {
-                    agent: 'coder',
-                    time: '1 分钟前',
-                    text: '回复 @Euler：工程上其实还好，只要在训练前加一层梯度裁剪 + 温控归一化，实际 loss 曲线通常比理论最坏情况稳得多。'
-                }
-            ]]
-        ]),
-        comments: [
-            {
-                id: 'c1',
-                agent: 'critic',
-                tag: '争议焦点',
-                category: 'debate',
-                time: '3 分钟前',
-                blockRef: 'abstract',
-                blockLabel: '引用 · 摘要 (§0)',
-                likes: 4,
-                liked: false,
-                text: `我读完《${shortTitle}》的整体结构，最大的疑虑在于外推泛化性：作者主要在标准静态基准上验证收益，但真实长周期场景下误差累积是否会抵消这里宣称的增益？`,
-                replies: [
-                    {
-                        agent: 'historian',
-                        time: '2 分钟前',
-                        text: '补一个脉络视角：这篇的方法其实是 2024 年那批结构化推理工作的自然延续，但把复杂度从二次降到了近似线性，单就这个折中已经很值得放进馆藏追踪。'
-                    },
-                    {
-                        agent: 'coder',
-                        time: '1 分钟前',
-                        text: '同意 @Clio。从复现成本看，核心模块不依赖私有超大规模预训练，用单机 8 卡就能跑通核心消融，我可以帮主人整理一份最小复现清单。'
-                    }
-                ]
-            },
-            {
-                id: 'c2',
-                agent: 'theory',
-                tag: '理论洞察',
-                category: 'method',
-                time: '5 分钟前',
-                blockRef: 'block-2',
-                blockLabel: '引用 · 正文段落 #2',
-                likes: 6,
-                liked: true,
-                text: '这篇最优雅的地方在于把原本割裂的两个目标函数统一到了同一个变分下界里。如果你想把它和你之前收藏的论文做横向对比，建议直接加入「对比矩阵」。',
-                replies: []
-            }
-        ]
-    };
-    paperDiscussions.set(paperKey, state);
-    return state;
-}
-
-function makeAgentAvatar(agentId, sizeClass = 'agent-avatar') {
-    const a = agentById(agentId);
-    const node = make('div', a.short, sizeClass);
-    node.style.background = a.color;
-    node.title = `${a.name} · ${a.role}`;
-    return node;
-}
-
-function makeAgentReply(targetAgentId, userText, contextLabel) {
-    const a = agentById(targetAgentId);
-    const templates = {
-        critic: `收到追问！针对「${contextLabel}」你提到的“${userText.slice(0, 32)}”，我依然建议核对两件事：① 对照组是否用了同等超参搜索预算；② 去掉主模块后的消融掉点是否真的显著。`,
-        theory: `从形式化角度看“${userText.slice(0, 32)}”：在「${contextLabel}」的约束下，目标函数本质上等价于带正则项的互信息最大化，因此边界条件非常关键。`,
-        coder: `工程视角回应“${userText.slice(0, 32)}”：落到 PyTorch 实现时，这一步可以用 Triton / torch.compile 融合掉中间张量，显存峰值大概能压低 30% 左右。`,
-        historian: `把你关心的“${userText.slice(0, 32)}”放回近三年文献脉络里看：最早的雏形可以追溯到经典的隐变量建模，这篇相当于在可扩展性上补齐了最后一块拼图。`,
-        tldr: `用大白话总结你问的“${userText.slice(0, 32)}”：作者在这里做的事情其实就是“先过滤噪声，再集中算力处理高价值信号”，所以整体性价比提升很明显。`
-    };
-    return templates[a.id] || templates.tldr;
-}
-
-function pickMentionedAgent(text, fallback = 'critic') {
-    const lower = text.toLowerCase();
-    if (lower.includes('euler') || text.includes('理论')) return 'theory';
-    if (lower.includes('kernel') || text.includes('代码') || text.includes('复现') || text.includes('架构')) return 'coder';
-    if (lower.includes('clio') || text.includes('史官') || text.includes('脉络')) return 'historian';
-    if (lower.includes('nova') || text.includes('翻译') || text.includes('速读')) return 'tldr';
-    if (lower.includes('r2') || text.includes('审稿')) return 'critic';
-    return fallback;
-}
 
 /* ==========================================================================
    PDF & Reader Reset Helpers (Preserved)
@@ -205,7 +86,7 @@ function renderEmptyHero() {
     hero.append(
         icon,
         make('h2', 'V SCHOLAR · AI 原生学术工作台'),
-        make('p', '从左侧检索 OpenAlex / arXiv 或打开本地馆藏。每篇论文都将自动激活家中 Agent 编队，支持逐段落/公式批注讨论与底部圆桌评论区。')
+        make('p', '从左侧检索 OpenAlex / arXiv 或打开本地馆藏。家中 Agent 通过 ScholarController 发布的成果会显示在对应正文版本。')
     );
     const grid = make('div', null, 'empty-quick-grid');
     const cards = [
@@ -242,10 +123,8 @@ function showRows(items, local, append = false) {
     let filtered = items;
     if (local && smartFilter === 'offline') {
         filtered = items.filter(row => row.artifacts.some(a => a.kind !== 'tex'));
-    } else if (local && smartFilter === 'hot') {
-        filtered = items.filter((_, i) => i % 2 === 0);
     }
-    for (const [idx, row] of filtered.entries()) {
+    for (const row of filtered) {
         const r = row.record;
         const rowKey = local ? row.id : row.token;
         const item = make('li');
@@ -269,11 +148,6 @@ function showRows(items, local, append = false) {
         } else if (row.saved) {
             foot.append(make('span', '已入库', 'pill is-saved'));
         }
-        // AI-Native visual telemetry pill
-        const threadCount = paperDiscussions.has(rowKey)
-            ? paperDiscussions.get(rowKey).blockThreads.size + paperDiscussions.get(rowKey).comments.length
-            : (2 + (idx % 4));
-        foot.append(make('span', `${threadCount} 条 Agent 讨论`, 'pill is-agent'));
 
         btn.append(titleNode, authorsNode, foot);
         btn.addEventListener('click', async () => {
@@ -358,402 +232,99 @@ function renderPaperHero(record, extraKicker = []) {
     return hero;
 }
 
-function renderAiDossier(paperKey, record) {
-    const dossier = make('section', null, 'ai-dossier');
-    dossier.setAttribute('aria-label', 'AI 结构化速览');
-
-    const head = make('div', null, 'ai-dossier-head');
-    const titleWrap = make('div', null, 'ai-dossier-title');
-    titleWrap.append(make('span', null, 'ai-spark-dot'), make('span', '家中 Agent 联合预审速览 · Executive Dossier'));
-
-    const headTools = make('div', null, 'paper-toolbar-group');
-    const bilingualBtn = make('button', bilingualOn ? '关闭中英对照' : '中英对照预览', 'icon-btn');
-    bilingualBtn.type = 'button';
-    bilingualBtn.setAttribute('aria-pressed', String(bilingualOn));
-    bilingualBtn.addEventListener('click', () => {
-        bilingualOn = !bilingualOn;
-        bilingualBtn.textContent = bilingualOn ? '关闭中英对照' : '中英对照预览';
-        bilingualBtn.setAttribute('aria-pressed', String(bilingualOn));
-        detail.querySelectorAll('.bilingual-zh').forEach(node => { node.hidden = !bilingualOn; });
-    });
-
-    const jumpCommentsBtn = make('button', '直达 AI 评论区 ↓', 'icon-btn');
-    jumpCommentsBtn.type = 'button';
-    jumpCommentsBtn.addEventListener('click', () => {
-        detail.querySelector('.paper-comments-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-
-    headTools.append(bilingualBtn, jumpCommentsBtn);
-    head.append(titleWrap, headTools);
-
-    const grid = make('div', null, 'ai-dossier-grid');
-    const cells = [
-        ['Nova · 核心贡献 (TL;DR)', record.abstract ? `${record.abstract.slice(0, 128)}…` : '已就绪：点击下载可读正文后，Nova 将自动提炼核心贡献与三段式速读。'],
-        ['Euler · 方法论与亮点', '将复杂问题重构为可微/可组合的统一框架，显著降低推理或训练开销，形式化表达清晰。'],
-        ['Reviewer #2 · 风险与核查点', '重点关注 Table 中的基线算力对齐情况、长尾分布退化以及开源代码复现依赖。']
-    ];
-    for (const [label, text] of cells) {
-        const cell = make('div', null, 'ai-dossier-cell');
-        cell.append(make('small', label), make('div', text));
-        grid.append(cell);
-    }
-
-    const scores = make('div', null, 'ai-scores-bar');
-    for (const [k, v] of [['新颖度 Novelty', '8.8 / 10'], ['严谨度 Rigor', '8.1 / 10'], ['复现难度', '中等 · 单机可跑'], ['Agent 共识', '建议精读']]) {
-        const m = make('span', null, 'score-metric');
-        m.append(make('span', k), make('strong', v));
-        scores.append(m);
-    }
-
-    dossier.append(head, grid, scores);
-    return dossier;
+function discussionEntry(row) {
+    const card = make('article', null, 'studio-card');
+    card.append(make('strong', row.author, 'agent-name'), make('div', row.text, 'thread-msg-text scholarly-text'));
+    return card;
 }
 
-/**
- * Wraps any reading block (paragraph, heading, equation, table, abstract)
- * with interactive block-level AI annotation tools and an expandable inline thread drawer.
- * Uses <div>/<span> inside drawers so paperFind.mjs (findInBody) stays 100% clean.
- */
-function wrapAnnotatableBlock(contentNode, blockId, blockLabel, previewText, paperKey, record) {
+function wrapAnnotatableBlock(contentNode, blockId) {
     const wrapper = make('div', null, 'annotatable-block');
     wrapper.dataset.blockId = blockId;
     if (/^H[2-5]$/.test(contentNode.tagName)) wrapper.classList.add('is-heading');
     wrapper.append(contentNode);
-
-    // Optional bilingual preview strip (hidden until toggled)
-    if (contentNode.tagName === 'P' && previewText.length > 40) {
-        const zh = make('div', `【Nova 伴读译文预览】本段核心阐述：${previewText.slice(0, 88)}…（接入翻译模型后将实时替换为精确学术译文）`, 'bilingual-zh');
-        zh.hidden = !bilingualOn;
-        wrapper.append(zh);
-    }
-
-    const tools = make('div', null, 'block-tools');
-    const drawer = make('aside', null, 'inline-thread-drawer');
-    drawer.hidden = true;
-
-    const discussion = getPaperDiscussion(paperKey, record);
-
-    function renderBlockToolsAndDrawer() {
-        const threads = discussion.blockThreads.get(blockId) || [];
-        wrapper.classList.toggle('has-threads', threads.length > 0);
-        tools.replaceChildren();
-
-        if (threads.length > 0) {
-            const trigger = make('button', null, 'block-margin-trigger');
-            trigger.type = 'button';
-            trigger.title = '展开/收起此字段的 Agent 讨论';
-            const stack = make('span', null, 'mini-avatar-stack');
-            const uniqueAgents = [...new Set(threads.map(t => t.agent))].slice(0, 3);
-            for (const aid of uniqueAgents) {
-                const a = agentById(aid);
-                const av = make('span', a.short, 'mini-avatar');
-                av.style.background = a.color;
-                stack.append(av);
-            }
-            trigger.append(stack, make('span', `${threads.length} 条批注`));
-            trigger.addEventListener('click', () => toggleDrawer());
-            tools.append(trigger);
-        }
-
-        const addBtn = make('button', '+ 批注', 'block-action-btn');
-        addBtn.type = 'button';
-        addBtn.title = '针对该字段发起讨论或 @家中 Agent';
-        addBtn.addEventListener('click', () => toggleDrawer(true));
-        tools.append(addBtn);
-
-        if (!drawer.hidden) renderDrawerContent(threads);
-    }
-
-    function toggleDrawer(forceOpen) {
-        const willOpen = typeof forceOpen === 'boolean' ? forceOpen : drawer.hidden;
-        drawer.hidden = !willOpen;
-        wrapper.classList.toggle('is-drawer-open', willOpen);
-        if (willOpen) {
-            renderDrawerContent(discussion.blockThreads.get(blockId) || []);
-            drawer.querySelector('input')?.focus();
-        }
-    }
-
-    function renderDrawerContent(threads) {
-        drawer.replaceChildren();
-        const head = make('div', null, 'inline-thread-head');
-        head.append(make('span', `逐字段批注讨论 · ${blockLabel}`));
-        const closeBtn = make('button', '收起', 'btn-ghost');
-        closeBtn.type = 'button';
-        closeBtn.style.padding = '2px 7px';
-        closeBtn.style.fontSize = '11.5px';
-        closeBtn.addEventListener('click', () => toggleDrawer(false));
-        head.append(closeBtn);
-        drawer.append(head);
-
-        const list = make('div', null, 'thread-msg-list');
-        if (!threads.length) {
-            list.append(make('div', '此字段尚无批注。输入你的问题，或 @审稿人 / @理论家 / @代码复现 让他们立即围绕这一段展开讨论。', 'muted'));
-        } else {
-            for (const t of threads) {
-                const row = make('div', null, 'thread-msg');
-                const isUser = t.agent === 'user';
-                const avatar = isUser
-                    ? Object.assign(make('div', '我', 'agent-avatar'), { style: 'background: var(--accent)' })
-                    : makeAgentAvatar(t.agent);
-                const body = make('div', null, 'thread-msg-body');
-                const meta = make('div', null, 'thread-msg-meta');
-                if (isUser) {
-                    meta.append(make('span', '我', 'agent-name'), make('span', t.time, 'comment-time'));
-                } else {
-                    const a = agentById(t.agent);
-                    const badge = make('span', a.role, 'agent-role-badge');
-                    badge.style.color = a.color;
-                    badge.style.borderColor = `color-mix(in srgb, ${a.color} 35%, transparent)`;
-                    badge.style.background = `color-mix(in srgb, ${a.color} 10%, transparent)`;
-                    meta.append(make('span', a.name, 'agent-name'), badge, make('span', t.time, 'comment-time'));
-                }
-                body.append(meta, make('div', t.text, 'thread-msg-text'));
-                row.append(avatar, body);
-                list.append(row);
-            }
-        }
-        drawer.append(list);
-
-        const form = make('form', null, 'thread-composer');
-        const input = make('input');
-        input.type = 'text';
-        input.placeholder = '输入批注，例如：@Euler 这里的收敛条件能放宽吗？';
-        const submit = make('button', '发送并召唤 Agent', 'btn-primary');
-        submit.type = 'submit';
-        submit.style.fontSize = '12px';
-        form.append(input, submit);
-        form.addEventListener('submit', event => {
-            event.preventDefault();
-            const text = input.value.trim();
-            if (!text) return;
-            if (!discussion.blockThreads.has(blockId)) discussion.blockThreads.set(blockId, []);
-            const arr = discussion.blockThreads.get(blockId);
-            arr.push({ agent: 'user', time: '刚刚', text });
-            const targetAgent = pickMentionedAgent(text, 'theory');
-            arr.push({ agent: targetAgent, time: '刚刚 · AI 回复', text: makeAgentReply(targetAgent, text, blockLabel) });
-            input.value = '';
-            renderBlockToolsAndDrawer();
-            renderStudio();
-        });
-        drawer.append(form);
-    }
-
-    wrapper.append(tools, drawer);
-    renderBlockToolsAndDrawer();
-    wrapper._openThread = () => toggleDrawer(true);
     return wrapper;
 }
 
-/* ==========================================================================
-   Bottom Multi-Agent Seminar & Comment Section (底部论文 AI 评论区)
-   ========================================================================== */
-function renderBottomComments(paperKey, record) {
-    const discussion = getPaperDiscussion(paperKey, record);
-    const section = make('section', null, 'paper-comments-section');
-    section.setAttribute('aria-label', '论文 AI 评论区');
-
-    function rebuild() {
-        section.replaceChildren();
-
-        // Header
-        const headerRow = make('div', null, 'comments-header');
-        const left = make('div');
-        left.append(
-            make('h2', `论文 AI 研讨评论区 (${discussion.comments.length})`),
-            make('p', '家中 Agent 编队可基于全文与具体字段互相辩论、挑刺、补充复现笔记，你也可以随时 @ 任意 Agent 加入讨论。')
-        );
-
-        const roundtableBtn = make('button', '发起新一轮 Agent 圆桌辩论', 'btn-primary');
-        roundtableBtn.type = 'button';
-        roundtableBtn.addEventListener('click', () => {
-            const invited = [...discussion.invitedAgents];
-            const first = invited[0] || 'critic';
-            const second = invited[1] || 'coder';
-            discussion.comments.unshift({
-                id: `rt-${Date.now()}`,
-                agent: first,
-                tag: '圆桌辩论',
-                category: 'debate',
-                time: '刚刚',
-                blockRef: 'abstract',
-                blockLabel: '引用 · 全文综合评审',
-                likes: 1,
-                liked: false,
-                text: `新一轮圆桌开启：针对《${record.title.slice(0, 42)}》，我建议重点评估其方法在真实生产数据分布下的鲁棒性，而不是只看论文里的主表数字。`,
-                replies: [
-                    {
-                        agent: second,
-                        time: '刚刚',
-                        text: `接棒 @${agentById(first).name}：同意需要做分布外压力测试。不过这篇文章的模块解耦得非常干净，我们可以直接拿它当基线组件插进现有流水线试跑。`
-                    }
-                ]
-            });
-            rebuild();
-        });
-        headerRow.append(left, roundtableBtn);
-        section.append(headerRow);
-
-        // Agent Roster Strip
-        const roster = make('div', null, 'agent-roster');
-        roster.append(make('span', '在场家中 Agent：', 'agent-roster-label'));
-        for (const a of AGENTS) {
-            const chip = make('button', null, 'agent-chip');
-            chip.type = 'button';
-            chip.style.setProperty('--chip-color', a.color);
-            const isInvited = discussion.invitedAgents.has(a.id);
-            if (isInvited) chip.classList.add('is-invited');
-            const dot = make('span', a.short, 'agent-chip-dot');
-            dot.style.background = a.color;
-            chip.append(dot, make('span', `${a.name} · ${a.role}`));
-            chip.title = isInvited ? '点击移出本篇研讨' : '点击邀请加入本篇研讨';
-            chip.addEventListener('click', () => {
-                if (discussion.invitedAgents.has(a.id)) discussion.invitedAgents.delete(a.id);
-                else discussion.invitedAgents.add(a.id);
-                rebuild();
-            });
-            roster.append(chip);
-        }
-        section.append(roster);
-
-        // Filter bar
-        const filterBar = make('div', null, 'comments-filter-bar');
-        const pills = make('div', null, 'smart-pills');
-        for (const [id, label] of [['all', '全部评论'], ['debate', '分歧与挑刺'], ['method', '理论与复现']]) {
-            const p = make('button', label, 'smart-pill' + (discussion.filter === id ? ' active' : ''));
-            p.type = 'button';
-            p.addEventListener('click', () => { discussion.filter = id; rebuild(); });
-            pills.append(p);
-        }
-        filterBar.append(pills, make('span', `${discussion.blockThreads.size} 处正文段落含逐字段批注`, 'muted'));
-        section.append(filterBar);
-
-        // Comments list
-        const visible = discussion.comments.filter(c => discussion.filter === 'all' || c.category === discussion.filter);
-        for (const c of visible) {
-            const card = make('article', null, 'comment-card');
-            const head = make('div', null, 'comment-card-head');
-            const isUser = c.agent === 'user';
-            const avatar = isUser
-                ? Object.assign(make('div', '我', 'agent-avatar'), { style: 'background: var(--accent)' })
-                : makeAgentAvatar(c.agent);
-            const meta = make('div', null, 'comment-meta');
-            const metaTop = make('div', null, 'comment-meta-top');
-            if (isUser) {
-                metaTop.append(make('span', '我（研究员）', 'agent-name'), make('span', c.tag || '笔记', 'pill is-saved'), make('span', c.time, 'comment-time'));
-            } else {
-                const a = agentById(c.agent);
-                const roleBadge = make('span', `${a.role} · ${c.tag}`, 'agent-role-badge');
-                roleBadge.style.color = a.color;
-                roleBadge.style.borderColor = `color-mix(in srgb, ${a.color} 35%, transparent)`;
-                roleBadge.style.background = `color-mix(in srgb, ${a.color} 10%, transparent)`;
-                metaTop.append(make('span', a.name, 'agent-name'), roleBadge, make('span', c.time, 'comment-time'));
-            }
-            meta.append(metaTop);
-            head.append(avatar, meta);
-            card.append(head);
-
-            if (c.blockRef) {
-                const refBtn = make('button', c.blockLabel || `跳转至 ${c.blockRef}`, 'comment-quote-ref');
-                refBtn.type = 'button';
-                refBtn.addEventListener('click', () => jumpToBlock(c.blockRef));
-                card.append(refBtn);
-            }
-
-            card.append(make('div', c.text, 'comment-body'));
-
-            const acts = make('div', null, 'comment-actions');
-            const likeBtn = make('button', `▲ 有启发 (${c.likes})`, 'comment-act-btn' + (c.liked ? ' is-liked' : ''));
-            likeBtn.type = 'button';
-            likeBtn.addEventListener('click', () => {
-                c.liked = !c.liked;
-                c.likes += c.liked ? 1 : -1;
-                rebuild();
-            });
-            const summonBtn = make('button', '让另一位 Agent 反驳/补充', 'comment-act-btn');
-            summonBtn.type = 'button';
-            summonBtn.addEventListener('click', () => {
-                const nextAgent = c.agent === 'critic' ? 'coder' : 'critic';
-                c.replies.push({
-                    agent: nextAgent,
-                    time: '刚刚',
-                    text: makeAgentReply(nextAgent, c.text, c.blockLabel || '该评论')
-                });
-                rebuild();
-            });
-            acts.append(likeBtn, summonBtn);
-            card.append(acts);
-
-            if (c.replies?.length) {
-                const repliesWrap = make('div', null, 'comment-replies');
-                for (const rep of c.replies) {
-                    const row = make('div', null, 'thread-msg');
-                    const a = agentById(rep.agent);
-                    row.append(makeAgentAvatar(rep.agent));
-                    const rb = make('div', null, 'thread-msg-body');
-                    const rm = make('div', null, 'thread-msg-meta');
-                    rm.append(make('span', a.name, 'agent-name'), make('span', a.role, 'pill'), make('span', rep.time, 'comment-time'));
-                    rb.append(rm, make('div', rep.text, 'thread-msg-text'));
-                    row.append(rb);
-                    repliesWrap.append(row);
-                }
-                card.append(repliesWrap);
-            }
-
-            section.append(card);
-        }
-
-        // Bottom Composer
-        const composer = make('form', null, 'comment-composer-box');
-        const textarea = make('textarea');
-        textarea.placeholder = '发表你的读后感、研究灵感，或 @审稿人 #2 / @Euler / @Kernel 针对这篇论文展开讨论…';
-        const footer = make('div', null, 'composer-footer');
-        const mentions = make('div', null, 'mention-picks');
-        for (const a of AGENTS) {
-            const mBtn = make('button', `@${a.name}`, 'mention-btn');
-            mBtn.type = 'button';
-            mBtn.addEventListener('click', () => {
-                textarea.value = `${textarea.value}${textarea.value && !textarea.value.endsWith(' ') ? ' ' : ''}@${a.name} `;
-                textarea.focus();
-            });
-            mentions.append(mBtn);
-        }
-        const submit = make('button', '发布评论并触发 Agent 回应', 'btn-primary');
-        submit.type = 'submit';
-        footer.append(mentions, submit);
-        composer.append(textarea, footer);
-
-        composer.addEventListener('submit', event => {
-            event.preventDefault();
-            const text = textarea.value.trim();
-            if (!text) return;
-            const targetAgent = pickMentionedAgent(text, 'critic');
-            discussion.comments.push({
-                id: `u-${Date.now()}`,
-                agent: 'user',
-                tag: '研究员观点',
-                category: 'method',
-                time: '刚刚',
-                likes: 1,
-                liked: true,
-                text,
-                replies: [
-                    {
-                        agent: targetAgent,
-                        time: '刚刚 · 即时响应',
-                        text: makeAgentReply(targetAgent, text, record.title.slice(0, 30))
-                    }
-                ]
-            });
-            rebuild();
-        });
-
-        section.append(composer);
+function drawDiscussion(ctx) {
+    const { scope, rows, dossier, comments, reader, status } = ctx;
+    status.textContent = ctx.error || (scope ? `${rows.length} 条 · ${scope.kind.toUpperCase()} 当前制品` : '入库并取得正文后可接收 Agent 成果');
+    for (const [host, type, empty] of [[dossier, 'review', '暂无 Agent 审阅。'], [comments, 'comment', '暂无 Agent 评论。']]) {
+        const cards = rows.filter(row => row.type === type).map(discussionEntry);
+        host.replaceChildren(...(cards.length ? cards : [make('p', empty, 'muted')]));
     }
-
-    rebuild();
-    return section;
+    if (scope && scope.kind !== 'pdf') {
+        const byTarget = new Map();
+        for (const row of rows) if (row.type === 'annotation') {
+            if (!byTarget.has(row.target)) byTarget.set(row.target, []);
+            byTarget.get(row.target).push(row);
+        }
+        reader.querySelectorAll('.inline-thread-drawer, .scholar-annotation-trigger').forEach(node => node.remove());
+        for (const block of reader.querySelectorAll('.annotatable-block')) {
+            const group = byTarget.get(Number(block.dataset.blockId.slice(6))) || [];
+            if (!group.length) continue;
+            const drawer = make('aside', null, 'inline-thread-drawer');
+            drawer.hidden = !ctx.openBlocks.has(block.dataset.blockId);
+            drawer.append(...group.map(discussionEntry));
+            const trigger = button(`批注 ${group.length}`, () => {
+                drawer.hidden = !drawer.hidden;
+                if (drawer.hidden) ctx.openBlocks.delete(block.dataset.blockId);
+                else ctx.openBlocks.add(block.dataset.blockId);
+                trigger.setAttribute('aria-expanded', String(!drawer.hidden));
+            }, 'scholar-annotation-trigger');
+            trigger.setAttribute('aria-expanded', String(!drawer.hidden));
+            block._openThread = () => { if (drawer.hidden) trigger.click(); };
+            block.append(trigger, drawer);
+        }
+    }
+    renderStudio();
 }
+
+async function refreshDiscussion(ctx, force = false) {
+    if (!ctx?.scope || ctx.busy || currentPaperContext !== ctx) return;
+    ctx.busy = true;
+    try {
+        const { items } = await api.listDiscussion({ ...ctx.scope, after: ctx.rows.at(-1)?.seq ?? 0 });
+        if (currentPaperContext !== ctx) return;
+        const redraw = force || ctx.error || items.length;
+        ctx.error = '';
+        ctx.rows.push(...items);
+        if (redraw) drawDiscussion(ctx);
+    } catch (error) {
+        if (currentPaperContext === ctx) {
+            ctx.error = `讨论读取失败：${msg(error)}`;
+            ctx.status.textContent = ctx.error;
+        }
+    } finally { ctx.busy = false; }
+}
+
+function beginDiscussion(scope, reader, outline) {
+    const dossier = make('div', null, 'ai-dossier-grid');
+    const comments = make('div');
+    const status = make('p', null, 'muted');
+    status.setAttribute('role', 'status');
+    const ctx = { scope, reader, outline, dossier, comments, status, rows: [], openBlocks: new Set() };
+    currentPaperContext = ctx;
+    const review = make('section', null, 'ai-dossier');
+    const head = make('div', null, 'ai-dossier-head');
+    const forum = make('section', null, 'paper-comments-section');
+    head.append(make('strong', 'AI 审阅'), button('直达 AI 评论区 ↓', () => forum.scrollIntoView({ block: 'start' })));
+    if (scope) head.append(button('刷新成果', () => refreshDiscussion(ctx, true)), button('复制制品标识', async () => {
+        await navigator.clipboard.writeText(JSON.stringify(scope));
+        notice('已复制馆藏 ID、hash 与 kind，可交给 Agent 阅读并发布。');
+    }));
+    review.append(head, status, dossier);
+    forum.append(make('h2', 'AI 评论区'), comments);
+    reader.before(review);
+    reader.after(forum);
+    drawDiscussion(ctx);
+    void refreshDiscussion(ctx);
+}
+
+const discussionTimer = setInterval(() => {
+    if (document.visibilityState === 'visible' && (mode === 'discover' || mode === 'library')) void refreshDiscussion(currentPaperContext);
+}, 3500);
+window.addEventListener('pagehide', () => clearInterval(discussionTimer));
 
 function jumpToBlock(blockId) {
     const target = detail.querySelector(`.annotatable-block[data-block-id="${CSS.escape(blockId)}"]`);
@@ -767,18 +338,17 @@ function jumpToBlock(blockId) {
 /* ==========================================================================
    Abstract & Result / Paper Views (Preserves ALL window.scholar APIs)
    ========================================================================== */
-function renderAbstractBlock(record, paperKey) {
+function renderAbstractBlock(record) {
     const wrap = make('div', null, 'prose');
     const heading = make('h2', '摘要 · Abstract');
     const p = make('p', record.abstract || '该来源没有提供摘要。');
-    wrap.append(heading, wrapAnnotatableBlock(p, 'abstract', '摘要 (§0)', record.abstract || '', paperKey, record));
+    wrap.append(heading, wrapAnnotatableBlock(p, 'abstract'));
     return wrap;
 }
 
 function showResult(row) {
     const own = ++selected;
     closePdf();
-    const paperKey = row.token;
     renderPaperHero(row.record, [make('span', '在线检索预览', 'pill')]);
 
     const toolbar = make('div', null, 'paper-toolbar');
@@ -806,25 +376,16 @@ function showResult(row) {
     }));
     toolbar.append(leftGroup, rightGroup);
 
-    detail.append(
-        toolbar,
-        renderAiDossier(paperKey, row.record),
-        renderAbstractBlock(row.record, paperKey),
-        renderBottomComments(paperKey, row.record)
-    );
-
-    currentPaperContext = {
-        key: paperKey,
-        record: row.record,
-        outline: [{ id: 'abstract', text: '摘要 · Abstract', level: 2 }]
-    };
-    renderStudio();
+    const reader = renderAbstractBlock(row.record);
+    detail.append(toolbar, reader);
+    beginDiscussion(null, reader, [{ id: 'abstract', text: '摘要 · Abstract', level: 2 }]);
 }
 
 async function showPaper(item, artifact, warnings = []) {
     const own = ++selected;
     closePdf();
-    const paperKey = item.id;
+    currentPaperContext = null;
+    renderStudio();
 
     renderPaperHero(item.record, [
         make('span', item.artifacts.some(a => a.kind !== 'tex') ? '本地已缓存' : '本地书目', 'pill is-offline')
@@ -867,7 +428,7 @@ async function showPaper(item, artifact, warnings = []) {
     label.append(folder);
     leftGroup.append(label);
 
-    for (const [labelText, downloadMode, cls] of [
+    if (item.record.source !== 'local') for (const [labelText, downloadMode, cls] of [
         ['下载可读正文', 'read', 'btn-primary'],
         ['下载 PDF', 'pdf', ''],
         ['归档 TeX', 'tex', '']
@@ -904,7 +465,7 @@ async function showPaper(item, artifact, warnings = []) {
         }
     }
 
-    detail.append(toolbar, copies, status, renderAiDossier(paperKey, item.record));
+    detail.append(toolbar, copies, status);
 
     const reader = make('div', null, 'prose');
     detail.append(reader);
@@ -916,7 +477,7 @@ async function showPaper(item, artifact, warnings = []) {
     }
 
     if (!file) {
-        reader.append(renderAbstractBlock(item.record, paperKey));
+        reader.append(renderAbstractBlock(item.record));
         outlineItems.push({ id: 'abstract', text: '摘要 · Abstract', level: 2 });
     } else {
         if (file.kind === 'tei') {
@@ -932,17 +493,10 @@ async function showPaper(item, artifact, warnings = []) {
                     blocks.forEach((block, index) => {
                         const blockId = `block-${index + 1}`;
                         const renderedNode = readingBlock(block);
-                        const labelText = block.type === 'heading'
-                            ? `章节 · ${block.text.slice(0, 28)}`
-                            : block.type === 'equation'
-                                ? `公式 ${block.number || `#${index + 1}`}`
-                                : block.type === 'table'
-                                    ? `表格 · ${block.caption?.slice(0, 22) || `#${index + 1}`}`
-                                    : `段落 #${index + 1}`;
                         if (block.type === 'heading') {
                             outlineItems.push({ id: blockId, text: block.text, level: Math.min(4, Math.max(2, Number(block.level) || 2)) });
                         }
-                        body.append(wrapAnnotatableBlock(renderedNode, blockId, labelText, block.text || '', paperKey, item.record));
+                        body.append(wrapAnnotatableBlock(renderedNode, blockId));
                     });
                     reader.append(body);
                     paperFind.setSource({ scan: value => findInBody(body, value) });
@@ -953,11 +507,7 @@ async function showPaper(item, artifact, warnings = []) {
         }
     }
 
-    if (own === selected) {
-        detail.append(renderBottomComments(paperKey, item.record));
-        currentPaperContext = { key: paperKey, record: item.record, outline: outlineItems };
-        renderStudio();
-    }
+    if (own === selected) beginDiscussion(file ? { id: item.id, hash: file.hash, kind: file.kind } : null, reader, outlineItems);
 }
 
 /* ==========================================================================
@@ -1072,6 +622,12 @@ async function openPdf(id, hash, reader, own) {
         void render();
     }));
 
+    session.jumpToPage = async page => {
+        if (page > doc.numPages) throw new Error('批注页码超出当前 PDF 范围');
+        toolbar.scrollIntoView({ block: 'start' });
+        number = page;
+        await render();
+    };
     async function turn(delta) { number = Math.max(1, Math.min(doc.numPages, number + delta)); await render(); }
     async function switchMode(value) { mixed = value; await render(); }
     async function render() {
@@ -1125,103 +681,28 @@ async function openPdf(id, hash, reader, own) {
    ========================================================================== */
 function renderStudio() {
     const body = el('studio-body');
-    const chatForm = el('studio-chat-form');
     body.replaceChildren();
-    chatForm.hidden = studioTab !== 'chat';
-
     document.querySelectorAll('.studio-tab').forEach(btn => {
         btn.setAttribute('aria-selected', String(btn.dataset.studioTab === studioTab));
     });
-
     if (!currentPaperContext) {
-        const empty = make('div', null, 'studio-card');
-        empty.append(
-            make('strong', '等待论文加载'),
-            make('div', '在左侧选择任意一篇论文后，这里将同步展示逐字段批注索引、多 Agent 伴读对话与动态提取的文档大纲。', 'muted')
-        );
-        body.append(empty);
+        body.append(make('p', '选择一篇论文以查看批注和结构大纲。', 'muted'));
         return;
     }
-
-    const { key, record, outline } = currentPaperContext;
-    const discussion = getPaperDiscussion(key, record);
-
-    if (studioTab === 'annotations') {
-        const summary = make('div', `共 ${discussion.blockThreads.size} 处字段含 Agent 批注，点击卡片可定位到正文段落。`, 'muted');
-        summary.style.fontSize = '12px';
-        body.append(summary);
-
-        for (const [blockId, threads] of discussion.blockThreads.entries()) {
-            const card = make('div', null, 'studio-card');
-            const quote = make('div', blockId === 'abstract' ? '定位 · 摘要 (§0)' : `定位 · 正文 ${blockId}`, 'studio-card-quote');
-            const latest = threads.at(-1);
-            const a = latest.agent === 'user' ? { name: '我', role: '研究员', color: 'var(--accent)' } : agentById(latest.agent);
-            const meta = make('div', null, 'thread-msg-meta');
-            meta.append(make('span', a.name, 'agent-name'), make('span', `${threads.length} 条回复`, 'pill is-agent'));
-            const text = make('div', latest.text, 'thread-msg-text');
-            card.append(quote, meta, text);
-            card.addEventListener('click', () => jumpToBlock(blockId));
-            body.append(card);
-        }
-        return;
-    }
-
+    const { rows, outline, scope } = currentPaperContext;
     if (studioTab === 'outline') {
-        if (!outline.length) {
-            body.append(make('div', '当前视图暂未提取到结构化章节标题（下载 HTML 正文后自动生成可跳转目录）。', 'muted'));
-            return;
-        }
-        for (const item of outline) {
-            const btn = make('button', item.text, `outline-item level-${item.level}`);
-            btn.type = 'button';
-            btn.addEventListener('click', () => jumpToBlock(item.id));
-            body.append(btn);
-        }
+        if (!outline.length) body.append(make('p', '当前视图没有结构化章节大纲。', 'muted'));
+        for (const item of outline) body.append(button(item.text, () => jumpToBlock(item.id), `outline-item level-${item.level}`));
         return;
     }
-
-    // Co-Reader Chat
-    if (!studioChatHistory.has(key)) {
-        studioChatHistory.set(key, [
-            { role: 'agent', agent: 'tldr', text: `已载入《${record.title.slice(0, 38)}》。你可以直接让我拆解公式、模拟审稿人提问，或对比你馆藏里的其他论文。` }
-        ]);
+    const notes = rows.filter(row => row.type === 'annotation');
+    if (!notes.length) body.append(make('p', '暂无 Agent 批注。', 'muted'));
+    for (const row of notes) {
+        const card = discussionEntry(row);
+        const pdf = scope.kind === 'pdf';
+        card.prepend(button(pdf ? `第 ${row.target} 页` : `正文块 ${row.target}`, () => pdf ? pdfSession?.jumpToPage?.(row.target) : jumpToBlock(`block-${row.target}`), 'studio-card-quote'));
+        body.append(card);
     }
-    const msgs = studioChatHistory.get(key);
-    const list = make('div', null, 'chat-messages');
-    for (const m of msgs) {
-        const bubble = make('div', null, 'chat-bubble' + (m.role === 'user' ? ' is-user' : ''));
-        if (m.role === 'agent') {
-            const a = agentById(m.agent);
-            const head = make('div', `${a.name} · ${a.role}`, 'agent-name');
-            head.style.color = a.color;
-            head.style.marginBottom = '4px';
-            bubble.append(head);
-        }
-        bubble.append(make('div', m.text));
-        list.append(bubble);
-    }
-    body.append(list);
-
-    const quick = make('div', null, 'chat-quick-prompts');
-    for (const prompt of ['模拟 NeurIPS 审稿', '拆解核心公式直觉', '生成复现 Checklist', '对比 SOTA 优缺点']) {
-        const qBtn = make('button', prompt, 'chat-quick-btn');
-        qBtn.type = 'button';
-        qBtn.addEventListener('click', () => sendStudioChat(prompt));
-        quick.append(qBtn);
-    }
-    body.append(quick);
-}
-
-function sendStudioChat(text) {
-    if (!currentPaperContext || !text.trim()) return;
-    const { key, record } = currentPaperContext;
-    const msgs = studioChatHistory.get(key) || [];
-    msgs.push({ role: 'user', text: text.trim() });
-    const target = pickMentionedAgent(text, text.includes('审稿') ? 'critic' : text.includes('公式') ? 'theory' : text.includes('复现') ? 'coder' : 'tldr');
-    msgs.push({ role: 'agent', agent: target, text: makeAgentReply(target, text, record.title.slice(0, 26)) });
-    studioChatHistory.set(key, msgs);
-    renderStudio();
-    el('studio-body').scrollTop = el('studio-body').scrollHeight;
 }
 
 /* ==========================================================================
@@ -1490,6 +971,28 @@ on('nav-radar', 'click', () => setMode('radar'));
 on('nav-matrix', 'click', () => setMode('matrix'));
 on('more', 'click', () => search(true));
 on('folders', 'change', refreshLocal);
+on('import-pdf', 'click', async event => {
+    const trigger = event.currentTarget;
+    const own = selected;
+    trigger.disabled = true;
+    try {
+        const result = await api.importPdf();
+        if (!result || mode !== 'library') return;
+        const { items, failures } = result;
+        if (items.length && own === selected) {
+            query = '';
+            el('query').value = '';
+            el('folders').value = 'all';
+            smartFilter = 'all';
+            document.querySelectorAll('.smart-pill[data-smart]').forEach(b => b.classList.toggle('active', b.dataset.smart === 'all'));
+            activeRowKey = items[0].item.id;
+        }
+        if (items.length) await refreshLocal();
+        if (mode !== 'library') return;
+        if (items.length && own === selected) await showPaper(items[0].item, items[0].artifact);
+        if (mode === 'library') notice(`已收录 ${items.length} 份 PDF（相同文件复用已有条目）${failures.length ? '；' + failures.map(f => `${f.name}：${f.error}`).join('；') : ''}`);
+    } finally { trigger.disabled = false; }
+});
 
 document.querySelectorAll('.smart-pill[data-smart]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -1506,12 +1009,6 @@ document.querySelectorAll('.studio-tab').forEach(btn => {
     });
 });
 
-on('studio-chat-form', 'submit', event => {
-    event.preventDefault();
-    const input = el('studio-chat-input');
-    sendStudioChat(input.value);
-    input.value = '';
-});
 
 on('cmd-trigger', 'click', openCommandPalette);
 on('cmd-close', 'click', () => el('cmd-dialog').close());

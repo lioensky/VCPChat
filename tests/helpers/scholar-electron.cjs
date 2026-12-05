@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { app, BrowserWindow, nativeTheme } = require('electron');
+const { app, BrowserWindow, dialog, nativeTheme } = require('electron');
 const { PDFDocument, rgb } = require('../../vendor/pdf-lib/pdf-lib.min.js');
 const { initializeScholar } = require('../../modules/ipc/scholarHandlers');
 let root;
@@ -71,7 +71,7 @@ async function verify() {
         for (let i=0;!children.length && i<100;i++) await new Promise(resolve=>setTimeout(resolve,30));
         assert.equal(children.length,1);
         const [win]=children;
-        win.webContents.on('console-message',(_event,details)=>console.log('RENDERER',details?.message || details));
+        win.webContents.on('console-message', event => console.log('RENDERER', event.message));
         await wait(win,"document.querySelector('#notice')?.textContent.includes('arXiv')");
         return win;
     };
@@ -79,8 +79,20 @@ async function verify() {
     await win.webContents.executeJavaScript("document.querySelector('#query').value='test';document.querySelector('#search').requestSubmit()");
     await wait(win,"document.querySelector('#results')?.textContent.includes('Scholar fixture')");
     assert.equal(await win.webContents.executeJavaScript("document.querySelectorAll('#results li').length"),1);
-    await win.webContents.executeJavaScript("document.querySelector('#results button').click();[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='入库并下载').click()");
+    await win.webContents.executeJavaScript("document.querySelector('#results button').click();[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='入库并下载可读正文').click()");
     await wait(win,"!!document.querySelector('.equation .katex')");
+    const html = (await call('Get', {id:saved.id})).artifacts.find(row=>row.kind==='html');
+    const scope = {id:saved.id, hash:html.hash, kind:html.kind};
+    await assert.rejects(call('Publish', {...scope, type:'comment', text:'no signature'}), /署名/);
+    await assert.rejects(call('Publish', {...scope, type:'annotation', text:'bad block', maid:'Nova', target:40000}), /块不存在/);
+    await call('Publish', {...scope, type:'annotation', target:3, maid:'Nova', text:'真实块级批注'});
+    await call('Publish', {...scope, type:'review', valet:'Kerr', text:'真实制品审阅'});
+    await call('Publish', {...scope, type:'comment', valt:'Kerr', text:'真实评论正文'});
+    assert.equal((await call('ListDiscussion', scope)).items.length,3);
+    assert.equal((await call('ListDiscussion', {id:saved.id, hash:pdfArtifact.hash,kind:'pdf'})).items.length,0);
+    await wait(win,"document.querySelector('#studio-body').textContent.includes('真实块级批注') && document.querySelector('.ai-dossier').textContent.includes('真实制品审阅') && document.querySelector('.paper-comments-section').textContent.includes('真实评论正文')");
+    await win.webContents.executeJavaScript("document.querySelector('#studio-body .studio-card-quote').click()");
+    await wait(win,"!!document.querySelector('.inline-thread-drawer:not([hidden])')");
     win.setContentSize(690, 620);
     await wait(win,'Math.abs(window.innerWidth - 690) <= 12');
     nativeTheme.themeSource = 'light';
@@ -92,18 +104,20 @@ async function verify() {
     win.webContents.send('theme-stylesheet-updated', 123);
     await wait(win,"document.querySelector('#scholar-theme').sheet?.href.endsWith('/styles/themes.css?v=123')");
     if (process.platform === 'win32') {
-        await wait(win,`(() => {
+        const chrome = await win.webContents.executeJavaScript(`(() => {
             const overlay = navigator.windowControlsOverlay;
             const settings = document.querySelector('#settings');
-            return overlay?.visible && settings.getBoundingClientRect().right <= overlay.getTitlebarAreaRect().right &&
-                getComputedStyle(settings).appRegion === 'no-drag' && getComputedStyle(settings.parentElement).appRegion === 'drag';
+            return { visible: overlay?.visible, right: settings.getBoundingClientRect().right, bound: overlay?.getTitlebarAreaRect().right,
+                button: getComputedStyle(settings).getPropertyValue('app-region'), bar: getComputedStyle(settings.closest('.topbar')).getPropertyValue('app-region') };
         })()`);
+        assert.ok(chrome.visible && chrome.right <= chrome.bound && chrome.button === 'no-drag' && chrome.bar === 'drag', JSON.stringify(chrome));
     }
     const tableStats = await win.webContents.executeJavaScript(`(() => {
         const table = document.querySelector('.paper-table');
         const reading = document.querySelector('.reading');
         const scroller = table.parentElement;
         return { view: [reading.clientWidth, reading.scrollWidth], table: [scroller.clientWidth, scroller.scrollWidth],
+            overflow: [...reading.querySelectorAll('*')].filter(n=>n.getBoundingClientRect().right > reading.getBoundingClientRect().right + 1).filter(n=>!n.parentElement.closest('.katex')).slice(0,12).map(n=>[n.tagName,n.className,Math.round(n.getBoundingClientRect().right)]),
             rows: table.rows.length, math: !!table.querySelector('[rowspan="2"] .katex'),
             numeric: !!table.querySelector('td[data-number]'), bleu: table.textContent.includes('BLEU') };
     })()`);
@@ -135,7 +149,7 @@ async function verify() {
     assert.equal(await win.webContents.executeJavaScript("document.querySelector('#paper-find').hidden && !CSS.highlights.has('scholar-match')"),true);
     await win.webContents.executeJavaScript("[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='下载 PDF').click()");
     await wait(win,"!!document.querySelector('#detail canvas')");
-    await win.webContents.executeJavaScript("[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='文字 + 图表').click()");
+    await win.webContents.executeJavaScript("[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='文字 + 图表提取').click()");
     await wait(win,"!!document.querySelector('#detail figure canvas') && document.querySelector('#detail').textContent.includes('R readable')");
     const result=await win.webContents.executeJavaScript("({captions:[...document.querySelectorAll('figcaption')].map(e=>e.textContent),text:[...document.querySelectorAll('.pdf-text')].map(e=>e.textContent)})");
     assert.ok(result.captions.some(text=>text.startsWith('Figure 1')));
@@ -154,7 +168,7 @@ async function verify() {
     win.destroy();
     win=await open();
     await win.webContents.executeJavaScript("document.querySelector('#library').click()");
-    await wait(win,"document.querySelector('#results')?.textContent.includes('可离线读')");
+    await wait(win,"document.querySelector('#results')?.textContent.includes('可离线精读')");
     await win.webContents.executeJavaScript("document.querySelector('#results button').click()");
     await wait(win,"!!document.querySelector('.equation .katex')");
     await win.webContents.executeJavaScript("document.querySelector('#new-folder').click();document.querySelector('#folder-name').value='图表验证';document.querySelector('#folder-form').requestSubmit()");
@@ -165,6 +179,25 @@ async function verify() {
     await wait(win,"!document.querySelector('#detail select').disabled");
     await win.webContents.executeJavaScript("{const s=document.querySelector('#folders');s.value=[...s.options].find(o=>o.textContent==='图表验证').value;s.dispatchEvent(new Event('change'));}");
     await wait(win,"document.querySelector('#results')?.textContent.includes('Scholar fixture')");
+    const file = path.join(root, 'Local fixture.pdf');
+    await fs.writeFile(file, bytes);
+    const picker = dialog.showOpenDialog;
+    try {
+        dialog.showOpenDialog = async (owner, options) => {
+            assert.equal(owner, win);
+            assert.ok(options.properties.includes('multiSelections'));
+            return {canceled:false,filePaths:[file]};
+        };
+        await win.webContents.executeJavaScript("document.querySelector('#import-pdf').click()");
+        await wait(win,"document.querySelector('#detail h1')?.textContent==='Local fixture' && !!document.querySelector('#detail canvas') && document.querySelector('#notice').textContent.includes('已收录')");
+    } finally { dialog.showOpenDialog = picker; }
+    await fs.unlink(file);
+    const imported = (await call('List', {query:'Local fixture'})).items[0];
+    const localScope = {id:imported.id,hash:imported.artifacts[0].hash,kind:'pdf'};
+    await call('Publish', {...localScope,type:'annotation',target:2,maid:'Nova',text:'本地 PDF 页批注'});
+    await wait(win,"document.querySelector('#studio-body').textContent.includes('本地 PDF 页批注')");
+    await win.webContents.executeJavaScript("document.querySelector('#studio-body .studio-card-quote').click()");
+    await wait(win,"[...document.querySelectorAll('#detail .pill')].some(node=>node.textContent==='2 / 2')");
     console.log('SCHOLAR_ELECTRON_OK', JSON.stringify({ ...result, tableStats }));
     win.destroy(); parent.destroy();
 }

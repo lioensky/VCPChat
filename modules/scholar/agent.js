@@ -65,6 +65,8 @@ function createScholarAgent(getLibrary, extractPdf = pdfText) {
             return { folders: result.folders, total: result.items.length, items: result.items.slice(offset, offset + limit).map(short) };
         }
         case 'get': return lib.get(a.id);
+        case 'listdiscussion': return lib.listDiscussion(a);
+        case 'publish': return lib.publishDiscussion(a);
         case 'createfolder': return lib.createFolder(a.name);
         case 'move': return short(lib.move({ id: a.id, folder: a.folder === 'none' ? null : integer(a.folder, 0, 1, Number.MAX_SAFE_INTEGER) }));
         case 'download': {

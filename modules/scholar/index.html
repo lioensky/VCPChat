@@ -92,13 +92,13 @@
             <div id="local" hidden>
                 <div class="smart-pills" role="tablist" aria-label="智能筛选视图">
                     <button type="button" class="smart-pill active" data-smart="all">全部馆藏</button>
-                    <button type="button" class="smart-pill" data-smart="hot">Agent 热议</button>
                     <button type="button" class="smart-pill" data-smart="offline">可离线精读</button>
                     <button type="button" class="smart-pill" data-smart="inbox">待读队列</button>
                 </div>
                 <div class="folder-row">
                     <label>文件夹 <select id="folders"></select></label>
                     <button id="new-folder" type="button">+ 新建</button>
+                    <button id="import-pdf" type="button" title="选择本地 PDF（支持多选）">导入 PDF</button>
                 </div>
             </div>
         </div>
@@ -131,14 +131,9 @@
     <aside id="studio-pane" class="studio-pane" aria-label="AI 伴读与批注工作台">
         <div class="studio-tabs" role="tablist">
             <button type="button" class="studio-tab" data-studio-tab="annotations" aria-selected="true">字段批注</button>
-            <button type="button" class="studio-tab" data-studio-tab="chat" aria-selected="false">伴读对话</button>
             <button type="button" class="studio-tab" data-studio-tab="outline" aria-selected="false">结构大纲</button>
         </div>
         <div id="studio-body" class="studio-body"></div>
-        <form id="studio-chat-form" class="studio-chat-form" hidden>
-            <input id="studio-chat-input" type="text" placeholder="向家中 Agent 提问（支持 @审稿人 @理论家）…" autocomplete="off">
-            <button class="btn-primary" type="submit">发送</button>
-        </form>
     </aside>
 
     <!-- Full-Stage View: AI Subscription Radar (Concept UI) -->
@@ -165,19 +160,8 @@
     </div>
 
     <div class="dialog-section">
-        <h3>家中 Agent 伴读编队（UI 预览）</h3>
-        <label class="switch-row">
-            <span>入库自动触发 Agent 预审<small>新论文下载正文后，自动生成 TL;DR 与核心批注</small></span>
-            <input type="checkbox" role="switch" checked>
-        </label>
-        <label class="switch-row">
-            <span>逐段双语对照翻译<small>在阅读器顶部提供中英逐段切换能力</small></span>
-            <input type="checkbox" role="switch" checked>
-        </label>
-        <label class="switch-row">
-            <span>允许 Agent 间自主辩论<small>当审稿人与架构师观点冲突时自动展开多轮回复</small></span>
-            <input type="checkbox" role="switch" checked>
-        </label>
+        <h3>Agent 学术成果</h3>
+        <p class="muted">由家中 Agent 调用 ScholarController 发布；不自动发起审阅，也不会在导入时上传正文。</p>
     </div>
 
     <form method="dialog" class="dialog-actions">

@@ -35,7 +35,10 @@ function createLibrary({ root, key, provider = sources({ key }) }) {
         CREATE TABLE IF NOT EXISTS paper (id TEXT PRIMARY KEY, rows TEXT NOT NULL, folder INTEGER REFERENCES folder(id));
         CREATE TABLE IF NOT EXISTS alias (key TEXT PRIMARY KEY, paper TEXT NOT NULL REFERENCES paper(id));
         CREATE TABLE IF NOT EXISTS artifact (paper TEXT NOT NULL REFERENCES paper(id), revision TEXT NOT NULL,
-            kind TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(paper, revision, kind, hash));`);
+            kind TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(paper, revision, kind, hash));
+        CREATE TABLE IF NOT EXISTS discussion (seq INTEGER PRIMARY KEY, paper TEXT NOT NULL REFERENCES paper(id),
+            hash TEXT NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL, target INTEGER, author TEXT NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS discussion_version ON discussion(paper, hash, kind, seq);`);
     const found = new Map();
     const pending = new Map();
     const aliases = db.prepare('SELECT paper FROM alias WHERE key = ?');
@@ -103,6 +106,36 @@ function createLibrary({ root, key, provider = sources({ key }) }) {
         try { await fsp.writeFile(temp, bytes, { flag: 'wx' }); await fsp.rename(temp, target); }
         finally { await fsp.rm(temp, { force: true }).catch(() => {}); }
     }
+    const saveImportedPdf = db.transaction((hash, title) => {
+        const record = { source: 'local', id: hash, title, abstract: '', authors: [], tags: [], date: '', doi: '', arxiv: '' };
+        const id = owner([record])[0] || randomUUID();
+        db.prepare('INSERT OR IGNORE INTO paper (id, rows) VALUES (?, ?)').run(id, JSON.stringify([record]));
+        db.prepare('INSERT OR IGNORE INTO alias VALUES (?, ?)').run(`local:${hash}`, id);
+        const revision = '本地导入';
+        db.prepare('INSERT OR IGNORE INTO artifact VALUES (?,?,?,?)').run(id, revision, 'pdf', hash);
+        return { item: view(paper(id)), artifact: { revision, kind: 'pdf', hash } };
+    });
+    async function importPdf(file) {
+        if (path.extname(file).toLowerCase() !== '.pdf') throw new Error('当前仅支持导入 PDF');
+        const handle = await fsp.open(file, 'r');
+        let bytes;
+        try {
+            const stat = await handle.stat();
+            if (!stat.isFile() || stat.size < 8 || stat.size > 80 * 1024 * 1024) throw new Error('PDF 为空或超过 80 MiB');
+            bytes = Buffer.allocUnsafe(stat.size);
+            let offset = 0;
+            while (offset < bytes.length) {
+                const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+                if (!bytesRead) throw new Error('导入期间文件发生变化');
+                offset += bytesRead;
+            }
+            if ((await handle.stat()).size !== stat.size) throw new Error('导入期间文件发生变化');
+        } finally { await handle.close(); }
+        if (!/^%PDF-\d\.\d/.test(bytes.subarray(0, 8).toString('ascii'))) throw new Error('不是有效的 PDF 文件头');
+        const hash = createHash('sha256').update(bytes).digest('hex');
+        await put(hash, '.pdf', bytes);
+        return saveImportedPdf(hash, path.parse(file).name.trim().slice(0, 300) || '未命名文献');
+    }
     async function download({ id, mode = 'read' }) {
         if (!['read','pdf','tex'].includes(mode)) throw new Error('无效下载模式');
         const item = paper(id);
@@ -169,6 +202,35 @@ function createLibrary({ root, key, provider = sources({ key }) }) {
         await put(hash, READING_SUFFIX, JSON.stringify(blocks));
         return blocks;
     }
-    return { search, save, list, move, createFolder, download, read, asset, get: id => view(paper(id)), close: () => db.close() };
+    function discussionScope({ id, hash, kind }) {
+        if (!['html', 'tei', 'pdf'].includes(kind)) throw new Error('请选择可读制品的 hash 与 kind');
+        asset(id, hash, kind);
+        return [String(id), hash, kind];
+    }
+    function listDiscussion(request) {
+        const scope = discussionScope(request);
+        const after = Number(request.after ?? 0);
+        if (!Number.isSafeInteger(after) || after < 0) throw new Error('无效的 after 游标');
+        const rows = db.prepare('SELECT seq, type, target, author, text, created FROM discussion WHERE paper=? AND hash=? AND kind=? AND seq>? ORDER BY seq LIMIT 51').all(...scope, after);
+        const items = rows.slice(0, 50);
+        return { items, nextAfter: rows.length > 50 ? items.at(-1).seq : null };
+    }
+    async function publishDiscussion(request) {
+        const scope = discussionScope(request);
+        const { type, kind } = request;
+        const author = typeof request.author === 'string' ? request.author.trim() : '';
+        const text = typeof request.text === 'string' ? request.text.trim() : '';
+        if (!['annotation', 'review', 'comment'].includes(type) || !author || author.length > 80 || [...author].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) || !text || text.length > 6000) throw new Error('无效类型、署名或正文（最多 6000 字符）');
+        let target = null;
+        if (type === 'annotation') {
+            target = Number(request.target);
+            if (!/^\d+$/.test(String(request.target)) || !Number.isSafeInteger(target) || target < 1 || target > 100_000) throw new Error('批注需指定正整数页码或块号');
+            if (kind !== 'pdf' && !(await read(request))[target - 1]) throw new Error('正文块不存在');
+        } else if (request.target != null) throw new Error('只有批注接受 target');
+        const created = Date.now();
+        const { lastInsertRowid: seq } = db.prepare('INSERT INTO discussion (paper,hash,kind,type,target,author,text,created) VALUES (?,?,?,?,?,?,?,?)').run(...scope, type, target, author, text, created);
+        return { seq, type, target, author, text, created };
+    }
+    return { search, save, list, move, createFolder, download, importPdf, read, asset, listDiscussion, publishDiscussion, get: id => view(paper(id)), close: () => db.close() };
 }
 module.exports = { createLibrary, groupResults };
