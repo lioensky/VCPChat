@@ -156,6 +156,25 @@ test('quote highlighting leaves button labels untouched', () => {
     createContentProcessor().highlightAllPatternsInMessage(root);
     assert.equal(root.querySelectorAll('p .highlighted-quote').length, 1);
     assert.equal(root.querySelector('button').innerHTML, '工具 · "query"');
+    dom.window.close();
+});
+
+test('quote and tag highlighting leaves svg, mermaid and math subtrees untouched', () => {
+    const dom = new JSDOM(`<body><div id="m">
+        <p>正文 "高亮" 与 @Nova 正常保留</p>
+        <div class="mermaid-viewer"><div class="mermaid"><svg viewBox="0 0 100 40"><g><text>"插入发送新消息" @Nova @!警报</text></g></svg></div></div>
+        <svg viewBox="0 0 80 20"><text>"内联SVG" @标签</text></svg>
+        <math><mi>"x"</mi></math>
+    </div></body>`);
+    const root = dom.window.document.getElementById('m');
+    createContentProcessor().highlightAllPatternsInMessage(root);
+    assert.equal(root.querySelectorAll('p .highlighted-quote').length, 1);
+    assert.equal(root.querySelectorAll('p .highlighted-tag').length, 1);
+    assert.equal(root.querySelectorAll('svg span, .mermaid span, math span').length, 0);
+    assert.equal(root.querySelector('.mermaid text').textContent, '"插入发送新消息" @Nova @!警报');
+    assert.equal(root.querySelector(':scope > svg text').textContent, '"内联SVG" @标签');
+    assert.equal(root.querySelector('math mi').textContent, '"x"');
+    dom.window.close();
 });
 
 

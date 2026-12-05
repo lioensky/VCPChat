@@ -448,7 +448,7 @@ function highlightAllPatternsInMessage(messageElement) {
     const NodeFilterRef = ownerWindow?.NodeFilter;
     if (!ownerDocument || !NodeFilterRef) return;
 
-    const excluded = 'pre, code, style, script, textarea, noscript, button, .katex, .katex-display, .highlighted-tag, .highlighted-alert-tag, .highlighted-quote';
+    const excluded = 'pre, code, style, script, textarea, noscript, button, svg, math, .katex, .katex-display, .mermaid, .mermaid-placeholder, .mermaid-viewer, .highlighted-tag, .highlighted-alert-tag, .highlighted-quote';
     if (messageElement.closest(excluded)) return;
     // SHOW_TEXT alone cannot prune element subtrees: it still visits every
     // KaTeX text node before rejecting it. Reject the formula root instead.
