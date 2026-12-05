@@ -580,9 +580,9 @@ const searchManager = {
         }
 
         // 核心修复：确保 selectItem 的异步操作完成后再继续
-        await this.chatManager.selectItem(itemId, itemType, itemName, itemAvatar, itemConfig, { skipScrollRestore: true });
+        await this.chatManager.selectItem(itemId, itemType, itemName, itemAvatar, itemConfig);
         // 核心修改：移除了 setTimeout，直接 await selectTopic，确保历史记录加载完毕
-        await this.chatManager.selectTopic(topicId, { skipScrollRestore: true });
+        await this.chatManager.selectTopic(topicId);
 
         // 核心修复：在 requestAnimationFrame 之后给浏览器一个渲染的喘息时间
         await new Promise(resolve => setTimeout(resolve, 100));

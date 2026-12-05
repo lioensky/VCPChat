@@ -499,34 +499,6 @@ export const chatManager = (() => {
     const outgoingPersistenceQueues = new Map();
     const selectionListeners = new Set();
     const selectionIntentListeners = new Set();
-    const beforeViewportLeaveListeners = new Set();
-    const topicCreatedListeners = new Set();
-    const userMessageSentListeners = new Set();
-
-    function notifyBeforeViewportLeave() {
-        const item = currentSelectedItemRef?.get?.();
-        const topicId = currentTopicIdRef?.get?.();
-        if (!item?.id || !topicId) return;
-        beforeViewportLeaveListeners.forEach(listener => {
-            try { listener({ item, topicId }); }
-            catch (e) { console.error('[ChatManager] beforeViewportLeave listener failed:', e); }
-        });
-    }
-
-    function notifyTopicCreated(scope) {
-        if (!scope?.itemId || !scope?.topicId) return;
-        topicCreatedListeners.forEach(listener => {
-            try { listener(scope); }
-            catch (e) { console.error('[ChatManager] topicCreated listener failed:', e); }
-        });
-    }
-
-    function notifyUserMessageSent(scope) {
-        userMessageSentListeners.forEach(listener => {
-            try { listener(scope); }
-            catch (e) { console.error('[ChatManager] userMessageSent listener failed:', e); }
-        });
-    }
 
     function notifySelectionCommitted() {
         const item = currentSelectedItemRef?.get?.();
@@ -539,12 +511,11 @@ export const chatManager = (() => {
     }
     // 选中话题的那一刻就通知（历史还在分批渲染）。侧栏要立刻跟上：
     // 等 notifySelectionCommitted 的话，几百条消息的话题要好几秒，期间还停在上一个话题的辅助对话上
-    function notifySelectionIntent(intentOptions = {}) {
+    function notifySelectionIntent() {
         const item = currentSelectedItemRef?.get?.();
         const topicId = currentTopicIdRef?.get?.();
-        const skipScrollRestore = Boolean(intentOptions?.skipScrollRestore);
         selectionIntentListeners.forEach(listener => {
-            try { listener({ item, topicId, skipScrollRestore }); }
+            try { listener({ item, topicId }); }
             catch (e) { console.error('[ChatManager] selection intent listener failed:', e); }
         });
     }
@@ -1019,7 +990,6 @@ export const chatManager = (() => {
         const voiceChatBtn = document.getElementById('voiceChatBtn');
         if (window.vcpChatHeader) window.vcpChatHeader.clear('选择一个 Agent 或群组开始聊天');
         else currentChatNameH3.textContent = '选择一个 Agent 或群组开始聊天';
-        notifyBeforeViewportLeave();
         messageRenderer?.clearChat();
         const chatAgentAvatar = document.getElementById('chatAgentAvatar');
         if (chatAgentAvatar) {
@@ -1075,7 +1045,6 @@ export const chatManager = (() => {
         }
 
         // Stop old media immediately, before asynchronous watcher/topic loading.
-        notifyBeforeViewportLeave();
         messageRenderer?.clearChat();
 
         // Flowlock 只绑定目标 Agent 的 Topic，不再阻止用户切换到其他 Agent。
@@ -1181,7 +1150,7 @@ export const chatManager = (() => {
                 if (!isSelectionCurrent()) return;
                 currentTopicIdRef.set(topicToLoadId);
                 if (messageRenderer) messageRenderer.setCurrentTopicId(topicToLoadId);
-                notifySelectionIntent(options);
+                notifySelectionIntent();
                 await loadOwnedHistory(topicToLoadId);
                 if (itemType === 'group' && isSelectionCurrent()) {
                     await groupRenderer?.refreshGroupInviteButtonsForSelection?.(itemId, topicToLoadId, itemFullConfig);
@@ -1204,14 +1173,11 @@ export const chatManager = (() => {
                         await loadOwnedHistory(null);
                     } else if (agentConfig && (!agentConfig.topics || agentConfig.topics.length === 0)) {
                         const defaultTopicResult = await electronAPI.createNewTopicForAgent(itemId, "主要对话");
-                        if (defaultTopicResult?.success && defaultTopicResult.topicId) {
-                            notifyTopicCreated({ itemId, itemType, topicId: defaultTopicResult.topicId });
-                        }
                         if (!isSelectionCurrent()) return;
                         if (defaultTopicResult.success) {
                             currentTopicIdRef.set(defaultTopicResult.topicId);
                             if (messageRenderer) messageRenderer.setCurrentTopicId(defaultTopicResult.topicId);
-                            notifySelectionIntent(options);
+                            notifySelectionIntent();
                             await loadOwnedHistory(defaultTopicResult.topicId);
                         } else {
                             if (messageRenderer) messageRenderer.renderMessage({ role: 'system', notice: 'error', content: `创建默认话题失败: ${defaultTopicResult.error}`, timestamp: Date.now() });
@@ -1222,14 +1188,11 @@ export const chatManager = (() => {
                     }
                 } else if (itemType === 'group') {
                     const defaultTopicResult = await electronAPI.createNewTopicForGroup(itemId, "主要群聊");
-                    if (defaultTopicResult?.success && defaultTopicResult.topicId) {
-                        notifyTopicCreated({ itemId, itemType, topicId: defaultTopicResult.topicId });
-                    }
                     if (!isSelectionCurrent()) return;
                     if (defaultTopicResult.success) {
                         currentTopicIdRef.set(defaultTopicResult.topicId);
                         if (messageRenderer) messageRenderer.setCurrentTopicId(defaultTopicResult.topicId);
-                        notifySelectionIntent(options);
+                        notifySelectionIntent();
                         await loadOwnedHistory(defaultTopicResult.topicId);
                     } else {
                         if (messageRenderer) messageRenderer.renderMessage({ role: 'system', notice: 'error', content: `创建默认群聊话题失败: ${defaultTopicResult.error}`, timestamp: Date.now() });
@@ -1285,7 +1248,7 @@ export const chatManager = (() => {
         return selectedItem?.id === item.id && selectedItem?.type === item.type;
     }
 
-    async function selectTopic(topicId, options = {}) {
+    async function selectTopic(topicId) {
         setNextUiEmptyStateActive(false);
         const selectedItemForLock = currentSelectedItemRef.get();
         const lockedTopicId = selectedItemForLock?.type === 'agent'
@@ -1329,14 +1292,13 @@ export const chatManager = (() => {
         let watcherLeaseToken = null;
 
         try {
-            notifyBeforeViewportLeave();
             currentTopicIdRef.set(topicId);
             if (messageRenderer) {
                 messageRenderer.setCurrentTopicId(topicId);
                 // Navigation intent ends the old media lease before any IPC await.
                 messageRenderer.clearChat();
             }
-            notifySelectionIntent(options);
+            notifySelectionIntent();
             // Persist the selection intent before watcher/history work. A
             // renderer reload or crash during that work must restore the
             // topic the user actually selected, not the previous durable one.
@@ -1427,7 +1389,6 @@ export const chatManager = (() => {
                 .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
             await selectTopic(newSelectedTopic.id);
         } else {
-            notifyBeforeViewportLeave();
             ++topicSelectionGeneration;
             ++activeHistoryLoadToken;
             currentTopicIdRef.set(null);
@@ -2353,9 +2314,6 @@ export const chatManager = (() => {
                 if (!accepted?.success) {
                     throw new Error(accepted?.error || accepted?.code || '消息暂挂失败');
                 }
-                if (!request?.conversation) {
-                    notifyUserMessageSent({ itemId: sendContext.agentId, itemType: sendContext.itemType, topicId: sendContext.topicId });
-                }
                 if (isSendContextCurrent() && input.value === rawInputSnapshot
                     && (request || attachedFilesRef.get() === attachedFiles)) {
                     if (!request) {
@@ -2389,8 +2347,6 @@ export const chatManager = (() => {
             // changed while it awaited, retract the stale DOM projection;
             // the message still belongs to and is saved in its source topic.
             userMessageItem?.remove?.();
-        } else if (!request?.conversation) {
-            notifyUserMessageSent({ itemId: sendContext.agentId, itemType: sendContext.itemType, topicId: sendContext.topicId });
         }
 
         // Save history with the user message before adding the thinking message or making API calls
@@ -2453,13 +2409,10 @@ export const chatManager = (() => {
         // After saving history and clearing the persistent marker, refresh the unread counts.
         if (isSideConversation) {
             // 侧聊不刷新主列表
-        } else {
-            notifyUserMessageSent({ itemId: sendContext.agentId, itemType: sendContext.itemType, topicId: sendContext.topicId });
-            if (itemListManager && typeof itemListManager.refreshUnreadCounts === 'function') {
-                itemListManager.refreshUnreadCounts();
-            } else if (itemListManager) {
-                itemListManager.loadItems();
-            }
+        } else if (itemListManager && typeof itemListManager.refreshUnreadCounts === 'function') {
+            itemListManager.refreshUnreadCounts();
+        } else if (itemListManager) {
+            itemListManager.loadItems();
         }
 
         const thinkingMessageId = `msg_${Date.now()}_assistant_${Math.random().toString(36).substring(2, 9)}`;
@@ -2841,11 +2794,9 @@ export const chatManager = (() => {
                 // Topic creation is durable for its source item even if the
                 // user navigates away, but a late completion must not seize
                 // the newly selected conversation's UI or watcher.
-                notifyTopicCreated({ itemId, itemType, topicId: result.topicId });
                 if (!isCreationCurrent()) return;
                 const watcherLease = await beginHistoryWatcherOperation();
                 if (!isCreationCurrent() || watcherLease?.stale || watcherLease?.success === false) return;
-                notifyBeforeViewportLeave();
                 creationTopicGeneration = ++topicSelectionGeneration;
                 ++activeHistoryLoadToken;
                 currentTopicIdRef.set(result.topicId);
@@ -2976,8 +2927,6 @@ export const chatManager = (() => {
                 }
                 return;
             }
-
-            notifyTopicCreated({ itemId, itemType, topicId: newTopicId });
 
             if (!isBranchCurrent()) return;
             await selectTopic(newTopicId);
@@ -3307,30 +3256,6 @@ export const chatManager = (() => {
             if (typeof callback === 'function') {
                 selectionIntentListeners.add(callback);
                 return () => selectionIntentListeners.delete(callback);
-            }
-            return () => {};
-        },
-        /** 即将离开或清空当前活跃话题视图前的只读通知 */
-        onBeforeViewportLeave(callback) {
-            if (typeof callback === 'function') {
-                beforeViewportLeaveListeners.add(callback);
-                return () => beforeViewportLeaveListeners.delete(callback);
-            }
-            return () => {};
-        },
-        /** 新建或分支话题成功持久化后的只读通知 */
-        onTopicCreated(callback) {
-            if (typeof callback === 'function') {
-                topicCreatedListeners.add(callback);
-                return () => topicCreatedListeners.delete(callback);
-            }
-            return () => {};
-        },
-        /** 主窗口主动发送消息时的只读通知 */
-        onUserMessageSent(callback) {
-            if (typeof callback === 'function') {
-                userMessageSentListeners.add(callback);
-                return () => userMessageSentListeners.delete(callback);
             }
             return () => {};
         },

@@ -371,7 +371,6 @@ class SettingsManager extends EventEmitter {
             enableUserChatBubbleUi: true,
             showUserMetaInChatBubbleUi: true,
             enableTurnNavigator: true,
-            rememberTopicScrollDefault: false,
             minChunkBufferSize: 1,
             smoothStreamIntervalMs: 25,
             assistantAgent: '',
