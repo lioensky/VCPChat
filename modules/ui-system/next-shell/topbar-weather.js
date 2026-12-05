@@ -95,14 +95,22 @@
                 if (!response.ok) return;
                 const raw = await response.json();
                 const weather = raw?.data ?? raw;
-                // Only show observed temperature; a forecast is not a current reading.
-                const current = weather?.now;
-                const temp = formatTemp(current?.temp);
-                if (lifetime.signal.aborted || !temp) return;
+                if (lifetime.signal.aborted || !weather) return;
+                const observed = Boolean(formatTemp(weather.now?.temp));
+                const now = Date.now();
+                const current = observed ? weather.now : (Array.isArray(weather.hourly) ? weather.hourly : [])
+                    .reduce((nearest, item) => {
+                        const at = Date.parse(item?.fxTime);
+                        if (!(at >= now && at - now <= 2 * 60 * 60_000) || !formatTemp(item?.temp)) return nearest;
+                        return !nearest || at < Date.parse(nearest.fxTime) ? item : nearest;
+                    }, null);
+                if (!current) return;
+                const temp = formatTemp(current.temp);
                 const text = typeof current.text === 'string' ? current.text : '';
                 temperature.textContent = temp;
                 window.VCPIcons?.set(element.querySelector('.vcp-ui-icon'), weatherIcon(current.icon, text));
-                element.setAttribute('aria-label', ['天气实况', weather.city, text, `${Number(current.temp)}摄氏度`].filter(Boolean).join('，'));
+                const source = observed ? '天气实况' : `${String(current.fxTime).slice(11, 16)} 天气预报`;
+                element.setAttribute('aria-label', [source, weather.city, text, `${Number(current.temp)}摄氏度`].filter(Boolean).join('，'));
                 if (panel) {
                     renderForecast(panel, weather);
                     if (panel.hidden) element.removeAttribute('aria-describedby');
