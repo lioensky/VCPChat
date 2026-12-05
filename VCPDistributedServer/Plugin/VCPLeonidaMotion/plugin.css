@@ -1,0 +1,290 @@
+/*
+ * VCPLeonidaMotion · plugin.css
+ * Strictly gated behind body.vcp-leonida-motion-active so other themes remain 100% untouched.
+ *
+ * Architecture rules for zero conflict with VCPChat Next UI:
+ * 1. NEVER set overflow: hidden on .chat-input-card (breaks upward-popping .vcp-model-picker-popup & menus).
+ * 2. NEVER inject DOM or transform/backdrop-filter onto tool cards (toolPresentation.js owns all 5 modes).
+ * 3. NEVER use mix-blend-mode on full-screen animating canvas under backdrop-filter surfaces.
+ */
+
+body:not(.vcp-leonida-motion-active) .leo-motion-only {
+    display: none !important;
+}
+
+/* 0.34x downsampled coastal glow: sits inside main.main-content (z-index:-1 inside its stacking context)
+ * so it floats cleanly above BOTH global & panel wallpapers and below all chat bubbles, zero mix-blend flicker. */
+#vcpLeonidaCausticsCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: -1;
+    opacity: 0.62;
+    transition: opacity 0.4s ease;
+}
+
+body > #vcpLeonidaCausticsCanvas {
+    position: fixed;
+    width: 100vw;
+    height: 100vh;
+    z-index: 0;
+}
+
+body.light-theme #vcpLeonidaCausticsCanvas,
+body[data-vcp-theme="light"] #vcpLeonidaCausticsCanvas {
+    opacity: 0.52;
+}
+
+/* Unified zero-invasion viewport overlay canvas for:
+ * - Cross-screen send-to-bubble convergence particles
+ * - Click-origin Afterglow rim runners across all 5 native tool presentation modes
+ */
+#vcpLeonidaFlightCanvas {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none;
+    z-index: 1200;
+}
+
+/* 1. Single-Box Seamless Mirror + Pure Dots Ocean Composer
+ * Keep .chat-input-card overflow visible so .vcp-model-picker-popup / menus pop upward freely! */
+body.vcp-leonida-motion-active .chat-input-card {
+    position: relative;
+}
+
+body.vcp-leonida-motion-active .leo-murmur-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 0;
+}
+
+body.vcp-leonida-motion-active .leo-input-mirror {
+    position: absolute;
+    pointer-events: none;
+    z-index: 1;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    overflow: hidden;
+    box-sizing: border-box;
+    color: var(--vcp-ui-composer-foreground, var(--primary-text));
+}
+
+/* Keep native controls (model picker, voice, attachments, send) clickable above canvas without trapping popup z-index */
+body.vcp-leonida-motion-active .chat-input-card > .chat-input-actions {
+    position: relative;
+}
+
+body.vcp-leonida-motion-active .chat-input-card.leo-mirror-engaged #messageInput {
+    color: transparent !important;
+    -webkit-text-fill-color: transparent !important;
+    caret-color: var(--highlight-text, #FF8DA1) !important;
+    position: relative;
+    z-index: 2;
+}
+
+body.vcp-leonida-motion-active .chat-input-card.leo-mirror-engaged #messageInput::selection {
+    background: rgb(255 141 161 / 30%);
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+}
+
+.leo-mirror-char {
+    display: inline;
+    transition:
+        opacity 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+        filter 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.leo-mirror-char.is-condensing {
+    opacity: 0;
+    filter: blur(4px);
+}
+
+/* New message subtle entrance (opacity + small translate only; avoids blur filter layer thrash) */
+@keyframes leo-velvet-bubble-in {
+    0% {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+body.vcp-leonida-motion-active .leo-velvet-enter {
+    animation: leo-velvet-bubble-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes leo-converge-pulse {
+    0% { box-shadow: 0 0 0 0 rgb(255 141 161 / 52%); }
+    100% { box-shadow: 0 0 0 12px rgb(255 141 161 / 0%); }
+}
+
+body.vcp-leonida-motion-active .leo-converge-hit {
+    animation: leo-converge-pulse 0.54s ease-out;
+}
+
+/* 2. Thinking Loader 4x4 Matrix Badge */
+.leo-thinking-badge {
+    position: absolute;
+    top: 7px;
+    right: 12px;
+    z-index: 4;
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgb(19 28 49 / 68%);
+    border: 1px solid rgb(56 173 169 / 45%);
+    color: #F4F5FA;
+    pointer-events: none;
+}
+
+body:is(.light-theme, [data-vcp-theme="light"]) .leo-thinking-badge {
+    background: rgb(255 255 255 / 80%);
+    color: #131C31;
+}
+
+body.vcp-leonida-motion-active .chat-input-card:is(.has-streaming-reply, .has-parked-stream) .leo-thinking-badge {
+    display: inline-flex;
+}
+
+.leo-thinking-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 3px);
+    gap: 2px;
+}
+
+.leo-thinking-dot {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: #FF8DA1;
+    opacity: 0.25;
+}
+
+/* 3. Holo Card Pointer Sheen on Maid Diaries Only (CSS-variable driven, zero child DOM injection) */
+body.vcp-leonida-motion-active .maid-diary-bubble {
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease;
+}
+
+body.vcp-leonida-motion-active .maid-diary-bubble[data-leo-tilted="1"] {
+    box-shadow:
+        0 10px 28px rgb(10 15 28 / 26%),
+        inset 0 0 28px rgb(255 141 161 / 12%) !important;
+}
+
+/* 4. Dash Tabs Speedline & Topbar Pill */
+.leo-dash-speedline {
+    position: fixed;
+    height: 2px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent, #FF8DA1, #38ADA9, transparent);
+    pointer-events: none;
+    z-index: 1250;
+    opacity: 0;
+    transition: opacity 0.2s ease;
+}
+
+.leo-topbar-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    -webkit-app-region: no-drag;
+}
+
+.leo-topbar-btn {
+    border: 1px solid rgb(255 141 161 / 34%);
+    background: rgb(19 28 49 / 42%);
+    color: var(--primary-text);
+    border-radius: 999px;
+    height: 26px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    backdrop-filter: blur(10px);
+    transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.2s ease;
+}
+
+.leo-topbar-btn:hover {
+    border-color: #FF8DA1;
+    transform: translateY(-1px);
+}
+
+.leo-topbar-btn:active {
+    transform: scale(0.93);
+}
+
+body:is(.light-theme, [data-vcp-theme="light"]) .leo-topbar-btn {
+    background: rgb(255 255 255 / 56%);
+    border-color: rgb(56 173 169 / 42%);
+}
+
+.leo-topbar-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 236px;
+    padding: 11px 12px;
+    border-radius: 13px;
+    background: rgb(19 28 49 / 88%);
+    backdrop-filter: blur(18px) saturate(140%);
+    border: 1px solid rgb(255 141 161 / 34%);
+    box-shadow: 0 14px 34px rgb(8 12 24 / 42%);
+    color: #F4F5FA;
+    z-index: 1500;
+    display: none;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 12px;
+}
+
+body:is(.light-theme, [data-vcp-theme="light"]) .leo-topbar-popover {
+    background: rgb(255 253 251 / 92%);
+    border-color: rgb(56 173 169 / 36%);
+    color: #131C31;
+    box-shadow: 0 12px 28px rgb(19 28 49 / 14%);
+}
+
+.leo-topbar-popover.is-open {
+    display: flex;
+    animation: leo-velvet-bubble-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.leo-pop-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    padding: 3px 2px;
+    user-select: none;
+}
+
+.leo-pop-row input {
+    accent-color: #FF8DA1;
+    cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #vcpLeonidaCausticsCanvas,
+    #vcpLeonidaFlightCanvas,
+    .leo-murmur-canvas {
+        display: none !important;
+    }
+}

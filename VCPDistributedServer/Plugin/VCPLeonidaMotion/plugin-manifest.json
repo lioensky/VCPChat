@@ -1,0 +1,16 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "VCPLeonidaMotion",
+  "version": "1.0.0",
+  "displayName": "雷奥奈达 · Bluma 全域动效引擎",
+  "description": "专为 themes雷奥奈达.css 打造的渲染层伴生插件（通过 --vcp-theme-id: leonida 自动门控唤醒，切走主题自动零残留休眠）：集成单框透明叠合纯 Dots 波峰凝字、跨屏发送光粒汇入、Afterglow 触点余晖工具折叠卡、Thinking 4x4 点阵矩阵、Holo 全息微倾日记卡与 Dash 13° 冲刺顶栏。",
+  "author": "Nova & Biyun",
+  "pluginType": "renderer",
+  "frontend": {
+    "style": "plugin.css",
+    "script": "plugin.js"
+  },
+  "capabilities": {
+    "invocationCommands": []
+  }
+}
