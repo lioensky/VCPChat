@@ -324,7 +324,7 @@ function historicalPayload(payload) {
     delete profile.toolBubbleMotion;
     const historical = {...payload, appearanceProfile: profile};
     delete historical.gpuPreference;
-    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
+    for (const key of ['rememberTopicScrollDefault', 'mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
     return historical;
@@ -561,4 +561,24 @@ test('输入优化开关关闭时仍独立保存已选模型', () => {
     const payload = collectSettings(schemaSurfaceSections(), { form, ...makeScope(baseCurrentSettings()) });
     assert.equal(payload.enableInputOptimization, false);
     assert.equal(payload.inputOptimizationModel, 'polish-model');
+});
+
+test('新话题默认记住阅读位置开关默认为 false 并按开关值保存', () => {
+    const sections = schemaSurfaceSections().filter(section => section.key === 'appearance-settings');
+    const freshDom = new JSDOM('<!doctype html><html><body></body></html>');
+    const freshForm = freshDom.window.document.createElement('form');
+    freshForm.replaceChildren(...renderSchemaSection(sections[0], freshDom.window.document));
+    const freshControl = freshForm.querySelector('#rememberTopicScrollDefault');
+    assert.ok(freshControl, 'appearance-settings 应渲染 #rememberTopicScrollDefault');
+    assert.equal(freshControl.checked, false);
+    assert.equal(collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) }).rememberTopicScrollDefault, false);
+
+    applySettings(sections, freshForm, { rememberTopicScrollDefault: true });
+    assert.equal(freshControl.checked, true);
+    assert.equal(collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) }).rememberTopicScrollDefault, true);
+
+    applySettings(sections, freshForm, { rememberTopicScrollDefault: false });
+    assert.equal(freshControl.checked, false);
+    assert.equal(collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) }).rememberTopicScrollDefault, false);
+    freshDom.window.close();
 });

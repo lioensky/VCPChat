@@ -17,6 +17,54 @@ import { buildAppearanceWorkbenchCard, buildFontScenarioPreviewRow, buildChatPre
 
 const CHAT_BUBBLE_WIDE_WIDTH_DEFAULT = 92;
 const HOME_TAGLINE_DEFAULT = '语义级打穿 AI、UI/UX、APP 与人类想象力的边界';
+
+function buildTopicScrollMemoryActionsRow(doc) {
+    const row = doc.createElement('div');
+    row.className = 'vcp-settings-row vcp-uiux-language-row';
+    row.id = 'topicScrollMemoryActionsRow';
+
+    const text = doc.createElement('div');
+    text.className = 'vcp-uiux-language-row-text';
+    const title = doc.createElement('div');
+    title.className = 'vcp-uiux-language-row-title';
+    title.textContent = '存量话题阅读位置批量管理';
+    const desc = doc.createElement('div');
+    desc.className = 'vcp-uiux-language-row-description';
+    desc.textContent = '新建话题会继承上方默认开关；已有话题可使用此处按钮一次性全部开启或关闭。';
+    text.append(title, desc);
+
+    const actions = doc.createElement('div');
+    actions.className = 'vcp-uiux-settings-actions';
+
+    const enableAllBtn = doc.createElement('button');
+    enableAllBtn.type = 'button';
+    enableAllBtn.id = 'enableAllTopicScrollMemoryBtn';
+    enableAllBtn.className = 'vcp-uiux-language-row-selector';
+    enableAllBtn.textContent = '全部开启';
+
+    const disableAllBtn = doc.createElement('button');
+    disableAllBtn.type = 'button';
+    disableAllBtn.id = 'disableAllTopicScrollMemoryBtn';
+    disableAllBtn.className = 'vcp-uiux-language-row-selector';
+    disableAllBtn.textContent = '全部关闭';
+
+    enableAllBtn.addEventListener('click', () => {
+        const api = doc.defaultView?.vcpTopicScrollMemoryBulk;
+        if (typeof api?.enableAllExisting === 'function') {
+            void api.enableAllExisting();
+        }
+    });
+    disableAllBtn.addEventListener('click', () => {
+        const api = doc.defaultView?.vcpTopicScrollMemoryBulk;
+        if (typeof api?.disableAllExisting === 'function') {
+            void api.disableAllExisting();
+        }
+    });
+
+    actions.append(enableAllBtn, disableAllBtn);
+    row.append(text, actions);
+    return row;
+}
 const APPEARANCE_PROFILE_SELECTS = [
     { key: 'appearanceToolPresentation', profileKey: 'appearanceProfile.toolPresentation', languageRow: {title:'工具呈现',description:'保留原有卡片，或使用紧凑单行、分组折叠、单行合并与整轮折叠'}, options:[{value:'legacy',label:'原有卡片'},{value:'compact',label:'紧凑单行'},{value:'grouped',label:'分组折叠'},{value:'inline',label:'单行合并'},{value:'process',label:'整轮折叠'}] },
     { key: 'appearanceToolExpansion', profileKey: 'appearanceProfile.toolExpansion', languageRow: {title:'工具默认展开',description:'收起时仍显示状态，图片与媒体保留查看入口'}, options:[{value:'attention',label:'失败与待确认'},{value:'none',label:'全部收起'},{value:'all',label:'全部展开'}] },
@@ -236,6 +284,13 @@ export const appearanceSettingsSection = section('appearance-settings', '界面�
         checked: true,
         save: { present: true },
     }),
+    switchField('rememberTopicScrollDefault', {
+        label: '新话题默认记住阅读位置',
+        hint: '开启后，新建或分支话题默认开启阅读位置记忆；已有话题保持当前状态，可随时在发送按钮旁或话题右键菜单单独开关。',
+        hintInsideWrapper: true,
+        checked: false,
+    }),
+    custom('topicScrollMemoryBulkActions', buildTopicScrollMemoryActionsRow),
     numberCells('chatBubbleWideWidth', {
         label: '宽屏模式自定义宽度（%）',
         hint: '可设置范围为 50% - 98%。标准模式沿用系统默认宽度，这里只调整气泡模式的宽屏布局。',
