@@ -321,6 +321,7 @@ class SettingsManager extends EventEmitter {
             streamAnimationDurationMs: 500,
             streamAnimationCustomCss: '',
             uiMode: 'next',
+            showTopbarWeather: true,
             showHomeVisualBrand: true,
             showHomeVisualTagline: true,
             homeVisualTagline: '语义级打穿 AI、UI/UX、APP 与人类想象力的边界',

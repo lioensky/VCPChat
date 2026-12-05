@@ -871,6 +871,11 @@
             ),
         });
         creationController.mount(mountScope);
+        const stopWeather = window.VCPNextShell?.mountTopbarWeather?.(document.getElementById('nextUiWeather'), getDesktopApi());
+        if (stopWeather) {
+            if (mountScope) mountScope.own(stopWeather, 'next:topbar-weather', 'controller');
+            else mountAbortController.signal.addEventListener('abort', stopWeather, { once: true });
+        }
         mountNativeTooltipBridge(mountScope);
         syncDensity();
         observeSidebarWidth();

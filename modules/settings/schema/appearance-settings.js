@@ -120,6 +120,13 @@ export const appearanceSettingsSection = section('appearance-settings', '界面�
             chatToolFontCustom: { trim: true, falsy: '' },
         },
     }),
+    switchField('showTopbarWeather', {
+        label: '顶栏天气',
+        hint: '在主窗口顶栏显示实时天气和温度。',
+        hintInsideWrapper: true,
+        checked: true,
+        save: { present: true },
+    }),
     disclosure('homeVisualSettings', {
         title: '主页视觉文字',
         description: '控制空会话中的标识、寄语显示和寄语内容',

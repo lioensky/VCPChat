@@ -324,11 +324,24 @@ function historicalPayload(payload) {
     delete profile.toolBubbleMotion;
     const historical = {...payload, appearanceProfile: profile};
     delete historical.gpuPreference;
+    delete historical.showTopbarWeather;
     for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
     return historical;
 }
+
+test('顶栏天气默认开启，且关闭可以回填和保存', () => {
+    const isolated = new JSDOM('<form></form>').window.document;
+    const form = isolated.querySelector('form');
+    const sections = schemaSurfaceSections().filter(section => section.key === 'appearance-settings');
+    form.append(...renderSchemaSection(sections[0], isolated));
+    const control = form.querySelector('#showTopbarWeather');
+    assert.equal(control.checked, true);
+    applySettings(sections, form, { showTopbarWeather: false });
+    assert.equal(control.checked, false);
+    assert.equal(collectSettings(sections, { ...makeScope(baseCurrentSettings()), doc: isolated, form }).showTopbarWeather, false);
+});
 
 test('金测：随机灌值五轮，新收集器与旧收集器载荷逐键等价', () => {
     for (const seed of [11, 2024, 33333, 777777, 909090909]) {

@@ -127,6 +127,11 @@
             </button>
         </nav>
         <div class="next-ui-topbar-actions">
+            <div id="nextUiWeather" class="next-ui-weather" role="group" tabindex="0" hidden>
+                <span class="vcp-ui-icon" aria-hidden="true">cloud</span>
+                <span data-weather-temperature></span>
+                <div id="nextUiWeatherForecast" class="next-ui-weather-forecast" role="tooltip" hidden></div>
+            </div>
             <div class="next-ui-presentation-switcher">
                 <button id="nextUiPresentationBtn" class="next-ui-icon-button" type="button"
                     aria-label="聊天显示模式；悬停可快速切换，点击打开主题样式编辑器"
@@ -1422,6 +1427,7 @@
     <script src="modules/ui-system/next-shell/launchpad-icons.js"></script>
     <script src="modules/ui-system/next-shell/launchpad-controller.js"></script>
     <script src="modules/ui-system/next-shell/creation-controller.js"></script>
+    <script src="modules/ui-system/next-shell/topbar-weather.js"></script>
     <script src="modules/ui-system/next-shell/next-shell-controller.js"></script>
     <script src="modules/topTabManager.js"></script>
     <script src="modules/shared/text-zoom-modal.js"></script>

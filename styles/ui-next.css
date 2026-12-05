@@ -477,6 +477,69 @@ html .next-ui-topbar-actions {
     align-self: stretch;
 }
 
+.next-ui-weather:not([hidden]) {
+    --vcp-ui-icon-size: 16px;
+
+    position: relative;
+    display: inline-flex;
+    min-height: 28px;
+    -webkit-app-region: no-drag;
+    align-items: center;
+    gap: 6px;
+    margin-inline-end: 8px;
+    color: var(--next-muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.next-ui-weather::after {
+    content: "";
+    height: 14px;
+    margin-inline-start: 10px;
+    border-inline-start: 1px solid var(--next-border);
+}
+
+.next-ui-weather-forecast {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: 100%;
+    inset-inline-end: 0;
+    display: none;
+    width: 264px;
+    padding: 12px 14px;
+    border: 1px solid var(--next-border);
+    border-radius: 10px;
+    background: var(--secondary-bg, var(--primary-bg, Canvas));
+    color: var(--next-text);
+    box-shadow: var(--next-shadow);
+    line-height: 1.4;
+}
+
+.next-ui-weather:not([data-forecast-dismissed]):is(:hover, :focus-visible) > .next-ui-weather-forecast:not([hidden]) {
+    display: grid;
+    gap: 4px;
+}
+
+.next-ui-weather-forecast > strong:not(:first-child) {
+    margin-block-start: 6px;
+    padding-block-start: 8px;
+    border-block-start: 1px solid var(--next-border);
+}
+
+.next-ui-weather-forecast-row {
+    display: grid;
+    grid-template-columns: 54px 16px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+}
+
+.next-ui-weather-forecast-condition {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 html .container {
     height: calc(100vh - var(--next-topbar-height));
     margin: var(--next-topbar-height) 0 0;
@@ -1615,7 +1678,8 @@ body[data-vcp-theme="light"] .next-ui-nova-panel::before {
         min-width: 92px;
     }
 
-    .next-ui-topbar-actions .next-ui-icon-button:not(.next-ui-window-button) {
+    .next-ui-topbar-actions .next-ui-icon-button:not(.next-ui-window-button),
+    .next-ui-weather:not([hidden]) {
         display: none;
     }
 
