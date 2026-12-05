@@ -233,6 +233,7 @@
       "VCPDistributedServer/Plugin/VCPMobileSync/**/*",
       "VCPDistributedServer/Plugin/VChatDynamicWallpaper/**/*",
       "VCPDistributedServer/Plugin/VChatAutoTTS/**/*",
+      "VCPDistributedServer/Plugin/VCPLeonidaMotion/**/*",
       "VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/commandRunStore.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/commandCapture.js",

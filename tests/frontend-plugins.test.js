@@ -519,3 +519,162 @@ test('统一加载桥尊重禁用插件清单，不把 .block 插件当成必选
     assert.equal(window.document.querySelector('#vchat-dynamic-wallpaper-panel'), null);
     dom.window.close();
 });
+
+test('VCPLeonidaMotion 仅在雷奥奈达主题按需挂载监听，并保持镜像同步不变量与完整回收', async () => {
+    const dom = new JSDOM(`<!doctype html><html data-ui-mode="next"><head></head><body>
+        <div class="next-ui-topbar-actions"></div>
+        <main class="main-content">
+            <div class="chat-messages-container"><div id="chatMessages"></div></div>
+            <div class="chat-input-area vcp-ui-scope">
+                <div class="chat-input-card">
+                    <textarea id="messageInput" style="transform: translateY(1px);"></textarea>
+                    <div class="chat-input-actions"><button id="sendMessageBtn" class="chat-send-button">发送</button></div>
+                </div>
+            </div>
+        </main>
+    </body></html>`, {
+        url: 'https://vcpchat.local/main.html',
+        runScripts: 'outside-only',
+        pretendToBeVisual: true
+    });
+    const { window } = dom;
+    createRegistry(window);
+    window.HTMLCanvasElement.prototype.getContext = () => null;
+    window.localStorage.setItem('vcpLeonidaMotion.settings.v1', JSON.stringify({ foleySound: true }));
+
+    let docListenerBalance = 0;
+    const origDocAdd = window.document.addEventListener.bind(window.document);
+    const origDocRemove = window.document.removeEventListener.bind(window.document);
+    window.document.addEventListener = (type, fn, opts) => {
+        docListenerBalance += 1;
+        if (opts && typeof opts === 'object' && opts.signal) {
+            opts.signal.addEventListener('abort', () => { docListenerBalance -= 1; }, { once: true });
+        }
+        return origDocAdd(type, fn, opts);
+    };
+    window.document.removeEventListener = (type, fn, opts) => {
+        docListenerBalance -= 1;
+        return origDocRemove(type, fn, opts);
+    };
+
+    let themeUnsubCount = 0;
+    window.electronAPI = {
+        onThemeUpdated: () => () => { themeUnsubCount += 1; }
+    };
+    let audioCloseCount = 0;
+    window.AudioContext = class FakeAudioContext {
+        constructor() {
+            this.state = 'running';
+            this.currentTime = 0;
+            this.destination = {};
+        }
+        resume() {}
+        createOscillator() {
+            return {
+                type: 'triangle',
+                frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+                connect() {},
+                start() {},
+                stop() {}
+            };
+        }
+        createGain() {
+            return {
+                gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
+                connect() {}
+            };
+        }
+        close() {
+            this.state = 'closed';
+            audioCloseCount += 1;
+            return Promise.resolve();
+        }
+    };
+
+    window.eval(readPlugin('VCPDistributedServer/Plugin/VCPLeonidaMotion/plugin.js'));
+    const plugin = window.VCPFrontendPlugins.get('vcp-leonida-motion');
+    assert.ok(plugin);
+    assert.equal(plugin.isActive(), false);
+    assert.equal(plugin.hasActiveListeners(), false);
+    assert.equal(docListenerBalance, 0, '非雷奥奈达主题下不应挂载任何 document 全局监听器');
+
+    // Activate Leonida theme via --vcp-theme-id
+    window.document.documentElement.style.setProperty('--vcp-theme-id', '"leonida"');
+    plugin.refreshActivation();
+    assert.equal(plugin.isActive(), true);
+    assert.equal(plugin.hasActiveListeners(), true);
+    assert.ok(docListenerBalance > 0);
+
+    const input = window.document.getElementById('messageInput');
+    const card = window.document.querySelector('.chat-input-card');
+    const mirror = window.document.querySelector('.leo-input-mirror');
+    const sendBtn = window.document.getElementById('sendMessageBtn');
+
+    // 1. Typing & transform sync + trailing newline zero-width pad
+    input.value = 'Hello\n';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(card.classList.contains('leo-mirror-engaged'), true);
+    assert.equal(mirror.style.display, 'block');
+    assert.equal(mirror.style.transform, 'translateY(1px)');
+    assert.ok(mirror.querySelector('[data-leo-nl-pad]'), '末尾孤立换行必须补零宽空格垫片');
+
+    // 2. Single-line send clear WITHOUT input event -> zero ghost text & next-char condensing preserved
+    sendBtn.click();
+    input.value = ''; // Simulate chatManager.js silent clear
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    assert.equal(card.classList.contains('leo-mirror-engaged'), false);
+    assert.equal(mirror.style.display, 'none');
+    assert.equal(mirror.textContent, '');
+
+    input.value = 'A';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(mirror.querySelectorAll('.leo-mirror-char').length, 1, '发送置空后下一句首字符应保留凝字动效');
+
+    // 3. Chinese IME Order A (Chromium native: input(isComposing:true) fires BEFORE compositionend)
+    input.value = '';
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    input.dispatchEvent(new window.CompositionEvent('compositionstart', { bubbles: true }));
+    input.value = 'ni hao';
+    input.dispatchEvent(new window.InputEvent('input', { bubbles: true, isComposing: true }));
+    input.value = '你好';
+    input.dispatchEvent(new window.InputEvent('input', { bubbles: true, isComposing: true }));
+    input.dispatchEvent(new window.CompositionEvent('compositionend', { bubbles: true, data: '你好' }));
+    assert.equal(mirror.querySelectorAll('.leo-mirror-char').length, 2, '中文 IME 上屏必须为每个汉字生成凝字 span');
+
+    // 4. Chinese IME Order B (Windows TSF: duplicate input fires AFTER compositionend + mid-sentence insert)
+    input.dispatchEvent(new window.CompositionEvent('compositionstart', { bubbles: true }));
+    input.value = '你真好';
+    input.dispatchEvent(new window.CompositionEvent('compositionend', { bubbles: true, data: '真' }));
+    input.dispatchEvent(new window.InputEvent('input', { bubbles: true, isComposing: false }));
+    assert.equal(mirror.querySelectorAll('.leo-mirror-char').length, 1, '段中插入中文且伴随 TSF 尾随 input 时仍必须保留凝字 span');
+    assert.equal(mirror.querySelector('.leo-mirror-char').textContent, '真');
+
+    // 5. Silent programmatic write (Flowlock / Canvas placeholder) without input event
+    input.value = '[来自: Flowlock] 注入指令';
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    assert.equal(card.classList.contains('leo-mirror-engaged'), true);
+    assert.equal(mirror.style.display, 'block');
+    assert.equal(mirror.textContent, '[来自: Flowlock] 注入指令');
+
+    // Trigger WebAudio once so audioCtx is instantiated before destroy
+    window.document.querySelector('.copy-code-button');
+    const copyBtn = window.document.createElement('button');
+    copyBtn.className = 'copy-code-button';
+    window.document.body.appendChild(copyBtn);
+    copyBtn.click();
+
+    // 4. Switching away from Leonida immediately detaches active listeners
+    window.document.documentElement.style.removeProperty('--vcp-theme-id');
+    plugin.refreshActivation();
+    assert.equal(plugin.isActive(), false);
+    assert.equal(plugin.hasActiveListeners(), false);
+    assert.equal(docListenerBalance, 0);
+
+    // 5. Full destroy() cleans observers, unsubscribes IPC and closes AudioContext
+    plugin.destroy();
+    assert.equal(themeUnsubCount, 1);
+    assert.equal(audioCloseCount, 1);
+    assert.equal(window.document.querySelector('.leo-input-mirror'), null);
+    assert.equal(window.VCPFrontendPlugins.get('vcp-leonida-motion'), undefined);
+    dom.window.close();
+});

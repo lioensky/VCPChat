@@ -1,0 +1,522 @@
+/*
+ * styles/themes/themes雷奥奈达.css
+ * Theme Name: 雷奥奈达 · 晚霞与礁岛 (Leonida)
+ * Designed by Nova, Biyun & Xiaocui for VCPChat
+ *
+ * Dark  : Vice Dusk / 罪城暮色 (#131C31 深宵海湾 · #2E4A7D 忧郁迈阿密蓝 · #FF8DA1 桃粉晚霞 · #9B6B9E 暮紫 · #38ADA9 礁岛青)
+ * Light : Lanto Keys / 兰托晴滩 (阳光薄荷浅滩 · 停泊水上小飞机 · #38ADA9 兰托礁岛海 · #131C31 深海墨字 · #FF8DA1 晨霞粉)
+ *
+ * Companion Renderer Plugin: VCPLeonidaMotion (auto-handshakes via --vcp-theme-id: "leonida")
+ * Fully aligned with VCP Next UI & all 5 native Tool Presentation modes (legacy/compact/grouped/inline/process).
+ */
+
+/* =========================================================
+   Dark Theme (Default) · Vice Dusk / 罪城暮色（通透轻磨砂）
+   ========================================================= */
+:root,
+body[data-vcp-theme="dark"] {
+    color-scheme: dark;
+
+    /* --- Theme Handshake & Global Airy Wallpaper Scope --- */
+    --vcp-theme-id: "leonida";
+    --vcp-theme-wallpaper-scope: global;
+    --chat-wallpaper-dark: url('../assets/wallpaper/leonida_vice_dusk_dark.png');
+
+    /* --- Base Colors (Leonida 5-Color Core) --- */
+    --primary-bg: #131C31;
+    --secondary-bg: #192642;
+    --tertiary-bg: #152038;
+    --accent-bg: #2E4A7D;
+    --border-color: rgba(155, 107, 158, 0.34);
+    --input-bg: rgba(19, 28, 49, 0.54);
+    --panel-bg-dark: rgba(19, 28, 49, 0.50);
+    --panel-bg: var(--panel-bg-dark);
+
+    /* --- Next UI Airy Glass Surfaces (Low Frosted Density) --- */
+    --next-theme-shell-bg-dark: rgba(19, 28, 49, 0.44);
+    --next-theme-surface-dark: rgba(25, 38, 66, 0.38);
+    --next-theme-chat-surface-dark: rgba(19, 28, 49, 0.12);
+    --next-theme-header-bg: rgba(19, 28, 49, 0.36);
+    --next-theme-hover-dark: rgba(46, 74, 125, 0.46);
+    --next-theme-border-dark: rgba(255, 141, 161, 0.22);
+    --next-theme-backdrop-filter: blur(15px) saturate(1.34) brightness(1.02);
+    --next-theme-material-sheen-dark: linear-gradient(
+        135deg,
+        rgba(255, 141, 161, 0.10) 0%,
+        rgba(155, 107, 158, 0.04) 48%,
+        rgba(56, 173, 169, 0.08) 100%
+    );
+
+    /* --- Text Colors --- */
+    --primary-text: #F4F5FA;
+    --secondary-text: #B8C6E0;
+    --highlight-text: #FF8DA1;
+    --text-on-accent: #131C31;
+    --placeholder-text: rgba(184, 198, 224, 0.62);
+    --quoted-text: #52D6D1;
+    --user-text: #F7F8FC;
+    --agent-text: #F4F5FA;
+
+    /* --- Chat Bubbles (Airy Translucent Crystal) --- */
+    --user-bubble-bg: rgba(255, 141, 161, 0.16);
+    --assistant-bubble-bg: rgba(19, 28, 49, 0.50);
+
+    /* --- Controls & Semantic Colors --- */
+    --button-bg: #FF8DA1;
+    --button-hover-bg: #FFA6B6;
+    --danger-color: #FF6B81;
+    --danger-hover-bg: #FF8295;
+    --success-color: #38ADA9;
+
+    /* --- VCP UI System Tokens --- */
+    --vcp-ui-theme-accent: #FF8DA1;
+    --vcp-ui-theme-accent-hover: #FFA6B6;
+    --vcp-ui-theme-on-accent: #131C31;
+    --vcp-ui-on-accent: #131C31;
+    --vcp-ui-composer-input: rgba(19, 28, 49, 0.52);
+    --vcp-ui-composer-border: rgba(255, 141, 161, 0.28);
+    --vcp-ui-composer-border-active: rgba(255, 141, 161, 0.62);
+    --vcp-ui-composer-foreground: #F4F5FA;
+    --vcp-ui-composer-placeholder: rgba(184, 198, 224, 0.56);
+
+    /* --- Notifications & Sidebar Tool Plates --- */
+    --notification-bg: rgba(19, 28, 49, 0.68);
+    --notification-header-bg: rgba(30, 44, 76, 0.72);
+    --notification-border: rgba(155, 107, 158, 0.36);
+    --tool-bubble-bg: rgba(30, 48, 82, 0.44);
+    --tool-bubble-border: rgba(56, 173, 169, 0.68);
+
+    /* --- Scrollbar & Streaming Shimmer --- */
+    --scrollbar-track: rgba(19, 28, 49, 0.28);
+    --scrollbar-thumb: rgba(255, 141, 161, 0.48);
+    --scrollbar-thumb-hover: rgba(255, 141, 161, 0.80);
+    --shimmer-color-transparent: rgba(255, 141, 161, 0.08);
+    --shimmer-color-highlight: rgba(56, 173, 169, 0.52);
+
+    /* --- Readability Armor over Airy Wallpaper --- */
+    --panel-text-shadow: 0 1px 4px rgba(8, 12, 24, 0.76);
+
+    /* --- Bluma Motion Physics Tokens --- */
+    --leo-ease-velvet: cubic-bezier(0.22, 1, 0.36, 1);
+    --leo-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+body {
+    background-image: var(--chat-wallpaper-dark);
+    background-size: cover;
+    background-position: center;
+    background-attachment: fixed;
+}
+
+/* =========================================================
+   Light Theme · Lanto Keys / 兰托晴滩（通透海风浅磨砂）
+   ========================================================= */
+body.light-theme,
+body[data-vcp-theme="light"] {
+    color-scheme: light;
+
+    /* --- Theme Handshake & Wallpaper Interface --- */
+    --vcp-theme-id: "leonida";
+    --vcp-theme-wallpaper-scope: global;
+    --chat-wallpaper-light: url('../assets/wallpaper/leonida_lanto_keys_light.png');
+    background-image: var(--chat-wallpaper-light);
+    background-size: cover;
+    background-position: center;
+    background-attachment: fixed;
+
+    /* --- Base Colors --- */
+    --primary-bg: #F5FAFB;
+    --secondary-bg: #FFFFFF;
+    --tertiary-bg: #ECF6F7;
+    --accent-bg: rgba(56, 173, 169, 0.16);
+    --border-color: rgba(46, 74, 125, 0.18);
+    --input-bg: rgba(255, 253, 251, 0.58);
+    --panel-bg-light: rgba(253, 250, 247, 0.52);
+    --panel-bg: var(--panel-bg-light);
+
+    /* --- Next UI Airy Daylight Glass Surfaces --- */
+    --next-theme-shell-bg: rgba(253, 250, 247, 0.46);
+    --next-theme-surface: rgba(255, 255, 255, 0.40);
+    --next-theme-chat-surface: rgba(255, 255, 255, 0.10);
+    --next-theme-header-bg: rgba(253, 250, 247, 0.40);
+    --next-theme-hover: rgba(56, 173, 169, 0.16);
+    --next-theme-border: rgba(46, 74, 125, 0.18);
+    --next-theme-backdrop-filter: blur(14px) saturate(1.30) brightness(1.03);
+    --next-theme-material-sheen: linear-gradient(
+        135deg,
+        rgba(255, 255, 255, 0.42) 0%,
+        rgba(56, 173, 169, 0.08) 52%,
+        rgba(255, 141, 161, 0.10) 100%
+    );
+
+    /* --- Text Colors (#131C31 Deep Night Ink for Crisp Contrast) --- */
+    --primary-text: #131C31;
+    --secondary-text: #354E76;
+    --highlight-text: #D64564;
+    --text-on-accent: #FFFFFF;
+    --placeholder-text: rgba(46, 74, 125, 0.58);
+    --quoted-text: #1B7A76;
+    --user-text: #131C31;
+    --agent-text: #131C31;
+
+    /* --- Chat Bubbles (Airy Lagoon Frost) --- */
+    --user-bubble-bg: rgba(255, 141, 161, 0.18);
+    --assistant-bubble-bg: rgba(255, 253, 251, 0.56);
+
+    /* --- Controls & Semantic Colors --- */
+    --button-bg: #38ADA9;
+    --button-hover-bg: #2E4A7D;
+    --danger-color: #E04F67;
+    --danger-hover-bg: #C83B53;
+    --success-color: #218581;
+
+    /* --- VCP UI System Tokens --- */
+    --vcp-ui-theme-accent: #38ADA9;
+    --vcp-ui-theme-accent-hover: #2E4A7D;
+    --vcp-ui-theme-on-accent: #FFFFFF;
+    --vcp-ui-on-accent: #FFFFFF;
+    --vcp-ui-composer-input: rgba(255, 253, 251, 0.58);
+    --vcp-ui-composer-border: rgba(46, 74, 125, 0.22);
+    --vcp-ui-composer-border-active: rgba(56, 173, 169, 0.65);
+    --vcp-ui-composer-foreground: #131C31;
+    --vcp-ui-composer-placeholder: rgba(46, 74, 125, 0.52);
+
+    /* --- Notifications & Sidebar Tool Plates --- */
+    --notification-bg: rgba(255, 253, 251, 0.72);
+    --notification-header-bg: rgba(238, 248, 247, 0.76);
+    --notification-border: rgba(46, 74, 125, 0.18);
+    --tool-bubble-bg: rgba(235, 249, 248, 0.52);
+    --tool-bubble-border: rgba(56, 173, 169, 0.62);
+
+    /* --- Scrollbar & Streaming Shimmer --- */
+    --scrollbar-track: rgba(46, 74, 125, 0.10);
+    --scrollbar-thumb: rgba(56, 173, 169, 0.48);
+    --scrollbar-thumb-hover: rgba(46, 74, 125, 0.72);
+    --shimmer-color-transparent: rgba(56, 173, 169, 0.06);
+    --shimmer-color-highlight: rgba(214, 69, 100, 0.38);
+
+    /* --- Frosted Panel Readability --- */
+    --panel-text-shadow: 0 1px 2px rgba(255, 255, 255, 0.72);
+}
+
+/* =========================================================
+   Bluma Paradigm I · Airy Glass & Specular Corner Rim Optics
+   Strictly scoped to non-nested surfaces so Chromium never flickers!
+   ========================================================= */
+
+/* Only outer sidebars & standalone notification tool plates use backdrop-filter.
+ * Chat .md-content already receives native blur(12px) in bubble mode from chat.css,
+ * and inline chat tool cards NEVER stack nested backdrop-filter! */
+.tool-bubble {
+    backdrop-filter: blur(14px) saturate(125%) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(125%) !important;
+    border-left: 3px solid var(--tool-bubble-border) !important;
+    border-radius: 4px 10px 10px 10px !important;
+    box-shadow: 0 6px 18px rgba(10, 15, 28, 0.14);
+}
+
+.sidebar {
+    box-shadow: 8px 0 30px rgba(10, 15, 28, 0.14);
+}
+
+.notifications-sidebar {
+    box-shadow: -8px 0 30px rgba(10, 15, 28, 0.14);
+}
+
+/* Bubble-Mode Only: Respect Panel / Immersive / Messenger presentation modes! */
+body:not(.chat-presentation-panel):not(.chat-presentation-immersive):not(.chat-presentation-messenger)
+    .message-item.user:not(.user-bubble-ui-disabled) .md-content {
+    box-sizing: border-box;
+    background: linear-gradient(
+        140deg,
+        rgba(19, 28, 49, 0.44) 0%,
+        rgba(255, 141, 161, 0.20) 58%,
+        rgba(155, 107, 158, 0.18) 100%
+    ) !important;
+    border: 1px solid rgba(255, 141, 161, 0.28) !important;
+    border-right: 3px solid #FF8DA1 !important;
+    border-radius: 15px 4px 15px 15px !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
+    text-shadow: 0 1px 2px rgba(10, 15, 28, 0.38);
+}
+
+body:not(.chat-presentation-panel):not(.chat-presentation-immersive):not(.chat-presentation-messenger)
+    .message-item:is(.agent, .assistant) .md-content {
+    box-sizing: border-box;
+    background: linear-gradient(
+        165deg,
+        rgba(19, 28, 49, 0.50) 0%,
+        rgba(28, 44, 76, 0.42) 100%
+    ) !important;
+    border: 1px solid rgba(155, 107, 158, 0.26) !important;
+    border-left: 3px solid #38ADA9 !important;
+    border-radius: 4px 15px 15px 15px !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+    text-shadow: 0 1px 2px rgba(10, 15, 28, 0.38);
+}
+
+/* Specular Corner Rim (Bluma 4-Corner Light Decay — Bubble Mode Only) */
+body:not(.chat-presentation-panel):not(.chat-presentation-immersive):not(.chat-presentation-messenger)
+    .message-item:is(.user:not(.user-bubble-ui-disabled), .agent, .assistant) .md-content::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background:
+        radial-gradient(circle 42px at 0% 0%, rgba(255, 141, 161, 0.52), transparent),
+        radial-gradient(circle 38px at 100% 0%, rgba(56, 173, 169, 0.42), transparent),
+        radial-gradient(circle 30px at 0% 100%, rgba(155, 107, 158, 0.24), transparent),
+        radial-gradient(circle 28px at 100% 100%, rgba(255, 255, 255, 0.08), transparent);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+}
+
+/* Light Mode Bubbles: Sunlit Seafoam & Flamingo Breeze (Bubble Mode Only) */
+body:is(.light-theme, [data-vcp-theme="light"]):not(.chat-presentation-panel):not(.chat-presentation-immersive):not(.chat-presentation-messenger)
+    .message-item.user:not(.user-bubble-ui-disabled) .md-content {
+    background: linear-gradient(
+        140deg,
+        rgba(255, 255, 255, 0.62) 0%,
+        rgba(255, 141, 161, 0.20) 100%
+    ) !important;
+    border: 1px solid rgba(214, 69, 100, 0.24) !important;
+    border-right: 3px solid #E05674 !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78) !important;
+    text-shadow: none;
+}
+
+body:is(.light-theme, [data-vcp-theme="light"]):not(.chat-presentation-panel):not(.chat-presentation-immersive):not(.chat-presentation-messenger)
+    .message-item:is(.agent, .assistant) .md-content {
+    background: linear-gradient(
+        175deg,
+        rgba(255, 255, 255, 0.60) 0%,
+        rgba(240, 250, 249, 0.52) 100%
+    ) !important;
+    border: 1px solid rgba(46, 74, 125, 0.18) !important;
+    border-left: 3px solid #289894 !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82) !important;
+    text-shadow: none;
+}
+
+/* =========================================================
+   High-Contrast Button & Composer Calibration
+   ========================================================= */
+
+html body:not(.light-theme):not([data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):not(:disabled) {
+    background: linear-gradient(135deg, #FF8DA1 0%, #FFA89E 100%) !important;
+    color: #131C31 !important;
+}
+
+html body:not(.light-theme):not([data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):not(.stopping-mode, .queue-send-mode, :disabled) {
+    box-shadow: 0 4px 14px rgba(255, 141, 161, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+html body:not(.light-theme):not([data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button) svg,
+html body:not(.light-theme):not([data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button) .vcp-ui-icon {
+    color: #131C31 !important;
+    stroke: #131C31 !important;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):not(:disabled) {
+    background: linear-gradient(135deg, #38ADA9 0%, #2E4A7D 100%) !important;
+    color: #FFFFFF !important;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button):not(.stopping-mode, .queue-send-mode, :disabled) {
+    box-shadow: 0 4px 14px rgba(56, 173, 169, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button) svg,
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope :is(#sendMessageBtn, .chat-send-button) .vcp-ui-icon {
+    color: #FFFFFF !important;
+    stroke: #FFFFFF !important;
+}
+
+/* Airy Composer Shell */
+html main.main-content > .chat-input-area.vcp-ui-scope .chat-input-card {
+    background: var(--vcp-ui-composer-input) !important;
+    border: 1px solid var(--vcp-ui-composer-border) !important;
+    box-shadow: 0 10px 30px rgba(10, 15, 28, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
+}
+
+html main.main-content > .chat-input-area.vcp-ui-scope .chat-input-card:focus-within {
+    border-color: var(--vcp-ui-composer-border-active) !important;
+    box-shadow: 0 12px 32px rgba(10, 15, 28, 0.24), 0 0 18px rgba(255, 141, 161, 0.14) !important;
+}
+
+/* Quick Model Picker Popup: high-readability frosted surface over chat history */
+html .vcp-ui-scope .vcp-model-select-menu,
+html .vcp-ui-scope .vcp-model-picker-popup {
+    background: rgba(19, 28, 49, 0.92) !important;
+    backdrop-filter: blur(18px) saturate(135%);
+    -webkit-backdrop-filter: blur(18px) saturate(135%);
+    border-color: rgba(255, 141, 161, 0.30) !important;
+    box-shadow: 0 14px 36px rgba(8, 12, 24, 0.44) !important;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope .vcp-model-select-menu,
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope .vcp-model-picker-popup {
+    background: rgba(255, 253, 251, 0.94) !important;
+    border-color: rgba(56, 173, 169, 0.32) !important;
+    box-shadow: 0 12px 30px rgba(19, 28, 49, 0.14) !important;
+}
+
+/* =========================================================
+   Native-Harmonized Tool Ecosystem (Zero Layout Collision!)
+   1. Legacy Mode (:not(.vcp-tool-presented)) uses official tokens & 3px spine.
+   2. Modern Modes (compact/grouped/inline/process) stay owned by tool-presentation.css!
+   ========================================================= */
+
+:is(.vcp-tool-use-bubble, .vcp-tool-call-summary-bubble):not(.vcp-tool-presented) {
+    --vcp-chat-tool-accent: #FF8DA1;
+    --vcp-chat-tool-surface: rgba(24, 36, 64, 0.66);
+    --vcp-chat-tool-border: rgba(255, 141, 161, 0.28);
+}
+
+.vcp-tool-result-bubble:not(.vcp-tool-presented) {
+    --vcp-chat-tool-accent: #38ADA9;
+    --vcp-chat-tool-surface: rgba(20, 34, 60, 0.66);
+    --vcp-chat-tool-border: rgba(56, 173, 169, 0.28);
+}
+
+body:is(.light-theme, [data-vcp-theme="light"]) :is(.vcp-tool-use-bubble, .vcp-tool-call-summary-bubble):not(.vcp-tool-presented) {
+    --vcp-chat-tool-accent: #E05674;
+    --vcp-chat-tool-surface: rgba(255, 248, 250, 0.78);
+    --vcp-chat-tool-border: rgba(224, 86, 116, 0.24);
+}
+
+body:is(.light-theme, [data-vcp-theme="light"]) .vcp-tool-result-bubble:not(.vcp-tool-presented) {
+    --vcp-chat-tool-accent: #289894;
+    --vcp-chat-tool-surface: rgba(242, 252, 251, 0.78);
+    --vcp-chat-tool-border: rgba(40, 152, 148, 0.24);
+}
+
+/* Subtle Leonida tint for Next UI grouped/compact/inline/process tool containers & chevrons */
+html[data-ui-mode="next"] .vcp-ui-scope :is([data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-process-body,
+html[data-ui-mode="next"] .vcp-ui-scope [data-vcp-tool-presentation] .vcp-tool-presented.expanded > :is(.vcp-tool-details, .vcp-tool-result-collapsible-content, .vcp-tool-call-summary-content) {
+    background: rgba(21, 32, 58, 0.58);
+    border-color: rgba(155, 107, 158, 0.28);
+}
+
+html[data-ui-mode="next"] body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope :is([data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-process-body,
+html[data-ui-mode="next"] body:is(.light-theme, [data-vcp-theme="light"]) .vcp-ui-scope [data-vcp-tool-presentation] .vcp-tool-presented.expanded > :is(.vcp-tool-details, .vcp-tool-result-collapsible-content, .vcp-tool-call-summary-content) {
+    background: rgba(255, 253, 251, 0.72);
+    border-color: rgba(46, 74, 125, 0.18);
+}
+
+html[data-ui-mode="next"] .vcp-ui-scope :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle)[aria-expanded="true"] .vcp-tool-row-chevron {
+    color: var(--highlight-text);
+}
+
+/* Maid & Valet Diaries (Standalone Cards — No Nested Blur) */
+.maid-diary-bubble,
+.maid-diary-update-bubble {
+    background: linear-gradient(135deg, rgba(22, 34, 62, 0.66) 0%, rgba(44, 34, 68, 0.60) 100%) !important;
+    border: 1px solid rgba(255, 141, 161, 0.32) !important;
+    border-left: 3px solid #FF8DA1 !important;
+    border-radius: 12px !important;
+    box-shadow: 0 8px 24px rgba(10, 15, 28, 0.20) !important;
+}
+
+body:is(.light-theme, [data-vcp-theme="light"]) :is(.maid-diary-bubble, .maid-diary-update-bubble) {
+    background: linear-gradient(135deg, rgba(255, 253, 251, 0.76) 0%, rgba(235, 249, 247, 0.68) 100%) !important;
+    border-color: rgba(56, 173, 169, 0.30) !important;
+    border-left-color: #38ADA9 !important;
+    color: #131C31 !important;
+}
+
+/* =========================================================
+   Bluma Paradigm II · Spring Tactility & Coastal Tide Pulse
+   ========================================================= */
+
+.header-button,
+.title-bar-button,
+.next-ui-icon-button,
+.next-ui-tab,
+#sendMessageBtn,
+.chat-send-button,
+.copy-code-button {
+    transition:
+        transform 0.22s var(--leo-ease-spring),
+        background-color 0.2s var(--leo-ease-velvet),
+        color 0.18s ease,
+        box-shadow 0.22s var(--leo-ease-velvet) !important;
+}
+
+.header-button:active,
+.title-bar-button:active,
+.next-ui-icon-button:active,
+#sendMessageBtn:active,
+.chat-send-button:active,
+.copy-code-button:active {
+    transform: scale(0.93) !important;
+}
+
+.header-button:hover,
+.title-bar-button:hover {
+    color: var(--highlight-text) !important;
+    background-color: rgba(255, 141, 161, 0.12) !important;
+    transform: translateY(-1px);
+}
+
+body:is(.light-theme, [data-vcp-theme="light"]) :is(.header-button, .title-bar-button):hover {
+    color: #1B7A76 !important;
+    background-color: rgba(56, 173, 169, 0.14) !important;
+}
+
+@keyframes leonidaTidePulse {
+    0%, 100% {
+        border-left-color: rgba(56, 173, 169, 0.62);
+    }
+    50% {
+        border-left-color: rgba(255, 141, 161, 0.96);
+    }
+}
+
+body:not(.chat-presentation-panel):not(.chat-presentation-immersive):not(.chat-presentation-messenger)
+    .message-item.streaming:is(.agent, .assistant) .md-content {
+    animation: leonidaTidePulse 2.8s ease-in-out infinite;
+}
+
+/* Fine Scrollbar */
+::-webkit-scrollbar {
+    width: 6px !important;
+    height: 6px !important;
+}
+
+::-webkit-scrollbar-track {
+    background: var(--scrollbar-track) !important;
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb) !important;
+    border-radius: 8px !important;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover) !important;
+}
+
+:focus-visible:not(#messageInput):not(.chat-message-input):not(.vcp-ui-scope *) {
+    outline: 2px solid var(--highlight-text);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .message-item.streaming:is(.agent, .assistant) .md-content {
+        animation: none !important;
+    }
+
+    .header-button,
+    .title-bar-button,
+    .next-ui-icon-button,
+    .next-ui-tab,
+    #sendMessageBtn,
+    .chat-send-button,
+    .copy-code-button {
+        transition: none !important;
+    }
+}
