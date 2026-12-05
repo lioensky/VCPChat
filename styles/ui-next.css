@@ -128,7 +128,13 @@ html .next-ui-topbar {
     -webkit-app-region: drag;
 }
 
-html[data-vcp-wallpaper-scope="global"] .next-ui-topbar {
+/* Keep the bar's glass behind its controls, not around their popups. */
+html[data-vcp-wallpaper-scope="global"] .next-ui-topbar::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    pointer-events: none;
+    content: "";
     background-color: var(
         --panel-bg,
         color-mix(in srgb, var(--next-shell-bg) var(--vcp-material-opacity, 68%), transparent)
@@ -525,6 +531,13 @@ html .next-ui-topbar-actions {
     font: 400 13px / 1.4 var(--vcp-ui-font-family, system-ui, sans-serif);
     font-variant-numeric: tabular-nums;
     box-shadow: var(--next-shadow);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+    html:is([data-vcp-wallpaper-scope="global"], [data-vcp-surface="custom"]):not([data-vcp-surface="solid"], [data-vcp-surface-effect="mica"]) .next-ui-weather-forecast {
+        background-color: color-mix(in srgb, var(--secondary-bg, var(--primary-bg, Canvas)) clamp(74%, var(--vcp-material-opacity, 80%), 88%), transparent);
+        backdrop-filter: blur(clamp(12px, var(--vcp-material-blur, 18px), 24px));
+    }
 }
 
 /* Bridge the visual gap without moving the chip or closing on pointer transit. */
