@@ -149,7 +149,13 @@
         overflow: visible;
     }
 
-    html .vcp-ui-scope .next-ui-icon-button:hover {
+    html .vcp-ui-scope .next-ui-weather-chip {
+        transition: background-color var(--vcp-motion-duration-fast) var(--vcp-motion-ease-standard),
+                    color var(--vcp-motion-duration-fast) var(--vcp-motion-ease-standard);
+    }
+
+    html .vcp-ui-scope .next-ui-icon-button:hover,
+    html .vcp-ui-scope .next-ui-weather:is(:hover, :focus-visible) > .next-ui-weather-chip {
         color: var(--vcp-ui-port-color-ffffff);
         background: var(--vcp-ui-port-color-rgba-255-255-255-0-05);
     }
@@ -163,7 +169,10 @@
         color: var(--vcp-ui-port-color-262626);
     }
 
-    html:is([data-vcp-theme="light"], .light-theme) .vcp-ui-scope .next-ui-icon-button:hover, html body.light-theme .vcp-ui-scope .next-ui-icon-button:hover {
+    html:is([data-vcp-theme="light"], .light-theme) .vcp-ui-scope .next-ui-icon-button:hover,
+    html body.light-theme .vcp-ui-scope .next-ui-icon-button:hover,
+    html:is([data-vcp-theme="light"], .light-theme) .vcp-ui-scope .next-ui-weather:is(:hover, :focus-visible) > .next-ui-weather-chip,
+    html body.light-theme .vcp-ui-scope .next-ui-weather:is(:hover, :focus-visible) > .next-ui-weather-chip {
         color: var(--vcp-ui-port-color-000000);
         background: var(--vcp-ui-port-color-rgba-0-0-0-0-05);
     }

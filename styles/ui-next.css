@@ -485,13 +485,21 @@ html .next-ui-topbar-actions {
     min-height: 28px;
     -webkit-app-region: no-drag;
     align-items: center;
-    gap: 6px;
     margin-inline-end: 8px;
     color: var(--next-muted);
     font-size: 13px;
     font-variant-numeric: tabular-nums;
     line-height: 1;
     white-space: nowrap;
+}
+
+.next-ui-weather-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding-inline: 6px;
+    border-radius: 8px;
 }
 
 .next-ui-weather::after {
