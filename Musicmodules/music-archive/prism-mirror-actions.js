@@ -7,7 +7,7 @@
         const {
             app, root, els, state, water, crystalStage, subviews, PAGE_STEP,
             switchTab, syncPlaybackUi, renderActiveWorkspace, triggerCrystalChime,
-            togglePlay, stripExt, currentTrack, currentDuration, setScrub
+            togglePlay, stripExt, currentTrack, currentDuration, setScrub, seekLyric
         } = ctx;
 
         // 点播走播放器的统一入口：把「此刻看到的这一组、按看到的顺序」设成上下文，
@@ -568,10 +568,7 @@
             const lyrLine = t.closest?.('[data-pm-lyr-time]');
             if (lyrLine) {
                 const sec = Number(lyrLine.dataset.pmLyrTime);
-                if (Number.isFinite(sec) && sec >= 0) {
-                    app.seekTo?.(sec);
-                    if (!app.isPlaying) app.playTrack?.();
-                }
+                if (Number.isFinite(sec) && sec >= 0) seekLyric(sec);
                 return;
             }
 
@@ -789,6 +786,7 @@
                         const next = lines[Math.max(0, Math.min(lines.length - 1, i + (down ? 1 : -1)))];
                         event.preventDefault();
                         next.focus({ preventScroll: true });
+                        state.lyrBrowseLine = next;
                         next.scrollIntoView({ block: 'center', behavior: document.body.classList.contains('music-reduce-motion') ? 'auto' : 'smooth' });
                         return;
                     }

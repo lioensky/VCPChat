@@ -231,10 +231,15 @@
         const lyricTextOf = (item) => String(item?.text || item?.lrc || item?.original || '').trim();
         const lyricTransOf = (item) => String(item?.translation || item?.trans || item?.tlyric || '').trim();
 
+        const playbackTime = () => {
+            const base = Number(app.lastKnownCurrentTime) || 0;
+            return app.isPlaying && app.lastStateUpdateTime > 0
+                ? base + Math.max(0, (Date.now() - app.lastStateUpdateTime) / 1000) : base;
+        };
         const subviews = global.MusicPrismSubviews?.create
             ? global.MusicPrismSubviews.create(app, state, els, {
                 escapeHtml, formatDuration, coverOf, stripExt, currentTrack,
-                isTrackLiked, trackBadgeText, lyricTextOf, lyricTransOf
+                isTrackLiked, trackBadgeText, lyricTextOf, lyricTransOf, playbackTime
             })
             : {
                 renderLibraryTools() {},
@@ -266,7 +271,6 @@
         let lastTimeStr = '';
         let lastLyrSig = '';
         let lastSoak = '';
-        let tickAt = 0;
         let lastProgressStr = '';
         let lastParallax = '';
         const fmtClock = (sec) => {
@@ -299,9 +303,10 @@
             paintProgress();
         };
 
-        const syncLyricsActive = () => {
+        const syncLyricsActive = (recenter = false) => {
             const lyrics = Array.isArray(app.currentLyrics) ? app.currentLyrics : [];
-            const idx = subviews.activeLyricIdx();
+            const cur = playbackTime();
+            const idx = subviews.activeLyricIdx(cur);
             const has = idx >= 0 && idx < lyrics.length;
             const curText = has ? lyricTextOf(lyrics[idx]) : (lyrics[0] ? lyricTextOf(lyrics[0]) : '');
             const nextText = has ? lyricTextOf(lyrics[idx + 1]) : (lyrics[1] ? lyricTextOf(lyrics[1]) : '');
@@ -328,8 +333,6 @@
             if (Number.isFinite(t0) && t0 >= 0) {
                 let t1 = Number(lyrics[idx + 1]?.time ?? lyrics[idx + 1]?.startTime);
                 if (!Number.isFinite(t1) || t1 <= t0) t1 = t0 + 5;
-                let cur = Number(app.lastKnownCurrentTime) || 0;
-                if (app.isPlaying && app.lastStateUpdateTime > 0) cur += Math.max(0, (Date.now() - app.lastStateUpdateTime) / 1000);
                 const k = Math.max(0, Math.min(1, (cur - t0) / Math.max(0.6, (t1 - t0) * 0.9)));
                 const ks = k.toFixed(3);
                 if (ks !== lastSoak) { lastSoak = ks; els.lyrCur.style.setProperty('--lk', ks); }
@@ -342,7 +345,7 @@
                 const lsig = `${lyrics.length}|${lyrics[0] ? lyricTextOf(lyrics[0]) : ''}`;
                 if (lsig !== state.lastLyricSig) {
                     subviews.renderLyricsSub();
-                } else if (idx !== state.lastActiveLyricIdx) {
+                } else if (idx !== state.lastActiveLyricIdx || recenter) {
                     state.lastActiveLyricIdx = idx;
                     els.subCount.textContent = idx >= 0 && lyrics.length
                         ? `${String(idx + 1).padStart(2, '0')} / ${String(lyrics.length).padStart(2, '0')}`
@@ -360,9 +363,9 @@
                         if (on) activeEl = lines[i];
                     }
                     subviews.syncLyrTotem();
-                    // 键盘正在词卷里逐句挑选时，不把卷轴拽回正在唱的那句
-                    const browsing = document.activeElement?.closest?.('.pm-lyr-line')
-                        || Date.now() - (state.lyrAdriftAt || 0) < 4500;
+                    // 只有主动逐句预演才拦截跟随；点击跳句也会给按钮焦点。
+                    const browsing = (state.lyrBrowseLine && document.activeElement === state.lyrBrowseLine)
+                        || Boolean(lyrAdriftTimer);
                     if (!browsing && activeEl && typeof activeEl.scrollIntoView === 'function') {
                         activeEl.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' });
                     }
@@ -375,8 +378,6 @@
                     const nextEl = act.nextElementSibling?.classList?.contains('pm-lyr-line') ? act.nextElementSibling : null;
                     let t1 = nextEl ? Number(nextEl.dataset.pmLyrTime) : NaN;
                     if (!Number.isFinite(t1) || t1 <= t0) t1 = t0 + 5;
-                    let cur = Number(app.lastKnownCurrentTime) || 0;
-                    if (app.isPlaying && app.lastStateUpdateTime > 0) cur += Math.max(0, (Date.now() - app.lastStateUpdateTime) / 1000);
                     const span = Math.max(0.6, (t1 - t0) * 0.9);
                     const k = t0 >= 0 ? Math.max(0, Math.min(1, (cur - t0) / span)) : 1;
                     orig.style.setProperty('--lk', k.toFixed(3));
@@ -399,10 +400,7 @@
         };
         const syncTimeDisplay = () => {
             const dur = currentDuration();
-            let cur = Number(app.lastKnownCurrentTime) || 0;
-            if (app.isPlaying && app.lastStateUpdateTime > 0) {
-                cur += Math.max(0, (Date.now() - app.lastStateUpdateTime) / 1000);
-            }
+            let cur = playbackTime();
             if (dur > 0) {
                 cur = Math.min(dur, Math.max(0, cur));
                 state.progress = cur / dur;
@@ -540,28 +538,34 @@
                 silkWave.render(state.elapsed, energy, playing, state.chime, app.currentVisualizerData);
             }
 
-            if (now - tickAt >= 120) {
-                tickAt = now;
-                syncTimeDisplay();
-                syncLyricsActive();
-            }
-
             if (!reduced) {
                 state.orbitRaf = global.requestAnimationFrame(stepOrbit);
             }
         };
 
+        let playbackTimer = 0;
         const syncLoops = () => {
             const run = state.visible && !document.hidden && !state.destroyed;
+            if (run && !playbackTimer) {
+                // 播放状态不属于装饰动画：减少动效也要继续走进度和换句。
+                playbackTimer = global.setInterval(() => {
+                    syncTimeDisplay();
+                    syncLyricsActive();
+                }, 120);
+            } else if (!run && playbackTimer) {
+                global.clearInterval(playbackTimer);
+                playbackTimer = 0;
+            }
             water.setActive(run);
-            if (run && !state.orbitRaf) {
+            const animate = run && !reducedMotion();
+            if (animate && !state.orbitRaf) {
                 state.orbitLast = 0;
-                if (reducedMotion()) renderStaticCanvases();
-                else state.orbitRaf = global.requestAnimationFrame(stepOrbit);
-            } else if (!run && state.orbitRaf) {
+                state.orbitRaf = global.requestAnimationFrame(stepOrbit);
+            } else if (!animate && state.orbitRaf) {
                 global.cancelAnimationFrame(state.orbitRaf);
                 state.orbitRaf = 0;
             }
+            if (run && !animate) renderStaticCanvases();
         };
 
         let hintText = null;
@@ -577,10 +581,20 @@
         const LYR_ADRIFT_MS = 4500;
         let lyrPill = null;
         let lyrAdriftTimer = 0;
-        const lyrReturn = () => {
+        const clearLyrAdrift = () => {
             clearTimeout(lyrAdriftTimer);
-            state.lyrAdriftAt = 0;
+            lyrAdriftTimer = 0;
             lyrPill?.classList.remove('is-on');
+        };
+        const seekLyric = (sec) => {
+            state.lyrBrowseLine = null;
+            clearLyrAdrift();
+            app.seekTo?.(sec);
+            if (!app.isPlaying) app.playTrack?.();
+            syncLyricsActive(true);
+        };
+        const lyrReturn = () => {
+            clearLyrAdrift();
             const act = els.subBody.querySelector('.pm-lyr-line.is-active');
             if (state.tab === 'lyrics' && act && typeof act.scrollIntoView === 'function') {
                 act.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' });
@@ -591,7 +605,6 @@
             if (state.tab !== 'lyrics') return;
             const act = els.subBody.querySelector('.pm-lyr-line.is-active');
             if (!act) return;
-            state.lyrAdriftAt = Date.now();
             if (!lyrPill) {
                 lyrPill = document.createElement('button');
                 lyrPill.type = 'button';
@@ -1036,7 +1049,7 @@
             ? global.MusicPrismActions.bind({
                 app, root, els, state, water, crystalStage, subviews, PAGE_STEP,
                 switchTab, syncPlaybackUi, renderActiveWorkspace, triggerCrystalChime,
-                togglePlay, stripExt, currentTrack, currentDuration, setScrub
+                togglePlay, stripExt, currentTrack, currentDuration, setScrub, seekLyric
             })
             : () => {};
 
@@ -1090,6 +1103,7 @@
         const onVisChange = () => syncLoops();
         const onResize = () => { if (state.visible) water.resize(); };
         document.addEventListener('visibilitychange', onVisChange);
+        global.addEventListener('music-motion-change', onVisChange);
         global.addEventListener('resize', onResize);
         // 别处（右键菜单、曲库行的 ♡、底栏）改了喜欢，珍藏印跟着变
         // 曲库 / 星环里的行也带着珍藏印：一帧内合并多次变化，只重画一次
@@ -1109,10 +1123,7 @@
             state.semanticSearch.reset();
             controlsObserver?.disconnect();
             document.body.classList.remove('music-prism-home-on');
-            if (state.orbitRaf) {
-                global.cancelAnimationFrame(state.orbitRaf);
-                state.orbitRaf = 0;
-            }
+            syncLoops();
             water.destroy();
             crystalStage.destroy?.();
             unbindActions();
@@ -1139,6 +1150,7 @@
             document.removeEventListener('music-stats-change', onStatsChange);
             layoutSelect?.removeEventListener('change', onLayoutChange);
             document.removeEventListener('visibilitychange', onVisChange);
+            global.removeEventListener('music-motion-change', onVisChange);
             document.removeEventListener('music-like-change', onLikeChange);
             cancelAnimationFrame(likeRaf);
             global.removeEventListener('resize', onResize);

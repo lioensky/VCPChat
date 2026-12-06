@@ -48,7 +48,8 @@
             isTrackLiked,
             trackBadgeText,
             lyricTextOf,
-            lyricTransOf
+            lyricTransOf,
+            playbackTime
         } = helpers;
 
         const resolveTrackByPath = () => {
@@ -748,15 +749,12 @@
 </div>`;
         };
 
-        // 当前句：优先用歌词模块算好的下标；暂停或刚恢复会话时它可能还是 -1，就按已知播放时间自己找一句
-        const activeLyricIdx = () => {
+        // 按播放时间查句；经典歌词下标只是提示，跳句后可能停在旧值。
+        const activeLyricIdx = (t = playbackTime()) => {
             const lyrics = Array.isArray(app.currentLyrics) ? app.currentLyrics : [];
-            const idx = Number(app.currentLyricIndex);
-            if (Number.isInteger(idx) && idx >= 0 && idx < lyrics.length) return idx;
-            const t = Number(app.lastKnownCurrentTime);
-            if (!lyrics.length || !(t > 0)) return -1;
+            if (!lyrics.length) return -1;
             if (typeof app.lyricIndexAt === 'function') {
-                const k = Number(app.lyricIndexAt(t, lyrics));
+                const k = Number(app.lyricIndexAt(t, lyrics, app.currentLyricIndex));
                 return Number.isInteger(k) && k >= 0 && k < lyrics.length ? k : -1;
             }
             let found = -1;
