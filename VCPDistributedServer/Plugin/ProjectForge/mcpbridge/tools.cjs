@@ -35,7 +35,7 @@ const stepFields = {
     start: positive, end: positive, lines: nonempty, after: edge, before: edge,
     content: text, target: nonempty, replace: text, expect: text, line: positive,
     pick: { anyOf: [positive, nonempty, { type: 'array', minItems: 1, items: positive }] },
-    symbol: nonempty, range,
+    symbol: nonempty, range, drift: natural,
 };
 const step = object({ ...stepFields, reason: nonempty, todo }, []);
 const fileEditEntry = object({
@@ -177,7 +177,7 @@ const hasOwnArg = (args, key) => Object.prototype.hasOwnProperty.call(args, key)
 
 const hasAnyArg = (args, fields) => fields.some(field => hasOwnArg(args, field));
 const stepLocatorFields = ['target', 'start', 'symbol', 'lines', 'after', 'before'];
-const topLevelStepKeys = Object.keys(stepFields);
+const topLevelStepKeys = Object.keys(stepFields).filter(key => key !== 'drift');
 
 const customValidators = {
     pf_search_projects(args) {
@@ -204,16 +204,20 @@ const customValidators = {
     },
     pf_edit_code(args) {
         if (Array.isArray(args.files)) {
-            const forbidden = ['path', 'edits', 'mode', 'expectedHash', 'drift', ...topLevelStepKeys].filter(key => hasOwnArg(args, key));
+            const forbidden = ['path', 'edits', 'expectedHash', ...topLevelStepKeys].filter(key => hasOwnArg(args, key));
             if (forbidden.length) {
                 throw new Error(`Invalid arguments for pf_edit_code: cannot mix files array with top-level single-file fields (${forbidden.join(', ')})`);
+            }
+            if (hasOwnArg(args, 'mode') && args.mode !== 'atomic') {
+                throw new Error('Invalid arguments for pf_edit_code: multi-file files batch requires mode="atomic"');
             }
             args.files.forEach((entry, fileIdx) => {
                 if (!entry || typeof entry !== 'object') {
                     throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} must be an object`);
                 }
                 if (Array.isArray(entry.edits)) {
-                    const mixed = topLevelStepKeys.filter(key => hasOwnArg(entry, key));
+                    const rawMixed = topLevelStepKeys.filter(key => hasOwnArg(entry, key));
+                    const mixed = rawMixed.length === 1 && rawMixed[0] === 'symbol' ? [] : rawMixed;
                     if (mixed.length) {
                         throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} cannot mix edits array with step fields (${mixed.join(', ')})`);
                     }
@@ -237,7 +241,8 @@ const customValidators = {
             throw new Error('Invalid arguments for pf_edit_code: must specify path (single file) or files (multi-file atomic batch)');
         }
         if (Array.isArray(args.edits)) {
-            const mixed = topLevelStepKeys.filter(key => hasOwnArg(args, key));
+            const rawMixed = topLevelStepKeys.filter(key => hasOwnArg(args, key));
+            const mixed = rawMixed.length === 1 && rawMixed[0] === 'symbol' ? [] : rawMixed;
             if (mixed.length) {
                 throw new Error(`Invalid arguments for pf_edit_code: cannot mix edits array with top-level step fields (${mixed.join(', ')})`);
             }

@@ -193,6 +193,140 @@ test('EditCode files[] 跨文件原子事务：锚点或语法任一失败零写
     assert.equal(okTx.details.nodeIds.length, 2);
     assert.match(fs.readFileSync(path.join(dir, 'src/a.js'), 'utf8'), /computeNext/);
     assert.match(fs.readFileSync(path.join(dir, 'src/b.js'), 'utf8'), /computeNext/);
+
+    // 4. 三级级联继承与幂等吸收：
+    // - files 顶层携带 revertOnSyntaxError:true、mode:'atomic'、drift:15 正常继承，子项可单独覆盖 revertOnSyntaxError:false
+    // - path#symbol 与文件级纯 symbol 均可下沉为 edits[] 内各 target 步的默认符号窗口，步内显式 symbol 优先覆盖
+    // - 步骤级 drift 优先覆盖文件/顶层 drift
+    const multiFnSrc = [
+        'function fnOne(v) {',
+        '    const tag = "raw";',
+        '    const scale = 1;',
+        '    return `${tag}:${v * scale}`;',
+        '}',
+        '',
+        'function fnTwo(v) {',
+        '    const tag = "raw";',
+        '    const scale = 1;',
+        '    return `${tag}:${v * scale}`;',
+        '}',
+        '',
+    ].join('\n');
+    await call({ command: 'CreateFile', projectId: pid, path: 'src/cascade.js', content: multiFnSrc, reason: 'init cascade' });
+    await call({
+        command: 'CreateFile',
+        projectId: pid,
+        path: 'src/drifted.js',
+        content: '// l1\n// l2\n// l3\n// l4\n// l5\nconst anchorA = 1;\n// l7\n// l8\n// l9\nconst anchorB = 2;\n',
+        reason: 'init drifted',
+    });
+
+    // 4a. path#fnTwo 下沉至 edits[0]，而 edits[1] 显式指定 symbol:'fnOne' 覆盖外层窗口
+    const windowCascade = await call({
+        command: 'EditCode',
+        projectId: pid,
+        path: 'src/cascade.js#fnTwo',
+        reason: '测试 path#symbol 向 edits 级联继承及步内覆盖',
+        edits: [
+            { target: 'const tag = "raw";', content: 'const tag = "two";' },
+            { symbol: 'fnOne', target: 'const scale = 1;', content: 'const scale = 9;' },
+        ],
+    });
+    assert.equal(windowCascade.details.status, 'ok', textOf(windowCascade));
+    const afterWindowCascade = fs.readFileSync(path.join(dir, 'src/cascade.js'), 'utf8');
+    assert.match(afterWindowCascade, /function fnOne\(v\) \{\n {4}const tag = "raw";\n {4}const scale = 9;/);
+    assert.match(afterWindowCascade, /function fnTwo\(v\) \{\n {4}const tag = "two";\n {4}const scale = 1;/);
+
+    // 4b. 跨文件 files 携带顶层 revertOnSyntaxError:true + mode:'atomic' + drift:5，且支持文件级纯 symbol 窗口与步骤级 drift 覆盖
+    const cascadeBatch = await call({
+        command: 'EditCode',
+        projectId: pid,
+        reason: '测试 files 顶层开关继承与三级 drift 覆盖',
+        mode: 'atomic',
+        drift: 5,
+        revertOnSyntaxError: true,
+        files: [
+            {
+                path: 'src/cascade.js',
+                symbol: 'fnTwo',
+                edits: [
+                    { target: 'const scale = 1;', content: 'const scale = 22;' },
+                ],
+            },
+            {
+                path: 'src/drifted.js',
+                edits: [
+                    // 真实在第 6 行，传 start=3 偏移 3 行 <= 顶层 drift=5，应成功自动纠偏
+                    { start: 3, end: 3, expect: 'const anchorA = 1;', content: 'const anchorA = 10;' },
+                    // 真实在第 10 行，传 start=2 偏移 8 行，步骤显式覆盖 drift=10，应成功自动纠偏
+                    { start: 2, end: 2, expect: 'const anchorB = 2;', drift: 10, content: 'const anchorB = 20;' },
+                ],
+            },
+        ],
+    });
+    assert.equal(cascadeBatch.details.status, 'ok', textOf(cascadeBatch));
+    assert.match(fs.readFileSync(path.join(dir, 'src/cascade.js'), 'utf8'), /const scale = 22;/);
+    const afterDrifted = fs.readFileSync(path.join(dir, 'src/drifted.js'), 'utf8');
+    assert.match(afterDrifted, /const anchorA = 10;/);
+    assert.match(afterDrifted, /const anchorB = 20;/);
+
+    // 5. 真冲突红线与风尚化明确回执：点名具体冲突键且零写盘
+    await assert.rejects(
+        () => call({
+            command: 'EditCode',
+            projectId: pid,
+            path: 'src/a.js',
+            target: 'computeNext',
+            files: [{ path: 'src/a.js', target: 'computeNext', content: 'x' }],
+            reason: '双层载荷冲突',
+        }),
+        /不能与顶层单文件编辑参数（path, target）混用.*本次未执行写入/
+    );
+    await assert.rejects(
+        () => call({
+            command: 'EditCode',
+            projectId: pid,
+            mode: 'bestEffort',
+            files: [{ path: 'src/a.js', target: 'computeNext', content: 'x' }],
+            reason: '跨文件禁止 bestEffort',
+        }),
+        /atomic 全或无原子提交.*mode=atomic/
+    );
+    await assert.rejects(
+        () => call({
+            command: 'EditCode',
+            projectId: pid,
+            path: 'src/cascade.js',
+            target: 'const scale = 9;',
+            content: 'const scale = 99;',
+            edits: [{ target: 'const scale = 22;', content: 'const scale = 33;' }],
+            reason: '同文件 edits 与平铺混用',
+        }),
+        /同时传入了 edits 数组与顶层步骤参数.*本次未执行写入/
+    );
+    await assert.rejects(
+        () => call({
+            command: 'EditCode',
+            projectId: pid,
+            path: 'src/cascade.js',
+            symbol: 'fnOne',
+            replace: 'const scale = 1;',
+            reason: 'symbol 误配 replace 漏 target',
+        }),
+        /按符号替换需要 content.*补充 target/
+    );
+    await assert.rejects(
+        () => call({
+            command: 'EditCode',
+            projectId: pid,
+            path: 'src/cascade.js#fnOne',
+            symbol: 'fnTwo',
+            target: 'const scale = 9;',
+            content: 'const scale = 99;',
+            reason: 'path#符号与显式 symbol 不一致',
+        }),
+        /path#符号（fnOne）与 symbol 参数（fnTwo）不一致/
+    );
 });
 
 test('References 顶层命令、Query 九原语(refs/history/diff/graph)与增量图谱写回执波及窄门闭环', async () => {

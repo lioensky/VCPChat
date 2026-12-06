@@ -104,6 +104,9 @@ test('schemas reject VCP fields, unknown edits and incorrect types', () => {
         assert.throws(() => validateArguments(tool, { unknown: true }));
     }
     validateArguments('pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'fix', edits: [{ target: 'a', replace: 'b' }] });
+    validateArguments('pf_edit_code', { projectId: 'p1', path: 'a.js', symbol: 'fn', drift: 10, reason: 'fix', edits: [{ target: 'a', replace: 'b', drift: 5 }] });
+    validateArguments('pf_edit_code', { projectId: 'p1', reason: 'batch', mode: 'atomic', drift: 12, revertOnSyntaxError: true, files: [{ path: 'a.js', symbol: 'fn', edits: [{ target: 'a', content: 'b' }] }] });
+    assert.throws(() => validateArguments('pf_edit_code', { projectId: 'p1', reason: 'batch', mode: 'bestEffort', files: [{ path: 'a.js', target: 'a', content: 'b' }] }), /mode="atomic"/);
     for (const extra of [{ ink: 'mark_history' }, { valet: 'Kerr' }, { steps: [] }, { edits: [{ replacement: 'x' }] }]) {
         assert.throws(() => validateArguments('pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'fix', ...extra }));
     }

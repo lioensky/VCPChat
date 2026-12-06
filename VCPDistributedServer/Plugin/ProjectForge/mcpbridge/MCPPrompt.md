@@ -60,7 +60,7 @@ pf_query(projectId, code, timeoutMs?, scope?)
 - `lines=head:N|tail:N|M-N|N`；默认带行号，`showLine=false` 关闭。
 - `find` 是大小写敏感的字面子串匹配，不是正则，也不是编辑定位语法。查询片段首尾会去空白，但不会逐行忽略源码空白、剥除行号或解释首尾锚定的 `...`。多关键词 `a|b` 分别按字面匹配后取并集；`\|` 匹配字面竖线，`||` 始终按字面量，多行查询不拆分。返回匹配行、所在函数及上下文。
 - 符号默认包含紧邻前置注释 / JSDoc / 装饰器；`range=body` 从签名行起，保留前置注释；`context` 扩展上下文。同名定义用 `pick` 或近似 `line` 消歧。
-- AST 符号读取、大纲、查找和符号编辑覆盖 11 种语言：JavaScript、TypeScript、TSX、Python、Rust、C、C++、Go、Java、C#、Lua（JSX 属于 JavaScript）。其他文本使用按行读取或字面查找。资产读取可返回多模态内容或文档提取文本，实际展示取决于 MCP 客户端支持。
+- AST 符号读取、大纲、查找、引用分层和符号编辑覆盖 12 种语言：JavaScript、TypeScript、TSX、Vue（`.vue` SFC 零偏移原位解析）、Python、Rust、C、C++、Go、Java、C#、Lua（JSX 属于 JavaScript）。其他文本使用按行读取或字面查找。资产读取可返回多模态内容或文档提取文本，实际展示取决于 MCP 客户端支持。
 - `pf_outline` 返回符号层级与行范围；`pf_find_symbol` 按 AST 定位，遵守忽略规则，`exact=true` 为全等或限定名后缀匹配，`limit` 默认 20、最大 500。
 - 返回的 `文件#限定名` 可直接用于读取、编辑或代码块操作；不要先猜行号再编辑。
 
@@ -74,15 +74,15 @@ pf_query(projectId, code, timeoutMs?, scope?)
 pf_query(projectId, code, timeoutMs?, scope?)
 ```
 
-- 使用 `q.files`、`q.search`、`q.read`、`q.outline`、`q.symbols` 和 `q.graph` 组合工程内的只读调查。`code` 是可 `await` 的 JS 函数体，显式返回可 JSON 序列化的结果，优先只返回需要的字段。
-- 超时默认 10 秒，上限 30 秒；输出默认限 16 KiB，留意截断标记。结果可从 `structuredContent.value` 读取。
+- 使用九原语 `q.files`、`q.search`、`q.read`、`q.outline`、`q.symbols`、`q.refs`（跨文件引用置信度分层）、`q.graph`、`q.history` 与 `q.diff`（查施工账本历史/补丁或工作区 Git diff）组合工程内的只读调查。`code` 是可 `await` 的 JS 函数体，显式返回可 JSON 序列化的结果，优先只返回需要的字段。
+- 超时默认 10 秒，上限 30 秒；输出默认限 16 KiB（Max-Min 注水法软截断，保留最多 4 层结构骨架），留意截断标记。结果可从 `structuredContent.value` 读取。
 - 软降级而不是报错：`q.read` 越界返回空串、整文件或切片超字节按行安全截断；`q.search` 触及扫描预算（字节 / 文件数 / 时间）只软停止并保留已得命中。以上都附非致命提示。不含斜杠的 `glob`（如 `*.js`）按文件名匹配、覆盖子目录；`q.graph` 接受 `"glob"` 或 `{ glob }`。
-- `q.files` / `q.symbols` / `q.search` 命中与图边是带 `path` 的记录：既可当路径字符串用（`x.endsWith('.js')`、字符串拼接），也可直接传给 `q.read` / `q.outline` / `g.depsOf`；带 `startLine` / `endLine` 的符号记录传给 `q.read` 时按该行段读取。
+- `q.files` / `q.symbols` / `q.search` / `q.refs` 命中与图边是带 `path` 的 `PathRecord` 记录：既可当路径字符串用（`x.endsWith('.js')`、字符串拼接），也可直接传给 `q.read` / `q.outline` / `q.diff` / `g.depsOf`；带 `startLine` / `endLine` 的符号记录传给 `q.read` 时按该行段读取。
 - `scope=workspace` 时在整个工作区根求值，返回路径相对工作区根；默认 `project` 只在工程根内。
 ## 编辑
 
 ```text
-pf_edit_code(projectId, path, reason, 编辑字段或edits, todo?, mode?, revertOnSyntaxError?)
+pf_edit_code(projectId, path?, reason, 编辑字段 | edits?, files?, todo?, mode?, drift?, revertOnSyntaxError?)
 pf_resolve_edit(ticketId, pick)
 ```
 
@@ -92,7 +92,7 @@ pf_resolve_edit(ticketId, pick)
 | --- | --- |
 | 文本替换 | `target`, `replace`（或 `content`） |
 | 符号窗口替换 | `path=文件#符号`（或 `symbol`）配合 `target`, `content`（限定在该符号 AST 区间内匹配） |
-| 跨文件事务 | 省略外层 `path`，传 `files=[{ path, edits | 单步字段 }]`（全文件通过才同批次 `bX` 落盘，任一失败零写入） |
+| 跨文件事务 | `files=[{ path, edits | 单步字段 }]`（全文件通过才同批次 `bX` 落盘，支持顶层或项内设置 `revertOnSyntaxError` 与 `drift`） |
 | 替换行 | `start`, `end`, `content` 或 `lines`, `content` |
 | 插入 | `op=insert`, `after=N|end` 或 `before=N`, `content` |
 | 删除行 | `op=delete`, `start`, `end` |
@@ -100,9 +100,9 @@ pf_resolve_edit(ticketId, pick)
 | 删除符号 | `op=delete`, `symbol` |
 | 符号前后插入 | `op=insert`, `before=symbol:名称` 或 `after=symbol:名称`, `content` |
 
-- 多步使用 `edits` 数组，不使用 `steps`。每项填写单步编辑字段，可附单步 `reason`；`projectId`、`path`、总体 `reason` 放在外层。数组编辑时 `path` 用普通文件路径，符号定位写在各项的 `symbol` 中，不依赖外层 `文件#符号` 自动注入。MCP 调用无需旧式数字后缀字段。
+- 多步使用 `edits` 数组，不使用 `steps`。每项填写单步编辑字段，可附单步 `reason`；`projectId`、`path`、总体 `reason` 放在外层。`path=文件#符号`（或外层单独 `symbol`）可作为 `edits` 内各 `target` 步骤的默认符号窗口，项内显式 `symbol` 优先覆盖。MCP 调用无需旧式数字后缀字段。
 - 所有步骤以编辑前快照定位，不是逐步修改后的坐标；重叠区间报错。`mode=atomic` 默认全部成功才写，`mode=bestEffort` 跳过失败步骤。
-- `after=0` 插入开头；`expect` 校验原文并允许 ±20 行定位校正。
+- `after=0` 插入开头；`expect` 校验原文并允许在 `±drift` 行内（默认 20，支持顶层、文件或步骤级设置）双向定位校正。
 - 编辑的 `target` 可使用首行、独立一行 `...`、尾行的首尾锚定，也可粘贴 `N | 原文`；字面能匹配时优先字面匹配。空 `replace` 删除区间。这些编辑语法不适用于读取的 `find`。
 - 符号编辑默认带前置注释，`range=body` 保留注释。`todo` 关联待办；`revertOnSyntaxError=true` 阻止引入语法错误，但不替代构建和测试。
 - 多处匹配返回候选与 `ticketId`，不直接写入。使用 `pf_resolve_edit` 选择：`pick="2"`、`"1,3"` 或 `"all"`；多步骤用 `"2:1;5:3"`。票据有效 30 分钟，文件变化后可能返回新候选。

@@ -2,12 +2,12 @@
 // 参数解析：命令名、布尔/数字/JSON、reason 必填校验、串语法（编号参数）解析。
 // 所有参数名大小写不敏感（VCP 工具调用中 AI 常混用大小写）。
 
-const STEP_FIELDS = ['op', 'start', 'end', 'lines', 'after', 'before', 'content', 'target', 'replace', 'expect', 'line', 'pick', 'symbol', 'range', 'reason', 'todo'];
+const STEP_FIELDS = ['op', 'start', 'end', 'lines', 'after', 'before', 'content', 'target', 'replace', 'expect', 'line', 'pick', 'symbol', 'range', 'drift', 'reason', 'todo'];
 // 能单独确定“这是一步编辑”的字段；只有 content/replace/end 之类附属字段时无法自成一步。
 const PRIMARY_STEP_FIELDS = ['op', 'target', 'start', 'symbol', 'lines', 'after', 'before'];
 const NUMBERED_STEP_RE = new RegExp(`^(${STEP_FIELDS.join('|')})(\\d+)$`);
-// 平铺形式下 reason/todo 属于批次级，不进入步骤
-const BATCH_LEVEL_FIELDS = new Set(['reason', 'todo']);
+// 平铺形式下 reason/todo/drift 属于批次或文件级默认项，不单独挤占平铺单步槽位
+const BATCH_LEVEL_FIELDS = new Set(['reason', 'todo', 'drift']);
 
 /** 返回键名全部小写的浅拷贝，便于大小写不敏感取值。 */
 function lowerKeys(args) {
@@ -138,9 +138,19 @@ function hasNumberedSteps(args) {
 function parseEditSteps(args) {
     const direct = pick(args, 'edits');
     if (direct !== undefined) {
+        const mixed = [
+            ...Object.keys(flatStepOf(args)),
+            ...Object.keys(args || {}).filter(key => NUMBERED_STEP_RE.test(key)),
+        ];
+        if (mixed.length) {
+            throw new Error(`EditCode 同一文件内同时传入了 edits 数组与顶层步骤参数（${mixed.join(', ')}），本次未执行写入；请将所有修改步骤统一放入 edits 数组中。`);
+        }
         const arr = json(direct, 'edits');
         if (!Array.isArray(arr) || !arr.length) throw new Error('edits 必须是非空 JSON 数组。');
         return arr.map((raw, i) => {
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                throw new Error(`edits[${i}] 必须是编辑步骤对象。`);
+            }
             const s = lowerKeys(raw);
             const step = { step: i + 1 };
             for (const f of STEP_FIELDS) if (s[f] !== undefined) step[f] = s[f];
@@ -205,8 +215,16 @@ function parseEditSteps(args) {
     return [single];
 }
 
+function isFlatStepField(key) {
+    return STEP_FIELDS.includes(key) && !BATCH_LEVEL_FIELDS.has(key);
+}
+
+function isNumberedStepField(key) {
+    return NUMBERED_STEP_RE.test(key);
+}
+
 function hasFlatEditFields(args) {
     return STEP_FIELDS.some(field => !BATCH_LEVEL_FIELDS.has(field) && Object.hasOwn(args, field));
 }
 
-module.exports = { lowerKeys, pick, str, bool, num, json, list, requireReason, parseEditSteps, hasNumberedSteps, hasFlatEditFields };
+module.exports = { lowerKeys, pick, str, bool, num, json, list, requireReason, parseEditSteps, hasNumberedSteps, hasFlatEditFields, isFlatStepField, isNumberedStepField };
