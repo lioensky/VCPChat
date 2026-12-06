@@ -19,11 +19,14 @@
  * process-tree kill.
  */
 const vm = require('node:vm');
+const {
+    softTruncateJson,
+    TRUNCATION_HINT,
+} = require('./queryTruncation.cjs');
 
 const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024;
-const DEFAULT_MAX_PRIMITIVE_STEPS = 64;
+const DEFAULT_MAX_PRIMITIVE_STEPS = 256;
 const ERROR_BYTES = 8 * 1024;
-const TRUNCATION_HINT = '结果已软截断，请在脚本内用 .slice()/.map()/计数聚合';
 
 function positiveInt(value, fallback, min = 1) {
     const n = typeof value === 'number' ? value : Number(value);
@@ -46,208 +49,7 @@ function truncateUtf8(str, maxBytes = ERROR_BYTES) {
     return text.slice(0, lo) + '...(truncated)';
 }
 
-function jsonByteLength(value) {
-    try {
-        return Buffer.byteLength(JSON.stringify(value), 'utf8');
-    } catch {
-        return Infinity;
-    }
-}
-
-/**
- * Set shownBytes to the byte length of the final JSON. shownBytes participates
- * in its own encoding, so iterate to a fixed point and verify the final frame.
- */
-function sealTruncatedPayload(payload) {
-    const value = { ...payload, shownBytes: 0 };
-    let json = '';
-    let previous = -1;
-    for (let i = 0; i < 12; i++) {
-        json = JSON.stringify(value);
-        const bytes = Buffer.byteLength(json, 'utf8');
-        if (value.shownBytes === bytes) return { value, json, bytes };
-        if (previous === bytes) {
-            // The fixed point did not move this round; the current value is
-            // still a valid JSON frame, so report its real byte length.
-            return { value, json, bytes };
-        }
-        previous = bytes;
-        value.shownBytes = bytes;
-    }
-    json = JSON.stringify(value);
-    return { value, json, bytes: Buffer.byteLength(json, 'utf8') };
-}
-
-function makeTruncatedPayload(payload, totalBytes, shownItems, maxBytes) {
-    const sealed = sealTruncatedPayload({
-        ...payload,
-        _truncated: true,
-        totalBytes,
-        shownItems,
-        hint: TRUNCATION_HINT,
-    });
-    return sealed.bytes <= maxBytes ? sealed : null;
-}
-
-function safeTruncatedFallback(totalBytes, maxBytes) {
-    const variants = [
-        { _truncated: true, totalBytes, shownBytes: 0, shownItems: 0, hint: TRUNCATION_HINT },
-        { _truncated: true, totalBytes, shownBytes: 0, shownItems: 0, hint: TRUNCATION_HINT.slice(0, 24) },
-        { _truncated: true, totalBytes, shownBytes: 0, shownItems: 0, hint: '结果已软截断' },
-        { _truncated: true, totalBytes, shownBytes: 0, shownItems: 0 },
-        { _truncated: true, totalBytes, shownBytes: 0 },
-        { _truncated: true, totalBytes },
-        { _truncated: true },
-    ];
-    for (const variant of variants) {
-        const sealed = sealTruncatedPayload(variant);
-        if (sealed.bytes <= maxBytes) return sealed;
-    }
-    const value = { _truncated: true };
-    const json = JSON.stringify(value);
-    return { value, json, bytes: Buffer.byteLength(json, 'utf8') };
-}
-
-function truncateArrayResult(value, totalBytes, maxBytes) {
-    let best = null;
-    let lo = 0;
-    let hi = value.length;
-    while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        const candidate = makeTruncatedPayload(
-            { items: value.slice(0, mid) }, totalBytes, mid, maxBytes,
-        );
-        if (candidate) {
-            best = candidate;
-            lo = mid + 1;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    return best || safeTruncatedFallback(totalBytes, maxBytes);
-}
-
-function truncateStringResult(value, totalBytes, maxBytes) {
-    let best = null;
-    let lo = 0;
-    let hi = value.length;
-    while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        const candidate = makeTruncatedPayload(
-            { preview: value.slice(0, mid) }, totalBytes, mid > 0 ? 1 : 0, maxBytes,
-        );
-        if (candidate) {
-            best = candidate;
-            lo = mid + 1;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    return best || safeTruncatedFallback(totalBytes, maxBytes);
-}
-
-function truncateObjectResult(value, totalBytes, maxBytes) {
-    const work = { ...value };
-    delete work._truncated;
-    delete work.totalBytes;
-    delete work.shownBytes;
-    delete work.shownItems;
-    delete work.hint;
-
-    const arrayKeys = Object.keys(work)
-        .filter((key) => Array.isArray(work[key]))
-        .sort((a, b) => jsonByteLength(work[b]) - jsonByteLength(work[a]));
-    const retained = new Map(arrayKeys.map((key) => [key, work[key].length]));
-    const shownItemCount = () => [...retained.values()].reduce((sum, n) => sum + n, 0);
-    const tryBuild = () => makeTruncatedPayload(work, totalBytes, shownItemCount(), maxBytes);
-
-    let current = tryBuild();
-    if (current) return current;
-
-    for (const key of arrayKeys) {
-        const original = work[key];
-        let best = null;
-        let lo = 0;
-        let hi = original.length;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            work[key] = original.slice(0, mid);
-            retained.set(key, mid);
-            const candidate = tryBuild();
-            if (candidate) {
-                best = candidate;
-                lo = mid + 1;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        if (best) return best;
-        work[key] = [];
-        retained.set(key, 0);
-    }
-
-    const stringKeys = Object.keys(work)
-        .filter((key) => typeof work[key] === 'string' && work[key].length > 0)
-        .sort((a, b) => work[b].length - work[a].length);
-    for (const key of stringKeys) {
-        const original = work[key];
-        let best = null;
-        let lo = 0;
-        let hi = original.length;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            work[key] = original.slice(0, mid);
-            const candidate = tryBuild();
-            if (candidate) {
-                best = candidate;
-                lo = mid + 1;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        if (best) return best;
-        work[key] = '';
-    }
-
-    return safeTruncatedFallback(totalBytes, maxBytes);
-}
-
-/**
- * Return a legal JSON frame no larger than maxBytes. Arrays become
- * { items: [...], _truncated, totalBytes, shownItems, shownBytes, hint };
- * strings become { preview, ... }; objects retain their top-level keys and
- * trim their largest arrays/strings first. The metadata is always itself
- * valid JSON, so callers never receive a broken prefix.
- */
-function softTruncateJson(jsonStr, maxBytes = DEFAULT_MAX_OUTPUT_BYTES) {
-    const raw = typeof jsonStr === 'string' ? jsonStr : 'null';
-    const totalBytes = Buffer.byteLength(raw, 'utf8');
-    const limit = positiveInt(maxBytes, DEFAULT_MAX_OUTPUT_BYTES, 1);
-    if (totalBytes <= limit) {
-        return { value: JSON.parse(raw), json: raw, truncated: false, totalBytes, shownBytes: totalBytes };
-    }
-
-    let parsed;
-    try {
-        parsed = JSON.parse(raw);
-    } catch {
-        parsed = undefined;
-    }
-
-    let result;
-    if (Array.isArray(parsed)) result = truncateArrayResult(parsed, totalBytes, limit);
-    else if (parsed && typeof parsed === 'object') result = truncateObjectResult(parsed, totalBytes, limit);
-    else if (typeof parsed === 'string') result = truncateStringResult(parsed, totalBytes, limit);
-    else result = safeTruncatedFallback(totalBytes, limit);
-
-    return {
-        value: result.value,
-        json: result.json,
-        truncated: true,
-        totalBytes,
-        shownBytes: result.bytes,
-    };
-}
+// 结构化软截断（Max-Min Water-Filling 等比缩水）已抽到 ./queryTruncation.cjs；本文件只保留错误串截断。
 
 /**
  * The bootstrap is stringified into the fresh VM context. It must not close
@@ -310,6 +112,66 @@ function vmBootstrap() {
             .replace(/^(\.\/)+/, '');
     }
 
+    // 带 path 的返回条目（q.files / q.symbols / q.search 命中、图边）在原型上挂字符串方法转发到 path。
+    // 方法不可枚举：JSON.stringify、Object.keys、展开的结果与原来完全一致；
+    // 误把条目当路径字符串用（x.endsWith、模板字符串拼接）或直接传给 q.read / q.outline / g.depsOf 时自动落到 x.path。
+    const pathRecordProto = Object.create(Object.prototype);
+    {
+        const forward = (method) => function (...args) { return method.apply(this.path, args); };
+        for (const name of [
+            'endsWith', 'startsWith', 'includes', 'indexOf', 'lastIndexOf', 'match', 'matchAll',
+            'search', 'replace', 'replaceAll', 'split', 'slice', 'substring', 'toLowerCase',
+            'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'padStart', 'padEnd', 'concat',
+            'repeat', 'at', 'charAt', 'localeCompare', 'charCodeAt', 'codePointAt',
+            'substr', 'normalize', 'toLocaleLowerCase', 'toLocaleUpperCase',
+            'trimLeft', 'trimRight', 'isWellFormed', 'toWellFormed',
+        ]) {
+            const method = String.prototype[name];
+            if (typeof method !== 'function') continue;
+            Object.defineProperty(pathRecordProto, name, {
+                value: forward(method), enumerable: false, writable: true, configurable: true,
+            });
+        }
+        for (const name of ['toString', 'valueOf']) {
+            Object.defineProperty(pathRecordProto, name, {
+                value: function () { return String(this.path); },
+                enumerable: false, writable: true, configurable: true,
+            });
+        }
+    }
+
+    Object.defineProperties(pathRecordProto, {
+        length: { get() { return this.path.length; } },
+        [Symbol.iterator]: { value() { return this.path[Symbol.iterator](); } },
+    });
+    Object.freeze(pathRecordProto);
+
+    function isPathRecordLike(item) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.path !== 'string') return false;
+        const proto = Object.getPrototypeOf(item);
+        return proto === Object.prototype || proto === pathRecordProto;
+    }
+
+    function asPathRecords(list) {
+        if (!Array.isArray(list)) return list;
+        for (const item of list) {
+            if (isPathRecordLike(item) && Object.getPrototypeOf(item) === Object.prototype) {
+                Object.setPrototypeOf(item, pathRecordProto);
+            }
+        }
+        return list;
+    }
+
+    /** 路径条目解包成路径字符串；带 startLine/endLine 的符号条目可按行段读取。 */
+    function toPathTarget(target, { lines = false } = {}) {
+        if (typeof target === 'string' || !isPathRecordLike(target)) return target;
+        const { startLine, endLine } = target;
+        if (lines && Number.isInteger(startLine) && startLine >= 1 && Number.isInteger(endLine) && endLine >= startLine) {
+            return `${target.path}:${startLine}-${endLine}`;
+        }
+        return target.path;
+    }
+
     function invokeHost(op, args) {
         return new Promise((resolve, reject) => {
             let serialized;
@@ -349,30 +211,30 @@ function vmBootstrap() {
 
         const handle = {
             depsOf(targetPath) {
-                const key = toPosixRel(targetPath);
+                const key = toPosixRel(toPathTarget(targetPath));
                 const list = Object.prototype.hasOwnProperty.call(depsMap, key) ? depsMap[key] : [];
                 if (!Array.isArray(list)) return [];
-                return list.map((edge) => ({
+                return asPathRecords(list.map((edge) => ({
                     path: toPosixRel(edge && edge.path),
                     line: Number(edge && edge.line) || 0,
                     kind: String(edge && edge.kind || ''),
-                }));
+                })));
             },
             rdepsOf(targetPath) {
-                const key = toPosixRel(targetPath);
+                const key = toPosixRel(toPathTarget(targetPath));
                 const list = Object.prototype.hasOwnProperty.call(rdepsMap, key) ? rdepsMap[key] : [];
                 if (!Array.isArray(list)) return [];
-                return list.map((edge) => ({
+                return asPathRecords(list.map((edge) => ({
                     path: toPosixRel(edge && edge.path),
                     line: Number(edge && edge.line) || 0,
                     kind: String(edge && edge.kind || ''),
-                }));
+                })));
             },
             files() {
                 return filesList.map(toPosixRel);
             },
             ipc() {
-                return ipcList.map((item) => {
+                return asPathRecords(ipcList.map((item) => {
                     const source = item && typeof item === 'object' ? item : {};
                     return {
                         channel: String(source.channel || ''),
@@ -382,7 +244,7 @@ function vmBootstrap() {
                         path: toPosixRel(source.path),
                         line: Number(source.line) || 0,
                     };
-                });
+                }));
             },
         };
         Object.defineProperty(handle, 'truncated', { value: truncated, enumerable: true });
@@ -391,32 +253,51 @@ function vmBootstrap() {
     }
 
     const q = Object.freeze({
+        async refs(name, opts) {
+            const result = await invokeHost('refs', opts === undefined ? [name] : [name, opts]);
+            for (const key of ['declarations', 'usages', 'folded']) asPathRecords(result[key]);
+            return result;
+        },
+        async history(opts) {
+            return asPathRecords(await invokeHost('history', opts === undefined ? [] : [opts]));
+        },
+        async diff(target) {
+            if (isPathRecordLike(target) && typeof target.node === 'string') target = { node: target.node };
+            const result = await invokeHost('diff', target === undefined ? [] : [target]);
+            if (Array.isArray(result)) return asPathRecords(result);
+            asPathRecords(result.files);
+            return result;
+        },
         async files(glob) {
-            const list = await invokeHost('files', glob === undefined ? [] : [glob]);
-            return Array.isArray(list) ? list.map(decorateFileEntry) : list;
+            return asPathRecords(await invokeHost('files', glob === undefined ? [] : [glob]));
         },
         async outline(targetPath) {
-            return await invokeHost('outline', [unwrapPathArg(targetPath)]);
+            return await invokeHost('outline', [toPathTarget(targetPath)]);
         },
         async symbols(opts) {
-            return await invokeHost('symbols', opts === undefined ? [] : [opts]);
+            return asPathRecords(await invokeHost('symbols', opts === undefined ? [] : [opts]));
         },
         async graph(options) {
+            let glob;
             if (typeof options === 'string') {
-                return makeGraphHandle(await invokeHost('graph', [options]));
+                glob = options;
+            } else if (options !== undefined && options !== null) {
+                if (typeof options !== 'object' || Array.isArray(options)) {
+                    throw new Error('q.graph: expected a glob string or { glob }');
+                }
+                if (options.glob !== undefined && options.glob !== null && typeof options.glob !== 'string') {
+                    throw new Error('q.graph: glob must be a string');
+                }
+                glob = options.glob;
             }
-            if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options))) {
-                throw new Error('q.graph: options must be a glob string or an object');
-            }
-            const glob = options && options.glob;
-            const args = glob === undefined ? [] : [glob];
+            const args = glob === undefined || glob === null ? [] : [glob];
             return makeGraphHandle(await invokeHost('graph', args));
         },
         async read(target) {
-            return await invokeHost('read', [unwrapPathArg(target)]);
+            return await invokeHost('read', [toPathTarget(target, { lines: true })]);
         },
         async search(query, opts) {
-            return await invokeHost('search', opts === undefined ? [query] : [query, opts]);
+            return asPathRecords(await invokeHost('search', opts === undefined ? [query] : [query, opts]));
         },
     });
 

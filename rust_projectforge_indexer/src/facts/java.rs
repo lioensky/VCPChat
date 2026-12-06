@@ -25,6 +25,7 @@ pub fn extract_java_facts(source: &str, root: Node, facts: &mut FileFacts) {
                                     spec: type_name.to_string(),
                                     line: line_of(t),
                                     dynamic: false,
+                                    bindings: None,
                                 });
                             }
                         }
@@ -46,6 +47,7 @@ pub fn extract_java_facts(source: &str, root: Node, facts: &mut FileFacts) {
                                 spec: type_name.to_string(),
                                 line: line_of(curr),
                                 dynamic: false,
+                                bindings: None,
                             });
                         }
                     }
@@ -72,6 +74,7 @@ pub fn extract_java_facts(source: &str, root: Node, facts: &mut FileFacts) {
                                 spec: type_name.to_string(),
                                 line: line_of(curr),
                                 dynamic: false,
+                                bindings: None,
                             });
                         }
                     }
@@ -90,6 +93,7 @@ pub fn extract_java_facts(source: &str, root: Node, facts: &mut FileFacts) {
                     spec: clean.to_string(),
                     line: line_of(n),
                     dynamic: false,
+                    bindings: None,
                 });
             }
         } else if n.kind() == "requires_module_directive" || n.kind() == "requires_directive" {
@@ -121,6 +125,7 @@ pub fn extract_java_facts(source: &str, root: Node, facts: &mut FileFacts) {
                     spec: found_mod,
                     line: line_of(n),
                     dynamic: false,
+                    bindings: None,
                 });
             }
         } else if n.kind() == "module_declaration" {

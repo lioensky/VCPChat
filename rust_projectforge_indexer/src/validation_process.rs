@@ -148,9 +148,10 @@ impl ValidatorProcess {
         if !self.executable.is_absolute() || !self.worker.is_absolute() || !self.cwd.is_absolute() {
             return Err("validation runtime paths must be absolute".into());
         }
-        // The fixed worker owns extension support and returns an explicit
-        // `unsupported` review for non-code files. Do not reject here, or
-        // ordinary .txt edits would lose their legacy no-validator path.
+        if !validation::ecosystem_worker_supported(file_path) {
+            return validation::native_review(file_path, before, after);
+        }
+        // Ecosystem-linted extensions (.js/.cjs/.mjs/.css/.json/.py) run inside the isolated worker.
         let input=validation::request(file_path,before,after)?;
         if input.len()>64*1024*1024 {return Err("validation wire input budget exceeded".into());}
         let mut command=Command::new(&self.executable);

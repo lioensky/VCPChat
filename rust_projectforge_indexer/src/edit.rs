@@ -29,6 +29,7 @@ pub enum Action {
     },
     Target {
         target: String, replace: String,
+        #[serde(default)] symbol: Option<String>,
         #[serde(default)] pick: Vec<usize>,
         #[serde(default)] all: bool,
         #[serde(default)] line: Option<usize>,
@@ -42,7 +43,7 @@ pub enum Position { Line(usize), Address(String) }
 impl Action {
     pub fn needs_symbols(&self) -> bool {
         match self {
-            Self::Symbol {..} => true,
+            Self::Symbol {..} | Self::Target {symbol: Some(_), ..} => true,
             Self::Insert {after,before,..} => matches!(before.as_ref().or(after.as_ref()),
                 Some(Position::Address(s)) if s.get(..7).is_some_and(|p|p.eq_ignore_ascii_case("symbol:"))),
             _ => false,
@@ -441,31 +442,44 @@ fn plan(idx: &Lines<'_>, st: &Step, order: usize, symbols: &[crate::symbols::Sym
             } else {format!("{}\n",body(&content))};
             Ok(Ok(Plan { patches: vec![patch(offset,offset,replacement)] }))
         }
-        Action::Target {target,replace,pick,all,line} => {
+        Action::Target {target,replace,pick,all,line,symbol} => {
+            use crate::symbol_address::{select, range, Selection};
+            let (lo, hi) = if let Some(symbol) = symbol {
+                match select(symbols, symbol, None, None)? {
+                    Selection::NotFound => return Err("symbol not found in snapshot outline".into()),
+                    Selection::Ambiguous(_) => return Err("target symbol is ambiguous; use a qualified symbol name".into()),
+                    Selection::Found(i) => {
+                        let (start, end) = range(&symbols[i], false, 0, idx.count)?;
+                        idx.range(start, end)?
+                    }
+                }
+            } else { (0, idx.text.len()) };
+            let window = &idx.text[lo..hi];
             let target=clean_input(target);
             if target.is_empty() {return Err("target must not be empty".into());}
             // 一级：逐字节字面量。命中即不再往下猜。
-            let hits:Vec<_>=idx.text.match_indices(&target).take(MAX_HITS+1).map(|(i,_)|i).collect();
+            let hits:Vec<_>=window.match_indices(&target).take(MAX_HITS+1).map(|(i,_)|lo+i).collect();
             if hits.len()>MAX_HITS {return Err("target candidate budget exceeded".into());}
             let mut tier=Tier::Exact;
             let mut ranges:Vec<(usize,usize)>=hits.iter().map(|&a|(a,a+target.len())).collect();
             if ranges.is_empty() {
                 // 二级：整行省略号。不完整的源码证据，一律要求显式选择；省略语法锚点失配不再掉进词法层。
-                if let Some(candidates)=crate::elision::candidates(idx.text,&target)? {
+                if let Some(candidates)=crate::elision::candidates(window,&target)? {
                     if candidates.is_empty() { return Err("elision anchors not found".into()); }
                     tier=Tier::Elision;
-                    ranges=candidates.iter().map(|c|(c.start,c.end)).collect();
+                    ranges=candidates.iter().map(|c|(lo+c.start,lo+c.end)).collect();
                 }
             }
             if ranges.is_empty() {
                 // 三级：按行词法。空白差异可接受，字符串内部空格与多行相对缩进不可改。
                 tier=Tier::Token;
-                ranges=token_hits(idx,&target)?;
+                ranges=token_hits(&Lines::new(window),&target)?.into_iter().map(|(a,b)|(lo+a,lo+b)).collect();
             }
             if ranges.is_empty() {
                 // 四级：符号签名/名字/限定名，区间取完整定义 full_start..=end。
                 tier=Tier::Structure;
                 ranges=structure_hits(idx,&target,symbols);
+                ranges.retain(|&(a,b)| lo <= a && b <= hi);
             }
             if ranges.is_empty() {return Err("target not found".into());}
             let mut choices=if *all {(1..=ranges.len()).collect()} else {pick.clone()};

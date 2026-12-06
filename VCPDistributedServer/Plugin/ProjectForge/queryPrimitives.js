@@ -4,9 +4,8 @@
  * ProjectForge query primitives.
  *
  * createPrimitives({ root, indexer, signal, limits }) resolves to a frozen
- * object with exactly six enumerable methods:
- *   files(glob), search(query, opts), read(target), outline(targetPath),
- *   symbols(opts), graph(glob?)
+ * object with nine enumerable methods:
+ *   files, outline, symbols, refs, graph, read, search, history, diff
  *
  * The returned q.graph() value is deliberately plain JSON. queryWorker.cjs
  * rebuilds depsOf()/rdepsOf()/files()/ipc() on the worker side; keeping the
@@ -17,19 +16,23 @@ const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
+const { spawn } = require('node:child_process');
 const linkGraph = require('./linkGraph');
-const { scanWorkspace } = require('../../../modules/services/workspaceIndex.js');
+const { scanWorkspace, DEFAULT_IGNORED_DIRS } = require('../../../modules/services/workspaceIndex.js');
 
 const DEFAULT_LIMITS = Object.freeze({
-    maxPrimitiveSteps: 64,
+    maxPrimitiveSteps: 256,
     maxFiles: 5000,
     maxSearchResults: 50,
     maxContextLines: 20,
-    maxFileBytes: 256 * 1024,
-    maxTotalBytes: 16 * 1024 * 1024,
+    maxFileBytes: 512 * 1024,
+    maxTotalBytes: 24 * 1024 * 1024,
     maxSearchFileBytes: 1024 * 1024,
     maxSearchBytes: 256 * 1024 * 1024,
     maxSearchLineChars: 1000,
+    maxSearchScanBytes: 24 * 1024 * 1024,
+    maxSearchFiles: 5000,
+    searchBudgetMs: 8000,
     maxAstFileBytes: 8 * 1024 * 1024,
     maxSymbolResults: 200,
     preloadTimeoutMs: 5000,
@@ -146,7 +149,7 @@ function normalizeLimits(input) {
         : (hasLimitValue(source.maxFileBytes) ? maxFileBytes : DEFAULT_LIMITS.maxSearchFileBytes);
     const maxSearchBytes = hasLimitValue(source.maxSearchBytes)
         ? positiveInt(source.maxSearchBytes, DEFAULT_LIMITS.maxSearchBytes, 1)
-        : (hasLimitValue(source.maxTotalBytes) ? maxTotalBytes : DEFAULT_LIMITS.maxSearchBytes);
+        : DEFAULT_LIMITS.maxSearchBytes;
     const maxSearchLineChars = positiveInt(source.maxSearchLineChars, DEFAULT_LIMITS.maxSearchLineChars, 80);
     return Object.freeze({
         maxPrimitiveSteps: positiveInt(source.maxPrimitiveSteps, DEFAULT_LIMITS.maxPrimitiveSteps, 1),
@@ -158,6 +161,9 @@ function normalizeLimits(input) {
         maxSearchFileBytes,
         maxSearchBytes,
         maxSearchLineChars,
+        maxSearchScanBytes: positiveInt(source.maxSearchScanBytes, DEFAULT_LIMITS.maxSearchScanBytes, 1),
+        maxSearchFiles: positiveInt(source.maxSearchFiles, DEFAULT_LIMITS.maxSearchFiles, 1),
+        searchBudgetMs: positiveInt(source.searchBudgetMs, DEFAULT_LIMITS.searchBudgetMs, 1),
         maxAstFileBytes: positiveInt(source.maxAstFileBytes, DEFAULT_LIMITS.maxAstFileBytes, 1),
         maxSymbolResults: positiveInt(source.maxSymbolResults, DEFAULT_LIMITS.maxSymbolResults, 1),
         preloadTimeoutMs: positiveInt(source.preloadTimeoutMs, DEFAULT_LIMITS.preloadTimeoutMs, 1),
@@ -184,11 +190,17 @@ function splitGlobPatterns(glob) {
     return parts;
 }
 
-function findMatchingBrace(text, openIndex) {
+const GLOB_BRACE_DEPTH_LIMIT = 8;
+const GLOB_REGEX_CACHE_LIMIT = 512;
+const GLOB_WILDCARD_LIMIT = 32;
+const globRegexCache = new Map();
+
+/** 找到与 open 处 `{` 按深度配对的 `}`；未闭合返回 -1。 */
+function findClosingBrace(text, open) {
     let depth = 0;
-    for (let i = openIndex; i < text.length; i += 1) {
+    for (let i = open; i < text.length; i += 1) {
         if (text[i] === '{') depth += 1;
-        else if (text[i] === '}') {
+        else if (text[i] === '}' && depth > 0) {
             depth -= 1;
             if (depth === 0) return i;
         }
@@ -196,62 +208,95 @@ function findMatchingBrace(text, openIndex) {
     return -1;
 }
 
-function splitBraceAlternatives(inner) {
+/** 按深度为 0 的逗号切分花括号备选项。 */
+function splitBraceAlternatives(text) {
     const parts = [];
     let depth = 0;
     let current = '';
-    for (const ch of inner) {
+    for (const ch of text) {
         if (ch === '{') depth += 1;
         else if (ch === '}' && depth > 0) depth -= 1;
         if (ch === ',' && depth === 0) {
-            parts.push(current.trim());
+            parts.push(current);
             current = '';
             continue;
         }
         current += ch;
     }
-    parts.push(current.trim());
+    parts.push(current);
     return parts;
 }
 
-function compileGlobSegment(segment, braceDepth = 0) {
-    let regexStr = '';
-    for (let i = 0; i < segment.length; i += 1) {
-        const ch = segment[i];
-        if (ch === '{' && braceDepth < 8) {
-            const close = findMatchingBrace(segment, i);
+function compileGlobSegment(cleanGlob, depth = 0) {
+    const tokens = [];
+    for (let i = 0; i < cleanGlob.length; i++) {
+        const ch = cleanGlob[i];
+        if (ch === '{' && depth < GLOB_BRACE_DEPTH_LIMIT) {
+            const close = findClosingBrace(cleanGlob, i);
             if (close !== -1) {
-                const inner = segment.slice(i + 1, close);
-                if (inner.length > 0) {
-                    const alts = splitBraceAlternatives(inner).map((part) =>
-                        compileGlobSegment(part, braceDepth + 1));
-                    regexStr += `(?:${alts.join('|')})`;
-                    i = close;
-                    continue;
-                }
+                tokens.push(['branch', splitBraceAlternatives(cleanGlob.slice(i + 1, close))
+                    .map(part => compileGlobSegment(part.trim(), depth + 1))]);
+                i = close;
+                continue;
             }
         }
-        if (ch === '*') {
-            if (segment[i + 1] === '*') {
-                if (segment[i + 2] === '/') {
-                    regexStr += '(?:.+/)?';
-                    i += 2;
-                } else {
-                    regexStr += '.*';
-                    i += 1;
-                }
-            } else {
-                regexStr += '[^/]*';
-            }
-        } else if (ch === '?') {
-            regexStr += '[^/]';
-        } else if ('.+^$()|[]\\{}'.includes(ch)) {
-            regexStr += '\\' + ch;
-        } else {
-            regexStr += ch;
-        }
+        if (ch === '*' && cleanGlob[i + 1] === '*') {
+            i++;
+            if (cleanGlob[i + 1] === '/') {
+                i++;
+                while (cleanGlob.slice(i + 1, i + 4) === '**/') i += 3;
+                tokens.push(['prefix']);
+            } else tokens.push(['any']);
+        } else if (ch === '*') tokens.push(['star']);
+        else if (ch === '?') tokens.push(['one']);
+        else tokens.push(['literal', ch]);
     }
-    return regexStr;
+    return tokens;
+}
+
+function compileGlob(cleanGlob) {
+    let matcher = globRegexCache.get(cleanGlob);
+    if (!matcher) {
+        const tokens = compileGlobSegment(cleanGlob);
+        matcher = { test(text) {
+            const n = text.length;
+            const end = new Uint8Array(n + 1);
+            end[n] = 1;
+            function evaluate(parts, next) {
+                for (let k = parts.length - 1; k >= 0; k--) {
+                    const [kind, detail] = parts[k];
+                    const row = new Uint8Array(n + 1);
+                    if (kind === 'branch') {
+                        for (const branch of detail) {
+                            const result = evaluate(branch, next);
+                            for (let i = 0; i <= n; i++) row[i] |= result[i];
+                        }
+                    } else {
+                        let suffixSlash = false;
+                        row[n] = (kind === 'prefix' || kind === 'star' || kind === 'any') ? next[n] : 0;
+                        for (let i = n - 1; i >= 0; i--) {
+                            const ch = text[i];
+                            const dot = ch !== '\n' && ch !== '\r' && ch !== '\u2028' && ch !== '\u2029';
+                            if (kind === 'prefix') {
+                                row[i] = next[i] || (dot && suffixSlash);
+                                suffixSlash = (ch === '/' && next[i + 1]) || (dot && suffixSlash);
+                            } else if (kind === 'star' || kind === 'any') {
+                                row[i] = next[i] || ((kind === 'star' ? ch !== '/' : dot) && row[i + 1]);
+                            } else if (kind === 'one' ? ch !== '/' : ch.toUpperCase() === detail.toUpperCase() && (ch.charCodeAt(0) < 128) === (detail.charCodeAt(0) < 128)) {
+                                row[i] = next[i + 1];
+                            }
+                        }
+                    }
+                    next = row;
+                }
+                return next;
+            }
+            return evaluate(tokens, end)[0] === 1;
+        } };
+        if (globRegexCache.size >= GLOB_REGEX_CACHE_LIMIT) globRegexCache.clear();
+        globRegexCache.set(cleanGlob, matcher);
+    }
+    return matcher;
 }
 
 function matchSimpleGlob(relPath, glob) {
@@ -259,8 +304,18 @@ function matchSimpleGlob(relPath, glob) {
     if (typeof glob !== 'string') throw new Error('glob must be a string');
     const cleanGlob = glob.trim().replace(/\\/g, '/').replace(/^\.\/+/, '');
     if (!cleanGlob || cleanGlob === '*' || cleanGlob === '**/*') return true;
-    const regexStr = compileGlobSegment(cleanGlob, 0);
-    return new RegExp(`^${regexStr}$`, 'i').test(toPosixRel(relPath));
+    let regex;
+    try {
+        // 宿主是单线程 Node：病态 glob 的正则回溯会堵住全部请求，宁可快速报错。
+        if (cleanGlob.split('*').length - 1 > GLOB_WILDCARD_LIMIT) {
+            throw new Error(`too many wildcards (limit ${GLOB_WILDCARD_LIMIT})`);
+        }
+        regex = compileGlob(cleanGlob);
+    } catch (error) {
+        // 报错点名原始 glob，而不是把编译后的正则甩给调用方。
+        throw new Error(`invalid glob "${glob}": ${error.message}`);
+    }
+    return regex.test(toPosixRel(relPath));
 }
 
 function matchGlobList(relPath, glob) {
@@ -269,6 +324,20 @@ function matchGlobList(relPath, glob) {
     const patterns = splitGlobPatterns(glob);
     if (patterns.length === 0) return true;
     return patterns.some((pattern) => matchSimpleGlob(relPath, pattern));
+}
+
+// 搜索语义：不含 "/" 的模式按文件名匹配（"*.js" 覆盖所有子目录），含 "/" 的模式按完整相对路径匹配。
+function matchSearchGlobList(relPath, glob) {
+    if (glob === undefined || glob === null) return true;
+    if (typeof glob !== 'string') throw new Error('glob must be a string');
+    const patterns = splitGlobPatterns(glob);
+    if (patterns.length === 0) return true;
+    return patterns.some((pattern) => {
+        const normalized = pattern.trim().replace(/\\/g, '/');
+        return normalized.includes('/')
+            ? matchSimpleGlob(relPath, pattern)
+            : matchSimpleGlob(path.posix.basename(toPosixRel(relPath)), pattern);
+    });
 }
 
 function escapeRegExpText(text) {
@@ -288,13 +357,141 @@ function projectSymbol(symbol) {
     return projected;
 }
 
-async function readLineRange(absPath, displayPath, startLine, endLine, maxBytes, signal) {
+function truncateLinePrefixUtf8(str, maxBytes) {
+    const s = String(str == null ? '' : str);
+    if (maxBytes <= 0) return '';
+    if (Buffer.byteLength(s, 'utf8') <= maxBytes) return s;
+    let lo = 0;
+    let hi = s.length;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (Buffer.byteLength(s.slice(0, mid), 'utf8') <= maxBytes) lo = mid;
+        else hi = mid - 1;
+    }
+    if (lo > 0) {
+        const code = s.charCodeAt(lo - 1);
+        if (code >= 0xD800 && code <= 0xDBFF) lo -= 1;
+    }
+    return s.slice(0, lo);
+}
+
+function truncateLineTailUtf8(str, maxBytes) {
+    const s = String(str == null ? '' : str);
+    if (maxBytes <= 0) return '';
+    if (Buffer.byteLength(s, 'utf8') <= maxBytes) return s;
+    let lo = 0;
+    let hi = s.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (Buffer.byteLength(s.slice(mid), 'utf8') <= maxBytes) hi = mid;
+        else lo = mid + 1;
+    }
+    if (lo < s.length) {
+        const code = s.charCodeAt(lo);
+        if (code >= 0xDC00 && code <= 0xDFFF) lo += 1;
+    }
+    return s.slice(lo);
+}
+
+function truncateSnippetToBytes(lines, maxBytes) {
+    const kept = [];
+    let bytes = 0;
+    let truncated = false;
+    for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        const lineBytes = Buffer.byteLength(line, 'utf8');
+        const nextBytes = (kept.length > 0 ? bytes + 1 : 0) + lineBytes;
+        if (nextBytes > maxBytes) {
+            if (kept.length === 0) {
+                const prefix = truncateLinePrefixUtf8(line, maxBytes);
+                kept.push(prefix);
+                bytes = Buffer.byteLength(prefix, 'utf8');
+            }
+            truncated = true;
+            break;
+        }
+        kept.push(line);
+        bytes = nextBytes;
+    }
+    return {
+        text: kept.join('\n'),
+        keptLines: kept.length,
+        totalLines: lines.length,
+        truncated,
+        bytes,
+    };
+}
+
+async function readTailLines(absPath, displayPath, count, maxBytes, signal, onWarning) {
     const stat = await fs.stat(absPath);
     if (!stat.isFile()) {
         throw new Error(`q.read: "${displayPath}" is not a regular file`);
     }
     if (stat.size === 0) {
-        throw new Error(`q.read: line range ${startLine}-${endLine} is out of range for "${displayPath}" (0 lines)`);
+        if (typeof onWarning === 'function') {
+            onWarning(`q.read("${displayPath}:tail:${count}"): 文件为空 (0 行)，已返回空串`);
+        }
+        return { text: '', bytes: 0 };
+    }
+    const stream = fsSync.createReadStream(absPath, { encoding: 'utf8' });
+    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+    const tail = [];
+    let tailBytes = 0;
+    let totalLines = 0;
+    let truncatedByBytes = false;
+    try {
+        for await (const line of rl) {
+            if (signal && signal.aborted) throw new Error('QUERY_ABORTED: q.read 已被取消');
+            totalLines += 1;
+            const lineBytes = Buffer.byteLength(line, 'utf8');
+            tail.push({ line, bytes: lineBytes });
+            tailBytes += (tail.length > 1 ? 1 : 0) + lineBytes;
+            while (tail.length > count) {
+                const dropped = tail.shift();
+                tailBytes -= dropped.bytes + (tail.length > 0 ? 1 : 0);
+            }
+            while (tail.length > 1 && tailBytes > maxBytes) {
+                const dropped = tail.shift();
+                tailBytes -= dropped.bytes + (tail.length > 0 ? 1 : 0);
+                truncatedByBytes = true;
+            }
+        }
+    } finally {
+        rl.close();
+        stream.destroy();
+    }
+    if (totalLines === 0) {
+        if (typeof onWarning === 'function') {
+            onWarning(`q.read("${displayPath}:tail:${count}"): 文件为空 (0 行)，已返回空串`);
+        }
+        return { text: '', bytes: 0 };
+    }
+    if (tail.length === 1 && tail[0].bytes > maxBytes) {
+        const clipped = truncateLineTailUtf8(tail[0].line, maxBytes);
+        const clippedBytes = Buffer.byteLength(clipped, 'utf8');
+        if (typeof onWarning === 'function') {
+            onWarning(`q.read("${displayPath}:tail:${count}"): 尾部切片超过单次上限 (${maxBytes} 字节)，已截断保留 L${totalLines} 末尾 ${clippedBytes} 字节`);
+        }
+        return { text: clipped, bytes: clippedBytes };
+    }
+    if (truncatedByBytes && typeof onWarning === 'function') {
+        const fromLine = totalLines - tail.length + 1;
+        onWarning(`q.read("${displayPath}:tail:${count}"): 尾部切片超过单次上限 (${maxBytes} 字节)，已截断保留末尾 ${tail.length} 行 (L${fromLine}-${totalLines})`);
+    }
+    const text = tail.map((item) => item.line).join('\n');
+    return { text, bytes: Buffer.byteLength(text, 'utf8') };
+}
+
+async function readLineRange(absPath, displayPath, startLine, endLine, maxBytes, signal, onWarning) {
+    const stat = await fs.stat(absPath);
+    if (!stat.isFile()) {
+        throw new Error(`q.read: "${displayPath}" is not a regular file`);
+    }
+    if (stat.size === 0) {
+        if (typeof onWarning === 'function') {
+            onWarning(`q.read("${displayPath}:${startLine}-${endLine}"): 文件为空 (0 行)，已返回空串`);
+        }
+        return { text: '', bytes: 0 };
     }
 
     const stream = fsSync.createReadStream(absPath, { encoding: 'utf8' });
@@ -302,16 +499,24 @@ async function readLineRange(absPath, displayPath, startLine, endLine, maxBytes,
     const collected = [];
     let lineNo = 0;
     let bytes = 0;
+    let truncatedByBytes = false;
     try {
         for await (const line of rl) {
             if (signal && signal.aborted) throw new Error('QUERY_ABORTED: q.read 已被取消');
             lineNo += 1;
             if (lineNo >= startLine && lineNo <= endLine) {
                 const lineBytes = Buffer.byteLength(line, 'utf8');
-                if (bytes + lineBytes > maxBytes) {
-                    throw new Error(`q.read: line slice "${displayPath}:${startLine}-${endLine}" exceeds ${maxBytes} bytes limit`);
+                const nextBytes = (collected.length > 0 ? bytes + 1 : 0) + lineBytes;
+                if (nextBytes > maxBytes) {
+                    if (collected.length === 0) {
+                        const prefix = truncateLinePrefixUtf8(line, maxBytes);
+                        collected.push(prefix);
+                        bytes = Buffer.byteLength(prefix, 'utf8');
+                    }
+                    truncatedByBytes = true;
+                    break;
                 }
-                bytes += lineBytes;
+                bytes = nextBytes;
                 collected.push(line);
             }
             if (lineNo > endLine) break;
@@ -320,8 +525,20 @@ async function readLineRange(absPath, displayPath, startLine, endLine, maxBytes,
         rl.close();
         stream.destroy();
     }
-    if (startLine > lineNo) {
-        throw new Error(`q.read: line range ${startLine}-${endLine} is out of range for "${displayPath}" (${lineNo} lines)`);
+    if (truncatedByBytes) {
+        if (typeof onWarning === 'function') {
+            const lastKept = startLine + Math.max(0, collected.length - 1);
+            onWarning(`q.read("${displayPath}:${startLine}-${endLine}"): 切片超过单次上限 (${maxBytes} 字节)，已截断返回第 ${startLine}-${lastKept} 行`);
+        }
+        return { text: collected.join('\n'), bytes };
+    }
+    if (lineNo === 0 || startLine > lineNo) {
+        if (typeof onWarning === 'function') {
+            onWarning(lineNo === 0
+                ? `q.read("${displayPath}:${startLine}-${endLine}"): 文件为空 (0 行)，已返回空串`
+                : `q.read("${displayPath}:${startLine}-${endLine}"): 起始行 ${startLine} 超出文件总行数 (${lineNo} 行)，已返回空串`);
+        }
+        return { text: '', bytes: 0 };
     }
     return { text: collected.join('\n'), bytes };
 }
@@ -391,8 +608,157 @@ function setOwn(target, key, value) {
     });
 }
 
+// q.search 触线只软停止当前搜索：给脚本留出组装并返回结果的余量，避免整单 QUERY_TIMEOUT。
+const SEARCH_HEADROOM_MS = 800;
+
+/** q.graph 同时接受 "glob" 字符串与 { glob } 对象，其余形状显式报错。 */
+function normalizeGraphGlob(options) {
+    if (options === undefined || options === null) return undefined;
+    if (typeof options === 'string') return options;
+    if (typeof options === 'object' && !Array.isArray(options)
+        && (options.glob === undefined || options.glob === null || typeof options.glob === 'string')) {
+        return typeof options.glob === 'string' ? options.glob : undefined;
+    }
+    throw new Error('q.graph: expected a glob string or { glob }');
+}
+
+async function readGitPointer(file) {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.size > 4096) throw new Error('q.diff: unsafe Git metadata pointer');
+    return (await fs.readFile(file, 'utf8')).trim();
+}
+
+async function validateGitDirectory(root) {
+    const marker = path.join(root, '.git');
+    const stat = await fs.lstat(marker).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    if (!stat) return null;
+    if (stat.isSymbolicLink()) throw new Error('q.diff: .git symbolic link is not allowed');
+    const resolveDirectory = async (base, value) => {
+        const candidate = path.resolve(base, value);
+        if (!inside(candidate, root)) throw new Error('q.diff: Git metadata directory escapes project root');
+        const real = await fs.realpath(candidate);
+        if (!inside(real, root) || !(await fs.stat(real)).isDirectory()) throw new Error('q.diff: unsafe Git metadata directory');
+        return real;
+    };
+    let gitDir = marker;
+    if (!stat.isDirectory()) {
+        const match = /^gitdir: ([^\r\n\0]+)$/.exec(await readGitPointer(marker));
+        if (!match) throw new Error('q.diff: invalid gitdir pointer');
+        gitDir = await resolveDirectory(root, match[1]);
+    }
+    const common = await readGitPointer(path.join(gitDir, 'commondir')).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    if (common !== null) {
+        if (!common || /[\r\n\0]/.test(common)) throw new Error('q.diff: invalid commondir pointer');
+        await resolveDirectory(gitDir, common);
+    }
+    return gitDir;
+}
+
+async function resolveGitExecutable(root, env) {
+    const name = process.platform === 'win32' ? 'git.exe' : 'git';
+    const searchPath = env.PATH ?? env.Path ?? '';
+    for (const raw of searchPath.split(path.delimiter)) {
+        const dir = raw.replace(/^"(.*)"$/, '$1');
+        if (!path.isAbsolute(dir) || inside(dir, root)) continue;
+        try {
+            const binary = await fs.realpath(path.join(dir, name));
+            if (inside(binary, root) || !(await fs.stat(binary)).isFile()) continue;
+            await fs.access(binary, fsSync.constants.X_OK);
+            return binary;
+        } catch (error) {
+            if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+        }
+    }
+    throw new Error('q.diff: Git executable not found on the host PATH');
+}
+
+function runGit(args, { binary, root, env, signal, deadlineAt, maxBytes, allowedCodes = [0] }) {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted || Date.now() >= deadlineAt) return reject(new Error('q.diff: Git operation cancelled'));
+        const windows = process.platform === 'win32';
+        const child = spawn(binary, args, { cwd: root, env, detached: !windows, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        const chunks = [];
+        let size = 0;
+        let stderr = '';
+        let failure;
+        function stop(error) {
+            if (failure) return;
+            failure = error;
+            if (!child.pid) return;
+            if (windows) {
+                const killer = spawn(path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+                killer.on('error', () => child.kill('SIGKILL'));
+                killer.on('exit', code => { if (code && child.exitCode === null) child.kill('SIGKILL'); });
+            } else {
+                try { process.kill(-child.pid, 'SIGKILL'); } catch (err) { if (err.code !== 'ESRCH') child.kill('SIGKILL'); }
+            }
+        }
+        const abort = () => stop(new Error('q.diff: Git operation cancelled'));
+        signal?.addEventListener('abort', abort, { once: true });
+        const timer = Number.isFinite(deadlineAt) ? setTimeout(abort, Math.max(0, deadlineAt - Date.now())) : null;
+        child.stdout.on('data', chunk => {
+            if (size < maxBytes) chunks.push(chunk.subarray(0, maxBytes - size));
+            size += chunk.length;
+        });
+        child.stderr.on('data', chunk => { if (stderr.length < 2048) stderr += chunk.toString().slice(0, 2048 - stderr.length); });
+        child.once('error', error => { failure ||= error; });
+        child.once('close', code => {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
+            if (failure || !allowedCodes.includes(code)) return reject(failure || new Error(`q.diff: Git failed (${code}): ${stderr.trim()}`));
+            resolve({ text: Buffer.concat(chunks).toString('utf8'), truncated: size > maxBytes });
+        });
+    });
+}
+
+async function workingTreeDiff(root, target, { signal, deadlineAt, maxBytes }) {
+    const opts = typeof target === 'string' ? { path: target } : target ?? {};
+    if (typeof opts !== 'object' || Array.isArray(opts)) throw new Error('q.diff: expected a path or options');
+    const staged = Boolean(opts.staged);
+    const result = { mode: 'workingTree', isGitRepo: false, staged, files: [], patch: '', truncated: false };
+    const gitDir = await validateGitDirectory(root);
+    if (!gitDir) return result;
+    const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
+    for (const key of ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP']) if (process.env[key]) env[key] = process.env[key];
+    const common = ['--no-pager', '--literal-pathspecs', `--git-dir=${gitDir}`, `--work-tree=${root}`, '-c', 'core.fsmonitor=false'];
+    const binary = await resolveGitExecutable(root, env);
+    const run = (args, allowedCodes) => runGit([...common, ...args], { binary, root, env, signal, deadlineAt, maxBytes, allowedCodes });
+    const filters = await run(['config', '--includes', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$'], [0, 1]);
+    if (filters.truncated) throw new Error('q.diff: filter configuration exceeds read budget');
+    for (const key of new Set(filters.text.split('\0').filter(Boolean))) {
+        if (/[=\r\n\uFFFD]/.test(key)) throw new Error('q.diff: unsafe Git filter configuration key');
+        common.push('-c', `${key}=${key.endsWith('.required') ? 'false' : ''}`);
+    }
+    const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--no-renames', '--no-color'];
+    if (staged) diffArgs.push('--cached');
+    const scope = ['--'];
+    if (opts.path != null) {
+        if (typeof opts.path !== 'string' || opts.path.includes('\0')) throw new Error('q.diff: invalid path');
+        const abs = path.resolve(root, opts.path);
+        if (!inside(abs, root)) throw new Error('q.diff: path escapes project root');
+        const rel = toPosixRel(path.relative(root, abs));
+        if (rel) scope.push(rel);
+    }
+    const context = clampInt(opts.contextLines, 3, 0, 20);
+    const names = await run([...diffArgs, '--name-status', '-z', ...scope]);
+    const patch = await run([...diffArgs, `--unified=${context}`, ...scope]);
+    const fields = names.text.split('\0');
+    fields.pop();
+    for (let i = 0; i + 1 < fields.length; i += 2) result.files.push({ status: fields[i], path: fields[i + 1] });
+    return { ...result, isGitRepo: true, patch: patch.text, truncated: names.truncated || patch.truncated };
+}
+
 async function createPrimitives(options = {}) {
-    const { root, indexer, signal, limits: rawLimits, cacheScan = false } = options || {};
+    const { root, indexer, signal, limits: rawLimits, cacheScan = false, onWarning, deadlineAt } = options || {};
+    const emitWarning = (msg) => {
+        if (typeof onWarning === 'function') onWarning(msg);
+    };
     if (typeof root !== 'string' || !root.trim()) {
         throw new Error('q.init: project root must be a non-empty string');
     }
@@ -406,6 +772,9 @@ async function createPrimitives(options = {}) {
     if (!rootStat.isDirectory()) throw new Error('q.init: project root is not a directory');
     const realRoot = await fs.realpath(absRoot);
     const limits = normalizeLimits(rawLimits);
+
+    // 查询墙钟截止（由 queryRunner 注入）；缺省 Infinity 时搜索只受自身 searchBudgetMs 约束。
+    const queryDeadlineAt = typeof deadlineAt === 'number' && Number.isFinite(deadlineAt) ? deadlineAt : Infinity;
 
     let stepsUsed = 0;
     let totalBytesUsed = 0;
@@ -500,6 +869,14 @@ async function createPrimitives(options = {}) {
         return amount;
     }
 
+    /** q.search 的时间截止：单次搜索封顶 searchBudgetMs，并为脚本留出余量；触线只软停止当前搜索。 */
+    function searchDeadline() {
+        const cap = limits.searchBudgetMs;
+        const now = Date.now();
+        if (!Number.isFinite(queryDeadlineAt)) return now + cap;
+        return now + Math.min(cap, Math.max(150, queryDeadlineAt - SEARCH_HEADROOM_MS - now));
+    }
+
     function requireIndexer(op, method) {
         const usable = indexer && indexer.usable !== false && typeof indexer[method] === 'function';
         if (!usable) throw new Error(`q.${op}: AST indexer is not available`);
@@ -553,7 +930,7 @@ async function createPrimitives(options = {}) {
      * query layer shares default ignores, nested .gitignore handling, virtual
      * environment detection and symlink refusal with the rest of the app.
      */
-    async function scanProjectFiles(op, glob) {
+    async function scanProjectFiles(op, glob, { basenameGlob = false } = {}) {
         throwIfAborted(op);
         let scanned = cacheScan && cachedScan && !(signal && signal.aborted) ? cachedScan : null;
         if (!scanned) {
@@ -581,7 +958,7 @@ async function createPrimitives(options = {}) {
             let matched = true;
             if (glob !== undefined && glob !== null) {
                 try {
-                    matched = matchGlobList(rel, glob);
+                    matched = basenameGlob ? matchSearchGlobList(rel, glob) : matchGlobList(rel, glob);
                 } catch (error) {
                     throw primitiveError(op, 'QUERY_ARGUMENT', error.message);
                 }
@@ -643,7 +1020,15 @@ async function createPrimitives(options = {}) {
         const precheckRegex = new RegExp(regex.source, `${flags}m`);
         const hasEndAnchor = regex.source.includes('$');
 
-        const { paths, totalFiles, truncated: scanTruncated } = await scanProjectFiles('search', options.glob);
+        // 搜索扫描走独立预算（字节 / 文件数 / 时间 / 文件清单截断），不占用 q.read 的返回载荷预算：
+        // 触顶只软停止并保留已捕获的命中，由 q.search 挂非致命提示，绝不因为"路过的文件太多"炸掉整次查询。
+        const { paths, totalFiles, truncated: scanTruncated } = await scanProjectFiles('search', options.glob, { basenameGlob: true });
+        const limited = [];
+        if (scanTruncated) {
+            limited.push(`工作区文件清单被截断 (上限 ${limits.maxFiles} 个文件)`);
+        }
+        const startedAt = Date.now();
+        const deadline = searchDeadline();
         const searchDiag = {
             glob: options.glob || '',
             candidateFiles: paths.length,
@@ -741,7 +1126,7 @@ async function createPrimitives(options = {}) {
             }
         };
 
-        for (let offset = 0; offset < paths.length; offset += SEARCH_BATCH_SIZE) {
+        outer: for (let offset = 0; offset < paths.length; offset += SEARCH_BATCH_SIZE) {
             if (hits.length >= options.maxResults) {
                 searchDiag.hitLimitReached = true;
                 break;
@@ -797,6 +1182,18 @@ async function createPrimitives(options = {}) {
                     searchDiag.skippedBinaryFiles += 1;
                     continue;
                 }
+                if (searchDiag.scannedFiles >= limits.maxSearchFiles) {
+                    limited.push(`扫描文件数达到上限 (${limits.maxSearchFiles} 个)`);
+                    break outer;
+                }
+                if (searchDiag.readBytes + meta.size > limits.maxSearchScanBytes) {
+                    limited.push(`扫描字节达到上限 (${limits.maxSearchScanBytes} 字节)`);
+                    break outer;
+                }
+                if (Date.now() >= deadline) {
+                    limited.push(`扫描时间达到上限 (${deadline - startedAt}ms)`);
+                    break outer;
+                }
 
                 let text;
                 if (prefetched) {
@@ -846,10 +1243,71 @@ async function createPrimitives(options = {}) {
             }
         }
         searchDiag.hitsCount = hits.length;
-        return hits;
+        return { hits, limited };
     }
 
+    const { graphCache, ledgerProvider, refsProvider } = options;
+    const ctx = { root: realRoot, indexer, signal };
+    const normalizeId = (value, prefix) => {
+        const text = String(value ?? '');
+        if (!new RegExp(`^${prefix}?[0-9]+$`).test(text)) throw new Error(`Invalid ledger ${prefix} identifier`);
+        return text.startsWith(prefix) ? text : prefix + text;
+    };
+    const ledgerRecord = entry => ({
+        node: normalizeId(entry.node ?? entry.id, 'n'),
+        batch: normalizeId(entry.batch ?? entry.batch_id, 'b'),
+        todoId: entry.todoId ?? entry.todo_id,
+        path: toPosixRel(entry.path ?? entry.file_path),
+        op: entry.op,
+        actor: entry.actor ?? entry.maid,
+        reason: entry.effective_reason ?? entry.reason,
+        summary: entry.summary,
+        added: entry.added,
+        removed: entry.removed,
+        createdAt: entry.createdAt ?? entry.created_at,
+    });
     const q = {
+        async refs(name, opts = {}) {
+            return runPrimitive('refs', async () => {
+                const raw = await (refsProvider
+                    ? refsProvider(name, opts, ctx)
+                    : require('./references').findReferences({ ...opts, ...ctx, name }));
+                if (!raw || typeof raw !== 'object') return raw;
+                const withPath = list => Array.isArray(list)
+                    ? list.map(item => (item && typeof item === 'object' && item.path === undefined && typeof item.file === 'string'
+                        ? { ...item, path: toPosixRel(item.file) }
+                        : item))
+                    : list;
+                return {
+                    ...raw,
+                    declarations: withPath(raw.declarations),
+                    usages: withPath(raw.usages),
+                    folded: withPath(raw.folded),
+                };
+            });
+        },
+        async history(opts = {}) {
+            return runPrimitive('history', async () => {
+                if (!ledgerProvider) throw new Error('q.history: ledger provider unavailable');
+                const { nodes } = await ledgerProvider.history(opts, ctx);
+                return nodes.map(ledgerRecord);
+            });
+        },
+        async diff(target) {
+            return runPrimitive('diff', async () => {
+                if (typeof target === 'string' && /^[nb][0-9]+$/.test(target)) {
+                    target = target[0] === 'n' ? { node: target } : { batch: target };
+                }
+                if (target && typeof target === 'object' && (target.node != null || target.batch != null)) {
+                    if (target.node != null && target.batch != null) throw new Error('q.diff: specify node or batch, not both');
+                    if (!ledgerProvider) throw new Error('q.diff: ledger provider unavailable');
+                    const params = target.node != null ? { node: normalizeId(target.node, 'n') } : { batch: normalizeId(target.batch, 'b') };
+                    const { entries } = await ledgerProvider.diff(params, ctx);
+                    return entries.map(entry => ({ ...ledgerRecord(entry), patch: entry.patch, truncated: Boolean(entry.truncated) }));
+                }
+                return workingTreeDiff(realRoot, target, { signal, deadlineAt: queryDeadlineAt, maxBytes: limits.maxFileBytes });
+            });
+        },
         async files(glob) {
             return runPrimitive('files', async () => {
                 if (glob !== undefined && glob !== null && typeof glob !== 'string') {
@@ -865,7 +1323,12 @@ async function createPrimitives(options = {}) {
                     throw new Error('q.search: query must be a non-empty string');
                 }
                 const options = normalizeSearchOptions(opts);
-                return searchFiles(query.trim(), options);
+                const needle = query.trim();
+                const { hits, limited } = await searchFiles(needle, options);
+                if (limited.length) {
+                    emitWarning(`q.search("${needle}"): 扫描触及预算上限（${limited.join('；')}），已返回当前捕获的 ${hits.length} 条命中；建议传入 glob 收窄目录`);
+                }
+                return hits;
             });
         },
 
@@ -908,17 +1371,35 @@ async function createPrimitives(options = {}) {
                     if (!startLine || !endLine) {
                         throw new Error(`q.read: symbol "${symbolSpec}" lacks start/end line information`);
                     }
-                    const snippet = text.split(/\r?\n/).slice(startLine - 1, endLine).join('\n');
+                    const sliceLines = text.split(/\r?\n/).slice(startLine - 1, endLine);
+                    const snippet = sliceLines.join('\n');
                     const bytes = Buffer.byteLength(snippet, 'utf8');
-                    if (bytes > limits.maxFileBytes) {
-                        throw primitiveError(
-                            'read',
-                            'QUERY_FILE_TOO_LARGE',
-                            `symbol slice "${filePath}#${symbolSpec}" exceeds ${limits.maxFileBytes} bytes limit`,
-                        );
+                    if (bytes <= limits.maxFileBytes) {
+                        reserveBytes('read', bytes);
+                        return snippet;
                     }
-                    reserveBytes('read', bytes);
-                    return snippet;
+                    const truncated = truncateSnippetToBytes(sliceLines, limits.maxFileBytes);
+                    emitWarning(`q.read("${filePath}#${symbolSpec}"): 符号片段超过单次上限 (${limits.maxFileBytes} 字节)，已截断返回前 ${truncated.keptLines}/${truncated.totalLines} 行`);
+                    reserveBytes('read', truncated.bytes);
+                    return truncated.text;
+                }
+
+                const headTailMatch = /^(.*?):(head|tail):(\d+)$/i.exec(cleanTarget);
+                if (headTailMatch) {
+                    const filePath = headTailMatch[1];
+                    const mode = headTailMatch[2].toLowerCase();
+                    const count = Number(headTailMatch[3]);
+                    if (!Number.isInteger(count) || count < 1) {
+                        throw new Error(`q.read: invalid ${mode} count "${cleanTarget}" (expected positive integer)`);
+                    }
+                    const { abs } = await assertInside('read', filePath, cleanTarget.slice(filePath.length));
+                    const stat = await fs.stat(abs);
+                    if (!stat.isFile()) throw new Error(`q.read: "${filePath}" is not a regular file`);
+                    const slice = mode === 'head'
+                        ? await readLineRange(abs, filePath, 1, count, limits.maxFileBytes, signal, emitWarning)
+                        : await readTailLines(abs, filePath, count, limits.maxFileBytes, signal, emitWarning);
+                    reserveBytes('read', slice.bytes);
+                    return slice.text;
                 }
 
                 const colonMatch = /^(.*?):(\d+)(?:-(\d+))?$/.exec(cleanTarget);
@@ -932,7 +1413,7 @@ async function createPrimitives(options = {}) {
                     const { abs } = await assertInside('read', filePath, cleanTarget.slice(filePath.length));
                     const stat = await fs.stat(abs);
                     if (!stat.isFile()) throw new Error(`q.read: "${filePath}" is not a regular file`);
-                    const slice = await readLineRange(abs, filePath, startLine, endLine, limits.maxFileBytes, signal);
+                    const slice = await readLineRange(abs, filePath, startLine, endLine, limits.maxFileBytes, signal, emitWarning);
                     reserveBytes('read', slice.bytes);
                     return slice.text;
                 }
@@ -941,11 +1422,11 @@ async function createPrimitives(options = {}) {
                 const stat = await fs.stat(abs);
                 if (!stat.isFile()) throw new Error(`q.read: "${cleanTarget}" is not a regular file`);
                 if (stat.size > limits.maxFileBytes) {
-                    throw primitiveError(
-                        'read',
-                        'QUERY_FILE_TOO_LARGE',
-                        `file "${cleanTarget}" exceeds ${limits.maxFileBytes} bytes. Use line or symbol slicing.`,
-                    );
+                    // 整文件超限不再硬失败：按行安全截断返回前缀并挂非致命提示；分段精读改用 file:M-N 或 file#symbol。
+                    const slice = await readLineRange(abs, cleanTarget, 1, Number.MAX_SAFE_INTEGER, limits.maxFileBytes, signal, () => {});
+                    reserveBytes('read', slice.bytes);
+                    emitWarning(`q.read("${cleanTarget}"): 文件大小 (${stat.size} 字节) 超过单次上限 (${limits.maxFileBytes} 字节)，已按行安全截断返回前 ${slice.text.split('\n').length} 行；分段精读请用 file:M-N 或 file#symbol`);
+                    return slice.text;
                 }
                 reserveBytes('read', stat.size);
                 const buffer = await fs.readFile(abs);
@@ -1018,15 +1499,19 @@ async function createPrimitives(options = {}) {
             });
         },
 
-        async graph(optionsOrGlob) {
+        async graph(options) {
             return runPrimitive('graph', async () => {
-                let glob = optionsOrGlob;
-                if (glob !== undefined && glob !== null && typeof glob === 'object' && !Array.isArray(glob)) {
-                    glob = glob.glob;
-                }
-                if (glob !== undefined && glob !== null && typeof glob !== 'string') {
-                    throw new Error('q.graph: glob must be a string');
-                }
+                const glob = normalizeGraphGlob(options);
+                let g;
+                if (typeof graphCache?.getGraph === 'function') {
+                    ({ graph: g } = await graphCache.getGraph(realRoot, {
+                        indexer,
+                        ignoreDirs: Array.isArray(DEFAULT_IGNORED_DIRS) || DEFAULT_IGNORED_DIRS instanceof Set
+                            ? [...DEFAULT_IGNORED_DIRS]
+                            : undefined,
+                        maxAgeMs: 300000,
+                    }));
+                } else {
                 requireIndexer('graph', 'facts');
                 if (!linkGraph || typeof linkGraph.buildGraph !== 'function' || typeof linkGraph.loadPreloadDecls !== 'function') {
                     throw new Error('q.graph: linkGraph module is unavailable');
@@ -1049,11 +1534,11 @@ async function createPrimitives(options = {}) {
                 if (!facts || typeof facts !== 'object') {
                     throw new Error('q.graph: AST indexer facts unavailable');
                 }
-                let g;
                 try {
                     g = linkGraph.buildGraph(realRoot, facts, decls);
                 } catch (error) {
                     throw new Error(`q.graph: buildGraph failed: ${error.message}`);
+                }
                 }
                 if (!g || !(g.files instanceof Map) || !(g.deps instanceof Map) || !(g.rdeps instanceof Map)) {
                     throw new Error('q.graph: graph structure mismatch (files/deps/rdeps must be Maps)');

@@ -38,6 +38,13 @@ const stepFields = {
     symbol: nonempty, range,
 };
 const step = object({ ...stepFields, reason: nonempty, todo }, []);
+const fileEditEntry = object({
+    path: nonempty,
+    edits: { type: 'array', minItems: 1, items: step },
+    ...stepFields,
+    ...syntax,
+    expectedHash: { type: 'string', pattern: '^[a-fA-F0-9]{64}$' },
+}, ['path']);
 const relocation = {
     ...write, ...syntax, from: nonempty, to: nonempty, ...block,
     block: object(block), after: edge, before: edge,
@@ -98,8 +105,13 @@ const tools = [
         ...project, name: nonempty, kind: text, glob: nonempty, exact: boolean,
         limit: positive, scope,
     }, ['projectId', 'name'], true),
-    tool('Query', '在可信工程内组合只读查询。code 是可 await 的 JS 函数体，通过 q.files/search/read/outline/symbols/graph 查询并 return JSON 值。', {
-        ...project, code: nonempty, timeoutMs: { ...positive, maximum: 30000 },
+    tool('References', '查找符号声明与跨文件引用（按 import-bound / code-lexical / dispatch-key 置信度分层）。', {
+        ...project, name: nonempty, path: nonempty, glob: nonempty, includeTests: boolean,
+        limit: { ...positive, maximum: 500 }, budgetMs: { ...positive, maximum: 30000 },
+        maxPerFile: { ...positive, maximum: 50 }, scope,
+    }, ['projectId', 'name'], true),
+    tool('Query', '在可信工程内组合只读查询（9原语：q.files/search/read/outline/symbols/refs/graph/history/diff）。q.read支持:M-N、:head:N、:tail:N、#symbol，越界返回空串、超字节按行安全截断。q.refs查跨文件引用分层；q.history与q.diff查账本历史/补丁或工作区git diff；q.graph复用增量缓存接受"glob"或{glob}；返回条目支持PathRecord字符串方法直调。scope=workspace在工作区根求值。', {
+        ...project, code: nonempty, timeoutMs: { ...positive, maximum: 30000 }, scope,
     }, ['projectId', 'code'], true),
     tool('Bash', '在可信可写工程中运行非交互 Bash，用于构建、测试和诊断。workdir 是起点，不是沙箱；脚本可写盘或联网，不生成 Forge 回滚快照。', {
         ...project, script: nonempty, workdir: nonempty,
@@ -108,15 +120,16 @@ const tools = [
     tool('Trace', '链路地图；target为ipc:/api:/global:/page:/file:。', {
         ...project, target: nonempty, scope, glob: nonempty,
     }, ['projectId', 'target'], true),
-    tool('EditCode', '主用非空edits数组，同一原快照、重叠拒绝；也支持平铺单步。path=file#symbol不向数组注入symbol，数组每项须自带symbol。range=body保留前注释；target省略replace会删除；歧义用ResolveEdit。', {
+    tool('EditCode', '支持单文件edits数组、单步平铺与跨文件files原子事务（全文件预检与语法校验通过才同批次落盘，任一失败零写入）；支持path=file#symbol+target（或edits项内{symbol,target,content}）符号窗口局部替换；range=body保留前注释；歧义用ResolveEdit。', {
         ...write, ...syntax,
         path: nonempty,
         edits: { type: 'array', minItems: 1, items: step },
+        files: { type: 'array', minItems: 1, maxItems: 200, items: fileEditEntry },
         ...stepFields,
         mode: enumeration('atomic', 'bestEffort'),
         expectedHash: { type: 'string', pattern: '^[a-fA-F0-9]{64}$' },
         drift: natural,
-    }, ['projectId', 'path', 'reason']),
+    }, ['projectId', 'reason']),
     tool('ResolveEdit', '选择歧义票据；pick如2、1,3、all或2:1;5:3。', {
         ticketId: nonempty, pick: reference,
     }, ['ticketId', 'pick']),
@@ -190,6 +203,39 @@ const customValidators = {
         }
     },
     pf_edit_code(args) {
+        if (Array.isArray(args.files)) {
+            const forbidden = ['path', 'edits', 'mode', 'expectedHash', 'drift', ...topLevelStepKeys].filter(key => hasOwnArg(args, key));
+            if (forbidden.length) {
+                throw new Error(`Invalid arguments for pf_edit_code: cannot mix files array with top-level single-file fields (${forbidden.join(', ')})`);
+            }
+            args.files.forEach((entry, fileIdx) => {
+                if (!entry || typeof entry !== 'object') {
+                    throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} must be an object`);
+                }
+                if (Array.isArray(entry.edits)) {
+                    const mixed = topLevelStepKeys.filter(key => hasOwnArg(entry, key));
+                    if (mixed.length) {
+                        throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} cannot mix edits array with step fields (${mixed.join(', ')})`);
+                    }
+                    entry.edits.forEach((item, index) => {
+                        if (!item || typeof item !== 'object' || !hasAnyArg(item, stepLocatorFields)) {
+                            throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx}/edits/${index} must specify one of ${stepLocatorFields.join(', ')}`);
+                        }
+                    });
+                    return;
+                }
+                const entryHasSymbol = typeof entry.path === 'string' && /#.+/.test(entry.path);
+                const entryHasStep = hasAnyArg(entry, stepLocatorFields)
+                    || (entryHasSymbol && (hasOwnArg(entry, 'content') || entry.op === 'delete'));
+                if (!entryHasStep) {
+                    throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} must specify edits or a valid single-step locator`);
+                }
+            });
+            return;
+        }
+        if (typeof args.path !== 'string' || !args.path.trim()) {
+            throw new Error('Invalid arguments for pf_edit_code: must specify path (single file) or files (multi-file atomic batch)');
+        }
         if (Array.isArray(args.edits)) {
             const mixed = topLevelStepKeys.filter(key => hasOwnArg(args, key));
             if (mixed.length) {

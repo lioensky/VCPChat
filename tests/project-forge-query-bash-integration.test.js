@@ -50,6 +50,11 @@ test('ProjectForge Query exposes project-relative path diagnostics through the w
     });
     const hit=await call('Query',a,{code:`return await q.read('render.js:1');`});
     assert.equal(hit.details.value,'local');
+    const oob=await call('Query',a,{code:`return { line1: await q.read('render.js:1'), miss: await q.read('render.js:1200-1500') };`});
+    assert.deepEqual(oob.details.value,{line1:'local',miss:''});
+    assert.equal(oob.details.warnings.length,1);
+    assert.match(oob.details.warnings[0],/1200-1500.*1 行/);
+    assert.match(oob.content[0].text,/\[Query 提示\]/);
 });
 
 test('ProjectForge Query attaches mechanism summary on >1MiB skips while keeping routine searches quiet', async t => {

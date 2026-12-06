@@ -7,7 +7,7 @@
 //! 新鲜度说明：mtime+size 只用于筛选；Node 端对需要精确区间的文件（编辑 / 读取符号）
 //! 始终以当前磁盘内容调用 outline，不依赖本缓存。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 use tree_sitter::Parser;
 
-use crate::facts::{extract_facts, html_facts, FileFacts};
+use crate::facts::{extract_facts, html_facts};
 use crate::lang::{Lang, SrcLang};
 use crate::symbols::{Outline, Symbol};
 
@@ -47,6 +47,35 @@ const PREFILTER_MIN_DIRTY: usize = 64;
 /// 查询末段短于该字符数时不预筛（`e`、`ui` 几乎命中所有文件，筛选无意义）。
 const PREFILTER_MIN_NEEDLE: usize = 3;
 
+/// 被跳过的不支持源码文件统计：扩展名（不带点）→ 文件数。
+/// 用 BTreeMap 而非 HashMap，保证序列化输出顺序稳定（回执可 diff、可断言）。
+pub type SkippedStats = BTreeMap<String, usize>;
+
+/// 已知的「源码类」扩展名总表（含本索引器已支持者）。
+///
+/// 用途：判定一个**被跳过**的文件究竟「看起来像代码」还是纯资源——只有前者才值得上报。
+/// 若把 .json/.css/.md/图片/字体也计入，普通前端项目会报出上百条噪音，反而淹没真正的
+/// 信号（例如「11 个 .vue 未进图」）。已支持者留在表内无害（它们不会被跳过），保留是
+/// 为了将来某个 grammar 回退时，跳过会重新变得可见，而不是退回静默。
+const SOURCE_EXT_KNOWN: &[&str] = &[
+    // 前端 / 模板（js/ts/tsx 与 .vue 已支持，保留见上）
+    "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "vue", "svelte", "astro",
+    // 编译型 / 系统级
+    "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "go", "java", "kt", "kts",
+    "scala", "swift", "m", "mm", "rs", "py", "pyi",
+    // 脚本 / 动态
+    "rb", "php", "pl", "pm", "lua", "dart", "ex", "exs", "erl", "hs", "ml", "mli",
+    "clj", "cljs", "jl", "nim", "zig", "v", "sol", "groovy",
+    "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "sql", "r",
+];
+
+/// 文件是否为「已知源码类扩展名」；是则返回小写扩展名（不带点）。
+/// 与 [`SOURCE_EXT_KNOWN`] 配套，用于把静默跳过变成可见边界。
+fn known_source_ext(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    SOURCE_EXT_KNOWN.contains(&ext.as_str()).then_some(ext)
+}
+
 fn is_ignored_dir(name: &str, ignored: &HashSet<String>) -> bool {
     let lower = name.to_ascii_lowercase();
     ignored.contains(&lower) || lower.ends_with(".egg-info")
@@ -62,24 +91,83 @@ fn ignored_set(extra: &[String]) -> HashSet<String> {
 
 #[derive(Clone)]
 struct Entry {
-    mtime_ms: u128,
+    mtime_ns: u128,
     size: u64,
     outline: Arc<Outline>,
 }
 
-#[derive(Clone)]
+const FACTS_SNAPSHOT_VERSION: u32 = 4;
+const FACTS_BRIDGE_SLOTS: usize = 8;
+
+#[derive(Serialize, serde::Deserialize)]
+struct FactsSnapshot<T> {
+    version: u32,
+    entries: T,
+}
+
+fn facts_snapshot_path(root: &Path) -> Option<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let canonical = root.canonicalize().ok()?;
+    let key = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+    let cache = std::env::var_os("VCP_PF_FACTS_CACHE_DIR").or_else(|| {
+        if cfg!(windows) { std::env::var_os("LOCALAPPDATA") }
+        else { std::env::var_os("XDG_CACHE_HOME").or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache").into_os_string())) }
+            .map(|dir| PathBuf::from(dir).join("vcp-projectforge").join("facts").into_os_string())
+    })?;
+    Some(PathBuf::from(cache).join(format!("{key:x}.json")))
+}
+
+fn load_facts_snapshot(path: &Path) -> Option<HashMap<PathBuf, Vec<FactsEntry>>> {
+    let file = fs::File::open(path).ok()?;
+    let snapshot: FactsSnapshot<HashMap<PathBuf, Vec<FactsEntry>>> = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
+    (snapshot.version == FACTS_SNAPSHOT_VERSION && snapshot.entries.len() <= MAX_CACHE_ENTRIES &&
+        snapshot.entries.values().all(|slots| slots.len() <= FACTS_BRIDGE_SLOTS)).then_some(snapshot.entries)
+}
+
+fn save_facts_snapshot(path: &Path, entries: &HashMap<PathBuf, Vec<FactsEntry>>) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NONCE: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().expect("snapshot path has parent");
+    fs::create_dir_all(parent)?;
+    let stamp = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let temp = parent.join(format!(".facts-{}-{stamp}-{}.tmp", std::process::id(), NONCE.fetch_add(1, Ordering::Relaxed)));
+    let file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let saved = (|| {
+        let mut writer = std::io::BufWriter::new(file);
+        serde_json::to_writer(&mut writer, &FactsSnapshot { version: FACTS_SNAPSHOT_VERSION, entries })?;
+        writer.flush()?;
+        drop(writer);
+        fs::rename(&temp, path)
+    })();
+    if saved.is_err() { let _ = fs::remove_file(temp); }
+    saved
+}
+
+fn serialize_facts<S: serde::Serializer>(facts: &Arc<serde_json::Value>, s: S) -> Result<S::Ok, S::Error> {
+    facts.as_ref().serialize(s)
+}
+
+fn deserialize_facts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<serde_json::Value>, D::Error> {
+    serde::Deserialize::deserialize(d).map(Arc::new)
+}
+
+#[derive(Clone, Serialize, serde::Deserialize)]
 struct FactsEntry {
-    mtime_ms: u128,
+    mtime_ns: u128,
     size: u64,
     /// 桥接全局名集合变化时事实需要重算
     bridge_key: String,
-    facts: Arc<FileFacts>,
+    #[serde(serialize_with = "serialize_facts", deserialize_with = "deserialize_facts")]
+    facts: Arc<serde_json::Value>,
 }
 
 #[derive(Default)]
 pub struct Cache {
     files: HashMap<PathBuf, Entry>,
-    facts: HashMap<PathBuf, FactsEntry>,
+    facts: HashMap<PathBuf, Vec<FactsEntry>>,
+    active_facts_root: Option<PathBuf>,
+    touched_snapshots: HashSet<PathBuf>,
     /// 被文本预筛推迟解析的文件，由主线程空闲时 step_pending 分批补齐。
     /// 值为 (语言, 文件字节数, 已被中止次数)；字节数用于按预算分批，
     /// 中止次数用于防饿死：被中止过的文件下次以不可中断方式解析。
@@ -121,8 +209,8 @@ fn fact_kind(path: &Path) -> Option<FactKind> {
 #[serde(rename_all = "camelCase")]
 pub struct FactsFile {
     pub path: String,
-    #[serde(flatten)]
-    pub facts: FileFacts,
+    #[serde(flatten, serialize_with = "serialize_facts")]
+    pub facts: Arc<serde_json::Value>,
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,6 +231,10 @@ pub struct FactsResult {
     pub scanned: usize,
     pub parsed: usize,
     pub truncated: bool,
+    /// 被跳过的「源码类但无解析器」文件（扩展名 → 文件数）。
+    /// 空表不序列化：对既有回执保持零影响。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub skipped: SkippedStats,
 }
 
 #[derive(Debug, Serialize)]
@@ -167,6 +259,9 @@ pub struct SearchResult {
     pub truncated: bool,
     /// 因文本预筛推迟、等待空闲补齐的文件数（不影响本次命中完整性）。
     pub pending: usize,
+    /// 被跳过的「源码类但无解析器」文件（扩展名 → 文件数），语义同 FactsResult。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub skipped: SkippedStats,
 }
 
 pub struct Query {
@@ -244,21 +339,32 @@ fn to_posix(root: &Path, abs: &Path) -> String {
         .replace('\\', "/")
 }
 
-fn mtime_ms(meta: &fs::Metadata) -> u128 {
+fn mtime_ns(meta: &fs::Metadata) -> u128 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis())
+        .map(|d| d.as_nanos())
         .unwrap_or(0)
 }
 
+type ListedFiles<T> = (Vec<(PathBuf, T)>, bool, SkippedStats);
+
+/// 列出 root 下可解析的源文件（遵守忽略规则与 glob）。
+/// 第三项为「被跳过的源码类文件」统计，用于把静默跳过上报给调用方。
+fn list_files(
+    root: &Path,
+    globs: &[String],
+    ignore_dirs: &[String],
+) -> Result<ListedFiles<SrcLang>, String> {
+    list_by(root, globs, ignore_dirs, SrcLang::from_path)
+}
 
 fn list_by<T>(
     root: &Path,
     globs: &[String],
     ignore_dirs: &[String],
     classify: impl Fn(&Path) -> Option<T>,
-) -> Result<(Vec<(PathBuf, T)>, bool), String> {
+) -> Result<ListedFiles<T>, String> {
     let ignored = ignored_set(ignore_dirs);
     let mut builder = WalkBuilder::new(root);
     builder
@@ -284,18 +390,25 @@ fn list_by<T>(
     }
     let mut out = Vec::new();
     let mut truncated = false;
+    let mut skipped = SkippedStats::new();
     for entry in builder.build().flatten() {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
-        let Some(lang) = classify(entry.path()) else { continue };
+        let Some(lang) = classify(entry.path()) else {
+            // 不支持的文件：只给「看起来像代码」的记账，资源文件不计入，避免淹没信号。
+            if let Some(ext) = known_source_ext(entry.path()) {
+                *skipped.entry(ext).or_insert(0) += 1;
+            }
+            continue;
+        };
         if out.len() >= MAX_SCAN_FILES {
             truncated = true;
             break;
         }
         out.push((entry.into_path(), lang));
     }
-    Ok((out, truncated))
+    Ok((out, truncated, skipped))
 }
 
 impl Cache {
@@ -306,6 +419,8 @@ impl Cache {
     pub fn clear(&mut self) {
         self.files.clear();
         self.facts.clear();
+        self.active_facts_root = None;
+        for path in self.touched_snapshots.drain() { let _ = fs::remove_file(path); }
         self.pending.clear();
     }
 
@@ -358,7 +473,7 @@ impl Cache {
                 }
                 let Ok(raw) = fs::read(&path) else { return Fill::Drop };
                 let text = String::from_utf8_lossy(&raw);
-                let entry = |o: Outline| Entry { mtime_ms: mtime_ms(&meta), size: meta.len(), outline: Arc::new(o) };
+                let entry = |o: Outline| Entry { mtime_ns: mtime_ns(&meta), size: meta.len(), outline: Arc::new(o) };
                 if att > 0 {
                     // 防饿死：已被中止过，本次不可中断，保证补齐必然结束。
                     // 代价：请求最坏等待此文件一次完整解析。
@@ -413,10 +528,17 @@ impl Cache {
         if !root.is_dir() {
             return Err(format!("目录不存在：{}", root.display()));
         }
-        let (files, truncated) = list_by(root, globs, ignore_dirs, fact_kind)?;
+        let (files, truncated, skipped) = list_by(root, globs, ignore_dirs, fact_kind)?;
+        let snapshot_path = facts_snapshot_path(root);
+        if let Some(path) = &snapshot_path { self.touched_snapshots.insert(path.clone()); }
+        let root_key = root.to_path_buf();
+        if self.active_facts_root.as_ref() != Some(&root_key) {
+            self.facts = snapshot_path.as_deref().and_then(load_facts_snapshot).unwrap_or_default();
+            self.active_facts_root = Some(root_key);
+        }
         let scanned = files.len();
-        let bridge_key = bridge.join(",");
-        let mut fresh: Vec<(PathBuf, Arc<FileFacts>)> = Vec::with_capacity(files.len());
+        let bridge_key = serde_json::to_string(bridge).expect("string array is serializable");
+        let mut fresh = Vec::with_capacity(files.len());
         let mut dirty_source: Vec<(PathBuf, FactKind, u128, u64)> = Vec::new();
         let mut binary_paths: Vec<PathBuf> = Vec::new();
 
@@ -429,11 +551,17 @@ impl Cache {
             if meta.len() > MAX_FILE_BYTES {
                 continue;
             }
-            let (m, s) = (mtime_ms(&meta), meta.len());
-            match self.facts.get(&path) {
-                Some(e) if e.mtime_ms == m && e.size == s && e.bridge_key == bridge_key => fresh.push((path, e.facts.clone())),
-                _ => dirty_source.push((path, kind, m, s)),
+            let (m, s) = (mtime_ns(&meta), meta.len());
+            if let Some(entries) = self.facts.get_mut(&path) {
+                entries.retain(|entry| entry.mtime_ns == m && entry.size == s);
+                if let Some(i) = entries.iter().position(|entry| entry.bridge_key == bridge_key) {
+                    let entry = entries.remove(i);
+                    fresh.push((path, entry.facts.clone()));
+                    entries.push(entry);
+                    continue;
+                }
             }
+            dirty_source.push((path, kind, m, s));
         }
 
         let parsed: Vec<(PathBuf, FactsEntry)> = dirty_source
@@ -446,7 +574,8 @@ impl Cache {
                     FactKind::Html => html_facts(&text, parser, bridge),
                     FactKind::Binary => return None,
                 };
-                Some((path, FactsEntry { mtime_ms: m, size: s, bridge_key: bridge_key.clone(), facts: Arc::new(facts) }))
+                let facts = serde_json::to_value(facts).expect("AST facts are JSON serializable");
+                Some((path, FactsEntry { mtime_ns: m, size: s, bridge_key: bridge_key.clone(), facts: Arc::new(facts) }))
             })
             .flatten()
             .collect();
@@ -456,7 +585,15 @@ impl Cache {
         }
         for (path, entry) in parsed {
             fresh.push((path.clone(), entry.facts.clone()));
-            self.facts.insert(path, entry);
+            let entries = self.facts.entry(path).or_default();
+            if entries.len() >= FACTS_BRIDGE_SLOTS {
+                entries.remove(0);
+            }
+            entries.push(entry);
+        }
+
+        if parsed_count > 0 {
+            if let Some(path) = &snapshot_path { let _ = save_facts_snapshot(path, &self.facts); }
         }
 
         // 并行提取二进制文件事实 (导出符号与依赖库)
@@ -477,17 +614,17 @@ impl Cache {
         // 保留无出边孤立源文件作为合法图顶点（Vertex），确保反向被依赖能正确解析到目标文件
         let mut out: Vec<FactsFile> = fresh
             .into_iter()
-            .map(|(ref p, ref f)| FactsFile { path: to_posix(root, p.as_path()), facts: (**f).clone() })
+            .map(|(p, facts)| FactsFile { path: to_posix(root, &p), facts })
             .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(FactsResult { files: out, binary_files, scanned, parsed: parsed_count, truncated })
+        Ok(FactsResult { files: out, binary_files, scanned, parsed: parsed_count, truncated, skipped })
     }
 
     pub fn search(&mut self, root: &Path, q: &Query) -> Result<SearchResult, String> {
         if !root.is_dir() {
             return Err(format!("目录不存在：{}", root.display()));
         }
-        let (files, truncated) = list_by(root, &q.glob, &q.ignore_dirs, SrcLang::from_path)?;
+        let (files, truncated, skipped) = list_files(root, &q.glob, &q.ignore_dirs)?;
         let scanned = files.len();
 
         // 1) 按 mtime+size 判定哪些需要（重新）解析
@@ -498,9 +635,9 @@ impl Cache {
             if meta.len() > MAX_FILE_BYTES {
                 continue;
             }
-            let (m, s) = (mtime_ms(&meta), meta.len());
+            let (m, s) = (mtime_ns(&meta), meta.len());
             match self.files.get(&path) {
-                Some(e) if e.mtime_ms == m && e.size == s => fresh.push((path, e.outline.clone())),
+                Some(e) if e.mtime_ns == m && e.size == s => fresh.push((path, e.outline.clone())),
                 _ => dirty.push((path, lang, m, s)),
             }
         }
@@ -521,7 +658,7 @@ impl Cache {
                     }
                 }
                 let o = lang.outline(&text, parser).ok()?;
-                Some((path, DirtyOutcome::Parsed(Entry { mtime_ms: m, size: s, outline: Arc::new(o) })))
+                Some((path, DirtyOutcome::Parsed(Entry { mtime_ns: m, size: s, outline: Arc::new(o) })))
             })
             .flatten()
             .collect();
@@ -577,7 +714,7 @@ impl Cache {
         });
         let total = hits.len();
         hits.truncate(q.limit.max(1));
-        Ok(SearchResult { hits, total, scanned, parsed: parsed_count, lines, truncated, pending: self.pending.len() })
+        Ok(SearchResult { hits, total, scanned, parsed: parsed_count, lines, truncated, pending: self.pending.len(), skipped })
     }
 }
 #[cfg(test)]
@@ -645,6 +782,41 @@ mod prefilter_tests {
     }
 }
 
+
+#[cfg(test)]
+mod facts_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn facts_snapshot_roundtrip_replace_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("facts.json");
+        let source = dir.path().join("file.js");
+        let entry = FactsEntry {
+            mtime_ns: 1_789_123_456_789_000_001,
+            size: 1,
+            bridge_key: "[]".into(),
+            facts: Arc::new(serde_json::json!({"kind":"javascript", "exports":["f"]})),
+        };
+        let serialized = serde_json::to_value(FactsFile { path: "file.js".into(), facts: entry.facts.clone() }).unwrap();
+        assert_eq!(serialized, serde_json::json!({"path":"file.js", "kind":"javascript", "exports":["f"]}));
+        let mut entries = HashMap::from([(source.clone(), vec![entry])]);
+        save_facts_snapshot(&snapshot, &entries).unwrap();
+        let loaded = load_facts_snapshot(&snapshot).unwrap();
+        assert_eq!(loaded[&source][0].mtime_ns, entries[&source][0].mtime_ns);
+        assert_eq!(loaded[&source][0].facts, entries[&source][0].facts);
+        entries.clear();
+        save_facts_snapshot(&snapshot, &entries).unwrap();
+        assert!(load_facts_snapshot(&snapshot).unwrap().is_empty());
+        fs::write(&snapshot, br#"{"version":0,"entries":{}}"#).unwrap();
+        assert!(load_facts_snapshot(&snapshot).is_none());
+        let mut cache = Cache::default();
+        cache.touched_snapshots.insert(snapshot.clone());
+        cache.clear();
+        assert!(!snapshot.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
 
 #[cfg(test)]
 mod srclang_tests {

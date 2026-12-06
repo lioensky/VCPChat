@@ -50,6 +50,116 @@ fn diagnostics(value: &Value) -> Result<Vec<Diagnostic>, String> {
     Ok(list)
 }
 
+/// Only extensions backed by an external linter/compiler in `validationWorker.cjs`
+/// (`eslint`, `stylelint`, `JSON.parse`, `py_compile`) need to spawn the Node worker.
+/// All other extensions run zero-IPC in-process native Tree-sitter review (or instant unsupported).
+pub fn ecosystem_worker_supported(file_path: &str) -> bool {
+    matches!(
+        std::path::Path::new(file_path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "js" | "cjs" | "mjs" | "css" | "json" | "py"
+    )
+}
+
+/// Zero-subprocess native syntax review using the built-in Tree-sitter grammars.
+pub fn native_review(file_path: &str, before: &str, after: &str) -> Result<Review, String> {
+    use tree_sitter::{Node, Parser};
+    if file_path.is_empty() || file_path.len() > 4096 || file_path.contains('\0')
+        || before.len() > 8 * 1024 * 1024 || after.len() > 8 * 1024 * 1024
+        || before.contains('\r') || after.contains('\r') {
+        return Err("invalid validation request or budget".into());
+    }
+    let version = "pf-validation-v1".to_string();
+    let Some(lang) = crate::lang::Lang::from_path(std::path::Path::new(file_path)) else {
+        return Ok(Review {
+            file_path: file_path.into(),
+            before_text_hash: hash(before),
+            after_text_hash: hash(after),
+            supported: false,
+            validator_version: version,
+            introduced: Vec::new(),
+            existing: 0,
+        });
+    };
+    fn walk_errors(root: Node<'_>, mut on_error: impl FnMut(Node<'_>) -> bool) {
+        let mut cursor = root.walk();
+        loop {
+            let node = cursor.node();
+            if (node.is_error() || node.is_missing()) && !on_error(node) {
+                return;
+            }
+            if node.has_error() && cursor.goto_first_child() {
+                continue;
+            }
+            loop {
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+                if !cursor.goto_parent() {
+                    return;
+                }
+            }
+        }
+    }
+    fn sig<'a>(node: Node<'_>, source: &'a str) -> (u16, bool, &'a [u8]) {
+        (node.kind_id(), node.is_missing(), &source.as_bytes()[node.byte_range()])
+    }
+    let (before_src, before_lang) = crate::sfc::prepare(lang, before);
+    let (after_src, after_lang) = crate::sfc::prepare(lang, after);
+    let mut parser = Parser::new();
+    let before_tree = crate::symbols::parse(before_lang, &before_src, &mut parser)?;
+    let mut previous = HashMap::<(u16, bool, &[u8]), usize>::new();
+    let mut existing = 0usize;
+    if before_tree.root_node().has_error() {
+        walk_errors(before_tree.root_node(), |node| {
+            existing += 1;
+            if before_lang == after_lang {
+                *previous.entry(sig(node, &before_src)).or_default() += 1;
+            }
+            true
+        });
+    }
+    let after_tree = crate::symbols::parse(after_lang, &after_src, &mut parser)?;
+    let mut introduced = Vec::new();
+    if after_tree.root_node().has_error() {
+        walk_errors(after_tree.root_node(), |node| {
+            let count = previous.entry(sig(node, &after_src)).or_default();
+            if *count > 0 {
+                *count -= 1;
+                return true;
+            }
+            let pos = node.start_position();
+            let message = if node.is_missing() {
+                format!("Missing syntax token: {}", node.kind())
+            } else {
+                format!("Syntax error near `{}`", node.kind())
+            };
+            introduced.push(Diagnostic {
+                line: pos.row + 1,
+                column: pos.column + 1,
+                severity: "error".into(),
+                message,
+                rule_id: Some("tree-sitter-syntax".into()),
+                fatal: true,
+            });
+            introduced.len() < MAX_DIAGNOSTICS
+        });
+    }
+    Ok(Review {
+        file_path: file_path.into(),
+        before_text_hash: hash(before),
+        after_text_hash: hash(after),
+        supported: true,
+        validator_version: version,
+        introduced,
+        existing,
+    })
+}
+
 /// `before` and `after` are exact normalized texts of the native plan.
 pub fn request(file_path:&str,before:&str,after:&str)->Result<Vec<u8>,String> {
     if file_path.is_empty() || file_path.len()>4096 || file_path.contains('\0')
@@ -222,5 +332,35 @@ mod tests {
         assert!(decode(br#"{"ok":false}"#,"fixture.js","a","b").is_err());
         let response=wire("a","b",json!([]),json!([d(0,true)]));
         assert!(decode(&serde_json::to_vec(&response).unwrap(),"fixture.js","a","b").is_err());
+    }
+
+    #[test]
+    fn native_tree_sitter_review_gates_non_ecosystem_languages_without_worker() {
+        let ok_rs = native_review("src/lib.rs", "pub fn a() -> i32 { 1 }\n", "pub fn a() -> i32 { 2 }\n").unwrap();
+        assert!(ok_rs.supported);
+        assert!(ok_rs.introduced.is_empty());
+        assert!(!ok_rs.rejects_syntax(true));
+
+        let bad_rs = native_review("src/lib.rs", "pub fn a() -> i32 { 1 }\n", "pub fn a( -> i32 {\n").unwrap();
+        assert!(bad_rs.supported);
+        assert!(bad_rs.rejects_syntax(true));
+        assert_eq!(bad_rs.introduced[0].rule_id.as_deref(), Some("tree-sitter-syntax"));
+
+        // Pre-existing unchanged syntax error in another function must not block unrelated valid fix.
+        let keep_err = native_review(
+            "src/mod.ts",
+            "export const ok = 1;\nfunction broken( {\n",
+            "export const ok = 2;\nfunction broken( {\n",
+        ).unwrap();
+        assert!(keep_err.supported);
+        assert_eq!(keep_err.existing, keep_err.introduced.len() + keep_err.existing);
+        assert!(!keep_err.rejects_syntax(true));
+
+        let txt = native_review("README.md", "# a\n", "# b\n").unwrap();
+        assert!(!txt.supported);
+        assert!(txt.introduced.is_empty());
+        assert!(ecosystem_worker_supported("app.mjs"));
+        assert!(!ecosystem_worker_supported("src/lib.rs"));
+        assert!(!ecosystem_worker_supported("src/view.tsx"));
     }
 }

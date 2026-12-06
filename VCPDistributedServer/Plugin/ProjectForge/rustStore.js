@@ -3,6 +3,7 @@
 // No better-sqlite3, no local DB handle, and no JS transaction closure lives here.
 const crypto = require('crypto');
 const { ProjectServiceClient } = require('./serviceClient');
+const { resolveDefaultBinaryPath, binaryStampOf } = require('./indexerClient');
 
 const READ_PAGE_SIZE = 500;
 
@@ -27,13 +28,17 @@ function encodeContent(content) {
 }
 
 class RustProjectStore {
-    constructor({ dbPath, configPath = null, binaryPath, client } = {}) {
+    constructor({ dbPath, configPath = null, binaryPath, client, binaryCheckIntervalMs = 1000 } = {}) {
         if (!dbPath) throw new Error('RustProjectStore 需要 dbPath。');
         this.dbPath = dbPath;
         this.configPath = configPath;
-        this.binaryPath = binaryPath;
+        this.binaryPath = binaryPath || resolveDefaultBinaryPath();
         this.ownsClient = !client;
-        this.client = client || new ProjectServiceClient({ dbPath, configPath, binaryPath });
+        this.binaryCheckIntervalMs = Math.max(0, Number(binaryCheckIntervalMs) || 0);
+        this._binaryStamp = this.ownsClient ? binaryStampOf(this.binaryPath) : null;
+        this._lastBinaryCheckAt = Date.now();
+        this._reloading = null;
+        this.client = client || new ProjectServiceClient({ dbPath, configPath, binaryPath: this.binaryPath });
         this.closed = false;
     }
 
@@ -41,13 +46,39 @@ class RustProjectStore {
         if (this.closed) throw new Error('RustProjectStore 已关闭。');
     }
 
-    _request(method, params = {}) {
+    async _reloadIfBinaryChanged() {
+        if (this._reloading) { await this._reloading; return; }
+        if (!this.ownsClient || this.closed || !this.client?.ready || this.client.admitted > 0) return;
+        const now = Date.now();
+        if (now - this._lastBinaryCheckAt < this.binaryCheckIntervalMs) return;
+        this._lastBinaryCheckAt = now;
+        const current = binaryStampOf(this.binaryPath);
+        if (!current) return;
+        if (!this._binaryStamp) { this._binaryStamp = current; return; }
+        if (current === this._binaryStamp) return;
+        this._reloading = (async () => {
+            const old = this.client;
+            await old.close().catch(() => {});
+            if (this.closed) return;
+            this.client = new ProjectServiceClient({
+                dbPath: this.dbPath,
+                configPath: this.configPath,
+                binaryPath: this.binaryPath,
+            });
+            this._binaryStamp = current;
+        })().finally(() => { this._reloading = null; });
+        await this._reloading;
+    }
+
+    async _request(method, params = {}) {
         this._ensureOpen();
+        await this._reloadIfBinaryChanged();
         return this.client.request(method, params);
     }
 
-    _mutate(method, params = {}) {
+    async _mutate(method, params = {}) {
         this._ensureOpen();
+        await this._reloadIfBinaryChanged();
         const { operationId, ...rest } = params;
         return this.client.request(method, {
             ...rest,

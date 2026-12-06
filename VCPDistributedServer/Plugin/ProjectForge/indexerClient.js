@@ -43,6 +43,8 @@ const SUPPORTED_EXT = new Map([
     ['.sh', 'sh'], ['.bash', 'sh'], ['.zsh', 'sh'], ['.fish', 'sh'], ['.ksh', 'sh'],
     ['.ps1', 'ps1'], ['.psm1', 'ps1'], ['.psd1', 'ps1'],
     ['.wgsl', 'wgsl'], ['.zig', 'zig'],
+    // Vue SFC：索引器侧先剥出 <script> 块、按 lang 属性推断 JS/TS 再解析，
+    // 位置采用原位填充，行列与 .vue 原文件严格一致（见 rust_projectforge_indexer/src/sfc.rs）。
     ['.vue', 'vue'], ['.svelte', 'svelte'],
 ]);
 
@@ -64,6 +66,16 @@ function resolveDefaultBinaryPath(platform = process.platform, arch = process.ar
     return resolveNativePath(path.join(__dirname, 'bin', `${platform}-${arch}`, name));
 }
 
+function binaryStampOf(filePath) {
+    if (!filePath) return null;
+    try {
+        const st = fs.statSync(filePath);
+        return st.isFile() ? `${st.size}:${st.mtimeMs}` : null;
+    } catch (_e) {
+        return null;
+    }
+}
+
 class IndexerError extends Error {
     constructor(message, code, retryable = true) {
         super(message);
@@ -74,10 +86,13 @@ class IndexerError extends Error {
 }
 
 class IndexerClient {
-    constructor({ binaryPath, logger = console, disabled = false } = {}) {
+    constructor({ binaryPath, logger = console, disabled = false, binaryCheckIntervalMs = 1000 } = {}) {
         this.binaryPath = binaryPath || resolveDefaultBinaryPath();
         this.logger = logger;
         this.disabled = disabled;
+        this.binaryCheckIntervalMs = Math.max(0, Number(binaryCheckIntervalMs) || 0);
+        this.binaryStamp = null;
+        this.lastBinaryCheckAt = 0;
         this.child = null;
         this.startPromise = null;
         this.pending = new Map();
@@ -185,6 +200,8 @@ class IndexerClient {
                             'PROTOCOL_MISMATCH', false));
                     }
                     this.child = child;
+                    this.binaryStamp = binaryStampOf(this.binaryPath);
+                    this.lastBinaryCheckAt = Date.now();
                     this.languages = Array.isArray(msg.languages) ? msg.languages : [];
                     clearTimeout(this.stableTimer);
                     this.stableTimer = setTimeout(() => { if (this.child === child) this.restarts = 0; }, STABLE_RESET_MS);
@@ -218,7 +235,28 @@ class IndexerClient {
         });
     }
 
+    async _reloadIfBinaryChanged() {
+        if (!this.child || this.startPromise || this.pending.size > 0 || !this.binaryStamp) return;
+        const now = Date.now();
+        if (now - this.lastBinaryCheckAt < this.binaryCheckIntervalMs) return;
+        this.lastBinaryCheckAt = now;
+        const current = binaryStampOf(this.binaryPath);
+        if (!current || current === this.binaryStamp) return;
+        const old = this.child;
+        this.child = null;
+        clearTimeout(this.stableTimer);
+        this.cache.clear();
+        if (old.exitCode === null && old.signalCode === null) {
+            const exited = new Promise(resolve => old.once('exit', resolve));
+            try { old.stdin.write(`${JSON.stringify({ id: 0, method: 'shutdown' })}\n`); old.stdin.end(); } catch (_e) { /* ignore */ }
+            const timer = setTimeout(() => { try { old.kill(); } catch (_e) { /* ignore */ } }, 1500);
+            await exited;
+            clearTimeout(timer);
+        }
+    }
+
     async _request(method, params, timeoutMs) {
+        await this._reloadIfBinaryChanged();
         if (!(await this._ensure())) return null;
         const child = this.child;
         const id = this.nextId++;
@@ -306,4 +344,4 @@ class IndexerClient {
     }
 }
 
-module.exports = { IndexerClient, IndexerError, langOf, resolveDefaultBinaryPath, resolveNativePath, PROTOCOL_VERSION };
+module.exports = { IndexerClient, IndexerError, langOf, resolveDefaultBinaryPath, resolveNativePath, binaryStampOf, PROTOCOL_VERSION };

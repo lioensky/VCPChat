@@ -20,6 +20,9 @@ pub enum Lang {
     Java,
     CSharp,
     Lua,
+    /// Vue 单文件组件：本身不是 tree-sitter 语言，须先经 [`crate::sfc`] 剥出
+    /// `<script>` 块，再按推断出的 JS/TS 解析（设计说明见 sfc.rs）。
+    Vue,
 }
 
 /// 源文件语言：优先 Tree-sitter grammar，缺失时回退几何档案（二期①）。
@@ -82,7 +85,7 @@ pub enum Family {
 }
 
 impl Lang {
-    pub const ALL: [Lang; 11] = [
+    pub const ALL: [Lang; 12] = [
         Lang::JavaScript,
         Lang::TypeScript,
         Lang::Tsx,
@@ -94,6 +97,7 @@ impl Lang {
         Lang::Java,
         Lang::CSharp,
         Lang::Lua,
+        Lang::Vue,
     ];
 
     pub fn name(self) -> &'static str {
@@ -109,12 +113,13 @@ impl Lang {
             Lang::Java => "java",
             Lang::CSharp => "c_sharp",
             Lang::Lua => "lua",
+            Lang::Vue => "vue",
         }
     }
 
     pub fn family(self) -> Family {
         match self {
-            Lang::JavaScript | Lang::TypeScript | Lang::Tsx => Family::Js,
+            Lang::JavaScript | Lang::TypeScript | Lang::Tsx | Lang::Vue => Family::Js,
             Lang::Python => Family::Python,
             Lang::Rust => Family::Rust,
             Lang::C => Family::C,
@@ -140,6 +145,8 @@ impl Lang {
             "java" => Some(Lang::Java),
             "csharp" | "cs" | "c#" | "c_sharp" => Some(Lang::CSharp),
             "lua" => Some(Lang::Lua),
+            // Vue SFC：扩展名 .vue 与语言名 vue 都认（outline 分支可能收到 lang 或 path）。
+            "vue" => Some(Lang::Vue),
             _ => None,
         }
     }
@@ -177,6 +184,9 @@ impl Lang {
             Lang::Java => tree_sitter_java::LANGUAGE.into(),
             Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
             Lang::Lua => tree_sitter_lua::LANGUAGE.into(),
+            // 兜底：Vue 的真实解析语言由 sfc::prepare 推断并覆盖；走到这里说明
+            // 调用方未经 prepare 直接解析 .vue，用 TS 超集尽量兜住（见 sfc.rs 第 4 条）。
+            Lang::Vue => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         }
     }
 }
@@ -193,5 +203,9 @@ mod tests {
         assert_eq!(Lang::from_path(Path::new("README.md")), None);
         assert_eq!(Lang::from_name("TypeScript"), Some(Lang::TypeScript));
         assert_eq!(Lang::from_name(".py"), Some(Lang::Python));
+        assert_eq!(Lang::from_path(Path::new("src/App.vue")), Some(Lang::Vue));
+        assert_eq!(Lang::from_name("vue"), Some(Lang::Vue));
+        // 归族是 .vue 能进入 facts/findSymbols 扫描的前提，单独锁死。
+        assert_eq!(Lang::Vue.family(), Family::Js);
     }
 }

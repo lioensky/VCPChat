@@ -146,7 +146,7 @@ node VCPDistributedServer/Plugin/ProjectForge/mcpbridge/server.cjs --config /pat
 
 例如 `CreateProject → pf_create_project`，`GetNodeDiff → pf_get_node_diff`；字段仍写 `projectId`、`showLine`、`revertOnSyntaxError`、`byMaid`，而非下划线形式。
 
-`pf_edit_code` 支持单步原字段和多步 `edits` 数组，**不是 `steps`**。桥将数组适配到现有服务的编辑契约，保留同一原始快照定位、重叠拒绝、atomic / bestEffort 和歧义票据语义，不循环执行多个独立写入来模拟批处理。默认 `maid` 在进入服务前注入。
+`pf_edit_code` 支持单步原字段、单文件多步 `edits` 数组（含 `{ symbol, target, content }` 符号窗口局部替换）以及跨文件 `files: [{ path, edits | 单步字段 }]` 同批次原子事务（**不是 `steps`**）。跨文件事务在全部目标文件完成定位与语法校验后才写入同一个 `bX` 批次，任一文件失败整批零写盘。另提供 `pf_references` 跨文件引用分层查询，以及支持 9 原语（`files / search / read / outline / symbols / refs / graph / history / diff`）与单槽预热池的 `pf_query`。默认 `maid` 在进入服务前注入。
 
 ### Query 与 Bash
 

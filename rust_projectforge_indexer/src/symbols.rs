@@ -70,9 +70,15 @@ fn line_count(source: &str) -> usize {
 }
 
 pub fn outline(lang: Lang, raw: &str, parser: &mut Parser) -> Result<Outline, String> {
-    let source = normalize_source(raw);
-    let tree = parse(lang, &source, parser)?;
-    Ok(outline_from_tree(lang, &source, tree.root_node()))
+    let normalized = normalize_source(raw);
+    // .vue 先经 SFC 剥壳：script 块按原始字节位置保留，行列即原文件行列（见 sfc.rs）。
+    let (prepared, lang_eff) = crate::sfc::prepare(lang, &normalized);
+    let source = prepared.as_ref();
+    let tree = parse(lang_eff, source, parser)?;
+    let mut o = outline_from_tree(lang_eff, source, tree.root_node());
+    // 位置来自剥壳后的 JS/TS 解析，但对调用方仍自称原语言（.vue）。
+    o.lang = lang.name();
+    Ok(o)
 }
 
 /// 以已归一化的文本解析语法树（facts 与 outline 共用一次解析）。

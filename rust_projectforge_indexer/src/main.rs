@@ -19,6 +19,7 @@ mod facts;
 mod binary;
 mod lang;
 mod scan;
+mod sfc;
 mod symbols;
 mod geo;
 mod component;
