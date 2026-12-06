@@ -302,17 +302,151 @@ impl<'a> Walker<'a> {
         }
     }
 
+    fn export_key(&self, n: Node) -> Option<String> {
+        match n.kind() {
+            "string" => self.string_value(n),
+            "identifier" | "type_identifier" | "property_identifier" | "shorthand_property_identifier" | "number" => Some(self.text(n).into()),
+            "computed_property_name" => n.named_child(0).filter(|x| matches!(x.kind(), "string" | "number")).and_then(|x| self.export_key(x)),
+            _ => None,
+        }
+    }
+
+    fn export_pattern(&mut self, n: Node) {
+        match n.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => self.out.add_export(self.text(n).into()),
+            "pair_pattern" | "assignment_pattern" | "object_assignment_pattern" => {
+                if let Some(v) = n.child_by_field_name("value").or_else(|| n.child_by_field_name("left")) { self.export_pattern(v); }
+            }
+            "object_pattern" | "array_pattern" | "rest_pattern" => {
+                let mut c = n.walk();
+                for x in n.named_children(&mut c) { self.export_pattern(x); }
+            }
+            _ => {}
+        }
+    }
+
+    fn esm_exports(&mut self, n: Node) {
+        let mut c = n.walk();
+        if n.children(&mut c).any(|x| x.kind() == "default") {
+            self.out.add_export("default".into());
+            return;
+        }
+        if let Some(decl) = n.child_by_field_name("declaration") {
+            if let Some(name) = decl.child_by_field_name("name") { self.out.add_export(self.text(name).into()); }
+            else {
+                let mut dc = decl.walk();
+                for child in decl.named_children(&mut dc).filter(|x| x.kind() == "variable_declarator") {
+                    if let Some(name) = child.child_by_field_name("name") { self.export_pattern(name); }
+                }
+            }
+        }
+        for child in n.children(&mut c) {
+            match child.kind() {
+                "*" | "=" => self.out.has_wildcard_export = true,
+                "namespace_export" => {
+                    if let Some(name) = child.named_child(0).and_then(|x| self.export_key(x)) { self.out.add_export(name); }
+                }
+                "export_clause" => {
+                    let mut ec = child.walk();
+                    for x in child.named_children(&mut ec) {
+                        if let Some(name) = x.child_by_field_name("alias").or_else(|| x.child_by_field_name("name")).and_then(|v| self.export_key(v)) {
+                            self.out.add_export(name);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn member_export_key(&self, n: Node) -> Option<String> {
+        n.child_by_field_name("property").or_else(|| n.child_by_field_name("index").filter(|x| matches!(x.kind(), "string" | "number"))).and_then(|x| self.export_key(x))
+    }
+
+    fn is_module_exports(&self, n: Node) -> bool {
+        n.child_by_field_name("object").is_some_and(|x| self.text(x) == "module") && self.member_export_key(n).as_deref() == Some("exports")
+    }
+
+    fn cjs_exports(&mut self, n: Node) {
+        let (Some(lhs), Some(rhs)) = (n.child_by_field_name("left"), n.child_by_field_name("right")) else { return };
+        let Some(obj) = lhs.child_by_field_name("object") else { return };
+        if self.is_module_exports(lhs) {
+            if rhs.kind() == "object" {
+                let mut c = rhs.walk();
+                for x in rhs.named_children(&mut c).filter(|x| x.kind() != "comment") {
+                    let key = x.child_by_field_name("key").or_else(|| x.child_by_field_name("name")).unwrap_or(x);
+                    if let Some(name) = self.export_key(key) { self.out.add_export(name); }
+                    else { self.out.has_wildcard_export = true; }
+                }
+            } else {
+                self.out.has_wildcard_export = true;
+                if matches!(rhs.kind(), "identifier" | "function_expression" | "class" | "arrow_function" | "generator_function") { self.out.add_export("default".into()); }
+            }
+        } else if self.text(obj) == "exports" || self.is_module_exports(obj) {
+            if let Some(name) = self.member_export_key(lhs) { self.out.add_export(name); }
+            else { self.out.has_wildcard_export = true; }
+        }
+    }
+
+    fn esm_bindings(&mut self, n: Node) -> Vec<String> {
+        let mut bindings = Vec::new();
+        let mut c = n.walk();
+        for child in n.children(&mut c) {
+            match child.kind() {
+                "*" | "namespace_export" => bindings.push("*".into()),
+                "import_clause" | "export_clause" => dfs(child, |x| match x.kind() {
+                    "identifier" if child.kind() == "import_clause" && x.parent() == Some(child) => bindings.push("default".into()),
+                    "namespace_import" => bindings.push("*".into()),
+                    "import_specifier" | "export_specifier" => {
+                        if let Some(key) = x.child_by_field_name("name").and_then(|v| self.export_key(v)) { bindings.push(key); }
+                    }
+                    _ => {}
+                }),
+                "import_require_clause" => {
+                    if let Some(spec) = child.child_by_field_name("source").and_then(|x| self.string_value(x)) {
+                        let (line, _) = self.at(n);
+                        self.out.requires.push(ModuleRef { spec, line, dynamic: false, bindings: Some(vec!["*".into()]) });
+                    }
+                }
+                _ => {}
+            }
+        }
+        bindings
+    }
+
+    fn call_bindings(&self, mut n: Node, dynamic: bool) -> Vec<String> {
+        while let Some(parent) = n.parent().filter(|p| p.kind() == "parenthesized_expression") { n = parent; }
+        let Some(p) = n.parent() else { return vec![] };
+        if p.kind() == "expression_statement" { return vec![]; }
+        if !dynamic && p.child_by_field_name("object") == Some(n) {
+            if let Some(key) = self.member_export_key(p) { return vec![key]; }
+        }
+        if !dynamic {
+            if let Some(pattern) = p.child_by_field_name("name").or_else(|| p.child_by_field_name("left")).filter(|x| x.kind() == "object_pattern") {
+                let mut c = pattern.walk();
+                return pattern.named_children(&mut c).filter(|x| x.kind() != "comment").map(|x| {
+                    let key = x.child_by_field_name("key").or_else(|| x.child_by_field_name("left")).unwrap_or(x);
+                    if key.kind() == "shorthand_property_identifier_pattern" { self.text(key).into() }
+                    else { self.export_key(key).unwrap_or_else(|| "*".into()) }
+                }).collect();
+            }
+        }
+        vec!["*".into()]
+    }
+
     fn visit(&mut self, n: Node) {
         match n.kind() {
             "call_expression" => self.call(n),
             "import_statement" | "export_statement" => {
+                if n.kind() == "export_statement" { self.esm_exports(n); }
+                let bindings = Some(self.esm_bindings(n));
                 if let Some(v) = n.child_by_field_name("source").and_then(|s| self.string_value(s)) {
                     let (line, _) = self.at(n);
-                    self.out.imports.push(ModuleRef { spec: v, line, dynamic: false });
+                    self.out.imports.push(ModuleRef { spec: v, line, dynamic: false, bindings });
                 }
             }
             "member_expression" => self.member(n),
-            "assignment_expression" => self.assign(n),
+            "assignment_expression" => { self.cjs_exports(n); self.assign(n); }
             _ => {}
         }
     }
@@ -325,13 +459,13 @@ impl<'a> Walker<'a> {
             "identifier" if self.text(func) == "require" => {
                 if let Some(v) = nth_arg(args, 0).and_then(|a| self.string_value(a)) {
                     let (line, _) = self.at(n);
-                    self.out.requires.push(ModuleRef { spec: v, line, dynamic: false });
+                    self.out.requires.push(ModuleRef { spec: v, line, dynamic: false, bindings: Some(self.call_bindings(n, false)) });
                 }
             }
             "import" => {
                 if let Some(v) = nth_arg(args, 0).and_then(|a| self.string_value(a)) {
                     let (line, _) = self.at(n);
-                    self.out.imports.push(ModuleRef { spec: v, line, dynamic: true });
+                    self.out.imports.push(ModuleRef { spec: v, line, dynamic: true, bindings: Some(self.call_bindings(n, true)) });
                 }
             }
             "member_expression" => {
@@ -485,6 +619,7 @@ fn facts_from_tree(source: &str, root: Node, symbols: &[Symbol], bridge: &[Strin
                                     spec: ref_path.to_string(),
                                     line: n.start_position().row + 1 + offset,
                                     dynamic: false,
+                                    bindings: Some(vec![]),
                                 });
                             }
                         }
@@ -520,11 +655,16 @@ fn facts_from_tree(source: &str, root: Node, symbols: &[Symbol], bridge: &[Strin
 
 /// JS / TS / TSX 文件事实。调用方需保证 lang 属于 JS 族。
 pub fn js_facts(lang: Lang, raw: &str, parser: &mut Parser, bridge: &[String]) -> Result<FileFacts, String> {
-    let source = normalize_source(raw);
-    let tree = parse(lang, &source, parser)?;
+    let normalized = normalize_source(raw);
+    // .vue 先经 SFC 剥壳：script 块按原始字节位置保留，行列即原文件行列（见 sfc.rs）。
+    let (prepared, lang_eff) = crate::sfc::prepare(lang, &normalized);
+    let source = prepared.as_ref();
+    let tree = parse(lang_eff, source, parser)?;
     let root = tree.root_node();
-    let outline = outline_from_tree(lang, &source, root);
-    let mut facts = facts_from_tree(&source, root, &outline.symbols, bridge, 0);
+    let outline = outline_from_tree(lang_eff, source, root);
+    // offset 恒为 0：原位填充已让行列对齐，不需要按块起始行做补偿。
+    let mut facts = facts_from_tree(source, root, &outline.symbols, bridge, 0);
+    // kind 保留外层语言名：.vue 报 "vue"，便于下游区分 SFC 与普通 TS 文件。
     facts.kind = lang.name();
     Ok(facts)
 }

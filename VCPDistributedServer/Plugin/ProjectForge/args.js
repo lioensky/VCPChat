@@ -81,8 +81,8 @@ function requireReason(args, command) {
 
 function inferOp(step) {
     if (step.op) return String(step.op).trim().toLowerCase();
-    if (step.symbol !== undefined) return 'symbol';
     if (step.target !== undefined) return 'target';
+    if (step.symbol !== undefined) return 'symbol';
     if (step.after !== undefined || step.before !== undefined) return 'insert';
     return 'replace';
 }
@@ -205,4 +205,8 @@ function parseEditSteps(args) {
     return [single];
 }
 
-module.exports = { lowerKeys, pick, str, bool, num, json, list, requireReason, parseEditSteps, hasNumberedSteps };
+function hasFlatEditFields(args) {
+    return STEP_FIELDS.some(field => !BATCH_LEVEL_FIELDS.has(field) && Object.hasOwn(args, field));
+}
+
+module.exports = { lowerKeys, pick, str, bool, num, json, list, requireReason, parseEditSteps, hasNumberedSteps, hasFlatEditFields };

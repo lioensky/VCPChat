@@ -68,6 +68,53 @@ pub async fn prepare_validated_with_expected(
     Ok(ValidatedPreparation::Ready { edit, review })
 }
 
+pub(crate) fn syntax_gate_applicable(path: &Path) -> bool {
+    Lang::from_path(path).is_some()
+}
+
+/// Compare error signatures without binding pre-existing errors to line numbers.
+pub(crate) fn new_tree_sitter_error(path: &Path, before: &str, after: &str)
+    -> Result<Option<usize>, String> {
+    use tree_sitter::{Node, Parser};
+    fn visit(root: Node<'_>, mut error: impl FnMut(Node<'_>) -> bool) -> Option<usize> {
+        let mut cursor = root.walk();
+        loop {
+            let node = cursor.node();
+            if (node.is_error() || node.is_missing()) && error(node) {
+                return Some(node.start_position().row + 1);
+            }
+            if node.has_error() && cursor.goto_first_child() { continue; }
+            loop {
+                if cursor.goto_next_sibling() { break; }
+                if !cursor.goto_parent() { return None; }
+            }
+        }
+    }
+    fn signature<'a>(node: Node<'_>, source: &'a str) -> (u16, bool, &'a [u8]) {
+        (node.kind_id(), node.is_missing(), &source.as_bytes()[node.byte_range()])
+    }
+    let Some(lang) = Lang::from_path(path) else { return Ok(None); };
+    let (before, before_lang) = crate::sfc::prepare(lang, before);
+    let (after, after_lang) = crate::sfc::prepare(lang, after);
+    let mut parser = Parser::new();
+    let after_tree = crate::symbols::parse(after_lang, &after, &mut parser)?;
+    if !after_tree.root_node().has_error() { return Ok(None); }
+    let mut previous = std::collections::HashMap::new();
+    if before_lang == after_lang {
+        let before_tree = crate::symbols::parse(before_lang, &before, &mut parser)?;
+        visit(before_tree.root_node(), |node| {
+            *previous.entry(signature(node, &before)).or_insert(0usize) += 1;
+            false
+        });
+    }
+    Ok(visit(after_tree.root_node(), |node| {
+        let count = previous.entry(signature(node, &after)).or_default();
+        let introduced = *count == 0;
+        *count = count.saturating_sub(1);
+        introduced
+    }))
+}
+
 /// Optimistic recheck only: commit must recheck again; this is not filesystem CAS.
 /// The caller must supply the current trusted authorization configuration.
 pub(crate) fn revalidate(edit: &ReadyEdit, allowed_roots: &[std::path::PathBuf]) -> Result<(), String> {
@@ -146,6 +193,26 @@ pub(crate) fn prepare_with_expected(
 mod tests {
     use super::*;
     fn steps(v:serde_json::Value)->Vec<Step>{serde_json::from_value(v).unwrap()}
+
+    #[test]
+    fn scoped_target_edit_uses_only_selected_symbol_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("code.js");
+        let before = "function first() {\n  return 1;\n}\nfunction second() {\n  return 1;\n}\n";
+        std::fs::write(&file, before).unwrap();
+        let roots = [dir.path().to_path_buf()];
+        let actions = steps(serde_json::json!([
+            {"step":1,"op":"target","symbol":"second","target":"return 1;","replace":"return 2;","all":true}
+        ]));
+        let Preparation::Ready(edit) = prepare(dir.path(), "code.js", &roots, &actions, false).unwrap()
+            else { panic!("expected scoped plan"); };
+        assert_eq!(String::from_utf8(edit.plan.bytes).unwrap(), before.replacen("second() {\n  return 1;", "second() {\n  return 2;", 1));
+        let crossing = steps(serde_json::json!([
+            {"step":1,"op":"target","symbol":"first","target":"}\nfunction second() {","replace":"","all":true}
+        ]));
+        assert!(matches!(prepare(dir.path(), "code.js", &roots, &crossing, false).unwrap(), Preparation::Rejected(_)));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), before);
+    }
 
     #[test]
     fn real_file_native_symbol_plan_does_not_mutate_disk() {

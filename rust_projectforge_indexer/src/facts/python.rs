@@ -60,6 +60,7 @@ pub fn extract_python_facts(source: &str, root: Node, facts: &mut FileFacts) {
                             spec: combined,
                             line: line_of(n),
                             dynamic: false,
+                            bindings: None,
                         });
                     }
                 } else if base_mod.starts_with('.') && !names.is_empty() {
@@ -69,6 +70,7 @@ pub fn extract_python_facts(source: &str, root: Node, facts: &mut FileFacts) {
                         spec: base_mod.clone(),
                         line: line_of(n),
                         dynamic: false,
+                        bindings: None,
                     });
                     for name in names {
                         let combined = format!("{}.{}", base_mod, name);
@@ -76,6 +78,7 @@ pub fn extract_python_facts(source: &str, root: Node, facts: &mut FileFacts) {
                             spec: combined,
                             line: line_of(n),
                             dynamic: false,
+                            bindings: None,
                         });
                     }
                 } else {
@@ -84,6 +87,7 @@ pub fn extract_python_facts(source: &str, root: Node, facts: &mut FileFacts) {
                         spec: base_mod.clone(),
                         line: line_of(n),
                         dynamic: false,
+                        bindings: None,
                     });
                 }
             }
@@ -109,6 +113,7 @@ pub fn extract_python_facts(source: &str, root: Node, facts: &mut FileFacts) {
                                     spec: mod_prefix.to_string(),
                                     line: line_of(n),
                                     dynamic: true,
+                                    bindings: None,
                                 });
                                 break;
                             }
@@ -135,6 +140,7 @@ pub fn extract_python_facts(source: &str, root: Node, facts: &mut FileFacts) {
                             spec: s,
                             line: line_of(n),
                             dynamic: false,
+                            bindings: None,
                         });
                         found_any = true;
                     }
@@ -149,6 +155,7 @@ pub fn extract_python_facts(source: &str, root: Node, facts: &mut FileFacts) {
                             spec: s.to_string(),
                             line: line_of(n),
                             dynamic: false,
+                            bindings: None,
                         });
                     }
                 }

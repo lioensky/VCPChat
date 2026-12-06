@@ -163,7 +163,7 @@ function stopActive(state) {
     if (state) for (const controller of state.controllers) controller.abort();
 }
 
-const detachedReads = new Set(['query', 'readcode', 'outline', 'findsymbol', 'trace']);
+const detachedReads = new Set(['query', 'readcode', 'outline', 'findsymbol', 'trace', 'references']);
 function processToolCall(args = {}, executionContext = {}) {
     const state = ensureRuntime();
     const fields = A.lowerKeys(args);
@@ -235,6 +235,9 @@ function cleanup() {
     runtime = null;
     stopActive(state);
     return enqueue(async () => {
+        try { require('./queryRunner').disposeWarmWorker?.(); } catch { /* optional */ }
+        try { require('./linkGraph').defaultGraphCache?.clear?.(); } catch { /* optional */ }
+        try { require('./writeImpact').clearWriteImpactCooldowns?.(); } catch { /* optional */ }
         await dispose(state);
         await ES.cleanup();
     });

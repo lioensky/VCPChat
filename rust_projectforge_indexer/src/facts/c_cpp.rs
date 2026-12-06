@@ -361,6 +361,7 @@ pub fn extract_c_cpp_facts(
                     spec: unquote(text_of(path_node)),
                     line: line_of(n),
                     dynamic: false,
+                    bindings: None,
                 });
             }
         } else if k == "module_import_declaration" || (k == "export_declaration" && text_of(n).trim_start().starts_with("export import")) {
@@ -376,6 +377,7 @@ pub fn extract_c_cpp_facts(
                     spec: clean.to_string(),
                     line: line_of(n),
                     dynamic: false,
+                    bindings: None,
                 });
             }
         } else if k == "module_declaration" || (k == "export_declaration" && text_of(n).trim_start().starts_with("export module")) {

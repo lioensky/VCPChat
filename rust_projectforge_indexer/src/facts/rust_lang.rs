@@ -129,6 +129,7 @@ pub fn extract_rust_facts(source: &str, root: Node, facts: &mut FileFacts) {
                         spec: text_of(arg).trim().to_string(),
                         line: line_of(n),
                         dynamic: false,
+                        bindings: None,
                     });
                 } else {
                     for spec in expanded {
@@ -136,6 +137,7 @@ pub fn extract_rust_facts(source: &str, root: Node, facts: &mut FileFacts) {
                             spec,
                             line: line_of(n),
                             dynamic: false,
+                            bindings: None,
                         });
                     }
                 }
@@ -146,6 +148,7 @@ pub fn extract_rust_facts(source: &str, root: Node, facts: &mut FileFacts) {
                     spec: text_of(name_node).trim().to_string(),
                     line: line_of(n),
                     dynamic: false,
+                    bindings: Some(vec!["*".into()]),
                 });
             }
         } else if n.kind() == "function_item" {

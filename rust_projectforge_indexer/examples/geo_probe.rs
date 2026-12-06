@@ -6,6 +6,10 @@
 mod lang;
 
 #[allow(dead_code)]
+#[path = "../src/sfc.rs"]
+mod sfc;
+
+#[allow(dead_code)]
 #[path = "../src/symbols.rs"]
 mod symbols;
 

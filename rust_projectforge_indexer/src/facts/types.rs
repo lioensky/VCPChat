@@ -16,6 +16,9 @@ pub struct ModuleRef {
     pub line: usize,
     #[serde(skip_serializing_if = "is_false")]
     pub dynamic: bool,
+    /// None: unknown; empty: effect-only; `*`: namespace or unknown members.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bindings: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,6 +109,10 @@ pub struct FileFacts {
     pub kind: &'static str,
     #[serde(skip_serializing_if = "is_false")]
     pub has_error: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub has_wildcard_export: bool,
     pub requires: Vec<ModuleRef>,
     pub imports: Vec<ModuleRef>,
     pub ipc: Vec<IpcFact>,
@@ -122,9 +129,15 @@ pub struct FileFacts {
 }
 
 impl FileFacts {
+    pub fn add_export(&mut self, name: String) {
+        if !name.is_empty() && name != "*" && !self.exports.contains(&name) {
+            self.exports.push(name);
+        }
+    }
+
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
-        self.requires.is_empty()
+        self.exports.is_empty() && !self.has_wildcard_export && self.requires.is_empty()
             && self.imports.is_empty()
             && self.ipc.is_empty()
             && self.bridge.is_empty()
@@ -138,6 +151,8 @@ impl FileFacts {
 
     pub fn merge(&mut self, o: FileFacts) {
         self.has_error |= o.has_error;
+        self.has_wildcard_export |= o.has_wildcard_export;
+        for name in o.exports { self.add_export(name); }
         self.requires.extend(o.requires);
         self.imports.extend(o.imports);
         self.ipc.extend(o.ipc);

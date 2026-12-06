@@ -44,6 +44,7 @@ pub fn extract_facts(
         }
         Family::Rust => {
             rust_lang::extract_rust_facts(&source, root, &mut facts);
+            rust_public_exports(&source, root, &mut facts);
         }
         Family::Java => {
             java::extract_java_facts(&source, root, &mut facts);
@@ -63,6 +64,41 @@ pub fn extract_facts(
     Ok(facts)
 }
 
+fn rust_public_exports(source: &str, root: tree_sitter::Node, facts: &mut FileFacts) {
+    use tree_sitter::Node;
+    fn text<'a>(source: &'a str, n: Node) -> &'a str { &source[n.byte_range()] }
+    fn use_tree(source: &str, n: Node, prefix: Option<&str>, facts: &mut FileFacts) {
+        match n.kind() {
+            "use_list" => {
+                let mut c = n.walk();
+                for x in n.named_children(&mut c) { use_tree(source, x, prefix, facts); }
+            }
+            "scoped_use_list" => {
+                let next = n.child_by_field_name("path").map(|x| text(source, x).rsplit("::").next().unwrap());
+                if let Some(list) = n.child_by_field_name("list") { use_tree(source, list, next.or(prefix), facts); }
+            }
+            "use_as_clause" => {
+                if let Some(alias) = n.child_by_field_name("alias") { facts.add_export(text(source, alias).into()); }
+            }
+            "use_wildcard" => facts.has_wildcard_export = true,
+            "self" => { if let Some(name) = prefix { facts.add_export(name.into()); } }
+            "identifier" | "type_identifier" => facts.add_export(text(source, n).into()),
+            "scoped_identifier" => {
+                if let Some(name) = n.child_by_field_name("name") { facts.add_export(text(source, name).into()); }
+            }
+            _ => {}
+        }
+    }
+    let mut c = root.walk();
+    for item in root.named_children(&mut c) {
+        let mut ic = item.walk();
+        if !item.named_children(&mut ic).any(|n| n.kind() == "visibility_modifier" && text(source, n) == "pub") { continue; }
+        if item.kind() == "use_declaration" {
+            if let Some(arg) = item.child_by_field_name("argument") { use_tree(source, arg, None, facts); }
+        } else if let Some(name) = item.child_by_field_name("name") { facts.add_export(text(source, name).into()); }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +113,25 @@ mod tests {
 
     fn ipc<'f>(f: &'f FileFacts, side: &str) -> Vec<&'f IpcFact> {
         f.ipc.iter().filter(|i| i.side == side).collect()
+    }
+
+    #[test]
+    fn export_surfaces_cover_ts_commonjs_and_rust() {
+        let mut parser = Parser::new();
+        let f = js_facts(Lang::TypeScript, "import './side'; import('./async'); export type T = string; export * as ns from './x'; export { a as b } from './y'; module.exports = {first: 1}; exports['second'] = 2;", &mut parser, &[]).unwrap();
+        assert!(!f.has_error);
+        assert_eq!(f.exports, ["T", "ns", "b", "first", "second"]);
+        assert!(!f.has_wildcard_export);
+        assert_eq!(f.imports.iter().filter(|m| m.dynamic).count(), 1);
+        assert_eq!(f.imports.iter().map(|m| m.bindings.as_deref().unwrap()).collect::<Vec<_>>(), [&[][..], &[], &["*".to_string()], &["a".to_string()]]);
+        let f = js_facts(Lang::TypeScript, "import d, {a as b} from './dep'; const p = import('./async'); const {a: x, b} = require('./cjs'); require('./side');", &mut parser, &[]).unwrap();
+        assert_eq!(f.imports[0].bindings.as_ref().unwrap(), &["default", "a"]);
+        assert_eq!(f.imports[1].bindings.as_ref().unwrap(), &["*"]);
+        assert_eq!(f.requires[0].bindings.as_ref().unwrap(), &["a", "b"]);
+        assert!(f.requires[1].bindings.as_ref().unwrap().is_empty());
+        let f = extract_facts(Lang::Rust, "pub mod public; mod hidden; pub(crate) mod local; pub use x::{self, A as B, inner::{C, *}};", &mut parser, &[], None).unwrap();
+        assert_eq!(f.exports, ["public", "x", "B", "C"]);
+        assert!(f.has_wildcard_export);
     }
 
     #[test]

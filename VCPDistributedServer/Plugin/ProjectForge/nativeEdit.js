@@ -140,7 +140,7 @@ function nativeStep(step, drift) {
     const hasSymbol = step.symbol !== undefined && textValue(step.symbol).trim() !== '';
 
     if (op === 'target') {
-        if (hasSymbol) throw new Error(`步骤${step.step} op=target 不能与 symbol 同时使用；请改用 op=symbol 或去掉 symbol。`);
+        if (step.symbol !== undefined && !hasSymbol) throw new Error(`步骤${step.step} symbol 不能为空。`);
         const target = textValue(step.target);
         if (!target) throw new Error(`步骤${step.step} target 不能为空。`);
         const hasContent = step.content !== undefined;
@@ -151,6 +151,7 @@ function nativeStep(step, drift) {
         return {
             ...base,
             op: 'target',
+            ...(hasSymbol ? { symbol: textValue(step.symbol).trim() } : {}),
             target,
             replace: hasContent ? textValue(step.content) : hasReplace ? textValue(step.replace) : '',
             ...targetPick(step.pick, step.step),
@@ -216,7 +217,7 @@ function buildEditRequest(context, args) {
     // 编号串保持原样，避免未编号 symbol 被 parseEditSteps 当成步骤 1。
     const split = SR.splitPathSymbol(requiredText(ctx.filePath, 'filePath'));
     const filePath = requiredText(split.path, 'filePath');
-    const stepArgs = split.symbol && A.pick(lower, 'symbol') === undefined && !A.hasNumberedSteps(lower)
+    const stepArgs = split.symbol && lower.symbol === undefined && lower.edits === undefined && !A.hasNumberedSteps(lower)
         ? { ...lower, symbol: split.symbol }
         : lower;
 
@@ -242,6 +243,45 @@ function buildEditRequest(context, args) {
     }
     if (ctx.todo !== undefined && ctx.todo !== null) params.todo = ctx.todo;
     return { method: 'edit.execute', params };
+}
+
+function buildBatchEditRequest(meta, rawArgs) {
+    const args = A.lowerKeys(rawArgs);
+    if (['path', 'file', 'filepath', 'edits', 'steps', 'drift', 'mode', 'expectedhash', 'revertonsyntaxerror']
+        .some(field => Object.hasOwn(args, field)) || A.hasFlatEditFields(args) || A.hasNumberedSteps(args)) {
+        throw new Error('EditCode files 不能与顶层单文件编辑参数混用。');
+    }
+    const entries = A.json(args.files, 'files');
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > 200) {
+        throw new Error('EditCode files 必须是含 1–200 项的数组。');
+    }
+    const operationId = operationIdOf(meta.operationId);
+    const projectId = requiredText(meta.projectId, 'projectId');
+    const reason = requiredText(meta.reason, 'reason');
+    const files = entries.map((entry, index) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            throw new Error(`files[${index}] 必须是对象。`);
+        }
+        const fields = A.lowerKeys(entry);
+        if (Object.hasOwn(fields, 'steps') || A.hasNumberedSteps(fields)
+            || (Object.hasOwn(fields, 'edits') && A.hasFlatEditFields(fields))) {
+            throw new Error(`files[${index}] 只接受 edits 数组或平铺单步字段，不能混用。`);
+        }
+        if (fields.edits !== undefined) {
+            const edits = A.json(fields.edits, 'edits');
+            if (!Array.isArray(edits) || edits.some(edit => !edit || typeof edit !== 'object' || Array.isArray(edit))) {
+                throw new Error(`files[${index}].edits 必须是编辑对象数组。`);
+            }
+        }
+        const path = requiredText(A.pick(fields, 'path', 'file', 'filePath'), `files[${index}].path`);
+        const { params } = buildEditRequest({ operationId, projectId, reason, filePath: path }, fields);
+        meta.checkWritable?.(params.filePath);
+        return { filePath: params.filePath, steps: params.steps,
+            rejectNewSyntax: A.bool(fields.revertonsyntaxerror, true),
+            ...(params.expectedHash ? { expectedHash: params.expectedHash } : {}) };
+    });
+    return { method: 'edit.execute', params: { operationId, projectId, reason,
+        ...(meta.maid ? { maid: meta.maid } : {}), ...(meta.todo !== undefined ? { todo: meta.todo } : {}), files } };
 }
 
 function buildResolveRequest(args, operationId) {
@@ -389,7 +429,7 @@ function renderPlanningRejected(result, context) {
             ? { ...error, message: `未找到符号 \`${step.symbol}\`（原生快照 outline 无此定义）` } : error);
     }).join('\n')}`);
     if (ambiguities.length) lines.push(renderAmbiguities(ambiguities, ticketId, context.steps));
-    if (!errors.length && !ambiguities.length) lines.push('- 原生规划未产生可执行步骤。');
+    if (!errors.length && !ambiguities.length) lines.push(`- ${result.message || '原生规划未产生可执行步骤。'}`);
     if (outcome.status === 'error') {
         lines.push('- 未被接受的步骤不会写入：atomic 模式整串不写，bestEffort 模式仅跳过失败步骤；修正后可重发。');
     }
@@ -400,6 +440,7 @@ function renderSyntaxRejected(result, context) {
     const review = renderReview(result.review);
     return [
         resultHeader('❌ 编辑会引入语法错误，已拒绝写入', result.filePath || context.filePath, result.operationId || context.operationId, context.projectId, context.reason, context.maid),
+        result.message ? `- ${result.message}` : '',
         review || '- 代码审查：（未回传）',
     ].filter(Boolean).join('\n');
 }
@@ -417,6 +458,27 @@ function renderEditResult(result, context = {}) {
     const reason = context.reason || '';
     const maid = context.maid ? String(context.maid) : null;
     const baseDetails = { command, projectId, filePath, reason, maid };
+
+    if (Array.isArray(result.files) && (['ok', 'unchanged'].includes(result.status) || result.state === 'committed')) {
+        const operationId = result.operationId || context.operationId || null;
+        const batchId = result.batchId ?? null;
+        const nodeIds = result.nodeIds || [];
+        const review = result.review || null;
+        const unchanged = result.status === 'unchanged';
+        const lines = [resultHeader(unchanged ? 'ℹ️ 批量编辑无变化，未写入' : '✅ 批量编辑已写入', '',
+            operationId, projectId, reason, maid)];
+        if (batchId !== null) lines.push(`- 批次坐标：\`@${projectId} · b${batchId}\``);
+        result.files.forEach((file, i) => {
+            const nodeId = file.nodeId ?? nodeIds[i];
+            const stats = review?.lineCounts?.[file.filePath];
+            const added = file.added ?? stats?.added ?? '?';
+            const removed = file.removed ?? stats?.removed ?? '?';
+            lines.push(`- \`${file.filePath}\` · ${nodeId == null ? '—' : `n${nodeId}`} · +${added}/-${removed}`);
+        });
+        if (review?.unsupported?.length) lines.push(`- ⚠️ 语法检查不支持这些文件：${review.unsupported.map(path => `\`${path}\``).join('、')}`);
+        return { status: 'success', result: lines.join('\n'), details: { ...baseDetails, operationId,
+            status: unchanged ? 'unchanged' : 'ok', batchId, nodeIds, files: result.files, review } };
+    }
 
     if (result.status === 'ok' || result.state === 'committed') {
         const details = {
@@ -459,7 +521,7 @@ function renderEditResult(result, context = {}) {
             operationId: result.operationId || outcome.operationId || context.operationId || null,
             ticketId,
             sourceHash: outcome.sourceHash || result.sourceHash || null,
-            errors: outcome.errors || [],
+            errors: outcome.errors || (result.message ? [{ message: result.message }] : []),
             ambiguities: outcome.ambiguities || [],
         };
         return { status: 'success', result: renderPlanningRejected(result, { ...context, projectId, filePath, reason, maid }), details };
@@ -469,6 +531,8 @@ function renderEditResult(result, context = {}) {
         const details = {
             ...baseDetails,
             status: 'rejected',
+            ...(result.message ? { message: result.message } : {}),
+            ...(result.line ? { line: result.line } : {}),
             operationId: result.operationId || context.operationId || null,
             review: result.review || null,
         };
@@ -478,4 +542,4 @@ function renderEditResult(result, context = {}) {
     throw new Error(`未识别的原生编辑结果状态：${result.state || result.status || '(empty)'}`);
 }
 
-module.exports = { buildEditRequest, buildResolveRequest, renderEditResult };
+module.exports = { buildEditRequest, buildBatchEditRequest, buildResolveRequest, renderEditResult };

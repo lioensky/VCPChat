@@ -1508,6 +1508,7 @@ fn resolve_source_block(
             action: Action::Target {
                 target: target.to_string(),
                 replace: String::new(),
+                symbol: None,
                 pick: block.pick.into_iter().collect(),
                 all: false,
                 line: block.line,
@@ -2053,15 +2054,8 @@ fn preview_conflicts(conflicts: &[ConflictPreview]) -> Vec<Value> {
 }
 
 fn validator_adapter_supported(path: &str) -> bool {
-    matches!(
-        Path::new(path)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "js" | "cjs" | "mjs" | "css" | "json"
-    )
+    crate::validation::ecosystem_worker_supported(path)
+        || crate::lang::Lang::from_path(Path::new(path)).is_some()
 }
 
 async fn review_build(

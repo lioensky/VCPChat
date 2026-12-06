@@ -47,7 +47,9 @@ pf_search(query, workspace?, path?, include?, isRegex?, caseSensitive?, wholeWor
 pf_read_code(projectId, path?|paths?|glob?, lines?, showLine?, find?, symbol?, range?, context?, pick?, line?)
 pf_outline(projectId, path?|paths?, depth?, kind?)
 pf_find_symbol(projectId, name, kind?, glob?, exact?, limit?, scope?)
+pf_references(projectId, name, path?, glob?, includeTests?, limit?, budgetMs?, maxPerFile?, scope?)
 pf_trace(projectId, target, scope?, glob?)
+pf_query(projectId, code, timeoutMs?, scope?)
 ```
 
 优先路由：全文检索用 `pf_search`，找定义用 `pf_find_symbol`，看结构用 `pf_outline`，读内容用 `pf_read_code`，查 JS 前端 / Electron 的 IPC、preload 和页面依赖用 `pf_trace`。
@@ -69,11 +71,14 @@ pf_trace(projectId, target, scope?, glob?)
 ## 组合只读查询
 
 ```text
-pf_query(projectId, code, timeoutMs?)
+pf_query(projectId, code, timeoutMs?, scope?)
 ```
 
 - 使用 `q.files`、`q.search`、`q.read`、`q.outline`、`q.symbols` 和 `q.graph` 组合工程内的只读调查。`code` 是可 `await` 的 JS 函数体，显式返回可 JSON 序列化的结果，优先只返回需要的字段。
 - 超时默认 10 秒，上限 30 秒；输出默认限 16 KiB，留意截断标记。结果可从 `structuredContent.value` 读取。
+- 软降级而不是报错：`q.read` 越界返回空串、整文件或切片超字节按行安全截断；`q.search` 触及扫描预算（字节 / 文件数 / 时间）只软停止并保留已得命中。以上都附非致命提示。不含斜杠的 `glob`（如 `*.js`）按文件名匹配、覆盖子目录；`q.graph` 接受 `"glob"` 或 `{ glob }`。
+- `q.files` / `q.symbols` / `q.search` 命中与图边是带 `path` 的记录：既可当路径字符串用（`x.endsWith('.js')`、字符串拼接），也可直接传给 `q.read` / `q.outline` / `g.depsOf`；带 `startLine` / `endLine` 的符号记录传给 `q.read` 时按该行段读取。
+- `scope=workspace` 时在整个工作区根求值，返回路径相对工作区根；默认 `project` 只在工程根内。
 ## 编辑
 
 ```text
@@ -85,7 +90,9 @@ pf_resolve_edit(ticketId, pick)
 
 | 意图 | 编辑字段 |
 | --- | --- |
-| 文本替换 | `target`, `replace` |
+| 文本替换 | `target`, `replace`（或 `content`） |
+| 符号窗口替换 | `path=文件#符号`（或 `symbol`）配合 `target`, `content`（限定在该符号 AST 区间内匹配） |
+| 跨文件事务 | 省略外层 `path`，传 `files=[{ path, edits | 单步字段 }]`（全文件通过才同批次 `bX` 落盘，任一失败零写入） |
 | 替换行 | `start`, `end`, `content` 或 `lines`, `content` |
 | 插入 | `op=insert`, `after=N|end` 或 `before=N`, `content` |
 | 删除行 | `op=delete`, `start`, `end` |

@@ -8,11 +8,12 @@
 // 本模块不做函数级调用图，也不做类型推断；页面归属只按 <script> 顺序 + require/import 闭包计算。
 
 const fs = require('fs');
+const { isPathInside } = require('../../shared/fileKit/paths');
 const path = require('path');
 const { execFile } = require('child_process');
 const { defaultRegistry: resolverRegistry } = require('./resolvers');
 
-const JS_EXT = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'];
+const JS_EXT = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.vue'];
 const CPP_MODULE_EXT = ['.cppm', '.ixx', '.mxx', '.cxxm'];
 const MULTI_EXT = [
     ...JS_EXT,
@@ -28,13 +29,15 @@ const LANG_AFFINITY = Object.freeze({
     '.go': ['.go'],
     '.java': ['.java'],
     '.cs': ['.cs'],
-    '.js': ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx'],
+    '.js': ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.vue'],
     '.ts': ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.d.ts'],
     '.cpp': ['.cpp', '.hpp', '.cc', '.cxx', '.h', ...CPP_MODULE_EXT],
     '.cppm': ['.cppm', '.cpp', '.hpp', '.ixx'],
     '.c': ['.c', '.h'],
     '.lua': ['.lua'],
 });
+// 参与无扩展名 import 补全：import App from './App' → ./App.vue。
+// （带全扩展名的 './App.vue' 由 [base] 命中；.vue 的出边提取在 Rust 侧 facts.rs。）
 const DEFAULT_ROLE_GLOBALS = Object.freeze({ chat: 'chatAPI', utility: 'utilityAPI', desktop: 'desktopAPI' });
 const COMPAT_GLOBAL = 'electronAPI';
 const LIMIT = 30;
@@ -105,6 +108,7 @@ function push(map, key, val) {
 
 function buildGraph(root, factsResult, decls = { status: 'absent', apis: [], roleGlobals: null }) {
     const files = new Map((factsResult?.files || []).map(f => [f.path, f]));
+    const binaryModules = new Map((factsResult?.binaryFiles || []).map(b => [b.path, b]));
     const statCache = new Map();
 
     // 性能大跃迁（Stage 3 空间哈希索引）：
@@ -166,7 +170,7 @@ function buildGraph(root, factsResult, decls = { status: 'absent', apis: [], rol
 
     // 建立已知工程文件的所有祖先目录集合（O(1) 瞬时剪枝）
     const knownDirs = new Set(['', '.']);
-    for (const p of files.keys()) {
+    for (const p of [...files.keys(), ...binaryModules.keys()]) {
         let cur = path.posix.dirname(p);
         while (cur && cur !== '.' && !knownDirs.has(cur)) {
             knownDirs.add(cur);
@@ -176,7 +180,7 @@ function buildGraph(root, factsResult, decls = { status: 'absent', apis: [], rol
 
     const isFile = rel => {
         // 纯内存 O(1) 极速短路：已知文件必为 true
-        if (files.has(rel)) return true;
+        if (files.has(rel) || binaryModules.has(rel)) return true;
         // 剪枝 1：如果其父目录根本不在工程已知目录树中，绝不可能存在，直接 false！
         const parentDir = path.posix.dirname(rel);
         if (!knownDirs.has(parentDir)) return false;
@@ -215,24 +219,37 @@ function buildGraph(root, factsResult, decls = { status: 'absent', apis: [], rol
     const deps = new Map();
     const rdeps = new Map();
     const unresolvedModules = [];
-    const edgeSeen = new Set(); // 边唯一性哈希集合 `${from}->${to}:${line}:${kind}`
 
-    for (const f of files.values()) {
+    // 页面图：脚本顺序 + 每个文件属于哪些页面（经由第几个脚本）
+    const pages = new Map();
+    const membership = new Map();
+    const classic = new Map();
+
+    const apis = decls?.apis || [];
+    const apisByName = new Map(apis.map(a => [a.name, a]));
+    const apisByChannel = new Map();
+    for (const a of apis) if (a.channel) push(apisByChannel, a.channel, a);
+    const roleGlobals = decls?.roleGlobals || DEFAULT_ROLE_GLOBALS;
+    const roleByGlobal = Object.fromEntries(Object.entries(roleGlobals).map(([role, g]) => [g, role]));
+    const rootGlobals = new Set([...Object.values(roleGlobals), COMPAT_GLOBAL]);
+
+    function collectModuleEdgesForFile(f, pushDep, pushRdep, outUnresolved) {
+        const edgeSeen = new Map();
         for (const [kind, list] of [['require', f.requires || []], ['import', f.imports || []]]) {
             for (const r of list) {
-                // 过滤标准库尖括号包含（如 <vector>、<iostream>）
                 if (r.spec.startsWith('<') && r.spec.endsWith('>')) continue;
                 const to = resolveSpec(f.path, r.spec);
                 if (to) {
-                    // 同一源文件到同一目标文件且在同一行的同类型引用，做严格边去重，彻底铲除循环依赖与多 spec 导致的多重边
                     const edgeKey = `${f.path}->${to}:${r.line}:${kind}`;
                     if (!edgeSeen.has(edgeKey)) {
-                        edgeSeen.add(edgeKey);
-                        push(deps, f.path, { to, line: r.line, kind });
-                        push(rdeps, to, { path: f.path, line: r.line, kind });
+                        const edge = { path: f.path, line: r.line, kind };
+                        edgeSeen.set(edgeKey, edge);
+                        reverseRefs.set(edge, []);
+                        pushDep(f.path, { to, line: r.line, kind });
+                        pushRdep(to, edge);
                     }
+                    reverseRefs.get(edgeSeen.get(edgeKey)).push(r);
                 } else {
-                    // 对未在本地找到对应物理文件的相对路径引用、动态导入或虚拟模块，保留为 unresolved 边入图
                     const isRelativeOrDynamic = /^\.\.?(\/|$)/.test(r.spec)
                         || r.spec.endsWith('.h')
                         || r.spec.endsWith('.hpp')
@@ -242,11 +259,11 @@ function buildGraph(root, factsResult, decls = { status: 'absent', apis: [], rol
                         || r.dynamic
                         || f.path.endsWith('.lua');
                     if (isRelativeOrDynamic) {
-                        unresolvedModules.push({ path: f.path, line: r.line, spec: r.spec });
+                        outUnresolved.push({ path: f.path, line: r.line, spec: r.spec });
                         const unresKey = `${f.path}->unresolved:${r.spec}:${r.line}`;
                         if (!edgeSeen.has(unresKey)) {
-                            edgeSeen.add(unresKey);
-                            push(deps, f.path, { to: r.spec, line: r.line, kind: r.dynamic ? 'dynamic_import' : `${kind} (unresolved)` });
+                            edgeSeen.set(unresKey, null);
+                            pushDep(f.path, { to: r.spec, line: r.line, kind: r.dynamic ? 'dynamic_import' : `${kind} (unresolved)` });
                         }
                     }
                 }
@@ -254,10 +271,10 @@ function buildGraph(root, factsResult, decls = { status: 'absent', apis: [], rol
         }
     }
 
-    // 页面图：脚本顺序 + 每个文件属于哪些页面（经由第几个脚本）
-    const pages = new Map();
-    const membership = new Map();
-    const classic = new Map();
+    for (const f of files.values()) {
+        collectModuleEdgesForFile(f, (k, v) => push(deps, k, v), (k, v) => push(rdeps, k, v), unresolvedModules);
+    }
+
     for (const f of files.values()) {
         if (f.kind !== 'html') continue;
         const scripts = (f.scripts || []).map((s, i) => {
@@ -290,24 +307,13 @@ function buildGraph(root, factsResult, decls = { status: 'absent', apis: [], rol
     const pushes = new Map();
     const directCalls = new Map();
     const dynamic = [];
-    const apis = decls?.apis || [];
-    const apisByName = new Map(apis.map(a => [a.name, a]));
-    const apisByChannel = new Map();
-    for (const a of apis) if (a.channel) push(apisByChannel, a.channel, a);
-    const roleGlobals = decls?.roleGlobals || DEFAULT_ROLE_GLOBALS;
-    const roleByGlobal = Object.fromEntries(Object.entries(roleGlobals).map(([role, g]) => [g, role]));
     const bridgeRefs = new Map();
     const unknownBridge = [];
     const gdefs = new Map();
     const guses = new Map();
     const ffiExports = new Map(); // name -> [{ path, line, lang }]
-    for (const f of files.values()) {
-        for (const exp of f.ffiExports || []) {
-            push(ffiExports, exp.name, { path: f.path, line: exp.line, lang: exp.lang });
-        }
-    }
+
     // 页面级桥接别名：经典 <script> / 内联脚本顶层的 `const api = window.utilityAPI || …`，同页其他经典脚本可直接使用
-    const rootGlobals = new Set([...Object.values(roleGlobals), COMPAT_GLOBAL]);
     const pageAlias = new Map();
     for (const f of files.values()) {
         for (const a of f.bridgeAliases || []) {
@@ -319,45 +325,53 @@ function buildGraph(root, factsResult, decls = { status: 'absent', apis: [], rol
         if (rootGlobals.has(b.object)) return b;
         const mine = pagesOfRel(f.path);
         const def = (pageAlias.get(b.object) || []).find(d => d.path === f.path || [...pagesOfRel(d.path)].some(p => mine.has(p)));
-        return def ? { ...b, alias: b.object, object: def.object } : null; // 不同页（如主进程里的 api.x）不采纳
+        return def ? { ...b, alias: b.object, object: def.object } : null;
     };
-    for (const f of files.values()) {
+
+    function collectRuntimeFactsForFile(f, pushMap, outDynamic, outUnknownBridge, classicSet) {
+        for (const exp of f.ffiExports || []) {
+            pushMap('ffiExports', exp.name, { path: f.path, line: exp.line, lang: exp.lang });
+        }
         for (const i of f.ipc || []) {
             const item = { ...i, path: f.path };
-            if (i.via === 'param') continue; // 包装函数内部的透传，真实通道已由同文件的 wrapper 调用记录
-            if (i.via === 'dynamic' || !i.channel) { dynamic.push(item); continue; }
-            if (i.side === 'register') push(registers, i.channel, item);
-            else if (i.side === 'push') push(pushes, i.channel, item);
-            else push(directCalls, i.channel, item);
+            if (i.via === 'param') continue;
+            if (i.via === 'dynamic' || !i.channel) { outDynamic.push(item); continue; }
+            if (i.side === 'register') pushMap('registers', i.channel, item);
+            else if (i.side === 'push') pushMap('pushes', i.channel, item);
+            else pushMap('directCalls', i.channel, item);
         }
         for (const raw of f.bridge || []) {
             const b = resolveAliasRef(f, raw);
             if (!b) continue;
             const item = { ...b, path: f.path };
-            if (apisByName.has(b.name)) push(bridgeRefs, b.name, item);
-            else if (decls?.status === 'ok') unknownBridge.push(item);
+            if (apisByName.has(b.name)) pushMap('bridgeRefs', b.name, item);
+            else if (decls?.status === 'ok') outUnknownBridge.push(item);
         }
         const isHtml = f.kind === 'html';
         for (const d of f.globalsDefined || []) {
-            // window.X 永远是全局；顶层声明只在经典 <script>（非 module、非 require）或页面内联脚本中才是全局
-            if (d.how === 'window' || isHtml || classic.has(f.path)) push(gdefs, d.name, { ...d, path: f.path });
+            if (d.how === 'window' || isHtml || classicSet.has(f.path)) pushMap('gdefs', d.name, { ...d, path: f.path });
         }
-        for (const u of f.globalsUsed || []) push(guses, u.name, { ...u, path: f.path });
+        for (const u of f.globalsUsed || []) pushMap('guses', u.name, { ...u, path: f.path });
     }
-    const binaryModules = new Map();
-    for (const b of factsResult?.binaryFiles || []) {
-        binaryModules.set(b.path, b);
+
+    const runtimeMaps = { ffiExports, registers, pushes, directCalls, bridgeRefs, gdefs, guses };
+    for (const f of files.values()) {
+        collectRuntimeFactsForFile(f, (mapName, k, v) => push(runtimeMaps[mapName], k, v), dynamic, unknownBridge, classic);
+    }
+    for (const b of binaryModules.values()) {
         for (const expName of b.exports || []) {
             push(ffiExports, expName, { path: b.path, line: 1, lang: 'binary', kind: 'export', format: b.format });
         }
     }
 
-    return {
+    const built = {
         root, files, deps, rdeps, unresolvedModules, pages, membership, classic,
         registers, pushes, directCalls, dynamic, apisByName, apisByChannel, roleGlobals, roleByGlobal,
         bridgeRefs, unknownBridge, gdefs, guses, ffiExports, binaryModules, decls: decls || { status: 'absent' },
         stats: { scanned: factsResult?.scanned || 0, withFacts: files.size, pages: pages.size, binaryFiles: binaryModules.size, truncated: Boolean(factsResult?.truncated) },
     };
+    graphPatchMeta.set(built, { collectModuleEdgesForFile, collectRuntimeFactsForFile });
+    return built;
 }
 
 // ---------------- 查询辅助 ----------------
@@ -674,7 +688,404 @@ function trace(g, kind, value) {
     throw new Error(`未知 Trace 类型：${kind}`);
 }
 
+const reverseRefs = new WeakMap();
+const graphPatchMeta = new WeakMap();
+
+/**
+ * O(脏文件度数) 差量改边快路径：当原地编辑既有源码文件（顶点集不变、非 HTML/Java/Go 全局索引文件、
+ * 未触动 HTML 页面脚本传递依赖集合）时，仅摘除并重算 dirty 文件的出边/入边/IPC/bridge/globals，
+ * 避免在数千文件大仓中每次单文件 EditCode 重跑全表 buildGraph。不满足前置条件时返回 null 回退全量建图。
+ */
+function patchGraphInPlace(baseGraph, dirtySet, nextFiles, nextBinaries) {
+    const meta = graphPatchMeta.get(baseGraph);
+    if (!meta || !dirtySet.size) return null;
+    if (nextFiles.size !== baseGraph.files.size || nextBinaries.size !== baseGraph.binaryModules.size) return null;
+    for (const p of dirtySet) {
+        const oldF = baseGraph.files.get(p);
+        const newF = nextFiles.get(p);
+        if (!oldF || !newF || nextBinaries.has(p)) return null;
+        if (oldF.kind === 'html' || newF.kind === 'html' || /\.(?:java|go)$/i.test(p)) return null;
+        if (oldF.bridgeAliases?.length || newF.bridgeAliases?.length) return null;
+    }
+
+    const cloneCowMap = source => {
+        const map = new Map(source);
+        const cloned = new Set();
+        return {
+            map,
+            prune(key) {
+                const list = map.get(key);
+                if (!list) return;
+                const kept = list.filter(item => !dirtySet.has(item.path));
+                if (kept.length === list.length) return;
+                if (kept.length) { map.set(key, kept); cloned.add(key); }
+                else { map.delete(key); cloned.delete(key); }
+            },
+            push(key, value) {
+                let list = map.get(key);
+                if (!list) { list = []; map.set(key, list); cloned.add(key); }
+                else if (!cloned.has(key)) { list = list.slice(); map.set(key, list); cloned.add(key); }
+                list.push(value);
+            },
+        };
+    };
+
+    const deps = new Map(baseGraph.deps);
+    const rdepsCow = cloneCowMap(baseGraph.rdeps);
+    const runtimeCows = {
+        ffiExports: cloneCowMap(baseGraph.ffiExports),
+        registers: cloneCowMap(baseGraph.registers),
+        pushes: cloneCowMap(baseGraph.pushes),
+        directCalls: cloneCowMap(baseGraph.directCalls),
+        bridgeRefs: cloneCowMap(baseGraph.bridgeRefs),
+        gdefs: cloneCowMap(baseGraph.gdefs),
+        guses: cloneCowMap(baseGraph.guses),
+    };
+
+    for (const p of dirtySet) {
+        const oldF = baseGraph.files.get(p);
+        for (const edge of baseGraph.deps.get(p) || []) rdepsCow.prune(edge.to);
+        deps.delete(p);
+        for (const exp of oldF.ffiExports || []) runtimeCows.ffiExports.prune(exp.name);
+        for (const i of oldF.ipc || []) {
+            if (i.channel) {
+                runtimeCows.registers.prune(i.channel);
+                runtimeCows.pushes.prune(i.channel);
+                runtimeCows.directCalls.prune(i.channel);
+            }
+        }
+        for (const raw of oldF.bridge || []) runtimeCows.bridgeRefs.prune(raw.name);
+        for (const d of oldF.globalsDefined || []) runtimeCows.gdefs.prune(d.name);
+        for (const u of oldF.globalsUsed || []) runtimeCows.guses.prune(u.name);
+    }
+
+    const unresolvedModules = baseGraph.unresolvedModules.filter(x => !dirtySet.has(x.path));
+    const dynamic = baseGraph.dynamic.filter(x => !dirtySet.has(x.path));
+    const unknownBridge = baseGraph.unknownBridge.filter(x => !dirtySet.has(x.path));
+
+    const pushDep = (k, v) => {
+        let list = deps.get(k);
+        if (!list) { list = []; deps.set(k, list); }
+        list.push(v);
+    };
+
+    for (const p of dirtySet) {
+        const newF = nextFiles.get(p);
+        meta.collectModuleEdgesForFile(newF, pushDep, (k, v) => rdepsCow.push(k, v), unresolvedModules);
+        if (baseGraph.pages.size > 0 && baseGraph.membership.has(p)) {
+            const prevTargets = new Set((baseGraph.deps.get(p) || []).filter(e => baseGraph.files.has(e.to)).map(e => e.to));
+            const nextTargets = new Set((deps.get(p) || []).filter(e => nextFiles.has(e.to)).map(e => e.to));
+            if (prevTargets.size !== nextTargets.size || [...prevTargets].some(t => !nextTargets.has(t))) return null;
+        }
+        meta.collectRuntimeFactsForFile(newF, (mapName, k, v) => runtimeCows[mapName].push(k, v), dynamic, unknownBridge, baseGraph.classic);
+    }
+
+    const patched = {
+        ...baseGraph,
+        files: nextFiles,
+        binaryModules: nextBinaries,
+        deps,
+        rdeps: rdepsCow.map,
+        unresolvedModules,
+        dynamic,
+        unknownBridge,
+        ffiExports: runtimeCows.ffiExports.map,
+        registers: runtimeCows.registers.map,
+        pushes: runtimeCows.pushes.map,
+        directCalls: runtimeCows.directCalls.map,
+        bridgeRefs: runtimeCows.bridgeRefs.map,
+        gdefs: runtimeCows.gdefs.map,
+        guses: runtimeCows.guses.map,
+    };
+    graphPatchMeta.set(patched, meta);
+    return patched;
+}
+const normalizedRel = value => String(value).replace(/\\/g, '/').replace(/^\.\//, '');
+const pathList = value => [...new Set((Array.isArray(value) ? value : [value]).filter(Boolean).map(normalizedRel))];
+function clearDeclCache() { declCache.clear(); }
+
+function resolveSubprojectRoot(workspaceRoot, file) {
+    const root = path.resolve(workspaceRoot);
+    if (!file) return root;
+    const candidate = path.resolve(root, file);
+    if (!isPathInside(candidate, root)) return root;
+    const initial = fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory() ? candidate : path.dirname(candidate);
+    for (let dir = initial; dir !== root && isPathInside(dir, root); dir = path.dirname(dir)) {
+        if (['package.json','Cargo.toml','go.mod','.git'].some(name => fs.existsSync(path.join(dir, name)))) return dir;
+    }
+    return root;
+}
+
+function projectGraph(graph, glob) {
+    const rules = (Array.isArray(glob) ? glob : [glob]).flatMap(x => String(x).split(',')).map(x => x.trim()).filter(Boolean).map(x => {
+        const exclude = x.startsWith('!'), raw = exclude ? x.slice(1) : x;
+        const pattern = raw.replace(/^\//, '').replace(/\/$/, '');
+        return { exclude, pattern, directory: raw.endsWith('/'), basename: !raw.startsWith('/') && !pattern.includes('/') };
+    });
+    const defaultMatch = !rules.some(r => !r.exclude);
+    function matches(rel) {
+        const parts = rel.split('/');
+        for (let i = rules.length - 1; i >= 0; i--) {
+            const r = rules[i];
+            for (let n = parts.length - Number(r.directory); n > 0; n--) {
+                const candidate = r.basename ? parts[n - 1] : parts.slice(0, n).join('/');
+                if (path.posix.matchesGlob(candidate, r.pattern)) return !r.exclude;
+            }
+        }
+        return defaultMatch;
+    }
+    const select = (map, predicate) => new Map([...map].filter(([k]) => predicate(k)));
+    const files = select(graph.files, matches), binaryModules = select(graph.binaryModules, matches);
+    const vertex = p => files.has(p) || binaryModules.has(p);
+    const deps = new Map(), rdeps = new Map();
+    for (const [p, edges] of graph.deps) if (vertex(p)) {
+        for (const edge of edges) if (vertex(edge.to) || (!graph.files.has(edge.to) && !graph.binaryModules.has(edge.to))) push(deps, p, edge);
+    }
+    for (const [p, edges] of graph.rdeps) if (vertex(p)) {
+        for (const edge of edges) if (vertex(edge.path)) push(rdeps, p, edge);
+    }
+    const pages = select(graph.pages, p => files.has(p)), membership = new Map(), classic = new Map();
+    for (const [page, scripts] of pages) for (const script of scripts) {
+        const p = script.rel;
+        if (!script.exists || !p || (graph.files.has(p) && !files.has(p))) continue;
+        if (!script.module && !script.inline) {
+            if (!classic.has(p)) classic.set(p, new Set());
+            classic.get(p).add(page);
+        }
+        const pending = [p], seen = new Set(pending);
+        for (let i = 0; i < pending.length; i++) {
+            const rel = pending[i];
+            if (!membership.has(rel)) membership.set(rel, new Map());
+            if (!membership.get(rel).has(page)) membership.get(rel).set(page, { index: script.index, direct: i === 0 });
+            for (const { to } of deps.get(rel) || []) if (!seen.has(to)) { seen.add(to); pending.push(to); }
+        }
+    }
+    const items = list => list.filter(x => files.has(x.path));
+    const itemMap = (map, filter = items) => new Map([...map].map(([k, v]) => [k, filter(v)]).filter(([, v]) => v.length));
+    return { ...graph, files, binaryModules, deps, rdeps, pages, membership, classic,
+        unresolvedModules: items(graph.unresolvedModules), dynamic: items(graph.dynamic), unknownBridge: items(graph.unknownBridge),
+        registers: itemMap(graph.registers), pushes: itemMap(graph.pushes), directCalls: itemMap(graph.directCalls), bridgeRefs: itemMap(graph.bridgeRefs),
+        gdefs: itemMap(graph.gdefs, list => items(list).filter(x => x.how === 'window' || files.get(x.path)?.kind === 'html' || classic.has(x.path))),
+        guses: itemMap(graph.guses), ffiExports: itemMap(graph.ffiExports, list => list.filter(x => vertex(x.path))),
+        stats: { ...graph.stats, scanned: files.size + binaryModules.size, withFacts: files.size, binaryFiles: binaryModules.size, pages: pages.size } };
+}
+
+function createGraphCache({ maxRoots = 12 } = {}) {
+    const entries = new Map();
+    const indexerKeys = new WeakMap();
+    let nextIndexer = 0;
+    const mapFiles = list => new Map((list || []).map(record => {
+        const rel = normalizedRel(record.path);
+        return [rel, rel === record.path ? record : { ...record, path: rel }];
+    }));
+    const withBridge = (globals, facts) => [...new Set([...globals, ...aliasNames(facts)])].sort();
+    const dirsKey = dirs => Array.isArray(dirs) && dirs.length ? [...new Set(dirs)].sort() : null;
+    const result = (graph, cacheHit, builtAt) => ({ graph, cacheHit, decls: graph.decls, builtAt });
+    async function getGraph(root, { indexer, glob, ignoreDirs, maxAgeMs = 0, traceMode = 'static' } = {}) {
+        root = path.resolve(root);
+        if (typeof indexer?.facts !== 'function') throw new TypeError('Graph cache requires indexer.facts');
+        if (!indexerKeys.has(indexer)) indexerKeys.set(indexer, ++nextIndexer);
+        const dirs = dirsKey(ignoreDirs);
+        const mode = traceMode === 'registry-assisted' ? traceMode : 'static';
+        const signature = mode === 'static' ? null : registrySignature(root)?.key ?? null;
+        const fullKey = JSON.stringify([root, indexerKeys.get(indexer), null, dirs, mode]);
+        const key = glob ? JSON.stringify([root, indexerKeys.get(indexer), glob, dirs, mode]) : fullKey;
+        const warm = entries.get(fullKey);
+        if (glob && warm?.graph && !warm.state.facts.truncated) {
+            const { graph, cacheHit, builtAt } = await getGraph(root, { indexer, ignoreDirs, maxAgeMs, traceMode: mode });
+            if (!graph.stats.truncated) return result(projectGraph(graph, glob), cacheHit, builtAt);
+        }
+        let entry = entries.get(key);
+        if (!entry) entry = { root, indexer, glob, ignoreDirs, mode, dirty: new Set(), stamp: 0 };
+        entries.delete(key);
+        entries.set(key, entry);
+        while (entries.size > Math.max(1, maxRoots)) entries.delete(entries.keys().next().value);
+        if (entry.pending) {
+            await entry.pending;
+            if (!entry.dirty.size && entry.signature === signature) return result(entry.graph, true, entry.stamp);
+            return getGraph(root, { indexer, glob, ignoreDirs, maxAgeMs, traceMode: mode });
+        }
+        const expired = (maxAgeMs > 0 && Date.now() - entry.stamp > maxAgeMs) || entry.signature !== signature || entry.graph?.decls.status === 'failed';
+        if (entry.graph && !expired && !entry.dirty.size) return result(entry.graph, true, entry.stamp);
+        const dirty = entry.dirty;
+        entry.dirty = new Set();
+        const scan = async (filter, bridgeGlobals) => {
+            const facts = await indexer.facts(root, { glob: filter, ignoreDirs, bridgeGlobals });
+            if (!facts) throw new Error('Indexer returned no graph facts');
+            return facts;
+        };
+        const full = async () => {
+            const decls = mode === 'static' ? { status: 'disabled', apis: [], roleGlobals: null } : await loadPreloadDecls(root);
+            const base = bridgeGlobalsOf(decls);
+            let facts = await scan(glob, base);
+            const bridge = withBridge(base, facts);
+            if (bridge.some(x => !base.includes(x))) facts = await scan(glob, bridge);
+            return { facts, bridge, decls, files: mapFiles(facts.files), binaries: mapFiles(facts.binaryFiles) };
+        };
+        entry.pending = (async () => {
+            let state;
+            let graph = null;
+            if (!entry.graph || expired || glob || entry.state.facts.truncated || [...dirty].some(p => /[?*[\]{}!]|(?:^|\/)(?:\.gitignore|go\.mod|package\.json|Cargo\.toml|tsconfig\.json)$/.test(p))) {
+                state = await full();
+            } else {
+                const previous = entry.state;
+                const delta = await scan([...dirty].map(p => `/${p}`), previous.bridge);
+                if (delta.truncated || withBridge(previous.bridge, delta).length !== previous.bridge.length ||
+                    [...dirty].some(p => previous.files.get(p)?.bridgeAliases?.length)) state = await full();
+                else {
+                    const files = new Map(previous.files), binaries = new Map(previous.binaries);
+                    for (const p of dirty) { files.delete(p); binaries.delete(p); }
+                    for (const [p, value] of mapFiles(delta.files)) if (dirty.has(p)) files.set(p, value);
+                    for (const [p, value] of mapFiles(delta.binaryFiles)) if (dirty.has(p)) binaries.set(p, value);
+                    state = { ...previous, files, binaries };
+                    graph = patchGraphInPlace(entry.graph, dirty, files, binaries);
+                }
+            }
+            if (!graph) {
+                graph = buildGraph(root, { ...state.facts, files: [...state.files.values()], binaryFiles: [...state.binaries.values()] }, state.decls);
+            }
+            entry.signature = signature;
+            entry.graph = graph;
+            entry.state = state;
+            entry.stamp = Date.now();
+            return graph;
+        })();
+        try { return result(await entry.pending, false, entry.stamp); }
+        catch (error) { if (entries.get(key) === entry) entries.delete(key); throw error; }
+        finally { entry.pending = null; }
+    }
+    function invalidateFiles(root, paths) {
+        const base = path.resolve(root);
+        const absolute = pathList(paths).map(p => path.resolve(base, p)).filter(p => isPathInside(p, base));
+        for (const entry of entries.values()) {
+            for (const p of absolute) if (p !== entry.root && isPathInside(p, entry.root)) entry.dirty.add(normalizedRel(path.relative(entry.root, p)));
+        }
+    }
+    function invalidateRoot(root) {
+        const absolute = path.resolve(root);
+        for (const [key, entry] of entries) if (entry.root === absolute) entries.delete(key);
+    }
+    function peek(root, { traceMode = 'static', ignoreDirs, strictIgnoreDirs = false, maxAgeMs = 0 } = {}) {
+        const absolute = path.resolve(root), dirs = JSON.stringify(dirsKey(ignoreDirs));
+        for (const entry of [...entries.values()].reverse()) {
+            if (entry.root !== absolute || entry.mode !== traceMode || entry.glob || !entry.graph || entry.pending || entry.dirty.size) continue;
+            if ((strictIgnoreDirs || ignoreDirs) && JSON.stringify(dirsKey(entry.ignoreDirs)) !== dirs) continue;
+            if (entry.graph.decls.status === 'failed' || (maxAgeMs > 0 && Date.now() - entry.stamp > maxAgeMs)) continue;
+            return result(entry.graph, true, entry.stamp);
+        }
+        return null;
+    }
+    async function invalidateFile(root, paths, { indexer } = {}) {
+        invalidateFiles(root, paths);
+        await Promise.all([...entries.values()].filter(e => e.dirty.size && (!indexer || e.indexer === indexer)).map(e =>
+            getGraph(e.root, { indexer: e.indexer, glob: e.glob, ignoreDirs: e.ignoreDirs, traceMode: e.mode })));
+    }
+    return { getGraph, invalidateFiles, invalidateRoot, peek, invalidateFile, clear: () => entries.clear() };
+}
+const defaultGraphCache = createGraphCache();
+
+function captureFileExports(graph, paths) {
+    const result = new Map();
+    for (const rel of pathList(paths)) {
+        const file = graph?.files?.get(rel);
+        if (!file) continue;
+        const names = new Set();
+        if (file.hasWildcardExport) names.hasWildcard = true;
+        for (const entry of file.exports || []) {
+            const name = typeof entry === 'string' ? entry : entry?.name;
+            if (name === '*' || entry?.kind === 'wildcard') names.hasWildcard = true;
+            else if (name) names.add(name);
+        }
+        result.set(rel, names);
+    }
+    return result;
+}
+
+function analyzeWriteImpact({ beforeExports, graph, changedPaths, maxCallers = 3, maxTests = 3 } = {}) {
+    const changed = pathList(changedPaths);
+    const afterExports = captureFileExports(graph, changed);
+    const brokenExports = [], affectedTests = [];
+    for (const rel of changed) {
+        const after = afterExports.get(rel);
+        if (!after || after.hasWildcard || graph.files.get(rel).hasError) continue;
+        for (const symbol of beforeExports?.get(rel) || []) {
+            if (after.has(symbol)) continue;
+            const callers = new Map();
+            for (const edge of graph.rdeps.get(rel) || []) {
+                const refs = reverseRefs.get(edge) || [];
+                const exact = refs.some(r => r.bindings?.includes(symbol));
+                if (!exact && !refs.some(r => !Array.isArray(r.bindings) || r.bindings.includes('*'))) continue;
+                const key = `${edge.path}:${edge.line}`;
+                if (exact || !callers.has(key)) callers.set(key, { path: edge.path, line: edge.line, exact });
+            }
+            const shown = [...callers.values()].sort((a, b) => Number(b.exact) - Number(a.exact)).slice(0, Math.max(0, maxCallers));
+            if (shown.length) brokenExports.push({ path: rel, symbol, callers: shown });
+        }
+    }
+    const seen = new Set(changed), queue = changed.map(rel => [rel, 0]);
+    for (let i = 0; i < queue.length && affectedTests.length < maxTests; i++) {
+        const [rel, depth] = queue[i];
+        for (const { path: caller } of graph?.rdeps?.get(rel) || []) {
+            if (seen.has(caller)) continue;
+            seen.add(caller);
+            if (/(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(caller)) affectedTests.push(caller);
+            if (affectedTests.length >= maxTests) break;
+            if (depth < 2) queue.push([caller, depth + 1]);
+        }
+    }
+    return { brokenExports, affectedTests };
+}
+
+function queryCallers(graph, channel) {
+    const callers = new Map();
+    const add = item => callers.set(`${item.path}:${item.line}:${item.via}`, item);
+    for (const api of graph.apisByChannel.get(channel) || []) {
+        for (const ref of graph.bridgeRefs.get(api.name) || []) add({ path: ref.path, line: ref.line, via: `${ref.alias || ref.object}.${ref.name}`, api: api.name });
+    }
+    for (const call of graph.directCalls.get(channel) || []) add({ path: call.path, line: call.line, via: `ipcRenderer.${call.method}`, api: null });
+    return [...callers.values()];
+}
+
+function extractFileInbound(graph, path) {
+    const rel = normalizedRel(path);
+    const file = graph.files.get(rel);
+    const ipcRegisters = [], ipcCalls = [];
+    for (const item of file?.ipc || []) {
+        if (!item.channel) continue;
+        if (item.side === 'register') ipcRegisters.push({ ...item, callers: queryCallers(graph, item.channel) });
+        else ipcCalls.push({ ...item, handlers: graph.registers.get(item.channel) || [] });
+    }
+    for (const item of file?.bridge || []) {
+        const api = graph.apisByName.get(item.name) || null, channel = api?.channel || null;
+        ipcCalls.push({ ...item, channel, api, handlers: graph.registers.get(channel) || [] });
+    }
+    return { rel, rdeps: graph.rdeps.get(rel) || [], pages: [...(graph.membership.get(rel)?.keys() || [])], ipcRegisters, ipcCalls };
+}
+
+function extractQueryBridge(graph, rawQuery) {
+    const query = String(rawQuery ?? '').trim().replace(/^([`'"])([\s\S]*)\1$/, '$2').replace(/^(?:ipc|api|global)\s*:\s*/i, '').trim();
+    if (!graph || !query) return { found: false };
+    const member = query.slice(query.lastIndexOf('.') + 1);
+    const global = name => {
+        const defs = graph.gdefs.get(name) || [];
+        return defs.length ? { found: true, kind: 'global', name, defs, uses: graph.guses.get(name) || [] } : null;
+    };
+    if (/^(?:window|globalThis)\./.test(query)) { const hit = global(member); if (hit) return hit; }
+    for (const value of new Set([query, member])) {
+        const channel = graph.apisByName.get(value)?.channel || value;
+        const handlers = graph.registers.get(channel) || [], pushes = graph.pushes.get(channel) || [];
+        const apiNames = (graph.apisByChannel.get(channel) || []).map(api => api.name);
+        const callers = queryCallers(graph, channel).map(c => ({ ...c, page: pagesOf(graph, c.path)[0] }));
+        if (handlers.length || pushes.length || apiNames.length || callers.length) {
+            return { found: true, kind: 'ipc', channel, handlers, pushes, apiNames, callers, pages: [...new Set(callers.map(c => c.page).filter(Boolean))] };
+        }
+    }
+    return global(query) || global(member) || { found: false };
+}
+
 module.exports = {
+    createGraphCache, defaultGraphCache, captureFileExports, analyzeWriteImpact,
+    clearDeclCache, resolveSubprojectRoot, extractFileInbound, extractQueryBridge,
     TRACE_KINDS, COMPAT_GLOBAL, DEFAULT_ROLE_GLOBALS,
     loadPreloadDecls, bridgeGlobalsOf, aliasNames, buildGraph, parseTarget, trace,
     _test: { declCache, positionIn, findPage },

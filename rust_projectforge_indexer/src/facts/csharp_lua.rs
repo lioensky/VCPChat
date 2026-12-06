@@ -29,6 +29,7 @@ pub fn extract_csharp_facts(source: &str, root: Node, facts: &mut FileFacts) {
                     spec: target_spec,
                     line: line_of(n),
                     dynamic: false,
+                    bindings: None,
                 });
             }
         }
@@ -57,6 +58,7 @@ pub fn extract_lua_facts(source: &str, root: Node, facts: &mut FileFacts) {
                                 spec,
                                 line: line_of(n),
                                 dynamic: false,
+                                bindings: None,
                             });
                         }
                     }

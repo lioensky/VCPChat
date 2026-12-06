@@ -96,6 +96,7 @@ pub fn extract_go_facts(source: &str, root: Node, facts: &mut FileFacts) {
                                         spec: clean_spec,
                                         line: line_of(comment_node),
                                         dynamic: false,
+                                        bindings: None,
                                     });
                                 }
                             }
@@ -106,6 +107,7 @@ pub fn extract_go_facts(source: &str, root: Node, facts: &mut FileFacts) {
                         spec,
                         line: line_of(n),
                         dynamic: false,
+                        bindings: None,
                     });
                 }
             }

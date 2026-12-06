@@ -506,6 +506,114 @@ function createNativeService(options = {}) {
             .sort((a, b) => b.path.length - a.path.length)[0];
         return ws ? { root: path.resolve(ws.path), label: `工作区 \`${ws.alias}\`` } : { root, label: '工程根（未找到所属工作区）' };
     }
+    function ignoreDirsOf() {
+        try {
+            const { DEFAULT_IGNORED_DIRS } = require('../../../modules/services/workspaceIndex');
+            return [...DEFAULT_IGNORED_DIRS];
+        } catch {
+            return ['node_modules', '.git', 'dist', 'build', 'target'];
+        }
+    }
+    function passiveGraphOf(workspaceRoot, candidateAbs = null, maxAgeMs = 300000) {
+        if (!LG.defaultGraphCache?.peek) return null;
+        const wsRoot = path.resolve(workspaceRoot);
+        const subRoot = candidateAbs && LG.resolveSubprojectRoot
+            ? LG.resolveSubprojectRoot(wsRoot, path.dirname(candidateAbs))
+            : wsRoot;
+        const ignoreDirs = ignoreDirsOf();
+        const roots = subRoot === wsRoot ? [wsRoot] : [subRoot, wsRoot];
+        for (const root of roots) {
+            for (const mode of ['registry-assisted', 'static']) {
+                const hit = LG.defaultGraphCache.peek(root, { traceMode: mode, ignoreDirs, strictIgnoreDirs: true, maxAgeMs })
+                    || LG.defaultGraphCache.peek(root, { traceMode: mode, maxAgeMs });
+                if (hit) return { graph: hit.graph, decls: hit.decls, subRoot: root, builtAt: hit.builtAt };
+            }
+        }
+        return null;
+    }
+    async function invalidateGraphForFiles(workspaceRoot, absOrRelFiles) {
+        if (!runtime.indexer?.usable || !LG.defaultGraphCache?.invalidateFile) return false;
+        let timer;
+        try {
+            return await Promise.race([
+                LG.defaultGraphCache.invalidateFile(workspaceRoot, absOrRelFiles, {
+                    indexer: runtime.indexer,
+                    ignoreDirs: ignoreDirsOf(),
+                }).then(() => true),
+                new Promise(resolve => { timer = setTimeout(() => resolve(false), 2500); }),
+            ]);
+        } catch {
+            return false;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    function resolveInsideRoot(projectRoot, relOrAbsList = []) {
+        const root = path.resolve(projectRoot);
+        const out = [];
+        const seen = new Set();
+        for (const raw of relOrAbsList) {
+            if (!raw || typeof raw !== 'string') continue;
+            const clean = SR.splitPathSymbol(raw).path.trim();
+            if (!clean) continue;
+            const abs = path.isAbsolute(clean) ? path.resolve(clean) : path.resolve(root, clean);
+            if (!isPathInside(abs, root) || seen.has(abs)) continue;
+            seen.add(abs);
+            out.push(abs);
+        }
+        return out;
+    }
+    function rebaseImpactPaths(impact, subRoot, projectRoot) {
+        if (!impact || path.resolve(subRoot) === path.resolve(projectRoot)) return impact;
+        const rebase = rel => toPosixRelative(projectRoot, path.resolve(subRoot, rel));
+        return {
+            brokenExports: (impact.brokenExports || []).map(item => ({
+                ...item,
+                path: rebase(item.path),
+                callers: (item.callers || []).map(c => ({ ...c, path: rebase(c.path) })),
+            })),
+            affectedTests: (impact.affectedTests || []).map(rebase),
+        };
+    }
+    function captureBeforeWrite(projectRoot, candidatePaths = []) {
+        if (!projectRoot || !runtime.indexer?.usable || typeof LG.captureFileExports !== 'function') return null;
+        try {
+            const absList = resolveInsideRoot(projectRoot, candidatePaths);
+            if (!absList.length) return null;
+            const hit = passiveGraphOf(projectRoot, absList[0]);
+            if (!hit?.graph) return null;
+            const subRels = absList.filter(abs => isPathInside(abs, hit.subRoot)).map(abs => toPosixRelative(hit.subRoot, abs));
+            return { subRoot: hit.subRoot, exports: LG.captureFileExports(hit.graph, subRels) };
+        } catch {
+            return null;
+        }
+    }
+    async function appendWriteImpact(renderedText, details, { projectRoot, beforeSnap, changedPaths = [], sessionKey = null } = {}) {
+        if (!projectRoot || !details || !runtime.indexer?.usable || typeof LG.analyzeWriteImpact !== 'function') {
+            return { text: renderedText, details };
+        }
+        const committed = details.status === 'ok' || details.batchId !== undefined || details.nodeId !== undefined || Array.isArray(details.nodeIds);
+        if (!committed) return { text: renderedText, details };
+        try {
+            const changedAbs = resolveInsideRoot(projectRoot, changedPaths);
+            if (!changedAbs.length) return { text: renderedText, details };
+            const refreshed = await invalidateGraphForFiles(projectRoot, changedAbs);
+            const afterHit = refreshed ? passiveGraphOf(projectRoot, changedAbs[0]) : null;
+            if (!afterHit?.graph) return { text: renderedText, details };
+            const subRels = changedAbs.filter(abs => isPathInside(abs, afterHit.subRoot)).map(abs => toPosixRelative(afterHit.subRoot, abs));
+            const beforeExports = beforeSnap && beforeSnap.subRoot === afterHit.subRoot ? beforeSnap.exports : null;
+            const rawImpact = LG.analyzeWriteImpact({ beforeExports, graph: afterHit.graph, changedPaths: subRels });
+            const impact = rebaseImpactPaths(rawImpact, afterHit.subRoot, projectRoot);
+            const { formatWriteImpactHint } = require('./writeImpact');
+            const hint = formatWriteImpactHint(impact, { sessionKey, changedPaths: changedAbs });
+            if (hint) {
+                return { text: `${renderedText}\n${hint}`, details: { ...details, writeImpact: impact } };
+            }
+        } catch {
+            // 图谱刷新与波及计算属于非阻断增强，任何异常不影响主写回执
+        }
+        return { text: renderedText, details };
+    }
     async function traceCmd(args) {
         const ctx = await projectOf(args);
         const raw = A.str(args, 'target', 'query');
@@ -514,31 +622,83 @@ function createNativeService(options = {}) {
         if (!runtime.indexer?.usable) throw new Error(`${P} Trace 需要 AST 索引器：${astStatusNote() || '不可用'}。`);
         const scan = scanRootOf(ctx, args);
         const started = Date.now();
-        const decls = await LG.loadPreloadDecls(scan.root);
-        const base = LG.bridgeGlobalsOf(decls);
         const query = { glob: A.str(args, 'glob') || undefined };
-        let bridge = runtime.traceBridgeCache.get(scan.root) || base;
-        let facts = await runtime.indexer.facts(scan.root, { ...query, bridgeGlobals: bridge });
-        if (facts) {
-            const extended = [...new Set([...base, ...LG.aliasNames(facts)])].sort();
-            if (extended.some(name => !bridge.includes(name))) {
-                bridge = [...new Set([...bridge, ...extended])].sort();
-                runtime.traceBridgeCache.set(scan.root, bridge);
-                facts = await runtime.indexer.facts(scan.root, { ...query, bridgeGlobals: bridge });
+        const traceMode = String(A.str(args, 'traceMode') || '').trim().toLowerCase() === 'static'
+            ? 'static'
+            : 'registry-assisted';
+        const staticDecls = () => ({ status: 'absent', apis: [], roleGlobals: null });
+        let graph;
+        let decls;
+        if (!query.glob && typeof LG.defaultGraphCache?.getGraph === 'function') {
+            const cached = await LG.defaultGraphCache.getGraph(scan.root, {
+                indexer: runtime.indexer,
+                ignoreDirs: ignoreDirsOf(),
+                traceMode,
+            });
+            graph = cached.graph;
+            decls = cached.decls || (traceMode === 'static' ? staticDecls() : await LG.loadPreloadDecls(scan.root));
+        } else {
+            decls = traceMode === 'static' ? staticDecls() : await LG.loadPreloadDecls(scan.root);
+            const base = LG.bridgeGlobalsOf(decls);
+            let bridge = runtime.traceBridgeCache.get(scan.root) || base;
+            let facts = await runtime.indexer.facts(scan.root, { ...query, bridgeGlobals: bridge });
+            if (facts) {
+                const extended = [...new Set([...base, ...LG.aliasNames(facts)])].sort();
+                if (extended.some(name => !bridge.includes(name))) {
+                    bridge = [...new Set([...bridge, ...extended])].sort();
+                    runtime.traceBridgeCache.set(scan.root, bridge);
+                    facts = await runtime.indexer.facts(scan.root, { ...query, bridgeGlobals: bridge });
+                }
             }
+            if (!facts) throw new Error(`${P} Trace 失败：${astStatusNote() || 'AST 索引器暂时不可用'}。`);
+            graph = LG.buildGraph(scan.root, facts, decls);
         }
-        if (!facts) throw new Error(`${P} Trace 失败：${astStatusNote() || 'AST 索引器暂时不可用'}。`);
-        const graph = LG.buildGraph(scan.root, facts, decls);
         let value = target.value;
         if (target.kind === 'file' || target.kind === 'page') {
             const file = fileOf(ctx, value);
             value = isPathInside(file.abs, scan.root) ? toPosixRelative(scan.root, file.abs) : file.rel;
         }
         const result = LG.trace(graph, target.kind, value);
-        const declNote = decls.status === 'ok' ? `preload 声明表 ${decls.apis.length} 个 API` : decls.status === 'absent' ? '无 preload 声明表（只有字面量边）' : `⚠️ preload 声明表读取失败：${decls.error}`;
+        const declNote = decls.status === 'ok'
+            ? `preload 声明表 ${decls.apis.length} 个 API`
+            : decls.status === 'disabled'
+                ? '静态模式（未加载 preload 声明表）'
+                : decls.status === 'absent'
+                    ? '无 preload 声明表（只有字面量边）'
+                    : `⚠️ preload 声明表读取失败：${decls.error}`;
         const head = [projectHeader(ctx.project, ctx.rootInfo), `- 范围：${scan.label} · ${graph.stats.scanned} 个 JS/HTML 文件 · ${graph.stats.pages} 个页面 · ${declNote} · ${Date.now() - started} ms${graph.stats.truncated ? ' · ⚠️ 扫描已截断' : ''}`, '- 置信度：literal / const 为字面量或同文件常量直连，declared 经 preload 声明表；动态参数不入边。'].join('\n');
         const [title, ...rest] = result.text.split('\n');
         return textResult([title, head, ...rest].join('\n'), { command: 'Trace', kind: target.kind, found: result.found, ...result.details });
+    }
+    async function referencesCmd(args, _context, signal) {
+        const ctx = await projectOf(args);
+        const name = A.str(args, 'name', 'symbol', 'query');
+        if (!name) throw new Error(`${P} References 需要 name（符号名）。`);
+        if (!runtime.indexer?.usable) throw new Error(`${P} References 需要 AST 索引器：${astStatusNote() || '不可用'}。`);
+        const scan = scanRootOf(ctx, args);
+        const rawPath = A.str(args, 'path', 'file');
+        let relPath;
+        if (rawPath) {
+            const abs = path.resolve(scan.root, rawPath);
+            if (!isPathInside(abs, scan.root)) throw new Error(`${P} References path 越出扫描根：${rawPath}`);
+            relPath = toPosixRelative(scan.root, abs);
+        }
+        const REF = require('./references');
+        const r = await REF.findReferences({
+            indexer: runtime.indexer,
+            root: scan.root,
+            name,
+            ...(relPath ? { path: relPath } : {}),
+            glob: A.str(args, 'glob') || undefined,
+            includeTests: A.bool(A.pick(args, 'includeTests'), true),
+            limit: Math.min(posInt(A.pick(args, 'limit'), 50), 500),
+            budgetMs: Math.min(posInt(A.pick(args, 'budgetMs'), 4000), 30000),
+            maxPerFile: Math.min(posInt(A.pick(args, 'maxPerFile'), 5), 50),
+            signal,
+        });
+        const rendered = REF.renderReferences(r).split(/\r?\n/);
+        const text = [rendered[0], projectHeader(ctx.project, ctx.rootInfo), ...rendered.slice(1)].join('\n');
+        return textResult(text, { command: 'References', scope: scan.label, ...r });
     }
 
     async function evalSymbolCmd(args) {
@@ -881,7 +1041,7 @@ function createNativeService(options = {}) {
         if (params.to) values.push(params.to);
         for (const value of values) fileOf(ctx, value, { write: true });
     }
-    async function runFileCommand(command, args) {
+    async function runFileCommand(command, args, executionContext) {
         const isRollback = String(command).toLowerCase() === 'rollback';
         const reason = isRollback
             ? (A.str(args, 'reason') || '回退到历史快照')
@@ -895,21 +1055,74 @@ function createNativeService(options = {}) {
             operationId, projectId: ctx.project.id, reason, maid, todo: todo.value,
         }, args);
         assertWritableRequest(ctx, request);
+        const candidatePaths = [
+            ...(Array.isArray(request.params.filePath) ? request.params.filePath : request.params.filePath ? [request.params.filePath] : []),
+            ...(Array.isArray(request.params.paths) ? request.params.paths : []),
+            ...(request.params.from ? [request.params.from] : []),
+            ...(request.params.to ? [request.params.to] : []),
+        ];
+        const beforeSnap = captureBeforeWrite(ctx.rootInfo.root, candidatePaths);
         const result = await clientRequest(request.method, request.params);
         const rendered = nativeFiles.renderFileResult(command, result, {
             projectId: ctx.project.id, operationId, reason, maid, params: request.params,
         });
-        return textResult(rendered.text, rendered.details);
+        const changedPaths = [
+            ...candidatePaths,
+            ...(Array.isArray(rendered.details?.files) ? rendered.details.files.map(f => f?.filePath || f?.path).filter(Boolean) : []),
+            ...(rendered.details?.filePath ? [rendered.details.filePath] : []),
+        ];
+        const final = await appendWriteImpact(rendered.text, rendered.details, {
+            projectRoot: ctx.rootInfo.root,
+            beforeSnap,
+            changedPaths,
+            sessionKey: executionContext?.sessionId || maid || null,
+        });
+        return textResult(final.text, final.details);
     }
     async function committedDiff(result, projectId) {
-        if (result.status !== 'ok' || !result.nodeId || !projectId) return null;
-        const node = await store().getNode(projectId, result.nodeId);
-        if (!node) return null;
-        return nativeNodeDiff(node.before_hash, node.after_hash, {
-            oldLabel: `a/${node.file_path}`,
-            newLabel: `b/${node.file_path}`,
-            maxLines: 400,
-        });
+        if (result.status !== 'ok' || !projectId) return null;
+        if (result.nodeId) {
+            const node = await store().getNode(projectId, result.nodeId);
+            if (!node) return null;
+            return nativeNodeDiff(node.before_hash, node.after_hash, {
+                oldLabel: `a/${node.file_path}`,
+                newLabel: `b/${node.file_path}`,
+                maxLines: 400,
+            });
+        }
+        if (Array.isArray(result.files) && result.files.length) {
+            const texts = [];
+            let truncated = false;
+            let totalLines = 0;
+            let shownLines = 0;
+            let omittedLines = 0;
+            let hunksTotal = 0;
+            let hunksShown = 0;
+            let truncationReason = null;
+            const perFileMax = Math.max(40, Math.floor(400 / result.files.length));
+            for (const f of result.files) {
+                if (!f?.nodeId) continue;
+                const node = await store().getNode(projectId, f.nodeId);
+                if (!node) continue;
+                const d = await nativeNodeDiff(node.before_hash, node.after_hash, {
+                    oldLabel: `a/${node.file_path}`,
+                    newLabel: `b/${node.file_path}`,
+                    maxLines: perFileMax,
+                });
+                if (!d) continue;
+                if (d.text) texts.push(d.text);
+                truncated = truncated || Boolean(d.truncated);
+                totalLines += d.totalLines || 0;
+                shownLines += d.shownLines || 0;
+                omittedLines += d.omittedLines || 0;
+                hunksTotal += d.hunksTotal || 0;
+                hunksShown += d.hunksShown || 0;
+                if (!truncationReason && d.truncationReason) truncationReason = d.truncationReason;
+            }
+            if (!texts.length) return null;
+            return { text: texts.join('\n'), truncated, totalLines, shownLines, omittedLines, hunksTotal, hunksShown, truncationReason };
+        }
+        return null;
     }
     function mergeDiffDetails(details, diff) {
         if (!diff) return details;
@@ -923,16 +1136,41 @@ function createNativeService(options = {}) {
             },
         };
     }
-    async function editCode(args) {
+    async function editCode(args, executionContext) {
         const reason = A.requireReason(args, 'EditCode');
         const ctx = await projectOf(args, { write: true });
+        const maid = maidOf(args);
+        const todo = await todoOf(ctx.project, args);
+        const operationId = A.str(args, 'operationId') || newOperationId();
+        if (A.pick(args, 'files') !== undefined) {
+            const request = nativeEdit.buildBatchEditRequest({
+                projectId: ctx.project.id, reason, maid, todo: todo.value, operationId,
+                checkWritable: rel => fileOf(ctx, rel, { write: true }).rel,
+            }, args);
+            const batchPaths = request.params.files.map(entry => {
+                const file = fileOf(ctx, entry.filePath, { write: true });
+                return file.rel;
+            });
+            const beforeSnap = captureBeforeWrite(ctx.rootInfo.root, batchPaths);
+            const result = await clientRequest(request.method, request.params);
+            const diff = await committedDiff(result, ctx.project.id);
+            const rendered = nativeEdit.renderEditResult(result, {
+                command: 'EditCode', projectId: ctx.project.id, filePath: result.filePath || '',
+                reason, maid, operationId, diff,
+            });
+            const final = await appendWriteImpact(rendered.result, mergeDiffDetails(rendered.details, diff), {
+                projectRoot: ctx.rootInfo.root,
+                beforeSnap,
+                changedPaths: batchPaths,
+                sessionKey: executionContext?.sessionId || maid || null,
+            });
+            return textResult(final.text, final.details);
+        }
         const rawPath = A.str(args, 'path', 'file', 'filePath');
         const parsed = SR.splitPathSymbol(rawPath);
         if (!parsed.path) throw new Error(`${P} EditCode 需要 path。`);
         const file = fileOf(ctx, parsed.path, { write: true });
-        const maid = maidOf(args);
-        const todo = await todoOf(ctx.project, args);
-        const operationId = A.str(args, 'operationId') || newOperationId();
+        const beforeSnap = captureBeforeWrite(ctx.rootInfo.root, [file.rel]);
         const request = nativeEdit.buildEditRequest({
             projectId: ctx.project.id, filePath: rawPath, reason, maid, todo: todo.value, operationId,
         }, args);
@@ -943,22 +1181,38 @@ function createNativeService(options = {}) {
             reason, maid, operationId, steps: request.params.steps,
             diff,
         });
-        return textResult(rendered.result, mergeDiffDetails(rendered.details, diff));
+        const final = await appendWriteImpact(rendered.result, mergeDiffDetails(rendered.details, diff), {
+            projectRoot: ctx.rootInfo.root,
+            beforeSnap,
+            changedPaths: [result.filePath || file.rel],
+            sessionKey: executionContext?.sessionId || maid || null,
+        });
+        return textResult(final.text, final.details);
     }
-    async function resolveEdit(args) {
+    async function resolveEdit(args, executionContext) {
         const maid = maidOf(args);
         const operationId = A.str(args, 'operationId') || newOperationId();
         const request = nativeEdit.buildResolveRequest(args, operationId);
         if (maid) request.params.maid = maid;
         const result = await clientRequest(request.method, request.params);
         const resolvedProjectId = result.projectId || A.str(args, 'projectId');
+        let projectRoot = null;
+        if (resolvedProjectId) {
+            try { projectRoot = (await projectOf({ projectid: resolvedProjectId })).rootInfo.root; } catch { /* ignore */ }
+        }
         const diff = await committedDiff(result, resolvedProjectId);
         const rendered = nativeEdit.renderEditResult(result, {
             command: 'ResolveEdit', projectId: resolvedProjectId,
             filePath: result.filePath || '', reason: result.reason ?? A.str(args, 'reason'), maid: maid || request.params.maid, operationId,
             diff,
         });
-        return textResult(rendered.result, mergeDiffDetails(rendered.details, diff));
+        const final = await appendWriteImpact(rendered.result, mergeDiffDetails(rendered.details, diff), {
+            projectRoot,
+            beforeSnap: null,
+            changedPaths: result.filePath ? [result.filePath] : [],
+            sessionKey: executionContext?.sessionId || maid || null,
+        });
+        return textResult(final.text, final.details);
     }
 
     function formatQueryDiagnosticsNote(diag, value) {
@@ -1019,18 +1273,114 @@ function createNativeService(options = {}) {
     }
 
     async function queryCmd(args, _context, signal) {
-        const { project, rootInfo } = await projectOf(args);
+        const ctx = await projectOf(args);
+        const { project } = ctx;
+        const scoped = scanRootOf(ctx, args);
         let diagnostics = null;
+        const warnings = [];
+        const ledgerProvider = {
+            async history(params = {}) {
+                let todoId = null;
+                if (params.todo !== undefined && params.todo !== null) {
+                    todoId = (await store().getTodoBySeq(project.id, Number(String(params.todo).replace(/^#/, ''))))?.id ?? -1;
+                }
+                const contentKw = params.content ? String(params.content) : '';
+                const limit = Number.isFinite(Number(params.limit))
+                    ? Math.min(500, Math.max(1, Math.floor(Number(params.limit))))
+                    : 50;
+                let rows = await store().searchNodes({
+                    projectId: project.id,
+                    filePattern: params.path ? String(params.path).replace(/\\/g, '/') : null,
+                    since: params.since || null,
+                    until: params.until || null,
+                    todoId,
+                    op: params.op || null,
+                    batchId: params.batch !== undefined && params.batch !== null ? idNum(params.batch, 'b', 'batch') : null,
+                    maid: params.actor || null,
+                    keyword: params.query || null,
+                    limit: contentKw ? 500 : limit,
+                });
+                if (contentKw) {
+                    const filtered = [];
+                    for (const row of rows) {
+                        const text = await blobText(row.after_hash);
+                        if (text !== null && text.includes(contentKw)) filtered.push(row);
+                        if (filtered.length >= limit) break;
+                    }
+                    rows = filtered;
+                }
+                return {
+                    nodes: rows.map(r => ({
+                        ...r,
+                        actor: whoOf(r.maid, r.batch_kind),
+                        summary: r.summary || '',
+                        reason: r.effective_reason || r.reason || r.summary || '',
+                    })),
+                };
+            },
+            async diff(params = {}) {
+                let nodes = [];
+                let batchReason = '';
+                let batchMaid = null;
+                let batchKind = null;
+                if (params.node !== undefined && params.node !== null) {
+                    const node = await store().getNode(project.id, idNum(params.node, 'n', 'node'));
+                    if (!node) throw new Error(`${P} 节点 ${params.node} 不存在。`);
+                    const batch = node.batch_id ? await store().getBatch(project.id, node.batch_id) : null;
+                    batchReason = batch?.reason || '';
+                    batchMaid = batch?.maid || null;
+                    batchKind = batch?.kind || null;
+                    nodes = [node];
+                } else if (params.batch !== undefined && params.batch !== null) {
+                    const batchId = idNum(params.batch, 'b', 'batch');
+                    const batch = await store().getBatch(project.id, batchId);
+                    if (!batch) throw new Error(`${P} 批次 ${params.batch} 不存在。`);
+                    batchReason = batch.reason || '';
+                    batchMaid = batch.maid || null;
+                    batchKind = batch.kind || null;
+                    nodes = await store().getBatchNodes(project.id, batchId);
+                } else {
+                    throw new Error(`${P} ledger diff 需要 node 或 batch。`);
+                }
+                const entries = [];
+                for (const node of nodes) {
+                    const d = await nativeNodeDiff(node.before_hash, node.after_hash, {
+                        oldLabel: `a/${node.file_path}`,
+                        newLabel: `b/${node.file_path}`,
+                        maxLines: 400,
+                    });
+                    entries.push({
+                        ...node,
+                        actor: whoOf(node.maid ?? batchMaid, node.batch_kind ?? batchKind),
+                        summary: node.summary || '',
+                        reason: node.effective_reason || node.reason || batchReason || node.summary || '',
+                        patch: d ? (d.text || '') : '',
+                        truncated: Boolean(d?.truncated),
+                    });
+                }
+                return { entries };
+            },
+        };
         const value = await require('./queryRunner').runQuery({
-            root: rootInfo.root, code: args.code, indexer: runtime.indexer,
+            root: scoped.root, code: args.code, indexer: runtime.indexer,
+            graphCache: LG.defaultGraphCache,
+            ledgerProvider,
             timeoutMs: args.timeoutms, limits: options.queryLimits, signal,
             onDiagnostics: (diag) => { diagnostics = diag; },
+            warnings,
         });
         const note = formatQueryDiagnosticsNote(diagnostics, value);
-        const text = note ? `${JSON.stringify(value)}\n\n${note}` : JSON.stringify(value);
-        return textResult(text, {
-            command: 'Query', projectId: project.id, value,
+        const warningNote = warnings.length
+            ? `[Query 提示]\n${warnings.map(w => `- ${w}`).join('\n')}`
+            : '';
+        const text = [JSON.stringify(value), warningNote, note].filter(Boolean).join('\n\n');
+        const scopeNote = scoped.root === ctx.rootInfo.root
+            ? ''
+            : `\n\n[Query 范围] ${scoped.label} · 根 ${scoped.root}（返回路径相对该根，而非工程根）`;
+        return textResult(text + scopeNote, {
+            command: 'Query', projectId: project.id, scope: scoped.label, root: scoped.root, value,
             ...(diagnostics ? { diagnostics } : {}),
+            ...(warnings.length ? { warnings } : {}),
         });
     }
 
@@ -1065,20 +1415,21 @@ function createNativeService(options = {}) {
         readcode: readCode,
         editcode: editCode,
         resolveedit: resolveEdit,
-        createfile: args => runFileCommand('CreateFile', args),
-        removefile: args => runFileCommand('RemoveFile', args),
-        movefile: args => runFileCommand('MoveFile', args),
-        movecode: args => runFileCommand('MoveCode', args),
-        copycode: args => runFileCommand('CopyCode', args),
-        rollback: args => runFileCommand('Rollback', args),
+        createfile: (args, context) => runFileCommand('CreateFile', args, context),
+        removefile: (args, context) => runFileCommand('RemoveFile', args, context),
+        movefile: (args, context) => runFileCommand('MoveFile', args, context),
+        movecode: (args, context) => runFileCommand('MoveCode', args, context),
+        copycode: (args, context) => runFileCommand('CopyCode', args, context),
+        rollback: (args, context) => runFileCommand('Rollback', args, context),
         searchhistory: searchHistory,
         getnodediff: getNodeDiff,
         outline: outlineCmd,
         findsymbol: findSymbolCmd,
+        references: referencesCmd,
         trace: traceCmd,
         evalsymbol: evalSymbolCmd,
     };
-    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、Trace、EvalSymbol、Query、Bash';
+    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、References、Trace、EvalSymbol、Query、Bash';
 
     async function processToolCall(rawArgs = {}, executionContext = {}, signal) {
         if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw new Error(`${P} 无效的工具参数。`);
@@ -1273,6 +1624,9 @@ function createNativeService(options = {}) {
             // 旧 GUI 的 expectedHash 语义：undefined=未预检，null=预检时文件不存在；null 必须保留。
             if (expectedHash !== undefined) params.expectedHash = expectedHash;
             const result = await clientRequest('file.execute', params);
+            if (!dryRun) {
+                await invalidateGraphForFiles(ctx.rootInfo.root, [path.resolve(ctx.rootInfo.root, node.file_path)]);
+            }
             const value = result && typeof result === 'object' ? result : { status: 'unknown', value: result };
             const changes = Array.isArray(value.changes) ? value.changes : [];
             const first = changes[0] || {};
