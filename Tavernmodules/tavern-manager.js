@@ -91,6 +91,11 @@
             } catch (error) {
                 console.error('[TavernManager] Failed to save tavern rules:', error);
                 return { success: false, error: error.message };
+            } finally {
+                if (this.store && typeof this.store === 'object') {
+                    delete this.store.unhideOfficialKeys;
+                    delete this.store.hideOfficialKeys;
+                }
             }
         },
 
@@ -131,6 +136,7 @@
             popover.id = 'tavernPopover';
             popover.setAttribute('role', 'dialog');
             popover.setAttribute('aria-label', '高级回复');
+            const hasPendingOfficialUpdate = (this.store.rules || []).some(r => r && r.hasOfficialUpdate === true);
             popover.innerHTML = `
                 <div class="tavern-popover-header">
                     <span class="tavern-popover-title">${this.overrideOwner ? '高级回复 · 当前对象覆盖' : '高级回复 · 全局默认'}</span>
@@ -151,7 +157,7 @@
                 <div class="tavern-popover-body"></div>
                 <div class="tavern-popover-footer">
                     <span>开启的规则将用于下一次回复</span>
-                    <button type="button" data-action="manage">管理规则</button>
+                    <button type="button" data-action="manage">管理规则${hasPendingOfficialUpdate ? '<span class="tavern-update-dot" title="有已定制的官方规则存在上游更新"></span>' : ''}</button>
                 </div>
             `;
             document.body.appendChild(popover);
@@ -283,8 +289,25 @@
             }
         },
 
+        _syncPopoverUpdateDot() {
+            if (!this.popoverEl) return;
+            const manageBtn = this.popoverEl.querySelector('.tavern-popover-footer [data-action="manage"]');
+            if (!manageBtn) return;
+            const hasPending = (this.store.rules || []).some(r => r && r.hasOfficialUpdate === true);
+            const existingDot = manageBtn.querySelector('.tavern-update-dot');
+            if (hasPending && !existingDot) {
+                const dot = this.popoverEl.ownerDocument.createElement('span');
+                dot.className = 'tavern-update-dot';
+                dot.title = '有已定制的官方规则存在上游更新';
+                manageBtn.appendChild(dot);
+            } else if (!hasPending && existingDot) {
+                existingDot.remove();
+            }
+        },
+
         _renderPopoverList(query = '') {
             if (!this.popoverEl) return;
+            this._syncPopoverUpdateDot();
             const body = this.popoverEl.querySelector('.tavern-popover-body');
             let runtimeSlot = this.popoverEl.querySelector('.tavern-popover-runtime');
             if (!runtimeSlot && body?.parentNode) {
@@ -549,6 +572,7 @@
                                 <button type="button" data-action="add">新建</button>
                             </div>
                             <div class="tavern-manager-list" data-role="list"></div>
+                            <div class="tavern-hidden-official-bar" data-role="hidden-official" hidden></div>
                         </div>
                         <div class="tavern-manager-edit-panel" data-role="edit"></div>
                     </div>
@@ -596,91 +620,161 @@
             list.innerHTML = '';
             if (rules.length === 0) {
                 list.innerHTML = `<div style="padding:14px;color:var(--secondary-text);text-align:center;font-size:12px;">尚无规则</div>`;
+            } else {
+                rules.forEach(rule => {
+                    const item = document.createElement('div');
+                    item.className = 'tavern-manager-list-item';
+                    if (rule.runtimeSwitch) item.classList.add('tavern-runtime-rule');
+                    item.setAttribute('data-id', rule.id);
+                    if (rule.id === this.selectedRuleId) item.classList.add('selected');
+                    if (rule.enabled === false) item.classList.add('disabled');
+                    const typeTagClass = rule.type === 'system_suffix' ? 'tag-system'
+                                        : rule.type === 'user_suffix' ? 'tag-user' : 'tag-context';
+                    const officialStateTag = rule.isBuiltin && rule.hasOfficialUpdate
+                        ? '<span class="tavern-rule-tag tag-official-update" style="flex-shrink:0;">有新版</span>'
+                        : (rule.isBuiltin && rule.isCustomized
+                            ? '<span class="tavern-rule-tag tag-official-custom" style="flex-shrink:0;">已定制</span>'
+                            : '');
+                    item.innerHTML = `
+                        <span class="tavern-rule-tag ${typeTagClass}" style="flex-shrink:0;">${rule.runtimeSwitch ? '请求开关' : (TYPE_LABELS[rule.type] || rule.type)}</span>
+                        ${rule.isBuiltin ? '<span class="tavern-rule-tag" style="flex-shrink:0;">官方</span>' : ''}
+                        ${officialStateTag}
+                        <span class="item-name">${escapeHtml(rule.name || '未命名规则')}</span>
+                        ${rule.runtimeSwitch ? '' : `<div class="tavern-drag-handle" title="长按整行或拖拽手柄排序">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <circle cx="9" cy="12" r="1"></circle>
+                                <circle cx="9" cy="5" r="1"></circle>
+                                <circle cx="9" cy="19" r="1"></circle>
+                                <circle cx="15" cy="12" r="1"></circle>
+                                <circle cx="15" cy="5" r="1"></circle>
+                                <circle cx="15" cy="19" r="1"></circle>
+                            </svg>
+                        </div>`}
+                    `;
+                    item.addEventListener('click', (e) => {
+                        // 如果点击的是拖拽手柄，不触发选中
+                        if (e.target.closest('.tavern-drag-handle')) return;
+                        this.selectedRuleId = rule.id;
+                        this._renderManagerList();
+                        this._renderManagerEditPanel();
+                    });
+                    list.appendChild(item);
+                });
+
+                // 初始化 Sortable
+                if (window.Sortable) {
+                    this.sortableInstance = window.Sortable.create(list, {
+                        draggable: '.tavern-manager-list-item:not(.tavern-runtime-rule)',
+                        delay: 300, // 长按 300ms 触发拖拽
+                        delayOnTouchOnly: false, // 桌面端也支持长按
+                        touchStartThreshold: 5,
+                        animation: 150,
+                        ghostClass: 'tavern-sortable-ghost',
+                        chosenClass: 'tavern-sortable-chosen',
+                        dragClass: 'tavern-sortable-drag',
+                        fallbackTolerance: 3,
+                        onEnd: async () => {
+                            const items = list.querySelectorAll('.tavern-manager-list-item');
+                            const newOrderIds = Array.from(items).map(el => el.getAttribute('data-id'));
+
+                            const ruleMap = new Map(this.store.rules.map(r => [r.id, r]));
+                            const sortedRules = [];
+                            newOrderIds.forEach(id => {
+                                if (ruleMap.has(id)) {
+                                    sortedRules.push(ruleMap.get(id));
+                                }
+                            });
+
+                            this.store.rules.forEach(r => {
+                                if (!newOrderIds.includes(r.id)) {
+                                    sortedRules.push(r);
+                                }
+                            });
+
+                            this.store.rules = sortedRules;
+
+                            const result = await this.saveStore();
+                            if (result && result.success) {
+                                if (window.uiHelperFunctions?.showToastNotification) {
+                                    window.uiHelperFunctions.showToastNotification('顺序已更新并保存', 'success');
+                                }
+                                this._renderManagerList();
+                            } else {
+                                if (window.uiHelperFunctions?.showToastNotification) {
+                                    window.uiHelperFunctions.showToastNotification(`保存顺序失败: ${result?.error || '未知错误'}`, 'error');
+                                }
+                                this._renderManagerList();
+                            }
+                        }
+                    });
+                } else {
+                    console.warn('[TavernManager] Sortable.js is not loaded.');
+                }
+            }
+
+            this._renderHiddenOfficialBar();
+        },
+
+        _renderHiddenOfficialBar() {
+            if (!this.modalEl) return;
+            const bar = this.modalEl.querySelector('[data-role="hidden-official"]');
+            if (!bar) return;
+            const hiddenList = Array.isArray(this.store.hiddenOfficialRules) ? this.store.hiddenOfficialRules : [];
+            if (hiddenList.length === 0) {
+                bar.hidden = true;
+                bar.innerHTML = '';
                 return;
             }
-            rules.forEach(rule => {
-                const item = document.createElement('div');
-                item.className = 'tavern-manager-list-item';
-                if (rule.runtimeSwitch) item.classList.add('tavern-runtime-rule');
-                item.setAttribute('data-id', rule.id);
-                if (rule.id === this.selectedRuleId) item.classList.add('selected');
-                if (rule.enabled === false) item.classList.add('disabled');
-                const typeTagClass = rule.type === 'system_suffix' ? 'tag-system'
-                                    : rule.type === 'user_suffix' ? 'tag-user' : 'tag-context';
-                item.innerHTML = `
-                    <span class="tavern-rule-tag ${typeTagClass}" style="flex-shrink:0;">${rule.runtimeSwitch ? '请求开关' : (TYPE_LABELS[rule.type] || rule.type)}</span>
-                    ${rule.isBuiltin ? '<span class="tavern-rule-tag" style="flex-shrink:0;">官方</span>' : ''}
-                    <span class="item-name">${escapeHtml(rule.name || '未命名规则')}</span>
-                    ${rule.runtimeSwitch ? '' : `<div class="tavern-drag-handle" title="长按整行或拖拽手柄排序">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <circle cx="9" cy="12" r="1"></circle>
-                            <circle cx="9" cy="5" r="1"></circle>
-                            <circle cx="9" cy="19" r="1"></circle>
-                            <circle cx="15" cy="12" r="1"></circle>
-                            <circle cx="15" cy="5" r="1"></circle>
-                            <circle cx="15" cy="19" r="1"></circle>
-                        </svg>
-                    </div>`}
-                `;
-                item.addEventListener('click', (e) => {
-                    // 如果点击的是拖拽手柄，不触发选中
-                    if (e.target.closest('.tavern-drag-handle')) return;
-                    this.selectedRuleId = rule.id;
+            bar.hidden = false;
+            bar.innerHTML = `
+                <details class="tavern-hidden-official-details">
+                    <summary class="tavern-hidden-official-summary">
+                        <span>已隐藏 ${hiddenList.length} 条官方规则</span>
+                        <button type="button" class="tavern-hidden-restore-all-btn" data-action="unhide-all">全部恢复</button>
+                    </summary>
+                    <div class="tavern-hidden-official-items">
+                        ${hiddenList.map(item => `
+                            <div class="tavern-hidden-official-item">
+                                <span class="tavern-hidden-official-name" title="${escapeHtml(item.name || item.key || item.id)}">${escapeHtml(item.name || item.key || item.id)}</span>
+                                <button type="button" class="tavern-hidden-restore-btn" data-action="unhide-one" data-key="${escapeHtml(item.key || item.builtinKey || item.id)}">恢复显示</button>
+                            </div>
+                        `).join('')}
+                    </div>
+                </details>
+            `;
+            const restoreKeys = async (keys, preferredId) => {
+                if (!keys.length) return;
+                this.store.unhideOfficialKeys = keys;
+                const result = await this.saveStore();
+                if (result && result.success) {
+                    if (preferredId) {
+                        const restored = (this.store.rules || []).find(r => r.id === preferredId || r.builtinKey === keys[0]);
+                        if (restored) this.selectedRuleId = restored.id;
+                    }
+                    window.uiHelperFunctions?.showToastNotification?.('已恢复显示官方规则', 'success');
                     this._renderManagerList();
                     this._renderManagerEditPanel();
+                } else {
+                    delete this.store.unhideOfficialKeys;
+                    window.uiHelperFunctions?.showToastNotification?.(`恢复失败: ${result?.error || '未知错误'}`, 'error');
+                }
+            };
+            const allBtn = bar.querySelector('[data-action="unhide-all"]');
+            if (allBtn) {
+                allBtn.addEventListener('click', async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const keys = hiddenList.map(item => item.key || item.builtinKey || item.id).filter(Boolean);
+                    await restoreKeys(keys, null);
                 });
-                list.appendChild(item);
-            });
-
-            // 初始化 Sortable
-            if (window.Sortable) {
-                this.sortableInstance = window.Sortable.create(list, {
-                    draggable: '.tavern-manager-list-item:not(.tavern-runtime-rule)',
-                    delay: 300, // 长按 300ms 触发拖拽
-                    delayOnTouchOnly: false, // 桌面端也支持长按
-                    touchStartThreshold: 5,
-                    animation: 150,
-                    ghostClass: 'tavern-sortable-ghost',
-                    chosenClass: 'tavern-sortable-chosen',
-                    dragClass: 'tavern-sortable-drag',
-                    fallbackTolerance: 3,
-                    onEnd: async () => {
-                        const items = list.querySelectorAll('.tavern-manager-list-item');
-                        const newOrderIds = Array.from(items).map(el => el.getAttribute('data-id'));
-                        
-                        const ruleMap = new Map(this.store.rules.map(r => [r.id, r]));
-                        const sortedRules = [];
-                        newOrderIds.forEach(id => {
-                            if (ruleMap.has(id)) {
-                                sortedRules.push(ruleMap.get(id));
-                            }
-                        });
-                        
-                        this.store.rules.forEach(r => {
-                            if (!newOrderIds.includes(r.id)) {
-                                sortedRules.push(r);
-                            }
-                        });
-                        
-                        this.store.rules = sortedRules;
-                        
-                        const result = await this.saveStore();
-                        if (result && result.success) {
-                            if (window.uiHelperFunctions?.showToastNotification) {
-                                window.uiHelperFunctions.showToastNotification('顺序已更新并保存', 'success');
-                            }
-                            this._renderManagerList();
-                        } else {
-                            if (window.uiHelperFunctions?.showToastNotification) {
-                                window.uiHelperFunctions.showToastNotification(`保存顺序失败: ${result?.error || '未知错误'}`, 'error');
-                            }
-                            this._renderManagerList();
-                        }
-                    }
-                });
-            } else {
-                console.warn('[TavernManager] Sortable.js is not loaded.');
             }
+            bar.querySelectorAll('[data-action="unhide-one"]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const key = btn.getAttribute('data-key');
+                    const matched = hiddenList.find(item => (item.key || item.builtinKey || item.id) === key);
+                    if (key) await restoreKeys([key], matched?.id || null);
+                });
+            });
         },
 
         _renderManagerEditPanel() {
@@ -752,9 +846,22 @@
             const isContext = rule.type === 'context_inject';
             const wrapEnabled = rule.wrap !== false;
             panel.innerHTML = `
+                ${rule.hasOfficialUpdate && rule.officialDefault ? `
+                <div class="tavern-official-update-banner">
+                    <div class="tavern-official-update-banner-text">官方预设已发布新版内容，您当前使用的是本地定制版本。</div>
+                    <details class="tavern-official-diff-preview">
+                        <summary>查看官方最新内容</summary>
+                        <pre>${escapeHtml(rule.officialDefault.content || '')}</pre>
+                    </details>
+                    <div class="tavern-official-update-actions">
+                        <button type="button" class="save-button" data-action="adopt-official">同步官方新版</button>
+                        <button type="button" class="secondary-button" data-action="keep-custom">保留当前定制</button>
+                    </div>
+                </div>
+                ` : ''}
                 ${rule.isBuiltin ? `
                 <div class="tavern-help-text" style="margin-bottom:12px;">
-                    此规则来源于官方规则文件。它与用户规则具有相同权限，可编辑、排序或删除，修改会直接保存至官方规则文件。
+                    此规则来源于官方预设（只读基座）。您的排序、启停与内容定制均保存在本地个人配置中，官方规则文件保持纯净不变。
                 </div>
                 ` : ''}
                 <div class="tavern-form-row">
@@ -832,10 +939,61 @@
                 <div class="tavern-edit-actions">
                     <button type="button" class="save-button" data-action="save">保存</button>
                     <button type="button" class="secondary-button" data-action="cancel">取消</button>
-                    <button type="button" class="danger-button" data-action="delete">删除</button>
+                    ${rule.isBuiltin && rule.isCustomized ? '<button type="button" class="secondary-button" data-action="reset-official">恢复默认</button>' : ''}
+                    <button type="button" class="danger-button" data-action="delete">${rule.isBuiltin ? '隐藏规则' : '删除'}</button>
                 </div>
             `;
 
+            const adoptBtn = panel.querySelector('[data-action="adopt-official"]');
+            if (adoptBtn) {
+                adoptBtn.addEventListener('click', async () => {
+                    rule._resetOfficialPatch = true;
+                    delete rule._patchOfficial;
+                    delete rule._ackOfficialUpdate;
+                    const result = await this.saveStore();
+                    if (result && result.success) {
+                        window.uiHelperFunctions?.showToastNotification?.('已同步官方新版（保留当前排序与启停）', 'success');
+                        this._renderManagerList();
+                        this._renderManagerEditPanel();
+                    } else {
+                        delete rule._resetOfficialPatch;
+                        window.uiHelperFunctions?.showToastNotification?.(`同步失败: ${result?.error || '未知错误'}`, 'error');
+                    }
+                });
+            }
+            const keepCustomBtn = panel.querySelector('[data-action="keep-custom"]');
+            if (keepCustomBtn) {
+                keepCustomBtn.addEventListener('click', async () => {
+                    rule._ackOfficialUpdate = true;
+                    delete rule._resetOfficialPatch;
+                    const result = await this.saveStore();
+                    if (result && result.success) {
+                        window.uiHelperFunctions?.showToastNotification?.('已确认保留当前定制', 'success');
+                        this._renderManagerList();
+                        this._renderManagerEditPanel();
+                    } else {
+                        delete rule._ackOfficialUpdate;
+                        window.uiHelperFunctions?.showToastNotification?.(`操作失败: ${result?.error || '未知错误'}`, 'error');
+                    }
+                });
+            }
+            const resetOfficialBtn = panel.querySelector('[data-action="reset-official"]');
+            if (resetOfficialBtn) {
+                resetOfficialBtn.addEventListener('click', async () => {
+                    rule._resetOfficialPatch = true;
+                    delete rule._patchOfficial;
+                    delete rule._ackOfficialUpdate;
+                    const result = await this.saveStore();
+                    if (result && result.success) {
+                        window.uiHelperFunctions?.showToastNotification?.('已恢复官方默认定义（保留当前排序与启停）', 'success');
+                        this._renderManagerList();
+                        this._renderManagerEditPanel();
+                    } else {
+                        delete rule._resetOfficialPatch;
+                        window.uiHelperFunctions?.showToastNotification?.(`恢复失败: ${result?.error || '未知错误'}`, 'error');
+                    }
+                });
+            }
             panel.querySelector('[data-action="save"]').addEventListener('click', async () => {
                 await this._saveCurrentEdit();
             });
@@ -935,6 +1093,32 @@
                 delete rule.depth;
             }
 
+            if (rule.isBuiltin) {
+                const def = rule.officialDefault;
+                if (def) {
+                    const sameCore =
+                        rule.name === def.name &&
+                        rule.type === def.type &&
+                        (rule.scope || 'global') === (def.scope || 'global') &&
+                        (rule.wrap !== false) === (def.wrap !== false) &&
+                        (rule.content || '') === (def.content || '');
+                    const sameContext = rule.type !== 'context_inject' || (
+                        (rule.role === 'assistant' ? 'assistant' : 'user') === (def.role === 'assistant' ? 'assistant' : 'user') &&
+                        Math.max(0, parseInt(rule.depth, 10) || 0) === Math.max(0, parseInt(def.depth, 10) || 0)
+                    );
+                    if (sameCore && sameContext) {
+                        rule._resetOfficialPatch = true;
+                        delete rule._patchOfficial;
+                    } else {
+                        rule._patchOfficial = true;
+                        delete rule._resetOfficialPatch;
+                    }
+                } else {
+                    rule._patchOfficial = true;
+                    delete rule._resetOfficialPatch;
+                }
+            }
+
             const result = await this.saveStore();
             if (result && result.success) {
                 if (window.uiHelperFunctions?.showToastNotification) {
@@ -958,21 +1142,35 @@
                 : null;
             let confirmed;
             if (confirmFn) {
-                const sourceLabel = rule.isBuiltin ? '官方规则' : '用户规则';
-                confirmed = await confirmFn(
-                    `确定要删除${sourceLabel} "${rule.name}" 吗？删除后不会自动恢复。`,
-                    '删除规则',
-                    '删除',
-                    '取消',
-                    true
-                );
+                if (rule.isBuiltin) {
+                    confirmed = await confirmFn(
+                        `确定要隐藏官方规则 "${rule.name}" 吗？隐藏后不会影响官方文件，随时可在列表底部恢复显示。`,
+                        '隐藏官方规则',
+                        '隐藏',
+                        '取消',
+                        true
+                    );
+                } else {
+                    confirmed = await confirmFn(
+                        `确定要删除用户规则 "${rule.name}" 吗？删除后不会自动恢复。`,
+                        '删除规则',
+                        '删除',
+                        '取消',
+                        true
+                    );
+                }
             } else {
                 confirmed = window.confirm(
-                    `确定要删除${rule.isBuiltin ? '官方规则' : '用户规则'} "${rule.name}" 吗？删除后不会自动恢复。`
+                    rule.isBuiltin
+                        ? `确定要隐藏官方规则 "${rule.name}" 吗？隐藏后不会影响官方文件，随时可在列表底部恢复显示。`
+                        : `确定要删除用户规则 "${rule.name}" 吗？删除后不会自动恢复。`
                 );
             }
             if (!confirmed) return;
 
+            if (rule.isBuiltin) {
+                this.store.hideOfficialKeys = [rule.builtinKey || rule.id];
+            }
             this.store.rules = (this.store.rules || []).filter(r => r.id !== rule.id);
             this.selectedRuleId = (this.store.rules[0] && this.store.rules[0].id) || null;
             await this.saveStore();

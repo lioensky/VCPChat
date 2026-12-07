@@ -12,27 +12,57 @@ const text = value => [{ type: 'text', text: value }];
 const inline = value => String(value).replace(/[\\`*_{}\[\]<>()|#!]/g, '\\$&').replace(/[\r\n]+/g, ' ');
 
 async function loadAbilities(appData = APP_DATA) {
-    const groups = await Promise.all(STORES.map(async ([source, filename]) => {
+    const loaded = await Promise.all(STORES.map(async ([source, filename]) => {
         let store;
         try {
             store = JSON.parse((await fs.readFile(path.join(appData, filename), 'utf8')).replace(/^\uFEFF/, ''));
         } catch (error) {
-            if (error.code === 'ENOENT') return [];
+            if (error.code === 'ENOENT') return { source, store: null, rules: [] };
             throw new Error(`无法读取 ${filename}：${error.message}`);
         }
         if (!store || !Array.isArray(store.rules)) throw new Error(`${filename} 缺少 rules 数组。`);
         const seen = new Set();
-        return store.rules.map((rule, index) => {
+        const rules = store.rules.map((rule, index) => {
             if (!rule || typeof rule.id !== 'string' || !rule.id.trim() ||
                 typeof rule.name !== 'string' || !rule.name.trim() || typeof rule.content !== 'string') {
                 throw new Error(`${filename} 第 ${index + 1} 条能力的 id/name/content 无效。`);
             }
             if (seen.has(rule.id)) throw new Error(`${filename} 存在重复 id：${rule.id}`);
             seen.add(rule.id);
-            return { id: rule.id, name: rule.name, content: rule.content, source };
+            return {
+                id: rule.id,
+                builtinKey: typeof rule.builtinKey === 'string' && rule.builtinKey.trim() ? rule.builtinKey.trim() : undefined,
+                name: rule.name,
+                content: rule.content,
+                source
+            };
         });
+        return { source, store, rules };
     }));
-    const abilities = groups.flat();
+
+    const userLoaded = loaded.find(item => item.source === 'user');
+    const rawOverrides = userLoaded && userLoaded.store && userLoaded.store.officialOverrides;
+    const officialOverrides = rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides)
+        ? rawOverrides
+        : null;
+
+    const abilities = [];
+    for (const group of loaded) {
+        for (const rule of group.rules) {
+            if (group.source === 'official' && officialOverrides) {
+                const key = rule.builtinKey || rule.id;
+                const ov = officialOverrides[key] || officialOverrides[rule.id];
+                if (ov && ov.hidden === true) continue;
+                const patch = ov && ov.patch && typeof ov.patch === 'object' && !Array.isArray(ov.patch) ? ov.patch : null;
+                const name = patch && typeof patch.name === 'string' && patch.name.trim() ? patch.name : rule.name;
+                const content = patch && typeof patch.content === 'string' ? patch.content : rule.content;
+                abilities.push({ id: rule.id, name, content, source: rule.source });
+            } else {
+                abilities.push({ id: rule.id, name: rule.name, content: rule.content, source: rule.source });
+            }
+        }
+    }
+
     const counts = new Map();
     for (const ability of abilities) counts.set(ability.id, (counts.get(ability.id) || 0) + 1);
     return abilities.map(({ source, ...ability }) => ({

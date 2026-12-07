@@ -693,8 +693,8 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
 }
 
 /* "启用"那一格：与左侧 select 共享同一基线，开关用普通尺寸 */
-.tavern-form-toggle-cell {
-    flex: 0 0 auto !important;
+.tavern-form-row-inline > .tavern-form-toggle-cell {
+    flex: 0 0 auto;
     min-width: 64px;
 }
 
@@ -827,10 +827,10 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
 }
 
 /* SortableJS 样式 */
-.tavern-sortable-ghost {
+.tavern-manager-list-item.tavern-sortable-ghost {
     opacity: 0.4;
-    background: rgba(74, 144, 226, 0.1) !important;
-    border: 1px dashed rgba(74, 144, 226, 0.5) !important;
+    background: rgba(74, 144, 226, 0.1);
+    border: 1px dashed rgba(74, 144, 226, 0.5);
 }
 
 .tavern-sortable-chosen {
@@ -838,9 +838,9 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 }
 
-.tavern-sortable-drag {
+.tavern-manager-list-item.tavern-sortable-drag {
     opacity: 0.9;
-    background: var(--secondary-bg, #2a2d3a) !important;
+    background: var(--secondary-bg, #2a2d3a);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
 /* 当前对象三态覆盖：全局 / 开启 / 关闭 */
@@ -917,5 +917,168 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
 }
 .tavern-popover .tavern-override-capsule[data-value="inherit"]::before {
     background: color-mix(in srgb, var(--tavern-global-color) 24%, transparent);
+}
+
+/* ===== 官方基座只读叠层：更新提示、定制标签与隐藏恢复 ===== */
+.tavern-update-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 5px;
+    border-radius: 50%;
+    vertical-align: middle;
+    background: var(--warning-color, #e6a23c);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning-color, #e6a23c) 24%, transparent);
+}
+
+.tavern-rule-tag.tag-official-update {
+    background: color-mix(in srgb, var(--warning-color, #e6a23c) 20%, transparent);
+    color: var(--warning-color, #e6a23c);
+}
+
+.tavern-rule-tag.tag-official-custom {
+    background: color-mix(in srgb, var(--button-bg, #4a90e2) 18%, transparent);
+    color: var(--button-bg, #4a90e2);
+}
+
+.tavern-official-update-banner {
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--warning-color, #e6a23c) 12%, var(--secondary-bg, transparent));
+    border: 1px solid color-mix(in srgb, var(--warning-color, #e6a23c) 38%, var(--border-color, rgba(255, 255, 255, 0.16)));
+    color: var(--primary-text, #fff);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.tavern-official-update-banner-text {
+    font-size: 12.5px;
+    line-height: 1.45;
+    font-weight: 500;
+}
+
+.tavern-official-diff-preview {
+    border-radius: 6px;
+    background: var(--secondary-bg, rgba(0, 0, 0, 0.15));
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.12));
+    padding: 6px 8px;
+}
+
+.tavern-official-diff-preview summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--secondary-text, rgba(255, 255, 255, 0.72));
+    user-select: none;
+}
+
+.tavern-official-diff-preview pre {
+    margin: 8px 0 0;
+    padding: 8px;
+    max-height: 180px;
+    overflow: auto;
+    border-radius: 4px;
+    background: var(--primary-bg, rgba(0, 0, 0, 0.2));
+    color: var(--primary-text, #fff);
+    font-size: 11.5px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.tavern-official-update-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.tavern-official-update-actions button {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.tavern-official-update-actions .save-button {
+    background: var(--button-bg, #4a90e2);
+    color: var(--text-on-accent, #fff);
+    border: none;
+    font-weight: 500;
+}
+
+.tavern-official-update-actions .secondary-button {
+    background: transparent;
+    color: var(--primary-text, #fff);
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.18));
+}
+
+.tavern-hidden-official-bar {
+    flex: 0 0 auto;
+    border-top: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+    background: var(--secondary-bg, rgba(0, 0, 0, 0.08));
+    padding: 6px 8px;
+}
+
+.tavern-hidden-official-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--secondary-text, rgba(255, 255, 255, 0.7));
+    list-style: none;
+}
+
+.tavern-hidden-official-summary::-webkit-details-marker {
+    display: none;
+}
+
+.tavern-hidden-official-items {
+    margin-top: 6px;
+    max-height: 132px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.tavern-hidden-official-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    background: var(--vcp-ui-fill-0, rgba(255, 255, 255, 0.04));
+}
+
+.tavern-hidden-official-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--primary-text, #fff);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.tavern-hidden-restore-all-btn,
+.tavern-hidden-restore-btn {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 5px;
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.18));
+    background: transparent;
+    color: var(--primary-text, #fff);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.tavern-hidden-restore-all-btn:hover,
+.tavern-hidden-restore-btn:hover {
+    background: var(--accent-bg, rgba(255, 255, 255, 0.08));
 }
 

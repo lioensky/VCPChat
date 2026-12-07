@@ -132,3 +132,53 @@ test('shorthand CLI retains stdio envelope and text array', () => {
     assert.equal(payload.status, 'success');
     assert.match(body(payload.result.content), /未找到/);
 });
+
+test('officialOverrides hides soft-hidden official rules and applies patched name/content readonly', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'v-ability-ov-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const officialData = {
+        version: 3,
+        rules: [
+            { id: 'builtin_loom', builtinKey: 'loom', name: 'Loom权限', content: 'official loom body', enabled: false },
+            { id: 'builtin_forbid', builtinKey: 'forbid-tools', name: '禁用所有工具', content: 'forbid body', enabled: false },
+            { id: 'builtin_plain', builtinKey: 'plain', name: '保持默认', content: 'plain body', enabled: true }
+        ]
+    };
+    const userData = {
+        version: 3,
+        rules: [rule('u1', '自定义能力', 'user body')],
+        officialOverrides: {
+            loom: {
+                enabled: true,
+                order: 0,
+                baseHash: 'deadbeef',
+                patch: { name: 'Loom定制名', content: 'custom loom body' }
+            },
+            'forbid-tools': {
+                enabled: false,
+                order: 1,
+                hidden: true
+            }
+        }
+    };
+    const officialRaw = JSON.stringify(officialData, null, 2);
+    const userRaw = JSON.stringify(userData, null, 2);
+    await fs.writeFile(path.join(dir, 'VCPChatTarven.official.json'), officialRaw);
+    await fs.writeFile(path.join(dir, 'VCPChatTarven.json'), userRaw);
+
+    const listText = body(await execute({ command: 'list' }, dir));
+    assert.match(listText, /Loom定制名/);
+    assert.match(listText, /保持默认/);
+    assert.match(listText, /自定义能力/);
+    assert.doesNotMatch(listText, /禁用所有工具/);
+
+    const readCustom = body(await execute({ get: 'Loom定制名' }, dir));
+    assert.match(readCustom, /custom loom body/);
+    assert.doesNotMatch(readCustom, /official loom body/);
+
+    const readHidden = body(await execute({ id: 'builtin_forbid' }, dir));
+    assert.match(readHidden, /未找到/);
+
+    assert.equal(await fs.readFile(path.join(dir, 'VCPChatTarven.official.json'), 'utf8'), officialRaw);
+    assert.equal(await fs.readFile(path.join(dir, 'VCPChatTarven.json'), 'utf8'), userRaw);
+});
