@@ -569,6 +569,57 @@ test('工程查询：默认最新 10 个、自定义数量、工作区搜索与 
         }
     }
 });
+test('施工话题登记：可选、同一署名和话题只更新时间，三个查询返回一致', async () => {
+    const projectId = await newProject('work-topic-registered');
+    const emptyId = await newProject('work-topic-empty');
+    const read = id => call({ command: 'GetProject', projectId: id });
+    const register = (maid, topicId) => call({ command: 'RegisterWorkTopic', projectId, maid, topicId });
+    const before = await read(projectId);
+    assert.ok(!Object.hasOwn(before.details.project, 'work_topics'));
+    await assert.rejects(register(undefined, 'topic_101'), /maid/);
+    await assert.rejects(register('小克', ' '), /topicId/);
+
+    const first = (await register('小克', 'topic_101')).details.workTopic;
+    const otherContext = (await register('小克', 'topic_205')).details.workTopic;
+    const otherAgent = (await register('小吉', 'topic_101')).details.workTopic;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const renewed = (await register('小克', 'topic_101')).details.workTopic;
+    assert.ok(renewed.registered_at > first.registered_at);
+
+    const info = await read(projectId);
+    const entries = info.details.project.work_topics;
+    assert.equal(entries.length, 3);
+    assert.deepEqual(entries[0], { maid: '小克', topic_id: 'topic_101', registered_at: renewed.registered_at });
+    assert.ok(entries.some(entry => entry.maid === otherContext.maid && entry.topic_id === otherContext.topic_id));
+    assert.ok(entries.some(entry => entry.maid === otherAgent.maid && entry.topic_id === otherAgent.topic_id));
+    assert.equal(info.details.project.updated_at, before.details.project.updated_at);
+    assert.deepEqual(info.details.timeline, before.details.timeline);
+    const empty = await read(emptyId);
+    assert.ok(!Object.hasOwn(empty.details.project, 'work_topics'));
+    assert.doesNotMatch(textOf(empty), /施工话题/);
+
+    const list = await call({ command: 'ListProjects', query: 'work-topic-' });
+    const search = await call({ command: 'SearchProjects', workspace: 'demo', query: 'work-topic-' });
+    for (const result of [list, search]) {
+        const { projects } = result.details;
+        assert.deepEqual(projects.find(p => p.id === projectId).work_topics, entries);
+        assert.ok(!Object.hasOwn(projects.find(p => p.id === emptyId), 'work_topics'));
+    }
+    for (const result of [info, list, search]) {
+        assert.match(textOf(result), /施工话题/);
+        assert.match(textOf(result), /@小克 .*topic_205/);
+        assert.match(textOf(result), /@小吉 .*topic_101/);
+    }
+
+    await call({ command: 'DeleteProjects', projectIds: [projectId, emptyId] });
+    await assert.rejects(register('小克', 'topic_333'), /project missing or deleted/);
+    await call({ command: 'PurgeProjects', projectIds: [projectId, emptyId], confirm: true });
+    await withOfflineSql(db => {
+        const count = db.prepare('SELECT COUNT(*) AS count FROM project_work_topics WHERE project_id=?').get(projectId);
+        assert.equal(count.count, 0);
+    });
+});
+
 test('GUI手动验收：保留报告与作者、留痕通知、重复幂等及非法状态拒绝', async () => {
     const pid = await newProject('manual-accept');
     await assert.rejects(forge.gui.acceptProject(pid, '莱恩'), /只有待验收/);

@@ -24,7 +24,7 @@ const P = '[ProjectForge]';
 const TODO_ICON = { pending: '[ ]', doing: '[~]', done: '[x]', blocked: '[!]' };
 const KIND_LABEL = { edit: '编辑', create: '新建', remove: '删除', move: '移动', rollback: '回退', external: '外部修改' };
 const MUTATING_COMMANDS = new Set([
-    'createproject', 'updatetodos', 'submitreport', 'deleteprojects', 'restoreprojects', 'purgeprojects',
+    'createproject', 'registerworktopic', 'updatetodos', 'submitreport', 'deleteprojects', 'restoreprojects', 'purgeprojects',
     'editcode', 'resolveedit', 'createfile', 'removefile', 'movefile', 'movecode', 'copycode', 'rollback',
 ]);
 
@@ -76,6 +76,9 @@ function renderTimeline(rows) {
 function renderContributors(rows) {
     if (!rows.length) return '- （暂无）';
     return rows.map(r => `- ${whoOf(r.maid, r.maid ? null : 'external')}：${r.batches} 次改动 · +${r.added}/-${r.removed} · 最近 ${fmtTime(r.last_at)}`).join('\n');
+}
+function renderWorkTopics(rows) {
+    return rows.map(row => `- ${whoOf(row.maid)} · ${fmtTime(row.registered_at)} · \`${row.topic_id}\``).join('\n');
 }
 function projectHeader(project, rootInfo) {
     return `- 工程：${project.name}（\`${project.id}\`）· 状态 ${project.status}\n- 根目录：${rootInfo.root}${rootInfo.workspaceAlias ? `（工作区 \`${rootInfo.workspaceAlias}\`）` : ''}${rootInfo.writable ? '' : `\n- ⚠️ ${rootInfo.blockedReason}`}`;
@@ -786,7 +789,10 @@ function createNativeService(options = {}) {
         const text = rows.length
             ? `## 工程列表（${all ? '全部工作区' : `工作区 ${ws}`}，${rows.length} 个，按最近更新排序，最多 ${limit} 个）\n| ID | 名称 | 工作区 | 状态 | Todo | 报告 | 更新 |\n|---|---|---|---|---|---|---|\n${lines.join('\n')}\n- 默认显示最新 10 个；可用 limit 指定返回数量。`
             : '## 工程列表\n- 没有匹配的工程。可用 CreateProject 创建。';
-        return textResult(text, { command, count: rows.length, limit, total: page.total, projects: rows });
+        const workTopics = rows.filter(p => p.work_topics?.length)
+            .map(p => `### 工程 \`${p.id}\`\n${renderWorkTopics(p.work_topics)}`);
+        const output = workTopics.length ? `${text}\n\n## 施工话题（已登记）\n${workTopics.join('\n')}` : text;
+        return textResult(output, { command, count: rows.length, limit, total: page.total, projects: rows });
     }
     async function searchProjects(args) {
         const ws = A.str(args, 'workspace', 'workspaceAlias');
@@ -803,6 +809,8 @@ function createNativeService(options = {}) {
         const limit = posInt(A.pick(args, 'timeline', 'limit'), 8);
         const contributors = await store().contributors(project.id);
         const timeline = await store().timeline(project.id, { limit });
+        const workTopics = await store().listWorkTopics(project.id);
+        if (workTopics.length) project.work_topics = workTopics;
         const parts = [
             `## 工程：${project.name}（\`${project.id}\`）`,
             projectHeader(project, rootInfo),
@@ -812,8 +820,20 @@ function createNativeService(options = {}) {
             `### Todo（${todoProgress(todos).text}）`, renderTodos(todos),
             `### 最近开发脉络（${limit} 条）`, renderTimeline(timeline),
         ];
+        if (workTopics.length) parts.push('### 施工话题（已登记）', renderWorkTopics(workTopics));
         if (project.report) parts.push('### 验收报告', project.report);
         return textResult(parts.join('\n'), { command: 'GetProject', project, todos, stats, timeline });
+    }
+    async function registerWorkTopic(args) {
+        const projectId = A.str(args, 'projectId', 'project', 'id');
+        const rawTopicId = A.pick(args, 'topicId', 'topic_id');
+        const topicId = typeof rawTopicId === 'string' ? rawTopicId.trim() : '';
+        const maid = maidOf(args);
+        if (!projectId || !topicId || !maid) throw new Error(`${P} RegisterWorkTopic 需要 projectId、topicId 和操作者署名 maid。`);
+        const workTopic = await store().registerWorkTopic(projectId, maid, topicId);
+        return textResult(`## 已登记施工话题\n${renderWorkTopics([workTopic])}`, {
+            command: 'RegisterWorkTopic', projectId, workTopic,
+        });
     }
     async function updateTodos(args) {
         const { project } = await projectOf(args);
@@ -1407,6 +1427,7 @@ function createNativeService(options = {}) {
         listprojects: listProjects,
         searchprojects: searchProjects,
         getproject: getProject,
+        registerworktopic: registerWorkTopic,
         updatetodos: updateTodos,
         submitreport: submitReport,
         deleteprojects: deleteProjects,
@@ -1429,7 +1450,7 @@ function createNativeService(options = {}) {
         trace: traceCmd,
         evalsymbol: evalSymbolCmd,
     };
-    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、References、Trace、EvalSymbol、Query、Bash';
+    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、RegisterWorkTopic、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、References、Trace、EvalSymbol、Query、Bash';
 
     async function processToolCall(rawArgs = {}, executionContext = {}, signal) {
         if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw new Error(`${P} 无效的工具参数。`);

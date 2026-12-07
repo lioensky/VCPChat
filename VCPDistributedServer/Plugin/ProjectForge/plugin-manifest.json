@@ -70,18 +70,23 @@
       },
       {
         "command": "ListProjects",
-        "description": "列出工程，按最近更新时间倒序，默认只返回最新 10 个；limit 可选（正整数，手动指定返回数量）。workspace 可选：工作区别名/ID 或 all（默认全部）；query 可选按名称关键字/完整工程 ID 过滤；includeDeleted=true 显示已删除工程。返回 ID、名称、状态、todo 进度、是否有报告。",
+        "description": "列出工程，按最近更新时间倒序，默认只返回最新 10 个；limit 可选（正整数，手动指定返回数量）。workspace 可选：工作区别名/ID 或 all（默认全部）；query 可选按名称关键字/完整工程 ID 过滤；includeDeleted=true 显示已删除工程。返回 ID、名称、状态、todo 进度、是否有报告；有施工话题登记时，附署名、登记时间、话题 ID。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListProjects「末」,\nworkspace:「始」all「末」\n<<<[END_TOOL_REQUEST]>>>\n\n手动列出最新 20 个工程:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListProjects「末」,\nlimit:「始」20「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "command": "SearchProjects",
-        "description": "搜索指定工作区下已登记的工程（不扫描磁盘目录）。workspace 必需（工作区别名或 ID，不能为 all）；query 必需（工程名称关键字或完整工程 ID，也可用 keyword）。按最近更新时间倒序，默认返回最新 10 个匹配工程；limit 可选（正整数，指定返回数量）；includeDeleted=true 包含已删除工程。支持查询已停用工作区。",
+        "description": "搜索指定工作区下已登记的工程（不扫描磁盘目录）。workspace 必需（工作区别名或 ID，不能为 all）；query 必需（工程名称关键字或完整工程 ID，也可用 keyword）。按最近更新时间倒序，默认返回最新 10 个匹配工程；limit 可选（正整数，指定返回数量）；includeDeleted=true 包含已删除工程。支持查询已停用工作区。有施工话题登记时，附署名、登记时间、话题 ID。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」SearchProjects「末」,\nworkspace:「始」vcpchat「末」,\nquery:「始」登录「末」,\nlimit:「始」5「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "command": "GetProject",
-        "description": "轻量读取工程：名称、根目录、todo 进度、改动统计、最近开发脉络（按批次列出 reason 与涉及文件）、验收报告（如有）。projectId 必需；timeline 可选（显示条数，默认 8）。",
+        "description": "轻量读取工程：名称、根目录、todo 进度、改动统计、最近开发脉络（按批次列出 reason 与涉及文件）、验收报告（如有）。projectId 必需；timeline 可选（显示条数，默认 8）。有施工话题登记时，附署名、登记时间、话题 ID。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」GetProject「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "command": "RegisterWorkTopic",
+        "description": "可选：主动在工程中登记本次施工所在的单聊或群聊话题，供其他 Agent 将问题发回原话题。不绑定编辑，也不记录聊天内容。必需：projectId、topicId 和现有操作者署名 maid；时间由系统生成。同一工程同一署名同一话题再次登记只刷新时间，不新增记录。工程的三种查询均会附上已登记列表。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RegisterWorkTopic「末」,\nprojectId:「始」p1a2b「末」,\ntopicId:「始」topic_1234567890「末」,\nmaid:「始」小克「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "command": "UpdateTodos",

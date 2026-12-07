@@ -66,7 +66,7 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
                 let result = match method.as_str() {
                     "store.createProject" => store.mutate_authorized(&method, &params,
                         config.as_ref().map(|config| config.allowed_roots.as_slice())),
-                    "store.recordBatch" | "store.updateProject"
+                    "store.registerWorkTopic" | "store.recordBatch" | "store.updateProject"
                         | "store.addTodos" | "store.updateTodo" | "store.removeTodo"
                         | "store.softDeleteProjects" | "store.restoreProjects" | "store.purgeProjects"
                         => store.mutate(&method, &params),
@@ -192,7 +192,7 @@ fn send_frame(output: &Mutex<io::Stdout>, value: &Value) -> io::Result<()> {
 /// `store.` is a pure read and may use the bounded read-only pool.
 fn is_mutation(method: &str) -> bool {
     matches!(method,
-        "store.createProject" | "store.recordBatch" | "store.updateProject"
+        "store.createProject" | "store.registerWorkTopic" | "store.recordBatch" | "store.updateProject"
         | "store.addTodos" | "store.updateTodo" | "store.removeTodo"
         | "store.softDeleteProjects" | "store.restoreProjects" | "store.purgeProjects"
         | "edit.execute" | "edit.resolve" | "file.execute")

@@ -309,6 +309,7 @@ impl Conn<'_> {
                     .filter_map(|item| item["id"].as_str().map(|id| SqlValue::Text(id.to_string())))
                     .collect::<Vec<_>>();
                 let mut maids = std::collections::HashMap::<String, Vec<Value>>::new();
+                let mut work_topics = std::collections::HashMap::<String, Vec<Value>>::new();
                 if !ids.is_empty() {
                     let placeholders = std::iter::repeat("?").take(ids.len()).collect::<Vec<_>>().join(",");
                     let rows = rows_values(&self.db,
@@ -322,14 +323,33 @@ impl Conn<'_> {
                             maids.entry(project.to_string()).or_default().push(row["maid"].clone());
                         }
                     }
+                    let topics = rows_values(&self.db,
+                        &format!("SELECT project_id,maid,registered_at,topic_id
+                            FROM project_work_topics WHERE project_id IN ({placeholders})
+                            ORDER BY project_id,registered_at DESC,maid,topic_id"),
+                        &ids)?;
+                    for mut row in topics {
+                        if let Some(project) = row.as_object_mut().and_then(|row| row.remove("project_id")) {
+                            if let Some(project) = project.as_str() {
+                                work_topics.entry(project.to_string()).or_default().push(row);
+                            }
+                        }
+                    }
                 }
                 for item in &mut items {
                     let key = item["id"].as_str().unwrap_or_default().to_string();
                     item["maids"] = json!(maids.remove(&key).unwrap_or_default());
+                    if let Some(topics) = work_topics.remove(&key) {
+                        item["work_topics"] = json!(topics);
+                    }
                 }
                 let shown = items.len() as i64;
                 Ok(json!({"items":items,"total":total,"offset":off,"limit":n,"hasMore":off + shown < total}))
             }
+            "store.listWorkTopics" => Ok(json!(rows(&self.db,
+                "SELECT maid,registered_at,topic_id FROM project_work_topics
+                WHERE project_id=? ORDER BY registered_at DESC,maid,topic_id",
+                &[&required(p,"projectId")?])?)),
             "store.listTodos" => Ok(json!(rows(&self.db, "SELECT * FROM todos WHERE project_id=? ORDER BY seq,id", &[&required(p,"projectId")?])?)),
             "store.getFileState" => {
                 let row = first(&self.db, "SELECT hash FROM file_state WHERE project_id=? AND file_path=?",
@@ -523,7 +543,7 @@ impl Store {
 
     pub fn mutate_authorized(&mut self, method: &str, p: &Value, allowed_roots: Option<&[std::path::PathBuf]>) -> Result<Value> {
         if !matches!(method,
-            "store.createProject"|"store.recordBatch"|"store.updateProject"|"store.addTodos"|
+            "store.createProject"|"store.registerWorkTopic"|"store.recordBatch"|"store.updateProject"|"store.addTodos"|
             "store.updateTodo"|"store.removeTodo"|"store.softDeleteProjects"|
             "store.restoreProjects"|"store.purgeProjects") {
             return Err("unknown mutation".into());
@@ -566,6 +586,23 @@ impl Store {
                     nullable(p,"workspaceAlias")?,required(p,"root")?,p.get("subpath").and_then(Value::as_str).unwrap_or(""),
                     nullable(p,"createdBy")?,ts,ts])?;
                 first(&tx,"SELECT * FROM projects WHERE id=?", &[&id])?
+            }
+            "store.registerWorkTopic" => {
+                let id = required(p,"projectId")?;
+                let maid = required(p,"maid")?.trim();
+                let topic = required(p,"topicId")?.trim();
+                if maid.is_empty() || maid.chars().any(char::is_control) {
+                    return Err("invalid maid".into());
+                }
+                if topic.is_empty() || topic.len() > 256 || topic.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err("invalid topicId".into());
+                }
+                let changed = tx.execute("INSERT INTO project_work_topics(project_id,maid,topic_id,registered_at)
+                    SELECT id,?,?,? FROM projects WHERE id=? AND deleted_at IS NULL
+                    ON CONFLICT(project_id,maid,topic_id) DO UPDATE SET registered_at=excluded.registered_at",
+                    params![maid,topic,ts,id])?;
+                if changed == 0 { return Err("project missing or deleted".into()); }
+                json!({"maid":maid,"registered_at":ts,"topic_id":topic})
             }
             "store.updateProject" => {
                 let id = required(p,"projectId")?;
