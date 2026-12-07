@@ -1,5 +1,6 @@
 import { createEmoticonUrlFixer } from './renderer/emoticonUrlFixer.js';
 import { createDocumentContentSurface } from './renderer/documentContentSurface.js';
+import { applyChatFontVariables } from './shared/chatFontPresets.js';
 import { domToCanvas, domToBlob } from '../vendor/modern-screenshot.js';
 import { reconcileEditedAssistantSegments } from './chat/hostedToolHistory.js';
 
@@ -60,6 +61,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     const initialTheme = params.get('theme') || 'dark';
     applyTheme(initialTheme);
     console.log(`[TextViewer] Initial theme set from URL: ${initialTheme}`);
+
+    async function applyViewerSettings() {
+        try {
+            if (typeof viewerAPI?.loadSettings !== 'function') return;
+            const settings = await viewerAPI.loadSettings();
+            if (!settings || settings.error) return;
+            const profile = settings.appearanceProfile && typeof settings.appearanceProfile === 'object'
+                ? { ...settings.appearanceProfile }
+                : {};
+            if (!profile.fontScale && settings.fontScale) {
+                profile.fontScale = settings.fontScale;
+            }
+            window.VCPAppearance?.apply?.(profile, { uiMode: 'next', source: 'viewer-settings' });
+            const appliedFonts = applyChatFontVariables(document.documentElement.style, settings);
+            if (appliedFonts && window.pretextBridge && typeof window.pretextBridge.setChatFonts === 'function') {
+                window.pretextBridge.setChatFonts(appliedFonts.chatFontFamily, appliedFonts.chatCodeFontFamily);
+            }
+        } catch (err) {
+            console.warn('[TextViewer] Failed to sync global settings:', err);
+        }
+    }
+    const settingsReady = applyViewerSettings();
 
     if (viewerAPI) {
         viewerAPI.onThemeUpdated(applyTheme);
@@ -342,6 +365,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const editAllButton = document.getElementById('editAllButton'); // Get the new button
     const shareToNotesButton = document.getElementById('shareToNotesButton');
+
+    const TOOL_CARD_SELECTOR = '.vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-tool-call-summary-bubble';
+
+    function getToolCards() {
+        return contentDiv ? Array.from(contentDiv.querySelectorAll(TOOL_CARD_SELECTOR)) : [];
+    }
 
     // Global edit button logic
     if (editAllButton && contentDiv) {
@@ -738,13 +767,43 @@ ${codeContent}
         await surface.renderMath(isCurrent);
         if (!isCurrent()) return;
         // --- COLLAPSIBLE SPECIAL BLOCKS ---
+        container.querySelectorAll('.vcp-tool-call-summary-bubble').forEach(card => {
+            card.classList.add('expanded');
+        });
+
+        container.querySelectorAll('.vcp-tool-summary').forEach(header => {
+            if (header.dataset.viewerToggleBound === 'true') return;
+            header.dataset.viewerToggleBound = 'true';
+            header.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const bubble = header.closest('.vcp-tool-use-bubble');
+                if (bubble) {
+                    bubble.classList.toggle('expanded');
+                }
+            });
+        });
+
         container.querySelectorAll('.vcp-tool-result-header').forEach(header => {
             if (header.dataset.viewerToggleBound === 'true') return;
             header.dataset.viewerToggleBound = 'true';
             header.addEventListener('click', (event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                const bubble = header.closest('.vcp-tool-result-bubble.collapsible');
+                const bubble = header.closest('.vcp-tool-result-bubble');
+                if (bubble) {
+                    bubble.classList.toggle('expanded');
+                }
+            });
+        });
+
+        container.querySelectorAll('.vcp-tool-call-summary-header').forEach(header => {
+            if (header.dataset.viewerToggleBound === 'true') return;
+            header.dataset.viewerToggleBound = 'true';
+            header.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const bubble = header.closest('.vcp-tool-call-summary-bubble');
                 if (bubble) {
                     bubble.classList.toggle('expanded');
                 }
@@ -818,6 +877,7 @@ ${codeContent}
                 }
                 originalRawContent = decodedText;
 
+                await Promise.race([settingsReady, new Promise((resolve) => setTimeout(resolve, 150))]);
                 await mountReadingContent();
                 await waitForImages(contentDiv);
 
@@ -855,6 +915,7 @@ ${codeContent}
     const contextMenuCopyButton = document.getElementById('contextMenuCopy');
     const contextMenuCutButton = document.getElementById('contextMenuCut');
     const contextMenuDeleteButton = document.getElementById('contextMenuDelete');
+    const contextMenuToggleToolsButton = document.getElementById('contextMenuToggleTools');
     const contextMenuEditAllButton = document.getElementById('contextMenuEditAll');
     const contextMenuCopyAllButton = document.getElementById('contextMenuCopyAll');
     const contextMenuShareScreenshotButton = document.getElementById('contextMenuShareScreenshot');
@@ -877,6 +938,7 @@ ${codeContent}
                 contextMenuCopyButton.style.display = 'block';
                 contextMenuCutButton.style.display = 'block';
                 contextMenuDeleteButton.style.display = 'block';
+                if (contextMenuToggleToolsButton) contextMenuToggleToolsButton.style.display = 'none';
                 contextMenuEditAllButton.style.display = 'none';
                 contextMenuCopyAllButton.style.display = 'none';
                 contextMenuShareScreenshotButton.style.display = 'none';
@@ -886,6 +948,17 @@ ${codeContent}
                 contextMenuCopyButton.style.display = 'none';
                 contextMenuCutButton.style.display = 'none';
                 contextMenuDeleteButton.style.display = 'none';
+                if (contextMenuToggleToolsButton) {
+                    const inEdit = Boolean(document.querySelector('.global-edit-textarea'));
+                    const cards = getToolCards();
+                    if (!inEdit && cards.length > 0) {
+                        const anyExpanded = cards.some((card) => card.classList.contains('expanded'));
+                        contextMenuToggleToolsButton.textContent = anyExpanded ? '折叠全部工具' : '展开全部工具';
+                        contextMenuToggleToolsButton.style.display = 'block';
+                    } else {
+                        contextMenuToggleToolsButton.style.display = 'none';
+                    }
+                }
                 contextMenuEditAllButton.style.display = 'block';
                 contextMenuCopyAllButton.style.display = 'block';
                 contextMenuShareScreenshotButton.style.display = 'block';
@@ -967,6 +1040,17 @@ ${codeContent}
             }
             contextMenu.style.display = 'none';
         });
+        if (contextMenuToggleToolsButton) {
+            contextMenuToggleToolsButton.addEventListener('click', () => {
+                const cards = getToolCards();
+                if (cards.length > 0) {
+                    const shouldExpand = !cards.some((card) => card.classList.contains('expanded'));
+                    cards.forEach((card) => card.classList.toggle('expanded', shouldExpand));
+                }
+                contextMenu.style.display = 'none';
+            });
+        }
+
         contextMenuEditAllButton.addEventListener('click', () => {
             editAllButton.click(); // Trigger the global edit button's click event
             contextMenu.style.display = 'none';

@@ -1,5 +1,11 @@
 import { applyUserMessageLayoutState } from './domBuilder.js';
 import { syncDependentRows } from '../ui-system/settings/dependent-rows.js';
+import {
+    resolveChatFontFamily as resolveSharedChatFontFamily,
+    resolveChatCodeFontFamily as resolveSharedChatCodeFontFamily,
+    resolveDiaryFontFamily as resolveSharedDiaryFontFamily,
+    resolveToolFontFamily as resolveSharedToolFontFamily
+} from '../shared/chatFontPresets.js';
 
 /** Owns global-settings DOM projection, chat layout controls and presentation bindings. */
 export function createMainChatSettingsPresentationOwner({
@@ -327,25 +333,6 @@ export function createMainChatSettingsPresentationOwner({
         return Math.min(98, Math.max(50, parsed));
     }
 
-    const CHAT_FONT_PRESETS = Object.freeze({
-        system: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol"',
-        segoe: '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
-        ubuntu: '"Ubuntu", "Segoe UI", "Microsoft YaHei UI", sans-serif',
-        yahei: '"Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif',
-        pingfang: '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif',
-        'source-han': '"Source Han Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", sans-serif',
-        serif: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif'
-    });
-
-    const CHAT_CODE_FONT_PRESETS = Object.freeze({
-        cascadia: '"Cascadia Code", "Consolas", "JetBrains Mono", monospace',
-        fira: '"Fira Code", "Consolas", "JetBrains Mono", monospace',
-        consolas: '"Consolas", "Monaco", "Courier New", monospace',
-        system: 'ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
-        jetbrains: '"JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", monospace',
-        monaspace: '"Monaspace Neon", "JetBrains Mono", "Cascadia Code", monospace'
-    });
-
     const STREAM_ANIMATION_PRESETS = new Set(['slide-left', 'fade', 'rise', 'scale', 'none', 'custom']);
     const STREAM_ANIMATION_CUSTOM_PROPERTIES = Object.freeze([
         'opacity',
@@ -496,63 +483,10 @@ transform-origin: center bottom;`;
         syncStreamAnimationControls();
     }
 
-    const TOOL_CARD_FONT_PRESETS = Object.freeze({
-        ...CHAT_FONT_PRESETS,
-        cascadia: CHAT_CODE_FONT_PRESETS.cascadia,
-        fira: CHAT_CODE_FONT_PRESETS.fira,
-        consolas: CHAT_CODE_FONT_PRESETS.consolas,
-        jetbrains: CHAT_CODE_FONT_PRESETS.jetbrains,
-        monaspace: CHAT_CODE_FONT_PRESETS.monaspace
-    });
-
-    function sanitizeFontFamilyValue(value) {
-        if (typeof value !== 'string') return '';
-        return value.trim().replace(/[\r\n]+/g, ' ');
-    }
-
-    function resolveFontFamilyFromPreset(presetMap, presetKey, customValue, fallbackKey) {
-        const normalizedPreset = typeof presetKey === 'string' ? presetKey : fallbackKey;
-        if (normalizedPreset === 'custom') {
-            return sanitizeFontFamilyValue(customValue) || presetMap[fallbackKey];
-        }
-        return presetMap[normalizedPreset] || presetMap[fallbackKey];
-    }
-
-    function resolveChatFontFamily(settings = globalSettings) {
-        return resolveFontFamilyFromPreset(
-            CHAT_FONT_PRESETS,
-            settings?.chatFontPreset,
-            settings?.chatFontCustom,
-            'system'
-        );
-    }
-
-    function resolveChatCodeFontFamily(settings = globalSettings) {
-        return resolveFontFamilyFromPreset(
-            CHAT_CODE_FONT_PRESETS,
-            settings?.chatCodeFontPreset,
-            settings?.chatCodeFontCustom,
-            'consolas'
-        );
-    }
-
-    function resolveDiaryFontFamily(settings = globalSettings) {
-        return resolveFontFamilyFromPreset(
-            CHAT_FONT_PRESETS,
-            settings?.chatDiaryFontPreset,
-            settings?.chatDiaryFontCustom,
-            'serif'
-        );
-    }
-
-    function resolveToolFontFamily(settings = globalSettings) {
-        return resolveFontFamilyFromPreset(
-            TOOL_CARD_FONT_PRESETS,
-            settings?.chatToolFontPreset,
-            settings?.chatToolFontCustom,
-            'system'
-        );
-    }
+    const resolveChatFontFamily = (settings = globalSettings) => resolveSharedChatFontFamily(settings);
+    const resolveChatCodeFontFamily = (settings = globalSettings) => resolveSharedChatCodeFontFamily(settings);
+    const resolveDiaryFontFamily = (settings = globalSettings) => resolveSharedDiaryFontFamily(settings);
+    const resolveToolFontFamily = (settings = globalSettings) => resolveSharedToolFontFamily(settings);
 
     function syncChatFontControl(selectId, customRowId) {
         const presetSelect = document.getElementById(selectId);

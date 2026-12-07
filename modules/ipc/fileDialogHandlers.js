@@ -1,11 +1,12 @@
 // modules/ipc/fileDialogHandlers.js
-const { ipcMain, dialog, shell, clipboard, net, nativeImage, BrowserWindow, Menu, app } = require('electron');
+const { ipcMain, dialog, shell, clipboard, net, nativeImage, BrowserWindow, Menu, app, screen } = require('electron');
 const { spawn } = require('child_process');
 const { fileURLToPath } = require('url');
 const fs = require('fs-extra');
 const path = require('path');
 const fileManager = require('../fileManager');
 const { PRELOAD_ROLES, resolveAppPreload } = require('../services/preloadPaths');
+const { readSavedBounds, writeSavedBounds, restoreBounds } = require('../musicWindowBounds');
 const { AttachmentEditSessionManager } = require('../services/attachmentEditSessionManager');
 const attachmentReferenceIndex = require('../services/attachmentReferenceIndex');
 // sharp is now lazy-loaded
@@ -478,10 +479,23 @@ function initialize(mainWindow, context) {
         return payload;
     });
 
+    const getTextViewerBoundsFile = () => {
+        const baseDir = context?.APP_DATA_ROOT_IN_PROJECT || app.getPath('userData');
+        return path.join(baseDir, 'text-viewer-window-bounds.json');
+    };
+
     ipcMain.handle('display-text-content-in-viewer', async (event, textContent, windowTitle, theme, assistantSegments) => {
         if (typeof textContent !== 'string') throw new TypeError('Text viewer requires a string body');
+        const openerWindow = BrowserWindow.fromWebContents(event.sender);
+        const boundsFile = getTextViewerBoundsFile();
+        const workAreas = screen.getAllDisplays().map((display) => display.workArea);
+        const restoredBounds = restoreBounds(readSavedBounds(boundsFile), workAreas, { minWidth: 500, minHeight: 400 });
+
         const textViewerWindow = new BrowserWindow({
-            width: 800, height: 700, minWidth: 500, minHeight: 400,
+            width: restoredBounds?.width || 800,
+            height: restoredBounds?.height || 700,
+            ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
+            minWidth: 500, minHeight: 400,
             title: windowTitle || '阅读模式',
             modal: false, show: false,
             frame: false, // 移除原生窗口框架
@@ -495,12 +509,43 @@ function initialize(mainWindow, context) {
             }
         });
 
+        let boundsSaveTimer = null;
+        let boundsTrackingTimer = null;
+        let boundsTrackingReady = false;
+        const saveViewerBounds = () => {
+            if (textViewerWindow.isDestroyed()) return;
+            writeSavedBounds(boundsFile, textViewerWindow, 'TextViewer');
+        };
+        const scheduleBoundsSave = () => {
+            if (!boundsTrackingReady || textViewerWindow.isDestroyed()) return;
+            if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+            boundsSaveTimer = setTimeout(() => {
+                boundsSaveTimer = null;
+                saveViewerBounds();
+            }, 250);
+        };
+
+        const zoomSource = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : openerWindow;
+        const getTargetZoomFactor = () => {
+            if (!zoomSource || zoomSource.isDestroyed()) return null;
+            const z = zoomSource.webContents?.getZoomFactor?.();
+            return Number.isFinite(z) && z >= 0.25 && z <= 5 ? z : null;
+        };
+        const syncViewerZoom = () => {
+            if (textViewerWindow.isDestroyed()) return;
+            const targetZoom = getTargetZoomFactor();
+            if (targetZoom !== null) {
+                textViewerWindow.webContents.setZoomFactor(targetZoom);
+            }
+        };
+
         const viewerContents = textViewerWindow.webContents;
         textViewerPayloads.set(viewerContents, {
             text: textContent,
             ...(Array.isArray(assistantSegments) ? { assistantSegments } : {}),
         });
         viewerContents.once('destroyed', () => textViewerPayloads.delete(viewerContents));
+        viewerContents.on('did-finish-load', syncViewerZoom);
         textViewerWindow.loadFile(path.join(__dirname, '..', 'text-viewer.html'), {
             query: { payload: 'ipc', title: windowTitle || '阅读模式', theme: theme || 'dark' },
         }).catch(err => {
@@ -513,11 +558,38 @@ function initialize(mainWindow, context) {
         
         textViewerWindow.setMenu(null);
 
-        textViewerWindow.once('ready-to-show', () => textViewerWindow.show());
+        textViewerWindow.once('ready-to-show', () => {
+            syncViewerZoom();
+            if (restoredBounds?.maximized) textViewerWindow.maximize();
+            textViewerWindow.show();
+            boundsTrackingTimer = setTimeout(() => {
+                boundsTrackingTimer = null;
+                boundsTrackingReady = true;
+            }, 250);
+        });
+
+        textViewerWindow.on('resize', scheduleBoundsSave);
+        textViewerWindow.on('move', scheduleBoundsSave);
+        textViewerWindow.on('close', () => {
+            if (boundsSaveTimer) {
+                clearTimeout(boundsSaveTimer);
+                boundsSaveTimer = null;
+            }
+            if (boundsTrackingReady) saveViewerBounds();
+        });
 
         textViewerWindow.on('closed', () => {
+            if (boundsSaveTimer) {
+                clearTimeout(boundsSaveTimer);
+                boundsSaveTimer = null;
+            }
+            if (boundsTrackingTimer) {
+                clearTimeout(boundsTrackingTimer);
+                boundsTrackingTimer = null;
+            }
             context.openChildWindows = openChildWindows.filter(win => win !== textViewerWindow);
-            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+            const focusTarget = (openerWindow && !openerWindow.isDestroyed()) ? openerWindow : mainWindow;
+            if (focusTarget && !focusTarget.isDestroyed()) focusTarget.focus();
         });
     });
 

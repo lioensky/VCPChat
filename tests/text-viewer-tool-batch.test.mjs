@@ -78,3 +78,39 @@ test('static mounts invalidate pending math and reuse an unchanged clean templat
         assert.equal(root.childNodes.length, 0);
     } finally { close(); }
 });
+
+test('chat font presets and text-viewer shell align with main chat styling contract', async () => {
+    const { applyChatFontVariables } = await import('../modules/shared/chatFontPresets.js');
+    const styleMap = new Map();
+    const fakeRootStyle = {
+        setProperty: (k, v) => styleMap.set(k, v),
+    };
+    const applied = applyChatFontVariables(fakeRootStyle, {
+        chatFontPreset: 'system',
+        chatCodeFontPreset: 'consolas',
+    });
+    assert.ok(applied.chatFontFamily.includes('Segoe UI'));
+    assert.ok(applied.chatCodeFontFamily.includes('Consolas'));
+    assert.equal(styleMap.get('--font-family-sans-serif'), applied.chatFontFamily);
+    assert.equal(styleMap.get('--vcp-chat-font-family'), applied.chatFontFamily);
+    assert.equal(styleMap.get('--font-family-monospace'), applied.chatCodeFontFamily);
+    assert.equal(styleMap.get('--vcp-chat-code-font-family'), applied.chatCodeFontFamily);
+
+    const custom = applyChatFontVariables(fakeRootStyle, {
+        chatFontPreset: 'custom',
+        chatFontCustom: '"Inter",\n"Noto Sans SC"',
+        chatCodeFontPreset: 'custom',
+        chatCodeFontCustom: '"JetBrains Mono"',
+    });
+    assert.equal(custom.chatFontFamily, '"Inter", "Noto Sans SC"');
+    assert.equal(custom.chatCodeFontFamily, '"JetBrains Mono"');
+
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+    const html = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'modules', 'text-viewer.html'), 'utf8');
+    assert.match(html, /<html[^>]+data-ui-mode="next"/);
+    assert.match(html, /class="message-item assistant viewer-message-shell"/);
+    assert.match(html, /class="content-container md-content"\s+id="textContent"/);
+    assert.match(html, /<script src="ui-system\/appearance-engine\.js"><\/script>/);
+});
