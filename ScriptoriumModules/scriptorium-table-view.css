@@ -10,7 +10,7 @@
 
 .scriptorium-table-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; outline: none; background: var(--scriptorium-file-bg); }
 .scriptorium-table-sizer { position: relative; min-width: 100%; }
-.scriptorium-table-row { position: absolute; left: 0; display: flex; height: 28px; min-width: 100%; box-sizing: border-box; border-bottom: 1px solid var(--scriptorium-file-line-soft); font-size: var(--scriptorium-file-fs-small); line-height: 27px; color: var(--scriptorium-file-text); }
+.scriptorium-table-row { position: absolute; left: 0; display: flex; height: 28px; min-width: 100%; box-sizing: border-box; border-bottom: 1px solid var(--scriptorium-file-line-soft); font-size: clamp(10px, var(--scriptorium-fs-popup), 16px); line-height: 27px; color: var(--scriptorium-file-text); }
 .scriptorium-table-row:hover > .c { background: var(--scriptorium-file-raised); }
 .scriptorium-table-row > span { flex: none; box-sizing: border-box; padding: 0 8px; overflow: hidden; white-space: nowrap; border-right: 1px solid var(--scriptorium-file-line-soft); user-select: text; }
 .scriptorium-table-row > .c > i { display: block; font-style: normal; overflow: hidden; mask-image: linear-gradient(to right, black calc(100% - 12px), transparent); }
@@ -22,7 +22,7 @@
 .scriptorium-table-th > .c { cursor: pointer; user-select: none; }
 .scriptorium-table-th > .c:hover { color: var(--scriptorium-file-text); }
 .scriptorium-table-th > .n { z-index: 3; background: var(--scriptorium-file-raised); }
-.scriptorium-table-editor { position: absolute; z-index: 1; box-sizing: border-box; height: 27px; margin: 0; padding: 0 8px; border: 0; outline: 0; resize: none; overflow: hidden; background: var(--scriptorium-file-hover); box-shadow: inset 0 0 0 1px var(--scriptorium-file-select); color: var(--scriptorium-file-text); font: inherit; font-size: var(--scriptorium-file-fs-small); line-height: 27px; }
+.scriptorium-table-editor { position: absolute; z-index: 1; box-sizing: border-box; height: 27px; margin: 0; padding: 0 8px; border: 0; outline: 0; resize: none; overflow: hidden; background: var(--scriptorium-file-hover); box-shadow: inset 0 0 0 1px var(--scriptorium-file-select); color: var(--scriptorium-file-text); font: inherit; font-size: clamp(10px, var(--scriptorium-fs-popup), 16px); line-height: 27px; }
 .scriptorium-table-editor[hidden] { display: none; }
 .scriptorium-table-empty { position: absolute; top: 72px; left: 0; right: 0; text-align: center; }
 .scriptorium-table-empty[hidden] { display: none; }

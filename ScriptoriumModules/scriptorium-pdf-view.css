@@ -17,7 +17,7 @@
 .scriptorium-pdf-hint { min-width: 0; padding-left: 6px; overflow: hidden; white-space: nowrap; color: var(--scriptorium-file-text-3); font-size: var(--scriptorium-file-fs-meta); mask-image: linear-gradient(to right, black calc(100% - var(--scriptorium-file-fade)), transparent); }
 .scriptorium-pdf-hint[hidden] { display: none; }
 .scriptorium-pdf-find { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-right: 4px; }
-.scriptorium-pdf-find input { width: 104px; height: 26px; padding: 0 8px; border: 1px solid var(--scriptorium-file-line); border-radius: 7px; background: var(--scriptorium-file-bg); color: var(--scriptorium-file-text); font: var(--scriptorium-file-fs-small) var(--scriptorium-file-font); outline: none; }
+.scriptorium-pdf-find input { width: clamp(104px, 7.5em, 180px); min-height: 26px; padding: 3px 8px; border: 1px solid var(--scriptorium-file-line); border-radius: 7px; background: var(--scriptorium-file-bg); color: var(--scriptorium-file-text); font: var(--scriptorium-file-fs-small) var(--scriptorium-file-font); outline: none; }
 .scriptorium-pdf-find input:focus { border-color: var(--scriptorium-file-select); }
 .scriptorium-pdf-find input::-webkit-search-cancel-button { display: none; }
 .scriptorium-pdf-find small { color: var(--scriptorium-file-text-3); font: var(--scriptorium-file-fs-meta) var(--scriptorium-file-font); white-space: nowrap; }
@@ -98,7 +98,7 @@ textarea.scriptorium-pdf-field { resize: none; padding-top: 2px; }
 .scriptorium-pdf-pad { width: 100%; aspect-ratio: 8 / 3; border: 1px solid var(--scriptorium-file-line); border-radius: 7px; color-scheme: light; background: Canvas; cursor: crosshair; touch-action: none; }
 .scriptorium-pdf-sign-row { display: flex; align-items: center; gap: 8px; }
 .scriptorium-pdf-sign-row .grow { flex: 1; }
-.scriptorium-pdf-sign-input { height: 30px; padding: 0 10px; border: 1px solid var(--scriptorium-file-line); border-radius: 7px; background: var(--scriptorium-file-bg); color: var(--scriptorium-file-text); font: var(--scriptorium-file-fs-ui) var(--scriptorium-file-font); outline: none; }
+.scriptorium-pdf-sign-input { min-height: 30px; padding: 4px 10px; border: 1px solid var(--scriptorium-file-line); border-radius: 7px; background: var(--scriptorium-file-bg); color: var(--scriptorium-file-text); font: var(--scriptorium-file-fs-ui) var(--scriptorium-file-font); outline: none; }
 .scriptorium-pdf-sign-input:focus { border-color: var(--scriptorium-file-select); }
 .scriptorium-pdf-sign-typed { min-height: 72px; display: flex; align-items: center; padding: 0 16px; border-radius: 7px; color-scheme: light; background: Canvas; color: CanvasText; font: 40px KaiTi, STKaiti, "Kaiti SC", serif; white-space: nowrap; overflow: hidden; }
 .scriptorium-pdf-sign-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; max-height: 260px; overflow: auto; }

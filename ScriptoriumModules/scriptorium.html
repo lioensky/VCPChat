@@ -1008,41 +1008,6 @@
         </section>
     </div>
 
-    <div id="settings-dialog" class="dialog-backdrop" role="dialog"
-        aria-modal="true" aria-labelledby="settings-dialog-title" hidden>
-        <section class="settings-dialog">
-            <header class="settings-dialog-header">
-                <div>
-                    <span class="dialog-kicker">SCRIPTORIUM PREFERENCES</span>
-                    <h2 id="settings-dialog-title">设置</h2>
-                    <p>这些偏好只保存在本机，不会写入文档工程。</p>
-                </div>
-                <button id="settings-close-btn" type="button"
-                    aria-label="关闭设置">×</button>
-            </header>
-            <div class="settings-dialog-body">
-                <section class="settings-group">
-                    <span class="settings-group-kicker">网络与字体</span>
-                    <label class="settings-toggle-row">
-                        <span class="settings-toggle-copy">
-                            <strong>信任网络字体</strong>
-                            <small>直接加载文档中的 HTTPS 字体 URL，不下载、不建立本地字体索引，HTML 导出也保留网络 URL。</small>
-                        </span>
-                        <input id="trust-network-fonts-toggle"
-                            type="checkbox" role="switch">
-                    </label>
-                    <div id="network-font-trust-status"
-                        class="settings-status" role="status">
-                        受控模式：下载字体并收纳到本地工程
-                    </div>
-                    <p class="settings-risk-note">
-                        开启后渲染与离线可用性依赖字体服务器，服务器也可能获知网络请求信息。仅对可信文档与可信字体提供方启用。
-                    </p>
-                </section>
-            </div>
-        </section>
-    </div>
-
     <div id="security-review-dialog" class="dialog-backdrop" role="dialog"
         aria-modal="true" aria-labelledby="security-review-dialog-title" hidden>
         <section class="security-review-dialog">
@@ -1132,6 +1097,192 @@
         </section>
     </div>
 
+    <div id="settings-dialog" class="settings-dialog" role="dialog"
+        aria-modal="false" aria-labelledby="settings-dialog-title" hidden>
+        <header id="settings-drag-handle" class="settings-dialog-header">
+            <div class="settings-dialog-heading">
+                <span class="settings-dialog-kicker">SCRIPTORIUM PREFERENCES</span>
+                <h2 id="settings-dialog-title">文坊外观与字体设置</h2>
+            </div>
+            <button id="settings-close-btn" class="settings-dialog-close" type="button"
+                aria-label="关闭设置">×</button>
+        </header>
+        <div class="settings-dialog-body">
+            <section class="settings-section">
+                <div class="settings-section-head">
+                    <span class="settings-section-title">界面区域字号（像素）</span>
+                    <button id="settings-reset-appearance-btn" class="settings-reset-btn" type="button">恢复默认</button>
+                </div>
+                <div class="settings-sliders">
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-fs-toolbar">顶栏、工具栏与底栏查找条</label>
+                            <span id="setting-fs-toolbar-value" class="settings-value-badge">11px</span>
+                        </div>
+                        <div class="settings-slider-controls">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsToolbar" data-delta="-1" aria-label="减小顶栏字号">-</button>
+                            <input id="setting-fs-toolbar" type="range" min="10" max="18" step="1" value="11">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsToolbar" data-delta="1" aria-label="增大顶栏字号">+</button>
+                        </div>
+                        <small>控制顶部栏、格式工具栏按钮，底栏与查找条跟随联动</small>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-fs-sidebar">左侧目录、文档库与大纲树</label>
+                            <span id="setting-fs-sidebar-value" class="settings-value-badge">12px</span>
+                        </div>
+                        <div class="settings-slider-controls">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsSidebar" data-delta="-1" aria-label="减小左侧栏字号">-</button>
+                            <input id="setting-fs-sidebar" type="range" min="10" max="24" step="1" value="12">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsSidebar" data-delta="1" aria-label="增大左侧栏字号">+</button>
+                        </div>
+                        <small>控制文档库列表、分段导航与大纲标题</small>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-fs-inspector">右侧文脉与检查面板</label>
+                            <span id="setting-fs-inspector-value" class="settings-value-badge">11px</span>
+                        </div>
+                        <div class="settings-slider-controls">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsInspector" data-delta="-1" aria-label="减小右侧栏字号">-</button>
+                            <input id="setting-fs-inspector" type="range" min="10" max="24" step="1" value="11">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsInspector" data-delta="1" aria-label="增大右侧栏字号">+</button>
+                        </div>
+                        <small>控制文脉刻点、待审卡片与自动审批区域</small>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-fs-popup">弹窗、菜单与文件控件</label>
+                            <span id="setting-fs-popup-value" class="settings-value-badge">12px</span>
+                        </div>
+                        <div class="settings-slider-controls">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsPopup" data-delta="-1" aria-label="减小弹窗字号">-</button>
+                            <input id="setting-fs-popup" type="range" min="10" max="20" step="1" value="12">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsPopup" data-delta="1" aria-label="增大弹窗字号">+</button>
+                        </div>
+                        <small>控制对话框、右键菜单、PDF 工具栏与本设置浮窗自身</small>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-fs-reading">欢迎页与原位阅读正文</label>
+                            <span id="setting-fs-reading-value" class="settings-value-badge">14px</span>
+                        </div>
+                        <div class="settings-slider-controls">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsReading" data-delta="-1" aria-label="减小阅读字号">-</button>
+                            <input id="setting-fs-reading" type="range" min="12" max="28" step="1" value="14">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsReading" data-delta="1" aria-label="增大阅读字号">+</button>
+                        </div>
+                        <small>控制欢迎说明、近期文档与 Markdown / 文本阅读正文</small>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-fs-code">源码、Diff 与代码文件</label>
+                            <span id="setting-fs-code-value" class="settings-value-badge">12px</span>
+                        </div>
+                        <div class="settings-slider-controls">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsCode" data-delta="-1" aria-label="减小代码字号">-</button>
+                            <input id="setting-fs-code" type="range" min="10" max="26" step="1" value="12">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsCode" data-delta="1" aria-label="增大代码字号">+</button>
+                        </div>
+                        <small>控制 HTML/CSS 源码面板、代码文件视图与代码框</small>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-fs-heading">侧栏与弹窗大标题</label>
+                            <span id="setting-fs-heading-value" class="settings-value-badge">22px</span>
+                        </div>
+                        <div class="settings-slider-controls">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsHeading" data-delta="-1" aria-label="减小标题字号">-</button>
+                            <input id="setting-fs-heading" type="range" min="16" max="36" step="1" value="22">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsHeading" data-delta="1" aria-label="增大标题字号">+</button>
+                        </div>
+                        <small>控制左右面板标题、对话框及样式库主标题</small>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-fs-micro">最小辅助字兜底保底</label>
+                            <span id="setting-fs-micro-value" class="settings-value-badge">7px</span>
+                        </div>
+                        <div class="settings-slider-controls">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsMicro" data-delta="-1" aria-label="减小微字保底">-</button>
+                            <input id="setting-fs-micro" type="range" min="7" max="18" step="1" value="7">
+                            <button type="button" class="settings-step-btn" data-setting-step="fsMicro" data-delta="1" aria-label="增大微字保底">+</button>
+                        </div>
+                        <small>控制全站英文角标与次要说明的最低可读字号</small>
+                    </div>
+                </div>
+            </section>
+            <section class="settings-section">
+                <div class="settings-section-head">
+                    <span class="settings-section-title">界面与目录字体</span>
+                    <button id="settings-reset-fonts-btn" class="settings-reset-btn" type="button">恢复官方默认</button>
+                </div>
+                <div class="settings-sliders">
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-font-ui">界面与操作字体</label>
+                        </div>
+                        <div class="settings-font-input-row">
+                            <input id="setting-font-ui" class="settings-font-input" type="text" placeholder="留空使用官方默认 (Inter / 思源黑)">
+                            <button type="button" class="settings-font-pick-btn" data-pick-font-for="fontUi">选字</button>
+                        </div>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-font-serif">标题与目录树字体</label>
+                        </div>
+                        <div class="settings-font-input-row">
+                            <input id="setting-font-serif" class="settings-font-input" type="text" placeholder="留空使用官方书卷 (思源宋)">
+                            <button type="button" class="settings-font-pick-btn" data-pick-font-for="fontSerif">选字</button>
+                        </div>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row-meta">
+                            <label for="setting-font-mono">源码与等宽代码字体</label>
+                        </div>
+                        <div class="settings-font-input-row">
+                            <input id="setting-font-mono" class="settings-font-input" type="text" placeholder="留空使用官方默认 (Consolas / Maple Mono)">
+                            <button type="button" class="settings-font-pick-btn" data-pick-font-for="fontMono">选字</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+            <section class="settings-section">
+                <span class="settings-section-title">渲染流畅度</span>
+                <label class="settings-toggle-card" for="reduce-blur-toggle">
+                    <div class="settings-toggle-copy">
+                        <strong>减少半透模糊（性能模式）</strong>
+                        <small>关闭顶栏、工具栏、侧栏与遮罩的实时高斯模糊，转为实底玻璃，在 Linux X11 / 核显下更跟手</small>
+                    </div>
+                    <input id="reduce-blur-toggle" type="checkbox">
+                </label>
+            </section>
+            <section class="settings-section">
+                <span class="settings-section-title">外部网络字体信任</span>
+                <label class="settings-toggle-card danger" for="trust-network-fonts-toggle">
+                    <div class="settings-toggle-copy">
+                        <strong>信任外部网络字体源</strong>
+                        <small>开启后直接使用文档内 HTTPS 字体链接；关闭时本地化收纳，便携导出</small>
+                    </div>
+                    <input id="trust-network-fonts-toggle" type="checkbox">
+                </label>
+                <div id="network-font-trust-status" class="settings-status-pill">受控模式：下载字体并收纳到本地工程</div>
+                <p class="settings-note">仅作用于文坊外壳；纸张排版、文档导出的字体与页面缩放保持独立。</p>
+            </section>
+        </div>
+    </div>
+
+    <div id="settings-font-picker" class="settings-font-picker" hidden>
+        <div class="settings-pick-modes" role="group" aria-label="选字写入方式">
+            <button type="button" class="settings-pick-mode active" data-pick-mode="primary" aria-pressed="true">设为主字体（英文优先）</button>
+            <button type="button" class="settings-pick-mode" data-pick-mode="append" aria-pressed="false">追加回退（中文兜底）</button>
+        </div>
+        <div class="scriptorium-dropdown-search-wrap">
+            <input id="settings-font-picker-search" type="search" class="scriptorium-dropdown-search" placeholder="搜索本机字体名…" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="settings-font-picker-list" class="settings-dropdown-list scriptorium-dropdown-list"></div>
+    </div>
+
     <link rel="stylesheet" href="../node_modules/codemirror/lib/codemirror.css">
     <link rel="stylesheet" href="../node_modules/codemirror/theme/material-darker.css">
     <script src="../node_modules/codemirror/lib/codemirror.js"></script>
@@ -1166,6 +1317,7 @@
     <script src="scriptorium-rendered-text.js"></script>
 
     <script src="scriptorium-settings.js"></script>
+    <script src="scriptorium-settings-dialog.js"></script>
     <script src="scriptorium-document-store.js"></script>
     <script src="scriptorium-dom-selection.js"></script>
     <script src="scriptorium-edit-history.js"></script>

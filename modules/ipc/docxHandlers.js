@@ -83,11 +83,14 @@ let projectRoot = null;
 let recentFilePath = null;
 let stylePackFilePath = null;
 let svgAssetFilePath = null;
+let preferencesFilePath = null;
 let boundsFilePath = null;
 let documentLibraryRoots = [];
 let initialized = false;
 let fontCache = null;
 let networkFontCache = null;
+let preferencesWriteSeq = 0;
+let preferencesWriteQueue = Promise.resolve();
 const pendingAgentRequests = new Map();
 
 function normalizeAgentAuthor(author) {
@@ -417,6 +420,113 @@ async function getSystemFonts(forceRefresh = false) {
         'Times New Roman',
     ]);
     return fontCache;
+}
+
+const PREFERENCES_SETTING_KEYS = new Set([
+    'trustNetworkFonts',
+    'reduceBlur',
+    'fsToolbar',
+    'fsSidebar',
+    'fsInspector',
+    'fsPopup',
+    'fsMicro',
+    'fsReading',
+    'fsCode',
+    'fsHeading',
+    'fontUi',
+    'fontSerif',
+    'fontMono',
+]);
+
+function normalizePreferencesFilePayload(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const sourceSettings =
+        raw.settings && typeof raw.settings === 'object' && !Array.isArray(raw.settings)
+            ? raw.settings
+            : raw;
+    const settings = {};
+    for (const key of PREFERENCES_SETTING_KEYS) {
+        if (Object.hasOwn(sourceSettings, key)) {
+            settings[key] = sourceSettings[key];
+        }
+    }
+    return { settings };
+}
+
+async function readPreferences() {
+    try {
+        if (!preferencesFilePath || !await fs.pathExists(preferencesFilePath)) {
+            return null;
+        }
+        const stored = await fs.readJson(preferencesFilePath);
+        return normalizePreferencesFilePayload(stored);
+    } catch (error) {
+        console.warn('[Scriptorium] Failed to read preferences:', error.message);
+        return null;
+    }
+}
+
+function writePreferences(_event, settingsPatch = {}) {
+    if (!preferencesFilePath) {
+        return Promise.resolve({ success: false });
+    }
+    if (!settingsPatch || typeof settingsPatch !== 'object' || Array.isArray(settingsPatch)) {
+        return Promise.resolve({ success: false });
+    }
+    preferencesWriteQueue = preferencesWriteQueue
+        .catch(() => {})
+        .then(async () => {
+            let existing = {};
+            try {
+                if (await fs.pathExists(preferencesFilePath)) {
+                    const parsed = await fs.readJson(preferencesFilePath);
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                        existing = parsed;
+                    }
+                }
+            } catch {
+                existing = {};
+            }
+
+            const existingSettings =
+                existing.settings && typeof existing.settings === 'object' && !Array.isArray(existing.settings)
+                    ? existing.settings
+                    : {};
+            const nextSettings = { ...existingSettings };
+            for (const key of PREFERENCES_SETTING_KEYS) {
+                if (Object.hasOwn(settingsPatch, key)) {
+                    nextSettings[key] = settingsPatch[key];
+                }
+            }
+
+            const nextDocument = {
+                ...existing,
+                format: 'vcp-scriptorium-preferences',
+                version: 1,
+                updatedAt: new Date().toISOString(),
+                settings: nextSettings,
+            };
+            for (const legacyTopKey of PREFERENCES_SETTING_KEYS) {
+                if (Object.hasOwn(nextDocument, legacyTopKey)) {
+                    delete nextDocument[legacyTopKey];
+                }
+            }
+
+            const content = JSON.stringify(nextDocument, null, 2);
+            await fs.ensureDir(path.dirname(preferencesFilePath));
+            const temporaryPath =
+                `${preferencesFilePath}.writing-${process.pid}-${Date.now()}-${++preferencesWriteSeq}`;
+            try {
+                await fs.writeFile(temporaryPath, content, 'utf8');
+                await fs.move(temporaryPath, preferencesFilePath, { overwrite: true });
+            } finally {
+                await fs.remove(temporaryPath).catch(() => {});
+            }
+            return { success: true };
+        });
+    return preferencesWriteQueue;
 }
 
 async function readStylePacks() {
@@ -1376,6 +1486,7 @@ async function openDocxWindow(options = {}) {
     return win;
 }
 
+
 function initialize(params) {
     if (initialized) return;
     initialized = true;
@@ -1408,6 +1519,9 @@ function initialize(params) {
     );
     boundsFilePath = params.appDataRoot
         ? path.join(params.appDataRoot, 'Scriptorium', 'window-bounds.json')
+        : null;
+    preferencesFilePath = params.appDataRoot
+        ? path.join(params.appDataRoot, 'Scriptorium', 'preferences.json')
         : null;
     documentLibraryRoots = [
         {
@@ -1478,6 +1592,8 @@ function initialize(params) {
     ipcMain.handle('scriptorium:style-packs-save', writeStylePacks);
     ipcMain.handle('scriptorium:svg-assets-load', readSvgAssetPacks);
     ipcMain.handle('scriptorium:svg-assets-save', writeSvgAssetPacks);
+    ipcMain.handle('scriptorium:preferences-load', readPreferences);
+    ipcMain.handle('scriptorium:preferences-save', writePreferences);
     ipcMain.handle('docx:fonts-list', (_event, forceRefresh = false) => getSystemFonts(forceRefresh));
     fileViews.register(ipcMain, {
         shell: require('electron').shell,
@@ -1503,4 +1619,6 @@ module.exports = {
         atomicWrite(filePath, Buffer.from(bytes || [])),
     getDocxWindow: () => docxWindow,
     getSystemFonts,
+    readPreferences,
+    writePreferences,
 };

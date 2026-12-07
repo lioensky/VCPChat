@@ -7,6 +7,12 @@
         let abortController = null;
         let documentDisposer = null;
         let themeDisposer = null;
+        let settingsDisposer = null;
+        let trustRenderDisposer = null;
+        let deckResizeObserver = null;
+        let lastMeasuredDeckHeight = 0;
+        let appearanceFrame = 0;
+        let settingsDialogPort = null;
         let mode = 'edit';
         let rightSourceMode = null;
         let rightSourceOpenedMode = null;
@@ -151,6 +157,11 @@
             }
             if (next && options.focusDock !== false) {
                 elements['focus-exit-btn']?.focus({ preventScroll: true });
+            }
+            if (!next) {
+                window.requestAnimationFrame?.(() => {
+                    if (!disposed) syncDeckLayoutMetrics();
+                });
             }
             return next;
         }
@@ -391,38 +402,179 @@
             return true;
         }
 
-        function syncSettingsControls() {
-            const trusted =
-                context.settingsPort?.get?.('trustNetworkFonts') === true;
-            if (elements['trust-network-fonts-toggle']) {
-                elements['trust-network-fonts-toggle'].checked = trusted;
-            }
-            if (elements['network-font-trust-status']) {
-                elements['network-font-trust-status'].textContent = trusted
-                    ? '已信任：直接使用并导出 HTTPS 字体 URL'
-                    : '受控模式：下载字体并收纳到本地工程';
-                elements['network-font-trust-status'].classList.toggle(
-                    'trusted',
-                    trusted
-                );
-            }
-            return trusted;
+        function readSetting(name, fallback) {
+            const val = context.settingsPort?.get?.(name);
+            return val === undefined ? fallback : val;
         }
 
-        function setSettingsOpen(open) {
-            if (!elements['settings-dialog']) return false;
-            elements['settings-dialog'].hidden = !open;
-            elements['settings-btn']?.setAttribute(
-                'aria-expanded',
-                String(open)
+        function syncDeckLayoutMetrics() {
+            const deck = document.querySelector('.command-deck');
+            if (!deck) return lastMeasuredDeckHeight;
+            const rectHeight = Math.round(
+                deck.offsetHeight || deck.getBoundingClientRect?.().height || 0
             );
-            if (open) {
-                syncSettingsControls();
-                elements['settings-close-btn']?.focus({
-                    preventScroll: true,
+            if (rectHeight > 0 && rectHeight !== lastMeasuredDeckHeight) {
+                lastMeasuredDeckHeight = rectHeight;
+                document.documentElement.style.setProperty(
+                    '--scriptorium-deck-actual-height',
+                    `${rectHeight}px`
+                );
+            }
+            return lastMeasuredDeckHeight;
+        }
+
+        const GENERIC_FONT_FAMILIES = new Set([
+            'sans-serif',
+            'serif',
+            'monospace',
+            'system-ui',
+            'cursive',
+            'fantasy',
+            'ui-sans-serif',
+            'ui-serif',
+            'ui-monospace',
+            'emoji',
+            'math',
+        ]);
+        const DEFAULT_FONT_FALLBACK_PARTS = {
+            fontUi: ['Inter', '"Segoe UI Variable"', '"Segoe UI"', 'system-ui', 'sans-serif'],
+            fontSerif: ['"Noto Serif CJK SC"', '"Source Han Serif SC"', '"Songti SC"', 'SimSun', 'Georgia', 'serif'],
+            fontMono: ['Consolas', '"Maple Mono"', 'monospace'],
+        };
+        const FONT_CSS_SPECS = [
+            ['fontUi', '--scriptorium-ui'],
+            ['fontSerif', '--scriptorium-serif'],
+            ['fontMono', '--scriptorium-mono'],
+        ];
+
+        function formatFontStackForCss(raw, key) {
+            const clean = String(raw || '').replace(/[\r\n;{}<>]/g, ' ').trim();
+            if (!clean) return '';
+            const rawParts = clean
+                .split(',')
+                .map((part) => part.replace(/["']/g, '').trim())
+                .filter(Boolean);
+            if (!rawParts.length) return '';
+
+            const quotePart = (part) => {
+                if (GENERIC_FONT_FAMILIES.has(part.toLowerCase())) {
+                    return part.toLowerCase();
+                }
+                if (/[\s()0-9/\\]/.test(part)) {
+                    return `"${part}"`;
+                }
+                return part;
+            };
+
+            const named = [];
+            const generics = [];
+            const seen = new Set();
+            for (const part of rawParts) {
+                const formatted = quotePart(part);
+                const lower = part.toLowerCase();
+                if (seen.has(lower)) continue;
+                seen.add(lower);
+                if (GENERIC_FONT_FAMILIES.has(lower)) {
+                    generics.push(formatted);
+                } else {
+                    named.push(formatted);
+                }
+            }
+
+            const defaults = DEFAULT_FONT_FALLBACK_PARTS[key] || [];
+            if (!generics.length) {
+                for (const def of defaults) {
+                    const bare = def.replace(/["']/g, '').toLowerCase();
+                    if (!seen.has(bare)) {
+                        seen.add(bare);
+                        if (GENERIC_FONT_FAMILIES.has(bare)) {
+                            generics.push(def);
+                        } else {
+                            named.push(def);
+                        }
+                    }
+                }
+            }
+            return [...named, ...generics].join(', ');
+        }
+
+        function setAvailableFonts(fonts = []) {
+            settingsDialogPort?.setAvailableFonts?.(fonts);
+        }
+
+        function toggleSettingsDialog(force) {
+            return settingsDialogPort?.toggle?.(force) || false;
+        }
+
+        function commitAppearanceTokens() {
+            const rootStyle = document.documentElement?.style;
+            if (!rootStyle?.setProperty) return;
+            const tokens = [
+                ['--scriptorium-fs-toolbar', 'fsToolbar', 11],
+                ['--scriptorium-fs-sidebar', 'fsSidebar', 12],
+                ['--scriptorium-fs-inspector', 'fsInspector', 11],
+                ['--scriptorium-fs-popup', 'fsPopup', 12],
+                ['--scriptorium-fs-micro', 'fsMicro', 7],
+                ['--scriptorium-fs-reading', 'fsReading', 14],
+                ['--scriptorium-fs-code', 'fsCode', 12],
+                ['--scriptorium-fs-heading', 'fsHeading', 22],
+            ];
+            tokens.forEach(([cssVar, key, fallback]) => {
+                const value = Number(readSetting(key, fallback)) || fallback;
+                rootStyle.setProperty(cssVar, `${value}px`);
+            });
+            FONT_CSS_SPECS.forEach(([key, cssVar]) => {
+                const stack = formatFontStackForCss(readSetting(key, ''), key);
+                if (stack) {
+                    rootStyle.setProperty(cssVar, stack);
+                } else {
+                    rootStyle.removeProperty?.(cssVar);
+                }
+            });
+            if (document.body?.dataset) {
+                document.body.dataset.scriptoriumReduceBlur =
+                    readSetting('reduceBlur', false) === true ? 'true' : 'false';
+            }
+            syncDeckLayoutMetrics();
+            context.sourcePort?.refresh?.();
+            context.sourceRightPort?.refresh?.();
+            if (typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('scriptorium:appearance-applied'));
+            }
+        }
+
+        function applyAppearanceTokens() {
+            commitAppearanceTokens();
+            if (typeof window.requestAnimationFrame === 'function') {
+                if (appearanceFrame) window.cancelAnimationFrame?.(appearanceFrame);
+                appearanceFrame = window.requestAnimationFrame(() => {
+                    appearanceFrame = 0;
+                    if (!disposed) {
+                        syncDeckLayoutMetrics();
+                        context.sourcePort?.refresh?.();
+                        context.sourceRightPort?.refresh?.();
+                    }
                 });
             }
-            return open;
+        }
+
+        function syncPanelToggleButtons() {
+            const outlineExpanded = !document.body.classList.contains('outline-collapsed');
+            const lineageExpanded = !document.body.classList.contains('lineage-collapsed');
+            if (elements['outline-toggle-btn']) {
+                elements['outline-toggle-btn'].classList.toggle('active', outlineExpanded);
+                elements['outline-toggle-btn'].setAttribute(
+                    'aria-pressed',
+                    String(outlineExpanded)
+                );
+            }
+            if (elements['lineage-toggle-btn']) {
+                elements['lineage-toggle-btn'].classList.toggle('active', lineageExpanded);
+                elements['lineage-toggle-btn'].setAttribute(
+                    'aria-pressed',
+                    String(lineageExpanded)
+                );
+            }
         }
 
         function updateZoom(value) {
@@ -489,6 +641,24 @@
 
             const setStartMenuOpen = (open) => {
                 window.clearTimeout(startMenuCloseTimer);
+                if (open && startMenuButton) {
+                    const rect = startMenuButton.getBoundingClientRect?.();
+                    if (rect && rect.bottom > 0) {
+                        const vw = window.innerWidth || 1280;
+                        const clampedLeft = Math.max(
+                            12,
+                            Math.min(vw - 196, Math.round(rect.left))
+                        );
+                        document.documentElement.style.setProperty(
+                            '--start-menu-top',
+                            `${Math.round(rect.bottom + 4)}px`
+                        );
+                        document.documentElement.style.setProperty(
+                            '--start-menu-left',
+                            `${clampedLeft}px`
+                        );
+                    }
+                }
                 startMenu?.classList.toggle('open', open);
                 if (startMenuDropdown) startMenuDropdown.hidden = !open;
                 startMenuButton?.setAttribute('aria-expanded', String(open));
@@ -552,39 +722,39 @@
             click('minimize-btn', context.persistencePort.minimizeWindow);
             click('maximize-btn', context.persistencePort.maximizeWindow);
             click('close-btn', () => context.sessionPort.close());
-            click('settings-btn', () => setSettingsOpen(true));
-            click('settings-close-btn', () => setSettingsOpen(false));
-            elements['settings-dialog']?.addEventListener('click', (event) => {
-                if (event.target === elements['settings-dialog']) {
-                    setSettingsOpen(false);
+            settingsDialogPort?.dispose?.();
+            settingsDialogPort = window.ScriptoriumSettingsDialog?.create?.({
+                elements,
+                settingsPort: context.settingsPort,
+                signal: abortController.signal,
+            }) || null;
+
+            const commandDeck = document.querySelector('.command-deck');
+            if (commandDeck && typeof ResizeObserver === 'function') {
+                deckResizeObserver?.disconnect();
+                deckResizeObserver = new ResizeObserver(() => {
+                    syncDeckLayoutMetrics();
+                });
+                deckResizeObserver.observe(commandDeck);
+            }
+            window.addEventListener('resize', () => {
+                syncDeckLayoutMetrics();
+                settingsDialogPort?.handleResize?.();
+            }, options);
+            window.addEventListener('storage', (event) => {
+                if (event.key === window.ScriptoriumSettings?.STORAGE_KEY) {
+                    context.settingsPort?.reload?.();
                 }
             }, options);
-            elements['trust-network-fonts-toggle']?.addEventListener(
-                'change',
-                (event) => {
-                    const trusted = context.settingsPort?.set?.(
-                        'trustNetworkFonts',
-                        event.target.checked
-                    ) === true;
-                    syncSettingsControls();
-                    context.renderPort.invalidate('network-font-trust-changed');
-                    context.renderPort.renderCurrent?.({ force: true });
-                    showToast(
-                        trusted
-                            ? '已信任网络字体；渲染和导出将直接使用 HTTPS URL'
-                            : '已恢复网络字体本地化与便携导出',
-                        trusted ? 'info' : 'success',
-                        4200
-                    );
-                },
-                options
-            );
             click('new-btn', () =>
                 runStartMenuAction(() => context.sessionPort.create())
             );
             click('new-deck-btn', () =>
                 runStartMenuAction(() => context.sessionPort.createDeck())
             );
+            click('new-board-btn', () => {
+                setStartMenuOpen(false);
+            });
             click('home-btn', () =>
                 runStartMenuAction(() => context.sessionPort.showHome())
             );
@@ -635,12 +805,14 @@
                 (event) => updateZoom(event.target.value),
                 options
             );
-            click('outline-toggle-btn', () =>
-                document.body.classList.toggle('outline-collapsed')
-            );
-            click('lineage-toggle-btn', () =>
-                document.body.classList.toggle('lineage-collapsed')
-            );
+            click('outline-toggle-btn', () => {
+                document.body.classList.toggle('outline-collapsed');
+                syncPanelToggleButtons();
+            });
+            click('lineage-toggle-btn', () => {
+                document.body.classList.toggle('lineage-collapsed');
+                syncPanelToggleButtons();
+            });
             click('focus-mode-btn', () => setFocusMode(true));
             click('focus-exit-btn', () => setFocusMode(false));
 
@@ -666,24 +838,80 @@
                     event.preventDefault();
                     context.findPort?.open?.();
                 } else if (event.key === 'Escape') {
+                    if (event.defaultPrevented) return;
                     if (context.dropdownsPort?.isOpen?.()) {
                         event.preventDefault();
                         context.dropdownsPort.closeAll();
                         return;
                     }
-                    if (elements['settings-dialog']?.hidden === false) {
+                    if (context.formattingPort?.contextMenuOpen?.()) {
                         event.preventDefault();
-                        setSettingsOpen(false);
+                        context.formattingPort.hideContextMenu?.();
+                        return;
+                    }
+                    if (elements['island-context-menu'] && !elements['island-context-menu'].hidden) {
+                        event.preventDefault();
+                        hideIslandContextMenu();
+                        return;
+                    }
+                    if (elements['object-context-menu'] && !elements['object-context-menu'].hidden) {
+                        event.preventDefault();
+                        elements['object-context-menu'].hidden = true;
+                        return;
+                    }
+                    const topModalIds = [
+                        ['lineage-restore-dialog', 'lineage-restore-cancel-btn'],
+                        ['lineage-detail-dialog', 'lineage-detail-close-btn'],
+                        ['pr-review-dialog', 'pr-review-close-btn'],
+                        ['security-review-dialog', 'security-review-cancel-btn'],
+                        ['svg-asset-manager-dialog', 'svg-asset-manager-close-btn'],
+                        ['svg-asset-picker', 'svg-asset-picker-btn'],
+                        ['object-inspector-dialog', 'object-inspector-cancel-btn'],
+                        ['style-library-dialog', 'style-library-close-btn'],
+                        ['checkpoint-dialog', 'checkpoint-cancel-btn'],
+                        ['unsaved-dialog', 'unsaved-cancel-btn'],
+                        ['media-dialog', 'media-cancel-btn'],
+                    ];
+                    for (const [modalId, closeBtnId] of topModalIds) {
+                        const modalEl = elements[modalId];
+                        if (modalEl && !modalEl.hidden) {
+                            event.preventDefault();
+                            if (modalId === 'media-dialog' && context.mediaPort?.close) {
+                                context.mediaPort.close();
+                            } else if (modalId === 'style-library-dialog' && context.stylePort?.close) {
+                                context.stylePort.close();
+                            } else if (elements[closeBtnId]?.click) {
+                                elements[closeBtnId].click();
+                            } else {
+                                modalEl.hidden = true;
+                            }
+                            return;
+                        }
+                    }
+                    if (settingsDialogPort?.isFontPickerOpen?.()) {
+                        event.preventDefault();
+                        settingsDialogPort.closeFontPicker();
+                        return;
+                    }
+                    if (elements['settings-dialog'] && !elements['settings-dialog'].hidden) {
+                        event.preventDefault();
+                        toggleSettingsDialog(false);
+                        return;
+                    }
+                    if (elements['find-panel'] && !elements['find-panel'].hidden) {
+                        event.preventDefault();
+                        context.findPort?.close?.();
+                        return;
+                    }
+                    if (startMenu?.classList?.contains?.('open')) {
+                        event.preventDefault();
+                        setStartMenuOpen(false);
+                        return;
                     }
                     if (focusMode) {
                         event.preventDefault();
                         setFocusMode(false);
                     }
-                    setStartMenuOpen(false);
-                    hideIslandContextMenu();
-                    context.findPort?.close?.();
-                    context.mediaPort?.close?.();
-                    context.stylePort?.close?.();
                 }
             }, options);
         }
@@ -698,20 +926,62 @@
                 '*',
                 updateDocumentStatus
             ) || null;
+            settingsDisposer?.();
+            settingsDisposer = context.settingsPort?.subscribe?.(
+                '*',
+                () => {
+                    applyAppearanceTokens();
+                    settingsDialogPort?.syncUi?.();
+                }
+            ) || null;
+            trustRenderDisposer?.();
+            trustRenderDisposer = context.settingsPort?.subscribe?.(
+                'trustNetworkFonts',
+                (trusted, _snap, meta) => {
+                    try {
+                        context.renderPort?.invalidate?.('network-font-trust-changed');
+                        context.renderPort?.renderCurrent?.({ force: true });
+                    } catch {
+                        // 欢迎页或文件视图下尚无活跃文档适配器时安全忽略重渲
+                    }
+                    if (meta?.startup) return;
+                    showToast(
+                        trusted
+                            ? '已信任网络字体；渲染和导出将直接使用 HTTPS URL'
+                            : '已恢复网络字体本地化与便携导出',
+                        trusted ? 'info' : 'success',
+                        4200
+                    );
+                }
+            ) || null;
+            if (trustRenderDisposer) {
+                const prevSettingsDisposer = settingsDisposer;
+                settingsDisposer = () => {
+                    prevSettingsDisposer?.();
+                    trustRenderDisposer?.();
+                    trustRenderDisposer = null;
+                };
+            }
+            applyAppearanceTokens();
+            syncDeckLayoutMetrics();
             updateDocumentStatus();
             syncFocusModeControls();
-            syncSettingsControls();
+            syncPanelToggleButtons();
             try {
                 document.body.classList.toggle(
                     'light-theme',
                     await context.persistencePort.getCurrentTheme() === 'light'
                 );
-            } catch {}
+            } catch {
+            // 欢迎页或文件视图下尚无活跃文档适配器时安全忽略重渲
+        }
             themeDisposer?.();
             themeDisposer = context.persistencePort.onThemeUpdated?.((theme) =>
                 document.body.classList.toggle('light-theme', theme === 'light')
             ) || null;
             await context.onInitialize?.();
+            syncDeckLayoutMetrics();
+            syncPanelToggleButtons();
             context.persistencePort.windowReady?.({
                 surface: 'scriptorium',
                 version: 3,
@@ -724,11 +994,23 @@
             captureScrollPosition(mode);
             scrollRestoreToken += 1;
             abortController?.abort();
+            if (appearanceFrame) {
+                window.cancelAnimationFrame?.(appearanceFrame);
+                appearanceFrame = 0;
+            }
+            settingsDialogPort?.dispose?.();
+            settingsDialogPort = null;
             documentDisposer?.();
             themeDisposer?.();
+            settingsDisposer?.();
+            trustRenderDisposer?.();
+            deckResizeObserver?.disconnect();
             abortController = null;
             documentDisposer = null;
             themeDisposer = null;
+            settingsDisposer = null;
+            trustRenderDisposer = null;
+            deckResizeObserver = null;
             [...controllers].reverse().forEach((controller) => {
                 try {
                     controller.dispose?.();
@@ -755,6 +1037,11 @@
             hideIslandContextMenu,
             setFocusMode,
             syncFocusModeControls,
+            syncPanelToggleButtons,
+            syncDeckLayoutMetrics,
+            applyAppearanceTokens,
+            setAvailableFonts,
+            toggleSettingsDialog,
             updateZoom,
             initialize,
             dispose,

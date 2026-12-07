@@ -1,6 +1,16 @@
 :root {
+    --scriptorium-fs-toolbar: 11px;
+    --scriptorium-fs-sidebar: 12px;
+    --scriptorium-fs-inspector: 11px;
+    --scriptorium-fs-popup: 12px;
+    --scriptorium-fs-micro: 7px;
+    --scriptorium-fs-reading: 14px;
+    --scriptorium-fs-code: 12px;
+    --scriptorium-fs-heading: 22px;
+
     --scriptorium-titlebar-height: 52px;
     --scriptorium-deck-height: 70px;
+    --scriptorium-deck-actual-height: var(--scriptorium-deck-height);
     --scriptorium-status-height: 34px;
     --scriptorium-outline-width: 286px;
     --scriptorium-lineage-width: 310px;
@@ -12,8 +22,12 @@
     --scriptorium-paper: #f7f3e9;
     --scriptorium-paper-ink: #171c1a;
     --scriptorium-shadow: 0 22px 70px rgba(0, 0, 0, 0.28);
-    --scriptorium-serif: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", SimSun, Georgia, serif;
-    --scriptorium-ui: Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    --scriptorium-serif-default: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", SimSun, Georgia, serif;
+    --scriptorium-ui-default: Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    --scriptorium-mono-default: var(--scriptorium-mono);
+    --scriptorium-serif: var(--scriptorium-serif-default);
+    --scriptorium-ui: var(--scriptorium-ui-default);
+    --scriptorium-mono: var(--scriptorium-mono-default);
 }
 
 body.light-theme {
@@ -38,13 +52,21 @@ body {
 }
 
 body {
+    --scriptorium-local-fs: var(--scriptorium-fs-reading);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-local-fs) - 3px));
+    --scriptorium-shell-blur: blur(24px) saturate(135%);
+    --scriptorium-deck-blur: blur(22px) saturate(130%);
+    --scriptorium-scrim-blur: blur(18px);
+    --scriptorium-panel-glass: var(--scriptorium-glass);
+    --scriptorium-scrim-tint: color-mix(in srgb, var(--primary-bg) 68%, transparent);
+    --scriptorium-loading-tint: color-mix(in srgb, var(--primary-bg) 82%, transparent);
     position: relative;
     display: grid;
     grid-template-rows:
-        var(--scriptorium-titlebar-height)
-        var(--scriptorium-deck-height)
+        minmax(var(--scriptorium-titlebar-height), auto)
+        auto
         minmax(0, 1fr)
-        var(--scriptorium-status-height);
+        minmax(var(--scriptorium-status-height), auto);
     color: var(--primary-text);
     background-color: var(--primary-bg);
     background-image:
@@ -55,6 +77,15 @@ body {
     background-position: center;
     font-family: var(--scriptorium-ui);
     user-select: none;
+}
+
+body[data-scriptorium-reduce-blur="true"] {
+    --scriptorium-shell-blur: none;
+    --scriptorium-deck-blur: none;
+    --scriptorium-scrim-blur: none;
+    --scriptorium-panel-glass: var(--scriptorium-glass-solid);
+    --scriptorium-scrim-tint: color-mix(in srgb, var(--primary-bg) 82%, transparent);
+    --scriptorium-loading-tint: color-mix(in srgb, var(--primary-bg) 92%, transparent);
 }
 
 body.light-theme {
@@ -120,18 +151,20 @@ svg {
 /* ── Immersive titlebar ─────────────────────────────────── */
 
 .scriptorium-titlebar {
+    --scriptorium-local-fs: var(--scriptorium-fs-toolbar);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 2px));
     z-index: 50;
     display: grid;
-    grid-template-columns: 1fr minmax(260px, auto) 1fr;
+    grid-template-columns: 1fr minmax(240px, auto) 1fr;
     align-items: center;
-    height: var(--scriptorium-titlebar-height);
+    min-height: var(--scriptorium-titlebar-height);
     padding: 0 10px 0 16px;
     border-bottom: 1px solid var(--scriptorium-hairline);
     background:
         linear-gradient(90deg, var(--scriptorium-accent-soft), transparent 22%),
-        var(--scriptorium-glass);
-    backdrop-filter: blur(24px) saturate(138%);
-    -webkit-backdrop-filter: blur(24px) saturate(138%);
+        var(--scriptorium-panel-glass);
+    backdrop-filter: var(--scriptorium-shell-blur);
+    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
     -webkit-app-region: drag;
 }
 
@@ -150,7 +183,7 @@ svg {
     border: 1px solid var(--scriptorium-accent-mid);
     color: var(--highlight-text);
     background: var(--scriptorium-accent-soft);
-    font-family: var(--scriptorium-serif);
+    font-family: var(--scriptorium-serif-default);
     font-size: 17px;
     font-weight: 700;
     line-height: 1;
@@ -166,13 +199,13 @@ svg {
 
 .brand-copy strong {
     font-family: var(--scriptorium-serif);
-    font-size: 14px;
+    font-size: calc(var(--scriptorium-fs-toolbar) + 3px);
     letter-spacing: 0.08em;
 }
 
 .brand-copy span {
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 650;
     letter-spacing: 0.22em;
     text-transform: uppercase;
@@ -214,7 +247,7 @@ svg {
     border-radius: 5px;
     color: var(--primary-text);
     background: transparent;
-    font-size: 12px;
+    font-size: calc(var(--scriptorium-fs-toolbar) + 1px);
     font-weight: 650;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -228,7 +261,7 @@ svg {
 .save-state {
     flex: 0 0 auto;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 1px));
 }
 
 .titlebar-actions {
@@ -281,39 +314,45 @@ svg {
 /* ── Typesetting command deck ───────────────────────────── */
 
 .command-deck {
+    --scriptorium-local-fs: var(--scriptorium-fs-toolbar);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 2px));
     z-index: 40;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    align-content: center;
     min-width: 0;
-    gap: 7px;
-    padding: 10px 14px;
+    min-height: var(--scriptorium-deck-height);
+    gap: 6px 12px;
+    padding: 8px 14px;
     overflow-x: auto;
-    overflow-y: hidden;
+    overflow-y: visible;
     border-bottom: 1px solid var(--scriptorium-hairline);
     background:
         linear-gradient(180deg, color-mix(in srgb, var(--accent-bg) 22%, transparent), transparent),
-        var(--scriptorium-glass);
-    backdrop-filter: blur(22px) saturate(130%);
-    -webkit-backdrop-filter: blur(22px) saturate(130%);
-}
-
-.command-deck::-webkit-scrollbar {
-    height: 2px !important;
+        var(--scriptorium-panel-glass);
+    backdrop-filter: var(--scriptorium-deck-blur);
+    -webkit-backdrop-filter: var(--scriptorium-deck-blur);
 }
 
 .command-cluster {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    flex: 0 0 auto;
-    gap: 3px;
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: 4px;
+    padding-right: 8px;
+    border-right: 1px solid color-mix(in srgb, var(--scriptorium-hairline) 75%, transparent);
+}
+
+.command-cluster:last-child {
+    padding-right: 0;
+    border-right: 0;
 }
 
 .deck-divider {
-    width: 1px;
-    height: 32px;
-    flex: 0 0 auto;
-    margin: 0 3px;
-    background: linear-gradient(transparent, var(--scriptorium-hairline), transparent);
+    display: none;
 }
 
 .deck-button,
@@ -324,7 +363,8 @@ svg {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 38px;
+    min-height: 38px;
+    height: auto;
     flex: 0 0 auto;
     border: 1px solid transparent;
     border-radius: 9px;
@@ -341,28 +381,30 @@ svg {
 
 .deck-button {
     gap: 7px;
-    padding: 0 10px;
-    font-size: 11px;
+    padding: 4px 10px;
+    font-size: var(--scriptorium-fs-toolbar);
     font-weight: 650;
 }
 
 .deck-button.compact {
-    width: 38px;
-    padding: 0;
+    min-width: 38px;
+    width: auto;
+    padding: 4px 8px;
 }
 
 .resource-collection-toggle {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 38px;
+    min-height: 38px;
+    height: auto;
     flex: 0 0 auto;
-    padding: 0 8px;
+    padding: 4px 8px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 9px;
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--input-bg) 54%, transparent);
-    font-size: 9px;
+    font-size: var(--scriptorium-local-micro-fs);
     white-space: nowrap;
     cursor: pointer;
 }
@@ -417,21 +459,21 @@ svg {
 .start-menu-dropdown {
     position: fixed;
     z-index: 220;
-    top: calc(var(--scriptorium-titlebar-height) + var(--scriptorium-deck-height) - 10px);
-    left: 14px;
+    top: var(--start-menu-top, calc(var(--scriptorium-titlebar-height) + var(--scriptorium-deck-actual-height) - 6px));
+    left: var(--start-menu-left, 14px);
     display: grid;
     width: 184px;
     padding: 6px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 4px 15px 4px 15px;
     color: var(--primary-text);
+    --scriptorium-local-fs: var(--scriptorium-fs-popup);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 3px));
     background:
         radial-gradient(circle at 12% 0, var(--scriptorium-accent-soft), transparent 46%),
         var(--scriptorium-glass-solid);
     box-shadow: 0 18px 52px rgba(0, 0, 0, .38);
-    backdrop-filter: blur(24px) saturate(145%);
-    -webkit-backdrop-filter: blur(24px) saturate(145%);
-    animation: startMenuReveal .16s cubic-bezier(.22, 1, .36, 1);
+    animation: startMenuReveal .12s cubic-bezier(.22, 1, .36, 1);
 }
 
 .start-menu-dropdown > button {
@@ -447,11 +489,7 @@ svg {
     background: transparent;
     text-align: left;
     cursor: pointer;
-    transition:
-        color .15s ease,
-        border-color .15s ease,
-        background .15s ease,
-        transform .15s ease;
+    transition: none;
 }
 
 .start-menu-dropdown > button:hover,
@@ -460,7 +498,6 @@ svg {
     outline: 0;
     color: var(--highlight-text);
     background: var(--scriptorium-accent-soft);
-    transform: translateX(2px);
 }
 
 .start-menu-dropdown > button > span:last-child {
@@ -471,12 +508,12 @@ svg {
 
 .start-menu-dropdown strong {
     color: var(--primary-text);
-    font: 650 11px/1.2 var(--scriptorium-ui);
+    font: 650 var(--scriptorium-local-fs)/1.2 var(--scriptorium-ui);
 }
 
 .start-menu-dropdown small {
     color: var(--secondary-text);
-    font: 8px/1.2 var(--scriptorium-ui);
+    font: var(--scriptorium-local-micro-fs)/1.2 var(--scriptorium-ui);
 }
 
 .start-menu-icon {
@@ -516,7 +553,7 @@ svg {
 .format-button.typographic {
     color: var(--primary-text);
     font-family: var(--scriptorium-serif);
-    font-size: 15px;
+    font-size: calc(var(--scriptorium-fs-toolbar) + 4px);
 }
 
 .format-button.italic strong {
@@ -562,11 +599,18 @@ svg {
 }
 
 .control-shell select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
     height: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
+    text-overflow: ellipsis;
     border: 0;
     outline: 0;
     color: var(--primary-text);
     background: transparent;
+    font-size: var(--scriptorium-fs-toolbar);
     cursor: pointer;
 }
 
@@ -576,44 +620,48 @@ svg {
 }
 
 .font-shell {
-    width: 154px;
+    width: max(154px, calc(12.5 * var(--scriptorium-fs-toolbar)));
 }
 
 .font-shell select {
     width: 100%;
     padding: 0 28px 0 10px;
-    font-size: 11px;
+    font-size: var(--scriptorium-fs-toolbar);
 }
 
 .size-shell {
-    width: 60px;
+    width: max(66px, calc(5.2 * var(--scriptorium-fs-toolbar)));
 }
 
 .size-shell select {
     width: 100%;
     padding: 0 6px;
     text-align: center;
-    font-size: 11px;
+    font-size: var(--scriptorium-fs-toolbar);
 }
 
 .line-height-shell {
-    width: 78px;
+    width: max(80px, calc(6.6 * var(--scriptorium-fs-toolbar)));
     padding-left: 7px;
 }
 
 .line-height-shell svg {
     width: 15px;
     height: 15px;
+    flex: 0 0 auto;
 }
 
 .line-height-shell select {
-    width: 45px;
-    padding: 0 3px;
-    font-size: 10px;
+    flex: 1 1 auto;
+    min-width: 42px;
+    padding: 0 4px;
+    font-size: var(--scriptorium-fs-toolbar);
 }
 
 .color-control {
-    width: 35px;
+    min-width: 35px;
+    width: auto;
+    padding: 0 4px;
     flex-direction: column;
     gap: 0;
     overflow: hidden;
@@ -621,9 +669,9 @@ svg {
 
 .color-letter {
     font-family: var(--scriptorium-serif);
-    font-size: 15px;
+    font-size: max(15px, calc(var(--scriptorium-fs-toolbar) + 4px));
     font-weight: 750;
-    line-height: 17px;
+    line-height: 1.15;
 }
 
 .color-control input {
@@ -728,7 +776,7 @@ body.focus-mode .panel-resizer {
 .writing-chamber::after {
     content: "";
     position: fixed;
-    top: calc(var(--scriptorium-titlebar-height) + var(--scriptorium-deck-height));
+    top: calc(var(--scriptorium-titlebar-height) + var(--scriptorium-deck-actual-height));
     bottom: var(--scriptorium-status-height);
     width: 1px;
     pointer-events: none;
@@ -770,6 +818,8 @@ body.lineage-collapsed .writing-chamber::after {
 }
 
 .welcome-state {
+    --scriptorium-local-fs: var(--scriptorium-fs-reading);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-reading) - 3px));
     position: relative;
     z-index: 2;
     display: flex;
@@ -794,7 +844,7 @@ body.lineage-collapsed .writing-chamber::after {
     background:
         linear-gradient(145deg, var(--scriptorium-accent-soft), transparent),
         var(--scriptorium-glass);
-    font-family: var(--scriptorium-serif);
+    font-family: var(--scriptorium-serif-default);
     font-size: 41px;
     box-shadow:
         inset 0 0 0 7px color-mix(in srgb, var(--primary-bg) 45%, transparent),
@@ -805,7 +855,7 @@ body.lineage-collapsed .writing-chamber::after {
 .welcome-kicker {
     margin: 0 0 14px;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 750;
     letter-spacing: 0.25em;
     text-transform: uppercase;
@@ -831,7 +881,7 @@ body.lineage-collapsed .writing-chamber::after {
     margin: 22px 0 0;
     color: var(--secondary-text);
     font-family: var(--scriptorium-serif);
-    font-size: 14px;
+    font-size: var(--scriptorium-fs-reading);
     line-height: 1.9;
 }
 
@@ -843,10 +893,11 @@ body.lineage-collapsed .writing-chamber::after {
 
 .welcome-actions button {
     min-width: 132px;
-    height: 42px;
-    padding: 0 20px;
+    min-height: 42px;
+    height: auto;
+    padding: 8px 20px;
     border-radius: 2px 12px 2px 12px;
-    font-size: 12px;
+    font-size: calc(var(--scriptorium-fs-reading) - 2px);
     font-weight: 700;
     cursor: pointer;
     transition: 0.18s ease;
@@ -888,7 +939,7 @@ body.lineage-collapsed .writing-chamber::after {
     border-radius: 999px;
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--scriptorium-glass) 76%, transparent);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-reading) - 2px));
     cursor: pointer;
 }
 
@@ -956,21 +1007,22 @@ body.lineage-collapsed .writing-chamber::after {
     align-items: center;
     justify-content: center;
     color: var(--primary-text);
-    background: color-mix(in srgb, var(--primary-bg) 82%, transparent);
-    backdrop-filter: blur(15px);
+    background: var(--scriptorium-loading-tint);
+    backdrop-filter: var(--scriptorium-scrim-blur);
+    -webkit-backdrop-filter: var(--scriptorium-scrim-blur);
 }
 
 .loading-state strong {
     margin-top: 18px;
     font-family: var(--scriptorium-serif);
-    font-size: 18px;
+    font-size: calc(var(--scriptorium-fs-heading) - 4px);
     font-weight: 500;
 }
 
 .loading-state small {
     margin-top: 6px;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: var(--scriptorium-local-micro-fs);
     letter-spacing: 0.08em;
 }
 
@@ -991,6 +1043,8 @@ body.lineage-collapsed .writing-chamber::after {
 /* ── Document outline ───────────────────────────────────── */
 
 .outline-panel {
+    --scriptorium-local-fs: var(--scriptorium-fs-sidebar);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 4px));
     position: relative;
     z-index: 11;
     display: grid;
@@ -1001,9 +1055,9 @@ body.lineage-collapsed .writing-chamber::after {
     border-right: 1px solid var(--scriptorium-hairline);
     background:
         linear-gradient(210deg, var(--scriptorium-accent-soft), transparent 36%),
-        var(--scriptorium-glass);
-    backdrop-filter: blur(26px) saturate(135%);
-    -webkit-backdrop-filter: blur(26px) saturate(135%);
+        var(--scriptorium-panel-glass);
+    backdrop-filter: var(--scriptorium-shell-blur);
+    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
     transition: opacity 0.28s ease, transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -1033,7 +1087,7 @@ body.home-state .outline-panel > :not(.document-library) {
 
 .library-header h2 {
     margin: 4px 0 0;
-    font: 500 26px var(--scriptorium-serif);
+    font: 500 calc(var(--scriptorium-fs-heading) + 4px) var(--scriptorium-serif);
 }
 
 .library-refresh {
@@ -1078,7 +1132,7 @@ body.home-state .outline-panel > :not(.document-library) {
     padding: 0 18px 14px;
     border-bottom: 1px solid var(--scriptorium-hairline);
     color: var(--secondary-text);
-    font: 9px/1.65 var(--scriptorium-ui);
+    font: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px))/1.65 var(--scriptorium-ui);
 }
 
 .document-library-tree {
@@ -1095,7 +1149,7 @@ body.home-state .outline-panel > :not(.document-library) {
     border: 1px dashed var(--scriptorium-hairline);
     border-radius: 4px 12px 4px 12px;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px));
     line-height: 1.6;
 }
 
@@ -1164,7 +1218,7 @@ body.home-state .outline-panel > :not(.document-library) {
     border-radius: 3px 9px 3px 9px;
     color: var(--highlight-text);
     background: var(--scriptorium-accent-soft);
-    font: 750 9px/1 var(--scriptorium-serif);
+    font: 750 max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px))/1 var(--scriptorium-serif);
 }
 
 .library-root-copy {
@@ -1176,7 +1230,7 @@ body.home-state .outline-panel > :not(.document-library) {
 .library-root-copy strong {
     overflow: hidden;
     color: var(--primary-text);
-    font: 650 12px/1.3 var(--scriptorium-serif);
+    font: 650 var(--scriptorium-fs-sidebar)/1.3 var(--scriptorium-serif);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1184,7 +1238,7 @@ body.home-state .outline-panel > :not(.document-library) {
 .library-root-copy small {
     overflow: hidden;
     color: var(--secondary-text);
-    font-size: 7px;
+    font-size: var(--scriptorium-local-micro-fs);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1254,7 +1308,7 @@ details[open] > summary > .library-chevron {
 .library-node-name {
     min-width: 0;
     overflow: hidden;
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px));
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1265,12 +1319,12 @@ details[open] > summary > .library-chevron {
 
 .library-directory-count {
     color: var(--placeholder-text);
-    font-size: 7px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-variant-numeric: tabular-nums;
 }
 
 .library-file {
-    grid-template-columns: 28px minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr);
     min-height: 35px;
     padding-right: 7px;
     cursor: pointer;
@@ -1278,14 +1332,15 @@ details[open] > summary > .library-chevron {
 
 .library-file-badge {
     display: grid;
-    width: 27px;
-    height: 23px;
+    min-width: 27px;
+    min-height: 23px;
+    padding: 2px 4px;
     place-items: center;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 3px 7px 3px 7px;
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--input-bg) 70%, transparent);
-    font: 800 6px/1 var(--scriptorium-ui);
+    font: 800 var(--scriptorium-local-micro-fs)/1 var(--scriptorium-ui);
     letter-spacing: -.02em;
 }
 
@@ -1317,20 +1372,20 @@ details[open] > summary > .library-chevron {
 .library-file-copy strong {
     overflow: hidden;
     color: inherit;
-    font: 550 9px/1.25 var(--scriptorium-ui);
+    font: 550 max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px))/1.25 var(--scriptorium-ui);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .library-file-copy small {
     color: var(--placeholder-text);
-    font-size: 7px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .library-root-empty {
     padding: 11px 8px 9px;
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     line-height: 1.55;
 }
 
@@ -1338,7 +1393,7 @@ details[open] > summary > .library-chevron {
     padding: 9px 12px;
     border-top: 1px solid var(--scriptorium-hairline);
     color: var(--placeholder-text);
-    font-size: 6px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 750;
     letter-spacing: .08em;
     text-align: center;
@@ -1359,7 +1414,7 @@ body.outline-collapsed .outline-panel {
 
 .outline-kicker {
     color: var(--highlight-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 800;
     letter-spacing: 0.2em;
 }
@@ -1367,14 +1422,14 @@ body.outline-collapsed .outline-panel {
 .outline-header h2 {
     margin: 4px 0 0;
     font-family: var(--scriptorium-serif);
-    font-size: 26px;
+    font-size: calc(var(--scriptorium-fs-heading) + 4px);
     font-weight: 500;
 }
 
 .outline-count {
     margin-bottom: 4px;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px));
 }
 
 .outline-tabs {
@@ -1389,13 +1444,14 @@ body.outline-collapsed .outline-panel {
 }
 
 .outline-tab {
-    height: 30px;
-    padding: 0;
+    min-height: 30px;
+    height: auto;
+    padding: 4px 6px;
     border: 0;
     border-radius: 7px;
     color: var(--secondary-text);
     background: transparent;
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px));
     font-weight: 700;
     cursor: pointer;
 }
@@ -1444,7 +1500,7 @@ body.outline-collapsed .outline-panel {
 .outline-item {
     padding-left: calc(9px + (var(--outline-level, 1) - 1) * 13px);
     font-family: var(--scriptorium-serif);
-    font-size: calc(12px - (var(--outline-level, 1) - 1) * .35px);
+    font-size: calc(var(--scriptorium-fs-sidebar) - (var(--outline-level, 1) - 1) * 0.35px);
     font-weight: 600;
     line-height: 1.45;
 }
@@ -1468,7 +1524,7 @@ body.outline-collapsed .outline-panel {
     border-radius: 50%;
     color: var(--highlight-text);
     font-family: var(--scriptorium-serif);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 800;
 }
 
@@ -1482,7 +1538,7 @@ body.outline-collapsed .outline-panel {
     overflow: hidden;
     color: inherit;
     font-family: var(--scriptorium-serif);
-    font-size: calc(12px - (var(--outline-level, 1) - 1) * 0.35px);
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - (var(--outline-level, 1) - 1) * 0.5px));
     font-weight: 600;
     line-height: 1.35;
     text-overflow: ellipsis;
@@ -1494,21 +1550,21 @@ body.outline-collapsed .outline-panel {
     display: block;
     margin-top: 3px;
     color: var(--secondary-text);
-    font-size: 7px;
+    font-size: var(--scriptorium-local-micro-fs);
     letter-spacing: 0.08em;
     text-transform: uppercase;
 }
 
 .paragraph-item {
     font-family: var(--scriptorium-serif);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), var(--scriptorium-fs-sidebar));
     line-height: 1.55;
 }
 
 .paragraph-ordinal {
     color: var(--highlight-text);
     font-family: var(--scriptorium-serif);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px));
     font-variant-numeric: tabular-nums;
 }
 
@@ -1517,7 +1573,7 @@ body.outline-collapsed .outline-panel {
     overflow: hidden;
     color: var(--primary-text);
     font-family: var(--scriptorium-serif);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 1px));
     line-height: 1.55;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -1546,13 +1602,13 @@ body.outline-collapsed .outline-panel {
 .outline-empty strong {
     color: var(--primary-text);
     font-family: var(--scriptorium-serif);
-    font-size: 14px;
+    font-size: calc(var(--scriptorium-fs-sidebar) + 2px);
     font-weight: 500;
 }
 
 .outline-empty p {
     margin: 7px 0 0;
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px));
     line-height: 1.7;
 }
 
@@ -1567,13 +1623,14 @@ body.outline-collapsed .outline-panel {
 }
 
 .slide-navigator-header button {
-    height: 30px;
-    padding: 0 9px;
+    min-height: 30px;
+    height: auto;
+    padding: 4px 9px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 7px;
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--input-bg) 62%, transparent);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px));
     cursor: pointer;
 }
 
@@ -1591,7 +1648,7 @@ body.outline-collapsed .outline-panel {
 .slide-navigator-header span {
     justify-self: end;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px));
 }
 
 .slide-navigator {
@@ -1628,7 +1685,7 @@ body.outline-collapsed .outline-panel {
 
 .slide-nav-ordinal {
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px));
     text-align: center;
     font-variant-numeric: tabular-nums;
 }
@@ -1674,7 +1731,7 @@ body.outline-collapsed .outline-panel {
     background:
         linear-gradient(145deg, rgba(185, 72, 50, .06), transparent 70%),
         #fffdf8;
-    font: 600 9px/1.35 var(--scriptorium-serif);
+    font: 600 max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-sidebar) - 2px))/1.35 var(--scriptorium-serif);
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
 }
@@ -1688,6 +1745,8 @@ body.outline-collapsed .outline-panel {
 /* ── Document lineage ───────────────────────────────────── */
 
 .lineage-panel {
+    --scriptorium-local-fs: var(--scriptorium-fs-inspector);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-inspector) - 3px));
     position: relative;
     z-index: 10;
     display: grid;
@@ -1698,9 +1757,9 @@ body.outline-collapsed .outline-panel {
     border-left: 1px solid var(--scriptorium-hairline);
     background:
         linear-gradient(150deg, var(--scriptorium-accent-soft), transparent 34%),
-        var(--scriptorium-glass);
-    backdrop-filter: blur(26px) saturate(135%);
-    -webkit-backdrop-filter: blur(26px) saturate(135%);
+        var(--scriptorium-panel-glass);
+    backdrop-filter: var(--scriptorium-shell-blur);
+    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
     transition: opacity 0.28s ease, transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -1719,7 +1778,7 @@ body.lineage-collapsed .lineage-panel {
 
 .lineage-kicker {
     color: var(--highlight-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 800;
     letter-spacing: 0.2em;
 }
@@ -1727,7 +1786,7 @@ body.lineage-collapsed .lineage-panel {
 .lineage-header h2 {
     margin: 4px 0 0;
     font-family: var(--scriptorium-serif);
-    font-size: 26px;
+    font-size: calc(var(--scriptorium-fs-heading) + 4px);
     font-weight: 500;
 }
 
@@ -1762,7 +1821,7 @@ body.lineage-collapsed .lineage-panel {
     padding: 0 19px 13px;
     border-bottom: 1px solid var(--scriptorium-hairline);
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-inspector) - 1px));
 }
 
 .lineage-summary strong {
@@ -1824,13 +1883,13 @@ body.lineage-collapsed .lineage-panel {
 .lineage-empty strong {
     color: var(--primary-text);
     font-family: var(--scriptorium-serif);
-    font-size: 15px;
+    font-size: calc(var(--scriptorium-fs-inspector) + 4px);
     font-weight: 500;
 }
 
 .lineage-empty p {
     margin: 8px 0 0;
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-inspector) - 1px));
     line-height: 1.7;
 }
 
@@ -1877,7 +1936,7 @@ body.lineage-collapsed .lineage-panel {
     justify-content: space-between;
     gap: 8px;
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     letter-spacing: 0.06em;
     text-transform: uppercase;
 }
@@ -1907,7 +1966,7 @@ body.lineage-collapsed .lineage-panel {
     box-shadow:
         0 0 0 2px color-mix(in srgb, var(--secondary-bg) 76%, transparent),
         0 4px 12px rgba(0, 0, 0, .18);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-inspector) - 1px));
     font-weight: 850;
     letter-spacing: 0;
     line-height: 1;
@@ -1958,14 +2017,14 @@ body.lineage-collapsed .lineage-panel {
     margin: 7px 0 0;
     color: var(--primary-text);
     font-family: var(--scriptorium-serif);
-    font-size: 13px;
+    font-size: calc(var(--scriptorium-fs-inspector) + 2px);
     font-weight: 600;
 }
 
 .checkpoint-item p {
     margin: 6px 0 0;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-inspector) - 1px));
     line-height: 1.55;
 }
 
@@ -2004,33 +2063,38 @@ body.lineage-collapsed .lineage-panel {
 
 .agent-pipeline-placeholder strong {
     color: var(--primary-text);
-    font-size: 9px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .agent-pipeline-placeholder span {
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 /* ── Footer ─────────────────────────────────────────────── */
 
 .document-statusbar {
+    --scriptorium-local-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 1px));
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 3px));
     z-index: 45;
     display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    padding: 0 14px;
+    min-height: var(--scriptorium-status-height);
+    padding: 4px 14px;
     border-top: 1px solid var(--scriptorium-hairline);
     color: var(--secondary-text);
-    background: var(--scriptorium-glass);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    font-size: 9px;
+    background: var(--scriptorium-panel-glass);
+    backdrop-filter: var(--scriptorium-shell-blur);
+    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
+    font-size: var(--scriptorium-local-fs);
 }
 
 .status-group {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    min-width: 0;
+    gap: 6px 10px;
 }
 
 .status-center {
@@ -2047,21 +2111,24 @@ body.lineage-collapsed .lineage-panel {
     justify-content: flex-end;
 }
 
-.security-review-toggle {
-    display: inline-flex !important;
+.zoom-group .security-review-toggle {
+    display: inline-flex;
     align-items: center;
     gap: 6px;
-    width: auto !important;
-    height: 24px !important;
-    padding: 0 8px !important;
-    border: 1px solid color-mix(in srgb, var(--success-color) 45%, var(--scriptorium-hairline)) !important;
-    border-radius: 999px !important;
-    color: var(--success-color) !important;
-    font-size: 8px;
+    width: auto;
+    min-height: 24px;
+    height: auto;
+    padding: 2px 8px;
+    border: 1px solid color-mix(in srgb, var(--success-color) 45%, var(--scriptorium-hairline));
+    border-radius: 999px;
+    color: var(--success-color);
+    background: transparent;
+    font-size: var(--scriptorium-local-micro-fs);
     white-space: nowrap;
+    cursor: pointer;
 }
 
-.security-review-toggle i {
+.zoom-group .security-review-toggle i {
     width: 6px;
     height: 6px;
     border-radius: 50%;
@@ -2069,13 +2136,13 @@ body.lineage-collapsed .lineage-panel {
     box-shadow: 0 0 8px currentColor;
 }
 
-.security-review-toggle.disabled {
-    border-color: color-mix(in srgb, var(--danger-color) 58%, var(--scriptorium-hairline)) !important;
-    color: var(--danger-color) !important;
-    background: color-mix(in srgb, var(--danger-color) 8%, transparent) !important;
+.zoom-group .security-review-toggle.disabled {
+    border-color: color-mix(in srgb, var(--danger-color) 58%, var(--scriptorium-hairline));
+    color: var(--danger-color);
+    background: color-mix(in srgb, var(--danger-color) 8%, transparent);
 }
 
-.zoom-group button {
+.zoom-group button:not(.security-review-toggle) {
     display: grid;
     place-items: center;
     width: 20px;
@@ -2088,7 +2155,7 @@ body.lineage-collapsed .lineage-panel {
     cursor: pointer;
 }
 
-.zoom-group button:hover {
+.zoom-group button:not(.security-review-toggle):hover {
     color: var(--highlight-text);
     background: var(--scriptorium-accent-soft);
 }
@@ -2123,7 +2190,7 @@ body.lineage-collapsed .lineage-panel {
     color: var(--primary-text);
     background: var(--scriptorium-glass-solid);
     box-shadow: var(--scriptorium-shadow);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 1px));
     animation: toastIn 0.25s ease;
 }
 
@@ -2140,18 +2207,22 @@ body.lineage-collapsed .lineage-panel {
 }
 
 .dialog-backdrop {
+    --scriptorium-local-fs: var(--scriptorium-fs-popup);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 3px));
     position: fixed;
     inset: 0;
     z-index: 1000;
     display: grid;
     place-items: center;
-    background: color-mix(in srgb, var(--primary-bg) 68%, transparent);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: var(--scriptorium-scrim-tint);
+    backdrop-filter: var(--scriptorium-scrim-blur);
+    -webkit-backdrop-filter: var(--scriptorium-scrim-blur);
 }
 
 .checkpoint-dialog {
     width: min(440px, calc(100vw - 40px));
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
     padding: 28px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 3px 22px 3px 22px;
@@ -2164,7 +2235,7 @@ body.lineage-collapsed .lineage-panel {
 
 .dialog-kicker {
     color: var(--highlight-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 800;
     letter-spacing: 0.22em;
 }
@@ -2172,14 +2243,14 @@ body.lineage-collapsed .lineage-panel {
 .checkpoint-dialog h2 {
     margin: 7px 0 0;
     font-family: var(--scriptorium-serif);
-    font-size: 25px;
+    font-size: calc(var(--scriptorium-fs-heading) + 3px);
     font-weight: 500;
 }
 
 .checkpoint-dialog p {
     margin: 9px 0 19px;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     line-height: 1.7;
 }
 
@@ -2194,7 +2265,7 @@ body.lineage-collapsed .lineage-panel {
 }
 
 .checkpoint-dialog input {
-    height: 42px;
+    min-height: 42px;
     padding: 0 12px;
 }
 
@@ -2220,7 +2291,7 @@ body.lineage-collapsed .lineage-panel {
 
 .dialog-actions button {
     min-width: 80px;
-    height: 36px;
+    min-height: 36px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 8px;
     color: var(--primary-text);
@@ -2256,12 +2327,12 @@ body.lineage-collapsed .lineage-panel {
     gap: 6px;
     margin-top: 11px;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .media-dialog .media-field select {
     width: 100%;
-    height: 42px;
+    min-height: 42px;
     padding: 0 12px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 8px;
@@ -2287,7 +2358,7 @@ body.lineage-collapsed .lineage-panel {
     border-radius: 7px;
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--input-bg) 58%, transparent);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     line-height: 1.55;
 }
 
@@ -2304,6 +2375,8 @@ body.lineage-collapsed .lineage-panel {
 
 .unsaved-dialog {
     width: min(480px, calc(100vw - 40px));
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
     padding: 30px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 3px 24px 3px 24px;
@@ -2336,14 +2409,14 @@ body.lineage-collapsed .lineage-panel {
 .unsaved-dialog h2 {
     margin: 7px 0 0;
     font-family: var(--scriptorium-serif);
-    font-size: 27px;
+    font-size: calc(var(--scriptorium-fs-heading) + 5px);
     font-weight: 500;
 }
 
 .unsaved-dialog p {
     margin: 10px 0 16px;
     color: var(--secondary-text);
-    font-size: 11px;
+    font-size: var(--scriptorium-fs-popup);
     line-height: 1.75;
 }
 
@@ -2354,7 +2427,7 @@ body.lineage-collapsed .lineage-panel {
     border-radius: 8px;
     color: var(--primary-text);
     background: color-mix(in srgb, var(--input-bg) 76%, transparent);
-    font-size: 11px;
+    font-size: var(--scriptorium-fs-popup);
     font-weight: 650;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2378,7 +2451,7 @@ body.lineage-collapsed .lineage-panel {
 /* ── Unified text/source find panel ──────────────────────── */
 .find-panel {
     position: fixed;
-    top: calc(var(--scriptorium-titlebar-height) + var(--scriptorium-deck-height) + 14px);
+    top: calc(var(--scriptorium-titlebar-height) + var(--scriptorium-deck-actual-height) + 14px);
     right: calc(var(--scriptorium-lineage-width) + 26px);
     z-index: 950;
     display: flex;
@@ -2390,12 +2463,12 @@ body.lineage-collapsed .lineage-panel {
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 12px;
     color: var(--primary-text);
+    --scriptorium-local-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 1px));
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 3px));
     background:
         linear-gradient(145deg, var(--scriptorium-accent-soft), transparent 48%),
         var(--scriptorium-glass-solid);
     box-shadow: 0 18px 52px rgba(0, 0, 0, .38);
-    backdrop-filter: blur(22px) saturate(145%);
-    -webkit-backdrop-filter: blur(22px) saturate(145%);
     user-select: none;
     animation: findPanelReveal .14s ease-out;
     -webkit-app-region: no-drag;
@@ -2410,7 +2483,8 @@ body.focus-mode .find-panel {
     display: flex;
     align-items: center;
     min-width: 0;
-    height: 34px;
+    min-height: 34px;
+    height: auto;
     flex: 1 1 auto;
     gap: 7px;
     padding: 0 7px 0 9px;
@@ -2441,7 +2515,7 @@ body.focus-mode .find-panel {
     outline: 0;
     color: var(--primary-text);
     background: transparent;
-    font-size: 11px;
+    font-size: var(--scriptorium-fs-toolbar);
 }
 
 .find-input-shell input::-webkit-search-cancel-button {
@@ -2459,7 +2533,7 @@ body.focus-mode .find-panel {
     border-radius: 999px;
     color: var(--highlight-text);
     background: var(--scriptorium-accent-soft);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 750;
     white-space: nowrap;
 }
@@ -2469,7 +2543,7 @@ body.focus-mode .find-panel {
     max-width: 100px;
     overflow: hidden;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 1px));
     font-variant-numeric: tabular-nums;
     text-align: center;
     text-overflow: ellipsis;
@@ -2490,7 +2564,7 @@ body.focus-mode .find-panel {
 .find-actions button {
     display: grid;
     width: 30px;
-    height: 30px;
+    min-height: 30px;
     padding: 0;
     place-items: center;
     border: 1px solid transparent;
@@ -2519,7 +2593,7 @@ body.focus-mode .find-panel {
 }
 
 .find-actions .find-close {
-    font-size: 20px;
+    font-size: max(20px, calc(var(--scriptorium-fs-toolbar) + 8px));
     line-height: 1;
 }
 
@@ -2570,9 +2644,11 @@ body.focus-mode .find-panel {
     position: fixed;
     z-index: 900;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 3px;
-    height: 44px;
+    min-height: 44px;
+    height: auto;
     padding: 4px 6px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 11px;
@@ -2580,9 +2656,9 @@ body.focus-mode .find-panel {
     background:
         linear-gradient(145deg, var(--scriptorium-accent-soft), transparent 52%),
         var(--scriptorium-glass-solid);
+    --scriptorium-local-fs: var(--scriptorium-fs-popup);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 3px));
     box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
-    backdrop-filter: blur(22px) saturate(140%);
-    -webkit-backdrop-filter: blur(22px) saturate(140%);
     user-select: none;
     animation: selectionBarReveal 0.14s ease-out;
 }
@@ -2590,7 +2666,8 @@ body.focus-mode .find-panel {
 .selection-format-bar button,
 .selection-color-control,
 .selection-format-control {
-    height: 34px;
+    min-height: 34px;
+    height: auto;
     border: 1px solid transparent;
     border-radius: 7px;
     color: var(--secondary-text);
@@ -2600,7 +2677,8 @@ body.focus-mode .find-panel {
 .selection-format-bar button {
     display: grid;
     place-items: center;
-    width: 32px;
+    min-width: 32px;
+    width: auto;
     padding: 0;
     font-family: var(--scriptorium-serif);
     cursor: pointer;
@@ -2637,7 +2715,7 @@ body.focus-mode .find-panel {
     outline: 0;
     color: var(--primary-text);
     background: transparent;
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 1px));
     cursor: pointer;
 }
 
@@ -2647,15 +2725,24 @@ body.focus-mode .find-panel {
 }
 
 .selection-font-control {
-    width: 142px;
+    width: max(142px, calc(11 * var(--scriptorium-fs-popup)));
 }
 
 .selection-font-control select {
+    width: 100%;
+    min-width: 0;
     padding: 0 24px 0 8px;
+    font-size: var(--scriptorium-fs-popup);
 }
 
 .selection-size-control {
-    width: 54px;
+    width: max(62px, calc(4.8 * var(--scriptorium-fs-popup)));
+}
+
+.selection-size-control select {
+    width: 100%;
+    min-width: 0;
+    font-size: var(--scriptorium-fs-popup);
 }
 
 .selection-size-control select {
@@ -2722,10 +2809,12 @@ body.focus-mode .find-panel {
     border: 1px solid color-mix(in srgb, var(--border-color) 34%, transparent);
     border-radius: 9px;
     color: var(--secondary-text);
+    --scriptorium-local-fs: var(--scriptorium-fs-toolbar);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 2px));
     background: color-mix(in srgb, var(--scriptorium-glass-solid) 62%, transparent);
     box-shadow: 0 5px 20px rgba(0, 0, 0, .1);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: var(--scriptorium-shell-blur);
+    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
     opacity: .38;
     transition: opacity .18s ease, background .18s ease;
     -webkit-app-region: no-drag;
@@ -2742,7 +2831,7 @@ body.focus-mode .find-panel {
     max-width: 220px;
     overflow: hidden;
     padding-left: 7px;
-    font-size: 9px;
+    font-size: var(--scriptorium-local-micro-fs);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -2751,13 +2840,14 @@ body.focus-mode .find-panel {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    height: 28px;
-    padding: 0 8px 0 6px;
+    min-height: 28px;
+    height: auto;
+    padding: 4px 8px 4px 6px;
     border: 0;
     border-radius: 6px;
     color: inherit;
     background: transparent;
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 1px));
     cursor: pointer;
 }
 
@@ -2810,6 +2900,12 @@ body.focus-mode .chamber-aura {
         --scriptorium-lineage-width: 270px;
     }
 
+    .font-shell {
+        width: max(132px, calc(11.5 * var(--scriptorium-fs-toolbar)));
+    }
+}
+
+@media (max-width: 960px) {
     .deck-button > span,
     .resource-collection-toggle > span {
         display: none;
@@ -2828,18 +2924,14 @@ body.focus-mode .chamber-aura {
     }
 
     .resource-collection-toggle {
-        width: 38px;
-        padding: 0;
+        min-width: 38px;
+        padding: 4px;
         justify-content: center;
     }
 
     .deck-button {
-        width: 38px;
-        padding: 0;
-    }
-
-    .font-shell {
-        width: 125px;
+        min-width: 38px;
+        padding: 4px;
     }
 }
 
@@ -2934,11 +3026,11 @@ body.focus-mode .chamber-aura {
 
 /* VDOCX advanced style library */
 .advanced-style-trigger {
-    width: auto !important;
+    width: auto;
     min-width: 70px;
-    padding: 0 10px !important;
+    padding: 4px 10px;
     color: var(--highlight-text);
-    font: 700 10px/1 var(--scriptorium-ui) !important;
+    font: 700 max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-toolbar) - 1px))/1.2 var(--scriptorium-ui);
     letter-spacing: .04em;
 }
 
@@ -2948,9 +3040,12 @@ body.focus-mode .chamber-aura {
     inset: 0;
     display: grid;
     padding: 48px;
+    --scriptorium-local-fs: var(--scriptorium-fs-popup);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 3px));
     place-items: center;
-    background: rgba(8, 12, 11, .68);
-    backdrop-filter: blur(16px);
+    background: var(--scriptorium-scrim-tint);
+    backdrop-filter: var(--scriptorium-scrim-blur);
+    -webkit-backdrop-filter: var(--scriptorium-scrim-blur);
 }
 
 .style-library-backdrop[hidden] {
@@ -2983,13 +3078,13 @@ body.focus-mode .chamber-aura {
 .style-library-header h2 {
     margin: 4px 0 3px;
     font-family: var(--scriptorium-serif);
-    font-size: 28px;
+    font-size: calc(var(--scriptorium-fs-heading) + 6px);
 }
 
 .style-library-header p {
     margin: 0;
     color: var(--secondary-text);
-    font-size: 11px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .style-library-close {
@@ -3016,13 +3111,13 @@ body.focus-mode .chamber-aura {
 .style-library-toolbar select,
 .style-library-toolbar button {
     min-width: 0;
-    height: 36px;
+    min-height: 36px;
     padding: 0 11px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 8px;
     color: var(--primary-text);
     background: color-mix(in srgb, var(--input-bg) 82%, transparent);
-    font: 11px var(--scriptorium-ui);
+    font: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px)) var(--scriptorium-ui);
 }
 
 .style-library-toolbar button {
@@ -3069,14 +3164,14 @@ body.focus-mode .chamber-aura {
 
 .style-card strong {
     overflow: hidden;
-    font: 700 13px var(--scriptorium-serif);
+    font: 700 calc(var(--scriptorium-fs-popup) + 2px) var(--scriptorium-serif);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .style-card-category {
     color: var(--highlight-text);
-    font: 700 8px var(--scriptorium-ui);
+    font: 700 var(--scriptorium-local-micro-fs) var(--scriptorium-ui);
     letter-spacing: .08em;
 }
 
@@ -3085,7 +3180,7 @@ body.focus-mode .chamber-aura {
     margin: 0;
     overflow: hidden;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -3102,7 +3197,7 @@ body.focus-mode .chamber-aura {
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 999px;
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .style-preview-panel {
@@ -3119,20 +3214,20 @@ body.focus-mode .chamber-aura {
 
 .style-preview-meta > span {
     color: var(--highlight-text);
-    font: 750 9px var(--scriptorium-ui);
+    font: 750 var(--scriptorium-local-micro-fs) var(--scriptorium-ui);
     letter-spacing: .12em;
 }
 
 .style-preview-meta h3 {
     margin: 5px 0;
     font-family: var(--scriptorium-serif);
-    font-size: 22px;
+    font-size: var(--scriptorium-fs-heading);
 }
 
 .style-preview-meta p {
     margin: 0;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .style-preview-frame {
@@ -3151,11 +3246,11 @@ body.focus-mode .chamber-aura {
     gap: 16px;
     padding-top: 14px;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .style-preview-actions button {
-    height: 38px;
+    min-height: 38px;
     padding: 0 18px;
     border: 1px solid var(--scriptorium-accent-mid);
     border-radius: 8px;
@@ -3189,6 +3284,8 @@ body.focus-mode .chamber-aura {
 }
 
 .source-host {
+    --scriptorium-local-fs: var(--scriptorium-fs-code);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-code) - 3px));
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
     height: 100%;
@@ -3218,11 +3315,11 @@ body.focus-mode .chamber-aura {
 .source-header span {
     margin-top: 3px;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .source-header button {
-    height: 32px;
+    min-height: 32px;
     padding: 0 13px;
     border: 1px solid var(--scriptorium-accent-mid);
     border-radius: 7px;
@@ -3242,7 +3339,9 @@ body.focus-mode .chamber-aura {
     outline: none;
     color: #d9e0dc;
     background: #111614;
-    font: 12px/1.72 Consolas, "Maple Mono", monospace;
+    font-family: var(--scriptorium-mono);
+    font-size: var(--scriptorium-fs-code);
+    line-height: 1.72;
     tab-size: 4;
 }
 
@@ -3280,7 +3379,15 @@ body.focus-mode .chamber-aura {
 
 /* Scriptorium block insertion and full source editor */
 .block-type-shell {
-    width: 112px;
+    min-width: max(142px, calc(11 * var(--scriptorium-fs-toolbar)));
+    width: auto;
+}
+
+.block-type-shell select {
+    width: 100%;
+    min-width: 0;
+    padding: 0 8px;
+    font-size: var(--scriptorium-fs-toolbar);
 }
 
 .source-tools {
@@ -3293,7 +3400,7 @@ body.focus-mode .chamber-aura {
     max-width: 260px;
     overflow: hidden;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: var(--scriptorium-local-micro-fs);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -3310,7 +3417,8 @@ body.focus-mode .chamber-aura {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 30px;
+    min-height: 30px;
+    height: auto;
     margin-top: 0;
     padding: 0 10px;
     border: 1px solid color-mix(
@@ -3325,7 +3433,7 @@ body.focus-mode .chamber-aura {
         var(--success-color) 9%,
         transparent
     );
-    font-size: 9px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 700;
     white-space: nowrap;
 }
@@ -3380,7 +3488,9 @@ body.focus-mode .chamber-aura {
     height: 100%;
     color: #d9e0dc;
     background: #111614;
-    font: 12px/1.72 Consolas, "Maple Mono", monospace;
+    font-family: var(--scriptorium-mono);
+    font-size: var(--scriptorium-fs-code);
+    line-height: 1.72;
 }
 
 .source-editor-shell .CodeMirror-gutters {
@@ -3581,23 +3691,19 @@ body.light-theme .source-editor-shell .cm-vdoc-find-current {
     .source-diagnostics {
         display: none;
     }
-
-    .block-type-shell {
-        width: 94px;
-    }
 }
 
 .source-wrap-tool {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 30px;
+    min-height: 30px;
     padding: 0 9px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 7px;
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--input-bg) 64%, transparent);
-    font-size: 9px;
+    font-size: var(--scriptorium-local-micro-fs);
     white-space: nowrap;
     cursor: pointer;
 }
@@ -3652,8 +3758,8 @@ body.light-theme .source-editor-shell .cm-vdoc-find-current {
     box-shadow:
         0 12px 38px rgba(0, 0, 0, .24),
         inset 0 1px 0 rgba(255, 255, 255, .045);
-    backdrop-filter: blur(14px) saturate(112%);
-    -webkit-backdrop-filter: blur(14px) saturate(112%);
+    backdrop-filter: var(--scriptorium-shell-blur);
+    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
 }
 
 .document-workspace::before {
@@ -3702,13 +3808,18 @@ body.light-theme .source-editor-shell .cm-vdoc-find-current {
     overflow: hidden;
 }
 
+.source-right-host {
+    --scriptorium-local-fs: var(--scriptorium-fs-code);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-code) - 3px));
+}
+
 .source-right-host .source-header {
     min-width: 0;
     padding: 11px 13px;
 }
 
 .source-right-host .source-header strong {
-    font-size: 12px;
+    font-size: var(--scriptorium-fs-code);
 }
 
 .source-right-host .source-header span {
@@ -3723,9 +3834,10 @@ body.light-theme .source-editor-shell .cm-vdoc-find-current {
 }
 
 .source-right-host .source-live-sync {
-    height: 26px;
+    min-height: 26px;
+    height: auto;
     padding: 0 8px;
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .source-right-host .source-editor-shell {
@@ -3853,12 +3965,12 @@ body.focus-mode .document-workspace::before {
 
 .auto-approval-master strong {
     color: var(--primary-text);
-    font-size: 9px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .auto-approval-master small {
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .auto-approval-types {
@@ -3881,7 +3993,7 @@ body.focus-mode .document-workspace::before {
     align-items: center;
     gap: 4px;
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     cursor: pointer;
 }
 
@@ -3926,7 +4038,7 @@ body.focus-mode .document-workspace::before {
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 999px;
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .checkpoint-item.pending .checkpoint-status {
@@ -3962,25 +4074,25 @@ body.focus-mode .document-workspace::before {
 .pr-risk-notice > strong {
     display: block;
     color: #a23434;
-    font-size: 11px;
+    font-size: var(--scriptorium-local-fs);
     line-height: 1.45;
 }
 
 .pr-risk-notice.compact > strong {
     color: var(--danger-color);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-local-fs) - 1px));
 }
 
 .pr-risk-notice > p {
     margin: 5px 0 8px;
     color: #7a4a46;
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-local-fs) - 1px));
     line-height: 1.55;
 }
 
 .pr-risk-notice.compact > p {
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .pr-risk-notice ul {
@@ -4005,18 +4117,21 @@ body.focus-mode .document-workspace::before {
     border-radius: 4px;
     color: #9f2e2e;
     background: rgba(162, 52, 52, .1);
-    font: 700 9px/1.5 Consolas, monospace;
+    font-family: var(--scriptorium-mono);
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-local-fs) - 1px));
+    font-weight: 700;
+    line-height: 1.5;
 }
 
 .pr-risk-notice li > span {
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-local-fs) - 1px));
     line-height: 1.5;
 }
 
 .pr-risk-notice li > small {
     grid-column: 1 / -1;
     color: #8a5e59;
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     line-height: 1.4;
 }
 
@@ -4031,7 +4146,7 @@ body.focus-mode .document-workspace::before {
     outline: 0;
     color: var(--primary-text);
     background: color-mix(in srgb, var(--input-bg) 82%, transparent);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     line-height: 1.5;
 }
 
@@ -4048,13 +4163,14 @@ body.focus-mode .document-workspace::before {
 
 .pr-card-actions button {
     min-width: 0;
-    height: 29px;
+    min-height: 29px;
+    height: auto;
     padding: 0 5px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 6px;
     color: var(--secondary-text);
     background: transparent;
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     cursor: pointer;
 }
 
@@ -4085,7 +4201,7 @@ body.focus-mode .document-workspace::before {
     border-left: 2px solid var(--scriptorium-accent-mid);
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--input-bg) 44%, transparent);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     line-height: 1.55;
 }
 
@@ -4126,13 +4242,13 @@ body.focus-mode .document-workspace::before {
 
 .pr-review-header h2 {
     margin: 5px 0 3px;
-    font: 500 26px var(--scriptorium-serif);
+    font: 500 calc(var(--scriptorium-fs-heading) + 4px) var(--scriptorium-serif);
 }
 
 .pr-review-header p {
     margin: 0;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .pr-review-header > button {
@@ -4167,7 +4283,7 @@ body.focus-mode .document-workspace::before {
 .pr-review-pane h3 {
     margin: 0 0 10px;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     letter-spacing: .08em;
     text-transform: uppercase;
 }
@@ -4214,7 +4330,9 @@ body.focus-mode .document-workspace::before {
     padding: 0 0 14px;
     color: #d9e0dc;
     background: #111614;
-    font: 11px/1.65 Consolas, "Maple Mono", monospace;
+    font-family: var(--scriptorium-mono);
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-code) - 1px));
+    line-height: 1.65;
     white-space: pre-wrap;
     user-select: text;
 }
@@ -4228,7 +4346,7 @@ body.focus-mode .document-workspace::before {
     padding: 9px 12px;
     border-bottom: 1px solid rgba(255, 255, 255, .09);
     background: rgba(13, 18, 16, .96);
-    font: 700 9px/1.4 var(--scriptorium-ui);
+    font: 700 max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px))/1.4 var(--scriptorium-ui);
 }
 
 .pr-source-legend span {
@@ -4291,7 +4409,7 @@ body.focus-mode .document-workspace::before {
     border-radius: 7px;
     color: #75591e;
     background: #fff6dc;
-    font: 600 10px/1.55 var(--scriptorium-ui);
+    font: 600 max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px))/1.55 var(--scriptorium-ui);
 }
 
 .pr-island-group + .pr-island-group {
@@ -4303,7 +4421,7 @@ body.focus-mode .document-workspace::before {
 .pr-island-heading {
     margin-bottom: 8px;
     color: #756c61;
-    font: 700 9px/1.4 var(--scriptorium-ui);
+    font: 700 max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px))/1.4 var(--scriptorium-ui);
     letter-spacing: .06em;
     text-transform: uppercase;
 }
@@ -4326,7 +4444,7 @@ body.focus-mode .document-workspace::before {
 
 .pr-island-card > strong {
     padding: 7px 10px;
-    font: 700 9px/1.4 var(--scriptorium-ui);
+    font: 700 max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px))/1.4 var(--scriptorium-ui);
 }
 
 .pr-island-card.before {
@@ -4350,6 +4468,8 @@ body.focus-mode .document-workspace::before {
 /* ── Security review confirmation and internal lineage versions ── */
 .security-review-dialog {
     width: min(570px, calc(100vw - 40px));
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
     padding: 30px;
     border: 1px solid color-mix(in srgb, var(--danger-color) 48%, var(--scriptorium-hairline));
     border-radius: 4px 24px 4px 24px;
@@ -4374,13 +4494,13 @@ body.focus-mode .document-workspace::before {
 
 .security-review-dialog h2 {
     margin: 7px 0 0;
-    font: 500 27px var(--scriptorium-serif);
+    font: 500 calc(var(--scriptorium-fs-heading) + 5px) var(--scriptorium-serif);
 }
 
 .security-review-dialog > p,
 .security-review-dialog > ul {
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     line-height: 1.75;
 }
 
@@ -4398,7 +4518,7 @@ body.focus-mode .document-workspace::before {
     border-radius: 8px;
     color: var(--primary-text);
     background: color-mix(in srgb, var(--danger-color) 7%, transparent);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     line-height: 1.55;
     cursor: pointer;
 }
@@ -4446,13 +4566,13 @@ body.focus-mode .document-workspace::before {
 
 .lineage-detail-header h2 {
     margin: 5px 0 3px;
-    font: 500 26px var(--scriptorium-serif);
+    font: 500 calc(var(--scriptorium-fs-heading) + 4px) var(--scriptorium-serif);
 }
 
 .lineage-detail-header p {
     margin: 0;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .lineage-detail-header > button {
@@ -4476,14 +4596,15 @@ body.focus-mode .document-workspace::before {
 
 .lineage-detail-tabs button {
     min-width: 96px;
-    height: 34px;
+    min-height: 34px;
+    height: auto;
     padding: 0 13px;
     border: 1px solid transparent;
     border-bottom: 0;
     border-radius: 8px 8px 0 0;
     color: var(--secondary-text);
     background: transparent;
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     font-weight: 750;
     cursor: pointer;
 }
@@ -4522,7 +4643,7 @@ body.focus-mode .document-workspace::before {
 .lineage-review-pane h3 {
     margin: 0 0 10px;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     letter-spacing: .08em;
     text-transform: uppercase;
 }
@@ -4556,7 +4677,7 @@ body.focus-mode .document-workspace::before {
 .lineage-detail-body h3 {
     margin: 0 0 10px;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     letter-spacing: .08em;
     text-transform: uppercase;
 }
@@ -4572,7 +4693,9 @@ body.focus-mode .document-workspace::before {
     border-radius: 8px;
     color: #d9e0dc;
     background: #111614;
-    font: 11px/1.65 Consolas, "Maple Mono", monospace;
+    font-family: var(--scriptorium-mono);
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-code) - 1px));
+    line-height: 1.65;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;
@@ -4594,18 +4717,18 @@ body.focus-mode .document-workspace::before {
 
 .lineage-detail-footer strong {
     color: var(--primary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .lineage-detail-footer span {
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     line-height: 1.5;
 }
 
 .lineage-detail-footer button {
     flex: 0 0 auto;
-    height: 38px;
+    min-height: 38px;
     padding: 0 16px;
     border: 1px solid color-mix(in srgb, var(--danger-color) 48%, var(--scriptorium-hairline));
     border-radius: 8px;
@@ -4690,7 +4813,7 @@ body.focus-mode .document-workspace::before {
     display: grid;
     gap: 6px;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .pr-review-footer textarea {
@@ -4703,7 +4826,7 @@ body.focus-mode .document-workspace::before {
     outline: 0;
     color: var(--primary-text);
     background: var(--input-bg);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .pr-review-footer textarea:focus {
@@ -4716,7 +4839,7 @@ body.focus-mode .document-workspace::before {
 }
 
 .pr-review-actions button {
-    height: 38px;
+    min-height: 38px;
     padding: 0 15px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 8px;
@@ -4790,7 +4913,7 @@ body.focus-mode .document-workspace::before {
 
 .media-local-picker button {
     flex: 0 0 auto;
-    height: 36px;
+    min-height: 36px;
     padding: 0 13px;
     border: 1px solid var(--scriptorium-accent-mid);
     border-radius: 8px;
@@ -4803,7 +4926,7 @@ body.focus-mode .document-workspace::before {
     min-width: 0;
     overflow: hidden;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -4814,7 +4937,7 @@ body.focus-mode .document-workspace::before {
     gap: 10px;
     margin: 15px 0 4px;
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     letter-spacing: .08em;
     text-transform: uppercase;
 }
@@ -4855,7 +4978,7 @@ body.focus-mode .document-workspace::before {
     border-radius: 8px;
     color: var(--highlight-text);
     background: var(--scriptorium-accent-soft);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     font-weight: 750;
 }
 
@@ -4873,13 +4996,13 @@ body.focus-mode .document-workspace::before {
 
 .media-local-meta strong {
     color: var(--primary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .media-local-meta small {
     margin-top: 3px;
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .media-local-remove {
@@ -4930,7 +5053,7 @@ body.focus-mode .document-workspace::before {
 .shape-kind-shell select {
     width: 100%;
     padding: 0 24px 0 8px;
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .text-context-menu {
@@ -4943,11 +5066,12 @@ body.focus-mode .document-workspace::before {
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 12px;
     color: var(--primary-text);
+    --scriptorium-local-fs: var(--scriptorium-fs-popup);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 3px));
     background:
         linear-gradient(145deg, var(--scriptorium-accent-soft), transparent 56%),
         var(--scriptorium-glass-solid);
     box-shadow: 0 18px 52px rgba(0, 0, 0, .42);
-    backdrop-filter: blur(20px) saturate(140%);
     user-select: none;
 }
 
@@ -4978,7 +5102,7 @@ body.focus-mode .document-workspace::before {
     color: var(--secondary-text);
     background: transparent;
     text-align: left;
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     cursor: pointer;
 }
 
@@ -4997,7 +5121,7 @@ body.focus-mode .document-workspace::before {
 .text-context-menu kbd,
 .text-context-menu small {
     color: var(--placeholder-text);
-    font: 8px/1.2 var(--scriptorium-ui);
+    font: var(--scriptorium-local-micro-fs)/1.2 var(--scriptorium-ui);
 }
 
 .text-context-menu kbd {
@@ -5044,23 +5168,25 @@ body.focus-mode .document-workspace::before {
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 10px;
     color: var(--primary-text);
+    --scriptorium-local-fs: var(--scriptorium-fs-popup);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 3px));
     background:
         linear-gradient(145deg, var(--scriptorium-accent-soft), transparent 56%),
         var(--scriptorium-glass-solid);
     box-shadow: 0 18px 52px rgba(0, 0, 0, .42);
-    backdrop-filter: blur(20px) saturate(140%);
     user-select: none;
 }
 
 .object-context-menu button {
-    height: 32px;
-    padding: 0 10px;
+    min-height: 32px;
+    height: auto;
+    padding: 4px 10px;
     border: 0;
     border-radius: 6px;
     color: var(--secondary-text);
     background: transparent;
     text-align: left;
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     cursor: pointer;
 }
 
@@ -5107,13 +5233,13 @@ body.focus-mode .document-workspace::before {
 
 .object-inspector-header h2 {
     margin: 5px 0 3px;
-    font: 500 27px var(--scriptorium-serif);
+    font: 500 calc(var(--scriptorium-fs-heading) + 5px) var(--scriptorium-serif);
 }
 
 .object-inspector-header p {
     margin: 0;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .object-inspector-body {
@@ -5135,7 +5261,7 @@ body.focus-mode .document-workspace::before {
     padding-bottom: 7px;
     border-bottom: 1px solid var(--scriptorium-hairline);
     color: var(--highlight-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     letter-spacing: .12em;
     text-transform: uppercase;
 }
@@ -5144,7 +5270,7 @@ body.focus-mode .document-workspace::before {
     display: grid;
     gap: 6px;
     color: var(--secondary-text);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .object-inspector-fields input,
@@ -5157,12 +5283,12 @@ body.focus-mode .document-workspace::before {
     outline: 0;
     color: var(--primary-text);
     background: var(--input-bg);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .object-inspector-fields input,
 .object-inspector-fields select {
-    height: 36px;
+    min-height: 36px;
     padding: 0 10px;
 }
 
@@ -5205,13 +5331,13 @@ body.focus-mode .document-workspace::before {
     border-left: 1px solid var(--scriptorium-hairline);
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--input-bg) 38%, transparent);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     line-height: 1.75;
 }
 
 .object-inspector-help strong {
     color: var(--primary-text);
-    font: 600 16px var(--scriptorium-serif);
+    font: 600 calc(var(--scriptorium-fs-popup) + 4px) var(--scriptorium-serif);
 }
 
 .object-inspector-help p {
@@ -5227,7 +5353,7 @@ body.focus-mode .document-workspace::before {
 }
 
 .object-inspector-actions button {
-    height: 38px;
+    min-height: 38px;
     padding: 0 16px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 8px;
@@ -5275,7 +5401,7 @@ body.focus-mode .document-workspace::before {
 
 .object-source-field small {
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     line-height: 1.55;
 }
 
@@ -5285,7 +5411,9 @@ body.focus-mode .document-workspace::before {
     resize: vertical;
     color: #d9e0dc;
     background: #111614;
-    font: 10px/1.6 Consolas, "Maple Mono", monospace;
+    font-family: var(--scriptorium-mono);
+    font-size: var(--scriptorium-fs-code);
+    line-height: 1.6;
     tab-size: 2;
     white-space: pre;
 }
@@ -5302,7 +5430,7 @@ body.focus-mode .document-workspace::before {
     border-radius: 7px;
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--input-bg) 62%, transparent);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
     line-height: 1.5;
 }
 
@@ -5355,12 +5483,12 @@ body.light-theme .object-inspector-fields .object-code-input {
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 5px 18px 5px 18px;
     color: var(--primary-text);
+    --scriptorium-local-fs: var(--scriptorium-fs-popup);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 3px));
     background:
         radial-gradient(circle at 85% 5%, var(--scriptorium-accent-soft), transparent 34%),
         var(--scriptorium-glass-solid);
     box-shadow: 0 24px 72px rgba(0, 0, 0, .46);
-    backdrop-filter: blur(24px) saturate(145%);
-    -webkit-backdrop-filter: blur(24px) saturate(145%);
     animation: svgAssetPickerReveal .16s cubic-bezier(.22, 1, .36, 1);
 }
 
@@ -5385,23 +5513,23 @@ body.light-theme .object-inspector-fields .object-code-input {
 }
 
 .svg-asset-picker-header strong {
-    font: 650 15px var(--scriptorium-serif);
+    font: 650 calc(var(--scriptorium-fs-popup) + 4px) var(--scriptorium-serif);
 }
 
 .svg-asset-picker-header small {
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .svg-asset-picker-header button,
 .svg-asset-picker-tools input,
 .svg-asset-picker-tools select {
-    height: 30px;
+    min-height: 30px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 7px;
     color: var(--primary-text);
     background: color-mix(in srgb, var(--input-bg) 78%, transparent);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .svg-asset-picker-header button {
@@ -5495,12 +5623,12 @@ body.light-theme .object-inspector-fields .object-code-input {
 }
 
 .svg-asset-card-copy strong {
-    font: 650 9px var(--scriptorium-ui);
+    font: 650 max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px)) var(--scriptorium-ui);
 }
 
 .svg-asset-card-copy small {
     color: var(--secondary-text);
-    font-size: 7px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .svg-asset-motion-badge {
@@ -5515,7 +5643,7 @@ body.light-theme .object-inspector-fields .object-code-input {
     border-radius: 50%;
     color: var(--success-color);
     background: color-mix(in srgb, var(--secondary-bg) 88%, transparent);
-    font: 750 7px var(--scriptorium-ui);
+    font: 750 var(--scriptorium-local-micro-fs) var(--scriptorium-ui);
     box-shadow: 0 2px 8px rgba(0, 0, 0, .16);
 }
 
@@ -5539,7 +5667,7 @@ body.light-theme .object-inspector-fields .object-code-input {
 }
 
 .svg-asset-import-card strong {
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .svg-asset-manager-backdrop {
@@ -5571,13 +5699,13 @@ body.light-theme .object-inspector-fields .object-code-input {
 
 .svg-asset-manager-header h2 {
     margin: 5px 0 3px;
-    font: 500 27px var(--scriptorium-serif);
+    font: 500 calc(var(--scriptorium-fs-heading) + 5px) var(--scriptorium-serif);
 }
 
 .svg-asset-manager-header p {
     margin: 0;
     color: var(--secondary-text);
-    font-size: 10px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .svg-asset-manager-header > button {
@@ -5603,13 +5731,13 @@ body.light-theme .object-inspector-fields .object-code-input {
 .svg-asset-manager-toolbar select,
 .svg-asset-manager-toolbar button {
     min-width: 0;
-    height: 34px;
+    min-height: 34px;
     padding: 0 10px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 7px;
     color: var(--primary-text);
     background: color-mix(in srgb, var(--input-bg) 78%, transparent);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .svg-asset-manager-toolbar button {
@@ -5654,14 +5782,14 @@ body.light-theme .object-inspector-fields .object-code-input {
 
 .svg-asset-editor-meta span {
     color: var(--highlight-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
     font-weight: 750;
     letter-spacing: .08em;
 }
 
 .svg-asset-editor-meta h3 {
     margin: 4px 0 0;
-    font: 600 20px var(--scriptorium-serif);
+    font: 600 calc(var(--scriptorium-fs-heading) - 2px) var(--scriptorium-serif);
 }
 
 .svg-asset-preview-frame {
@@ -5690,7 +5818,7 @@ body.light-theme .object-inspector-fields .object-code-input {
     display: grid;
     gap: 5px;
     color: var(--secondary-text);
-    font-size: 8px;
+    font-size: var(--scriptorium-local-micro-fs);
 }
 
 .svg-asset-editor-fields input,
@@ -5702,11 +5830,11 @@ body.light-theme .object-inspector-fields .object-code-input {
     outline: 0;
     color: var(--primary-text);
     background: var(--input-bg);
-    font-size: 9px;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
 }
 
 .svg-asset-editor-fields input {
-    height: 34px;
+    min-height: 34px;
     padding: 0 9px;
 }
 
@@ -5720,7 +5848,9 @@ body.light-theme .object-inspector-fields .object-code-input {
     min-height: 150px;
     color: #d9e0dc;
     background: #111614;
-    font: 9px/1.55 Consolas, monospace;
+    font-family: var(--scriptorium-mono);
+    font-size: var(--scriptorium-fs-code);
+    line-height: 1.55;
 }
 
 .svg-asset-editor-wide {
@@ -5735,7 +5865,7 @@ body.light-theme .object-inspector-fields .object-code-input {
 }
 
 .svg-asset-editor-actions button {
-    height: 36px;
+    min-height: 36px;
     padding: 0 14px;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 7px;
@@ -5800,171 +5930,6 @@ body.light-theme .object-inspector-fields .object-code-input {
     }
 }
 
-/* ── Scriptorium local preferences ───────────────────────── */
-.settings-dialog {
-    width: min(620px, calc(100vw - 40px));
-    overflow: hidden;
-    border: 1px solid var(--scriptorium-hairline);
-    border-radius: 5px 24px 5px 24px;
-    color: var(--primary-text);
-    background:
-        radial-gradient(circle at 86% 7%, var(--scriptorium-accent-soft), transparent 32%),
-        var(--scriptorium-glass-solid);
-    box-shadow: var(--scriptorium-shadow);
-}
-
-.settings-dialog-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 18px;
-    padding: 24px 26px 18px;
-    border-bottom: 1px solid var(--scriptorium-hairline);
-}
-
-.settings-dialog-header h2 {
-    margin: 5px 0 3px;
-    font: 500 28px var(--scriptorium-serif);
-}
-
-.settings-dialog-header p {
-    margin: 0;
-    color: var(--secondary-text);
-    font-size: 10px;
-}
-
-.settings-dialog-header > button {
-    display: grid;
-    width: 34px;
-    height: 34px;
-    flex: 0 0 auto;
-    padding: 0;
-    place-items: center;
-    border: 1px solid var(--scriptorium-hairline);
-    border-radius: 50%;
-    color: var(--secondary-text);
-    background: transparent;
-    font-size: 23px;
-    line-height: 1;
-    cursor: pointer;
-}
-
-.settings-dialog-header > button:hover,
-.settings-dialog-header > button:focus-visible {
-    border-color: var(--scriptorium-accent-mid);
-    outline: 0;
-    color: var(--highlight-text);
-    background: var(--scriptorium-accent-soft);
-}
-
-.settings-dialog-body {
-    padding: 20px 24px 26px;
-}
-
-.settings-group {
-    display: grid;
-    gap: 12px;
-}
-
-.settings-group-kicker {
-    color: var(--highlight-text);
-    font-size: 9px;
-    font-weight: 800;
-    letter-spacing: .12em;
-    text-transform: uppercase;
-}
-
-.settings-toggle-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 18px;
-    padding: 16px;
-    border: 1px solid var(--scriptorium-hairline);
-    border-radius: 4px 14px 4px 14px;
-    background: color-mix(in srgb, var(--input-bg) 58%, transparent);
-    cursor: pointer;
-}
-
-.settings-toggle-copy {
-    display: grid;
-    gap: 5px;
-}
-
-.settings-toggle-copy strong {
-    color: var(--primary-text);
-    font: 650 14px var(--scriptorium-serif);
-}
-
-.settings-toggle-copy small {
-    color: var(--secondary-text);
-    font-size: 9px;
-    line-height: 1.65;
-}
-
-.settings-toggle-row input {
-    width: 38px;
-    height: 20px;
-    margin: 0;
-    accent-color: var(--highlight-text);
-    cursor: pointer;
-}
-
-.settings-toggle-row:has(input:checked) {
-    border-color: color-mix(
-        in srgb,
-        var(--danger-color) 48%,
-        var(--scriptorium-hairline)
-    );
-    background: color-mix(in srgb, var(--danger-color) 7%, transparent);
-}
-
-.settings-status {
-    padding: 9px 11px;
-    border: 1px solid color-mix(
-        in srgb,
-        var(--success-color) 42%,
-        var(--scriptorium-hairline)
-    );
-    border-radius: 7px;
-    color: var(--success-color);
-    background: color-mix(in srgb, var(--success-color) 7%, transparent);
-    font-size: 9px;
-    line-height: 1.5;
-}
-
-.settings-status.trusted {
-    border-color: color-mix(
-        in srgb,
-        var(--danger-color) 48%,
-        var(--scriptorium-hairline)
-    );
-    color: var(--danger-color);
-    background: color-mix(in srgb, var(--danger-color) 7%, transparent);
-}
-
-.settings-risk-note {
-    margin: 0;
-    color: var(--secondary-text);
-    font-size: 9px;
-    line-height: 1.7;
-}
-
-@media (max-width: 620px) {
-    .settings-dialog {
-        width: calc(100vw - 20px);
-    }
-
-    .settings-dialog-header,
-    .settings-dialog-body {
-        padding-right: 18px;
-        padding-left: 18px;
-    }
-
-    .settings-toggle-row {
-        align-items: start;
-    }
-}
 
 /* ── Custom Searchable Dropdowns (X11 popup freeze immune) ─ */
 
@@ -6003,14 +5968,14 @@ body.light-theme .object-inspector-fields .object-code-input {
     border-radius: inherit;
     color: var(--primary-text);
     background: transparent;
-    font-size: var(--scriptorium-fs-toolbar, 11px);
+    font-size: var(--scriptorium-fs-toolbar);
     font-weight: 500;
     text-align: left;
     cursor: pointer;
 }
 
 .selection-format-control .scriptorium-dropdown-trigger {
-    font-size: max(var(--scriptorium-fs-micro, 7px), var(--scriptorium-fs-popup, 12px));
+    font-size: max(var(--scriptorium-fs-micro), var(--scriptorium-fs-popup));
 }
 
 :is(.size-shell, .line-height-shell, .selection-size-control) .scriptorium-dropdown-trigger {
@@ -6064,7 +6029,7 @@ body.light-theme .object-inspector-fields .object-code-input {
         radial-gradient(circle at 12% 0, var(--scriptorium-accent-soft), transparent 46%),
         var(--scriptorium-glass-solid);
     box-shadow: 0 18px 52px rgba(0, 0, 0, 0.42);
-    font-size: var(--scriptorium-fs-popup, 12px);
+    font-size: var(--scriptorium-fs-popup);
 }
 
 .scriptorium-dropdown-menu[hidden] {
@@ -6083,7 +6048,7 @@ body.light-theme .object-inspector-fields .object-code-input {
     border-radius: 7px;
     color: var(--primary-text);
     background: color-mix(in srgb, var(--input-bg) 88%, transparent);
-    font-size: var(--scriptorium-fs-popup, 12px);
+    font-size: var(--scriptorium-fs-popup);
     outline: none;
 }
 
@@ -6103,7 +6068,7 @@ body.light-theme .object-inspector-fields .object-code-input {
 .scriptorium-dropdown-group {
     padding: 6px 8px 3px;
     color: var(--highlight-text);
-    font-size: max(var(--scriptorium-fs-micro, 7px), calc(var(--scriptorium-fs-popup, 12px) - 3px));
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 3px));
     font-weight: 800;
     letter-spacing: 0.14em;
     text-transform: uppercase;
@@ -6121,7 +6086,7 @@ body.light-theme .object-inspector-fields .object-code-input {
     border-radius: 3px 9px 3px 9px;
     color: var(--secondary-text);
     background: transparent;
-    font-size: var(--scriptorium-fs-popup, 12px);
+    font-size: var(--scriptorium-fs-popup);
     text-align: left;
     cursor: pointer;
 }
@@ -6160,6 +6125,395 @@ body.light-theme .object-inspector-fields .object-code-input {
 .scriptorium-dropdown-empty {
     padding: 12px 10px;
     color: var(--secondary-text);
-    font-size: max(var(--scriptorium-fs-micro, 7px), calc(var(--scriptorium-fs-popup, 12px) - 2px));
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 2px));
     text-align: center;
+}
+
+/* ── Built-in Draggable Settings Floating Dialog ─────────── */
+
+.settings-dialog {
+    --scriptorium-local-fs: var(--scriptorium-fs-popup);
+    --scriptorium-local-micro-fs: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 3px));
+    position: fixed;
+    top: calc(var(--scriptorium-titlebar-height) + 12px);
+    right: 16px;
+    z-index: 960;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    width: min(420px, calc(100vw - 24px));
+    max-width: min(540px, calc(100vw - 24px));
+    max-height: min(640px, calc(100vh - 88px));
+    overflow: hidden;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 4px 18px 4px 18px;
+    color: var(--primary-text);
+    background:
+        radial-gradient(circle at 86% 4%, var(--scriptorium-accent-soft), transparent 36%),
+        var(--scriptorium-glass-solid);
+    box-shadow: 0 24px 68px rgba(0, 0, 0, 0.44);
+    font-size: var(--scriptorium-fs-popup);
+    transform: translate3d(var(--settings-x, 0px), var(--settings-y, 0px), 0);
+    user-select: none;
+    -webkit-app-region: no-drag;
+}
+
+.settings-dialog[hidden] {
+    display: none;
+}
+
+.settings-dialog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--scriptorium-hairline);
+    background: color-mix(in srgb, var(--secondary-bg) 82%, var(--primary-bg));
+    cursor: grab;
+}
+
+.settings-dialog.dragging .settings-dialog-header {
+    cursor: grabbing;
+}
+
+.settings-dialog-heading {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+}
+
+.settings-dialog-kicker {
+    color: var(--highlight-text);
+    font-size: var(--scriptorium-local-micro-fs);
+    font-weight: 800;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+}
+
+.settings-dialog-heading h2 {
+    margin: 0;
+    font-family: var(--scriptorium-serif);
+    font-size: calc(var(--scriptorium-fs-popup) + 4px);
+    font-weight: 600;
+    line-height: 1.25;
+}
+
+.settings-dialog-close {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: 0 0 auto;
+    padding: 0;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 50%;
+    color: var(--secondary-text);
+    background: transparent;
+    font-size: calc(var(--scriptorium-fs-popup) + 5px);
+    line-height: 1;
+    cursor: pointer;
+}
+
+.settings-dialog-close:hover,
+.settings-dialog-close:focus-visible {
+    outline: 0;
+    color: var(--highlight-text);
+    border-color: var(--scriptorium-accent-mid);
+    background: var(--scriptorium-accent-soft);
+}
+
+.settings-dialog-body {
+    display: grid;
+    align-content: start;
+    gap: 12px;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 14px 16px;
+}
+
+.settings-section {
+    display: grid;
+    gap: 8px;
+}
+
+.settings-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.settings-section-title {
+    color: var(--highlight-text);
+    font-size: var(--scriptorium-local-micro-fs);
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+}
+
+.settings-reset-btn {
+    min-height: 26px;
+    padding: 3px 10px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 999px;
+    color: var(--secondary-text);
+    background: transparent;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.settings-reset-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.settings-reset-btn:not(:disabled):hover,
+.settings-reset-btn:not(:disabled):focus-visible {
+    outline: 0;
+    color: var(--highlight-text);
+    border-color: var(--scriptorium-accent-mid);
+    background: var(--scriptorium-accent-soft);
+}
+
+.settings-sliders {
+    display: grid;
+    gap: 7px;
+}
+
+.settings-row {
+    display: grid;
+    gap: 5px;
+    padding: 8px 10px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 4px 12px 4px 12px;
+    background: color-mix(in srgb, var(--secondary-bg) 70%, transparent);
+}
+
+.settings-row-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.settings-row-meta label {
+    color: var(--primary-text);
+    font-size: var(--scriptorium-fs-popup);
+    font-weight: 650;
+}
+
+.settings-value-badge {
+    padding: 1px 8px;
+    border-radius: 999px;
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.settings-slider-controls {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+}
+
+.settings-step-btn {
+    display: grid;
+    place-items: center;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0 5px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 6px;
+    color: var(--secondary-text);
+    background: transparent;
+    font-size: var(--scriptorium-fs-popup);
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.settings-step-btn:hover,
+.settings-step-btn:focus-visible {
+    outline: 0;
+    color: var(--highlight-text);
+    border-color: var(--scriptorium-accent-mid);
+    background: var(--scriptorium-accent-soft);
+}
+
+.settings-row input[type="range"] {
+    width: 100%;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--highlight-text);
+    cursor: pointer;
+}
+
+.settings-row small {
+    color: var(--secondary-text);
+    font-size: var(--scriptorium-local-micro-fs);
+    line-height: 1.35;
+}
+
+.settings-toggle-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 4px 12px 4px 12px;
+    background: color-mix(in srgb, var(--secondary-bg) 70%, transparent);
+    cursor: pointer;
+}
+
+.settings-toggle-copy {
+    display: grid;
+    gap: 3px;
+}
+
+.settings-toggle-copy strong {
+    color: var(--primary-text);
+    font-family: var(--scriptorium-serif);
+    font-size: var(--scriptorium-fs-popup);
+    font-weight: 650;
+}
+
+.settings-toggle-copy small {
+    color: var(--secondary-text);
+    font-size: var(--scriptorium-local-micro-fs);
+    line-height: 1.45;
+}
+
+.settings-toggle-card input {
+    width: 34px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--highlight-text);
+    cursor: pointer;
+}
+
+.settings-toggle-card.danger:has(input:checked) {
+    border-color: color-mix(in srgb, var(--danger-color) 48%, var(--scriptorium-hairline));
+    background: color-mix(in srgb, var(--danger-color) 7%, transparent);
+}
+
+.settings-status-pill {
+    padding: 7px 10px;
+    border: 1px solid color-mix(in srgb, var(--success-color) 42%, var(--scriptorium-hairline));
+    border-radius: 7px;
+    color: var(--success-color);
+    background: color-mix(in srgb, var(--success-color) 7%, transparent);
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
+    line-height: 1.4;
+}
+
+.settings-status-pill.trusted {
+    border-color: color-mix(in srgb, var(--danger-color) 48%, var(--scriptorium-hairline));
+    color: var(--danger-color);
+    background: color-mix(in srgb, var(--danger-color) 7%, transparent);
+}
+
+.settings-note {
+    margin: 0;
+    color: var(--secondary-text);
+    font-size: var(--scriptorium-local-micro-fs);
+    line-height: 1.5;
+}
+
+
+.settings-font-input-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+}
+
+.settings-font-input {
+    width: 100%;
+    min-height: 28px;
+    padding: 3px 9px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 7px;
+    color: var(--primary-text);
+    background: color-mix(in srgb, var(--input-bg) 88%, transparent);
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
+    outline: none;
+}
+
+.settings-font-input:focus {
+    border-color: var(--highlight-text);
+}
+
+.settings-font-pick-btn {
+    min-height: 28px;
+    padding: 3px 9px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 7px;
+    color: var(--secondary-text);
+    background: transparent;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 1px));
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.settings-font-pick-btn:hover,
+.settings-font-pick-btn:focus-visible {
+    outline: 0;
+    color: var(--highlight-text);
+    border-color: var(--scriptorium-accent-mid);
+    background: var(--scriptorium-accent-soft);
+}
+
+.settings-font-picker {
+    position: fixed;
+    z-index: 980;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    width: min(300px, calc(100vw - 24px));
+    max-height: min(330px, calc(100vh - 32px));
+    padding: 6px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 4px 14px 4px 14px;
+    color: var(--primary-text);
+    background:
+        radial-gradient(circle at 12% 0, var(--scriptorium-accent-soft), transparent 46%),
+        var(--scriptorium-glass-solid);
+    box-shadow: 0 18px 52px rgba(0, 0, 0, 0.44);
+    overflow: hidden;
+    font-size: var(--scriptorium-fs-popup);
+}
+
+.settings-pick-modes {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 2px 2px 6px;
+}
+
+.settings-pick-mode {
+    min-height: 24px;
+    padding: 2px 6px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 6px;
+    color: var(--secondary-text);
+    background: transparent;
+    font-size: max(var(--scriptorium-fs-micro), calc(var(--scriptorium-fs-popup) - 2px));
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.settings-pick-mode.active {
+    color: var(--primary-text);
+    border-color: var(--highlight-text);
+    background: color-mix(in srgb, var(--highlight-text) 14%, transparent);
+}
+
+.settings-font-picker[hidden] {
+    display: none;
 }

@@ -147,15 +147,20 @@ async function run() {
         ));
         await delay(500);
 
-        const result = await windowRef.webContents.executeJavaScript(`(async () => {
+        await windowRef.webContents.executeJavaScript(`(() => {
             document.getElementById('welcome-new-btn').click();
-            await new Promise((resolve) => setTimeout(resolve, 300));
+            document.getElementById('settings-btn').click();
+            const dialog = document.getElementById('settings-dialog');
+            if (!dialog || dialog.hidden) {
+                throw new Error('Built-in settings dialog did not open');
+            }
+            const toggle = document.getElementById('trust-network-fonts-toggle');
+            toggle.click();
+            document.getElementById('settings-close-btn').click();
+        })()`);
+        await delay(250);
 
-            const toggle =
-                document.getElementById('trust-network-fonts-toggle');
-            toggle.checked = true;
-            toggle.dispatchEvent(new Event('change', { bubbles: true }));
-
+        const result = await windowRef.webContents.executeJavaScript(`(async () => {
             document.getElementById('html-mode-btn').click();
             await new Promise((resolve) => setTimeout(resolve, 100));
             const editor = document.querySelector(
@@ -220,8 +225,9 @@ async function run() {
                 rule.constructor?.name === 'CSSImportRule'
             );
             const proof = root.querySelector('.network-font-proof');
+            const storedSettings = JSON.parse(localStorage.getItem('scriptorium:settings') || '{}');
             return {
-                trusted: toggle.checked,
+                trusted: storedSettings.trustNetworkFonts === true,
                 sourceRetained:
                     editor.getValue().includes('fonts.googleapis.com'),
                 hostFontStyleExists: Boolean(hostFontStyle),
