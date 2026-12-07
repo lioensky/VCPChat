@@ -1027,7 +1027,7 @@ async function handleRegenerateResponse(originalAssistantMessage) {
             return;
         }
     }
-    const lifecycle = { dispatched: false, streamOwned: false, saved: false };
+    const lifecycle = { dispatched: false, streamOwned: false, saved: false, cancelledLocally: false };
     try {
         const active = mainRefs.currentSelectedItemRef.get();
         if (active?.id !== scope.itemId || active.type !== scope.itemType
@@ -1035,9 +1035,9 @@ async function handleRegenerateResponse(originalAssistantMessage) {
         return await handleRegenerateResponseOwned(originalAssistantMessage, token, lifecycle);
     } finally {
         if (token) {
-            if (!lifecycle.dispatched || lifecycle.saved) {
+            if (!lifecycle.dispatched || lifecycle.saved || lifecycle.cancelledLocally) {
                 const result = await electronAPI.topicAdmissionRelease(scope, token, { saved: true });
-                if (!result?.success) console.error('[Regenerate] lease release failed', result);
+                if (!result?.success && result?.code !== 'STALE_LEASE') console.error('[Regenerate] lease release failed', result);
             } else if (!lifecycle.streamOwned) {
                 await electronAPI.topicAdmissionUncertain(scope, token, '重新回复已派发，终稿保存未确认');
             }
@@ -1169,6 +1169,15 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
         isThinking: true,
         avatarUrl: currentSelectedItemVal.avatarUrl,
         avatarColor: currentSelectedItemVal.config?.avatarCalculatedColor,
+        ...(admissionToken ? {
+            admissionToken,
+            context: {
+                agentId: currentSelectedItemVal.id,
+                topicId: currentTopicIdVal,
+                isGroupMessage: false,
+                admissionToken,
+            },
+        } : {}),
     };
 
     regenerationThinkingItem = await contextMenuDependencies.renderMessage(regenerationThinkingMessage, false);
@@ -1502,12 +1511,39 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
             // 如果流启动失败，vcpResult 会包含错误信息
             if (vcpResult.streamError || !vcpResult.streamingStarted) {
                 let detailedError = vcpResult.error || '未能启动流';
-                contextMenuDependencies.acceptStreamEvent?.({
+                const handedToBridge = Boolean(contextMenuDependencies.acceptStreamEvent?.({
                     type: 'error',
                     messageId: regenerationThinkingMessage.id,
                     error: `VCP 流错误 (重新生成): ${detailedError}`,
                     context,
-                });
+                }));
+                if (!handedToBridge) {
+                    const currentHistory = mainRefs.currentChatHistoryRef.get();
+                    const persistedReply = currentHistory.find(
+                        message => message?.id === regenerationThinkingMessage.id && !message.isThinking
+                    );
+                    if (!persistedReply) {
+                        lifecycle.streamOwned = false;
+                        if (vcpResult?.aborted === true) {
+                            lifecycle.cancelledLocally = true;
+                        }
+                        const isForActiveChat = mainRefs.currentSelectedItemRef.get()?.id === currentSelectedItemVal.id
+                            && mainRefs.currentTopicIdRef.get() === currentTopicIdVal;
+                        if (isForActiveChat) {
+                            mainRefs.currentChatHistoryRef.set(currentHistory
+                                .filter(message => message.id !== regenerationThinkingMessage.id));
+                            contextMenuDependencies.removeMessageById(regenerationThinkingMessage.id, false);
+                            if (vcpResult?.aborted !== true) {
+                                contextMenuDependencies.renderMessage({
+                                    role: 'system',
+                                    notice: 'error',
+                                    content: `VCP 流错误 (重新生成): ${detailedError}`,
+                                    timestamp: Date.now(),
+                                });
+                            }
+                        }
+                    }
+                }
             }
         } else {
             // 非流式处理逻辑 - 参考 chatManager.js 的健壮实现
@@ -1576,28 +1612,42 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
 
     } catch (error) {
         if (lifecycle.saved) throw error;
+        let handledByBridge = false;
         if (streamingRequested && streamContext) {
-            contextMenuDependencies.acceptStreamEvent?.({
+            handledByBridge = Boolean(contextMenuDependencies.acceptStreamEvent?.({
                 type: 'error',
                 messageId: regenerationThinkingMessage.id,
                 error: `客户端错误 (重新生成): ${error.message}`,
                 context: streamContext,
-            });
-        } else {
+            }));
+            if (!handledByBridge) {
+                lifecycle.streamOwned = false;
+                if (error?.name === 'AbortError' || error?.aborted === true) {
+                    lifecycle.cancelledLocally = true;
+                }
+            }
+        }
+        if (!handledByBridge) {
+            const currentHistory = mainRefs.currentChatHistoryRef.get();
+            const persistedReply = currentHistory.find(
+                message => message?.id === regenerationThinkingMessage.id && !message.isThinking
+            );
             const isStillSelected = mainRefs.currentSelectedItemRef.get()?.id === currentSelectedItemVal.id
                 && mainRefs.currentTopicIdRef.get() === currentTopicIdVal;
-            if (isStillSelected) {
+            if (!persistedReply && isStillSelected) {
                 // Retract only our placeholder, never restore a stale snapshot over new messages.
-                mainRefs.currentChatHistoryRef.set(mainRefs.currentChatHistoryRef.get()
+                mainRefs.currentChatHistoryRef.set(currentHistory
                     .filter(message => message.id !== regenerationThinkingMessage.id));
                 contextMenuDependencies.removeMessageById(regenerationThinkingMessage.id, false);
-                contextMenuDependencies.renderMessage({
-                    role: 'system',
-                    content: `客户端错误 (重新生成): ${error.message}`,
-                    timestamp: Date.now(),
-                });
+                if (error?.name !== 'AbortError' && error?.aborted !== true) {
+                    contextMenuDependencies.renderMessage({
+                        role: 'system',
+                        content: `客户端错误 (重新生成): ${error.message}`,
+                        timestamp: Date.now(),
+                    });
+                }
             }
-            if (currentSelectedItemVal.id && currentTopicIdVal && mainRefs.historyMutationAuthority) {
+            if (!persistedReply && currentSelectedItemVal.id && currentTopicIdVal && mainRefs.historyMutationAuthority) {
                 await mainRefs.historyMutationAuthority.mutate({
                     itemId: currentSelectedItemVal.id,
                     itemType: currentSelectedItemVal.type,

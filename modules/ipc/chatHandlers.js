@@ -1952,19 +1952,20 @@ function initialize(mainWindow, context) {
 
         } catch (error) {
             console.error('VCP请求错误 (catch block):', error);
-            trajectoryCall?.finish({ error, aborted: error?.name === 'AbortError' || streamTask?.controller.signal.aborted === true });
+            const userAborted = streamTask?.controller.signal.aborted === true;
+            const aborted = error?.name === 'AbortError' || userAborted;
+            trajectoryCall?.finish({ error, aborted });
             const failure = error?.isChatResponseError
                 ? { error: error.message, status: error.status }
                 : describeChatRequestError(error, undefined, 'VCP请求错误');
             if (!isGroupCall && modelConfig.stream !== true) {
-                const aborted = error?.name === 'AbortError' || streamTask?.controller.signal.aborted === true;
                 hostHooks.emit('chat:stream-payload', { type: aborted ? 'end' : 'error', ...failure, messageId, context, aborted });
             }
             if (modelConfig.stream === true) {
                 sendStreamPayload({ type: 'error', ...failure, messageId, context });
-                return { streamError: true, ...failure };
+                return { streamError: true, ...failure, aborted: userAborted };
             }
-            return failure;
+            return { ...failure, aborted: userAborted };
         } finally {
             if (!streamTaskDetached) finishStreamTask();
         }
