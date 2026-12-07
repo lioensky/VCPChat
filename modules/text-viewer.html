@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-ui-mode="next">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -29,8 +29,6 @@
             --viewer-code-bg-hover: var(--accent-bg);
             --viewer-button-active-bg: var(--accent-bg);
             --viewer-top-light-effect-bg: var(--shimmer-color-transparent); /* 使用主题中的透明闪烁色 */
-            --viewer-heading-color: var(--highlight-text); /* 新增：深色主题下的标题颜色 */
-
         }
 
         /* Define CSS variables for light theme */
@@ -45,8 +43,6 @@
             --viewer-code-bg-hover: var(--accent-bg);
             --viewer-button-active-bg: var(--accent-bg);
             --viewer-top-light-effect-bg: var(--shimmer-color-transparent); /* 使用主题中的透明闪烁色 */
-            --viewer-heading-color-light: var(--highlight-text); /* 新增：浅色主题下的标题颜色 */
-
         }
 
         .custom-quote-dark {
@@ -54,20 +50,6 @@
         }
         .custom-quote-light {
             color: var(--quoted-text); /* 使用主题中的引用文本颜色 */
-        }
-
-        /* Markdown headings */
-        h1, h2, h3, h4, h5, h6 {
-            color: var(--viewer-heading-color); /* Default blue for headings in dark theme */
-        }
-
-        body.light-theme h1,
-        body.light-theme h2,
-        body.light-theme h3,
-        body.light-theme h4,
-        body.light-theme h5,
-        body.light-theme h6 {
-            color: var(--viewer-heading-color-light); /* Blue for headings in light theme */
         }
 
         /* --- CRITICAL FIX for external stylesheet override --- */
@@ -78,76 +60,39 @@
         }
 
         body {
-            font-family: var(--font-family-sans-serif, sans-serif);
-            background-color: var(--viewer-bg-color);
-            color: var(--viewer-primary-text);
+            font-family: var(--vcp-chat-font-family, var(--vcp-appearance-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif));
+            background-color: var(--primary-bg);
+            color: var(--primary-text);
             padding: 50px 20px 80px 20px; /* Adjust top padding for the 40px fixed title bar */
             margin: 0;
             line-height: 1.6;
             box-sizing: border-box;
         }
-        .content-container {
-            /* --- Frosted Glass Effect --- */
-            background-color: var(--panel-bg);
-            backdrop-filter: blur(12px) saturate(150%);
-            -webkit-backdrop-filter: blur(12px) saturate(150%);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
-
-            color: var(--viewer-primary-text); /* Ensure text inside container is also readable */
-            padding: 20px; /* Increased padding */
-            border-radius: 12px; /* Increased border-radius */
-            margin-top: 15px; /* 调整向下移动的距离 */
+        .viewer-message-shell {
+            display: block;
+            width: 100%;
+            max-width: 1080px;
+            margin: 15px auto 0;
+            padding: 0;
+            font-size: calc(14px * var(--vcp-appearance-font-scale, 1));
+            line-height: 1.5;
+            content-visibility: visible;
+            contain-intrinsic-size: auto;
         }
-        /* Ensure pre/code blocks are styled similarly to the main app if possible */
-/* Override default pre for our custom theme */
-        pre {
-            background-color: rgba(42, 45, 53, 0.85); /* Bluish-dark background from chat.css */
-            color: var(--viewer-code-text);
-            padding: 1em;
-            border-radius: 8px; /* Rounded corners */
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            overflow-x: auto;
+        .viewer-message-shell .content-container.md-content {
+            width: 100%;
+            max-width: 100%;
+            margin: 0;
+            padding: 20px 26px;
+            border-radius: 12px;
+            border-bottom-left-radius: 12px;
+            box-sizing: border-box;
+            overflow: visible;
+        }
+        .viewer-message-shell .md-content pre {
+            position: relative;
             white-space: pre-wrap;
             word-wrap: break-word;
-        }
-
-        /* --- Light Theme Code Block Overrides --- */
-        body.light-theme pre {
-            background-color: rgba(255, 250, 240, 0.85); /* 米白磨砂背景 */
-            color: #333333; /* 深灰色基础文字 */
-            border-color: rgba(0, 0, 0, 0.1);
-        }
-
-        /* --- Light Theme Syntax Highlighting Overrides --- */
-        body.light-theme pre code.hljs {
-            color: #333333;
-        }
-        body.light-theme pre .hljs-keyword {
-            color: #d73a49; /* Dark Red */
-        }
-        body.light-theme pre .hljs-built_in {
-            color: #6f42c1; /* Dark Purple */
-        }
-        body.light-theme pre .hljs-string {
-            color: #032f62; /* Dark Blue */
-        }
-        body.light-theme pre .hljs-comment {
-            color: #6a737d; /* Grey */
-            font-style: italic;
-        }
-        body.light-theme pre .hljs-number {
-            color: #005cc5; /* Blue */
-        }
-        body.light-theme pre .hljs-title,
-        body.light-theme pre .hljs-class .hljs-title {
-            color: #6f42c1; /* Dark Purple */
-        }
-        body.light-theme pre .hljs-params {
-            color: #24292e; /* Almost black */
-        }
-        body.light-theme pre .hljs-meta {
-            color: #e36209; /* Dark Orange */
         }
 
         /* Markdown horizontal rule: make --- render as a subtle fading separator */
@@ -209,22 +154,6 @@
             word-break: break-word;
             overflow-wrap: anywhere;
             line-break: anywhere;
-        }
-        pre {
-            background-color: var(--viewer-code-bg);
-            color: var(--viewer-code-text);
-            padding: 1em;
-            border-radius: 5px;
-            overflow-x: auto;
-            white-space: pre-wrap;
-            word-wrap: break-word;
-        }
-        code {
-            font-family: var(--font-family-monospace, monospace);
-            background-color: transparent; /* Background for inline code */
-            color: var(--viewer-inline-code-text);
-            padding: 0.2em 0.4em;
-            border-radius: 3px;
         }
         /* Style for the copy button */
         .copy-button {
@@ -452,24 +381,9 @@
             border-radius: 8px;
             padding: 15px;
             font-family: var(--font-family-monospace, monospace);
-            font-size: 14px;
+            font-size: 0.92em;
             line-height: 1.6;
             resize: vertical; /* Allow vertical resizing */
-        }
-        /* Basic Table Styling for Markdown */
-        table {
-            border-collapse: collapse;
-            width: 100%;
-            margin-bottom: 1em;
-            color: var(--viewer-primary-text); /* Ensure text color is inherited */
-        }
-        th, td {
-            border: 1px solid var(--viewer-code-bg-hover); /* Use a visible border color */
-            padding: 8px;
-            text-align: left;
-        }
-        th {
-            background-color: var(--viewer-code-bg); /* Slight background for headers */
         }
 
         /* Mermaid 源码由本地 Pele 渲染，颜色随阅读器主题实时更新。 */
@@ -603,18 +517,21 @@
 
         /* --- Start: Viewer-specific overrides for messageRenderer.css --- */
 
-        /* 阅读模式：工具调用块始终展开，不依赖 hover，不收纳。 */
+        /* 阅读模式：工具调用块默认保持展开，支持单卡点击及右下角一键折叠/展开。 */
         .content-container .vcp-tool-use-bubble {
             width: 100%;
             max-width: 100% !important;
             box-sizing: border-box;
         }
 
-        .content-container .vcp-tool-summary {
-            cursor: default;
+        .content-container .vcp-tool-summary,
+        .content-container .vcp-tool-result-header,
+        .content-container .vcp-tool-call-summary-header {
+            cursor: pointer;
+            user-select: none;
         }
 
-        .content-container .vcp-tool-details {
+        .content-container .vcp-tool-use-bubble.expanded .vcp-tool-details {
             max-height: none !important;
             opacity: 1 !important;
             overflow: auto !important;
@@ -623,8 +540,14 @@
             content-visibility: visible !important;
         }
 
-        .content-container .vcp-tool-use-bubble:hover .vcp-tool-details {
-            max-height: none !important;
+        .content-container .vcp-tool-use-bubble:not(.expanded) .vcp-tool-details {
+            display: none !important;
+        }
+
+        .content-container .vcp-tool-result-bubble:not(.expanded) .vcp-tool-result-collapsible-content,
+        .content-container .vcp-tool-result-bubble:not(.expanded) .vcp-tool-result-body,
+        .content-container .vcp-tool-call-summary-bubble:not(.expanded) .vcp-tool-call-summary-list {
+            display: none !important;
         }
 
         /*
@@ -643,22 +566,7 @@
             font-size: 0.85em;
             line-height: 1.5;
         }
-        /* 阅读模式：工具返回块默认折叠，点击头部展开。 */
-        .content-container .vcp-tool-result-bubble.collapsible .vcp-tool-result-header {
-            cursor: pointer;
-            user-select: none;
-        }
-
-        .content-container .vcp-tool-result-bubble.collapsible .vcp-tool-result-collapsible-content {
-            max-height: 0;
-            opacity: 0;
-            overflow: auto;
-            margin-top: 0;
-            transition: max-height 0.45s ease, opacity 0.32s ease, margin-top 0.32s ease;
-            content-visibility: hidden;
-        }
-
-        .content-container .vcp-tool-result-bubble.collapsible.expanded .vcp-tool-result-collapsible-content {
+        .content-container .vcp-tool-result-bubble.expanded .vcp-tool-result-collapsible-content {
             max-height: min(70vh, 720px);
             opacity: 1;
             margin-top: 10px;
@@ -783,13 +691,16 @@
            </button>
        </div>
    </div>
-    <div class="content-container" id="textContent">
-        <!-- 文本内容将在这里被渲染 -->
+    <div class="message-item assistant viewer-message-shell">
+        <div class="content-container md-content" id="textContent">
+            <!-- 文本内容将在这里被渲染 -->
+        </div>
     </div>
     <div id="customContextMenu" class="custom-context-menu">
         <button id="contextMenuCopy">复制</button>
         <button id="contextMenuCut">剪切</button>
         <button id="contextMenuDelete">删除</button>
+        <button id="contextMenuToggleTools" style="display: none;">折叠全部工具</button>
         <button id="contextMenuEditAll" style="display: none;">编辑全文</button>
         <button id="contextMenuCopyAll" style="display: none;">复制全文</button>
         <button id="contextMenuShareScreenshot" style="display: none;">分享截图</button>
@@ -819,7 +730,8 @@
     <!-- modern-screenshot 是 ESM 模块，由 text-viewer.js 中通过 import 加载，这里不需要再用 <script> 引入 -->
     <!-- draw.io viewer for embedding diagrams -->
     <script src="https://app.diagrams.net/js/viewer.min.js"></script>
-    <!-- Pretext 文本布局引擎 -->
+    <!-- 外观引擎与 Pretext 文本布局引擎 -->
+    <script src="ui-system/appearance-engine.js"></script>
     <script type="module" src="renderer/pretext-bridge.js"></script>
     <script type="module" src="text-viewer.js"></script>
 </body>
