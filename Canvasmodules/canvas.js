@@ -84,7 +84,13 @@ document.addEventListener('DOMContentLoaded', () => {
     let historyRenderGeneration = 0;
     let isApplyingExternalContent = false;
     let currentSession = { context: 'canvas', rootDir: '', metadata: {} };
+    const autoSaveStorageKey = 'vcpchat.canvas.autoSave';
     let autoSaveEnabled = true;
+    try {
+        autoSaveEnabled = localStorage.getItem(autoSaveStorageKey) !== 'false';
+    } catch {
+        // Keep the default if local storage is unavailable.
+    }
     const pendingSaves = new Map();
     const queuedSaves = new Map();
     let saveTimer;
@@ -171,6 +177,12 @@ document.addEventListener('DOMContentLoaded', () => {
         openDirBtn.disabled = switchingDirectory;
         newCanvasBtn.disabled = switchingDirectory;
         updateSaveButtons();
+    }
+
+    function updateAutoSaveUi() {
+        toggleAutosaveBtn.setAttribute('aria-checked', String(autoSaveEnabled));
+        toggleAutosaveBtn.textContent = `自动保存：${autoSaveEnabled ? '开' : '关'}`;
+        saveCanvasBtn.hidden = autoSaveEnabled;
     }
 
     function updateSaveButtons() {
@@ -804,11 +816,15 @@ document.addEventListener('DOMContentLoaded', () => {
     newCanvasBtn.addEventListener('click', async () => {
         if (!switchingDirectory && await prepareCanvasNavigation() && !switchingDirectory) api?.createNewCanvas();
     });
+    updateAutoSaveUi();
     toggleAutosaveBtn.addEventListener('click', () => {
         autoSaveEnabled = !autoSaveEnabled;
-        toggleAutosaveBtn.setAttribute('aria-checked', String(autoSaveEnabled));
-        toggleAutosaveBtn.textContent = `自动保存：${autoSaveEnabled ? '开' : '关'}`;
-        saveCanvasBtn.hidden = autoSaveEnabled;
+        try {
+            localStorage.setItem(autoSaveStorageKey, String(autoSaveEnabled));
+        } catch {
+            // The toggle still works for this window.
+        }
+        updateAutoSaveUi();
         if (pendingSaves.has(filePathSpan.textContent)) setSaveState('dirty');
         scheduleCanvasSave();
     });

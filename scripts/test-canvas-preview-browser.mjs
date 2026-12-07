@@ -99,7 +99,18 @@ try {
     assert.deepEqual(await page.evaluate(() => window.savedCanvasFiles.map(file => file.content)), [
         'manual draft', 'shortcut draft', 'automatic draft',
     ]);
-    console.log('Canvas preview isolation, compact toolbar, and save mode checks passed.');
+    await page.click('#toggle-autosave-btn');
+    await page.close();
+
+    const reopened = await browser.newPage();
+    await reopened.goto(canvasUrl.href);
+    assert.equal(await reopened.$eval('#toggle-autosave-btn', el => el.getAttribute('aria-checked')), 'false');
+    await reopened.waitForSelector('#save-canvas-btn', { visible: true });
+    await reopened.click('#toggle-autosave-btn');
+    await reopened.reload();
+    assert.equal(await reopened.$eval('#toggle-autosave-btn', el => el.getAttribute('aria-checked')), 'true');
+    assert.equal(await reopened.$eval('#save-canvas-btn', el => getComputedStyle(el).display), 'none');
+    console.log('Canvas preview isolation, compact toolbar, save modes, and preference persistence checks passed.');
 } finally {
     await browser.close();
 }
