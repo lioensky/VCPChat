@@ -1747,7 +1747,9 @@ async function renderRadarStage() {
     const runGroup = make('div', null, 'paper-toolbar-group');
     let state = null, timer = null, seq = 0, busyReview = false;
     let feedFilter = 'all'; // 'all' | 'recommend' | 'unreviewed' | 'saved'
-    let feedQuery = '';
+    let feedQuery = '', page = 0, rows = [], anchor = null, expanded = null;
+    const limit = 100;
+    function resetPage() { page = 0; anchor = expanded = null; }
     let completedSeen = null, initial = true;
     const chosen = new Set();
 
@@ -1783,7 +1785,7 @@ async function renderRadarStage() {
         b.type = 'button';
         b.setAttribute('aria-pressed', String(feedFilter === key));
         b.addEventListener('click', () => {
-            feedFilter = key;
+            feedFilter = key; resetPage();
             Object.entries(filterBtns).forEach(([k, btn]) => btn.setAttribute('aria-pressed', String(k === key)));
             if (state) paintFeed(state);
             syncControls();
@@ -1795,24 +1797,42 @@ async function renderRadarStage() {
     feedSearch.type = 'search';
     feedSearch.placeholder = '过滤候选标题或摘要…';
     feedSearch.addEventListener('input', () => {
-        feedQuery = feedSearch.value.trim().toLowerCase();
+        feedQuery = feedSearch.value.trim().toLowerCase(); resetPage();
         if (state) paintFeed(state);
     });
     feedToolbar.append(filterSeg, feedSearch);
 
     const feedList = make('div', null, 'candidate-list');
-    rightCol.append(deskCard, feedToolbar, feedList);
-    grid.append(rightCol);
+    const nav = make('div', null, 'radar-page-tools');
+    const prev = make('button', '上一页', 'btn-ghost'), next = make('button', '下一页', 'btn-ghost');
+    const pageLabel = make('span'), selectPage = make('button', '全选当页', 'btn-subtle');
+    selectPage.title = 'Shift + 点击复选框可连续选择';
+    nav.append(selectPage, prev, pageLabel, next);
+    feedToolbar.insertBefore(nav, feedSearch);
+    rightCol.append(feedToolbar, feedList); grid.append(deskCard, rightCol);
+    function turn(delta) { page += delta; anchor = expanded = null; paintFeed(state); }
+    prev.disabled = next.disabled = selectPage.disabled = true;
+    prev.onclick = () => turn(-1); next.onclick = () => turn(1);
+    selectPage.onclick = () => {
+        const all = rows.every(c => chosen.has(c.id));
+        if (!all && new Set([...chosen, ...rows.map(c => c.id)]).size > limit) return toast('跨页合计超过 100 篇，请先减少所选。', 'warn');
+        for (const c of rows) { if (all) chosen.delete(c.id); else chosen.add(c.id); }
+        anchor = null; paintFeed(state); syncControls();
+    };
+    stage.onclick = e => {
+        const open = feedList.querySelector('details[open]');
+        if (open && !open.contains(e.target)) { open.open = false; expanded = null; }
+    };
 
     function syncControls() {
         const activeReview = ['queued', 'running'].includes(state?.review?.status);
         scanBtn.disabled = !state?.subscriptions.some(r => r.enabled) || Boolean(state?.scanning);
         stopScanBtn.disabled = !state?.scanning;
         stopReviewBtn.disabled = !activeReview;
-        selectedBadge.textContent = `已选 ${chosen.size} / 20 篇`;
+        selectedBadge.textContent = `已选 ${chosen.size} / ${limit} 篇`;
         const agentName = agentSelect.selectedOptions[0]?.textContent || '';
         runReviewBtn.textContent = agentSelect.value ? `让 ${agentName} 初筛 (${chosen.size})` : `初筛所选 (${chosen.size})`;
-        runReviewBtn.disabled = busyReview || activeReview || !agentSelect.value || !criteriaInput.value.trim() || !chosen.size || chosen.size > 20;
+        runReviewBtn.disabled = busyReview || activeReview || !agentSelect.value || !criteriaInput.value.trim() || !chosen.size || chosen.size > limit;
     }
 
     agentSelect.onchange = criteriaInput.oninput = syncControls;
@@ -1854,13 +1874,20 @@ async function renderRadarStage() {
 
         for (const id of [...chosen]) if (!active.some(c => c.id === id)) chosen.delete(id);
 
+        const pages = Math.max(1, Math.ceil(visible.length / limit));
+        page = Math.max(0, Math.min(page, pages - 1));
+        rows = visible.slice(page * limit, (page + 1) * limit);
+        prev.disabled = page === 0; next.disabled = page + 1 >= pages;
+        pageLabel.textContent = `${page + 1} / ${pages} 页`;
+        selectPage.disabled = !rows.length;
+        selectPage.textContent = rows.length && rows.every(c => chosen.has(c.id)) ? '取消当页全选' : '全选当页';
         feedList.replaceChildren();
         if (!visible.length) {
             feedList.append(make('div', feedFilter === 'recommend' ? '暂无 AI 推荐论文，可切换到「全部」选择候选发起初筛。' : '当前筛选下暂无候选论文。请先在左侧添加订阅并点击「扫描启用的订阅」。', 'catalog-empty'));
             return;
         }
 
-        for (const c of visible) {
+        for (const c of rows) {
             const isRec = c.review?.decision === 'recommend';
             const card = make('article', null, 'candidate-card' + (chosen.has(c.id) ? ' is-selected' : '') + (isRec ? ' is-recommended' : ''));
             const top = make('div', null, 'candidate-top');
@@ -1869,18 +1896,20 @@ async function renderRadarStage() {
             box.type = 'checkbox';
             box.checked = chosen.has(c.id);
             box.setAttribute('aria-label', `选择 ${c.record.title}`);
-            box.addEventListener('change', () => {
-                if (box.checked) {
-                    if (chosen.size >= 20) {
-                        box.checked = false;
-                        toast('单次初筛最多选择 20 篇论文', 'warn');
-                        return;
-                    }
-                    chosen.add(c.id);
-                } else {
-                    chosen.delete(c.id);
+            box.addEventListener('click', e => {
+                const a = rows.findIndex(row => row.id === anchor), b = rows.indexOf(c);
+                const range = e.shiftKey && a >= 0 ? rows.slice(Math.min(a,b), Math.max(a,b)+1) : [c];
+                if (box.checked && chosen.size + range.filter(row => !chosen.has(row.id)).length > limit) {
+                    box.checked = chosen.has(c.id); return toast('单轮最多 100 篇，请先减少所选。', 'warn');
                 }
-                card.classList.toggle('is-selected', box.checked);
+                for (const row of range) { if (box.checked) chosen.add(row.id); else chosen.delete(row.id); }
+                anchor = c.id;
+                for (const [i, node] of [...feedList.children].entries()) {
+                    const checked = chosen.has(rows[i].id);
+                    node.querySelector('.candidate-check').checked = checked;
+                    node.classList.toggle('is-selected', checked);
+                }
+                selectPage.textContent = rows.every(row => chosen.has(row.id)) ? '取消当页全选' : '全选当页';
                 syncControls();
             });
 
@@ -1917,7 +1946,7 @@ async function renderRadarStage() {
                 await refresh();
             }, 'btn-ghost'));
 
-            top.append(box, main, acts);
+            top.append(box, main);
             card.append(top);
 
             if (c.review) {
@@ -1931,8 +1960,24 @@ async function renderRadarStage() {
             }
 
             const abs = make('details', null, 'candidate-abstract');
-            abs.append(make('summary', '展开摘要'), make('p', c.record.abstract || '来源未提供摘要。'));
-            card.append(abs);
+            const text = c.record.abstract?.trim() || '';
+            const preview = [...text].slice(0, 90).join('');
+            if (preview.length < text.length) {
+                const summary = make('summary');
+                const base = make('span', '▸ ' + preview + '…', 'abstract-budget');
+                base.setAttribute('aria-hidden', 'true');
+                const excerpt = make('span', '▸ ' + text, 'abstract-excerpt');
+                summary.append(base, excerpt, make('span', '收起摘要', 'abstract-close'));
+                abs.open = expanded === c.id;
+                summary.onclick = e => {
+                    e.preventDefault();
+                    for (const other of feedList.querySelectorAll('details[open]')) if (other !== abs) other.open = false;
+                    abs.open = !abs.open; expanded = abs.open ? c.id : null;
+                };
+                
+                abs.append(summary, make('p', text)); card.append(abs);
+            } else card.append(make('div', text || '来源未提供摘要。', 'candidate-meta'));
+            card.append(acts);
             feedList.append(card);
         }
     }
@@ -2046,7 +2091,7 @@ async function renderRadarStage() {
 
         const completedId = s.review?.status === 'completed' ? s.review.id : null;
         if ((completedId && completedId !== completedSeen) || (initial && s.candidates.some(c => !c.dismissed && c.review?.decision === 'recommend'))) {
-            feedFilter = 'recommend';
+            feedFilter = 'recommend'; resetPage();
             Object.entries(filterBtns).forEach(([k, btn]) => btn.setAttribute('aria-pressed', String(k === 'recommend')));
             chosen.clear();
         }

@@ -1726,10 +1726,16 @@ figcaption { text-align: center; margin-top: 6px; color: var(--muted); font-size
 /* --- Radar Stage --- */
 .radar-grid {
     display: grid;
-    grid-template-columns: 330px minmax(0, 1fr);
-    gap: 18px;
-    align-items: start;
+    grid-template-columns: minmax(250px, 1fr) minmax(0, 2fr);
+    gap: 16px;
+    align-items: stretch;
 }
+
+.radar-grid > .screening-desk { grid-column: 1 / -1; min-width: 0; }
+.radar-grid > .panel-card { min-width: 0; }
+.radar-grid .screening-bar-foot { margin-top: auto; }
+.radar-grid .rule-list { max-height: 15rem; overflow-y: auto; }
+.radar-page-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
 
 .panel-card {
     background: var(--paper);
@@ -1944,10 +1950,18 @@ figcaption { text-align: center; margin-top: 6px; color: var(--muted); font-size
 }
 
 .candidate-list {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+    align-items: stretch;
     gap: 10px;
 }
+.candidate-list > .catalog-empty { grid-column: 1 / -1; }
+.candidate-list article { min-width: 0; overflow-wrap: anywhere; }
+.candidate-card > .candidate-actions {
+    margin-top: auto;
+    justify-content: flex-end;
+}
+.candidate-abstract[open] summary { color: var(--ink); }
 
 .candidate-card {
     padding: 14px 16px;
@@ -2028,6 +2042,36 @@ figcaption { text-align: center; margin-top: 6px; color: var(--muted); font-size
     color: var(--muted);
     user-select: none;
 }
+.candidate-abstract:not([open]) {
+    flex: 1 0 auto;
+    position: relative;
+}
+
+.candidate-abstract:not([open]) summary {
+    display: block;
+    line-height: 1.5;
+}
+
+.candidate-abstract:not([open]) summary::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+}
+
+.abstract-budget { visibility: hidden; }
+
+.abstract-excerpt {
+    position: absolute;
+    inset: 0 0 auto;
+    max-height: 100%;
+    max-height: round(down, 100%, 1lh);
+    overflow: hidden;
+}
+
+.candidate-abstract:not([open]) .abstract-close,
+.candidate-abstract[open] .abstract-excerpt,
+.candidate-abstract[open] .abstract-budget { display: none; }
+
 .candidate-abstract p {
     margin: 6px 0 0;
     font-size: 12.5px;

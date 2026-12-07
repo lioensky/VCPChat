@@ -259,7 +259,7 @@ function createScholarTasks({ root, listAgents, getLibrary, recent, prepareDispa
     const actions = {
         async 'review.start'({ids,criteria,agentId}) {
             criteria=text(criteria,1500,'初筛要求');
-            if(!Array.isArray(ids)||!ids.length||ids.length>20||new Set(ids).size!==ids.length)throw Error('请选择 1–20 篇不同论文');
+                        if(!Array.isArray(ids)||!ids.length||ids.length>100||new Set(ids).size!==ids.length)throw Error('请选择 1–100 篇不同论文');
             const agent=await getAgent(agentId); if(!agent)throw Error('请选择有效 Agent');
             const {papers,jobId}=await transact(s=>{
                 if(s.jobs.some(j=>j.type==='review'&&ACTIVE.has(j.status)))throw Error('已有初筛进行中');
