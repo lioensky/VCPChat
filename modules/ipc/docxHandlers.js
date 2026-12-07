@@ -1,6 +1,6 @@
 'use strict';
 
-const { BrowserWindow, ipcMain, app, dialog } = require('electron');
+const { BrowserWindow, ipcMain, app, dialog, nativeTheme, screen } = require('electron');
 const path = require('path');
 const fs = require('fs-extra');
 const http = require('http');
@@ -10,6 +10,8 @@ const { execFile } = require('child_process');
 const windowService = require('../services/windowService');
 const WINDOW_APP_IDS = require('../services/windowAppIds');
 const { PRELOAD_ROLES, resolveAppPreload } = require('../services/preloadPaths');
+const { readSavedBounds, writeSavedBounds, restoreBounds } = require('../musicWindowBounds');
+const { extractThemePreviewVariables } = require('../services/themePreviewVariables');
 const scriptoriumImportService = require('../services/scriptoriumImportService');
 // Markdown、网页、PDF、表格、文本等文件原位打开（modules/scriptorium）。
 const fileViews = require('../scriptorium/fileViews');
@@ -73,12 +75,15 @@ const AGENT_DIRECT_MUTATION_METHODS = new Set([
 ]);
 
 let docxWindow = null;
+let docxWindowReady = false;
+let pendingOpenFilePath = null;
 let mainWindow = null;
 let openChildWindows = [];
 let projectRoot = null;
 let recentFilePath = null;
 let stylePackFilePath = null;
 let svgAssetFilePath = null;
+let boundsFilePath = null;
 let documentLibraryRoots = [];
 let initialized = false;
 let fontCache = null;
@@ -1203,6 +1208,28 @@ async function exportRichDocument(event, payload = {}) {
     }
 }
 
+function readThemePrimaryBg(theme) {
+    const fallback = theme === 'light' ? '#F2EFE7' : '#171A1D';
+    if (!projectRoot) return fallback;
+    try {
+        const css = fs.readFileSync(path.join(projectRoot, 'styles', 'themes.css'), 'utf8');
+        const color = extractThemePreviewVariables(css)?.[theme]?.['--primary-bg'];
+        return color && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(color)
+            ? color
+            : fallback;
+    } catch (_) {
+        return fallback;
+    }
+}
+
+function resolveInitialWindowAppearance() {
+    const theme = nativeTheme?.shouldUseDarkColors === false ? 'light' : 'dark';
+    return {
+        theme,
+        backgroundColor: readThemePrimaryBg(theme),
+    };
+}
+
 function focusWindow(win) {
     if (win.isMinimized()) win.restore();
     if (!win.isVisible()) win.show();
@@ -1212,6 +1239,10 @@ function focusWindow(win) {
 
 async function openDocxWindow(options = {}) {
     if (docxWindow && !docxWindow.isDestroyed()) {
+        if (!docxWindowReady) {
+            if (options.filePath) pendingOpenFilePath = options.filePath;
+            return docxWindow;
+        }
         focusWindow(docxWindow);
         if (options.filePath) {
             docxWindow.webContents.send('docx:open-path-request', options.filePath);
@@ -1219,14 +1250,21 @@ async function openDocxWindow(options = {}) {
         return docxWindow;
     }
 
-    docxWindow = new BrowserWindow({
-        width: 1480,
-        height: 940,
+    const workAreas = (screen?.getAllDisplays?.() || []).map((display) => display.workArea);
+    const restoredBounds = boundsFilePath
+        ? restoreBounds(readSavedBounds(boundsFilePath), workAreas, { minWidth: 980, minHeight: 680 })
+        : null;
+    const { theme, backgroundColor } = resolveInitialWindowAppearance();
+
+    const win = new BrowserWindow({
+        width: restoredBounds?.width || 1480,
+        height: restoredBounds?.height || 940,
+        ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
         minWidth: 980,
         minHeight: 680,
         frame: false,
         ...(process.platform === 'darwin' ? {} : { titleBarStyle: 'hidden' }),
-        backgroundColor: '#171A1D',
+        backgroundColor,
         show: false,
         title: 'VCP Scriptorium · 共笔文坊',
         icon: path.join(projectRoot, 'assets', 'icon.png'),
@@ -1239,31 +1277,103 @@ async function openDocxWindow(options = {}) {
             devTools: true,
         },
     });
+    docxWindow = win;
+    docxWindowReady = false;
+    pendingOpenFilePath = options.filePath || null;
 
-    openChildWindows.push(docxWindow);
-    windowService.attachWindow(WINDOW_APP_IDS.DOCX, docxWindow);
+    let boundsSaveTimer = null;
+    let boundsTrackingTimer = null;
+    let boundsTrackingReady = false;
+    const saveDocxBounds = () => {
+        if (!boundsFilePath || win.isDestroyed()) return;
+        writeSavedBounds(boundsFilePath, win, 'Scriptorium');
+    };
+    const scheduleBoundsSave = () => {
+        if (!boundsTrackingReady || !boundsFilePath || win.isDestroyed()) return;
+        if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+        boundsSaveTimer = setTimeout(() => {
+            boundsSaveTimer = null;
+            saveDocxBounds();
+        }, 250);
+    };
+    const syncWindowBackgroundColor = () => {
+        if (win.isDestroyed()) return;
+        win.setBackgroundColor?.(resolveInitialWindowAppearance().backgroundColor);
+    };
+    if (typeof nativeTheme?.on === 'function') {
+        nativeTheme.on('updated', syncWindowBackgroundColor);
+    }
 
-    docxWindow.once('ready-to-show', () => {
-        if (!docxWindow || docxWindow.isDestroyed()) return;
-        docxWindow.show();
-        if (options.filePath) {
-            docxWindow.webContents.send('docx:open-path-request', options.filePath);
+    openChildWindows.push(win);
+    windowService.attachWindow(WINDOW_APP_IDS.DOCX, win);
+
+    win.once('ready-to-show', () => {
+        if (win.isDestroyed()) return;
+        docxWindowReady = true;
+        if (restoredBounds?.maximized) win.maximize();
+        win.show();
+        const initialFilePath = pendingOpenFilePath;
+        pendingOpenFilePath = null;
+        if (initialFilePath) {
+            win.webContents.send('docx:open-path-request', initialFilePath);
         }
+        boundsTrackingTimer = setTimeout(() => {
+            boundsTrackingTimer = null;
+            boundsTrackingReady = true;
+        }, 250);
     });
 
-    await docxWindow.loadFile(path.join(projectRoot, 'ScriptoriumModules', 'scriptorium.html'));
-
-    docxWindow.on('closed', () => {
-        removeChildWindow(docxWindow);
+    win.on('resize', scheduleBoundsSave);
+    win.on('move', scheduleBoundsSave);
+    win.on('close', () => {
+        if (boundsSaveTimer) {
+            clearTimeout(boundsSaveTimer);
+            boundsSaveTimer = null;
+        }
+        if (boundsTrackingReady) saveDocxBounds();
+    });
+    win.on('closed', () => {
+        if (boundsSaveTimer) {
+            clearTimeout(boundsSaveTimer);
+            boundsSaveTimer = null;
+        }
+        if (boundsTrackingTimer) {
+            clearTimeout(boundsTrackingTimer);
+            boundsTrackingTimer = null;
+        }
+        const removeThemeListener = nativeTheme?.off || nativeTheme?.removeListener;
+        if (typeof removeThemeListener === 'function') {
+            removeThemeListener.call(nativeTheme, 'updated', syncWindowBackgroundColor);
+        }
+        removeChildWindow(win);
         pendingAgentRequests.forEach((pending) => {
             clearTimeout(pending.timer);
             pending.reject(new Error('Scriptorium 窗口已关闭。'));
         });
         pendingAgentRequests.clear();
-        docxWindow = null;
+        if (docxWindow === win) {
+            docxWindow = null;
+            docxWindowReady = false;
+            pendingOpenFilePath = null;
+        }
     });
 
-    return docxWindow;
+    try {
+        await win.loadFile(
+            path.join(projectRoot, 'ScriptoriumModules', 'scriptorium.html'),
+            { query: { theme } }
+        );
+    } catch (error) {
+        if (!win.isDestroyed()) win.destroy();
+        if (docxWindow === win) {
+            docxWindow = null;
+            docxWindowReady = false;
+            pendingOpenFilePath = null;
+        }
+        throw error;
+    }
+
+    return win;
 }
 
 function initialize(params) {
@@ -1296,6 +1406,9 @@ function initialize(params) {
         'Scriptorium',
         'svg-assets.json'
     );
+    boundsFilePath = params.appDataRoot
+        ? path.join(params.appDataRoot, 'Scriptorium', 'window-bounds.json')
+        : null;
     documentLibraryRoots = [
         {
             id: 'documents',
