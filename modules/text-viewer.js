@@ -860,7 +860,7 @@ ${codeContent}
         // Keep the original HTML out of the Markdown pipeline and the privileged viewer DOM.
         frame.setAttribute('sandbox', 'allow-scripts');
         frame.referrerPolicy = 'no-referrer';
-        const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'">`;
+        const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: http: https:; media-src data: blob: http: https:; font-src data: http: https:; form-action 'none'; base-uri 'none'">`;
         const doctype = source.match(/^\s*<!doctype\s+html\s*>/i)?.[0];
         frame.srcdoc = doctype
             ? doctype + policy + source.slice(doctype.length)

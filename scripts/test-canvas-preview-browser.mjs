@@ -56,6 +56,19 @@ try {
     const frame = await iframe.contentFrame();
     assert.ok(frame);
     await frame.waitForFunction(() => document.querySelector('#probe')?.textContent === 'animation ran');
+    const directives = await frame.$eval('meta[http-equiv="Content-Security-Policy"]', el =>
+        Object.fromEntries(el.content.split(';').map(directive => directive.trim().split(/\s+/))
+            .map(([name, ...sources]) => [name, sources])));
+    assert.deepEqual(directives, {
+        'default-src': ["'none'"],
+        'script-src': ["'unsafe-inline'"],
+        'style-src': ["'unsafe-inline'"],
+        'img-src': ['data:', 'blob:', 'http:', 'https:'],
+        'media-src': ['data:', 'blob:', 'http:', 'https:'],
+        'font-src': ['data:', 'http:', 'https:'],
+        'form-action': ["'none'"],
+        'base-uri': ["'none'"],
+    });
     assert.equal(await frame.$eval('#probe', el => el.dataset.parent), 'isolated');
     assert.equal(await page.$eval('.global-actions-container', el => getComputedStyle(el).display), 'none');
 
