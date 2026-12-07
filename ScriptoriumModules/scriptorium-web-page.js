@@ -157,6 +157,7 @@
         refreshTimer = setTimeout(refreshNow, 250);
     };
     if (window.ResizeObserver) new ResizeObserver(refreshEditor).observe(sourceHost);
+    window.addEventListener('scriptorium:appearance-applied', () => { if (page) refreshEditor(); });
     setView(mode); // 恢复上次的显示方式（须在 refreshEditor 定义之后）
 
     // ---------- 预览 ----------

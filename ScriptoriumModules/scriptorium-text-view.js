@@ -266,6 +266,7 @@
         if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) event.stopPropagation();
     });
     if (window.ResizeObserver) new ResizeObserver(() => { if (file) refresh(); }).observe(host);
+    window.addEventListener('scriptorium:appearance-applied', () => { if (file) refresh(); });
 
     UI.on('start', () => {
         session()?.subscribe?.((event) => {

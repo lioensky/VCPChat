@@ -115,6 +115,10 @@
             nativeApi.loadSvgAssetPacks?.() || [],
         saveSvgAssetPacks: (packs) =>
             nativeApi.saveSvgAssetPacks?.(packs),
+        loadPreferences: () =>
+            nativeApi.loadPreferences?.() ?? null,
+        savePreferences: (settings) =>
+            nativeApi.savePreferences?.(settings),
         listSystemFonts: (force) => nativeApi.listSystemFonts(force),
         loadAgentsList: () => nativeApi.loadAgentsList?.() || [],
         loadUserAvatar: () => nativeApi.loadUserAvatar?.() || null,
@@ -138,7 +142,10 @@
     });
 
     const settingsPort =
-        window.ScriptoriumSettings.createSettingsStore();
+        window.ScriptoriumSettings.createSettingsStore({
+            onPersist: (snapshot) =>
+                persistencePort.savePreferences?.(snapshot),
+        });
 
     const documentPort =
         window.ScriptoriumDocumentStore.createDocumentStore({
@@ -656,6 +663,7 @@
             open: (...args) => sourcePort?.open(...args),
             apply: (...args) => sourcePort?.apply(...args),
             format: (...args) => sourcePort?.format(...args),
+            refresh: (...args) => sourcePort?.refresh?.(...args),
             valueForMode: (...args) => sourcePort?.valueForMode?.(...args) || '',
             revealOffset: (...args) => sourcePort?.revealOffset(...args),
         },
@@ -664,6 +672,7 @@
             open: (...args) => sourceRightPort?.open(...args),
             syncFromModel: (...args) =>
                 sourceRightPort?.syncFromModel?.(...args),
+            refresh: (...args) => sourceRightPort?.refresh?.(...args),
             valueForMode: (...args) =>
                 sourceRightPort?.valueForMode?.(...args) || '',
             revealOffset: (...args) =>
@@ -675,6 +684,10 @@
         findPort: findFacade,
         mediaPort: mediaFacade,
         stylePort: styleFacade,
+        formattingPort: {
+            contextMenuOpen: () => formattingPort?.contextMenuOpen?.() === true,
+            hideContextMenu: () => formattingPort?.hideContextMenu?.(),
+        },
         dropdownsPort: {
             isOpen: () => dropdownsPort?.isOpen?.() === true,
             closeAll: () => dropdownsPort?.closeAll?.() || false,
@@ -1012,7 +1025,9 @@
             });
         } catch { /* document.fonts unavailable */ }
         if (!systemFontsList.length && !extras.length) return;
-        dropdownsPort.setFontOptions([...extras, ...systemFontsList]);
+        const merged = [...extras, ...systemFontsList];
+        dropdownsPort.setFontOptions(merged);
+        shell.setAvailableFonts?.(merged);
     }
 
     async function loadFonts() {
@@ -1102,7 +1117,26 @@
                 });
                 sessionPort.persistCheckpoint('AI 刻点');
             });
+        async function syncInitialPreferences() {
+            try {
+                const prefs = await persistencePort.loadPreferences?.();
+                if (!prefs || typeof prefs !== 'object') {
+                    return;
+                }
+                if (
+                    prefs.settings
+                    && typeof prefs.settings === 'object'
+                    && Object.keys(prefs.settings).length > 0
+                    && !settingsPort.hasLocalChanges?.()
+                ) {
+                    settingsPort.applyExternalSnapshot(prefs.settings, { startup: true });
+                    settingsPort.persist({ silentRemote: true });
+                }
+            } catch { /* preferences ipc unavailable in isolated tests */ }
+        }
+
         await Promise.all([
+            syncInitialPreferences(),
             loadFonts(),
             sessionPort.renderRecent(),
             libraryPort.refresh(),
