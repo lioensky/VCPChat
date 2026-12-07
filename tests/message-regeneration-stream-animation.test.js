@@ -211,3 +211,116 @@ test(`streaming regeneration expands workspace before transport: ${scenario}`, a
     dom.window.close();
 });
 }
+
+for (const mode of ['aborted-retired', 'rejected-retired', 'aborted-already-persisted']) {
+test(`streaming regeneration recovers lease when bridge rejects late error: ${mode}`, async () => {
+    const dom = new JSDOM('<!doctype html><div id="chat"></div>', { runScripts: 'outside-only', url: 'https://vcpchat.local/' });
+    const importRegex = /^import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"];?\s*$/gm;
+    for (const match of source.matchAll(importRegex)) {
+        const imported = await import(pathToFileURL(path.resolve(path.dirname(moduleFile), match[2])).href);
+        for (const rawSpec of match[1].split(',')) {
+            const spec = rawSpec.trim();
+            if (!spec) continue;
+            const [exportedName, localName] = spec.split(/\s+as\s+/).map(part => part.trim());
+            dom.window[localName || exportedName] = imported[exportedName];
+        }
+    }
+    dom.window.structuredClone = structuredClone;
+    const executableSource = source
+        .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+        .replace('export function createMessageContextMenu()', 'function createMessageContextMenu()')
+        .concat('\nwindow.__messageRegenerationTestApi = createMessageContextMenu();\n');
+    dom.window.eval(executableSource);
+
+    const history = [
+        { id: 'user-1', role: 'user', content: 'hello', timestamp: 100 },
+        { id: 'assistant-1', role: 'assistant', content: 'old response', timestamp: 200 },
+    ];
+    const selectedItem = { id: 'agent-1', type: 'agent', name: 'Nova', avatarUrl: 'nova.png', config: {} };
+    const callOrder = [];
+    const notices = [];
+    let placeholderMessageId = null;
+
+    const refs = {
+        electronAPI: {
+            getChatHistory: async () => structuredClone(history),
+            topicAdmissionAcquire: async () => { callOrder.push('acquire'); return { success: true }; },
+            topicAdmissionRelease: async () => { callOrder.push('release'); return { success: true }; },
+            topicAdmissionUncertain: async () => { callOrder.push('uncertain'); return { success: true }; },
+            getAgentConfig: async () => ({ id: 'agent-1', name: 'Nova', model: 'fixture-model', streamOutput: true }),
+            sendToVCP: async () => {
+                callOrder.push('transport');
+                if (mode === 'aborted-already-persisted' && placeholderMessageId) {
+                    const idx = history.findIndex(m => m.id === placeholderMessageId);
+                    const persisted = { id: placeholderMessageId, role: 'assistant', content: 'partial saved', isThinking: false, finishReason: 'cancelled', timestamp: 300 };
+                    if (idx >= 0) history[idx] = persisted;
+                    else history.push(persisted);
+                }
+                return mode === 'rejected-retired'
+                    ? { streamError: true, aborted: false, error: 'offline' }
+                    : { streamError: true, aborted: true, error: '请求已取消' };
+            },
+        },
+        uiHelper: { showToastNotification() {}, scrollToBottom() {} },
+        currentChatHistoryRef: { get: () => history, set: next => history.splice(0, history.length, ...next) },
+        currentSelectedItemRef: { get: () => selectedItem },
+        currentTopicIdRef: { get: () => 'topic-1' },
+        globalSettingsRef: { get: () => ({ vcpServerUrl: 'http://fixture.local/v1/chat', vcpApiKey: 'secret' }) },
+        historyMutationAuthority: { mutate: async (_d, transform) => ({ history: await transform(structuredClone(history)), result: { success: true } }) },
+        messageCommands: { updateSendButtonState() {} },
+    };
+
+    const dependencies = {
+        async renderMessage(message) {
+            if (message.notice) { notices.push(message); return null; }
+            const item = dom.window.document.createElement('article');
+            item.dataset.messageId = message.id;
+            dom.window.document.getElementById('chat').appendChild(item);
+            return item;
+        },
+        async startStream(message) {
+            placeholderMessageId = message.id;
+            assert.ok(message.admissionToken);
+            assert.equal(message.context.admissionToken, message.admissionToken);
+            callOrder.push('projection');
+        },
+        acceptStreamEvent() {
+            callOrder.push('bridge-rejected');
+            return false;
+        },
+        removeMessageById(id) {
+            callOrder.push(`remove:${id.startsWith('msg_') ? 'placeholder' : id}`);
+        },
+    };
+
+    dom.window.__messageRegenerationTestApi.initializeContextMenu(refs, dependencies);
+    await dom.window.__messageRegenerationTestApi.handleRegenerateResponse(history[1]);
+
+    if (mode === 'aborted-already-persisted') {
+        assert.deepEqual(callOrder, [
+            'acquire',
+            'remove:assistant-1',
+            'projection',
+            'transport',
+            'bridge-rejected',
+        ]);
+        assert.equal(history.length, 2);
+        assert.equal(history[1].content, 'partial saved');
+    } else {
+        assert.deepEqual(callOrder, [
+            'acquire',
+            'remove:assistant-1',
+            'projection',
+            'transport',
+            'bridge-rejected',
+            'remove:placeholder',
+            mode === 'aborted-retired' ? 'release' : 'uncertain',
+        ]);
+        assert.equal(history.length, 1);
+    }
+    assert.equal(notices.length, mode === 'rejected-retired' ? 1 : 0);
+
+    dom.window.__messageRegenerationTestApi.dispose();
+    dom.window.close();
+});
+}
