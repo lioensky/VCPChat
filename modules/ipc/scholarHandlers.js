@@ -107,6 +107,7 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows, listA
     const allowed = new Set(['search','save','list','createFolder','move','download','read','listDiscussion','readEdition','readingImage','parseTex','listCorrections','proposeCorrection','decideCorrection']);
     allowed.add('buildIndex');
     allowed.add('semanticSearch');
+    allowed.add('translationView');
     ipcMain.handle('scholar:request', async (event, operation, request) => {
         if (!from(event, window)) throw new Error('不允许的学术窗口来源');
         const service = await getLibrary();

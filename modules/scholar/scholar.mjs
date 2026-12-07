@@ -1001,9 +1001,9 @@ async function showPaper(item, artifact, warnings = [], edition = null, startPag
             status.textContent = '当前为 PDF 提取稿（TEI），公式与表格可能存在偏差；建议切换到 PDF 原版或使用 MinerU 精准解析。';
         }
         try {
-            if (edition) {
-                const scope = { id: item.id, readingId: edition.id };
-                const blocks = await api.readEdition(scope);
+            if (edition || ['tei','html'].includes(file.kind)) {
+                const scope = edition ? {id:item.id, readingId:edition.id} : {id:item.id,kind:file.kind,hash:file.hash};
+                const {blocks,cached} = await api.translationView(scope);
                 if (own !== selected) return;
                 const body = make('article', null, 'paper-body edition-body');
                 let active = null, previousPage = null;
@@ -1015,7 +1015,8 @@ async function showPaper(item, artifact, warnings = [], edition = null, startPag
                 }, { rootMargin: '400px' });
 
                 for (const block of blocks) {
-                    const node = wrapAnnotatableBlock(readingBlock(block), block.id);
+                    const anchor = edition ? block.id : `block-${block.id.slice(1)}`;
+                    const node = wrapAnnotatableBlock(readingBlock(block), anchor);
                     if (block.page && block.page !== previousPage) {
                         body.append(button(`第 ${block.page} 页 · 查看 PDF 原版`, () => showPaper(item, file, [], null, block.page), 'edition-page'));
                     }
@@ -1080,8 +1081,10 @@ async function showPaper(item, artifact, warnings = [], edition = null, startPag
                             try {
                                 const result = await api.translateBlock({ ...params, cachedOnly: false, refresh });
                                 if (own !== selected) return;
+                                current = result;
+                                editBtn.hidden = false;
                                 translation.replaceChildren();
-                                renderInline(translation, { text: result.text });
+                                renderInline(translation, { text: result.revision ?? result.text });
                                 translation.hidden = false;
                                 hasTranslated = true;
                                 node.classList.add('has-translation');
@@ -1117,12 +1120,24 @@ async function showPaper(item, artifact, warnings = [], edition = null, startPag
                         againBtn.hidden = true;
                         againBtn.addEventListener('click', () => void runTranslate(true));
 
-                        tools.append(translateBtn, againBtn);
+                        let current = cached[block.id];
+                        const editor = make('div', null, 'edition-tool'); editor.hidden = true;
+                        const draft = make('textarea'); draft.maxLength=24000; draft.setAttribute('aria-label','校订译文');
+                        let before;
+                        const editBtn=button('校订译文',()=>{before=current.revision ?? current.text; draft.value=before; editor.hidden=false; draft.focus();});
+                        editBtn.hidden=!current;
+                        editor.append(draft,button('保存校订',async()=>{
+                            const saved=await api.translateBlock({...params,before,revision:draft.value});
+                            if(own!==selected)return;
+                            current=saved; translation.replaceChildren(); renderInline(translation,{text:saved.revision}); editor.hidden=true;
+                        },'btn-primary'),button('取消',()=>{editor.hidden=true;}));
+                        if(current){renderInline(translation,{text:current.revision ?? current.text}); hasTranslated=true; node.classList.add('has-translation'); againBtn.hidden=false; translateBtn.textContent='收起译文';}
+                        tools.append(translateBtn, againBtn, editBtn); node.append(editor);
                         node.append(translation);
                         translatableRunners.push({ isDone: () => hasTranslated, run: () => runTranslate(false) });
                     }
 
-                    if (edition.parser !== 'pandoc-translation' && block.type === 'paragraph' && block.text?.length <= 4000 && !block.parts) {
+                    if (edition && edition.parser !== 'pandoc-translation' && block.type === 'paragraph' && block.text?.length <= 4000 && !block.parts) {
                         hasTools = true;
                         const editor = make('div', null, 'edition-tool');
                         editor.hidden = true;
@@ -1171,7 +1186,7 @@ async function showPaper(item, artifact, warnings = [], edition = null, startPag
                         node.addEventListener('click', select);
                     }
 
-                    if (block.type === 'heading') outlineItems.push({ id: block.id, text: block.text, level: 2 });
+                    if (block.type === 'heading') outlineItems.push({ id: anchor, text: block.text, level: Math.min(4,Math.max(2,Number(block.level)||2)) });
                     body.append(node);
                 }
 
@@ -1194,22 +1209,6 @@ async function showPaper(item, artifact, warnings = [], edition = null, startPag
                 paperFind.setSource({ scan: value => findInBody(body, value) });
             } else if (file.kind === 'pdf') {
                 await openPdf(item.id, file.hash, reader, own, startPage);
-            } else {
-                const blocks = await api.read({ id: item.id, hash: file.hash, kind: file.kind });
-                if (own === selected) {
-                    artifactBar.append(createReadingPrefsBar({ isEdition: false }));
-                    const body = make('article', null, 'paper-body');
-                    blocks.forEach((block, index) => {
-                        const blockId = `block-${index + 1}`;
-                        const renderedNode = readingBlock(block);
-                        if (block.type === 'heading') {
-                            outlineItems.push({ id: blockId, text: block.text, level: Math.min(4, Math.max(2, Number(block.level) || 2)) });
-                        }
-                        body.append(wrapAnnotatableBlock(renderedNode, blockId));
-                    });
-                    reader.append(body);
-                    paperFind.setSource({ scan: value => findInBody(body, value) });
-                }
             }
         } catch (error) {
             if (own === selected) reader.append(make('p', msg(error), 'inline-status-banner is-error'));

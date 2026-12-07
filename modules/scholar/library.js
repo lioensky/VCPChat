@@ -286,15 +286,42 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
         } finally { await file.close(); }
     }
     const translating = new Set();
-    async function translateBlock({ id, readingId, blockId, language = 'zh-CN', refresh = false }, allowNetwork = true) {
-        if (typeof blockId !== 'string' || !/^b[1-9]\d{0,5}$/.test(blockId) || !['zh-CN', 'en', 'ja'].includes(language)) throw new Error('无效的块或目标语言');
-        const block = (await readEdition({ id, readingId })).find(b => b.id === blockId);
-        if (!block || !['paragraph', 'heading', 'figure', 'caption'].includes(block.type) || !block.text?.trim() || block.text.length > 12000) throw new Error('此块不支持文本翻译');
-        const hash = digest(block.text);
-        const file = store.paperPath(id, `review/translations/${readingId}/${language}/${blockId}-${hash}.json`);
+    async function translationScope(req) {
+        if (req.readingId) return { key:req.readingId, blocks:await readEdition(req) };
+        if (!['tei','html'].includes(req.kind)) throw Error('无效的结构化正文');
+        return {key:`${req.kind}-${req.hash}`, blocks:(await read(req)).map((b,i)=>({...b,id:`b${i+1}`}))};
+    }
+    function translationDir(req,key) {
+        const language=req.language ?? 'zh-CN';
+        if (!['zh-CN','en','ja'].includes(language)) throw Error('无效目标语言');
+        return `review/translations/${key}/${language}`;
+    }
+    async function translationView(req) {
+        const {key,blocks}=await translationScope(req), dir=translationDir(req,key), cached={};
+        let names;
+        try { names=new Set(await fsp.readdir(store.paperPath(req.id,dir))); } catch(e) { if(e.code!=='ENOENT') throw e; }
+        if(names?.size) for(const b of blocks) {
+            if (!/^b[1-9]\d{0,5}$/.test(b.id) || !b.text) continue;
+            const name=`${b.id}-${digest(b.text)}.json`;
+            if(names.has(name)) cached[b.id]=JSON.parse(await fsp.readFile(store.paperPath(req.id,`${dir}/${name}`),'utf8'));
+        }
+        return {blocks,cached};
+    }
+    async function translateBlock(req, allowNetwork = true) {
+        const {id,blockId,language='zh-CN',refresh=false}=req;
+        if (!/^b[1-9]\d{0,5}$/.test(blockId)) throw Error('无效块');
+        const {key,blocks}=await translationScope(req);
+        const block=blocks.find(b=>b.id===blockId);
+        if (!block || !['paragraph','heading','figure','caption'].includes(block.type) || !block.text?.trim() || block.text.length>12000) throw Error('此块不支持文本翻译');
+        const hash=digest(block.text), file=store.paperPath(id,`${translationDir(req,key)}/${blockId}-${hash}.json`);
         let cached;
         try { cached = JSON.parse(await fsp.readFile(file, 'utf8')); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
+                if (req.revision !== undefined) {
+            if (!cached || typeof req.revision !== 'string' || !req.revision.trim() || req.revision.length>24000 || (cached.revision ?? cached.text)!==req.before || translating.has(file)) throw Error('译文已变化、正在翻译或校订内容无效');
+            translating.add(file);
+            try { const entry={...cached,revision:req.revision.trim()}; await put(file,JSON.stringify(entry)); return entry; } finally { translating.delete(file); }
+        }
         if (!allowNetwork || (cached && !refresh)) return cached ?? null;
         if (!translate) throw new Error('V 翻译不可用');
         if (translating.has(file) || translating.size >= 3) throw new Error('翻译任务繁忙，请稍后再试');
@@ -317,7 +344,7 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
                 restored = restored.replace(slot, () => value);
             }
             if (restored.includes(prefix)) throw new Error('译文包含无效占位符');
-            const entry = { ...result, text: restored, hash, language, created: Date.now() };
+                        const entry = { ...result, text: restored, ...(cached?.revision ? {revision:cached.revision} : {}), hash, language, created: Date.now() };
             await put(file, JSON.stringify(entry));
             return entry;
         } finally { translating.delete(file); }
@@ -410,6 +437,7 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
     }
     const paperFolder = id => path.dirname(store.paperPath(paper(id).id, 'paper.json'));
     const service={ ...index, search, save, saveRecords, recent: (source, range) => provider.recent(source, range), list, move, createFolder, download, importPdf, read, asset, paperFolder, listDiscussion, publishDiscussion, parsePdf, parseTex, translateTex, readEdition, readingImage, translateBlock, listCorrections, proposeCorrection, decideCorrection, get: id => view(paper(id)), close: () => {} };
+    service.translationView = translationView;
     const active=new Map();
     for(const key of ['download','importPdf','read','publishDiscussion','parsePdf','parseTex','translateTex','readEdition','readingImage','translateBlock','proposeCorrection','decideCorrection','buildIndex']) {
         const fn=service[key]; service[key]=async (...args)=>{const id=key==='importPdf'?'*':args[0]?.id ?? args[0];active.set(id,(active.get(id)||0)+1);try{return await fn(...args);}finally{const n=active.get(id)-1;if(n)active.set(id,n);else active.delete(id);}};
