@@ -176,85 +176,609 @@
         return base;
     }
 
-    /**
-     * 校验/规范化规则集合
-     */
-    function normalizeRuleStore(store) {
-        const safe = (store && typeof store === 'object') ? store : {};
-        const rules = Array.isArray(safe.rules) ? safe.rules : [];
-        const normalized = rules
-            .filter(function (r) { return r && typeof r === 'object'; })
-            .map(function (r) {
-                const t = ['system_suffix', 'user_suffix', 'context_inject'].indexOf(r.type) !== -1
-                    ? r.type : 'system_suffix';
-                const out = {
-                    id: typeof r.id === 'string' && r.id ? r.id : ('rule_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8)),
-                    name: typeof r.name === 'string' ? r.name : '未命名规则',
-                    type: t,
-                    enabled: r.enabled !== false,
-                    content: typeof r.content === 'string' ? r.content : '',
-                    scope: ['global', 'agent', 'group'].indexOf(r.scope) !== -1 ? r.scope : 'global',
-                    wrap: r.wrap !== false // 默认包裹
-                };
-                if (typeof r.builtinKey === 'string' && r.builtinKey) {
-                    out.builtinKey = r.builtinKey;
-                }
-                if (r.source === 'official' || r.source === 'user') {
-                    out.source = r.source;
-                }
-                if (r.isBuiltin === true) {
-                    out.isBuiltin = true;
-                }
-                if (Number.isFinite(Number(r.order))) {
-                    out.order = Math.max(0, Number(r.order));
-                }
-                if (t === 'context_inject') {
-                    out.role = r.role === 'assistant' ? 'assistant' : 'user';
-                    out.depth = Math.max(0, Number(r.depth) || 0);
-                }
-                return out;
-            });
-        return { version: 1, rules: normalized };
+    const OFFICIAL_PATCH_FIELDS = ['name', 'type', 'scope', 'wrap', 'content', 'role', 'depth'];
+    const VALID_RULE_TYPES = ['system_suffix', 'user_suffix', 'context_inject'];
+    const VALID_RULE_SCOPES = ['global', 'agent', 'group'];
+
+    function isPlainObject(value) {
+        return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function isFiniteNonNegativeNumber(value) {
+        if (value === null || value === '' || typeof value === 'boolean') return false;
+        const num = Number(value);
+        return Number.isFinite(num) && num >= 0;
     }
 
     /**
-     * 合并两个同构规则文件。来源标记只由文件决定，文件内伪造的标记会被覆盖。
+     * 获取官方规则的稳定覆盖键（优先 builtinKey，回退 id）
+     * @param {object} rule
+     * @returns {string}
+     */
+    function getOfficialRuleKey(rule) {
+        if (rule && typeof rule.builtinKey === 'string' && rule.builtinKey.trim()) {
+            return rule.builtinKey.trim();
+        }
+        return rule && rule.id != null ? String(rule.id) : '';
+    }
+
+    /**
+     * 提取官方规则的规范化定义态视图（仅含白名单字段）
+     * @param {object} rule
+     * @returns {object}
+     */
+    function canonicalOfficialDefinition(rule) {
+        const src = isPlainObject(rule) ? rule : {};
+        const type = VALID_RULE_TYPES.indexOf(src.type) !== -1 ? src.type : 'system_suffix';
+        const canon = {
+            name: typeof src.name === 'string' ? src.name : '未命名规则',
+            type: type,
+            scope: VALID_RULE_SCOPES.indexOf(src.scope) !== -1 ? src.scope : 'global',
+            wrap: src.wrap !== false,
+            content: typeof src.content === 'string' ? src.content : ''
+        };
+        if (type === 'context_inject') {
+            canon.role = src.role === 'assistant' ? 'assistant' : 'user';
+            canon.depth = Math.max(0, Math.floor(Number(src.depth) || 0));
+        }
+        return canon;
+    }
+
+    /**
+     * 计算官方规则定义态的 32-bit FNV-1a 确定性指纹（8 位小写十六进制）
+     * @param {object} rule
+     * @returns {string}
+     */
+    function hashOfficialRule(rule) {
+        const input = JSON.stringify(canonicalOfficialDefinition(rule));
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < input.length; i++) {
+            hash ^= input.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+        }
+        return (hash >>> 0).toString(16).padStart(8, '0');
+    }
+
+    function normalizePatchObject(rawPatch) {
+        if (!isPlainObject(rawPatch)) return null;
+        const patch = {};
+        if (typeof rawPatch.name === 'string') patch.name = rawPatch.name;
+        if (VALID_RULE_TYPES.indexOf(rawPatch.type) !== -1) patch.type = rawPatch.type;
+        if (VALID_RULE_SCOPES.indexOf(rawPatch.scope) !== -1) patch.scope = rawPatch.scope;
+        if (typeof rawPatch.wrap === 'boolean') patch.wrap = rawPatch.wrap;
+        if (typeof rawPatch.content === 'string') patch.content = rawPatch.content;
+        if (rawPatch.role === 'assistant' || rawPatch.role === 'user') patch.role = rawPatch.role;
+        if (isFiniteNonNegativeNumber(rawPatch.depth)) {
+            patch.depth = Math.max(0, Math.floor(Number(rawPatch.depth)));
+        }
+        return Object.keys(patch).length > 0 ? patch : null;
+    }
+
+    function computeOfficialPatch(candidateRule, baseRule) {
+        const edited = canonicalOfficialDefinition(candidateRule);
+        const base = canonicalOfficialDefinition(baseRule);
+        const diff = {};
+        ['name', 'type', 'scope', 'wrap', 'content'].forEach(function (field) {
+            if (edited[field] !== base[field]) {
+                diff[field] = edited[field];
+            }
+        });
+        if (edited.type === 'context_inject') {
+            if (base.type !== 'context_inject') {
+                diff.role = edited.role;
+                diff.depth = edited.depth;
+            } else {
+                if (edited.role !== base.role) diff.role = edited.role;
+                if (edited.depth !== base.depth) diff.depth = edited.depth;
+            }
+        }
+        return diff;
+    }
+
+    /**
+     * 规范化官方覆盖字典，剔除非白名单脏数据
+     * @param {*} rawOverrides
+     * @returns {object}
+     */
+    function normalizeOfficialOverrides(rawOverrides) {
+        if (!isPlainObject(rawOverrides)) return {};
+        const result = {};
+        Object.keys(rawOverrides).forEach(function (rawKey) {
+            const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+            if (!key) return;
+            const entry = rawOverrides[rawKey];
+            if (!isPlainObject(entry)) return;
+            const clean = {};
+            if (typeof entry.enabled === 'boolean') clean.enabled = entry.enabled;
+            if (isFiniteNonNegativeNumber(entry.order)) clean.order = Number(entry.order);
+            if (entry.hidden === true) clean.hidden = true;
+            if (typeof entry.baseHash === 'string' && entry.baseHash.trim()) {
+                clean.baseHash = entry.baseHash.trim();
+            }
+            const patch = normalizePatchObject(entry.patch);
+            if (patch) clean.patch = patch;
+            if (Object.keys(clean).length > 0) {
+                result[key] = clean;
+            }
+        });
+        return result;
+    }
+
+    function cloneOverridesMap(overrides) {
+        const out = {};
+        Object.keys(overrides).forEach(function (k) {
+            const entry = overrides[k];
+            const copy = { ...entry };
+            if (entry.patch) copy.patch = { ...entry.patch };
+            out[k] = copy;
+        });
+        return out;
+    }
+
+    function normalizeSingleRule(r) {
+        const t = VALID_RULE_TYPES.indexOf(r.type) !== -1 ? r.type : 'system_suffix';
+        const out = {
+            id: typeof r.id === 'string' && r.id ? r.id : ('rule_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8)),
+            name: typeof r.name === 'string' ? r.name : '未命名规则',
+            type: t,
+            enabled: r.enabled !== false,
+            content: typeof r.content === 'string' ? r.content : '',
+            scope: VALID_RULE_SCOPES.indexOf(r.scope) !== -1 ? r.scope : 'global',
+            wrap: r.wrap !== false // 默认包裹
+        };
+        if (typeof r.builtinKey === 'string' && r.builtinKey) {
+            out.builtinKey = r.builtinKey;
+        }
+        if (r.source === 'official' || r.source === 'user') {
+            out.source = r.source;
+        }
+        if (r.isBuiltin === true) {
+            out.isBuiltin = true;
+        }
+        if (isFiniteNonNegativeNumber(r.order)) {
+            out.order = Math.max(0, Number(r.order));
+        }
+        if (t === 'context_inject') {
+            out.role = r.role === 'assistant' ? 'assistant' : 'user';
+            out.depth = Math.max(0, Math.floor(Number(r.depth) || 0));
+        }
+        return out;
+    }
+
+    /**
+     * 规范化存储结构，补齐缺失字段
+     */
+    function normalizeRuleStore(store) {
+        if (!store || typeof store !== 'object') {
+            return { version: 1, rules: [] };
+        }
+        const rules = Array.isArray(store.rules) ? store.rules : [];
+        const normalized = rules
+            .filter(function (r) { return r && typeof r === 'object'; })
+            .map(normalizeSingleRule);
+        return { version: 1, rules: normalized };
+    }
+
+    function buildOfficialDefaultSnapshot(rule) {
+        const canon = canonicalOfficialDefinition(rule);
+        const snap = {
+            id: rule.id,
+            name: canon.name,
+            type: canon.type,
+            enabled: rule.enabled !== false,
+            content: canon.content,
+            scope: canon.scope,
+            wrap: canon.wrap
+        };
+        if (rule.builtinKey) snap.builtinKey = rule.builtinKey;
+        if (canon.type === 'context_inject') {
+            snap.role = canon.role;
+            snap.depth = canon.depth;
+        }
+        return snap;
+    }
+
+    /**
+     * 合并只读官方基座与个人配置（含 officialOverrides）。
+     * 来源标记只由文件决定，文件内伪造的标记会被覆盖。
      */
     function combineRuleStores(officialStore, userStore) {
-        const officialRules = normalizeRuleStore(officialStore).rules.map(function (rule, index) {
-            return { ...rule, source: 'official', isBuiltin: true, order: Number.isFinite(rule.order) ? rule.order : index };
+        const officialRaw = normalizeRuleStore(officialStore).rules;
+        const rawUserRules = Array.isArray(userStore && userStore.rules) ? userStore.rules : [];
+        const userNormalized = normalizeRuleStore(userStore).rules;
+        const overrides = cloneOverridesMap(normalizeOfficialOverrides(userStore && userStore.officialOverrides));
+
+        const officialByKey = new Map();
+        const officialKeySet = new Set();
+        officialRaw.forEach(function (rule) {
+            const key = getOfficialRuleKey(rule);
+            if (key) {
+                officialByKey.set(key, rule);
+                officialKeySet.add(key);
+            }
+            if (rule.id) {
+                officialByKey.set(rule.id, rule);
+                officialKeySet.add(rule.id);
+            }
         });
-        const userRules = normalizeRuleStore(userStore).rules.map(function (rule, index) {
-            return { ...rule, source: 'user', isBuiltin: false, order: Number.isFinite(rule.order) ? rule.order : officialRules.length + index };
+
+        // 吸收 v2 遗留的用户侧同 builtinKey 官方覆盖记录，避免重复渲染
+        const cleanUserRules = [];
+        userNormalized.forEach(function (uRule) {
+            const uBuiltinKey = typeof uRule.builtinKey === 'string' ? uRule.builtinKey.trim() : '';
+            if (uBuiltinKey && officialKeySet.has(uBuiltinKey)) {
+                const matchedOfficial = officialByKey.get(uBuiltinKey);
+                if (matchedOfficial) {
+                    const key = getOfficialRuleKey(matchedOfficial);
+                    if (!overrides[key] && !overrides[matchedOfficial.id]) {
+                        const absorbed = { enabled: uRule.enabled !== false };
+                        if (Number.isFinite(uRule.order)) absorbed.order = uRule.order;
+                        const diffPatch = computeOfficialPatch(uRule, matchedOfficial);
+                        if (Object.keys(diffPatch).length > 0) {
+                            absorbed.patch = diffPatch;
+                            absorbed.baseHash = hashOfficialRule(matchedOfficial);
+                        }
+                        overrides[key] = absorbed;
+                    }
+                    return;
+                }
+            }
+            cleanUserRules.push(uRule);
+        });
+
+        const hasOfficialOverridesField = Boolean(
+            isPlainObject(userStore) &&
+            Object.prototype.hasOwnProperty.call(userStore, 'officialOverrides') &&
+            isPlainObject(userStore.officialOverrides)
+        );
+        const hasExistingLayout = Object.keys(overrides).length > 0 ||
+            (hasOfficialOverridesField && rawUserRules.some(function (r) { return r && isFiniteNonNegativeNumber(r.order); }));
+
+        let maxKnownOrder = -1;
+        cleanUserRules.forEach(function (r) {
+            if (Number.isFinite(r.order) && r.order > maxKnownOrder) maxKnownOrder = r.order;
+        });
+        Object.keys(overrides).forEach(function (k) {
+            if (Number.isFinite(overrides[k].order) && overrides[k].order > maxKnownOrder) {
+                maxKnownOrder = overrides[k].order;
+            }
+        });
+        let tailOrderCursor = Math.max(maxKnownOrder, officialRaw.length + cleanUserRules.length);
+
+        const hiddenOfficialRules = [];
+        const combinedEntries = [];
+
+        officialRaw.forEach(function (rule, index) {
+            const key = getOfficialRuleKey(rule);
+            const officialDefault = buildOfficialDefaultSnapshot(rule);
+            const officialHash = hashOfficialRule(officialDefault);
+            const ov = overrides[key] || (rule.id ? overrides[rule.id] : null) || null;
+
+            if (ov && ov.hidden === true) {
+                hiddenOfficialRules.push({
+                    id: rule.id,
+                    builtinKey: rule.builtinKey,
+                    key: key,
+                    name: rule.name,
+                    type: rule.type,
+                    scope: rule.scope
+                });
+                return;
+            }
+
+            let order;
+            let hasExplicitOrder = false;
+            if (ov && Number.isFinite(ov.order)) {
+                order = ov.order;
+                hasExplicitOrder = true;
+            } else if (hasExistingLayout) {
+                order = ++tailOrderCursor;
+                hasExplicitOrder = false;
+            } else {
+                order = Number.isFinite(rule.order) ? rule.order : index;
+                hasExplicitOrder = Number.isFinite(rule.order);
+            }
+
+            const merged = { ...officialDefault };
+            const hasPatch = Boolean(ov && ov.patch && Object.keys(ov.patch).length > 0);
+            if (hasPatch) {
+                OFFICIAL_PATCH_FIELDS.forEach(function (field) {
+                    if (Object.prototype.hasOwnProperty.call(ov.patch, field)) {
+                        merged[field] = ov.patch[field];
+                    }
+                });
+            }
+            if (merged.type !== 'context_inject') {
+                delete merged.role;
+                delete merged.depth;
+            } else {
+                merged.role = merged.role === 'assistant' ? 'assistant' : 'user';
+                merged.depth = Math.max(0, Math.floor(Number(merged.depth) || 0));
+            }
+
+            const enabled = (ov && typeof ov.enabled === 'boolean') ? ov.enabled : officialDefault.enabled;
+            const isCustomized = hasPatch;
+            const hasOfficialUpdate = Boolean(isCustomized && ov.baseHash && ov.baseHash !== officialHash);
+
+            combinedEntries.push({
+                rule: {
+                    ...merged,
+                    enabled: enabled,
+                    source: 'official',
+                    isBuiltin: true,
+                    order: order,
+                    officialHash: officialHash,
+                    isCustomized: isCustomized,
+                    hasOfficialUpdate: hasOfficialUpdate,
+                    officialDefault: { ...officialDefault }
+                },
+                order: order,
+                priority: hasExplicitOrder ? 0 : 1,
+                originGroup: 0,
+                originIndex: index
+            });
+        });
+
+        cleanUserRules.forEach(function (rule, index) {
+            const hasExplicitOrder = Number.isFinite(rule.order);
+            const order = hasExplicitOrder ? rule.order : officialRaw.length + index;
+            combinedEntries.push({
+                rule: {
+                    ...rule,
+                    source: 'user',
+                    isBuiltin: false,
+                    order: order
+                },
+                order: order,
+                priority: 0,
+                originGroup: 1,
+                originIndex: index
+            });
+        });
+
+        combinedEntries.sort(function (a, b) {
+            if (a.order !== b.order) return a.order - b.order;
+            if (a.priority !== b.priority) return a.priority - b.priority;
+            if (a.originGroup !== b.originGroup) return a.originGroup - b.originGroup;
+            return a.originIndex - b.originIndex;
         });
 
         return {
             version: 3,
-            rules: officialRules.concat(userRules).sort(function (a, b) {
-                return a.order - b.order;
-            })
+            rules: combinedEntries.map(function (entry) { return entry.rule; }),
+            hiddenOfficialRules: hiddenOfficialRules
         };
     }
 
+    function stripRuntimeFields(rule) {
+        const out = { ...rule };
+        delete out.source;
+        delete out.isBuiltin;
+        delete out.officialHash;
+        delete out.isCustomized;
+        delete out.hasOfficialUpdate;
+        delete out.officialDefault;
+        Object.keys(out).forEach(function (k) {
+            if (k.charAt(0) === '_') delete out[k];
+        });
+        return out;
+    }
+
     /**
-     * 把运行时规则按来源拆回两个同构文件，并写入统一顺序。
+     * 把运行时规则按来源拆回：
+     * - 标准只读基座模式（传入合法 baseOfficialStore）：官方基座只读保持不变，全部个人排序/开关/编辑/隐藏落入 userStore.officialOverrides
+     * - 无基座回退兼容模式（未传 baseOfficialStore）：保持单参数兼容行为并同步写入 officialOverrides
      */
-    function splitRuleStore(store) {
+    function splitRuleStore(store, baseOfficialStore, previousUserStore) {
+        const hasBaseOfficial = isPlainObject(baseOfficialStore) && Array.isArray(baseOfficialStore.rules);
+
+        if (hasBaseOfficial) {
+            const nextOverrides = cloneOverridesMap(
+                normalizeOfficialOverrides(previousUserStore && previousUserStore.officialOverrides)
+            );
+            const prevRawOverrides = normalizeOfficialOverrides(previousUserStore && previousUserStore.officialOverrides);
+            const hasPrevOverridesContext = Boolean(
+                isPlainObject(previousUserStore) &&
+                Object.prototype.hasOwnProperty.call(previousUserStore, 'officialOverrides') &&
+                isPlainObject(previousUserStore.officialOverrides)
+            );
+            const hideSet = new Set();
+            if (Array.isArray(store && store.hideOfficialKeys)) {
+                store.hideOfficialKeys.forEach(function (rawKey) {
+                    const k = typeof rawKey === 'string' ? rawKey.trim() : '';
+                    if (k) hideSet.add(k);
+                });
+            }
+            const unhideSet = new Set();
+            if (Array.isArray(store && store.unhideOfficialKeys)) {
+                store.unhideOfficialKeys.forEach(function (rawKey) {
+                    const k = typeof rawKey === 'string' ? rawKey.trim() : '';
+                    if (!k) return;
+                    unhideSet.add(k);
+                    if (nextOverrides[k]) {
+                        delete nextOverrides[k].hidden;
+                        if (Object.keys(nextOverrides[k]).length === 0) {
+                            delete nextOverrides[k];
+                        }
+                    }
+                });
+            }
+
+            const baseOfficialNormalized = normalizeRuleStore(baseOfficialStore).rules;
+            const baseOfficialMap = new Map();
+            baseOfficialNormalized.forEach(function (rule) {
+                const key = getOfficialRuleKey(rule);
+                if (key) baseOfficialMap.set(key, rule);
+                if (rule.id) baseOfficialMap.set(rule.id, rule);
+            });
+
+            const rawRules = Array.isArray(store && store.rules) ? store.rules : [];
+            const userRules = [];
+            const seenActiveOfficialKeys = new Set();
+
+            rawRules.forEach(function (rawRule, index) {
+                if (!isPlainObject(rawRule)) return;
+                const candidateBuiltinKey = typeof rawRule.builtinKey === 'string' ? rawRule.builtinKey.trim() : '';
+                const isOfficial = rawRule.source === 'official' ||
+                    rawRule.isBuiltin === true ||
+                    Boolean(candidateBuiltinKey && baseOfficialMap.has(candidateBuiltinKey));
+
+                if (!isOfficial) {
+                    const cleanUser = stripRuntimeFields(normalizeSingleRule(rawRule));
+                    cleanUser.order = index;
+                    userRules.push(cleanUser);
+                    return;
+                }
+
+                const lookupKey = getOfficialRuleKey(rawRule);
+                const baseRule = baseOfficialMap.get(lookupKey) ||
+                    (rawRule.id ? baseOfficialMap.get(rawRule.id) : null);
+                if (!baseRule) return;
+
+                const key = getOfficialRuleKey(baseRule);
+                seenActiveOfficialKeys.add(key);
+
+                const prevOv = nextOverrides[key] ||
+                    (baseRule.id && baseRule.id !== key ? nextOverrides[baseRule.id] : null) ||
+                    {};
+                if (baseRule.id && baseRule.id !== key && Object.prototype.hasOwnProperty.call(nextOverrides, baseRule.id)) {
+                    delete nextOverrides[baseRule.id];
+                }
+
+                const nextEntry = {
+                    enabled: rawRule.enabled !== false,
+                    order: index
+                };
+                const baseHashNow = hashOfficialRule(baseRule);
+                const shouldRecomputePatch = rawRule._resetOfficialPatch === true ||
+                    rawRule._patchOfficial === true ||
+                    previousUserStore === undefined;
+
+                if (rawRule._resetOfficialPatch === true) {
+                    // 显式恢复默认：不写 patch 与 baseHash
+                } else if (shouldRecomputePatch) {
+                    const diffPatch = computeOfficialPatch(rawRule, baseRule);
+                    if (Object.keys(diffPatch).length > 0) {
+                        nextEntry.patch = diffPatch;
+                        nextEntry.baseHash = baseHashNow;
+                    }
+                } else if (prevOv.patch && Object.keys(prevOv.patch).length > 0) {
+                    nextEntry.patch = { ...prevOv.patch };
+                    nextEntry.baseHash = rawRule._ackOfficialUpdate === true
+                        ? baseHashNow
+                        : (prevOv.baseHash || baseHashNow);
+                }
+
+                nextOverrides[key] = nextEntry;
+            });
+
+            baseOfficialNormalized.forEach(function (baseRule) {
+                const key = getOfficialRuleKey(baseRule);
+                if (!seenActiveOfficialKeys.has(key) && !unhideSet.has(key) && !unhideSet.has(baseRule.id)) {
+                    const explicitlyHidden = hideSet.has(key) || (baseRule.id && hideSet.has(baseRule.id));
+                    const knownInPrevOverrides = !hasPrevOverridesContext ||
+                        Object.keys(prevRawOverrides).length === 0 ||
+                        Object.prototype.hasOwnProperty.call(prevRawOverrides, key) ||
+                        Boolean(baseRule.id && Object.prototype.hasOwnProperty.call(prevRawOverrides, baseRule.id));
+                    if (explicitlyHidden || knownInPrevOverrides) {
+                        const existing = nextOverrides[key] || {};
+                        nextOverrides[key] = { ...existing, hidden: true };
+                    }
+                }
+            });
+
+            return {
+                officialStore: {
+                    version: 3,
+                    rules: baseOfficialStore.rules.map(cloneRule)
+                },
+                userStore: {
+                    version: 3,
+                    rules: userRules,
+                    officialOverrides: nextOverrides
+                }
+            };
+        }
+
+        // 无基座回退兼容模式
         const normalized = normalizeRuleStore(store);
         const officialRules = [];
         const userRules = [];
+        const fallbackOverrides = {};
 
         normalized.rules.forEach(function (rule, index) {
-            const persisted = { ...rule, order: index };
-            const source = persisted.source === 'official' || persisted.isBuiltin === true ? 'official' : 'user';
-            delete persisted.source;
-            delete persisted.isBuiltin;
-            (source === 'official' ? officialRules : userRules).push(persisted);
+            const persisted = stripRuntimeFields({ ...rule, order: index });
+            const isOfficial = rule.source === 'official' || rule.isBuiltin === true;
+            if (isOfficial) {
+                officialRules.push(persisted);
+                const key = getOfficialRuleKey(persisted);
+                if (key) {
+                    fallbackOverrides[key] = {
+                        enabled: persisted.enabled !== false,
+                        order: index
+                    };
+                }
+            } else {
+                userRules.push(persisted);
+            }
         });
 
         return {
             officialStore: { version: 3, rules: officialRules },
-            userStore: { version: 3, rules: userRules }
+            userStore: { version: 3, rules: userRules, officialOverrides: fallbackOverrides }
+        };
+    }
+
+    /**
+     * 一次性收编旧版双文件中的官方状态（order/enabled/v2 覆盖差量）到个人 officialOverrides
+     * @param {object} officialStore
+     * @param {object} userStore
+     * @returns {object}
+     */
+    function harvestLegacyOfficialState(officialStore, userStore) {
+        const userBase = isPlainObject(userStore) ? { ...userStore } : {};
+        const userWithoutOverrides = { ...userBase, officialOverrides: undefined };
+        const combined = combineRuleStores(officialStore, userWithoutOverrides);
+
+        const cleanUserRules = [];
+        const officialOverrides = {};
+
+        combined.rules.forEach(function (rule, index) {
+            const preservedOrder = Number.isFinite(rule.order) ? rule.order : index;
+            if (rule.source === 'official' || rule.isBuiltin === true) {
+                const key = getOfficialRuleKey(rule);
+                if (!key) return;
+                const entry = {
+                    enabled: rule.enabled !== false,
+                    order: preservedOrder
+                };
+                if (rule.isCustomized && rule.officialDefault) {
+                    const diffPatch = computeOfficialPatch(rule, rule.officialDefault);
+                    if (Object.keys(diffPatch).length > 0) {
+                        entry.patch = diffPatch;
+                        entry.baseHash = rule.officialHash || hashOfficialRule(rule.officialDefault);
+                    }
+                }
+                officialOverrides[key] = entry;
+            } else {
+                const persistedUser = stripRuntimeFields(normalizeSingleRule(rule));
+                persistedUser.order = preservedOrder;
+                cleanUserRules.push(persistedUser);
+            }
+        });
+
+        const extraFields = {};
+        Object.keys(userBase).forEach(function (k) {
+            if (k !== 'version' && k !== 'rules' && k !== 'officialOverrides') {
+                extraFields[k] = userBase[k];
+            }
+        });
+
+        return {
+            version: 3,
+            ...extraFields,
+            rules: cleanUserRules,
+            officialOverrides: officialOverrides
         };
     }
 
@@ -278,8 +802,12 @@
         applyContextInject: applyContextInject,
         createDefaultRule: createDefaultRule,
         normalizeRuleStore: normalizeRuleStore,
+        getOfficialRuleKey: getOfficialRuleKey,
+        hashOfficialRule: hashOfficialRule,
+        normalizeOfficialOverrides: normalizeOfficialOverrides,
         combineRuleStores: combineRuleStores,
         splitRuleStore: splitRuleStore,
+        harvestLegacyOfficialState: harvestLegacyOfficialState,
         mergeBuiltinRules: mergeBuiltinRules,
         compactRuleStore: compactRuleStore
     };

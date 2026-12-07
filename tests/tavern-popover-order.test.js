@@ -225,3 +225,87 @@ test('runtimeSwitch rules stay pinned in dedicated top slot without shifting bod
         dom.window.close();
     }
 });
+
+test('readonly overlay UI shows update dot, update banner actions, reset button, and hidden restore bar', async () => {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+        runScripts: 'outside-only',
+    });
+    try {
+        const savedPayloads = [];
+        dom.window.electronAPI = {
+            tavernGetRules: async () => ({ success: true, store: { version: 3, rules: [], hiddenOfficialRules: [] } }),
+            tavernSaveRules: async (store) => {
+                savedPayloads.push(JSON.parse(JSON.stringify(store)));
+                return { success: true, store: JSON.parse(JSON.stringify(store)) };
+            },
+        };
+        dom.window.eval(fs.readFileSync(path.join(__dirname, '../Tavernmodules/tavern-manager.js'), 'utf8'));
+        await new Promise(resolve => setImmediate(resolve));
+        const manager = dom.window.TavernManager;
+        manager.store = {
+            version: 3,
+            rules: [
+                {
+                    id: 'builtin_loom',
+                    builtinKey: 'loom',
+                    name: 'Loom权限',
+                    type: 'system_suffix',
+                    scope: 'global',
+                    enabled: true,
+                    wrap: true,
+                    content: 'my custom loom',
+                    source: 'official',
+                    isBuiltin: true,
+                    isCustomized: true,
+                    hasOfficialUpdate: true,
+                    officialDefault: {
+                        id: 'builtin_loom',
+                        builtinKey: 'loom',
+                        name: 'Loom权限',
+                        type: 'system_suffix',
+                        scope: 'global',
+                        enabled: false,
+                        wrap: true,
+                        content: 'upstream new loom'
+                    }
+                }
+            ],
+            hiddenOfficialRules: [
+                { id: 'builtin_forbid', builtinKey: 'forbid-tools', key: 'forbid-tools', name: '禁用所有工具', type: 'system_suffix', scope: 'global' }
+            ]
+        };
+
+        // 1. Popover 底栏显示轻量更新圆点
+        manager.showPopover(null);
+        assert.ok(manager.popoverEl.querySelector('.tavern-popover-footer .tavern-update-dot'));
+        manager.hidePopover();
+
+        // 2. 管理窗口：标签、更新横幅、恢复默认按钮与隐藏恢复栏
+        manager.selectedRuleId = 'builtin_loom';
+        manager._buildManagerModal();
+        assert.ok(manager.modalEl.querySelector('.tag-official-update'));
+        assert.ok(manager.modalEl.querySelector('.tavern-official-update-banner'));
+        assert.match(manager.modalEl.querySelector('.tavern-official-diff-preview pre').textContent, /upstream new loom/);
+        assert.ok(manager.modalEl.querySelector('[data-action="reset-official"]'));
+        assert.equal(manager.modalEl.querySelector('[data-action="delete"]').textContent.trim(), '隐藏规则');
+
+        // 点击「保留当前定制」应携带 _ackOfficialUpdate
+        manager.modalEl.querySelector('[data-action="keep-custom"]').click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(savedPayloads.at(-1).rules[0]._ackOfficialUpdate, true);
+
+        // 点击「同步官方新版」应携带 _resetOfficialPatch
+        manager.modalEl.querySelector('[data-action="adopt-official"]').click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(savedPayloads.at(-1).rules[0]._resetOfficialPatch, true);
+
+        // 点击隐藏官方规则恢复按钮应携带 unhideOfficialKeys
+        const restoreBtn = manager.modalEl.querySelector('[data-action="unhide-one"]');
+        assert.ok(restoreBtn);
+        restoreBtn.click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(savedPayloads.at(-1).unhideOfficialKeys, ['forbid-tools']);
+    } finally {
+        dom.window.close();
+    }
+});

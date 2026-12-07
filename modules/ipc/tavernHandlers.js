@@ -9,6 +9,8 @@ const { HOSTED_NATIVE_FC_RULE, HOSTED_NATIVE_FC_KEY, HOSTED_NATIVE_FC_SCOPES, no
 
 let TAVERN_USER_CONFIG_FILE = null;
 let TAVERN_OFFICIAL_CONFIG_FILE = null;
+let TAVERN_BACKUP_FILE = null;
+let TAVERN_MIGRATION_BACKUP_FILE = null;
 let ipcHandlersRegistered = false;
 let cachedStore = null;
 let mutationQueue = Promise.resolve();
@@ -18,75 +20,314 @@ function mutateRules(action) {
     return task;
 }
 let cachedUserMtime = 0;
+let cachedUserSize = -1;
 let cachedOfficialMtime = 0;
+let cachedOfficialSize = -1;
+let writeGeneration = 0;
+let cachedGeneration = -1;
+let corruptUserStoreError = null;
 
-function ensureFiles() {
-    if (!TAVERN_USER_CONFIG_FILE || !TAVERN_OFFICIAL_CONFIG_FILE) return;
+function emptyOfficialStore() {
+    return { version: 3, rules: [] };
+}
+
+function emptyUserStore() {
+    return { version: 3, rules: [], officialOverrides: {} };
+}
+
+function isJsonSyntaxError(error) {
+    if (!error) return false;
+    return error instanceof SyntaxError || /Unexpected|JSON/i.test(String(error.message || ''));
+}
+
+function ensureUserFile() {
+    if (!TAVERN_USER_CONFIG_FILE) return;
     fs.ensureDirSync(path.dirname(TAVERN_USER_CONFIG_FILE));
     if (!fs.existsSync(TAVERN_USER_CONFIG_FILE)) {
-        fs.writeJsonSync(TAVERN_USER_CONFIG_FILE, { version: 3, rules: [] }, { spaces: 2 });
-    }
-    if (!fs.existsSync(TAVERN_OFFICIAL_CONFIG_FILE)) {
-        fs.writeJsonSync(TAVERN_OFFICIAL_CONFIG_FILE, { version: 3, rules: [] }, { spaces: 2 });
+        fs.writeJsonSync(TAVERN_USER_CONFIG_FILE, emptyUserStore(), { spaces: 2 });
     }
 }
 
-function readBothStoresSync() {
-    ensureFiles();
-    return {
-        userStore: fs.readJsonSync(TAVERN_USER_CONFIG_FILE),
-        officialStore: fs.readJsonSync(TAVERN_OFFICIAL_CONFIG_FILE)
-    };
+async function statIfExistsAsync(filePath) {
+    if (!filePath) return null;
+    try {
+        return await fs.stat(filePath);
+    } catch (error) {
+        if (error && error.code === 'ENOENT') return null;
+        throw error;
+    }
+}
+
+function statIfExistsSync(filePath) {
+    if (!filePath) return null;
+    try {
+        return fs.statSync(filePath);
+    } catch (error) {
+        if (error && error.code === 'ENOENT') return null;
+        throw error;
+    }
+}
+
+async function readOfficialStoreAsync() {
+    const stat = await statIfExistsAsync(TAVERN_OFFICIAL_CONFIG_FILE);
+    if (!stat) {
+        return { officialStore: emptyOfficialStore(), mtimeMs: 0, size: 0 };
+    }
+    try {
+        const officialStore = await fs.readJson(TAVERN_OFFICIAL_CONFIG_FILE);
+        return { officialStore, mtimeMs: stat.mtimeMs, size: stat.size };
+    } catch (error) {
+        if (error && error.code === 'ENOENT') {
+            return { officialStore: emptyOfficialStore(), mtimeMs: 0, size: 0 };
+        }
+        console.error('[TavernHandlers] Failed to read official store (readonly fallback):', {
+            file: TAVERN_OFFICIAL_CONFIG_FILE,
+            error: error.message
+        });
+        return { officialStore: emptyOfficialStore(), mtimeMs: stat.mtimeMs, size: stat.size };
+    }
+}
+
+function readOfficialStoreSync() {
+    const stat = statIfExistsSync(TAVERN_OFFICIAL_CONFIG_FILE);
+    if (!stat) {
+        return { officialStore: emptyOfficialStore(), mtimeMs: 0, size: 0 };
+    }
+    try {
+        const officialStore = fs.readJsonSync(TAVERN_OFFICIAL_CONFIG_FILE);
+        return { officialStore, mtimeMs: stat.mtimeMs, size: stat.size };
+    } catch (error) {
+        if (error && error.code === 'ENOENT') {
+            return { officialStore: emptyOfficialStore(), mtimeMs: 0, size: 0 };
+        }
+        console.error('[TavernHandlers] Failed to read official store sync (readonly fallback):', {
+            file: TAVERN_OFFICIAL_CONFIG_FILE,
+            error: error.message
+        });
+        return { officialStore: emptyOfficialStore(), mtimeMs: stat.mtimeMs, size: stat.size, corrupted: true };
+    }
+}
+
+async function readUserStoreAsync() {
+    ensureUserFile();
+    const stat = await fs.stat(TAVERN_USER_CONFIG_FILE);
+    try {
+        const userStore = await fs.readJson(TAVERN_USER_CONFIG_FILE);
+        corruptUserStoreError = null;
+        return { userStore, mtimeMs: stat.mtimeMs, size: stat.size };
+    } catch (error) {
+        if (!isJsonSyntaxError(error)) throw error;
+        corruptUserStoreError = error.message;
+        console.error('[TavernHandlers] Corrupt user store detected, attempting backup fallback:', {
+            file: TAVERN_USER_CONFIG_FILE,
+            backup: TAVERN_BACKUP_FILE,
+            error: error.message
+        });
+        if (TAVERN_BACKUP_FILE && await fs.pathExists(TAVERN_BACKUP_FILE)) {
+            try {
+                const backupStore = await fs.readJson(TAVERN_BACKUP_FILE);
+                return { userStore: backupStore, mtimeMs: stat.mtimeMs, size: stat.size, recoveredFromBackup: true };
+            } catch (backupError) {
+                console.error('[TavernHandlers] Backup store also unreadable:', {
+                    backup: TAVERN_BACKUP_FILE,
+                    error: backupError.message
+                });
+            }
+        }
+        return { userStore: emptyUserStore(), mtimeMs: stat.mtimeMs, size: stat.size, recoveredFromBackup: false };
+    }
+}
+
+function readUserStoreSync() {
+    ensureUserFile();
+    const stat = fs.statSync(TAVERN_USER_CONFIG_FILE);
+    try {
+        const userStore = fs.readJsonSync(TAVERN_USER_CONFIG_FILE);
+        corruptUserStoreError = null;
+        return { userStore, mtimeMs: stat.mtimeMs, size: stat.size };
+    } catch (error) {
+        if (!isJsonSyntaxError(error)) throw error;
+        corruptUserStoreError = error.message;
+        console.error('[TavernHandlers] Corrupt user store detected (sync), attempting backup fallback:', {
+            file: TAVERN_USER_CONFIG_FILE,
+            backup: TAVERN_BACKUP_FILE,
+            error: error.message
+        });
+        if (TAVERN_BACKUP_FILE && fs.existsSync(TAVERN_BACKUP_FILE)) {
+            try {
+                const backupStore = fs.readJsonSync(TAVERN_BACKUP_FILE);
+                return { userStore: backupStore, mtimeMs: stat.mtimeMs, size: stat.size, recoveredFromBackup: true };
+            } catch (backupError) {
+                console.error('[TavernHandlers] Backup store also unreadable (sync):', {
+                    backup: TAVERN_BACKUP_FILE,
+                    error: backupError.message
+                });
+            }
+        }
+        return { userStore: emptyUserStore(), mtimeMs: stat.mtimeMs, size: stat.size, recoveredFromBackup: false };
+    }
+}
+
+function buildCorruptQuarantinePath() {
+    const dir = path.dirname(TAVERN_USER_CONFIG_FILE);
+    const stamp = Date.now();
+    let candidate = path.join(dir, `VCPChatTarven.corrupt.${stamp}.json`);
+    if (fs.existsSync(candidate)) {
+        candidate = path.join(dir, `VCPChatTarven.corrupt.${stamp}.${Math.random().toString(36).slice(2, 6)}.json`);
+    }
+    return candidate;
+}
+
+async function writeUserStoreAtomic(nextUserStore) {
+    const dir = path.dirname(TAVERN_USER_CONFIG_FILE);
+    await fs.ensureDir(dir);
+
+    if (corruptUserStoreError && await fs.pathExists(TAVERN_USER_CONFIG_FILE)) {
+        const corruptPath = buildCorruptQuarantinePath();
+        await fs.move(TAVERN_USER_CONFIG_FILE, corruptPath, { overwrite: false });
+        console.warn('[TavernHandlers] Quarantined corrupt user store before write:', {
+            from: TAVERN_USER_CONFIG_FILE,
+            to: corruptPath,
+            reason: corruptUserStoreError
+        });
+        corruptUserStoreError = null;
+    }
+
+    const tmpPath = path.join(dir, `VCPChatTarven.json.${process.pid}.tmp`);
+    await fs.writeJson(tmpPath, nextUserStore, { spaces: 2 });
+
+    if (TAVERN_BACKUP_FILE && !corruptUserStoreError && await fs.pathExists(TAVERN_USER_CONFIG_FILE)) {
+        await fs.copyFile(TAVERN_USER_CONFIG_FILE, TAVERN_BACKUP_FILE);
+    }
+
+    await fs.move(tmpPath, TAVERN_USER_CONFIG_FILE, { overwrite: true });
+    writeGeneration += 1;
+}
+
+function writeUserStoreAtomicSync(nextUserStore) {
+    const dir = path.dirname(TAVERN_USER_CONFIG_FILE);
+    fs.ensureDirSync(dir);
+
+    const tmpPath = path.join(dir, `VCPChatTarven.json.${process.pid}.tmp`);
+    fs.writeJsonSync(tmpPath, nextUserStore, { spaces: 2 });
+
+    if (TAVERN_BACKUP_FILE && !corruptUserStoreError && fs.existsSync(TAVERN_USER_CONFIG_FILE)) {
+        fs.copyFileSync(TAVERN_USER_CONFIG_FILE, TAVERN_BACKUP_FILE);
+    }
+
+    fs.moveSync(tmpPath, TAVERN_USER_CONFIG_FILE, { overwrite: true });
+    writeGeneration += 1;
+}
+
+function migrateLegacyStoresIfNeededSync() {
+    if (!TAVERN_USER_CONFIG_FILE) return;
+    let rawUser;
+    try {
+        rawUser = fs.readJsonSync(TAVERN_USER_CONFIG_FILE);
+    } catch (error) {
+        if (isJsonSyntaxError(error)) {
+            corruptUserStoreError = error.message;
+            console.error('[TavernHandlers] Skipping legacy migration because user store is corrupt:', {
+                file: TAVERN_USER_CONFIG_FILE,
+                error: error.message
+            });
+        }
+        return;
+    }
+
+    if (!rawUser || typeof rawUser !== 'object' || Array.isArray(rawUser)) return;
+    if (Object.prototype.hasOwnProperty.call(rawUser, 'officialOverrides')) return;
+
+    const { officialStore: rawOfficial, corrupted: officialCorrupted } = readOfficialStoreSync();
+    if (officialCorrupted) {
+        console.warn('[TavernHandlers] Skipping legacy migration because official store has syntax/conflict errors:', {
+            file: TAVERN_OFFICIAL_CONFIG_FILE
+        });
+        return;
+    }
+
+    if (TAVERN_MIGRATION_BACKUP_FILE && !fs.existsSync(TAVERN_MIGRATION_BACKUP_FILE)) {
+        fs.writeJsonSync(TAVERN_MIGRATION_BACKUP_FILE, {
+            migratedAt: new Date().toISOString(),
+            userStore: rawUser,
+            officialStore: rawOfficial
+        }, { spaces: 2 });
+    }
+
+    const migratedUserStore = tavernEngine.harvestLegacyOfficialState(rawOfficial, rawUser);
+    Object.assign(migratedUserStore, hostedPreferences(rawUser));
+    writeUserStoreAtomicSync(migratedUserStore);
+    console.log('[TavernHandlers] Completed one-time legacy official state migration into user store.', {
+        overrideCount: Object.keys(migratedUserStore.officialOverrides || {}).length,
+        backupFile: TAVERN_MIGRATION_BACKUP_FILE
+    });
 }
 
 async function readStore() {
     if (!TAVERN_USER_CONFIG_FILE || !TAVERN_OFFICIAL_CONFIG_FILE) {
-        return tavernEngine.combineRuleStores({ version: 3, rules: [] }, { version: 3, rules: [] });
+        return tavernEngine.combineRuleStores(emptyOfficialStore(), emptyUserStore());
     }
     try {
-        ensureFiles();
+        ensureUserFile();
         const [userStat, officialStat] = await Promise.all([
             fs.stat(TAVERN_USER_CONFIG_FILE),
-            fs.stat(TAVERN_OFFICIAL_CONFIG_FILE)
+            statIfExistsAsync(TAVERN_OFFICIAL_CONFIG_FILE)
         ]);
+        const officialMtime = officialStat ? officialStat.mtimeMs : 0;
+        const officialSize = officialStat ? officialStat.size : 0;
         if (!cachedStore ||
+            cachedGeneration !== writeGeneration ||
             userStat.mtimeMs !== cachedUserMtime ||
-            officialStat.mtimeMs !== cachedOfficialMtime) {
-            const [userStore, officialStore] = await Promise.all([
-                fs.readJson(TAVERN_USER_CONFIG_FILE),
-                fs.readJson(TAVERN_OFFICIAL_CONFIG_FILE)
+            userStat.size !== cachedUserSize ||
+            officialMtime !== cachedOfficialMtime ||
+            officialSize !== cachedOfficialSize) {
+            const [userRes, officialRes] = await Promise.all([
+                readUserStoreAsync(),
+                readOfficialStoreAsync()
             ]);
-            cachedStore = combineStores(officialStore, userStore);
-            cachedUserMtime = userStat.mtimeMs;
-            cachedOfficialMtime = officialStat.mtimeMs;
+            cachedStore = combineStores(officialRes.officialStore, userRes.userStore);
+            cachedUserMtime = userRes.mtimeMs;
+            cachedUserSize = userRes.size;
+            cachedOfficialMtime = officialRes.mtimeMs;
+            cachedOfficialSize = officialRes.size;
+            cachedGeneration = writeGeneration;
         }
         return cachedStore;
     } catch (error) {
         console.error('[TavernHandlers] Failed to read tavern stores:', error);
-        return tavernEngine.combineRuleStores({ version: 3, rules: [] }, { version: 3, rules: [] });
+        return tavernEngine.combineRuleStores(emptyOfficialStore(), emptyUserStore());
     }
 }
 
 function readStoreSync() {
     if (!TAVERN_USER_CONFIG_FILE || !TAVERN_OFFICIAL_CONFIG_FILE) {
-        return tavernEngine.combineRuleStores({ version: 3, rules: [] }, { version: 3, rules: [] });
+        return tavernEngine.combineRuleStores(emptyOfficialStore(), emptyUserStore());
     }
     try {
-        ensureFiles();
+        ensureUserFile();
         const userStat = fs.statSync(TAVERN_USER_CONFIG_FILE);
-        const officialStat = fs.statSync(TAVERN_OFFICIAL_CONFIG_FILE);
+        const officialStat = statIfExistsSync(TAVERN_OFFICIAL_CONFIG_FILE);
+        const officialMtime = officialStat ? officialStat.mtimeMs : 0;
+        const officialSize = officialStat ? officialStat.size : 0;
         if (!cachedStore ||
+            cachedGeneration !== writeGeneration ||
             userStat.mtimeMs !== cachedUserMtime ||
-            officialStat.mtimeMs !== cachedOfficialMtime) {
-            const stores = readBothStoresSync();
-            cachedStore = combineStores(stores.officialStore, stores.userStore);
-            cachedUserMtime = userStat.mtimeMs;
-            cachedOfficialMtime = officialStat.mtimeMs;
+            userStat.size !== cachedUserSize ||
+            officialMtime !== cachedOfficialMtime ||
+            officialSize !== cachedOfficialSize) {
+            const userRes = readUserStoreSync();
+            const officialRes = readOfficialStoreSync();
+            cachedStore = combineStores(officialRes.officialStore, userRes.userStore);
+            cachedUserMtime = userRes.mtimeMs;
+            cachedUserSize = userRes.size;
+            cachedOfficialMtime = officialRes.mtimeMs;
+            cachedOfficialSize = officialRes.size;
+            cachedGeneration = writeGeneration;
         }
         return cachedStore;
     } catch (error) {
         console.error('[TavernHandlers] Failed to read tavern stores (sync):', error);
-        return tavernEngine.combineRuleStores({ version: 3, rules: [] }, { version: 3, rules: [] });
+        return tavernEngine.combineRuleStores(emptyOfficialStore(), emptyUserStore());
     }
 }
 
@@ -110,9 +351,14 @@ function presentStore(store) {
 
 async function setHostedNativeFc(patch) {
     try {
-        const userStore = await fs.readJson(TAVERN_USER_CONFIG_FILE);
-        await fs.writeJson(TAVERN_USER_CONFIG_FILE, { ...userStore, ...hostedPreferences({ ...userStore, ...patch }) }, { spaces: 2 });
+        const { userStore } = await readUserStoreAsync();
+        const nextUserStore = {
+            ...userStore,
+            ...hostedPreferences({ ...userStore, ...patch })
+        };
+        await writeUserStoreAtomic(nextUserStore);
         cachedStore = null;
+        cachedGeneration = -1;
         return { success: true, store: presentStore(await readStore()) };
     } catch (error) {
         return { success: false, error: error.message };
@@ -124,22 +370,21 @@ async function writeStore(store) {
         return { success: false, error: 'Tavern config paths not initialized.' };
     }
     try {
-        const previous = await readStore();
+        const [{ officialStore, mtimeMs: officialMtime, size: officialSize }, { userStore: currentUserStore }] = await Promise.all([
+            readOfficialStoreAsync(),
+            readUserStoreAsync()
+        ]);
         const rules = (Array.isArray(store?.rules) ? store.rules : []).filter(rule => rule?.id !== HOSTED_NATIVE_FC_RULE.id);
-        const split = tavernEngine.splitRuleStore({ ...store, rules });
-        Object.assign(split.userStore, hostedPreferences(previous));
-        await fs.ensureDir(path.dirname(TAVERN_USER_CONFIG_FILE));
-        await Promise.all([
-            fs.writeJson(TAVERN_USER_CONFIG_FILE, split.userStore, { spaces: 2 }),
-            fs.writeJson(TAVERN_OFFICIAL_CONFIG_FILE, split.officialStore, { spaces: 2 })
-        ]);
-        const [userStat, officialStat] = await Promise.all([
-            fs.stat(TAVERN_USER_CONFIG_FILE),
-            fs.stat(TAVERN_OFFICIAL_CONFIG_FILE)
-        ]);
+        const split = tavernEngine.splitRuleStore({ ...store, rules }, officialStore, currentUserStore);
+        Object.assign(split.userStore, hostedPreferences(currentUserStore));
+        await writeUserStoreAtomic(split.userStore);
+        const userStat = await fs.stat(TAVERN_USER_CONFIG_FILE);
         cachedUserMtime = userStat.mtimeMs;
-        cachedOfficialMtime = officialStat.mtimeMs;
-        cachedStore = combineStores(split.officialStore, split.userStore);
+        cachedUserSize = userStat.size;
+        cachedOfficialMtime = officialMtime;
+        cachedOfficialSize = officialSize;
+        cachedGeneration = writeGeneration;
+        cachedStore = combineStores(officialStore, split.userStore);
         return { success: true, store: presentStore(cachedStore) };
     } catch (error) {
         console.error('[TavernHandlers] Failed to write tavern stores:', error);
@@ -159,10 +404,19 @@ function initialize(context) {
     }
     TAVERN_USER_CONFIG_FILE = path.join(context.APP_DATA_ROOT_IN_PROJECT, 'VCPChatTarven.json');
     TAVERN_OFFICIAL_CONFIG_FILE = path.join(context.APP_DATA_ROOT_IN_PROJECT, 'VCPChatTarven.official.json');
-    ensureFiles();
+    TAVERN_BACKUP_FILE = path.join(context.APP_DATA_ROOT_IN_PROJECT, 'VCPChatTarven.json.backup');
+    TAVERN_MIGRATION_BACKUP_FILE = path.join(context.APP_DATA_ROOT_IN_PROJECT, 'VCPChatTarven.migration-backup.json');
+    cachedStore = null;
+    cachedUserMtime = 0;
+    cachedUserSize = -1;
+    cachedOfficialMtime = 0;
+    cachedOfficialSize = -1;
+    cachedGeneration = -1;
+    corruptUserStoreError = null;
+    ensureUserFile();
+    migrateLegacyStoresIfNeededSync();
     // 预热缓存
     readStoreSync();
-
     if (ipcHandlersRegistered) return;
 
     ipcMain.handle('tavern:get-rules', async () => {
