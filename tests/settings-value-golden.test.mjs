@@ -325,22 +325,37 @@ function historicalPayload(payload) {
     const historical = {...payload, appearanceProfile: profile};
     delete historical.gpuPreference;
     delete historical.showTopbarWeather;
+    delete historical.showComposerContextPressure;
     for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
     return historical;
 }
 
-test('顶栏天气默认开启，且关闭可以回填和保存', () => {
+test('界面功能组件使用标准开关，天气和压力计默认开启且可独立回填和保存', () => {
     const isolated = new JSDOM('<form></form>').window.document;
     const form = isolated.querySelector('form');
     const sections = schemaSurfaceSections().filter(section => section.key === 'appearance-settings');
     form.append(...renderSchemaSection(sections[0], isolated));
-    const control = form.querySelector('#showTopbarWeather');
-    assert.equal(control.checked, true);
-    applySettings(sections, form, { showTopbarWeather: false });
-    assert.equal(control.checked, false);
-    assert.equal(collectSettings(sections, { ...makeScope(baseCurrentSettings()), doc: isolated, form }).showTopbarWeather, false);
+    const group = form.querySelector('details#interfaceWidgetsSettings');
+    assert.match(group.querySelector('summary').textContent, /界面功能组件/);
+    assert.equal(group.open, true);
+    const weather = group.querySelector('.vcp-uiux-toggle > #showTopbarWeather');
+    const pressure = group.querySelector('.vcp-uiux-toggle > #showComposerContextPressure');
+    assert.equal(weather.checked, true);
+    assert.equal(pressure.checked, true);
+    const collect = () => collectSettings(sections, { ...makeScope(baseCurrentSettings()), doc: isolated, form });
+    for (const settings of [
+        { showTopbarWeather: false, showComposerContextPressure: true },
+        { showTopbarWeather: true, showComposerContextPressure: false },
+    ]) {
+        applySettings(sections, form, settings);
+        assert.equal(weather.checked, settings.showTopbarWeather);
+        assert.equal(pressure.checked, settings.showComposerContextPressure);
+        const saved = collect();
+        assert.equal(saved.showTopbarWeather, settings.showTopbarWeather);
+        assert.equal(saved.showComposerContextPressure, settings.showComposerContextPressure);
+    }
 });
 
 test('金测：随机灌值五轮，新收集器与旧收集器载荷逐键等价', () => {

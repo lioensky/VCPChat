@@ -279,6 +279,10 @@
         transition: color var(--vcp-ui-transition-fast), background var(--vcp-ui-transition-fast), border-color var(--vcp-ui-transition-fast), opacity var(--vcp-ui-transition-fast);
     }
 
+    html .vcp-ui-scope .chat-context-pressure-button[hidden] {
+        display: none;
+    }
+
     html .vcp-ui-scope .chat-context-pressure-button:focus-visible {
         outline: 2px solid var(--vcp-ui-focus-ring);
         outline-offset: 2px;

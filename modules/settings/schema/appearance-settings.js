@@ -120,12 +120,25 @@ export const appearanceSettingsSection = section('appearance-settings', '界面�
             chatToolFontCustom: { trim: true, falsy: '' },
         },
     }),
-    switchField('showTopbarWeather', {
-        label: '顶栏天气',
-        hint: '在主窗口顶栏显示实时天气和温度。',
-        hintInsideWrapper: true,
-        checked: true,
-        save: { present: true },
+    disclosure('interfaceWidgetsSettings', {
+        title: '界面功能组件',
+        description: '选择主窗口中要显示的辅助组件。',
+        fields: [
+            switchField('showTopbarWeather', {
+                label: '顶栏天气',
+                hint: '在主窗口顶栏显示实时天气和温度。',
+                hintInsideWrapper: true,
+                checked: true,
+                save: { present: true },
+            }),
+            switchField('showComposerContextPressure', {
+                label: '上下文压力计',
+                hint: '在聊天输入栏显示上下文用量与详情入口；不影响自动压缩。',
+                hintInsideWrapper: true,
+                checked: true,
+                save: { present: true },
+            }),
+        ],
     }),
     disclosure('homeVisualSettings', {
         title: '主页视觉文字',

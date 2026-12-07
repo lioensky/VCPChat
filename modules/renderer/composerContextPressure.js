@@ -611,6 +611,17 @@ export function mountComposerContextPressure({
 
     const render = () => {
         if (disposed) return null;
+        const settings = getSettings?.() || {};
+        button.hidden = settings.showComposerContextPressure === false;
+        if (button.hidden) {
+            setPopoverOpen(false);
+            clearTimeout(draftTimer);
+            clearTimeout(streamTimer);
+            draftTimer = null;
+            streamTimer = null;
+            currentSnapshot = null;
+            return null;
+        }
         const busy = forcedCompacting || manualCompactRunning || Boolean(isCompactionBusy?.());
         const selectedItem = getSelectedItem?.() || null;
         const topicId = getTopicId?.() ?? null;
@@ -622,7 +633,7 @@ export function mountComposerContextPressure({
             selectedItem,
             topicId,
             history: getHistory?.() || [],
-            settings: getSettings?.() || {},
+            settings,
             liveStream,
             draft: readDraft(),
             isCompacting: busy,
@@ -673,7 +684,7 @@ export function mountComposerContextPressure({
     const setPopoverOpen = (nextOpen) => {
         if (!popover) return;
         const open = Boolean(nextOpen);
-        if (popoverOpen === open) return;
+        if (popoverOpen === open || (open && button.hidden)) return;
         popoverOpen = open;
         popover.root.hidden = !open;
         button.setAttribute('aria-expanded', String(open));
@@ -736,7 +747,7 @@ export function mountComposerContextPressure({
     };
 
     const scheduleDraftRefresh = () => {
-        if (disposed) return;
+        if (disposed || button.hidden) return;
         if (draftTimer !== null) clearTimeout(draftTimer);
         draftTimer = setTimeout(() => {
             draftTimer = null;
@@ -762,7 +773,7 @@ export function mountComposerContextPressure({
         if (!stream.itemId || !stream.topicId) return;
         liveStreams.delete(stream.messageId);
         liveStreams.set(stream.messageId, stream);
-        if (!matchesLiveConversation(stream, getSelectedItem?.(), getTopicId?.())) return;
+        if (button.hidden || !matchesLiveConversation(stream, getSelectedItem?.(), getTopicId?.())) return;
         const now = Date.now();
         const wait = streamThrottleMs - (now - lastStreamRenderAt);
         if (wait <= 0) {

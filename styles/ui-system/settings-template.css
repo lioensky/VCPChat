@@ -2473,10 +2473,10 @@
     }
 }
 
-/* Bubble-only options and the turn navigator toggle are appearance-owned
-   rows, but their switch belongs in the trailing control column like every
-   other setting row.  The appearance feature's vertical stack remains
-   unchanged for its other rows. */
+/* These appearance-owned switch rows keep copy and toggle in the same
+   leading/trailing slots as other settings, including the interface widgets
+   group. Other appearance rows keep their vertical layout. */
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal #interfaceWidgetsSettings > .vcp-settings-disclosure-content > .vcp-uiux-appearance-row,
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-uiux-appearance-row:has(#enableUserChatBubbleUi),
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-uiux-appearance-row:has(#showUserMetaInChatBubbleUi),
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-uiux-appearance-row:has(#enableTurnNavigator) {
@@ -2487,6 +2487,7 @@
     row-gap: 0 !important;
 }
 
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal #interfaceWidgetsSettings > .vcp-settings-disclosure-content > .vcp-uiux-appearance-row > div,
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-uiux-appearance-row:has(#enableUserChatBubbleUi) > div,
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-uiux-appearance-row:has(#showUserMetaInChatBubbleUi) > div,
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-uiux-appearance-row:has(#enableTurnNavigator) > div {
@@ -2495,6 +2496,7 @@
     min-width: 0;
 }
 
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal #interfaceWidgetsSettings > .vcp-settings-disclosure-content > .vcp-uiux-appearance-row > .switch,
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-uiux-appearance-row:has(#enableUserChatBubbleUi) > .switch,
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-uiux-appearance-row:has(#showUserMetaInChatBubbleUi) > .switch,
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-uiux-appearance-row:has(#enableTurnNavigator) > .switch {

@@ -316,6 +316,55 @@ test('后台流式增量与结束不会覆盖前台话题，切回时保留该�
     assert.equal(compactBtn.disabled, false);
 });
 
+test('外观开关实时隐藏压力计、关闭详情并暂停计量，恢复时读取最新状态', t => {
+    const dom = new JSDOM('<div><button type="button">上下文压力</button><textarea></textarea></div>');
+    t.after(() => dom.window.close());
+    const { window } = dom;
+    const button = window.document.querySelector('button');
+    const input = window.document.querySelector('textarea');
+    let settings = { showComposerContextPressure: false, enableContextCompaction: true };
+    let historyReads = 0;
+    const controller = mountComposerContextPressure({
+        button, input,
+        getSelectedItem: () => ({ id: 'agent-1', type: 'agent' }),
+        getTopicId: () => 'topic-1',
+        getHistory: () => { historyReads++; return [{ role: 'user', content: 'hello' }]; },
+        getSettings: () => settings,
+        settingsEvents: window,
+    });
+    t.after(() => controller.dispose());
+    const popover = window.document.querySelector('.vcp-context-pressure-popover');
+    const update = enabled => {
+        settings = { ...settings, showComposerContextPressure: enabled };
+        window.dispatchEvent(new window.Event('global-settings-updated'));
+    };
+    assert.equal(button.hidden, true);
+    assert.equal(historyReads, 0);
+    update(true);
+    button.click();
+    assert.equal(popover.hidden, false);
+
+    update(false);
+    assert.equal(button.hidden, true);
+    assert.equal(popover.hidden, true);
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    assert.equal(controller.getSnapshot(), null);
+    const readsBefore = historyReads;
+    controller.openPopover();
+    input.value = '新草稿';
+    input.dispatchEvent(new window.Event('input'));
+    controller.setLiveStream({ messageId: 'm1', itemId: 'agent-1', topicId: 'topic-1', text: '当前回复' });
+    assert.equal(popover.hidden, true);
+    assert.equal(historyReads, readsBefore);
+
+    update(true);
+    assert.equal(button.hidden, false);
+    assert.equal(popover.hidden, true);
+    assert.equal(controller.getSnapshot().compactionEnabled, true);
+    assert.ok(controller.getSnapshot().draftTokens > 0);
+    assert.ok(controller.getSnapshot().liveStreamTokens > 0);
+});
+
 test('源码接线守卫：main.html / chat-input.css / renderer.js / 主聊天钩子完整就位', () => {
     const mainHtml = fs.readFileSync(path.join(REPO_ROOT, 'main.html'), 'utf8');
     const css = fs.readFileSync(path.join(REPO_ROOT, 'styles/ui-system/chat-input.css'), 'utf8');
