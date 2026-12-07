@@ -29,7 +29,8 @@ function createIndex({store, paper, preferred, readSettings, post = postHumanToo
         const indexDraft = {title:draft.title.trim(), abstract:draft.abstract.trim(), tags};
         if (!tags.length) throw Error('缺少论文关键词，未入库');
         const url = pathToFileURL(store.asset(id,a)).href;
-        const args = {command:'create', preserveFileUrls:true, maid:'V学术', folder, fileName:id, Date:new Date().toISOString().slice(0,10), Tag:tags.join(', '), Content:`标题：${indexDraft.title}\n论文日期：${r.date || '未提供'}\n摘要：${indexDraft.abstract || '未提供'}\n本地论文：${url}`};
+        const authors = [r, ...item.records].map(row => (row.authors || []).filter(name => typeof name === 'string' && name.trim())).find(names => names.length);
+        const args = {command:'create', preserveFileUrls:true, maid:'V学术', folder, fileName:id, Date:new Date().toISOString().slice(0,10), Tag:tags.join(', '), Content:`标题：${indexDraft.title}\n论文作者：${authors?.join('、') || '未提供'}\n论文日期：${r.date || '未提供'}\n摘要：${indexDraft.abstract || '未提供'}\n本地论文：${url}`};
         busy.add(id);
         try {
             const settings = await readSettings();
