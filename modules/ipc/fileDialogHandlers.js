@@ -484,7 +484,7 @@ function initialize(mainWindow, context) {
         return path.join(baseDir, 'text-viewer-window-bounds.json');
     };
 
-    ipcMain.handle('display-text-content-in-viewer', async (event, textContent, windowTitle, theme, assistantSegments) => {
+    ipcMain.handle('display-text-content-in-viewer', async (event, textContent, windowTitle, theme, assistantSegments, mode) => {
         if (typeof textContent !== 'string') throw new TypeError('Text viewer requires a string body');
         const openerWindow = BrowserWindow.fromWebContents(event.sender);
         const boundsFile = getTextViewerBoundsFile();
@@ -540,8 +540,15 @@ function initialize(mainWindow, context) {
         };
 
         const viewerContents = textViewerWindow.webContents;
+        if (mode === 'canvas-html') {
+            viewerContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+            viewerContents.on('will-frame-navigate', (navigation) => {
+                if (navigation.url !== 'about:srcdoc') navigation.preventDefault();
+            });
+        }
         textViewerPayloads.set(viewerContents, {
             text: textContent,
+            ...(mode === 'canvas-html' ? { mode } : {}),
             ...(Array.isArray(assistantSegments) ? { assistantSegments } : {}),
         });
         viewerContents.once('destroyed', () => textViewerPayloads.delete(viewerContents));

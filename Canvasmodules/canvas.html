@@ -23,6 +23,14 @@
             <span class="title-subtitle">轻量代码工作台</span>
         </div>
         <div class="window-controls">
+            <button id="canvas-autofill-btn" class="window-control-btn" type="button"
+                title="自动填入 Canvas 占位符" aria-label="自动填入 Canvas 占位符" aria-pressed="false" disabled>
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                    stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6"></circle>
+                    <path d="m5.4 8 1.7 1.7 3.5-3.5"></path>
+                </svg>
+            </button>
             <button id="minimize-btn" class="window-control-btn" title="最小化">
                 <svg width="10" height="10" viewBox="0 0 10 10">
                     <line x1="0" y1="5" x2="10" y2="5" stroke="currentColor" stroke-width="1.2"></line>
@@ -51,6 +59,29 @@
                 <button id="collapse-left-btn" class="icon-button" type="button" title="收起文件侧栏"
                     aria-label="收起文件侧栏">‹</button>
             </div>
+            <div class="canvas-directory-actions" role="group" aria-label="Canvas 目录操作">
+                <button id="default-canvas-dir-btn" class="canvas-pill" type="button" title="回到默认 Canvas 目录" disabled>
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                        stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m2 7 6-5 6 5M4 6v7.5h8V6"></path>
+                    </svg>
+                    <span>默认</span>
+                </button>
+                <button id="open-canvas-dir-btn" class="canvas-pill" type="button" title="打开本地目录" disabled>
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                        stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M2 12.5V4h4.5L8 5.5h5v2M2 12.5l1.5-5h11l-1.5 5z"></path>
+                    </svg>
+                    <span>打开</span>
+                </button>
+                <button id="newCanvasBtn" class="canvas-pill canvas-pill-primary" type="button" title="新建 Canvas" disabled>
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                        stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+                        <path d="M8 3.5v9m-4.5-4.5h9"></path>
+                    </svg>
+                    <span>新建</span>
+                </button>
+            </div>
             <div class="search-container">
                 <span class="search-icon" aria-hidden="true">⌕</span>
                 <input type="search" id="canvasSearchInput" placeholder="搜索文件或代码..." autocomplete="off"
@@ -60,10 +91,6 @@
             <ul id="historyList" aria-label="Canvas 文件列表">
                 <!-- 历史记录将在这里动态加载 -->
             </ul>
-            <button id="newCanvasBtn" class="global-action-button" type="button">
-                <span aria-hidden="true">＋</span>
-                <span>新建 Canvas</span>
-            </button>
         </aside>
         <div class="resizer" id="resizer" role="separator" aria-label="调整文件侧栏宽度"></div>
         <div class="editor-container glass-panel">

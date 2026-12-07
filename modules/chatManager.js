@@ -490,7 +490,7 @@ export const chatManager = (() => {
     // Narrow capability supplied by the owning Surface. ChatManager must not
     // discover the main-window send button through the ambient window object.
     let notifySendStateChanged = () => {};
-    let isCanvasWindowOpen = false; // State to track if the canvas window is open
+    let shouldAutoFillCanvasPlaceholder = false;
     let lastAssistantSuspendAt = 0;
     let activeHistoryLoadToken = 0;
     let historySyncGeneration = 0;
@@ -2390,7 +2390,7 @@ export const chatManager = (() => {
                 messageInput.value = '';
                 attachedFilesRef.set([]);
                 if (mainRendererFunctions.updateAttachmentPreview) mainRendererFunctions.updateAttachmentPreview();
-                if (isCanvasWindowOpen) messageInput.value = CANVAS_PLACEHOLDER;
+                if (shouldAutoFillCanvasPlaceholder) messageInput.value = CANVAS_PLACEHOLDER;
                 uiHelper.autoResizeTextarea(messageInput);
             }
         }
@@ -3006,10 +3006,13 @@ export const chatManager = (() => {
 
     function handleCanvasContentUpdate(data) {
         if (disposed) return;
-        isCanvasWindowOpen = true;
+        if (data?.autoFillPlaceholder === false) {
+            if (shouldAutoFillCanvasPlaceholder) handleCanvasWindowClosed();
+            return;
+        }
+        shouldAutoFillCanvasPlaceholder = true;
         const { messageInput } = elements;
         if (!messageInput) return;
-        // If the canvas is open and there's content, ensure the placeholder is in the input
         if (!messageInput.value.includes(CANVAS_PLACEHOLDER)) {
             // Add a space only when following non-whitespace text on the same line
             const prefix = messageInput.value.length > 0 && !/\s$/.test(messageInput.value) ? ' ' : '';
@@ -3020,7 +3023,7 @@ export const chatManager = (() => {
 
     function handleCanvasWindowClosed() {
         if (disposed) return;
-        isCanvasWindowOpen = false;
+        shouldAutoFillCanvasPlaceholder = false;
         const { messageInput } = elements;
         if (!messageInput) return;
         // Remove the placeholder while preserving user line breaks and intentional indentation

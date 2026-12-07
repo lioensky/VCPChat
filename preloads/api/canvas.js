@@ -15,9 +15,11 @@ module.exports = {
         onCanvasLoadData: on('canvas-load-data'),
         onLoadCanvasFileByPath: on('load-canvas-file-by-path'),
 
+        switchCanvasDirectory: invoke('switch-canvas-directory', 'useDefault'),
+        setCanvasAutoFill: invoke('set-canvas-auto-fill', 'enabled'),
         createNewCanvas: send('create-new-canvas'),
         loadCanvasFile: send('load-canvas-file', 'filePath'),
-        saveCanvasFile: send('save-canvas-file', 'file'),
+        saveCanvasFile: invoke('save-canvas-file', 'file'),
         renameCanvasFile: invoke('rename-canvas-file', 'data'),
         copyCanvasFile: send('copy-canvas-file', 'filePath'),
         deleteCanvasFile: send('delete-canvas-file', 'filePath'),

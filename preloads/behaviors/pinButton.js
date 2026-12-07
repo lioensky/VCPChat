@@ -168,8 +168,9 @@ function installPinButton(_ctx, roleApi) {
             }
         });
 
-        // 优先插在托盘按钮或最小化按钮左侧（全面兼容超级骰子 #minimize-dice-btn、音乐、协同等）
-        const insertTarget = container.querySelector('#win-tray-btn')
+        // Canvas 的自动填入按钮位于置顶和最小化之间。
+        const insertTarget = container.querySelector('#canvas-autofill-btn')
+            || container.querySelector('#win-tray-btn')
             || container.querySelector('#minimize-dice-btn, #minimize-music-btn, #minimize-btn, button[title*="最小化"], button[aria-label*="最小化"], .window-control, button');
         if (insertTarget && insertTarget.parentNode === container) {
             container.insertBefore(pinBtn, insertTarget);

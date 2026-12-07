@@ -849,6 +849,26 @@ ${codeContent}
         return Promise.all(promises);
     }
 
+    let isCanvasHtmlPreview = false;
+    function mountCanvasHtmlPreview(source) {
+        isCanvasHtmlPreview = true;
+        document.querySelector('.global-actions-container').style.display = 'none';
+        const preview = document.createElement('div');
+        preview.className = 'html-preview-container';
+        const frame = document.createElement('iframe');
+        frame.title = 'Canvas HTML 预览';
+        // Keep the original HTML out of the Markdown pipeline and the privileged viewer DOM.
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.referrerPolicy = 'no-referrer';
+        const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'">`;
+        const doctype = source.match(/^\s*<!doctype\s+html\s*>/i)?.[0];
+        frame.srcdoc = doctype
+            ? doctype + policy + source.slice(doctype.length)
+            : '<!doctype html>' + policy + source;
+        preview.appendChild(frame);
+        contentDiv.replaceChildren(preview);
+    }
+
     // Wrap the main content rendering in an async IIFE to handle all async operations gracefully.
     (async () => {
         const usesPayload = params.get('payload') === 'ipc';
@@ -858,6 +878,10 @@ ${codeContent}
                 if (usesPayload) {
                     const payload = await viewerAPI?.consumeTextViewerPayload?.();
                     if (typeof payload?.text !== 'string') throw new Error('阅读窗口未收到正文');
+                    if (payload.mode === 'canvas-html') {
+                        mountCanvasHtmlPreview(payload.text);
+                        return;
+                    }
                     decodedText = payload.text;
                     assistantSegments = payload.assistantSegments;
                 } else if (encoding === 'base64') {
@@ -924,6 +948,7 @@ ${codeContent}
  
      if (contextMenu && contextMenuCopyButton && contextMenuCutButton && contextMenuDeleteButton && contextMenuEditAllButton && contextMenuCopyAllButton && contextMenuShareScreenshotButton && contextMenuShareNoteButton && mainContentDiv) {
         document.addEventListener('contextmenu', (event) => {
+            if (isCanvasHtmlPreview) return;
             const selection = window.getSelection();
             const selectedText = selection.toString().trim();
 

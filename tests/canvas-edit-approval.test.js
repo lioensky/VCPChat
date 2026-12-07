@@ -8,7 +8,7 @@ const os = require('node:os');
 const fs = require('fs-extra');
 const { EventEmitter } = require('node:events');
 
-function loadCanvasHandlers() {
+function loadCanvasHandlers({ chooseDirectory } = {}) {
     const originalLoad = Module._load;
     const listeners = new Map();
     const handlers = new Map();
@@ -83,6 +83,7 @@ function loadCanvasHandlers() {
             return {
                 ipcMain,
                 BrowserWindow: FakeBrowserWindow,
+                dialog: { showOpenDialog: chooseDirectory },
                 app: { isQuitting: false },
             };
         }
@@ -130,14 +131,14 @@ async function createFixture(t, content) {
     return { root, filePath };
 }
 
-async function setupCanvas(t, content) {
+async function setupCanvas(t, content, options = {}) {
     const fixture = await createFixture(t, content);
-    const loaded = loadCanvasHandlers();
+    const loaded = loadCanvasHandlers(options);
     t.after(loaded.cleanup);
 
     const openChildWindows = [];
     loaded.canvasHandlers.initialize({
-        mainWindow: null,
+        mainWindow: options.mainWindow || null,
         openChildWindows,
         CANVAS_CACHE_DIR: fixture.root,
     });
@@ -151,6 +152,60 @@ async function setupCanvas(t, content) {
     await loaded.listeners.get('canvas-ready')({ sender: win.webContents });
     return { ...fixture, ...loaded, win };
 }
+
+test('Canvas can save selected local files, return to default, and cancel a folder pick', async (t) => {
+    const local = await createFixture(t, 'local version');
+    const empty = path.join(local.root, 'empty.html');
+    await fs.ensureDir(empty);
+    const notifications = [];
+    let dialogResult = { canceled: false, filePaths: [local.root] };
+    const fx = await setupCanvas(t, 'default version', {
+        chooseDirectory: async (_window, options) => {
+            assert.deepEqual(options.properties, ['openDirectory']);
+            return dialogResult;
+        },
+        mainWindow: {
+            isDestroyed: () => false,
+            webContents: { send: (channel, payload) => notifications.push({ channel, payload }) },
+        },
+    });
+    const event = { sender: fx.win.webContents };
+    const current = () => fx.win.webContents.sent.findLast(entry => entry.channel === 'canvas-load-data').payload;
+    const switchDirectory = fx.handlers.get('switch-canvas-directory');
+    const setAutoFill = fx.handlers.get('set-canvas-auto-fill');
+    const save = fx.handlers.get('save-canvas-file');
+    assert.equal(notifications.at(-1).payload.autoFillPlaceholder, true);
+
+    await assert.rejects(switchDirectory({ sender: {} }, false), /Canvas/);
+    assert.equal(await switchDirectory(event, false), true);
+    assert.deepEqual(current().history.map(entry => entry.title), ['active.txt']);
+    const localPath = current().current.path;
+    assert.equal(current().current.content, 'local version');
+    assert.equal(current().session.context, 'local-directory');
+    assert.equal(current().session.isDefaultDirectory, false);
+    assert.equal(notifications.at(-1).payload.autoFillPlaceholder, false);
+    assert.equal(await setAutoFill(event, true), true);
+    assert.deepEqual(notifications.at(-1).payload, { path: localPath, autoFillPlaceholder: true });
+
+    await save(event, { path: localPath, content: 'saved locally' });
+    await assert.rejects(save(event, { path: fx.filePath, content: 'not allowed' }), /目录/);
+    assert.equal(await fs.readFile(local.filePath, 'utf8'), 'saved locally');
+    assert.equal(await fs.readFile(fx.filePath, 'utf8'), 'default version');
+
+    dialogResult = { canceled: true, filePaths: [] };
+    assert.equal(await switchDirectory(event, false), false);
+    assert.equal(current().current.path, localPath);
+
+    dialogResult = { canceled: false, filePaths: [empty] };
+    assert.equal(await switchDirectory(event, false), true);
+    assert.equal(current().current, null);
+    assert.deepEqual(current().history, []);
+    assert.equal(notifications.at(-1).payload.autoFillPlaceholder, false);
+
+    assert.equal(await switchDirectory(event, true), true);
+    assert.equal(current().current.path, fx.filePath);
+    assert.equal(current().session.isDefaultDirectory, true);
+});
 
 async function waitForProposal(webContents, timeoutMs = 2000) {
     const start = Date.now();

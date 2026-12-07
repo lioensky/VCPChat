@@ -1,4 +1,4 @@
-const { ipcMain, BrowserWindow } = require('electron');
+const { ipcMain, BrowserWindow, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs-extra');
 const crypto = require('crypto');
@@ -15,6 +15,8 @@ let activeRootDir = CANVAS_CACHE_DIR;
 let activeCanvasContext = 'canvas';
 let activeCanvasMetadata = {};
 let ipcHandlersRegistered = false;
+let autoFillPlaceholder = true;
+let canvasSessionVersion = 0;
 const pendingCanvasEditRequests = new Map();
 const CANVAS_EDIT_REVIEW_TIMEOUT_MS = 5 * 60 * 1000;
 const SUPPORTED_EXTENSIONS = [
@@ -50,7 +52,8 @@ function normalizeCanvasOpenRequest(eventOrFilePath, maybeFilePath) {
 
 function setCanvasSession(request) {
     const nextRootDir = path.resolve(request.rootDir || CANVAS_CACHE_DIR);
-    const rootChanged = path.resolve(activeRootDir) !== nextRootDir;
+    const rootChanged = path.resolve(activeRootDir) !== nextRootDir || activeCanvasContext !== (request.context || 'canvas');
+    ++canvasSessionVersion;
     activeRootDir = nextRootDir;
     activeCanvasContext = request.context || 'canvas';
     activeCanvasMetadata = request.metadata || {};
@@ -69,6 +72,8 @@ function getSessionPayload() {
         context: activeCanvasContext,
         rootDir: activeRootDir,
         metadata: activeCanvasMetadata,
+        isDefaultDirectory: activeCanvasContext === 'canvas' && activeRootDir === CANVAS_CACHE_DIR,
+        autoFillPlaceholder,
     };
 }
 
@@ -210,10 +215,17 @@ function initialize(config) {
     }
 
     ipcMain.handle('open-canvas-window', createCanvasWindow);
+    ipcMain.handle('switch-canvas-directory', handleSwitchCanvasDirectory);
+    ipcMain.handle('set-canvas-auto-fill', (event, enabled) => {
+        assertCanvasSender(event);
+        autoFillPlaceholder = enabled === true;
+        publishCanvasAvailability();
+        return autoFillPlaceholder;
+    });
     ipcMain.on('canvas-ready', handleCanvasReady);
     ipcMain.on('create-new-canvas', handleCreateNewCanvas);
     ipcMain.on('load-canvas-file', handleLoadCanvasFile);
-    ipcMain.on('save-canvas-file', handleSaveCanvasFile);
+    ipcMain.handle('save-canvas-file', handleSaveCanvasFile);
     ipcMain.on('canvas-edit-decision', handleCanvasEditDecision);
     ipcMain.handle('rename-canvas-file', handleRenameCanvasFile);
     ipcMain.on('copy-canvas-file', handleCopyCanvasFile);
@@ -229,39 +241,99 @@ function initialize(config) {
     ipcHandlersRegistered = true;
 }
 
-async function refreshCanvasSession(sender, preferredFilePath = null) {
-    const history = await getCanvasHistory();
-    let current = null;
-    const candidate = preferredFilePath && await fs.pathExists(preferredFilePath)
-        ? preferredFilePath
-        : (history[0]?.path || null);
-    if (candidate) {
-        current = await getCanvasFileContent(candidate);
-        history.forEach(item => {
-            item.isActive = item.path === candidate;
-        });
-        activeCanvasPath = candidate;
-    } else {
-        activeCanvasPath = null;
+function assertCanvasSender(event) {
+    if (!canvasWindow || canvasWindow.isDestroyed() || event.sender !== canvasWindow.webContents
+        || (event.senderFrame && event.senderFrame !== event.sender.mainFrame)) {
+        throw new Error('此操作只能在 Canvas 窗口中使用。');
     }
-    sender.send('canvas-load-data', {
-        history,
-        current,
-        session: getSessionPayload(),
+}
+
+async function assertLocalCanvasFile(filePath) {
+    if (activeCanvasContext !== 'local-directory') return;
+    const root = activeRootDir;
+    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)
+        || path.dirname(path.resolve(filePath)) !== root
+        || !SUPPORTED_EXTENSIONS.includes(path.extname(filePath).toLowerCase())) {
+        throw new Error('只能编辑所选目录中的受支持文件。');
+    }
+    const stats = await fs.lstat(filePath);
+    if (!stats.isFile() || path.dirname(await fs.realpath(filePath)) !== root || root !== activeRootDir) {
+        throw new Error('只能编辑所选目录中的普通文件。');
+    }
+}
+
+function publishCanvasAvailability() {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('canvas-content-update', {
+        path: activeCanvasPath,
+        autoFillPlaceholder: autoFillPlaceholder && Boolean(activeCanvasPath),
     });
 }
 
+async function readCanvasSession(rootDir, preferredFilePath = null) {
+    const history = await getCanvasHistory(rootDir);
+    const candidate = preferredFilePath && await fs.pathExists(preferredFilePath)
+        ? preferredFilePath
+        : (history[0]?.path || null);
+    const current = candidate ? await getCanvasFileContent(candidate) : null;
+    history.forEach(item => { item.isActive = item.path === candidate; });
+    return { history, current };
+}
+
+function sendCanvasSession(sender, data) {
+    activeCanvasPath = data.current?.path || null;
+    sender.send('canvas-load-data', { ...data, session: getSessionPayload() });
+    publishCanvasAvailability();
+}
+
+async function refreshCanvasSession(sender, preferredFilePath = null) {
+    const version = canvasSessionVersion;
+    const data = await readCanvasSession(activeRootDir, preferredFilePath);
+    if (version === canvasSessionVersion) sendCanvasSession(sender, data);
+}
+
+async function handleSwitchCanvasDirectory(event, useDefault) {
+    assertCanvasSender(event);
+    if (pendingCanvasEditRequests.size) throw new Error('请先处理待审阅的 Canvas 编辑提案。');
+    const version = canvasSessionVersion;
+    let rootDir = CANVAS_CACHE_DIR;
+    if (useDefault !== true) {
+        const result = await dialog.showOpenDialog(canvasWindow, {
+            title: '打开 Canvas 本地目录',
+            defaultPath: activeRootDir,
+            properties: ['openDirectory'],
+        });
+        if (result.canceled || !result.filePaths[0]) return false;
+        rootDir = await fs.realpath(result.filePaths[0]);
+    }
+    const context = useDefault === true || rootDir === CANVAS_CACHE_DIR ? 'canvas' : 'local-directory';
+    const data = await readCanvasSession(rootDir);
+    assertCanvasSender(event);
+    if (version !== canvasSessionVersion || pendingCanvasEditRequests.size) {
+        throw new Error('Canvas 会话已变化，目录未切换。');
+    }
+    if (context === 'local-directory' && (activeCanvasContext !== context || rootDir !== activeRootDir)) {
+        // Sharing source from a newly selected local directory must be opt-in.
+        autoFillPlaceholder = false;
+    }
+    setCanvasSession({ rootDir, context });
+    sendCanvasSession(event.sender, data);
+    return true;
+}
+
 async function createCanvasWindow(eventOrFilePath = null, maybeFilePath = null) {
+    const preserveSession = canvasWindow && !canvasWindow.isDestroyed()
+        && (eventOrFilePath?.sender ? maybeFilePath : eventOrFilePath) == null;
     const request = normalizeCanvasOpenRequest(eventOrFilePath, maybeFilePath);
     const filePath = request.filePath;
-    setCanvasSession(request);
+    if (!preserveSession) setCanvasSession(request);
     console.log('[CanvasHandlers] Received request to open canvas window.');
     if (canvasWindow && !canvasWindow.isDestroyed()) {
         if (!canvasWindow.isVisible()) {
             canvasWindow.show();
         }
         canvasWindow.focus();
-        await refreshCanvasSession(canvasWindow.webContents, filePath);
+        if (!preserveSession) await refreshCanvasSession(canvasWindow.webContents, filePath);
         return;
     }
 
@@ -296,6 +368,7 @@ async function createCanvasWindow(eventOrFilePath = null, maybeFilePath = null) 
         if (process.platform === 'darwin' && !require('electron').app.isQuitting) {
             event.preventDefault();
             canvasWindow.hide();
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('canvas-window-closed');
         }
     });
 
@@ -305,6 +378,7 @@ async function createCanvasWindow(eventOrFilePath = null, maybeFilePath = null) 
         canvasWindow = null;
         initialFilePath = null;
         activeCanvasPath = null;
+        ++canvasSessionVersion;
         activeRootDir = CANVAS_CACHE_DIR;
         activeCanvasContext = 'canvas';
         activeCanvasMetadata = {};
@@ -317,35 +391,13 @@ async function createCanvasWindow(eventOrFilePath = null, maybeFilePath = null) 
         }
     });
 
-    canvasWindow.on('focus', async () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-            try {
-                const history = await getCanvasHistory();
-                let current = null;
-                const activeHistory = history.find(h => h.isActive);
-                if (activeHistory) {
-                    current = await getCanvasFileContent(activeHistory.path);
-                } else if (history.length > 0) {
-                    current = await getCanvasFileContent(history[0].path);
-                }
-                
-                if (current) {
-                    mainWindow.webContents.send('canvas-content-update', {
-                        content: current.content,
-                        path: current.path,
-                        errors: '' // Placeholder for error info
-                    });
-                }
-            } catch (error) {
-                console.error('Failed to get canvas content on focus:', error);
-            }
-        }
-    });
+    canvasWindow.on('focus', publishCanvasAvailability);
 }
 
 async function handleCanvasReady(event) {
     const sender = event.sender;
     try {
+        assertCanvasSender(event);
         const preferredFilePath = initialFilePath;
         initialFilePath = null;
         await refreshCanvasSession(sender, preferredFilePath);
@@ -357,18 +409,14 @@ async function handleCanvasReady(event) {
 async function handleCreateNewCanvas(event) {
     const sender = event.sender;
     try {
+        assertCanvasSender(event);
+        const version = canvasSessionVersion;
         const newFileName = activeCanvasContext === 'desktop-widget'
             ? `widget_${Date.now()}.js`
             : `canvas_${Date.now()}.txt`;
         const newFilePath = path.join(activeRootDir, newFileName);
-        await fs.writeFile(newFilePath, activeCanvasContext === 'desktop-widget' ? '// New Widget Source File' : '// New Canvas');
-        
-        const history = await getCanvasHistory();
-        const current = await getCanvasFileContent(newFilePath);
-        history.forEach(h => h.isActive = (h.path === newFilePath));
-        activeCanvasPath = newFilePath; // Set the active path
-
-        sender.send('canvas-load-data', { history, current, session: getSessionPayload() });
+        await fs.writeFile(newFilePath, activeCanvasContext === 'desktop-widget' ? '// New Widget Source File' : '// New Canvas', { flag: 'wx' });
+        if (version === canvasSessionVersion) await refreshCanvasSession(sender, newFilePath);
     } catch (error) {
         console.error('Failed to create new canvas file:', error);
     }
@@ -377,29 +425,33 @@ async function handleCreateNewCanvas(event) {
 async function handleLoadCanvasFile(event, filePath) {
     const sender = event.sender;
     try {
-        const history = await getCanvasHistory();
-        const current = await getCanvasFileContent(filePath);
-        history.forEach(h => h.isActive = (h.path === filePath));
-        activeCanvasPath = filePath; // Set the active path
-
-        sender.send('canvas-load-data', { history, current, session: getSessionPayload() });
+        assertCanvasSender(event);
+        const version = canvasSessionVersion;
+        await assertLocalCanvasFile(filePath);
+        if (version === canvasSessionVersion) await refreshCanvasSession(sender, filePath);
     } catch (error) {
         console.error(`Failed to load canvas file ${filePath}:`, error);
     }
 }
 
 async function handleSaveCanvasFile(event, file) {
-    try {
-        await fs.writeFile(file.path, file.content);
-        console.log(`Canvas save successful for: ${file.path}`);
-        notifyDesktopWidgetSourceSaved(file.path);
-    } catch (error) {
-        console.error(`Failed to save canvas file ${file.path}:`, error);
-    }
+    assertCanvasSender(event);
+    if (typeof file?.path !== 'string' || typeof file.content !== 'string') throw new TypeError('无效的 Canvas 文件。');
+    await assertLocalCanvasFile(file.path);
+    await fs.writeFile(file.path, file.content);
+    notifyDesktopWidgetSourceSaved(file.path);
 }
 
 async function handleRenameCanvasFile(event, { oldPath, newTitle }) {
     try {
+        assertCanvasSender(event);
+        const version = canvasSessionVersion;
+        await assertLocalCanvasFile(oldPath);
+        if (typeof newTitle !== 'string' || !newTitle.trim() || /[\\/:\x00]/.test(newTitle)
+            || newTitle === '.' || newTitle === '..') {
+            throw new Error('请输入有效的文件名。');
+        }
+        if (version !== canvasSessionVersion) throw new Error('Canvas 目录已切换。');
         const dir = path.dirname(oldPath);
         // Use the new title directly as the new file name
         const newFileName = newTitle;
@@ -412,11 +464,8 @@ async function handleRenameCanvasFile(event, { oldPath, newTitle }) {
         await fs.rename(oldPath, newPath);
         
         // After renaming, we need to inform the renderer to refresh its history
-        if (canvasWindow && !canvasWindow.isDestroyed()) {
-            const history = await getCanvasHistory();
-            const current = await getCanvasFileContent(newPath);
-            history.forEach(h => h.isActive = (h.path === newPath));
-            canvasWindow.webContents.send('canvas-load-data', { history, current, session: getSessionPayload() });
+        if (version === canvasSessionVersion) {
+            await refreshCanvasSession(event.sender, activeCanvasPath === oldPath ? newPath : activeCanvasPath);
         }
 
         return newPath; // Return the new path on success
@@ -428,22 +477,18 @@ async function handleRenameCanvasFile(event, { oldPath, newTitle }) {
 
 async function handleCopyCanvasFile(event, filePath) {
    try {
+       assertCanvasSender(event);
+       const version = canvasSessionVersion;
+       await assertLocalCanvasFile(filePath);
+       if (version !== canvasSessionVersion) return;
        const dir = path.dirname(filePath);
        const ext = path.extname(filePath);
        const baseName = path.basename(filePath, ext);
        const newFileName = `${baseName}_copy_${Date.now()}${ext}`;
        const newPath = path.join(dir, newFileName);
        
-       await fs.copy(filePath, newPath);
-       
-       // Inform the renderer to refresh its history
-       if (canvasWindow && !canvasWindow.isDestroyed()) {
-           const history = await getCanvasHistory();
-           // Find the currently active file to keep it active
-           const activeItem = history.find(h => h.isActive);
-           const current = activeItem ? await getCanvasFileContent(activeItem.path) : null;
-           canvasWindow.webContents.send('canvas-load-data', { history, current, session: getSessionPayload() });
-       }
+       await fs.copy(filePath, newPath, { overwrite: false, errorOnExist: true });
+       if (version === canvasSessionVersion) await refreshCanvasSession(event.sender, activeCanvasPath);
    } catch (error) {
        console.error('Failed to copy canvas file:', error);
    }
@@ -451,44 +496,37 @@ async function handleCopyCanvasFile(event, filePath) {
 
 async function handleDeleteCanvasFile(event, filePath) {
    try {
-       await fs.remove(filePath);
-       
-       // Inform the renderer to refresh its history and load a new file if the deleted one was active
-       if (canvasWindow && !canvasWindow.isDestroyed()) {
-           const history = await getCanvasHistory();
-           let current = null;
-           if (history.length > 0) {
-               // Load the first file in the list as the new current file
-               current = await getCanvasFileContent(history[0].path);
-               history[0].isActive = true;
-               activeCanvasPath = current ? current.path : null; // Set active path
-           } else {
-               activeCanvasPath = null; // No files left
-           }
-           canvasWindow.webContents.send('canvas-load-data', { history, current, session: getSessionPayload() });
-       }
+       assertCanvasSender(event);
+       const version = canvasSessionVersion;
+       await assertLocalCanvasFile(filePath);
+       if (version !== canvasSessionVersion) return;
+       await fs.unlink(filePath);
+       if (version === canvasSessionVersion) await refreshCanvasSession(event.sender, activeCanvasPath);
    } catch (error) {
        console.error('Failed to delete canvas file:', error);
    }
 }
 
-async function getCanvasHistory() {
-    await fs.ensureDir(activeRootDir);
-    const files = await fs.readdir(activeRootDir);
-    const historyPromises = files
-        .filter(file => SUPPORTED_EXTENSIONS.includes(path.extname(file).toLowerCase()))
-        .map(async (file) => {
-            const filePath = path.join(activeRootDir, file);
-            const stats = await fs.stat(filePath);
-            return {
+async function getCanvasHistory(rootDir = activeRootDir) {
+    if (rootDir === CANVAS_CACHE_DIR) await fs.ensureDir(rootDir);
+    const entries = await fs.readdir(rootDir, { withFileTypes: true });
+    const historyPromises = entries
+        .filter(entry => entry.isFile() && SUPPORTED_EXTENSIONS.includes(path.extname(entry.name).toLowerCase()))
+        .map(async (entry) => {
+            const filePath = path.join(rootDir, entry.name);
+            const stats = await fs.lstat(filePath).catch(error => {
+                if (error.code !== 'ENOENT') throw error;
+                return null;
+            });
+            return stats?.isFile() ? {
                 path: filePath,
-                title: file,
+                title: entry.name,
                 isActive: false,
                 mtime: stats.mtimeMs,
-            };
+            } : null;
         });
-    
-    const history = await Promise.all(historyPromises);
+
+    const history = (await Promise.all(historyPromises)).filter(Boolean);
     // Sort by modification time, newest first
     history.sort((a, b) => b.mtime - a.mtime);
     return history;

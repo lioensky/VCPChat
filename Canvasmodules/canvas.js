@@ -4,6 +4,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const editorTextarea = document.getElementById('editor');
     const historyList = document.getElementById('historyList');
     const newCanvasBtn = document.getElementById('newCanvasBtn');
+    const defaultDirBtn = document.getElementById('default-canvas-dir-btn');
+    const openDirBtn = document.getElementById('open-canvas-dir-btn');
+    const autofillBtn = document.getElementById('canvas-autofill-btn');
     const filePathSpan = document.getElementById('filePath');
     const errorInfoSpan = document.getElementById('errorInfo');
     const minimizeBtn = document.getElementById('minimize-btn');
@@ -79,6 +82,10 @@ document.addEventListener('DOMContentLoaded', () => {
     let historyRenderGeneration = 0;
     let isApplyingExternalContent = false;
     let currentSession = { context: 'canvas', rootDir: '', metadata: {} };
+    let pendingSave = null;
+    let saveTimer;
+    let saving = Promise.resolve(true);
+    let switchingDirectory = false;
     let colorMarks = [];
     let colorScanTimer = null;
     let activeColorMark = null;
@@ -154,8 +161,27 @@ document.addEventListener('DOMContentLoaded', () => {
             : `行 ${cursor.line + 1}，列 ${cursor.ch + 1}`;
     }
 
+    function updateDirectoryButtons() {
+        defaultDirBtn.disabled = switchingDirectory || currentSession.isDefaultDirectory !== false;
+        openDirBtn.disabled = switchingDirectory;
+        newCanvasBtn.disabled = switchingDirectory;
+    }
+
+    function applyAutofillUi(enabled) {
+        autofillBtn.disabled = false;
+        autofillBtn.setAttribute('aria-pressed', String(enabled));
+        autofillBtn.title = `自动填入 {{VCPChatCanvas}}：${enabled ? '开启' : '关闭'}`;
+    }
+
     function applySessionUi(session) {
+        const previousRoot = currentSession.rootDir;
         currentSession = session || { context: 'canvas', rootDir: '', metadata: {} };
+        if (previousRoot !== currentSession.rootDir) {
+            canvasSearchInput.value = '';
+            ++canvasSearchGeneration;
+        }
+        updateDirectoryButtons();
+        applyAutofillUi(currentSession.autoFillPlaceholder !== false);
         const sidebarTitle = document.querySelector('.sidebar h3');
         const isWidgetSource = currentSession.context === 'desktop-widget';
         const isThemeSource = currentSession.context === 'theme';
@@ -163,17 +189,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (sidebarTitle) {
             sidebarTitle.textContent = isWidgetSource
                 ? 'Widget源码'
-                : (isThemeSource ? '主题样式' : 'Canvas目录');
+                : (isThemeSource ? '主题样式' : (currentSession.context === 'local-directory' ? '本地目录' : 'Canvas目录'));
+            sidebarTitle.title = currentSession.rootDir;
         }
 
-        if (newCanvasBtn) {
-            const label = newCanvasBtn.querySelector('span:last-child');
-            if (label) {
-                label.textContent = isWidgetSource
-                    ? '新建源码文件'
-                    : (isThemeSource ? '新建主题样式' : '新建 Canvas');
-            }
-        }
+        newCanvasBtn.title = isWidgetSource ? '新建源码文件' : (isThemeSource ? '新建主题样式' : '新建 Canvas');
 
         if (errorInfoSpan) {
             errorInfoSpan.textContent = isWidgetSource
@@ -326,23 +346,59 @@ document.addEventListener('DOMContentLoaded', () => {
         scheduleColorMarks();
     }
 
+    function flushCanvasSave() {
+        clearTimeout(saveTimer);
+        const file = pendingSave;
+        if (!file) return saving;
+        pendingSave = null;
+        saving = saving.then(async () => {
+            if (filePathSpan.textContent === file.path) setSaveState('saving');
+            try {
+                await api.saveCanvasFile(file);
+                (filesHistory[file.path] ||= []);
+                if (filePathSpan.textContent === file.path) {
+                    addContentHistory(file.path, file.content);
+                    if (!pendingSave) setSaveState('saved');
+                }
+                return true;
+            } catch (error) {
+                console.error('Canvas auto-save failed:', error);
+                if (filePathSpan.textContent === file.path) {
+                    pendingSave ||= file;
+                    setSaveState('error');
+                }
+                return false;
+            }
+        });
+        return saving;
+    }
+
     // --- CodeMirror 5 Initialization ---
     function initializeEditor(initialData) {
         applySessionUi(initialData?.session);
         if (editor) {
-            // If editor exists, just update its content
-            if (initialData.current) {
+            const path = initialData.current?.path || '';
+            const changedFile = filePathSpan.textContent !== (path || '未保存');
+            const content = initialData.current?.content ?? '';
+            if (changedFile || editor.getValue() !== content) {
                 isApplyingExternalContent = true;
-                editor.setValue(initialData.current.content);
+                editor.setValue(content);
                 isApplyingExternalContent = false;
-                filePathSpan.textContent = initialData.current.path;
-                const mode = getModeForFilePath(initialData.current.path);
-                editor.setOption('mode', mode);
-                updateTopBarButtons(initialData.current.path);
-                updateDocumentUi(initialData.current.path);
-                scheduleColorMarks();
-                closeColorEditor({ focusEditor: false });
-                setSaveState('saved');
+                if (changedFile) editor.clearHistory();
+            }
+            filePathSpan.textContent = path || '未保存';
+            editor.setOption('readOnly', switchingDirectory || !path);
+            editor.setOption('mode', getModeForFilePath(path));
+            updateTopBarButtons(path);
+            updateDocumentUi(path);
+            scheduleColorMarks();
+            closeColorEditor({ focusEditor: false });
+            setSaveState(path ? 'saved' : 'ready');
+            if (path) {
+                filesHistory[path] ||= [];
+                addContentHistory(path, content, true);
+            } else {
+                updateChangeHistoryList('');
             }
             if (initialData.history) {
                 updateHistoryList(initialData.history);
@@ -361,30 +417,16 @@ document.addEventListener('DOMContentLoaded', () => {
         // --- Event Listeners (only bind once) ---
 
         // Auto-save on content change
-        let debounceTimer;
         editor.on('change', () => {
             updateDocumentUi();
             scheduleColorMarks();
             if (isApplyingExternalContent) return;
-            clearTimeout(debounceTimer);
             const path = filePathSpan.textContent;
-            if (path === '未保存' || !api) {
-                setSaveState('dirty');
-                return;
-            }
+            if (path === '未保存' || !api) return;
             setSaveState('dirty');
-            debounceTimer = setTimeout(() => {
-                try {
-                    setSaveState('saving');
-                    const content = editor.getValue();
-                    api.saveCanvasFile({ path, content });
-                    addContentHistory(path, content);
-                    setSaveState('saved');
-                } catch (error) {
-                    console.error('Canvas auto-save failed:', error);
-                    setSaveState('error');
-                }
-            }, 900);
+            pendingSave = { path, content: editor.getValue() };
+            clearTimeout(saveTimer);
+            saveTimer = setTimeout(flushCanvasSave, 900);
         });
 
         editor.on('cursorActivity', updateCursorStatus);
@@ -439,6 +481,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
 
+        editor.setOption('readOnly', !initialData.current);
         if (initialData.current) {
             const path = initialData.current.path;
             const initialContent = initialData.current.content;
@@ -460,7 +503,7 @@ document.addEventListener('DOMContentLoaded', () => {
             setSaveState('saved');
         } else {
             isApplyingExternalContent = true;
-            editor.setValue('// Welcome to Canvas with CodeMirror 5!');
+            editor.setValue('');
             isApplyingExternalContent = false;
             updateDocumentUi('');
             setSaveState('ready');
@@ -698,9 +741,34 @@ document.addEventListener('DOMContentLoaded', () => {
     colorEditorCancel.addEventListener('click', () => closeColorEditor());
 
     // --- UI Event Listeners ---
-    newCanvasBtn.addEventListener('click', () => {
-        if (api) {
-            api.createNewCanvas();
+    async function switchDirectory(useDefault) {
+        if (!editor || switchingDirectory || !api) return;
+        switchingDirectory = true;
+        updateDirectoryButtons();
+        editor.setOption('readOnly', true);
+        try {
+            if (await flushCanvasSave()) await api.switchCanvasDirectory(useDefault);
+        } catch (error) {
+            errorInfoSpan.textContent = error?.message || '无法打开目录';
+        } finally {
+            switchingDirectory = false;
+            editor.setOption('readOnly', filePathSpan.textContent === '未保存');
+            updateDirectoryButtons();
+        }
+    }
+
+    defaultDirBtn.addEventListener('click', () => void switchDirectory(true));
+    openDirBtn.addEventListener('click', () => void switchDirectory(false));
+    newCanvasBtn.addEventListener('click', async () => {
+        if (!switchingDirectory && await flushCanvasSave()) api?.createNewCanvas();
+    });
+    autofillBtn.addEventListener('click', async () => {
+        autofillBtn.disabled = true;
+        try {
+            applyAutofillUi(await api.setCanvasAutoFill(autofillBtn.getAttribute('aria-pressed') !== 'true'));
+        } catch (error) {
+            errorInfoSpan.textContent = error?.message || '无法切换 Canvas 自动填入';
+            autofillBtn.disabled = false;
         }
     });
 
@@ -842,12 +910,14 @@ document.addEventListener('DOMContentLoaded', () => {
         jumpToMatch(currentMatchIndex);
     }
 
+    async function loadFileFromList(filePath) {
+        if (!switchingDirectory && await flushCanvasSave() && !switchingDirectory) api?.loadCanvasFile(filePath);
+    }
+
     historyList.addEventListener('click', (e) => {
         if (e.target && e.target.matches('li[data-path]')) {
             const filePath = e.target.dataset.path;
-            if (api) {
-                api.loadCanvasFile(filePath);
-            }
+            void loadFileFromList(filePath);
         }
     });
 
@@ -856,7 +926,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     historyList.addEventListener('contextmenu', (e) => {
         const targetLi = e.target.closest('li[data-path]');
-        if (targetLi) {
+        if (targetLi && !switchingDirectory) {
             e.preventDefault();
             activeListItem = targetLi;
             showContextMenu(contextMenu, e.clientX, e.clientY);
@@ -1113,9 +1183,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    renderHtmlBtn.addEventListener('click', () => {
-        if (editor && api) {
-            api.openTextInNewWindow(editor.getValue(), `${getDisplayName(filePathSpan.textContent)} · HTML 预览`, currentTheme);
+    renderHtmlBtn.addEventListener('click', async () => {
+        if (!editor || !api) return;
+        try {
+            await api.openCanvasHtmlPreview(editor.getValue(), `${getDisplayName(filePathSpan.textContent)} · HTML 预览`, currentTheme);
+        } catch (error) {
+            errorInfoSpan.textContent = error?.message || '无法打开 HTML 预览';
         }
     });
 
@@ -1200,7 +1273,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const item = event.target.closest('li[data-path]');
         if (!item || !api) return;
         event.preventDefault();
-        api.loadCanvasFile(item.dataset.path);
+        void loadFileFromList(item.dataset.path);
     });
 
     canvasSearchInput.addEventListener('input', async () => {

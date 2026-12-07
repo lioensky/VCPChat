@@ -24,6 +24,8 @@ module.exports = {
         setImageViewerOcrOpen: invoke('image-viewer:set-ocr-open', 'open').roles('utility'),
         copyGifToClipboard: invoke('image-viewer:copy-gif', 'gifBytes').roles('utility'),
         openTextInNewWindow: invoke('display-text-content-in-viewer', 'textContent', 'windowTitle', 'theme', 'assistantSegments'),
+        openCanvasHtmlPreview: invoke('display-text-content-in-viewer',
+            (text, title, theme) => [text, title, theme, null, 'canvas-html']).roles('utility'),
         consumeTextViewerPayload: invoke('text-viewer:consume-payload').roles('utility'),
         readDocumentAnimationLibrary: custom('query', null, () => {
             const cache = new Map();

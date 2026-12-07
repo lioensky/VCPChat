@@ -340,6 +340,26 @@ test('Canvas placeholder injection and removal dispatch bubbling input events fo
     assert.equal(inputEvents, 2);
 });
 
+test('Canvas auto-fill can be turned off and back on without changing the draft text', () => {
+    const fx = createComposerFixture();
+    fx.messageInput.value = 'keep this draft';
+    fx.emitCanvasUpdate({ path: 'canvas.html', autoFillPlaceholder: true });
+    fx.emitCanvasUpdate({ path: 'canvas.html', autoFillPlaceholder: true });
+    assert.equal(fx.messageInput.value, 'keep this draft {{VCPChatCanvas}}');
+
+    fx.emitCanvasUpdate({ path: 'canvas.html', autoFillPlaceholder: false });
+    fx.emitCanvasUpdate({ path: 'another.html', autoFillPlaceholder: false });
+    assert.equal(fx.messageInput.value, 'keep this draft');
+
+    fx.messageInput.value += ' {{VCPChatCanvas}}';
+    fx.emitCanvasUpdate({ path: 'another.html', autoFillPlaceholder: false });
+    assert.equal(fx.messageInput.value, 'keep this draft {{VCPChatCanvas}}');
+
+    fx.messageInput.value = 'keep this draft';
+    fx.emitCanvasUpdate({ path: 'another.html', autoFillPlaceholder: true });
+    assert.equal(fx.messageInput.value, 'keep this draft {{VCPChatCanvas}}');
+});
+
 test('closing Canvas window preserves paragraph line breaks, leading indentation, and inline word spacing', () => {
     const fx = createComposerFixture();
 
