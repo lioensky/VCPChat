@@ -949,7 +949,8 @@ body.is-resizing .resizer::after {
 
 .canvas-directory-actions {
     display: flex;
-    gap: 5px;
+    flex-wrap: wrap;
+    gap: 4px;
     margin: 0 2px 8px;
 }
 
@@ -959,7 +960,7 @@ body.is-resizing .resizer::after {
     justify-content: center;
     gap: 3px;
     min-height: 24px;
-    padding: 2px 6px;
+    padding: 2px 4px;
     border: 1px solid var(--border-color);
     border-radius: 999px;
     background: transparent;
@@ -972,6 +973,7 @@ body.is-resizing .resizer::after {
 }
 
 .canvas-pill-primary,
+#toggle-autosave-btn[aria-checked="true"],
 #canvas-autofill-btn[aria-pressed="true"] {
     border-color: var(--canvas-accent-border);
     background: var(--canvas-accent-soft);
@@ -1105,7 +1107,8 @@ body.left-sidebar-collapsed .sidebar-trigger {
         transform 0.16s ease;
 }
 
-.action-btn.is-visible {
+.action-btn.is-visible,
+#save-canvas-btn:not([hidden]) {
     display: block;
 }
 

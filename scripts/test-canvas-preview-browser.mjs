@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import puppeteer from 'puppeteer';
 
 const executablePath = process.env.VCPCHAT_BROWSER_EXECUTABLE
@@ -29,9 +30,23 @@ try {
     });
     await page.evaluateOnNewDocument(source => {
         if (window !== window.top) return;
+        let loadCanvasData;
+        window.savedCanvasFiles = [];
         window.utilityAPI = {
             onThemeUpdated() {},
+            getCurrentTheme: async () => 'dark',
             consumeTextViewerPayload: async () => ({ text: source, mode: 'canvas-html' }),
+            onCanvasLoadData(callback) { loadCanvasData = callback; },
+            onCanvasFileChanged() {},
+            onLoadCanvasFileByPath() {},
+            onCanvasEditProposal() {},
+            canvasReady() {
+                loadCanvasData({
+                    current: { path: 'example.txt', content: 'initial content' },
+                    history: [{ path: 'example.txt', title: 'example.txt' }],
+                });
+            },
+            async saveCanvasFile(file) { window.savedCanvasFiles.push(file); },
         };
     }, html);
 
@@ -47,10 +62,44 @@ try {
     await page.goto(canvasUrl.href);
     const actions = await page.$$eval('.canvas-directory-actions button', buttons =>
         buttons.map(button => ({ id: button.id, top: button.getBoundingClientRect().top })));
-    assert.deepEqual(actions.map(action => action.id), ['default-canvas-dir-btn', 'open-canvas-dir-btn', 'newCanvasBtn']);
+    assert.deepEqual(actions.map(action => action.id), [
+        'default-canvas-dir-btn', 'open-canvas-dir-btn', 'newCanvasBtn', 'toggle-autosave-btn',
+    ]);
     assert.ok(actions.every(action => action.top === actions[0].top));
     assert.equal(await page.$eval('#canvas-autofill-btn', el => el.nextElementSibling.id), 'minimize-btn');
-    console.log('Canvas preview animation, iframe isolation, and compact toolbar checks passed.');
+    assert.equal(await page.$eval('#toggle-wrap-btn', el => el.nextElementSibling.id), 'save-canvas-btn');
+    assert.equal(await page.$eval('#toggle-autosave-btn', el => el.getAttribute('aria-checked')), 'true');
+    assert.equal(await page.$eval('#save-canvas-btn', el => getComputedStyle(el).display), 'none');
+
+    const editCanvas = content => page.$eval('.CodeMirror', (el, text) => el.CodeMirror.setValue(text), content);
+    await editCanvas('manual draft');
+    await page.click('#toggle-autosave-btn');
+    await page.waitForSelector('#save-canvas-btn', { visible: true });
+    await delay(1000);
+    assert.deepEqual(await page.evaluate(() => window.savedCanvasFiles), []);
+    await page.click('#newCanvasBtn');
+    assert.equal(await page.$eval('#saveStatus', el => el.textContent), '请先保存当前文件');
+
+    await page.click('#save-canvas-btn');
+    await page.waitForFunction(() => document.querySelector('#saveStatus').textContent === '已保存');
+    assert.deepEqual(await page.evaluate(() => window.savedCanvasFiles), [
+        { path: 'example.txt', content: 'manual draft' },
+    ]);
+
+    await editCanvas('shortcut draft');
+    await page.keyboard.down('Control');
+    await page.keyboard.press('s');
+    await page.keyboard.up('Control');
+    await page.waitForFunction(() => window.savedCanvasFiles.length === 2);
+
+    await editCanvas('automatic draft');
+    await page.click('#toggle-autosave-btn');
+    assert.equal(await page.$eval('#save-canvas-btn', el => getComputedStyle(el).display), 'none');
+    await page.waitForFunction(() => window.savedCanvasFiles.length === 3);
+    assert.deepEqual(await page.evaluate(() => window.savedCanvasFiles.map(file => file.content)), [
+        'manual draft', 'shortcut draft', 'automatic draft',
+    ]);
+    console.log('Canvas preview isolation, compact toolbar, and save mode checks passed.');
 } finally {
     await browser.close();
 }

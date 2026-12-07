@@ -25,6 +25,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const renderMdBtn = document.getElementById('render-md-btn');
     const renderHtmlBtn = document.getElementById('render-html-btn');
     const toggleWrapBtn = document.getElementById('toggle-wrap-btn');
+    const toggleAutosaveBtn = document.getElementById('toggle-autosave-btn');
+    const saveCanvasBtn = document.getElementById('save-canvas-btn');
     const externalChangeBar = document.getElementById('external-change-bar');
     const viewDiffBtn = document.getElementById('view-diff-btn');
     const dismissChangeBtn = document.getElementById('dismiss-change-btn');
@@ -82,7 +84,9 @@ document.addEventListener('DOMContentLoaded', () => {
     let historyRenderGeneration = 0;
     let isApplyingExternalContent = false;
     let currentSession = { context: 'canvas', rootDir: '', metadata: {} };
-    let pendingSave = null;
+    let autoSaveEnabled = true;
+    const pendingSaves = new Map();
+    const queuedSaves = new Map();
     let saveTimer;
     let saving = Promise.resolve(true);
     let switchingDirectory = false;
@@ -123,7 +127,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function setSaveState(state, detail) {
         const labels = {
             ready: detail || '就绪',
-            dirty: detail || '等待保存',
+            dirty: detail || (autoSaveEnabled ? '等待保存' : '未保存'),
             saving: detail || '正在保存…',
             saved: detail || '已保存',
             error: detail || '保存失败',
@@ -132,6 +136,7 @@ document.addEventListener('DOMContentLoaded', () => {
         saveStatus.className = `status-item${state === 'saving' ? ' is-saving' : ''}${state === 'saved' ? ' is-saved' : ''}${state === 'error' ? ' is-error' : ''}`;
         dirtyIndicator.textContent = state === 'dirty' || state === 'saving' ? '未保存' : labels[state];
         dirtyIndicator.classList.toggle('is-dirty', state === 'dirty' || state === 'saving');
+        updateSaveButtons();
     }
 
     function updateDocumentUi(path = filePathSpan.textContent) {
@@ -165,6 +170,29 @@ document.addEventListener('DOMContentLoaded', () => {
         defaultDirBtn.disabled = switchingDirectory || currentSession.isDefaultDirectory !== false;
         openDirBtn.disabled = switchingDirectory;
         newCanvasBtn.disabled = switchingDirectory;
+        updateSaveButtons();
+    }
+
+    function updateSaveButtons() {
+        toggleAutosaveBtn.disabled = switchingDirectory;
+        saveCanvasBtn.disabled = switchingDirectory || !pendingSaves.has(filePathSpan.textContent);
+    }
+
+    function scheduleCanvasSave() {
+        clearTimeout(saveTimer);
+        if (autoSaveEnabled && pendingSaves.has(filePathSpan.textContent)) {
+            saveTimer = setTimeout(() => void flushCanvasSave(), 900);
+        }
+    }
+
+    async function prepareCanvasNavigation() {
+        const path = filePathSpan.textContent;
+        if (!autoSaveEnabled && pendingSaves.has(path)) {
+            setSaveState('dirty', '请先保存当前文件');
+            return false;
+        }
+        if (!(await flushCanvasSave())) return false;
+        return filePathSpan.textContent === path && !pendingSaves.has(path);
     }
 
     function applyAutofillUi(enabled) {
@@ -348,26 +376,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function flushCanvasSave() {
         clearTimeout(saveTimer);
-        const file = pendingSave;
-        if (!file) return saving;
-        pendingSave = null;
+        const path = filePathSpan.textContent;
+        const file = pendingSaves.get(path);
+        if (!file) return queuedSaves.size ? saving : Promise.resolve(true);
+        pendingSaves.delete(path);
+        queuedSaves.set(path, file);
+        setSaveState('saving');
         saving = saving.then(async () => {
-            if (filePathSpan.textContent === file.path) setSaveState('saving');
             try {
                 await api.saveCanvasFile(file);
-                (filesHistory[file.path] ||= []);
-                if (filePathSpan.textContent === file.path) {
-                    addContentHistory(file.path, file.content);
-                    if (!pendingSave) setSaveState('saved');
+                filesHistory[path] ||= [];
+                if (filePathSpan.textContent === path) {
+                    addContentHistory(path, file.content);
+                    if (queuedSaves.get(path) === file && !pendingSaves.has(path)) setSaveState('saved');
                 }
                 return true;
             } catch (error) {
-                console.error('Canvas auto-save failed:', error);
-                if (filePathSpan.textContent === file.path) {
-                    pendingSave ||= file;
-                    setSaveState('error');
+                console.error('Canvas save failed:', error);
+                if (queuedSaves.get(path) === file) {
+                    if (!pendingSaves.has(path)) pendingSaves.set(path, file);
+                    if (filePathSpan.textContent === path) setSaveState('error');
                 }
                 return false;
+            } finally {
+                if (queuedSaves.get(path) === file) queuedSaves.delete(path);
             }
         });
         return saving;
@@ -380,9 +412,13 @@ document.addEventListener('DOMContentLoaded', () => {
             const path = initialData.current?.path || '';
             const changedFile = filePathSpan.textContent !== (path || '未保存');
             const content = initialData.current?.content ?? '';
-            if (changedFile || editor.getValue() !== content) {
+            const draft = pendingSaves.get(path);
+            const localContent = draft ?? queuedSaves.get(path);
+            const nextContent = localContent?.content ?? content;
+            if (changedFile) clearTimeout(saveTimer);
+            if (changedFile || editor.getValue() !== nextContent) {
                 isApplyingExternalContent = true;
-                editor.setValue(content);
+                editor.setValue(nextContent);
                 isApplyingExternalContent = false;
                 if (changedFile) editor.clearHistory();
             }
@@ -393,7 +429,8 @@ document.addEventListener('DOMContentLoaded', () => {
             updateDocumentUi(path);
             scheduleColorMarks();
             closeColorEditor({ focusEditor: false });
-            setSaveState(path ? 'saved' : 'ready');
+            setSaveState(draft ? 'dirty' : localContent ? 'saving' : path ? 'saved' : 'ready');
+            if (draft && changedFile) scheduleCanvasSave();
             if (path) {
                 filesHistory[path] ||= [];
                 addContentHistory(path, content, true);
@@ -416,17 +453,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // --- Event Listeners (only bind once) ---
 
-        // Auto-save on content change
+        // Track unsaved changes in either save mode.
         editor.on('change', () => {
             updateDocumentUi();
             scheduleColorMarks();
             if (isApplyingExternalContent) return;
             const path = filePathSpan.textContent;
             if (path === '未保存' || !api) return;
+            pendingSaves.set(path, { path, content: editor.getValue() });
             setSaveState('dirty');
-            pendingSave = { path, content: editor.getValue() };
-            clearTimeout(saveTimer);
-            saveTimer = setTimeout(flushCanvasSave, 900);
+            scheduleCanvasSave();
         });
 
         editor.on('cursorActivity', updateCursorStatus);
@@ -554,6 +590,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 filesHistory[path] = [];
             }
 
+            if (pendingSaves.has(path) || queuedSaves.has(path)) {
+                errorInfoSpan.textContent = '文件已在外部更新，未覆盖编辑器中的本地修改';
+                addContentHistory(path, file.content);
+                return;
+            }
             if (editor && editor.getValue() !== file.content) {
                 isApplyingExternalContent = true;
                 editor.setValue(file.content);
@@ -576,11 +617,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         // Listen for direct load commands from the main process
-        api.onLoadCanvasFileByPath((filePath) => {
-            if (api) {
-                api.loadCanvasFile(filePath);
-            }
-        });
+        api.onLoadCanvasFileByPath(filePath => void loadFileFromList(filePath));
  
         api.onCanvasEditProposal((proposal) => {
             if (!proposal?.requestId) return;
@@ -691,6 +728,11 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     document.addEventListener('keydown', (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+            event.preventDefault();
+            if (!switchingDirectory) void flushCanvasSave();
+            return;
+        }
         if (event.key === 'Escape') {
             if (!colorEditorPopover.hidden) {
                 closeColorEditor();
@@ -747,7 +789,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updateDirectoryButtons();
         editor.setOption('readOnly', true);
         try {
-            if (await flushCanvasSave()) await api.switchCanvasDirectory(useDefault);
+            if (await prepareCanvasNavigation()) await api.switchCanvasDirectory(useDefault);
         } catch (error) {
             errorInfoSpan.textContent = error?.message || '无法打开目录';
         } finally {
@@ -760,8 +802,17 @@ document.addEventListener('DOMContentLoaded', () => {
     defaultDirBtn.addEventListener('click', () => void switchDirectory(true));
     openDirBtn.addEventListener('click', () => void switchDirectory(false));
     newCanvasBtn.addEventListener('click', async () => {
-        if (!switchingDirectory && await flushCanvasSave()) api?.createNewCanvas();
+        if (!switchingDirectory && await prepareCanvasNavigation() && !switchingDirectory) api?.createNewCanvas();
     });
+    toggleAutosaveBtn.addEventListener('click', () => {
+        autoSaveEnabled = !autoSaveEnabled;
+        toggleAutosaveBtn.setAttribute('aria-checked', String(autoSaveEnabled));
+        toggleAutosaveBtn.textContent = `自动保存：${autoSaveEnabled ? '开' : '关'}`;
+        saveCanvasBtn.hidden = autoSaveEnabled;
+        if (pendingSaves.has(filePathSpan.textContent)) setSaveState('dirty');
+        scheduleCanvasSave();
+    });
+    saveCanvasBtn.addEventListener('click', () => void flushCanvasSave());
     autofillBtn.addEventListener('click', async () => {
         autofillBtn.disabled = true;
         try {
@@ -911,7 +962,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function loadFileFromList(filePath) {
-        if (!switchingDirectory && await flushCanvasSave() && !switchingDirectory) api?.loadCanvasFile(filePath);
+        if (!switchingDirectory && await prepareCanvasNavigation() && !switchingDirectory) api?.loadCanvasFile(filePath);
     }
 
     historyList.addEventListener('click', (e) => {
@@ -1004,7 +1055,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const fileName = await window.electronPath.basename(filePath);
             // Add a confirmation dialog before deleting
             if (confirm(`确定要删除文件 "${fileName}"? 这个操作无法撤销。`)) {
-                api.deleteCanvasFile(filePath);
+                if (filePath !== filePathSpan.textContent || await prepareCanvasNavigation()) {
+                    api.deleteCanvasFile(filePath);
+                }
             }
         }
         contextMenu.style.display = 'none';
@@ -1029,6 +1082,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (newTitle && newTitle !== originalTitle) {
                 if (api) {
                     try {
+                        if (oldPath === filePathSpan.textContent && !(await prepareCanvasNavigation())) {
+                            li.textContent = originalTitle;
+                            return;
+                        }
                         const newPath = await api.renameCanvasFile({ oldPath, newTitle });
                         li.textContent = newTitle;
                         li.dataset.path = newPath;
@@ -1066,8 +1123,13 @@ document.addEventListener('DOMContentLoaded', () => {
         maximizeBtn.addEventListener('click', () => {
             if (api) api.maximizeWindow();
         });
-        closeBtn.addEventListener('click', () => {
-            if (api) api.closeWindow();
+        closeBtn.addEventListener('click', async () => {
+            if (!api || switchingDirectory || !(await prepareCanvasNavigation())) return;
+            if (pendingSaves.size) {
+                errorInfoSpan.textContent = '还有其他文件未保存，请返回对应文件保存后再关闭';
+                return;
+            }
+            api.closeWindow();
         });
     }
 
@@ -1375,9 +1437,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const selectedContent = history[index].content;
                 if (editor.getValue() !== selectedContent) {
                     editor.setValue(selectedContent);
-                    // The editor 'change' event will fire, which will trigger a save
-                    // and add a new history item. This is desired behavior if the user
-                    // reverts and then starts typing again.
+                    // Restored content follows the current save mode like any other edit.
                 }
                 // Update the active state in the list
                 updateChangeHistoryList(path);
