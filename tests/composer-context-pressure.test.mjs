@@ -15,6 +15,7 @@ import {
     mountComposerContextPressure,
     resolvePressureLevel,
 } from '../modules/renderer/composerContextPressure.js';
+import { preflightContextSend } from '../modules/chat/contextCompactionService.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const tick = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms));
@@ -42,6 +43,25 @@ test('formatTokenCount / formatPressurePercent / estimateDraftTokens 纯函数�
         attachments: [{ type: 'image/png', name: 'shot.png' }],
     });
     assert.ok(withImage >= 765, '图片附件应计入图像 token 估算');
+});
+
+test('草稿恢复格式中的图片名称、MIME 和帧都参与估算', () => {
+    const restoredImage = {
+        originalName: 'shot.png',
+        localPath: 'attachments/shot.png',
+        file: { name: 'shot.png', type: 'image/png', size: 1024 },
+        _fileManagerData: {},
+    };
+    const count = attachment => estimateDraftTokens({ attachments: [attachment] });
+    const nameTokens = count({ name: 'shot.png' });
+    assert.ok(nameTokens > 0);
+    assert.equal(count(restoredImage), nameTokens + 765);
+    assert.equal(count({
+        ...restoredImage, file: undefined, _fileManagerData: { fileType: 'image/png' },
+    }), nameTokens + 765);
+    assert.equal(count({
+        ...restoredImage, _fileManagerData: { imageFrames: [] }, imageFrames: ['frame-1', 'frame-2'],
+    }), nameTokens + 2 * 765, '空的元数据帧列表不应遮蔽真实帧，也不应额外叠加 MIME 估算');
 });
 
 test('resolvePressureLevel 覆盖待命 / 无上限 / 四级水位与自动压缩阈值', () => {
@@ -88,6 +108,43 @@ test('computeContextPressureSnapshot 锚定上游实报 usage 并对齐 limit * 
     assert.equal(snap.level, 'warm');
     assert.equal(snap.compactionEnabled, true);
     assert.equal(snap.canCompact, true);
+});
+
+test('消息窗口采用发送预检的截窗规则：不使用旧锚点，草稿占一条，跳过孤立工具结果', async () => {
+    const agentConfig = { contextTokenLimit: 10_000, contextMessageWindowSize: 2 };
+    const selectedItem = { id: 'agent-1', type: 'agent', config: agentConfig };
+    const topicId = 'topic-1';
+    const pendingMessage = { id: 'draft', role: 'user', content: 'new' };
+    const assistant = { id: 'a1', role: 'assistant', content: 'hi' };
+    const fixtures = [
+        [
+            { id: 'u1', role: 'user', content: 'hello' },
+            { ...assistant, contextUsage: { inputTokens: 9_900 } },
+        ],
+        [
+            { id: 'u1', role: 'user', content: 'hello'.repeat(10_000) },
+            assistant,
+        ],
+        [
+            { ...assistant, tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'example', arguments: '{}' } }] },
+            { id: 'tool-1', role: 'tool', tool_call_id: 'call-1', content: 'result'.repeat(10_000) },
+        ],
+    ];
+    for (const [index, history] of fixtures.entries()) {
+        const snapshot = computeContextPressureSnapshot({
+            selectedItem, topicId, history, draft: { text: pendingMessage.content },
+        });
+        const preflight = await preflightContextSend({
+            electronAPI: {}, agentConfig, context: { agentId: selectedItem.id, topicId }, history, pendingMessage,
+        });
+        assert.equal(snapshot.source, 'estimate');
+        assert.equal(snapshot.totalTokens, preflight.tokens);
+        assert.equal(preflight.shouldCompact, false);
+        assert.equal(snapshot.effectiveMessageCount, index === 2 ? 0 : 1);
+    }
+    const withoutDraft = computeContextPressureSnapshot({ selectedItem, topicId, history: fixtures[0] });
+    assert.equal(withoutDraft.source, 'estimate', '即使没有草稿、历史刚好装满窗口，也不能使用整话题锚点');
+    assert.equal(withoutDraft.effectiveMessageCount, 2);
 });
 
 test('computeContextPressureSnapshot 正确处理未开启压缩、群聊与流式增长', () => {
@@ -209,6 +266,56 @@ test('mountComposerContextPressure JSDOM 交互：SVG 双同步、浮卡展开�
     controller.dispose();
 });
 
+test('后台流式增量与结束不会覆盖前台话题，切回时保留该话题自己的增量', t => {
+    const dom = new JSDOM('<div><button type="button">上下文压力</button></div>');
+    t.after(() => dom.window.close());
+    const button = dom.window.document.querySelector('button');
+    let topicId = 'topic-b';
+    let selectionChanged;
+    let blockReason = '请等待当前回复结束后再压缩';
+    const controller = mountComposerContextPressure({
+        button,
+        getSelectedItem: () => ({ id: 'agent-1', type: 'agent' }),
+        getTopicId: () => topicId,
+        getHistory: () => [{ id: 'u1', role: 'user', content: 'hello' }],
+        getSettings: () => ({ enableContextCompaction: true }),
+        getCompactionBlockReason: () => blockReason,
+        followConversationSelection(callback) { selectionChanged = callback; },
+        onCompact() {},
+        streamThrottleMs: 0,
+    });
+    t.after(() => controller.dispose());
+
+    controller.openPopover();
+    const compactBtn = dom.window.document.querySelector('.vcp-pressure-action-btn.is-primary');
+    assert.equal(compactBtn.disabled, true, '投影已开始但还没有分片时也不能压缩');
+    assert.equal(controller.getSnapshot().liveStreamTokens, 0);
+
+    const update = (id, topic, text) => controller.setLiveStream({
+        messageId: id, context: { agentId: 'agent-1', topicId: topic }, text,
+    });
+    blockReason = '';
+    update('b', 'topic-b', 'front reply');
+    const frontTokens = controller.getSnapshot().liveStreamTokens;
+    assert.ok(frontTokens > 0);
+    update('a', 'topic-a', 'background reply '.repeat(30));
+    assert.equal(controller.getSnapshot().liveStreamTokens, frontTokens);
+    assert.equal(compactBtn.disabled, true);
+
+    topicId = 'topic-a';
+    selectionChanged();
+    assert.ok(controller.getSnapshot().liveStreamTokens > frontTokens);
+    topicId = 'topic-b';
+    selectionChanged();
+    assert.equal(controller.getSnapshot().liveStreamTokens, frontTokens);
+
+    controller.setLiveStream({ messageId: 'a', active: false });
+    assert.equal(controller.getSnapshot().liveStreamTokens, frontTokens);
+    controller.setLiveStream({ messageId: 'b', active: false });
+    assert.equal(controller.getSnapshot().isStreaming, false);
+    assert.equal(compactBtn.disabled, false);
+});
+
 test('源码接线守卫：main.html / chat-input.css / renderer.js / 主聊天钩子完整就位', () => {
     const mainHtml = fs.readFileSync(path.join(REPO_ROOT, 'main.html'), 'utf8');
     const css = fs.readFileSync(path.join(REPO_ROOT, 'styles/ui-system/chat-input.css'), 'utf8');
@@ -222,6 +329,7 @@ test('源码接线守卫：main.html / chat-input.css / renderer.js / 主聊天�
     assert.match(css, /\.vcp-context-pressure-popover/);
     assert.match(renderer, /mountComposerContextPressure/);
     assert.match(renderer, /onLiveStreamPressure/);
+    assert.match(renderer, /getContextCompactionBlockReason/);
     assert.match(authority, /onSelectionChange/);
     assert.match(composition, /onLiveStreamPressure/);
     assert.match(surface, /onLiveStreamPressure/);

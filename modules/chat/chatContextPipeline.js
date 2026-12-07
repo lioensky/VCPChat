@@ -427,7 +427,7 @@ export function normalizeAgentContextWindowSize(value) {
     return Number.isInteger(size) && size >= 1 && size <= 10000 ? size : null;
 }
 
-function selectAgentContextHistory(history, agentConfig) {
+export function selectAgentContextHistory(history, agentConfig) {
     const size = normalizeAgentContextWindowSize(agentConfig.contextMessageWindowSize);
     if (size === null || history.length <= size) return history;
     let start = history.length - size;

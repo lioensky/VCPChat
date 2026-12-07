@@ -966,13 +966,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                 mainChatSendOwner.update(...args);
                 composerContextPressureController?.refresh?.();
             },
-            onLiveStreamPressure: payload => {
-                if (payload?.active === false) {
-                    composerContextPressureController?.clearLiveStream?.(payload.messageId);
-                } else {
-                    composerContextPressureController?.setLiveStream?.(payload);
-                }
-            },
+            onLiveStreamPressure: payload => composerContextPressureController?.setLiveStream?.(payload),
 
             showForwardModal,
             provideCapabilities: window.VCPNextShellController?.provideChatCapabilities,
@@ -1079,6 +1073,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         getSettings: getGlobalSettings,
         getAttachments: mainChatAttachmentOwner.get,
         isCompactionBusy: () => chatManager?.isContextCompacting?.() === true,
+        getCompactionBlockReason: () => chatManager?.getContextCompactionBlockReason?.(),
         onCompact: () => chatManager?.compactContext?.(),
         watchConversationCurrent,
         followConversationSelection: callback => followConversationSelection(chatManager, callback),

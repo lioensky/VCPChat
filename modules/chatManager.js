@@ -400,14 +400,19 @@ export const chatManager = (() => {
         }
     }
 
+    function getContextCompactionBlockReason(scope = currentCompactionScope(), { allowPendingSend = false } = {}) {
+        if (scope.itemType !== 'agent' || !scope.topicId) return '请先打开一个单聊话题';
+        if (!allowPendingSend && pendingSendContexts.has(`${scope.itemId}:${scope.topicId}`)) {
+            return '该话题正在发送消息，请稍后压缩';
+        }
+        if (streamProjection?.snapshotConversation?.(scope)?.length) return '请等待当前回复结束后再压缩';
+        return '';
+    }
+
     async function compactContext(options = {}) {
         const scope = options.scope || currentCompactionScope();
-        if (scope.itemType !== 'agent' || !scope.topicId) throw new Error('请先打开一个单聊话题');
-        if (!options.allowPendingSend && pendingSendContexts.has(`${scope.itemId}:${scope.topicId}`)) {
-            throw new Error('该话题正在发送消息，请稍后压缩');
-        }
-        const snapshots = streamProjection?.snapshotConversation?.(scope) || [];
-        if (snapshots.length) throw new Error('请等待当前回复结束后再压缩');
+        const blocked = getContextCompactionBlockReason(scope, options);
+        if (blocked) throw new Error(blocked);
         const historyRef = options.historyRef || currentChatHistoryRef;
         const selectedRef = options.selectedRef || currentSelectedItemRef;
         const topicRef = options.topicRef || currentTopicIdRef;
@@ -2204,6 +2209,7 @@ export const chatManager = (() => {
         }
         pendingSendContexts.add(sendSignature);
         try {
+        notifySendState();
         let effectiveAttachedFiles = attachedFiles;
         // 仅当由主输入框真实草稿发起（!request）时才展开 @{...} 路径引用，免疫渲染气泡 data-send 快捷回复注入
         if (!request && content && content.includes('@{') && globalThis.VCPSourceLinkHelper?.expandDraftBraceMentions) {
@@ -2752,6 +2758,7 @@ export const chatManager = (() => {
         }
         } finally {
             pendingSendContexts.delete(sendSignature);
+            notifySendState();
             await flushDeferredHistorySync(sendContext.agentId, sendContext.itemType, sendContext.topicId);
         }
     }
@@ -3218,6 +3225,7 @@ export const chatManager = (() => {
         loadChatHistory,
         handleSendMessage,
         compactContext,
+        getContextCompactionBlockReason,
         isContextCompacting,
         hasActiveWork,
         cancelContextCompaction,

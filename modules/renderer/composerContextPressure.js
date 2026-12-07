@@ -15,7 +15,7 @@ import {
     effectiveContextHistory,
     isContextCheckpoint,
 } from '../chat/contextCompactionState.js';
-import { normalizeAgentContextWindowSize } from '../chat/chatContextPipeline.js';
+import { normalizeAgentContextWindowSize, selectAgentContextHistory } from '../chat/chatContextPipeline.js';
 
 export const PRESSURE_RING_RADIUS = 8;
 export const PRESSURE_RING_CIRCUMFERENCE = 2 * Math.PI * PRESSURE_RING_RADIUS;
@@ -82,7 +82,9 @@ export function estimateDraftTokens({ text = '', attachments = [] } = {}) {
         for (const attachment of attachments) {
             if (!attachment || typeof attachment !== 'object') continue;
             const data = attachment._fileManagerData || attachment;
-            const name = attachment.name || data.name || '';
+            const name = attachment.name || attachment.originalName || attachment.file?.name
+                || data.name || data.originalName || '';
+            const mimeType = data.type || attachment.type || attachment.file?.type || data.fileType || '';
             const extracted = data.extractedText || attachment.extractedText || '';
             if (name || extracted) {
                 const combined = `${name}${extracted}`;
@@ -90,10 +92,12 @@ export function estimateDraftTokens({ text = '', attachments = [] } = {}) {
                     ? Math.ceil((combined.length * 1.35) / 3)
                     : estimateTextTokens(combined);
             }
-            const frames = data.imageFrames || attachment.imageFrames;
+            const frames = Array.isArray(data.imageFrames) && data.imageFrames.length > 0
+                ? data.imageFrames
+                : attachment.imageFrames;
             if (Array.isArray(frames) && frames.length > 0) {
                 tokens += frames.length * IMAGE_TOKEN_ESTIMATE;
-            } else if (IMAGE_ATTACHMENT_RE.test(String(attachment.type || data.type || ''))) {
+            } else if (IMAGE_ATTACHMENT_RE.test(String(mimeType))) {
                 tokens += IMAGE_TOKEN_ESTIMATE;
             }
         }
@@ -151,6 +155,12 @@ export function resolvePressureLevel({
     return 'cool';
 }
 
+function matchesLiveConversation(stream, item, topicId) {
+    return Boolean(stream && stream.active !== false && item?.id && topicId
+        && stream.itemId === item.id && stream.topicId === topicId
+        && (!stream.itemType || stream.itemType === item.type));
+}
+
 /**
  * 构建当前会话的完整上下文压力快照（纯函数，无副作用）。
  */
@@ -162,6 +172,7 @@ export function computeContextPressureSnapshot({
     liveStream = null,
     draft = null,
     isCompacting = false,
+    compactionBlockReason = '',
 } = {}) {
     const itemId = selectedItem?.id ?? null;
     const itemType = selectedItem?.type ?? null;
@@ -210,16 +221,7 @@ export function computeContextPressureSnapshot({
         if (isContextCheckpoint(msg)) checkpointCount++;
     }
 
-    const liveMatchesScope = Boolean(
-        liveStream
-        && typeof liveStream === 'object'
-        && liveStream.active !== false
-        && (!liveStream.topicId || liveStream.topicId === topicId)
-        && (
-            (itemType === 'agent' && (!liveStream.itemId || liveStream.itemId === itemId))
-            || (itemType === 'group' && (!liveStream.itemId || liveStream.itemId === itemId))
-        )
-    );
+    const liveMatchesScope = matchesLiveConversation(liveStream, selectedItem, topicId);
 
     const workingHistory = liveMatchesScope
         ? [
@@ -240,25 +242,20 @@ export function computeContextPressureSnapshot({
         ? normalizeAgentContextWindowSize(config.contextMessageWindowSize)
         : 0;
 
-    let measured;
-    let effectiveCount = 0;
-    if (windowSize > 0) {
-        let windowed = effectiveContextHistory(workingHistory);
-        effectiveCount = windowed.length;
-        if (windowed.length > windowSize) {
-            windowed = windowed.slice(-windowSize).map((entry) => {
-                const rest = { ...entry };
-                delete rest.contextUsage;
-                return rest;
-            });
-            effectiveCount = windowed.length;
-        }
-        measured = measureContextTokens(windowed, systemPrompt);
-    } else {
-        const effective = effectiveContextHistory(workingHistory);
-        effectiveCount = effective.length;
-        measured = measureContextTokens(workingHistory, systemPrompt);
-    }
+    const effective = effectiveContextHistory(workingHistory);
+    const hasPendingDraft = Boolean(draft?.text?.trim?.() || draft?.attachments?.length);
+    // The draft takes a slot in the outbound window. Its tokens are estimated
+    // separately below, so only reserve its position here.
+    const pendingSlot = { role: 'user', content: '' };
+    const retained = windowSize > 0
+        ? selectAgentContextHistory(hasPendingDraft ? [...effective, pendingSlot] : effective, config)
+        : effective;
+    const effectiveCount = retained.length - Number(retained.includes(pendingSlot));
+    // A windowed request never uses a whole-topic provider usage anchor,
+    // including when the current history happens to fit in the window.
+    const measured = measureContextTokens(windowSize > 0
+        ? retained.map(({ contextUsage, ...entry }) => entry)
+        : retained, systemPrompt);
 
     const liveStreamTokens = liveMatchesScope
         ? estimateTextTokens(typeof liveStream.text === 'string' ? liveStream.text : '')
@@ -298,10 +295,9 @@ export function computeContextPressureSnapshot({
             ? formatPressurePercent(windowRatio)
             : (totalTokens > 0 ? formatTokenCount(totalTokens) : '0'));
 
-    const effectiveNonEmpty = effectiveCount > 0;
-    const singleCheckpointOnly = effectiveCount === 1
-        && effectiveContextHistory(rawHistory).length === 1
-        && isContextCheckpoint(effectiveContextHistory(rawHistory)[0]);
+    // Manual compaction operates on stored history, not the preview window.
+    const compactableHistory = liveMatchesScope ? effectiveContextHistory(rawHistory) : effective;
+    const singleCheckpointOnly = compactableHistory.length === 1 && isContextCheckpoint(compactableHistory[0]);
 
     let compactDisabledReason = '';
     if (itemType !== 'agent') {
@@ -310,9 +306,9 @@ export function computeContextPressureSnapshot({
         compactDisabledReason = '请先在设置中开启上下文智能压缩';
     } else if (isCompacting) {
         compactDisabledReason = '正在压缩当前会话上下文…';
-    } else if (liveMatchesScope) {
-        compactDisabledReason = '请等待当前回复结束后再压缩';
-    } else if (!effectiveNonEmpty || singleCheckpointOnly) {
+    } else if (compactionBlockReason || liveMatchesScope) {
+        compactDisabledReason = compactionBlockReason || '请等待当前回复结束后再压缩';
+    } else if (!compactableHistory.length || singleCheckpointOnly) {
         compactDisabledReason = '暂无可压缩的有效历史消息';
     }
 
@@ -465,6 +461,7 @@ export function mountComposerContextPressure({
     getSettings,
     getAttachments = () => [],
     isCompactionBusy = () => false,
+    getCompactionBlockReason = () => '',
     onCompact = null,
     watchConversationCurrent = null,
     followConversationSelection = null,
@@ -503,7 +500,7 @@ export function mountComposerContextPressure({
 
     let disposed = false;
     let popoverOpen = false;
-    let liveStreamState = null;
+    const liveStreams = new Map();
     let forcedCompacting = false;
     let manualCompactRunning = false;
     let draftTimer = null;
@@ -615,14 +612,21 @@ export function mountComposerContextPressure({
     const render = () => {
         if (disposed) return null;
         const busy = forcedCompacting || manualCompactRunning || Boolean(isCompactionBusy?.());
+        const selectedItem = getSelectedItem?.() || null;
+        const topicId = getTopicId?.() ?? null;
+        let liveStream = null;
+        for (const stream of liveStreams.values()) {
+            if (matchesLiveConversation(stream, selectedItem, topicId)) liveStream = stream;
+        }
         const snapshot = computeContextPressureSnapshot({
-            selectedItem: getSelectedItem?.() || null,
-            topicId: getTopicId?.() ?? null,
+            selectedItem,
+            topicId,
             history: getHistory?.() || [],
             settings: getSettings?.() || {},
-            liveStream: liveStreamState,
+            liveStream,
             draft: readDraft(),
             isCompacting: busy,
+            compactionBlockReason: getCompactionBlockReason?.(),
         });
         currentSnapshot = snapshot;
 
@@ -741,19 +745,24 @@ export function mountComposerContextPressure({
     };
 
     const setLiveStream = (payload) => {
-        if (disposed) return;
-        if (!payload || payload.active === false) {
-            clearLiveStream(payload?.messageId);
+        if (disposed || !payload?.messageId) return;
+        if (payload.active === false) {
+            clearLiveStream(payload.messageId);
             return;
         }
-        liveStreamState = {
-            messageId: payload.messageId || null,
-            itemId: payload.itemId ?? payload.context?.agentId ?? payload.context?.groupId ?? null,
-            topicId: payload.topicId ?? payload.context?.topicId ?? null,
+        const context = payload.context;
+        const stream = {
+            messageId: payload.messageId,
+            itemId: payload.itemId ?? context?.groupId ?? context?.agentId ?? null,
+            itemType: payload.itemType ?? (context?.groupId || context?.isGroupMessage ? 'group' : context?.agentId ? 'agent' : null),
+            topicId: payload.topicId ?? context?.topicId ?? null,
             text: typeof payload.text === 'string' ? payload.text : '',
             tool_calls: Array.isArray(payload.tool_calls) ? payload.tool_calls : [],
-            active: true,
         };
+        if (!stream.itemId || !stream.topicId) return;
+        liveStreams.delete(stream.messageId);
+        liveStreams.set(stream.messageId, stream);
+        if (!matchesLiveConversation(stream, getSelectedItem?.(), getTopicId?.())) return;
         const now = Date.now();
         const wait = streamThrottleMs - (now - lastStreamRenderAt);
         if (wait <= 0) {
@@ -773,10 +782,13 @@ export function mountComposerContextPressure({
     };
 
     const clearLiveStream = (messageId = null) => {
-        if (messageId && liveStreamState?.messageId && liveStreamState.messageId !== messageId) {
-            return;
+        if (messageId) {
+            const stream = liveStreams.get(messageId);
+            liveStreams.delete(messageId);
+            if (!matchesLiveConversation(stream, getSelectedItem?.(), getTopicId?.())) return;
+        } else {
+            liveStreams.clear();
         }
-        liveStreamState = null;
         if (streamTimer !== null) {
             clearTimeout(streamTimer);
             streamTimer = null;
@@ -819,7 +831,6 @@ export function mountComposerContextPressure({
     }
     if (typeof followConversationSelection === 'function') {
         const off = followConversationSelection(() => {
-            liveStreamState = null;
             if (!disposed) render();
         });
         if (typeof off === 'function') disposers.push(off);
@@ -844,6 +855,7 @@ export function mountComposerContextPressure({
         dispose() {
             if (disposed) return;
             disposed = true;
+            liveStreams.clear();
             if (draftTimer !== null) {
                 clearTimeout(draftTimer);
                 draftTimer = null;
