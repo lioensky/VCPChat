@@ -3575,7 +3575,8 @@
                         || state.composing
                         || !session.shell?.isConnected
                         || session.shell.contains(state.root?.activeElement)
-                        || context.isContextMenuOpen?.()) {
+                        || context.isContextMenuOpen?.()
+                        || context.shouldDeferBlur?.()) {
                         return;
                     }
                     deactivateSession(session);

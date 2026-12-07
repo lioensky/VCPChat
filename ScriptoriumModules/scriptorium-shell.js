@@ -666,6 +666,11 @@
                     event.preventDefault();
                     context.findPort?.open?.();
                 } else if (event.key === 'Escape') {
+                    if (context.dropdownsPort?.isOpen?.()) {
+                        event.preventDefault();
+                        context.dropdownsPort.closeAll();
+                        return;
+                    }
                     if (elements['settings-dialog']?.hidden === false) {
                         event.preventDefault();
                         setSettingsOpen(false);

@@ -194,7 +194,31 @@
             if (!select || !value) return;
             const option = optionByValue(select, value)
                 || (numeric ? closestNumericOption(select, value) : null);
-            if (option) select.value = option.value;
+            if (option) {
+                select.value = option.value;
+                return;
+            }
+            if (!numeric && context.dropdownsPort?.setDisplayValue) {
+                const primaryFont = String(value)
+                    .split(',')[0]
+                    ?.trim()
+                    .replace(/^["']|["']$/g, '') || '';
+                if (primaryFont) {
+                    context.dropdownsPort.setDisplayValue(select, primaryFont);
+                }
+            }
+        }
+
+        function normalizedLineHeightRatio(lineHeight, fontSize) {
+            const raw = String(lineHeight || '').trim();
+            if (!raw || raw === 'normal') return '';
+            if (/^[0-9]+(?:\.[0-9]+)?$/.test(raw)) return raw;
+            const lhPt = cssLengthInPoints(raw);
+            const fsPt = cssLengthInPoints(fontSize);
+            if (Number.isFinite(lhPt) && Number.isFinite(fsPt) && fsPt > 0) {
+                return String(Number((lhPt / fsPt).toFixed(2)));
+            }
+            return raw;
         }
 
         function setColorValue(input, value) {
@@ -280,9 +304,10 @@
             );
             setSelectValue(
                 elements['line-height-select'],
-                state.lineHeight,
+                normalizedLineHeightRatio(state.lineHeight, state.fontSize),
                 true
             );
+            context.dropdownsPort?.syncAll?.();
             return state;
         }
 

@@ -158,8 +158,10 @@
     let mediaPort = null;
     let findPort = null;
     let navigationPort = null;
+    let dropdownsPort = null;
     let formattingPort = null;
     let stylePort = null;
+    let systemFontsList = [];
     let lineageUiPort = null;
     let prDiffPort = null;
     let agentPort = null;
@@ -398,6 +400,8 @@
             },
             isContextMenuOpen: () =>
                 formattingPort?.contextMenuOpen?.() === true,
+            shouldDeferBlur: () =>
+                dropdownsPort?.isSearchFocused?.() === true,
         });
 
     const deckEditor =
@@ -671,6 +675,10 @@
         findPort: findFacade,
         mediaPort: mediaFacade,
         stylePort: styleFacade,
+        dropdownsPort: {
+            isOpen: () => dropdownsPort?.isOpen?.() === true,
+            closeAll: () => dropdownsPort?.closeAll?.() || false,
+        },
         metricsPort,
         settingsPort,
         editorResolver,
@@ -689,7 +697,10 @@
                 readHost: elements['read-page-stream'],
                 editScrollHost: elements['render-host'],
                 readScrollHost: elements['read-host'],
-                onRendered: () => navigationPort?.render?.(),
+                onRendered: () => {
+                    navigationPort?.render?.();
+                    syncAvailableFonts();
+                },
             });
 
         networkFontPort =
@@ -794,11 +805,32 @@
                 getAdapter: adapterResolver,
             });
 
+        dropdownsPort = window.ScriptoriumDropdowns?.createDropdownManager?.({
+            onSearchBlur: () => {
+                if (activeAdapter?.kind !== 'flow') return;
+                if (dropdownsPort?.isSearchFocused?.() || formattingPort?.contextMenuOpen?.()) return;
+                const renderHost = elements['render-host'];
+                const activeEl = document.activeElement;
+                if (renderHost && activeEl && renderHost.contains(activeEl)) return;
+                flowEditor?.flush?.();
+            },
+        }) || null;
+
+        dropdownsPort?.mountAll([
+            { select: elements['font-family-select'], searchable: true, emptyLabel: '系统字体', searchPlaceholder: '搜索字体名…' },
+            { select: elements['font-size-select'], searchable: false },
+            { select: elements['line-height-select'], searchable: false },
+            { select: elements['block-type-select'], searchable: false },
+            { select: elements['selection-font-family'], searchable: true, emptyLabel: '系统字体', searchPlaceholder: '搜索字体名…' },
+            { select: elements['selection-font-size'], searchable: false },
+        ]);
+
         formattingPort =
             window.ScriptoriumFormatting.createFormattingController({
                 elements,
                 notificationPort,
                 historyPort,
+                dropdownsPort,
                 getEditorPort: editorResolver,
             });
 
@@ -962,32 +994,56 @@
             mediaPort,
             findPort,
             navigationPort,
+            dropdownsPort,
             formattingPort,
             stylePort,
             lineageUiPort,
             svgAssetPort,
-        ].forEach(shell.register);
+        ].filter(Boolean).forEach(shell.register);
+    }
+
+    function syncAvailableFonts() {
+        if (!dropdownsPort) return;
+        const extras = [];
+        try {
+            document.fonts?.forEach?.((face) => {
+                const name = String(face?.family || '').trim().replace(/^["']|["']$/g, '');
+                if (name) extras.push(name);
+            });
+        } catch { /* document.fonts unavailable */ }
+        if (!systemFontsList.length && !extras.length) return;
+        dropdownsPort.setFontOptions([...extras, ...systemFontsList]);
     }
 
     async function loadFonts() {
         const elements = shell.elements;
         try {
             const fonts = await persistencePort.listSystemFonts();
+            systemFontsList = Array.isArray(fonts) ? fonts : [];
             [
                 elements['font-family-select'],
                 elements['selection-font-family'],
             ].forEach((select) => {
                 if (!select) return;
-                select.replaceChildren(...fonts.map((font) => {
-                    const option = document.createElement('option');
-                    option.value = font;
-                    option.textContent = font;
-                    option.style.fontFamily = `"${font}"`;
-                    return option;
-                }));
+                const current = String(select.value || '');
+                const emptyOpt = document.createElement('option');
+                emptyOpt.value = '';
+                emptyOpt.textContent = '系统字体';
+                const nextOptions = [emptyOpt];
+                if (current) {
+                    const curOpt = document.createElement('option');
+                    curOpt.value = current;
+                    curOpt.textContent = current;
+                    nextOptions.push(curOpt);
+                }
+                select.replaceChildren(...nextOptions);
+                select.value = current;
             });
-            elements['font-status'].textContent =
-                `${fonts.length} 种系统字体可用`;
+            syncAvailableFonts();
+            if (elements['font-status']) {
+                elements['font-status'].textContent =
+                    `${systemFontsList.length} 种系统字体可用`;
+            }
         } catch {
             if (elements['font-status']) {
                 elements['font-status'].textContent =
@@ -1053,11 +1109,13 @@
             stylePort.initialize(),
             svgAssetPort.initialize(),
         ]);
+        document.fonts?.addEventListener?.('loadingdone', syncAvailableFonts);
         initialized = true;
     }
 
     function dispose() {
         if (disposed) return;
+        document.fonts?.removeEventListener?.('loadingdone', syncAvailableFonts);
         activeEditor?.flush?.();
         historyPort.finalize({ force: true });
         pathRequestDisposer?.();
