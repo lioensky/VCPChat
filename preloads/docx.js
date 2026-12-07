@@ -65,6 +65,7 @@ const scriptoriumAPI = Object.freeze({
 
     // 原位打开的文件（modules/scriptorium）：各类文件视图按命令调用，主进程按 fileAccess 允许的范围读写。
     markdownOpenLink: (payload) => plainInvoke('scriptorium:markdown-link', payload),
+    openMarkdownInViewer: (textContent, windowTitle, theme) => ipcRenderer.invoke('display-text-content-in-viewer', textContent, windowTitle, theme),
     markdownFile: command('scriptorium:markdown-file'),
     onMarkdownEvent: (callback) => subscribe('scriptorium:markdown-event', callback),
     files: command('scriptorium:file'),

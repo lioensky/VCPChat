@@ -35,8 +35,104 @@
         const r = String(root).replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
         return t === r || t.startsWith(`${r}/`);
     };
-    const fileUrl = (target) => `file:///${target.split('/').map(encodeURIComponent).join('/').replace(/^([A-Za-z])%3A/, '$1:')}`;
+    const fileUrl = (target) => {
+        const clean = String(target).replace(/^\/+/, '');
+        return `file:///${clean.split('/').map(encodeURIComponent).join('/').replace(/^([A-Za-z])%3A/, '$1:')}`;
+    };
     const MEDIA = /(<(?:img|source|video|audio)\b[^>]*?\s(?:src|poster)\s*=\s*)(["'])([^"']*)\2/gi;
+    const MD_IMAGE = /!\[((?:[^\]\\]|\\.)*)\]\((?:<([^>\r\n]+)>|([^\s()\r\n]+(?:\([^\s()\r\n]*\)[^\s()\r\n]*)*)|([^()\r\n]+?))([ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\)))?[ \t]*\)/g;
+    const MD_IMAGE_REF = /^( {0,3}\[[^\]]+\]:[ \t]+)(?:<([^>\r\n]+)>|(\S+))([ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\))?[ \t]*)$/gm;
+    const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)(?:[?#].*)?$/i;
+    const MAX_PREVIEW_CHARS = 20 * 1024 * 1024;
+    function resolveMarkdownMediaUrl(rawUrl, markdownFile) {
+        const raw = String(rawUrl || '').trim();
+        if (!raw || absolute(raw) || !markdownFile?.dir) return null;
+        const target = resolvePath(markdownFile.dir, raw);
+        if (!inside(target, markdownFile.root || markdownFile.dir)) return null;
+        return fileUrl(target);
+    }
+    function rewritePlainMarkdownSegment(segment, markdownFile) {
+        const withMdImages = segment.replace(MD_IMAGE, (match, alt, bracketed, plain, loose, title = '') => {
+            const resolved = resolveMarkdownMediaUrl(bracketed || plain || loose, markdownFile);
+            if (!resolved) return match;
+            return `![${alt}](${resolved}${title})`;
+        });
+        const withRefs = withMdImages.replace(MD_IMAGE_REF, (match, prefix, bracketed, plain, tail = '') => {
+            const raw = bracketed || plain;
+            if (!IMAGE_EXT.test(raw)) return match;
+            const resolved = resolveMarkdownMediaUrl(raw, markdownFile);
+            if (!resolved) return match;
+            return `${prefix}${resolved}${tail}`;
+        });
+        return rewrite(withRefs, markdownFile);
+    }
+    function rewriteOutsideInlineCode(block, markdownFile) {
+        let out = '';
+        let cursor = 0;
+        let index = 0;
+        while (index < block.length) {
+            if (block[index] !== '`') {
+                index += 1;
+                continue;
+            }
+            let tickEnd = index;
+            while (tickEnd < block.length && block[tickEnd] === '`') tickEnd += 1;
+            const tickCount = tickEnd - index;
+            const ticks = '`'.repeat(tickCount);
+            let close = block.indexOf(ticks, tickEnd);
+            while (close !== -1 && (block[close - 1] === '`' || block[close + tickCount] === '`')) {
+                close = block.indexOf(ticks, close + 1);
+            }
+            if (close === -1) {
+                index = tickEnd;
+                continue;
+            }
+            if (index > cursor) out += rewritePlainMarkdownSegment(block.slice(cursor, index), markdownFile);
+            const spanEnd = close + tickCount;
+            out += block.slice(index, spanEnd);
+            cursor = spanEnd;
+            index = spanEnd;
+        }
+        if (cursor < block.length) out += rewritePlainMarkdownSegment(block.slice(cursor), markdownFile);
+        return out;
+    }
+    function rewriteMarkdown(markdown, markdownFile) {
+        const text = String(markdown || '');
+        if (!text || !markdownFile?.dir) return text;
+        const lines = text.split(/(?<=\n)/);
+        let fenceChar = '';
+        let fenceLen = 0;
+        let buffer = '';
+        let output = '';
+        const flushBuffer = () => {
+            if (!buffer) return;
+            output += rewriteOutsideInlineCode(buffer, markdownFile);
+            buffer = '';
+        };
+        for (const line of lines) {
+            const stripped = line.replace(/[\r\n]+$/, '');
+            if (!fenceChar) {
+                const open = stripped.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+                if (open && (open[1][0] === '~' || !open[2].includes('`'))) {
+                    flushBuffer();
+                    fenceChar = open[1][0];
+                    fenceLen = open[1].length;
+                    output += line;
+                    continue;
+                }
+                buffer += line;
+                continue;
+            }
+            output += line;
+            const close = stripped.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+            if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+                fenceChar = '';
+                fenceLen = 0;
+            }
+        }
+        flushBuffer();
+        return output;
+    }
     function rewrite(html, markdownFile) {
         return String(html || '').replace(MEDIA, (match, head, quote, url) => {
             const raw = url.trim().replace(/&amp;/g, '&');
@@ -54,7 +150,52 @@
             return { ...(base || {}), resolveHtml: (html) => rewrite(base?.resolveHtml?.(html) || String(html || ''), markdownFile) };
         },
         _rewrite: rewrite,
+        _rewriteMarkdown: rewriteMarkdown,
     });
+
+    // ---------- 气泡预览 ----------
+    const previewBtn = document.getElementById('vchat-preview-btn');
+    let previewBusy = false;
+    function syncPreviewButton(doc) {
+        if (previewBtn) previewBtn.hidden = !isMarkdown(doc);
+    }
+    if (previewBtn) {
+        previewBtn.addEventListener('click', async () => {
+            const doc = UI.doc();
+            if (!isMarkdown(doc) || previewBusy) return;
+            const openInViewer = api()?.openMarkdownInViewer;
+            if (!openInViewer) {
+                UI.toast('当前环境不支持气泡预览。');
+                return;
+            }
+            previewBusy = true;
+            previewBtn.disabled = true;
+            try {
+                session()?.flush?.();
+                const raw = session()?.source?.();
+                if (typeof raw !== 'string') {
+                    UI.toast('未能读取当前 Markdown 内容。');
+                    return;
+                }
+                if (raw.length > MAX_PREVIEW_CHARS) {
+                    UI.toast('文档超过 20 MB，暂不通过气泡预览打开。');
+                    return;
+                }
+                const previewText = doc.markdownFile?.dir ? rewriteMarkdown(raw, doc.markdownFile) : raw;
+                const title = doc.name ? `${doc.name} · 气泡预览` : '气泡预览';
+                const theme = document.body.classList.contains('light-theme') ? 'light' : 'dark';
+                await openInViewer(previewText, title, theme);
+            } catch (error) {
+                UI.toast(`未能打开气泡预览：${error?.message || error}`);
+            } finally {
+                previewBusy = false;
+                previewBtn.disabled = false;
+            }
+        });
+    }
+    UI.on('document', syncPreviewButton);
+    session()?.subscribe?.(() => syncPreviewButton(UI.doc()));
+    syncPreviewButton(UI.doc());
 
     // ---------- 外部修改 ----------
     const bar = make('div', 'scriptorium-md-banner');
