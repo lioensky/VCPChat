@@ -28,14 +28,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const saveSettingsBtn = document.getElementById('saveSettingsBtn');
     const settingsSaveStatus = document.getElementById('settingsSaveStatus');
 
-    const DEFAULT_TRANSLATOR_SETTINGS = {
-        models: {
-            fast: 'gemini-3.1-flash-lite-preview',
-            balanced: 'gemini-3-flash-preview',
-            quality: 'gemini-3.1-pro'
-        },
-        stream: false
-    };
+    const contract = window.vcpTranslationContract;
+    const DEFAULT_TRANSLATOR_SETTINGS = { models: contract.models, stream: false };
 
     // 配置和状态变量
     let vcpServerUrl = '';
@@ -59,7 +53,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const getSelectedModelConfig = () => {
         const selectedMode = modelSelect.value;
-        const model = translatorSettings.models[selectedMode] || DEFAULT_TRANSLATOR_SETTINGS.models[selectedMode] || DEFAULT_TRANSLATOR_SETTINGS.models.balanced;
+        const model = contract.resolveModel(translatorSettings, selectedMode);
         return { model, temperature: 0.7, stream: translatorSettings.stream };
     };
 
@@ -349,14 +343,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             targetLanguageText = targetLanguageSelect.options[targetLanguageSelect.selectedIndex].text;
         }
 
-        let systemPrompt = `你是一个专业的翻译助手。请将用户提供的文本翻译成${targetLanguageText}。`;
-        // 如果不是自定义模式，并且自定义提示词有内容，则添加为额外要求
-        if (targetLanguageValue !== 'custom' && customPromptVar) {
-            systemPrompt += ` 额外要求: ${customPromptVar}。`;
-        }
-        systemPrompt += ` 仅返回翻译结果，不要包含任何解释或额外信息。`;
-
-        const messages = [{ role: 'system', content: `[[VCPToolUse=Forbidden]]\n${systemPrompt}` }, { role: 'user', content: sourceText }];
+        const messages = contract.messages({ text: sourceText, language: targetLanguageText,
+            extraRequirements: targetLanguageValue === 'custom' ? '' : customPromptVar });
         const modelConfig = getSelectedModelConfig();
 
         performDirectTranslation(messages, modelConfig);

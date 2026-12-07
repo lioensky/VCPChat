@@ -1911,7 +1911,10 @@ if (!gotTheLock) {
             topicAdmission: topicAdmissionHost.service
         });
         scholarAgent = require('./modules/ipc/scholarHandlers').initializeScholar({
-            appDataRoot: APP_DATA_ROOT_IN_PROJECT, getMainWindow: () => mainWindow, openChildWindows
+            listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),
+            readAgent: id => agentConfigManager.readAgentConfig(id),
+            appDataRoot: APP_DATA_ROOT_IN_PROJECT, getMainWindow: () => mainWindow, openChildWindows,
+            readSettings: () => appSettingsManager.readSettings()
         });
         require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
             getMainWindow: () => mainWindow, agentDir: AGENT_DIR, groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),

@@ -40,17 +40,21 @@ function chunks(rows) {
         const text = row.text || '';
         if (!text) continue;
         for (let start = 0; start < text.length; start += 1800) {
-            result.push({ ...(row.page ? { page: row.page } : { block: index + 1, section }),
+            result.push({ ...(row.page ? { page: row.page } : { block: index + 1, section }), ...(row.id ? { blockId: row.id } : {}),
                 offset: start, type: row.type || 'text', text: text.slice(start, start + 1800) });
         }
     }
     return result;
 }
 
-function createScholarAgent(getLibrary, extractPdf = pdfText) {
+function createScholarAgent(getLibrary, extractPdf = pdfText, submitTaskResult) {
     let pdfBusy = false;
     const short = row => ({ ...row, record: { ...row.record, abstract: row.record.abstract.slice(0, 1000) } });
     return async (command, a) => {
+        if (command === 'submittaskresult') {
+            if (!submitTaskResult) throw new Error('学术任务服务不可用');
+            return submitTaskResult(a);
+        }
         const lib = await getLibrary();
         switch (command) {
         case 'search': {
@@ -67,6 +71,7 @@ function createScholarAgent(getLibrary, extractPdf = pdfText) {
         case 'get': return lib.get(a.id);
         case 'listdiscussion': return lib.listDiscussion(a);
         case 'publish': return lib.publishDiscussion(a);
+        case 'proposecorrection': return lib.proposeCorrection(a);
         case 'createfolder': return lib.createFolder(a.name);
         case 'move': return short(lib.move({ id: a.id, folder: a.folder === 'none' ? null : integer(a.folder, 0, 1, Number.MAX_SAFE_INTEGER) }));
         case 'download': {
@@ -77,15 +82,31 @@ function createScholarAgent(getLibrary, extractPdf = pdfText) {
         default: throw new Error('未知学术命令');
         }
         const paper = lib.get(a.id);
-        const artifact = paper.artifacts.find(x => a.hash && x.hash === a.hash && (!a.kind || a.kind === x.kind))
-            || (!a.hash && ['html', 'pdf', 'tei'].filter(kind => !a.kind || a.kind === kind).map(kind => paper.artifacts.find(x => x.kind === kind)).find(Boolean));
-        if (!artifact || artifact.kind === 'tex') throw new Error('没有匹配的本地可读制品，请先下载 HTML、TEI 或 PDF');
+        const requestedReading = a.readingId ? paper.readings?.find(r => r.id === a.readingId) : null;
+        if (a.readingId && !requestedReading) throw new Error('阅读稿不属于此馆藏');
+        const hash = a.hash || requestedReading?.hash;
+        const kind = a.kind || requestedReading?.kind;
+        const artifact = paper.artifacts.find(x => hash && x.hash === hash && (!kind || kind === x.kind))
+            || (!hash && ['html', 'pdf', 'tei'].filter(kind => !a.kind || a.kind === kind).map(kind => paper.artifacts.find(x => x.kind === kind)).find(Boolean));
+        if (!artifact || (artifact.kind === 'tex' && !requestedReading)) throw new Error('没有匹配的本地可读制品；TeX 需要指定 Pandoc 阅读稿');
         const query = command === 'searchtext' && typeof a.query === 'string' ? a.query.trim().slice(0, 300).toLowerCase() : '';
         if (command === 'searchtext' && !query) throw new Error('请输入正文检索词');
         const meta = { id: paper.id, title: paper.record.title, ...artifact,
             warning: artifact.kind === 'tei' ? 'PDF 提取稿，公式、代码和表格须核对原版' : artifact.kind === 'pdf' ? 'PDF 文本层，不含 OCR；公式及阅读顺序可能失真' : 'HTML 文本投影，图表需查看原件' };
         let rows;
-        if (artifact.kind === 'pdf') {
+        const reading = requestedReading?.hash === artifact.hash && requestedReading?.kind === artifact.kind ? requestedReading : null;
+        if (a.readingId && !reading) throw new Error('阅读稿与原件不匹配；请通过 Get 查询阅读稿 ID');
+        if (reading) {
+            rows = await lib.readEdition({ id: paper.id, readingId: reading.id });
+            meta.readingId = reading.id;
+            meta.warning = '版本化解析稿，公式和图表请核对原件';
+            if (a.page || a.pages) {
+                const first = integer(a.page, 1, 1, 100_000);
+                const count = integer(a.pages, 4, 1, 8);
+                meta.pageRange = [first, first + count - 1];
+                rows = rows.filter(row => row.page >= first && row.page < first + count);
+            }
+        } else if (artifact.kind === 'pdf') {
             const first = integer(a.page, 1, 1, 100_000);
             const count = integer(a.pages, 4, 1, 8);
             if (pdfBusy) throw new Error('另一份 PDF 正在提取，请稍后再试');
@@ -103,7 +124,7 @@ function createScholarAgent(getLibrary, extractPdf = pdfText) {
             entries = rows.flatMap((row, i) => {
                 if (row.type === 'heading') section = row.text.slice(0, 200);
                 const index = row.text.toLowerCase().indexOf(query);
-                return index < 0 ? [] : [{ ...(row.page ? { page: row.page } : { block: i + 1, section }),
+                return index < 0 ? [] : [{ ...(row.page ? { page: row.page } : { block: i + 1, section }), ...(row.id ? { blockId: row.id } : {}),
                     offset: index, text: row.text.slice(Math.max(0, index - 220), index + query.length + 320) }];
             });
         } else entries = chunks(rows);

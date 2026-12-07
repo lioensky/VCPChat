@@ -376,6 +376,11 @@ function omitUnsetOptionalModelParams(modelConfig = {}) {
  * @param {function} context.startSelectionListener - Function to start the selection listener.
  */
 let ipcHandlersRegistered = false;
+let backgroundTransport;
+function getBackgroundChatTransport() {
+    if (!backgroundTransport) throw new Error('中央聊天管线未初始化');
+    return backgroundTransport;
+}
 const flowlockClaimLocks = new Map();
 const vcpStreamTasks = new SenderTaskRegistry({ label: 'vcp-stream-tasks' });
 const INTERRUPT_TIMEOUT_MS = 5000;
@@ -1478,7 +1483,7 @@ function initialize(mainWindow, context) {
         }
     });
 
-    ipcMain.handle('send-to-vcp', async (event, vcpUrl, vcpApiKey, messages, modelConfig, messageId, isGroupCall = false, context = null) => {
+    const sendToVCP = async (event, vcpUrl, vcpApiKey, messages, modelConfig, messageId, isGroupCall = false, context = null) => {
         console.log(`[Main - sendToVCP] ***** sendToVCP HANDLER EXECUTED for messageId: ${messageId}, isGroupCall: ${isGroupCall} *****`, context);
         const streamChannel = 'vcp-stream-event'; // Use a single, unified channel for all stream events.
         const streamOperationId = `${messageId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
@@ -1792,7 +1797,7 @@ function initialize(mainWindow, context) {
                 bodyIdle = createSleepStreamIdle();
                 observeSleep = await createSleepStreamRequests(bodyIdle);
             }
-            const userSignal = streamTask?.controller.signal;
+            const userSignal = streamTask?.controller.signal ?? event.backgroundSignal;
             const response = await fetch(finalVcpUrl, {
                 method: 'POST',
                 headers: {
@@ -1963,7 +1968,8 @@ function initialize(mainWindow, context) {
         } finally {
             if (!streamTaskDetached) finishStreamTask();
         }
-    });
+    };
+    ipcMain.handle('send-to-vcp', sendToVCP);
 
 
     ipcMain.handle('tool-loop:compression-ready', (event, messageId, needed) => {
@@ -1976,7 +1982,7 @@ function initialize(mainWindow, context) {
         return { success: true };
     });
 
-    ipcMain.handle('interrupt-vcp-request', async (event, { messageId }) => {
+    const interruptVcpRequest = async (event, { messageId }) => {
         const reservation = activeHandoffs.get(messageId);
         if (reservation?.sender === event.sender) reservation.handle.seal();
         let upstreamAccepted = false;
@@ -2031,7 +2037,16 @@ function initialize(mainWindow, context) {
             // HTTP 读取。成功中止仍由上游发送终态，保留已接收内容的正常收尾路径。
             if (!upstreamAccepted) vcpStreamTasks.cancel(event.sender, messageId, 'interrupt-local-fallback');
         }
-    });
+    };
+    ipcMain.handle('interrupt-vcp-request', interruptVcpRequest);
+    backgroundTransport = {
+        send(signal, url, key, messages, config, id, group, context) {
+            if (config.stream !== false || group) throw new Error('后台任务仅支持非流式单聊');
+            signal.throwIfAborted();
+            return sendToVCP({ sender: mainWindow.webContents, backgroundSignal: signal }, url, key, messages, config, id, false, context);
+        },
+        interrupt: id => interruptVcpRequest({sender: mainWindow.webContents}, {messageId: id}),
+    };
 
     /**
      * 统计完全由 Agent 主动发起、尚无用户参与的话题消息数。
@@ -2267,4 +2282,5 @@ function initialize(mainWindow, context) {
 module.exports = {
     initialize,
     getVcpStreamTaskSnapshot,
+    getBackgroundChatTransport,
 };

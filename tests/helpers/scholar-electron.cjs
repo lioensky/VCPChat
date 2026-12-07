@@ -28,10 +28,26 @@ async function verify() {
     const paperTable = sample
         ? (await fs.readFile(sample, 'utf8')).match(/<figure id="S6\.T3"[\s\S]*?<\/figure>/)[0]
         : '<figure><figcaption>Table 3: Variations</figcaption><table><thead><tr><th rowspan="2"><math alttext="d_{model}"><mi>d</mi></math></th><th colspan="2">Score</th></tr><tr><th>BLEU</th><th>PPL</th></tr></thead><tbody><tr><td>Base</td><td>25.8</td><td>4.92</td></tr></tbody></table></figure>';
-    let network=true;
-    global.fetch=async input=>{
+    let network=true, rulesOn=true;
+    const observed=[];let sourceCalls=0;
+    global.fetch=async (input,init)=>{
         if(!network) throw Error('offline');
-        const url=new URL(input);
+        const url=new URL(input);if(['api.openalex.org','export.arxiv.org'].includes(url.hostname))sourceCalls++;
+        if(url.hostname==='scholar-fixture.invalid') {
+            const body=JSON.parse(init.body), ext=body.vcpchatExtensions;
+            const [binding]=ext.messageTimestampBindings, msg=body.messages[binding.sentMessageIndex];
+            const user=typeof msg.content==='string'?msg.content:msg.content.filter(p=>p.type==='text').map(p=>p.text).join('\n');
+            assert.equal(binding.sentMessageHash,'sha256:'+require('node:crypto').createHash('sha256').update(user).digest('hex'));
+            assert.equal(binding.messageId,body.requestId+'_input');assert.equal(ext.requestContext.agentId,'test');assert.equal(ext.requestContext.topicId,body.requestId);
+            assert.equal(JSON.stringify(body.messages).includes('TAVERN_FIXTURE'),rulesOn);assert.equal(body.tools?.[0]?.function?.name==='vcptools',rulesOn);
+            observed.push(rulesOn);
+            assert.match(user,/^## 论文材料$/m);
+            const material={type:user.includes('## 比较维度\n')?'matrix':'radar',papers:[...user.matchAll(/^论文 ID：([^\n]+)$/gm)].map(m=>({id:m[1]})),dimensions:(user.split('## 比较维度\n')[1]?.split('\n\n## 论文材料')[0]||'').split('\n').map(d=>d.slice(2))};
+            const taskId=user.match(/交卷 taskId：(\S+)/)[1];
+            const result=material.type==='matrix'?{cells:material.papers.flatMap(p=>material.dimensions.map(dimension=>({id:p.id,dimension,conclusion:'fixture conclusion',evidence:'fixture evidence'})))}:{selected:material.papers.map(p=>({id:p.id,reason:'fixture reason'}))};
+            const receipt=await plugin.processToolCall({command:'SubmitTaskResult',taskId,result});assert.equal(receipt.details.accepted,true);
+            return Response.json({choices:[]});
+        }
         if(url.hostname==='api.openalex.org') return Response.json({results:[{id:'https://openalex.org/W2949650786',doi:'https://doi.org/10.48550/arXiv.1512.03385',title:'Fixture (OA)'}]});
         if(url.hostname==='export.arxiv.org') return new Response('<feed><entry><id>https://arxiv.org/abs/1512.03385v1</id><title>Scholar fixture</title><published>2015-12-10</published><summary>Fixture abstract</summary></entry></feed>');
         if(url.pathname.startsWith('/html/')) return new Response(`<article><h2>Method</h2><h3>Exact counts</h3><p>Text before.</p><table class="ltx_equation"><tr><td><math display="block"><semantics><mi>x</mi><annotation encoding="application/x-tex">${'x+'.repeat(100)}1</annotation></semantics></math></td><td class="ltx_tag_equation">(2)</td></tr></table><p>Text after.</p>${paperTable}</article>`);
@@ -40,7 +56,9 @@ async function verify() {
     };
     const children=[];
     const parent=new BrowserWindow({show:false,webPreferences:{preload:path.join(__dirname,'scholar-launch-preload.cjs'),sandbox:true,contextIsolation:true}});
-    const scholarAgent = initializeScholar({appDataRoot:root,getMainWindow:()=>parent,openChildWindows:children});
+    require('../../modules/ipc/chatHandlers').initialize(parent,{APP_DATA_ROOT_IN_PROJECT:root,USER_DATA_DIR:root,AGENT_DIR:root});
+    require('../../modules/services/conversationContext').initialize({load:async owner=>{assert.equal(owner.id,'test');return {};},workspace:()=>({workspaces:[]}),rules:async()=>({hostedNativeFcEnabled:rulesOn,rules:[{id:'fixture',scope:'agent',enabled:rulesOn,type:'system_suffix',content:'TAVERN_FIXTURE'}]})});
+    const scholarAgent = initializeScholar({appDataRoot:root,getMainWindow:()=>parent,openChildWindows:children,listAgents:async()=>[{id:'test',name:'Test Agent'}],readAgent:async()=>({model:'fixture'}),readSettings:async()=>({vcpServerUrl:'https://scholar-fixture.invalid'})});
     const plugin = require('../../VCPDistributedServer/Plugin/ScholarController/ScholarControllerService');
     plugin.initialize({services:{scholarAgent}});
         const call = async (command, args) => {
@@ -76,6 +94,26 @@ async function verify() {
         return win;
     };
     let win=await open();
+    await win.webContents.executeJavaScript("document.querySelector('#settings').click()");
+    await wait(win,"document.querySelector('#preferences').open && !document.querySelector('#translation-quality').disabled");
+    await win.webContents.executeJavaScript("document.querySelector('#translation-quality').value='quality';document.querySelector('#translation-preferences').requestSubmit()");
+    await wait(win,"document.querySelector('#translation-quality-status').textContent.includes('已保存')");
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, 'Scholar', 'translation.json'), 'utf8')), {quality:'quality'});
+    const { safeStorage } = require('electron');
+    if (safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text') {
+        const fixtureToken = 'scholar-test-token-no-network';
+        await win.webContents.executeJavaScript(`document.querySelector('#mineru-key').value=${JSON.stringify(fixtureToken)};document.querySelector('#mineru-credentials').requestSubmit()`);
+        await wait(win,"document.querySelector('#mineru-key-status').textContent==='本机已配置'");
+        assert.equal(await win.webContents.executeJavaScript("document.querySelector('#mineru-key').value"), '');
+        const credentialPath = path.join(root, 'Scholar', 'mineru.json');
+        const credential = await fs.readFile(credentialPath, 'utf8');
+        assert.ok(!credential.includes(fixtureToken));
+        assert.equal(safeStorage.decryptString(Buffer.from(JSON.parse(credential).encryptedKey, 'base64')), fixtureToken);
+        await win.webContents.executeJavaScript("document.querySelector('#clear-mineru-key').click()");
+        await wait(win,"document.querySelector('#mineru-key-status').textContent!=='本机已配置'");
+        await assert.rejects(fs.access(credentialPath), {code:'ENOENT'});
+    }
+    await win.webContents.executeJavaScript("document.querySelector('#preferences').close()");
     await win.webContents.executeJavaScript("document.querySelector('#query').value='test';document.querySelector('#search').requestSubmit()");
     await wait(win,"document.querySelector('#results')?.textContent.includes('Scholar fixture')");
     assert.equal(await win.webContents.executeJavaScript("document.querySelectorAll('#results li').length"),1);
@@ -208,9 +246,39 @@ async function verify() {
     const imported = (await call('List', {query:'Local fixture'})).items[0];
     const localScope = {id:imported.id,hash:imported.artifacts[0].hash,kind:'pdf'};
     await call('Publish', {...localScope,type:'annotation',target:2,maid:'Nova',text:'本地 PDF 页批注'});
+    await wait(win,"!!document.querySelector('.ai-dossier .scholar-discussion-actions button:last-of-type')");
+    await win.webContents.executeJavaScript("[...document.querySelectorAll('.ai-dossier button')].find(button=>button.textContent==='刷新').click()");
     await wait(win,"document.querySelector('#studio-body').textContent.includes('本地 PDF 页批注')");
     await win.webContents.executeJavaScript("document.querySelector('#studio-body .studio-card-quote').click()");
     await wait(win,"[...document.querySelectorAll('#detail .pill')].some(node=>node.textContent==='2 / 2')");
+    network=true;
+    const js=code=>win.webContents.executeJavaScript(code);
+    assert.equal((await js("window.scholar.setTaskSettings({compareAgentId:'test',radarAgentId:'test'})")).compareAgentId,'test');
+    assert.equal((await js('window.scholar.taskSettings()')).radarAgentId,'test');
+    const {id:jid}=await js(`window.scholar.startComparison(${JSON.stringify({paperIds:[saved.id,imported.id],dimensions:['basis'],mode:'full'})})`);
+    await wait(win,`window.scholar.getTask({id:'${jid}'}).then(j=>j.status==='completed')`);
+    assert.deepEqual((await js(`window.scholar.getTask({id:'${jid}'})`)).result.cells.map(c=>c.paperId),[saved.id,imported.id]);
+    const rule=await js("window.scholar.saveSubscription({name:'fixture',term:'fixture',sources:['openalex'],instructions:'read'})");
+    await js("document.querySelector('#nav-radar').click()");await wait(win,"document.querySelector('.radar-pane select')?.value==='test'");
+    await js("[...document.querySelectorAll('.radar-pane button')].find(b=>b.textContent==='扫描启用的订阅').click()");
+    await wait(win,"!!document.querySelector('.radar-pane article input[type=checkbox]')");assert.deepEqual(observed,[true]);const preReviewCalls=sourceCalls;
+    const originalConfirm=dialog.showMessageBox; let approve=false;
+    dialog.showMessageBox=async (_win, opts)=>{assert.equal(opts.defaultId,0);assert.equal(opts.title,'确认发送 AI 初筛');return {response:approve?1:0};};
+    const choice=(await js('window.scholar.radarState()')).candidates[0].id;
+    assert.equal(await js(`window.scholar.startRadarReview(${JSON.stringify({ids:[choice],agentId:'test',criteria:'cancel test'})})`),null);assert.deepEqual(observed,[true]);approve=true;
+    await js("{const pane=document.querySelectorAll('.radar-pane')[1];pane.querySelector('article input').click();const t=pane.querySelector('textarea');t.value='fixture rubric';t.dispatchEvent(new Event('input'));[...pane.querySelectorAll('button')].find(b=>b.textContent.includes('初筛所选 1 篇')).click()}");
+    await wait(win,"document.querySelector('#radar-stage').innerText.includes('fixture reason')");assert.equal(sourceCalls,preReviewCalls);
+    dialog.showMessageBox=originalConfirm;
+    const c=(await js('window.scholar.radarState()')).candidates[0];await js(`window.scholar.saveRadarCandidate({id:'${c.id}'})`);
+    assert.ok((await js('window.scholar.radarState()')).candidates[0].savedId);
+    await js(`window.scholar.dismissRadarCandidate({id:'${c.id}'})`);assert.ok((await js('window.scholar.radarState()')).candidates[0].dismissed);
+    await js(`window.scholar.removeSubscription({id:'${rule.id}'})`);assert.equal((await js('window.scholar.radarState()')).subscriptions.length,0);
+    rulesOn=false;
+    await js("document.querySelector('#nav-matrix').click()"); await wait(win,"document.querySelector('#matrix-stage select[multiple]')?.options.length >= 2");
+    await js("{const s=document.querySelector('#matrix-stage');for(const o of [...s.querySelector('select').options].slice(0,2))o.selected=true;s.querySelector('textarea').value='basis';s.querySelector('button').click()}");
+    await wait(win,"document.querySelector('#matrix-stage table')?.innerText.includes('fixture evidence')");
+    assert.deepEqual(observed,[true,true,false]);
+    console.log('SCHOLAR_CENTRAL_CHAT_OK SCHOLAR_TASK_IPC_OK');
     console.log('SCHOLAR_ELECTRON_OK', JSON.stringify({ ...result, tableStats }));
     win.destroy(); parent.destroy();
 }

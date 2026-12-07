@@ -17,55 +17,56 @@
         <div class="brand-mark" aria-hidden="true">V</div>
         <div class="brand-text">
             <strong>学术</strong>
-            <span>V SCHOLAR · AI NATIVE</span>
+            <span>V SCHOLAR</span>
         </div>
     </div>
 
     <nav class="workspace-tabs no-drag" aria-label="主工作区">
         <button id="discover" class="workspace-tab" type="button" aria-pressed="true">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-            在线检索
+            <span>在线检索</span>
         </button>
         <button id="library" class="workspace-tab" type="button" aria-pressed="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-            本地馆藏
+            <span>本地馆藏</span>
         </button>
         <button id="nav-radar" class="workspace-tab" type="button" aria-pressed="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 12 17.5 6.5"/><circle cx="12" cy="12" r="4"/></svg>
-            订阅雷达
-            <span class="tab-badge">6</span>
+            <span>订阅雷达</span>
+            <span id="radar-badge" class="tab-badge" hidden>0</span>
         </button>
         <button id="nav-matrix" class="workspace-tab" type="button" aria-pressed="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-            对比矩阵
+            <span>对比矩阵</span>
+            <span id="matrix-badge" class="tab-badge" hidden>0</span>
         </button>
     </nav>
 
-    <button id="cmd-trigger" class="cmd-trigger" type="button" title="全局语义检索或召唤家中 Agent">
+    <button id="cmd-trigger" class="cmd-trigger" type="button" title="快捷指令、跳转论文或召唤 Agent (Ctrl/⌘+K)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <span>语义搜索、跳转论文或 @Agent…</span>
+        <span class="cmd-placeholder">跳转论文、切换视图或指令…</span>
         <kbd>⌘K</kbd>
     </button>
 
     <div class="topbar-tools">
-        <button id="catalog-toggle" class="icon-btn is-toggle" type="button" aria-controls="catalog" aria-expanded="true" title="切换左侧论文目录">
+        <button id="catalog-toggle" class="icon-btn is-toggle reader-only-tool" type="button" aria-controls="catalog" aria-expanded="true" title="切换左侧目录">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
             <span>目录</span>
         </button>
-        <button id="find-toggle" class="icon-btn" type="button" aria-controls="paper-find" aria-expanded="false" aria-keyshortcuts="Control+f Meta+f" disabled title="文内查找 (Ctrl/⌘+F)">
+        <button id="find-toggle" class="icon-btn reader-only-tool" type="button" aria-controls="paper-find" aria-expanded="false" aria-keyshortcuts="Control+f Meta+f" disabled title="文内查找 (Ctrl/⌘+F)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m19 19-3.8-3.8"/><path d="M8 10.5h5"/></svg>
             <span>查找</span>
         </button>
-        <button id="annotations-toggle" class="icon-btn" type="button" aria-pressed="true" title="显示/隐藏段落级 AI 批注">
+        <button id="annotations-toggle" class="icon-btn reader-only-tool" type="button" aria-pressed="true" title="显示或隐藏段落级 AI 批注">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
             <span>AI 批注</span>
         </button>
-        <button id="studio-toggle" class="icon-btn is-toggle" type="button" aria-controls="studio-pane" aria-expanded="true" title="切换右侧 Agent 伴读工作台">
+        <button id="studio-toggle" class="icon-btn is-toggle reader-only-tool" type="button" aria-controls="studio-pane" aria-expanded="true" title="切换右侧伴读工作台">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
             <span>工作台</span>
         </button>
-        <button id="settings" class="icon-btn" type="button" title="学术与 Agent 编队设置">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <button id="settings" class="icon-btn" type="button" title="学术与 Agent 编队设置" aria-label="设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
     </div>
 </header>
@@ -74,7 +75,7 @@
     <!-- Zone 1: Left Catalog & Smart Library -->
     <section id="catalog" class="catalog" aria-label="论文检索与馆藏">
         <div class="catalog-top">
-            <form id="search">
+            <form id="search" class="search-form">
                 <div class="search-box">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                     <input id="query" type="search" aria-label="论文检索词" placeholder="论文题目、主题、DOI 或 arXiv ID" maxlength="300">
@@ -82,26 +83,31 @@
                 <button class="search-submit" type="submit">检索</button>
             </form>
 
-            <div id="discover-filters" class="discover-filters" aria-label="检索源筛选">
-                <span class="source-chip active">arXiv</span>
-                <span class="source-chip active">OpenAlex</span>
-                <span class="source-chip" title="概念预览：语义向量重排">AI 语义重排</span>
-                <span class="source-chip" title="概念预览：仅含开源代码">含代码</span>
+            <div id="discover-filters" class="discover-filters" role="group" aria-label="按检索源筛选">
+                <button type="button" class="source-chip active" data-source-filter="all" aria-pressed="true">全部来源</button>
+                <button type="button" class="source-chip" data-source-filter="arxiv" aria-pressed="false">arXiv</button>
+                <button type="button" class="source-chip" data-source-filter="openalex" aria-pressed="false">OpenAlex</button>
             </div>
 
-            <div id="local" hidden>
+            <div id="local" class="local-controls" hidden>
                 <div class="smart-pills" role="tablist" aria-label="智能筛选视图">
-                    <button type="button" class="smart-pill active" data-smart="all">全部馆藏</button>
-                    <button type="button" class="smart-pill" data-smart="offline">可离线精读</button>
-                    <button type="button" class="smart-pill" data-smart="inbox">待读队列</button>
+                    <button type="button" class="smart-pill active" data-smart="all" role="tab" aria-selected="true">全部</button>
+                    <button type="button" class="smart-pill" data-smart="offline" role="tab" aria-selected="false">可精读</button>
+                    <button type="button" class="smart-pill" data-smart="edition" role="tab" aria-selected="false">AI 解析稿</button>
+                    <button type="button" class="smart-pill" data-smart="inbox" role="tab" aria-selected="false">待下载</button>
                 </div>
                 <div class="folder-row">
-                    <label>文件夹 <select id="folders"></select></label>
-                    <button id="new-folder" type="button" title="新建馆藏文件夹">+ 新建</button>
+                    <select id="folders" aria-label="按文件夹筛选"></select>
+                    <select id="library-sort" aria-label="排序方式" title="排序方式">
+                        <option value="recent">最新入库</option>
+                        <option value="date">出版日期</option>
+                        <option value="title">标题 A-Z</option>
+                    </select>
+                    <button id="new-folder" type="button" class="icon-mini-btn" title="新建馆藏文件夹" aria-label="新建文件夹">+</button>
                 </div>
                 <button id="import-pdf" class="library-import" type="button" title="选择本地 PDF（支持多选）">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
-                    导入本地 PDF
+                    <span>导入本地 PDF</span>
                 </button>
             </div>
         </div>
@@ -116,16 +122,19 @@
         </div>
     </section>
 
-    <!-- Zone 2: Center Immersive Reader + Bottom Multi-Agent Forum -->
+    <!-- Zone 2: Center Immersive Reader -->
     <section id="reader-pane" class="reader-pane" aria-label="论文阅读">
         <div id="paper-find" role="search" aria-label="当前论文查找" hidden>
-            <input id="paper-find-input" type="search" aria-label="文内关键词" placeholder="在当前正文查找" autocomplete="off" maxlength="300">
-            <button id="paper-find-prev" type="button" aria-label="上一个匹配" title="上一个（Shift+Enter）" disabled>↑</button>
-            <button id="paper-find-next" type="button" aria-label="下一个匹配" title="下一个（Enter）" disabled>↓</button>
-            <button id="paper-find-close" type="button" aria-label="关闭查找" title="关闭（Esc）">×</button>
+            <svg class="find-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="paper-find-input" type="search" aria-label="文内关键词" placeholder="在当前正文查找…" autocomplete="off" maxlength="300">
             <output id="paper-find-count" role="status"></output>
+            <div class="find-nav-group">
+                <button id="paper-find-prev" type="button" aria-label="上一个匹配" title="上一个（Shift+Enter）" disabled>↑</button>
+                <button id="paper-find-next" type="button" aria-label="下一个匹配" title="下一个（Enter）" disabled>↓</button>
+                <button id="paper-find-close" type="button" aria-label="关闭查找" title="关闭（Esc）">×</button>
+            </div>
         </div>
-        <div class="reading" tabindex="0">
+        <div id="reading-scroll" class="reading" tabindex="0">
             <div id="detail"></div>
         </div>
     </section>
@@ -133,55 +142,130 @@
     <!-- Zone 3: Right AI Agent Studio & Outline Inspector -->
     <aside id="studio-pane" class="studio-pane" aria-label="AI 伴读与批注工作台">
         <div class="studio-tabs" role="tablist">
-            <button type="button" class="studio-tab" data-studio-tab="annotations" aria-selected="true">字段批注</button>
-            <button type="button" class="studio-tab" data-studio-tab="outline" aria-selected="false">结构大纲</button>
+            <button type="button" class="studio-tab" data-studio-tab="annotations" role="tab" aria-selected="true">
+                <span>批注</span>
+                <span id="studio-ann-count" class="studio-tab-count" hidden>0</span>
+            </button>
+            <button type="button" class="studio-tab" data-studio-tab="outline" role="tab" aria-selected="false">
+                <span>大纲</span>
+            </button>
+            <button type="button" class="studio-tab" data-studio-tab="review" role="tab" aria-selected="false">
+                <span>AI 与校对</span>
+                <span id="studio-rev-count" class="studio-tab-count" hidden>0</span>
+            </button>
         </div>
         <div id="studio-body" class="studio-body"></div>
     </aside>
 
-    <!-- Full-Stage View: AI Subscription Radar (Concept UI) -->
+    <!-- Full-Stage View: AI Subscription Radar -->
     <section id="radar-stage" class="full-stage" hidden aria-label="AI 订阅雷达"></section>
 
-    <!-- Full-Stage View: Multi-Paper Synthesis Matrix (Concept UI) -->
+    <!-- Full-Stage View: Multi-Paper Synthesis Matrix -->
     <section id="matrix-stage" class="full-stage" hidden aria-label="论文横向对比矩阵"></section>
 </main>
 
+<!-- Global Toast Stack -->
+<div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+
 <!-- Settings & Agent Fleet Dialog -->
 <dialog id="preferences">
-    <h2>学术与 AI 编队设置</h2>
-    <div class="dialog-section">
-        <h3>数据源凭据</h3>
-        <form id="credentials">
-            <label for="key">OpenAlex API Key</label>
-            <input id="key" type="password" autocomplete="off" maxlength="256" placeholder="填写新的密钥">
-            <p id="key-status" class="muted" role="status"></p>
-            <div class="dialog-actions">
-                <button id="clear-key" type="button">清除</button>
-                <button class="btn-primary" type="submit">保存密钥</button>
+    <div class="dialog-header">
+        <div>
+            <h2>学术与 AI 编队设置</h2>
+            <p class="dialog-subtitle">配置文献数据源凭据、解析引擎、翻译质量与自动化 Agent</p>
+        </div>
+        <form method="dialog"><button class="dialog-close-btn" aria-label="关闭">×</button></form>
+    </div>
+
+    <div class="dialog-body">
+        <div class="dialog-section">
+            <div class="section-head">
+                <h3>数据源与解析凭据</h3>
             </div>
-        </form>
+            <form id="credentials" class="settings-form">
+                <div class="field-label-row">
+                    <label for="key">OpenAlex API Key</label>
+                    <span id="key-status" class="status-pill" role="status"></span>
+                </div>
+                <div class="input-action-row">
+                    <input id="key" type="password" autocomplete="off" maxlength="256" placeholder="填写新的密钥以解锁 OpenAlex 全文下载">
+                    <button id="clear-key" type="button" class="btn-subtle">清除</button>
+                    <button class="btn-primary" type="submit">保存</button>
+                </div>
+            </form>
+            <form id="mineru-credentials" class="settings-form">
+                <div class="field-label-row">
+                    <label for="mineru-key">MinerU API Token · 精准解析 v4</label>
+                    <span id="mineru-key-status" class="status-pill" role="status"></span>
+                </div>
+                <div class="input-action-row">
+                    <input id="mineru-key" type="password" autocomplete="off" maxlength="4096" placeholder="粘贴 MinerU API 管理页生成的 Token">
+                    <button id="clear-mineru-key" type="button" class="btn-subtle">清除</button>
+                    <button class="btn-primary" type="submit">保存</button>
+                </div>
+            </form>
+        </div>
+
+        <div class="dialog-section">
+            <div class="section-head">
+                <h3>论文翻译</h3>
+            </div>
+            <form id="translation-preferences" class="settings-form">
+                <label for="translation-quality">默认翻译质量</label>
+                <div class="input-action-row">
+                    <select id="translation-quality">
+                        <option value="fast">快速 · 适合速览</option>
+                        <option value="balanced" selected>均衡 · 推荐默认</option>
+                        <option value="quality">精细 · 术语更准确</option>
+                    </select>
+                    <button class="btn-primary" type="submit">保存设置</button>
+                </div>
+                <p class="field-hint">复用 V 翻译的模型配置，无需另填 API。档位仅影响新翻译和重译。</p>
+                <p id="translation-quality-status" class="field-status" role="status"></p>
+            </form>
+        </div>
+
+        <div class="dialog-section">
+            <div class="section-head">
+                <h3>学术任务 Agent 编队</h3>
+            </div>
+            <form id="task-settings" class="settings-form">
+                <div class="agent-grid">
+                    <div class="field-stack">
+                        <label for="radar-agent">订阅雷达 · 候选初筛</label>
+                        <select id="radar-agent" disabled></select>
+                    </div>
+                    <div class="field-stack">
+                        <label for="compare-agent">对比矩阵 · 论文横向比较</label>
+                        <select id="compare-agent" disabled></select>
+                    </div>
+                </div>
+                <div class="dialog-actions">
+                    <p id="task-settings-status" class="field-status" role="status"></p>
+                    <button type="submit" class="btn-primary" disabled>保存 Agent 设置</button>
+                </div>
+            </form>
+        </div>
     </div>
 
-    <div class="dialog-section">
-        <h3>Agent 学术成果</h3>
-        <p class="muted">由家中 Agent 调用 ScholarController 发布；不自动发起审阅，也不会在导入时上传正文。</p>
-    </div>
-
-    <form method="dialog" class="dialog-actions">
-        <button>关闭</button>
+    <form method="dialog" class="dialog-footer">
+        <button class="btn-subtle">完成</button>
     </form>
 </dialog>
 
 <!-- New Folder Dialog -->
 <dialog id="folder-dialog">
-    <h2>新建馆藏文件夹</h2>
-    <form id="folder-form">
+    <div class="dialog-header">
+        <h2>新建馆藏文件夹</h2>
+        <form method="dialog"><button class="dialog-close-btn" aria-label="关闭">×</button></form>
+    </div>
+    <form id="folder-form" class="dialog-body">
         <label for="folder-name">文件夹名称</label>
         <input id="folder-name" maxlength="80" placeholder="例如：World Models / 推理加速" required>
-        <p id="folder-status" class="muted" role="status"></p>
+        <p id="folder-status" class="field-status" role="status"></p>
         <div class="dialog-actions">
-            <button id="cancel-folder" type="button">取消</button>
-            <button class="btn-primary" type="submit">创建</button>
+            <button id="cancel-folder" type="button" class="btn-subtle">取消</button>
+            <button class="btn-primary" type="submit">创建文件夹</button>
         </div>
     </form>
 </dialog>
@@ -189,10 +273,16 @@
 <!-- Command Palette Dialog (⌘K) -->
 <dialog id="cmd-dialog" aria-label="快捷指令面板">
     <div class="cmd-input-wrap">
-        <input id="cmd-input" type="search" placeholder="搜索指令、切换视图或召唤 Agent…" autocomplete="off">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="cmd-input" type="search" placeholder="搜索本地论文、切换视图或执行指令…" autocomplete="off">
         <button id="cmd-close" type="button" class="btn-ghost">Esc</button>
     </div>
-    <div id="cmd-list" class="cmd-list"></div>
+    <div id="cmd-list" class="cmd-list" role="listbox"></div>
+    <div class="cmd-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span><kbd>↵</kbd> 执行</span>
+        <span><kbd>Esc</kbd> 关闭</span>
+    </div>
 </dialog>
 </body>
 </html>

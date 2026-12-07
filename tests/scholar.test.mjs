@@ -44,7 +44,12 @@ test('search, late source, files, folder and original revision survive offline r
     assert.throws(()=>service.asset(id,'../outside','pdf'),/无效/);
     service.close(); service=createLibrary({root,provider:{download:()=>assert.fail('offline must not download')}});
     assert.equal(service.list({folder}).items[0].artifacts.length,2);
-    await fs.rename(path.join(root,'objects',one.hash+'.reading-v4.json'),path.join(root,'objects',one.hash+'.reading-v3.json'));
+    const paperDir = path.join(root, 'papers', id);
+    const manifest = JSON.parse(await fs.readFile(path.join(paperDir, 'paper.json'), 'utf8'));
+    const old = manifest.artifacts.find(a => a.hash === one.hash);
+    assert.equal(path.basename(old.reading.markdown), 'Residual learning.md');
+    assert.match(await fs.readFile(path.join(paperDir, old.reading.markdown), 'utf8'), /1512\.03385v1/);
+    await fs.unlink(path.join(paperDir, old.reading.blocks));
     assert.deepEqual((await service.read({id,...one})).map(block=>block.text),['Title','1512.03385v1']);
     assert.equal((await service.download({id})).artifact.hash,two.hash);
 });
@@ -118,6 +123,7 @@ test('local PDF import preserves an offline copy and deduplicates only equal byt
     assert.equal(first.item.id, again.item.id);
     assert.equal(again.item.record.title, '研究');
     assert.equal(again.item.record.source, 'local');
+    assert.equal(path.basename(service.asset(first.item.id, first.artifact.hash, 'pdf')), '研究.PDF');
     await fs.writeFile(duplicate, '%PDF-1.7\nnew content');
     const other = await service.importPdf(duplicate);
     assert.notEqual(other.item.id, first.item.id);
@@ -135,4 +141,52 @@ test('local PDF import preserves an offline copy and deduplicates only equal byt
     assert.equal(firstPage.items.length, 50);
     assert.deepEqual(service.listDiscussion({ ...scope, after:firstPage.nextAfter }).items.map(row => [row.author, row.text]), [['Kerr', 'Note 50']]);
     assert.deepEqual(await fs.readFile(service.asset(first.item.id, first.artifact.hash, 'pdf')), bytes);
+});
+
+
+test('one paper directory carries records, source formats, category and review without a global store', async t => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'vscholar-portable-'));
+    t.after(() => fs.rm(base, { recursive: true, force: true }));
+    const A = path.join(base, 'A');
+    const B = path.join(base, 'B');
+    await fs.mkdir(A);
+    await fs.writeFile(path.join(A, 'library.sqlite'), 'old store is deliberately ignored');
+    const contents = Buffer.from('%PDF-1.7\nportable');
+    const source = { ...arxiv, title: 'Residual learning: v1?' };
+    const service = createLibrary({ root: A, provider: {
+        searchArxiv: async () => [source], searchOpenAlex: async () => [],
+        download: async (_row, kind) => kind === 'pdf' ? contents : kind === 'tex' ? Buffer.from([0x1f, 0x8b, 0x08]) : Buffer.from('<article><h1>Title</h1><p>Body</p></article>')
+    } });
+    const { id } = service.save((await service.search({ query: 'Residual' })).items[0].token);
+    const [{ id: folder }] = service.createFolder('视觉');
+    service.move({ id, folder });
+    const [{ artifact: pdf }, { artifact: tex }] = await Promise.all([service.download({ id, mode: 'pdf' }), service.download({ id, mode: 'tex' })]);
+    const { artifact: html } = await service.download({ id });
+    const sourcePath = service.asset(id, pdf.hash, 'pdf');
+    assert.equal(path.basename(sourcePath), 'Residual learning  v1.pdf');
+    assert.match(service.asset(id, tex.hash, 'tex'), /\.tar\.gz$/);
+    await service.publishDiscussion({ id, ...pdf, type:'annotation', target:1, author:'Kerr', text:'Verify page 1' });
+    const paperDir = path.join(B, 'papers', id);
+    await fs.cp(path.join(A, 'papers', id), paperDir, { recursive: true });
+    const reopened = createLibrary({ root: B, provider: {} });
+    const view = reopened.list();
+    assert.equal(view.items[0].id, id);
+    assert.equal(view.folders.find(f => f.id === view.items[0].folder).name, '视觉');
+    assert.equal(view.items[0].artifacts.length, 3);
+    assert.deepEqual((await reopened.read({ id, ...html })).map(block => block.text), ['Title', 'Body']);
+    assert.equal(reopened.listDiscussion({ id, ...pdf }).items[0].target, 1);
+    assert.equal(await fs.readFile(path.join(A, 'library.sqlite'), 'utf8'), 'old store is deliberately ignored');
+    const oldFile = reopened.asset(id, pdf.hash, 'pdf');
+    const renamed = path.join(path.dirname(oldFile), '我的论文.pdf');
+    await fs.rename(oldFile, renamed);
+    const ambiguous = path.join(path.dirname(oldFile), '同内容.pdf');
+    await fs.copyFile(renamed, ambiguous);
+    assert.throws(() => reopened.asset(id, pdf.hash, 'pdf'), /多个同内容/);
+    await fs.unlink(ambiguous);
+    assert.equal(reopened.asset(id, pdf.hash, 'pdf'), renamed);
+    const manifest = JSON.parse(await fs.readFile(path.join(paperDir, 'paper.json'), 'utf8'));
+    assert.equal(path.resolve(paperDir, manifest.artifacts.find(a => a.kind === 'pdf').path), renamed);
+    await fs.writeFile(renamed, Buffer.from(contents.toString().replace('portable', 'tampered')));
+    assert.throws(() => reopened.asset(id, pdf.hash, 'pdf'), /已变更/);
+    assert.equal(reopened.listDiscussion({ id, ...pdf }).items.length, 1);
 });

@@ -2,14 +2,20 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
-const { BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage } = require('electron');
+const { BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } = require('electron');
+const { isQuality } = require('../utils/translationContract');
+const { put } = require('../scholar/paperStore');
 
-function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
+function initializeScholar({ appDataRoot, getMainWindow, openChildWindows, listAgents = async () => [], readAgent, readSettings = async () => ({}) }) {
     const root = path.join(appDataRoot, 'Scholar');
-    const configPath = path.join(root, 'openalex.json');
-    let library, window, key = '';
-    let credentialError = '';
-    let keyWrite = false;
+    let library, window;
+    const translationFile = path.join(root, 'translation.json');
+    let quality = 'balanced', qualityWriting = false;
+    const keys = {
+        openalex: { file: path.join(root, 'openalex.json'), max: 256 },
+        mineru: { file: path.join(root, 'mineru.json'), max: 4096 }
+    };
+    const mineruToken = () => keys.mineru.value || process.env.MINERU_API_TOKEN?.trim();
     let pdfRead = false;
     let importing = false;
     function canEncrypt() {
@@ -18,36 +24,61 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
     let libraryPromise;
     function getLibrary() {
         if (!libraryPromise) libraryPromise = (async () => {
+            await Promise.all(Object.values(keys).map(async entry => {
+                entry.value = '';
+                entry.warning = '';
+                try {
+                    const config = JSON.parse(await fs.readFile(entry.file, 'utf8'));
+                    if (!canEncrypt()) throw new Error('系统凭据存储不可用');
+                    entry.value = safeStorage.decryptString(Buffer.from(config.encryptedKey, 'base64'));
+                } catch (error) { if (error.code !== 'ENOENT') entry.warning = '无法读取已保存的密钥，可清除后重填'; }
+            }));
+            const mineru = require('../scholar/mineru').createMineru({ token: mineruToken });
             try {
-                const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
-                if (!canEncrypt()) throw new Error('系统凭据存储不可用');
-                key = safeStorage.decryptString(Buffer.from(config.encryptedKey, 'base64'));
-            } catch (error) { if (error.code !== 'ENOENT') credentialError = '无法读取已保存的密钥，可清除后重填'; }
-            library = require('../scholar/library').createLibrary({ root, key: () => key });
+                const settings = JSON.parse(await fs.readFile(translationFile, 'utf8'));
+                if (isQuality(settings?.quality)) quality = settings.quality;
+            } catch (error) {
+                if (error.code !== 'ENOENT') console.warn('[Scholar] 无法读取翻译档位，使用均衡');
+            }
+            const translate = require('../scholar/translate').createTranslation({ getSettings: readSettings, getQuality: () => quality, getTranslatorSettings: async () => {
+                try { return JSON.parse(await fs.readFile(path.join(appDataRoot, 'translatorsetting.json'), 'utf8')); }
+                catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+            } });
+                        library = require('../scholar/library').createLibrary({ root, key: () => keys.openalex.value, mineru, translate });
             return library;
         })().catch(error => { libraryPromise = null; throw error; });
         return libraryPromise;
     }
+    const tasks = require('../scholar/tasks').createScholarTasks({root, listAgents, getLibrary,
+        recent: async (...args) => (await getLibrary()).recent(...args),
+        prepareDispatch: require('../scholar/taskDispatch').createScholarDispatch({readAgent,readSettings})});
+    const taskApi = require('../scholar/taskApi').createTaskApi(tasks);
+    require('electron').app.once('will-quit', () => tasks.close());
     const from = (event, win) => win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame;
-    const keyStatus = () => ({ configured: Boolean(key), warning: credentialError });
-    async function setKey(value) {
-        if (keyWrite) throw new Error('密钥正在保存');
-        if (typeof value !== 'string' || value.length > 256 || /\s/.test(value.trim())) throw new Error('无效的 API Key');
+    const keyStatus = name => {
+        const { value, warning } = keys[name];
+        const source = value ? 'saved' : name === 'mineru' && mineruToken() ? 'environment' : null;
+        return { configured: Boolean(source), source, warning };
+    };
+    async function setKey(name, value) {
+        const entry = keys[name];
+        if (entry.writing) throw new Error('密钥正在保存');
+        if (typeof value !== 'string' || value.length > entry.max || /\s/.test(value.trim())) throw new Error('无效的 API 凭据');
         value = value.trim();
-        keyWrite = true;
-        const pending = configPath + `.${randomUUID()}.tmp`;
+        entry.writing = true;
+        const pending = `${entry.file}.${randomUUID()}.tmp`;
         try {
-            if (!value) await fs.rm(configPath, { force: true });
+            if (!value) await fs.rm(entry.file, { force: true });
             else {
                 if (!canEncrypt()) throw new Error('系统凭据存储不可用，未保存密钥');
                 const encryptedKey = safeStorage.encryptString(value).toString('base64');
                 await fs.writeFile(pending, JSON.stringify({ encryptedKey }), { flag: 'wx', mode: 0o600 });
-                await fs.rename(pending, configPath);
+                await fs.rename(pending, entry.file);
             }
-            key = value;
-            credentialError = '';
-            return keyStatus();
-        } finally { await fs.rm(pending, { force: true }).catch(() => {}); keyWrite = false; }
+            entry.value = value;
+            entry.warning = '';
+            return keyStatus(name);
+        } finally { await fs.rm(pending, { force: true }).catch(() => {}); entry.writing = false; }
     }
     ipcMain.on('open-scholar', event => {
         if (!from(event, getMainWindow())) return;
@@ -73,7 +104,7 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
         });
         win.loadFile(path.join(__dirname, '../scholar/index.html')).catch(() => { if (!win.isDestroyed()) win.destroy(); });
     });
-    const allowed = new Set(['search','save','list','createFolder','move','download','read','listDiscussion']);
+    const allowed = new Set(['search','save','list','createFolder','move','download','read','listDiscussion','readEdition','readingImage','parseTex','listCorrections','proposeCorrection','decideCorrection']);
     ipcMain.handle('scholar:request', async (event, operation, request) => {
         if (!from(event, window)) throw new Error('不允许的学术窗口来源');
         const service = await getLibrary();
@@ -97,9 +128,49 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
                 return { items, failures };
             } finally { importing = false; }
         }
+        if (operation === 'openPaperFolder') {
+            const failure = await shell.openPath(service.paperFolder(request?.id));
+            if (failure) throw new Error('无法在系统文件管理器中打开论文文件夹');
+            return true;
+        }
+                if (operation === 'parsePdf') {
+            if (!mineruToken()) throw new Error('请先在学术设置填写 MinerU API Token');
+            const confirmation = await dialog.showMessageBox(window, { type: 'question', title: 'MinerU 精准解析',
+                message: '允许将此馆藏 PDF 交给 MinerU 云端处理？', detail: '如果已有远端任务，将继续查询。解析结果会保存到本地。',
+                buttons: ['取消', '允许'], defaultId: 0, cancelId: 0 });
+            if (confirmation.response !== 1 || !from(event, window)) return null;
+            return service.parsePdf(request);
+        }
+        if (operation === 'translateTex') {
+            const confirmation = await dialog.showMessageBox(window, { type: 'question', title: 'TeX 源码翻译',
+                message: '将可翻译的正文段落逐段发送给 V 翻译？', detail: '支持的行内公式与引用在本地还原。译文另存为 TeX 派生稿，原件不变。',
+                buttons: ['取消', '允许'], defaultId: 0, cancelId: 0 });
+            if (confirmation.response !== 1 || !from(event, window)) return null;
+            return service.translateTex(request);
+        }
+        if (operation === 'translateBlock') return service.translateBlock(request, request?.cachedOnly === false);
+        if (operation === 'startRadarReview') {
+            const owner = window;
+            const {response} = await dialog.showMessageBox(owner, {type:'question', title:'确认发送 AI 初筛', message:`向 ${request?.agentId} 发送 ${request?.ids?.length ?? 0} 篇摘要？`, detail:String(request?.criteria ?? '').slice(0,1500), buttons:['取消','发送本批'], defaultId:0, cancelId:0});
+            if (response !== 1 || !from(event, owner) || owner !== window) return null;
+        }
+        if (taskApi.has(operation)) return taskApi.request(operation, request);
         if (allowed.has(operation)) return service[operation](request);
-        if (operation === 'keyStatus') return keyStatus();
-        if (operation === 'setKey') return setKey(request);
+                if (operation === 'keyStatus') return keyStatus('openalex');
+        if (operation === 'setKey') return setKey('openalex', request);
+        if (operation === 'mineruKeyStatus') return keyStatus('mineru');
+        if (operation === 'setMineruKey') return setKey('mineru', request);
+        if (operation === 'translationSettings') return { quality };
+        if (operation === 'setTranslationQuality') {
+            if (!isQuality(request)) throw new Error('无效的翻译档位');
+            if (qualityWriting) throw new Error('翻译设置正在保存');
+            qualityWriting = true;
+            try {
+                await put(translationFile, JSON.stringify({ quality: request }));
+                quality = request;
+                return { quality };
+            } finally { qualityWriting = false; }
+        }
         if (operation === 'pdfBytes') {
             if (pdfRead) throw new Error('上一份 PDF 尚在读取，请重试');
             const input = service.asset(request?.id, request?.hash, 'pdf');
@@ -118,6 +189,6 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows }) {
         }
         throw new Error('未知的学术操作');
     });
-    return require('../scholar/agent').createScholarAgent(getLibrary);
+    return require('../scholar/agent').createScholarAgent(getLibrary, undefined, tasks.submit);
 }
 module.exports = { initializeScholar };
