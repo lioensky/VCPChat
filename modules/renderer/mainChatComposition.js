@@ -22,6 +22,7 @@ export function createMainChatComposition({
     chatWindow,
     dispatchTerminal,
     notifySendStateChanged,
+    onLiveStreamPressure = null,
     interrupt,
     showForwardModal,
     provideCapabilities,
@@ -68,6 +69,7 @@ export function createMainChatComposition({
             getTopicId: currentTopicId,
             dispatchTerminal,
             notifySendStateChanged,
+            onLiveStreamPressure,
         },
         disposeRenderer: async () => {
             await messageRenderer.disposeRootResources(root);
