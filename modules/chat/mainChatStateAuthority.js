@@ -14,7 +14,7 @@ const cloneReadOnly = value => {
  * Owns the main chat's current selection without exposing mutable globals.
  * onHistoryChange 在每次写入当前记录后调用（不带参数），用来发布「记录改了」。
  */
-export function createMainChatStateAuthority(initial = {}, { onHistoryChange = null } = {}) {
+export function createMainChatStateAuthority(initial = {}, { onHistoryChange = null, onSelectionChange = null } = {}) {
     let selectedItem = freezeSelection(initial.selectedItem);
     let topicId = initial.topicId ?? null;
     let conversationRevision = 0;
@@ -40,6 +40,7 @@ export function createMainChatStateAuthority(initial = {}, { onHistoryChange = n
             const next = freezeSelection(value);
             if (next.id !== selectedItem.id || next.type !== selectedItem.type) conversationRevision++;
             selectedItem = next;
+            try { onSelectionChange?.(); } catch (error) { console.error('[MainChatState] selection listener failed:', error); }
             return selectedItem;
         },
     });
@@ -49,6 +50,7 @@ export function createMainChatStateAuthority(initial = {}, { onHistoryChange = n
             const next = value ?? null;
             if (next !== topicId) conversationRevision++;
             topicId = next;
+            try { onSelectionChange?.(); } catch (error) { console.error('[MainChatState] topic listener failed:', error); }
             return topicId;
         },
     });

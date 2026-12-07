@@ -68,6 +68,7 @@ function createStreamCapabilities(root, services, recovery) {
         },
         dispatchTerminal: detail => services.dispatchTerminal?.(detail),
         onProjectionSettled(value) {
+            services.onLiveStreamPressure?.({ messageId: value?.messageId, context: value?.context, active: false });
             const terminal = value?.terminal;
             const event = terminal
                 ? { type: terminal.kind === 'completed' ? 'completed' : terminal.kind, messageId: value.messageId, context: value.context }
@@ -75,6 +76,7 @@ function createStreamCapabilities(root, services, recovery) {
             services.notifySendStateChanged?.({ ...value, event });
         },
         async onSettled(value) {
+            services.onLiveStreamPressure?.({ messageId: value?.messageId, context: value?.context, active: false });
             services.chatManager?.abandonStreamContextCompaction?.(value);
             services.notifySendStateChanged?.(value);
             if (value.event?.type !== 'failed') return;
@@ -204,7 +206,10 @@ export function createMainChatSurfaceAdapter({
         createConsumer: initialEvent => createMainChatStreamConsumer(initialEvent, {
             ...streamCapabilities,
             resolveProjection: messageId => streamRoutes.claim(messageId),
-            onStreamContextGrowth: value => streamServices.chatManager?.prepareStreamCompressionReady?.(value),
+            onStreamContextGrowth: value => {
+                streamServices.onLiveStreamPressure?.({ ...value, active: true });
+                return streamServices.chatManager?.prepareStreamCompressionReady?.(value);
+            },
             onToolReturnBoundary: value => streamServices.chatManager?.checkStreamContextBudget?.({
                 ...value,
                 cancelStream: (messageId, reason) => bridge.cancelOperation(messageId, reason),
