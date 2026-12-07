@@ -1,6 +1,7 @@
 import { layoutPdfPage, cropPdfRegion } from '../services/pdfRegionLayout.mjs';
 import { setupPaperFind, findInBody, findInPdf } from './paperFind.mjs';
 
+import { reviewIndex } from './indexReview.mjs';
 const api = window.scholar;
 const el = id => document.getElementById(id);
 
@@ -262,10 +263,40 @@ function getFilteredDiscoverItems(items) {
     return items.filter(row => (row.sources || []).includes(sourceFilter));
 }
 
-function showRows(items, local, append = false) {
+let multiIndex = false, buildingIndex = false;
+const indexSelection = new Set(), deleteSelection = new Set();
+async function withdrawPapers(ids) {
+    if(buildingIndex || !ids.length) return;
+    buildingIndex=true; syncIndexTools();
+    try {
+        const result=await api.withdraw(ids); if(!result) return;
+        for(const id of result.removed) compareBasket.delete(id);
+        syncMatrixBadge(); if(result.removed.length) resetDetail();
+        if(mode==='library') await refreshLocal();
+        toast(`已从馆藏删除 ${result.removed.length}/${ids.length} 篇`+(result.pending?`；${result.pending} 篇清理或归档待完成／核对`:'')+(result.failures.length?`；${result.failures[0].error}`:''),result.pending||result.failures.length?'warn':'ok');
+    } finally { buildingIndex=false; syncIndexTools(); }
+}
+const visiblePicks = new Map();
+let displayedLibrary = {items: [], ranked: false};
+function syncIndexTools() {
+    const all = el('select-all-papers');
+    all.hidden = !multiIndex;
+    all.disabled = buildingIndex || !visiblePicks.size;
+    all.textContent = visiblePicks.size && deleteSelection.size === visiblePicks.size ? '取消全选' : '全选';
+    el('build-index').disabled = buildingIndex || !indexSelection.size;
+    el('build-index').textContent = buildingIndex ? '构建中…' : `构建索引${indexSelection.size ? ` (${indexSelection.size})` : ''}`;
+    el('withdraw-selected').hidden=!multiIndex;
+    el('withdraw-selected').disabled=buildingIndex || !deleteSelection.size;
+    el('withdraw-selected').textContent=`删除所选（${deleteSelection.size}）…`;
+    el('index-multi').disabled = buildingIndex;
+    el('index-multi').setAttribute('aria-pressed',String(multiIndex));
+}
+function showRows(items, local, append = false, ranked = false) {
     const listEl = el('results');
-    if (!append) listEl.replaceChildren();
-    const filtered = local ? getFilteredLocalItems(items) : getFilteredDiscoverItems(items);
+        if (local && !append) displayedLibrary = {items, ranked};
+        if (!append) listEl.replaceChildren();
+    const filtered = ranked ? items : local ? getFilteredLocalItems(items) : getFilteredDiscoverItems(items);
+        if (!append) { visiblePicks.clear(); indexSelection.clear(); deleteSelection.clear(); syncIndexTools(); }
 
     if (!append && !filtered.length) {
         listEl.append(make('div', local ? '当前筛选条件下暂无论文，可切换筛选或导入本地 PDF。' : '没有匹配的检索结果，请尝试调整关键词或来源筛选。', 'catalog-empty'));
@@ -290,12 +321,22 @@ function showRows(items, local, append = false) {
         if (r.date) pills.append(make('span', r.date.slice(0, 7), 'pill'));
         for (const src of (row.sources || [])) pills.append(make('span', src, 'pill'));
         if (local) {
+            if (row.indexNotePath || row.indexPending) pills.append(make('span',row.indexNotePath ? '已入库' : '回执待核对','pill is-saved'));
+            if (multiIndex && mode === 'library') {
+                const pick = make('input',null,'index-pick'); pick.type = 'checkbox';
+                const canIndex=!row.indexNotePath && !row.indexPending && row.artifacts.length>0;
+                pick.title = canIndex ? '选择馆藏论文' : '可删除，不参与本次构建索引';
+                pick.setAttribute('aria-label',`${pick.title}：${r.title}`);
+                pick.addEventListener('change',() => { if(pick.checked){deleteSelection.add(row.id);if(canIndex)indexSelection.add(row.id);}else{deleteSelection.delete(row.id);indexSelection.delete(row.id);} syncIndexTools(); });
+                                visiblePicks.set(row.id, {pick, canIndex});
+                li.append(pick);
+            }
             const hasEdition = (row.readings || []).length > 0;
             const offline = row.artifacts.some(a => a.kind !== 'tex');
             if (hasEdition) pills.append(make('span', 'AI 解析稿', 'pill is-ai'));
             else pills.append(make('span', offline ? '可精读' : '仅书目', offline ? 'pill is-offline' : 'pill'));
         } else if (row.saved) {
-            pills.append(make('span', '已入库', 'pill is-saved'));
+            pills.append(make('span', '已收藏', 'pill is-saved'));
         }
         foot.append(pills);
 
@@ -326,8 +367,9 @@ function showRows(items, local, append = false) {
         }
 
         li.append(btn);
-        listEl.append(li);
+                listEl.append(li);
     }
+    syncIndexTools();
 }
 
 async function refreshLocal() {
@@ -840,6 +882,7 @@ async function showPaper(item, artifact, warnings = [], edition = null, startPag
         }
     });
 
+    leftGroup.append(button('从馆藏删除…',()=>withdrawPapers([item.id]),'btn-subtle'));
     leftGroup.append(folder, basketBtn, button('本地目录', async () => {
         await api.openPaperFolder({ id: item.id });
     }, 'btn-subtle'));
@@ -2609,6 +2652,44 @@ const on = (id, event, fn) => el(id).addEventListener(event, async evt => {
     catch (error) { toast(msg(error), 'error'); }
 });
 
+on('select-all-papers','click',() => {
+    if (!multiIndex || buildingIndex) return;
+    const checked = deleteSelection.size !== visiblePicks.size;
+    deleteSelection.clear(); indexSelection.clear();
+    for (const [id, {pick, canIndex}] of visiblePicks) {
+        pick.checked = checked;
+        if (checked) { deleteSelection.add(id); if (canIndex) indexSelection.add(id); }
+    }
+    syncIndexTools();
+});
+on('withdraw-selected','click',()=>withdrawPapers([...deleteSelection]));
+on('index-multi','click',() => { multiIndex = !multiIndex; showRows(displayedLibrary.items,true,false,displayedLibrary.ranked); });
+const autoTags = el('auto-index-tags');
+autoTags.checked = localStorage.getItem('scholar.autoIndexTags') === 'true';
+autoTags.addEventListener('change',()=>localStorage.setItem('scholar.autoIndexTags',String(autoTags.checked)));
+on('build-index','click',async () => {
+    if (buildingIndex || !indexSelection.size) return;
+    const ids = new Set(indexSelection);
+    buildingIndex = true; syncIndexTools();
+    try {
+        const {items} = await api.list({folder:'all'});
+        await reviewIndex(el('index-review'), items.filter(r=>ids.has(r.id) && !r.indexNotePath && !r.indexPending), api, autoTags.checked);
+    } finally { buildingIndex = false; syncIndexTools(); if (mode === 'library') await refreshLocal(); }
+});
+on('scholar-search-submit','contextmenu',async event => {
+    event.preventDefault();
+    const term = el('query').value.trim(); if (!term) { notice('输入要语义检索的问题或主题'); return; }
+    const own = ++requestNumber;
+    notice('正在馆藏索引中语义检索…'); el('more').hidden = true;
+    try {
+        const [{ids,emptyLibrary},{items}] = await Promise.all([api.semanticSearch(term),api.list({folder:'all'})]);
+        if (own !== requestNumber) return;
+        const byId = new Map(items.map(row=>[row.id,row]));
+        const matches = ids.map(id=>byId.get(id)).filter(Boolean);
+        showRows(matches,true,false,true);
+        notice(emptyLibrary ? '请先在本地管理中勾选论文，点击「构建索引」' : `馆藏语义检索 · ${matches.length} 篇`);
+    } catch (error) { if (own === requestNumber) notice(`语义检索失败：${msg(error)}`); }
+});
 on('search', 'submit', event => {
     event.preventDefault();
     query = el('query').value.trim();

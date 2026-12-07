@@ -2557,3 +2557,47 @@ dialog::backdrop {
     }
     .agent-grid { grid-template-columns: 1fr; }
 }
+
+.index-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 5px;
+    white-space: nowrap;
+}
+.index-tools [aria-pressed="true"] {
+    color: var(--accent);
+    border-color: var(--accent-border);
+}
+.paper-card:has(> .index-pick) {
+    display: flex;
+    align-items: center;
+}
+.index-pick {
+    flex: none;
+    margin-inline-start: 8px;
+}
+.paper-card:has(> .index-pick) .paper-card-btn {
+    flex: 1;
+    min-width: 0;
+}
+
+#index-review { width:min(800px,94vw); padding:0; }
+#index-review[open] { display:flex; flex-direction:column; max-height:86vh; }
+#index-review header, #index-review footer { flex:none; padding:14px 20px; background:var(--paper); }
+#index-review header, .review-line { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+#index-review header { justify-content:space-between; border-bottom:1px solid var(--line); }
+#index-review header strong { font:600 19px var(--font-serif); }
+#index-review [data-list] { overflow:auto; padding:14px; background:var(--surface); display:grid; gap:12px; }
+#index-review article { position:relative; border:1px solid var(--line); border-radius:12px; background:var(--paper); padding:16px; }
+#index-review label { display:grid; gap:3px; margin-bottom:8px; font-size:12px; color:var(--muted); }
+#index-review label:first-of-type { margin-right:34px; }
+#index-review input, #index-review textarea { box-sizing:border-box; width:100%; color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:7px 9px; font:inherit; font-size:14px; line-height:1.55; }
+#index-review textarea { resize:vertical; }
+#index-review textarea:focus { min-height:7em; }
+#index-review .review-remove { position:absolute; right:12px; top:12px; }
+#index-review footer { border-top:1px solid var(--line); }
+#index-review [data-close] { margin-left:auto; }
+#index-review [data-status], .review-feedback { color:var(--muted); font-size:12px; }
+#index-review .review-line + .review-line { margin-top:7px; }
+#index-review .review-chips { display:flex; flex-wrap:wrap; gap:4px; margin:5px 0; }
+#index-review .review-chips button { border-radius:99px; color:var(--accent); background:var(--accent-soft); }

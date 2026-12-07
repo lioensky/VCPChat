@@ -80,7 +80,7 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                     <input id="query" type="search" aria-label="论文检索词" placeholder="论文题目、主题、DOI 或 arXiv ID" maxlength="300">
                 </div>
-                <button class="search-submit" type="submit">检索</button>
+                <button id="scholar-search-submit" class="search-submit" type="submit" title="左键：文本检索 · 右键：馆藏语义检索">检索</button>
             </form>
 
             <div id="discover-filters" class="discover-filters" role="group" aria-label="按检索源筛选">
@@ -105,10 +105,16 @@
                     </select>
                     <button id="new-folder" type="button" class="icon-mini-btn" title="新建馆藏文件夹" aria-label="新建文件夹">+</button>
                 </div>
+                <div class="index-tools">
                 <button id="import-pdf" class="library-import" type="button" title="选择本地 PDF（支持多选）">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
                     <span>导入本地 PDF</span>
                 </button>
+                    <button type="button" id="build-index" disabled>构建索引</button>
+                    <button type="button" id="index-multi" aria-pressed="false">多选</button>
+                                        <button type="button" id="select-all-papers" title="仅选择当前列表中的论文" hidden disabled>全选</button>
+                    <button type="button" id="withdraw-selected" hidden disabled>删除所选…</button>
+                </div>
             </div>
         </div>
 
@@ -210,6 +216,7 @@
             <div class="section-head">
                 <h3>论文翻译</h3>
             </div>
+            <label><input type="checkbox" id="auto-index-tags"> 索引预览缺词时，用普通 AI 根据标题和摘要建议关键词（不发送 PDF）</label>
             <form id="translation-preferences" class="settings-form">
                 <label for="translation-quality">默认翻译质量</label>
                 <div class="input-action-row">
@@ -270,6 +277,11 @@
     </form>
 </dialog>
 
+<dialog id="index-review" aria-labelledby="index-review-title">
+  <header><strong id="index-review-title">索引入库预览</strong><button type="button" data-missing></button></header>
+  <main data-list aria-label="本页索引稿"></main>
+  <footer><div class="review-line"><span data-status role="status"></span><button data-undo hidden>撤销移除</button></div><div class="review-line"><button data-prev>上一页</button><span data-page></span><button data-next>下一页</button><button data-close>关闭</button><button data-submit class="btn-primary">确认入库</button></div></footer>
+</dialog>
 <!-- Command Palette Dialog (⌘K) -->
 <dialog id="cmd-dialog" aria-label="快捷指令面板">
     <div class="cmd-input-wrap">

@@ -23,13 +23,18 @@ function preferred(rows) {
     return [...rows].sort((a, b) => Number(b.source === 'arxiv') - Number(a.source === 'arxiv') || versionNumber(b.arxiv) - versionNumber(a.arxiv))[0];
 }
 
-function createLibrary({ root, key, provider = sources({ key }), mineru, translate }) {
+function createLibrary({ root, key, provider = sources({ key }), mineru, translate, readSettings, post }) {
     const store = createPaperStore(root);
+    const outbox = require('./withdraw').withdrawals({root,store,readSettings,post});
+    void outbox.retry();
     const found = new Map();
     const pending = new Map();
     const imports = new Map();
-    const view = item => ({ id: item.id, folder: store.folders().find(row => row.name === item.category)?.id ?? null,
-        record: preferred(item.records), artifacts: item.artifacts.map(({ revision, kind, hash }) => ({ revision, kind, hash })),
+    const index = require('./semanticIndex').createIndex({store, paper, preferred, readSettings, post});
+    const view = item => ({ id: item.id, indexNotePath:item.indexNotePath || null, indexPending:Boolean(item.indexPending), folder: store.folders().find(row => row.name === item.category)?.id ?? null,
+        record: preferred(item.records), indexDraft: item.indexDraft || null,
+        indexTags: [...new Set(item.records.flatMap(row => row.tags).filter(Boolean))],
+        artifacts: item.artifacts.map(({ revision, kind, hash }) => ({ revision, kind, hash })),
         readings: (item.readings || []).map(({ id, hash, kind, parser }) => ({ id, hash, kind, parser })) });
     function paper(id) { const value = store.get(String(id)); if (!value) throw new Error('馆藏条目不存在'); return value; }
     function owner(rows) {
@@ -67,7 +72,8 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
         const items = store.all().sort((a, b) => b.created - a.created).map(view)
             .filter(item => folder === 'all' || item.folder === (folder === 'none' ? null : Number(folder)))
             .filter(({ record: row }) => !query || [row.title, row.abstract, row.doi, ...row.authors, ...row.tags].some(value => String(value).toLowerCase().includes(query)));
-        return { folders: store.folders(), items, warnings: [...store.warnings] };
+        const count=outbox.pending();
+        return { folders:store.folders(), items, warnings:[...store.warnings,...(count?[`${count} 篇已出库，清理或索引归档待完成／核对`]:[])] };
     }
     function createFolder(name) {
         name = typeof name === 'string' ? name.trim() : '';
@@ -403,6 +409,15 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
         return { seq, type, target, author, text, created };
     }
     const paperFolder = id => path.dirname(store.paperPath(paper(id).id, 'paper.json'));
-    return { search, save, saveRecords, recent: (source, range) => provider.recent(source, range), list, move, createFolder, download, importPdf, read, asset, paperFolder, listDiscussion, publishDiscussion, parsePdf, parseTex, translateTex, readEdition, readingImage, translateBlock, listCorrections, proposeCorrection, decideCorrection, get: id => view(paper(id)), close: () => {} };
+    const service={ ...index, search, save, saveRecords, recent: (source, range) => provider.recent(source, range), list, move, createFolder, download, importPdf, read, asset, paperFolder, listDiscussion, publishDiscussion, parsePdf, parseTex, translateTex, readEdition, readingImage, translateBlock, listCorrections, proposeCorrection, decideCorrection, get: id => view(paper(id)), close: () => {} };
+    const active=new Map();
+    for(const key of ['download','importPdf','read','publishDiscussion','parsePdf','parseTex','translateTex','readEdition','readingImage','translateBlock','proposeCorrection','decideCorrection','buildIndex']) {
+        const fn=service[key]; service[key]=async (...args)=>{const id=key==='importPdf'?'*':args[0]?.id ?? args[0];active.set(id,(active.get(id)||0)+1);try{return await fn(...args);}finally{const n=active.get(id)-1;if(n)active.set(id,n);else active.delete(id);}};
+    }
+    service.withdraw=async ids=>{ const removed=[], failures=[];
+        for(const id of new Set(ids)){try{const item=paper(id);if(active.has(id)||active.has('*')) throw Error('论文任务正在运行，稍后重试');outbox.stageOne(item);removed.push(id);}catch(e){failures.push({id,error:e.message});}}
+        await outbox.retry(); return {removed,failures,pending:outbox.pending()};
+    };
+    return service;
 }
 module.exports = { createLibrary, groupResults };

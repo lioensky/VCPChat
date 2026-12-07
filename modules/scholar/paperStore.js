@@ -183,6 +183,6 @@ function createPaperStore(root) {
             return run(db);
         } finally { db.close(); }
     }
-    return { get, all: () => [...byId.values()], warnings, commit, save, archive, asset, paperPath, withReview, folders, addCategory };
+    return { get, forget:id=>byId.delete(id), all: () => [...byId.values()], warnings, commit, save, archive, asset, paperPath, withReview, folders, addCategory };
 }
 module.exports = { createPaperStore, digest, put };
