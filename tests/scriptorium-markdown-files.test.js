@@ -110,3 +110,75 @@ test('lineage checkpoints are kept beside the AppData folder, not next to the fi
     const lineage = JSON.parse(await (await JSZip.loadAsync(Buffer.from(reopened.bytes))).file('lineage/checkpoints.json').async('string'));
     assert.equal(lineage[0].id, 'c1');
 });
+
+test('markdown bubble preview rewriter converts allowed relative images while preserving code and non-image links', () => {
+    const sandbox = {
+        CSS: { escape: (v) => String(v) },
+        document: {
+            getElementById: () => null,
+            body: { classList: { contains: () => false }, append() {} },
+            addEventListener() {},
+        },
+        ScriptoriumFileViews: {
+            make: () => ({ setAttribute() {}, dataset: {}, hidden: true, append() {}, replaceChildren() {} }),
+            button: () => ({}),
+            escapeHtml: (v) => String(v),
+            on() {},
+            toast() {},
+            overlay: () => false,
+            doc: () => null,
+        },
+        ScriptoriumFileSession: {
+            current: () => null,
+            subscribe() {},
+        },
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    require('node:vm').createContext(sandbox);
+    require('node:vm').runInContext(
+        fs.readFileSync(path.join(__dirname, '..', 'ScriptoriumModules', 'scriptorium-markdown-file.js'), 'utf8'),
+        sandbox
+    );
+    const rewriteMarkdown = sandbox.ScriptoriumMarkdownFile._rewriteMarkdown;
+    const meta = { dir: '/home/spike/notes/sub', root: '/home/spike/notes' };
+    const input = [
+        '# 笔记',
+        '![图1](./img/a.png)',
+        '![图2](../assets/图 1.png "标题")',
+        '![图3](<./my dir/pic(1).png>)',
+        '![图4](./assets/image%201.png)',
+        '![图4b](./dir(1)/pic(2).png)',
+        '![图5](./img/a.png) 和 [文字](other.md)',
+        '![引用][arch]',
+        '![越界](../../etc/passwd.png)',
+        '[文档链接](./other.md)',
+        '`![行内代码](./img/inline.png)`',
+        '```markdown',
+        '![围栏代码块](./img/fence.png)',
+        '```',
+        '~~~md',
+        '<img src="./img/tilde.png">',
+        '~~~',
+        '<img src="./img/html.png" alt="h">',
+        '',
+        '[arch]: ./img/arch.png',
+        '[ref-doc]: ./other.md',
+    ].join('\n');
+    const out = rewriteMarkdown(input, meta);
+    assert.ok(out.includes('![图1](file:///home/spike/notes/sub/img/a.png)'));
+    assert.ok(out.includes('![图2](file:///home/spike/notes/assets/%E5%9B%BE%201.png "标题")'));
+    assert.ok(out.includes('![图3](file:///home/spike/notes/sub/my%20dir/pic(1).png)'));
+    assert.ok(out.includes('![图4](file:///home/spike/notes/sub/assets/image%201.png)'));
+    assert.ok(out.includes('![图4b](file:///home/spike/notes/sub/dir(1)/pic(2).png)'));
+    assert.ok(out.includes('![图5](file:///home/spike/notes/sub/img/a.png) 和 [文字](other.md)'));
+    assert.ok(!out.includes('%2520'));
+    assert.ok(out.includes('![越界](../../etc/passwd.png)'));
+    assert.ok(out.includes('[文档链接](./other.md)'));
+    assert.ok(out.includes('`![行内代码](./img/inline.png)`'));
+    assert.ok(out.includes('![围栏代码块](./img/fence.png)'));
+    assert.ok(out.includes('<img src="./img/tilde.png">'));
+    assert.ok(out.includes('<img src="file:///home/spike/notes/sub/img/html.png" alt="h">'));
+    assert.ok(out.includes('[arch]: file:///home/spike/notes/sub/img/arch.png'));
+    assert.ok(out.includes('[ref-doc]: ./other.md'));
+});

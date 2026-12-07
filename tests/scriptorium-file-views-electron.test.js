@@ -104,6 +104,7 @@ app.whenReady().then(async () => {
         await until(`window.ScriptoriumFileSession.current()?.markdownFile`, 'Markdown 打开');
         await until(`[...(document.getElementById('page-stream').shadowRoot?.querySelectorAll('img') || [])].some((img) => img.src.startsWith('file:///') && img.src.endsWith('/img/dot.png'))`, '相对图片解析');
         assert.equal(await title(), 'note.md');
+        assert.equal(await page(`return document.getElementById('vchat-preview-btn').hidden;`), false);
         await page(`const session = window.ScriptoriumFileSession; return session.replaceSource(session.source().replace('正文第一段。', '正文第一段，已修改。'));`);
         await click('#save-btn');
         await untilFile('note.md', (bytes) => bytes.toString('utf8').includes('已修改'), 'Markdown 保存');
@@ -113,6 +114,7 @@ app.whenReady().then(async () => {
         // 文本：在文档区域的位置上打开；标题栏显示文件名；不支持另存为；Ctrl+S 保存回原文件。
         await open('plain.txt');
         await until(`document.body.classList.contains('scriptorium-text-mode') && document.querySelector('.scriptorium-text-source .CodeMirror')`, '文本打开');
+        assert.equal(await page(`return document.getElementById('vchat-preview-btn').hidden;`), true);
         assert.equal(await title(), 'plain.txt');
         assert.equal(await page(`return document.getElementById('save-as-btn').disabled;`), true);
         // 视图盖在文档区域上：文档区中心点处是文本视图。

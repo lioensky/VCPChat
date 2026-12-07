@@ -585,6 +585,7 @@
             });
         },
         subscribe: (listener) => documentPort.subscribe('*', listener),
+        flush: () => editorFacade.flush(),
         // 文稿正文（Markdown 混合源码）；替换后重绘当前工作面，源码编辑器也从模型重新载入。
         source() {
             const model = documentPort.status().ready ? documentPort.document() : null;
