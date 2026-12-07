@@ -101,3 +101,8 @@ VCPChat-Setup.exe
 **/.mypy_cache/
 .coverage
 coverage.xml
+
+# ProjectForge MCP bridge local configs & plugin runtime logs
+VCPDistributedServer/Plugin/ProjectForge/mcpbridge/config.*.json
+!VCPDistributedServer/Plugin/ProjectForge/mcpbridge/config.example.json
+VCPDistributedServer/Plugin/VirusTotalAnalyzer/VTAnalyzer.log
