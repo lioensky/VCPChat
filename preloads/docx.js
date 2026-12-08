@@ -99,6 +99,16 @@ contextBridge.exposeInMainWorld('docxAPI', scriptoriumAPI);
     const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
     let noteElement = null;
     let noteTimer = 0;
+    let dragTimer = 0;
+    const setDragging = (active) => {
+        if (!document.body) return;
+        document.body.classList.toggle('scriptorium-file-dragging', Boolean(active));
+    };
+    const clearDragging = () => {
+        clearTimeout(dragTimer);
+        dragTimer = 0;
+        setDragging(false);
+    };
     const note = (text) => {
         if (!text || !document.body) return;
         if (!noteElement) {
@@ -116,16 +126,28 @@ contextBridge.exposeInMainWorld('docxAPI', scriptoriumAPI);
         if (!hasFiles(event)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'copy';
+        setDragging(true);
+        clearTimeout(dragTimer);
+        dragTimer = setTimeout(clearDragging, 250);
     }, true);
+    window.addEventListener('blur', clearDragging);
     window.addEventListener('drop', (event) => {
         if (!hasFiles(event)) return;
         event.preventDefault();
         event.stopPropagation();
+        clearDragging();
         const paths = Array.from(event.dataTransfer.files || []).map((file) => {
             try { return webUtils.getPathForFile(file); } catch (_) { return ''; }
         }).filter(Boolean);
         void ipcRenderer.invoke('scriptorium:drop', { paths })
-            .then((result) => note(result?.message))
+            .then((result) => {
+                if (result?.externalLibraryUpdated) {
+                    window.dispatchEvent(new CustomEvent('scriptorium:library-updated', {
+                        detail: result,
+                    }));
+                }
+                note(result?.message);
+            })
             .catch((error) => note(`未能打开：${error?.message || error}`));
     }, true);
 })();

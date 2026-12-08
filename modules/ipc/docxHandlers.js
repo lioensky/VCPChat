@@ -675,26 +675,35 @@ async function scanDocumentLibraryDirectory(directoryPath) {
     return entries.sort(compareLibraryEntries);
 }
 
-async function readDocumentLibrary() {
-    const roots = [];
-    for (const root of documentLibraryRoots) {
-        await fs.ensureDir(root.path);
-        let children = await scanDocumentLibraryDirectory(root.path);
-        // Boards 独立展示，保留既有物理目录，不在用户文档中重复列出。
-        if (root.id === 'documents') children = children.filter((entry) =>
-            !(entry.type === 'directory' && entry.name.toLowerCase() === 'boards'));
-        roots.push({
-            id: root.id,
-            label: root.label,
-            description: root.description,
-            path: root.path,
-            children,
-        });
-    }
+async function readDocumentLibrary(_event, options = {}) {
+    const externalLibrary = require('../scriptorium/externalLibrary');
+    const [roots, external] = await Promise.all([
+        (async () => {
+            const fixed = [];
+            for (const root of documentLibraryRoots) {
+                await fs.ensureDir(root.path);
+                let children = await scanDocumentLibraryDirectory(root.path);
+                // Boards 独立展示，保留既有物理目录，不在用户文档中重复列出。
+                if (root.id === 'documents') children = children.filter((entry) =>
+                    !(entry.type === 'directory' && entry.name.toLowerCase() === 'boards'));
+                fixed.push({
+                    id: root.id,
+                    label: root.label,
+                    description: root.description,
+                    path: root.path,
+                    children,
+                });
+            }
+            return fixed;
+        })(),
+        externalLibrary.buildExternalLibraryRoots(options),
+    ]);
     return {
         success: true,
         extensions: [...LIBRARY_EXTENSIONS].map((item) => item.slice(1)),
         roots,
+        externalRoots: external.externalRoots,
+        filterMode: external.filterMode,
     };
 }
 
@@ -1528,6 +1537,12 @@ function initialize(params) {
     preferencesFilePath = params.appDataRoot
         ? path.join(params.appDataRoot, 'Scriptorium', 'preferences.json')
         : null;
+    require('../scriptorium/externalLibrary').configure({
+        filePath: params.appDataRoot
+            ? path.join(params.appDataRoot, 'Scriptorium', 'external-libraries.json')
+            : null,
+    });
+    void require('../scriptorium/externalLibrary').ensureLoaded();
     documentLibraryRoots = [
         {
             id: 'documents',
@@ -1591,7 +1606,13 @@ function initialize(params) {
     );
     ipcMain.handle('docx:save', saveDocument);
     ipcMain.handle('scriptorium:export-rich-document', exportRichDocument);
+    const externalLibrary = require('../scriptorium/externalLibrary');
     ipcMain.handle('scriptorium:document-library', readDocumentLibrary);
+    externalLibrary.register(ipcMain, {
+        dialog,
+        ownerOf: (event) => (event?.sender && BrowserWindow.fromWebContents(event.sender)) || docxWindow || mainWindow,
+        readLibrary: (options) => readDocumentLibrary(null, options),
+    });
     ipcMain.handle('docx:recent-list', readRecentFiles);
     ipcMain.handle('scriptorium:style-packs-load', readStylePacks);
     ipcMain.handle('scriptorium:style-packs-save', writeStylePacks);
@@ -1606,7 +1627,11 @@ function initialize(params) {
         ownerOf: (event) => (event?.sender && BrowserWindow.fromWebContents(event.sender)) || docxWindow || mainWindow,
         dataDir: () => path.dirname(recentFilePath),
         libraryDir: () => documentLibraryRoots.find((root) => root.id === 'documents')?.path,
-        libraryRoots: () => documentLibraryRoots.map((root) => root.path),
+        libraryRoots: () => [
+            ...documentLibraryRoots.map((root) => root.path),
+            ...externalLibrary.getRootPaths(),
+        ],
+        onDropDirectory: (dirPath) => externalLibrary.addRoot(dirPath),
         recentFiles: readRecentFiles,
         rememberRecentFile,
         atomicWrite,
