@@ -229,6 +229,14 @@
             return !state.dirty;
         }
 
+        function clearDirty(options = {}) {
+            assertActive();
+            if (!state.dirty) return false;
+            state.dirty = false;
+            emit(EVENTS.STATUS_CHANGED, { reason: options.reason || 'discarded' });
+            return true;
+        }
+
         function setActivity(patch = {}) {
             assertActive();
             if (patch.loading !== undefined) state.loading = patch.loading === true;
@@ -296,6 +304,7 @@
             updateDerived,
             markDirty,
             markSaved,
+            clearDirty,
             setActivity,
             updateIdentity,
             serialize,
