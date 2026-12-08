@@ -1541,6 +1541,9 @@ function initialize(params) {
         filePath: params.appDataRoot
             ? path.join(params.appDataRoot, 'Scriptorium', 'external-libraries.json')
             : null,
+        legacyFilePath: params.appDataRoot
+            ? path.join(params.appDataRoot, 'Scriptorium', 'external-library-roots.json')
+            : null,
     });
     void require('../scriptorium/externalLibrary').ensureLoaded();
     documentLibraryRoots = [
