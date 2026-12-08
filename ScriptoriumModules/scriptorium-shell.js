@@ -12,6 +12,7 @@
         let deckResizeObserver = null;
         let lastMeasuredDeckHeight = 0;
         let appearanceFrame = 0;
+        let wheelTimer = 0;
         let settingsDialogPort = null;
         let mode = 'edit';
         let rightSourceMode = null;
@@ -558,6 +559,25 @@
             }
         }
 
+        const OUTLINE_COLLAPSED_KEY = 'scriptorium:outline-collapsed';
+        const LINEAGE_COLLAPSED_KEY = 'scriptorium:lineage-collapsed';
+
+        function readPanelPref(key) {
+            try {
+                return typeof localStorage !== 'undefined' && localStorage.getItem(key) === '1';
+            } catch {
+                return false;
+            }
+        }
+
+        function writePanelPref(key, collapsed) {
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem(key, collapsed ? '1' : '0');
+                }
+            } catch { /* ignore storage errors */ }
+        }
+
         function syncPanelToggleButtons() {
             const outlineExpanded = !document.body.classList.contains('outline-collapsed');
             const lineageExpanded = !document.body.classList.contains('lineage-collapsed');
@@ -798,19 +818,42 @@
             click('insert-table-btn', () =>
                 context.editorResolver?.()?.insertStructure?.('table')
             );
-            click('zoom-out-btn', () => updateZoom(zoom - 10));
-            click('zoom-in-btn', () => updateZoom(zoom + 10));
+            click('zoom-out-btn', () => updateZoom(zoom - 5));
+            click('zoom-in-btn', () => updateZoom(zoom + 5));
             elements['zoom-range']?.addEventListener(
                 'input',
                 (event) => updateZoom(event.target.value),
                 options
             );
+            let wheelAccum = 0;
+            elements['document-workspace']?.addEventListener(
+                'wheel',
+                (event) => {
+                    if (!(event.ctrlKey || event.metaKey)) return;
+                    if (document.body.classList.contains('home-state')
+                        || document.body.classList.contains('scriptorium-file-view-open')) {
+                        return;
+                    }
+                    event.preventDefault();
+                    if (!event.deltaY) return;
+                    wheelAccum += event.deltaY;
+                    clearTimeout(wheelTimer);
+                    wheelTimer = setTimeout(() => { wheelAccum = 0; }, 180);
+                    if (Math.abs(wheelAccum) < 24) return;
+                    const dir = wheelAccum < 0 ? 5 : -5;
+                    wheelAccum = 0;
+                    updateZoom(zoom + dir);
+                },
+                { ...options, passive: false }
+            );
             click('outline-toggle-btn', () => {
-                document.body.classList.toggle('outline-collapsed');
+                const collapsed = document.body.classList.toggle('outline-collapsed');
+                writePanelPref(OUTLINE_COLLAPSED_KEY, collapsed);
                 syncPanelToggleButtons();
             });
             click('lineage-toggle-btn', () => {
-                document.body.classList.toggle('lineage-collapsed');
+                const collapsed = document.body.classList.toggle('lineage-collapsed');
+                writePanelPref(LINEAGE_COLLAPSED_KEY, collapsed);
                 syncPanelToggleButtons();
             });
             click('focus-mode-btn', () => setFocusMode(true));
@@ -966,6 +1009,8 @@
             syncDeckLayoutMetrics();
             updateDocumentStatus();
             syncFocusModeControls();
+            document.body.classList.toggle('outline-collapsed', readPanelPref(OUTLINE_COLLAPSED_KEY));
+            document.body.classList.toggle('lineage-collapsed', readPanelPref(LINEAGE_COLLAPSED_KEY));
             syncPanelToggleButtons();
             try {
                 document.body.classList.toggle(
@@ -997,6 +1042,10 @@
             if (appearanceFrame) {
                 window.cancelAnimationFrame?.(appearanceFrame);
                 appearanceFrame = 0;
+            }
+            if (wheelTimer) {
+                window.clearTimeout?.(wheelTimer);
+                wheelTimer = 0;
             }
             settingsDialogPort?.dispose?.();
             settingsDialogPort = null;
