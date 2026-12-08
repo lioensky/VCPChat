@@ -167,6 +167,7 @@
         }
 
         function syncFocusModeControls() {
+            syncSidebarTabForViewState();
             const available = canUseFocusMode();
             if (!available && focusMode) {
                 setFocusMode(false, { focusDock: false });
@@ -558,6 +559,66 @@
             }
         }
 
+        const OUTLINE_COLLAPSED_KEY = 'scriptorium:outline-collapsed';
+        const LINEAGE_COLLAPSED_KEY = 'scriptorium:lineage-collapsed';
+        let sidebarTab = document.body?.classList?.contains('home-state') ? 'library' : 'outline';
+        let wasActiveDocumentView = !document.body?.classList?.contains('home-state')
+            || document.body?.classList?.contains('scriptorium-file-view-open');
+        let sidebarFileViewDisposer = null;
+
+        function readPanelPref(key) {
+            try {
+                return typeof localStorage !== 'undefined' && localStorage.getItem(key) === '1';
+            } catch {
+                return false;
+            }
+        }
+
+        function writePanelPref(key, collapsed) {
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem(key, collapsed ? '1' : '0');
+                }
+            } catch { /* 忽略隐私模式下存储受限 */ }
+        }
+
+        function setSidebarTab(nextTab) {
+            const tab = nextTab === 'library' ? 'library' : 'outline';
+            sidebarTab = tab;
+            const panel = elements['outline-panel'] || document.getElementById('outline-panel');
+            if (panel) panel.dataset.sidebarTab = tab;
+            const outlineBtn = elements['sidebar-tab-outline'] || document.getElementById('sidebar-tab-outline');
+            const libraryBtn = elements['sidebar-tab-library'] || document.getElementById('sidebar-tab-library');
+            if (outlineBtn) {
+                outlineBtn.classList.toggle('is-active', tab === 'outline');
+                outlineBtn.setAttribute('aria-selected', String(tab === 'outline'));
+            }
+            if (libraryBtn) {
+                libraryBtn.classList.toggle('is-active', tab === 'library');
+                libraryBtn.setAttribute('aria-selected', String(tab === 'library'));
+            }
+            return tab;
+        }
+
+        function syncSidebarTabForViewState(fileViewDoc = undefined) {
+            const isHome = Boolean(document.body?.classList?.contains('home-state'));
+            const fileViewOpen = fileViewDoc !== undefined
+                ? Boolean(fileViewDoc)
+                : Boolean(document.body?.classList?.contains('scriptorium-file-view-open'));
+            const hasActiveView = !isHome || fileViewOpen;
+            if (!hasActiveView) {
+                if (wasActiveDocumentView || sidebarTab !== 'library') {
+                    setSidebarTab('library');
+                }
+                wasActiveDocumentView = false;
+                return;
+            }
+            if (!wasActiveDocumentView) {
+                setSidebarTab('outline');
+            }
+            wasActiveDocumentView = true;
+        }
+
         function syncPanelToggleButtons() {
             const outlineExpanded = !document.body.classList.contains('outline-collapsed');
             const lineageExpanded = !document.body.classList.contains('lineage-collapsed');
@@ -805,12 +866,21 @@
                 (event) => updateZoom(event.target.value),
                 options
             );
+            click('sidebar-tab-outline', () => setSidebarTab('outline'));
+            click('sidebar-tab-library', () => setSidebarTab('library'));
+            window.addEventListener('scriptorium:library-updated', (event) => {
+                if (event?.detail?.fromDrop) {
+                    setSidebarTab('library');
+                }
+            }, options);
             click('outline-toggle-btn', () => {
-                document.body.classList.toggle('outline-collapsed');
+                const collapsed = document.body.classList.toggle('outline-collapsed');
+                writePanelPref(OUTLINE_COLLAPSED_KEY, collapsed);
                 syncPanelToggleButtons();
             });
             click('lineage-toggle-btn', () => {
-                document.body.classList.toggle('lineage-collapsed');
+                const collapsed = document.body.classList.toggle('lineage-collapsed');
+                writePanelPref(LINEAGE_COLLAPSED_KEY, collapsed);
                 syncPanelToggleButtons();
             });
             click('focus-mode-btn', () => setFocusMode(true));
@@ -962,10 +1032,21 @@
                     trustRenderDisposer = null;
                 };
             }
+            if (readPanelPref(OUTLINE_COLLAPSED_KEY)) {
+                document.body.classList.add('outline-collapsed');
+            }
+            if (readPanelPref(LINEAGE_COLLAPSED_KEY)) {
+                document.body.classList.add('lineage-collapsed');
+            }
+            sidebarFileViewDisposer?.();
+            sidebarFileViewDisposer = window.ScriptoriumFileViews?.on?.('document', (doc) => {
+                syncSidebarTabForViewState(doc);
+            }) || null;
             applyAppearanceTokens();
             syncDeckLayoutMetrics();
             updateDocumentStatus();
             syncFocusModeControls();
+            setSidebarTab(document.body.classList.contains('home-state') ? 'library' : 'outline');
             syncPanelToggleButtons();
             try {
                 document.body.classList.toggle(
@@ -1000,6 +1081,8 @@
             }
             settingsDialogPort?.dispose?.();
             settingsDialogPort = null;
+            sidebarFileViewDisposer?.();
+            sidebarFileViewDisposer = null;
             documentDisposer?.();
             themeDisposer?.();
             settingsDisposer?.();
@@ -1037,6 +1120,7 @@
             hideIslandContextMenu,
             setFocusMode,
             syncFocusModeControls,
+            setSidebarTab,
             syncPanelToggleButtons,
             syncDeckLayoutMetrics,
             applyAppearanceTokens,

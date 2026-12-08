@@ -284,7 +284,17 @@
     </div>
 
     <main class="scriptorium-stage">
-        <aside id="outline-panel" class="outline-panel" aria-label="文档导航">
+        <aside id="outline-panel" class="outline-panel" data-sidebar-tab="library" aria-label="文档导航">
+            <div class="sidebar-tab-bar" role="tablist" aria-label="左侧栏视图切换">
+                <div class="sidebar-tab-switch">
+                    <button id="sidebar-tab-outline" class="sidebar-tab-btn"
+                        type="button" role="tab" aria-selected="false"
+                        title="查看当前文档本身的大纲目录">文档大纲</button>
+                    <button id="sidebar-tab-library" class="sidebar-tab-btn is-active"
+                        type="button" role="tab" aria-selected="true"
+                        title="展开文件夹树直接切换其他文件">文件夹</button>
+                </div>
+            </div>
             <section id="document-library" class="document-library"
                 aria-label="文档系统">
                 <header class="library-header">
@@ -311,7 +321,7 @@
             </section>
 
             <div class="outline-header">
-                <div>
+                <div class="outline-header-title">
                     <span class="outline-kicker">DOCUMENT MAP</span>
                     <h2>篇章</h2>
                 </div>
