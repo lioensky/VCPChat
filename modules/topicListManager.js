@@ -1090,7 +1090,11 @@ window.topicListManager = (() => {
 
         // Row-local listeners are collected with recycled rows, not retained in
         // the render owner's disposer array for the lifetime of the list.
-        li.addEventListener('click', async () => {
+        li.addEventListener('click', async (event) => {
+            if (li.classList.contains('topic-item-editing') || event.target?.closest?.('.topic-title-edit-wrapper')) {
+                return;
+            }
+
             if (isManageMode) {
                 toggleTopicSelection(topic.id);
                 return;
@@ -1868,7 +1872,7 @@ window.topicListManager = (() => {
         topicListUl.sortableInstance = new Sortable(topicListUl, {
             animation: 150,
             draggable: '.topic-item',
-            filter: '.topic-position-pinned',
+            filter: '.topic-position-pinned, .topic-item-editing, .topic-title-edit-wrapper, .topic-title-edit-input, input, textarea, select, button',
             preventOnFilter: false,
             ghostClass: 'sortable-ghost-topic',
             chosenClass: 'sortable-chosen-topic',
@@ -2019,15 +2023,19 @@ window.topicListManager = (() => {
         editTitleOption.innerHTML = `<i class="fas fa-edit"></i> 编辑话题标题`;
         editTitleOption.onclick = () => {
             closeTopicContextMenu();
+            if (topicItemElement.querySelector('.topic-title-edit-wrapper')) return;
             const titleDisplayElement = topicItemElement.querySelector('.topic-title-display');
             if (!titleDisplayElement) return;
 
             const originalTitle = topic.name;
+            topicItemElement.classList.add('topic-item-editing');
             titleDisplayElement.style.display = 'none';
 
             const inputWrapper = document.createElement('div');
+            inputWrapper.classList.add('topic-title-edit-wrapper');
             inputWrapper.style.display = 'flex';
             inputWrapper.style.alignItems = 'center';
+            inputWrapper.addEventListener('click', (e) => e.stopPropagation());
 
             const inputField = document.createElement('input');
             inputField.type = 'text';
@@ -2035,6 +2043,13 @@ window.topicListManager = (() => {
             inputField.classList.add('topic-title-edit-input');
             inputField.style.flexGrow = '1';
             inputField.onclick = (e) => e.stopPropagation();
+
+            const finishTitleEdit = () => {
+                topicItemElement.classList.remove('topic-item-editing');
+                titleDisplayElement.style.display = '';
+                inputWrapper.replaceWith(titleDisplayElement);
+                if (snapshotDirty) void loadTopicList();
+            };
 
             const confirmButton = document.createElement('button');
             confirmButton.type = 'button';
@@ -2061,9 +2076,7 @@ window.topicListManager = (() => {
                         uiHelper.showToastNotification(`更新话题标题失败: ${saveResult?.error || '未知错误'}`, 'error');
                     }
                 }
-                titleDisplayElement.style.display = '';
-                inputWrapper.replaceWith(titleDisplayElement);
-                if (snapshotDirty) void loadTopicList();
+                finishTitleEdit();
             };
 
             const cancelButton = document.createElement('button');
@@ -2072,9 +2085,7 @@ window.topicListManager = (() => {
             cancelButton.classList.add('topic-title-edit-cancel');
             cancelButton.onclick = (e) => {
                 e.stopPropagation();
-                titleDisplayElement.style.display = '';
-                inputWrapper.replaceWith(titleDisplayElement);
-                if (snapshotDirty) void loadTopicList();
+                finishTitleEdit();
             };
 
             inputWrapper.appendChild(inputField);
@@ -2615,7 +2626,7 @@ window.topicListManager = (() => {
         // 双击左键：进入设置页面
         addListener(topicsContainer, 'click', (e) => {
             if (isManageMode) return;
-            if (e.target.closest('button, input, .topics-header-container, .next-ui-topic-manage-panel')) return;
+            if (e.target.closest('button, input, .topic-item-editing, .topic-title-edit-wrapper, .topics-header-container, .next-ui-topic-manage-panel')) return;
             if (e.button === 0) { // 左键
                 const currentTime = Date.now();
                 const timeDiff = currentTime - lastLeftClickTime;
