@@ -1,8 +1,9 @@
-// 从 .md 打开的文档：在原有的连续编辑、阅读预览、混合源码中编辑，保存回原文件（主进程 modules/scriptorium/markdownFiles）。
+// 从 .md 打开的文档：在原有的连续编辑、阅读预览、混合源码中编辑，也可就地切换至 VCP 气泡阅读（modules/text-viewer.html?embedded=1），
+// 保存回原文件（主进程 modules/scriptorium/markdownFiles）。
 // - 相对图片：按 .md 所在文件夹换成本机地址（只换显示用的 HTML，正文不变）。可读取的范围是它所在的 Git 仓库，
 //   不在仓库中时为它所在的文件夹；范围外的图片不加载。
 // - 链接：网页地址交给系统浏览器；文内 #锚点 跳转到对应位置；相对 .md 在文坊中打开；相对 .html 在文坊中作为网页打开；
-//   其他文件在资源管理器中显示。编辑面中点击链接只放置光标，按住 Ctrl 点击才打开；阅读预览中直接点击打开。
+//   其他文件在资源管理器中显示。编辑面中点击链接只放置光标，按住 Ctrl 点击才打开；阅读预览与气泡阅读中直接点击打开。
 // - 外部修改：主进程监视当前这份 .md。本地没有修改时自动重新载入；本地也有未保存的修改时，在文档上方询问保留哪一边；
 //   文件被删除或移走时提示，保存后会在原处重新写出。
 (() => {
@@ -153,49 +154,388 @@
         _rewriteMarkdown: rewriteMarkdown,
     });
 
-    // ---------- 气泡预览 ----------
+    // ---------- 气泡预览（独立窗 + 内嵌 VCP 气泡阅读） ----------
     const previewBtn = document.getElementById('vchat-preview-btn');
+    const bubbleToggleBtn = document.getElementById('md-bubble-toggle-btn');
+    const bubbleHost = document.getElementById('vchat-bubble-host');
+    const bubbleFrame = document.getElementById('vchat-bubble-frame');
+    const bubbleDocName = document.getElementById('vchat-bubble-doc-name');
+    const defaultBubbleCheckbox = document.getElementById('md-default-bubble-checkbox');
+    const MD_DEFAULT_BUBBLE_KEY = 'scriptorium:md-default-bubble';
     let previewBusy = false;
-    function syncPreviewButton(doc) {
-        if (previewBtn) previewBtn.hidden = !isMarkdown(doc);
+    let embeddedOpen = false;
+    let embeddedFrameReady = false;
+    let embeddedRenderSeq = 0;
+    let pendingEmbeddedPayload = null;
+    let cachedViewerAppearance = null;
+    let cachedViewerAppearanceAt = 0;
+    let lastMarkdownPath = '';
+    let lastShellTheme = document.body?.classList?.contains?.('light-theme') ? 'light' : 'dark';
+    let lastShellZoom = (() => {
+        const parsed = parseInt(String(document.getElementById('zoom-value')?.textContent || '100'), 10);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 100;
+    })();
+    let defaultBubbleEnabled = (() => {
+        try {
+            return typeof localStorage !== 'undefined'
+                && localStorage.getItem(MD_DEFAULT_BUBBLE_KEY) === '1';
+        } catch {
+            return false;
+        }
+    })();
+
+    function readDefaultBubblePreference() {
+        return defaultBubbleEnabled;
     }
-    if (previewBtn) {
-        previewBtn.addEventListener('click', async () => {
-            const doc = UI.doc();
-            if (!isMarkdown(doc) || previewBusy) return;
-            const openInViewer = api()?.openMarkdownInViewer;
-            if (!openInViewer) {
-                UI.toast('当前环境不支持气泡预览。');
+
+    function writeDefaultBubblePreference(enabled) {
+        defaultBubbleEnabled = Boolean(enabled);
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(MD_DEFAULT_BUBBLE_KEY, defaultBubbleEnabled ? '1' : '0');
+            }
+        } catch { /* ignore storage errors */ }
+    }
+
+    function currentThemeName() {
+        return document.body?.classList?.contains?.('light-theme') ? 'light' : lastShellTheme;
+    }
+
+    function currentZoomPercent() {
+        return lastShellZoom;
+    }
+
+    async function ensureViewerAppearance() {
+        if (cachedViewerAppearance && Date.now() - cachedViewerAppearanceAt < 5000) {
+            return cachedViewerAppearance;
+        }
+        try {
+            const res = await api()?.loadViewerAppearance?.();
+            if (res?.success && res.settings) {
+                cachedViewerAppearance = res.settings;
+                cachedViewerAppearanceAt = Date.now();
+                return cachedViewerAppearance;
+            }
+        } catch { /* fallback to default viewer theme */ }
+        return cachedViewerAppearance;
+    }
+
+    function postToEmbeddedFrame(message) {
+        try {
+            bubbleFrame?.contentWindow?.postMessage(message, '*');
+        } catch { /* ignore cross-frame teardown */ }
+    }
+
+    function buildPreviewMarkdownFor(doc) {
+        session()?.flush?.();
+        const raw = session()?.source?.();
+        if (typeof raw !== 'string') return null;
+        if (raw.length > MAX_PREVIEW_CHARS) return { tooLarge: true };
+        return {
+            text: doc.markdownFile?.dir ? rewriteMarkdown(raw, doc.markdownFile) : raw,
+        };
+    }
+
+    function syncBubbleButtons(doc) {
+        const md = isMarkdown(doc);
+        if (previewBtn) previewBtn.hidden = !md;
+        if (bubbleToggleBtn) {
+            bubbleToggleBtn.hidden = !md;
+            bubbleToggleBtn.setAttribute('aria-pressed', String(md && embeddedOpen));
+        }
+        if (defaultBubbleCheckbox) {
+            defaultBubbleCheckbox.checked = readDefaultBubblePreference();
+        }
+    }
+
+    function closeEmbeddedBubble() {
+        document.body?.classList?.remove?.('scriptorium-bubble-open');
+        if (!embeddedOpen && bubbleHost?.hidden !== false) return;
+        embeddedOpen = false;
+        pendingEmbeddedPayload = null;
+        if (bubbleHost) bubbleHost.hidden = true;
+        if (bubbleToggleBtn) bubbleToggleBtn.setAttribute('aria-pressed', 'false');
+        postToEmbeddedFrame({ type: 'scriptorium-embedded-clear' });
+        const fp = document.getElementById('find-panel');
+        const fi = document.getElementById('find-input');
+        if (fp && !fp.hidden && fi) {
+            setTimeout(() => fi.dispatchEvent(new Event('input', { bubbles: true })), 0);
+        }
+    }
+
+    async function renderInEmbeddedBubble(doc) {
+        if (!bubbleHost || !bubbleFrame || !isMarkdown(doc)) return;
+        const built = buildPreviewMarkdownFor(doc);
+        if (!built) {
+            UI.toast('未能读取当前 Markdown 内容。');
+            return;
+        }
+        if (built.tooLarge) {
+            UI.toast('文档超过 20 MB，暂不通过气泡阅读打开。');
+            return;
+        }
+        const reqSeq = ++embeddedRenderSeq;
+        embeddedOpen = true;
+        bubbleHost.hidden = false;
+        document.body?.classList?.add?.('scriptorium-bubble-open');
+        if (bubbleDocName) bubbleDocName.textContent = doc.name || 'Markdown';
+        if (bubbleToggleBtn) bubbleToggleBtn.setAttribute('aria-pressed', 'true');
+        if (defaultBubbleCheckbox) defaultBubbleCheckbox.checked = readDefaultBubblePreference();
+
+        const theme = currentThemeName();
+        const zoom = currentZoomPercent();
+        const settings = await ensureViewerAppearance();
+        if (!embeddedOpen || reqSeq !== embeddedRenderSeq) return;
+
+        const payload = {
+            type: 'scriptorium-embedded-render',
+            text: built.text,
+            theme,
+            settings,
+            zoom,
+        };
+
+        const desiredSrc = `../modules/text-viewer.html?embedded=1&theme=${encodeURIComponent(theme)}`;
+        if (!bubbleFrame.getAttribute('src')) {
+            embeddedFrameReady = false;
+            pendingEmbeddedPayload = payload;
+            bubbleFrame.setAttribute('src', desiredSrc);
+            return;
+        }
+        if (!embeddedFrameReady) {
+            pendingEmbeddedPayload = payload;
+            return;
+        }
+        postToEmbeddedFrame(payload);
+    }
+
+    async function openInPopupViewer() {
+        const doc = UI.doc();
+        if (!isMarkdown(doc) || previewBusy) return;
+        const openInViewer = api()?.openMarkdownInViewer;
+        if (!openInViewer) {
+            UI.toast('当前环境不支持气泡预览。');
+            return;
+        }
+        previewBusy = true;
+        if (previewBtn) previewBtn.disabled = true;
+        try {
+            const built = buildPreviewMarkdownFor(doc);
+            if (!built) {
+                UI.toast('未能读取当前 Markdown 内容。');
                 return;
             }
-            previewBusy = true;
-            previewBtn.disabled = true;
-            try {
-                session()?.flush?.();
-                const raw = session()?.source?.();
-                if (typeof raw !== 'string') {
-                    UI.toast('未能读取当前 Markdown 内容。');
-                    return;
-                }
-                if (raw.length > MAX_PREVIEW_CHARS) {
-                    UI.toast('文档超过 20 MB，暂不通过气泡预览打开。');
-                    return;
-                }
-                const previewText = doc.markdownFile?.dir ? rewriteMarkdown(raw, doc.markdownFile) : raw;
-                const title = doc.name ? `${doc.name} · 气泡预览` : '气泡预览';
-                const theme = document.body.classList.contains('light-theme') ? 'light' : 'dark';
-                await openInViewer(previewText, title, theme);
-            } catch (error) {
-                UI.toast(`未能打开气泡预览：${error?.message || error}`);
-            } finally {
-                previewBusy = false;
-                previewBtn.disabled = false;
+            if (built.tooLarge) {
+                UI.toast('文档超过 20 MB，暂不通过气泡预览打开。');
+                return;
             }
+            const title = doc.name ? `${doc.name} · 气泡预览` : '气泡预览';
+            await openInViewer(built.text, title, currentThemeName());
+        } catch (error) {
+            UI.toast(`未能打开气泡预览：${error?.message || error}`);
+        } finally {
+            previewBusy = false;
+            if (previewBtn) previewBtn.disabled = false;
+        }
+    }
+
+    if (previewBtn) {
+        previewBtn.addEventListener('click', () => { void openInPopupViewer(); });
+    }
+    if (bubbleToggleBtn) {
+        bubbleToggleBtn.addEventListener('click', () => {
+            const doc = UI.doc();
+            if (!isMarkdown(doc)) return;
+            if (embeddedOpen) closeEmbeddedBubble();
+            else void renderInEmbeddedBubble(doc);
         });
     }
-    UI.on('document', syncPreviewButton);
-    session()?.subscribe?.(() => syncPreviewButton(UI.doc()));
-    syncPreviewButton(UI.doc());
+    if (defaultBubbleCheckbox) {
+        defaultBubbleCheckbox.addEventListener('change', () => {
+            writeDefaultBubblePreference(Boolean(defaultBubbleCheckbox.checked));
+        });
+    }
+
+    document.querySelectorAll?.('.surface-mode')?.forEach?.((modeBtn) => {
+        modeBtn.addEventListener('click', () => {
+            if (embeddedOpen) closeEmbeddedBubble();
+        });
+    });
+
+    // 通过 NavigationController 正式拦截大纲/段落导航，不再偷截 DOM 点击
+    window.ScriptoriumNavigation?.registerNavigateInterceptor?.((item, _adapter, renderedItems = []) => {
+        if (!embeddedOpen || !item) return false;
+        const kind = item.kind === 'paragraph' ? 'paragraph' : 'heading';
+        const norm = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+        const text = norm(item.text);
+        const group = Array.isArray(renderedItems)
+            ? renderedItems.filter((entry) => entry && entry.kind === kind)
+            : [];
+        let exactIndex = group.indexOf(item);
+        if (exactIndex === -1 && Number.isFinite(item.ordinal)) {
+            exactIndex = group.findIndex((entry) => entry.ordinal === item.ordinal);
+        }
+        let sameTextIndex = 0;
+        if (exactIndex > 0) {
+            for (let i = 0; i < exactIndex; i += 1) {
+                if (norm(group[i]?.text) === text) sameTextIndex += 1;
+            }
+        }
+        postToEmbeddedFrame({
+            type: 'scriptorium-embedded-scroll-target',
+            kind,
+            text,
+            headingIndex: kind === 'heading' ? exactIndex : -1,
+            sameTextIndex,
+        });
+        return true;
+    });
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('message', (event) => {
+            if (!bubbleFrame || event.source !== bubbleFrame.contentWindow) return;
+            const data = event.data;
+            if (!data || typeof data !== 'object') return;
+            if (data.type === 'scriptorium-embedded-ready') {
+                embeddedFrameReady = true;
+                if (pendingEmbeddedPayload && embeddedOpen) {
+                    const payload = pendingEmbeddedPayload;
+                    pendingEmbeddedPayload = null;
+                    postToEmbeddedFrame(payload);
+                }
+                return;
+            }
+            if (data.type === 'scriptorium-embedded-open-find') {
+                document.getElementById('find-btn')?.click?.();
+                return;
+            }
+            if (data.type === 'scriptorium-embedded-zoom-step') {
+                const rangeEl = document.getElementById('zoom-range');
+                const delta = Number(data.delta) || 0;
+                if (rangeEl && delta) {
+                    const next = Math.max(50, Math.min(200, (Number(rangeEl.value) || currentZoomPercent()) + delta));
+                    rangeEl.value = String(next);
+                    rangeEl.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                return;
+            }
+            if (data.type === 'scriptorium-embedded-link' && data.href) {
+                void openMarkdownHref(String(data.href));
+            }
+        });
+
+        // 订阅外壳正式状态事件（缩放、主题、回首页）
+        window.addEventListener('scriptorium:shell-state', (event) => {
+            const detail = event?.detail;
+            if (!detail || typeof detail !== 'object') return;
+            if (detail.type === 'theme') {
+                lastShellTheme = detail.theme === 'light' ? 'light' : 'dark';
+                if (embeddedOpen) {
+                    postToEmbeddedFrame({ type: 'scriptorium-embedded-theme', theme: lastShellTheme });
+                }
+            } else if (detail.type === 'zoom') {
+                const nextZoom = Number(detail.zoom);
+                if (Number.isFinite(nextZoom) && nextZoom > 0) {
+                    lastShellZoom = nextZoom;
+                    if (embeddedOpen) {
+                        postToEmbeddedFrame({ type: 'scriptorium-embedded-zoom', zoom: nextZoom });
+                    }
+                }
+            } else if (detail.type === 'home' && detail.home) {
+                lastMarkdownPath = '';
+                if (embeddedOpen) closeEmbeddedBubble();
+            }
+        });
+
+        // 框内查找同步（纯事件绑定，无需 MutationObserver）
+        const findPanel = document.getElementById('find-panel');
+        const findInput = document.getElementById('find-input');
+        const findScope = document.getElementById('find-scope');
+        const findStatus = document.getElementById('find-status');
+        const findNextBtn = document.getElementById('find-next-btn');
+        const findPrevBtn = document.getElementById('find-previous-btn');
+        const findCloseBtn = document.getElementById('find-close-btn');
+        const findOpenBtn = document.getElementById('find-btn');
+
+        const syncEmbeddedFindControls = () => {
+            if (!embeddedOpen || !findInput || findPanel?.hidden) return;
+            const hasQuery = Boolean(String(findInput.value || ''));
+            if (findScope) findScope.textContent = '气泡阅读';
+            if (findStatus) {
+                findStatus.textContent = hasQuery ? '按 Enter 查找下一个' : '输入以查找';
+                findStatus.classList.toggle('empty', !hasQuery);
+            }
+            if (findNextBtn) findNextBtn.disabled = !hasQuery;
+            if (findPrevBtn) findPrevBtn.disabled = !hasQuery;
+        };
+        const forwardFind = (backward = false) => {
+            if (!embeddedOpen || !findInput) return;
+            postToEmbeddedFrame({
+                type: 'scriptorium-embedded-find',
+                query: String(findInput.value || ''),
+                backward,
+            });
+            setTimeout(() => findInput.focus(), 0);
+        };
+        findOpenBtn?.addEventListener('click', () => {
+            if (embeddedOpen) setTimeout(syncEmbeddedFindControls, 0);
+        });
+        window.addEventListener('keydown', (event) => {
+            if (!embeddedOpen) return;
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+                setTimeout(syncEmbeddedFindControls, 0);
+            } else if (event.key === 'Escape' && findPanel && !findPanel.hidden) {
+                postToEmbeddedFrame({ type: 'scriptorium-embedded-find', query: '' });
+            }
+        });
+        findInput?.addEventListener('input', () => {
+            if (!embeddedOpen) return;
+            setTimeout(syncEmbeddedFindControls, 0);
+        });
+        findInput?.addEventListener('keydown', (event) => {
+            if (!embeddedOpen) return;
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                syncEmbeddedFindControls();
+                forwardFind(event.shiftKey);
+            }
+        }, true);
+        findNextBtn?.addEventListener('click', (event) => {
+            if (!embeddedOpen) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            forwardFind(false);
+        }, true);
+        findPrevBtn?.addEventListener('click', (event) => {
+            if (!embeddedOpen) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            forwardFind(true);
+        }, true);
+        findCloseBtn?.addEventListener('click', () => {
+            if (embeddedOpen) postToEmbeddedFrame({ type: 'scriptorium-embedded-find', query: '' });
+        });
+    }
+
+    function handleDocumentUpdate(doc) {
+        syncBubbleButtons(doc);
+        if (!isMarkdown(doc) || UI.overlay?.()) {
+            lastMarkdownPath = '';
+            closeEmbeddedBubble();
+            return;
+        }
+        const nextPath = String(doc.filePath || doc.name || '');
+        const switchedDoc = Boolean(nextPath && !samePath(nextPath, lastMarkdownPath));
+        lastMarkdownPath = nextPath;
+        if (embeddedOpen || (switchedDoc && readDefaultBubblePreference())) {
+            void renderInEmbeddedBubble(doc);
+        }
+    }
+
+    UI.on('document', handleDocumentUpdate);
+    session()?.subscribe?.(() => syncBubbleButtons(UI.doc()));
+    handleDocumentUpdate(UI.doc());
 
     // ---------- 外部修改 ----------
     const bar = make('div', 'scriptorium-md-banner');
@@ -213,7 +553,6 @@
         bar.hidden = true;
         bar.dataset.kind = '';
     }
-    // 原有的打开流程在有未保存的修改时显示“未保存”对话框；舍弃本地修改重新载入时，等对话框出现后选择“舍弃修改”。
     async function chooseDiscard() {
         const dialog = document.getElementById('unsaved-dialog');
         for (let tries = 0; tries < 60 && dialog?.hidden; tries += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -256,7 +595,6 @@
             }],
         ]);
     });
-    // 窗口重新获得焦点或重新可见时，立即检查一次（补上监视遗漏的修改）。
     UI.on('disk-check', () => {
         const doc = current();
         if (isMarkdown(doc) && !UI.overlay()) void api()?.markdownFile?.('check-file', { path: doc.filePath }).catch(() => {});
@@ -273,10 +611,25 @@
         if (target) target.scrollIntoView({ block: 'start' });
         else UI.toast(`文中没有“${wanted}”这一节。`);
     }
-    // 链接到 .html：直接交给网页视图，以便带上 #锚点。
     function openPage({ path, hash }) {
         const page = window.ScriptoriumWebPage;
         return page?.open ? page.open(path, { hash }) : session()?.openPath?.(path);
+    }
+    async function openMarkdownHref(href) {
+        const doc = current();
+        if (!isMarkdown(doc) || !api()?.markdownOpenLink) return;
+        try {
+            const result = await api().markdownOpenLink({
+                href,
+                dir: doc.markdownFile?.dir || '',
+            });
+            if (result?.kind === 'markdown') await session()?.openPath?.(result.path);
+            else if (result?.kind === 'web-page') await openPage(result);
+            else if (result?.kind === 'missing') UI.toast(`找不到这个文件：${result.path}`);
+            else if (result?.kind === 'revealed') UI.toast('该文件不是 Markdown 或网页，已在资源管理器中显示。');
+        } catch (error) {
+            UI.toast(`未能打开这个链接：${error.message}`);
+        }
     }
     document.addEventListener('click', (event) => {
         const doc = current();
@@ -288,12 +641,6 @@
         if (!inRead && !(event.ctrlKey || event.metaKey)) return;
         const href = anchor.getAttribute('href').trim();
         if (href.startsWith('#')) { scrollToAnchor(anchor, href.slice(1)); return; }
-        if (!api()?.markdownOpenLink) return;
-        void api().markdownOpenLink({ href, dir: doc.markdownFile?.dir || '' }).then(async (result) => {
-            if (result?.kind === 'markdown') await session()?.openPath?.(result.path);
-            else if (result?.kind === 'web-page') await openPage(result);
-            else if (result?.kind === 'missing') UI.toast(`找不到这个文件：${result.path}`);
-            else if (result?.kind === 'revealed') UI.toast('该文件不是 Markdown 或网页，已在资源管理器中显示。');
-        }).catch((error) => UI.toast(`未能打开这个链接：${error.message}`));
+        void openMarkdownHref(href);
     }, true);
 })();

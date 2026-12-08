@@ -671,6 +671,25 @@
            background-color: #e81123;
            color: white;
        }
+
+       /* --- Embedded mode (inside Scriptorium) --- */
+       html.embedded-mode body {
+           padding: 18px 24px 56px 24px;
+       }
+       html.embedded-mode .viewer-message-shell {
+           margin-top: 0;
+           font-size: inherit;
+           zoom: var(--scriptorium-embedded-zoom, 1);
+       }
+       html.embedded-mode #custom-title-bar,
+       html.embedded-mode .global-actions-container,
+       html.embedded-mode #contextMenuCut,
+       html.embedded-mode #contextMenuDelete,
+       html.embedded-mode #contextMenuEditAll,
+       html.embedded-mode #contextMenuShareScreenshot,
+       html.embedded-mode #contextMenuShareNote {
+           display: none !important;
+       }
     </style>
 </head>
 <body>

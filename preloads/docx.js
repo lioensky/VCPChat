@@ -43,6 +43,7 @@ const scriptoriumAPI = Object.freeze({
         ipcRenderer.invoke('scriptorium:preferences-load'),
     savePreferences: (settings) =>
         ipcRenderer.invoke('scriptorium:preferences-save', settings),
+    loadViewerAppearance: () => ipcRenderer.invoke('scriptorium:viewer-appearance'),
     listSystemFonts: (forceRefresh = false) => ipcRenderer.invoke('docx:fonts-list', forceRefresh),
 
     // 文脉署名头像只读取现有用户与 Agent 资料，不向文档工程写入本机路径。

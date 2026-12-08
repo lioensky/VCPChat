@@ -1637,6 +1637,9 @@ function initialize(params) {
         atomicWrite,
         importable: (filePath) => OPEN_EXTENSIONS.has(path.extname(String(filePath || '')).toLowerCase()),
     });
+    require('../scriptorium/viewerAppearance').register(ipcMain, {
+        appDataRoot: () => (recentFilePath ? path.dirname(path.dirname(recentFilePath)) : null),
+    });
 }
 
 module.exports = {

@@ -58,26 +58,34 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     const params = new URLSearchParams(window.location.search);
+    const isEmbedded = params.get('embedded') === '1';
+    if (isEmbedded) {
+        document.documentElement.classList.add('embedded-mode');
+    }
     const initialTheme = params.get('theme') || 'dark';
     applyTheme(initialTheme);
     console.log(`[TextViewer] Initial theme set from URL: ${initialTheme}`);
+
+    function applyViewerSettingsPayload(settings) {
+        if (!settings || settings.error || typeof settings !== 'object') return;
+        const profile = settings.appearanceProfile && typeof settings.appearanceProfile === 'object'
+            ? { ...settings.appearanceProfile }
+            : {};
+        if (!profile.fontScale && settings.fontScale) {
+            profile.fontScale = settings.fontScale;
+        }
+        window.VCPAppearance?.apply?.(profile, { uiMode: 'next', source: 'viewer-settings' });
+        const appliedFonts = applyChatFontVariables(document.documentElement.style, settings);
+        if (appliedFonts && window.pretextBridge && typeof window.pretextBridge.setChatFonts === 'function') {
+            window.pretextBridge.setChatFonts(appliedFonts.chatFontFamily, appliedFonts.chatCodeFontFamily);
+        }
+    }
 
     async function applyViewerSettings() {
         try {
             if (typeof viewerAPI?.loadSettings !== 'function') return;
             const settings = await viewerAPI.loadSettings();
-            if (!settings || settings.error) return;
-            const profile = settings.appearanceProfile && typeof settings.appearanceProfile === 'object'
-                ? { ...settings.appearanceProfile }
-                : {};
-            if (!profile.fontScale && settings.fontScale) {
-                profile.fontScale = settings.fontScale;
-            }
-            window.VCPAppearance?.apply?.(profile, { uiMode: 'next', source: 'viewer-settings' });
-            const appliedFonts = applyChatFontVariables(document.documentElement.style, settings);
-            if (appliedFonts && window.pretextBridge && typeof window.pretextBridge.setChatFonts === 'function') {
-                window.pretextBridge.setChatFonts(appliedFonts.chatFontFamily, appliedFonts.chatCodeFontFamily);
-            }
+            applyViewerSettingsPayload(settings);
         } catch (err) {
             console.warn('[TextViewer] Failed to sync global settings:', err);
         }
@@ -849,24 +857,32 @@ ${codeContent}
         return Promise.all(promises);
     }
 
-    let isCanvasHtmlPreview = false;
-    function mountCanvasHtmlPreview(source) {
-        isCanvasHtmlPreview = true;
-        document.querySelector('.global-actions-container').style.display = 'none';
-        const preview = document.createElement('div');
-        preview.className = 'html-preview-container';
-        const frame = document.createElement('iframe');
-        frame.title = 'Canvas HTML 预览';
-        // Keep the original HTML out of the Markdown pipeline and the privileged viewer DOM.
-        frame.setAttribute('sandbox', 'allow-scripts');
-        frame.referrerPolicy = 'no-referrer';
-        const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: http: https:; media-src data: blob: http: https:; font-src data: http: https:; form-action 'none'; base-uri 'none'">`;
-        const doctype = source.match(/^\s*<!doctype\s+html\s*>/i)?.[0];
-        frame.srcdoc = doctype
-            ? doctype + policy + source.slice(doctype.length)
-            : '<!doctype html>' + policy + source;
-        preview.appendChild(frame);
-        contentDiv.replaceChildren(preview);
+    async function renderDecodedContent(decodedText, nextSegments, options = {}) {
+        const existingTextarea = document.querySelector('.global-edit-textarea');
+        if (existingTextarea) existingTextarea.remove();
+        contentDiv.style.display = '';
+        originalRawContent = String(decodedText || '');
+        assistantSegments = nextSegments;
+
+        await Promise.race([settingsReady, new Promise((resolve) => setTimeout(resolve, 150))]);
+        await mountReadingContent();
+        await waitForImages(contentDiv);
+
+        if (window.pretextBridge && window.pretextBridge.isReady()) {
+            const containerWidth = contentDiv.clientWidth;
+            window.pretextBridge.estimateHeight(scopeId, originalRawContent, 'viewer', containerWidth);
+        }
+        if (options.scrollToTop) {
+            window.scrollTo(0, 0);
+        }
+
+        const originalOverflow = document.body.style.overflowY || 'auto';
+        document.body.style.overflowY = 'hidden';
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                document.body.style.overflowY = originalOverflow;
+            });
+        });
     }
 
     // Wrap the main content rendering in an async IIFE to handle all async operations gracefully.
@@ -875,15 +891,12 @@ ${codeContent}
         if (usesPayload || textContent) {
             try {
                 let decodedText;
+                let nextSegments;
                 if (usesPayload) {
                     const payload = await viewerAPI?.consumeTextViewerPayload?.();
                     if (typeof payload?.text !== 'string') throw new Error('阅读窗口未收到正文');
-                    if (payload.mode === 'canvas-html') {
-                        mountCanvasHtmlPreview(payload.text);
-                        return;
-                    }
                     decodedText = payload.text;
-                    assistantSegments = payload.assistantSegments;
+                    nextSegments = payload.assistantSegments;
                 } else if (encoding === 'base64') {
                     try {
                         const binaryString = atob(textContent);
@@ -899,37 +912,12 @@ ${codeContent}
                 } else {
                     decodedText = decodeURIComponent(textContent);
                 }
-                originalRawContent = decodedText;
-
-                await Promise.race([settingsReady, new Promise((resolve) => setTimeout(resolve, 150))]);
-                await mountReadingContent();
-                await waitForImages(contentDiv);
-
-                // --- Pretext Integration: 填充高度缓存 ---
-                if (window.pretextBridge && window.pretextBridge.isReady()) {
-                    const containerWidth = contentDiv.clientWidth;
-                    // 使用 scopeId 作为缓存键，后续 resize 时可快速重算
-                    window.pretextBridge.estimateHeight(scopeId, originalRawContent, 'viewer', containerWidth);
-                    console.log('[TextViewer] Pretext height cache populated for scope:', scopeId);
-                }
-
-                // --- FIX for scroll height race condition ---
-                // After ALL dynamic content has loaded and rendered, force a reflow
-                // using a more reliable requestAnimationFrame-based approach.
-                const originalOverflow = document.body.style.overflowY || 'auto';
-                document.body.style.overflowY = 'hidden';
-                requestAnimationFrame(() => {
-                    // This nested rAF ensures the 'hidden' style has been applied and flushed by the browser.
-                    requestAnimationFrame(() => {
-                        document.body.style.overflowY = originalOverflow;
-                    });
-                });
-
+                await renderDecodedContent(decodedText, nextSegments);
             } catch (error) {
                 console.error("Error rendering content:", error);
                 contentDiv.textContent = `内容渲染失败：${error.message || String(error)}`;
             }
-        } else {
+        } else if (!isEmbedded) {
             contentDiv.textContent = '没有提供文本内容。';
         }
     })();
@@ -948,7 +936,6 @@ ${codeContent}
  
      if (contextMenu && contextMenuCopyButton && contextMenuCutButton && contextMenuDeleteButton && contextMenuEditAllButton && contextMenuCopyAllButton && contextMenuShareScreenshotButton && contextMenuShareNoteButton && mainContentDiv) {
         document.addEventListener('contextmenu', (event) => {
-            if (isCanvasHtmlPreview) return;
             const selection = window.getSelection();
             const selectedText = selection.toString().trim();
 
@@ -1220,9 +1207,18 @@ ${codeContent}
         });
     }
     
-    // Add keyboard listener for Escape key to close the window
+    // Add keyboard listener for Escape key (and Ctrl+F inside embedded frame)
     document.addEventListener('keydown', (event) => {
+        if (isEmbedded && (event.ctrlKey || event.metaKey) && String(event.key || '').toLowerCase() === 'f') {
+            event.preventDefault();
+            window.parent?.postMessage({ type: 'scriptorium-embedded-open-find' }, '*');
+            return;
+        }
         if (event.key === 'Escape') {
+            if (isEmbedded) {
+                if (contextMenu) contextMenu.style.display = 'none';
+                return;
+            }
             if (viewerAPI?.closeWindow) {
                 viewerAPI.closeWindow();
             } else {
@@ -1230,6 +1226,140 @@ ${codeContent}
             }
         }
     });
+
+    if (isEmbedded) {
+        let renderSeq = 0;
+        contentDiv?.addEventListener('click', (event) => {
+            const anchor = event.target?.closest?.('a[href]');
+            if (!anchor) return;
+            const href = String(anchor.getAttribute('href') || '').trim();
+            if (!href) return;
+            if (href.startsWith('#')) {
+                event.preventDefault();
+                let rawHash = href.slice(1);
+                try { rawHash = decodeURIComponent(rawHash); } catch { /* keep raw */ }
+                const slug = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '');
+                const byId = rawHash
+                    ? (document.getElementById(rawHash) || document.querySelector(`[name="${CSS.escape(rawHash)}"]`))
+                    : null;
+                const byHeading = byId || Array.from(contentDiv.querySelectorAll('h1,h2,h3,h4,h5,h6')).find((h) => {
+                    const text = String(h.textContent || '').trim();
+                    return text === rawHash || slug(text) === slug(rawHash);
+                });
+                byHeading?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            window.parent?.postMessage({ type: 'scriptorium-embedded-link', href }, '*');
+        });
+
+        let wheelAccum = 0;
+        let wheelTimer = 0;
+        window.addEventListener('wheel', (event) => {
+            if (!(event.ctrlKey || event.metaKey)) return;
+            event.preventDefault();
+            if (!event.deltaY) return;
+            wheelAccum += event.deltaY;
+            clearTimeout(wheelTimer);
+            wheelTimer = setTimeout(() => { wheelAccum = 0; }, 180);
+            if (Math.abs(wheelAccum) < 24) return;
+            const delta = wheelAccum < 0 ? 5 : -5;
+            wheelAccum = 0;
+            window.parent?.postMessage({
+                type: 'scriptorium-embedded-zoom-step',
+                delta,
+            }, '*');
+        }, { passive: false });
+
+        window.addEventListener('dragover', (event) => {
+            if (Array.from(event.dataTransfer?.types || []).includes('Files')) {
+                event.preventDefault();
+            }
+        });
+        window.addEventListener('drop', (event) => {
+            if (Array.from(event.dataTransfer?.types || []).includes('Files')) {
+                event.preventDefault();
+            }
+        });
+
+        window.addEventListener('message', (event) => {
+            if (event.source !== window.parent) return;
+            const data = event.data;
+            if (!data || typeof data !== 'object') return;
+            if (data.type === 'scriptorium-embedded-theme') {
+                applyTheme(data.theme);
+                return;
+            }
+            if (data.type === 'scriptorium-embedded-zoom') {
+                const zoom = Math.max(0.5, Math.min(2.5, (Number(data.zoom) || 100) / 100));
+                document.documentElement.style.setProperty('--scriptorium-embedded-zoom', String(zoom));
+                return;
+            }
+            if (data.type === 'scriptorium-embedded-clear') {
+                renderSeq += 1;
+                surface.clear?.();
+                originalRawContent = '';
+                return;
+            }
+            if (data.type === 'scriptorium-embedded-find') {
+                const query = String(data.query || '');
+                if (!query) {
+                    window.getSelection()?.removeAllRanges?.();
+                    return;
+                }
+                window.find(query, false, Boolean(data.backward), true, false, false, false);
+                return;
+            }
+            if (data.type === 'scriptorium-embedded-scroll-target') {
+                const norm = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+                const slug = (v) => norm(v).toLowerCase().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '');
+                const want = norm(data.text);
+                if (data.kind === 'heading') {
+                    const headings = Array.from(contentDiv?.querySelectorAll?.('h1,h2,h3,h4,h5,h6') || []);
+                    let matched = want ? headings.filter((h) => norm(h.textContent) === want) : [];
+                    if (!matched.length && want) {
+                        const wantSlug = slug(want);
+                        matched = headings.filter((h) => slug(h.textContent) === wantSlug);
+                    }
+                    const target = matched[Number(data.sameTextIndex) || 0]
+                        || matched[0]
+                        || headings[Number(data.headingIndex)]
+                        || null;
+                    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    return;
+                }
+                if (data.kind === 'paragraph') {
+                    const blocks = Array.from(contentDiv?.querySelectorAll?.('p, li, blockquote, figcaption, td, th') || []);
+                    const matched = want
+                        ? blocks.filter((el) => {
+                            const txt = norm(el.textContent);
+                            return txt === want || txt.includes(want) || want.includes(txt);
+                        })
+                        : [];
+                    const target = matched[Number(data.sameTextIndex) || 0] || matched[0] || null;
+                    target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    return;
+                }
+            }
+            if (data.type === 'scriptorium-embedded-render') {
+                const token = ++renderSeq;
+                if (data.theme) applyTheme(data.theme);
+                if (data.settings) applyViewerSettingsPayload(data.settings);
+                if (data.zoom !== undefined) {
+                    const zoom = Math.max(0.5, Math.min(2.5, (Number(data.zoom) || 100) / 100));
+                    document.documentElement.style.setProperty('--scriptorium-embedded-zoom', String(zoom));
+                }
+                void renderDecodedContent(data.text || '', undefined, { scrollToTop: true }).catch((error) => {
+                    if (token !== renderSeq) return;
+                    console.error('[TextViewer] Embedded render failed:', error);
+                    if (contentDiv) contentDiv.textContent = `内容渲染失败：${error.message || String(error)}`;
+                });
+            }
+        });
+
+        window.parent?.postMessage({ type: 'scriptorium-embedded-ready' }, '*');
+    }
 
     // --- Custom Title Bar Listeners ---
     const minimizeBtn = document.getElementById('minimize-viewer-btn');

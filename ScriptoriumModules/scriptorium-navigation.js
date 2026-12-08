@@ -1,10 +1,13 @@
 'use strict';
 
 (() => {
+    let pendingNavigateInterceptor = null;
     function createNavigationController(context = {}) {
         const elements = context.elements || {};
         let adapter = null;
         let strategy = null;
+        let navigateInterceptor = null;
+        let lastRenderedItems = [];
         let abortController = null;
         let disposed = false;
 
@@ -29,6 +32,7 @@
             assertActive();
             adapter = null;
             strategy = null;
+            lastRenderedItems = [];
             elements['outline-tree']?.replaceChildren();
             elements['paragraph-index']?.replaceChildren();
             elements['slide-navigator']?.replaceChildren();
@@ -77,9 +81,18 @@
             return button;
         }
 
+        function setNavigateInterceptor(fn) {
+            navigateInterceptor = typeof fn === 'function' ? fn : null;
+        }
+
         function navigate(item) {
             const activeAdapter = currentAdapter();
             if (!activeAdapter) return false;
+            const interceptor = navigateInterceptor || pendingNavigateInterceptor;
+            if (typeof interceptor === 'function'
+                && interceptor(item, activeAdapter, lastRenderedItems) === true) {
+                return true;
+            }
             if (strategy?.navigate) {
                 return strategy.navigate(item, activeAdapter);
             }
@@ -90,6 +103,7 @@
             const activeAdapter = currentAdapter();
             if (!activeAdapter || !strategy) return false;
             const items = activeAdapter.outline();
+            lastRenderedItems = Array.isArray(items) ? items : [];
             const ports = Object.freeze({
                 adapter: activeAdapter,
                 createItem,
@@ -140,6 +154,8 @@
             abortController?.abort();
             adapter = null;
             strategy = null;
+            navigateInterceptor = null;
+            lastRenderedItems = [];
             disposed = true;
         }
 
@@ -148,6 +164,7 @@
             clear,
             render,
             navigate,
+            setNavigateInterceptor,
             bind,
             dispose,
         });
@@ -331,9 +348,21 @@
         });
     }
 
+    let activeController = null;
     window.ScriptoriumNavigation = Object.freeze({
         createNavigationController,
         createFlowNavigationStrategy,
         createDeckNavigationStrategy,
+        setActiveController: (ctrl) => {
+            activeController = ctrl || null;
+            if (activeController && pendingNavigateInterceptor) {
+                activeController.setNavigateInterceptor?.(pendingNavigateInterceptor);
+            }
+        },
+        getActiveController: () => activeController,
+        registerNavigateInterceptor: (fn) => {
+            pendingNavigateInterceptor = typeof fn === 'function' ? fn : null;
+            activeController?.setNavigateInterceptor?.(pendingNavigateInterceptor);
+        },
     });
 })();
