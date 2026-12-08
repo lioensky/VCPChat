@@ -1048,7 +1048,7 @@ body.lineage-collapsed .writing-chamber::after {
     position: relative;
     z-index: 11;
     display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
     overflow: hidden;
@@ -1070,11 +1070,76 @@ body.lineage-collapsed .writing-chamber::after {
     overflow: hidden;
 }
 
-body.home-state .document-library {
+.sidebar-tab-bar {
+    grid-row: 1;
+    padding: 12px 14px 4px;
+}
+
+.sidebar-tab-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--primary-bg) 32%, transparent);
+}
+
+.sidebar-tab-btn {
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 7px;
+    color: var(--secondary-text);
+    background: transparent;
+    font: 650 var(--scriptorium-local-micro-fs)/1 var(--scriptorium-ui);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color .15s ease, background .15s ease;
+}
+
+.sidebar-tab-btn:hover,
+.sidebar-tab-btn.is-active {
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
+}
+
+body.home-state .outline-panel:not([data-sidebar-tab="outline"]) {
+    grid-template-rows: auto minmax(0, 1fr);
+}
+
+body.home-state .outline-panel:not([data-sidebar-tab="outline"]) > .sidebar-tab-bar {
+    grid-row: 1;
+}
+
+body.home-state .outline-panel:not([data-sidebar-tab="outline"]) > .document-library {
+    grid-row: 2;
+    height: 100%;
+    min-height: 0;
     display: grid;
 }
 
-body.home-state .outline-panel > :not(.document-library) {
+body.home-state .outline-panel:not([data-sidebar-tab="outline"]) > :not(.sidebar-tab-bar):not(.document-library) {
+    display: none !important;
+}
+
+body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-sidebar-tab="library"] {
+    grid-template-rows: auto minmax(0, 1fr);
+}
+
+body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-sidebar-tab="library"] > .sidebar-tab-bar {
+    grid-row: 1;
+    display: block !important;
+}
+
+body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-sidebar-tab="library"] > .document-library {
+    grid-row: 2;
+    height: 100%;
+    min-height: 0;
+    display: grid !important;
+}
+
+body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-sidebar-tab="library"] > :not(.sidebar-tab-bar):not(.document-library) {
     display: none !important;
 }
 
@@ -1577,7 +1642,8 @@ body.outline-collapsed .outline-panel {
     display: flex;
     align-items: flex-end;
     justify-content: space-between;
-    padding: 22px 18px 14px;
+    gap: 8px;
+    padding: 16px 18px 12px;
 }
 
 .outline-kicker {
@@ -1749,7 +1815,7 @@ body.outline-collapsed .outline-panel {
 
 .outline-empty {
     position: absolute;
-    top: 150px;
+    top: 196px;
     right: 18px;
     left: 18px;
     display: flex;
