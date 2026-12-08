@@ -138,6 +138,9 @@ class DistributedServer {
         try {
             if (fsSync.existsSync(serverConfigPath)) {
                 const serverEnv = dotenv.parse(fsSync.readFileSync(serverConfigPath));
+                if (serverEnv.ServerName && serverEnv.ServerName.trim()) {
+                    this.serverName = serverEnv.ServerName.trim();
+                }
                 if (serverEnv.DIST_SERVER_PORT) {
                     const newPort = parseInt(serverEnv.DIST_SERVER_PORT, 10);
                     if (!isNaN(newPort)) {
