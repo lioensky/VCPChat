@@ -178,19 +178,25 @@
         }
 
         async function runAfterUnsavedDecision(message, action) {
-            if (!documentPort.status().dirty) return action();
+            if (!documentPort.status().dirty) return action('clean');
             const decision = await requestUnsavedDecision(message);
             if (decision === 'cancel') return false;
             if (decision === 'save' && !await save(false)) return false;
-            return action();
+            return action(decision);
         }
 
         async function open() {
             return runAfterUnsavedDecision(
                 '打开另一份文档前，可以保存当前修改，或舍弃这些修改。',
-                async () => {
+                async (decision) => {
                     try {
-                        return openResult(await persistencePort.chooseOpen());
+                        const opened = await openResult(await persistencePort.chooseOpen());
+                        if (decision === 'discard' && !opened
+                            && typeof window !== 'undefined'
+                            && window.ScriptoriumFileViews?.overlay?.()) {
+                            documentPort.clearDirty?.({ reason: 'overlay-discard' });
+                        }
+                        return opened;
                     } catch (error) {
                         notificationPort.show?.(
                             `打开失败：${error.message}`,
@@ -224,11 +230,17 @@
         async function openPath(filePath) {
             return runAfterUnsavedDecision(
                 '载入另一份文档前，可以保存当前修改。',
-                async () => {
+                async (decision) => {
                     try {
-                        return openResult(
+                        const opened = await openResult(
                             await persistencePort.readPath(filePath)
                         );
+                        if (decision === 'discard' && !opened
+                            && typeof window !== 'undefined'
+                            && window.ScriptoriumFileViews?.overlay?.()) {
+                            documentPort.clearDirty?.({ reason: 'overlay-discard' });
+                        }
+                        return opened;
                     } catch (error) {
                         notificationPort.show?.(
                             `载入失败：${error.message}`,
@@ -353,7 +365,10 @@
         async function showHome() {
             return runAfterUnsavedDecision(
                 '回到首页前，可以保存当前修改，或舍弃这些修改。',
-                async () => {
+                async (decision) => {
+                    if (decision === 'discard') {
+                        documentPort.clearDirty?.({ reason: 'home-discard' });
+                    }
                     context.surfacePort?.setFocusMode?.(false, {
                         focusDock: false,
                     });
