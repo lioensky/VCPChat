@@ -15,7 +15,7 @@ const libraryModule = require('../ScriptoriumModules/scriptorium-library');
 test('externalLibrary 支持持久化、筛选切换、移除保留在读文件授权以及同前缀熔断', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'scriptorium-extlib-'));
     try {
-        const cfgFile = path.join(tmpDir, 'Scriptorium', 'external-libraries.json');
+        const cfgFile = path.join(tmpDir, 'Scriptorium', 'external-library-roots.json');
         const extDir = path.join(tmpDir, 'notes');
         await fs.ensureDir(path.join(extDir, 'sub'));
         await fs.writeFile(path.join(extDir, 'README.md'), '# 目录说明', 'utf8');
@@ -201,4 +201,37 @@ test('ScriptoriumLibrary 渲染外部目录、离线卡片、筛选切换与行�
     assert.deepEqual(calls[1], ['filter', 'all-docs']);
     assert.equal(elements['library-filter-btn'].textContent, '全部文档');
     controller.dispose();
+});
+
+test('externalLibrary 并发调用 ensureLoaded 时共享同一加载 Promise 且支持旧配置回退迁移', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'scriptorium-extlib-race-'));
+    try {
+        const cfgFile = path.join(tmpDir, 'Scriptorium', 'external-libraries.json');
+        const legacyFile = path.join(tmpDir, 'Scriptorium', 'external-library-roots.json');
+        const extDir = path.join(tmpDir, 'notes');
+        await fs.ensureDir(path.dirname(legacyFile));
+        await fs.ensureDir(extDir);
+        await fs.writeFile(path.join(extDir, 'doc.md'), '# hello', 'utf8');
+        await fs.writeJson(legacyFile, {
+            format: 'vcp-scriptorium-external-library',
+            version: 1,
+            filterMode: 'markdown',
+            roots: [{ path: extDir, label: 'notes' }],
+        });
+
+        externalLibrary.configure({ filePath: cfgFile, legacyFilePath: legacyFile });
+        void externalLibrary.ensureLoaded();
+        const snap = await externalLibrary.buildExternalLibraryRoots();
+        assert.equal(snap.externalRoots.length, 1);
+        assert.equal(snap.externalRoots[0].path, extDir);
+        assert.equal(snap.externalRoots[0].children.length, 1);
+
+        // 移除目录写空新配置文件后，不再回退读取旧配置文件
+        await externalLibrary.removeRoot(extDir);
+        externalLibrary.configure({ filePath: cfgFile, legacyFilePath: legacyFile });
+        const afterRemove = await externalLibrary.buildExternalLibraryRoots();
+        assert.equal(afterRemove.externalRoots.length, 0);
+    } finally {
+        await fs.remove(tmpDir);
+    }
 });

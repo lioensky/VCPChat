@@ -22,7 +22,8 @@ const EXTERNAL_SCAN_MAX_FILES = 1200;
 
 let deps = {};
 let configFilePath = null;
-let loaded = false;
+let legacyConfigFilePath = null;
+let loadPromise = null;
 let config = { roots: [], filterMode: 'markdown' };
 let writeQueue = Promise.resolve();
 
@@ -66,37 +67,45 @@ function compareEntries(left, right) {
     });
 }
 
-async function ensureLoaded() {
-    if (loaded) return config;
-    loaded = true;
-    try {
-        if (!configFilePath || !await fs.pathExists(configFilePath)) {
+function ensureLoaded() {
+    if (loadPromise) return loadPromise;
+    loadPromise = (async () => {
+        try {
+            let sourcePath = configFilePath;
+            if (!sourcePath || !await fs.pathExists(sourcePath)) {
+                sourcePath = legacyConfigFilePath && await fs.pathExists(legacyConfigFilePath)
+                    ? legacyConfigFilePath
+                    : null;
+            }
+            if (!sourcePath) {
+                config = { roots: [], filterMode: 'markdown' };
+                return config;
+            }
+            const stored = await fs.readJson(sourcePath);
+            const deduped = [];
+            const seen = new Set();
+            for (const item of Array.isArray(stored?.roots) ? stored.roots : []) {
+                if (!item || typeof item.path !== 'string' || !path.isAbsolute(item.path)) continue;
+                const resolved = path.resolve(item.path);
+                const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                deduped.push({
+                    path: resolved,
+                    label: String(item.label || path.basename(resolved) || resolved),
+                });
+            }
+            config = {
+                roots: deduped,
+                filterMode: normalizeFilterMode(stored?.filterMode),
+            };
+        } catch (error) {
+            console.warn('[Scriptorium] Failed to load external library config:', error.message);
             config = { roots: [], filterMode: 'markdown' };
-            return config;
         }
-        const stored = await fs.readJson(configFilePath);
-        const deduped = [];
-        const seen = new Set();
-        for (const item of Array.isArray(stored?.roots) ? stored.roots : []) {
-            if (!item || typeof item.path !== 'string' || !path.isAbsolute(item.path)) continue;
-            const resolved = path.resolve(item.path);
-            const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            deduped.push({
-                path: resolved,
-                label: String(item.label || path.basename(resolved) || resolved),
-            });
-        }
-        config = {
-            roots: deduped,
-            filterMode: normalizeFilterMode(stored?.filterMode),
-        };
-    } catch (error) {
-        console.warn('[Scriptorium] Failed to load external library config:', error.message);
-        config = { roots: [], filterMode: 'markdown' };
-    }
-    return config;
+        return config;
+    })();
+    return loadPromise;
 }
 
 function saveConfig(nextConfig) {
@@ -104,7 +113,7 @@ function saveConfig(nextConfig) {
         roots: Array.isArray(nextConfig?.roots) ? nextConfig.roots : [],
         filterMode: normalizeFilterMode(nextConfig?.filterMode),
     };
-    loaded = true;
+    loadPromise = Promise.resolve(config);
     if (!configFilePath) return Promise.resolve(config);
     writeQueue = writeQueue
         .catch(() => {})
@@ -408,7 +417,8 @@ async function handleCommand(event, payload = {}) {
 
 function configure(options = {}) {
     configFilePath = options.filePath || null;
-    loaded = false;
+    legacyConfigFilePath = options.legacyFilePath || null;
+    loadPromise = null;
     config = { roots: [], filterMode: 'markdown' };
     writeQueue = Promise.resolve();
 }
