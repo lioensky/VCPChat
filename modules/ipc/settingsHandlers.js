@@ -12,14 +12,22 @@ const themeHandlers = require('./themeHandlers');
  * @param {string} paths.AGENT_DIR - The path to the agents directory.
  * @param {object} paths.settingsManager - The AppSettingsManager instance.
  */
+function getLiveMainWindow(resolveMainWindow) {
+    const win = typeof resolveMainWindow === 'function' ? resolveMainWindow() : null;
+    if (!win || win.isDestroyed?.()) return null;
+    const contents = win.webContents;
+    if (!contents || contents.isDestroyed?.()) return null;
+    return win;
+}
+
 function initialize(paths) {
     const { SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager, agentConfigManager, mainWindow, getMainWindow } = paths;
     const resolveMainWindow = () => (typeof getMainWindow === 'function' ? getMainWindow() : mainWindow);
     let mainRendererSavingDepth = 0;
     settingsManager?.startExternalWatcher?.();
     settingsManager?.on?.('settings-external-updated', payload => {
-        const win = resolveMainWindow();
-        if (!win?.isDestroyed?.() && !win?.webContents?.isDestroyed?.()) {
+        const win = getLiveMainWindow(resolveMainWindow);
+        if (win) {
             win.webContents.send('settings-external-updated', payload);
         }
     });
@@ -28,8 +36,8 @@ function initialize(paths) {
     // 防止主窗口持陈旧 revision 在下次保存设置时误报 SETTINGS_CONFLICT。
     settingsManager?.on?.('settings-updated', (updatedSettings, internalRevision) => {
         if (mainRendererSavingDepth > 0) return;
-        const win = resolveMainWindow();
-        if (!win?.isDestroyed?.() && !win?.webContents?.isDestroyed?.()) {
+        const win = getLiveMainWindow(resolveMainWindow);
+        if (win) {
             const revision = internalRevision ?? settingsManager.getRevision?.(updatedSettings);
             win.webContents.send('settings-external-updated', { settings: updatedSettings, revision });
         }
