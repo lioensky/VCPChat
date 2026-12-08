@@ -13,6 +13,7 @@ const fs = require('fs-extra');
 const JSZip = require('jszip');
 const { decodeText, encodeText } = require('../textEncoding');
 const { replaceWith } = require('../atomicReplace');
+const { isRemoteMountPath, isOfflineMountError, formatOfflineMountError } = require('../remotePaths');
 
 const EXTENSIONS = new Set(['.md', '.markdown']);
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -159,10 +160,17 @@ async function keepLineage(filePath, checkpointsText, deps = {}) {
 async function read(filePath, deps = {}) {
     if (!handles(filePath)) throw new Error('不是 Markdown 文件。');
     const resolved = path.resolve(filePath);
-    const stat = await fs.stat(resolved);
-    if (!stat.isFile()) throw new Error('目标不是有效文件。');
-    if (stat.size > MAX_BYTES) throw new Error('Markdown 文件超过 20 MB，不原位打开；可以使用“导入”。');
-    const bytes = await fs.readFile(resolved);
+    let stat;
+    let bytes;
+    try {
+        stat = await fs.stat(resolved);
+        if (!stat.isFile()) throw new Error('目标不是有效文件。');
+        if (stat.size > MAX_BYTES) throw new Error('Markdown 文件超过 20 MB，不原位打开；可以使用“导入”。');
+        bytes = await fs.readFile(resolved);
+    } catch (error) {
+        if (isOfflineMountError(error)) throw new Error(formatOfflineMountError(error, resolved));
+        throw error;
+    }
     const decoded = decode(bytes);
     remember(deps.sender, keyOf(resolved), fingerprint(bytes));
     await deps.rememberRecentFile?.(resolved)?.catch?.(() => {});
@@ -297,20 +305,27 @@ function watchFile(contents, filePath) {
     const target = path.resolve(filePath);
     const key = keyOf(target);
     const base = path.basename(target).toLowerCase();
+    const remote = isRemoteMountPath(target);
     let timer = 0;
     let missing = false;
     let stamp = '';
     if (!seen.get(contents.id)?.has(key) && known.has(key)) remember(contents, key, known.get(key));
     const stampOf = (stat) => (stat ? `${stat.mtimeMs}:${stat.size}` : 'missing');
-    void fs.stat(target).then((stat) => { stamp = stampOf(stat); }).catch(() => { stamp = 'missing'; });
+    if (!remote) {
+        void fs.stat(target).then((stat) => { stamp = stampOf(stat); }).catch(() => { stamp = 'missing'; });
+    }
     const check = async () => {
-        const bytes = await fs.readFile(target).catch(() => null);
-        if (slot.file?.path !== target) return { state: 'closed' };
-        if (!bytes) {
+        let bytes = null;
+        try {
+            bytes = await fs.readFile(target);
+        } catch (error) {
+            if (slot.file?.path !== target) return { state: 'closed' };
+            if (isOfflineMountError(error)) return { state: 'offline' };
             if (!missing) notify(contents, { type: 'file-deleted', path: target });
             missing = true;
             return { state: 'missing' };
         }
+        if (slot.file?.path !== target) return { state: 'closed' };
         missing = false;
         const print = fingerprint(bytes);
         if (!seenBy(contents, key)) remember(contents, key, print);
@@ -318,6 +333,11 @@ function watchFile(contents, filePath) {
         notify(contents, { type: 'file-changed', path: target });
         return { state: 'changed' };
     };
+    if (remote) {
+        // 远端挂载目录不挂目录监听、不做 2s 轮询，既防止主机离线卡死，也避免持续占用挂载句柄阻碍自动卸载。
+        slot.file = { path: target, check, close() {} };
+        return { watching: false, remote: true, notifications: false };
+    }
     let watcher = null;
     try {
         watcher = fs.watch(path.dirname(target), { persistent: false }, (_event, name) => {
