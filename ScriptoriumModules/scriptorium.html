@@ -125,9 +125,13 @@
             </button>
         </div>
 
-        <button id="vchat-preview-btn" class="deck-button" type="button" title="在 VChat 气泡阅读模式中预览当前 Markdown" aria-label="气泡预览" hidden>
+        <button id="md-bubble-toggle-btn" class="deck-button" type="button" title="在文坊内嵌 VCP 气泡阅读中查看当前 Markdown" aria-label="气泡阅读" aria-pressed="false" hidden>
             <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            <span>气泡预览</span>
+            <span>气泡阅读</span>
+        </button>
+        <button id="vchat-preview-btn" class="deck-button" type="button" title="弹出独立 VChat 气泡预览窗口（便于单独拖拽对照）" aria-label="气泡预览" hidden>
+            <svg viewBox="0 0 24 24"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
+            <span>独立窗</span>
         </button>
 
         <span class="deck-divider"></span>
@@ -410,6 +414,21 @@
                     <div class="source-editor-shell">
                         <textarea id="source-editor" spellcheck="false" autocomplete="off" aria-label="文档源码"></textarea>
                     </div>
+                </section>
+                <section id="vchat-bubble-host" class="vchat-bubble-host" hidden aria-label="内嵌 VCP 气泡阅读">
+                    <header class="vchat-bubble-bar">
+                        <div class="vchat-bubble-bar-info">
+                            <span class="vchat-bubble-badge">VCP 气泡阅读</span>
+                            <strong id="vchat-bubble-doc-name" class="vchat-bubble-doc-name"></strong>
+                        </div>
+                        <div class="vchat-bubble-bar-actions">
+                            <label class="md-default-bubble-label" title="勾选后，打开任意 Markdown 文档时默认直接进入气泡阅读">
+                                <input id="md-default-bubble-checkbox" type="checkbox">
+                                <span>默认以此打开 .md</span>
+                            </label>
+                        </div>
+                    </header>
+                    <iframe id="vchat-bubble-frame" class="vchat-bubble-frame" title="VCP 气泡阅读预览"></iframe>
                 </section>
             </div>
             <div id="loading-state" class="loading-state" hidden>

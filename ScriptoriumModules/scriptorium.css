@@ -6517,3 +6517,112 @@ body.light-theme .object-inspector-fields .object-code-input {
 .settings-font-picker[hidden] {
     display: none;
 }
+
+/* --- Embedded VCP Bubble Reader --- */
+.vchat-bubble-host {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+    background: var(--primary-bg);
+}
+
+body.scriptorium-file-view-open .vchat-bubble-host,
+.vchat-bubble-host[hidden] {
+    display: none;
+}
+
+.vchat-bubble-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--scriptorium-hairline);
+    background: var(--scriptorium-panel-glass);
+    backdrop-filter: var(--scriptorium-shell-blur);
+    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
+}
+
+.vchat-bubble-bar-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.vchat-bubble-badge {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border: 1px solid var(--scriptorium-accent-mid);
+    border-radius: 999px;
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
+    font: 700 var(--scriptorium-local-micro-fs)/1.3 var(--scriptorium-ui);
+}
+
+.vchat-bubble-doc-name {
+    overflow: hidden;
+    color: var(--primary-text);
+    font: 600 var(--scriptorium-fs-ui)/1.3 var(--scriptorium-ui);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vchat-bubble-bar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.md-default-bubble-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    color: var(--secondary-text);
+    font: 500 var(--scriptorium-local-micro-fs)/1.2 var(--scriptorium-ui);
+    cursor: pointer;
+    user-select: none;
+}
+
+.md-default-bubble-label:hover {
+    color: var(--primary-text);
+    background: var(--scriptorium-accent-soft);
+}
+
+.md-default-bubble-label input {
+    accent-color: var(--highlight-text);
+    cursor: pointer;
+}
+
+#md-bubble-toggle-btn[aria-pressed="true"] {
+    border-color: var(--scriptorium-accent-mid);
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
+    box-shadow: inset 0 -2px 0 var(--scriptorium-accent-mid);
+}
+
+body.scriptorium-bubble-open .surface-mode.active {
+    border-color: transparent;
+    color: var(--secondary-text);
+    background: transparent;
+    box-shadow: none;
+}
+
+body.scriptorium-bubble-open .surface-mode.active:hover {
+    color: var(--primary-text);
+    background: var(--scriptorium-accent-soft);
+}
+
+.vchat-bubble-frame {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: transparent;
+}

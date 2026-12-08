@@ -74,6 +74,21 @@
         const options = direction > 0 ? ZOOMS.filter((value) => value > shown) : ZOOMS.filter((value) => value < shown).reverse();
         if (options.length) setZoom(options[0]);
     }
+    let imgWheelAccum = 0;
+    let imgWheelTimer = 0;
+    scroller.addEventListener('wheel', (event) => {
+        if (!(event.ctrlKey || event.metaKey) || !image) return;
+        event.preventDefault();
+        if (!event.deltaY) return;
+        imgWheelAccum += event.deltaY;
+        clearTimeout(imgWheelTimer);
+        imgWheelTimer = setTimeout(() => { imgWheelAccum = 0; }, 180);
+        if (Math.abs(imgWheelAccum) < 24) return;
+        const delta = imgWheelAccum < 0 ? 5 : -5;
+        imgWheelAccum = 0;
+        const base = zoom || Math.round((picture.clientWidth / (picture.naturalWidth || 1)) * 100) || 100;
+        setZoom(Math.max(25, Math.min(400, Math.round((base + delta) / 5) * 5)));
+    }, { passive: false });
     picture.addEventListener('load', () => {
         paintInfo();
         applyZoom();
@@ -115,6 +130,9 @@
         return true;
     }
     function leave() {
+        clearTimeout(imgWheelTimer);
+        imgWheelTimer = 0;
+        imgWheelAccum = 0;
         if (!image) return;
         image = null;
         document.body.classList.remove('scriptorium-image-mode');

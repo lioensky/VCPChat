@@ -817,6 +817,7 @@
                 renderPort: renderFacade,
                 getAdapter: adapterResolver,
             });
+        window.ScriptoriumNavigation.setActiveController?.(navigationPort);
 
         dropdownsPort = window.ScriptoriumDropdowns?.createDropdownManager?.({
             onSearchBlur: () => {

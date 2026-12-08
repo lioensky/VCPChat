@@ -12,6 +12,8 @@
         let deckResizeObserver = null;
         let lastMeasuredDeckHeight = 0;
         let appearanceFrame = 0;
+        let wheelTimer = 0;
+        let lastEmittedHome = Boolean(document.body?.classList?.contains('home-state'));
         let settingsDialogPort = null;
         let mode = 'edit';
         let rightSourceMode = null;
@@ -180,6 +182,11 @@
             }
             if (elements['focus-mode-dock']) {
                 elements['focus-mode-dock'].hidden = !focusMode;
+            }
+            const nextHome = Boolean(document.body?.classList?.contains('home-state'));
+            if (nextHome !== lastEmittedHome) {
+                lastEmittedHome = nextHome;
+                emitShellState('home', { home: nextHome });
             }
             return available;
         }
@@ -577,6 +584,13 @@
             }
         }
 
+        function emitShellState(type, detail = {}) {
+            if (typeof window?.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+            window.dispatchEvent(new CustomEvent('scriptorium:shell-state', {
+                detail: { type, ...detail },
+            }));
+        }
+
         function updateZoom(value) {
             zoom = context.renderPort.setZoom(value);
             if (elements['zoom-range']) {
@@ -585,6 +599,7 @@
             if (elements['zoom-value']) {
                 elements['zoom-value'].textContent = `${zoom}%`;
             }
+            emitShellState('zoom', { zoom });
             return zoom;
         }
 
@@ -798,8 +813,8 @@
             click('insert-table-btn', () =>
                 context.editorResolver?.()?.insertStructure?.('table')
             );
-            click('zoom-out-btn', () => updateZoom(zoom - 10));
-            click('zoom-in-btn', () => updateZoom(zoom + 10));
+            click('zoom-out-btn', () => updateZoom(zoom - 5));
+            click('zoom-in-btn', () => updateZoom(zoom + 5));
             elements['zoom-range']?.addEventListener(
                 'input',
                 (event) => updateZoom(event.target.value),
@@ -815,6 +830,28 @@
             });
             click('focus-mode-btn', () => setFocusMode(true));
             click('focus-exit-btn', () => setFocusMode(false));
+            let wheelAccum = 0;
+            elements['document-workspace']?.addEventListener(
+                'wheel',
+                (event) => {
+                    if (!(event.ctrlKey || event.metaKey)) return;
+                    if (document.body.classList.contains('home-state')
+                        || document.body.classList.contains('scriptorium-file-view-open')
+                        || document.body.classList.contains('scriptorium-bubble-open')) {
+                        return;
+                    }
+                    event.preventDefault();
+                    if (!event.deltaY) return;
+                    wheelAccum += event.deltaY;
+                    clearTimeout(wheelTimer);
+                    wheelTimer = setTimeout(() => { wheelAccum = 0; }, 180);
+                    if (Math.abs(wheelAccum) < 24) return;
+                    const delta = wheelAccum < 0 ? 5 : -5;
+                    wheelAccum = 0;
+                    updateZoom(zoom + delta);
+                },
+                { ...options, passive: false }
+            );
 
             window.addEventListener('keydown', (event) => {
                 const modifier = event.ctrlKey || event.metaKey;
@@ -968,17 +1005,17 @@
             syncFocusModeControls();
             syncPanelToggleButtons();
             try {
-                document.body.classList.toggle(
-                    'light-theme',
-                    await context.persistencePort.getCurrentTheme() === 'light'
-                );
+                const initialLight = await context.persistencePort.getCurrentTheme() === 'light';
+                document.body.classList.toggle('light-theme', initialLight);
+                emitShellState('theme', { theme: initialLight ? 'light' : 'dark' });
             } catch {
             // 欢迎页或文件视图下尚无活跃文档适配器时安全忽略重渲
         }
             themeDisposer?.();
-            themeDisposer = context.persistencePort.onThemeUpdated?.((theme) =>
-                document.body.classList.toggle('light-theme', theme === 'light')
-            ) || null;
+            themeDisposer = context.persistencePort.onThemeUpdated?.((theme) => {
+                document.body.classList.toggle('light-theme', theme === 'light');
+                emitShellState('theme', { theme: theme === 'light' ? 'light' : 'dark' });
+            }) || null;
             await context.onInitialize?.();
             syncDeckLayoutMetrics();
             syncPanelToggleButtons();
@@ -994,6 +1031,10 @@
             captureScrollPosition(mode);
             scrollRestoreToken += 1;
             abortController?.abort();
+            if (wheelTimer) {
+                clearTimeout(wheelTimer);
+                wheelTimer = 0;
+            }
             if (appearanceFrame) {
                 window.cancelAnimationFrame?.(appearanceFrame);
                 appearanceFrame = 0;
