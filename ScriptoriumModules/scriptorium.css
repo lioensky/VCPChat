@@ -1048,7 +1048,7 @@ body.lineage-collapsed .writing-chamber::after {
     position: relative;
     z-index: 11;
     display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
     overflow: hidden;
@@ -1070,11 +1070,42 @@ body.lineage-collapsed .writing-chamber::after {
     overflow: hidden;
 }
 
-body.home-state .document-library {
+body.home-state .outline-panel:not([data-sidebar-tab="outline"]) {
+    grid-template-rows: auto minmax(0, 1fr);
+}
+
+body.home-state .outline-panel:not([data-sidebar-tab="outline"]) > .sidebar-tab-bar {
+    grid-row: 1;
+}
+
+body.home-state .outline-panel:not([data-sidebar-tab="outline"]) > .document-library {
+    grid-row: 2;
+    height: 100%;
+    min-height: 0;
     display: grid;
 }
 
-body.home-state .outline-panel > :not(.document-library) {
+body.home-state .outline-panel:not([data-sidebar-tab="outline"]) > :not(.sidebar-tab-bar):not(.document-library) {
+    display: none !important;
+}
+
+body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-sidebar-tab="library"] {
+    grid-template-rows: auto minmax(0, 1fr);
+}
+
+body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-sidebar-tab="library"] > .sidebar-tab-bar {
+    grid-row: 1;
+    display: block !important;
+}
+
+body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-sidebar-tab="library"] > .document-library {
+    grid-row: 2;
+    height: 100%;
+    min-height: 0;
+    display: grid !important;
+}
+
+body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-sidebar-tab="library"] > :not(.sidebar-tab-bar):not(.document-library) {
     display: none !important;
 }
 
@@ -1082,18 +1113,50 @@ body.home-state .outline-panel > :not(.document-library) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 22px 16px 8px 18px;
+    gap: 8px;
+    padding: 20px 16px 8px 18px;
 }
 
 .library-header h2 {
     margin: 4px 0 0;
     font: 500 calc(var(--scriptorium-fs-heading) + 4px) var(--scriptorium-serif);
+    white-space: nowrap;
 }
 
+.library-header-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 5px;
+}
+
+.library-filter-btn {
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 999px;
+    color: var(--secondary-text);
+    background: color-mix(in srgb, var(--input-bg) 58%, transparent);
+    font: 650 var(--scriptorium-local-micro-fs)/1 var(--scriptorium-ui);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color .16s ease, border-color .16s ease, background .16s ease;
+}
+
+.library-filter-btn[aria-pressed="true"],
+.library-filter-btn:hover,
+.library-filter-btn:focus-visible {
+    border-color: var(--scriptorium-accent-mid);
+    outline: 0;
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
+}
+
+.library-action-btn,
 .library-refresh {
     display: grid;
-    width: 34px;
-    height: 34px;
+    width: 28px;
+    height: 28px;
     padding: 0;
     place-items: center;
     border: 1px solid var(--scriptorium-hairline);
@@ -1103,6 +1166,25 @@ body.home-state .outline-panel > :not(.document-library) {
     cursor: pointer;
     transition: color .16s ease, border-color .16s ease,
         background .16s ease, transform .2s ease;
+}
+
+.library-action-btn svg,
+.library-refresh svg {
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.library-action-btn:hover,
+.library-action-btn:focus-visible {
+    border-color: var(--scriptorium-accent-mid);
+    outline: 0;
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
 }
 
 .library-refresh:hover,
@@ -1201,6 +1283,109 @@ body.home-state .outline-panel > :not(.document-library) {
     gap: 8px;
     min-height: 51px;
     padding: 7px 10px;
+}
+
+.library-root--external > .library-root-summary {
+    grid-template-columns: 28px minmax(0, 1fr) auto auto;
+}
+
+.library-root--external .library-root-icon {
+    border-color: color-mix(in srgb, var(--highlight-text) 42%, var(--scriptorium-hairline));
+    background: color-mix(in srgb, var(--highlight-text) 14%, transparent);
+}
+
+.library-root--offline {
+    opacity: .76;
+}
+
+.library-root-remove {
+    display: grid;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: var(--placeholder-text);
+    background: transparent;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+
+.library-root-remove:hover,
+.library-root-remove:focus-visible {
+    outline: 0;
+    color: var(--danger-color);
+    border-color: color-mix(in srgb, var(--danger-color) 42%, transparent);
+    background: color-mix(in srgb, var(--danger-color) 12%, transparent);
+}
+
+.library-section-divider {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 12px 6px 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--scriptorium-hairline);
+    color: var(--placeholder-text);
+    font: 700 var(--scriptorium-local-micro-fs)/1.2 var(--scriptorium-ui);
+    letter-spacing: .06em;
+}
+
+.library-external-empty {
+    margin: 4px 4px 2px;
+    padding: 10px 11px;
+    border: 1px dashed var(--scriptorium-hairline);
+    border-radius: 8px;
+    color: var(--secondary-text);
+    font-size: var(--scriptorium-local-micro-fs);
+    line-height: 1.55;
+}
+
+.library-file.is-active {
+    border-color: var(--scriptorium-accent-mid);
+    color: var(--primary-text);
+    background: var(--scriptorium-accent-soft);
+}
+
+.library-context-menu {
+    position: fixed;
+    z-index: 2000;
+    display: grid;
+    min-width: 156px;
+    padding: 5px;
+    gap: 2px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 10px;
+    background: var(--scriptorium-panel-glass);
+    backdrop-filter: var(--scriptorium-shell-blur);
+    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .28);
+}
+
+.library-context-menu button {
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 7px;
+    color: var(--primary-text);
+    background: transparent;
+    font: 500 var(--scriptorium-local-micro-fs)/1.3 var(--scriptorium-ui);
+    text-align: left;
+    cursor: pointer;
+}
+
+.library-context-menu button:hover,
+.library-context-menu button:focus-visible {
+    outline: 0;
+    background: var(--scriptorium-accent-soft);
+    color: var(--highlight-text);
+}
+
+.library-context-menu button.danger:hover {
+    color: var(--danger-color);
+    background: color-mix(in srgb, var(--danger-color) 14%, transparent);
 }
 
 .library-root-summary:hover,
@@ -1405,11 +1590,47 @@ body.outline-collapsed .outline-panel {
     pointer-events: none;
 }
 
+.sidebar-tab-bar {
+    grid-row: 1;
+    padding: 12px 18px 10px;
+    border-bottom: 1px solid var(--scriptorium-hairline);
+}
+
 .outline-header {
     display: flex;
     align-items: flex-end;
     justify-content: space-between;
-    padding: 22px 18px 14px;
+    gap: 8px;
+    padding: 16px 18px 12px;
+}
+
+.sidebar-tab-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--primary-bg) 32%, transparent);
+}
+
+.sidebar-tab-btn {
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 7px;
+    color: var(--secondary-text);
+    background: transparent;
+    font: 650 var(--scriptorium-local-micro-fs)/1 var(--scriptorium-ui);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color .15s ease, background .15s ease;
+}
+
+.sidebar-tab-btn:hover,
+.sidebar-tab-btn.is-active {
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
 }
 
 .outline-kicker {
@@ -1581,7 +1802,7 @@ body.outline-collapsed .outline-panel {
 
 .outline-empty {
     position: absolute;
-    top: 150px;
+    top: 196px;
     right: 18px;
     left: 18px;
     display: flex;

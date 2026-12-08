@@ -319,18 +319,36 @@ function watchFile(contents, filePath) {
         return { state: 'changed' };
     };
     let watcher = null;
+    const isRemoteMount = /^\/(?:mnt|media|run\/media)\//.test(target);
+    const OFFLINE_CODES = new Set(['ENODEV', 'EIO', 'EHOSTUNREACH', 'ETIMEDOUT', 'ENOTCONN']);
     try {
-        watcher = fs.watch(path.dirname(target), { persistent: false }, (_event, name) => {
-            if (name && String(name).toLowerCase() !== base) return;
+        watcher = fs.watch(path.dirname(target), { persistent: false }, (eventType, name) => {
+            if (!eventType || (name && String(name).toLowerCase() !== base)) return;
             clearTimeout(timer);
             timer = setTimeout(check, 250);
         });
         watcher.on('error', () => {});
-    } catch (_) {
+    } catch {
         watcher = null; // 无法监视（文件夹不存在、无权限）时依靠轮询
     }
-    const poll = setInterval(async () => {
-        const next = stampOf(await fs.stat(target).catch(() => null));
+    let offlineStreak = 0;
+    let poll = isRemoteMount ? 0 : setInterval(async () => {
+        let stat = null;
+        try {
+            stat = await fs.stat(target);
+            offlineStreak = 0;
+        } catch (error) {
+            if (OFFLINE_CODES.has(error?.code)) {
+                offlineStreak += 1;
+                if (offlineStreak >= 2 && poll) {
+                    clearInterval(poll);
+                    poll = 0;
+                }
+                return;
+            }
+            offlineStreak = 0;
+        }
+        const next = stampOf(stat);
         if (next === stamp) return;
         stamp = next;
         clearTimeout(timer);
@@ -339,7 +357,7 @@ function watchFile(contents, filePath) {
     slot.file = {
         path: target,
         check,
-        close() { clearTimeout(timer); clearInterval(poll); try { watcher?.close(); } catch (_) { /* 已关闭 */ } },
+        close() { clearTimeout(timer); if (poll) clearInterval(poll); try { watcher?.close(); } catch (_) { /* 已关闭 */ } },
     };
     return { watching: true, notifications: Boolean(watcher) };
 }

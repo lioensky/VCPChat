@@ -106,6 +106,12 @@
             nativeApi.exportRichDocument(payload),
         listDocumentLibrary: () =>
             nativeApi.listDocumentLibrary(),
+        addExternalLibraryRoot: () =>
+            nativeApi.library?.('add-external-root'),
+        removeExternalLibraryRoot: (rootPath) =>
+            nativeApi.library?.('remove-external-root', { path: rootPath }),
+        setLibraryFilterMode: (filterMode) =>
+            nativeApi.library?.('set-filter-mode', { filterMode }),
         listRecent: () => nativeApi.listRecent(),
         loadStylePacks: () =>
             nativeApi.loadStylePacks?.() || [],
@@ -878,6 +884,8 @@
             window.ScriptoriumLibrary.createLibraryController({
                 elements,
                 persistencePort,
+                documentPort,
+                notificationPort,
                 openPath: (filePath) =>
                     sessionFacade.openPath(filePath),
             });

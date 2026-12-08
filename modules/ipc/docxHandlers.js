@@ -30,6 +30,18 @@ const OPEN_EXTENSIONS = new Set([...PROJECT_EXTENSIONS, ...IMPORT_EXTENSIONS, '.
 const LIBRARY_EXTENSIONS = new Set([
     '.vdocx', '.vpptx', '.docx', '.pptx', '.txt', '.html', '.md', '.excalidraw',
 ]);
+const EXTERNAL_MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
+const EXTERNAL_ALL_DOC_EXTENSIONS = new Set([
+    '.md', '.markdown', '.txt', '.pdf', '.vdocx', '.vpptx', '.vcanvas', '.html', '.htm',
+]);
+const EXTERNAL_IGNORED_DIRS = new Set([
+    'node_modules', 'dist', 'build', 'target', '__pycache__',
+]);
+const EXTERNAL_SCAN_MAX_DEPTH = 4;
+const EXTERNAL_SCAN_MAX_FILES = 500;
+const OFFLINE_MOUNT_ERROR_CODES = new Set([
+    'ENODEV', 'EIO', 'EHOSTUNREACH', 'ETIMEDOUT', 'ENOTCONN', 'ENOENT', 'EACCES',
+]);
 const RECENT_LIMIT = 12;
 const AGENT_REQUEST_TIMEOUT_MS = 30000;
 const AGENT_REVIEW_TIMEOUT_MS = 5 * 60 * 1000;
@@ -85,7 +97,11 @@ let stylePackFilePath = null;
 let svgAssetFilePath = null;
 let preferencesFilePath = null;
 let boundsFilePath = null;
+let externalLibraryFilePath = null;
 let documentLibraryRoots = [];
+let externalLibraryConfig = { roots: [], filterMode: 'markdown' };
+let externalLibraryLoaded = false;
+let externalLibraryWriteQueue = Promise.resolve();
 let initialized = false;
 let fontCache = null;
 let networkFontCache = null;
@@ -675,27 +691,371 @@ async function scanDocumentLibraryDirectory(directoryPath) {
     return entries.sort(compareLibraryEntries);
 }
 
-async function readDocumentLibrary() {
-    const roots = [];
-    for (const root of documentLibraryRoots) {
-        await fs.ensureDir(root.path);
-        let children = await scanDocumentLibraryDirectory(root.path);
-        // Boards 独立展示，保留既有物理目录，不在用户文档中重复列出。
-        if (root.id === 'documents') children = children.filter((entry) =>
-            !(entry.type === 'directory' && entry.name.toLowerCase() === 'boards'));
-        roots.push({
-            id: root.id,
-            label: root.label,
-            description: root.description,
-            path: root.path,
-            children,
+function isRemoteMountPath(targetPath) {
+    const resolved = path.resolve(String(targetPath || ''));
+    return /^\/(?:mnt|media|run\/media)\//.test(resolved);
+}
+
+function mountPrefixOf(targetPath) {
+    const resolved = path.resolve(String(targetPath || ''));
+    const match = resolved.match(/^(\/(?:mnt|media|run\/media)\/[^/]+(?:\/[^/]+)?)/);
+    return match ? match[1] : '';
+}
+
+function sameOrInsideExternalRoot(targetPath, rootPath) {
+    const target = path.resolve(String(targetPath || ''));
+    const root = path.resolve(String(rootPath || ''));
+    return target === root || target.startsWith(`${root}${path.sep}`);
+}
+
+function normalizeExternalFilterMode(mode) {
+    return mode === 'all-docs' ? 'all-docs' : 'markdown';
+}
+
+function extensionsForExternalFilter(filterMode) {
+    return normalizeExternalFilterMode(filterMode) === 'all-docs'
+        ? EXTERNAL_ALL_DOC_EXTENSIONS
+        : EXTERNAL_MARKDOWN_EXTENSIONS;
+}
+
+async function ensureExternalLibraryLoaded() {
+    if (externalLibraryLoaded) return externalLibraryConfig;
+    externalLibraryLoaded = true;
+    try {
+        if (!externalLibraryFilePath || !await fs.pathExists(externalLibraryFilePath)) {
+            externalLibraryConfig = { roots: [], filterMode: 'markdown' };
+            return externalLibraryConfig;
+        }
+        const stored = await fs.readJson(externalLibraryFilePath);
+        const roots = Array.isArray(stored?.roots)
+            ? stored.roots
+                .filter((item) => item && typeof item.path === 'string' && path.isAbsolute(item.path))
+                .map((item) => {
+                    const resolved = path.resolve(item.path);
+                    return {
+                        path: resolved,
+                        label: String(item.label || path.basename(resolved) || resolved),
+                    };
+                })
+            : [];
+        const deduped = [];
+        const seen = new Set();
+        for (const item of roots) {
+            if (seen.has(item.path)) continue;
+            seen.add(item.path);
+            deduped.push(item);
+        }
+        externalLibraryConfig = {
+            roots: deduped,
+            filterMode: normalizeExternalFilterMode(stored?.filterMode),
+        };
+    } catch (error) {
+        console.warn('[Scriptorium] Failed to read external library roots:', error.message);
+        externalLibraryConfig = { roots: [], filterMode: 'markdown' };
+    }
+    return externalLibraryConfig;
+}
+
+function saveExternalLibraryConfig(nextConfig) {
+    externalLibraryConfig = {
+        roots: Array.isArray(nextConfig?.roots) ? nextConfig.roots : [],
+        filterMode: normalizeExternalFilterMode(nextConfig?.filterMode),
+    };
+    externalLibraryLoaded = true;
+    if (!externalLibraryFilePath) return Promise.resolve(externalLibraryConfig);
+    externalLibraryWriteQueue = externalLibraryWriteQueue
+        .catch(() => {})
+        .then(async () => {
+            const payload = {
+                format: 'vcp-scriptorium-external-library',
+                version: 1,
+                updatedAt: new Date().toISOString(),
+                filterMode: externalLibraryConfig.filterMode,
+                roots: externalLibraryConfig.roots,
+            };
+            await fs.ensureDir(path.dirname(externalLibraryFilePath));
+            const tempPath = `${externalLibraryFilePath}.writing-${process.pid}-${Date.now()}`;
+            try {
+                await fs.writeFile(tempPath, JSON.stringify(payload, null, 2), 'utf8');
+                await fs.move(tempPath, externalLibraryFilePath, { overwrite: true });
+            } finally {
+                await fs.remove(tempPath).catch(() => {});
+            }
+            return externalLibraryConfig;
+        });
+    return externalLibraryWriteQueue;
+}
+
+function isPathInsideExternalLibraryRoot(targetPath) {
+    return (externalLibraryConfig.roots || []).some((root) =>
+        sameOrInsideExternalRoot(targetPath, root.path)
+    );
+}
+
+async function scanExternalLibraryDirectory(directoryPath, options = {}) {
+    const allowedExtensions = options.extensions || EXTERNAL_MARKDOWN_EXTENSIONS;
+    const maxDepth = Number.isInteger(options.maxDepth) ? options.maxDepth : EXTERNAL_SCAN_MAX_DEPTH;
+    const maxFiles = Number.isInteger(options.maxFiles) ? options.maxFiles : EXTERNAL_SCAN_MAX_FILES;
+    const counter = options._counter || { count: 0, truncated: false };
+    const depth = Number.isInteger(options._depth) ? options._depth : 0;
+
+    let directoryEntries = [];
+    try {
+        directoryEntries = await fs.readdir(directoryPath, { withFileTypes: true });
+    } catch (error) {
+        if (OFFLINE_MOUNT_ERROR_CODES.has(error?.code)) {
+            if (depth === 0) {
+                return {
+                    accessible: false,
+                    errorCode: error.code,
+                    children: [],
+                    truncated: false,
+                };
+            }
+            return { accessible: true, children: [], truncated: false };
+        }
+        throw error;
+    }
+
+    const entries = [];
+    for (const entry of directoryEntries) {
+        if (counter.count >= maxFiles) {
+            counter.truncated = true;
+            break;
+        }
+        if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+        const entryPath = path.join(directoryPath, entry.name);
+        if (entry.isDirectory()) {
+            if (EXTERNAL_IGNORED_DIRS.has(entry.name) || depth >= maxDepth) continue;
+            const sub = await scanExternalLibraryDirectory(entryPath, {
+                extensions: allowedExtensions,
+                maxDepth,
+                maxFiles,
+                _counter: counter,
+                _depth: depth + 1,
+            });
+            if (sub.children.length) {
+                entries.push({
+                    type: 'directory',
+                    name: entry.name,
+                    path: entryPath,
+                    children: sub.children,
+                });
+            }
+            continue;
+        }
+        const extension = path.extname(entry.name).toLowerCase();
+        if (!entry.isFile() || !allowedExtensions.has(extension)) continue;
+        let stat = null;
+        try {
+            stat = await fs.stat(entryPath);
+        } catch (error) {
+            if (OFFLINE_MOUNT_ERROR_CODES.has(error?.code)) continue;
+            throw error;
+        }
+        counter.count += 1;
+        entries.push({
+            type: 'file',
+            name: entry.name,
+            path: entryPath,
+            extension: extension.slice(1),
+            size: stat.size,
+            modifiedAt: stat.mtimeMs,
         });
     }
+    return {
+        accessible: true,
+        errorCode: null,
+        children: entries.sort(compareLibraryEntries),
+        truncated: counter.truncated,
+    };
+}
+
+function pickFirstExternalFile(entries = []) {
+    const readme = entries.find((item) =>
+        item.type === 'file' && /^readme\.(md|markdown)$/i.test(item.name)
+    );
+    if (readme) return readme.path;
+    const topFile = entries.find((item) => item.type === 'file');
+    if (topFile) return topFile.path;
+    for (const item of entries) {
+        if (item.type === 'directory' && Array.isArray(item.children)) {
+            const nested = pickFirstExternalFile(item.children);
+            if (nested) return nested;
+        }
+    }
+    return null;
+}
+
+async function scanExternalRootsWithFuse(config) {
+    const filterMode = normalizeExternalFilterMode(config?.filterMode);
+    const allowedExtensions = extensionsForExternalFilter(filterMode);
+    const list = Array.isArray(config?.roots) ? config.roots : [];
+    const offlinePrefixes = new Set();
+    const results = new Array(list.length);
+
+    const scanOne = async (root, index) => {
+        const prefix = mountPrefixOf(root.path);
+        if (prefix && offlinePrefixes.has(prefix)) {
+            results[index] = {
+                id: `ext:${root.path}`,
+                external: true,
+                label: root.label || path.basename(root.path) || root.path,
+                description: root.path,
+                path: root.path,
+                accessible: false,
+                errorCode: 'ENODEV',
+                truncated: false,
+                children: [],
+            };
+            return;
+        }
+        const result = await scanExternalLibraryDirectory(root.path, {
+            extensions: allowedExtensions,
+        });
+        if (!result.accessible && prefix && ['ENODEV', 'EIO', 'EHOSTUNREACH', 'ETIMEDOUT', 'ENOTCONN'].includes(result.errorCode)) {
+            offlinePrefixes.add(prefix);
+        }
+        results[index] = {
+            id: `ext:${root.path}`,
+            external: true,
+            label: root.label || path.basename(root.path) || root.path,
+            description: root.path,
+            path: root.path,
+            accessible: result.accessible,
+            errorCode: result.errorCode,
+            truncated: result.truncated,
+            children: result.children,
+        };
+    };
+
+    const localJobs = [];
+    const remoteGroups = new Map();
+    list.forEach((root, index) => {
+        const prefix = mountPrefixOf(root.path);
+        if (!prefix) {
+            localJobs.push(scanOne(root, index));
+        } else {
+            const group = remoteGroups.get(prefix) || [];
+            group.push({ root, index });
+            remoteGroups.set(prefix, group);
+        }
+    });
+
+    const remoteJobs = Array.from(remoteGroups.values()).map(async (items) => {
+        for (const item of items) {
+            await scanOne(item.root, item.index);
+        }
+    });
+
+    await Promise.all([...localJobs, ...remoteJobs]);
+    return results;
+}
+
+async function readDocumentLibrary(_event, options = {}) {
+    const config = await ensureExternalLibraryLoaded();
+    if (options?.filterMode) {
+        config.filterMode = normalizeExternalFilterMode(options.filterMode);
+    }
+    const [roots, externalRoots] = await Promise.all([
+        (async () => {
+            const fixed = [];
+            for (const root of documentLibraryRoots) {
+                await fs.ensureDir(root.path);
+                let children = await scanDocumentLibraryDirectory(root.path);
+                // Boards 独立展示，保留既有物理目录，不在用户文档中重复列出。
+                if (root.id === 'documents') children = children.filter((entry) =>
+                    !(entry.type === 'directory' && entry.name.toLowerCase() === 'boards'));
+                fixed.push({
+                    id: root.id,
+                    label: root.label,
+                    description: root.description,
+                    path: root.path,
+                    children,
+                });
+            }
+            return fixed;
+        })(),
+        scanExternalRootsWithFuse(config),
+    ]);
     return {
         success: true,
         extensions: [...LIBRARY_EXTENSIONS].map((item) => item.slice(1)),
         roots,
+        externalRoots,
+        filterMode: config.filterMode,
     };
+}
+
+async function addExternalLibraryDirectory(dirPath) {
+    const resolved = path.resolve(String(dirPath || ''));
+    if (!path.isAbsolute(resolved)) throw new Error('无效的目录路径。');
+    const stat = await fs.stat(resolved).catch(() => null);
+    if (!stat || !stat.isDirectory()) throw new Error('目标不是有效目录。');
+    const config = await ensureExternalLibraryLoaded();
+    const exists = config.roots.some((item) => item.path === resolved);
+    if (!exists) {
+        await saveExternalLibraryConfig({
+            ...config,
+            roots: [
+                ...config.roots,
+                { path: resolved, label: path.basename(resolved) || resolved },
+            ],
+        });
+    }
+    const scanResult = await scanExternalLibraryDirectory(resolved, {
+        extensions: extensionsForExternalFilter(config.filterMode),
+    });
+    return {
+        added: !exists,
+        path: resolved,
+        firstFilePath: pickFirstExternalFile(scanResult.children),
+    };
+}
+
+async function removeExternalLibraryDirectory(dirPath) {
+    const resolved = path.resolve(String(dirPath || ''));
+    const config = await ensureExternalLibraryLoaded();
+    const nextRoots = config.roots.filter((item) => item.path !== resolved);
+    if (nextRoots.length !== config.roots.length) {
+        await saveExternalLibraryConfig({ ...config, roots: nextRoots });
+    }
+    return { removed: nextRoots.length !== config.roots.length, path: resolved };
+}
+
+async function handleLibraryCommand(event, payload = {}) {
+    const cmd = String(payload?.command || '');
+    if (cmd === 'add-external-root') {
+        const owner = (event?.sender && BrowserWindow.fromWebContents(event.sender)) || docxWindow || mainWindow;
+        const result = await dialog.showOpenDialog(owner, {
+            title: '选择要挂载到文坊的本地或远端目录',
+            properties: ['openDirectory'],
+        });
+        if (result.canceled || !result.filePaths?.length) {
+            return { success: false, canceled: true };
+        }
+        const added = await addExternalLibraryDirectory(result.filePaths[0]);
+        return { success: true, ...added, ...(await readDocumentLibrary()) };
+    }
+    if (cmd === 'remove-external-root') {
+        if (!payload?.path || typeof payload.path !== 'string') {
+            return readDocumentLibrary();
+        }
+        const removed = await removeExternalLibraryDirectory(payload.path);
+        return { success: true, ...removed, ...(await readDocumentLibrary()) };
+    }
+    if (cmd === 'set-filter-mode') {
+        const config = await ensureExternalLibraryLoaded();
+        await saveExternalLibraryConfig({
+            ...config,
+            filterMode: normalizeExternalFilterMode(payload.filterMode),
+        });
+        return readDocumentLibrary();
+    }
+    if (cmd === 'list') {
+        return readDocumentLibrary(event, payload);
+    }
+    throw new Error(`未知目录命令：${cmd}`);
 }
 
 async function readRecentFiles() {
@@ -705,7 +1065,10 @@ async function readRecentFiles() {
         if (!Array.isArray(stored)) return [];
         const existing = [];
         for (const item of stored) {
-            if (item?.path && await fs.pathExists(item.path)) existing.push(item);
+            if (!item?.path) continue;
+            if (isRemoteMountPath(item.path) || await fs.pathExists(item.path)) {
+                existing.push(item);
+            }
         }
         return existing.slice(0, RECENT_LIMIT);
     } catch (error) {
@@ -1523,6 +1886,11 @@ function initialize(params) {
     preferencesFilePath = params.appDataRoot
         ? path.join(params.appDataRoot, 'Scriptorium', 'preferences.json')
         : null;
+    externalLibraryFilePath = params.appDataRoot
+        ? path.join(params.appDataRoot, 'Scriptorium', 'external-library-roots.json')
+        : null;
+    externalLibraryLoaded = false;
+    void ensureExternalLibraryLoaded();
     documentLibraryRoots = [
         {
             id: 'documents',
@@ -1571,8 +1939,15 @@ function initialize(params) {
     ipcMain.on('scriptorium:agent-response', handleAgentResponse);
     ipcMain.handle('docx:choose-open', chooseAndReadDocument);
     ipcMain.handle('scriptorium:choose-import', chooseAndImportDocument);
-    ipcMain.handle('docx:read-path', async (event, filePath) =>
-        await fileViews.open(filePath, { sender: event.sender }) || readDocument(filePath));
+    ipcMain.handle('docx:read-path', async (event, filePath) => {
+        const resolved = typeof filePath === 'string' && path.isAbsolute(filePath)
+            ? path.resolve(filePath)
+            : '';
+        if (resolved && isPathInsideExternalLibraryRoot(resolved)) {
+            require('../scriptorium/fileAccess').grant(resolved);
+        }
+        return await fileViews.open(filePath, { sender: event.sender }) || readDocument(filePath);
+    });
     ipcMain.handle('docx:read-external-resource', readExternalResource);
     ipcMain.handle(
         'scriptorium:resolve-font-stylesheet',
@@ -1587,6 +1962,7 @@ function initialize(params) {
     ipcMain.handle('docx:save', saveDocument);
     ipcMain.handle('scriptorium:export-rich-document', exportRichDocument);
     ipcMain.handle('scriptorium:document-library', readDocumentLibrary);
+    ipcMain.handle('scriptorium:library', handleLibraryCommand);
     ipcMain.handle('docx:recent-list', readRecentFiles);
     ipcMain.handle('scriptorium:style-packs-load', readStylePacks);
     ipcMain.handle('scriptorium:style-packs-save', writeStylePacks);
@@ -1601,11 +1977,15 @@ function initialize(params) {
         ownerOf: (event) => (event?.sender && BrowserWindow.fromWebContents(event.sender)) || docxWindow || mainWindow,
         dataDir: () => path.dirname(recentFilePath),
         libraryDir: () => documentLibraryRoots.find((root) => root.id === 'documents')?.path,
-        libraryRoots: () => documentLibraryRoots.map((root) => root.path),
+        libraryRoots: () => [
+            ...documentLibraryRoots.map((root) => root.path),
+            ...(externalLibraryConfig.roots || []).map((root) => root.path),
+        ],
         recentFiles: readRecentFiles,
         rememberRecentFile,
         atomicWrite,
         importable: (filePath) => OPEN_EXTENSIONS.has(path.extname(String(filePath || '')).toLowerCase()),
+        onDropDirectory: addExternalLibraryDirectory,
     });
 }
 
@@ -1614,7 +1994,10 @@ module.exports = {
     openDocxWindow,
     requestAgentOperation,
     scanDocumentLibraryDirectory,
+    scanExternalLibraryDirectory,
     readDocumentLibrary,
+    addExternalLibraryDirectory,
+    removeExternalLibraryDirectory,
     writeProjectArtifact: (filePath, bytes) =>
         atomicWrite(filePath, Buffer.from(bytes || [])),
     getDocxWindow: () => docxWindow,

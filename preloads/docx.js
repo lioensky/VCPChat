@@ -72,6 +72,7 @@ const scriptoriumAPI = Object.freeze({
     openMarkdownInViewer: (textContent, windowTitle, theme) => ipcRenderer.invoke('display-text-content-in-viewer', textContent, windowTitle, theme),
     markdownFile: command('scriptorium:markdown-file'),
     onMarkdownEvent: (callback) => subscribe('scriptorium:markdown-event', callback),
+    library: command('scriptorium:library'),
     files: command('scriptorium:file'),
     page: command('scriptorium:page'),
     onPageChanged: (callback) => subscribe('scriptorium:page-changed', callback),
@@ -125,7 +126,14 @@ contextBridge.exposeInMainWorld('docxAPI', scriptoriumAPI);
             try { return webUtils.getPathForFile(file); } catch (_) { return ''; }
         }).filter(Boolean);
         void ipcRenderer.invoke('scriptorium:drop', { paths })
-            .then((result) => note(result?.message))
+            .then((result) => {
+                if (result?.externalLibraryUpdated) {
+                    window.dispatchEvent(new CustomEvent('scriptorium:library-updated', {
+                        detail: result,
+                    }));
+                }
+                note(result?.message);
+            })
             .catch((error) => note(`未能打开：${error?.message || error}`));
     }, true);
 })();

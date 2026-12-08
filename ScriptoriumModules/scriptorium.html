@@ -284,7 +284,17 @@
     </div>
 
     <main class="scriptorium-stage">
-        <aside id="outline-panel" class="outline-panel" aria-label="文档导航">
+        <aside id="outline-panel" class="outline-panel" data-sidebar-tab="library" aria-label="文档导航">
+            <div class="sidebar-tab-bar" role="tablist" aria-label="左侧栏视图切换">
+                <div class="sidebar-tab-switch">
+                    <button id="sidebar-tab-outline" class="sidebar-tab-btn"
+                        type="button" role="tab" aria-selected="false"
+                        title="查看当前文档本身的大纲目录">文档大纲</button>
+                    <button id="sidebar-tab-library" class="sidebar-tab-btn is-active"
+                        type="button" role="tab" aria-selected="true"
+                        title="展开文件夹树直接切换其他文件">文件夹</button>
+                </div>
+            </div>
             <section id="document-library" class="document-library"
                 aria-label="文档系统">
                 <header class="library-header">
@@ -292,13 +302,23 @@
                         <span class="outline-kicker">DOCUMENT SYSTEM</span>
                         <h2>文档</h2>
                     </div>
-                    <button id="library-refresh-btn" class="library-refresh"
-                        type="button" title="刷新文档目录"
-                        aria-label="刷新文档目录">
-                        <svg viewBox="0 0 24 24"><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.6-2.6L20 9M4 15l2.3 2.6A7 7 0 0 0 17.9 15"/></svg>
-                    </button>
+                    <div class="library-header-actions">
+                        <button id="library-filter-btn" class="library-filter-btn"
+                            type="button" title="切换外部目录显示：仅 Markdown / 全部可读文档"
+                            aria-pressed="true">仅 MD</button>
+                        <button id="library-add-btn" class="library-action-btn"
+                            type="button" title="添加外部目录到左侧导航（不复制原文件）"
+                            aria-label="添加外部目录">
+                            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                        </button>
+                        <button id="library-refresh-btn" class="library-refresh"
+                            type="button" title="刷新文档目录"
+                            aria-label="刷新文档目录">
+                            <svg viewBox="0 0 24 24"><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.6-2.6L20 9M4 15l2.3 2.6A7 7 0 0 0 17.9 15"/></svg>
+                        </button>
+                    </div>
                 </header>
-                <p class="library-intro">集中访问笔记、文档与演示。展开目录，选择文件即可载入。</p>
+                <p class="library-intro">集中访问笔记、文档与演示。支持添加或拖入本地/远端文件夹，点击即可载入。</p>
                 <div id="document-library-tree" class="document-library-tree"
                     role="tree" aria-label="笔记、文档和演示目录">
                     <div class="library-loading" role="status">
@@ -311,7 +331,7 @@
             </section>
 
             <div class="outline-header">
-                <div>
+                <div class="outline-header-title">
                     <span class="outline-kicker">DOCUMENT MAP</span>
                     <h2>篇章</h2>
                 </div>

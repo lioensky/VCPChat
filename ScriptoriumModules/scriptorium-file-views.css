@@ -43,15 +43,16 @@ body.scriptorium-file-view-open :is(#find-btn, #focus-mode-btn, .resource-collec
 body.scriptorium-file-view-open .document-statusbar :is(.status-group:first-child, .zoom-group > :not(#security-review-toggle)) { visibility: hidden; }
 /* “篇章”面板：原来的标题树、段落索引让开；PDF 显示页面缩略图或书签，表格显示工作表，其他类型显示一句说明。 */
 .outline-panel > :is(.scriptorium-pdf-thumbs, .scriptorium-pdf-marks, .scriptorium-table-sheets, .scriptorium-left-empty) { display: none; }
-body.scriptorium-file-view-open .outline-panel > :is(.outline-tabs, .outline-body, .outline-empty, .slide-navigator-header, .slide-navigator) { display: none !important; }
-body.scriptorium-file-view-open .outline-panel { grid-template-rows: auto minmax(0, 1fr); }
+body.scriptorium-file-view-open .outline-panel:not([data-sidebar-tab="library"]) > :is(.outline-tabs, .outline-body, .outline-empty, .slide-navigator-header, .slide-navigator) { display: none !important; }
+body.scriptorium-file-view-open .outline-panel { grid-template-rows: auto auto minmax(0, 1fr); }
 /* 从首页打开文件时同样显示“篇章”面板（与打开文稿时一致），首页的文库让开；原有规则用了 !important，这里同样需要。 */
-body.home-state.scriptorium-file-view-open .outline-panel > .document-library { display: none !important; }
-body.home-state.scriptorium-file-view-open .outline-panel > .outline-header { display: flex !important; }
-body.scriptorium-file-view-open:not(.scriptorium-pdf-mode, .scriptorium-table-mode) .outline-panel > .scriptorium-left-empty { display: block !important; }
-body.scriptorium-pdf-mode:not([data-scriptorium-pdf-left="marks"]) .outline-panel > .scriptorium-pdf-thumbs { display: grid !important; }
-body.scriptorium-pdf-mode[data-scriptorium-pdf-left="marks"] .outline-panel > .scriptorium-pdf-marks { display: grid !important; }
-body.scriptorium-table-mode .outline-panel > .scriptorium-table-sheets { display: grid !important; }
+body.home-state.scriptorium-file-view-open .outline-panel > .sidebar-tab-bar { display: block !important; }
+body.home-state.scriptorium-file-view-open .outline-panel:not([data-sidebar-tab="library"]) > .document-library { display: none !important; }
+body.home-state.scriptorium-file-view-open .outline-panel:not([data-sidebar-tab="library"]) > .outline-header { display: flex !important; }
+body.scriptorium-file-view-open:not(.scriptorium-pdf-mode, .scriptorium-table-mode) .outline-panel:not([data-sidebar-tab="library"]) > .scriptorium-left-empty { display: block !important; }
+body.scriptorium-pdf-mode:not([data-scriptorium-pdf-left="marks"]) .outline-panel:not([data-sidebar-tab="library"]) > .scriptorium-pdf-thumbs { display: grid !important; }
+body.scriptorium-pdf-mode[data-scriptorium-pdf-left="marks"] .outline-panel:not([data-sidebar-tab="library"]) > .scriptorium-pdf-marks { display: grid !important; }
+body.scriptorium-table-mode .outline-panel:not([data-sidebar-tab="library"]) > .scriptorium-table-sheets { display: grid !important; }
 .scriptorium-left-empty { margin: 0; padding: 14px 18px; border-top: 1px solid var(--scriptorium-hairline); }
 .scriptorium-left-tools { display: inline-flex; align-items: center; gap: 2px; margin: 0 0 0 auto; padding-left: 8px; }
 .scriptorium-left-tools:empty { display: none; }
