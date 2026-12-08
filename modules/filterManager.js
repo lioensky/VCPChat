@@ -3,6 +3,494 @@ window.filterManager = (() => {
     let _electronAPI;
     let _uiHelper;
     let _globalSettingsRef;
+    const FLOATING_MODAL_IDS = ['filterRulesModal', 'filterRuleEditorModal', 'toolAutoApprovalRuleEditorModal'];
+    const FLOATING_POS_STORAGE_PREFIX = 'vcp_floating_modal_pos_';
+    const FLOATING_SIZE_STORAGE_PREFIX = 'vcp_floating_modal_size_';
+    const FLOATING_Z_BASE = 1410;
+    const FLOATING_Z_MAX = 1990;
+    let nextFloatingZ = 1420;
+    let floatingGlobalListenersBound = false;
+
+    function getFloatingModalIdsSet() {
+        return new Set(FLOATING_MODAL_IDS);
+    }
+
+    function readSavedFloatingPosition(modalId) {
+        try {
+            const raw = window.localStorage?.getItem(`${FLOATING_POS_STORAGE_PREFIX}${modalId}`);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (Number.isFinite(parsed?.left) && Number.isFinite(parsed?.top)) {
+                return { left: parsed.left, top: parsed.top };
+            }
+        } catch {
+            // Ignore malformed or restricted storage entries
+        }
+        return null;
+    }
+
+    function writeSavedFloatingPosition(modalId, pos) {
+        if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) return;
+        try {
+            window.localStorage?.setItem(
+                `${FLOATING_POS_STORAGE_PREFIX}${modalId}`,
+                JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) })
+            );
+        } catch {
+            // Ignore storage quota or private mode errors
+        }
+    }
+
+    function readSavedFloatingSize(modalId) {
+        try {
+            const raw = window.localStorage?.getItem(`${FLOATING_SIZE_STORAGE_PREFIX}${modalId}`);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (Number.isFinite(parsed?.width) && Number.isFinite(parsed?.height)) {
+                return { width: parsed.width, height: parsed.height };
+            }
+        } catch {
+            // Ignore malformed or restricted storage entries
+        }
+        return null;
+    }
+
+    function writeSavedFloatingSize(modalId, size) {
+        if (!size || !Number.isFinite(size.width) || !Number.isFinite(size.height)) return;
+        try {
+            window.localStorage?.setItem(
+                `${FLOATING_SIZE_STORAGE_PREFIX}${modalId}`,
+                JSON.stringify({ width: Math.round(size.width), height: Math.round(size.height) })
+            );
+        } catch {
+            // Ignore storage quota or private mode errors
+        }
+    }
+
+    function clampFloatingSize(width, height) {
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        const maxWidth = Math.max(240, vw - 16);
+        const maxHeight = Math.max(200, vh - 16);
+        const minWidth = Math.min(300, maxWidth);
+        const minHeight = Math.min(240, maxHeight);
+        return {
+            width: Math.round(Math.min(Math.max(width, minWidth), maxWidth)),
+            height: Math.round(Math.min(Math.max(height, minHeight), maxHeight)),
+        };
+    }
+
+    function applySavedFloatingSize(modalId) {
+        const modal = document.getElementById(modalId);
+        const content = modal?.querySelector('.modal-content');
+        if (!modal || !content) return;
+
+        let rawSize = readSavedFloatingSize(modalId);
+        if (!rawSize && content.classList.contains('has-floating-custom-size')) {
+            const w = parseFloat(content.style.width);
+            const h = parseFloat(content.style.height);
+            if (Number.isFinite(w) && Number.isFinite(h)) {
+                rawSize = { width: w, height: h };
+            }
+        }
+        if (!rawSize) return;
+
+        const clamped = clampFloatingSize(rawSize.width, rawSize.height);
+        content.classList.add('has-floating-custom-size');
+        content.style.width = `${clamped.width}px`;
+        content.style.height = `${clamped.height}px`;
+    }
+
+    function measureFloatingContentSize(modalId, content) {
+        const rect = content.getBoundingClientRect?.() || { width: 0, height: 0 };
+        const fallbackWidth = modalId === 'filterRulesModal' ? 760 : 520;
+        const fallbackHeight = modalId === 'filterRulesModal' ? 560 : 440;
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        return {
+            width: rect.width > 0 ? rect.width : (content.offsetWidth || Math.min(fallbackWidth, Math.max(240, vw - 16))),
+            height: rect.height > 0 ? rect.height : (content.offsetHeight || Math.min(fallbackHeight, Math.max(200, vh - 16))),
+            measured: rect.width > 0 && rect.height > 0,
+        };
+    }
+
+    function clampFloatingPosition(modalId, left, top, content, sizeOverride = null) {
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        const { width, height } = sizeOverride || measureFloatingContentSize(modalId, content);
+
+        const minVisibleX = Math.min(140, width);
+        const minLeft = -(width - minVisibleX);
+        const maxLeft = vw - minVisibleX;
+
+        const minTop = 4;
+        const minVisibleHeaderY = Math.min(52, height);
+        const maxTop = Math.max(minTop, vh - minVisibleHeaderY);
+
+        return {
+            left: Math.round(Math.min(Math.max(left, minLeft), maxLeft)),
+            top: Math.round(Math.min(Math.max(top, minTop), maxTop)),
+        };
+    }
+
+    function bringFloatingModalToFront(modal) {
+        if (!modal || !modal.classList?.contains('modal-floating-nonmodal')) return;
+        if (nextFloatingZ >= FLOATING_Z_MAX) {
+            const modals = FLOATING_MODAL_IDS
+                .map(id => document.getElementById(id))
+                .filter(Boolean)
+                .sort((a, b) => (parseInt(a.style.zIndex || '0', 10) || FLOATING_Z_BASE) - (parseInt(b.style.zIndex || '0', 10) || FLOATING_Z_BASE));
+            modals.forEach((item, index) => {
+                item.style.zIndex = String(FLOATING_Z_BASE + index);
+            });
+            nextFloatingZ = FLOATING_Z_BASE + modals.length;
+        }
+        nextFloatingZ += 1;
+        modal.style.zIndex = String(nextFloatingZ);
+    }
+
+    function positionFloatingModal(modalId) {
+        const modal = document.getElementById(modalId);
+        const content = modal?.querySelector('.modal-content');
+        if (!modal || !content || !modal.classList.contains('active')) return;
+
+        const saved = readSavedFloatingPosition(modalId);
+        let rawPos = null;
+        let usedSavedOrExisting = false;
+
+        if (saved) {
+            rawPos = saved;
+            usedSavedOrExisting = true;
+        } else if (content.dataset.floatingPositioned === 'true') {
+            const currentLeft = parseFloat(content.style.left);
+            const currentTop = parseFloat(content.style.top);
+            if (Number.isFinite(currentLeft) && Number.isFinite(currentTop)) {
+                rawPos = { left: currentLeft, top: currentTop };
+                usedSavedOrExisting = true;
+            }
+        }
+
+        const size = measureFloatingContentSize(modalId, content);
+        if (!rawPos) {
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 800;
+            let left = (vw - size.width) / 2;
+            let top = (vh - size.height) / 2;
+            if (modalId !== 'filterRulesModal') {
+                const parentModal = document.getElementById('filterRulesModal');
+                if (parentModal?.classList.contains('active')) {
+                    left += 32;
+                    top += 32;
+                }
+            }
+            rawPos = { left, top };
+        }
+
+        const clamped = clampFloatingPosition(modalId, rawPos.left, rawPos.top, content, size);
+        content.style.left = `${clamped.left}px`;
+        content.style.top = `${clamped.top}px`;
+        content.dataset.floatingPositioned = 'true';
+        if (!usedSavedOrExisting && !size.measured) {
+            content.dataset.floatingNeedsMeasureCenter = 'true';
+        } else {
+            delete content.dataset.floatingNeedsMeasureCenter;
+        }
+    }
+
+    function bindFloatingModalBehavior(modalId) {
+        const modal = document.getElementById(modalId);
+        const content = modal?.querySelector('.modal-content');
+        if (!modal || !content || modal.dataset.floatingBound === 'true') return;
+        modal.dataset.floatingBound = 'true';
+
+        content.addEventListener('pointerdown', () => {
+            bringFloatingModalToFront(modal);
+        });
+
+        let resizeHandle = content.querySelector(':scope > .floating-resize-handle');
+        if (!resizeHandle) {
+            resizeHandle = document.createElement('span');
+            resizeHandle.className = 'floating-resize-handle';
+            resizeHandle.setAttribute('aria-hidden', 'true');
+            resizeHandle.title = '拖动调整窗口大小';
+            content.appendChild(resizeHandle);
+        }
+
+        let resizeState = null;
+
+        const finishResize = (persistSize) => {
+            if (!resizeState) return;
+            const activeResize = resizeState;
+            resizeState = null;
+            window.removeEventListener('pointermove', onResizeMove);
+            window.removeEventListener('pointerup', onResizeUp);
+            window.removeEventListener('pointercancel', onResizeCancel);
+            window.removeEventListener('blur', onResizeBlur);
+            content.classList.remove('is-floating-resizing');
+            try {
+                if (typeof resizeHandle.releasePointerCapture === 'function' && activeResize.pointerId !== undefined) {
+                    resizeHandle.releasePointerCapture(activeResize.pointerId);
+                }
+            } catch {
+                // Ignore if pointer capture is already released
+            }
+            if (persistSize) {
+                const finalWidth = parseFloat(content.style.width);
+                const finalHeight = parseFloat(content.style.height);
+                if (Number.isFinite(finalWidth) && Number.isFinite(finalHeight)) {
+                    writeSavedFloatingSize(modalId, { width: finalWidth, height: finalHeight });
+                }
+                if (activeResize.positionShifted) {
+                    const finalLeft = parseFloat(content.style.left);
+                    const finalTop = parseFloat(content.style.top);
+                    if (Number.isFinite(finalLeft) && Number.isFinite(finalTop)) {
+                        writeSavedFloatingPosition(modalId, { left: finalLeft, top: finalTop });
+                    }
+                }
+            }
+        };
+
+        const onResizeMove = (moveEvent) => {
+            if (!resizeState) return;
+            if (resizeState.pointerId !== undefined && moveEvent.pointerId !== undefined && moveEvent.pointerId !== resizeState.pointerId) {
+                return;
+            }
+            const nextWidth = resizeState.originWidth + (moveEvent.clientX - resizeState.startX);
+            const nextHeight = resizeState.originHeight + (moveEvent.clientY - resizeState.startY);
+            const clampedSize = clampFloatingSize(nextWidth, nextHeight);
+            content.classList.add('has-floating-custom-size');
+            content.style.width = `${clampedSize.width}px`;
+            content.style.height = `${clampedSize.height}px`;
+
+            const currentLeft = parseFloat(content.style.left);
+            const currentTop = parseFloat(content.style.top);
+            if (Number.isFinite(currentLeft) && Number.isFinite(currentTop)) {
+                const clampedPos = clampFloatingPosition(modalId, currentLeft, currentTop, content, clampedSize);
+                if (clampedPos.left !== Math.round(currentLeft) || clampedPos.top !== Math.round(currentTop)) {
+                    content.style.left = `${clampedPos.left}px`;
+                    content.style.top = `${clampedPos.top}px`;
+                    resizeState.positionShifted = true;
+                }
+            }
+        };
+
+        const onResizeUp = (upEvent) => {
+            if (!resizeState) return;
+            if (resizeState.pointerId !== undefined && upEvent.pointerId !== undefined && upEvent.pointerId !== resizeState.pointerId) {
+                return;
+            }
+            finishResize(true);
+        };
+
+        const onResizeCancel = (cancelEvent) => {
+            if (!resizeState) return;
+            if (resizeState.pointerId !== undefined && cancelEvent.pointerId !== undefined && cancelEvent.pointerId !== resizeState.pointerId) {
+                return;
+            }
+            finishResize(true);
+        };
+
+        const onResizeBlur = () => {
+            finishResize(true);
+        };
+
+        resizeHandle.addEventListener('pointerdown', (event) => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            if (event.button !== undefined && event.button !== 0) return;
+
+            event.preventDefault();
+            event.stopPropagation();
+            bringFloatingModalToFront(modal);
+
+            const rect = content.getBoundingClientRect?.() || {};
+            const measured = measureFloatingContentSize(modalId, content);
+            const parsedLeft = parseFloat(content.style.left);
+            const parsedTop = parseFloat(content.style.top);
+            if (!Number.isFinite(parsedLeft) && Number.isFinite(rect.left)) {
+                content.style.left = `${Math.round(rect.left)}px`;
+                content.dataset.floatingPositioned = 'true';
+            }
+            if (!Number.isFinite(parsedTop) && Number.isFinite(rect.top)) {
+                content.style.top = `${Math.round(rect.top)}px`;
+                content.dataset.floatingPositioned = 'true';
+            }
+            delete content.dataset.floatingNeedsMeasureCenter;
+
+            resizeState = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
+                originWidth: measured.width,
+                originHeight: measured.height,
+                positionShifted: false,
+            };
+
+            content.classList.add('is-floating-resizing', 'has-floating-custom-size');
+            content.style.width = `${Math.round(measured.width)}px`;
+            content.style.height = `${Math.round(measured.height)}px`;
+
+            try {
+                if (typeof resizeHandle.setPointerCapture === 'function' && event.pointerId !== undefined) {
+                    resizeHandle.setPointerCapture(event.pointerId);
+                }
+            } catch {
+                // Ignore in non-supporting environments
+            }
+
+            window.addEventListener('pointermove', onResizeMove);
+            window.addEventListener('pointerup', onResizeUp);
+            window.addEventListener('pointercancel', onResizeCancel);
+            window.addEventListener('blur', onResizeBlur);
+        });
+
+        const dragHandle = content.querySelector(':scope > .modal-header, :scope > h2');
+        if (!dragHandle) return;
+
+        let dragState = null;
+
+        const finishDrag = (persistPosition) => {
+            if (!dragState) return;
+            const activeDrag = dragState;
+            dragState = null;
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerCancel);
+            window.removeEventListener('blur', onWindowBlur);
+            content.classList.remove('is-floating-dragging');
+            try {
+                if (typeof dragHandle.releasePointerCapture === 'function' && activeDrag.pointerId !== undefined) {
+                    dragHandle.releasePointerCapture(activeDrag.pointerId);
+                }
+            } catch {
+                // Ignore if pointer capture is already released
+            }
+            if (persistPosition) {
+                const finalLeft = parseFloat(content.style.left);
+                const finalTop = parseFloat(content.style.top);
+                if (Number.isFinite(finalLeft) && Number.isFinite(finalTop)) {
+                    writeSavedFloatingPosition(modalId, { left: finalLeft, top: finalTop });
+                }
+            }
+        };
+
+        const onPointerMove = (moveEvent) => {
+            if (!dragState) return;
+            if (dragState.pointerId !== undefined && moveEvent.pointerId !== undefined && moveEvent.pointerId !== dragState.pointerId) {
+                return;
+            }
+            const nextLeft = dragState.originLeft + (moveEvent.clientX - dragState.startX);
+            const nextTop = dragState.originTop + (moveEvent.clientY - dragState.startY);
+            const clamped = clampFloatingPosition(modalId, nextLeft, nextTop, content);
+            content.style.left = `${clamped.left}px`;
+            content.style.top = `${clamped.top}px`;
+            content.dataset.floatingPositioned = 'true';
+            delete content.dataset.floatingNeedsMeasureCenter;
+        };
+
+        const onPointerUp = (upEvent) => {
+            if (!dragState) return;
+            if (dragState.pointerId !== undefined && upEvent.pointerId !== undefined && upEvent.pointerId !== dragState.pointerId) {
+                return;
+            }
+            finishDrag(true);
+        };
+
+        const onPointerCancel = (cancelEvent) => {
+            if (!dragState) return;
+            if (cancelEvent.pointerId !== undefined && cancelEvent.pointerId !== dragState.pointerId) {
+                return;
+            }
+            finishDrag(true);
+        };
+
+        const onWindowBlur = () => {
+            finishDrag(true);
+        };
+
+        dragHandle.addEventListener('pointerdown', (event) => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            if (event.button !== undefined && event.button !== 0) return;
+            if (event.target?.closest?.('.close-button, button, a, input, select, textarea')) return;
+
+            event.preventDefault();
+            bringFloatingModalToFront(modal);
+
+            const rect = content.getBoundingClientRect?.() || {};
+            const parsedLeft = parseFloat(content.style.left);
+            const parsedTop = parseFloat(content.style.top);
+            const originLeft = Number.isFinite(parsedLeft) ? parsedLeft : (Number.isFinite(rect.left) ? rect.left : 0);
+            const originTop = Number.isFinite(parsedTop) ? parsedTop : (Number.isFinite(rect.top) ? rect.top : 0);
+
+            dragState = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
+                originLeft,
+                originTop,
+            };
+
+            content.classList.add('is-floating-dragging');
+            try {
+                if (typeof dragHandle.setPointerCapture === 'function' && event.pointerId !== undefined) {
+                    dragHandle.setPointerCapture(event.pointerId);
+                }
+            } catch {
+                // Ignore in non-supporting environments
+            }
+
+            window.addEventListener('pointermove', onPointerMove);
+            window.addEventListener('pointerup', onPointerUp);
+            window.addEventListener('pointercancel', onPointerCancel);
+            window.addEventListener('blur', onWindowBlur);
+        });
+    }
+
+    function activateFloatingModal(modalId) {
+        if (!getFloatingModalIdsSet().has(modalId)) return;
+        const modal = document.getElementById(modalId);
+        if (!modal) return;
+        modal.classList.add('modal-floating-nonmodal');
+        bindFloatingModalBehavior(modalId);
+        bringFloatingModalToFront(modal);
+        applySavedFloatingSize(modalId);
+        positionFloatingModal(modalId);
+
+        if (typeof window.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(() => {
+                const activeModal = document.getElementById(modalId);
+                const content = activeModal?.querySelector('.modal-content');
+                if (!activeModal?.classList.contains('active') || !content) return;
+                if (content.classList.contains('is-floating-dragging') || content.classList.contains('is-floating-resizing')) return;
+                if (content.dataset.floatingNeedsMeasureCenter === 'true') {
+                    delete content.dataset.floatingPositioned;
+                }
+                applySavedFloatingSize(modalId);
+                positionFloatingModal(modalId);
+            });
+        }
+    }
+
+    function ensureFloatingModalGlobalListeners() {
+        if (floatingGlobalListenersBound) return;
+        floatingGlobalListenersBound = true;
+
+        document.addEventListener('modal-visibility-changed', (event) => {
+            const { modalId, active } = event.detail || {};
+            if (active && getFloatingModalIdsSet().has(modalId)) {
+                activateFloatingModal(modalId);
+            }
+        });
+
+        window.addEventListener('resize', () => {
+            FLOATING_MODAL_IDS.forEach((modalId) => {
+                const modal = document.getElementById(modalId);
+                if (modal?.classList.contains('active')) {
+                    applySavedFloatingSize(modalId);
+                    positionFloatingModal(modalId);
+                }
+            });
+        });
+    }
     const stateChannel = window.VCPStateChannels?.create('notification-filter', Object.freeze({
         ready: false, enabled: false, ruleCount: 0
     })) || null;
@@ -63,6 +551,7 @@ window.filterManager = (() => {
             console.error("[FilterManager] Modal elements not found even after openModal!");
             return;
         }
+        activateFloatingModal('filterRulesModal');
 
         bindNotificationCollapseSettings();
         // 更新状态显示
@@ -319,8 +808,7 @@ window.filterManager = (() => {
             document.getElementById('filterRuleDurationInfinite').checked = false;
             document.getElementById('filterRuleEnabled').checked = true;
         }
-
-        _uiHelper.openModal('filterRuleEditorModal');
+        activateFloatingModal('filterRuleEditorModal');
     }
 
     /**
@@ -455,6 +943,7 @@ window.filterManager = (() => {
 
     function openToolAutoApprovalRuleEditor(ruleToEdit = null) {
         _uiHelper.openModal('toolAutoApprovalRuleEditorModal');
+        activateFloatingModal('toolAutoApprovalRuleEditorModal');
 
         const form = document.getElementById('toolAutoApprovalRuleEditorForm');
         const title = document.getElementById('toolAutoApprovalRuleEditorTitle');
@@ -691,6 +1180,7 @@ window.filterManager = (() => {
         normalizeToolAutoApprovalRules(getGlobalSettings());
         publishFilterState('initialized');
         window.notificationRenderer?.refreshNotificationCollapse?.();
+        ensureFloatingModalGlobalListeners();
 
         // 🟢 监听模态框就绪事件，动态绑定延迟加载的元素
         document.addEventListener('modal-ready', (e) => {

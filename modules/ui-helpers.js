@@ -830,8 +830,10 @@
             document.dispatchEvent(new CustomEvent('modal-visibility-changed', {
                 detail: { modalId, active: true, root: modalElement, generation }
             }));
-            // 确保新打开的模态框获得焦点
-            modalElement.focus();
+            // 非模态悬浮窗不强抢焦点，便于用户在底层聊天会话中自由划词复制
+            if (!modalElement.classList.contains('modal-floating-nonmodal')) {
+                modalElement.focus();
+            }
         } else {
             console.warn(`[UI Helper] Modal "${modalId}" not found and no template available.`);
         }
