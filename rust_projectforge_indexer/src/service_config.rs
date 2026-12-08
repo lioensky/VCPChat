@@ -88,12 +88,12 @@ impl Config {
         Ok(Self {
             query_budget,
             allowed_roots:roots,
-            validator:ValidatorProcess {
-                executable:absolute_existing(&wire.node_executable,false)?,
-                worker:strip_verbatim(absolute_existing(&wire.validation_worker,false)?),
-                cwd:absolute_existing(&wire.validation_cwd,true)?,
-                timeout:Duration::from_millis(wire.validation_timeout_ms),
-            },
+            validator:ValidatorProcess::new(
+                absolute_existing(&wire.node_executable,false)?,
+                strip_verbatim(absolute_existing(&wire.validation_worker,false)?),
+                absolute_existing(&wire.validation_cwd,true)?,
+                Duration::from_millis(wire.validation_timeout_ms),
+            ),
         })
     }
 }

@@ -3,7 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
@@ -20,6 +20,9 @@ const SCHEMA: &str = include_str!("storage_schema.sql");
 const MAX_READ_CONCURRENCY: usize = 16;
 /// Default read-only budget of a storage process without explicit configuration.
 pub(crate) const DEFAULT_MAX_READ_CONCURRENCY: usize = 4;
+/// Periodic lightweight WAL checkpoint thresholds (never blocks concurrent readers).
+const WAL_CHECKPOINT_WRITE_INTERVAL: u64 = 32;
+const WAL_CHECKPOINT_TIME_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct Store {
     pub(crate) db: Connection,
@@ -27,6 +30,8 @@ pub struct Store {
     path: PathBuf,
     /// Read concurrency granted to the query pool; the pool enforces it per query.
     max_read_concurrency: usize,
+    writes_since_checkpoint: u64,
+    last_checkpoint: Instant,
     _ownership: File,
 }
 
@@ -174,7 +179,48 @@ impl Store {
         tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES ('schema_version','2')", [])?;
         tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES ('service_schema_version','5')", [])?;
         tx.commit()?;
-        Ok(Self { db, path, max_read_concurrency, _ownership: ownership })
+        Ok(Self {
+            db,
+            path,
+            max_read_concurrency,
+            writes_since_checkpoint: 0,
+            last_checkpoint: Instant::now(),
+            _ownership: ownership,
+        })
+    }
+
+    /// Non-blocking passive WAL checkpoint: flushes completed frames back to the main DB
+    /// without blocking concurrent readers. Returns `(busy, log_frames, checkpointed_frames)`.
+    pub fn wal_checkpoint_passive(&self) -> Result<(i64, i64, i64)> {
+        let row = self.db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        Ok(row)
+    }
+
+    /// Graceful-shutdown WAL truncate checkpoint: flushes frames and truncates the WAL file
+    /// without stalling if a stray reader still holds a snapshot.
+    pub fn wal_checkpoint_truncate(&self) -> Result<(i64, i64, i64)> {
+        let _ = self.db.busy_timeout(Duration::from_millis(50));
+        let result = self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        });
+        let _ = self.db.busy_timeout(Duration::from_secs(5));
+        Ok(result?)
+    }
+
+    /// Periodic lightweight WAL maintenance called after committed writes.
+    /// Best-effort: never fails an already-committed mutation.
+    pub fn maybe_wal_checkpoint(&mut self) -> Option<(i64, i64, i64)> {
+        self.writes_since_checkpoint = self.writes_since_checkpoint.saturating_add(1);
+        if self.writes_since_checkpoint < WAL_CHECKPOINT_WRITE_INTERVAL
+            && self.last_checkpoint.elapsed() < WAL_CHECKPOINT_TIME_INTERVAL
+        {
+            return None;
+        }
+        self.writes_since_checkpoint = 0;
+        self.last_checkpoint = Instant::now();
+        self.wal_checkpoint_passive().ok()
     }
 
     /// Canonical database path, shared with every pooled read-only connection.
@@ -830,7 +876,14 @@ impl Store {
         tx.execute("INSERT INTO service_operations(id,request_hash,result,created_at) VALUES (?,?,?,?)",
             params![operation,digest,serde_json::to_string(&result)?,ts])?;
         tx.commit()?;
+        let _ = self.maybe_wal_checkpoint();
         Ok(result)
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = self.wal_checkpoint_truncate();
     }
 }
 
@@ -1081,5 +1134,16 @@ mod tests {
         drop(fresh); drop(reader); drop(store);
         let store=Store::open(&path).unwrap();
         assert_eq!(store.query("store.listProjects",&json!({})).unwrap().as_array().unwrap().len(),2);
+    }
+
+    #[test]
+    fn wal_checkpoint_passive_and_truncate_flush_committed_frames() {
+        let (_dir, mut store) = open();
+        project(&mut store);
+        let (busy_p, _log_p, _chk_p) = store.wal_checkpoint_passive().unwrap();
+        assert_eq!(busy_p, 0);
+        let (busy_t, log_t, chk_t) = store.wal_checkpoint_truncate().unwrap();
+        assert_eq!(busy_t, 0);
+        assert_eq!(log_t, chk_t);
     }
 }

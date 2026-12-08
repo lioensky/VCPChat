@@ -591,8 +591,23 @@ function createNativeService(options = {}) {
             return null;
         }
     }
+    function serializeBeforeExports(beforeExports) {
+        if (!beforeExports) return null;
+        if (beforeExports instanceof Map) {
+            const out = {};
+            for (const [rel, names] of beforeExports.entries()) {
+                if (typeof rel !== 'string' || !rel) continue;
+                out[rel] = names ? [...names] : [];
+            }
+            return Object.keys(out).length ? out : null;
+        }
+        if (typeof beforeExports === 'object' && !Array.isArray(beforeExports)) {
+            return Object.keys(beforeExports).length ? beforeExports : null;
+        }
+        return null;
+    }
     async function appendWriteImpact(renderedText, details, { projectRoot, beforeSnap, changedPaths = [], sessionKey = null } = {}) {
-        if (!projectRoot || !details || !runtime.indexer?.usable || typeof LG.analyzeWriteImpact !== 'function') {
+        if (!projectRoot || !details || !runtime.indexer?.usable) {
             return { text: renderedText, details };
         }
         const committed = details.status === 'ok' || details.batchId !== undefined || details.nodeId !== undefined || Array.isArray(details.nodeIds);
@@ -600,13 +615,41 @@ function createNativeService(options = {}) {
         try {
             const changedAbs = resolveInsideRoot(projectRoot, changedPaths);
             if (!changedAbs.length) return { text: renderedText, details };
-            const refreshed = await invalidateGraphForFiles(projectRoot, changedAbs);
-            const afterHit = refreshed ? passiveGraphOf(projectRoot, changedAbs[0]) : null;
-            if (!afterHit?.graph) return { text: renderedText, details };
-            const subRels = changedAbs.filter(abs => isPathInside(abs, afterHit.subRoot)).map(abs => toPosixRelative(afterHit.subRoot, abs));
-            const beforeExports = beforeSnap && beforeSnap.subRoot === afterHit.subRoot ? beforeSnap.exports : null;
-            const rawImpact = LG.analyzeWriteImpact({ beforeExports, graph: afterHit.graph, changedPaths: subRels });
-            const impact = rebaseImpactPaths(rawImpact, afterHit.subRoot, projectRoot);
+            let impact = null;
+            if (typeof runtime.indexer.writeImpact === 'function') {
+                const subRoot = beforeSnap?.subRoot || path.resolve(projectRoot);
+                const subRels = changedAbs
+                    .filter(abs => isPathInside(abs, subRoot))
+                    .map(abs => toPosixRelative(subRoot, abs));
+                if (subRels.length) {
+                    const serializedBefore = serializeBeforeExports(beforeSnap?.exports);
+                    let nativeRaw = null;
+                    try {
+                        nativeRaw = await runtime.indexer.writeImpact(subRoot, {
+                            changedPaths: subRels,
+                            ...(serializedBefore ? { beforeExports: serializedBefore } : {}),
+                            ignoreDirs: ignoreDirsOf(),
+                        });
+                    } catch {
+                        nativeRaw = null;
+                    }
+                    if (nativeRaw && typeof nativeRaw === 'object'
+                        && Array.isArray(nativeRaw.brokenExports)
+                        && Array.isArray(nativeRaw.affectedTests)) {
+                        impact = rebaseImpactPaths(nativeRaw, subRoot, projectRoot);
+                    }
+                }
+            }
+            if (!impact && typeof LG.analyzeWriteImpact === 'function') {
+                const refreshed = await invalidateGraphForFiles(projectRoot, changedAbs);
+                const afterHit = refreshed ? passiveGraphOf(projectRoot, changedAbs[0]) : null;
+                if (!afterHit?.graph) return { text: renderedText, details };
+                const subRels = changedAbs.filter(abs => isPathInside(abs, afterHit.subRoot)).map(abs => toPosixRelative(afterHit.subRoot, abs));
+                const beforeExports = beforeSnap && beforeSnap.subRoot === afterHit.subRoot ? beforeSnap.exports : null;
+                const rawImpact = LG.analyzeWriteImpact({ beforeExports, graph: afterHit.graph, changedPaths: subRels });
+                impact = rebaseImpactPaths(rawImpact, afterHit.subRoot, projectRoot);
+            }
+            if (!impact) return { text: renderedText, details };
             const { formatWriteImpactHint } = require('./writeImpact');
             const hint = formatWriteImpactHint(impact, { sessionKey, changedPaths: changedAbs });
             if (hint) {
@@ -704,7 +747,7 @@ function createNativeService(options = {}) {
         return textResult(text, { command: 'References', scope: scan.label, ...r });
     }
 
-    async function evalSymbolCmd(args) {
+    async function evalSymbolCmd(args, _context, signal) {
         const ctx = await projectOf(args, { write: true });
         const parsed = SR.splitPathSymbol(A.str(args, 'path'));
         const ref = parsed.symbol || A.str(args, 'symbol');
@@ -717,7 +760,7 @@ function createNativeService(options = {}) {
             return textResult(renderSymbolMiss(file, resolved.res, 'EvalSymbol'), { command: 'EvalSymbol', status: resolved.res.status, candidates: resolved.res.candidates, suggestions: resolved.res.suggestions });
         }
         if (resolved.outline.hasError) return textResult('EvalSymbol: source contains syntax errors; execution rejected', { command: 'EvalSymbol', status: 'syntax_error' });
-        const result = await ES.evaluate({ root: ctx.rootInfo.root, file: realFile, symbol: resolved.res.symbol.qualified, sourceHash: resolved.disk.hash, args });
+        const result = await ES.evaluate({ root: ctx.rootInfo.root, file: realFile, symbol: resolved.res.symbol.qualified, sourceHash: resolved.disk.hash, args, signal });
         return textResult(ES.render(result, file.rel), { command: 'EvalSymbol', projectId: ctx.project.id, path: file.rel, valueEncoding: 'typed-v1', ...result });
     }
 

@@ -18,7 +18,7 @@ const createIgnore = require('ignore');
 
 // 默认忽略的目录名（大小写不敏感）。虚拟环境另外通过 pyvenv.cfg 识别。
 const DEFAULT_IGNORED_DIRS = new Set([
-    '.git', '.svn', '.hg',
+    '.git', '.svn', '.hg', '.forge',
     'node_modules', 'bower_components', 'jspm_packages', '.pnpm-store', '.yarn',
     '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nox', '.hypothesis', '.ipynb_checkpoints',
     '.venv', 'venv', 'env', '.env', 'virtualenv', '.conda',

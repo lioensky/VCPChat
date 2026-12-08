@@ -49,7 +49,8 @@ function truncateUtf8(str, maxBytes = ERROR_BYTES) {
     return text.slice(0, lo) + '...(truncated)';
 }
 
-// 结构化软截断（Max-Min Water-Filling 等比缩水）已抽到 ./queryTruncation.cjs；本文件只保留错误串截断。
+// 结构化软截断（Max-Min Water-Filling 等比缩水）已抽到 ./queryTruncation.cjs，
+// 与 DSH 主端 forge-query-truncation.cjs 同源；本文件只保留错误串截断。
 
 /**
  * The bootstrap is stringified into the fresh VM context. It must not close
@@ -340,7 +341,7 @@ function vmBootstrap() {
     };
 }
 
-function buildVmRunner() {
+function buildVmRunner(callRpc) {
     const sandbox = Object.create(null);
     const context = vm.createContext(sandbox, {
         name: 'projectforge-query-worker',
@@ -352,7 +353,7 @@ function buildVmRunner() {
             try { onReject('QUERY_RPC_FORBIDDEN: invalid primitive op'); } catch { /* disposed */ }
             return;
         }
-        callHostRpc(op, argsJson).then(
+        callRpc(op, argsJson).then(
             (jsonPayload) => {
                 try { onResolve(typeof jsonPayload === 'string' ? jsonPayload : 'null'); } catch { /* disposed */ }
             },
@@ -395,11 +396,8 @@ function buildVmRunner() {
     };
 }
 
-let settled = false;
-let running = false;
-let maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES;
+let activeSession = null;
 let nextRpcId = 1;
-const pendingRpcs = new Map();
 
 function safeSend(message) {
     try {
@@ -413,49 +411,70 @@ function safeSend(message) {
     return false;
 }
 
-function rejectPendingRpcs(reason) {
-    for (const [, pending] of pendingRpcs) pending.reject(new Error(reason));
-    pendingRpcs.clear();
+function rejectPendingRpcs(session, reason) {
+    for (const [, pending] of session.pendingRpcs) pending.reject(new Error(reason));
+    session.pendingRpcs.clear();
 }
 
-function settleOk(jsonText) {
-    if (settled) return;
-    settled = true;
-    rejectPendingRpcs('QUERY_ABORTED: worker settled');
-    safeSend({ type: 'result', ok: true, json: typeof jsonText === 'string' ? jsonText : 'null' });
-    setImmediate(() => process.exit(0));
+function getHeapUsedBytes() {
+    try {
+        return process.memoryUsage().heapUsed;
+    } catch {
+        return 0;
+    }
 }
 
-function settleError(code, message) {
-    if (settled) return;
-    settled = true;
-    rejectPendingRpcs('QUERY_ABORTED: worker settled');
+function settleSessionOk(session, jsonText) {
+    if (session.settled) return;
+    session.settled = true;
+    if (activeSession === session) activeSession = null;
+    rejectPendingRpcs(session, 'QUERY_ABORTED: worker settled');
+    safeSend({
+        type: 'result',
+        execId: session.execId,
+        ok: true,
+        json: typeof jsonText === 'string' ? jsonText : 'null',
+        heapUsedBytes: getHeapUsedBytes(),
+        reusable: session.reusable,
+    });
+    if (!session.reusable) setImmediate(() => process.exit(0));
+}
+
+function settleSessionError(session, code, message, { fatal = false } = {}) {
+    if (session.settled) return;
+    session.settled = true;
+    if (activeSession === session) activeSession = null;
+    rejectPendingRpcs(session, 'QUERY_ABORTED: worker settled');
     const text = String(message == null ? '' : message).replace(/^(?:Error:\s*)+/, '');
     safeSend({
         type: 'result',
+        execId: session.execId,
         ok: false,
         code: String(code || 'QUERY_EXEC_ERROR'),
         message: truncateUtf8(text || 'Unknown query error', ERROR_BYTES),
+        heapUsedBytes: getHeapUsedBytes(),
+        reusable: false,
     });
-    setImmediate(() => process.exit(0));
+    if (!session.reusable || fatal) setImmediate(() => process.exit(fatal ? 1 : 0));
 }
 
-function callHostRpc(op, argsJson) {
+function callHostRpc(session, op, argsJson) {
     return new Promise((resolve, reject) => {
-        if (settled) {
+        if (session.settled || activeSession !== session) {
             reject(new Error('QUERY_ABORTED: query already terminated'));
             return;
         }
         const id = nextRpcId++;
-        pendingRpcs.set(id, { resolve, reject });
+        session.pendingRpcs.set(id, { resolve, reject });
         const sent = safeSend({
             type: 'rpc',
+            execId: session.execId,
             id,
             op,
             argsJson: typeof argsJson === 'string' ? argsJson : '[]',
         });
         if (!sent) {
-            pendingRpcs.delete(id);
+            session.pendingRpcs.delete(id);
             reject(new Error('QUERY_IPC_ERROR: worker IPC channel is closed'));
         }
     });
@@ -474,29 +493,38 @@ async function handleMessage(message) {
     if (!message || typeof message !== 'object') return;
 
     if (message.type === 'rpc_res') {
-        const pending = pendingRpcs.get(message.id);
+        const session = activeSession;
+        if (!session || session.settled) return;
+        if (message.execId !== undefined && message.execId !== session.execId) return;
+        const pending = session.pendingRpcs.get(message.id);
         if (!pending) return;
-        pendingRpcs.delete(message.id);
+        session.pendingRpcs.delete(message.id);
         if (message.ok) pending.resolve(typeof message.json === 'string' ? message.json : 'null');
         else pending.reject(new Error(String(message.message || 'QUERY_RPC_ERROR: primitive call failed')));
         return;
     }
 
-    if (message.type !== 'exec' || running || settled) return;
-    running = true;
+    if (message.type !== 'exec' || activeSession) return;
 
-    maxOutputBytes = positiveInt(message.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, 1);
+    const session = {
+        execId: Number.isSafeInteger(message.execId) ? message.execId : 1,
+        reusable: message.reusable === true,
+        settled: false,
+        maxOutputBytes: positiveInt(message.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, 1),
+        pendingRpcs: new Map(),
+    };
+    activeSession = session;
 
     if (typeof message.code !== 'string' || !message.code.trim()) {
-        settleError('QUERY_INVALID_ARGUMENTS', 'code must be a non-empty string');
+        settleSessionError(session, 'QUERY_INVALID_ARGUMENTS', 'code must be a non-empty string');
         return;
     }
 
     let runner;
     try {
-        runner = buildVmRunner();
+        runner = buildVmRunner((op, argsJson) => callHostRpc(session, op, argsJson));
     } catch (error) {
-        settleError('QUERY_BOOTSTRAP_ERROR', formatError(error));
+        settleSessionError(session, 'QUERY_BOOTSTRAP_ERROR', formatError(error), { fatal: true });
         return;
     }
 
@@ -504,23 +532,24 @@ async function handleMessage(message) {
     try {
         fn = runner.compile(message.code);
     } catch (error) {
-        settleError('QUERY_SYNTAX_ERROR', formatError(error));
+        settleSessionError(session, 'QUERY_SYNTAX_ERROR', formatError(error));
         return;
     }
 
     try {
         const jsonText = await runner.run(fn);
-        if (settled) return;
-        const soft = softTruncateJson(jsonText, maxOutputBytes);
-        settleOk(soft.json);
+        if (session.settled) return;
+        const soft = softTruncateJson(jsonText, session.maxOutputBytes);
+        settleSessionOk(session, soft.json);
     } catch (error) {
+        if (session.settled) return;
         const rawMessage = formatError(error);
         const codeMatch = /(?:^|\n)(?:Error:\s*)*(QUERY_[A-Z0-9_]+):\s*/.exec(rawMessage);
-        if (codeMatch) settleError(codeMatch[1], rawMessage);
+        if (codeMatch) settleSessionError(session, codeMatch[1], rawMessage);
         else if (/Converting circular structure to JSON|Do not know how to serialize|Invalid string length/i.test(rawMessage)) {
-            settleError('QUERY_SERIALIZE_ERROR', rawMessage);
+            settleSessionError(session, 'QUERY_SERIALIZE_ERROR', rawMessage);
         } else {
-            settleError('QUERY_EXEC_ERROR', rawMessage);
+            settleSessionError(session, 'QUERY_EXEC_ERROR', rawMessage);
         }
     }
 }
@@ -529,17 +558,25 @@ function main() {
     process.on('disconnect', () => process.exit(0));
     process.on('unhandledRejection', (reason) => {
         const message = reason && reason.message ? reason.message : String(reason);
-        if (!settled) settleError('QUERY_UNHANDLED_REJECTION', 'Unhandled promise rejection in query: ' + message);
-        // After a successful result, orphan rejections are swallowed inside
-        // this short-lived process only; they must never reach the host.
+        if (activeSession && !activeSession.settled) {
+            settleSessionError(activeSession, 'QUERY_UNHANDLED_REJECTION', 'Unhandled promise rejection in query: ' + message, { fatal: true });
+        } else {
+            // An orphan rejection while idle taints this worker; exit cleanly so the pool retires it.
+            process.exit(0);
+        }
     });
     process.on('uncaughtException', (error) => {
-        if (!settled) settleError('QUERY_UNCAUGHT_EXCEPTION', formatError(error));
-        else process.exit(1);
+        if (activeSession && !activeSession.settled) {
+            settleSessionError(activeSession, 'QUERY_UNCAUGHT_EXCEPTION', formatError(error), { fatal: true });
+        } else {
+            process.exit(1);
+        }
     });
     process.on('message', (message) => {
         Promise.resolve(handleMessage(message)).catch((error) => {
-            if (!settled) settleError('QUERY_WORKER_ERROR', formatError(error));
+            if (activeSession && !activeSession.settled) {
+                settleSessionError(activeSession, 'QUERY_WORKER_ERROR', formatError(error), { fatal: true });
+            }
         });
     });
 }

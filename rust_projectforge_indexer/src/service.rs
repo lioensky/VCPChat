@@ -1,16 +1,33 @@
 //! Dedicated storage process mode of the existing executable.
 //! No automatic DB path: deployment must explicitly hand over ownership before launching.
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
+use tree_sitter::Parser;
+use crate::persist_index::derive_index_db_path;
+use crate::scan::Cache;
 use crate::service_config::QueryBudget;
 use crate::{storage::Store, transport};
 
 pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let stdin = io::stdin();
+    let input = stdin.lock();
+    let stdout = io::stdout();
+    run_with_io(path, config_path, input, stdout)
+}
+
+pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
+    path: &Path,
+    config_path: Option<&Path>,
+    mut input: R,
+    writer_out: W,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Validate host configuration before opening/migrating the database.
     let config=config_path.map(crate::service_config::Config::load).transpose()?;
     let runtime=if config.is_some() {
@@ -43,23 +60,37 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
             }
         }
     }
-    let output = Mutex::new(io::stdout());
+    let index_db_path = derive_index_db_path(store.database_path());
+    let index_cache = match Cache::with_persist_path(&index_db_path) {
+        Ok(cache) => cache,
+        Err(err) => {
+            eprintln!("[projectforge-storage] persist index open failed ({}): {err}; falling back to memory cache", index_db_path.display());
+            Cache::default()
+        }
+    };
+    let output = Mutex::new(writer_out);
     send_frame(&output, &json!({
         "type":"ready","service":"projectforge-storage","protocolVersion":1,
         "maxFrameBytes":transport::MAX_FRAME_BYTES,
         "capabilities":if config.is_some() {
             vec!["businessQueries","atomicHistory","operationStatus","nativeEditV1",
-                "boundedConcurrentQueries"]
-        } else {vec!["businessQueries","atomicHistory","operationStatus","boundedConcurrentQueries"]},
+                "boundedConcurrentQueries","unifiedIndex","nativeL2"]
+        } else {vec!["businessQueries","atomicHistory","operationStatus","boundedConcurrentQueries","unifiedIndex","nativeL2"]},
         "budgets":reads.budget_json(),
         "filesystemCommit":config.is_some()
     }))?;
     let (writer_tx, writer_rx) = std::sync::mpsc::sync_channel::<(Value, String, Value)>(budget.max_query_queue);
     let (read_tx, read_rx) = std::sync::mpsc::sync_channel::<(Value, String, Value)>(budget.max_query_queue);
+    let (index_tx, index_rx) = std::sync::mpsc::sync_channel::<(Value, String, Value)>(budget.max_query_queue);
+    let index_queued = Arc::new(AtomicUsize::new(0));
+    let pending_invalidations: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
     let read_rx = Mutex::new(read_rx);
     let rx_ref = &read_rx;
     let output_ref = &output;
     let reads_ref = &reads;
+    let writer_invalidations = Arc::clone(&pending_invalidations);
+    let index_invalidations = Arc::clone(&pending_invalidations);
+    let index_worker_queued = Arc::clone(&index_queued);
     std::thread::scope(|scope| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let writer = scope.spawn(move || -> io::Result<()> {
             while let Ok((id, method, params)) = writer_rx.recv() {
@@ -85,12 +116,71 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
                     },
                     _ => store.query(&method, &params),
                 };
-                if result.is_ok() && is_mutation(&method) {
-                    reads_ref.stats.completed_mutations.fetch_add(1, Ordering::SeqCst);
+                if let Ok(ref val) = result {
+                    if is_mutation(&method) {
+                        reads_ref.stats.completed_mutations.fetch_add(1, Ordering::SeqCst);
+                        if matches!(method.as_str(), "edit.execute" | "edit.resolve" | "file.execute") {
+                            let written = collect_written_paths(&store, &params, val);
+                            if !written.is_empty() {
+                                let mut guard = writer_invalidations.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.extend(written);
+                            }
+                            let _ = store.maybe_wal_checkpoint();
+                        }
+                    }
                 }
                 let response = match result {
                     Ok(result) => json!({"id":id,"ok":true,"result":result}),
                     Err(error) => json!({"id":id,"ok":false,"error":{"code":"STORE_ERROR","message":error.to_string()}}),
+                };
+                send_frame(output_ref, &response)?;
+            }
+            Ok(())
+        });
+
+        let index_worker = scope.spawn(move || -> io::Result<()> {
+            let mut state = crate::State { parser: Parser::new(), cache: index_cache };
+            let should_stop = {
+                let q = Arc::clone(&index_worker_queued);
+                move || q.load(Ordering::SeqCst) > 0
+            };
+            loop {
+                let task = if state.cache.pending_len() > 0 {
+                    match index_rx.try_recv() {
+                        Ok(task) => task,
+                        Err(TryRecvError::Empty) => {
+                            drain_invalidations(&index_invalidations, &mut state.cache);
+                            if catch_unwind(AssertUnwindSafe(|| {
+                                state.cache.step_pending(crate::PENDING_BATCH_BYTES, &should_stop)
+                            }))
+                            .is_err()
+                            {
+                                eprintln!("[projectforge-storage] panic while filling pending index cache");
+                            }
+                            continue;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                } else {
+                    match index_rx.recv() {
+                        Ok(task) => task,
+                        Err(_) => break,
+                    }
+                };
+                index_worker_queued.fetch_sub(1, Ordering::SeqCst);
+                let (id, method, params) = task;
+                drain_invalidations(&index_invalidations, &mut state.cache);
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    crate::handle_index_rpc(&mut state, &method, &params)
+                }));
+                let response = match outcome {
+                    Ok(Ok(result)) => json!({"id": id, "ok": true, "result": result}),
+                    Ok(Err(f)) => json!({"id": id, "ok": false, "error": {"code": f.code, "message": f.message}}),
+                    Err(_) => {
+                        state.parser = Parser::new();
+                        eprintln!("[projectforge-storage] panic while handling {method}");
+                        json!({"id": id, "ok": false, "error": {"code": "PANIC", "message": "索引器内部错误（已恢复）"}})
+                    }
                 };
                 send_frame(output_ref, &response)?;
             }
@@ -116,8 +206,6 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
             }));
         }
 
-        let stdin = io::stdin();
-        let mut input = stdin.lock();
         let mut shutdown_id: Option<Value> = None;
         while let Some(line) = transport::read_frame(&mut input, transport::MAX_FRAME_BYTES)? {
             if line.trim().is_empty() { continue; }
@@ -154,8 +242,17 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
                 continue;
             }
             let params = request.get("params").cloned().unwrap_or(Value::Null);
-            // Pure reads fan out to the bounded read-only worker pool; writes and writer-state queries stay on the single writer.
-            if method.starts_with("store.") && method != "store.info" && !is_mutation(method) {
+            // `index.*` 路由到独立索引线程，绝不阻塞 SQLite writer 与 ReadPool；纯 store 读走 ReadPool，写操作走单 writer。
+            if method.starts_with("index.") {
+                index_queued.fetch_add(1, Ordering::SeqCst);
+                if let Err(std::sync::mpsc::TrySendError::Full((id, _, _))) = index_tx.try_send((id, method.to_string(), params)) {
+                    index_queued.fetch_sub(1, Ordering::SeqCst);
+                    send_frame(&output, &json!({
+                        "id":id,"ok":false,"error":{"code":"INDEX_QUEUE_FULL","message":format!(
+                            "index query queue full: queue budget {}", budget.max_query_queue)}
+                    }))?;
+                }
+            } else if method.starts_with("store.") && method != "store.info" && !is_mutation(method) {
                 if let Err(std::sync::mpsc::TrySendError::Full((id, _, _))) = read_tx.try_send((id, method.to_string(), params)) {
                     send_frame(&output, &json!({
                         "id":id,"ok":false,"error":{"code":"STORE_ERROR","message":format!(
@@ -172,10 +269,12 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
 
         drop(read_tx);
         drop(writer_tx);
+        drop(index_tx);
         writer.join().map_err(|_| io::Error::other("writer worker panicked"))??;
         for reader in readers {
             reader.join().map_err(|_| io::Error::other("read worker panicked"))??;
         }
+        index_worker.join().map_err(|_| io::Error::other("index worker panicked"))??;
         if let Some(id) = shutdown_id {
             send_frame(&output, &json!({"id":id,"ok":true,"result":{"bye":true}}))?;
         }
@@ -183,9 +282,91 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
     })
 }
 
-fn send_frame(output: &Mutex<io::Stdout>, value: &Value) -> io::Result<()> {
+fn send_frame<W: io::Write>(output: &Mutex<W>, value: &Value) -> io::Result<()> {
     let mut guard = output.lock().unwrap_or_else(|e| e.into_inner());
     transport::write_frame(&mut *guard, value)
+}
+
+fn drain_invalidations(queue: &Mutex<Vec<PathBuf>>, cache: &mut Cache) {
+    let paths = {
+        let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *guard)
+    };
+    cache.invalidate_paths(&paths);
+}
+
+fn collect_written_paths(store: &Store, params: &Value, result: &Value) -> Vec<PathBuf> {
+    if result.get("dryRun").and_then(Value::as_bool) == Some(true) {
+        return Vec::new();
+    }
+    if matches!(
+        result.get("state").and_then(Value::as_str),
+        Some("planningRejected" | "syntaxRejected")
+    ) {
+        return Vec::new();
+    }
+    if result.get("status").and_then(Value::as_str) == Some("unchanged") {
+        return Vec::new();
+    }
+    let project_id = result
+        .get("projectId")
+        .and_then(Value::as_str)
+        .or_else(|| params.get("projectId").and_then(Value::as_str));
+    let Some(project_id) = project_id else {
+        return Vec::new();
+    };
+    let root: Option<String> = store
+        .db
+        .query_row("SELECT root FROM projects WHERE id = ?1", [project_id], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten();
+    let Some(root_str) = root else {
+        return Vec::new();
+    };
+    let root_path = PathBuf::from(root_str);
+
+    let mut rels: Vec<String> = Vec::new();
+    if let Some(fp) = result.get("filePath").and_then(Value::as_str) {
+        rels.push(fp.to_string());
+    }
+    if let Some(files) = result.get("files").and_then(Value::as_array) {
+        for f in files {
+            if let Some(fp) = f.get("filePath").and_then(Value::as_str) {
+                rels.push(fp.to_string());
+            }
+        }
+    }
+    if rels.is_empty() {
+        for key in ["filePath", "path", "from", "to"] {
+            if let Some(fp) = params.get(key).and_then(Value::as_str) {
+                rels.push(fp.to_string());
+            }
+        }
+        if let Some(arr) = params.get("paths").and_then(Value::as_array) {
+            for p in arr {
+                if let Some(fp) = p.as_str() {
+                    rels.push(fp.to_string());
+                }
+            }
+        }
+    }
+    rels.sort();
+    rels.dedup();
+    rels.into_iter()
+        .map(|rel| {
+            let mut full = root_path.clone();
+            for seg in rel.replace('\\', "/").split('/') {
+                if !seg.is_empty() {
+                    full.push(seg);
+                }
+            }
+            full
+        })
+        .collect()
 }
 
 /// Methods that must run on the single writer store; everything else that starts with
@@ -296,5 +477,319 @@ impl Drop for ReadSlot<'_> {
     fn drop(&mut self) {
         self.0.stats.active_read_queries.fetch_sub(1, Ordering::SeqCst);
         self.0.wake.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod unified_index_tests {
+    use super::*;
+    use std::fs;
+    use std::io::Cursor;
+
+    fn send_batch(db: &Path, config: Option<&Path>, requests: &[Value]) -> Vec<Value> {
+        let mut payload = String::new();
+        for req in requests {
+            payload.push_str(&serde_json::to_string(req).unwrap());
+            payload.push('\n');
+        }
+        let mut out = Vec::new();
+        run_with_io(db, config, Cursor::new(payload.into_bytes()), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        text.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn unified_index_rpc_methods_and_capabilities() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("pf.db");
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            repo.join("mod.js"),
+            "const helper = require('./h');\nfunction unifiedTarget() { return helper(); }\nmodule.exports = { unifiedTarget };\n",
+        )
+        .unwrap();
+
+        let responses = send_batch(
+            &db,
+            None,
+            &[
+                json!({"id": 1, "method": "index.ping", "params": {}}),
+                json!({"id": 2, "method": "index.outline", "params": {"path": "a.js", "text": "function demo() { return 1; }\n"}}),
+                json!({"id": 3, "method": "index.findSymbols", "params": {"root": repo.to_str().unwrap(), "name": "unifiedTarget"}}),
+                json!({"id": 4, "method": "index.facts", "params": {"root": repo.to_str().unwrap()}}),
+                json!({"id": 5, "method": "index.stats", "params": {}}),
+                json!({"id": 6, "method": "index.clearCache", "params": {}}),
+                json!({"id": 7, "method": "shutdown", "params": {}}),
+            ],
+        );
+
+        let ready = &responses[0];
+        assert_eq!(ready["type"], "ready");
+        let caps = ready["capabilities"].as_array().unwrap();
+        assert!(caps.iter().any(|c| c == "unifiedIndex"), "ready 必须声明 unifiedIndex 能力");
+
+        let by_id = |id: u64| responses.iter().find(|r| r["id"] == json!(id)).unwrap();
+        assert_eq!(by_id(1)["ok"], true);
+        assert_eq!(by_id(1)["result"]["pong"], true);
+        assert!(by_id(1)["result"].get("watchedRoots").is_some());
+        assert!(by_id(1)["result"].get("persisted").is_some());
+
+        assert_eq!(by_id(2)["ok"], true);
+        assert_eq!(by_id(2)["result"]["symbols"][0]["name"], "demo");
+
+        assert_eq!(by_id(3)["ok"], true);
+        assert_eq!(by_id(3)["result"]["total"], 1);
+        assert_eq!(by_id(3)["result"]["hits"][0]["name"], "unifiedTarget");
+
+        assert_eq!(by_id(4)["ok"], true);
+        assert_eq!(by_id(4)["result"]["files"].as_array().unwrap().len(), 1);
+
+        assert_eq!(by_id(5)["ok"], true);
+        assert!(by_id(5)["result"]["cached"].as_u64().unwrap() >= 1);
+        assert!(by_id(5)["result"]["persisted"].as_u64().unwrap() >= 1);
+
+        assert_eq!(by_id(6)["ok"], true);
+        assert_eq!(by_id(6)["result"]["cleared"], true);
+        assert_eq!(by_id(7)["result"]["bye"], true);
+
+        assert!(dir.path().join("pf.index.db").exists(), "应自动派生并创建 <db_stem>.index.db");
+    }
+
+    struct ChannelReader {
+        rx: std::sync::mpsc::Receiver<String>,
+        buf: Vec<u8>,
+        pos: usize,
+    }
+
+    impl io::Read for ChannelReader {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.buf.len() {
+                match self.rx.recv() {
+                    Ok(line) => {
+                        self.buf = line.into_bytes();
+                        self.pos = 0;
+                    }
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = (self.buf.len() - self.pos).min(out.len());
+            out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    impl io::BufRead for ChannelReader {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if self.pos >= self.buf.len() {
+                match self.rx.recv() {
+                    Ok(line) => {
+                        self.buf = line.into_bytes();
+                        self.pos = 0;
+                    }
+                    Err(_) => return Ok(&[]),
+                }
+            }
+            Ok(&self.buf[self.pos..])
+        }
+
+        fn consume(&mut self, amt: usize) {
+            self.pos = (self.pos + amt).min(self.buf.len());
+        }
+    }
+
+    struct ChannelWriter {
+        tx: std::sync::mpsc::Sender<String>,
+        pending: Vec<u8>,
+    }
+
+    impl io::Write for ChannelWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.pending.extend_from_slice(buf);
+            while let Some(idx) = self.pending.iter().position(|&b| b == b'\n') {
+                let line = self.pending.drain(..=idx).collect::<Vec<u8>>();
+                let _ = self.tx.send(String::from_utf8_lossy(&line).into_owned());
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn edit_execute_invalidates_unified_index_cache_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("pf.db");
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let file = repo.join("entry.rs");
+        fs::write(&file, "fn old_entry() -> i32 { 1 }\n").unwrap();
+
+        let dummy_worker = dir.path().join("noop-validator.cjs");
+        fs::write(&dummy_worker, "// noop for .rs tree-sitter native review\n").unwrap();
+        let exe_path = std::env::current_exe().unwrap();
+        let cfg_path = dir.path().join("service-config.json");
+        fs::write(
+            &cfg_path,
+            serde_json::to_string(&json!({
+                "version": 1,
+                "allowedRoots": [repo.to_str().unwrap()],
+                "nodeExecutable": exe_path.to_str().unwrap(),
+                "validationWorker": dummy_worker.to_str().unwrap(),
+                "validationCwd": dir.path().to_str().unwrap(),
+                "validationTimeoutMs": 5000
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let (req_tx, req_rx) = std::sync::mpsc::channel::<String>();
+        let (resp_tx, resp_rx) = std::sync::mpsc::channel::<String>();
+        let db_clone = db.clone();
+        let cfg_clone = cfg_path.clone();
+        let handle = std::thread::spawn(move || {
+            let reader = ChannelReader { rx: req_rx, buf: Vec::new(), pos: 0 };
+            let writer = ChannelWriter { tx: resp_tx, pending: Vec::new() };
+            run_with_io(&db_clone, Some(&cfg_clone), reader, writer).unwrap();
+        });
+
+        let ready: Value = serde_json::from_str(&resp_rx.recv().unwrap()).unwrap();
+        assert_eq!(ready["type"], "ready");
+
+        let call = |req: Value| -> Value {
+            req_tx.send(format!("{}\n", serde_json::to_string(&req).unwrap())).unwrap();
+            serde_json::from_str(&resp_rx.recv().unwrap()).unwrap()
+        };
+
+        let r1 = call(json!({
+            "id": 1,
+            "method": "store.createProject",
+            "params": {
+                "operationId": "op-create",
+                "projectId": "p1",
+                "name": "test",
+                "root": repo.to_str().unwrap()
+            }
+        }));
+        assert_eq!(r1["ok"], true);
+
+        let r2 = call(json!({
+            "id": 2,
+            "method": "index.findSymbols",
+            "params": {"root": repo.to_str().unwrap(), "name": "old_entry"}
+        }));
+        assert_eq!(r2["result"]["total"], 1);
+
+        let r3 = call(json!({
+            "id": 3,
+            "method": "edit.execute",
+            "params": {
+                "operationId": "op-edit",
+                "projectId": "p1",
+                "filePath": "entry.rs",
+                "reason": "rename symbol",
+                "steps": [{"step": 1, "op": "target", "target": "old_entry", "replace": "new_entry"}]
+            }
+        }));
+        assert_eq!(r3["ok"], true);
+        assert_eq!(r3["result"]["status"], "ok");
+
+        let r4 = call(json!({
+            "id": 4,
+            "method": "index.findSymbols",
+            "params": {"root": repo.to_str().unwrap(), "name": "new_entry"}
+        }));
+        assert_eq!(r4["result"]["total"], 1, "edit.execute 写盘后索引应立即看到新符号");
+
+        let r5 = call(json!({
+            "id": 5,
+            "method": "index.findSymbols",
+            "params": {"root": repo.to_str().unwrap(), "name": "old_entry"}
+        }));
+        assert_eq!(r5["result"]["total"], 0, "edit.execute 写盘后旧符号应立即失效");
+
+        let r6 = call(json!({"id": 6, "method": "shutdown", "params": {}}));
+        assert_eq!(r6["result"]["bye"], true);
+        drop(req_tx);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn native_l2_index_rpcs_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("forge.db");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(repo.join("tests")).unwrap();
+        std::fs::write(
+            repo.join("src/core.js"),
+            "function keepHelper(x) { return x + 1; }\nmodule.exports = { keepHelper };\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("src/app.js"),
+            "const { removedHelper, keepHelper } = require('./core');\nfunction runApp() { return keepHelper(1) + removedHelper(2); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("tests/app.test.js"),
+            "const { runApp } = require('../src/app');\nrunApp();\n",
+        )
+        .unwrap();
+
+        let root_str = repo.to_str().unwrap();
+        let responses = send_batch(
+            &db,
+            None,
+            &[
+                json!({"id": 1, "method": "index.listFiles", "params": {"root": root_str}}),
+                json!({"id": 2, "method": "index.searchText", "params": {"root": root_str, "query": "keepHelper", "contextLines": 0}}),
+                json!({"id": 3, "method": "index.searchText", "params": {"root": root_str, "query": r"keepHelper\(\d+\)", "isRegex": true}}),
+                json!({"id": 4, "method": "index.references", "params": {"root": root_str, "name": "keepHelper"}}),
+                json!({
+                    "id": 5,
+                    "method": "index.writeImpact",
+                    "params": {
+                        "root": root_str,
+                        "changedPaths": ["src/core.js"],
+                        "beforeExports": { "src/core.js": ["removedHelper", "keepHelper"] }
+                    }
+                }),
+                json!({"id": 6, "method": "shutdown", "params": {}}),
+            ],
+        );
+
+        let ready = &responses[0];
+        let caps = ready["capabilities"].as_array().unwrap();
+        assert!(caps.iter().any(|c| c == "nativeL2"), "ready 必须声明 nativeL2 能力");
+
+        let by_id = |id: u64| responses.iter().find(|r| r["id"] == json!(id)).unwrap();
+        assert_eq!(by_id(1)["ok"], true);
+        assert_eq!(by_id(1)["result"]["totalFiles"], 3);
+
+        assert_eq!(by_id(2)["ok"], true);
+        assert_eq!(by_id(2)["result"]["fallbackRegex"], false);
+        assert!(by_id(2)["result"]["hits"].as_array().unwrap().len() >= 3);
+
+        assert_eq!(by_id(3)["ok"], true);
+        assert_eq!(by_id(3)["result"]["fallbackRegex"], true);
+        assert!(!by_id(3)["result"]["candidateFiles"].as_array().unwrap().is_empty());
+
+        assert_eq!(by_id(4)["ok"], true);
+        assert_eq!(by_id(4)["result"]["declarations"].as_array().unwrap().len(), 1);
+        assert_eq!(by_id(4)["result"]["counts"]["import-bound"], 2);
+
+        assert_eq!(by_id(5)["ok"], true);
+        let broken = by_id(5)["result"]["brokenExports"].as_array().unwrap();
+        assert_eq!(broken.len(), 1);
+        assert_eq!(broken[0]["symbol"], "removedHelper");
+        let tests = by_id(5)["result"]["affectedTests"].as_array().unwrap();
+        assert_eq!(tests, &vec![json!("tests/app.test.js")]);
     }
 }
