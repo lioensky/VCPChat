@@ -703,9 +703,14 @@ async function readRecentFiles() {
         if (!recentFilePath || !await fs.pathExists(recentFilePath)) return [];
         const stored = await fs.readJson(recentFilePath);
         if (!Array.isArray(stored)) return [];
+        const { isRemoteMountPath } = require('../scriptorium/remotePaths');
         const existing = [];
         for (const item of stored) {
-            if (item?.path && await fs.pathExists(item.path)) existing.push(item);
+            if (!item?.path) continue;
+            // 远端/网络挂载路径在最近列表中跳过启动期探活，避免离线主机阻塞整个首页加载。
+            if (isRemoteMountPath(item.path) || await fs.pathExists(item.path)) {
+                existing.push(item);
+            }
         }
         return existing.slice(0, RECENT_LIMIT);
     } catch (error) {
