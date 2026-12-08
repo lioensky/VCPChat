@@ -2055,7 +2055,7 @@ fn preview_conflicts(conflicts: &[ConflictPreview]) -> Vec<Value> {
 
 fn validator_adapter_supported(path: &str) -> bool {
     crate::validation::ecosystem_worker_supported(path)
-        || crate::lang::Lang::from_path(Path::new(path)).is_some()
+        || crate::validation::native_review_supported(path)
 }
 
 async fn review_build(

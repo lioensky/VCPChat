@@ -39,6 +39,8 @@ const DEFAULT_LIMITS = Object.freeze({
 });
 
 const SEARCH_BATCH_SIZE = 4;
+const WALK_STAT_CONCURRENCY = 32;
+const NATIVE_MAX_FILES = 50000;
 const SEARCH_TEXT_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const SEARCH_TEXT_CACHE_SINGLE_MAX_BYTES = 512 * 1024;
 
@@ -118,7 +120,14 @@ function inside(child, parent) {
 }
 
 function escapesRoot(rel) {
-    return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+    return rel === '..' || rel.startsWith('..' + path.sep) || rel.startsWith('../') || path.isAbsolute(rel);
+}
+
+function isSafeNativeRel(rel, realRoot) {
+    if (typeof rel !== 'string' || !rel || rel.includes('\0')) return false;
+    if (escapesRoot(rel) || /^[A-Za-z]:/.test(rel)) return false;
+    if (rel.split('/').some(seg => seg === '..')) return false;
+    return inside(path.resolve(realRoot, rel), realRoot);
 }
 
 function positiveInt(value, fallback, min = 1) {
@@ -971,18 +980,79 @@ async function createPrimitives(options = {}) {
 
     async function walkFiles(glob) {
         telemetry.filesCalls += 1;
-        const { paths } = await scanProjectFiles('files', glob);
-        const results = [];
-        for (const rel of paths) {
-            throwIfAborted('files');
-            const abs = path.join(realRoot, ...rel.split('/'));
+        if (typeof indexer?.listFiles === 'function') {
+            const nativeMaxFiles = hasLimitValue(rawLimits?.maxFiles)
+                ? limits.maxFiles
+                : Math.max(limits.maxFiles, NATIVE_MAX_FILES);
+            let native = null;
             try {
-                const entry = await fs.lstat(abs);
-                if (!entry.isFile()) continue;
-                results.push(decorateFileEntry({ path: rel, size: entry.size }));
+                native = await indexer.listFiles(realRoot, {
+                    ...(glob ? { glob } : {}),
+                    ignoreDirs: [...DEFAULT_IGNORED_DIRS],
+                    maxFiles: nativeMaxFiles,
+                });
             } catch {
-                continue;
+                native = null;
             }
+            throwIfAborted('files');
+            if (native && typeof native === 'object' && Array.isArray(native.files)) {
+                const totalFiles = Number.isFinite(Number(native.totalFiles))
+                    ? Number(native.totalFiles)
+                    : native.files.length;
+                telemetry.workspaceTotalFiles = totalFiles;
+                if (native.truncated) telemetry.workspaceScanTruncated = true;
+                const results = [];
+                for (const item of native.files) {
+                    if (!item || typeof item.path !== 'string') continue;
+                    const rel = toPosixRel(item.path);
+                    if (!isSafeNativeRel(rel, realRoot)) continue;
+                    const size = Math.max(0, Math.floor(Number(item.size) || 0));
+                    if (cacheScan && !searchMetaCache.has(rel)) {
+                        searchMetaCache.set(rel, { isFile: true, size, binary: false });
+                    }
+                    results.push(decorateFileEntry({ path: rel, size }));
+                }
+                results.sort((a, b) => a.path.localeCompare(b.path));
+                return results;
+            }
+        }
+        const { paths } = await scanProjectFiles('files', glob);
+        if (!paths.length) return [];
+        const ordered = new Array(paths.length);
+        let nextIndex = 0;
+        const workerCount = Math.min(WALK_STAT_CONCURRENCY, paths.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+            while (true) {
+                throwIfAborted('files');
+                const index = nextIndex++;
+                if (index >= paths.length) return;
+                const rel = paths[index];
+                if (cacheScan && searchMetaCache.has(rel)) {
+                    const cached = searchMetaCache.get(rel);
+                    if (cached && cached.isFile) {
+                        ordered[index] = decorateFileEntry({ path: rel, size: cached.size });
+                    }
+                    continue;
+                }
+                const abs = path.join(realRoot, ...rel.split('/'));
+                try {
+                    const entry = await fs.lstat(abs);
+                    const isFile = entry.isFile();
+                    if (cacheScan && !searchMetaCache.has(rel)) {
+                        searchMetaCache.set(rel, { isFile, size: entry.size, binary: false });
+                    }
+                    if (!isFile) continue;
+                    ordered[index] = decorateFileEntry({ path: rel, size: entry.size });
+                } catch {
+                    continue;
+                }
+            }
+        });
+        await Promise.all(workers);
+        throwIfAborted('files');
+        const results = [];
+        for (let i = 0; i < ordered.length; i += 1) {
+            if (ordered[i] !== undefined) results.push(ordered[i]);
         }
         return results;
     }
@@ -1022,10 +1092,167 @@ async function createPrimitives(options = {}) {
 
         // 搜索扫描走独立预算（字节 / 文件数 / 时间 / 文件清单截断），不占用 q.read 的返回载荷预算：
         // 触顶只软停止并保留已捕获的命中，由 q.search 挂非致命提示，绝不因为"路过的文件太多"炸掉整次查询。
-        const { paths, totalFiles, truncated: scanTruncated } = await scanProjectFiles('search', options.glob, { basenameGlob: true });
+        let candidateScan = null;
+        if (typeof indexer?.searchText === 'function') {
+            const nativeMaxFiles = hasLimitValue(rawLimits?.maxSearchFiles)
+                ? limits.maxSearchFiles
+                : Math.max(limits.maxSearchFiles, NATIVE_MAX_FILES);
+            let native = null;
+            try {
+                native = await indexer.searchText(realRoot, {
+                    query,
+                    ...(options.glob ? { glob: options.glob } : {}),
+                    ignoreDirs: [...DEFAULT_IGNORED_DIRS],
+                    isRegex: options.isRegex,
+                    caseSensitive: options.caseSensitive,
+                    contextLines: options.contextLines,
+                    maxResults: options.maxResults,
+                    maxFiles: nativeMaxFiles,
+                    maxFileBytes: limits.maxSearchFileBytes,
+                });
+            } catch {
+                native = null;
+            }
+            throwIfAborted('search');
+            if (native && typeof native === 'object') {
+                if (native.fallbackRegex === false && Array.isArray(native.hits)) {
+                    const totalFiles = Number.isFinite(Number(native.totalFiles))
+                        ? Number(native.totalFiles)
+                        : (Number.isFinite(Number(native.scannedFiles)) ? Number(native.scannedFiles) : 0);
+                    if (Number.isFinite(Number(native.totalFiles))) {
+                        telemetry.workspaceTotalFiles = Number(native.totalFiles);
+                    }
+                    const filesTruncated = typeof native.filesTruncated === 'boolean'
+                        ? native.filesTruncated
+                        : Boolean(native.truncated && (totalFiles >= nativeMaxFiles || native.hits.length < options.maxResults));
+                    if (filesTruncated) telemetry.workspaceScanTruncated = true;
+                    const limited = [];
+                    if (filesTruncated) {
+                        limited.push(`工作区文件清单被截断 (上限 ${nativeMaxFiles} 个文件)`);
+                    }
+                    const hits = [];
+                    for (const rawHit of native.hits) {
+                        if (hits.length >= options.maxResults) break;
+                        if (!rawHit || typeof rawHit.path !== 'string') continue;
+                        const rel = toPosixRel(rawHit.path);
+                        if (!isSafeNativeRel(rel, realRoot)) continue;
+                        const lineNum = Math.max(1, Math.floor(Number(rawHit.line) || 1));
+                        const rawText = String(rawHit.text ?? '');
+                        const matched = regex.exec(rawText);
+                        const hit = {
+                            path: rel,
+                            line: lineNum,
+                            text: clipSearchLine(rawText, matched ? matched.index : 0, limits.maxSearchLineChars),
+                        };
+                        if (options.contextLines > 0) {
+                            const context = [];
+                            if (Array.isArray(rawHit.context) && rawHit.context.length > 0) {
+                                for (const entry of rawHit.context) {
+                                    context.push(clipContextLine(String(entry ?? ''), limits.maxSearchLineChars));
+                                }
+                            } else {
+                                const before = Array.isArray(rawHit.before) ? rawHit.before : [];
+                                for (let idx = 0; idx < before.length; idx += 1) {
+                                    const entry = before[idx];
+                                    const ctxLine = typeof entry === 'object' && entry !== null
+                                        ? Math.max(1, Math.floor(Number(entry.line) || (lineNum - before.length + idx)))
+                                        : Math.max(1, lineNum - before.length + idx);
+                                    const ctxText = typeof entry === 'object' && entry !== null ? String(entry.text ?? '') : String(entry ?? '');
+                                    context.push(`${ctxLine}: ${clipContextLine(ctxText, limits.maxSearchLineChars)}`);
+                                }
+                                const after = Array.isArray(rawHit.after) ? rawHit.after : [];
+                                for (let idx = 0; idx < after.length; idx += 1) {
+                                    const entry = after[idx];
+                                    const ctxLine = typeof entry === 'object' && entry !== null
+                                        ? Math.max(1, Math.floor(Number(entry.line) || (lineNum + 1 + idx)))
+                                        : (lineNum + 1 + idx);
+                                    const ctxText = typeof entry === 'object' && entry !== null ? String(entry.text ?? '') : String(entry ?? '');
+                                    context.push(`${ctxLine}: ${clipContextLine(ctxText, limits.maxSearchLineChars)}`);
+                                }
+                            }
+                            if (context.length > 0) hit.context = context;
+                        }
+                        hits.push(hit);
+                    }
+                    const candidateCount = Array.isArray(native.candidateFiles)
+                        ? native.candidateFiles.length
+                        : (Number.isFinite(Number(native.candidateFiles)) ? Number(native.candidateFiles) : totalFiles);
+                    const scannedCount = Number.isFinite(Number(native.scannedFiles)) ? Number(native.scannedFiles) : candidateCount;
+                    let skippedLargeFiles = 0;
+                    const skippedLargeSamples = [];
+                    const skippedBinaryFiles = Number.isFinite(Number(native.skippedBinaryFiles))
+                        ? Math.max(0, Math.floor(Number(native.skippedBinaryFiles)))
+                        : 0;
+                    if (Number.isFinite(Number(native.skippedLargeFiles))) {
+                        skippedLargeFiles = Math.max(0, Math.floor(Number(native.skippedLargeFiles)));
+                        if (Array.isArray(native.skippedLargeSamples)) {
+                            for (const sample of native.skippedLargeSamples) {
+                                if (skippedLargeSamples.length >= 3) break;
+                                if (!sample || typeof sample.path !== 'string') continue;
+                                const sRel = toPosixRel(sample.path);
+                                if (!isSafeNativeRel(sRel, realRoot)) continue;
+                                skippedLargeSamples.push({ path: sRel, size: Math.max(0, Math.floor(Number(sample.size) || 0)) });
+                            }
+                        }
+                    } else if (searchMetaCache.size > 0) {
+                        const largeMatches = [];
+                        for (const [rel, meta] of searchMetaCache.entries()) {
+                            if (!meta || !meta.isFile || meta.size <= limits.maxSearchFileBytes) continue;
+                            if (options.glob) {
+                                try {
+                                    if (!matchSearchGlobList(rel, options.glob)) continue;
+                                } catch {
+                                    continue;
+                                }
+                            }
+                            largeMatches.push({ path: rel, size: meta.size });
+                        }
+                        largeMatches.sort((a, b) => a.path.localeCompare(b.path));
+                        skippedLargeFiles = largeMatches.length;
+                        for (let idx = 0; idx < largeMatches.length && idx < 3; idx += 1) {
+                            skippedLargeSamples.push(largeMatches[idx]);
+                        }
+                    }
+                    telemetry.searches.push({
+                        glob: options.glob || '',
+                        candidateFiles: candidateCount,
+                        scannedFiles: scannedCount,
+                        diskReads: 0,
+                        cacheHits: 0,
+                        skippedLargeFiles,
+                        skippedLargeSamples,
+                        skippedBinaryFiles,
+                        hitsCount: hits.length,
+                        maxResults: options.maxResults,
+                        hitLimitReached: hits.length >= options.maxResults,
+                        readBytes: 0,
+                        budgetExceeded: false,
+                        native: true,
+                    });
+                    return { hits, limited };
+                }
+                if (native.fallbackRegex === true && Array.isArray(native.candidateFiles)) {
+                    const deduped = new Set();
+                    for (const item of native.candidateFiles) {
+                        if (typeof item !== 'string') continue;
+                        const rel = toPosixRel(item);
+                        if (isSafeNativeRel(rel, realRoot)) deduped.add(rel);
+                    }
+                    const paths = [...deduped].sort((a, b) => a.localeCompare(b));
+                    const totalFiles = Number.isFinite(Number(native.totalFiles)) ? Number(native.totalFiles) : paths.length;
+                    const truncated = Boolean(native.truncated);
+                    telemetry.workspaceTotalFiles = totalFiles;
+                    if (truncated) telemetry.workspaceScanTruncated = true;
+                    candidateScan = { paths, totalFiles, truncated, maxFiles: nativeMaxFiles };
+                }
+            }
+        }
+        const { paths, totalFiles, truncated: scanTruncated } = candidateScan
+            || await scanProjectFiles('search', options.glob, { basenameGlob: true });
         const limited = [];
         if (scanTruncated) {
-            limited.push(`工作区文件清单被截断 (上限 ${limits.maxFiles} 个文件)`);
+            const effectiveCap = candidateScan && Number.isFinite(candidateScan.maxFiles) ? candidateScan.maxFiles : limits.maxFiles;
+            limited.push(`工作区文件清单被截断 (上限 ${effectiveCap} 个文件)`);
         }
         const startedAt = Date.now();
         const deadline = searchDeadline();

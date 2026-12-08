@@ -76,6 +76,23 @@ function binaryStampOf(filePath) {
     }
 }
 
+function normalizeCapabilities(capabilities) {
+    if (!capabilities) return [];
+    const list = capabilities instanceof Set ? [...capabilities] : (Array.isArray(capabilities) ? capabilities : []);
+    return [...new Set(list.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()))];
+}
+
+function isUnsupportedMethodError(error) {
+    const code = String(error?.code || '').toUpperCase();
+    const message = String(error?.message || '').toLowerCase();
+    return code === 'UNKNOWN_METHOD'
+        || code === 'METHOD_NOT_FOUND'
+        || code === 'UNSUPPORTED_METHOD'
+        || message.includes('unknown method')
+        || message.includes('method not found')
+        || message.includes('unsupported method');
+}
+
 class IndexerError extends Error {
     constructor(message, code, retryable = true) {
         super(message);
@@ -86,11 +103,16 @@ class IndexerError extends Error {
 }
 
 class IndexerClient {
-    constructor({ binaryPath, logger = console, disabled = false, binaryCheckIntervalMs = 1000 } = {}) {
+    constructor({ binaryPath, logger = console, disabled = false, binaryCheckIntervalMs = 1000, delegate = null, capabilities = null, spawnProcess = spawn } = {}) {
+        if (delegate !== null && delegate !== undefined && typeof delegate !== 'function') {
+            throw new TypeError('IndexerClient delegate must be a function');
+        }
         this.binaryPath = binaryPath || resolveDefaultBinaryPath();
         this.logger = logger;
         this.disabled = disabled;
         this.binaryCheckIntervalMs = Math.max(0, Number(binaryCheckIntervalMs) || 0);
+        this.delegate = delegate || null;
+        this.spawnProcess = typeof spawnProcess === 'function' ? spawnProcess : spawn;
         this.binaryStamp = null;
         this.lastBinaryCheckAt = 0;
         this.child = null;
@@ -98,6 +120,9 @@ class IndexerClient {
         this.pending = new Map();
         this.nextId = 1;
         this.languages = [];
+        this.capabilities = normalizeCapabilities(capabilities);
+        this._capabilitiesKnown = capabilities !== null && capabilities !== undefined;
+        this._nativeL2Unsupported = false;
         this.restarts = 0;
         this.nextStartAt = 0;
         this.circuitReason = null;
@@ -108,16 +133,48 @@ class IndexerClient {
 
     /** 是否仍可能提供服务（未熔断、未禁用）。 */
     get usable() {
-        return !this.disabled && !this.stopped && !this.circuitReason;
+        return !this.disabled && !this.stopped && (Boolean(this.delegate) || !this.circuitReason);
+    }
+
+    setDelegate(delegateFn, options = {}) {
+        if (delegateFn !== null && delegateFn !== undefined && typeof delegateFn !== 'function') {
+            throw new TypeError('IndexerClient delegate must be a function');
+        }
+        this.delegate = delegateFn || null;
+        this._nativeL2Unsupported = false;
+        if (this.delegate) {
+            const hasExplicitCaps = options && typeof options === 'object' && options.capabilities !== undefined && options.capabilities !== null;
+            this.capabilities = hasExplicitCaps ? normalizeCapabilities(options.capabilities) : [];
+            this._capabilitiesKnown = Boolean(hasExplicitCaps);
+            this.stopped = false;
+            return this._stopStandaloneChild();
+        }
+        this.capabilities = [];
+        this._capabilitiesKnown = false;
+        return Promise.resolve();
+    }
+
+    clearDelegate() {
+        this.delegate = null;
+        this.capabilities = [];
+        this._capabilitiesKnown = false;
+        this._nativeL2Unsupported = false;
+    }
+
+    hasCapability(cap) {
+        if (typeof cap !== 'string' || !cap.trim()) return false;
+        return this.capabilities.includes(cap.trim());
     }
 
     status() {
         return {
-            running: Boolean(this.child),
+            running: Boolean(this.delegate || this.child),
+            delegated: Boolean(this.delegate),
             usable: this.usable,
             circuit: this.circuitReason,
             restarts: this.restarts,
             languages: this.languages,
+            capabilities: [...this.capabilities],
             binaryPath: this.binaryPath,
         };
     }
@@ -166,7 +223,7 @@ class IndexerClient {
     _spawn() {
         return new Promise((resolve, reject) => {
             let settled = false;
-            const child = spawn(this.binaryPath, [], {
+            const child = this.spawnProcess(this.binaryPath, [], {
                 cwd: path.dirname(this.binaryPath),
                 windowsHide: true,
                 stdio: ['pipe', 'pipe', 'pipe'],
@@ -199,10 +256,16 @@ class IndexerClient {
                             `协议版本不匹配：期望 ${PROTOCOL_VERSION}，实际 ${msg.protocolVersion}。请重新构建索引器。`,
                             'PROTOCOL_MISMATCH', false));
                     }
+                    if (this.delegate || this.stopped) {
+                        return finish(new IndexerError('启动期间已切换委托或停止', 'DELEGATED', true));
+                    }
                     this.child = child;
                     this.binaryStamp = binaryStampOf(this.binaryPath);
                     this.lastBinaryCheckAt = Date.now();
                     this.languages = Array.isArray(msg.languages) ? msg.languages : [];
+                    this.capabilities = normalizeCapabilities(msg.capabilities);
+                    this._capabilitiesKnown = true;
+                    this._nativeL2Unsupported = false;
                     clearTimeout(this.stableTimer);
                     this.stableTimer = setTimeout(() => { if (this.child === child) this.restarts = 0; }, STABLE_RESET_MS);
                     this.stableTimer.unref?.();
@@ -244,6 +307,9 @@ class IndexerClient {
         if (!current || current === this.binaryStamp) return;
         const old = this.child;
         this.child = null;
+        this.capabilities = [];
+        this._capabilitiesKnown = false;
+        this._nativeL2Unsupported = false;
         clearTimeout(this.stableTimer);
         this.cache.clear();
         if (old.exitCode === null && old.signalCode === null) {
@@ -255,7 +321,45 @@ class IndexerClient {
         }
     }
 
+    async _stopStandaloneChild() {
+        clearTimeout(this.stableTimer);
+        this.stableTimer = null;
+        const child = this.child;
+        this.child = null;
+        if (this.pending.size > 0) {
+            const error = new IndexerError('索引器独立子进程已停用', 'STOPPED');
+            for (const waiter of this.pending.values()) {
+                clearTimeout(waiter.timer);
+                waiter.reject(error);
+            }
+            this.pending.clear();
+        }
+        if (!child) return;
+        // 子进程已退出时 'exit' 不会再触发，直接返回避免 await exited 永久挂起。
+        if (child.exitCode !== null || child.signalCode !== null) {
+            try { child.stdin.end(); } catch (_e) { /* ignore */ }
+            return;
+        }
+        const exited = new Promise(resolve => child.once('exit', resolve));
+        try { child.stdin.write(`${JSON.stringify({ id: 0, method: 'shutdown' })}\n`); child.stdin.end(); } catch (_e) { /* ignore */ }
+        const timer = setTimeout(() => { try { child.kill(); } catch (_e) { /* ignore */ } }, 2000);
+        timer.unref?.();
+        await exited;
+        clearTimeout(timer);
+    }
+
     async _request(method, params, timeoutMs) {
+        const delegate = this.delegate;
+        if (delegate) {
+            if (!this.usable) return null;
+            try {
+                const result = await delegate(`index.${method}`, params, timeoutMs);
+                return result === undefined ? null : result;
+            } catch (error) {
+                this.logger.warn?.(`[ProjectForge] AST index.${method} 失败：${error?.message || error}`);
+                return null;
+            }
+        }
         await this._reloadIfBinaryChanged();
         if (!(await this._ensure())) return null;
         const child = this.child;
@@ -323,25 +427,107 @@ class IndexerClient {
         return this._request('facts', { root, ...query }, SEARCH_TIMEOUT_MS);
     }
 
+    async _requestL2(method, params, timeoutMs) {
+        if (!this.usable) return null;
+        const delegate = this.delegate;
+        if (delegate) {
+            if (this._capabilitiesKnown && !this.hasCapability('nativeL2')) return null;
+            if (this._nativeL2Unsupported) return null;
+            try {
+                const result = await delegate(`index.${method}`, params, timeoutMs);
+                if (result === undefined || result === null) return null;
+                if (!this._capabilitiesKnown) {
+                    this._capabilitiesKnown = true;
+                    if (!this.capabilities.includes('nativeL2')) this.capabilities.push('nativeL2');
+                }
+                return result;
+            } catch (error) {
+                if (!this._capabilitiesKnown && isUnsupportedMethodError(error)) {
+                    this._nativeL2Unsupported = true;
+                    this._capabilitiesKnown = true;
+                }
+                this.logger.warn?.(`[ProjectForge] AST index.${method} 失败：${error?.message || error}`);
+                return null;
+            }
+        }
+        await this._reloadIfBinaryChanged();
+        if (!(await this._ensure())) return null;
+        if (!this.hasCapability('nativeL2')) return null;
+        return this._request(method, params, timeoutMs);
+    }
+
+    /**
+     * 列出目录下的文件清单（原生 L2）。opts: { glob?, ignoreDirs?, maxFiles? }
+     * @returns {Promise<null | { files: Array<{ path, size }>, totalFiles, truncated }>}
+     */
+    async listFiles(root, opts = {}) {
+        const result = await this._requestL2('listFiles', { root, ...(opts || {}) }, SEARCH_TIMEOUT_MS);
+        return result && typeof result === 'object' && Array.isArray(result.files) ? result : null;
+    }
+
+    /**
+     * 全文搜索（原生 L2）。opts: { query, glob?, ignoreDirs?, isRegex?, caseSensitive?, contextLines?, maxResults?, maxFiles?, maxFileBytes? }
+     * @returns {Promise<null | { hits?: Array, fallbackRegex: boolean, candidateFiles?: Array, totalFiles?: number, scannedFiles?: number, truncated?: boolean }>}
+     */
+    async searchText(root, opts = {}) {
+        const result = await this._requestL2('searchText', { root, ...(opts || {}) }, SEARCH_TIMEOUT_MS);
+        if (!result || typeof result !== 'object') return null;
+        if (result.fallbackRegex === true || Array.isArray(result.hits)) return result;
+        return null;
+    }
+
+    /**
+     * 符号引用查询（原生 L2）。opts: { name, path?, glob?, ignoreDirs?, includeTests?, limit?, maxPerFile?, budgetMs? }
+     * @returns {Promise<null | object>}
+     */
+    async references(root, opts = {}) {
+        const result = await this._requestL2('references', { root, ...(opts || {}) }, SEARCH_TIMEOUT_MS);
+        return result && typeof result === 'object' && Array.isArray(result.declarations) && Array.isArray(result.usages)
+            ? result
+            : null;
+    }
+
+    /**
+     * 写后导出波及与受影响测试分析（原生 L2）。opts: { changedPaths, beforeExports?, ignoreDirs? }
+     * @returns {Promise<null | { brokenExports: Array, affectedTests: Array }>}
+     */
+    async writeImpact(root, opts = {}) {
+        const result = await this._requestL2('writeImpact', { root, ...(opts || {}) }, OUTLINE_TIMEOUT_MS);
+        return result && typeof result === 'object' && Array.isArray(result.brokenExports) && Array.isArray(result.affectedTests)
+            ? result
+            : null;
+    }
+
+    async ping() {
+        if (!this.usable) return null;
+        return this._request('ping', {}, OUTLINE_TIMEOUT_MS);
+    }
+
+    async clearCache(params = {}) {
+        this.cache.clear();
+        if (!this.usable) return null;
+        const payload = typeof params === 'string' ? { root: params } : (params && typeof params === 'object' ? params : {});
+        return this._request('clearCache', payload, OUTLINE_TIMEOUT_MS);
+    }
+
+    async stats(params = {}) {
+        if (!this.usable) return null;
+        const payload = typeof params === 'string' ? { root: params } : (params && typeof params === 'object' ? params : {});
+        return this._request('stats', payload, OUTLINE_TIMEOUT_MS);
+    }
+
     async stop() {
         this.stopped = true;
-        clearTimeout(this.stableTimer);
+        this.delegate = null;
+        this.capabilities = [];
+        this._capabilitiesKnown = false;
+        this._nativeL2Unsupported = false;
         this.cache.clear();
-        const child = this.child;
-        if (!child) return;
-        // 子进程已退出时 'exit' 不会再触发，直接返回避免 await exited 永久挂起。
-        if (child.exitCode !== null || child.signalCode !== null) {
-            this.child = null;
-            try { child.stdin.end(); } catch (_e) { /* ignore */ }
-            return;
-        }
-        const exited = new Promise(resolve => child.once('exit', resolve));
-        try { child.stdin.write(`${JSON.stringify({ id: 0, method: 'shutdown' })}\n`); child.stdin.end(); } catch (_e) { /* ignore */ }
-        const timer = setTimeout(() => { try { child.kill(); } catch (_e) { /* ignore */ } }, 2000);
-        await exited;
-        clearTimeout(timer);
-        this.child = null;
+        await this._stopStandaloneChild();
     }
 }
 
-module.exports = { IndexerClient, IndexerError, langOf, resolveDefaultBinaryPath, resolveNativePath, binaryStampOf, PROTOCOL_VERSION };
+module.exports = {
+    IndexerClient, IndexerError, langOf, resolveDefaultBinaryPath, resolveNativePath, binaryStampOf,
+    PROTOCOL_VERSION, OUTLINE_TIMEOUT_MS, SEARCH_TIMEOUT_MS,
+};

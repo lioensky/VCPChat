@@ -18,7 +18,12 @@
 mod facts;
 mod binary;
 mod lang;
+mod persist_index;
 mod scan;
+mod native_search;
+mod native_refs;
+mod native_graph;
+mod watcher;
 mod sfc;
 mod symbols;
 mod geo;
@@ -63,20 +68,20 @@ pub const PROTOCOL_VERSION: u32 = 3;
 const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 /// 每次空闲补齐的字节预算（并行解析，批内按大小降序）。
 /// 补齐可被新请求中止，因此预算只影响吞吐，不影响请求等待时间。
-const PENDING_BATCH_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const PENDING_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 
-struct Failure {
-    code: &'static str,
-    message: String,
+pub(crate) struct Failure {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
 }
 
 fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     Failure { code, message: message.into() }
 }
 
-struct State {
-    parser: Parser,
-    cache: Cache,
+pub(crate) struct State {
+    pub(crate) parser: Parser,
+    pub(crate) cache: Cache,
 }
 
 fn str_param<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
@@ -97,10 +102,22 @@ fn str_list(params: &Value, key: &str) -> Vec<String> {
     }
 }
 
-fn handle(state: &mut State, method: &str, params: &Value) -> Result<Value, Failure> {
+pub(crate) fn handle_index_rpc(state: &mut State, method: &str, params: &Value) -> Result<Value, Failure> {
     match method {
-        "ping" => Ok(json!({ "pong": true, "cached": state.cache.len(), "pending": state.cache.pending_len() })),
-        "outline" => {
+        "ping" | "index.ping" => Ok(json!({
+            "pong": true,
+            "cached": state.cache.len(),
+            "pending": state.cache.pending_len(),
+            "watchedRoots": state.cache.watched_roots(),
+            "persisted": state.cache.persisted_count()
+        })),
+        "stats" | "index.stats" => Ok(json!({
+            "cached": state.cache.len(),
+            "watchedRoots": state.cache.watched_roots(),
+            "dirtyEvents": state.cache.dirty_events(),
+            "persisted": state.cache.persisted_count()
+        })),
+        "outline" | "index.outline" => {
             let path_opt = str_param(params, "path");
             let lang_opt = str_param(params, "lang");
             let is_bin = path_opt.is_some_and(|p| Lang::is_binary_path(Path::new(p)))
@@ -140,7 +157,7 @@ fn handle(state: &mut State, method: &str, params: &Value) -> Result<Value, Fail
             }
             Err(fail("UNSUPPORTED_LANG", "不支持的语言（无 grammar 且无几何档案）"))
         }
-        "findSymbols" => {
+        "findSymbols" | "index.findSymbols" => {
             let root = str_param(params, "root").ok_or_else(|| fail("INVALID_PARAMS", "findSymbols 需要 root"))?;
             let name = str_param(params, "name").ok_or_else(|| fail("INVALID_PARAMS", "findSymbols 需要 name"))?;
             let glob = str_list(params, "glob");
@@ -159,7 +176,7 @@ fn handle(state: &mut State, method: &str, params: &Value) -> Result<Value, Fail
             let r = state.cache.search(&PathBuf::from(root), &q).map_err(|e| fail("SEARCH_FAILED", e))?;
             serde_json::to_value(r).map_err(|e| fail("INTERNAL", e.to_string()))
         }
-        "facts" => {
+        "facts" | "index.facts" => {
             let root = str_param(params, "root").ok_or_else(|| fail("INVALID_PARAMS", "facts 需要 root"))?;
             let mut bridge = str_list(params, "bridgeGlobals");
             if bridge.is_empty() {
@@ -171,9 +188,109 @@ fn handle(state: &mut State, method: &str, params: &Value) -> Result<Value, Fail
                 .map_err(|e| fail("SEARCH_FAILED", e))?;
             serde_json::to_value(r).map_err(|e| fail("INTERNAL", e.to_string()))
         }
-        "clearCache" => {
+        "clearCache" | "index.clearCache" => {
             state.cache.clear();
             Ok(json!({ "cleared": true }))
+        }
+        "listFiles" | "index.listFiles" => {
+            let root = str_param(params, "root").ok_or_else(|| fail("INVALID_PARAMS", "listFiles 需要 root"))?;
+            let max_files = params
+                .get("maxFiles")
+                .and_then(Value::as_u64)
+                .unwrap_or(native_search::DEFAULT_MAX_FILES as u64)
+                .clamp(1, 500_000) as usize;
+            let r = native_search::list_files_native(
+                &mut state.cache,
+                &PathBuf::from(root),
+                &str_list(params, "glob"),
+                &str_list(params, "ignoreDirs"),
+                max_files,
+            )
+            .map_err(|e| fail("SEARCH_FAILED", e))?;
+            serde_json::to_value(r).map_err(|e| fail("INTERNAL", e.to_string()))
+        }
+        "searchText" | "index.searchText" => {
+            let root = str_param(params, "root").ok_or_else(|| fail("INVALID_PARAMS", "searchText 需要 root"))?;
+            let query = params
+                .get("query")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| fail("INVALID_PARAMS", "searchText 需要 query"))?;
+            let req = native_search::SearchTextRequest {
+                root: PathBuf::from(root),
+                query: query.to_string(),
+                glob: str_list(params, "glob"),
+                ignore_dirs: str_list(params, "ignoreDirs"),
+                is_regex: params.get("isRegex").and_then(Value::as_bool).unwrap_or(false),
+                case_sensitive: params.get("caseSensitive").and_then(Value::as_bool).unwrap_or(false),
+                context_lines: params.get("contextLines").and_then(Value::as_u64).unwrap_or(0).clamp(0, 20) as usize,
+                max_results: params
+                    .get("maxResults")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(native_search::DEFAULT_MAX_RESULTS as u64)
+                    .clamp(1, 5000) as usize,
+                max_files: params
+                    .get("maxFiles")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(native_search::DEFAULT_MAX_FILES as u64)
+                    .clamp(1, 500_000) as usize,
+                max_file_bytes: params
+                    .get("maxFileBytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(native_search::DEFAULT_MAX_FILE_BYTES)
+                    .clamp(1, 64 * 1024 * 1024),
+            };
+            let r = native_search::search_text_native(&mut state.cache, &req)
+                .map_err(|e| fail("SEARCH_FAILED", e))?;
+            serde_json::to_value(r).map_err(|e| fail("INTERNAL", e.to_string()))
+        }
+        "references" | "index.references" => {
+            let root = str_param(params, "root").ok_or_else(|| fail("INVALID_PARAMS", "references 需要 root"))?;
+            let name = str_param(params, "name").ok_or_else(|| fail("INVALID_PARAMS", "references 需要 name"))?;
+            let req = native_refs::ReferencesRequest {
+                root: PathBuf::from(root),
+                name: name.to_string(),
+                path: str_param(params, "path").map(String::from),
+                glob: str_list(params, "glob"),
+                ignore_dirs: str_list(params, "ignoreDirs"),
+                include_tests: params.get("includeTests").and_then(Value::as_bool).unwrap_or(true),
+                limit: params.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 5000) as usize,
+                max_per_file: params.get("maxPerFile").and_then(Value::as_u64).unwrap_or(5).clamp(1, 1000) as usize,
+                budget_ms: params.get("budgetMs").and_then(Value::as_u64).unwrap_or(4000).clamp(0, 120_000),
+            };
+            let r = native_refs::find_references_native(&mut state.cache, &mut state.parser, &req)
+                .map_err(|e| fail("SEARCH_FAILED", e))?;
+            serde_json::to_value(r).map_err(|e| fail("INTERNAL", e.to_string()))
+        }
+        "writeImpact" | "index.writeImpact" => {
+            let root = str_param(params, "root").ok_or_else(|| fail("INVALID_PARAMS", "writeImpact 需要 root"))?;
+            let changed_paths = str_list(params, "changedPaths");
+            let mut before_exports: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            if let Some(obj) = params.get("beforeExports").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    if let Some(arr) = v.as_array() {
+                        let syms: Vec<String> = arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect();
+                        before_exports.insert(k.clone(), syms);
+                    }
+                }
+            }
+            let max_callers = params.get("maxCallers").and_then(Value::as_u64).unwrap_or(3).clamp(0, 100) as usize;
+            let max_tests = params.get("maxTests").and_then(Value::as_u64).unwrap_or(3).clamp(0, 100) as usize;
+            let r = native_graph::write_impact_native(
+                &mut state.cache,
+                &PathBuf::from(root),
+                &changed_paths,
+                &before_exports,
+                &str_list(params, "ignoreDirs"),
+                max_callers,
+                max_tests,
+            )
+            .map_err(|e| fail("SEARCH_FAILED", e))?;
+            serde_json::to_value(r).map_err(|e| fail("INTERNAL", e.to_string()))
         }
         _ => Err(fail("UNKNOWN_METHOD", format!("未知方法：{method}"))),
     }
@@ -204,7 +321,7 @@ fn main() {
     languages.push("binary");
     if write_line(&mut out, &json!({
         "type": "ready", "protocolVersion": PROTOCOL_VERSION, "languages": languages,
-        "capabilities": ["outline", "findSymbols", "facts", "boundedTransport"],
+        "capabilities": ["outline", "findSymbols", "facts", "boundedTransport", "nativeL2"],
         "maxFrameBytes": transport::MAX_FRAME_BYTES,
         "requestQueueCapacity": transport::REQUEST_QUEUE_CAPACITY
     })).is_err() {
@@ -284,7 +401,7 @@ fn main() {
             break;
         }
         let params = request.get("params").cloned().unwrap_or(Value::Null);
-        let outcome = catch_unwind(AssertUnwindSafe(|| handle(&mut state, &method, &params)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| handle_index_rpc(&mut state, &method, &params)));
         let resp = match outcome {
             Ok(Ok(result)) => json!({ "id": id, "ok": true, "result": result }),
             Ok(Err(f)) => json!({ "id": id, "ok": false, "error": { "code": f.code, "message": f.message } }),

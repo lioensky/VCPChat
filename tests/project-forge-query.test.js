@@ -1205,3 +1205,46 @@ test('glob braces: nested groups, a wrapped whole list and starred alternatives 
     // 搜索侧走同一个转换器。
     assert.deepEqual((await q.search('v', { glob: wrapped })).map(hit => hit.path), ['AdminPanel-Vue/src/views/a.vue']);
 });
+
+test('multi-slot persistent query pool reuses 4 workers concurrently, isolates contexts and recycles failed workers', async t => {
+    const root = await makeWorkspace(t);
+    const { disposeWarmWorker, getWarmPoolStats } = require('../VCPDistributedServer/Plugin/ProjectForge/queryRunner.js');
+    disposeWarmWorker();
+    t.after(disposeWarmWorker);
+
+    const wave1 = await Promise.all([
+        runQuery({ root, code: 'globalThis.__leaked = 1; return 1;' }),
+        runQuery({ root, code: 'globalThis.__leaked = 2; return 2;' }),
+        runQuery({ root, code: 'globalThis.__leaked = 3; return 3;' }),
+        runQuery({ root, code: 'globalThis.__leaked = 4; return 4;' }),
+    ]);
+    assert.deepEqual(wave1, [1, 2, 3, 4]);
+    const afterWave1 = getWarmPoolStats();
+    assert.equal(afterWave1.idle, true);
+    assert.equal(afterWave1.idleCount, 4);
+
+    const wave2 = await Promise.all([
+        runQuery({ root, code: 'return typeof globalThis.__leaked;' }),
+        runQuery({ root, code: 'return typeof globalThis.__leaked;' }),
+        runQuery({ root, code: 'return typeof globalThis.__leaked;' }),
+        runQuery({ root, code: 'return typeof globalThis.__leaked;' }),
+    ]);
+    assert.deepEqual(wave2, ['undefined', 'undefined', 'undefined', 'undefined']);
+    const afterWave2 = getWarmPoolStats();
+    assert.equal(afterWave2.hits, afterWave1.hits + 4);
+    assert.equal(afterWave2.spawned, afterWave1.spawned);
+
+    await assert.rejects(
+        runQuery({ root, code: 'throw new Error("boom");' }),
+        error => error && error.code === 'QUERY_EXEC_ERROR',
+    );
+    assert.equal(await runQuery({ root, code: 'return "recovered";' }), 'recovered');
+});
+
+test('q.files ignores .forge directory by default', async t => {
+    const root = await makeWorkspace(t);
+    await writeFile(root, '.forge/pr-worktrees/demo/shadow.js', 'module.exports = 1;\n');
+    await writeFile(root, 'keep.js', 'module.exports = 2;\n');
+    const files = await runQuery({ root, code: 'return (await q.files()).map(f => f.path);' });
+    assert.deepEqual(files, ['keep.js']);
+});

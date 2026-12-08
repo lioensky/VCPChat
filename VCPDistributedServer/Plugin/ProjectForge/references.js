@@ -173,6 +173,40 @@ async function findReferences(opts) {
     let target;
     try { target = fs.realpathSync(requested); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     if (target && !isPathInside(target, root)) throw new Error('Access denied: path is outside project root');
+    if (target && !opts.fileFilter && typeof indexer?.references === 'function') {
+        let native = null;
+        try {
+            native = await indexer.references(root, {
+                name,
+                ...(opts.path ? { path: toPosixRelative(root, target) || '.' } : {}),
+                ...(opts.glob !== undefined ? { glob: opts.glob } : {}),
+                ...(opts.ignoreDirs !== undefined ? { ignoreDirs: opts.ignoreDirs } : {}),
+                ...(opts.includeTests !== undefined ? { includeTests: opts.includeTests } : {}),
+                limit,
+                maxPerFile,
+                budgetMs,
+            });
+        } catch {
+            signal?.throwIfAborted();
+            native = null;
+        }
+        signal?.throwIfAborted();
+        if (native && typeof native === 'object' && Array.isArray(native.declarations) && Array.isArray(native.usages)) {
+            return {
+                ...native,
+                name: native.name || name,
+                root: native.root || root,
+                imports: Array.isArray(native.imports) ? native.imports : [],
+                folded: Array.isArray(native.folded) ? native.folded : [],
+                counts: native.counts && typeof native.counts === 'object'
+                    ? native.counts
+                    : { 'import-bound': 0, 'code-lexical': 0, 'dispatch-key': 0, 'non-code': 0 },
+                limit: native.limit ?? limit,
+                maxPerFile: native.maxPerFile ?? maxPerFile,
+                budgetMs: native.budgetMs ?? budgetMs,
+            };
+        }
+    }
     const fileList = !target ? [] : fs.statSync(target).isDirectory() ? walk(root, target, [], check) : [target];
     const files = fileList.map(abs => ({ abs, file: toPosixRelative(root, abs) })).filter(({file}) =>
         SOURCE.test(file) && (opts.includeTests !== false || !TEST.test(file)) && matchesGlob(opts.glob, file) &&

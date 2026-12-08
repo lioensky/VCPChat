@@ -51,8 +51,8 @@ fn diagnostics(value: &Value) -> Result<Vec<Diagnostic>, String> {
 }
 
 /// Only extensions backed by an external linter/compiler in `validationWorker.cjs`
-/// (`eslint`, `stylelint`, `JSON.parse`, `py_compile`) need to spawn the Node worker.
-/// All other extensions run zero-IPC in-process native Tree-sitter review (or instant unsupported).
+/// (`eslint`, `stylelint`, `py_compile`) need to spawn the Node worker.
+/// `.json` and all Tree-sitter languages run zero-IPC in-process native review.
 pub fn ecosystem_worker_supported(file_path: &str) -> bool {
     matches!(
         std::path::Path::new(file_path)
@@ -61,8 +61,53 @@ pub fn ecosystem_worker_supported(file_path: &str) -> bool {
             .unwrap_or("")
             .to_ascii_lowercase()
             .as_str(),
-        "js" | "cjs" | "mjs" | "css" | "json" | "py"
+        "js" | "cjs" | "mjs" | "css" | "py"
     )
+}
+
+pub fn is_json_path(file_path: &str) -> bool {
+    std::path::Path::new(file_path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+}
+
+pub fn native_review_supported(file_path: &str) -> bool {
+    is_json_path(file_path) || crate::lang::Lang::from_path(std::path::Path::new(file_path)).is_some()
+}
+
+fn json_diagnostic(text: &str) -> Option<Diagnostic> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(_) => None,
+        Err(err) => Some(Diagnostic {
+            line: err.line().max(1),
+            column: err.column().max(1),
+            severity: "error".into(),
+            message: err.to_string(),
+            rule_id: Some("json-syntax".into()),
+            fatal: true,
+        }),
+    }
+}
+
+fn json_review(file_path: &str, before: &str, after: &str) -> Result<Review, String> {
+    let before_diag = json_diagnostic(before);
+    let after_diag = json_diagnostic(after);
+    let existing = usize::from(before_diag.is_some());
+    let introduced = match (before_diag, after_diag) {
+        (_, None) => Vec::new(),
+        (Some(b), Some(a)) if b.message == a.message => Vec::new(),
+        (_, Some(a)) => vec![a],
+    };
+    Ok(Review {
+        file_path: file_path.into(),
+        before_text_hash: hash(before),
+        after_text_hash: hash(after),
+        supported: true,
+        validator_version: "pf-validation-v1".into(),
+        introduced,
+        existing,
+    })
 }
 
 /// Zero-subprocess native syntax review using the built-in Tree-sitter grammars.
@@ -72,6 +117,9 @@ pub fn native_review(file_path: &str, before: &str, after: &str) -> Result<Revie
         || before.len() > 8 * 1024 * 1024 || after.len() > 8 * 1024 * 1024
         || before.contains('\r') || after.contains('\r') {
         return Err("invalid validation request or budget".into());
+    }
+    if is_json_path(file_path) {
+        return json_review(file_path, before, after);
     }
     let version = "pf-validation-v1".to_string();
     let Some(lang) = crate::lang::Lang::from_path(std::path::Path::new(file_path)) else {
@@ -171,6 +219,21 @@ pub fn request(file_path:&str,before:&str,after:&str)->Result<Vec<u8>,String> {
         "protocolVersion":1,"filePath":file_path,"before":before,"after":after,
         "beforeHash":hash(before),"afterHash":hash(after)
     })).map_err(|e|e.to_string())
+}
+
+/// Persistent NDJSON request envelope carrying a monotonic request `id`.
+pub fn request_with_id(id: u64, file_path: &str, before: &str, after: &str) -> Result<Vec<u8>, String> {
+    if file_path.is_empty() || file_path.len() > 4096 || file_path.contains('\0')
+        || before.len() > 8 * 1024 * 1024 || after.len() > 8 * 1024 * 1024
+        || before.contains('\r') || after.contains('\r')
+    {
+        return Err("invalid validation request or budget".into());
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "id": id, "protocolVersion": 1, "filePath": file_path, "before": before, "after": after,
+        "beforeHash": hash(before), "afterHash": hash(after)
+    }))
+    .map_err(|e| e.to_string())
 }
 
 pub fn decode(bytes:&[u8],file_path:&str,before:&str,after:&str)->Result<Review,String> {
@@ -360,7 +423,34 @@ mod tests {
         assert!(!txt.supported);
         assert!(txt.introduced.is_empty());
         assert!(ecosystem_worker_supported("app.mjs"));
+        assert!(!ecosystem_worker_supported("config.json"));
         assert!(!ecosystem_worker_supported("src/lib.rs"));
         assert!(!ecosystem_worker_supported("src/view.tsx"));
+    }
+
+    #[test]
+    fn native_json_review_validates_in_process_with_line_and_column() {
+        assert!(native_review_supported("package.json"));
+        assert!(!ecosystem_worker_supported("package.json"));
+        let ok = native_review("package.json", "{\"a\": 1}\n", "{\"a\": 2}\n").unwrap();
+        assert!(ok.supported);
+        assert!(ok.introduced.is_empty());
+        assert_eq!(ok.existing, 0);
+        assert!(!ok.rejects_syntax(true));
+
+        let bad = native_review("package.json", "{\"a\": 1}\n", "{\n  \"a\": ,\n}\n").unwrap();
+        assert!(bad.supported);
+        assert!(bad.rejects_syntax(true));
+        assert_eq!(bad.introduced.len(), 1);
+        assert_eq!(bad.introduced[0].line, 2);
+        assert!(bad.introduced[0].column >= 1);
+        assert_eq!(bad.introduced[0].rule_id.as_deref(), Some("json-syntax"));
+        assert!(bad.introduced[0].fatal);
+
+        let unchanged_err = native_review("broken.json", "{\"a\":", "{\"a\":").unwrap();
+        assert!(unchanged_err.supported);
+        assert_eq!(unchanged_err.existing, 1);
+        assert!(unchanged_err.introduced.is_empty());
+        assert!(!unchanged_err.rejects_syntax(true));
     }
 }
