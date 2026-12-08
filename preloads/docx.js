@@ -43,6 +43,7 @@ const scriptoriumAPI = Object.freeze({
         ipcRenderer.invoke('scriptorium:preferences-load'),
     savePreferences: (settings) =>
         ipcRenderer.invoke('scriptorium:preferences-save', settings),
+    loadViewerAppearance: () => ipcRenderer.invoke('scriptorium:viewer-appearance'),
     listSystemFonts: (forceRefresh = false) => ipcRenderer.invoke('docx:fonts-list', forceRefresh),
 
     // 文脉署名头像只读取现有用户与 Agent 资料，不向文档工程写入本机路径。
@@ -99,6 +100,16 @@ contextBridge.exposeInMainWorld('docxAPI', scriptoriumAPI);
     const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
     let noteElement = null;
     let noteTimer = 0;
+    let dragTimer = 0;
+    const setDragging = (active) => {
+        if (!document.body) return;
+        document.body.classList.toggle('scriptorium-file-dragging', Boolean(active));
+    };
+    const clearDragging = () => {
+        clearTimeout(dragTimer);
+        dragTimer = 0;
+        setDragging(false);
+    };
     const note = (text) => {
         if (!text || !document.body) return;
         if (!noteElement) {
@@ -116,11 +127,16 @@ contextBridge.exposeInMainWorld('docxAPI', scriptoriumAPI);
         if (!hasFiles(event)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'copy';
+        setDragging(true);
+        clearTimeout(dragTimer);
+        dragTimer = setTimeout(clearDragging, 250);
     }, true);
+    window.addEventListener('blur', clearDragging);
     window.addEventListener('drop', (event) => {
         if (!hasFiles(event)) return;
         event.preventDefault();
         event.stopPropagation();
+        clearDragging();
         const paths = Array.from(event.dataTransfer.files || []).map((file) => {
             try { return webUtils.getPathForFile(file); } catch (_) { return ''; }
         }).filter(Boolean);

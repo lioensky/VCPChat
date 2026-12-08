@@ -455,6 +455,37 @@ function normalizePreferencesFilePayload(raw) {
     return { settings };
 }
 
+const VIEWER_APPEARANCE_KEYS = [
+    'appearanceProfile',
+    'fontScale',
+    'chatFontPreset',
+    'chatFontCustom',
+    'chatCodeFontPreset',
+    'chatCodeFontCustom',
+    'chatDiaryFontPreset',
+    'chatDiaryFontCustom',
+    'chatToolFontPreset',
+    'chatToolFontCustom',
+];
+
+async function readViewerAppearanceSettings() {
+    const appDataRoot = recentFilePath ? path.dirname(path.dirname(recentFilePath)) : '';
+    if (!appDataRoot) return {};
+    const settingsPath = path.join(appDataRoot, 'settings.json');
+    try {
+        if (!await fs.pathExists(settingsPath)) return {};
+        const parsed = await fs.readJson(settingsPath);
+        if (!parsed || typeof parsed !== 'object') return {};
+        const result = {};
+        for (const key of VIEWER_APPEARANCE_KEYS) {
+            if (Object.hasOwn(parsed, key)) result[key] = parsed[key];
+        }
+        return result;
+    } catch {
+        return {};
+    }
+}
+
 async function readPreferences() {
     try {
         if (!preferencesFilePath || !await fs.pathExists(preferencesFilePath)) {
@@ -1594,6 +1625,10 @@ function initialize(params) {
     ipcMain.handle('scriptorium:svg-assets-save', writeSvgAssetPacks);
     ipcMain.handle('scriptorium:preferences-load', readPreferences);
     ipcMain.handle('scriptorium:preferences-save', writePreferences);
+    ipcMain.handle('scriptorium:viewer-appearance', async () => ({
+        success: true,
+        settings: await readViewerAppearanceSettings(),
+    }));
     ipcMain.handle('docx:fonts-list', (_event, forceRefresh = false) => getSystemFonts(forceRefresh));
     fileViews.register(ipcMain, {
         shell: require('electron').shell,
