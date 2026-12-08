@@ -1082,18 +1082,50 @@ body.home-state .outline-panel > :not(.document-library) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 22px 16px 8px 18px;
+    gap: 8px;
+    padding: 20px 16px 8px 18px;
 }
 
 .library-header h2 {
     margin: 4px 0 0;
     font: 500 calc(var(--scriptorium-fs-heading) + 4px) var(--scriptorium-serif);
+    white-space: nowrap;
 }
 
+.library-header-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 5px;
+}
+
+.library-filter-btn {
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 999px;
+    color: var(--secondary-text);
+    background: color-mix(in srgb, var(--input-bg) 58%, transparent);
+    font: 650 var(--scriptorium-local-micro-fs)/1 var(--scriptorium-ui);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color .16s ease, border-color .16s ease, background .16s ease;
+}
+
+.library-filter-btn[aria-pressed="true"],
+.library-filter-btn:hover,
+.library-filter-btn:focus-visible {
+    border-color: var(--scriptorium-accent-mid);
+    outline: 0;
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
+}
+
+.library-action-btn,
 .library-refresh {
     display: grid;
-    width: 34px;
-    height: 34px;
+    width: 28px;
+    height: 28px;
     padding: 0;
     place-items: center;
     border: 1px solid var(--scriptorium-hairline);
@@ -1103,6 +1135,25 @@ body.home-state .outline-panel > :not(.document-library) {
     cursor: pointer;
     transition: color .16s ease, border-color .16s ease,
         background .16s ease, transform .2s ease;
+}
+
+.library-action-btn svg,
+.library-refresh svg {
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.library-action-btn:hover,
+.library-action-btn:focus-visible {
+    border-color: var(--scriptorium-accent-mid);
+    outline: 0;
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
 }
 
 .library-refresh:hover,
@@ -1201,6 +1252,123 @@ body.home-state .outline-panel > :not(.document-library) {
     gap: 8px;
     min-height: 51px;
     padding: 7px 10px;
+}
+
+.library-root--external > .library-root-summary {
+    grid-template-columns: 28px minmax(0, 1fr) auto auto;
+}
+
+.library-root--external .library-root-icon {
+    border-color: color-mix(in srgb, var(--highlight-text) 42%, var(--scriptorium-hairline));
+    background: color-mix(in srgb, var(--highlight-text) 14%, transparent);
+}
+
+.library-root--offline {
+    opacity: .76;
+}
+
+.library-root-remove {
+    display: grid;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    place-items: center;
+    border: 0;
+    border-radius: 6px;
+    color: var(--secondary-text);
+    background: transparent;
+    font: 600 14px/1 var(--scriptorium-ui);
+    opacity: .6;
+    cursor: pointer;
+    transition: opacity .15s ease, color .15s ease, background .15s ease;
+}
+
+.library-root-summary:hover .library-root-remove,
+.library-root-remove:focus-visible {
+    opacity: 1;
+}
+
+.library-root-remove:hover,
+.library-root-remove:focus-visible {
+    outline: 0;
+    color: #ef4444;
+    background: color-mix(in srgb, #ef4444 14%, transparent);
+}
+
+.library-section-divider {
+    margin: 14px 10px 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--scriptorium-hairline);
+    color: var(--secondary-text);
+    font: 700 var(--scriptorium-local-micro-fs)/1.2 var(--scriptorium-ui);
+    letter-spacing: .08em;
+    text-transform: uppercase;
+}
+
+.library-external-empty {
+    margin: 6px 10px 10px;
+    padding: 10px 12px;
+    border: 1px dashed var(--scriptorium-hairline);
+    border-radius: 10px;
+    color: var(--secondary-text);
+    font: 400 var(--scriptorium-local-micro-fs)/1.55 var(--scriptorium-ui);
+}
+
+.library-file.is-active {
+    border-color: var(--scriptorium-accent-mid);
+    background: var(--scriptorium-accent-soft);
+}
+
+.library-context-menu {
+    position: fixed;
+    z-index: 60;
+    min-width: 168px;
+    padding: 6px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 10px;
+    background: var(--scriptorium-panel-glass);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, .28);
+    backdrop-filter: var(--scriptorium-shell-blur);
+    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
+}
+
+.library-context-menu button {
+    display: block;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 7px;
+    color: var(--primary-text);
+    background: transparent;
+    font: 500 var(--scriptorium-fs-ui)/1.35 var(--scriptorium-ui);
+    text-align: left;
+    cursor: pointer;
+}
+
+.library-context-menu button:hover {
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
+}
+
+.library-context-menu button.danger:hover {
+    color: #ef4444;
+    background: color-mix(in srgb, #ef4444 14%, transparent);
+}
+
+body.scriptorium-file-dragging::after {
+    content: "松开即可打开文件，或挂载文件夹到左侧外部目录";
+    position: fixed;
+    inset: 18px;
+    z-index: 55;
+    display: grid;
+    place-items: center;
+    border: 2px dashed var(--scriptorium-accent-mid);
+    border-radius: 16px;
+    color: var(--highlight-text);
+    background: color-mix(in srgb, var(--primary-bg) 78%, transparent);
+    font: 600 var(--scriptorium-fs-heading)/1.4 var(--scriptorium-ui);
+    pointer-events: none;
+    backdrop-filter: blur(6px);
 }
 
 .library-root-summary:hover,
