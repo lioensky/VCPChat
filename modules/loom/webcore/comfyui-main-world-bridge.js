@@ -8,19 +8,22 @@
     const MAX_WIDGET_VALUE_CHARS = 12000;
     const REFRESH_INTERVAL_MS = 1500;
 
+    function isLikelyComfyUIPage() {
+        const title = String(document.title || '').toLowerCase();
+        return title.includes('comfyui') ||
+            Boolean(document.querySelector(
+                'graph-canvas, #graph-canvas, .comfy-menu, .comfyui-body, [data-testid*="comfy"], script[src*="/scripts/app.js"]'
+            ));
+    }
+
+    // 严守普通页面零 MAIN World 污染：非 ComfyUI 页面在设置任何全局标记或事件监听器前直接退出
+    if (!isLikelyComfyUIPage()) return;
     if (globalThis.__VCP_COMFYUI_MAIN_WORLD_BRIDGE__) return;
     globalThis.__VCP_COMFYUI_MAIN_WORLD_BRIDGE__ = true;
 
     let comfyApp = null;
     let lastSerializedState = '';
     let refreshTimer = null;
-
-    function isLikelyComfyUIPage() {
-        const title = String(document.title || '').toLowerCase();
-        return title.includes('comfyui') ||
-            Boolean(document.querySelector('graph-canvas, .comfy-menu, [data-testid*="comfy"]')) ||
-            location.port === '8188';
-    }
 
     function normalizeText(value, maxLength = 240) {
         return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLength);
@@ -299,8 +302,11 @@
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', initialize, { once: true });
-    } else {
-        initialize();
+        document.addEventListener('DOMContentLoaded', () => { void initialize(); }, { once: true });
+        return undefined;
     }
+    return Promise.race([
+        initialize(),
+        new Promise(resolve => setTimeout(resolve, 2500)),
+    ]);
 })();

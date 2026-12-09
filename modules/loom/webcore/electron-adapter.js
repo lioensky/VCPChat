@@ -4,6 +4,39 @@ const protocol = require('./web-agent-protocol');
 const contract = require('./adapter-contract');
 
 const VERSION = '0.1.0';
+const DEFAULT_TRANSIENT_DEBUGGER_IDLE_MS = 1500;
+// 产生 nodeId / objectId 的命令：句柄只在当前调试会话内有效，Agent 多步链路之间可能隔着一轮 LLM 思考，
+// 因此改用长空闲窗口；主框架导航让句柄自然失效时立即回落到瞬时窗口。
+const DEFAULT_HANDLE_DEBUGGER_IDLE_MS = 5 * 60 * 1000;
+const HANDLE_PRODUCING_METHODS = new Set([
+    'DOM.getDocument',
+    'DOM.getFlattenedDocument',
+    'DOM.querySelector',
+    'DOM.querySelectorAll',
+    'DOM.requestNode',
+    'DOM.resolveNode',
+    'DOM.pushNodesByBackendIdsToFrontend',
+    'DOM.performSearch',
+    'Accessibility.getFullAXTree',
+    'Accessibility.queryAXTree',
+    'Accessibility.getPartialAXTree',
+]);
+const OBJECT_PRODUCING_METHODS = new Set([
+    'Runtime.evaluate',
+    'Runtime.callFunctionOn',
+]);
+const STATEFUL_OVERRIDE_METHODS = new Map([
+    ['Emulation.setDeviceMetricsOverride', 'emulation:deviceMetrics'],
+    ['Emulation.setTimezoneOverride', 'emulation:timezone'],
+    ['Emulation.setLocaleOverride', 'emulation:locale'],
+    ['Emulation.setUserAgentOverride', 'emulation:userAgent'],
+    ['Network.setExtraHTTPHeaders', 'network:extraHeaders'],
+    ['Network.setUserAgentOverride', 'network:userAgent'],
+    ['Page.addScriptToEvaluateOnNewDocument', 'page:newDocumentScript'],
+]);
+const STATEFUL_CLEAR_METHODS = new Map([
+    ['Emulation.clearDeviceMetricsOverride', 'emulation:deviceMetrics'],
+]);
 const CAPABILITIES = Object.freeze([
     'page',
     'script',
@@ -37,6 +70,19 @@ class ElectronWebAgentAdapter extends contract.WebAgentAdapter {
         this.snapshotId = null;
         this.networkLogs = new Map();
         this.debuggerListeners = new Set();
+        this.debuggerPinned = false;
+        this.pinnedDebuggerReasons = new Set();
+        this.inFlightTransientOps = 0;
+        this.transientDetachTimer = null;
+        const customIdleMs = Number(options.transientDebuggerIdleMs);
+        this.transientDebuggerIdleMs = Number.isFinite(customIdleMs) && customIdleMs >= 0
+            ? customIdleMs
+            : DEFAULT_TRANSIENT_DEBUGGER_IDLE_MS;
+        const customHandleIdleMs = Number(options.handleDebuggerIdleMs);
+        this.handleDebuggerIdleMs = Number.isFinite(customHandleIdleMs) && customHandleIdleMs >= 0
+            ? customHandleIdleMs
+            : DEFAULT_HANDLE_DEBUGGER_IDLE_MS;
+        this.documentHandlesLive = false;
         this.bound = false;
         this.bindDebuggerEvents();
     }
@@ -82,6 +128,11 @@ class ElectronWebAgentAdapter extends contract.WebAgentAdapter {
     invalidateDocument() {
         this.documentGeneration += 1;
         this.snapshotId = null;
+        // 新文档让旧 nodeId / objectId 全部失效，不再需要长空闲窗口
+        if (this.documentHandlesLive) {
+            this.documentHandlesLive = false;
+            this.scheduleTransientDetach();
+        }
     }
 
     async executePageOperation(operation, payload = {}, request = {}) {
@@ -325,11 +376,84 @@ class ElectronWebAgentAdapter extends contract.WebAgentAdapter {
         };
     }
 
+    clearTransientDetachTimer() {
+        if (this.transientDetachTimer !== null) {
+            clearTimeout(this.transientDetachTimer);
+            this.transientDetachTimer = null;
+        }
+    }
+
+    isDebuggerPinned() {
+        return this.debuggerPinned
+            || this.pinnedDebuggerReasons.size > 0
+            || this.debuggerListeners.size > 0;
+    }
+
+    scheduleTransientDetach() {
+        this.clearTransientDetachTimer();
+        if (this.isDebuggerPinned() || this.inFlightTransientOps > 0) return;
+        if (this.webContents.isDestroyed() || !this.webContents.debugger.isAttached()) return;
+        const idleMs = this.documentHandlesLive ? this.handleDebuggerIdleMs : this.transientDebuggerIdleMs;
+        this.transientDetachTimer = setTimeout(() => {
+            this.transientDetachTimer = null;
+            if (this.isDebuggerPinned() || this.inFlightTransientOps > 0) return;
+            if (!this.webContents.isDestroyed() && this.webContents.debugger.isAttached()) {
+                try {
+                    this.webContents.debugger.detach();
+                } catch (_error) {
+                    // 忽略窗口销毁瞬间的竞态异常
+                }
+            }
+        }, idleMs);
+        this.transientDetachTimer.unref?.();
+    }
+
+    updateDebuggerPinByMethod(method, params = {}) {
+        if (HANDLE_PRODUCING_METHODS.has(method)
+            || (OBJECT_PRODUCING_METHODS.has(method) && params?.returnByValue !== true)) {
+            this.documentHandlesLive = true;
+        }
+        const enableMatch = /^([A-Za-z]+)\.enable$/.exec(method);
+        if (enableMatch) {
+            this.pinnedDebuggerReasons.add(`domain:${enableMatch[1]}`);
+            this.clearTransientDetachTimer();
+            return;
+        }
+        const disableMatch = /^([A-Za-z]+)\.disable$/.exec(method);
+        if (disableMatch) {
+            this.pinnedDebuggerReasons.delete(`domain:${disableMatch[1]}`);
+            return;
+        }
+        const clearKey = STATEFUL_CLEAR_METHODS.get(method);
+        if (clearKey) {
+            this.pinnedDebuggerReasons.delete(clearKey);
+            return;
+        }
+        const overrideKey = STATEFUL_OVERRIDE_METHODS.get(method);
+        if (overrideKey) {
+            const clearingTimezone = method === 'Emulation.setTimezoneOverride' && !params?.timezoneId;
+            const clearingLocale = method === 'Emulation.setLocaleOverride' && !params?.locale;
+            const clearingHeaders = method === 'Network.setExtraHTTPHeaders'
+                && (!params?.headers || Object.keys(params.headers).length === 0);
+            if (clearingTimezone || clearingLocale || clearingHeaders) {
+                this.pinnedDebuggerReasons.delete(overrideKey);
+            } else {
+                this.pinnedDebuggerReasons.add(overrideKey);
+                this.clearTransientDetachTimer();
+            }
+        }
+    }
+
     async attachDebugger(_targetContext = {}, options = {}) {
         this.assertAvailable();
+        this.clearTransientDetachTimer();
+        if (options.pin !== false) {
+            this.debuggerPinned = true;
+        }
         const debuggerApi = this.webContents.debugger;
         if (!debuggerApi.isAttached()) debuggerApi.attach('1.3');
         if (options.network !== false) {
+            this.pinnedDebuggerReasons.add('domain:Network');
             await debuggerApi.sendCommand('Network.enable');
         }
         return {
@@ -341,6 +465,10 @@ class ElectronWebAgentAdapter extends contract.WebAgentAdapter {
     }
 
     async detachDebugger() {
+        this.clearTransientDetachTimer();
+        this.documentHandlesLive = false;
+        this.debuggerPinned = false;
+        this.pinnedDebuggerReasons.clear();
         const debuggerApi = this.webContents.debugger;
         if (debuggerApi.isAttached()) debuggerApi.detach();
         this.networkLogs.clear();
@@ -358,6 +486,8 @@ class ElectronWebAgentAdapter extends contract.WebAgentAdapter {
             code: 'DEBUGGER_STATUS_RETURNED',
             result: {
                 attached: !this.webContents.isDestroyed() && this.webContents.debugger.isAttached(),
+                pinned: this.isDebuggerPinned(),
+                documentHandlesLive: this.documentHandlesLive,
                 targetId: this.webContents.id,
             },
             backendUsed: 'electron-debugger',
@@ -365,8 +495,18 @@ class ElectronWebAgentAdapter extends contract.WebAgentAdapter {
     }
 
     async ensureDebugger(options = {}) {
+        this.clearTransientDetachTimer();
+        if (options.pin === true) {
+            this.debuggerPinned = true;
+        }
         if (!this.webContents.debugger.isAttached()) {
-            await this.attachDebugger({}, options);
+            await this.attachDebugger({}, {
+                pin: options.pin === true,
+                network: options.network === true,
+            });
+        } else if (options.network === true && !this.pinnedDebuggerReasons.has('domain:Network')) {
+            this.pinnedDebuggerReasons.add('domain:Network');
+            await this.webContents.debugger.sendCommand('Network.enable');
         }
     }
 
@@ -377,24 +517,37 @@ class ElectronWebAgentAdapter extends contract.WebAgentAdapter {
                 'Debugger 命令缺少 method'
             );
         }
-        await this.ensureDebugger({ network: method.startsWith('Network.') });
-        const result = await this.webContents.debugger.sendCommand(method, params);
-        return {
-            message: `${method} 执行成功`,
-            code: 'DEBUGGER_COMMAND_COMPLETED',
-            result: result || {},
-            backendUsed: 'electron-debugger',
-        };
+        this.inFlightTransientOps += 1;
+        try {
+            const requiresNetworkDomain = method === 'Network.getResponseBody';
+            await this.ensureDebugger({ pin: false, network: requiresNetworkDomain });
+            const result = await this.webContents.debugger.sendCommand(method, params);
+            this.updateDebuggerPinByMethod(method, params);
+            return {
+                message: `${method} 执行成功`,
+                code: 'DEBUGGER_COMMAND_COMPLETED',
+                result: result || {},
+                backendUsed: 'electron-debugger',
+            };
+        } finally {
+            this.inFlightTransientOps = Math.max(0, this.inFlightTransientOps - 1);
+            this.scheduleTransientDetach();
+        }
     }
 
     subscribeDebuggerEvents(listener) {
         this.debuggerListeners.add(listener);
-        return () => this.debuggerListeners.delete(listener);
+        this.clearTransientDetachTimer();
+        return () => {
+            this.debuggerListeners.delete(listener);
+            this.scheduleTransientDetach();
+        };
     }
 
     unsubscribeDebuggerEvents(listener) {
         if (listener) this.debuggerListeners.delete(listener);
         else this.debuggerListeners.clear();
+        this.scheduleTransientDetach();
     }
 
     bindDebuggerEvents() {
@@ -424,68 +577,78 @@ class ElectronWebAgentAdapter extends contract.WebAgentAdapter {
             for (const listener of this.debuggerListeners) listener(event);
         });
         this.webContents.debugger.on('detach', () => {
+            this.clearTransientDetachTimer();
+            this.documentHandlesLive = false;
+            this.debuggerPinned = false;
+            this.pinnedDebuggerReasons.clear();
             this.networkLogs.clear();
         });
     }
 
     async dispatchNativeInput(plan) {
-        await this.ensureDebugger({ network: false });
-        if (plan.type === 'insert-text') {
-            await this.webContents.debugger.sendCommand('Input.insertText', {
-                text: String(plan.text || ''),
-            });
-        } else if (plan.type === 'keyboard-sequence') {
-            for (const descriptor of plan.keys) {
-                const common = {
-                    key: descriptor.key,
-                    code: descriptor.code,
-                    modifiers: plan.modifiers,
-                    location: descriptor.location,
-                    windowsVirtualKeyCode: descriptor.windowsVirtualKeyCode,
-                    nativeVirtualKeyCode: descriptor.nativeVirtualKeyCode,
-                };
-                await this.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
-                    type: descriptor.text && plan.modifiers === 0 ? 'keyDown' : 'rawKeyDown',
-                    ...common,
+        this.inFlightTransientOps += 1;
+        try {
+            await this.ensureDebugger({ pin: false, network: false });
+            if (plan.type === 'insert-text') {
+                await this.webContents.debugger.sendCommand('Input.insertText', {
+                    text: String(plan.text || ''),
                 });
-                if (descriptor.text && plan.modifiers === 0) {
+            } else if (plan.type === 'keyboard-sequence') {
+                for (const descriptor of plan.keys) {
+                    const common = {
+                        key: descriptor.key,
+                        code: descriptor.code,
+                        modifiers: plan.modifiers,
+                        location: descriptor.location,
+                        windowsVirtualKeyCode: descriptor.windowsVirtualKeyCode,
+                        nativeVirtualKeyCode: descriptor.nativeVirtualKeyCode,
+                    };
                     await this.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
-                        type: 'char',
+                        type: descriptor.text && plan.modifiers === 0 ? 'keyDown' : 'rawKeyDown',
                         ...common,
-                        text: descriptor.text,
-                        unmodifiedText: descriptor.text,
+                    });
+                    if (descriptor.text && plan.modifiers === 0) {
+                        await this.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
+                            type: 'char',
+                            ...common,
+                            text: descriptor.text,
+                            unmodifiedText: descriptor.text,
+                        });
+                    }
+                    await this.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
+                        type: 'keyUp',
+                        ...common,
                     });
                 }
-                await this.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
-                    type: 'keyUp',
-                    ...common,
-                });
+            } else if (plan.type === 'mouse-sequence') {
+                const typeMap = {
+                    move: 'mouseMoved',
+                    down: 'mousePressed',
+                    up: 'mouseReleased',
+                    wheel: 'mouseWheel',
+                };
+                for (const event of plan.events) {
+                    await this.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+                        ...event,
+                        type: typeMap[event.type] || event.type,
+                    });
+                }
+            } else {
+                throw new protocol.WebAgentError(
+                    protocol.ErrorCode.INVALID_REQUEST,
+                    `未知原生输入计划: ${plan.type}`
+                );
             }
-        } else if (plan.type === 'mouse-sequence') {
-            const typeMap = {
-                move: 'mouseMoved',
-                down: 'mousePressed',
-                up: 'mouseReleased',
-                wheel: 'mouseWheel',
+            return {
+                message: 'Loom 原生输入计划执行成功',
+                code: 'ACTION_DISPATCHED',
+                result: { attempted: true, verified: null, plan },
+                backendUsed: 'electron-debugger',
             };
-            for (const event of plan.events) {
-                await this.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
-                    ...event,
-                    type: typeMap[event.type] || event.type,
-                });
-            }
-        } else {
-            throw new protocol.WebAgentError(
-                protocol.ErrorCode.INVALID_REQUEST,
-                `未知原生输入计划: ${plan.type}`
-            );
+        } finally {
+            this.inFlightTransientOps = Math.max(0, this.inFlightTransientOps - 1);
+            this.scheduleTransientDetach();
         }
-        return {
-            message: 'Loom 原生输入计划执行成功',
-            code: 'ACTION_DISPATCHED',
-            result: { attempted: true, verified: null, plan },
-            backendUsed: 'electron-debugger',
-        };
     }
 
     async captureScreenshot(options = {}) {
@@ -616,6 +779,9 @@ class ElectronWebAgentAdapter extends contract.WebAgentAdapter {
     }
 
     async dispose() {
+        this.clearTransientDetachTimer();
+        this.debuggerPinned = false;
+        this.pinnedDebuggerReasons.clear();
         this.debuggerListeners.clear();
         if (!this.webContents.isDestroyed() && this.webContents.debugger.isAttached()) {
             this.webContents.debugger.detach();

@@ -4,16 +4,19 @@
 // - 只放行 http / https / about 地址，其它协议（file: 本地页、data: 钓鱼页、vcp:// 等自定义协议）一律拦截；
 //   子资源请求同样拦掉 file:——本地页面在 Electron 默认的 file 特权下能 fetch 任意本地文件再发出去；
 //   本地文件用代码查看器看；
-// - 网页里的 window.open / target=_blank 转成「在侧栏新开一个浏览器标签」，但必须紧跟一次真实点击或按键，
-//   一次输入只换一个标签，网页自己连开弹窗刷不出标签；
+// - 网页里的 window.open / target=_blank 默认转成「在侧栏新开一个浏览器标签」，对显式声明窗口特征或命名 OAuth 帧的登录小窗，
+//   在紧跟一次真实输入且每标签限单实例的前提下放行同分区强沙箱子窗口以保留 window.opener，网页自己连开弹窗仍被拦截；
 // - 弹窗只能开 http / https；
-// - 页面权限请求（摄像头、定位、通知等）默认拒绝；下载交给系统默认浏览器处理，但和弹窗一样要紧跟一次真实输入，
-//   网页不能自己连发下载把用户一次次弹到系统浏览器；
+// - 页面硬件与读取类权限（摄像头、定位、通知、剪贴板读取、全屏等）默认拒绝，仅对安全源放行持久存储与净化剪贴板写入；
+//   storage-access 只发给用户本会话顶层访问过（含 302 SSO 跳转链）或在持久分区中已存有登录 Cookie 的站点；
+//   真实点击触发的下载保留在当前分区会话内弹出系统原生「另存为」确认框（携带登录态 Cookie、支持 blob: 代码导出并由 Chromium 写入 MOTW），
+//   仅拦截页面用 blob:/data: 内存凭空伪造的原生宿主二进制/脚本木马载体，自发自动下载直接丢弃；
 // - 「在默认浏览器中打开」「清除浏览数据」两个命令只接受主窗口页面调用；
 // - 焦点在网页里时按键到不了主窗口，副屏快捷键在这里截下转给主窗口。
 'use strict';
 
-const { app, ipcMain: defaultIpcMain, session, shell } = require('electron');
+const path = require('node:path');
+const { app, BrowserWindow, ipcMain: defaultIpcMain, session, shell } = require('electron');
 const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
 let getMainWindow = () => null;
 // initialize 可以传入领域激活器给的 ipcMain（见 domainActivator.js），不传就用 Electron 的
@@ -28,6 +31,30 @@ const POPUP_PROTOCOLS = new Set(['http:', 'https:']);
 const POPUP_ACTIVATION_MS = 3000;
 const ACTIVATION_INPUTS = new Set(['mouseDown', 'keyDown', 'rawKeyDown', 'touchStart', 'gestureTap']);
 const EXTERNAL_PROTOCOLS = new Set(['http:', 'https:']);
+const DOWNLOAD_PROTOCOLS = new Set(['http:', 'https:', 'blob:', 'data:']);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+// 仅放行零硬件与零隐私窃取风险的标准 Web 会话/交互权限（剪贴板仅允许净化写入，严禁读取）。
+// fullscreen 不在其内：webview 全屏会把整个主窗口带入全屏且没有退出提示，待真机验证后再单独放开。
+const SAFE_GUEST_PERMISSIONS = Object.freeze([
+    'storage-access',
+    'top-level-storage-access',
+    'persistent-storage',
+    'clipboard-sanitized-write',
+]);
+const SAFE_GUEST_PERMISSION_SET = new Set(SAFE_GUEST_PERMISSIONS);
+const STORAGE_ACCESS_PERMISSIONS = new Set(['storage-access', 'top-level-storage-access']);
+// 两段式国家二级域（example.co.uk → 取三段），近似可注册域以区分站点
+const SECOND_LEVEL_LABELS = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'or', 'ne', 'go']);
+const TOP_LEVEL_SITE_LIMIT = 512;
+const topLevelSites = new Map();
+// 网页用 blob:/data: 在内存中直接捏造的无远端信誉宿主可执行/快捷方式载体（不含 .js/.sh/.jar 等正常开发源码与归档导出）
+const BLOCKED_INLINE_EXECUTABLE_EXTENSIONS = new Set([
+    'exe', 'msi', 'msix', 'msixbundle', 'appx', 'appxbundle', 'bat', 'cmd', 'scr', 'pif', 'cpl',
+    'hta', 'lnk', 'reg', 'vbs', 'vbe', 'jse', 'wsf', 'wsh',
+]);
+const INLINE_DOWNLOAD_PROTOCOLS = new Set(['blob:', 'data:']);
+const POPUP_WIDTH_BOUNDS = Object.freeze({ min: 360, max: 960, fallback: 520 });
+const POPUP_HEIGHT_BOUNDS = Object.freeze({ min: 420, max: 900, fallback: 680 });
 // 清除浏览数据时只清理静态与离线缓存，保护 cookies / localstorage / indexdb 登录态
 const SAFE_CLEAR_STORAGE_TYPES = Object.freeze([
     'serviceworkers',
@@ -36,9 +63,21 @@ const SAFE_CLEAR_STORAGE_TYPES = Object.freeze([
     'websql',
     'filesystem',
 ]);
+function isSideBrowserPopupContents(contents) {
+    try {
+        if (!contents || contents.isDestroyed?.()) return false;
+        if (typeof contents.getType === 'function' && contents.getType() === 'webview') return false;
+        return contents.session === getGuestSession();
+    } catch (_error) {
+        return false;
+    }
+}
+
 const CHANNELS = ['browser:open-external', 'browser:clear-data', 'browser:register-target',
     'browser:unregister-target', 'browser:agent-response', 'browser:active-target', 'browser:complete-assistance'];
 const ownedGuests = new WeakMap();
+const popupOwnerHosts = new WeakMap();
+const sessionCookieWarmups = new WeakMap();
 const sideBrowser = () => require('../loom/VCPLoomManager').getManager()?.sideBrowser;
 
 let guestSession = null;
@@ -69,9 +108,238 @@ function isAllowedPopupUrl(raw) {
     return Boolean(url && POPUP_PROTOCOLS.has(url.protocol));
 }
 
+// blob: 只拒绝内层为 file: 的地址；不透明源生成的 blob:null/…（沙箱 iframe、data: 文档）按上游行为放行
+function isFileBackedBlob(url) {
+    return /^file:/i.test(String(url?.pathname || ''));
+}
+
 function isAllowedGuestRequest(raw) {
     const url = parseUrl(raw);
-    return Boolean(url && ALLOWED_REQUEST_PROTOCOLS.has(url.protocol));
+    if (!url || !ALLOWED_REQUEST_PROTOCOLS.has(url.protocol)) return false;
+    return !(url.protocol === 'blob:' && isFileBackedBlob(url));
+}
+
+function isAllowedDownloadUrl(raw) {
+    const url = parseUrl(raw);
+    if (!url || !DOWNLOAD_PROTOCOLS.has(url.protocol)) return false;
+    return !(url.protocol === 'blob:' && isFileBackedBlob(url));
+}
+
+function isTrustedPermissionOrigin(rawOrigin) {
+    const url = parseUrl(rawOrigin);
+    if (!url) return false;
+    if (url.protocol === 'https:') return true;
+    return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
+}
+
+function siteOf(rawUrl) {
+    const url = parseUrl(rawUrl);
+    if (!url || !POPUP_PROTOCOLS.has(url.protocol)) return '';
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    if (!host || LOOPBACK_HOSTS.has(host) || /^\d+(\.\d+){3}$/.test(host) || host.startsWith('[')) return host;
+    const labels = host.split('.');
+    if (labels.length <= 2) return host;
+    const tld = labels[labels.length - 1];
+    const second = labels[labels.length - 2];
+    const take = tld.length === 2 && SECOND_LEVEL_LABELS.has(second) ? 3 : 2;
+    return labels.slice(-take).join('.');
+}
+
+function recordTopLevelSite(rawUrl) {
+    const site = siteOf(rawUrl);
+    if (!site) return;
+    topLevelSites.delete(site);
+    topLevelSites.set(site, Date.now());
+    while (topLevelSites.size > TOP_LEVEL_SITE_LIMIT) {
+        topLevelSites.delete(topLevelSites.keys().next().value);
+    }
+}
+
+function hasTopLevelVisit(rawUrl) {
+    const site = siteOf(rawUrl);
+    return Boolean(site) && topLevelSites.has(site);
+}
+
+function isAllowedGuestPermission(permission, originCandidate) {
+    if (typeof permission !== 'string' || !SAFE_GUEST_PERMISSION_SET.has(permission)) return false;
+    if (!isTrustedPermissionOrigin(originCandidate)) return false;
+    if (STORAGE_ACCESS_PERMISSIONS.has(permission)) return hasTopLevelVisit(originCandidate);
+    return true;
+}
+
+function safeContentsUrl(contents) {
+    try {
+        if (!contents || contents.isDestroyed?.()) return '';
+        return typeof contents.getURL === 'function' ? String(contents.getURL() || '') : '';
+    } catch (_error) {
+        return '';
+    }
+}
+
+function sanitizeDownloadFilename(rawFilename) {
+    const base = String(rawFilename ?? '')
+        .trim()
+        .split(/[\\/]/)
+        .pop()
+        ?.replace(/[\u0000-\u001f]/g, '')
+        .trim() || '';
+    return base === '.' || base === '..' ? '' : base;
+}
+
+function resolveSafeDownloadDefaultPath(rawFilename, appRef = app) {
+    const safeName = sanitizeDownloadFilename(rawFilename);
+    if (!safeName) return '';
+    try {
+        const downloadsDir = typeof appRef?.getPath === 'function'
+            ? String(appRef.getPath('downloads') || '').trim()
+            : '';
+        if (downloadsDir) return path.join(downloadsDir, safeName);
+    } catch (_error) {
+        // 单测 mock 或受限环境未提供 downloads 目录时回落到净化文件名
+    }
+    return safeName;
+}
+
+function downloadExtension(item, url) {
+    let name = '';
+    try {
+        name = sanitizeDownloadFilename(typeof item?.getFilename === 'function' ? item.getFilename() : '');
+    } catch (_error) {
+        name = '';
+    }
+    if (!name) {
+        const parsed = parseUrl(url);
+        name = parsed ? sanitizeDownloadFilename(decodeURIComponent(parsed.pathname.split('/').pop() || '')) : '';
+    }
+    const match = /\.([a-z0-9]+)\s*$/i.exec(name);
+    return match ? match[1].toLowerCase() : '';
+}
+
+function isBlockedInlineExecutableDownload(item, url) {
+    const parsed = parseUrl(url);
+    if (!parsed || !INLINE_DOWNLOAD_PROTOCOLS.has(parsed.protocol)) return false;
+    return BLOCKED_INLINE_EXECUTABLE_EXTENSIONS.has(downloadExtension(item, url));
+}
+
+function warmTopLevelSitesFromCookies(ses) {
+    if (typeof ses?.cookies?.get !== 'function') return Promise.resolve();
+    const pending = Promise.resolve(ses.cookies.get({}))
+        .then((cookies) => {
+            if (!Array.isArray(cookies)) return;
+            for (const cookie of cookies) {
+                const rawDomain = typeof cookie?.domain === 'string'
+                    ? cookie.domain.trim().replace(/^\.+/, '')
+                    : '';
+                if (rawDomain) recordTopLevelSite(`https://${rawDomain}`);
+            }
+        })
+        .catch(() => {});
+    sessionCookieWarmups.set(ses, pending);
+    return pending;
+}
+
+async function resolveStorageAccessGrant(ses, originCandidate) {
+    if (!isTrustedPermissionOrigin(originCandidate)) return false;
+    if (hasTopLevelVisit(originCandidate)) return true;
+    const warmup = sessionCookieWarmups.get(ses);
+    if (warmup) {
+        await warmup;
+        if (hasTopLevelVisit(originCandidate)) return true;
+    }
+    // 兜底查询当前请求源自身 Cookie，兼容预热之后新写入的跨子域持久会话
+    const parsed = parseUrl(originCandidate);
+    if (!parsed || typeof ses?.cookies?.get !== 'function') return false;
+    try {
+        const cookies = await ses.cookies.get({ url: parsed.origin });
+        if (Array.isArray(cookies) && cookies.length > 0) {
+            recordTopLevelSite(parsed.origin);
+            return true;
+        }
+    } catch (_error) {
+        return false;
+    }
+    return false;
+}
+
+function clampPopupDimension(raw, bounds) {
+    const num = Number.parseInt(raw, 10);
+    if (!Number.isFinite(num)) return bounds.fallback;
+    return Math.min(Math.max(num, bounds.min), bounds.max);
+}
+
+function parsePopupFeatureNumber(features, name) {
+    if (typeof features !== 'string' || !features) return NaN;
+    const match = features.match(new RegExp(`(?:^|[\\s,])${name}\\s*=\\s*(\\d+)`, 'i'));
+    return match ? Number.parseInt(match[1], 10) : NaN;
+}
+
+function isPopupWindowRequest(details = {}) {
+    if (!details || !isAllowedPopupUrl(details.url)) return false;
+    const features = typeof details.features === 'string' ? details.features : '';
+    if (/\b(noopener|noreferrer)\b/i.test(features)) return false;
+    if (details.disposition === 'new-window') return true;
+    if (/\b(popup|width|height|left|top)\s*(=|,|$)/i.test(features)) return true;
+    const frameName = typeof details.frameName === 'string' ? details.frameName.trim() : '';
+    if (frameName && !/^_(blank|self|parent|top)$/i.test(frameName)) {
+        if (/(oauth|auth|login|signin|sso|popup|connect|identity)/i.test(frameName)) return true;
+        const parsed = parseUrl(details.url);
+        if (parsed && (
+            /\/(oauth2?|authorize|signin|sso|auth|connect)\b/i.test(parsed.pathname)
+            || /(^|\.)(accounts\.google\.com|github\.com|appleid\.apple\.com|login\.microsoftonline\.com)$/i.test(parsed.hostname)
+        )) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function describePopupOrigin(rawUrl) {
+    const url = parseUrl(rawUrl);
+    return url && POPUP_PROTOCOLS.has(url.protocol) ? url.origin : '未知来源';
+}
+
+function popupWindowTitle(rawUrl) {
+    return `${describePopupOrigin(rawUrl)} · 登录窗口`;
+}
+
+function buildLockedPopupWindowOptions(features, mainWindow, url = '') {
+    const width = clampPopupDimension(parsePopupFeatureNumber(features, 'width'), POPUP_WIDTH_BOUNDS);
+    const height = clampPopupDimension(parsePopupFeatureNumber(features, 'height'), POPUP_HEIGHT_BOUNDS);
+    const options = {
+        width,
+        height,
+        minWidth: 320,
+        minHeight: 360,
+        modal: false,
+        show: true,
+        autoHideMenuBar: true,
+        // 标题只显示真实来源，不为第三方内容借用应用名义
+        title: popupWindowTitle(url),
+        webPreferences: {
+            partition: BROWSER_PARTITION,
+            nodeIntegration: false,
+            nodeIntegrationInWorker: false,
+            nodeIntegrationInSubFrames: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+            allowRunningInsecureContent: false,
+            disableDialogs: true,
+            webviewTag: false,
+            plugins: false,
+            navigateOnDragDrop: false,
+            devTools: !app?.isPackaged,
+        },
+    };
+    if (
+        typeof BrowserWindow === 'function'
+        && mainWindow instanceof BrowserWindow
+        && typeof mainWindow.isDestroyed === 'function'
+        && !mainWindow.isDestroyed()
+    ) {
+        options.parent = mainWindow;
+    }
+    return options;
 }
 
 // 每个网页最近一次真实输入的时间：弹窗和下载各凭一次输入放行一次
@@ -166,6 +434,25 @@ function resolveBrowserAcceptLanguages() {
     return tags.join(',');
 }
 
+function resolveDownloadHost(guest) {
+    try {
+        const host = guest?.hostWebContents || (guest ? popupOwnerHosts.get(guest) : null);
+        if (host && !host.isDestroyed?.()) return host;
+    } catch (_error) { /* 回落到主窗口 */ }
+    try {
+        const main = resolveWindowWebContents(getMainWindow);
+        return main && !main.isDestroyed?.() ? main : null;
+    } catch (_error) {
+        return null;
+    }
+}
+
+function notifyDownloadState(host, payload) {
+    try {
+        if (host && !host.isDestroyed?.()) host.send('browser:download-state', payload);
+    } catch (_error) { /* 主窗口已关闭 */ }
+}
+
 function getGuestSession() {
     if (!guestSession) guestSession = session.fromPartition(BROWSER_PARTITION);
     return guestSession;
@@ -174,22 +461,94 @@ function getGuestSession() {
 function configureGuestSession(ses) {
     if (configuredSessions.has(ses)) return;
     configuredSessions.add(ses);
+    warmTopLevelSitesFromCookies(ses);
     if (typeof ses.getUserAgent === 'function' && typeof ses.setUserAgent === 'function') {
         const cleanUa = sanitizeBrowserUserAgent(ses.getUserAgent());
         if (cleanUa) ses.setUserAgent(cleanUa, resolveBrowserAcceptLanguages());
     }
-    ses.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
-    ses.setPermissionCheckHandler(() => false);
+    // 所有回调都保证被调用：异常时拒绝权限、放行原请求，绝不让请求挂起
+    ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+        try {
+            const origin = details?.requestingUrl
+                || details?.securityOrigin
+                || details?.embeddingOrigin
+                || safeContentsUrl(webContents);
+            if (typeof permission === 'string' && STORAGE_ACCESS_PERMISSIONS.has(permission)) {
+                if (!isTrustedPermissionOrigin(origin)) {
+                    callback(false);
+                    return;
+                }
+                if (hasTopLevelVisit(origin)) {
+                    callback(true);
+                    return;
+                }
+                if (typeof ses?.cookies?.get === 'function') {
+                    Promise.resolve(resolveStorageAccessGrant(ses, origin))
+                        .then((granted) => callback(Boolean(granted)))
+                        .catch(() => callback(false));
+                    return;
+                }
+                callback(false);
+                return;
+            }
+            callback(isAllowedGuestPermission(permission, origin));
+        } catch (_error) {
+            callback(false);
+        }
+    });
+    ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+        try {
+            const origin = requestingOrigin
+                || details?.securityOrigin
+                || details?.embeddingOrigin
+                || safeContentsUrl(webContents);
+            return isAllowedGuestPermission(permission, origin);
+        } catch (_error) {
+            return false;
+        }
+    });
     ses.webRequest?.onBeforeRequest?.((details, callback) => {
-        callback({ cancel: !isAllowedGuestRequest(details?.url) });
+        let cancel = true;
+        try {
+            cancel = !isAllowedGuestRequest(details?.url);
+            // 在网络请求入口同步登记所有主帧顶层访问（含 OAuth 子窗 did-create-window 之前的极早期首跳 302 链）
+            if (!cancel && details?.resourceType === 'mainFrame') {
+                recordTopLevelSite(details.url);
+            }
+        } catch (_error) {
+            cancel = true;
+        }
+        callback({ cancel });
     });
     ses.on('will-download', (event, item, guest) => {
-        const url = item.getURL();
-        event.preventDefault();
-        const requested = typeof item.getURLChain === 'function' ? item.getURLChain()[0] || url : url;
-        if (isExternalUrl(url) && (consumeActivation(guest) || consumePopupGrant(requested))) {
-            Promise.resolve(shell.openExternal(url)).catch(() => {});
+        const url = typeof item?.getURL === 'function' ? item.getURL() : '';
+        const chain = typeof item?.getURLChain === 'function' ? item.getURLChain() : [];
+        const requested = chain[0] || url;
+        const allowed = isAllowedDownloadUrl(url) && isAllowedDownloadUrl(requested);
+        if (!allowed || !(consumeActivation(guest) || consumePopupGrant(requested))) {
+            event.preventDefault();
+            return;
         }
+        const rawFilename = typeof item?.getFilename === 'function' ? String(item.getFilename() || '') : '';
+        const filename = sanitizeDownloadFilename(rawFilename);
+        const host = resolveDownloadHost(guest);
+        if (isBlockedInlineExecutableDownload(item, url)) {
+            event.preventDefault();
+            notifyDownloadState(host, { state: 'blocked', filename, reason: 'executable-inline' });
+            return;
+        }
+        const defaultPath = resolveSafeDownloadDefaultPath(filename);
+        if (defaultPath && typeof item?.setSaveDialogOptions === 'function') {
+            item.setSaveDialogOptions({ defaultPath });
+        }
+        item?.once?.('done', (_doneEvent, state) => {
+            let savedName = filename;
+            try {
+                const savePath = typeof item.getSavePath === 'function' ? item.getSavePath() : '';
+                if (savePath) savedName = sanitizeDownloadFilename(savePath) || filename;
+            } catch (_error) { /* 保留原文件名 */ }
+            notifyDownloadState(host, { state, filename: savedName });
+        });
     });
 }
 
@@ -205,6 +564,9 @@ function attachToWindow(mainWindow) {
             event.preventDefault();
             return;
         }
+        // 确保首个 <webview> 发出首跳请求前会话级安全围栏与 UA 净化一定已就位（即便未先调用 initialize）
+        configureGuestSession(getGuestSession());
+        if (params.src) recordTopLevelSite(params.src);
         // 白名单而不是黑名单：页面 webpreferences 属性里带进来的其他键（experimentalFeatures 之类）一律去掉，
         // 只留 allowpopups 对应的 disablePopups（弹窗仍由 setWindowOpenHandler 拒掉后转成侧栏标签）。
         // 分区要放回去（Electron 把 params.partition 抄进了 webPreferences），否则网页落到应用默认会话，
@@ -237,7 +599,57 @@ function attachToWindow(mainWindow) {
     });
 
     const guests = new Map();
+    const activePopups = new WeakMap();
     ownedGuests.set(host, guests);
+    const blockForeignProtocol = (event, url) => {
+        if (!isAllowedGuestUrl(url)) {
+            event.preventDefault();
+            return;
+        }
+        recordTopLevelSite(url);
+    };
+    const lockPopupChildWindow = (guest, childWindow) => {
+        if (!childWindow) return;
+        activePopups.set(guest, childWindow);
+        const destroyChild = () => {
+            if (typeof childWindow.isDestroyed === 'function' && !childWindow.isDestroyed()) {
+                if (typeof childWindow.destroy === 'function') childWindow.destroy();
+                else if (typeof childWindow.close === 'function') childWindow.close();
+            }
+        };
+        guest.once('destroyed', destroyChild);
+        childWindow.once?.('closed', () => {
+            if (activePopups.get(guest) === childWindow) activePopups.delete(guest);
+            guest.removeListener?.('destroyed', destroyChild);
+        });
+        const childContents = childWindow.webContents;
+        if (!childContents) return;
+        popupOwnerHosts.set(childContents, host);
+        childContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+        childContents.on?.('input-event', (_event, input) => {
+            if (ACTIVATION_INPUTS.has(input?.type)) lastActivation.set(childContents, Date.now());
+        });
+        // 子窗没有地址栏：标题固定显示当前真实来源，页面自定义标题不得覆盖
+        const syncChildTitle = (fallbackUrl = '') => {
+            if (typeof childWindow.isDestroyed === 'function' && childWindow.isDestroyed()) return;
+            const currentUrl = safeContentsUrl(childContents) || fallbackUrl;
+            childWindow.setTitle?.(popupWindowTitle(currentUrl));
+        };
+        childContents.on?.('page-title-updated', (event) => {
+            event?.preventDefault?.();
+            syncChildTitle();
+        });
+        childContents.on?.('did-navigate', (_event, url) => {
+            recordTopLevelSite(url);
+            syncChildTitle(url);
+        });
+        childContents.on?.('did-navigate-in-page', (_event, url) => {
+            syncChildTitle(url);
+        });
+        childContents.on?.('will-navigate', blockForeignProtocol);
+        childContents.on?.('will-redirect', blockForeignProtocol);
+        childContents.on?.('will-attach-webview', event => event.preventDefault());
+    };
     host.on('did-attach-webview', (_event, guest) => {
         guests.set(guest.id, guest);
         guest.once('destroyed', () => guests.delete(guest.id));
@@ -245,16 +657,32 @@ function attachToWindow(mainWindow) {
         guest.on('input-event', (_event, input) => {
             if (ACTIVATION_INPUTS.has(input?.type)) lastActivation.set(guest, Date.now());
         });
-        guest.setWindowOpenHandler(({ url }) => {
-            if (isAllowedPopupUrl(url) && !host.isDestroyed() && consumeActivation(guest)) {
-                grantPopup(url);
-                host.send('browser:open-tab', { url });
+        guest.setWindowOpenHandler((details = {}) => {
+            const { url } = details;
+            if (!isAllowedPopupUrl(url) || host.isDestroyed() || !consumeActivation(guest)) {
+                return { action: 'deny' };
             }
+            if (isPopupWindowRequest(details)) {
+                const existing = activePopups.get(guest);
+                if (existing && (typeof existing.isDestroyed !== 'function' || !existing.isDestroyed())) {
+                    existing.focus?.();
+                    return { action: 'deny' };
+                }
+                recordTopLevelSite(url);
+                return {
+                    action: 'allow',
+                    overrideBrowserWindowOptions: buildLockedPopupWindowOptions(details.features, mainWindow, url),
+                };
+            }
+            recordTopLevelSite(url);
+            grantPopup(url);
+            host.send('browser:open-tab', { url });
             return { action: 'deny' };
         });
-        const blockForeignProtocol = (event, url) => {
-            if (!isAllowedGuestUrl(url)) event.preventDefault();
-        };
+        guest.on('did-create-window', (childWindow) => {
+            lockPopupChildWindow(guest, childWindow);
+        });
+        guest.on('did-navigate', (_event, url) => recordTopLevelSite(url));
         guest.on('will-navigate', blockForeignProtocol);
         guest.on('will-redirect', blockForeignProtocol);
         // 网页里不能再嵌 <webview>
@@ -272,7 +700,9 @@ function initialize({ mainWindow = null, getMainWindow: getWindow = null, ipcMai
     ipcMain = injectedIpcMain || defaultIpcMain;
     getMainWindow = typeof getWindow === 'function' ? getWindow : () => mainWindow;
     dispose();
-    configureGuestSession(getGuestSession());
+    const ses = getGuestSession();
+    configureGuestSession(ses);
+    warmTopLevelSitesFromCookies(ses);
 
     const handleAgent = (channel, fn) => ipcMain.handle(channel, async (event, ...args) => {
         if (!isAllowedSender(event)) return { success: false, error: 'Unauthorized sender' };
@@ -333,10 +763,22 @@ module.exports = {
     attachToWindow,
     initialize,
     dispose,
+    isAllowedDownloadUrl,
+    isAllowedGuestPermission,
     isAllowedGuestRequest,
     isAllowedGuestUrl,
     isAllowedPopupUrl,
+    isPopupWindowRequest,
+    buildLockedPopupWindowOptions,
     SAFE_CLEAR_STORAGE_TYPES,
+    SAFE_GUEST_PERMISSIONS,
+    isSideBrowserPopupContents,
+    isBlockedInlineExecutableDownload,
+    resolveSafeDownloadDefaultPath,
+    sanitizeDownloadFilename,
+    warmTopLevelSitesFromCookies,
+    recordTopLevelSite,
+    siteOf,
     matchSidePaneShortcut,
     sanitizeBrowserUserAgent,
     resolveBrowserAcceptLanguages,
