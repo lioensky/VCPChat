@@ -1,0 +1,33 @@
+{
+  "name": "EventFlowlock",
+  "displayName": "事件驱动 Flowlock 总控",
+  "version": "3.1.4",
+  "description": "独立事件适配与持久化账本服务。",
+  "author": "harirayugudaabbas-ui",
+  "license": "CC BY-NC-SA 4.0",
+  "pluginType": "hybridservice",
+  "communication": { "protocol": "direct", "timeout": 30000 },
+  "entryPoint": { "type": "nodejs", "script": "index.js" },
+  "configSchema": {
+    "EVENT_FLOWLOCK_LEDGER_PATH": { "type": "string", "default": "", "description": "事件账本持久化路径，留空默认使用 AppData/EventFlowlock/ledger.json，可覆盖。" },
+    "EVENT_FLOWLOCK_DEFAULT_SENDER": { "type": "string", "default": "Nova", "description": "通过 TopicSponsor 唤醒话题时默认使用的已注册 Agent 署名。" }
+  },
+  "capabilities": {
+    "invocationCommands": [
+      { "command": "Status", "description": "查询全局开关和账本状态。" },
+      { "command": "ListPending", "description": "列出待处理事件。" },
+      { "command": "Track", "description": "登记待唤醒的异步委托、跨话题或工程待办入账。必需 id（或 delegationId / projectId）与 topicId（当前单聊或群聊 group_topic_* ID）；可选 source（AgentAssistant|TopicSponsor|ProjectForge|FileSignal|Webhook，缺省自动推断）、coordinatorAgent（或 agentName，负责审查交付的统筹 Agent）、workerAgent（后台施工 Agent）、senderName（可选显式投递署名，群聊默认自动选用独立中继成员）、requireDeliveryConfirm（群聊默认 true）、projectId、childTopicId、maxRetries、timeoutMs。" },
+      { "command": "Untrack", "description": "取消追踪指定单据（标记为 cancelled，不再自动唤醒）。必需 id（或 delegationId / projectId），可选 reason。" },
+      { "command": "MarkDelivered", "description": "确认任务已完成审查并向主人交付，将状态由 worker_completed/review_pending 流转为 delivered（幂等）。必需 id（或 delegationId / projectId），可选 deliveredBy、note。" },
+      { "command": "RouterReceipt", "description": "提交指定 TaskID 的施工/审查交卷回执，由物理实景传感器与 JEV 端到端路由驱动自动流转（无需文本状态牌）。必需 taskId、delegationId、stepSeq、receiptId 与 text（或 receipt），可选 fromAgent、timeout、error。" },
+      { "command": "SetRoutingMode", "description": "一键切换端到端路由模式（jev 端到端智能决策 / rules 本地实景规则保底）。必需 routingMode。" },
+      { "command": "HandleHumanIntervention", "description": "捕获主人在绑定 topicId 下的自然语言干预原话，暂停流转、注入物理实景快照后交由 JEV 重决策下一跳并落黑匣子。必需 text（或 reply），可选 topicId。" },
+      { "command": "HandleUserReply", "description": "处理主人自然语言干预或最终验收回复（兼容 HandleHumanIntervention）。必需 text（或 reply），可选 topicId。" },
+      { "command": "AcceptTask", "description": "主人明确最终确认通过并关闭待验收任务。必需 taskId，可选 finalOutcome。" },
+      { "command": "SetShadowMode", "description": "开启或关闭只读影子模式（仅记录将发现与将唤醒事件，不触发真实投递）。可选 enabled（boolean）。" },
+      { "command": "ShadowReport", "description": "查询当前只读影子模式状态与最近记录的拟发现/拟唤醒日志。" },
+      { "command": "ArchiveTerminals", "description": "滚动归档多余终态记录至 ledger.archive.json 并保留最小去重 tombstone。可选 maxTerminalEntries（默认 100）。" },
+      { "command": "ToggleGlobal", "description": "切换全局事件处理开关。" }
+    ]
+  }
+}
