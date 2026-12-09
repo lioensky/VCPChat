@@ -225,7 +225,26 @@ export function createBrowserSideProvider({
     }
 
     let unsubscribeOpenTab = null;
+    let unsubscribeDownloadState = null;
+    const DOWNLOAD_STATE_TOASTS = {
+        completed: ['下载完成', 'success'],
+        cancelled: ['下载已取消', 'info'],
+        interrupted: ['下载失败', 'warning'],
+        blocked: ['已拦截页面内联生成的可执行文件', 'warning'],
+    };
+    const subscribeDownloadState = () => {
+        if (unsubscribeDownloadState || typeof api?.onBrowserDownloadState !== 'function') return;
+        unsubscribeDownloadState = api.onBrowserDownloadState((payload) => {
+            const entry = DOWNLOAD_STATE_TOASTS[payload?.state];
+            if (!entry) return;
+            const name = typeof payload.filename === 'string' && payload.filename.trim()
+                ? `：${payload.filename.trim().slice(0, 120)}`
+                : '';
+            toast(`${entry[0]}${name}`, entry[1]);
+        });
+    };
     const subscribeOpenTab = () => {
+        subscribeDownloadState();
         if (unsubscribeOpenTab || typeof api?.onBrowserOpenTab !== 'function') return;
         unsubscribeOpenTab = api.onBrowserOpenTab((payload) => {
             if (!payload || typeof payload.url !== 'string') return;
@@ -773,6 +792,8 @@ export function createBrowserSideProvider({
                 if (mounted.size === 0) {
                     unsubscribeOpenTab?.();
                     unsubscribeOpenTab = null;
+                    unsubscribeDownloadState?.();
+                    unsubscribeDownloadState = null;
                 }
             }, 'browser-tab-entry', 'subscription');
             // 网页视图最先拆：后登记的先释放，监听和登记在它之后

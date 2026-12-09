@@ -40,12 +40,11 @@
         }
     }
 
-    function isLikelyComfyUIPage(documentObject, windowObject) {
+    function isLikelyComfyUIPage(documentObject) {
         const title = String(documentObject?.title || '').toLowerCase();
         return title.includes('comfyui') ||
-            windowObject?.location?.port === '8188' ||
             Boolean(documentObject?.querySelector?.(
-                'graph-canvas, .comfy-menu, [data-testid*="comfy"]'
+                'graph-canvas, #graph-canvas, .comfy-menu, .comfyui-body, [data-testid*="comfy"], script[src*="/scripts/app.js"]'
             ));
     }
 

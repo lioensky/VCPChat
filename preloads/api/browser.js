@@ -19,5 +19,6 @@ module.exports = {
         browserClearData: invoke('browser:clear-data'),
         onBrowserOpenTab: on('browser:open-tab'),
         onBrowserSidePaneShortcut: on('browser:side-pane-shortcut'),
+        onBrowserDownloadState: on('browser:download-state'),
     },
 };

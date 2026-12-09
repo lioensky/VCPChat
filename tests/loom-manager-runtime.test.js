@@ -1,6 +1,9 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
 const { EventEmitter } = require('events');
 const Module = require('module');
 
@@ -458,6 +461,125 @@ function testDetachedDevTools(VCPLoomManager) {
     assert.deepStrictEqual(calls[1], ['close']);
 }
 
+async function testZeroMainWorldPollutionOnOrdinaryPages(VCPLoomManager) {
+    const manager = new VCPLoomManager();
+    let bridgeLoads = 0;
+    manager.getWebAgentSources = async () => [{ code: '// world-999-core', url: 'vcp-loom-webcore://core.js' }];
+    manager.getComfyUIMainWorldBridgeSource = async () => {
+        bridgeLoads += 1;
+        return 'window.__VCP_COMFYUI_MAIN_WORLD_BRIDGE__ = true;';
+    };
+
+    // 1. 普通页面（非 ComfyUI）：MAIN World 必须 0 执行，桥脚本甚至不读取
+    const ordinaryMainCalls = [];
+    const ordinaryIsolatedCalls = [];
+    const ordinaryInstance = {
+        appId: 'vcpchat-browser',
+        documentGeneration: 1,
+        loading: false,
+        webAgentReady: false,
+        webAgentAdapter: { updateDocumentState() {} },
+        view: {
+            webContents: {
+                isDestroyed: () => false,
+                isLoadingMainFrame: () => false,
+                executeJavaScript: async (code) => { ordinaryMainCalls.push(code); },
+                executeJavaScriptInIsolatedWorld: async (worldId, scripts) => {
+                    ordinaryIsolatedCalls.push([worldId, scripts]);
+                    return {
+                        identity: { runtimeInstanceId: 'rt-ordinary', documentGeneration: 1 },
+                        isLikelyComfyUI: false,
+                    };
+                },
+            },
+        },
+    };
+    await manager.initializeWebAgentRuntime(ordinaryInstance, 1);
+    assert.strictEqual(ordinaryInstance.webAgentReady, true);
+    assert.strictEqual(ordinaryMainCalls.length, 0, '普通网页 MAIN World 必须零脚本注入');
+    assert.strictEqual(bridgeLoads, 0, '普通网页不应加载 ComfyUI MAIN World 桥源码');
+    assert.strictEqual(ordinaryIsolatedCalls.length, 1);
+
+    // 2. ComfyUI 页面：World 999 探测命中后按需注入 MAIN World 状态桥
+    const comfyMainCalls = [];
+    let comfyStep = 0;
+    const comfyInstance = {
+        appId: 'comfy-local',
+        documentGeneration: 1,
+        loading: false,
+        webAgentReady: false,
+        webAgentAdapter: { updateDocumentState() {} },
+        view: {
+            webContents: {
+                isDestroyed: () => false,
+                isLoadingMainFrame: () => false,
+                executeJavaScript: async (code) => { comfyMainCalls.push(code); },
+                executeJavaScriptInIsolatedWorld: async () => {
+                    comfyStep += 1;
+                    if (comfyStep === 1) {
+                        return {
+                            identity: { runtimeInstanceId: 'rt-comfy', documentGeneration: 1 },
+                            isLikelyComfyUI: true,
+                        };
+                    }
+                    return { runtimeInstanceId: 'rt-comfy', documentGeneration: 1 };
+                },
+            },
+        },
+    };
+    await manager.initializeWebAgentRuntime(comfyInstance, 1);
+    assert.strictEqual(comfyInstance.webAgentReady, true);
+    assert.strictEqual(bridgeLoads, 1);
+    assert.strictEqual(comfyMainCalls.length, 1);
+    assert(comfyMainCalls[0].includes('comfyui-main-world-bridge.js'));
+
+    // 3. 纵深防御：即便桥源码在非 ComfyUI 页面被执行，也不得写入任何全局变量或注册监听器
+    const bridgeCode = fs.readFileSync(
+        path.resolve(__dirname, '../modules/loom/webcore/comfyui-main-world-bridge.js'),
+        'utf8'
+    );
+    let docListeners = 0;
+    const sandbox = {
+        document: {
+            title: 'Sign in - Google Accounts',
+            readyState: 'complete',
+            querySelector: () => null,
+            addEventListener: () => { docListeners += 1; },
+        },
+        location: { href: 'http://localhost:8188/swagger', port: '8188' },
+        window: { addEventListener: () => { docListeners += 1; } },
+    };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bridgeCode, sandbox);
+    assert.strictEqual(
+        '__VCP_COMFYUI_MAIN_WORLD_BRIDGE__' in sandbox,
+        false,
+        '即使运行在本地 8188 端口，非 ComfyUI 普通服务页面也必须零全局属性残留'
+    );
+    assert.strictEqual(docListeners, 0, '非 ComfyUI 页面不得挂载任何 DOM/window 事件监听器');
+
+    const comfyPageAdapter = require('../modules/loom/webcore/comfyui-page-adapter');
+    assert.strictEqual(
+        comfyPageAdapter.isLikelyComfyUIPage(
+            { title: 'FastAPI Docs', querySelector: () => null },
+            { location: { port: '8188' } }
+        ),
+        false,
+        '8188 端口上的非 ComfyUI 服务不得误触发 ComfyUI 适配器'
+    );
+    assert.strictEqual(
+        comfyPageAdapter.isLikelyComfyUIPage(
+            {
+                title: 'Custom Studio',
+                querySelector: (sel) => (sel.includes('#graph-canvas') ? {} : null),
+            },
+            { location: { port: '3000' } }
+        ),
+        true,
+        '真实含 ComfyUI 画布/脚本特征的页面无论端口与自定义标题均可准确识别'
+    );
+}
+
 async function run() {
     await withElectronMock(async (managerModule, dialogResponses) => {
         const { VCPLoomManager } = managerModule;
@@ -467,6 +589,7 @@ async function run() {
         testLegacyDeviceFingerprintMigration(VCPLoomManager);
         testAgentDrawnIcons(managerModule);
         testDetachedDevTools(VCPLoomManager);
+        await testZeroMainWorldPollutionOnOrdinaryPages(VCPLoomManager);
     });
     console.log('loom-manager-runtime.test.js: all assertions passed');
 }

@@ -761,29 +761,16 @@ class VCPLoomManager {
         }
 
         await this.waitForDocumentReady(instance, generation);
-        const [sources, comfyUIMainWorldBridgeSource] = await Promise.all([
-            this.getWebAgentSources(),
-            this.getComfyUIMainWorldBridgeSource(),
-        ]);
+        const sources = await this.getWebAgentSources();
         if (generation !== instance.documentGeneration) {
             const error = new Error('页面已导航，放弃旧文档的 Web Agent 初始化。');
             error.code = 'LOOM_DOCUMENT_CHANGED';
             throw error;
         }
 
-        // LiteGraph 的 app/graph 对象只存在于页面 MAIN World。先安装最小状态桥，
-        // 再启动隔离世界 Runtime；普通页面上该桥会立即无操作返回。
-        await contents.executeJavaScript(
-            `${comfyUIMainWorldBridgeSource}\n//# sourceURL=vcp-loom-webcore://comfyui-main-world-bridge.js`,
-            true
-        );
-        if (generation !== instance.documentGeneration) {
-            const error = new Error('页面已导航，放弃旧文档的 Web Agent 初始化。');
-            error.code = 'LOOM_DOCUMENT_CHANGED';
-            throw error;
-        }
-
-        await contents.executeJavaScriptInIsolatedWorld(WEB_AGENT_WORLD_ID, [
+        // 先仅在隔离世界（World 999）启动 WebAgent Runtime 并探测页面类型，
+        // 确保非 ComfyUI 的普通网页 100% 零 MAIN World 脚本执行与零全局符号残留。
+        const bootstrapResult = await contents.executeJavaScriptInIsolatedWorld(WEB_AGENT_WORLD_ID, [
             ...sources,
             {
                 code: `(() => {
@@ -798,7 +785,13 @@ class VCPLoomManager {
                             redactSensitiveDom: true
                         }
                     );
-                    return globalThis.__vcpLoomWebAgentRuntime.getIdentity();
+                    const isLikelyComfyUI = Boolean(
+                        globalThis.VCPComfyUIPageAdapter?.isLikelyComfyUIPage?.(document, window)
+                    );
+                    return {
+                        identity: globalThis.__vcpLoomWebAgentRuntime.getIdentity(),
+                        isLikelyComfyUI,
+                    };
                 })()`,
                 url: 'vcp-loom-webcore://bootstrap.js',
             },
@@ -809,18 +802,37 @@ class VCPLoomManager {
             throw error;
         }
 
-        const identity = await contents.executeJavaScriptInIsolatedWorld(
-            WEB_AGENT_WORLD_ID,
-            [{
-                code: 'globalThis.__vcpLoomWebAgentRuntime.getIdentity()',
-                url: 'vcp-loom-webcore://identity.js',
-            }],
-            true
-        );
-        if (generation !== instance.documentGeneration) {
-            const error = new Error('页面已导航，Web Agent 身份信息已过期。');
-            error.code = 'LOOM_DOCUMENT_CHANGED';
-            throw error;
+        let identity = bootstrapResult?.identity ?? bootstrapResult;
+        if (bootstrapResult?.isLikelyComfyUI === true) {
+            const comfyUIMainWorldBridgeSource = await this.getComfyUIMainWorldBridgeSource();
+            if (generation !== instance.documentGeneration) {
+                const error = new Error('页面已导航，放弃旧文档的 Web Agent 初始化。');
+                error.code = 'LOOM_DOCUMENT_CHANGED';
+                throw error;
+            }
+            // LiteGraph 的 app/graph 对象只存在于页面 MAIN World；仅在隔离世界确认命中 ComfyUI 时按需安装状态桥。
+            await contents.executeJavaScript(
+                `${comfyUIMainWorldBridgeSource}\n//# sourceURL=vcp-loom-webcore://comfyui-main-world-bridge.js`,
+                true
+            );
+            if (generation !== instance.documentGeneration) {
+                const error = new Error('页面已导航，放弃旧文档的 Web Agent 初始化。');
+                error.code = 'LOOM_DOCUMENT_CHANGED';
+                throw error;
+            }
+            identity = await contents.executeJavaScriptInIsolatedWorld(
+                WEB_AGENT_WORLD_ID,
+                [{
+                    code: 'globalThis.__vcpLoomWebAgentRuntime.getIdentity()',
+                    url: 'vcp-loom-webcore://identity.js',
+                }],
+                true
+            );
+            if (generation !== instance.documentGeneration) {
+                const error = new Error('页面已导航，Web Agent 身份信息已过期。');
+                error.code = 'LOOM_DOCUMENT_CHANGED';
+                throw error;
+            }
         }
         instance.webAgentReady = true;
         instance.webAgentAdapter?.updateDocumentState(identity);
