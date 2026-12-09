@@ -96,7 +96,7 @@ test('attachToWindow locks the partition and strips privileged web preferences',
     assert.equal(prefs.partition, browserHandlers.BROWSER_PARTITION, 'the guest stays in the locked-down side browser session');
     assert.equal(prefs.zoomFactor, 1.25);
     assert.equal(prefs.webviewTag, false);
-    assert.equal(prefs.plugins, false);
+    assert.equal(prefs.plugins, true, 'built-in Chromium PDF viewer (MimeHandlerViewGuest) stays enabled for arXiv/PDF tabs');
     assert.deepEqual(Object.keys(params).sort(), ['partition', 'src']);
     assert.equal('preload' in prefs, false);
     assert.equal('preloadURL' in prefs, false);
@@ -271,10 +271,28 @@ test('guest requests for local files are canceled, web and inline resources pass
         guestSession.beforeRequest({ url }, (value) => { result = value; });
         return result.cancel;
     };
-    for (const url of ['file:///etc/passwd', 'file:///C:/Users/me/AppData/Roaming/VCPChat/settings.json', 'blob:file:///C:/secret', 'vcp://x', 'chrome://gpu']) {
+    for (const url of [
+        'file:///etc/passwd',
+        'file:///C:/Users/me/AppData/Roaming/VCPChat/settings.json',
+        'blob:file:///C:/secret',
+        'vcp://x',
+        'chrome://gpu',
+        'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/evil.js',
+    ]) {
         assert.equal(decide(url), true, url);
     }
-    for (const url of ['https://a.example/app.js', 'http://localhost:3000/', 'wss://a.example/ws', 'data:image/png;base64,AA==', 'blob:https://a.example/1', 'about:blank']) {
+    for (const url of [
+        'https://a.example/app.js',
+        'http://localhost:3000/',
+        'wss://a.example/ws',
+        'data:image/png;base64,AA==',
+        'blob:https://a.example/1',
+        'about:blank',
+        `chrome-extension://${browserHandlers.BUILTIN_PDF_VIEWER_EXTENSION_ID}/pdf_embedder.css`,
+        `chrome-extension://${browserHandlers.BUILTIN_PDF_VIEWER_EXTENSION_ID}/index.html`,
+        'chrome://resources/lit/v3_0/lit.rollup.js',
+        'chrome://resources/css/text_defaults_md.css',
+    ]) {
         assert.equal(decide(url), false, url);
     }
 });
@@ -536,13 +554,35 @@ test('Google Auth Gateway aligns sign-in and RotateCookies headers to Firefox wi
         assert.equal(Object.keys(rotateHeaders).some((k) => /^sec-ch-ua/i.test(k)), false, rotateUrl);
     }
 
-    // 5. 普通学术与第三方站点（如 ScienceDirect / Cloudflare）完全不受影响
+    // 5. 普通学术站点（如 ScienceDirect）保持净化后的 Chrome/<major>.0.0.0，而 Cloudflare Turnstile 挑战子帧恢复诚实的原生 Electron UA
     const scholarHeaders = sendHeaders({
         url: 'https://www.sciencedirect.com/science/article/pii/S000437022400001X',
         resourceType: 'mainFrame',
     });
     assert.equal(scholarHeaders['User-Agent'], chromiumHeaders['User-Agent']);
     assert.equal(scholarHeaders['sec-ch-ua'], chromiumHeaders['sec-ch-ua']);
+
+    const turnstileHeaders = sendHeaders({
+        url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/f/av0/rch/new/flexible',
+        resourceType: 'subFrame',
+    });
+    assert.match(turnstileHeaders['User-Agent'], /\bElectron\//, 'Cloudflare Turnstile receives declared Electron UA to avoid error 600010');
+
+    // 5b. 直达导航进入 Google 认证域时自动同步 WebContents UA 为 Firefox（消除 JS navigator.userAgent 双面撕裂），跳出时自动恢复
+    const host = new EventEmitter();
+    host.isDestroyed = () => false;
+    host.send = () => {};
+    browserHandlers.attachToWindow({ webContents: host });
+    const navGuest = new EventEmitter();
+    let guestUa = guestSession.userAgent;
+    navGuest.getUserAgent = () => guestUa;
+    navGuest.setUserAgent = (ua) => { guestUa = ua; };
+    navGuest.setWindowOpenHandler = () => {};
+    host.emit('did-attach-webview', {}, navGuest);
+    navGuest.emit('did-start-navigation', {}, 'https://accounts.google.com/v3/signin/identifier', false, true);
+    assert.equal(guestUa, expectedFirefoxUa, 'direct navigation to Google auth host aligns WebContents navigator.userAgent to Firefox');
+    navGuest.emit('did-start-navigation', {}, 'https://myaccount.google.com/', false, true);
+    assert.equal(guestUa, guestSession.userAgent, 'leaving Google auth host restores the session Chromium UA');
 
     // 6. 正交开关可一键关闭回退纯白透传
     browserHandlers.initialize({ googleAuthGateway: false });

@@ -26,6 +26,8 @@ const BROWSER_PARTITION = 'persist:vcp-side-browser';
 const ALLOWED_GUEST_PROTOCOLS = new Set(['http:', 'https:', 'about:']);
 // 网页里的子资源请求只放行网络和页面自己生成的内容，file: 等本地协议一律取消
 const ALLOWED_REQUEST_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:', 'about:', 'data:', 'blob:']);
+// Chromium 内置 OOPIF PDF 查看器（MimeHandlerViewGuest）的固定组件扩展 ID，放行其样式与渲染器以支持 arXiv 等内联 PDF 阅读
+const BUILTIN_PDF_VIEWER_EXTENSION_ID = 'mhjfbmdgcfjbbpaeojofohoefgiehjai';
 const POPUP_PROTOCOLS = new Set(['http:', 'https:']);
 // 点击或按键之后这么久内允许开一个弹窗，和 Chromium 的瞬时用户激活差不多
 const POPUP_ACTIVATION_MS = 3000;
@@ -64,14 +66,20 @@ const GOOGLE_AUTH_HOSTS = Object.freeze([
 ]);
 const GOOGLE_AUTH_HOST_SET = new Set(GOOGLE_AUTH_HOSTS);
 // 网关只挂在 Google 系域名上：其它站点的请求不再每次往返主进程
+const CLOUDFLARE_CHALLENGE_HOSTS = Object.freeze([
+    'challenges.cloudflare.com',
+]);
+const CLOUDFLARE_CHALLENGE_HOST_SET = new Set(CLOUDFLARE_CHALLENGE_HOSTS);
 const GOOGLE_AUTH_GATEWAY_URL_FILTER = Object.freeze([
     '*://*.google.com/*',
     '*://*.youtube.com/*',
     '*://*.gstatic.com/*',
     '*://*.googleapis.com/*',
     '*://*.googleusercontent.com/*',
+    '*://challenges.cloudflare.com/*',
 ]);
 let googleAuthGatewayEnabled = process.env.VCP_SIDE_BROWSER_GOOGLE_AUTH_GATEWAY !== '0';
+let nativeSessionUserAgent = '';
 // 清除浏览数据时只清理静态与离线缓存，保护 cookies / localstorage / indexdb 登录态
 const SAFE_CLEAR_STORAGE_TYPES = Object.freeze([
     'serviceworkers',
@@ -130,9 +138,20 @@ function isFileBackedBlob(url) {
     return /^file:/i.test(String(url?.pathname || ''));
 }
 
+function isBuiltinPdfViewerExtensionUrl(url) {
+    if (!url) return false;
+    if (url.protocol === 'chrome-extension:' && url.hostname.toLowerCase() === BUILTIN_PDF_VIEWER_EXTENSION_ID) {
+        return true;
+    }
+    // 内置 PDF 查看器（index.html / pdf_viewer_wrapper.js）依赖只读的 chrome://resources/* WebUI 静态组件库（Lit/Mojo/CSS）
+    return url.protocol === 'chrome:' && url.hostname.toLowerCase() === 'resources';
+}
+
 function isAllowedGuestRequest(raw) {
     const url = parseUrl(raw);
-    if (!url || !ALLOWED_REQUEST_PROTOCOLS.has(url.protocol)) return false;
+    if (!url) return false;
+    if (isBuiltinPdfViewerExtensionUrl(url)) return true;
+    if (!ALLOWED_REQUEST_PROTOCOLS.has(url.protocol)) return false;
     return !(url.protocol === 'blob:' && isFileBackedBlob(url));
 }
 
@@ -343,7 +362,8 @@ function buildLockedPopupWindowOptions(features, mainWindow, url = '') {
             allowRunningInsecureContent: false,
             disableDialogs: true,
             webviewTag: false,
-            plugins: false,
+            // 开启 Chromium 内置 OOPIF PDF 查看器（MimeHandlerViewGuest），现代 Electron 已无 Flash/NPAPI 外部插件
+            plugins: true,
             navigateOnDragDrop: false,
             devTools: !app?.isPackaged,
         },
@@ -473,6 +493,26 @@ function isGoogleAuthUrl(rawUrl) {
     return Boolean(parsed && GOOGLE_AUTH_HOST_SET.has(parsed.hostname.toLowerCase()));
 }
 
+function isCloudflareChallengeUrl(rawUrl) {
+    const parsed = parseUrl(rawUrl);
+    return Boolean(parsed && CLOUDFLARE_CHALLENGE_HOST_SET.has(parsed.hostname.toLowerCase()));
+}
+
+function resolveFallbackNativeElectronUserAgent(baseUa = '') {
+    if (nativeSessionUserAgent && /\bElectron\//i.test(nativeSessionUserAgent)) {
+        return nativeSessionUserAgent;
+    }
+    const electronVer = process.versions?.electron || '44.9.3';
+    const chromeVer = process.versions?.chrome || '152.0.0.0';
+    if (typeof baseUa === 'string' && baseUa.trim()) {
+        if (/\bElectron\//i.test(baseUa)) return baseUa.trim();
+        return baseUa
+            .replace(/\bChrome\/\d+\.\d+\.\d+\.\d+/i, `Chrome/${chromeVer} Electron/${electronVer}`)
+            .trim();
+    }
+    return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVer} Electron/${electronVer} Safari/537.36`;
+}
+
 function shouldApplyGoogleAuthGateway(details = {}) {
     if (!details) return false;
     // 1. 目标直接指向认证域（覆盖直登主文档、OAuth 子窗认证及业务页每 10 分钟跨站 RotateCookies 续期）
@@ -503,12 +543,53 @@ function applyGoogleAuthRequestHeaders(requestHeaders = {}, authUa = resolveGoog
     return nextHeaders;
 }
 
+function applyCloudflareChallengeRequestHeaders(requestHeaders = {}, nativeUa = resolveFallbackNativeElectronUserAgent()) {
+    const nextHeaders = { ...(requestHeaders || {}) };
+    let uaKey = 'User-Agent';
+    for (const key of Object.keys(nextHeaders)) {
+        if (/^user-agent$/i.test(key)) {
+            uaKey = key;
+            break;
+        }
+    }
+    nextHeaders[uaKey] = nativeUa;
+    return nextHeaders;
+}
+
+// 直达导航进入 Google 认证域时同步 WebContents UA（使页面 JS navigator.userAgent 与 HTTP 头同为 Firefox），
+// 跳出认证域时自动恢复会话基础 Chromium UA；仅在非重定向的 did-start-navigation 调用以避免 ERR_ABORTED (-3)
+function syncGuestAuthUserAgent(contents, targetUrl) {
+    try {
+        if (!contents || contents.isDestroyed?.()) return;
+        if (typeof contents.getUserAgent !== 'function' || typeof contents.setUserAgent !== 'function') return;
+        const authUa = resolveGoogleAuthUserAgent();
+        const currentUa = String(contents.getUserAgent() || '');
+        const ses = getGuestSession();
+        const rawSesUa = typeof ses?.getUserAgent === 'function'
+            ? String(ses.getUserAgent() || '')
+            : String(ses?.userAgent || nativeSessionUserAgent || '');
+        const sesUa = sanitizeBrowserUserAgent(rawSesUa) || rawSesUa;
+        if (googleAuthGatewayEnabled && isGoogleAuthUrl(targetUrl)) {
+            if (currentUa !== authUa) contents.setUserAgent(authUa);
+        } else if (currentUa === authUa && sesUa) {
+            contents.setUserAgent(sesUa);
+        }
+    } catch (_error) {
+        // 忽略已销毁实例
+    }
+}
+
 function configureGoogleAuthGateway(ses) {
     // 同一会话的 onBeforeSendHeaders 只能有一个监听器；侧栏分区由这里独占
     ses.webRequest?.onBeforeSendHeaders?.({ urls: [...GOOGLE_AUTH_GATEWAY_URL_FILTER] }, (details, callback) => {
         let requestHeaders = details?.requestHeaders;
         try {
-            if (googleAuthGatewayEnabled && shouldApplyGoogleAuthGateway(details)) {
+            if (isCloudflareChallengeUrl(details?.url)) {
+                requestHeaders = applyCloudflareChallengeRequestHeaders(
+                    details?.requestHeaders,
+                    resolveFallbackNativeElectronUserAgent(typeof ses?.getUserAgent === 'function' ? ses.getUserAgent() : '')
+                );
+            } else if (googleAuthGatewayEnabled && shouldApplyGoogleAuthGateway(details)) {
                 requestHeaders = applyGoogleAuthRequestHeaders(details?.requestHeaders);
             }
         } catch (_error) {
@@ -547,7 +628,9 @@ function configureGuestSession(ses) {
     configuredSessions.add(ses);
     warmTopLevelSitesFromCookies(ses);
     if (typeof ses.getUserAgent === 'function' && typeof ses.setUserAgent === 'function') {
-        const cleanUa = sanitizeBrowserUserAgent(ses.getUserAgent());
+        const rawUa = String(ses.getUserAgent() || '');
+        if (/\bElectron\//i.test(rawUa)) nativeSessionUserAgent = rawUa;
+        const cleanUa = sanitizeBrowserUserAgent(rawUa);
         if (cleanUa) ses.setUserAgent(cleanUa, resolveBrowserAcceptLanguages());
     }
     // 所有回调都保证被调用：异常时拒绝权限、放行原请求，绝不让请求挂起
@@ -677,7 +760,8 @@ function attachToWindow(mainWindow) {
             // 网页的 alert/confirm/prompt 会以应用窗口名义弹原生模态框（可仿冒应用提示）并卡住主窗口，直接禁用
             disableDialogs: true,
             webviewTag: false,
-            plugins: false,
+            // 开启 Chromium 内置 OOPIF PDF 查看器（MimeHandlerViewGuest），现代 Electron 已无 Flash/NPAPI 外部插件
+            plugins: true,
             navigateOnDragDrop: false,
             devTools: !app?.isPackaged,
         });
@@ -724,6 +808,9 @@ function attachToWindow(mainWindow) {
             event?.preventDefault?.();
             syncChildTitle();
         });
+        childContents.on?.('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
+            if (!isInPlace && isMainFrame !== false) syncGuestAuthUserAgent(childContents, url);
+        });
         childContents.on?.('did-navigate', (_event, url) => {
             recordTopLevelSite(url);
             syncChildTitle(url);
@@ -766,6 +853,9 @@ function attachToWindow(mainWindow) {
         });
         guest.on('did-create-window', (childWindow) => {
             lockPopupChildWindow(guest, childWindow);
+        });
+        guest.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
+            if (!isInPlace && isMainFrame !== false) syncGuestAuthUserAgent(guest, url);
         });
         guest.on('did-navigate', (_event, url) => recordTopLevelSite(url));
         guest.on('will-navigate', blockForeignProtocol);
@@ -863,8 +953,10 @@ module.exports = {
     isAllowedPopupUrl,
     isPopupWindowRequest,
     buildLockedPopupWindowOptions,
+    BUILTIN_PDF_VIEWER_EXTENSION_ID,
     SAFE_CLEAR_STORAGE_TYPES,
     SAFE_GUEST_PERMISSIONS,
+    CLOUDFLARE_CHALLENGE_HOSTS,
     GOOGLE_AUTH_HOSTS,
     GOOGLE_AUTH_GATEWAY_URL_FILTER,
     isSideBrowserPopupContents,
@@ -880,4 +972,6 @@ module.exports = {
     resolveGoogleAuthUserAgent,
     shouldApplyGoogleAuthGateway,
     applyGoogleAuthRequestHeaders,
+    applyCloudflareChallengeRequestHeaders,
+    syncGuestAuthUserAgent,
 };
