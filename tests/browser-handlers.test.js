@@ -567,31 +567,68 @@ test('Google Auth Gateway aligns sign-in and RotateCookies headers to Firefox wi
         resourceType: 'subFrame',
     });
     assert.match(turnstileHeaders['User-Agent'], /\bElectron\//, 'Cloudflare Turnstile receives declared Electron UA to avoid error 600010');
+    assert.doesNotMatch(turnstileHeaders['User-Agent'], /vcp-chat-desktop/i, 'app product token stays stripped from Turnstile UA');
+    assert.match(browserHandlers.resolveFallbackNativeElectronUserAgent('', 'darwin'), /Macintosh.*Electron\//);
+    assert.match(browserHandlers.resolveFallbackNativeElectronUserAgent('', 'linux'), /X11; Linux x86_64.*Electron\//);
 
-    // 5b. 直达导航进入 Google 认证域时自动同步 WebContents UA 为 Firefox（消除 JS navigator.userAgent 双面撕裂），跳出时自动恢复
+    // 5b. 进出 Google 认证域（含直达与服务端 302 跳出/跳入，不触发二次 did-start-navigation）均双向对齐并干净恢复 Chromium UA
     const host = new EventEmitter();
     host.isDestroyed = () => false;
     host.send = () => {};
     browserHandlers.attachToWindow({ webContents: host });
     const navGuest = new EventEmitter();
     let guestUa = guestSession.userAgent;
+    let currentNavUrl = '';
+    navGuest.getURL = () => currentNavUrl;
     navGuest.getUserAgent = () => guestUa;
     navGuest.setUserAgent = (ua) => { guestUa = ua; };
     navGuest.setWindowOpenHandler = () => {};
     host.emit('did-attach-webview', {}, navGuest);
-    navGuest.emit('did-start-navigation', {}, 'https://accounts.google.com/v3/signin/identifier', false, true);
-    assert.equal(guestUa, expectedFirefoxUa, 'direct navigation to Google auth host aligns WebContents navigator.userAgent to Firefox');
-    navGuest.emit('did-start-navigation', {}, 'https://myaccount.google.com/', false, true);
-    assert.equal(guestUa, guestSession.userAgent, 'leaving Google auth host restores the session Chromium UA');
 
-    // 6. 正交开关可一键关闭回退纯白透传
-    browserHandlers.initialize({ googleAuthGateway: false });
+    // 直达 accounts.google.com
+    currentNavUrl = 'https://accounts.google.com/v3/signin/identifier';
+    navGuest.emit('did-start-navigation', {}, currentNavUrl, false, true);
+    assert.equal(guestUa, expectedFirefoxUa, 'direct navigation to Google auth host aligns WebContents navigator.userAgent to Firefox');
+
+    // 模拟登录成功 302 重定向跳回 gemini.google.com（Chromium 对 302 不再触发 did-start-navigation；onBeforeSendHeaders 先清洗请求头，流结束后 did-stop-loading 零断流恢复 WebContents UA）
+    let redirectBackOut = null;
+    guestSession.beforeSendHeaders({
+        url: 'https://gemini.google.com/app',
+        referrer: 'https://accounts.google.com/',
+        resourceType: 'mainFrame',
+        requestHeaders: { ...chromiumHeaders, 'User-Agent': guestUa },
+        webContents: { getURL: () => 'https://accounts.google.com/v3/signin/challenge' },
+    }, (res) => { redirectBackOut = res; });
+    assert.equal(
+        redirectBackOut.requestHeaders['User-Agent'],
+        guestSession.userAgent,
+        '302 redirect out of Google auth host immediately scrubs Firefox UA back to clean Chromium UA in HTTP headers'
+    );
+    currentNavUrl = 'https://gemini.google.com/app';
+    navGuest.emit('did-navigate', {}, currentNavUrl);
+    navGuest.emit('did-stop-loading');
+    assert.equal(guestUa, guestSession.userAgent, 'did-stop-loading after 302 redirect restores WebContents UA without aborting streaming body');
+
+    // 模拟从业务站 302 重定向跳入 accounts.google.com：流结束后 did-stop-loading 同步为 Firefox，且动态关闭网关时立即复位活跃标签
+    currentNavUrl = 'https://accounts.google.com/ServiceLogin';
+    navGuest.emit('did-navigate', {}, currentNavUrl);
+    navGuest.emit('did-stop-loading');
+    assert.equal(guestUa, expectedFirefoxUa);
+
+    // 6. 正交开关可一键关闭回退纯白透传，并当场复位仍在认证域的活跃 WebContents UA
+    browserHandlers.initialize({ googleAuthGateway: false, cloudflareChallengeGateway: false });
+    assert.equal(guestUa, guestSession.userAgent, 'disabling googleAuthGateway immediately resets active auth-overridden guests');
     const bypassedHeaders = sendHeaders({
         url: 'https://accounts.google.com/v3/signin/identifier',
         resourceType: 'mainFrame',
     });
     assert.equal(bypassedHeaders['User-Agent'], chromiumHeaders['User-Agent']);
     assert.equal(bypassedHeaders['sec-ch-ua'], chromiumHeaders['sec-ch-ua']);
+    const bypassedTurnstile = sendHeaders({
+        url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile',
+        resourceType: 'subFrame',
+    });
+    assert.equal(bypassedTurnstile['User-Agent'], chromiumHeaders['User-Agent']);
 
     // 恢复默认开启状态
     browserHandlers.initialize();

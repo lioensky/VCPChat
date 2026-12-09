@@ -79,7 +79,9 @@ const GOOGLE_AUTH_GATEWAY_URL_FILTER = Object.freeze([
     '*://challenges.cloudflare.com/*',
 ]);
 let googleAuthGatewayEnabled = process.env.VCP_SIDE_BROWSER_GOOGLE_AUTH_GATEWAY !== '0';
+let cloudflareChallengeGatewayEnabled = process.env.VCP_SIDE_BROWSER_CLOUDFLARE_GATEWAY !== '0';
 let nativeSessionUserAgent = '';
+const authUaOverriddenContents = new Set();
 // 清除浏览数据时只清理静态与离线缓存，保护 cookies / localstorage / indexdb 登录态
 const SAFE_CLEAR_STORAGE_TYPES = Object.freeze([
     'serviceworkers',
@@ -498,19 +500,33 @@ function isCloudflareChallengeUrl(rawUrl) {
     return Boolean(parsed && CLOUDFLARE_CHALLENGE_HOST_SET.has(parsed.hostname.toLowerCase()));
 }
 
-function resolveFallbackNativeElectronUserAgent(baseUa = '') {
-    if (nativeSessionUserAgent && /\bElectron\//i.test(nativeSessionUserAgent)) {
-        return nativeSessionUserAgent;
+function stripAppProductToken(rawUa) {
+    if (typeof rawUa !== 'string' || !rawUa.trim()) return '';
+    return rawUa
+        .replace(/\s+vcp-chat-desktop\/[^\s]+/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+}
+
+function resolveFallbackNativeElectronUserAgent(baseUa = '', platform = process.platform) {
+    if (platform === process.platform && nativeSessionUserAgent && /\bElectron\//i.test(nativeSessionUserAgent)) {
+        return stripAppProductToken(nativeSessionUserAgent);
     }
     const electronVer = process.versions?.electron || '44.9.3';
     const chromeVer = process.versions?.chrome || '152.0.0.0';
     if (typeof baseUa === 'string' && baseUa.trim()) {
-        if (/\bElectron\//i.test(baseUa)) return baseUa.trim();
-        return baseUa
+        const stripped = stripAppProductToken(baseUa);
+        if (/\bElectron\//i.test(stripped)) return stripped;
+        return stripped
             .replace(/\bChrome\/\d+\.\d+\.\d+\.\d+/i, `Chrome/${chromeVer} Electron/${electronVer}`)
             .trim();
     }
-    return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVer} Electron/${electronVer} Safari/537.36`;
+    const osToken = platform === 'darwin'
+        ? 'Macintosh; Intel Mac OS X 10_15_7'
+        : platform === 'win32'
+            ? 'Windows NT 10.0; Win64; x64'
+            : 'X11; Linux x86_64';
+    return `Mozilla/5.0 (${osToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVer} Electron/${electronVer} Safari/537.36`;
 }
 
 function shouldApplyGoogleAuthGateway(details = {}) {
@@ -556,23 +572,66 @@ function applyCloudflareChallengeRequestHeaders(requestHeaders = {}, nativeUa = 
     return nextHeaders;
 }
 
-// 直达导航进入 Google 认证域时同步 WebContents UA（使页面 JS navigator.userAgent 与 HTTP 头同为 Firefox），
-// 跳出认证域时自动恢复会话基础 Chromium UA；仅在非重定向的 did-start-navigation 调用以避免 ERR_ABORTED (-3)
+function resolveCleanSessionUserAgent(ses = getGuestSession()) {
+    const rawSesUa = typeof ses?.getUserAgent === 'function'
+        ? String(ses.getUserAgent() || '')
+        : String(ses?.userAgent || nativeSessionUserAgent || '');
+    return sanitizeBrowserUserAgent(rawSesUa) || rawSesUa;
+}
+
+function restoreSessionUserAgentHeaderIfNeeded(requestHeaders = {}, cleanUa = '') {
+    if (!cleanUa || !requestHeaders || typeof requestHeaders !== 'object') return requestHeaders;
+    for (const [key, value] of Object.entries(requestHeaders)) {
+        if (/^user-agent$/i.test(key)) {
+            if (/\bFirefox\/\d+/i.test(String(value || ''))) {
+                return { ...requestHeaders, [key]: cleanUa };
+            }
+            return requestHeaders;
+        }
+    }
+    return requestHeaders;
+}
+
+function trackAuthOverriddenContents(contents) {
+    if (!contents || authUaOverriddenContents.has(contents)) return;
+    authUaOverriddenContents.add(contents);
+    contents.once?.('destroyed', () => authUaOverriddenContents.delete(contents));
+}
+
+function resetAllAuthOverriddenContents() {
+    if (authUaOverriddenContents.size === 0) return;
+    const sesUa = resolveCleanSessionUserAgent();
+    for (const contents of [...authUaOverriddenContents]) {
+        authUaOverriddenContents.delete(contents);
+        try {
+            if (!contents || contents.isDestroyed?.()) continue;
+            if (sesUa && typeof contents.setUserAgent === 'function' && /\bFirefox\/\d+/i.test(String(contents.getUserAgent?.() || ''))) {
+                contents.setUserAgent(sesUa);
+            }
+        } catch (_error) {
+            // 忽略已销毁实例
+        }
+    }
+}
+
+// 进出 Google 认证域时双向同步 WebContents UA（使页面交互期 JS navigator.userAgent 与 HTTP 头保持一致）：
+// 仅在非重定向首跳的 did-start-navigation 与页面流完全结束后的 did-stop-loading（覆盖 302 跳入/跳出）调用，
+// 严禁在 will-redirect 或流式响应未结束的 did-navigate 中调用，以免触发 ERR_ABORTED (-3) 截断分块传输页面
 function syncGuestAuthUserAgent(contents, targetUrl) {
     try {
         if (!contents || contents.isDestroyed?.()) return;
         if (typeof contents.getUserAgent !== 'function' || typeof contents.setUserAgent !== 'function') return;
         const authUa = resolveGoogleAuthUserAgent();
         const currentUa = String(contents.getUserAgent() || '');
-        const ses = getGuestSession();
-        const rawSesUa = typeof ses?.getUserAgent === 'function'
-            ? String(ses.getUserAgent() || '')
-            : String(ses?.userAgent || nativeSessionUserAgent || '');
-        const sesUa = sanitizeBrowserUserAgent(rawSesUa) || rawSesUa;
+        const sesUa = resolveCleanSessionUserAgent();
         if (googleAuthGatewayEnabled && isGoogleAuthUrl(targetUrl)) {
             if (currentUa !== authUa) contents.setUserAgent(authUa);
-        } else if (currentUa === authUa && sesUa) {
-            contents.setUserAgent(sesUa);
+            trackAuthOverriddenContents(contents);
+        } else {
+            authUaOverriddenContents.delete(contents);
+            if ((currentUa === authUa || /\bFirefox\/\d+/i.test(currentUa)) && sesUa) {
+                contents.setUserAgent(sesUa);
+            }
         }
     } catch (_error) {
         // 忽略已销毁实例
@@ -584,13 +643,20 @@ function configureGoogleAuthGateway(ses) {
     ses.webRequest?.onBeforeSendHeaders?.({ urls: [...GOOGLE_AUTH_GATEWAY_URL_FILTER] }, (details, callback) => {
         let requestHeaders = details?.requestHeaders;
         try {
-            if (isCloudflareChallengeUrl(details?.url)) {
+            if (cloudflareChallengeGatewayEnabled && isCloudflareChallengeUrl(details?.url)) {
                 requestHeaders = applyCloudflareChallengeRequestHeaders(
                     details?.requestHeaders,
                     resolveFallbackNativeElectronUserAgent(typeof ses?.getUserAgent === 'function' ? ses.getUserAgent() : '')
                 );
             } else if (googleAuthGatewayEnabled && shouldApplyGoogleAuthGateway(details)) {
                 requestHeaders = applyGoogleAuthRequestHeaders(details?.requestHeaders);
+            } else {
+                // 当从 accounts.google.com 经 302 跳回业务站（如 gemini.google.com）时，清洗掉 WebContents 尚未复位的 Firefox UA，
+                // 既确保业务站首屏收到正确的 Chromium 请求头，也让 Chromium CommitNavigation 同步恢复落地页内联脚本的 navigator.userAgent
+                requestHeaders = restoreSessionUserAgentHeaderIfNeeded(
+                    details?.requestHeaders,
+                    resolveCleanSessionUserAgent(ses)
+                );
             }
         } catch (_error) {
             requestHeaders = details?.requestHeaders;
@@ -815,6 +881,9 @@ function attachToWindow(mainWindow) {
             recordTopLevelSite(url);
             syncChildTitle(url);
         });
+        childContents.on?.('did-stop-loading', () => {
+            syncGuestAuthUserAgent(childContents, safeContentsUrl(childContents));
+        });
         childContents.on?.('did-navigate-in-page', (_event, url) => {
             syncChildTitle(url);
         });
@@ -857,7 +926,12 @@ function attachToWindow(mainWindow) {
         guest.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
             if (!isInPlace && isMainFrame !== false) syncGuestAuthUserAgent(guest, url);
         });
-        guest.on('did-navigate', (_event, url) => recordTopLevelSite(url));
+        guest.on('did-navigate', (_event, url) => {
+            recordTopLevelSite(url);
+        });
+        guest.on('did-stop-loading', () => {
+            syncGuestAuthUserAgent(guest, safeContentsUrl(guest));
+        });
         guest.on('will-navigate', blockForeignProtocol);
         guest.on('will-redirect', blockForeignProtocol);
         // 网页里不能再嵌 <webview>
@@ -876,12 +950,19 @@ function initialize({
     getMainWindow: getWindow = null,
     ipcMain: injectedIpcMain = null,
     googleAuthGateway,
+    cloudflareChallengeGateway,
 } = {}) {
     ipcMain = injectedIpcMain || defaultIpcMain;
     getMainWindow = typeof getWindow === 'function' ? getWindow : () => mainWindow;
     googleAuthGatewayEnabled = typeof googleAuthGateway === 'boolean'
         ? googleAuthGateway
         : process.env.VCP_SIDE_BROWSER_GOOGLE_AUTH_GATEWAY !== '0';
+    cloudflareChallengeGatewayEnabled = typeof cloudflareChallengeGateway === 'boolean'
+        ? cloudflareChallengeGateway
+        : process.env.VCP_SIDE_BROWSER_CLOUDFLARE_GATEWAY !== '0';
+    if (!googleAuthGatewayEnabled) {
+        resetAllAuthOverriddenContents();
+    }
     dispose();
     const ses = getGuestSession();
     configureGuestSession(ses);
@@ -970,6 +1051,7 @@ module.exports = {
     sanitizeBrowserUserAgent,
     resolveBrowserAcceptLanguages,
     resolveGoogleAuthUserAgent,
+    resolveFallbackNativeElectronUserAgent,
     shouldApplyGoogleAuthGateway,
     applyGoogleAuthRequestHeaders,
     applyCloudflareChallengeRequestHeaders,
