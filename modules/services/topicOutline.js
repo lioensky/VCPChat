@@ -5,10 +5,44 @@ const { randomUUID } = require('node:crypto');
 const VERSION = 1;
 const stamp = s => [s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
 const stat = async p => stamp(await fs.stat(p, { bigint: true }));
+const HTML_TAG_RE = /<\/?(?:div|span|p|h[1-6]|section|article|header|footer|aside|nav|main|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|th|td|caption|colgroup|col|form|fieldset|legend|label|input|button|select|option|textarea|details|summary|dialog|pre|code|blockquote|hr|br|a|em|strong|b|i|u|s|small|sub|sup|mark|del|ins|kbd|samp|var|cite|q|abbr|time|figure|figcaption|picture|source|audio|video|track|canvas|iframe)\b[^>]*>/gi;
+const TOOL_BLOCK_RE = /<{3}\[TOOL_REQUEST\]>{3}([\s\S]*?)<{3}\[END_TOOL_REQUEST\]>{3}/g;
+const TOOL_NAME_RE = /tool_name:\s*\u300c\u59cb\u300d([^\u300c\u300d]+)\u300c\u672b\u300d/;
+function stripRichMarkup(raw) {
+    if (typeof raw !== 'string' || !raw) return '';
+    if (!raw.includes('<') && !raw.includes('TOOL_REQUEST')) return raw;
+    return raw
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ' ')
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+        .replace(TOOL_BLOCK_RE, (_all, body) => {
+            const m = body.match(TOOL_NAME_RE);
+            return m ? `工具调用：${m[1]}` : '工具调用';
+        })
+        .replace(HTML_TAG_RE, ' ');
+}
+function attachmentPreview(attachments) {
+    if (!Array.isArray(attachments) || !attachments.length) return '';
+    const parts = [];
+    for (const att of attachments) {
+        const file = att?._fileManagerData;
+        const name = file?.name || att?.name;
+        const extracted = file?.extractedText || att?.extractedText;
+        if (typeof extracted === 'string' && extracted.trim()) {
+            parts.push(`${name ? `[附件: ${name}] ` : ''}${extracted.trim().slice(0, 240)}`);
+        } else if (typeof name === 'string' && name.trim()) {
+            parts.push(`[附件: ${name.trim()}]`);
+        }
+    }
+    return parts.join('\n');
+}
 function preview(content) {
-    const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(x => typeof x?.text === 'string').map(x => x.text).join('\n') : content?.text;
-    if (typeof text !== 'string') return '';
-    return Array.from(text.trimStart().slice(0, 2048).split(/\n\s*\n/u).slice(0, 2).map(p => p.replace(/\s+/gu, ' ').trim()).join('\n')).slice(0, 220).join('');
+    const raw = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(x => typeof x?.text === 'string').map(x => x.text).join('\n') : content?.text;
+    if (typeof raw !== 'string') return '';
+    const text = stripRichMarkup(raw);
+    return Array.from(text.trimStart().slice(0, 2048).split(/\n\s*\n/u).slice(0, 2).map(p => p.replace(/\s+/gu, ' ').trim()).filter(Boolean).join('\n')).slice(0, 220).join('');
 }
 function toolText(calls) {
     return Array.isArray(calls) ? calls.map(c => `工具调用：${c?.function?.name || '工具'}`).join('、') : '';
@@ -19,12 +53,20 @@ function project(history, previous = []) {
     return history.flatMap((m, i) => {
         if (!m || m.isThinking || !['user','assistant'].includes(m.role)) return [];
         const id = m.id ?? m.messageId ?? null;
-        const head = typeof m.content === 'string' ? m.content.trimStart().slice(0, 256) : '';
+        const rawHead = typeof m.content === 'string' ? stripRichMarkup(m.content).trimStart() : '';
+        const head = (rawHead || attachmentPreview(m.attachments).trimStart()).slice(0, 256);
         const old = byId.get(id);
         // Short exact inputs or a matching prefix: minor changes beyond the prefix may wait.
-        let text = head && old?.head === head && old.role === m.role ? old.text : preview(m.content);
-        if (!text && Array.isArray(m.assistantSegments)) text = preview(m.assistantSegments.map(s => preview(s?.content) || toolText(s?.tool_calls)).filter(Boolean).join('\n'));
-        if (!text && m.role === 'assistant') text = preview(toolText(m.tool_calls));
+        let text;
+        if (head && old?.head === head && old.role === m.role) {
+            text = old.text;
+        } else {
+            text = preview(m.content);
+            if (!text && Array.isArray(m.assistantSegments)) text = preview(m.assistantSegments.map(s => preview(s?.content) || toolText(s?.tool_calls)).filter(Boolean).join('\n'));
+            if (!text && m.role === 'assistant') text = preview(toolText(m.tool_calls));
+            const attText = preview(attachmentPreview(m.attachments));
+            if (attText && text.length < 40) text = preview(text ? `${text}\n${attText}` : attText);
+        }
         const speakerId = m.role === 'assistant' && typeof m.agentId === 'string' ? m.agentId : null;
         return [{ id, index: i, role: m.role, speaker: m.name ?? m.agentName ?? null, speakerId, text, head }];
     });

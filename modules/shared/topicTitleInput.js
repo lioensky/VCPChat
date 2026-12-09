@@ -5,8 +5,27 @@
     else root.topicTitleInput = make();
 })(globalThis, () => {
     const LIMIT = 500;
-    const messageText = content => typeof content === 'string' ? content
-        : typeof content?.text === 'string' ? content.text : '';
+    const RICH_HTML_TAG_RE = /<\/?(?:div|span|p|h[1-6]|section|article|header|footer|aside|nav|main|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|th|td|caption|colgroup|col|form|fieldset|legend|label|input|button|select|option|textarea|details|summary|dialog|pre|code|blockquote|hr|br|a|img|em|strong|b|i|u|s|small|sub|sup|mark|del|ins|kbd|samp|var|cite|q|abbr|time|figure|figcaption|picture|source|audio|video|track|canvas|iframe)\b[^>]*>/gi;
+    const TOOL_BLOCK_RE = /<{3}\[TOOL_REQUEST\]>{3}[\s\S]*?<{3}\[END_TOOL_REQUEST\]>{3}/g;
+    function stripRichDomMarkup(raw) {
+        if (typeof raw !== 'string' || !raw) return '';
+        if (!raw.includes('<') && !raw.includes('TOOL_REQUEST')) return raw;
+        return raw
+            .replace(/<!--[\s\S]*?-->/g, ' ')
+            .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ' ')
+            .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+            .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+            .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+            .replace(TOOL_BLOCK_RE, ' ')
+            .replace(RICH_HTML_TAG_RE, ' ')
+            .replace(/[ \t]{2,}/g, ' ')
+            .trim();
+    }
+    const messageText = content => {
+        const raw = typeof content === 'string' ? content
+            : typeof content?.text === 'string' ? content.text : '';
+        return stripRichDomMarkup(raw);
+    };
 
     function boundBubbleText(content, extras = []) {
         const codePoints = [];

@@ -120,7 +120,8 @@ function buildSummaryContent(groupHistory, globalVcpSettings = {}) {
  * @returns {Promise<string|null>} AI 生成的原始标题，或 null
  */
 async function generateTitleFromAI(summaryContent, globalVcpSettings = {}, trace = null) {
-    if (!globalVcpSettings?.vcpUrl) {
+    const effectiveVcpUrl = globalVcpSettings?.vcpUrl || globalVcpSettings?.vcpServerUrl;
+    if (!effectiveVcpUrl) {
         console.error("[TopicTitleManager] VCP URL not configured. Cannot summarize topic.");
         return null;
     }
@@ -154,7 +155,7 @@ async function generateTitleFromAI(summaryContent, globalVcpSettings = {}, trace
 
     let response;
     try {
-        response = await fetch(vcpChatUrl(globalVcpSettings.vcpUrl), {
+        response = await fetch(vcpChatUrl(effectiveVcpUrl), {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',

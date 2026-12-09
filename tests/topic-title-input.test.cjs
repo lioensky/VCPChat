@@ -9,6 +9,8 @@ test('bubble budget preserves exact limits and Unicode code points', () => {
     assert.equal(boundBubbleText('😀'.repeat(500)), '😀'.repeat(500));
     assert.equal(boundBubbleText('😀'.repeat(501)), '😀'.repeat(499) + '…');
     assert.equal(boundBubbleText({ text: 123 }), '');
+    const richHtml = '<!-- header --><div id="vcp-root" style="padding:20px"><style>.a{color:#fff}</style><h1>真实主题 Vec<u8></h1></div>';
+    assert.equal(boundBubbleText(richHtml), '真实主题 Vec<u8>');
 });
 
 test('only empty and known placeholder titles are untitled', () => {

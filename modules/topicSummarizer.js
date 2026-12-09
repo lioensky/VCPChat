@@ -29,8 +29,21 @@ async function summarizeTopicFromMessages(messages, agentName) {
 
     // 提取最近的几条消息内容用于总结
     // 例如，提取最近4条消息
+    function* attachmentExtras(attachments) {
+        if (!Array.isArray(attachments)) return;
+        for (const att of attachments) {
+            const file = att?._fileManagerData;
+            const text = file?.extractedText || att?.extractedText;
+            const name = file?.name || att?.name;
+            if (typeof text === 'string' && text) {
+                yield `\n\n[附加文件: ${typeof name === 'string' && name ? name : '未知文件'}]\n${text}`;
+            } else if (typeof name === 'string' && name) {
+                yield `\n\n[附加文件: ${name}]`;
+            }
+        }
+    }
     const recentMessagesContent = messages.slice(-4).map(msg => {
-        const contentText = globalThis.topicTitleInput.boundBubbleText(msg.content);
+        const contentText = globalThis.topicTitleInput.boundBubbleText(msg.content, attachmentExtras(msg.attachments));
         return `${msg.role === 'user' ? (settings.userName || '用户') : agentName}: ${contentText}`;
     }).join('\n');
 
