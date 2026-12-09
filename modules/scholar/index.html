@@ -105,6 +105,14 @@
                     </select>
                     <button id="new-folder" type="button" class="icon-mini-btn" title="新建馆藏文件夹" aria-label="新建文件夹">+</button>
                 </div>
+                <div id="library-tags" class="library-tags" role="group" aria-label="按本地标签筛选" hidden>
+                                    <div class="library-tags-head">
+                                        <span id="library-tags-summary" aria-live="polite">本地标签</span>
+                                        <button id="library-tags-clear" type="button" hidden>清空</button>
+                                    </div>
+                                    <div id="library-tags-list" class="library-tags-list"></div>
+                                    <button id="library-tags-toggle" type="button" aria-expanded="false" aria-controls="library-tags-list" hidden>展开全部</button>
+                                </div>
                 <div class="index-tools">
                 <button id="import-pdf" class="library-import" type="button" title="选择本地 PDF（支持多选）">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
@@ -213,6 +221,20 @@
         </div>
 
         <div class="dialog-section">
+            <div class="section-head"><h3>PDF 阅读</h3></div>
+            <div class="settings-form">
+                <label for="pdf-pages-per-view">每次显示页数</label>
+                <select id="pdf-pages-per-view" aria-describedby="pdf-pages-hint">
+                    <option value="1">1 页</option>
+                    <option value="2">2 页</option>
+                    <option value="3" selected>3 页（默认）</option>
+                    <option value="5">5 页</option>
+                </select>
+                <p id="pdf-pages-hint" class="field-hint">页面从上到下连续排列；翻页按钮切换整组。更改后立即生效。</p>
+            </div>
+        </div>
+
+        <div class="dialog-section">
             <div class="section-head">
                 <h3>论文翻译</h3>
             </div>
@@ -280,7 +302,7 @@
 <dialog id="index-review" aria-labelledby="index-review-title">
   <header><strong id="index-review-title">索引入库预览</strong><button type="button" data-missing></button></header>
   <main data-list aria-label="本页索引稿"></main>
-  <footer><div class="review-line"><span data-status role="status"></span><button data-undo hidden>撤销移除</button></div><div class="review-line"><button data-prev>上一页</button><span data-page></span><button data-next>下一页</button><button data-close>关闭</button><button data-submit class="btn-primary">确认入库</button></div></footer>
+  <footer><label class="review-tag-option"><input type="checkbox" data-include-local-tags checked> 将本地标签追加到关键词后</label><div class="review-line"><span data-status role="status"></span><button data-undo hidden>撤销移除</button></div><div class="review-line"><button data-prev>上一页</button><span data-page></span><button data-next>下一页</button><button data-close>关闭</button><button data-submit class="btn-primary">确认入库</button></div></footer>
 </dialog>
 <!-- Command Palette Dialog (⌘K) -->
 <dialog id="cmd-dialog" aria-label="快捷指令面板">

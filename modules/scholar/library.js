@@ -4,9 +4,11 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createPaperStore, digest, put } = require('./paperStore');
 const { sources, structured, versionNumber, baseArxiv } = require('./sources');
+const { tagKey } = require('./tagKey');
 
 const identity = row => [ `${row.source}:${row.id}`, row.doi && `doi:${row.doi}`,
     row.arxiv && `arxiv:${baseArxiv(row.arxiv)}` ].filter(Boolean);
+const sourceTags = rows => [...new Set(rows.flatMap(row => row.tags || []).filter(Boolean))];
 const recordKey = row => `${row.source}:${row.id}:${row.arxiv || ''}`;
 const mergeRecords = (...groups) => [...new Map(groups.flat().map(row => [recordKey(row), row])).values()];
 function groupResults(rows) {
@@ -23,7 +25,7 @@ function preferred(rows) {
     return [...rows].sort((a, b) => Number(b.source === 'arxiv') - Number(a.source === 'arxiv') || versionNumber(b.arxiv) - versionNumber(a.arxiv))[0];
 }
 
-function createLibrary({ root, key, provider = sources({ key }), mineru, translate, readSettings, post }) {
+function createLibrary({ root, key, provider = sources({ key }), mineru, translate, readSettings, post, onLocalTagsChanged }) {
     const store = createPaperStore(root);
     const outbox = require('./withdraw').withdrawals({root,store,readSettings,post});
     void outbox.retry();
@@ -32,8 +34,8 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
     const imports = new Map();
     const index = require('./semanticIndex').createIndex({store, paper, preferred, readSettings, post});
     const view = item => ({ id: item.id, indexNotePath:item.indexNotePath || null, indexPending:Boolean(item.indexPending), folder: store.folders().find(row => row.name === item.category)?.id ?? null,
-        record: preferred(item.records), indexDraft: item.indexDraft || null,
-        indexTags: [...new Set(item.records.flatMap(row => row.tags).filter(Boolean))],
+        record: preferred(item.records), indexDraft: item.indexDraft || null, localTags: [...(item.localTags || [])],
+        indexTags: sourceTags(item.records),
         artifacts: item.artifacts.map(({ revision, kind, hash }) => ({ revision, kind, hash })),
         readings: (item.readings || []).map(({ id, hash, kind, parser }) => ({ id, hash, kind, parser })) });
     function paper(id) { const value = store.get(String(id)); if (!value) throw new Error('馆藏条目不存在'); return value; }
@@ -51,7 +53,7 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
             const token = randomUUID();
             found.set(token, rows);
             const [id] = owner(rows);
-            return { token, record: preferred(rows), sources: [...new Set(rows.map(row => row.source))], saved: Boolean(id) };
+            return { token, record: preferred(rows), indexTags: sourceTags(rows), sources: [...new Set(rows.map(row => row.source))], saved: Boolean(id) };
         });
         while (found.size > 300) found.delete(found.keys().next().value);
         return { items, warnings, hasMore: results.some(result => result.status === 'fulfilled' && result.value.length >= 20) };
@@ -67,13 +69,59 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
         const id = ids[0] || randomUUID();
         return view(store.save(id, mergeRecords(store.get(id)?.records || [], rows)));
     }
-    function list({ query = '', folder = 'all' } = {}) {
+    function updateLocalTags({ id, ids, add = [], remove = [] } = {}) {
+        const targets = ids ?? [id];
+        if ((ids !== undefined && id !== undefined) || !Array.isArray(targets) || !targets.length || targets.length > 30 || targets.some(value => typeof value !== 'string')) throw Error('请指定 1–30 个馆藏 ID');
+        function parse(values) {
+            if (!Array.isArray(values) || values.length > 32) throw Error('每次最多增减各 32 个标签');
+            const tags = new Map();
+            for (const value of values) {
+                if (typeof value !== 'string' || value.length > 64 || /[,，;；、\p{Cc}]/u.test(value)) throw Error('本地标签限 1–64 字符，不含分隔符或控制字符');
+                const label = value.normalize('NFKC').trim().replace(/\s+/gu, ' ');
+                if (!label || label.length > 64 || /[,，;；、]/u.test(label)) throw Error('无效本地标签');
+                if (!tags.has(tagKey(label))) tags.set(tagKey(label), label);
+            }
+            return tags;
+        }
+        const additions = parse(add), removals = parse(remove);
+        if (!additions.size && !removals.size) throw Error('请指定要添加或移除的标签');
+        if ([...additions.keys()].some(key => removals.has(key))) throw Error('不能同时添加和移除同一个标签');
+        const plan = [...new Set(targets)].map(target => {
+            const item = paper(target), before = item.localTags || [];
+            const tags = new Map(before.map(label => [tagKey(label), label]));
+            for (const key of removals.keys()) tags.delete(key);
+            for (const [key, label] of additions) if (!tags.has(key)) tags.set(key, label);
+            if (tags.size > 32) throw Error('每篇论文最多保存 32 个本地标签');
+            const localTags = [...tags.values()];
+            return { item, localTags, changed: localTags.length !== before.length || localTags.some((label, i) => label !== before[i]) };
+        });
+        const items = [], failures = [], changes = [];
+        for (const { item, localTags, changed } of plan) {
+            try { if (changed) store.commit({ ...item, localTags }); }
+            catch (error) { failures.push({ id: item.id, error: error.code || '无法写入馆藏清单' }); continue; }
+            const result = { id: item.id, localTags: [...localTags] };
+            items.push(result);
+            if (changed) changes.push(result);
+        }
+        if (changes.length) onLocalTagsChanged?.(changes);
+        return { items, failures };
+    }
+    function list({ query = '', folder = 'all', localTag = '' } = {}) {
         query = String(query).trim().slice(0, 300).toLowerCase();
-        const items = store.all().sort((a, b) => b.created - a.created).map(view)
+        const all = store.all().sort((a, b) => b.created - a.created);
+        const facets = new Map();
+        for (const item of all) for (const label of item.localTags || []) {
+            const key = tagKey(label), facet = facets.get(key);
+            if (facet) facet.count++;
+            else facets.set(key, { key, label, count: 1 });
+        }
+        const key = typeof localTag === 'string' ? tagKey(localTag) : '';
+        const items = all.map(view)
             .filter(item => folder === 'all' || item.folder === (folder === 'none' ? null : Number(folder)))
-            .filter(({ record: row }) => !query || [row.title, row.abstract, row.doi, ...row.authors, ...row.tags].some(value => String(value).toLowerCase().includes(query)));
+            .filter(item => !key || item.localTags.some(label => tagKey(label) === key))
+            .filter(({ record: row, indexTags, localTags }) => !query || [row.title, row.abstract, row.doi, ...row.authors, ...indexTags, ...localTags].some(value => String(value).toLowerCase().includes(query)));
         const count=outbox.pending();
-        return { folders:store.folders(), items, warnings:[...store.warnings,...(count?[`${count} 篇已出库，清理或索引归档待完成／核对`]:[])] };
+        return { folders:store.folders(), items, tagFacets:[...facets.values()].sort((a,b)=>a.label.localeCompare(b.label)), warnings:[...store.warnings,...(count?[`${count} 篇已出库，清理或索引归档待完成／核对`]:[])] };
     }
     function createFolder(name) {
         name = typeof name === 'string' ? name.trim() : '';
@@ -436,7 +484,7 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
         return { seq, type, target, author, text, created };
     }
     const paperFolder = id => path.dirname(store.paperPath(paper(id).id, 'paper.json'));
-    const service={ ...index, search, save, saveRecords, recent: (source, range) => provider.recent(source, range), list, move, createFolder, download, importPdf, read, asset, paperFolder, listDiscussion, publishDiscussion, parsePdf, parseTex, translateTex, readEdition, readingImage, translateBlock, listCorrections, proposeCorrection, decideCorrection, get: id => view(paper(id)), close: () => {} };
+    const service={ ...index, search, save, saveRecords, recent: (source, range) => provider.recent(source, range), list, updateLocalTags, move, createFolder, download, importPdf, read, asset, paperFolder, listDiscussion, publishDiscussion, parsePdf, parseTex, translateTex, readEdition, readingImage, translateBlock, listCorrections, proposeCorrection, decideCorrection, get: id => view(paper(id)), close: () => {} };
     service.translationView = translationView;
     const active=new Map();
     for(const key of ['download','importPdf','read','publishDiscussion','parsePdf','parseTex','translateTex','readEdition','readingImage','translateBlock','proposeCorrection','decideCorrection','buildIndex']) {

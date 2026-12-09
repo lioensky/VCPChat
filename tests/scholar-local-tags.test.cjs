@@ -1,0 +1,53 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path');
+const { createLibrary } = require('../modules/scholar/library');
+const { createScholarAgent } = require('../modules/scholar/agent');
+const plugin = require('../VCPDistributedServer/Plugin/ScholarController/ScholarControllerService');
+
+test('local tags are persisted, filtered, edited in batches and optionally appended to the index', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scholar-tags-'));
+    t.after(() => fs.rm(root, { recursive:true, force:true }));
+    const posted = [], changes = [];
+    const opts = {root, provider:{download:async()=>Buffer.from('%PDF-1.7\n')}, readSettings:async()=>({vcpToolKey:'fixture'}),
+        onLocalTagsChanged: rows=>changes.push(rows), post: async (_settings, name, args) => {
+            assert.equal(name,'DailyNote'); posted.push(args);
+            return Response.json({folder:args.folder,fileName:`${args.fileName}.txt`});
+        }};
+    let lib = createLibrary(opts);
+    plugin.initialize({services:{scholarAgent:createScholarAgent(async()=>lib)}});
+    const record = id => ({source:'arxiv',id,arxiv:`${id}v1`,title:`Paper ${id}`,tags:['Retrieval'],authors:[],date:'',abstract:'summary'});
+    const one = record('1234.56789'), two = record('2234.56789');
+    const {id:a} = lib.saveRecords([one]), {id:b} = lib.saveRecords([two]);
+    assert.deepEqual(lib.get(a).localTags, []);
+    assert.equal(lib.list({localTag:'retrieval'}).items.length, 0);
+    const call = (command,args) => plugin.processToolCall({command,...args});
+    await assert.rejects(call('UpdateLocalTags',{ids:[a,'missing'],add:['无效批次']}), /不存在/);
+    assert.deepEqual(lib.get(a).localTags, []);
+    await assert.rejects(call('UpdateLocalTags',{id:a,add:'[bad]'}), /JSON/);
+    const { details } = await call('UpdateLocalTags',{ids:JSON.stringify([a,b]),add:'["待读", "ＲＡＧ", "rag"]'});
+    assert.deepEqual(details.items,[{id:a,localTags:['待读','RAG']},{id:b,localTags:['待读','RAG']}]);
+    assert.equal(changes.length, 1);
+    lib.updateLocalTags({id:a,add:['retrieval'],remove:['待读']});
+    lib.updateLocalTags({id:b,remove:['retrieval']});
+    const [{id:folder}] = lib.createFolder('测试分类');
+    lib.move({id:a,folder});
+    lib = createLibrary(opts);
+    assert.deepEqual(lib.get(a).localTags,['RAG','retrieval']);
+    assert.deepEqual(lib.get(b).record.tags,['Retrieval']);
+    assert.deepEqual(lib.list({localTag:'rag',folder}).items.map(x=>x.id),[a]);
+    assert.deepEqual((await call('List',{localTag:'Retrieval'})).details.items.map(x=>x.id),[a]);
+    assert.equal(lib.list({query:'RAG'}).items.length,2);
+    assert.equal(lib.list().tagFacets.find(f=>f.key==='rag').count,2);
+    assert.deepEqual(lib.saveRecords([{...one,title:'Merged title'}]).localTags,['RAG','retrieval']);
+    await lib.download({id:a,mode:'pdf'});
+    await lib.download({id:b,mode:'pdf'});
+    await lib.buildIndex({id:a,title:'Edited',abstract:'',tags:['Retrieval','Ranking']});
+    await lib.buildIndex({id:b,title:'Omit tags',abstract:'',tags:['Paper term'],includeLocalTags:false});
+    assert.deepEqual(posted.map(x=>x.Tag),['Retrieval, Ranking, RAG','Paper term']);
+    assert.deepEqual(lib.get(a).indexDraft.tags,['Retrieval','Ranking']);
+    lib.updateLocalTags({id:a,remove:['RAG']});
+    await lib.buildIndex(a);
+    assert.equal(posted.length,2);
+});

@@ -1,7 +1,8 @@
 'use strict';
 let dispatch;
 const fields = new Map(Object.entries({
-    search: ['query', 'page'], save: ['token'], list: ['query', 'folder', 'offset', 'limit'], get: ['id'],
+    search: ['query', 'page'], save: ['token'], list: ['query', 'folder', 'localTag', 'offset', 'limit'], get: ['id'],
+    updatelocaltags: ['id', 'ids', 'add', 'remove'],
     createfolder: ['name'], move: ['id', 'folder'], download: ['id', 'mode'],
     read: ['id', 'hash', 'kind', 'readingId', 'page', 'pages', 'offset', 'limit'],
     searchtext: ['id', 'hash', 'kind', 'readingId', 'page', 'pages', 'offset', 'limit', 'query'],
@@ -19,7 +20,8 @@ function paper(row) {
     const { record } = row;
     return lines(`### ${record.title}`, field('token', row.token), field('馆藏 ID', row.id),
         row.saved ? '已入库' : '', field('日期', record.date), field('作者', record.authors?.join('、')),
-        field('DOI', record.doi), field('来源', row.sources?.join(' / ') || record.source), field('标签', record.tags?.join('、')),
+        field('DOI', record.doi), field('来源', row.sources?.join(' / ') || record.source), field('来源关键词／分类', (row.indexTags ?? record.tags)?.join('、')),
+        field('本地标签', row.localTags?.join('、')),
         row.folder != null ? field('分类 ID', row.folder) : '', record.abstract && `\n${record.abstract}`, '');
 }
 function sourceText(text) {
@@ -30,6 +32,9 @@ function render(command, data) {
     switch (command) {
     case 'search': return lines('## 在线检索', `本页 ${data.items.length} 条结果`, data.hasMore ? '可继续查询下一页。' : '', data.warnings, data.items.map(paper));
     case 'list': return lines('## 本地馆藏', `共 ${data.total} 条，本页 ${data.items.length} 条`, folders(data.folders), data.items.map(paper));
+    case 'updatelocaltags': return lines(`## 本地标签 · 成功 ${data.items.length} 篇，失败 ${data.failures.length} 篇`,
+        data.items.map(({ id, localTags }) => `- ${id}：${localTags.join('、') || '无标签'}`),
+        data.failures.map(({ id, error }) => `- ${id}：${error}`));
     case 'createfolder': return lines('## 已处理分类创建', folders(data));
     case 'move': return lines('## 已移动馆藏', paper(data), field('目标分类', data.folder ?? '未分类'));
     case 'download': return lines('## 已下载入库', paper(data.item), artifact(data.artifact), data.warnings);
@@ -67,7 +72,14 @@ async function processToolCall(args) {
     if (!fields.has(command)) throw new Error('未知学术命令');
     const params = Object.fromEntries(fields.get(command).flatMap(key => {
         if (!Object.hasOwn(args, key)) return [];
-        const value = args[key];
+        let value = args[key];
+        if (command === 'updatelocaltags' && key !== 'id') {
+            if (typeof value === 'string' && value.length <= 8192) {
+                try { value = JSON.parse(value); } catch { throw Error(`无效 JSON 数组：${key}`); }
+            }
+            if (!Array.isArray(value) || value.length > 32 || value.some(v => typeof v !== 'string' || v.length > 64)) throw Error(`无效数组：${key}`);
+            return [[key, value]];
+        }
         if ((typeof value !== 'string' && typeof value !== 'number') || String(value).length > (key === 'text' ? 6000 : command === 'proposecorrection' && key === 'after' ? 4000 : key === 'reason' ? 1000 : 512)) throw new Error(`无效参数：${key}`);
         return [[key, value]];
     }));

@@ -21,11 +21,13 @@ async function fromPdf(api,d) {
 }
 const ready = d => !d.blocked && d.title.trim() && words(d.tags).length && words(d.tags).length<=100 && words(d.tags).every(t=>t.length<=200);
 export function reviewIndex(dialog,items,api,autoTags) {
-    const drafts = items.map((r,order)=>({id:r.id,order,title:r.indexDraft?.title ?? r.record.title,abstract:r.indexDraft?.abstract ?? r.record.abstract ?? '',tags:(r.indexDraft?.tags ?? r.indexTags ?? r.record.tags ?? []).join(', '),pdf:r.artifacts.find(a=>a.kind==='pdf')?.hash,hint:'',version:0}));
+    const drafts = items.map((r,order)=>({id:r.id,order,title:r.indexDraft?.title ?? r.record.title,abstract:r.indexDraft?.abstract ?? r.record.abstract ?? '',tags:(r.indexDraft?.tags ?? r.indexTags ?? r.record.tags ?? []).join(', '),localTags:r.localTags ?? [],pdf:r.artifacts.find(a=>a.kind==='pdf')?.hash,hint:'',version:0}));
     const removed = [], life = new AbortController();
     let page=0, busy=false, message='确认前不会写入索引。';
     const $ = k => dialog.querySelector(`[data-${k}]`);
     const list=$('list'), pages=()=>Math.max(1,Math.ceil(drafts.length/size));
+    const includeLocal = $('include-local-tags');
+    includeLocal.checked = true;
     const element=(tag,text)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;};
     const listen=(node,event,fn)=>node.addEventListener(event,fn,{signal:life.signal});
     function summary() {
@@ -36,6 +38,7 @@ export function reviewIndex(dialog,items,api,autoTags) {
         $('page').textContent=`${page+1} / ${pages()}`;
         $('prev').disabled=busy||!page; $('next').disabled=busy||page+1>=pages();
         $('close').disabled=busy; $('submit').disabled=busy||!count;
+        includeLocal.disabled=busy || !drafts.some(d=>d.localTags.length);
         $('submit').textContent=busy?'正在入库…':`确认入库（${count} 篇）`;
         $('status').textContent=message; $('undo').hidden=!removed.length; $('undo').disabled=busy;
     }
@@ -55,6 +58,11 @@ export function reviewIndex(dialog,items,api,autoTags) {
             const chips=element('div');chips.className='review-chips';
             function drawChips(){chips.replaceChildren();for(const w of words(d.tags)){const b=element('button',`${w} ×`);b.title=`移除关键词：${w}`;b.onclick=()=>{d.tags=words(d.tags).filter(t=>t!==w).join(', ');tags.value=d.tags;d.version++;drawChips();summary();};chips.append(b);}}
             tags.addEventListener('input',drawChips);tags.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();tags.value=d.tags=words(d.tags).join(', ');drawChips();}};drawChips();card.append(chips);
+            if (d.localTags.length) {
+                const local = element('div', `本地标签 · ${d.localTags.join('、')}`);
+                local.className = 'review-local-tags';
+                card.append(local);
+            }
             const suggest=element('button','从摘要建议'); suggest.title='只发送标题和摘要';suggest.onclick=()=>void enrich(d,false);card.append(suggest);
             const feedback=element('span',d.hint||(!words(d.tags).length?' 待补关键词':''));feedback.className='review-feedback';card.append(feedback);list.append(card);
         }
@@ -87,7 +95,7 @@ export function reviewIndex(dialog,items,api,autoTags) {
     listen($('close'),'click',()=>dialog.close());listen(dialog,'cancel',e=>{if(busy)e.preventDefault();});
     listen($('submit'),'click',async()=>{
         if(busy)return;const batch=drafts.filter(ready);busy=true;list.inert=true;summary();let ok=0;
-        try{for(const d of batch){try{await api.buildIndex({id:d.id,title:d.title,abstract:d.abstract,tags:words(d.tags)});drafts.splice(drafts.indexOf(d),1);ok++;}catch(error){d.hint=error.message;try{d.blocked=(await api.list({folder:'all'})).items.find(r=>r.id===d.id)?.indexPending;}catch{/* preserve draft */}}}}
+        try{for(const d of batch){try{await api.buildIndex({id:d.id,title:d.title,abstract:d.abstract,tags:words(d.tags),includeLocalTags:includeLocal.checked});drafts.splice(drafts.indexOf(d),1);ok++;}catch(error){d.hint=error.message;try{d.blocked=(await api.list({folder:'all'})).items.find(r=>r.id===d.id)?.indexPending;}catch{/* preserve draft */}}}}
         finally{busy=false;message=`已入库 ${ok} 篇${batch.length-ok?`，失败 ${batch.length-ok} 篇，草稿已保留`:''}`;render();}
     });
     dialog.showModal();render();

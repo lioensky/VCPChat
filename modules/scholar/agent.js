@@ -63,12 +63,13 @@ function createScholarAgent(getLibrary, extractPdf = pdfText, submitTaskResult) 
         }
         case 'save': return short(lib.save(a.token));
         case 'list': {
-            const result = lib.list({ query: a.query, folder: a.folder || 'all' });
+            const result = lib.list({ query: a.query, folder: a.folder || 'all', localTag: a.localTag });
             const offset = integer(a.offset, 0, 0, 1_000_000);
             const limit = integer(a.limit, 15, 1, 30);
             return { folders: result.folders, total: result.items.length, items: result.items.slice(offset, offset + limit).map(short) };
         }
         case 'get': return lib.get(a.id);
+        case 'updatelocaltags': return lib.updateLocalTags(a);
         case 'listdiscussion': return lib.listDiscussion(a);
         case 'publish': return lib.publishDiscussion(a);
         case 'proposecorrection': return lib.proposeCorrection(a);

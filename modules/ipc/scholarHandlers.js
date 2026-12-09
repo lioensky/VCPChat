@@ -44,7 +44,8 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows, listA
                 try { return JSON.parse(await fs.readFile(path.join(appDataRoot, 'translatorsetting.json'), 'utf8')); }
                 catch (error) { if (error.code === 'ENOENT') return null; throw error; }
             } });
-            library = require('../scholar/library').createLibrary({ root, key: () => keys.openalex.value, mineru, translate, readSettings });
+            library = require('../scholar/library').createLibrary({ root, key: () => keys.openalex.value, mineru, translate, readSettings,
+                onLocalTagsChanged: rows => { if (window && !window.isDestroyed()) window.webContents.send('scholar:local-tags-changed', rows); } });
             return library;
         })().catch(error => { libraryPromise = null; throw error; });
         return libraryPromise;
@@ -108,6 +109,7 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows, listA
     allowed.add('buildIndex');
     allowed.add('semanticSearch');
     allowed.add('translationView');
+    allowed.add('updateLocalTags');
     ipcMain.handle('scholar:request', async (event, operation, request) => {
         if (!from(event, window)) throw new Error('不允许的学术窗口来源');
         const service = await getLibrary();

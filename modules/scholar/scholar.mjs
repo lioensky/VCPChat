@@ -244,8 +244,22 @@ function resetDetail() {
 /* ==========================================================================
    Left Catalog Rendering (Discover & Smart Library)
    ========================================================================== */
+const selectedLocalTags = new Map();
+const localTagKey = label => label.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+let tagFacetRows = [];
+let tagFacetsExpanded = false;
+
+function filterLocalTags(items) {
+    if (!selectedLocalTags.size) return items;
+    return items.filter(row => {
+        const keys = new Set((row.localTags || []).map(localTagKey));
+        for (const key of selectedLocalTags.keys()) if (!keys.has(key)) return false;
+        return true;
+    });
+}
+
 function getFilteredLocalItems(items) {
-    let list = [...items];
+    let list = [...filterLocalTags(items)];
     if (smartFilter === 'offline') list = list.filter(row => row.artifacts.some(a => a.kind !== 'tex'));
     else if (smartFilter === 'edition') list = list.filter(row => (row.readings || []).length > 0);
     else if (smartFilter === 'inbox') list = list.filter(row => !row.artifacts.some(a => a.kind !== 'tex'));
@@ -295,7 +309,7 @@ function showRows(items, local, append = false, ranked = false) {
     const listEl = el('results');
         if (local && !append) displayedLibrary = {items, ranked};
         if (!append) listEl.replaceChildren();
-    const filtered = ranked ? items : local ? getFilteredLocalItems(items) : getFilteredDiscoverItems(items);
+    const filtered = ranked ? (mode === 'library' ? filterLocalTags(items) : items) : local ? getFilteredLocalItems(items) : getFilteredDiscoverItems(items);
         if (!append) { visiblePicks.clear(); indexSelection.clear(); deleteSelection.clear(); syncIndexTools(); }
 
     if (!append && !filtered.length) {
@@ -372,6 +386,43 @@ function showRows(items, local, append = false, ranked = false) {
     syncIndexTools();
 }
 
+function syncTagFacetFold() {
+    const list = el('library-tags-list');
+    if (!list.clientWidth) return;
+    const overflow = [...list.children].map(chip => chip.offsetTop >= 80);
+    [...list.children].forEach((chip, i) => chip.classList.toggle('is-folded', !tagFacetsExpanded && overflow[i]));
+    const toggle = el('library-tags-toggle');
+    toggle.hidden = !tagFacetsExpanded && !overflow.some(Boolean);
+    toggle.textContent = tagFacetsExpanded ? '收起' : '展开全部';
+    toggle.setAttribute('aria-expanded', String(tagFacetsExpanded));
+}
+
+function syncTagFacetSelection() {
+    el('library-tags-summary').textContent = selectedLocalTags.size ? `本地标签 · 已选 ${selectedLocalTags.size} 项（同时匹配）` : '本地标签';
+    el('library-tags-clear').hidden = !selectedLocalTags.size;
+    for (const chip of el('library-tags-list').children) chip.setAttribute('aria-pressed', String(selectedLocalTags.has(chip.dataset.key)));
+}
+
+function syncTagFacets(facets = tagFacetRows) {
+    tagFacetRows = facets;
+    const list = el('library-tags-list');
+    const rows = new Map(facets.map(f => [f.key, f]));
+    for (const [key, label] of selectedLocalTags) if (!rows.has(key)) rows.set(key, { key, label, count: 0 });
+    const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    el('library-tags').hidden = !rows.size;
+    list.replaceChildren(...Array.from(rows.values(), ({key, label, count}) => {
+        const chip = make('button', `${label} (${count})`, 'library-tag-chip');
+        chip.type = 'button';
+        chip.dataset.key = key;
+        chip.dataset.label = label;
+        chip.title = `${label} · ${count} 篇`;
+        return chip;
+    }));
+    syncTagFacetSelection();
+    syncTagFacetFold();
+    if (focusKey) [...list.children].find(chip => chip.dataset.key === focusKey)?.focus({preventScroll:true});
+}
+
 async function refreshLocal() {
     const own = ++requestNumber;
     const folder = el('folders').value || 'all';
@@ -385,6 +436,7 @@ async function refreshLocal() {
         ...folders.map(f => option(f.name, String(f.id)))
     );
     el('folders').value = folder;
+    syncTagFacets(result.tagFacets);
     const shownCount = getFilteredLocalItems(localItemsCache).length;
     notice([shownCount ? `显示 ${shownCount} / ${result.items.length} 篇本地馆藏` : '当前筛选范围内暂无论文', ...(result.warnings || [])].join(' · '));
     showRows(localItemsCache, true);
@@ -444,7 +496,78 @@ async function copyPrompt(kind, paperTitle, scope) {
 /* ==========================================================================
    Paper Hero, Discussion & Annotatable Blocks
    ========================================================================== */
-function renderPaperHero(record, extraKicker = []) {
+let activeTagEditor;
+function renderLocalTagEditor(hero, item) {
+    const row = make('div', null, 'paper-tags-row local-tag-row');
+    const chips = make('div', null, 'local-tag-chips');
+    chips.setAttribute('aria-live', 'polite');
+    const add = make('button', '+', 'tag-chip tag-add');
+    add.type = 'button';
+    add.title = '添加本地标签';
+    add.setAttribute('aria-label', add.title);
+    add.setAttribute('aria-expanded', 'false');
+    const form = make('form', null, 'local-tag-form');
+    const input = make('input');
+    input.placeholder = '输入标签，可用逗号分隔';
+    input.setAttribute('aria-label', '新本地标签');
+    input.autocomplete = 'off';
+    input.maxLength = 2100;
+    const submit = make('button', '添加', 'btn-subtle');
+    submit.type = 'submit';
+    const cancel = make('button', '取消', 'btn-subtle');
+    cancel.type = 'button';
+    let pending = false, labels = item.localTags || [];
+    function toggle(open) {
+        form.hidden = !open;
+        add.setAttribute('aria-expanded', String(open));
+        if (open) input.focus();
+        else { input.value = ''; add.focus(); }
+    }
+    async function write(patch) {
+        if (pending) return false;
+        pending = true;
+        input.readOnly = true;
+        submit.disabled = true;
+        chips.inert = true;
+        try {
+            const result = await api.updateLocalTags({ id:item.id, ...patch });
+            if (result.failures.length) throw Error(`未保存本地标签：${result.failures[0].error}`);
+            return true;
+        } catch (error) { toast(msg(error), 'error'); return false; }
+        finally { pending = false; input.readOnly = false; submit.disabled = false; chips.inert = false; }
+    }
+    function draw(next) {
+        if (next !== labels && next.length === labels.length && next.every((label, i)=>label === labels[i]) && chips.childElementCount) return;
+        labels = next;
+        chips.replaceChildren();
+        for (const label of labels) {
+            const chip = make('span', null, 'tag-chip tag-local');
+            const remove = make('button', '×', 'tag-remove');
+            remove.type = 'button';
+            remove.title = `移除本地标签：${label}`;
+            remove.setAttribute('aria-label', remove.title);
+            remove.onclick = async () => { if (await write({ remove:[label] }) && row.isConnected) add.focus(); };
+            chip.append(make('span', label), remove);
+            chips.append(chip);
+        }
+    }
+    add.onclick = () => toggle(form.hidden);
+    cancel.onclick = () => toggle(false);
+    form.onkeydown = event => { if (event.key === 'Escape' && !event.isComposing) { event.stopPropagation(); toggle(false); } };
+    form.onsubmit = async event => {
+        event.preventDefault();
+        const tags = input.value.split(/[,，;；、]+/u).map(s=>s.trim()).filter(Boolean);
+        if (tags.length && await write({ add:tags }) && row.isConnected) toggle(false);
+    };
+    form.hidden = true;
+    form.append(input, submit, cancel);
+    row.append(make('span', '本地标签', 'tag-row-label'), chips, add, form);
+    hero.append(row);
+    activeTagEditor = { id:item.id, row, draw };
+    draw(labels);
+}
+
+function renderPaperHero(record, extraKicker = [], item = null, keywords = item?.indexTags ?? record.tags) {
     paperFind.setSource(null);
     detail.replaceChildren();
     readingScroll.scrollTop = 0;
@@ -479,11 +602,14 @@ function renderPaperHero(record, extraKicker = []) {
     if (record.authors?.length) {
         hero.append(make('div', record.authors.join(' · '), 'paper-authors-row'));
     }
-    if (record.tags?.length) {
+    activeTagEditor = null;
+    if (keywords?.length) {
         const tagsRow = make('div', null, 'paper-tags-row');
-        for (const t of record.tags.slice(0, 8)) tagsRow.append(make('span', t, 'tag-chip'));
+        tagsRow.append(make('span', '来源关键词／分类', 'tag-row-label'));
+        for (const t of keywords) tagsRow.append(make('span', t, 'tag-chip'));
         hero.append(tagsRow);
     }
+    if (item) renderLocalTagEditor(hero, item);
 
     detail.append(hero);
     return hero;
@@ -784,7 +910,7 @@ function renderAbstractBlock(record) {
 function showResult(row) {
     const own = ++selected;
     closePdf();
-    renderPaperHero(row.record, [make('span', '在线检索预览', 'pill')]);
+    renderPaperHero(row.record, [make('span', '在线检索预览', 'pill')], null, row.indexTags);
 
     const toolbar = make('div', null, 'paper-toolbar');
     const leftGroup = make('div', null, 'paper-toolbar-group');
@@ -839,7 +965,7 @@ async function showPaper(item, artifact, warnings = [], edition = null, startPag
         make('span', item.artifacts.some(a => a.kind !== 'tex') ? '本地已缓存' : '本地书目', 'pill is-offline')
     ];
     if (edition) badges.push(make('span', edition.parser === 'pandoc-translation' ? 'TeX 译稿' : 'AI 精准阅读稿', 'pill is-ai'));
-    renderPaperHero(item.record, badges);
+    renderPaperHero(item.record, badges, item);
 
     const toolbar = make('div', null, 'paper-toolbar');
     const leftGroup = make('div', null, 'paper-toolbar-group');
@@ -1308,6 +1434,13 @@ function readingBlock(block) {
 
 const vendor = new URL('../../vendor/pdfjs/', import.meta.url).href;
 let pdfModule;
+const pdfPageCounts = [1, 2, 3, 5];
+const pdfPagesKey = 'scholar.pdfPagesPerView';
+let pdfPagesPerView = 3;
+try {
+    const saved = Number(localStorage.getItem(pdfPagesKey));
+    if (pdfPageCounts.includes(saved)) pdfPagesPerView = saved;
+} catch { /* use default if local preferences are unavailable */ }
 async function openPdf(id, hash, reader, own, startPage = 1) {
     reader.append(make('p', '正在读取本地 PDF…', 'muted'));
     const [bytes, lib] = await Promise.all([api.pdfBytes({ id, hash }), pdfModule ||= import(`${vendor}pdf.min.mjs`)]);
@@ -1343,6 +1476,8 @@ async function openPdf(id, hash, reader, own, startPage = 1) {
 
     const prev = button('← 上一页', () => turn(-1), 'btn-subtle');
     const next = button('下一页 →', () => turn(1), 'btn-subtle');
+    const range = make('span', '', 'pill');
+    range.setAttribute('aria-live', 'polite');
     const pageInput = make('input');
     pageInput.type = 'number';
     pageInput.min = '1';
@@ -1350,7 +1485,7 @@ async function openPdf(id, hash, reader, own, startPage = 1) {
     pageInput.value = String(number);
     pageInput.setAttribute('aria-label', '跳转页码');
     pageInput.addEventListener('change', () => {
-        const target = Math.max(1, Math.min(doc.numPages, Number(pageInput.value) || 1));
+        const target = Math.max(1, Math.min(doc.numPages, Math.trunc(Number(pageInput.value)) || 1));
         if (target !== number) { number = target; void render(); }
         else pageInput.value = String(number);
     });
@@ -1370,7 +1505,7 @@ async function openPdf(id, hash, reader, own, startPage = 1) {
     regionsBtn.addEventListener('click', () => switchMode(true));
     modeSeg.append(sourceBtn, regionsBtn);
 
-    const g1 = make('div', null, 'paper-toolbar-group'); g1.append(prev, pageWrap, next);
+    const g1 = make('div', null, 'paper-toolbar-group'); g1.append(prev, pageWrap, next, range);
     const g2 = make('div', null, 'paper-toolbar-group'); g2.append(zoomOut, zoomLabel, zoomIn, zoomReset);
     toolbar.append(g1, g2, modeSeg);
     reader.append(toolbar, status, stage);
@@ -1390,11 +1525,13 @@ async function openPdf(id, hash, reader, own, startPage = 1) {
         await render();
     };
     session.turn = delta => turn(delta);
+    session.refreshPages = render;
 
     async function turn(delta) {
-        const nextNum = Math.max(1, Math.min(doc.numPages, number + delta));
-        if (nextNum === number) return;
-        number = nextNum;
+        const target = number + delta * pdfPagesPerView;
+        if (target > doc.numPages || number <= 1 && delta < 0) return;
+        number = Math.max(1, target);
+        toolbar.scrollIntoView({ block: 'start' });
         await render();
     }
     async function setZoom(val) {
@@ -1406,53 +1543,61 @@ async function openPdf(id, hash, reader, own, startPage = 1) {
 
     async function render() {
         const version = ++serial;
-        const pageNumber = number, regionView = mixed;
+        const first = number, last = Math.min(doc.numPages, first + pdfPagesPerView - 1), regionView = mixed;
         const current = () => session === pdfSession && version === serial;
         session.draw?.cancel();
-        pageInput.value = String(pageNumber);
-        prev.disabled = pageNumber <= 1;
-        next.disabled = pageNumber >= doc.numPages;
+        pageInput.value = String(first);
+        prev.disabled = first <= 1;
+        next.disabled = last >= doc.numPages;
+        prev.textContent = pdfPagesPerView === 1 ? '← 上一页' : '← 上一组';
+        next.textContent = pdfPagesPerView === 1 ? '下一页 →' : '下一组 →';
+        range.textContent = first === last ? `第 ${first} 页` : `第 ${first}–${last} 页`;
         sourceBtn.setAttribute('aria-pressed', String(!regionView));
         regionsBtn.setAttribute('aria-pressed', String(regionView));
         status.className = 'inline-status-banner';
         status.textContent = '正在渲染页面…';
         stage.replaceChildren();
         try {
-            const pdfPage = await doc.getPage(pageNumber);
-            if (!current()) return;
-            const base = pdfPage.getViewport({ scale: 1 });
-            const fitScale = Math.min(2.4, (1500 / Math.max(base.width, base.height)) * zoomFactor);
-            const viewport = pdfPage.getViewport({ scale: fitScale });
-            const canvas = make('canvas');
-            canvas.width = Math.ceil(viewport.width);
-            canvas.height = Math.ceil(viewport.height);
-            if (zoomFactor !== 1) canvas.style.width = `${Math.round(base.width * 1.15 * zoomFactor)}px`;
-            const draw = pdfPage.render({ canvas, viewport });
-            session.draw = draw;
-            await draw.promise;
-            if (!current()) return;
-            if (!regionView) {
-                stage.append(canvas);
-                status.textContent = '';
-                return;
+            for (let pageNumber = first; pageNumber <= last; pageNumber++) {
+                const pdfPage = await doc.getPage(pageNumber);
+                if (!current()) return;
+                const base = pdfPage.getViewport({ scale: 1 });
+                const fitScale = Math.min(2.4, (1500 / Math.max(base.width, base.height)) * zoomFactor);
+                const viewport = pdfPage.getViewport({ scale: fitScale });
+                const canvas = make('canvas');
+                canvas.width = Math.ceil(viewport.width);
+                canvas.height = Math.ceil(viewport.height);
+                if (zoomFactor !== 1) canvas.style.width = `${Math.round(base.width * 1.15 * zoomFactor)}px`;
+                const draw = pdfPage.render({ canvas, viewport });
+                session.draw = draw;
+                await draw.promise;
+                if (!current()) return;
+                session.draw = null;
+                const page = make('section', null, 'pdf-view-page');
+                page.dataset.pdfPage = String(pageNumber);
+                if (first !== last) page.append(make('h3', `第 ${pageNumber} 页`, 'pdf-view-page-label'));
+                if (!regionView) page.append(canvas);
+                else {
+                    const [textContent, operatorList] = await Promise.all([pdfPage.getTextContent(), pdfPage.getOperatorList()]);
+                    if (!current()) return;
+                    const { blocks } = layoutPdfPage({ viewport: base, textContent, operatorList, ops: lib.OPS, pageNumber });
+                    let pixels = 0;
+                    for (const block of blocks) {
+                        if (block.type === 'text') { page.append(make('p', block.text, 'pdf-text')); continue; }
+                        const [l, t, r, b] = block.box;
+                        pixels += (r - l) * (b - t) * canvas.width * canvas.height;
+                        if (pixels > 4_000_000) continue;
+                        const crop = cropPdfRegion(canvas, block.box);
+                        if (!crop) continue;
+                        const fig = make('figure');
+                        fig.append(crop, make('figcaption', block.caption || (block.type === 'page-image' ? '文本层不足 · 整页回退' : `第 ${pageNumber} 页 · 图像候选`)));
+                        page.append(fig);
+                    }
+                }
+                stage.append(page);
             }
-            const [textContent, operatorList] = await Promise.all([pdfPage.getTextContent(), pdfPage.getOperatorList()]);
-            if (!current()) return;
-            const { blocks } = layoutPdfPage({ viewport: base, textContent, operatorList, ops: lib.OPS, pageNumber });
-            let pixels = 0;
-            for (const block of blocks) {
-                if (block.type === 'text') { stage.append(make('p', block.text, 'pdf-text')); continue; }
-                const [l, t, r, b] = block.box;
-                pixels += (r - l) * (b - t) * canvas.width * canvas.height;
-                if (pixels > 4_000_000) continue;
-                const fig = make('figure');
-                const crop = cropPdfRegion(canvas, block.box);
-                if (!crop) continue;
-                fig.append(crop, make('figcaption', block.caption || (block.type === 'page-image' ? '文本层不足 · 整页回退' : `第 ${pageNumber} 页 · 图像候选`)));
-                stage.append(fig);
-            }
-            status.className = 'inline-status-banner is-warn';
-            status.textContent = '版面识别为候选结果。未识别的图表或公式疑义，请切回 PDF 原版核对。';
+            status.className = 'inline-status-banner' + (regionView ? ' is-warn' : '');
+            status.textContent = regionView ? '版面识别为候选结果。未识别的图表或公式疑义，请切回 PDF 原版核对。' : '';
         } catch (error) {
             if (current()) {
                 status.className = 'inline-status-banner is-error';
@@ -2686,7 +2831,7 @@ on('scholar-search-submit','contextmenu',async event => {
         const byId = new Map(items.map(row=>[row.id,row]));
         const matches = ids.map(id=>byId.get(id)).filter(Boolean);
         showRows(matches,true,false,true);
-        notice(emptyLibrary ? '请先在本地管理中勾选论文，点击「构建索引」' : `馆藏语义检索 · ${matches.length} 篇`);
+        notice(emptyLibrary ? '请先在本地管理中勾选论文，点击「构建索引」' : `馆藏语义检索 · ${mode === 'library' ? filterLocalTags(matches).length : matches.length} 篇`);
     } catch (error) { if (own === requestNumber) notice(`语义检索失败：${msg(error)}`); }
 });
 on('search', 'submit', event => {
@@ -2716,6 +2861,62 @@ on('nav-radar', 'click', () => setMode('radar'));
 on('nav-matrix', 'click', () => setMode('matrix'));
 on('more', 'click', () => search(true));
 on('folders', 'change', refreshLocal);
+function applyLibraryTagFilter() {
+    if (mode !== 'library') return;
+    if (displayedLibrary.ranked) {
+        const { items } = displayedLibrary;
+        showRows(items, true, false, true);
+        notice(`馆藏语义检索 · ${filterLocalTags(items).length} / ${items.length} 篇`);
+    } else {
+        notice(`显示 ${getFilteredLocalItems(localItemsCache).length} / ${localItemsCache.length} 篇本地馆藏`);
+        showRows(localItemsCache, true);
+    }
+}
+const tagList = el('library-tags-list');
+new ResizeObserver(syncTagFacetFold).observe(tagList);
+on('library-tags-list', 'click', event => {
+    const chip = event.target.closest('.library-tag-chip');
+    if (!chip) return;
+    const { key, label } = chip.dataset;
+    if (selectedLocalTags.has(key)) {
+        selectedLocalTags.delete(key);
+        if (!tagFacetRows.some(facet => facet.key === key)) syncTagFacets();
+        else syncTagFacetSelection();
+    } else {
+        selectedLocalTags.set(key, label);
+        syncTagFacetSelection();
+    }
+    applyLibraryTagFilter();
+});
+on('library-tags-clear', 'click', () => {
+    selectedLocalTags.clear();
+    syncTagFacets();
+    applyLibraryTagFilter();
+    tagList.querySelector('button')?.focus({preventScroll:true});
+});
+on('library-tags-toggle', 'click', () => {
+    tagFacetsExpanded = !tagFacetsExpanded;
+    tagList.classList.toggle('is-expanded', tagFacetsExpanded);
+    if (!tagFacetsExpanded) tagList.scrollTop = 0;
+    syncTagFacetFold();
+});
+api.onLocalTagsChanged?.(async changes => {
+    const byId = new Map(changes.map(row=>[row.id, row.localTags]));
+    const editor = activeTagEditor;
+    if (editor?.row.isConnected && byId.has(editor.id)) editor.draw(byId.get(editor.id));
+    for (const row of [...localItemsCache, ...displayedLibrary.items]) if (byId.has(row.id)) row.localTags = byId.get(row.id);
+    if (mode !== 'library') return;
+    try {
+        if (!displayedLibrary.ranked) { await refreshLocal(); return; }
+        const ranked = displayedLibrary, own = requestNumber;
+        const { tagFacets } = await api.list({folder:'all'});
+        if (mode !== 'library' || own !== requestNumber || displayedLibrary !== ranked) return;
+        syncTagFacets(tagFacets);
+        const { items } = ranked;
+        showRows(items, true, false, true);
+        notice(`馆藏语义检索 · ${filterLocalTags(items).length} / ${items.length} 篇`);
+    } catch (error) { toast(msg(error), 'error'); }
+});
 
 on('library-sort', 'change', () => {
     librarySort = el('library-sort').value;
@@ -2871,7 +3072,18 @@ on('translation-preferences', 'submit', async event => {
     finally { select.disabled = submit.disabled = false; }
 });
 
+on('pdf-pages-per-view', 'change', event => {
+    const select = event.currentTarget;
+    const count = Number(select.value);
+    if (!pdfPageCounts.includes(count)) return;
+    try { localStorage.setItem(pdfPagesKey, String(count)); }
+    catch (error) { select.value = String(pdfPagesPerView); toast(`无法保存 PDF 阅读偏好：${msg(error)}`, 'error'); return; }
+    pdfPagesPerView = count;
+    void pdfSession?.refreshPages?.();
+});
+
 on('settings', 'click', async () => {
+    el('pdf-pages-per-view').value = String(pdfPagesPerView);
     el('preferences').showModal();
     void loadTaskSettings();
     void api.mineruKeyStatus().then(showMineruKey).catch(error => { el('mineru-key-status').textContent = msg(error); });

@@ -48,7 +48,7 @@ async function verify() {
             const receipt=await plugin.processToolCall({command:'SubmitTaskResult',taskId,result});assert.equal(receipt.details.accepted,true);
             return Response.json({choices:[]});
         }
-        if(url.hostname==='api.openalex.org') return Response.json({results:[{id:'https://openalex.org/W2949650786',doi:'https://doi.org/10.48550/arXiv.1512.03385',title:'Fixture (OA)'}]});
+        if(url.hostname==='api.openalex.org') return Response.json({results:[{id:'https://openalex.org/W2949650786',doi:'https://doi.org/10.48550/arXiv.1512.03385',title:'Fixture (OA)',keywords:[{display_name:'External keyword'}]}]});
         if(url.hostname==='export.arxiv.org') return new Response('<feed><entry><id>https://arxiv.org/abs/1512.03385v1</id><title>Scholar fixture</title><published>2015-12-10</published><summary>Fixture abstract</summary></entry></feed>');
         if(url.pathname.startsWith('/html/')) return new Response(`<article><h2>Method</h2><h3>Exact counts</h3><p>Text before.</p><table class="ltx_equation"><tr><td><math display="block"><semantics><mi>x</mi><annotation encoding="application/x-tex">${'x+'.repeat(100)}1</annotation></semantics></math></td><td class="ltx_tag_equation">(2)</td></tr></table><p>Text after.</p>${paperTable}</article>`);
         if(url.pathname.startsWith('/pdf/')) return new Response(bytes);
@@ -103,14 +103,14 @@ async function verify() {
     if (safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text') {
         const fixtureToken = 'scholar-test-token-no-network';
         await win.webContents.executeJavaScript(`document.querySelector('#mineru-key').value=${JSON.stringify(fixtureToken)};document.querySelector('#mineru-credentials').requestSubmit()`);
-        await wait(win,"document.querySelector('#mineru-key-status').textContent==='本机已配置'");
+        await wait(win,"document.querySelector('#mineru-key-status').textContent==='已配置'");
         assert.equal(await win.webContents.executeJavaScript("document.querySelector('#mineru-key').value"), '');
         const credentialPath = path.join(root, 'Scholar', 'mineru.json');
         const credential = await fs.readFile(credentialPath, 'utf8');
         assert.ok(!credential.includes(fixtureToken));
         assert.equal(safeStorage.decryptString(Buffer.from(JSON.parse(credential).encryptedKey, 'base64')), fixtureToken);
         await win.webContents.executeJavaScript("document.querySelector('#clear-mineru-key').click()");
-        await wait(win,"document.querySelector('#mineru-key-status').textContent!=='本机已配置'");
+        await wait(win,"document.querySelector('#mineru-key-status').textContent!=='已配置'");
         await assert.rejects(fs.access(credentialPath), {code:'ENOENT'});
     }
     await win.webContents.executeJavaScript("document.querySelector('#preferences').close()");
@@ -119,6 +119,16 @@ async function verify() {
     assert.equal(await win.webContents.executeJavaScript("document.querySelectorAll('#results li').length"),1);
     await win.webContents.executeJavaScript("document.querySelector('#results button').click();[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='入库并下载可读正文').click()");
     await wait(win,"!!document.querySelector('.equation .katex')");
+    assert.equal(await win.webContents.executeJavaScript("document.querySelector('.paper-tags-row .tag-chip')?.textContent"),'External keyword');
+    await win.webContents.executeJavaScript("document.querySelector('.tag-add').click();const form=document.querySelector('.local-tag-form');form.querySelector('input').value='UI 标记，复核';form.requestSubmit();");
+    await wait(win,"document.querySelector('.local-tag-chips').textContent.includes('复核')");
+    assert.deepEqual((await call('Get',{id:saved.id})).localTags,['UI 标记','复核']);
+    await call('UpdateLocalTags',{id:saved.id,add:['Agent 标记'],remove:['复核','External keyword']});
+    await wait(win,"document.querySelector('.local-tag-chips').textContent.includes('Agent 标记') && !document.querySelector('.local-tag-chips').textContent.includes('复核')");
+    await win.webContents.executeJavaScript("document.querySelector('.tag-remove[title$=\"UI 标记\"]').click()");
+    await wait(win,"!document.querySelector('.local-tag-chips').textContent.includes('UI 标记')");
+    assert.deepEqual((await call('Get',{id:saved.id})).localTags,['Agent 标记']);
+    console.log('SCHOLAR_LOCAL_TAGS_UI_OK');
     const html = (await call('Get', {id:saved.id})).artifacts.find(row=>row.kind==='html');
     const scope = {id:saved.id, hash:html.hash, kind:html.kind};
     await assert.rejects(call('Publish', {...scope, type:'comment', text:'no signature'}), /署名/);
@@ -193,7 +203,13 @@ async function verify() {
     await win.webContents.executeJavaScript("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
     assert.equal(await win.webContents.executeJavaScript("document.querySelector('#paper-find').hidden && !CSS.highlights.has('scholar-match')"),true);
     await win.webContents.executeJavaScript("[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='下载 PDF').click()");
-    await wait(win,"!!document.querySelector('#detail canvas')");
+    await wait(win,"document.querySelectorAll('.pdf-view-page canvas').length===2 && !!document.querySelector('.pdf-toolbar button[disabled][class]')");
+    await win.webContents.executeJavaScript("document.querySelector('#settings').click();const count=document.querySelector('#pdf-pages-per-view');if(count.value!=='3')throw Error('Unexpected default PDF page count');count.value='1';count.dispatchEvent(new Event('change'));document.querySelector('#preferences').close();");
+    await wait(win,"document.querySelectorAll('.pdf-view-page').length===1 && !!document.querySelector('[data-pdf-page=\"1\"] canvas')");
+    await win.webContents.executeJavaScript("[...document.querySelectorAll('.pdf-toolbar button')].find(b=>b.textContent==='下一页 →').click()");
+    await wait(win,"!!document.querySelector('[data-pdf-page=\"2\"] canvas')");
+    await win.webContents.executeJavaScript("[...document.querySelectorAll('.pdf-toolbar button')].find(b=>b.textContent==='← 上一页').click()");
+    await wait(win,"!!document.querySelector('[data-pdf-page=\"1\"] canvas')");
     await win.webContents.executeJavaScript("[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='文字 + 图表提取').click()");
     await wait(win,"!!document.querySelector('#detail figure canvas') && document.querySelector('#detail').textContent.includes('R readable')");
     const result=await win.webContents.executeJavaScript("({captions:[...document.querySelectorAll('figcaption')].map(e=>e.textContent),text:[...document.querySelectorAll('.pdf-text')].map(e=>e.textContent)})");
@@ -205,6 +221,21 @@ async function verify() {
     }`);
     await wait(win,"document.querySelector('#paper-find-count').textContent === '1 / 1 · 第 2 页' && document.querySelector('#detail').textContent.includes('Second page unique text')");
     await win.webContents.executeJavaScript(`document.querySelector('#library').click()`);
+    const sampleTags = Array.from({length:24}, (_, i) => `标记样本 ${String(i).padStart(2, '0')}`);
+    await call('UpdateLocalTags', {id:saved.id, add:sampleTags});
+    await wait(win,"document.querySelectorAll('.library-tag-chip').length===25 && !document.querySelector('#library-tags-toggle').hidden");
+    assert.equal(await win.webContents.executeJavaScript("new Set([...document.querySelectorAll('.library-tag-chip:not(.is-folded)')].map(b=>b.offsetTop)).size"),3);
+    await win.webContents.executeJavaScript("document.querySelector('#library-tags-toggle').click()");
+    await wait(win,"!document.querySelector('.library-tag-chip.is-folded') && document.querySelector('#library-tags-toggle').getAttribute('aria-expanded')==='true'");
+    await win.webContents.executeJavaScript(`for(const key of ['agent 标记','标记样本 23']) document.querySelector('.library-tag-chip[data-key="'+key+'"]').click()`);
+    await wait(win,"document.querySelectorAll('.library-tag-chip[aria-pressed=true]').length===2 && document.querySelectorAll('#results li').length===1");
+    await win.webContents.executeJavaScript("document.querySelector('#library-tags-toggle').click()");
+    await wait(win,"!!document.querySelector('.library-tag-chip.is-folded') && document.querySelector('#library-tags-summary').textContent.includes('已选 2 项')");
+    await call('UpdateLocalTags',{id:saved.id,remove:['Agent 标记']});
+    await wait(win,"document.querySelectorAll('.library-tag-chip[aria-pressed=true]').length===2 && !document.querySelector('#results li')");
+    await win.webContents.executeJavaScript("document.querySelector('#library-tags-clear').click()");
+    await wait(win,"!document.querySelector('.library-tag-chip[aria-pressed=true]') && document.querySelectorAll('#results li').length===1");
+    console.log('SCHOLAR_LOCAL_TAGS_FILTER_OK');
     assert.equal(await win.webContents.executeJavaScript("document.querySelector('#paper-find').hidden && document.querySelector('#find-toggle').disabled"),true);
     network=false;
     const hit = await call('SearchText', {id:saved.id, query:'Text after'});
@@ -213,14 +244,15 @@ async function verify() {
     win.destroy();
     win=await open();
     await win.webContents.executeJavaScript("document.querySelector('#library').click()");
-    await wait(win,"document.querySelector('#results')?.textContent.includes('可离线精读')");
+    await wait(win,"document.querySelector('#results')?.textContent.includes('可精读')");
     await win.webContents.executeJavaScript("document.querySelector('#results button').click()");
     await wait(win,"!!document.querySelector('.equation .katex')");
     await win.webContents.executeJavaScript("document.querySelector('#new-folder').click();document.querySelector('#folder-name').value='图表验证';document.querySelector('#folder-form').requestSubmit()");
     await wait(win,"[...document.querySelector('#folders').options].some(o=>o.textContent==='图表验证')");
     await win.webContents.executeJavaScript("document.querySelector('#results button').click()");
-    await wait(win,"[...document.querySelector('#detail select').options].some(o=>o.textContent==='图表验证')");
-    await win.webContents.executeJavaScript("{const s=document.querySelector('#detail select');s.value=[...s.options].find(o=>o.textContent==='图表验证').value;s.dispatchEvent(new Event('change'));}");
+    const folderValue = await win.webContents.executeJavaScript("[...document.querySelector('#folders').options].find(o=>o.textContent==='图表验证').value");
+    await wait(win,`[...document.querySelector('#detail select').options].some(o=>o.value===${JSON.stringify(folderValue)})`);
+    await win.webContents.executeJavaScript(`{const s=document.querySelector('#detail select');s.value=${JSON.stringify(folderValue)};s.dispatchEvent(new Event('change'));}`);
     await wait(win,"!document.querySelector('#detail select').disabled");
     await win.webContents.executeJavaScript("{const s=document.querySelector('#folders');s.value=[...s.options].find(o=>o.textContent==='图表验证').value;s.dispatchEvent(new Event('change'));}");
     await wait(win,"document.querySelector('#results')?.textContent.includes('Scholar fixture')");
@@ -229,8 +261,10 @@ async function verify() {
     win.setContentSize(1180, 760);
     await wait(win, `(() => {
         const folder = document.querySelector('.folder-row').getBoundingClientRect();
+        const tag = document.querySelector('#library-tags').getBoundingClientRect();
         const add = document.querySelector('#import-pdf').getBoundingClientRect();
-        return folder.width > 0 && add.top > folder.bottom && Math.abs(add.left - folder.left) < 1 && Math.abs(add.width - folder.width) < 1;
+        return folder.width > 0 && tag.top >= folder.bottom && add.top >= tag.bottom && Math.abs(tag.left - folder.left) < 1
+            && Math.abs(tag.width - folder.width) < 1 && Math.abs(add.left - folder.left) < 1 && add.right <= folder.right + 1;
     })()`);
     const picker = dialog.showOpenDialog;
     try {
@@ -240,7 +274,7 @@ async function verify() {
             return {canceled:false,filePaths:[file]};
         };
         await win.webContents.executeJavaScript("document.querySelector('#import-pdf').click()");
-        await wait(win,"document.querySelector('#detail h1')?.textContent==='Local fixture' && !!document.querySelector('#detail canvas') && document.querySelector('#notice').textContent.includes('已收录')");
+        await wait(win,"document.querySelector('#detail h1')?.textContent==='Local fixture' && !!document.querySelector('#detail canvas') && document.querySelector('#results').textContent.includes('Local fixture')");
     } finally { dialog.showOpenDialog = picker; }
     await fs.unlink(file);
     const imported = (await call('List', {query:'Local fixture'})).items[0];
@@ -250,7 +284,9 @@ async function verify() {
     await win.webContents.executeJavaScript("[...document.querySelectorAll('.ai-dossier button')].find(button=>button.textContent==='刷新').click()");
     await wait(win,"document.querySelector('#studio-body').textContent.includes('本地 PDF 页批注')");
     await win.webContents.executeJavaScript("document.querySelector('#studio-body .studio-card-quote').click()");
-    await wait(win,"[...document.querySelectorAll('#detail .pill')].some(node=>node.textContent==='2 / 2')");
+    await wait(win,"document.querySelector('.pdf-page-jump input').value==='2' && !!document.querySelector('[data-pdf-page=\"2\"] canvas')");
+    assert.equal(await win.webContents.executeJavaScript("localStorage.getItem('scholar.pdfPagesPerView')"), '1');
+    console.log('SCHOLAR_PDF_PAGE_COUNT_OK');
     network=true;
     const js=code=>win.webContents.executeJavaScript(code);
     assert.equal((await js("window.scholar.setTaskSettings({compareAgentId:'test',radarAgentId:'test'})")).compareAgentId,'test');

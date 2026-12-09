@@ -78,7 +78,9 @@ function createPaperStore(root) {
                     || !Array.isArray(row.authors) || !Array.isArray(row.tags))
                 || !Array.isArray(item.artifacts) || item.artifacts.some(a => !a || !KINDS.has(a.kind) || !HASH.test(a.hash)
                     || typeof a.revision !== 'string' || typeof a.path !== 'string' || !a.path.startsWith('sources/'))
-                || !(item.category === null || typeof item.category === 'string')) throw new Error('无效清单');
+                || !(item.category === null || typeof item.category === 'string')
+                || (item.localTags != null && (!Array.isArray(item.localTags) || item.localTags.length > 32
+                    || item.localTags.some(tag => typeof tag !== 'string' || !tag.trim() || tag.length > 64)))) throw new Error('无效清单');
             byId.set(item.id, item);
         } catch (error) { if (error.code !== 'ENOENT') warnings.push(`无法载入馆藏 ${entry.name}：${error.message}`); }
     }
