@@ -19,6 +19,10 @@ guestSession.clearStorageData = async (options) => {
 guestSession.clearCache = async () => { guestSession.cleared += 1; };
 guestSession.webRequest = {
     onBeforeRequest: (fn) => { guestSession.beforeRequest = fn; },
+    onBeforeSendHeaders: (filterOrFn, maybeFn) => {
+        guestSession.beforeSendHeaders = typeof filterOrFn === 'function' ? filterOrFn : maybeFn;
+        guestSession.beforeSendHeadersFilter = typeof filterOrFn === 'function' ? null : filterOrFn;
+    },
 };
 guestSession.getUserAgent = () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) vcp-chat-desktop/1.0.0 Chrome/152.0.7977.130 Electron/44.5.0 Safari/537.36';
 guestSession.setUserAgent = (ua, acceptLanguages) => {
@@ -456,6 +460,104 @@ test('controlled OAuth popup window preserves window.opener under strict sandbox
     assert.equal(childDestroyed, true);
 });
 
+test('Google Auth Gateway aligns sign-in and RotateCookies headers to Firefox without touching ordinary or post-login mainFrame sites', () => {
+    browserHandlers.initialize();
+    assert.equal(typeof guestSession.beforeSendHeaders, 'function');
+
+    const chromiumHeaders = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36',
+        'sec-ch-ua': '"Not?A_Brand";v="24", "Chromium";v="152"',
+        'sec-ch-ua-mobile': '?0',
+        'Sec-CH-UA-Platform': '"Windows"',
+        'Sec-CH-UA-Full-Version-List': '"Chromium";v="152.0.7977.167"',
+        Accept: 'text/html',
+        Cookie: 'SID=test',
+    };
+    const sendHeaders = (details) => {
+        let out = null;
+        guestSession.beforeSendHeaders({ requestHeaders: chromiumHeaders, ...details }, (res) => { out = res; });
+        return out.requestHeaders;
+    };
+
+    const expectedFirefoxUa = browserHandlers.resolveGoogleAuthUserAgent();
+    assert.match(expectedFirefoxUa, /rv:153\.0\) Gecko\/20100101 Firefox\/153\.0$/);
+    assert.match(browserHandlers.resolveGoogleAuthUserAgent('win32'), /Windows NT 10\.0; Win64; x64; rv:153\.0.*Firefox\/153\.0/);
+    assert.equal(
+        browserHandlers.resolveGoogleAuthUserAgent('darwin'),
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:153.0) Gecko/20100101 Firefox/153.0',
+        'real Firefox freezes the macOS version at 10.15'
+    );
+    assert.match(browserHandlers.resolveGoogleAuthUserAgent('linux'), /X11; Linux x86_64; rv:153\.0.*Firefox\/153\.0/);
+    assert.match(browserHandlers.resolveGoogleAuthUserAgent('win32', 160), /rv:160\.0\) Gecko\/20100101 Firefox\/160\.0$/);
+    // 网关只挂在 Google 系域名上，其它站点请求不进主进程回调
+    assert.deepEqual(guestSession.beforeSendHeadersFilter, { urls: [...browserHandlers.GOOGLE_AUTH_GATEWAY_URL_FILTER] });
+    assert.equal(guestSession.beforeSendHeadersFilter.urls.some(u => u.includes('sciencedirect')), false);
+
+    // 1. 前台访问 accounts.google.com 登录主文档 -> 覆写 Firefox UA 并剥离全部 sec-ch-ua*
+    const signInHeaders = sendHeaders({
+        url: 'https://accounts.google.com/v3/signin/identifier',
+        resourceType: 'mainFrame',
+    });
+    assert.equal(signInHeaders['User-Agent'], expectedFirefoxUa);
+    assert.equal(Object.keys(signInHeaders).some((k) => /^sec-ch-ua/i.test(k)), false);
+    assert.equal(signInHeaders.Cookie, 'SID=test');
+
+    // 2. 停留在登录页期间向 www.google.com / gstatic 发出的 BotGuard 子资源请求 -> 保持同一 Firefox 身份
+    const botGuardSubHeaders = sendHeaders({
+        url: 'https://www.google.com/js/bg/challenge.js',
+        referrer: 'https://accounts.google.com/v3/signin/identifier',
+        resourceType: 'script',
+    });
+    assert.equal(botGuardSubHeaders['User-Agent'], expectedFirefoxUa);
+    assert.equal(Object.keys(botGuardSubHeaders).some((k) => /^sec-ch-ua/i.test(k)), false);
+
+    // 3. 登录成功 302 顶层导航跳回业务站 gemini.google.com（即使 referrer 为 accounts.google.com）-> 立即恢复原生 Chromium 身份！
+    const postLoginMainHeaders = sendHeaders({
+        url: 'https://gemini.google.com/app',
+        referrer: 'https://accounts.google.com/',
+        resourceType: 'mainFrame',
+        webContents: { getURL: () => 'https://accounts.google.com/v3/signin/challenge' },
+    });
+    assert.equal(postLoginMainHeaders['User-Agent'], chromiumHeaders['User-Agent']);
+    assert.equal(postLoginMainHeaders['sec-ch-ua'], chromiumHeaders['sec-ch-ua']);
+
+    // 4. 在 gemini.google.com 后台每 10 分钟发往 accounts.google.com/RotateCookies 及 accounts.youtube.com 的跨站续期请求 -> 恒等 Firefox 身份！
+    for (const rotateUrl of [
+        'https://accounts.google.com/RotateCookies',
+        'https://accounts.youtube.com/RotateCookiesPage?origin=https://www.youtube.com',
+    ]) {
+        const rotateHeaders = sendHeaders({
+            url: rotateUrl,
+            referrer: 'https://gemini.google.com/',
+            resourceType: 'xhr',
+            webContents: { getURL: () => 'https://gemini.google.com/app' },
+        });
+        assert.equal(rotateHeaders['User-Agent'], expectedFirefoxUa, rotateUrl);
+        assert.equal(Object.keys(rotateHeaders).some((k) => /^sec-ch-ua/i.test(k)), false, rotateUrl);
+    }
+
+    // 5. 普通学术与第三方站点（如 ScienceDirect / Cloudflare）完全不受影响
+    const scholarHeaders = sendHeaders({
+        url: 'https://www.sciencedirect.com/science/article/pii/S000437022400001X',
+        resourceType: 'mainFrame',
+    });
+    assert.equal(scholarHeaders['User-Agent'], chromiumHeaders['User-Agent']);
+    assert.equal(scholarHeaders['sec-ch-ua'], chromiumHeaders['sec-ch-ua']);
+
+    // 6. 正交开关可一键关闭回退纯白透传
+    browserHandlers.initialize({ googleAuthGateway: false });
+    const bypassedHeaders = sendHeaders({
+        url: 'https://accounts.google.com/v3/signin/identifier',
+        resourceType: 'mainFrame',
+    });
+    assert.equal(bypassedHeaders['User-Agent'], chromiumHeaders['User-Agent']);
+    assert.equal(bypassedHeaders['sec-ch-ua'], chromiumHeaders['sec-ch-ua']);
+
+    // 恢复默认开启状态
+    browserHandlers.initialize();
+    browserHandlers.dispose();
+});
+
 test('opaque-origin blob:null resources and downloads pass while file-backed blobs stay blocked', () => {
     browserHandlers.initialize();
     const decide = (url) => {
@@ -621,6 +723,18 @@ test('handlers always call back even when Electron objects throw', () => {
     assert.equal(granted, false);
     assert.equal(guestSession.checkHandler(throwingContents, 'persistent-storage', '', {}), false);
 
+    const headers = { 'User-Agent': 'Chrome-UA', 'sec-ch-ua': '"Chromium"' };
+    const frame = {};
+    Object.defineProperty(frame, 'url', { get() { throw new Error('Render frame was disposed'); } });
+    let out = null;
+    guestSession.beforeSendHeaders({
+        url: 'https://www.gstatic.com/x.js',
+        resourceType: 'script',
+        requestHeaders: headers,
+        frame,
+        webContents: throwingContents,
+    }, (res) => { out = res; });
+    assert.deepEqual(out, { requestHeaders: headers }, 'disposed frame falls back to the untouched request');
     browserHandlers.dispose();
 });
 

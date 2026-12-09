@@ -53,8 +53,25 @@ const BLOCKED_INLINE_EXECUTABLE_EXTENSIONS = new Set([
     'hta', 'lnk', 'reg', 'vbs', 'vbe', 'jse', 'wsf', 'wsh',
 ]);
 const INLINE_DOWNLOAD_PROTOCOLS = new Set(['blob:', 'data:']);
+const DEFAULT_AUTH_FIREFOX_VERSION = 153;
 const POPUP_WIDTH_BOUNDS = Object.freeze({ min: 360, max: 960, fallback: 520 });
 const POPUP_HEIGHT_BOUNDS = Object.freeze({ min: 420, max: 900, fallback: 680 });
+// Google 统一认证与后台 RotateCookies 续期主机：开源 Electron 缺失闭源 ClientHintsControllerDelegate，
+// 仅在请求头层将认证域收敛为无 Client Hints 的平台标准 Firefox 身份，确保签发与每 10 分钟轮转续期身份恒等且不触发 ERR_ABORTED
+const GOOGLE_AUTH_HOSTS = Object.freeze([
+    'accounts.google.com',
+    'accounts.youtube.com',
+]);
+const GOOGLE_AUTH_HOST_SET = new Set(GOOGLE_AUTH_HOSTS);
+// 网关只挂在 Google 系域名上：其它站点的请求不再每次往返主进程
+const GOOGLE_AUTH_GATEWAY_URL_FILTER = Object.freeze([
+    '*://*.google.com/*',
+    '*://*.youtube.com/*',
+    '*://*.gstatic.com/*',
+    '*://*.googleapis.com/*',
+    '*://*.googleusercontent.com/*',
+]);
+let googleAuthGatewayEnabled = process.env.VCP_SIDE_BROWSER_GOOGLE_AUTH_GATEWAY !== '0';
 // 清除浏览数据时只清理静态与离线缓存，保护 cookies / localstorage / indexdb 登录态
 const SAFE_CLEAR_STORAGE_TYPES = Object.freeze([
     'serviceworkers',
@@ -434,6 +451,73 @@ function resolveBrowserAcceptLanguages() {
     return tags.join(',');
 }
 
+function resolveAuthFirefoxVersion(raw = process.env.VCP_SIDE_BROWSER_AUTH_FIREFOX_VERSION) {
+    const num = Number.parseInt(String(raw ?? '').trim(), 10);
+    return Number.isInteger(num) && num >= 100 && num <= 999 ? num : DEFAULT_AUTH_FIREFOX_VERSION;
+}
+
+// 与真实 Firefox 一致：macOS 版本号冻结在 10.15，rv 与主版本号保持 <major>.0
+function resolveGoogleAuthUserAgent(platform = process.platform, version = resolveAuthFirefoxVersion()) {
+    const v = `${version}.0`;
+    if (platform === 'darwin') {
+        return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:${v}) Gecko/20100101 Firefox/${v}`;
+    }
+    if (platform === 'win32') {
+        return `Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:${v}) Gecko/20100101 Firefox/${v}`;
+    }
+    return `Mozilla/5.0 (X11; Linux x86_64; rv:${v}) Gecko/20100101 Firefox/${v}`;
+}
+
+function isGoogleAuthUrl(rawUrl) {
+    const parsed = parseUrl(rawUrl);
+    return Boolean(parsed && GOOGLE_AUTH_HOST_SET.has(parsed.hostname.toLowerCase()));
+}
+
+function shouldApplyGoogleAuthGateway(details = {}) {
+    if (!details) return false;
+    // 1. 目标直接指向认证域（覆盖直登主文档、OAuth 子窗认证及业务页每 10 分钟跨站 RotateCookies 续期）
+    if (isGoogleAuthUrl(details.url)) return true;
+    // 2. 认证完成后 302 顶层导航跳回业务站（如 gemini.google.com）时必须立即恢复原生 Chromium 身份，防止 SSR 错配
+    if (details.resourceType === 'mainFrame') return false;
+    // 3. 停留在认证页期间发出的跨站子资源请求（如 gstatic / BotGuard 脚本与遥测）保持与认证主文档一致的身份
+    if (isGoogleAuthUrl(details.referrer)) return true;
+    // 已释放的 WebFrameMain 读属性会抛错，单独兜住
+    let frameUrl = '';
+    try { frameUrl = details.frame?.url || ''; } catch (_error) { frameUrl = ''; }
+    if (isGoogleAuthUrl(frameUrl)) return true;
+    return isGoogleAuthUrl(safeContentsUrl(details.webContents));
+}
+
+function applyGoogleAuthRequestHeaders(requestHeaders = {}, authUa = resolveGoogleAuthUserAgent()) {
+    const nextHeaders = {};
+    let uaKey = 'User-Agent';
+    for (const [key, value] of Object.entries(requestHeaders || {})) {
+        if (/^sec-ch-ua(-|$)/i.test(key)) continue;
+        if (/^user-agent$/i.test(key)) {
+            uaKey = key;
+            continue;
+        }
+        nextHeaders[key] = value;
+    }
+    nextHeaders[uaKey] = authUa;
+    return nextHeaders;
+}
+
+function configureGoogleAuthGateway(ses) {
+    // 同一会话的 onBeforeSendHeaders 只能有一个监听器；侧栏分区由这里独占
+    ses.webRequest?.onBeforeSendHeaders?.({ urls: [...GOOGLE_AUTH_GATEWAY_URL_FILTER] }, (details, callback) => {
+        let requestHeaders = details?.requestHeaders;
+        try {
+            if (googleAuthGatewayEnabled && shouldApplyGoogleAuthGateway(details)) {
+                requestHeaders = applyGoogleAuthRequestHeaders(details?.requestHeaders);
+            }
+        } catch (_error) {
+            requestHeaders = details?.requestHeaders;
+        }
+        callback({ requestHeaders });
+    });
+}
+
 function resolveDownloadHost(guest) {
     try {
         const host = guest?.hostWebContents || (guest ? popupOwnerHosts.get(guest) : null);
@@ -520,6 +604,7 @@ function configureGuestSession(ses) {
         }
         callback({ cancel });
     });
+    configureGoogleAuthGateway(ses);
     ses.on('will-download', (event, item, guest) => {
         const url = typeof item?.getURL === 'function' ? item.getURL() : '';
         const chain = typeof item?.getURLChain === 'function' ? item.getURLChain() : [];
@@ -696,9 +781,17 @@ function attachToWindow(mainWindow) {
     });
 }
 
-function initialize({ mainWindow = null, getMainWindow: getWindow = null, ipcMain: injectedIpcMain = null } = {}) {
+function initialize({
+    mainWindow = null,
+    getMainWindow: getWindow = null,
+    ipcMain: injectedIpcMain = null,
+    googleAuthGateway,
+} = {}) {
     ipcMain = injectedIpcMain || defaultIpcMain;
     getMainWindow = typeof getWindow === 'function' ? getWindow : () => mainWindow;
+    googleAuthGatewayEnabled = typeof googleAuthGateway === 'boolean'
+        ? googleAuthGateway
+        : process.env.VCP_SIDE_BROWSER_GOOGLE_AUTH_GATEWAY !== '0';
     dispose();
     const ses = getGuestSession();
     configureGuestSession(ses);
@@ -772,6 +865,8 @@ module.exports = {
     buildLockedPopupWindowOptions,
     SAFE_CLEAR_STORAGE_TYPES,
     SAFE_GUEST_PERMISSIONS,
+    GOOGLE_AUTH_HOSTS,
+    GOOGLE_AUTH_GATEWAY_URL_FILTER,
     isSideBrowserPopupContents,
     isBlockedInlineExecutableDownload,
     resolveSafeDownloadDefaultPath,
@@ -782,4 +877,7 @@ module.exports = {
     matchSidePaneShortcut,
     sanitizeBrowserUserAgent,
     resolveBrowserAcceptLanguages,
+    resolveGoogleAuthUserAgent,
+    shouldApplyGoogleAuthGateway,
+    applyGoogleAuthRequestHeaders,
 };
