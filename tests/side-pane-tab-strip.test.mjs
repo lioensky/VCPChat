@@ -12,8 +12,7 @@ import {
     getTabTypeLabel,
     findClosestCenterIndex,
     moveIdBefore,
-    normalizeSearchQuery,
-    resolveTabsOverflow
+    normalizeSearchQuery
 } from '../modules/ui-system/side-pane/side-pane-tab-utils.js';
 
 function makeItem(title, hint = '', type = '') {
@@ -51,15 +50,6 @@ test('tab presentation helpers: type labels and search hints', () => {
     assert.notEqual(justNow, fiveMin);
     assert.match(fiveMin, /5/);
     assert.equal(formatRelativeTime(0, 10_000), justNow, 'everything under a minute reads the same');
-});
-
-test('resolveTabsOverflow uses the min-width budget and ignores where the add button lives', () => {
-    // 3 个标签 96 + 32*2 + 4*2 = 168，加 gap 4 与按钮 28 = 200
-    assert.equal(resolveTabsOverflow({ addButtonInside: true, addButtonWidth: 28, tabCount: 3, viewportWidth: 200 }), false);
-    assert.equal(resolveTabsOverflow({ addButtonInside: true, addButtonWidth: 28, tabCount: 3, viewportWidth: 198 }), true);
-    // 按钮在外面时视口更窄，判定结果保持一致
-    assert.equal(resolveTabsOverflow({ addButtonInside: false, addButtonWidth: 28, tabCount: 3, viewportWidth: 172 }), false);
-    assert.equal(resolveTabsOverflow({ addButtonInside: false, addButtonWidth: 28, tabCount: 3, viewportWidth: 170 }), true);
 });
 
 test('drag helpers: closest center and arrayMove semantics', () => {

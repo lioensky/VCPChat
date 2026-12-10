@@ -51,22 +51,6 @@ html .side-pane-tab-item.is-dragging .side-pane-tab:where(.vcp-ui-scope, .vcp-ui
     cursor: grabbing;
 }
 
-/* ---- 标签条溢出：只提示还能继续滚动的一侧 ---- */
-html .side-pane-tabs.mask-left.mask-right:where(.vcp-ui-scope, .vcp-ui-scope *) {
-    -webkit-mask-image: linear-gradient(to right, transparent 0, var(--vcp-ui-port-color-000) 16px, var(--vcp-ui-port-color-000) calc(100% - 16px), transparent 100%);
-    mask-image: linear-gradient(to right, transparent 0, var(--vcp-ui-port-color-000) 16px, var(--vcp-ui-port-color-000) calc(100% - 16px), transparent 100%);
-}
-
-html .side-pane-tabs.mask-left:not(.mask-right):where(.vcp-ui-scope, .vcp-ui-scope *) {
-    -webkit-mask-image: linear-gradient(to right, transparent 0, var(--vcp-ui-port-color-000) 16px, var(--vcp-ui-port-color-000) 100%);
-    mask-image: linear-gradient(to right, transparent 0, var(--vcp-ui-port-color-000) 16px, var(--vcp-ui-port-color-000) 100%);
-}
-
-html .side-pane-tabs.mask-right:not(.mask-left):where(.vcp-ui-scope, .vcp-ui-scope *) {
-    -webkit-mask-image: linear-gradient(to right, var(--vcp-ui-port-color-000) 0, var(--vcp-ui-port-color-000) calc(100% - 16px), transparent 100%);
-    mask-image: linear-gradient(to right, var(--vcp-ui-port-color-000) 0, var(--vcp-ui-port-color-000) calc(100% - 16px), transparent 100%);
-}
-
 /* 新增按钮跟在最后一个标签后面时不参与收缩 */
 html .side-pane-tabs > .side-pane-action-btn:where(.vcp-ui-scope, .vcp-ui-scope *) {
     flex: 0 0 auto;
