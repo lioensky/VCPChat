@@ -40,10 +40,21 @@ async function testCaptureResources() {
     const projectRoot = path.join(tmp, 'project');
     const appDataRoot = path.join(projectRoot, 'AppData');
     const attachments = path.join(appDataRoot, 'UserData', 'attachments');
-    fs.mkdirSync(attachments, { recursive: true });
+    const legacyAgentDir = path.join(appDataRoot, 'Agents', '____1792051189604');
+    const groupDir = path.join(appDataRoot, 'AgentGroups', 'VCP_____1790765704802');
+    const avatarImageDir = path.join(appDataRoot, 'avatarimage');
+    for (const dir of [attachments, legacyAgentDir, groupDir, avatarImageDir]) {
+        fs.mkdirSync(dir, { recursive: true });
+    }
     const allowed = path.join(attachments, 'allowed.gif');
+    const agentAvatar = path.join(legacyAgentDir, 'avatar.png');
+    const groupAvatar = path.join(groupDir, 'avatar.webp');
+    const centralizedAvatar = path.join(avatarImageDir, '助手.png');
+    const userAvatar = path.join(appDataRoot, 'UserData', 'user_avatar.png');
     const outside = path.join(appDataRoot, 'outside.gif');
-    for (const file of [allowed, outside]) fs.writeFileSync(file, image);
+    for (const file of [allowed, agentAvatar, groupAvatar, centralizedAvatar, userAvatar, outside]) {
+        fs.writeFileSync(file, image);
+    }
     const requests = [];
     const server = http.createServer((req, res) => {
         requests.push(req.url);
@@ -61,14 +72,22 @@ async function testCaptureResources() {
         assert.notEqual(capture.session, session.defaultSession);
         win = new BrowserWindow({ show: false, webPreferences: { session: capture.session, sandbox: true } });
         await win.loadFile(hostFilePath);
-        const sources = [pathToFileURL(allowed).href, pathToFileURL(outside).href,
-            `${vcpServerUrl}/pw=test/images/category/allowed.gif`, `${vcpServerUrl}/outside.gif`];
+        const sources = [
+            pathToFileURL(allowed).href,
+            `${pathToFileURL(agentAvatar).href}?v=1792051189`,
+            pathToFileURL(groupAvatar).href,
+            pathToFileURL(centralizedAvatar).href,
+            `${pathToFileURL(userAvatar).href}?t=1792051199`,
+            pathToFileURL(outside).href,
+            `${vcpServerUrl}/pw=test/images/category/allowed.gif`,
+            `${vcpServerUrl}/outside.gif`,
+        ];
         const results = await win.webContents.executeJavaScript(`Promise.all(${JSON.stringify(sources)}.map(src => {
             const image = new Image();
             image.src = src;
             return image.decode().then(() => true, () => false);
         }))`);
-        assert.deepEqual(results, [true, false, true, false]);
+        assert.deepEqual(results, [true, true, true, true, true, false, true, false]);
         assert.deepEqual(requests, ['/pw=test/images/category/allowed.gif']);
         console.log('Capture session allows managed attachments and configured image route only');
     } finally {

@@ -7,7 +7,12 @@ import { JSDOM } from 'jsdom';
 import { collectCapturePayload } from '../modules/messageImage/renderer/layout.js';
 
 const require = createRequire(import.meta.url);
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { createCaptureEngine } = require('../modules/messageImage/captureEngine.js');
+const { createCaptureSession } = require('../modules/messageImage/captureSession.js');
 
 function createFakeElectron({ rects = [{ x: 0, y: 0, width: 100, height: 40 }], sliceWidth = 100, sliceHeight = 40, onScreenshot } = {}) {
     const events = [];
@@ -500,3 +505,76 @@ for (const mode of ['abort', 'timeout']) {
         }
     });
 }
+
+test('createCaptureSession 放行跨代 agentId 头像、群头像、集中头像、立绘缓存与用户头像，拦截 AppData 非受管资源', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'msgimg-session-'));
+    try {
+        const projectRoot = path.join(tmp, 'project');
+        const appDataRoot = path.join(projectRoot, 'AppData');
+        const hostFilePath = path.join(projectRoot, 'modules', 'messageImage', 'captureHost.html');
+        const gen1Agent = path.join(appDataRoot, 'Agents', '_Agent_1771589477517_1771589477517', 'avatar.png');
+        const gen2Agent = path.join(appDataRoot, 'Agents', '____1792051189604', 'avatar.jpg');
+        const gen3Agent = path.join(appDataRoot, 'Agents', '_Agent_Cod_1796000000000', 'avatar.webp');
+        const groupAvatar = path.join(appDataRoot, 'AgentGroups', '________1773831250136', 'avatar.png');
+        const centerAvatar = path.join(appDataRoot, 'avatarimage', '助手.png');
+        const portraitCache = path.join(appDataRoot, 'PortraitCache', 'p1.webp');
+        const attachmentImg = path.join(appDataRoot, 'UserData', 'attachments', 'a.png');
+        const userAvatar = path.join(appDataRoot, 'UserData', 'user_avatar.png');
+        const legacyUserAvatar = path.join(appDataRoot, 'user_avatar.png');
+        const assetImg = path.join(projectRoot, 'assets', 'default_user_avatar.png');
+        const blockedAppDataImg = path.join(appDataRoot, 'outside.png');
+        const blockedUserDataTopicImg = path.join(appDataRoot, 'UserData', '_Agent_1771589477517_1771589477517', 'topics', 'leak.png');
+        const blockedAgentConfig = path.join(appDataRoot, 'Agents', '_Agent_1771589477517_1771589477517', 'config.json');
+
+        for (const f of [
+            hostFilePath, gen1Agent, gen2Agent, gen3Agent, groupAvatar, centerAvatar,
+            portraitCache, attachmentImg, userAvatar, legacyUserAvatar, assetImg,
+            blockedAppDataImg, blockedUserDataTopicImg, blockedAgentConfig,
+        ]) {
+            fs.mkdirSync(path.dirname(f), { recursive: true });
+            fs.writeFileSync(f, 'x');
+        }
+
+        let beforeRequestHandler = null;
+        const fakeSession = {
+            fromPartition() {
+                return {
+                    webRequest: {
+                        onBeforeRequest(fn) { beforeRequestHandler = fn; },
+                        onBeforeSendHeaders() {},
+                    },
+                    setPermissionRequestHandler() {},
+                    setPermissionCheckHandler() {},
+                };
+            },
+        };
+
+        createCaptureSession({ session: fakeSession, projectRoot, appDataRoot, hostFilePath });
+        const check = (filePath, query = '', resourceType = 'image', method = 'GET') => {
+            let decision = null;
+            beforeRequestHandler(
+                { method, resourceType, url: `${pathToFileURL(filePath).href}${query}` },
+                (res) => { decision = !res.cancel; },
+            );
+            return decision;
+        };
+
+        assert.equal(check(hostFilePath, '', 'mainFrame'), true);
+        assert.equal(check(gen1Agent, '?v=1771589477'), true);
+        assert.equal(check(gen2Agent, '?v=1792051189'), true);
+        assert.equal(check(gen3Agent, '?t=1796000000'), true);
+        assert.equal(check(groupAvatar), true);
+        assert.equal(check(centerAvatar), true);
+        assert.equal(check(portraitCache), true);
+        assert.equal(check(attachmentImg), true);
+        assert.equal(check(userAvatar, '?t=1796000001'), true);
+        assert.equal(check(legacyUserAvatar), true);
+        assert.equal(check(assetImg), true);
+
+        assert.equal(check(blockedAppDataImg), false);
+        assert.equal(check(blockedUserDataTopicImg), false);
+        assert.equal(check(blockedAgentConfig), false);
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
