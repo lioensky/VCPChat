@@ -597,7 +597,8 @@ async function readFile(filePath, encoding = 'utf8', lines) {
       content = sheetContent;
       isExtracted = true;
     } else if (imageExtensions.includes(extension)) {
-      const mimeType = `image/${extension.slice(1).replace('jpg', 'jpeg')}`;
+      const fallbackMime = `image/${extension.slice(1).replace('jpg', 'jpeg')}`;
+      const mimeType = fileKit.reader.sniffImageMime(fileBuffer, fallbackMime);
       content = `data:${mimeType};base64,${fileBuffer.toString('base64')}`;
       isExtracted = true;
     } else if (audioExtensions.includes(extension)) {

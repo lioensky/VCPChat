@@ -20,6 +20,7 @@ test('TopicMemo resolves archived IDs for reading, never for another explicit ow
     await write('UserData/owner/archived-topics/archived/history.json', [{ role: 'user', content: 'original archived message' }]);
     const run = args => executeTopicMemo(args, { vchatDataDir: root });
     assert.match(await run({ command: 'GetTopicContent', topic_id: 'archived' }), /original archived message/);
+    assert.match(await run({ command: 'GetTopicContent', topic_id: 'archived', maid: 'OtherCallerMaid' }), /original archived message/);
     assert.match(await run({ command: 'ListTopics', maid: 'Owner' }), /暂无任何话题/);
     await assert.rejects(run({ command: 'GetTopicContent', topic_id: 'archived', group: 'Other' }), /不属于指定归属/);
     await write('AgentGroups/owner/config.json', { name: 'Collision', topics: [] });

@@ -74,6 +74,11 @@ test('distributed FileOperator consumes file:// URLs across ReadFile, FileInfo, 
   const readImg = await fileOp.processToolCall({ command: 'ReadFile', filePath: imageUrl });
   assert.ok(JSON.stringify(readImg).includes('data:image/jpeg;base64,' + jpgBytes.toString('base64')));
 
+  const disguisedPngPath = path.join(dir, 'ntqq_jpeg_disguised.png');
+  fs.writeFileSync(disguisedPngPath, jpgBytes);
+  const readDisguised = await fileOp.processToolCall({ command: 'ReadFile', filePath: disguisedPngPath });
+  assert.ok(JSON.stringify(readDisguised).includes('data:image/jpeg;base64,' + jpgBytes.toString('base64')));
+
   const infoRes = await fileOp.processToolCall({ command: 'FileInfo', filePath: imageUrl });
   assert.ok(JSON.stringify(infoRes).includes('中文 # 100%.jpg'));
 

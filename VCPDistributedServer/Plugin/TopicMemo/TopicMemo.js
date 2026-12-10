@@ -322,8 +322,9 @@ async function main() {
 async function executeTopicMemo(args = {}, { vchatDataDir } = {}) {
     const VchatDataURL = vchatDataDir || path.join(__dirname, '..', '..', '..', 'AppData');
     const command = args.command || (args.topic_id ? 'GetTopicContent' : 'ListTopics');
-    const hasExplicitOwner = Boolean(args.maid || args.group);
-    const maidName = args.maid || args.group || args.query;
+    const hasExplicitTargetOwner = Boolean(args.target_maid || args.group);
+    const hasExplicitOwner = Boolean(args.maid || args.target_maid || args.group);
+    const maidName = args.target_maid || args.maid || args.group || args.query;
     const topicId = args.topic_id;
 
     if (!['ListTopics', 'OutlineTopic', 'SearchTopic', 'GetTopicContent'].includes(command)) {
@@ -334,8 +335,11 @@ async function executeTopicMemo(args = {}, { vchatDataDir } = {}) {
     if (maidName && !(command !== 'ListTopics' && topicId && !hasExplicitOwner)) {
         agentInfo = await findAgentInfo(VchatDataURL, maidName);
     }
-    if (!agentInfo && !hasExplicitOwner && command !== 'ListTopics' && topicId) {
-        agentInfo = await findOwnerByTopicId(VchatDataURL, topicId);
+    if (command !== 'ListTopics' && topicId && !hasExplicitTargetOwner && (!agentInfo || !holdsTopic(agentInfo, topicId))) {
+        const ownerByTopic = await findOwnerByTopicId(VchatDataURL, topicId);
+        if (ownerByTopic) {
+            agentInfo = ownerByTopic;
+        }
     }
     if (!agentInfo) {
         if (!maidName) throw new Error("请求中缺少 'maid' 参数。");
