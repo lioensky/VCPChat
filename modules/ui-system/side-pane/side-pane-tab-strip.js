@@ -2,10 +2,12 @@
 'use strict';
 
 import { createTabSortable } from './side-pane-tab-dnd.js';
-import { findByTabId, getTabIconName, resolveTabsOverflow } from './side-pane-tab-utils.js';
+import { findByTabId, getTabIconName } from './side-pane-tab-utils.js';
 
 // 标签标题悬停提示、面板切换动画、可拖拽排序的标签
 const TAB_TOOLTIP_DELAY_MS = 1500;
+// 量宽度时的取整误差
+const TAB_OVERFLOW_SLACK_PX = 0.5;
 
 /**
  * 标签条只管画和交互，标签数据和动作都从外面来：
@@ -87,32 +89,49 @@ export function createSidePaneTabStrip({
         return status ? `${tab.title} · ${status}` : tab.title;
     }
 
+    // 标签按标题长短定宽，不压缩。放不下时不再一起压窄、横向滚动，而是从左往右露出放得下的，其余收起（is-folded），
+    // 从“标签页概览”里找。当前标签始终露出：它落在收起的那段时，前面再让出位置给它，它就排在最后一个露出的位置上。
+    // 量的是真实宽度（标题长短不同，标签宽度也不同），新增按钮跟着同一个结果决定放在标签后面还是右侧操作区。
     function layout() {
-        const items = tabListElement.querySelectorAll('.side-pane-tab-item');
-        let overflowing = true;
-        if (addButton && addButtonHome) {
-            const addInside = addButton.parentElement === tabListElement;
-            const addButtonWidth = addButton.getBoundingClientRect?.().width || 28;
-            const viewportWidth = tabListElement.clientWidth || 0;
-            const overflow = resolveTabsOverflow({
-                addButtonInside: addInside,
-                addButtonWidth,
-                tabCount: items.length,
-                viewportWidth
-            });
-            // 视口放不下一个新增按钮（面板收起时只剩内边距那几像素，或没有布局）就当宽度未知，按钮留在右侧操作区。
-            // 否则收起状态下两种摆法互相判成对方，按钮每帧搬来搬去，每次搬动都让整页样式重算。
-            overflowing = viewportWidth > addButtonWidth ? overflow : true;
-            if (!overflowing && !addInside) {
-                tabListElement.appendChild(addButton);
-            } else if (overflowing && addInside) {
-                addButtonHome.insertBefore(addButton, addButtonHomeNext && addButtonHomeNext.parentElement === addButtonHome ? addButtonHomeNext : addButtonHome.firstChild);
-            }
+        const items = Array.from(tabListElement.querySelectorAll('.side-pane-tab-item'));
+        items.forEach((item) => item.classList.remove('is-folded'));
+        const viewportWidth = tabListElement.clientWidth || 0;
+        const addInside = Boolean(addButton && addButton.parentElement === tabListElement);
+        const addButtonWidth = addButton?.getBoundingClientRect?.().width || 28;
+        // 视口放不下一个新增按钮（面板收起时只剩内边距那几像素，或没有布局）就当宽度未知：按钮留在右侧操作区，标签不动。
+        // 否则收起状态下两种摆法互相判成对方，按钮每帧搬来搬去，每次搬动都让整页样式重算。
+        if (viewportWidth <= addButtonWidth) {
+            if (addInside) moveAddButtonHome();
+            return;
         }
-        // 溢出时只在还能继续滚动的一侧渐隐
-        const maxScrollLeft = Math.max(0, tabListElement.scrollWidth - tabListElement.clientWidth);
-        tabListElement.classList.toggle('mask-left', overflowing && tabListElement.scrollLeft > 1);
-        tabListElement.classList.toggle('mask-right', overflowing && tabListElement.scrollLeft < maxScrollLeft - 1);
+        const gap = parseFloat(win.getComputedStyle(tabListElement).columnGap) || 0;
+        const widths = items.map((item) => item.getBoundingClientRect().width);
+        const span = (indexes) => indexes.reduce((sum, index) => sum + widths[index], 0) + gap * Math.max(0, indexes.length - 1);
+        const all = items.map((_, index) => index);
+        const addSpan = addButton ? addButtonWidth + (items.length ? gap : 0) : 0;
+        const fits = span(all) + addSpan <= viewportWidth + TAB_OVERFLOW_SLACK_PX;
+        if (addButton && addButtonHome) {
+            if (fits && !addInside) tabListElement.appendChild(addButton);
+            else if (!fits && addInside) moveAddButtonHome();
+        }
+        if (fits) return;
+        const room = tabListElement.clientWidth;
+        const shown = [];
+        for (const index of all) {
+            if (span([...shown, index]) > room + TAB_OVERFLOW_SLACK_PX) break;
+            shown.push(index);
+        }
+        const active = items.findIndex((item) => item.classList.contains('active'));
+        if (active >= 0 && !shown.includes(active)) {
+            while (shown.length && span([...shown, active]) > room + TAB_OVERFLOW_SLACK_PX) shown.pop();
+            shown.push(active);
+        }
+        if (!shown.length && items.length) shown.push(0);
+        items.forEach((item, index) => item.classList.toggle('is-folded', !shown.includes(index)));
+    }
+
+    function moveAddButtonHome() {
+        addButtonHome.insertBefore(addButton, addButtonHomeNext && addButtonHomeNext.parentElement === addButtonHome ? addButtonHomeNext : addButtonHome.firstChild);
     }
 
     function scheduleLayout() {
@@ -331,8 +350,6 @@ export function createSidePaneTabStrip({
     });
     cleanups.push(() => sortable?.dispose());
 
-    tabListElement.addEventListener('scroll', scheduleLayout, { passive: true });
-    cleanups.push(() => tabListElement.removeEventListener('scroll', scheduleLayout));
     if (typeof win.ResizeObserver === 'function') {
         const resizeObserver = new win.ResizeObserver(scheduleLayout);
         resizeObserver.observe(tabListElement);
