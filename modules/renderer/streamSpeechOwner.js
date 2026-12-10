@@ -41,7 +41,7 @@ export function createStreamSpeechOwner({ document, render, speak, stop, resetPl
         finish(messageId, reason, payload) {
             if (!current || current.messageId !== messageId) return;
             if (payload?.streamOperationId && current.operationId && payload.streamOperationId !== current.operationId) return;
-            if (reason === 'completed' || reason === 'stop' || reason === 'length' || reason === 'end_turn') {
+            if (reason === 'completed' || reason === 'stop' || reason === 'length' || reason === 'tool-limit' || reason === 'end_turn') {
                 emit(current.stream.finish(payload?.fullResponse));
                 current = null;
             } else {
