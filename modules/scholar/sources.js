@@ -3,7 +3,12 @@ const { load } = require('cheerio');
 const limit = 80 * 1024 * 1024;
 const normalizeDoi = value => String(value || '').replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '').trim().toLowerCase();
 const arxivPattern = /^(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*\/\d{7})(v[1-9]\d*)?$/i;
-const arxivId = value => { const s = String(value || '').replace(/^https?:\/\/(?:export\.)?arxiv\.org\/(?:abs|pdf)\//i, '').replace(/\.pdf$/i, ''); return arxivPattern.test(s) ? s.toLowerCase() : ''; };
+const arxivId = value => {
+    const id = String(value || '').trim().replace(/^arxiv:\s*/i, '')
+        .replace(/^https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/([^?#]+)(?:[?#].*)?$/i, '$1')
+        .replace(/\.pdf$/i, '');
+    return arxivPattern.test(id) ? id.toLowerCase() : '';
+};
 const baseArxiv = id => id.replace(/v\d+$/, '');
 const validArxivCategory = value => typeof value === 'string' && value.length <= 40 && /^[a-z]+(?:-[a-z]+)*(?:\.(?:[A-Z]{2}|[a-z]+(?:-[a-z]+)*))?$/.test(value);
 const openalexId = value => /^W\d+$/.test(String(value)) ? value : '';
@@ -187,21 +192,44 @@ function sources({ fetcher = fetch, key = () => '' } = {}) {
     }
     async function searchArxiv(query, page) {
         const exact = arxivId(query);
-        if (exact && page > 1) return [];
-        await throttleArxiv();
+        if (exact) {
+            if (page > 1) return [];
+            await throttleArxiv();
+            const html = await request(fetcher, `https://arxiv.org/abs/${exact}`, 'arxiv', 4 << 20);
+            const $ = load(html.toString('utf8'));
+            const field = name => $(`meta[name="citation_${name}"]`).first().attr('content')?.trim() || '';
+            const id = baseArxiv(arxivId(field('arxiv_id')));
+            // Submission history links to other versions; the displayed version is not linked.
+            const active = $('.submission-history strong').toArray().filter(node => !$(node).find('a').length)
+                .map(node => $(node).text().trim().match(/^\[(v[1-9]\d*)\]$/)?.[1]).filter(Boolean);
+            const title = field('title');
+            const revision = id + active[0];
+            if (id !== baseArxiv(exact) || !title || active.length !== 1 || (versionNumber(exact) && exact !== revision)) {
+                throw new Error('arXiv 摘要页未能确认所查论文的版本');
+            }
+            const subjects = $('.subjects').first();
+            const tags = [...subjects.text().matchAll(/\(([a-z][a-z.-]*)\)/gi)].map(match => match[1]).filter(validArxivCategory);
+            return [{source:'arxiv', id, arxiv:revision, doi:`10.48550/arxiv.${id}`, title,
+                date:field('date').replaceAll('/', '-'), abstract:field('abstract'), tags,
+                authors:$('meta[name="citation_author"]').toArray().map(node => $(node).attr('content')?.trim()).filter(Boolean)}];
+        }
         const terms = query.replace(/["\\]/g, ' ').trim().split(/\s+/).filter(Boolean).slice(0, 16);
-        if (!exact && !terms.length) return [];
-        const params = new URLSearchParams(exact ? { id_list: exact } : { search_query: terms.map(term => `all:"${term}"`).join(' AND '), start: String((page - 1) * 20), max_results: '20' });
-        const rows = parseAtom((await request(fetcher, `https://export.arxiv.org/api/query?${params}`, 'arxiv', 4 << 20)).toString());
-        if (exact && !rows.length && page === 1) throw new Error('arXiv 未返回该版本');
-        return rows;
+        if (!terms.length) return [];
+        await throttleArxiv();
+        const params = new URLSearchParams({ search_query: terms.map(term => `all:"${term}"`).join(' AND '), start: String((page - 1) * 20), max_results: '20' });
+        return parseAtom((await request(fetcher, `https://export.arxiv.org/api/query?${params}`, 'arxiv', 4 << 20)).toString());
     }
     async function searchOpenAlex(query, page) {
-        const params = new URLSearchParams({ search: query, 'per-page': '20', page: String(page) });
+        const exact = arxivId(query);
+        // OpenAlex indexes the preprint DOI, not individual arXiv revisions.
+        if (exact && (page > 1 || versionNumber(exact))) return [];
+        const doi = exact && `10.48550/arxiv.${exact}`;
+        const params = new URLSearchParams(doi ? { filter: `doi:${doi}`, 'per-page': '1' }
+            : { search: query, 'per-page': '20', page: String(page) });
         if (key()) params.set('api_key', key());
         const data = JSON.parse(await request(fetcher, `https://api.openalex.org/works?${params}`, 'openalex', 8 << 20));
         if (!Array.isArray(data.results)) throw new Error('OpenAlex 响应格式错误');
-        return data.results.map(normalizeOpenAlex).filter(Boolean);
+        return data.results.map(normalizeOpenAlex).filter(row => row && (!doi || row.doi === doi));
     }
     async function download(record, kind) {
         if (kind === 'tex' && !versionNumber(record.arxiv)) throw new Error('没有明确的 arXiv 源码版本');
