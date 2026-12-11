@@ -228,3 +228,84 @@ for (const path of ['worker-template', 'dom-only']) {
         }
     });
 }
+
+test('inline dollars support intervals, tuples, bracket operators, letter-attached distributions, and compact inequalities without false positives', async () => {
+    const markdown = [
+        String.raw`区间 $[0.78, 1.25]$、开区间 $(0.13, 0.87)$、半开 $[0.11, 0.89)$ 与元组 $(N, T, D)$。`,
+        String.raw`算子 $E[u]$、$P[X]$、$Var[X]$ 与分布 Kumaraswamy$(a, b)$、Kumaraswamy$(1.4, 2.7)$、Beta$(\alpha, \beta)$、f$(-x)$、O$(n-1)$。`,
+        String.raw`紧凑不等式 $a<b$ 后文本不被吞；防误伤：US$10 + 税费看 $x$，100$ + 20$，foo$bar$baz，foo$(a_1)bar$(x+1)$，$[apple, banana]$，$arr[0]$。`,
+    ].join('\n\n');
+    const { dom, root } = fixture('');
+    const processor = createContentProcessor();
+    try {
+        const result = await compileRenderJob({ text: markdown, role: 'assistant', markdown: { gfm: true } });
+        root.innerHTML = result.parts.join('');
+        await processor.processRenderedContentAsync(root, { enableAiMessageButtons: false });
+        const formulas = [...root.querySelectorAll('.katex annotation')].map(node => node.textContent);
+        assert.deepEqual(formulas, [
+            '[0.78, 1.25]', '(0.13, 0.87)', '[0.11, 0.89)', '(N, T, D)',
+            'E[u]', 'P[X]', 'Var[X]', '(a, b)', '(1.4, 2.7)', String.raw`(\alpha, \beta)`, '(-x)', '(n-1)',
+            'a<b', 'x', '(x+1)',
+        ]);
+        assert.equal(root.querySelector('.katex-error'), null);
+        assert.match(root.textContent, /后文本不被吞/);
+        assert.match(root.textContent, /US\$10 \+ 税费看/);
+        assert.match(root.textContent, /100\$ \+ 20\$/);
+        assert.match(root.textContent, /foo\$bar\$baz/);
+        assert.match(root.textContent, /\$\[apple, banana\]\$/);
+        assert.match(root.textContent, /\$arr\[0\]\$/);
+    } finally {
+        processor.dispose();
+        dom.window.close();
+    }
+});
+
+test('DailyNote tool request card protects multiline LaTeX cases, inline inequalities, quotes, and code blocks', async () => {
+    const casesFormula = String.raw`$$P_{\mathrm{start}}(S_i) = \begin{cases} 1.0, & \text{存在过期耗尽桶 } (\text{reset\_time} \le t) \land (t - t^{\mathrm{sync}}_i \ge 15\,\mathrm{min}) \\ 0.08 + 0.77\,S_i^{1.2}, & (t - t^{\mathrm{sync}}_i \ge 20\,\mathrm{min}) \land (t \ge t^{\mathrm{roll\_lock}}_i) \\ 0, & \text{否则} \end{cases}$$`;
+    const noteContent = [
+        casesFormula,
+        '',
+        '行内不等式 $x < 1$ 与区间 $[0.78, 1.25]$ 以及 Kumaraswamy$(a, b)$。',
+        '',
+        '> 引用块保留',
+        '',
+        '```js',
+        'const ok = a < b;',
+        '```',
+        '',
+        '<script>window.__xss = 1;</script>',
+    ].join('\n');
+    const requestText = [
+        '<<<[TOOL_REQUEST]>>>',
+        'maid:「始」Nova「末」,',
+        'tool_name:「始」DailyNote「末」,',
+        'command:「始」create「末」,',
+        'Date:「始」2026-12-11「末」,',
+        'folder:「始」项目维护「末」,',
+        `Content:「始ESCAPE」${noteContent}「末ESCAPE」,`,
+        'Tag:「始」LaTeX保护, DailyNote卡片「末」',
+        '<<<[END_TOOL_REQUEST]>>>',
+    ].join('\n');
+
+    const { dom, root } = fixture('');
+    const processor = createContentProcessor();
+    try {
+        const result = await compileRenderJob({ text: requestText, role: 'assistant', markdown: { gfm: true } });
+        root.innerHTML = result.parts.join('');
+        await processor.processRenderedContentAsync(root, { enableAiMessageButtons: false });
+        const card = root.querySelector('.maid-diary-bubble');
+        assert.ok(card);
+        assert.equal(card.querySelector('.katex-error'), null);
+        assert.equal(card.querySelectorAll('.katex-display').length, 1);
+        const inlineFormulas = [...card.querySelectorAll('.katex annotation')]
+            .filter(node => !node.closest('.katex-display')).map(node => node.textContent);
+        assert.deepEqual(inlineFormulas, ['x < 1', '[0.78, 1.25]', '(a, b)']);
+        assert.equal(card.querySelector('blockquote').textContent.trim(), '引用块保留');
+        assert.equal(card.querySelector('pre code').textContent.trim(), 'const ok = a < b;');
+        assert.equal(card.querySelector('script'), null);
+        assert.match(card.querySelector('.diary-content').textContent, /<script>window\.__xss = 1;<\/script>/);
+    } finally {
+        processor.dispose();
+        dom.window.close();
+    }
+});
