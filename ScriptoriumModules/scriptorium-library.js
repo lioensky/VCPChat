@@ -394,6 +394,14 @@
                 }
             });
 
+            if (inputEl) {
+                inputEl.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' && e.isComposing) {
+                        e.preventDefault();
+                    }
+                });
+            }
+
             dlg.addEventListener('submit', async (e) => {
                 e.preventDefault();
                 if (busy) return;
@@ -401,9 +409,13 @@
                 submitBtn.disabled = true;
                 cancelBtn.disabled = true;
                 setError('');
+                let afterCloseTask = null;
                 try {
-                    const ok = await onConfirm?.(inputEl ? inputEl.value : '');
-                    if (ok !== false) closeAndRestore();
+                    const result = await onConfirm?.(inputEl ? inputEl.value : '');
+                    if (result !== false) {
+                        if (typeof result === 'function') afterCloseTask = result;
+                        closeAndRestore();
+                    }
                 } catch (error) {
                     setError(error?.message || String(error));
                 } finally {
@@ -413,6 +425,9 @@
                         cancelBtn.disabled = false;
                         inputEl?.focus?.();
                     }
+                }
+                if (typeof afterCloseTask === 'function') {
+                    await afterCloseTask();
                 }
             });
 
@@ -704,8 +719,11 @@
                     });
                     pinnedEmptyDirs.delete(normalizePathKey(dirPath));
                     await refreshDirectory(dirPath, { force: true, openAfter: true });
-                    if (res?.filePath) await openPath(res.filePath);
-                    return true;
+                    // 先关闭新建弹窗再打开新文档，避免当前文档有未保存修改时
+                    // #unsaved-dialog 被同 z-index 的 .scriptorium-dlg-scrim 遮挡卡死。
+                    return res?.filePath
+                        ? () => openPath(res.filePath)
+                        : true;
                 },
             });
         }
@@ -813,21 +831,25 @@
                             const nextOverlay = isDirectory
                                 ? remapPathPrefix(oldOverlayPath, targetPath, res.newPath)
                                 : res.newPath;
-                            if (oldSessionPath) {
-                                await freshConflicts.sessionApi?.showHome?.({ refreshLibrary: false });
-                            }
-                            await openPath(nextOverlay);
-                        } else if (oldSessionPath) {
+                            return async () => {
+                                if (oldSessionPath) {
+                                    await freshConflicts.sessionApi?.showHome?.({ refreshLibrary: false });
+                                }
+                                await openPath(nextOverlay);
+                            };
+                        }
+                        if (oldSessionPath) {
                             const nextSession = isDirectory
                                 ? remapPathPrefix(oldSessionPath, targetPath, res.newPath)
                                 : res.newPath;
-                            if (!/\.(vdocx|md|markdown|vpptx)$/i.test(nextSession)) {
-                                await freshConflicts.sessionApi?.showHome?.({ refreshLibrary: false });
-                            }
-                            await openPath(nextSession);
-                        } else {
-                            await freshConflicts.sessionApi?.renderRecent?.();
+                            return async () => {
+                                if (!/\.(vdocx|md|markdown|vpptx)$/i.test(nextSession)) {
+                                    await freshConflicts.sessionApi?.showHome?.({ refreshLibrary: false });
+                                }
+                                await openPath(nextSession);
+                            };
                         }
+                        await freshConflicts.sessionApi?.renderRecent?.();
                     }
                     return true;
                 },

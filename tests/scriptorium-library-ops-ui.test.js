@@ -320,3 +320,76 @@ test('ScriptoriumLibrary: 离线外部根目录恢复后动态刷新状态，且
 
     controller.dispose();
 });
+
+
+test('ScriptoriumLibrary: 新建 Markdown 确认时先关闭弹窗再调用 openPath，避免遮挡未保存确认框', async () => {
+    const { window, document, elements } = createDomHarness();
+    let scrimStillPresentWhenOpenPathCalled = null;
+
+    window.ScriptoriumFileViews = {
+        toast: () => {},
+        overlay: () => null,
+        doc: () => null,
+        on: () => () => {},
+    };
+    window.ScriptoriumFileSession = {
+        current: () => null,
+        showHome: async () => {},
+        renderRecent: async () => {},
+    };
+    window.scriptoriumAPI = {
+        library: async (cmd) => {
+            if (cmd === 'create-file') {
+                return { success: true, filePath: '/notes/中文新文稿.md' };
+            }
+            if (cmd === 'scan-dir') {
+                return {
+                    success: true,
+                    accessible: true,
+                    children: [
+                        { type: 'file', name: '中文新文稿.md', path: '/notes/中文新文稿.md', extension: 'md', size: 24 },
+                    ],
+                };
+            }
+            return { success: true };
+        },
+        markdownFile: async () => ({}),
+        view: async () => ({}),
+    };
+
+    const snapshot = {
+        success: true,
+        filterMode: 'markdown',
+        roots: [
+            { id: 'notes', label: '用户笔记', description: '笔记', path: '/notes', children: [] },
+        ],
+        externalRoots: [],
+    };
+
+    const controller = libraryModule.createLibraryController({
+        document,
+        elements,
+        openPath: async (filePath) => {
+            scrimStillPresentWhenOpenPathCalled = Boolean(document.querySelector('.scriptorium-dlg-scrim'));
+            assert.equal(filePath, '/notes/中文新文稿.md');
+        },
+        notificationPort: { show: () => {} },
+        persistencePort: { listDocumentLibrary: async () => snapshot },
+    });
+    controller.bind();
+    await controller.refresh();
+
+    const summary = document.querySelector('details[data-dir-path="/notes"] > summary');
+    summary.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+    Array.from(document.querySelectorAll('.scriptorium-menu button')).find((b) => b.textContent === '新建 Markdown').click();
+
+    const input = document.querySelector('.scriptorium-dlg input');
+    input.value = '中文新文稿';
+    document.querySelector('.scriptorium-dlg').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(scrimStillPresentWhenOpenPathCalled, false);
+    assert.equal(document.querySelector('.scriptorium-dlg-scrim'), null);
+
+    controller.dispose();
+});
