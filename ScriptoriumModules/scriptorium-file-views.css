@@ -401,6 +401,55 @@ body.focus-mode :is(.scriptorium-text-work, .scriptorium-image-work, .scriptoriu
 .scriptorium-text-source .CodeMirror { position: absolute; inset: 0; height: auto; }
 .scriptorium-text-note { color: var(--scriptorium-file-text-3); font-size: var(--scriptorium-file-fs-meta); white-space: nowrap; }
 .scriptorium-text-note[hidden] { display: none; }
+.scriptorium-text-stage {
+    position: relative;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+}
+.scriptorium-text-stage > .scriptorium-text-source {
+    min-width: 0;
+    min-height: 0;
+}
+.scriptorium-text-stage > .scriptorium-text-source[hidden] { display: none; }
+.scriptorium-text-bubble-frame {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: transparent;
+}
+.scriptorium-text-bubble-frame[hidden] { display: none; }
+.scriptorium-text-findbar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--scriptorium-hairline);
+    background: color-mix(in srgb, var(--scriptorium-glass-solid) 86%, transparent);
+}
+.scriptorium-text-findbar[hidden] { display: none; }
+.scriptorium-text-findbar input {
+    flex: 1 1 200px;
+    max-width: 340px;
+    min-height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--scriptorium-hairline);
+    border-radius: 7px;
+    color: var(--primary-text);
+    background: color-mix(in srgb, var(--input-bg, transparent) 72%, transparent);
+    font: var(--scriptorium-file-fs-ui) var(--scriptorium-file-font);
+    outline: 0;
+}
+.scriptorium-text-findbar input:focus { border-color: var(--scriptorium-accent-mid); }
+.scriptorium-file-button.active {
+    border-color: var(--scriptorium-accent-mid);
+    color: var(--highlight-text);
+    background: var(--scriptorium-accent-soft);
+}
 
 /* ---------- 图片 ---------- */
 .scriptorium-image-place { min-width: 44px; color: var(--scriptorium-file-text-3); font-size: var(--scriptorium-file-fs-meta); font-variant-numeric: tabular-nums; text-align: center; }

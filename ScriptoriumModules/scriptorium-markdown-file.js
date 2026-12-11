@@ -164,13 +164,7 @@
     const MD_DEFAULT_BUBBLE_KEY = 'scriptorium:md-default-bubble';
     let previewBusy = false;
     let embeddedOpen = false;
-    let embeddedFrameReady = false;
-    let embeddedRenderSeq = 0;
-    let pendingEmbeddedPayload = null;
-    let cachedViewerAppearance = null;
-    let cachedViewerAppearanceAt = 0;
     let lastMarkdownPath = '';
-    let lastShellTheme = document.body?.classList?.contains?.('light-theme') ? 'light' : 'dark';
     let lastShellZoom = (() => {
         const parsed = parseInt(String(document.getElementById('zoom-value')?.textContent || '100'), 10);
         return Number.isFinite(parsed) && parsed > 0 ? parsed : 100;
@@ -197,33 +191,47 @@
         } catch { /* ignore storage errors */ }
     }
 
-    function currentThemeName() {
-        return document.body?.classList?.contains?.('light-theme') ? 'light' : lastShellTheme;
-    }
-
     function currentZoomPercent() {
         return lastShellZoom;
     }
 
-    async function ensureViewerAppearance() {
-        if (cachedViewerAppearance && Date.now() - cachedViewerAppearanceAt < 5000) {
-            return cachedViewerAppearance;
-        }
-        try {
-            const res = await api()?.loadViewerAppearance?.();
-            if (res?.success && res.settings) {
-                cachedViewerAppearance = res.settings;
-                cachedViewerAppearanceAt = Date.now();
-                return cachedViewerAppearance;
-            }
-        } catch { /* fallback to default viewer theme */ }
-        return cachedViewerAppearance;
+    const bubbleBridge = (typeof window !== 'undefined' && window.ScriptoriumBubbleBridge?.createEmbeddedBridge)
+        ? window.ScriptoriumBubbleBridge.createEmbeddedBridge({
+            frame: bubbleFrame,
+            loadAppearance: () => api()?.loadViewerAppearance?.(),
+            onOpenFind: () => document.getElementById('find-btn')?.click?.(),
+            onZoomStep: (delta) => {
+                const rangeEl = document.getElementById('zoom-range');
+                if (rangeEl && delta) {
+                    const next = Math.max(50, Math.min(200, (Number(rangeEl.value) || currentZoomPercent()) + delta));
+                    rangeEl.value = String(next);
+                    rangeEl.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            },
+            onLink: (href) => { void openMarkdownHref(href); },
+            onShellZoom: (nextZoom, isActive) => {
+                lastShellZoom = nextZoom;
+                if (isActive) bubbleBridge?.postZoom?.(nextZoom);
+            },
+            onShellHome: () => {
+                lastMarkdownPath = '';
+                if (embeddedOpen) closeEmbeddedBubble();
+            },
+        })
+        : null;
+
+    function currentThemeName() {
+        return bubbleBridge?.currentThemeName?.()
+            || (document.body?.classList?.contains?.('light-theme') ? 'light' : 'dark');
     }
 
     function postToEmbeddedFrame(message) {
-        try {
-            bubbleFrame?.contentWindow?.postMessage(message, '*');
-        } catch { /* ignore cross-frame teardown */ }
+        if (!bubbleBridge) return;
+        if (message?.type === 'scriptorium-embedded-find') {
+            bubbleBridge.postFind(message.query, message.backward);
+        } else if (message?.type === 'scriptorium-embedded-scroll-target') {
+            bubbleBridge.postScrollTarget(message);
+        }
     }
 
     function buildPreviewMarkdownFor(doc) {
@@ -252,10 +260,9 @@
         document.body?.classList?.remove?.('scriptorium-bubble-open');
         if (!embeddedOpen && bubbleHost?.hidden !== false) return;
         embeddedOpen = false;
-        pendingEmbeddedPayload = null;
         if (bubbleHost) bubbleHost.hidden = true;
         if (bubbleToggleBtn) bubbleToggleBtn.setAttribute('aria-pressed', 'false');
-        postToEmbeddedFrame({ type: 'scriptorium-embedded-clear' });
+        bubbleBridge?.clear?.();
         const fp = document.getElementById('find-panel');
         const fi = document.getElementById('find-input');
         if (fp && !fp.hidden && fi) {
@@ -264,7 +271,7 @@
     }
 
     async function renderInEmbeddedBubble(doc) {
-        if (!bubbleHost || !bubbleFrame || !isMarkdown(doc)) return;
+        if (!bubbleHost || !bubbleFrame || !bubbleBridge || !isMarkdown(doc)) return;
         const built = buildPreviewMarkdownFor(doc);
         if (!built) {
             UI.toast('未能读取当前 Markdown 内容。');
@@ -274,7 +281,6 @@
             UI.toast('文档超过 20 MB，暂不通过气泡阅读打开。');
             return;
         }
-        const reqSeq = ++embeddedRenderSeq;
         embeddedOpen = true;
         bubbleHost.hidden = false;
         document.body?.classList?.add?.('scriptorium-bubble-open');
@@ -282,31 +288,11 @@
         if (bubbleToggleBtn) bubbleToggleBtn.setAttribute('aria-pressed', 'true');
         if (defaultBubbleCheckbox) defaultBubbleCheckbox.checked = readDefaultBubblePreference();
 
-        const theme = currentThemeName();
-        const zoom = currentZoomPercent();
-        const settings = await ensureViewerAppearance();
-        if (!embeddedOpen || reqSeq !== embeddedRenderSeq) return;
-
-        const payload = {
-            type: 'scriptorium-embedded-render',
+        await bubbleBridge.render({
             text: built.text,
-            theme,
-            settings,
-            zoom,
-        };
-
-        const desiredSrc = `../modules/text-viewer.html?embedded=1&theme=${encodeURIComponent(theme)}`;
-        if (!bubbleFrame.getAttribute('src')) {
-            embeddedFrameReady = false;
-            pendingEmbeddedPayload = payload;
-            bubbleFrame.setAttribute('src', desiredSrc);
-            return;
-        }
-        if (!embeddedFrameReady) {
-            pendingEmbeddedPayload = payload;
-            return;
-        }
-        postToEmbeddedFrame(payload);
+            theme: currentThemeName(),
+            zoom: currentZoomPercent(),
+        });
     }
 
     async function openInPopupViewer() {
@@ -392,61 +378,6 @@
     });
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-        window.addEventListener('message', (event) => {
-            if (!bubbleFrame || event.source !== bubbleFrame.contentWindow) return;
-            const data = event.data;
-            if (!data || typeof data !== 'object') return;
-            if (data.type === 'scriptorium-embedded-ready') {
-                embeddedFrameReady = true;
-                if (pendingEmbeddedPayload && embeddedOpen) {
-                    const payload = pendingEmbeddedPayload;
-                    pendingEmbeddedPayload = null;
-                    postToEmbeddedFrame(payload);
-                }
-                return;
-            }
-            if (data.type === 'scriptorium-embedded-open-find') {
-                document.getElementById('find-btn')?.click?.();
-                return;
-            }
-            if (data.type === 'scriptorium-embedded-zoom-step') {
-                const rangeEl = document.getElementById('zoom-range');
-                const delta = Number(data.delta) || 0;
-                if (rangeEl && delta) {
-                    const next = Math.max(50, Math.min(200, (Number(rangeEl.value) || currentZoomPercent()) + delta));
-                    rangeEl.value = String(next);
-                    rangeEl.dispatchEvent(new Event('input', { bubbles: true }));
-                }
-                return;
-            }
-            if (data.type === 'scriptorium-embedded-link' && data.href) {
-                void openMarkdownHref(String(data.href));
-            }
-        });
-
-        // 订阅外壳正式状态事件（缩放、主题、回首页）
-        window.addEventListener('scriptorium:shell-state', (event) => {
-            const detail = event?.detail;
-            if (!detail || typeof detail !== 'object') return;
-            if (detail.type === 'theme') {
-                lastShellTheme = detail.theme === 'light' ? 'light' : 'dark';
-                if (embeddedOpen) {
-                    postToEmbeddedFrame({ type: 'scriptorium-embedded-theme', theme: lastShellTheme });
-                }
-            } else if (detail.type === 'zoom') {
-                const nextZoom = Number(detail.zoom);
-                if (Number.isFinite(nextZoom) && nextZoom > 0) {
-                    lastShellZoom = nextZoom;
-                    if (embeddedOpen) {
-                        postToEmbeddedFrame({ type: 'scriptorium-embedded-zoom', zoom: nextZoom });
-                    }
-                }
-            } else if (detail.type === 'home' && detail.home) {
-                lastMarkdownPath = '';
-                if (embeddedOpen) closeEmbeddedBubble();
-            }
-        });
-
         // 框内查找同步（纯事件绑定，无需 MutationObserver）
         const findPanel = document.getElementById('find-panel');
         const findInput = document.getElementById('find-input');

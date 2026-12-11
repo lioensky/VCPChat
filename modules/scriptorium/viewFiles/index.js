@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { kindOf } = require('../fileTypes');
 const { replaceWith } = require('../atomicReplace');
-const { allowed } = require('../fileAccess');
+const { allowed, grant } = require('../fileAccess');
 const { decodeText, encodeText } = require('../textEncoding');
 
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -206,6 +206,51 @@ async function saveBoardAs(payload, event) {
     return { success: true, filePath: target, name: path.basename(target), mtime: stat.mtimeMs };
 }
 
+async function pickDefaultMarkdownPath(sourcePath) {
+    const resolved = path.resolve(String(sourcePath || ''));
+    const baseDir = path.dirname(resolved);
+    const stem = path.basename(resolved, path.extname(resolved)) || '笔记';
+    for (let index = 0; index < 100; index += 1) {
+        const suffix = index === 0 ? '' : `-${index + 1}`;
+        const candidate = path.join(baseDir, `${stem}${suffix}.md`);
+        const exists = await fs.promises.access(candidate).then(() => true, () => false);
+        if (!exists) return candidate;
+    }
+    return path.join(baseDir, `${stem}.md`);
+}
+
+async function saveTextAsMarkdown(payload = {}, event) {
+    const content = typeof payload.content === 'string' ? payload.content : '';
+    const bytes = Buffer.from(content, 'utf8');
+    if (bytes.length > MAX_BYTES) throw new Error('内容超过 32 MB 上限，无法另存。');
+    const source = payload.sourcePath ? await mustAllow(payload.sourcePath, '文件') : '';
+    const defaultPath = source ? await pickDefaultMarkdownPath(source) : undefined;
+    const result = await deps.dialog.showSaveDialog(deps.ownerOf(event), {
+        title: '另存为 Markdown',
+        defaultPath,
+        filters: [
+            { name: 'Markdown 文档', extensions: ['md', 'markdown'] },
+            { name: '所有文件', extensions: ['*'] },
+        ],
+    });
+    if (result.canceled || !result.filePath) return { success: false, canceled: true };
+    let target = path.resolve(result.filePath);
+    if (!/\.(md|markdown)$/i.test(target)) {
+        target = `${target}.md`;
+        const exists = await fs.promises.access(target).then(() => true, () => false);
+        if (exists) throw new Error(`目标文件「${path.basename(target)}」已存在，请更换名称或显式选择该文件。`);
+    }
+    await writeAtomically(target, bytes);
+    grant(target);
+    await Promise.resolve(deps?.rememberRecentFile?.(target)).catch(() => {});
+    return {
+        success: true,
+        filePath: target,
+        parentDir: path.dirname(target),
+        name: path.basename(target),
+    };
+}
+
 function register(ipcMain, value) {
     deps = value;
     ipcMain.removeHandler('scriptorium:view');
@@ -227,6 +272,7 @@ function register(ipcMain, value) {
                     return { success: true };
                 case 'board-new': return await newBoard(payload);
                 case 'board-save-as': return await saveBoardAs(payload, event);
+                case 'save-as-markdown': return await saveTextAsMarkdown(payload, event);
                 case 'board-rename': {
                     const source = await mustAllow(payload.file, '白板');
                     if (kindOf(source) !== 'board') throw new Error('只能重命名白板。');
