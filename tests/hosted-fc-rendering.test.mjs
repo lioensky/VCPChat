@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { createRequire } from 'node:module';
 import { createHostedToolCallCard, renderHostedAssistantSegments } from '../modules/renderer/hostedToolCallRendering.js';
+import { createContentProcessor } from '../modules/renderer/contentProcessor.js';
 
 const { marked } = createRequire(import.meta.url)('marked');
+const katexSource = readFileSync(new URL('../vendor/katex.min.js', import.meta.url), 'utf8');
+const autoSource = readFileSync(new URL('../vendor/auto-render.min.js', import.meta.url), 'utf8');
 const args = JSON.stringify({ tool_name: '<em>Lookup</em>', query: '<img src="test">\nnext line\\n', limit: 2 });
 const call = id => ({
     id, type: 'function', function: { name: 'vcptools', arguments: args },
@@ -83,6 +87,41 @@ test('native DailyNote uses the shared card in live and reopened mixed batches',
     assert.equal(edit.querySelector('.diary-update-before strong').textContent, '内容');
     assert.equal(edit.querySelector('.diary-update-after .diary-update-content').textContent.trim(), '新内容');
     assert.equal(JSON.stringify(calls), original);
+});
+
+test('native DailyNote protects multiline LaTeX cases and inline formulas through KaTeX rendering', async t => {
+    const dom = new JSDOM('<!doctype html><body><div id="root"></div></body>', { runScripts: 'outside-only' });
+    t.after(() => dom.window.close());
+    const { window } = dom;
+    const { document } = window;
+    window.marked = marked;
+    window.eval(katexSource);
+    window.eval(autoSource);
+    const processor = createContentProcessor();
+    t.after(() => processor.dispose());
+
+    const casesFormula = String.raw`$$P_{\mathrm{start}}(S_i) = \begin{cases} 1.0, & \text{存在过期耗尽桶 } (\text{reset\_time} \le t) \land (t - t^{\mathrm{sync}}_i \ge 15\,\mathrm{min}) \\ 0.08 + 0.77\,S_i^{1.2}, & (t - t^{\mathrm{sync}}_i \ge 20\,\mathrm{min}) \land (t \ge t^{\mathrm{roll\_lock}}_i) \\ 0, & \text{否则} \end{cases}$$`;
+    const body = [
+        casesFormula,
+        '',
+        '区间 $[0.78, 1.25]$、分布 Kumaraswamy$(a, b)$、紧凑比较 $a<b$ 后文本完整。<script>throw 0</script>',
+    ].join('\n');
+
+    const root = document.getElementById('root');
+    root.append(createHostedToolCallCard(document, [
+        diary('latex-note', { command: 'create', maid: 'Nova', Date: '2026-12-11', folder: '项目维护', Content: body, Tag: 'LaTeX, FC' }),
+    ]));
+    await processor.processRenderedContentAsync(root, { enableAiMessageButtons: false });
+
+    const note = root.querySelector('.maid-diary-bubble');
+    assert.ok(note);
+    assert.equal(note.querySelector('.katex-error'), null);
+    assert.equal(note.querySelectorAll('.katex-display').length, 1);
+    const inlineFormulas = [...note.querySelectorAll('.katex annotation')]
+        .filter(node => !node.closest('.katex-display')).map(node => node.textContent);
+    assert.deepEqual(inlineFormulas, ['[0.78, 1.25]', '(a, b)', 'a<b']);
+    assert.match(note.textContent, /后文本完整/);
+    assert.equal(note.querySelector('script'), null);
 });
 
 test('unsupported DailyNote operations and malformed or external calls stay generic', t => {

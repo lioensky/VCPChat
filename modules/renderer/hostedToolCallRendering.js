@@ -1,6 +1,7 @@
 import { composeToolBatchHtml } from './toolBatchDomains.js';
 import { renderDailyNoteCard } from './dailyNoteCard.js';
 import { sanitizeToolDataHtml } from './toolDataHtml.js';
+import { protectLatexBlocks, restoreLatexBlocks } from './renderTemplateCompiler.js';
 import { escapeHtml } from '../ui-system/text-escape.js';
 
 const textField = (...values) => values.find(value => typeof value === 'string' && value.trim()) ?? '';
@@ -26,8 +27,9 @@ function createHostedDailyNoteCard(document, call, args) {
         content, tag: textField(args.Tag, args.tag), target, replace,
     }, text => {
         try {
-            const html = marked?.parse?.(text, { mangle: false, headerIds: false });
-            if (typeof html === 'string') return sanitizeToolDataHtml(html, document);
+            const { text: latexProtectedText, map: latexMap } = protectLatexBlocks(text);
+            const html = marked?.parse?.(latexProtectedText, { mangle: false, headerIds: false });
+            if (typeof html === 'string') return restoreLatexBlocks(sanitizeToolDataHtml(html, document), latexMap);
         } catch { /* Fall back to plain text if Markdown cannot be parsed. */ }
         return escapeHtml(text).replace(/\r\n?|\n/g, '<br>');
     });

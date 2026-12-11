@@ -278,7 +278,7 @@ function releaseLazyTools(root, incomingHtml = '') {
 
 // Cache inert HTML templates + lazy tool descriptors, never DOM / postprocessing /
 // message objects. Runtime registrations are regenerated on every cache hit.
-const RENDER_PIPELINE_VERSION = '2026-11-29-inline-dollar-v4';
+const RENDER_PIPELINE_VERSION = '2026-12-11-inline-dollar-v5';
 const DEFAULT_RENDER_HTML_CACHE_MAX_BYTES = 20 * 1024 * 1024;
 const DEFAULT_RENDER_HTML_CACHE_MAX_ENTRIES = 500;
 const RENDER_HTML_CACHE_MAX_BYTES = Math.max(
