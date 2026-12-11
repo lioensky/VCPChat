@@ -91,6 +91,7 @@ let fontCache = null;
 let networkFontCache = null;
 let preferencesWriteSeq = 0;
 let preferencesWriteQueue = Promise.resolve();
+let recentWriteQueue = Promise.resolve();
 const pendingAgentRequests = new Map();
 
 function normalizeAgentAuthor(author) {
@@ -728,16 +729,98 @@ async function readRecentFiles() {
     }
 }
 
+function writeRecentFilesAtomic(list) {
+    if (!recentFilePath) return Promise.resolve([]);
+    const next = Array.isArray(list) ? list.slice(0, RECENT_LIMIT) : [];
+    const target = recentFilePath;
+    return (async () => {
+        await fs.ensureDir(path.dirname(target));
+        const tempPath = `${target}.vcp-recent-${process.pid}-${Date.now()}`;
+        try {
+            await fs.writeJson(tempPath, next, { spaces: 2 });
+            await fs.move(tempPath, target, { overwrite: true });
+        } finally {
+            await fs.remove(tempPath).catch(() => {});
+        }
+        return next;
+    })();
+}
+
+function enqueueRecentMutation(mutator) {
+    recentWriteQueue = recentWriteQueue
+        .catch(() => {})
+        .then(async () => {
+            if (!recentFilePath) return [];
+            let stored = [];
+            try {
+                if (await fs.pathExists(recentFilePath)) {
+                    const parsed = await fs.readJson(recentFilePath);
+                    if (Array.isArray(parsed)) stored = parsed;
+                }
+            } catch {
+                stored = [];
+            }
+            const next = await mutator(stored);
+            if (!Array.isArray(next)) return stored;
+            return writeRecentFilesAtomic(next);
+        });
+    return recentWriteQueue;
+}
+
 async function rememberRecentFile(filePath) {
     const resolved = assertDocumentPath(filePath);
-    const current = await readRecentFiles();
-    const next = [
+    return enqueueRecentMutation((stored) => [
         { path: resolved, name: path.basename(resolved), openedAt: Date.now() },
-        ...current.filter((item) => path.resolve(item.path) !== resolved),
-    ].slice(0, RECENT_LIMIT);
-    await fs.ensureDir(path.dirname(recentFilePath));
-    await fs.writeJson(recentFilePath, next, { spaces: 2 });
-    return next;
+        ...stored.filter((item) => item?.path && path.resolve(item.path) !== resolved),
+    ].slice(0, RECENT_LIMIT));
+}
+
+async function updateRecentAfterRename(oldPath, newPath, isDirectory = false) {
+    const resolvedOld = path.resolve(String(oldPath || ''));
+    const resolvedNew = path.resolve(String(newPath || ''));
+    const sameOrSub = (p) => {
+        const rp = path.resolve(String(p || ''));
+        if (process.platform === 'win32') {
+            const a = rp.toLowerCase();
+            const b = resolvedOld.toLowerCase();
+            return a === b || (isDirectory && a.startsWith(b.endsWith(path.sep) ? b : b + path.sep));
+        }
+        return rp === resolvedOld || (isDirectory && rp.startsWith(resolvedOld.endsWith(path.sep) ? resolvedOld : resolvedOld + path.sep));
+    };
+    return enqueueRecentMutation((stored) => {
+        let changed = false;
+        const mapped = stored.map((item) => {
+            if (!item?.path || !sameOrSub(item.path)) return item;
+            changed = true;
+            const rp = path.resolve(item.path);
+            const updatedPath = isDirectory
+                ? path.join(resolvedNew, path.relative(resolvedOld, rp))
+                : resolvedNew;
+            return {
+                ...item,
+                path: updatedPath,
+                name: path.basename(updatedPath),
+            };
+        });
+        return changed ? mapped : null;
+    });
+}
+
+async function removeRecentByPrefix(targetPath) {
+    const resolvedTarget = path.resolve(String(targetPath || ''));
+    const matches = (p) => {
+        const rp = path.resolve(String(p || ''));
+        if (process.platform === 'win32') {
+            const a = rp.toLowerCase();
+            const b = resolvedTarget.toLowerCase();
+            return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+        }
+        return rp === resolvedTarget || rp.startsWith(resolvedTarget.endsWith(path.sep) ? resolvedTarget : resolvedTarget + path.sep);
+    };
+    return enqueueRecentMutation((stored) => {
+        const filtered = stored.filter((item) => item?.path && !matches(item.path));
+        return filtered.length !== stored.length ? filtered : null;
+    });
 }
 
 function resourceNameFromUrl(resourceUrl, headers = {}) {
@@ -1610,11 +1693,28 @@ function initialize(params) {
     ipcMain.handle('docx:save', saveDocument);
     ipcMain.handle('scriptorium:export-rich-document', exportRichDocument);
     const externalLibrary = require('../scriptorium/externalLibrary');
+    const libraryFileOps = require('../scriptorium/libraryFileOps');
+    const fileAccess = require('../scriptorium/fileAccess');
+    const electronShell = require('electron').shell;
+    const ownerOf = (event) => (event?.sender && BrowserWindow.fromWebContents(event.sender)) || docxWindow || mainWindow;
+    libraryFileOps.configure({
+        fixedRoots: () => documentLibraryRoots,
+        externalLibrary,
+        fileAccess,
+        dialog,
+        shell: electronShell,
+        ownerOf,
+        fixedExtensions: LIBRARY_EXTENSIONS,
+        rememberRecentFile,
+        updateRecentAfterRename,
+        removeRecentByPrefix,
+    });
     ipcMain.handle('scriptorium:document-library', readDocumentLibrary);
     externalLibrary.register(ipcMain, {
         dialog,
-        ownerOf: (event) => (event?.sender && BrowserWindow.fromWebContents(event.sender)) || docxWindow || mainWindow,
+        ownerOf,
         readLibrary: (options) => readDocumentLibrary(null, options),
+        onExtraCommand: (event, payload) => libraryFileOps.handleCommand(event, payload),
     });
     ipcMain.handle('docx:recent-list', readRecentFiles);
     ipcMain.handle('scriptorium:style-packs-load', readStylePacks);

@@ -580,6 +580,8 @@
     // 文件视图读取的当前文档信息（scriptorium-file-views.js、scriptorium-markdown-file.js）。
     window.ScriptoriumFileSession = Object.freeze({
         openPath: sessionFacade.openPath,
+        showHome: (options) => sessionPort?.showHome?.(options),
+        renderRecent: () => sessionPort?.renderRecent?.(),
         current() {
             const status = documentPort.status();
             const model = status.ready ? documentPort.document() : null;
@@ -879,6 +881,8 @@
             window.ScriptoriumLibrary.createLibraryController({
                 elements,
                 persistencePort,
+                notificationPort,
+                documentPort,
                 openPath: (filePath) =>
                     sessionFacade.openPath(filePath),
             });

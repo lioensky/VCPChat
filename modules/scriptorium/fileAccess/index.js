@@ -19,6 +19,14 @@ const sameOrInside = (target, root) => {
 
 const granted = new Set();
 const grant = (target) => { if (target && path.isAbsolute(String(target))) granted.add(norm(path.resolve(target))); };
+const revoke = (target) => { if (target && path.isAbsolute(String(target))) granted.delete(norm(path.resolve(target))); };
+const revokePrefix = (target) => {
+    if (!target || !path.isAbsolute(String(target))) return;
+    const prefix = norm(path.resolve(target));
+    for (const item of Array.from(granted)) {
+        if (sameOrInside(item, prefix)) granted.delete(item);
+    }
+};
 async function allowed(target) {
     if (!target || !path.isAbsolute(String(target))) return false;
     if (granted.has(norm(path.resolve(target)))) return true;
@@ -62,4 +70,4 @@ function register(ipcMain, value) {
     ipcMain.handle('scriptorium:file', (event, payload) => act(event, payload));
 }
 
-module.exports = { register, configure, allowed, grant, runnable, sameOrInside };
+module.exports = { register, configure, allowed, grant, revoke, revokePrefix, runnable, sameOrInside };
