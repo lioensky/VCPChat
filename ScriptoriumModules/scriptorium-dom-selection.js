@@ -251,6 +251,18 @@
                         offset: nearest.offset,
                     });
                 }
+                if (options.emptyLineSelector
+                    && candidate.matches?.(options.emptyLineSelector)) {
+                    const brHost = (options.emptyBreakSelector
+                        && candidate.querySelector?.(options.emptyBreakSelector)
+                            ?.parentElement)
+                        || candidate;
+                    return Object.freeze({
+                        node: brHost,
+                        parent: brHost,
+                        offset: 0,
+                    });
+                }
             }
             if (candidate === scope) break;
             candidate = candidate.parentElement;

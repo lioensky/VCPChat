@@ -269,6 +269,9 @@
             if (extra.tag) marker.dataset.vdocHtmlTag = extra.tag;
             if (extra.closing) marker.dataset.vdocHtmlClosing = 'true';
             if (extra.selfClosing) marker.dataset.vdocHtmlSelfClosing = 'true';
+            if (kind === 'paragraph-break') {
+                marker.contentEditable = 'false';
+            }
             marker.textContent = String(text || '');
             return marker;
         }
@@ -280,6 +283,47 @@
                 visible ? 'inline' : 'none',
                 'important'
             );
+        }
+
+        function isParagraphBreakLineText(line) {
+            const placeholder = compiler.PARAGRAPH_BREAK_PLACEHOLDER || '↵';
+            const escaped = placeholder.replace(
+                /[.*+?^${}()|[\]\\]/g,
+                '\\$&'
+            );
+            return new RegExp(`^[ \\t]*${escaped}[ \\t]*$`).test(
+                String(line || '')
+            );
+        }
+
+        function createEmptyLineBreakPlaceholder() {
+            const br = document.createElement('br');
+            br.dataset.vdocEmptyLineBr = 'true';
+            return br;
+        }
+
+        function applyParagraphBreakLineDom(
+            container,
+            rawLine,
+            trailingLineEnding = '',
+            hostElement = container
+        ) {
+            const placeholder = compiler.PARAGRAPH_BREAK_PLACEHOLDER || '↵';
+            hostElement.dataset.vdocParagraphBreakLine = 'true';
+            hostElement.dataset.vdocParagraphBreakPending = 'true';
+            if (rawLine !== placeholder) {
+                hostElement.dataset.vdocParagraphBreakSource = rawLine;
+            } else {
+                delete hostElement.dataset.vdocParagraphBreakSource;
+            }
+            const nodes = [createEmptyLineBreakPlaceholder()];
+            if (trailingLineEnding) {
+                nodes.push(concealedMarker(
+                    trailingLineEnding,
+                    'terminal-line-ending'
+                ));
+            }
+            container.replaceChildren(...nodes);
         }
 
         function editableDomText(root) {
@@ -300,6 +344,7 @@
                     return;
                 }
                 if (node.tagName === 'BR') {
+                    if (node.dataset?.vdocEmptyLineBr === 'true') return;
                     output += '\n';
                     return;
                 }
@@ -313,7 +358,35 @@
             const terminalLineEnding = root.querySelector?.(
                 '[data-vdoc-md-marker="terminal-line-ending"]'
             )?.textContent || '';
+            if (root.dataset?.vdocParagraphBreakLine === 'true') {
+                const placeholder =
+                    root.dataset.vdocParagraphBreakSource
+                    || compiler.PARAGRAPH_BREAK_PLACEHOLDER
+                    || '↵';
+                if (!visible) {
+                    return placeholder + terminalLineEnding;
+                }
+                if (root.dataset?.vdocParagraphBreakPending === 'true') {
+                    return placeholder + visible + terminalLineEnding;
+                }
+            }
             return visible + terminalLineEnding;
+        }
+
+        function pendingParagraphBreakPrefixLength(line) {
+            if (line?.dataset?.vdocParagraphBreakLine !== 'true'
+                || line?.dataset?.vdocParagraphBreakPending !== 'true') {
+                return 0;
+            }
+            const placeholder =
+                line.dataset.vdocParagraphBreakSource
+                || compiler.PARAGRAPH_BREAK_PLACEHOLDER
+                || '↵';
+            const hasText = selectionPrimitives.textNodes(line, {
+                excludeSelector:
+                    '[data-vdoc-md-marker="terminal-line-ending"]',
+            }).some((node) => String(node.nodeValue || '').length > 0);
+            return hasText ? placeholder.length : 0;
         }
 
         function editableSourceText(editable) {
@@ -344,7 +417,18 @@
                 return null;
             }
             if (!editable.classList?.contains('vdoc-md-live-preview-run')) {
-                return selectionPrimitives.rangeOffsetsWithin(editable, range);
+                const single = selectionPrimitives.rangeOffsetsWithin(
+                    editable,
+                    range
+                );
+                if (!single) return null;
+                const pad = pendingParagraphBreakPrefixLength(editable);
+                if (!pad) return single;
+                return Object.freeze({
+                    start: single.start + pad,
+                    end: single.end + pad,
+                    collapsed: single.collapsed,
+                });
             }
 
             const lines = [...editable.children].filter((child) =>
@@ -365,9 +449,10 @@
                     .reduce((length, candidate) =>
                         length + editableDomText(candidate).length + 1,
                     0);
+                const pad = pendingParagraphBreakPrefixLength(line);
                 return prefix + Math.min(
                     editableDomText(line).length,
-                    local
+                    local + pad
                 );
             };
             const start = endpoint(range.startContainer, range.startOffset);
@@ -952,6 +1037,20 @@
                         }
                     });
                 }
+                if (isParagraphBreakLineText(visualSource)) {
+                    // 活动编辑态中绝不把透明、负字距且不可编辑的 <span>↵</span>
+                    // 放入 contenteditable 空白行，否则 Linux fcitx5 等输入法在
+                    // 组合文字时无法正常锚定、且方向键会跳过空白行。用原生
+                    // <br> 承载空白行几何与光标，序列化时再无损还原为 ↵。
+                    applyParagraphBreakLineDom(
+                        contentHost,
+                        visualSource,
+                        trailingLineEnding,
+                        editor
+                    );
+                    editor.classList.add('vdoc-md-plain-text-preview');
+                    return editor;
+                }
                 contentHost.replaceChildren(inlineHtmlSourceFragment(
                     visualSource
                 ));
@@ -1025,15 +1124,82 @@
                         lineElement,
                         typographySource
                     );
-                    lineElement.replaceChildren(inlineHtmlSourceFragment(
-                        line,
-                        sourceOffset
-                    ));
+                    if (isParagraphBreakLineText(line)) {
+                        applyParagraphBreakLineDom(
+                            lineElement,
+                            line,
+                            '',
+                            lineElement
+                        );
+                    } else {
+                        lineElement.replaceChildren(inlineHtmlSourceFragment(
+                            line,
+                            sourceOffset
+                        ));
+                    }
                 }
                 editor.appendChild(lineElement);
                 sourceOffset += line.length;
             });
             return editor;
+        }
+
+        function escapeParagraphBreakCaret(editable) {
+            if (!editable?.isConnected || !state.root) return false;
+            const selection = selectionPrimitives.selectionFor(state.root);
+            if (!selection?.rangeCount) return false;
+            const range = selection.getRangeAt(0);
+            if (!range.collapsed || !editable.contains(range.startContainer)) {
+                return false;
+            }
+            const element = range.startContainer.nodeType === Node.ELEMENT_NODE
+                ? range.startContainer
+                : range.startContainer.parentElement;
+            const marker = element?.closest?.(
+                '[data-vdoc-md-marker="paragraph-break"]'
+            );
+            if (!marker || !editable.contains(marker)) return false;
+            try {
+                const nextRange = document.createRange();
+                nextRange.setStartAfter(marker);
+                nextRange.collapse(true);
+                selection.removeAllRanges();
+                selection.addRange(nextRange);
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
+        function placeCollapsedCaretOnEmptyLine(line) {
+            if (!line?.isConnected || !state.root) return false;
+            const contentHost = line.matches?.('blockquote')
+                ? line.querySelector('p') || line
+                : line.matches?.('ul,ol')
+                    ? line.querySelector('li') || line
+                    : line;
+            try {
+                const range = document.createRange();
+                range.setStart(contentHost, 0);
+                range.collapse(true);
+                const selection = selectionPrimitives.selectionFor(
+                    line.getRootNode?.() || state.root
+                );
+                selection?.removeAllRanges?.();
+                selection?.addRange?.(range);
+                return range;
+            } catch {
+                return false;
+            }
+        }
+
+        function isEmptyParagraphBreakLine(line) {
+            if (!line || line.dataset?.vdocParagraphBreakLine !== 'true') {
+                return false;
+            }
+            return !selectionPrimitives.textNodes(line, {
+                excludeSelector: '[data-vdoc-md-marker="terminal-line-ending"]',
+            }).some((node) => String(node.nodeValue || '').length > 0);
         }
 
         function restoreEditorOffsets(
@@ -1072,19 +1238,36 @@
                 const startPoint = pointForOffset(selectionStart);
                 const endPoint = pointForOffset(selectionEnd);
                 if (startPoint.line === endPoint.line && startPoint.line) {
-                    return selectionPrimitives.restoreOffsets(
+                    if (selectionStart === selectionEnd
+                        && isEmptyParagraphBreakLine(startPoint.line)) {
+                        return placeCollapsedCaretOnEmptyLine(startPoint.line);
+                    }
+                    const lineResult = selectionPrimitives.restoreOffsets(
                         startPoint.line,
                         startPoint.offset,
                         endPoint.offset
                     );
+                    if (selectionStart === selectionEnd) {
+                        escapeParagraphBreakCaret(editor);
+                    }
+                    return lineResult;
                 }
             }
 
-            return selectionPrimitives.restoreOffsets(
+            if (selectionStart === selectionEnd
+                && isEmptyParagraphBreakLine(editor)) {
+                return placeCollapsedCaretOnEmptyLine(editor);
+            }
+
+            const result = selectionPrimitives.restoreOffsets(
                 editor,
                 selectionStart,
                 selectionEnd
             );
+            if (selectionStart === selectionEnd) {
+                escapeParagraphBreakCaret(editor);
+            }
+            return result;
         }
 
         function configureSourceEditor(editor, region) {
@@ -1188,16 +1371,23 @@
                         ? [lineTarget, editor]
                         : [editor],
                 };
+                const caretOptions = {
+                    scope: editor,
+                    emptyLineSelector:
+                        '[data-vdoc-paragraph-break-line="true"], .vdoc-md-live-preview-line',
+                    emptyBreakSelector: 'br[data-vdoc-empty-line-br="true"]',
+                };
                 window.requestAnimationFrame(() => {
                     if (state.activeSession !== session) return;
                     const placed = selectionPrimitives.placeCaretFromPoint(
                         state.root,
                         clickPoint,
-                        { scope: editor }
+                        caretOptions
                     );
                     if (!placed) {
-                        selectionPrimitives.restoreOffsets(editor, localOffset);
+                        restoreEditorOffsets(editor, raw, localOffset);
                     }
+                    escapeParagraphBreakCaret(editor);
                     const offsets = editorSelectionOffsets(editor);
                     refreshLocalMarkers(
                         session,
@@ -1213,8 +1403,9 @@
                         selectionPrimitives.placeCaretFromPoint(
                             state.root,
                             clickPoint,
-                            { scope: editor }
+                            caretOptions
                         );
+                        escapeParagraphBreakCaret(editor);
                         const settled = editorSelectionOffsets(editor);
                         refreshLocalMarkers(
                             session,
@@ -2072,6 +2263,40 @@
             if (options.preserveEditable
                 && session.editable?.isConnected
                 && session.shell?.contains(session.editable)) {
+                let trimmedDomLeadingSpace = false;
+                [
+                    session.editable,
+                    ...session.editable.querySelectorAll(
+                        '[data-vdoc-paragraph-break-pending="true"]'
+                    ),
+                ].forEach((node) => {
+                    if (node.dataset?.vdocParagraphBreakPending !== 'true') {
+                        return;
+                    }
+                    const lineText = editableDomText(node);
+                    if (!isParagraphBreakLineText(lineText)) {
+                        const pad = pendingParagraphBreakPrefixLength(node);
+                        const rawDom = pad ? lineText.slice(pad) : '';
+                        if (/^[ \t]+\S/u.test(rawDom)) {
+                            const firstText = selectionPrimitives.textNodes(
+                                node,
+                                {
+                                    excludeSelector:
+                                        '[data-vdoc-md-marker="terminal-line-ending"]',
+                                }
+                            ).find(
+                                (t) => String(t.nodeValue || '').length > 0
+                            );
+                            if (firstText) {
+                                firstText.nodeValue = String(
+                                    firstText.nodeValue || ''
+                                ).replace(/^[ \t]+/u, '');
+                                trimmedDomLeadingSpace = true;
+                            }
+                        }
+                        delete node.dataset.vdocParagraphBreakPending;
+                    }
+                });
                 session.region = { ...nextRegion };
                 session.raw = nextRaw;
                 session.previousText = nextRaw;
@@ -2079,6 +2304,14 @@
                 session.shell.dataset.vdocEditKey = nextRegion.key;
                 session.shell.dataset.vdocEditType = nextRegion.type;
                 session.shell.dataset.vdocFlowKind = nextRegion.flowKind;
+                if (trimmedDomLeadingSpace && selectionOffsets) {
+                    restoreEditorOffsets(
+                        session.editable,
+                        nextRaw,
+                        selectionOffsets.start,
+                        selectionOffsets.end
+                    );
+                }
                 installMappings(state.root);
                 return true;
             }
@@ -2629,11 +2862,15 @@
             const separator = prefix.match(separatorPattern)?.[0] || '';
             if (!separator) return false;
             const from = boundary - separator.length;
+            const regionRaw = sourceForRegion(session.region);
+            const to = regionRaw.trim() === placeholder
+                ? session.region.sourceRange.end
+                : boundary;
 
             const transaction = transact({
                 from,
-                to: boundary,
-                expected: source.slice(from, boundary),
+                to,
+                expected: source.slice(from, to),
                 insert: '',
                 reason: 'flow-delete-line-boundary',
             });
@@ -2682,6 +2919,258 @@
             return '\n';
         }
 
+        function editableEndOffset(editable) {
+            if (editable?.dataset?.vdocFlowDomain === 'html') {
+                const visibleNodes = selectionPrimitives.textNodes(editable, {
+                    excludeSelector: [
+                        '[data-vdoc-md-marker]',
+                        '[data-vdoc-atomic]',
+                    ].join(','),
+                }).filter((node) => String(node.nodeValue || '').length > 0);
+                const lastNode = visibleNodes.at(-1);
+                if (!lastNode) return 0;
+                return selectionPrimitives.textOffsetWithin(
+                    editable,
+                    lastNode,
+                    String(lastNode.nodeValue || '').length
+                );
+            }
+            const text = editableSourceText(editable);
+            const terminalLength = editable?.querySelector?.(
+                '[data-vdoc-md-marker="terminal-line-ending"]'
+            )?.textContent?.length || 0;
+            return Math.max(0, text.length - terminalLength);
+        }
+
+        function visualCaretClientRect(range, editable) {
+            if (!range) return null;
+            const rects = [...(range.getClientRects?.() || [])];
+            const valid = rects.find((rect) => rect.height > 0);
+            if (valid) return valid;
+            const container = range.startContainer;
+            if (container?.nodeType === Node.TEXT_NODE) {
+                const len = String(container.nodeValue || '').length;
+                if (len > 0) {
+                    const probe = document.createRange();
+                    const idx = Math.max(
+                        0,
+                        Math.min(len - 1, range.startOffset)
+                    );
+                    probe.setStart(container, idx);
+                    probe.setEnd(container, Math.min(len, idx + 1));
+                    const probeRect = [...probe.getClientRects()].find(
+                        (r) => r.height > 0
+                    ) || probe.getBoundingClientRect();
+                    if (probeRect?.height > 0) {
+                        const x = range.startOffset >= len
+                            ? probeRect.right
+                            : probeRect.left;
+                        return {
+                            left: x,
+                            right: x,
+                            top: probeRect.top,
+                            bottom: probeRect.bottom,
+                            height: probeRect.height,
+                            width: 0,
+                        };
+                    }
+                }
+            }
+            const el = selectionPrimitives.elementOf(container);
+            const line = el?.closest?.('.vdoc-md-live-preview-line')
+                || editable;
+            const lineRect = line?.getBoundingClientRect?.();
+            return lineRect?.height > 0 ? lineRect : null;
+        }
+
+        function lineEdgeCharRect(lineElement, edge = 'first') {
+            if (!lineElement) return null;
+            const nodes = selectionPrimitives.textNodes(lineElement, {
+                excludeSelector: [
+                    '.vdoc-md-marker-concealed',
+                    '[data-vdoc-md-marker="terminal-line-ending"]',
+                    '[data-vdoc-atomic]',
+                ].join(','),
+            }).filter((node) => String(node.nodeValue || '').length > 0);
+            const targetNode = edge === 'last' ? nodes.at(-1) : nodes[0];
+            if (!targetNode) {
+                const rect = lineElement.getBoundingClientRect?.();
+                return rect?.height > 0 ? rect : null;
+            }
+            const len = String(targetNode.nodeValue || '').length;
+            const probe = document.createRange();
+            if (edge === 'last') {
+                probe.setStart(targetNode, Math.max(0, len - 1));
+                probe.setEnd(targetNode, len);
+            } else {
+                probe.setStart(targetNode, 0);
+                probe.setEnd(targetNode, Math.min(1, len));
+            }
+            const rect = [...probe.getClientRects()].find(
+                (r) => r.height > 0
+            ) || probe.getBoundingClientRect();
+            if (rect?.height > 0) return rect;
+            const fallback = lineElement.getBoundingClientRect?.();
+            return fallback?.height > 0 ? fallback : null;
+        }
+
+        function handleArrowBoundaryNavigation(event, session, shell, editable) {
+            if (event.shiftKey
+                || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
+                    .includes(event.key)) {
+                return false;
+            }
+            const offsets = resilientEditorSelectionOffsets(editable);
+            if (!offsets || !offsets.collapsed) return false;
+
+            const backwards = event.key === 'ArrowUp'
+                || event.key === 'ArrowLeft';
+            const liveRange = selectionPrimitives.cloneLiveRange(state.root);
+            const caretRect = visualCaretClientRect(liveRange, editable);
+
+            if (event.key === 'ArrowLeft') {
+                const atStart = offsets.start <= 0
+                    || isEmptyParagraphBreakLine(editable);
+                if (!atStart) return false;
+            } else if (event.key === 'ArrowRight') {
+                const atEnd = offsets.end >= editableEndOffset(editable)
+                    || isEmptyParagraphBreakLine(editable);
+                if (!atEnd) return false;
+            } else {
+                const runLines = editable.classList?.contains(
+                    'vdoc-md-live-preview-run'
+                )
+                    ? [...editable.children].filter((child) =>
+                        child.classList?.contains('vdoc-md-live-preview-line')
+                    )
+                    : [];
+                const caretEl = selectionPrimitives.elementOf(
+                    liveRange?.startContainer
+                );
+                const caretLine = runLines.length
+                    ? (caretEl?.closest?.('.vdoc-md-live-preview-line')
+                        || (backwards ? runLines[0] : runLines.at(-1)))
+                    : editable;
+                if (runLines.length) {
+                    const edgeLine = backwards
+                        ? runLines[0]
+                        : runLines.at(-1);
+                    if (caretLine !== edgeLine) return false;
+                }
+                if (!isEmptyParagraphBreakLine(caretLine)) {
+                    const edgeRect = lineEdgeCharRect(
+                        caretLine,
+                        backwards ? 'first' : 'last'
+                    );
+                    if (caretRect && edgeRect) {
+                        const tol = Math.max(4, edgeRect.height * 0.55);
+                        if (backwards && caretRect.top > edgeRect.top + tol) {
+                            return false;
+                        }
+                        if (!backwards
+                            && caretRect.bottom < edgeRect.bottom - tol) {
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            let targetShell = adjacentEditableShell(shell, backwards);
+            if (!targetShell) return false;
+            const targetOrdinal = regionForShell(targetShell)?.ordinal;
+            event.preventDefault();
+            event.stopPropagation();
+
+            deactivateSession(session);
+            if (!targetShell.isConnected && Number.isInteger(targetOrdinal)) {
+                targetShell = state.root.querySelectorAll(
+                    '[data-vdoc-edit-key]'
+                )[targetOrdinal] || null;
+            }
+            if (!targetShell?.isConnected) return true;
+
+            const nextSession = activateShell(targetShell);
+            if (!nextSession?.editable?.isConnected) return true;
+
+            const nextEditable = nextSession.editable;
+            const nextRaw = sourceForRegion(nextSession.region);
+            const endOffset = editableEndOffset(nextEditable);
+
+            if (isEmptyParagraphBreakLine(nextEditable)) {
+                restoreEditorOffsets(nextEditable, nextRaw, 0);
+            } else if (event.key === 'ArrowLeft') {
+                restoreEditorOffsets(nextEditable, nextRaw, endOffset);
+            } else if (event.key === 'ArrowRight') {
+                restoreEditorOffsets(nextEditable, nextRaw, 0);
+            } else {
+                const nextRunLines = nextEditable.classList?.contains(
+                    'vdoc-md-live-preview-run'
+                )
+                    ? [...nextEditable.children].filter((child) =>
+                        child.classList?.contains('vdoc-md-live-preview-line')
+                    )
+                    : [];
+                const targetLine = nextRunLines.length
+                    ? (event.key === 'ArrowUp'
+                        ? nextRunLines.at(-1)
+                        : nextRunLines[0])
+                    : nextEditable;
+                if (isEmptyParagraphBreakLine(targetLine)) {
+                    restoreEditorOffsets(
+                        nextEditable,
+                        nextRaw,
+                        event.key === 'ArrowUp' ? endOffset : 0
+                    );
+                } else if (Number.isFinite(caretRect?.left)) {
+                    const edgeRect = lineEdgeCharRect(
+                        targetLine,
+                        event.key === 'ArrowUp' ? 'last' : 'first'
+                    );
+                    const targetY = edgeRect
+                        ? (edgeRect.top + edgeRect.bottom) / 2
+                        : caretRect.top;
+                    const placed = selectionPrimitives.placeCaretFromPoint(
+                        state.root,
+                        {
+                            clientX: caretRect.left,
+                            clientY: targetY,
+                            target: targetLine,
+                            composedPath: () => [targetLine, nextEditable],
+                        },
+                        { scope: targetLine || nextEditable }
+                    );
+                    if (!placed) {
+                        restoreEditorOffsets(
+                            nextEditable,
+                            nextRaw,
+                            event.key === 'ArrowUp' ? endOffset : 0
+                        );
+                    }
+                } else {
+                    restoreEditorOffsets(
+                        nextEditable,
+                        nextRaw,
+                        event.key === 'ArrowUp' ? endOffset : 0
+                    );
+                }
+            }
+
+            const settled = editorSelectionOffsets(nextEditable);
+            refreshLocalMarkers(
+                nextSession,
+                settled?.start ?? 0,
+                settled?.end ?? 0
+            );
+            installMappings(state.root);
+            const nextRange = selectionPrimitives.cloneLiveRange(state.root);
+            const focusLine = selectionPrimitives.elementOf(
+                nextRange?.startContainer
+            )?.closest?.('.vdoc-md-live-preview-line') || nextEditable;
+            focusLine?.scrollIntoView?.({ block: 'nearest' });
+            context.onSelectionChange?.(selectionState());
+            return true;
+        }
+
         function handleEditorKeydown(event) {
             if (event.defaultPrevented
                 || event.isComposing
@@ -2701,6 +3190,14 @@
                 ? state.activeSession
                 : beginSession(shell, editable);
             if (!session) return false;
+            if (handleArrowBoundaryNavigation(
+                event,
+                session,
+                shell,
+                editable
+            )) {
+                return true;
+            }
             // HTML 块内部不能直接插入浏览器原生换行。Enter 根据源码光标
             // 位于内容前半段还是后半段，在完整 HTML 元素边界外创建一条
             // Markdown 编辑行。尤其是 <h1 style="...">标题</h1>，可见文本
@@ -3370,6 +3867,24 @@
                             session.region
                         );
                         if (editableSourceText(nextEditable) === raw) {
+                            if (nextEditable.dataset?.vdocParagraphBreakLine) {
+                                editable.dataset.vdocParagraphBreakLine =
+                                    nextEditable.dataset.vdocParagraphBreakLine;
+                            } else {
+                                delete editable.dataset.vdocParagraphBreakLine;
+                            }
+                            if (nextEditable.dataset?.vdocParagraphBreakPending) {
+                                editable.dataset.vdocParagraphBreakPending =
+                                    nextEditable.dataset.vdocParagraphBreakPending;
+                            } else {
+                                delete editable.dataset.vdocParagraphBreakPending;
+                            }
+                            if (nextEditable.dataset?.vdocParagraphBreakSource) {
+                                editable.dataset.vdocParagraphBreakSource =
+                                    nextEditable.dataset.vdocParagraphBreakSource;
+                            } else {
+                                delete editable.dataset.vdocParagraphBreakSource;
+                            }
                             editable.replaceChildren(...nextEditable.childNodes);
                             restoreEditorOffsets(
                                 editable,
@@ -3528,6 +4043,7 @@
                     '[data-vdoc-flow-source-editor="true"]'
                 );
                 const shell = event.target.closest?.('[data-vdoc-edit-key]');
+                if (editable) escapeParagraphBreakCaret(editable);
                 state.composing = true;
                 state.compositionSession = editable && shell
                     ? (state.activeSession?.editable === editable
@@ -3584,13 +4100,30 @@
             }, options);
 
             const syncSelectionPresentation = () => {
+                const session = state.activeSession;
+                if (session?.editable?.isConnected
+                    && !state.composing
+                    && !state.compositionCommit) {
+                    const live = selectionPrimitives.cloneLiveRange(state.root);
+                    if (live?.collapsed
+                        && session.editable.contains(live.startContainer)) {
+                        const lineEl = selectionPrimitives.elementOf(
+                            live.startContainer
+                        )?.closest?.('[data-vdoc-paragraph-break-line="true"]');
+                        if (lineEl
+                            && session.editable.contains(lineEl)
+                            && isEmptyParagraphBreakLine(lineEl)
+                            && live.startOffset > 0) {
+                            placeCollapsedCaretOnEmptyLine(lineEl);
+                        }
+                    }
+                }
                 const captured = captureSelection();
                 if (!captured) {
                     state.selectionRange = null;
                     state.selectionText = '';
                     context.onSelectionChange?.(selectionState());
                 }
-                const session = state.activeSession;
                 const offsets = session?.editable?.isConnected
                     ? editorSelectionOffsets(session.editable)
                     : null;
@@ -3604,7 +4137,14 @@
             };
             root.addEventListener(
                 'mouseup',
-                syncSelectionPresentation,
+                () => {
+                    if (state.activeSession?.editable?.isConnected
+                        && !state.composing
+                        && !state.compositionCommit) {
+                        escapeParagraphBreakCaret(state.activeSession.editable);
+                    }
+                    syncSelectionPresentation();
+                },
                 options
             );
             root.addEventListener(
