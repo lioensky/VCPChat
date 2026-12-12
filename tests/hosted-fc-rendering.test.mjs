@@ -135,3 +135,36 @@ test('unsupported DailyNote operations and malformed or external calls stay gene
     ]);
     assert.equal(batch.querySelectorAll('.vcp-tool-use-bubble').length, 4);
 });
+
+
+test('textarea tail edit preserves FC order and sealed replay across mixed line endings', async t => {
+    const { reconcileEditedAssistantSegments: edit, expandHostedHistoryMessage: replay } = await import('../modules/chat/hostedToolHistory.js');
+    const dom = new JSDOM();
+    t.after(() => dom.window.close());
+    const { document } = dom.window;
+    const area = document.createElement('textarea');
+    const root = document.createElement('div');
+    const ids = ['a', 'b', 'c'];
+    const flat = parts => parts.map(p => p.content ?? '').join('');
+    const parts = ids.flatMap((id, i) => [
+        { tool_calls: [call(id)] },
+        { receipt: true, content: `\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:${id}]>>>\n${id}${['\r\n', '\r', '\n'][i]}ok\n<<<[VCP_TOOL_BATCH_END:${id}]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n` },
+    ]);
+    parts.push({ content: 'NewAPI' });
+    assert.equal(edit(parts, flat(parts)), parts);
+    area.value = flat(parts);
+    let saved = parts;
+    for (const tail of ['NewAPI', '', '<']) {
+        const content = area.value.replace(/NewAPI$/, tail);
+        saved = edit(saved, content);
+        assert.equal(flat(saved), content);
+        const model = JSON.parse(JSON.stringify({ role: 'assistant', content, assistantSegments: saved }));
+        const turns = replay(model);
+        assert.deepEqual(turns.map(m => m.role), ['user', 'user', 'user', ...(tail ? ['assistant'] : [])]);
+        ids.forEach((id, i) => assert.ok(turns[i].content.includes(`BATCH_START:${id}]`)));
+        root.innerHTML = renderHostedAssistantSegments(model.assistantSegments, s => s.includes('BATCH_START:') ? `<p>${s.match(/BATCH_START:(\w+)/)[1]}-result</p>` : marked.parse(s), document);
+        assert.deepEqual([...root.children].map(n => n.dataset.vcpToolCallId || n.textContent),
+            ['a', 'a-result', 'b', 'b-result', 'c', 'c-result', ...(tail ? [tail] : [])]);
+    }
+    assert.equal(flat(edit([{ content: 'x\r' }, { content: '\ny' }], 'x\ny')), 'x\ny');
+});

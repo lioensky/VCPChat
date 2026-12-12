@@ -94,8 +94,23 @@ export function expandHostedHistoryMessage(message, { onSealedCalls } = {}) {
 /** The flat editor edits text, never the structured call records. */
 export function reconcileEditedAssistantSegments(segments, text) {
     if (!Array.isArray(segments) || typeof text !== 'string') return segments;
-    const original = segments.map(segment => segment.content ?? '').join('');
+    let original = segments.map(segment => segment.content ?? '').join('');
     if (text === original) return segments;
+    // textarea.value folds CRLF and CR into LF. Compare in that same coordinate
+    // space so a trailing edit does not span every receipt after the first CR.
+    if (original.includes('\r') && !text.includes('\r')) {
+        let afterCR = false;
+        segments = segments.map(segment => {
+            const raw = segment.content;
+            if (typeof raw !== 'string' || !raw) return segment;
+            // A CRLF can straddle two text segments in the flat editor.
+            const content = (afterCR && raw.startsWith('\n') ? raw.slice(1) : raw).replace(/\r\n?/g, '\n');
+            afterCR = raw.endsWith('\r');
+            return content === raw ? segment : { ...segment, content };
+        });
+        original = segments.map(segment => segment.content ?? '').join('');
+        if (text === original) return segments;
+    }
     let start = 0;
     while (start < original.length && start < text.length && original[start] === text[start]) start++;
     let end = original.length, newEnd = text.length;
