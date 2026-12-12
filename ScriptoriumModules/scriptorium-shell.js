@@ -620,9 +620,6 @@
                 wasActiveDocumentView = false;
                 return;
             }
-            if (!wasActiveDocumentView) {
-                setSidebarTab('outline');
-            }
             wasActiveDocumentView = true;
         }
 

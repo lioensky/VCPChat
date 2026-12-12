@@ -64,7 +64,7 @@ function bootShell(htmlSnippet, localStorageInit = {}) {
     };
 }
 
-test('左栏切换条在首页默认显示文件夹，打开文档切到大纲，文档内切文件夹后切换文件保留选择，回首页重置', async () => {
+test('左栏切换条默认留在文件夹视图，文档内手动切换大纲或文件夹后切文件均保留选择，回首页重置为文件夹', async () => {
     const html = `<!doctype html><html><body class="home-state">
         <button id="outline-toggle-btn"></button>
         <button id="lineage-toggle-btn"></button>
@@ -92,15 +92,21 @@ test('左栏切换条在首页默认显示文件夹，打开文档切到大纲�
     assert.equal(document.body.classList.contains('lineage-collapsed'), true);
     assert.equal(store.get('scriptorium:lineage-collapsed'), '1');
 
-    // 从首页打开文件视图（如 PDF/TXT）：自动切到大纲
+    // 从首页打开文件视图（如 PDF/TXT）：保持在文件夹视图，不强跳大纲
     document.body.classList.add('scriptorium-file-view-open');
     window.ScriptoriumFileViews.emitDocument({ kind: 'pdf', filePath: '/tmp/a.pdf' });
+    assert.equal(panel.dataset.sidebarTab, 'library');
+
+    // 在文档视图内用户手动点「大纲」后切另一份文件：保留在大纲视图
+    document.getElementById('sidebar-tab-outline').click();
+    assert.equal(panel.dataset.sidebarTab, 'outline');
+    window.ScriptoriumFileViews.emitDocument({ kind: 'pdf', filePath: '/tmp/b.pdf' });
     assert.equal(panel.dataset.sidebarTab, 'outline');
 
-    // 在文档视图内用户手动点回「文件夹」后切另一份文件：保留在文件夹视图
+    // 再点回「文件夹」后切文件：保留在文件夹视图
     document.getElementById('sidebar-tab-library').click();
     assert.equal(panel.dataset.sidebarTab, 'library');
-    window.ScriptoriumFileViews.emitDocument({ kind: 'pdf', filePath: '/tmp/b.pdf' });
+    window.ScriptoriumFileViews.emitDocument({ kind: 'pdf', filePath: '/tmp/c.pdf' });
     assert.equal(panel.dataset.sidebarTab, 'library');
 
     // 关闭文件视图退回纯首页：重置回文件夹
@@ -108,17 +114,20 @@ test('左栏切换条在首页默认显示文件夹，打开文档切到大纲�
     window.ScriptoriumFileViews.emitDocument(null);
     assert.equal(panel.dataset.sidebarTab, 'library');
 
-    // 从首页进入常规文档：自动切到大纲
+    // 从首页进入常规文档：默认留在文件夹视图
     setDocReady(true);
     document.body.classList.remove('home-state');
     shell.surfacePort.refreshControls();
-    assert.equal(panel.dataset.sidebarTab, 'outline');
+    assert.equal(panel.dataset.sidebarTab, 'library');
 
-    // 拖入文件夹更新通知触发时保持/切至文件夹
+    // 手动切到大纲后若拖入文件夹，切回文件夹；回首页则重置为文件夹
+    document.getElementById('sidebar-tab-outline').click();
+    assert.equal(panel.dataset.sidebarTab, 'outline');
     window.dispatchEvent(new window.CustomEvent('scriptorium:library-updated', { detail: { fromDrop: true } }));
     assert.equal(panel.dataset.sidebarTab, 'library');
 
-    // 回到首页：重置回文件夹
+    document.getElementById('sidebar-tab-outline').click();
+    assert.equal(panel.dataset.sidebarTab, 'outline');
     setDocReady(false);
     document.body.classList.add('home-state');
     shell.surfacePort.refreshControls();
