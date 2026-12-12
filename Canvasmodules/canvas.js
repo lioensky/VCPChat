@@ -1208,9 +1208,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- Top Bar Button Logic ---
     function updateTopBarButtons(filePath) {
-        const extension = filePath ? filePath.split('.').pop().toLowerCase() : '';
+        const safePath = filePath && filePath !== '未保存' ? String(filePath) : '';
+        const extension = safePath.includes('.') ? safePath.split('.').pop().toLowerCase() : 'txt';
         runPyBtn.style.display = extension === 'py' ? 'block' : 'none';
-        renderMdBtn.style.display = extension === 'md' ? 'block' : 'none';
+        renderMdBtn.style.display = (extension === 'md' || extension === 'txt') ? 'block' : 'none';
+        renderMdBtn.title = extension === 'md' ? '预览 Markdown' : '气泡预览纯文本';
         renderHtmlBtn.style.display = extension === 'html' ? 'block' : 'none';
     }
 
@@ -1257,7 +1259,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     renderMdBtn.addEventListener('click', () => {
         if (editor && api) {
-            api.openTextInNewWindow(editor.getValue(), `${getDisplayName(filePathSpan.textContent)} · Markdown 预览`, currentTheme);
+            const displayName = getDisplayName(filePathSpan.textContent);
+            const suffix = /\.md$/i.test(displayName) ? 'Markdown 预览' : '气泡预览';
+            api.openTextInNewWindow(editor.getValue(), `${displayName} · ${suffix}`, currentTheme);
         }
     });
 
