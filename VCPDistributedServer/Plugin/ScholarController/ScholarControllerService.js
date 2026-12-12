@@ -49,6 +49,7 @@ function render(command, data) {
         data.title, field('馆藏 ID', data.id), artifact(data), field('阅读稿 ID', data.readingId), field('提示', data.warning),
         data.pageRange && field('请求页段', data.pageRange.join('–')),
         data.emptyTextPages?.length && field('无文本层结果的页', data.emptyTextPages.join('、')),
+        data.requestedLimit != null && field('提示', `请求 limit=${data.requestedLimit} 超过单次上限，本次已按 limit=${data.limit} 返回。`),
         `本次范围内 ${data.total} 条`, field('nextOffset', data.nextOffset),
         data.items.length === 0 ? '当前范围没有可返回的片段。' : data.items.map(row =>
             `\n### ${row.page ? `第 ${row.page} 页` : `块 ${row.block}${row.section ? ` · ${row.section}` : ''}`}${row.blockId ? ` · 块 ${row.blockId}` : ''} · 偏移 ${row.offset}\n${sourceText(row.text)}`));
@@ -80,6 +81,9 @@ async function processToolCall(args) {
             if (!Array.isArray(value) || value.length > 32 || value.some(v => typeof v !== 'string' || v.length > 64)) throw Error(`无效数组：${key}`);
             return [[key, value]];
         }
+        // 交给馆藏门面的整数校验生成可直接用于重试的回执。
+        const integerParameter = ['offset', 'limit', 'page', 'pages'].includes(key) || (command === 'move' && key === 'folder');
+        if (integerParameter && typeof value !== 'string') return [[key, value]];
         if ((typeof value !== 'string' && typeof value !== 'number') || String(value).length > (key === 'text' ? 6000 : command === 'proposecorrection' && key === 'after' ? 4000 : key === 'reason' ? 1000 : 512)) throw new Error(`无效参数：${key}`);
         return [[key, value]];
     }));

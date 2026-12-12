@@ -4,10 +4,19 @@ const fs = require('node:fs/promises');
 const { execFile } = require('node:child_process');
 const exec = require('node:util').promisify(execFile);
 
-function integer(value, fallback, min, max) {
-    if (value == null || value === '') return fallback;
-    const n = Number(value);
-    if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(n) || n < min || n > max) throw new Error('数值参数超出允许范围');
+function integer(name, value, fallback, min, max, { allowAboveMax = false } = {}) {
+    const allowed = `允许范围 [${min}, ${max}]；${fallback === undefined ? '无默认值' : `默认 ${fallback}`}`;
+    if (value == null || value === '') {
+        if (fallback !== undefined) return fallback;
+        throw new Error(`缺少参数 ${name}；${allowed}`);
+    }
+    const n = typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN;
+    if (!Number.isSafeInteger(n) || !/^-?\d+$/.test(String(value))) {
+        throw new Error(`参数 ${name} 必须为整数；${allowed}`);
+    }
+    if (n < min || (n > max && !allowAboveMax)) {
+        throw new Error(`参数 ${name}=${n} 超出${allowed}`);
+    }
     return n;
 }
 
@@ -58,14 +67,14 @@ function createScholarAgent(getLibrary, extractPdf = pdfText, submitTaskResult) 
         const lib = await getLibrary();
         switch (command) {
         case 'search': {
-            const result = await lib.search({ query: a.query, page: integer(a.page, 1, 1, 100) });
+            const result = await lib.search({ query: a.query, page: integer('page', a.page, 1, 1, 100) });
             return { ...result, items: result.items.map(short) };
         }
         case 'save': return short(lib.save(a.token));
         case 'list': {
+            const offset = integer('offset', a.offset, 0, 0, 1_000_000);
+            const limit = integer('limit', a.limit, 15, 1, 30);
             const result = lib.list({ query: a.query, folder: a.folder || 'all', localTag: a.localTag });
-            const offset = integer(a.offset, 0, 0, 1_000_000);
-            const limit = integer(a.limit, 15, 1, 30);
             return { folders: result.folders, total: result.items.length, items: result.items.slice(offset, offset + limit).map(short) };
         }
         case 'get': return lib.get(a.id);
@@ -74,7 +83,7 @@ function createScholarAgent(getLibrary, extractPdf = pdfText, submitTaskResult) 
         case 'publish': return lib.publishDiscussion(a);
         case 'proposecorrection': return lib.proposeCorrection(a);
         case 'createfolder': return lib.createFolder(a.name);
-        case 'move': return short(lib.move({ id: a.id, folder: a.folder === 'none' ? null : integer(a.folder, 0, 1, Number.MAX_SAFE_INTEGER) }));
+        case 'move': return short(lib.move({ id: a.id, folder: a.folder === 'none' ? null : integer('folder', a.folder, undefined, 1, Number.MAX_SAFE_INTEGER) }));
         case 'download': {
             const result = await lib.download({ id: a.id, mode: a.mode || 'read' });
             return { ...result, item: short(result.item) };
@@ -82,6 +91,10 @@ function createScholarAgent(getLibrary, extractPdf = pdfText, submitTaskResult) 
         case 'read': case 'searchtext': break;
         default: throw new Error('未知学术命令');
         }
+        const offset = integer('offset', a.offset, 0, 0, 1_000_000);
+        const maxLimit = 8;
+        const requestedLimit = integer('limit', a.limit, 4, 1, maxLimit, { allowAboveMax: true });
+        const limit = Math.min(requestedLimit, maxLimit);
         const paper = lib.get(a.id);
         const requestedReading = a.readingId ? paper.readings?.find(r => r.id === a.readingId) : null;
         if (a.readingId && !requestedReading) throw new Error('阅读稿不属于此馆藏');
@@ -97,28 +110,24 @@ function createScholarAgent(getLibrary, extractPdf = pdfText, submitTaskResult) 
         let rows;
         const reading = requestedReading?.hash === artifact.hash && requestedReading?.kind === artifact.kind ? requestedReading : null;
         if (a.readingId && !reading) throw new Error('阅读稿与原件不匹配；请通过 Get 查询阅读稿 ID');
+        const usePageRange = reading
+            ? [a.page, a.pages].some(value => value != null && value !== '')
+            : artifact.kind === 'pdf';
+        const first = usePageRange ? integer('page', a.page, 1, 1, 100_000) : null;
+        const count = usePageRange ? integer('pages', a.pages, 4, 1, 8) : null;
+        if (usePageRange) meta.pageRange = [first, first + count - 1];
         if (reading) {
             rows = await lib.readEdition({ id: paper.id, readingId: reading.id });
             meta.readingId = reading.id;
             meta.warning = '版本化解析稿，公式和图表请核对原件';
-            if (a.page || a.pages) {
-                const first = integer(a.page, 1, 1, 100_000);
-                const count = integer(a.pages, 4, 1, 8);
-                meta.pageRange = [first, first + count - 1];
-                rows = rows.filter(row => row.page >= first && row.page < first + count);
-            }
+            if (usePageRange) rows = rows.filter(row => row.page >= first && row.page < first + count);
         } else if (artifact.kind === 'pdf') {
-            const first = integer(a.page, 1, 1, 100_000);
-            const count = integer(a.pages, 4, 1, 8);
             if (pdfBusy) throw new Error('另一份 PDF 正在提取，请稍后再试');
             pdfBusy = true;
             try { rows = await extractPdf(lib.asset(paper.id, artifact.hash, 'pdf'), first, count); }
             finally { pdfBusy = false; }
-            meta.pageRange = [first, first + count - 1];
             meta.emptyTextPages = rows.filter(row => !row.text).map(row => row.page);
         } else rows = await lib.read({ id: paper.id, hash: artifact.hash, kind: artifact.kind });
-        const offset = integer(a.offset, 0, 0, 1_000_000);
-        const limit = integer(a.limit, 4, 1, 8);
         let entries;
         if (query) {
             let section = '';
@@ -129,7 +138,9 @@ function createScholarAgent(getLibrary, extractPdf = pdfText, submitTaskResult) 
                     offset: index, text: row.text.slice(Math.max(0, index - 220), index + query.length + 320) }];
             });
         } else entries = chunks(rows);
-        return { ...meta, total: entries.length, offset, nextOffset: offset + limit < entries.length ? offset + limit : null,
+        return { ...meta, total: entries.length, offset, limit,
+            ...(requestedLimit > limit ? { requestedLimit } : {}),
+            nextOffset: offset + limit < entries.length ? offset + limit : null,
             items: entries.slice(offset, offset + limit) };
     };
 }

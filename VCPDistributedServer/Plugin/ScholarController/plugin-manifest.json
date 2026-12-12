@@ -19,7 +19,7 @@
     { "command": "CreateFolder", "description": "用 name 新建本地分类，返回分类 ID。" },
     { "command": "Move", "description": "把馆藏 id 移至 folder（文件夹 ID，或 none 取消分类）。" },
     { "command": "ProposeCorrection", "description": "提交单段校对，必填 id, readingId, blockId, after（替换文本）, reason，使用 maid 或 valet 署名。只创建提案，需人类在学术窗口裁决。" },
-    { "command": "SearchText", "description": "在一篇已下载论文内按 query 搜索字面片段，id 必填；hash、kind 可固定原件。readingId 可固定精准 PDF 或 Pandoc 阅读稿；指定后默认搜全文，否则 PDF 默认从第 1 页查 4 页。page、pages 可限定页段。offset、limit 为结果分页。" },
-    { "command": "Read", "description": "分段读取已下载原文。id 必填，可用 hash、kind 固定原件，或用 readingId 固定本地阅读稿；按 nextOffset 续读。未指定阅读稿时 PDF 默认第 1 页起读 4 页，无 OCR。阅读稿返回块 ID。" }
+    { "command": "SearchText", "description": "在一篇已下载论文内按 query 搜索字面片段，id 必填；hash、kind 可固定原件。readingId 可固定精准 PDF 或 Pandoc 阅读稿；指定后默认搜全文，否则 PDF 默认从第 1 页查 4 页。page、pages 可限定页段。结果分页 offset 默认 0，limit 默认 4，超过 8 按 8 返回并提示；用 nextOffset 续页。" },
+    { "command": "Read", "description": "分段读取已下载原文。id 必填，可用 hash、kind 固定原件，或用 readingId 固定本地阅读稿。结果分页 offset 默认 0，limit 默认 4，超过 8 按 8 返回并提示；用 nextOffset 续页。未指定阅读稿时 PDF 默认第 1 页起读 4 页，无 OCR。阅读稿返回块 ID。" }
   ] }
 }
