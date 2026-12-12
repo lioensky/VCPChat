@@ -1384,42 +1384,6 @@ body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-side
     background: var(--scriptorium-accent-soft);
 }
 
-.library-context-menu {
-    position: fixed;
-    z-index: 60;
-    min-width: 168px;
-    padding: 6px;
-    border: 1px solid var(--scriptorium-hairline);
-    border-radius: 10px;
-    background: var(--scriptorium-panel-glass);
-    box-shadow: 0 14px 32px rgba(0, 0, 0, .28);
-    backdrop-filter: var(--scriptorium-shell-blur);
-    -webkit-backdrop-filter: var(--scriptorium-shell-blur);
-}
-
-.library-context-menu button {
-    display: block;
-    width: 100%;
-    padding: 7px 10px;
-    border: 0;
-    border-radius: 7px;
-    color: var(--primary-text);
-    background: transparent;
-    font: 500 var(--scriptorium-fs-ui)/1.35 var(--scriptorium-ui);
-    text-align: left;
-    cursor: pointer;
-}
-
-.library-context-menu button:hover {
-    color: var(--highlight-text);
-    background: var(--scriptorium-accent-soft);
-}
-
-.library-context-menu button.danger:hover {
-    color: #ef4444;
-    background: color-mix(in srgb, #ef4444 14%, transparent);
-}
-
 body.scriptorium-file-dragging::after {
     content: "松开即可打开文件，或挂载文件夹到左侧外部目录";
     position: fixed;

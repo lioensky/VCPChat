@@ -88,6 +88,7 @@
             if (item.empty) { menu.append(make('div', 'empty', escapeHtml(item.empty))); continue; }
             const entry = make('button');
             entry.type = 'button';
+            if (item.danger) entry.classList.add('danger');
             entry.setAttribute('role', item.check === undefined ? 'menuitem' : 'menuitemcheckbox');
             if (item.check !== undefined) entry.setAttribute('aria-checked', String(Boolean(item.check)));
             entry.disabled = Boolean(item.disabled);
@@ -360,6 +361,7 @@
     }
     // Ctrl+O、Ctrl+N 同样先询问；Ctrl+F 由有查找栏的视图（PDF、表格）处理，其余视图不让它去查找后面的文档。
     function routeKey(event) {
+        if (document.querySelector('.scriptorium-dlg-scrim:not([hidden])')) return;
         const top = UI.overlay();
         if (!top || !(event.ctrlKey || event.metaKey) || event.altKey) return;
         const key = event.key.toLowerCase();

@@ -256,6 +256,7 @@
 
     // 打开文本时，撤销、重做不能作用到后面的文稿上（保存由 scriptorium-file-views.js 统一处理）。
     window.addEventListener('keydown', (event) => {
+        if (document.querySelector('.scriptorium-dlg-scrim:not([hidden])')) return;
         if (!file || !(event.ctrlKey || event.metaKey) || event.altKey) return;
         if (['z', 'y'].includes(event.key.toLowerCase()) && !work.contains(event.target)) {
             event.preventDefault();

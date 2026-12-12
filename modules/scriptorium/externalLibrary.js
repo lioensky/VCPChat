@@ -411,6 +411,9 @@ async function handleCommand(event, payload = {}) {
         case 'list':
             return (await deps.readLibrary?.(payload)) || { success: true };
         default:
+            if (typeof deps.onExtraCommand === 'function') {
+                return deps.onExtraCommand(event, payload);
+            }
             throw new Error(`未知目录命令：${cmd}`);
     }
 }
@@ -434,6 +437,8 @@ module.exports = {
     register,
     ensureLoaded,
     getRootPaths,
+    getFilterMode: () => config.filterMode,
+    extensionsForFilter,
     addRoot,
     removeRoot,
     clearInvalidRoots,

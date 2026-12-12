@@ -924,6 +924,7 @@
             );
 
             window.addEventListener('keydown', (event) => {
+                if (document.querySelector('.scriptorium-dlg-scrim:not([hidden])')) return;
                 const modifier = event.ctrlKey || event.metaKey;
                 const key = event.key.toLowerCase();
                 if (modifier && key === 's') {

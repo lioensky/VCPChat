@@ -362,7 +362,8 @@
             resolve(decision);
         }
 
-        async function showHome() {
+        async function showHome(options = {}) {
+            const refreshLibrary = options?.refreshLibrary !== false;
             return runAfterUnsavedDecision(
                 '回到首页前，可以保存当前修改，或舍弃这些修改。',
                 async (decision) => {
@@ -397,7 +398,7 @@
                     context.surfacePort?.refreshControls?.();
                     await Promise.all([
                         renderRecent(),
-                        context.libraryPort?.refresh?.(),
+                        refreshLibrary ? context.libraryPort?.refresh?.() : Promise.resolve(),
                     ]);
                     return true;
                 }

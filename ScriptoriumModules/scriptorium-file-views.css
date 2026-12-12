@@ -156,6 +156,13 @@ body.focus-mode :is(.scriptorium-text-work, .scriptorium-image-work, .scriptoriu
 }
 .scriptorium-file-button.primary { border-color: var(--button-bg); color: var(--text-on-accent); background: var(--button-bg); }
 .scriptorium-file-button.primary:hover:not(:disabled) { border-color: var(--button-hover-bg); color: var(--text-on-accent); background: var(--button-hover-bg); }
+.scriptorium-file-button.danger {
+    color: var(--danger-color, #ef4444);
+    border-color: color-mix(in srgb, var(--danger-color, #ef4444) 44%, var(--scriptorium-hairline));
+}
+.scriptorium-file-button.danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--danger-color, #ef4444) 14%, transparent);
+}
 :is(.scriptorium-file-button, .scriptorium-tb, .scriptorium-tb-drop):disabled { opacity: .32; cursor: default; }
 :is(.scriptorium-file-button, .scriptorium-tb, .scriptorium-tb-drop)[hidden] { display: none; }
 .scriptorium-tb-sep { flex: none; width: 1px; height: 20px; margin: 0 3px; background: linear-gradient(transparent, var(--scriptorium-hairline), transparent); }
@@ -290,6 +297,11 @@ body.focus-mode :is(.scriptorium-text-work, .scriptorium-image-work, .scriptoriu
 .scriptorium-menu > button > span:first-child { flex: 1; }
 .scriptorium-menu > button:hover:not(:disabled),
 .scriptorium-menu > button:focus-visible { outline: 0; color: var(--highlight-text); background: var(--scriptorium-accent-soft); }
+.scriptorium-menu > button.danger:hover:not(:disabled),
+.scriptorium-menu > button.danger:focus-visible {
+    color: var(--danger-color, #ef4444);
+    background: color-mix(in srgb, var(--danger-color, #ef4444) 14%, transparent);
+}
 .scriptorium-menu > button:disabled { opacity: .38; cursor: default; }
 .scriptorium-menu > button[aria-checked="true"]::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--highlight-text); }
 .scriptorium-menu .k, .scriptorium-menu .hint { color: var(--scriptorium-file-text-3); font-size: var(--scriptorium-file-fs-meta); }

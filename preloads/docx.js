@@ -73,6 +73,7 @@ const scriptoriumAPI = Object.freeze({
     openMarkdownInViewer: (textContent, windowTitle, theme) => ipcRenderer.invoke('display-text-content-in-viewer', textContent, windowTitle, theme),
     markdownFile: command('scriptorium:markdown-file'),
     onMarkdownEvent: (callback) => subscribe('scriptorium:markdown-event', callback),
+    library: command('scriptorium:library'),
     files: command('scriptorium:file'),
     page: command('scriptorium:page'),
     onPageChanged: (callback) => subscribe('scriptorium:page-changed', callback),
