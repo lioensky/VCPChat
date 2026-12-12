@@ -11,15 +11,32 @@
     const api = () => window.scriptoriumAPI;
     const session = () => window.ScriptoriumFileSession;
     const isText = (file) => Types.kindOf(file) === 'text';
+    const isPlainTextForBubble = (filePath) => {
+        const raw = String(filePath || '').trim();
+        if (!raw) return false;
+        const base = raw.split(/[\\/]/).pop() || '';
+        const dotIdx = base.lastIndexOf('.');
+        if (dotIdx <= 0) return isText(raw);
+        return /\.(txt|text|log)$/i.test(base);
+    };
     const norm = (value) => String(value || '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
     const same = (a, b) => Boolean(a && b) && norm(a) === norm(b);
+    const dirOf = (filePath) => {
+        const normalized = String(filePath || '').replace(/[\\/]+$/, '');
+        const idx = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'));
+        return idx > 0 ? normalized.slice(0, idx) : '';
+    };
     const welcomeShown = () => document.getElementById('welcome-state')?.hidden === false;
+    const MAX_BUBBLE_CHARS = 20 * 1024 * 1024;
 
-    let file = null; // { filePath, name, eol, bom, encoding, mtime, generation, saving, readOnly }
+    let file = null; // { filePath, name, eol, bom, encoding, mtime, generation, saving, readOnly, rawText }
     let generation = 0;
     let clean = 0;
     let editor = null;
     let loading = false;
+    let bubbleMode = false;
+    let bubbleZoom = 100;
+    let savedScroll = null;
     const loadedModes = new Map();
 
     const work = make('div', 'scriptorium-text-work');
@@ -32,13 +49,197 @@
     conflict.append(make('span', '', '文件已在别处修改'),
         button('scriptorium-file-button', '', '使用文件中的版本', () => void reload({ discard: true })),
         button('scriptorium-file-button', '', '保留我的修改', () => void save({ force: true })));
+    const bubbleBtn = button('scriptorium-file-button', '用 VCP 气泡阅读排版查看当前纯文本（不创建临时文件）', '气泡阅读', () => void toggleBubbleMode());
+    bubbleBtn.hidden = true;
+    bubbleBtn.setAttribute('aria-pressed', 'false');
+    const saveAsMdBtn = button('scriptorium-file-button', '另存为 Markdown 文件 (.md)', '另存为 .md', () => void saveAsMarkdown());
+    saveAsMdBtn.hidden = true;
     const foldNote = make('small', 'scriptorium-text-note');
     foldNote.hidden = true;
-    head.append(label, foldNote, make('span', 'grow'), conflict);
+    head.append(label, foldNote, make('span', 'grow'), conflict, bubbleBtn, saveAsMdBtn);
+
+    const findBar = make('div', 'scriptorium-text-findbar');
+    findBar.hidden = true;
+    const findInput = make('input');
+    findInput.type = 'search';
+    findInput.placeholder = '在气泡阅读中查找…';
+    findInput.setAttribute('aria-label', '在气泡阅读中查找');
+    const findPrevBtn = button('scriptorium-file-button', '上一个 (Shift+Enter)', '↑', () => forwardBubbleFind(true));
+    const findNextBtn = button('scriptorium-file-button', '下一个 (Enter)', '↓', () => forwardBubbleFind(false));
+    const findCloseBtn = button('scriptorium-file-button', '关闭查找 (Esc)', '×', () => closeBubbleFind());
+    findBar.append(findInput, findPrevBtn, findNextBtn, findCloseBtn);
+
+    const bodyStage = make('div', 'scriptorium-text-stage');
     const host = make('div', 'scriptorium-pane-body scriptorium-text-source source-editor-shell');
-    work.append(head, host);
+    const bubbleFrame = document.createElement('iframe');
+    bubbleFrame.className = 'scriptorium-text-bubble-frame';
+    bubbleFrame.title = '纯文本 VCP 气泡阅读';
+    bubbleFrame.hidden = true;
+    bodyStage.append(host, bubbleFrame);
+    work.append(head, findBar, bodyStage);
     const workspace = document.getElementById('document-workspace');
     (workspace?.parentElement || document.body).append(work);
+
+    const bubbleBridge = window.ScriptoriumBubbleBridge?.createEmbeddedBridge?.({
+        frame: bubbleFrame,
+        loadAppearance: () => api()?.loadViewerAppearance?.(),
+        onOpenFind: () => { if (file && bubbleMode) openBubbleFind(); },
+        onZoomStep: (delta) => {
+            if (!file || !bubbleMode || !delta) return;
+            bubbleZoom = Math.max(50, Math.min(200, Math.round((bubbleZoom + delta) / 5) * 5));
+            bubbleBridge?.postZoom?.(bubbleZoom);
+        },
+        onLink: async (href) => {
+            if (!file || !api()?.markdownOpenLink) return;
+            try {
+                const res = await api().markdownOpenLink({ href, dir: dirOf(file.filePath) });
+                if (res?.kind === 'markdown') await session()?.openPath?.(res.path);
+                else if (res?.kind === 'web-page') {
+                    const page = window.ScriptoriumWebPage;
+                    if (page?.open) await page.open(res.path, { hash: res.hash });
+                    else await session()?.openPath?.(res.path);
+                } else if (res?.kind === 'missing') {
+                    UI.toast(`找不到这个文件：${res.path}`);
+                } else if (res?.kind === 'revealed') {
+                    UI.toast('该文件不是 Markdown 或网页，已在资源管理器中显示。');
+                }
+            } catch (error) {
+                UI.toast(`未能打开这个链接：${error.message}`);
+            }
+        },
+    }) || null;
+
+    function currentText() {
+        if (!file) return '';
+        if (file.readOnly && typeof file.rawText === 'string') return file.rawText;
+        return editor?.getValue() ?? file.rawText ?? '';
+    }
+
+    function openBubbleFind() {
+        if (!file || !bubbleMode) return;
+        findBar.hidden = false;
+        findInput.focus();
+        findInput.select();
+    }
+
+    function closeBubbleFind() {
+        if (findBar.hidden) return;
+        findBar.hidden = true;
+        bubbleBridge?.postFind?.('', false);
+    }
+
+    function forwardBubbleFind(backward = false) {
+        if (!file || !bubbleMode) return;
+        bubbleBridge?.postFind?.(String(findInput.value || ''), backward);
+        findInput.focus();
+    }
+
+    findInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            event.stopPropagation();
+            forwardBubbleFind(event.shiftKey);
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closeBubbleFind();
+        }
+    });
+
+    window.addEventListener('keydown', (event) => {
+        if (!file || !bubbleMode) return;
+        if (document.querySelector('.scriptorium-dlg-scrim:not([hidden])')) return;
+        const modifier = event.ctrlKey || event.metaKey;
+        if (modifier && !event.altKey && event.key.toLowerCase() === 'f') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            openBubbleFind();
+            return;
+        }
+        if (!findBar.hidden && event.key === 'Escape') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            closeBubbleFind();
+        }
+    }, true);
+
+    function syncBubbleButtons() {
+        const supported = Boolean(file && bubbleBridge && isPlainTextForBubble(file.filePath));
+        bubbleBtn.hidden = !supported;
+        saveAsMdBtn.hidden = !Boolean(file && isPlainTextForBubble(file.filePath));
+        bubbleBtn.classList.toggle('active', Boolean(supported && bubbleMode));
+        bubbleBtn.setAttribute('aria-pressed', String(Boolean(supported && bubbleMode)));
+    }
+
+    async function renderBubble() {
+        if (!file || !bubbleBridge) return;
+        const text = currentText();
+        if (text.length > MAX_BUBBLE_CHARS) {
+            UI.toast('文档超过 20 MB，暂不通过气泡阅读打开。');
+            exitBubbleMode();
+            return;
+        }
+        await bubbleBridge.render({
+            text,
+            zoom: bubbleZoom,
+        });
+    }
+
+    function exitBubbleMode() {
+        if (!bubbleMode && bubbleFrame.hidden) return;
+        bubbleMode = false;
+        closeBubbleFind();
+        bubbleFrame.hidden = true;
+        host.hidden = false;
+        bubbleBridge?.clear?.();
+        syncBubbleButtons();
+        refresh();
+        if (savedScroll && editor) {
+            const pos = savedScroll;
+            savedScroll = null;
+            requestAnimationFrame(() => editor?.scrollTo?.(pos.left, pos.top));
+        }
+    }
+
+    async function toggleBubbleMode() {
+        if (!file || !bubbleBridge || !isPlainTextForBubble(file.filePath)) return;
+        if (bubbleMode) {
+            exitBubbleMode();
+            return;
+        }
+        const text = currentText();
+        if (text.length > MAX_BUBBLE_CHARS) {
+            UI.toast('文档超过 20 MB，暂不通过气泡阅读打开。');
+            return;
+        }
+        savedScroll = editor?.getScrollInfo?.() || null;
+        bubbleMode = true;
+        host.hidden = true;
+        bubbleFrame.hidden = false;
+        syncBubbleButtons();
+        await renderBubble();
+    }
+
+    async function saveAsMarkdown() {
+        if (!file || !api()?.view) return;
+        try {
+            const res = await api().view('save-as-markdown', {
+                sourcePath: file.filePath,
+                content: currentText(),
+            });
+            if (!res?.success) {
+                if (!res?.canceled && res?.error) UI.toast(`另存为 Markdown 失败：${res.error}`, 'error', 4500);
+                return;
+            }
+            if (!res.filePath) return;
+            window.dispatchEvent(new CustomEvent('scriptorium:library-directory-changed', {
+                detail: { dirPath: res.parentDir },
+            }));
+            await session()?.openPath?.(res.filePath);
+        } catch (error) {
+            UI.toast(`另存为 Markdown 失败：${error.message}`, 'error', 4500);
+        }
+    }
 
     function ensureEditor() {
         if (editor || !window.CodeMirror) return editor;
@@ -94,6 +295,7 @@
         return { text: text.replace(new RegExp(`[^\\n]{${FOLD_AT}}`, 'g'), '$&\n'), note: '含有超长的行，已折行显示，只读' };
     }
     function showFile(result) {
+        file.rawText = String(result.text || '');
         const shown = unfolded(result.text, result.filePath);
         file.readOnly = Boolean(shown);
         setText(foldNote, shown?.note || '');
@@ -152,14 +354,19 @@
         document.body.classList.add('scriptorium-text-mode');
         work.hidden = false;
         setText(label.lastElementChild, { gb18030: 'GB18030', 'utf-16le': 'UTF-16', 'utf-16be': 'UTF-16' }[file.encoding] || '');
+        syncBubbleButtons();
         UI.sync?.();
     }
     function leave() {
         if (!file) return;
+        exitBubbleMode();
+        findInput.value = '';
         file = null;
+        savedScroll = null;
         document.body.classList.remove('scriptorium-text-mode');
         work.hidden = true;
         conflict.hidden = true;
+        syncBubbleButtons();
         void api()?.view?.('watch', { file: null }).catch(() => {});
         UI.sync?.();
     }
@@ -173,6 +380,7 @@
     async function open(path) {
         if (!isText(path)) return false;
         if (file && same(file.filePath, path)) return true;
+        exitBubbleMode();
         const result = await read(path);
         if (!result?.success) {
             UI.toast(`未能打开这个文件：${result?.error || '读取失败'}`, 'error', 5000);
@@ -241,7 +449,11 @@
         Object.assign(file, { mtime: result.mtime, eol: result.eol, bom: result.bom, encoding: result.encoding });
         conflict.hidden = true;
         if (file.readOnly || hasLongLine(result.text)) showFile(result);
-        else setSource(result.text, { keepView: true });
+        else {
+            file.rawText = String(result.text || '');
+            setSource(result.text, { keepView: true });
+        }
+        if (bubbleMode) void renderBubble();
         UI.sync?.();
     }
     api()?.onViewChanged?.((payload) => {
