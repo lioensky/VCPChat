@@ -6,10 +6,29 @@
     <title>双曲场图</title>
     <link rel="stylesheet" href="../../../styles/themes.css">
     <link rel="stylesheet" href="./atlas.css">
+    <link rel="stylesheet" href="./replay.css">
     <style>html, body { height: 100%; margin: 0; overflow: hidden; } body, body.light-theme { background: var(--primary-bg); } #app { height: 100%; }</style>
 </head>
 <body>
-    <div id="app"></div>
+    <div id="app">
+        <!-- 检索回放的入口和面板：window-controller.mjs 把入口接进页头，把面板接进场图的主体。 -->
+        <button type="button" class="wa-replay-entry" id="replay-mode" aria-expanded="false" aria-controls="atlas-replay">检索回放</button>
+        <div id="atlas-browse"></div>
+        <section id="atlas-replay" hidden aria-label="检索回放">
+            <div id="replay-setup" class="wa-replay-setup">
+                <form class="wa-replay-form" id="replay-form">
+                    <label for="replay-folder">日记本</label>
+                    <select id="replay-folder" required></select>
+                    <button type="button" class="wa-btn" id="replay-refresh" aria-label="刷新日记本">刷新</button>
+                    <input type="text" id="replay-text" aria-label="查询文字" placeholder="输入一行要回放的查询" maxlength="500" autocomplete="off" spellcheck="false" required>
+                    <button type="submit" class="wa-btn wa-btn-primary" id="replay-submit">开始回放</button>
+                    <button type="button" class="wa-btn" id="replay-close-setup">取消</button>
+                </form>
+                <p id="replay-status" role="status"></p>
+            </div>
+            <div id="replay-player" class="wa-replay-player"></div>
+        </section>
+    </div>
     <template id="window-controls">
         <div class="wa-window-controls" role="group" aria-label="窗口控制">
             <button type="button" data-action="minimize" title="最小化" aria-label="最小化">
@@ -21,6 +40,98 @@
             <button type="button" data-action="close" title="关闭" aria-label="关闭">
                 <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 2.5 7 7m0-7-7 7"></path></svg>
             </button>
+        </div>
+    </template>
+    <!-- 一次回放的界面：拿到回放记录后由 window-controller.mjs 复制进 #replay-player，交给 replay-player.mjs。 -->
+    <template id="atlas-replay-template">
+        <div class="workspace">
+            <aside class="inspect" aria-label="本阶段的读数">
+                <nav class="controls" aria-label="回放控制">
+                    <button class="wa-btn" id="edit-query" aria-expanded="false" aria-controls="replay-setup" type="button">更改查询</button>
+                    <button class="wa-btn wa-btn-primary" id="play" type="button">播放</button>
+                    <button class="wa-btn" id="replay" type="button">重播</button>
+                    <button class="wa-btn" id="prev" type="button">上一步</button>
+                    <button class="wa-btn" id="next" type="button">下一步</button>
+                    <button class="wa-btn" id="pace" type="button" aria-pressed="false">节奏：标准</button>
+                    <button class="wa-btn" id="auto-camera" type="button" hidden>回到自动镜头</button>
+                    <button class="wa-btn" id="pick" aria-expanded="false" aria-controls="stages" type="button">查找阶段</button>
+                    <span class="position note" id="position" aria-live="polite"></span>
+                </nav>
+                <section class="pick" id="stages" hidden>
+                    <label for="filter">按阶段名称筛选</label>
+                    <input type="text" class="wa-input" id="filter" autocomplete="off" spellcheck="false">
+                    <ul id="stage-list"></ul>
+                    <p id="no-stages" class="note" hidden>没有符合的阶段。</p>
+                </section>
+                <div class="inspect-stage" id="inspect-stage">
+                    <div class="note" id="show-evidence" hidden>
+                        <span id="query-thread"></span> <span id="observation-thread"></span> <span id="distance-thread"></span> <span id="query-radius"></span>
+                    </div>
+                    <p class="eyebrow" id="section"></p>
+                    <p class="note" id="description"></p>
+                    <p id="coverage"></p>
+                    <ul id="transfers"></ul>
+                </div>
+                <section id="selection" class="source" hidden>
+                    <p class="eyebrow">当前追踪</p>
+                    <p id="selected-name"></p>
+                    <div class="replay-measures" id="replay-measures">
+                        <section id="measure-distance">
+                            <p class="measure-heading">到查询的双曲距离</p>
+                            <p class="note" id="measure-distance-value"></p>
+                            <div id="measure-scale" hidden>
+                                <div class="measure-axis" aria-hidden="true"><span id="measure-marker"></span></div>
+                                <div class="measure-ticks" aria-hidden="true"><span>0</span><span id="measure-max"></span></div>
+                            </div>
+                        </section>
+                        <section id="measure-score" hidden>
+                            <p class="measure-heading">由距离名单进入评分</p>
+                            <p class="measure-obs" id="measure-obs-source" hidden><span class="measure-obs-dot" aria-hidden="true"></span><span id="measure-obs-text"></span></p>
+                            <div class="measure-sum" id="measure-budget"></div>
+                            <div class="measure-sum" id="measure-terms"></div>
+                            <div class="measure-total" id="measure-total" aria-hidden="true" hidden></div>
+                            <p id="measure-final"></p>
+                        </section>
+                    </div>
+                    <div class="rank-story" id="rank-story" hidden>
+                        <div class="rank-stop"><span>召回名次</span><b id="rank-origin"></b></div>
+                        <svg class="rank-route" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><path class="rank-guide"/><path class="rank-ink" pathLength="1"/></svg>
+                        <div class="rank-stop rank-destination"><span>重排名次</span><b id="rank-destination"></b></div>
+                        <span class="rank-verdict" id="rank-verdict"></span>
+                    </div>
+                    <p id="selected-status"></p>
+                    <button type="button" class="wa-btn" id="source-toggle" aria-expanded="false" aria-controls="original" hidden>展开原文</button>
+                    <div id="original" hidden><p id="source-file" class="note"></p><p id="source-text"></p></div>
+                </section>
+                <section class="replay-chunks" id="chunk-list" aria-labelledby="chunk-list-label" hidden>
+                    <h3 id="chunk-list-label"></h3>
+                    <ul id="chunks" aria-label="可追踪片段"></ul>
+                </section>
+            </aside>
+            <section class="plot" aria-label="双曲场图回放">
+                <div class="stage">
+                    <div class="query-banner" id="query-banner" hidden><span class="query-core" aria-hidden="true"></span><span id="query-banner-text"></span></div>
+                    <span class="dock-badge" id="tag-dock-badge" hidden></span>
+                    <div class="layer" id="tag-layer" aria-hidden="true"></div>
+                    <div class="layer" id="chunk-layer" aria-hidden="true"></div>
+                </div>
+                <div class="replay-progress" id="replay-progress" role="progressbar" aria-label="回放进度" aria-valuemin="0" aria-valuemax="100"></div>
+                <footer class="plot-caption">
+                    <div class="plot-caption-main">
+                        <div class="caption-kicker">
+                            <span class="caption-step" id="caption-step" aria-hidden="true"></span>
+                            <span class="caption-phase" id="caption-phase" aria-hidden="true"></span>
+                        </div>
+                        <h2 id="stage-title" aria-live="polite"></h2>
+                        <p class="cue" id="cue"></p>
+                        <p class="end-note" id="end-note" aria-live="polite" hidden></p>
+                    </div>
+                    <div class="plot-caption-meta">
+                        <span class="eyebrow" id="field"></span>
+                        <p class="note plot-legend" id="legend"></p>
+                    </div>
+                </footer>
+            </section>
         </div>
     </template>
     <script type="module" src="./window.js"></script>

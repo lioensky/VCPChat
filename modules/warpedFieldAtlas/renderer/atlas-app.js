@@ -3,6 +3,9 @@ import { metricChart, sliceViewport } from './metric-slice.mjs';
 // source.get(route) 取数据（Chat 里经主进程转到后端插件，命令行预览时直接请求本机服务）。
 // 两个视图：全景（半径取实际数值，角度按近邻排布）和查询（横轴夹角、纵轴半径，等距离线取自精确距离）。
 // 交互：滚轮缩放、拖动平移、点选节点；说明和详情都在右侧栏，不做悬停提示。
+// 检索回放（window-controller.mjs、replay-player.mjs）用到这里两处：
+//   options.replayEntry / replayPanel / onBrowseField：窗口把“检索回放”的入口和面板交进来，接进页头和主体；
+//   options.replay：回放的播放器另挂两份只画全景底图的实例，每一帧用 setReplayFrame 告诉它该亮哪些点、画哪些线。
 
 const TAU = Math.PI * 2;
 const FLAG_ENTRY = 1;
@@ -11,7 +14,7 @@ const FLAG_SHELL = 4;
 const KIND_NAME = { tag: 'Tag 场', chunk: 'Chunk 场' };
 const PLATE = { tag: 'PLATE I', chunk: 'PLATE II', query: 'PLATE III' };
 const NOTE = {
-    panorama: '半径取自训练快照；沿圆周按近邻排布，角度差不代表距离。',
+    panorama: '半径取自训练快照；沿圆周按近邻排布，角度差不代表距离。右键拖动可平移，按住 Shift 拖动可框选放大。',
     query: '横轴是与查询方向的夹角，纵轴是节点半径；同一条虚线上的点到查询等距。',
 };
 const FOCUS_SHARE = 0.7;      // 展开的话题团占整圈的比例
@@ -71,11 +74,15 @@ export function mountAtlas(container, source, options = {}) {
     search.append(searchInput, searchList);
     const reset = el(doc, 'button', 'wa-reset', '复位');
     reset.type = 'button';
-    head.append(title, kindSeg, viewSeg, reset, search);
+    head.append(title, kindSeg, viewSeg);
+    if (options.replayEntry) head.append(options.replayEntry);
+    head.append(reset, search);
     if (options.windowControls) head.append(options.windowControls);
     const body = el(doc, 'div', 'wa-body');
     const stage = el(doc, 'div', 'wa-stage');
     const canvas = el(doc, 'canvas');
+    // 指针下面那个节点的圈和名称单独画在上面这一层：指针移动时只重画这一层，下面几万个点的底图不动。
+    const hoverCanvas = el(doc, 'canvas', 'wa-hover-layer');
     // 缩略图：全景图放大到看不全整圈时出现在左上角，框出当前看到的范围，在上面拖动就移动画面。
     const mini = el(doc, 'canvas', 'wa-mini');
     mini.hidden = true;
@@ -87,10 +94,11 @@ export function mountAtlas(container, source, options = {}) {
     message.hidden = true;
     // measure only the drawing stage; its caption belongs below the canvas.
     const plotColumn = el(doc, 'div', 'wa-plot-column');
-    stage.append(canvas, mini, message);
+    stage.append(canvas, hoverCanvas, mini, message);
     plotColumn.append(stage, plate);
     const side = el(doc, 'aside', 'wa-side');
     body.append(plotColumn, side);
+    if (options.replayPanel) body.append(options.replayPanel);
     root.append(head, body);
 
     const style = win.getComputedStyle(root);
@@ -107,9 +115,14 @@ export function mountAtlas(container, source, options = {}) {
     const font = (px, weight = 400, family = fontBody) => `${weight} ${px}px ${family}`;
 
     // ---------- 状态 ----------
+    // 回放用的实例：{ kind, paint(ctx, frame, position, color, layer, view), pick(id), steered() }。它只画一个场的全景，没有页头和右侧栏。
+    const replay = options.replay || null;
+    let replayFrame = null;     // 播放器这一帧要画的内容，见 setReplayFrame
+    let replayTint = null;      // 回放画光晕用的颜色换算，主题换了就重算
     const state = {
-        kind: 'tag', view: 'panorama',
+        kind: replay?.kind === 'chunk' ? 'chunk' : 'tag', view: 'panorama',
         fields: {},           // kind -> /field 的结果
+        clusters: false,      // 是否画出只属于思维簇的节点。默认不画（请求带 scope=diary），打开后是快照里的全部节点
         available: {},        // kind -> /status 里的条目
         selected: null,       // { kind, index, id, outside }
         detail: null,         // 当前选中节点的详情
@@ -127,28 +140,69 @@ export function mountAtlas(container, source, options = {}) {
     let frame = 0;
     let size = { width: 0, height: 0, ratio: 1 };
     // 这一帧画出来的节点（点选和指针高亮用）。节点上到十万个时每帧新建十万个对象太慢，所以用三条定长数组。
+    // 找指针附近的节点不逐个比：画面按 GRID_CELL 像素分格，每格一条链（gridHead 是格里最后放进去的，gridNext 接着往前），只看指针周围几格。
+    const GRID_CELL = 24;
     let hitIndex = new Int32Array(0);
     let hitX = new Float32Array(0);
     let hitY = new Float32Array(0);
+    let gridNext = new Int32Array(0);
+    let gridHead = new Int32Array(0);
+    let gridColumns = 0;
+    let gridLines = 0;
     let hitCount = 0;
     function resetHits(capacity) {
         if (hitIndex.length < capacity) {
             hitIndex = new Int32Array(capacity);
             hitX = new Float32Array(capacity);
             hitY = new Float32Array(capacity);
+            gridNext = new Int32Array(capacity);
         }
+        gridColumns = Math.max(1, Math.ceil(size.width / GRID_CELL) + 1);
+        gridLines = Math.max(1, Math.ceil(size.height / GRID_CELL) + 1);
+        if (gridHead.length !== gridColumns * gridLines) gridHead = new Int32Array(gridColumns * gridLines);
+        gridHead.fill(-1);
         hitCount = 0;
     }
     function addHit(index, x, y) {
-        hitIndex[hitCount] = index;
-        hitX[hitCount] = x;
-        hitY[hitCount] = y;
-        hitCount += 1;
+        const slot = hitCount;
+        hitIndex[slot] = index;
+        hitX[slot] = x;
+        hitY[slot] = y;
+        const column = Math.floor(x / GRID_CELL);
+        const line = Math.floor(y / GRID_CELL);
+        if (column >= 0 && column < gridColumns && line >= 0 && line < gridLines) {
+            const cell = line * gridColumns + column;
+            gridNext[slot] = gridHead[cell];
+            gridHead[cell] = slot;
+        } else {
+            gridNext[slot] = -1;       // 画在画面外一点的节点：不进格子，指针也够不着
+        }
+        hitCount = slot + 1;
     }
+    /** 指针周围 limit 像素以内的节点逐个交给 visit(槽位, 距离的平方)。 */
+    function eachHitNear(x, y, limit, visit) {
+        if (!hitCount) return;
+        const reach = Math.ceil(limit / GRID_CELL);
+        const column = Math.floor(x / GRID_CELL);
+        const line = Math.floor(y / GRID_CELL);
+        const limitSquared = limit * limit;
+        for (let gy = Math.max(0, line - reach); gy <= Math.min(gridLines - 1, line + reach); gy++) {
+            for (let gx = Math.max(0, column - reach); gx <= Math.min(gridColumns - 1, column + reach); gx++) {
+                for (let k = gridHead[gy * gridColumns + gx]; k !== -1; k = gridNext[k]) {
+                    const d = (hitX[k] - x) ** 2 + (hitY[k] - y) ** 2;
+                    if (d <= limitSquared) visit(k, d);
+                }
+            }
+        }
+    }
+    // 这一帧底图上已经标了名称的节点：指针指到它们时只套圈，不再叠一遍名称。
+    const named = new Set();
     let requestToken = 0;
 
     const field = () => state.fields[state.kind];
     const query = () => state.query[state.kind];
+    /** 场、节点详情、查询这三种请求按当前范围取：不画思维簇时带上 scope=diary。不认识这个参数的旧后端照常返回全部节点。 */
+    const scoped = route => (state.clusters ? route : `${route}${route.includes('?') ? '&' : '?'}scope=diary`);
 
     function showMessage(text) {
         message.textContent = text || '';
@@ -167,8 +221,9 @@ export function mountAtlas(container, source, options = {}) {
     }
 
     function renderHead() {
-        segment(kindSeg, [['tag', 'Tag 场'], ['chunk', 'Chunk 场']], state.kind, value => switchKind(value));
-        segment(viewSeg, [['panorama', '全景'], ['query', '查询']], state.view, value => switchView(value));
+        // 回放开着的时候点这两组切换：先退出回放（onBrowseField），再照常切换。
+        segment(kindSeg, [['tag', 'Tag 场'], ['chunk', 'Chunk 场']], state.kind, value => { options.onBrowseField?.(); switchKind(value); });
+        segment(viewSeg, [['panorama', '全景'], ['query', '查询']], state.view, value => { options.onBrowseField?.(); switchView(value); });
         plateMark.textContent = state.view === 'query' ? PLATE.query : PLATE[state.kind];
         const focused = state.view === 'panorama' && field() ? field().groups[state.focus[state.kind]] : null;
         plateNote.textContent = focused
@@ -182,7 +237,10 @@ export function mountAtlas(container, source, options = {}) {
     async function loadField(kind) {
         if (state.fields[kind]) return state.fields[kind];
         showMessage('正在读取');
-        const data = await source.get(`/field/${kind}`);
+        const fields = state.fields;
+        const data = await source.get(scoped(`/field/${kind}`));
+        // 读取途中换了范围（setClusters 换掉了整张表）：这一份作废，按新范围重读。
+        if (fields !== state.fields) return loadField(kind);
         data.maxQuantile = 1;
         data.bins = [0, 0, 0, 0, 0, 0];
         data.radius.forEach(r => { data.bins[Math.min(5, Math.max(0, Math.floor((r - 0.35) / 0.05 + 1e-9)))]++; });
@@ -199,6 +257,7 @@ export function mountAtlas(container, source, options = {}) {
         // 标名称时里圈优先：先按半径排好，画的时候顺着取。
         data.byRadius = Uint32Array.from({ length: data.count }, (_, i) => i).sort((a, b) => data.radius[a] - data.radius[b]);
         data.labelWidth = new Float32Array(data.count);
+        if (replay) data.replayIndices = new Map(data.ids.map((id, index) => [id, index]));
         state.fields[kind] = data;
         showMessage('');
         return data;
@@ -266,6 +325,8 @@ export function mountAtlas(container, source, options = {}) {
         const f = field();
         if (f?.motion) f.motion.camTo = null;
         const cam = camera();
+        // 回放里人第一次动镜头：告诉播放器，它会给出“回到自动镜头”。
+        if (replay && !cam.touched) replay.steered?.();
         cam.touched = true;
         return cam;
     }
@@ -293,9 +354,11 @@ export function mountAtlas(container, source, options = {}) {
 
     async function switchKind(kind, keepSelection = false) {
         if (kind === state.kind && state.fields[kind]) return;
+        // 换场时还没回来的节点详情作废，不让它落到另一个场里。
+        if (!keepSelection) { rememberSelection(); requestToken++; }
         if (state.available[kind] && !state.available[kind].available) {
             state.kind = kind;
-            if (!keepSelection) { state.selected = null; state.detail = null; state.nearby = null; }
+            if (!keepSelection) { holdSelection = null; state.selected = null; state.detail = null; state.nearby = null; }
             renderHead();
             renderSide();
             showMessage(state.available[kind].reason);
@@ -303,13 +366,36 @@ export function mountAtlas(container, source, options = {}) {
             return;
         }
         state.kind = kind;
-        if (!keepSelection) { state.selected = null; state.detail = null; state.nearby = null; }
+        if (!keepSelection) { holdSelection = null; state.selected = null; state.detail = null; state.nearby = null; }
         renderHead();
         try {
             await loadField(kind);
         } catch (error) {
             showMessage(error.message);
         }
+        renderSide();
+        schedule();
+    }
+
+    /** 画不画只属于思维簇的节点。两种范围的节点和排布都不同，所以两个场都按新范围重新读取，选择、查询和展开一并作废，回到全景。 */
+    async function setClusters(shown) {
+        if (shown === state.clusters) return;
+        rememberSelection();
+        requestToken++;
+        holdSelection = null;
+        hover = null;
+        hoverGroup = null;
+        Object.assign(state, { clusters: shown, view: 'panorama', fields: {}, query: {}, focus: {}, window: {}, selected: null, detail: null, nearby: null });
+        searchList.hidden = true;
+        searchInput.value = '';
+        matches = [];
+        renderHead();
+        try {
+            await loadField(state.kind);
+        } catch (error) {
+            showMessage(error.message);
+        }
+        renderHead();
         renderSide();
         schedule();
     }
@@ -326,21 +412,68 @@ export function mountAtlas(container, source, options = {}) {
     }
 
     /** nearby：这次是在图上点出来的，点的地方附近还有哪些节点；keepNearby：从那张候选表里挑的，表留着。 */
-    async function select(kind, target, { center = false, nearby = null, keepNearby = false } = {}) {
+    // 详情还没取回来的这段时间，图和右侧栏继续显示上一次已经画出来的选择（可以是“没有选中”），
+    // 等详情到了一次换过去，中间不闪“正在读取”，也不闪一下没有连线的画面。
+    let holdSelection = null;
+    const shownSelection = () => (holdSelection ? holdSelection.selected : state.selected);
+
+    // 每个场各记最近离开的几个节点：改选别的节点、点空白取消选择或者换场以后，右侧栏顶上有一行可以回到上一个。
+    const recent = { tag: [], chunk: [] };
+    function rememberSelection() {
+        const s = state.selected;
+        if (!s) return;
+        const f = state.fields[s.kind];
+        const label = f?.labels[s.index] ?? state.detail?.name ?? f?.outside?.find(row => row.id === s.id)?.name ?? `${KIND_NAME[s.kind]} #${s.id}`;
+        recent[s.kind] = [{ id: s.id, label }, ...recent[s.kind].filter(row => row.id !== s.id)].slice(0, 12);
+    }
+    /** 回到上一个节点：只在它不在画面里时移动镜头或夹角范围，不改倍率，也不发起查询。 */
+    function restorePrevious() {
+        const kind = state.kind;
+        const f = field();
+        const previous = f ? recent[kind].shift() : null;
+        if (!previous) return;
+        const i = f.ids.indexOf(previous.id);
+        if (i >= 0 && state.view === 'panorama') {
+            const cam = camera();
+            const x = cam.x + f.wx[i] * cam.scale;
+            const y = cam.y + f.wy[i] * cam.scale;
+            if (x < 0 || x > size.width || y < 0 || y > size.height) centerOn(i);
+        } else if (i >= 0 && state.view === 'query' && query()) {
+            const theta = query().theta[i];
+            const [left, right] = queryWindow();
+            if (Number.isFinite(theta) && (theta < left || theta > right)) {
+                const span = right - left;
+                const from = Math.max(0, Math.min(180 - span, theta - span / 2));
+                state.window[kind] = [from, from + span];
+            }
+        }
+        select(kind, { id: previous.id, index: i < 0 ? null : i }, { restoring: true });
+    }
+
+    async function select(kind, target, { center = false, nearby = null, keepNearby = false, restoring = false } = {}) {
         const mine = ++requestToken;
+        const previous = shownSelection();
+        const keepDetail = previous?.kind === kind && Boolean(state.detail) && !state.detail.failed;
+        if (!restoring && (state.selected?.id !== target.id || state.selected?.kind !== kind)) rememberSelection();
         if (kind !== state.kind) await switchKind(kind, true);
+        if (mine !== requestToken || disposed) return;
+        recent[kind] = recent[kind].filter(row => row.id !== target.id);
         if (!keepNearby) state.nearby = nearby;
         state.selected = { kind, index: target.index ?? null, id: target.id, outside: target.index == null };
-        state.detail = null;
-        if (center && target.index != null && state.view === 'panorama') reveal(target.index, center === 'always');
-        renderSide();
-        schedule();
+        holdSelection = { selected: keepDetail ? previous : null };
+        if (!keepDetail) state.detail = null;
+        if (center && target.index != null && state.view === 'panorama') {
+            reveal(target.index, center === 'always');
+            schedule();
+        }
         try {
-            const detail = await source.get(`/field/${kind}/node/${target.id}`);
+            const detail = await source.get(scoped(`/field/${kind}/node/${target.id}`));
             if (mine !== requestToken || disposed) return;
+            holdSelection = null;
             state.detail = detail;
         } catch (error) {
             if (mine !== requestToken) return;
+            holdSelection = null;
             state.detail = { failed: error.message };
         }
         renderSide();
@@ -348,7 +481,9 @@ export function mountAtlas(container, source, options = {}) {
     }
 
     function clearSelection() {
+        rememberSelection();
         requestToken++;
+        holdSelection = null;
         state.selected = null;
         state.detail = null;
         state.nearby = null;
@@ -364,7 +499,7 @@ export function mountAtlas(container, source, options = {}) {
             : `/field/${kind}/query?node=${encodeURIComponent(target)}`;
         showMessage('正在计算');
         try {
-            const result = await source.get(route);
+            const result = await source.get(scoped(route));
             if (disposed) return;
             state.query[kind] = prepareQuery(result);
             state.window[kind] = null;
@@ -399,8 +534,10 @@ export function mountAtlas(container, source, options = {}) {
     function fitCamera() {
         const f = field();
         const outer = f ? f.radiusRange[1] : 0.65;
-        const scale = Math.max(40, Math.min((size.width - 300) / (2 * (outer + 0.05)), (size.height - 110) / (2 * (outer + 0.06))));
-        return { scale, x: size.width / 2, y: size.height / 2 - 8, base: scale };
+        // 回放的底图不标话题团名称，两边不用留那么宽；上沿有查询文字，整圈往下让一点。
+        const labelRoom = replay ? 100 : 300;
+        const scale = Math.max(40, Math.min((size.width - labelRoom) / (2 * (outer + 0.05)), (size.height - 110) / (2 * (outer + 0.06))));
+        return { scale, x: size.width / 2, y: size.height / 2 + (replay ? 12 : -8), base: scale };
     }
     function camera() {
         if (!state.camera[state.kind]) state.camera[state.kind] = fitCamera();
@@ -470,6 +607,8 @@ export function mountAtlas(container, source, options = {}) {
         size = { width, height, ratio };
         canvas.width = Math.round(width * ratio);
         canvas.height = Math.round(height * ratio);
+        hoverCanvas.width = canvas.width;
+        hoverCanvas.height = canvas.height;
         if (!first) {
             // 尺寸变了：没动过镜头的重新适配，动过的保持中心。
             for (const kind of Object.keys(state.camera)) {
@@ -584,21 +723,26 @@ export function mountAtlas(container, source, options = {}) {
         const f = field();
         resetHits(f ? f.count : 0);
         groupBoxes = [];
+        named.clear();
         if (!f || state.view !== 'panorama') mini.hidden = true;
-        if (!f) return;
-        stepMotion(f);
-        if (state.view === 'query') {
-            if (query()) drawQuery(ctx, f, query());
-            else showMessage(state.available[state.kind]?.available === false ? state.available[state.kind].reason : (state.messages ? '在全景图里点选一个节点再按“以此为查询”，或者在右边选一条对话消息。' : '先在全景图里点选一个节点，再按“以此为查询”。'));
-        } else {
-            drawPanorama(ctx, f);
+        if (f) {
+            stepMotion(f);
+            if (state.view === 'query') {
+                if (query()) drawQuery(ctx, f, query());
+                else showMessage(state.available[state.kind]?.available === false ? state.available[state.kind].reason : (state.messages ? '在全景图里点选一个节点再按“以此为查询”，或者在右边选一条对话消息。' : '先在全景图里点选一个节点，再按“以此为查询”。'));
+            } else {
+                drawPanorama(ctx, f);
+            }
         }
+        // 底图变了（镜头、选择、展开），指针下面的圈和名称跟着重画到新位置。
+        drawHoverOverlay();
     }
 
     /** 选中节点要画的连线：[{ index, weight }]，weight 归一到 0–1；导航图的线不分粗细。 */
     function activeLinks(f) {
         const d = state.detail;
-        if (!d || d.failed || !state.selected || state.selected.kind !== state.kind || !d.inField) return [];
+        const shown = shownSelection();
+        if (!d || d.failed || !shown || shown.kind !== state.kind || !d.inField) return [];
         if (state.kind === 'tag' && state.lines === 'river' && d.river) {
             const merged = new Map();
             for (const row of [...d.river.incoming, ...d.river.outgoing]) {
@@ -645,8 +789,40 @@ export function mountAtlas(container, source, options = {}) {
         ctx.restore();
     }
 
+    /** 回放画光晕要两样东西：现在是不是浅色底；一种颜色的全透明写法（渐变到 transparent 在浅色底上会带出灰边）。 */
+    function replayTintOf() {
+        if (replayTint) return replayTint;
+        const probe = doc.createElement('canvas');
+        probe.width = probe.height = 1;
+        const ctx = probe.getContext('2d', { willReadFrequently: true });
+        const rgb = css => {
+            ctx.clearRect(0, 0, 1, 1);
+            ctx.fillStyle = '#000';
+            ctx.fillStyle = css;
+            ctx.fillRect(0, 0, 1, 1);
+            return ctx.getImageData(0, 0, 1, 1).data;
+        };
+        const [r, g, b] = rgb(color.ink);
+        const cleared = new Map();
+        replayTint = {
+            light: 0.2126 * r + 0.7152 * g + 0.0722 * b > 140,
+            clear(css) {
+                if (!cleared.has(css)) { const [cr, cg, cb] = rgb(css); cleared.set(css, `rgba(${cr}, ${cg}, ${cb}, 0)`); }
+                return cleared.get(css);
+            },
+        };
+        return replayTint;
+    }
+
     function drawPanorama(ctx, f) {
         const cam = camera();
+        if (replay && !cam.touched) {
+            // 回放的镜头没有被人动过时一直取整圈；刚进回放的那一小段，从浏览时的镜头（entryCam.from）滑过来。
+            const wide = fitCamera();
+            const entry = replayFrame?.entryCam;
+            for (const axis of ['x', 'y', 'scale']) cam[axis] = entry ? entry.from[axis] + (wide[axis] - entry.from[axis]) * entry.mix : wide[axis];
+            cam.base = wide.base;
+        }
         const [inner, outer] = f.radiusRange;
         const sx = (wx) => cam.x + wx * cam.scale;
         const sy = (wy) => cam.y + wy * cam.scale;
@@ -672,11 +848,14 @@ export function mountAtlas(container, source, options = {}) {
         ctx.font = font(10.5);
         ctx.textBaseline = 'middle';
         ctx.textAlign = 'left';
-        ctx.beginPath();
-        ctx.moveTo(cam.x, sy(-inner));
-        ctx.lineTo(cam.x, sy(-outer));
-        ctx.stroke();
-        for (let r = inner, step = 0; r <= outer + 1e-6; r += 0.05, step++) {
+        // 回放的底图只留刻度圈，不立标尺：那里要画亮起的点和连线。
+        if (!replay) {
+            ctx.beginPath();
+            ctx.moveTo(cam.x, sy(-inner));
+            ctx.lineTo(cam.x, sy(-outer));
+            ctx.stroke();
+        }
+        for (let r = inner, step = 0; !replay && r <= outer + 1e-6; r += 0.05, step++) {
             const y = sy(-r);
             ctx.beginPath();
             ctx.moveTo(cam.x - (step % 2 ? 2 : 4), y);
@@ -696,12 +875,14 @@ export function mountAtlas(container, source, options = {}) {
             ctx.fillText(state.kind === 'tag' ? '双曲 Tag 场' : '双曲 Chunk 场', cam.x, cam.y);
             ctx.fillStyle = color.text3;
             ctx.font = font(12);
-            ctx.fillText(`${f.count} 个节点 · ${f.groups.length} 个话题团`, cam.x, cam.y + 24);
+            // 回放的底图没有话题团的数据，只写节点数。
+            ctx.fillText(replay ? `${f.count} 个节点` : `${f.count} 个节点 · ${f.groups.length} 个话题团`, cam.x, cam.y + 24);
         }
 
         const links = activeLinks(f);
         const linked = new Map(links.map(link => [link.index, link.weight]));
-        const picked = state.selected && state.selected.kind === state.kind ? state.selected.index : null;
+        const shownSelected = shownSelection();
+        const picked = shownSelected && shownSelected.kind === state.kind ? shownSelected.index : null;
         const dimOthers = picked != null && links.length > 0;
         const focused = state.focus[state.kind] ?? null;
         const label = labeler(ctx);
@@ -737,7 +918,20 @@ export function mountAtlas(container, source, options = {}) {
             return { group, index, x: sx(wx), y: sy(wy), right: Math.sin(middle) >= 0 };
         }).sort((a, b) => (b.index === focused) - (a.index === focused) || b.group.count - a.group.count);
 
+        // 回放：把播放器这一帧的内容画上去。layer 是 'edges'（连线）或 'points'（点和开场的能量条）。
+        function paintReplay(layer) {
+            if (!replayFrame || !f.replayIndices) return;
+            const position = id => {
+                const i = f.replayIndices.get(id);
+                return i == null ? null : [sx(f.wx[i]), sy(f.wy[i])];
+            };
+            ctx.save();
+            replay.paint(ctx, replayFrame, position, color, layer, { width: size.width, height: size.height, font, ...replayTintOf() });
+            ctx.restore();
+        }
+
         // 连线画在点的下面。
+        if (!(replayFrame?.shade > 0)) paintReplay('edges');
         if (picked != null && links.length) {
             const river = state.kind === 'tag' && state.lines === 'river';
             const x0 = sx(f.wx[picked]);
@@ -768,13 +962,15 @@ export function mountAtlas(container, source, options = {}) {
         // 节点很多时（一万二以上）整圈看会糊成一片：点画小一些、淡一些，放大后恢复原样。
         const crowd = Math.sqrt(12000 / Math.max(12000, f.count));
         const thin = Math.min(1, Math.max(0.5, crowd) * Math.max(1, zoom));
-        const fade = Math.min(1, Math.max(0.4, crowd) * Math.max(1, zoom));
+        // 回放时底图的点压暗，让亮起来的点和线看得清。
+        const fade = Math.min(1, Math.max(0.4, crowd) * Math.max(1, zoom)) * (replay ? 0.32 : 1);
+        dotScale = { grow, thin };
         const radiusOf = i => {
             const q = f.quantile ? f.quantile[i] : 0.5;
             return (q >= 0.9 ? 2.3 : q >= 0.6 ? 1.7 : 1.25) * grow * thin;
         };
         // 要标名称的时候，先把每个节点占的位置记下，名称只放在空处，不盖住别的点。
-        const labelling = zoom >= 1.7 || links.length > 0 || focused != null;
+        const labelling = !replay && (zoom >= 1.7 || links.length > 0 || focused != null);
         const marked = [];            // 画面里带入口、地标记号的节点
         // 三档大小各攒一批坐标，一批只上一次色：十万个点也只有几次填充。展开了话题团时，别的团另攒三批，画淡一些。
         const tiers = [[], [], [], [], [], []];
@@ -785,7 +981,9 @@ export function mountAtlas(container, source, options = {}) {
             const y = cam.y + f.wy[i] * cam.scale;
             if (x < -12 || y < -12 || x > size.width + 12 || y > size.height + 12) continue;
             if (f.flags[i]) marked.push(i);
-            addHit(i, x, y);
+            // 回放里只有亮着的点能指、能点。
+            const light = replay && replayFrame?.points?.get(f.ids[i]);
+            if (!replay || (light && Math.max(light.solid, light.hollow) > 0.15)) addHit(i, x, y);
             const q = f.quantile ? f.quantile[i] : 0.5;
             const tier = q >= 0.9 ? 0 : q >= 0.6 ? 1 : 2;
             const special = !plain && (i === picked || linked.has(i));
@@ -852,6 +1050,21 @@ export function mountAtlas(container, source, options = {}) {
         }
         ctx.globalAlpha = 1;
 
+        // 回放：先用底色把底图再罩暗一层（shade），再画这一步的连线和点。停靠在右上角的 Tag 场只罩圆盘那一块。
+        if (replayFrame?.shade > 0) {
+            ctx.globalAlpha = replayFrame.shade;
+            ctx.fillStyle = color.ink;
+            if (replayFrame.roundShade) {
+                dot(ctx, cam.x, cam.y, (outer + 0.035) * cam.scale);
+                ctx.fill();
+            } else {
+                ctx.fillRect(0, 0, size.width, size.height);
+            }
+            ctx.globalAlpha = 1;
+            paintReplay('edges');
+        }
+        paintReplay('points');
+
         // 连着的节点、选中的节点。
         for (const [i] of linked) {
             if (i === picked) continue;
@@ -880,25 +1093,10 @@ export function mountAtlas(container, source, options = {}) {
             dot(ctx, x, y, 9.5);
             ctx.stroke();
             label.reserve(x, y, 10);
-            if (hover !== picked) label.place(f.labels[picked], x, y, { fill: color.text, fontSpec: font(12.5, 600), gap: 14, force: true, maxWidth: 280 });
+            label.place(f.labels[picked], x, y, { fill: color.text, fontSpec: font(12.5, 600), gap: 14, force: true, maxWidth: 280 });
+            named.add(picked);
         }
-        // 指针下面的节点：亮起来并套一圈，表示现在点下去选中的是它。
-        if (hover != null && hover !== picked && hover < f.count) {
-            const x = sx(f.wx[hover]);
-            const y = sy(f.wy[hover]);
-            const r = radiusOf(hover);
-            const flags = f.flags[hover];
-            // 有记号的节点，圈套在记号外面。
-            const reach = state.marks.entry && flags & FLAG_ENTRY ? r + 4.4 * grow + 4
-                : state.marks.direction && flags & FLAG_DIRECTION ? r + 3.8 * grow + 3 : r + 5;
-            ctx.fillStyle = color.text;
-            dot(ctx, x, y, r + 0.8);
-            ctx.fill();
-            ctx.strokeStyle = color.text;
-            ctx.lineWidth = 1.2;
-            dot(ctx, x, y, reach);
-            ctx.stroke();
-        }
+        // 指针下面的节点画在上面那一层，见 drawHoverOverlay。
 
         // 名称：话题团 → 连着的节点 → 放大或展开以后按里圈优先。
         for (const item of groupLabels) {
@@ -911,32 +1109,36 @@ export function mountAtlas(container, source, options = {}) {
             });
             if (box) groupBoxes.push({ box, index: item.index });
         }
+        if (replayFrame && f.replayIndices) {
+            // 回放要标名称的点（名称随点的明暗渐显）。
+            for (const [id, alpha] of replayFrame.labels) {
+                const i = f.replayIndices.get(id);
+                if (i == null || !f.labels[i]) continue;
+                ctx.globalAlpha = alpha;
+                if (label.place(f.labels[i], sx(f.wx[i]), sy(f.wy[i]), { fill: color.text, gap: 11 })) named.add(i);
+            }
+            ctx.globalAlpha = 1;
+        }
         if (links.length) {
             const ordered = links.slice().sort((a, b) => b.weight - a.weight || f.radius[a.index] - f.radius[b.index]);
             for (const link of ordered.slice(0, 40)) {
-                if (link.index === hover) continue;
-                label.place(f.labels[link.index], sx(f.wx[link.index]), sy(f.wy[link.index]), { fill: color.text });
+                if (label.place(f.labels[link.index], sx(f.wx[link.index]), sy(f.wy[link.index]), { fill: color.text })) named.add(link.index);
             }
         }
-        if ((zoom >= 1.7 || focused != null) && !dimOthers) {
+        if (!replay && (zoom >= 1.7 || focused != null) && !dimOthers) {
             // 没放大、只是展开了话题团时，只标展开的那一团。放不下的名称试到一定数目就停，节点再多也不会拖慢。
             const budget = Math.min(140, Math.round(18 * Math.max(zoom, focused != null ? 2.4 : 0)));
             let placed = 0;
             let tried = 0;
             for (const i of f.byRadius) {
                 if (placed >= budget || tried >= budget * 8) break;
-                if (i === hover) continue;
                 if (zoom < 1.7 && f.group[i] !== focused) continue;
                 const x = sx(f.wx[i]);
                 const y = sy(f.wy[i]);
                 if (x < 0 || y < 0 || x > size.width || y > size.height) continue;
                 tried++;
-                if (label.place(f.labels[i], x, y, { width: labelWidth(ctx, f, i) })) placed++;
+                if (label.place(f.labels[i], x, y, { width: labelWidth(ctx, f, i) })) { placed++; named.add(i); }
             }
-        }
-        if (hover != null && hover < f.count) {
-            drawHoverName(ctx, label, f.labels[hover], sx(f.wx[hover]), sy(f.wy[hover]),
-                { left: 0, right: size.width, top: 0, bottom: size.height });
         }
         if (relationPreview != null && picked != null && linked.has(relationPreview)) {
             const x = sx(f.wx[relationPreview]), y = sy(f.wy[relationPreview]);
@@ -1074,13 +1276,21 @@ export function mountAtlas(container, source, options = {}) {
         return 30;
     }
 
-    function drawQuery(ctx, f, q) {
+    /** 查询视图现在的图框，以及夹角、半径到画面坐标的换算。 */
+    function queryAxes(f) {
         const slice = currentSlice();
         const box = slice || plotBox();
         const [from, to] = queryWindow();
         const [inner, outer] = f.radiusRange;
         const X = slice?.X || (theta => box.left + (theta - from) / (to - from) * (box.right - box.left));
         const Y = slice?.Y || (radius => box.bottom - (radius - (inner - 0.02)) / (outer - inner + 0.04) * (box.bottom - box.top));
+        return { box, X, Y };
+    }
+
+    function drawQuery(ctx, f, q) {
+        const { box, X, Y } = queryAxes(f);
+        const [from, to] = queryWindow();
+        const [inner, outer] = f.radiusRange;
         const chosen = state.selected && state.selected.kind === state.kind ? state.selected.index : null;
         const picked = chosen === q.query.index ? null : chosen;
 
@@ -1251,72 +1461,147 @@ export function mountAtlas(container, source, options = {}) {
                 ctx.stroke();
             }
         }
-        // 指针下面的节点：亮起来并套一圈。
-        if (hover != null && hover !== picked && hover !== q.query.index && q.distance[hover] != null) {
-            const x = X(q.theta[hover]);
-            const y = Y(f.radius[hover]);
-            const small = q.distanceRank[hover] > 40 && q.cosineRank[hover] > k;
-            if (small) {
-                ctx.fillStyle = color.text;
-                dot(ctx, x, y, 2.6);
-                ctx.fill();
-            }
-            ctx.strokeStyle = color.text;
-            ctx.lineWidth = 1.2;
-            dot(ctx, x, y, small ? 6.5 : 8.5);
-            ctx.stroke();
-        }
+        // 指针下面的节点画在上面那一层，见 drawHoverOverlay。
         for (const tag of tags) {
             label.place(tag.text, tag.x, tag.y, { fill: tag.main ? color.mark : color.umber, fontSpec: font(11.5), gap: 5 });
         }
-        if (picked != null && q.distance[picked] != null) {
-            if (picked !== hover) label.place(f.labels[picked], X(q.theta[picked]), Y(f.radius[picked]), { fill: color.text, fontSpec: font(12.5, 600), gap: 13, maxWidth: 260 });
-        }
+        const name = (i, options) => { if (label.place(f.labels[i], X(q.theta[i]), Y(f.radius[i]), options)) named.add(i); };
+        if (picked != null && q.distance[picked] != null) name(picked, { fill: color.text, fontSpec: font(12.5, 600), gap: 13, maxWidth: 260 });
         for (const i of q.byDistance.slice(0, k)) {
-            if (i === picked || i === hover) continue;
-            label.place(f.labels[i], X(q.theta[i]), Y(f.radius[i]), { fill: color.text, fontSpec: font(11.5), gap: 9 });
+            if (i !== picked) name(i, { fill: color.text, fontSpec: font(11.5), gap: 9 });
         }
         for (const i of q.byCosine.slice(0, k)) {
-            if (q.distanceRank[i] <= k || i === picked || i === hover) continue;
-            label.place(f.labels[i], X(q.theta[i]), Y(f.radius[i]), { fill: color.text2, fontSpec: font(11.5), gap: 9 });
-        }
-        if (hover != null && q.distance[hover] != null) {
-            drawHoverName(ctx, label, f.labels[hover], X(q.theta[hover]), Y(f.radius[hover]), box);
+            if (q.distanceRank[i] > k && i !== picked) name(i, { fill: color.text2, fontSpec: font(11.5), gap: 9 });
         }
         ctx.restore();
     }
 
+    // ---------- 指针下面的节点 ----------
+    let dotScale = { grow: 1, thin: 1 };      // 全景图这一帧节点大小的两个倍数，见 drawPanorama
+    /** 指针下面的节点：亮起来并套一圈，表示现在点下去选中的是它；底图上没有标名称的，在旁边标出名称。只画在上面那一层。 */
+    function drawHoverOverlay() {
+        if (disposed || !size.width) return;
+        const ctx = hoverCanvas.getContext('2d');
+        ctx.setTransform(size.ratio, 0, 0, size.ratio, 0, 0);
+        ctx.clearRect(0, 0, size.width, size.height);
+        const f = field();
+        if (!f || hover == null || hover >= f.count) return;
+        const shownSelected = shownSelection();
+        // 选中的节点自己已经有圈，不再套一层。
+        const picked = Boolean(shownSelected) && shownSelected.kind === state.kind && shownSelected.index === hover;
+        let x, y, bounds, core, ring;
+        if (state.view === 'query') {
+            const q = query();
+            if (!q || hover === q.query.index || q.distance[hover] == null) return;
+            const { box, X, Y } = queryAxes(f);
+            x = X(q.theta[hover]);
+            y = Y(f.radius[hover]);
+            if (x < box.left || x > box.right || y < box.top || y > box.bottom) return;
+            const small = q.distanceRank[hover] > 40 && q.cosineRank[hover] > state.k;
+            core = small ? 2.6 : 0;
+            ring = small ? 6.5 : 8.5;
+            bounds = box;
+        } else {
+            const cam = camera();
+            x = cam.x + f.wx[hover] * cam.scale;
+            y = cam.y + f.wy[hover] * cam.scale;
+            if (x < -12 || y < -12 || x > size.width + 12 || y > size.height + 12) return;
+            const { grow, thin } = dotScale;
+            const quantile = f.quantile ? f.quantile[hover] : 0.5;
+            const r = (quantile >= 0.9 ? 2.3 : quantile >= 0.6 ? 1.7 : 1.25) * grow * thin;
+            const flags = f.flags[hover];
+            core = r + 0.8;
+            // 有记号的节点，圈套在记号外面。
+            ring = state.marks.entry && flags & FLAG_ENTRY ? r + 4.4 * grow + 4
+                : state.marks.direction && flags & FLAG_DIRECTION ? r + 3.8 * grow + 3 : r + 5;
+            bounds = { left: 0, right: size.width, top: 0, bottom: size.height };
+        }
+        if (!picked) {
+            if (core) {
+                ctx.fillStyle = color.text;
+                dot(ctx, x, y, core);
+                ctx.fill();
+            }
+            ctx.strokeStyle = color.text;
+            ctx.lineWidth = 1.2;
+            dot(ctx, x, y, ring);
+            ctx.stroke();
+        }
+        const text = f.labels[hover];
+        if (!text || named.has(hover)) return;
+        // 名称先放右边，放不下放左边，不出图框；太长的从末尾截短。
+        const left = bounds.left + 4;
+        const right = bounds.right - 4;
+        ctx.font = font(12.5, 600);
+        const maxWidth = Math.min(280, Math.max(1, right - left));
+        let shown = text;
+        let width = ctx.measureText(shown).width;
+        while (width > maxWidth && shown.length > 2) { shown = shown.slice(0, -1); width = ctx.measureText(shown).width; }
+        const start = Math.max(left, Math.min(right - width, x + 12 + width <= right ? x + 12 : x - 12 - width));
+        const middle = Math.max(bounds.top + 9, Math.min(bounds.bottom - 9, y));
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = color.ink;
+        ctx.strokeText(shown, start, middle);
+        ctx.fillStyle = color.text;
+        ctx.fillText(shown, start, middle);
+    }
+
     // ---------- 指针 ----------
-    let drag = null;
-    let hover = null;         // 指针下面的节点（下标），没有就是 null
+    let drag = null;         // 正在进行的拖动 { mode: normal | pan | box | cancelled, id, x, y, moved, lastX, lastY }
+    const zoomBox = el(doc, 'div', 'wa-zoom-box');
+    zoomBox.hidden = true;
+    stage.append(zoomBox);
+    let hover = null;        // 指针下面的节点（下标），没有就是 null
     let hoverGroup = null;    // 指针指着的话题团（弧或名称），没有就是 null
     let groupBoxes = [];      // 这一帧画出来的话题团名称各占的框
     function setHover(index, group = null) {
         if (index === hover && group === hoverGroup) return;
+        const groupChanged = group !== hoverGroup;
         hover = index;
         hoverGroup = group;
-        schedule();
+        // 话题团的弧和名称画在底图上，指着的团变了要重画底图；只是换了节点，重画上面那一层就够。
+        if (groupChanged) schedule();
+        else drawHoverOverlay();
+    }
+    // 指针移动得比画面刷新快：一帧里只按最后的位置找一次节点。
+    let hoverFrame = 0;
+    let hoverPoint = null;
+    function trackHover(x, y) {
+        hoverPoint = [x, y];
+        if (hoverFrame) return;
+        hoverFrame = win.requestAnimationFrame(() => {
+            hoverFrame = 0;
+            if (!hoverPoint || drag || disposed) return;
+            const [px, py] = hoverPoint;
+            hoverPoint = null;
+            const node = nearest(px, py);
+            setHover(node ? node.index : null, node ? null : groupAt(px, py));
+        });
+    }
+    function dropHover() {
+        hoverPoint = null;
+        if (hoverFrame) { win.cancelAnimationFrame(hoverFrame); hoverFrame = 0; }
+        setHover(null);
     }
     function nearest(x, y, limit = NEAR) {
         let best = null;
-        let bestDistance = limit * limit;
-        for (let k = 0; k < hitCount; k++) {
-            const d = (hitX[k] - x) ** 2 + (hitY[k] - y) ** 2;
+        let bestDistance = Infinity;
+        eachHitNear(x, y, limit, (k, d) => {
             // equal-distance hits must agree with the first click candidate.
-            if (d < bestDistance || (d === bestDistance && (best == null || hitIndex[k] < hitIndex[best]))) {
+            if (d < bestDistance || (d === bestDistance && hitIndex[k] < hitIndex[best])) {
                 best = k;
                 bestDistance = d;
             }
-        }
+        });
         return best == null ? null : { index: hitIndex[best], x: hitX[best], y: hitY[best] };
     }
     /** 这一点附近的全部节点，由近到远。 */
     function around(x, y, limit = NEAR) {
         const found = [];
-        for (let k = 0; k < hitCount; k++) {
-            const d = (hitX[k] - x) ** 2 + (hitY[k] - y) ** 2;
-            if (d <= limit * limit) found.push([d, hitIndex[k]]);
-        }
+        eachHitNear(x, y, limit, (k, d) => { found.push([d, hitIndex[k]]); });
         return found.sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(item => item[1]);
     }
     /** 全景图上这一点指着哪个话题团：它的名称，或者它在环外的那段弧。 */
@@ -1340,17 +1625,54 @@ export function mountAtlas(container, source, options = {}) {
         const rect = canvas.getBoundingClientRect();
         return [event.clientX - rect.left, event.clientY - rect.top];
     }
+    /** 全景图里的三种拖动：左键照旧（点选，拖动平移），右键只平移，按住 Shift 的左键拉框放大。查询视图只有左键。 */
     function onDown(event) {
-        if (event.button !== 0 || !field()) return;
+        if (!field()) return;
+        if (drag) {
+            // 拖动途中再按别的键不另起一次拖动；上一次拖动没有收到松开（除这个键以外没有键按着）就先收掉。
+            if (event.buttons !== (event.button === 2 ? 2 : 1)) return;
+            clearDrag();
+        }
+        const panorama = state.view === 'panorama';
+        if (event.button !== 0 && !(panorama && event.button === 2)) return;
+        const mode = event.button === 2 ? 'pan' : panorama && event.shiftKey ? 'box' : 'normal';
         const [x, y] = point(event);
-        drag = { x, y, moved: false, lastX: x, lastY: y };
+        drag = { mode, id: event.pointerId, x, y, moved: false, lastX: x, lastY: y };
         canvas.setPointerCapture(event.pointerId);
+    }
+    /** 拖动收场：松开、被系统打断、窗口失去焦点都走这里，框和指针捕获一起清掉。 */
+    function clearDrag() {
+        const id = drag?.id;
+        drag = null;
+        zoomBox.hidden = true;
+        if (id != null && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    }
+    /** 从按下的地方拉到这一点的框，限制在画面以内。 */
+    function boxAt(x, y) {
+        x = Math.max(0, Math.min(size.width, x));
+        y = Math.max(0, Math.min(size.height, y));
+        return { left: Math.min(x, drag.x), top: Math.min(y, drag.y), width: Math.abs(x - drag.x), height: Math.abs(y - drag.y) };
+    }
+    /** 拉框途中按下右键：这次不放大，松开左键后画面不变。 */
+    function cancelBox(event) {
+        if (drag?.mode !== 'box' || event.button !== 2) return;
+        event.preventDefault();
+        drag.mode = 'cancelled';
+        zoomBox.hidden = true;
     }
     function onMove(event) {
         const [x, y] = point(event);
-        if (!drag) {
-            const node = nearest(x, y);
-            setHover(node ? node.index : null, node ? null : groupAt(x, y));
+        // 没有键按着却还记着拖动：松开那一下没有收到，就此收掉。
+        if (drag && !event.buttons) clearDrag();
+        if (!drag) { trackHover(x, y); return; }
+        if (event.pointerId !== drag.id || drag.mode === 'cancelled') return;
+        if (drag.mode === 'box') {
+            if (event.buttons & 2) { drag.mode = 'cancelled'; zoomBox.hidden = true; return; }
+            const box = boxAt(x, y);
+            zoomBox.hidden = box.width < 4 || box.height < 4;
+            if (!zoomBox.hidden) {
+                for (const [key, value] of Object.entries(box)) zoomBox.style[key] = `${value}px`;
+            }
             return;
         }
         if (!drag.moved && Math.hypot(x - drag.x, y - drag.y) < 4) return;
@@ -1373,14 +1695,29 @@ export function mountAtlas(container, source, options = {}) {
         schedule();
     }
     function onUp(event) {
-        if (!drag) return;
-        const wasDrag = drag.moved;
-        drag = null;
-        if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-        if (wasDrag) return;
+        if (!drag || event.pointerId !== drag.id) return;
+        const { mode, moved } = drag;
+        const box = mode === 'box' ? boxAt(...point(event)) : null;
+        clearDrag();
+        if (box && event.button === 0 && state.view === 'panorama' && box.width >= 8 && box.height >= 8) {
+            // 放大到框住的范围刚好撑满画面（留一点边），框的中心移到画面中心。
+            const cx = box.left + box.width / 2;
+            const cy = box.top + box.height / 2;
+            zoomAt(cx, cy, Math.max(1, 0.94 * Math.min(size.width / box.width, size.height / box.height)));
+            const cam = camera();
+            cam.x += size.width / 2 - cx;
+            cam.y += size.height / 2 - cy;
+            schedule();
+        }
+        if (mode !== 'normal' || moved || event.button !== 0) return;
         const [x, y] = point(event);
         const f = field();
         const close = f ? around(x, y) : [];
+        if (replay) {
+            // 回放里点一个亮着的片段：交给播放器去追踪它，这里不取详情。
+            if (close.length) replay.pick?.(f.ids[close[0]]);
+            return;
+        }
         if (close.length) {
             // 这一处不止一个节点：选中最近的，其余的列在右侧栏里，不用反复瞄准。
             const nearby = close.length > 1 ? { kind: state.kind, indices: close.slice(0, 12), total: close.length } : null;
@@ -1559,6 +1896,18 @@ export function mountAtlas(container, source, options = {}) {
             marks.append(toggle);
         }
         if (state.kind === 'tag') marks.append(el(doc, 'div', 'wa-note', '点的大小分三档，入度分位越高越大。'));
+        // 思维簇：只属于思维簇的节点默认不画。后端没有报告这类节点（库里没有，或者后端版本较早）时不出现这一段。
+        let clusters = null;
+        if (f.clusterNodes > 0) {
+            clusters = section('思维簇');
+            const toggle = el(doc, 'button', 'wa-toggle');
+            toggle.type = 'button';
+            toggle.setAttribute('aria-pressed', String(state.clusters));
+            toggle.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="5.5" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="10.5" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="10.5" r="2" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+            toggle.append(el(doc, 'span', '', '画出思维簇的节点'), el(doc, 'span', 'wa-num', String(f.clusterNodes)));
+            toggle.addEventListener('click', () => setClusters(!state.clusters));
+            clusters.append(toggle);
+        }
         // 话题团：点一个就展开，再点一次收起。节点很密、分不清也点不中时用。
         const groups = section('话题团');
         groups.append(el(doc, 'div', 'wa-note', '点团名或外弧展开，再点一次收起。'));
@@ -1586,7 +1935,7 @@ export function mountAtlas(container, source, options = {}) {
             ['向量维数', String(f.snapshot.dimension)],
             ['距离函数自检', check && check.ok ? `${check.identical} 个格点逐位相同` : '未通过，查询视图停用'],
         ]));
-        side.replaceChildren(info, shells, marks, groups, origin);
+        replaceSide(info, shells, marks, ...(clusters ? [clusters] : []), groups, origin);
     }
 
     /** 上一次点下去的地方不止一个节点时的候选表；没有就返回空数组，方便直接展开进 replaceChildren。 */
@@ -1623,7 +1972,7 @@ export function mountAtlas(container, source, options = {}) {
         if (!d.inField) {
             headBox.append(el(doc, 'div', 'wa-sub', '未进入双曲场'));
             headBox.append(el(doc, 'div', 'wa-note', REASON[d.reason] || '没有残差记录，或不在 River 网络的节点表里。'));
-            side.replaceChildren(headBox, ...candidates(f), fragments(d));
+            replaceSide(headBox, ...candidates(f), fragments(d));
             return;
         }
         const group = f.groups[d.group];
@@ -1665,7 +2014,7 @@ export function mountAtlas(container, source, options = {}) {
                 row.append(el(doc, 'span', 'wa-fade', item.name), el(doc, 'span', 'wa-num', fixed(f.radius[item.index], 3)));
             }, jump));
         }
-        side.replaceChildren(headBox, ...candidates(f), lines, fragments(d));
+        replaceSide(headBox, ...candidates(f), lines, fragments(d));
     }
 
     function fragments(d) {
@@ -1699,7 +2048,7 @@ export function mountAtlas(container, source, options = {}) {
             row.append(el(doc, 'span', 'wa-fade', item.name));
             if (item.index == null) row.append(el(doc, 'span', 'wa-num wa-dim', '未进场'));
         }, item => select('tag', { index: item.index, id: item.id }, { center: true })));
-        side.replaceChildren(headBox, ...candidates(f), text, tags);
+        replaceSide(headBox, ...candidates(f), text, tags);
     }
 
     function drawInset(target, f, q) {
@@ -1832,7 +2181,7 @@ export function mountAtlas(container, source, options = {}) {
         } else {
             out.append(el(doc, 'div', 'wa-note', '没有，两种排法的前几名相同。'));
         }
-        side.replaceChildren(headBox, projection, where, near, out, ...(state.messages ? [messagePicker()] : []));
+        replaceSide(headBox, projection, where, near, out, ...(state.messages ? [messagePicker()] : []));
         drawInset(inset, f, q);
     }
 
@@ -1880,23 +2229,51 @@ export function mountAtlas(container, source, options = {}) {
         return box;
     }
 
+    /** 右侧栏顶上“回到上一个节点”的那一行；这个场里没有离开过的节点就没有。 */
+    function recoveryRow() {
+        const previous = recent[state.kind][0];
+        if (!previous || !field()) return null;
+        const row = el(doc, 'div', 'wa-recover');
+        const back = el(doc, 'button', 'wa-recover-btn');
+        back.type = 'button';
+        back.innerHTML = '<svg class="wa-recover-ico" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+        back.append(el(doc, 'span', 'wa-recover-tag', shownSelection() ? '上一节点' : '恢复选中'),
+            el(doc, 'span', 'wa-fade wa-recover-name', previous.label));
+        back.addEventListener('click', restorePrevious);
+        row.append(back);
+        return row;
+    }
+
+    /** 右侧栏换内容都走这里。查询结果在显示时，点选节点只是重排同一页，滚动位置保持不动。 */
+    function replaceSide(...contents) {
+        const keepScroll = state.view === 'query' && Boolean(query());
+        const top = side.scrollTop;
+        side.toggleAttribute('data-query-results', keepScroll);
+        const recovery = recoveryRow();
+        if (recovery) contents.unshift(recovery);
+        side.replaceChildren(...contents);
+        if (keepScroll) side.scrollTop = top;
+    }
+
     function renderSide() {
+        if (replay) return;         // 回放用的实例没有右侧栏
         setRelationPreview(null);
         const f = field();
-        if (!f) { side.replaceChildren(); return; }
+        if (!f) { replaceSide(); return; }
         if (state.view === 'query' && query()) { renderQuerySide(f, query()); return; }
-        if (state.view === 'query' && (!state.selected || state.selected.kind !== state.kind)) {
+        const shown = shownSelection();
+        if (state.view === 'query' && (!shown || shown.kind !== state.kind)) {
             const hint = section('查询');
             hint.append(el(doc, 'div', 'wa-note', state.messages
                 ? '在全景图里点选一个节点再按“以此为查询”，或者在下面选一条对话消息。'
                 : '先在全景图里点选一个节点，再按“以此为查询”。'));
-            side.replaceChildren(hint, ...(state.messages ? [messagePicker()] : []));
+            replaceSide(hint, ...(state.messages ? [messagePicker()] : []));
             return;
         }
-        if (!state.selected || state.selected.kind !== state.kind) { renderOverview(f); return; }
+        if (!shown || shown.kind !== state.kind) { renderOverview(f); return; }
         const d = state.detail;
-        if (!d) { side.replaceChildren(el(doc, 'div', 'wa-note', '正在读取'), ...candidates(f)); return; }
-        if (d.failed) { side.replaceChildren(el(doc, 'div', 'wa-note', d.failed), ...candidates(f)); return; }
+        if (!d) { replaceSide(el(doc, 'div', 'wa-note', '正在读取'), ...candidates(f)); return; }
+        if (d.failed) { replaceSide(el(doc, 'div', 'wa-note', d.failed), ...candidates(f)); return; }
         if (d.kind === 'tag') renderTag(d, f); else renderChunk(d, f);
     }
 
@@ -1913,8 +2290,15 @@ export function mountAtlas(container, source, options = {}) {
     canvas.addEventListener('pointerdown', onDown);
     canvas.addEventListener('pointermove', onMove);
     canvas.addEventListener('pointerup', onUp);
-    canvas.addEventListener('pointercancel', () => { drag = null; });
-    canvas.addEventListener('pointerleave', () => setHover(null));
+    // 已经按着一个键时，再按第二个键不一定再派发 pointerdown，所以拉框途中的右键从 mousedown 里认。
+    canvas.addEventListener('mousedown', cancelBox);
+    // 全景图里右键用来平移，不弹出菜单。
+    canvas.addEventListener('contextmenu', event => { if (state.view === 'panorama') event.preventDefault(); });
+    canvas.addEventListener('pointercancel', clearDrag);
+    // 指针捕获丢了而键还按着时，拖动照旧（指针还在图上，事件照常到）；键已经松开才收场。
+    canvas.addEventListener('lostpointercapture', event => { if (!event.buttons) clearDrag(); });
+    win.addEventListener('blur', clearDrag);
+    canvas.addEventListener('pointerleave', dropHover);
     canvas.addEventListener('wheel', onWheel, { passive: false });
     mini.addEventListener('pointerdown', onMiniDown);
     mini.addEventListener('pointermove', onMiniMove);
@@ -1936,14 +2320,45 @@ export function mountAtlas(container, source, options = {}) {
         refreshTheme() {
             if (disposed) return;
             color = readColors();
+            replayTint = null;
             miniBase = null;
             const inset = side.querySelector('.wa-inset');
             if (inset && field() && query()) drawInset(inset, field(), query());
             schedule();
         },
+        ...(options.replayPanel ? {
+            /** 进回放前浏览停在哪里：播放器从这个镜头滑到回放的画面。 */
+            getBrowseState() {
+                const cam = state.view === 'panorama' && field() ? camera() : null;
+                return { kind: state.kind, view: state.view, camera: cam ? { x: cam.x, y: cam.y, scale: cam.scale } : null };
+            },
+            /** 回放播放时浏览的图和右侧栏让出位置（仍占着格子，样式在 replay.css），复位和查找停用；退出回放时恢复。 */
+            setBrowseVisible(visible) {
+                body.toggleAttribute('data-replay-playing', !visible);
+                for (const node of [plotColumn, side]) {
+                    node.inert = !visible;
+                    node.setAttribute('aria-hidden', String(!visible));
+                }
+                for (const node of [reset, searchInput]) node.disabled = !visible;
+                if (!visible) searchList.hidden = true;
+            },
+        } : {}),
+        ...(replay ? {
+            /** 播放器每一帧叫一次：{ to, points, labels, trails, shade, timing, … }，null 是只画底图。 */
+            setReplayFrame(value) { replayFrame = value; schedule(); },
+            /** 把镜头交还回放：回到整圈。 */
+            releaseCamera() {
+                const cam = state.camera[state.kind];
+                if (cam) cam.touched = false;
+                schedule();
+            },
+        } : {}),
         dispose() {
             disposed = true;
             if (frame) win.cancelAnimationFrame(frame);
+            if (hoverFrame) win.cancelAnimationFrame(hoverFrame);
+            clearDrag();
+            win.removeEventListener('blur', clearDrag);
             observer.disconnect();
             doc.fonts?.removeEventListener?.('loadingdone', onFontsLoaded);
             doc.removeEventListener('pointerdown', onDocumentDown);

@@ -3,12 +3,15 @@
   "name": "WarpedFieldAtlas",
   "displayName": "双曲场图",
   "version": "0.1.0",
-  "description": "把知识库里 RiverMemo V5 的双曲场画出来。全景图看每个 Tag、每个日记片段落在哪一圈；查询视图看一条查询最近的是谁、半径改变了哪些名次。数据由后端插件 WarpedFieldAtlas 提供，只读。在右栏“应用”里打开。",
+  "description": "把知识库里 RiverMemo V5 的双曲场画出来。全景图看每个 Tag、每个日记片段落在哪一圈；查询视图看一条查询最近的是谁、半径改变了哪些名次；检索回放把一次检索从标签起点到最终命中分步演出来。数据由后端插件 WarpedFieldAtlas 提供，只读。在右栏“应用”里打开。",
   "pluginType": "feature",
   "main": "index.js",
   "renderer": "modules/warpedFieldAtlas/renderer/index.js",
   "tests": [
-    "tests/warped-field-atlas.test.mjs"
+    "tests/warped-field-atlas.test.mjs",
+    "tests/warped-field-replay.test.mjs",
+    "tests/warped-field-replay-ipc.test.mjs",
+    "tests/warped-field-replay-window.test.mjs"
   ],
   "defaultEnabled": true
 }

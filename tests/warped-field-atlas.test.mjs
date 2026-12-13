@@ -13,8 +13,15 @@ const settings = async () => ({ vcpServerUrl: 'http://127.0.0.1:6105/v1/chat/com
 
 test('只放行这几种只读路径', () => {
     for (const route of ['/status', '/messages', '/messages?q=%E8%AE%B0%E5%BF%86', '/field/tag', '/field/chunk/node/12',
-        '/field/tag/query?node=5', '/field/chunk/query?message=ab12cd34ef', '/field/tag/query?message=ab12cd34ef&radius=0.42']) {
+        '/field/tag/query?node=5', '/field/chunk/query?message=ab12cd34ef', '/field/tag/query?message=ab12cd34ef&radius=0.42',
+        // 不含思维簇节点的范围：场、节点详情、查询三种路径都可以带。
+        '/field/tag?scope=diary', '/field/chunk/node/12?scope=diary', '/field/tag/query?node=5&scope=diary',
+        '/field/chunk/query?message=ab12cd34ef&scope=diary', '/field/tag/query?message=ab12cd34ef&radius=0.42&scope=diary']) {
         assert.ok(ROUTE.test(route), route);
+    }
+    for (const route of ['/field/tag?scope=all', '/field/tag?scope=diary&x=1', '/status?scope=diary', '/messages?scope=diary',
+        '/field/tag/query?scope=diary', '/field/tag/query?scope=diary&node=5', '/field/tag/node/12?scope=', '/field/tag?scope=diary#x']) {
+        assert.ok(!ROUTE.test(route), route);
     }
     for (const route of ['', '/', '/field/x', '/field/tag/node/1/../../x', '/status?x=1', 'http://example.com/', '/field/tag/query?node=5&x=1',
         '/messages?q=a&x=1', '/field/tag/query?message=../x', '/field/tag/query?message=ab12cd34ef&radius=9', '/field/tag/node/abc']) {

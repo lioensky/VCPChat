@@ -1,0 +1,346 @@
+/* 检索回放。颜色、字体全部用 atlas.css 在 .wa-root 上定的 --wa-* 变量（它们取自当前 VChat 主题），这里不另定颜色。
+   回放的面板由 mountAtlas 接进 .wa-body，所以这些变量在这里都取得到。直角、细线，与场图一致。 */
+
+/* 页头里的入口，样子跟“复位”一样；回放打开时按下。 */
+.wa-root .wa-replay-entry { flex: none; padding: 5px 12px; background: var(--wa-ink-2); color: var(--wa-text-2); }
+.wa-root .wa-replay-entry:hover { background: var(--wa-ink-3); color: var(--wa-text); }
+.wa-root .wa-replay-entry[aria-expanded="true"] { background: var(--wa-ink-3); color: var(--wa-text); }
+
+#atlas-browse { height: 100%; min-height: 0; min-width: 0; }
+#atlas-replay[hidden], #atlas-replay [hidden] { display: none !important; }
+
+/* 回放和浏览共用 .wa-body 的两格：图在左格，读数在右格。回放的容器自己不占位。 */
+#atlas-replay,
+.wa-replay-player,
+.wa-replay-player .workspace { display: contents; }
+
+#atlas-browse > .wa-root > .wa-body { grid-template-rows: minmax(0, 1fr); }
+#atlas-browse > .wa-root > .wa-body > .wa-plot-column,
+.wa-replay-player .plot,
+.wa-replay-setup { grid-area: 1 / 1; }
+#atlas-browse > .wa-root > .wa-body > .wa-side,
+.wa-replay-player .inspect { grid-area: 1 / 2; }
+
+/* 回放播放时浏览的图和右侧栏淡出，但仍占着格子，退出回放时原样回来。 */
+#atlas-browse > .wa-root > .wa-body > :is(.wa-plot-column, .wa-side) {
+    transition: opacity 280ms cubic-bezier(.22, 1, .36, 1), visibility 0s linear 0s;
+}
+.wa-body[data-replay-playing] > :is(.wa-plot-column, .wa-side) {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 280ms cubic-bezier(.22, 1, .36, 1), visibility 0s linear 280ms;
+}
+@keyframes wa-replay-panel-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes wa-replay-swap-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes wa-replay-swap-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* 查询表单：叠在图的上沿。 */
+.wa-replay-setup {
+    align-self: start;
+    z-index: 4;
+    min-width: 0;
+    max-height: 100%;
+    overflow: auto;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--wa-line-soft);
+    background: var(--wa-ink-1);
+    user-select: text;
+}
+.wa-replay-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.wa-replay-form label { color: var(--wa-text-2); }
+.wa-replay-form :is(input, select) {
+    height: 30px;
+    min-width: 0;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 0;
+    outline: 0;
+    background: var(--wa-ink-2);
+    color: var(--wa-text);
+    font: inherit;
+    color-scheme: dark;
+}
+body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
+.wa-replay-form select { max-width: min(220px, 45%); }
+.wa-replay-form input { flex: 1 1 12rem; }
+.wa-replay-form input::placeholder { color: var(--wa-text-3); }
+.wa-replay-form :is(input, select):focus-visible { background: var(--wa-ink-3); }
+.wa-replay-form .wa-btn { flex: none; height: 30px; }
+.wa-root :is(.wa-replay-form, .wa-replay-player) :is(button, input, select):disabled { opacity: .5; }
+#replay-status { margin: 6px 0 0; font-size: 12px; color: var(--wa-text-2); }
+#replay-status:empty { display: none; }
+
+.wa-replay-player :is(.inspect, .query-banner, .plot-caption) { overflow-wrap: anywhere; }
+.wa-replay-player #source-text { white-space: pre-wrap; }
+
+@scope (.wa-replay-player) {
+    h2, h3, p { margin: 0; }
+    ul { padding: 0; margin: 0; list-style: none; }
+    [hidden] { display: none !important; }
+    .eyebrow { font-size: 11.5px; letter-spacing: .08em; color: var(--wa-umber); }
+    .note { color: var(--wa-text-2); }
+
+    /* 左格：图、进度、图下说明 */
+    .plot {
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) auto auto;
+        min-width: 0;
+        min-height: 0;
+        background: var(--wa-ink-0);
+    }
+    .stage { position: relative; isolation: isolate; overflow: hidden; min-height: 0; }
+    /* 两张场图各占一层。Tag 场在交接时缩到右上角停靠，所以缩放以右上角为原点。 */
+    .layer { position: absolute; inset: 0; opacity: 0; pointer-events: none; transform-origin: top right; }
+    .layer[data-bridging] { transform-origin: center center; }
+    .layer[data-active] { pointer-events: auto; }
+    .layer[data-docked] { z-index: 3; transition: filter 420ms ease; }
+    .layer[data-docked][data-dock-state="standby"] { filter: saturate(.55); }
+    .layer[data-docked] .wa-mini { visibility: hidden; }
+    .layer .wa-root { background: transparent; min-height: 0; height: 100%; }
+    .layer :is(.wa-head, .wa-side, .wa-plate) { display: none; }
+    .layer .wa-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+    .layer .wa-plot-column { grid-template-rows: minmax(0, 1fr); }
+
+    .query-banner {
+        position: absolute;
+        top: 10px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 5;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        max-width: min(76%, 520px);
+        padding: 4px 12px;
+        border: 1px solid var(--wa-line);
+        background: var(--wa-ink-1);
+        font-size: 12.5px;
+        color: var(--wa-text);
+        pointer-events: none;
+    }
+    /* 小菱形：场图里菱形表示一个节点。 */
+    .query-core, .measure-obs-dot { flex: none; width: 6px; height: 6px; background: var(--wa-mark); transform: rotate(45deg); }
+    #query-banner-text {
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        font-weight: 600;
+        mask-image: linear-gradient(to right, black calc(100% - 14px), transparent);
+    }
+    .dock-badge {
+        position: absolute;
+        top: 16px;
+        right: 18px;
+        z-index: 6;
+        padding: 2px 8px;
+        border: 1px solid var(--wa-line);
+        background: var(--wa-ink-1);
+        font-size: 11.5px;
+        color: var(--wa-text-2);
+        pointer-events: none;
+        transition: opacity 360ms ease, color 360ms ease, border-color 360ms ease;
+    }
+    .dock-badge[data-active="true"] { color: var(--wa-text); border-color: var(--wa-mark); }
+
+    /* 整段回放的进度：每一步一段，当前一段随时间填满。 */
+    .replay-progress { display: flex; gap: 3px; height: 3px; margin: 0 16px 6px; }
+    .replay-progress i { flex: 1 1 0; min-width: 4px; overflow: hidden; background: var(--wa-line-soft); }
+    .replay-progress i[data-current] { background: var(--wa-line); }
+    .replay-progress b { display: block; height: 100%; background: var(--wa-mark); transform: scaleX(0); transform-origin: left center; }
+
+    .plot-caption {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 8px 28px;
+        min-height: 84px;
+        padding: 6px 16px 14px;
+        background: transparent;
+        border: 0;
+        animation: wa-replay-panel-in 420ms ease both;
+    }
+    .plot-caption-main {
+        position: relative;
+        display: grid;
+        gap: 3px;
+        min-width: 0;
+        max-width: min(100%, 42rem);
+        padding-inline-start: 12px;
+        border-inline-start: 2px solid var(--wa-mark);
+    }
+    .caption-kicker { display: flex; align-items: baseline; gap: 8px; line-height: 1.2; }
+    .caption-step { font-family: var(--wa-font-letter); font-size: 14px; letter-spacing: .04em; font-variant-numeric: tabular-nums; color: var(--wa-mark); }
+    .caption-phase { font-size: 11.5px; letter-spacing: .08em; color: var(--wa-umber); }
+    .plot-caption h2 { font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--wa-text); }
+    .cue { font-size: 13px; line-height: 1.55; color: var(--wa-text-2); }
+    .end-note {
+        margin-top: 4px;
+        padding: 6px 10px;
+        border: 1px solid var(--wa-mark);
+        background: var(--wa-ink-1);
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: var(--wa-text);
+    }
+    .plot-caption-meta {
+        position: relative;
+        display: grid;
+        gap: 3px;
+        justify-items: end;
+        min-width: 0;
+        margin-inline-start: auto;
+        text-align: right;
+    }
+    .plot-legend { font-size: 12px; line-height: 1.45; color: var(--wa-text-3); }
+
+    /* 换步时旧文字淡出、新文字淡入，不移动位置。 */
+    .inspect-stage { position: relative; display: grid; gap: 8px; transition: height 360ms ease; }
+    .swap-ghost {
+        position: absolute;
+        inset: 0;
+        display: inherit;
+        gap: inherit;
+        align-content: start;
+        justify-items: inherit;
+        text-align: inherit;
+        padding-inline-start: inherit;
+        pointer-events: none;
+        animation: wa-replay-swap-out 340ms ease forwards;
+    }
+    .plot-caption-main[data-step-swap] > :not(.swap-ghost),
+    .plot-caption-meta[data-step-swap] > :not(.swap-ghost),
+    .inspect-stage[data-step-swap] > :not(.swap-ghost) { animation: wa-replay-swap-in 540ms ease both; }
+    .source[data-panel-enter],
+    .replay-chunks[data-panel-enter] { animation: wa-replay-panel-in 480ms ease both; }
+
+    /* 右格：播放控制、本步读数、追踪的片段、片段名单 */
+    .inspect {
+        min-width: 0;
+        min-height: 0;
+        overflow: auto;
+        padding: 16px 16px 28px;
+        border-left: 1px solid var(--wa-line-soft);
+        background: var(--wa-ink-1);
+        user-select: text;
+        animation: wa-replay-panel-in 320ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+    .inspect > * + * { margin-top: 12px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .position { margin-inline-start: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .pick { padding: 10px 12px; border: 1px solid var(--wa-line); }
+    .pick label { font-size: 12px; color: var(--wa-text-2); }
+    .pick .wa-input { margin-block: 6px; }
+    /* 行有的是按钮：带上 :scope，盖过 atlas.css 里 .wa-root button 的清零。 */
+    :scope .line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 2px 10px;
+        width: 100%;
+        padding: 5px 4px;
+        border-top: 1px solid var(--wa-line-soft);
+        text-align: left;
+    }
+    :scope button.line:hover { background: var(--wa-lit); }
+    :scope .line:is([aria-pressed="true"], [aria-current="step"]) { background: color-mix(in srgb, var(--wa-text) 12%, transparent); }
+    :scope .line[aria-pressed="true"] { box-shadow: inset 2px 0 var(--wa-terra); }
+    .line .note { font-size: 12px; }
+    #show-evidence { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; font-size: 12px; }
+    #query-thread { color: var(--wa-text); font-weight: 600; }
+    #distance-thread, #query-radius { font-variant-numeric: tabular-nums; }
+    #description { font-size: 12.5px; line-height: 1.6; }
+    #coverage, #selected-status { font-size: 12px; color: var(--wa-text-3); }
+    #transfers:empty { display: none; }
+    .source { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--wa-line); overflow-wrap: anywhere; }
+    .source .wa-btn { justify-self: start; }
+    #selected-name { font-size: 14px; font-weight: 600; line-height: 1.35; }
+    #source-file { font-size: 12px; }
+    #source-text { margin-top: 4px; font-size: 12.5px; line-height: 1.6; color: var(--wa-text-2); }
+    .replay-chunks h3 { margin-bottom: 6px; font-size: 11.5px; font-weight: 400; letter-spacing: .08em; color: var(--wa-umber); }
+    :scope .replay-chunks .line { display: grid; gap: 1px; padding: 6px 4px; line-height: 1.45; }
+
+    /* 名次：召回名次到重排名次的一条线。 */
+    .rank-story {
+        display: grid;
+        grid-template-columns: max-content minmax(24px, 1fr) max-content;
+        align-items: center;
+        gap: 4px 10px;
+        padding-block: 8px;
+        border-block: 1px solid var(--wa-line-soft);
+    }
+    .rank-stop { display: grid; font-size: 12px; color: var(--wa-text-2); }
+    .rank-stop b { font-size: 28px; font-weight: 500; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--wa-text); }
+    .rank-destination { text-align: end; }
+    .rank-destination b { opacity: var(--rank-arrive, 0); color: var(--wa-mark); }
+    .rank-route { width: 100%; height: 38px; overflow: visible; fill: none; }
+    .rank-route path { vector-effect: non-scaling-stroke; }
+    .rank-guide { stroke: var(--wa-line); stroke-dasharray: 2 4; }
+    .rank-ink { stroke: var(--wa-mark); stroke-width: 2; stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--rank-travel, 0)); }
+    .rank-verdict { grid-column: 1 / -1; font-size: 12px; color: var(--wa-mark); opacity: var(--rank-settle, 0); }
+
+    /* 距离刻度和得分分解。 */
+    .replay-measures { display: grid; gap: 10px; font-variant-numeric: tabular-nums; }
+    .replay-measures section { display: grid; gap: 4px; }
+    .measure-heading { font-weight: 600; color: var(--wa-text); }
+    .measure-obs {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 8px;
+        border-inline-start: 2px solid var(--wa-mark);
+        background: var(--wa-ink-2);
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--wa-text-2);
+        opacity: var(--obs-reveal, 1);
+    }
+    .measure-axis { position: relative; height: 10px; margin-inline: 5px; border-bottom: 1px solid var(--wa-line); }
+    .measure-axis span {
+        position: absolute;
+        bottom: -3px;
+        left: var(--distance-position, 0%);
+        width: 1px;
+        height: 9px;
+        background: var(--wa-mark);
+        opacity: var(--distance-opacity, 0);
+    }
+    .measure-ticks { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--wa-text-2); }
+    .measure-sum > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; font-size: 12px; color: var(--wa-text-2); }
+    .measure-sum > div::after {
+        content: "";
+        grid-column: 1 / -1;
+        height: 2px;
+        margin-block: 2px 4px;
+        background: linear-gradient(to right, var(--wa-mark) var(--term-width), transparent var(--term-width));
+        transform: scaleX(var(--term-reveal, 0));
+        transform-origin: left;
+    }
+    .measure-total { display: flex; position: relative; height: 7px; background: var(--wa-line-soft); }
+    .measure-total > span {
+        flex-shrink: 0;
+        background: var(--wa-mark);
+        box-shadow: inset -1px 0 var(--wa-ink-1);
+        transform: scaleX(var(--term-reveal, 0));
+        transform-origin: left;
+    }
+    .measure-total > span:first-child { background: var(--wa-text-2); }
+    .measure-total > .measure-overflow {
+        position: absolute;
+        inset-block: 0;
+        right: 0;
+        border-inline-start: 1px solid var(--wa-text);
+        background: var(--wa-line-soft);
+    }
+}
+
+/* 系统要求减少动态效果时：不淡入淡出，直接换。 */
+@media (prefers-reduced-motion: reduce) {
+    #atlas-browse > .wa-root > .wa-body > :is(.wa-plot-column, .wa-side),
+    .wa-body[data-replay-playing] > :is(.wa-plot-column, .wa-side) { transition: none; }
+    .wa-replay-player :is(.inspect, .plot-caption, .swap-ghost, .source[data-panel-enter], .replay-chunks[data-panel-enter]),
+    .wa-replay-player :is(.plot-caption-main, .plot-caption-meta, .inspect-stage)[data-step-swap] > * { animation: none; }
+    .wa-replay-player :is(.inspect-stage, .layer[data-docked], .dock-badge) { transition: none; }
+}
