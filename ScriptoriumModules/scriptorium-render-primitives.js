@@ -520,6 +520,9 @@ ${markdownBaseCss('.vdoc-runtime')}
         function updateZoomLayout(root, zoom = 100) {
             if (!root) return;
             const scale = Math.max(50, Math.min(200, Number(zoom) || 100)) / 100;
+            root.querySelectorAll('.vdoc-flow-runtime').forEach((runtime) => {
+                runtime.style.setProperty('--vdoc-zoom', String(scale));
+            });
             root.querySelectorAll('.vdoc-page').forEach((page) => {
                 const baseHeight = page.offsetHeight;
                 page.style.setProperty(

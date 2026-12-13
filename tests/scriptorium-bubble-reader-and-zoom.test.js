@@ -98,6 +98,31 @@ app.whenReady().then(async () => {
         await page(`await window.ScriptoriumFileSession.openPath(${JSON.stringify(path.join(notesDir, 'README.md'))});`);
         await until(`!document.getElementById('md-bubble-toggle-btn').hidden`, '显示气泡阅读按钮');
 
+        // 1.5 验证普通 md 连续编辑下 Ctrl+滚轮 可放大也可缩小
+        await page(`
+            const ws = document.getElementById('document-workspace');
+            ws.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }));
+        `);
+        const mdFlowUp = await page(`
+            const rt = document.getElementById('page-stream')?.shadowRoot?.querySelector('.vdoc-flow-runtime');
+            return { zoomText: document.getElementById('zoom-value').textContent, vdocZoom: rt?.style.getPropertyValue('--vdoc-zoom') };
+        `);
+        assert.equal(mdFlowUp.zoomText, '105%');
+        assert.equal(mdFlowUp.vdocZoom, '1.05');
+        await page(`
+            const ws = document.getElementById('document-workspace');
+            ws.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true }));
+            ws.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true }));
+        `);
+        const mdFlowDown = await page(`
+            const rt = document.getElementById('page-stream')?.shadowRoot?.querySelector('.vdoc-flow-runtime');
+            return { zoomText: document.getElementById('zoom-value').textContent, vdocZoom: rt?.style.getPropertyValue('--vdoc-zoom') };
+        `);
+        assert.equal(mdFlowDown.zoomText, '95%');
+        assert.equal(mdFlowDown.vdocZoom, '0.95');
+        await page(`document.getElementById('zoom-in-btn').click();`);
+        assert.equal(await page(`return document.getElementById('zoom-value').textContent;`), '100%');
+
         // 2. 开启内嵌气泡阅读并验证互斥单选与字体继承
         await page(`document.getElementById('md-bubble-toggle-btn').click();`);
         await until(`!document.getElementById('vchat-bubble-host').hidden`, '气泡宿主展开');
@@ -111,7 +136,7 @@ app.whenReady().then(async () => {
         }, '内嵌气泡渲染 README');
         assert.equal(bubbleStyle.embedded, true);
 
-        // 3. 5% 缩放同步（按钮 + 滚轮）
+        // 3. 5% 缩放同步（按钮 + 气泡内 Ctrl+滚轮放大与缩小）
         await page(`document.getElementById('zoom-in-btn').click();`);
         assert.equal(await page(`return document.getElementById('zoom-value').textContent;`), '105%');
         const zoomSynced = await untilFrame(() => {
@@ -122,6 +147,23 @@ app.whenReady().then(async () => {
 
         await page(`document.getElementById('zoom-out-btn').click();`);
         assert.equal(await page(`return document.getElementById('zoom-value').textContent;`), '100%');
+
+        // 3b. 验证气泡内 Ctrl+滚轮 向下缩到 95%（修掉 step=10 导致只能放大不能缩小的 bug）
+        await untilFrame(() => {
+            window.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true }));
+            return true;
+        }, '气泡内发送向下滚轮');
+        await until(`document.getElementById('zoom-value').textContent === '95%'`, '气泡滚轮缩小至 95%');
+        const zoomShrunk = await untilFrame(() => {
+            const val = document.documentElement.style.getPropertyValue('--scriptorium-embedded-zoom');
+            return val === '0.95' ? val : null;
+        }, '缩小同步到内嵌 iframe');
+        assert.equal(zoomShrunk, '0.95');
+        await untilFrame(() => {
+            window.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }));
+            return true;
+        }, '气泡内发送向上滚轮恢复 100%');
+        await until(`document.getElementById('zoom-value').textContent === '100%'`, '气泡滚轮恢复 100%');
 
         // 4. 通过 NavigationController 拦截点击左侧大纲标题与段落跳转
         const beforeTop = await untilFrame(() => window.scrollY || document.scrollingElement.scrollTop || 1, '读取初始滚动');
