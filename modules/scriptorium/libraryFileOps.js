@@ -7,6 +7,7 @@ const nativeFs = require('node:fs');
 const path = require('path');
 const fs = require('fs-extra');
 const { isOfflineMountError, formatOfflineMountError } = require('./remotePaths');
+const fileTypes = require('./fileTypes');
 
 const INVALID_SEGMENT_PATTERN = /[\\/:*?"<>|]/;
 const MARKDOWN_EXT_PATTERN = /\.(md|markdown)$/i;
@@ -137,7 +138,7 @@ function isDocumentsBoardsReserved(parentDir, segmentName) {
     );
 }
 
-async function scanDir({ dirPath, rootKind = 'fixed', rootId = '' } = {}) {
+async function scanDir({ dirPath, rootKind = 'fixed', rootId = '', filterMode = '' } = {}) {
     let resolved;
     try {
         resolved = await assertWithinRoots(dirPath, { requireNotRoot: false, allowMissingSelf: false });
@@ -203,7 +204,9 @@ async function scanDir({ dirPath, rootKind = 'fixed', rootId = '' } = {}) {
     let extensions;
     if (rootKind === 'external') {
         await externalLibrary.ensureLoaded?.();
-        const mode = externalLibrary.getFilterMode?.() || 'markdown';
+        const mode = filterMode === 'all-docs' || filterMode === 'markdown'
+            ? filterMode
+            : (externalLibrary.getFilterMode?.() || 'markdown');
         extensions = externalLibrary.extensionsForFilter?.(mode) || deps.fixedExtensions;
     } else {
         extensions = deps.fixedExtensions;
@@ -244,11 +247,21 @@ async function scanDir({ dirPath, rootKind = 'fixed', rootId = '' } = {}) {
     };
 }
 
-async function createFile({ parentDir, fileName = '' } = {}) {
+async function createFile({ parentDir, fileName = '', filterMode = '' } = {}) {
     const resolvedParent = await assertWithinRoots(parentDir, { requireNotRoot: false, allowMissingSelf: false });
     const parentStat = await fs.stat(resolvedParent).catch(() => null);
     if (!parentStat || !parentStat.isDirectory()) {
         throw new Error('目标父文件夹不存在。');
+    }
+
+    const isInExternal = (deps.externalLibrary?.getRootPaths?.() || []).some((root) => sameOrInside(resolvedParent, root));
+    let scope = 'compact';
+    if (isInExternal) {
+        await deps.externalLibrary?.ensureLoaded?.();
+        const mode = filterMode === 'all-docs' || filterMode === 'markdown'
+            ? filterMode
+            : (deps.externalLibrary?.getFilterMode?.() || 'markdown');
+        scope = mode === 'all-docs' ? 'extended' : 'compact';
     }
 
     let targetPath;
@@ -257,16 +270,21 @@ async function createFile({ parentDir, fileName = '' } = {}) {
         targetPath = await pickDefaultMarkdownPath(resolvedParent);
     } else {
         const safeSegment = validateSingleSegmentName(raw, '文件名');
-        const finalName = MARKDOWN_EXT_PATTERN.test(safeSegment) ? safeSegment : `${safeSegment}.md`;
-        targetPath = path.join(resolvedParent, finalName);
+        const check = fileTypes.validateCreatableFileName(safeSegment, scope);
+        if (!check.ok) {
+            throw new Error(check.error);
+        }
+        targetPath = path.join(resolvedParent, check.name);
     }
 
     if (await fs.pathExists(targetPath)) {
         throw new Error(`文件「${path.basename(targetPath)}」已存在，请换个名称。`);
     }
 
-    const title = path.basename(targetPath).replace(MARKDOWN_EXT_PATTERN, '');
-    const initialBody = `# ${title}\n\n`;
+    const baseName = path.basename(targetPath);
+    const isMarkdown = MARKDOWN_EXT_PATTERN.test(baseName);
+    const title = baseName.replace(MARKDOWN_EXT_PATTERN, '');
+    const initialBody = isMarkdown ? `# ${title}\n\n` : '';
     try {
         const handle = await nativeFs.promises.open(targetPath, 'wx');
         try {
@@ -390,11 +408,19 @@ async function renameItem({ oldPath, newName } = {}) {
 
     let hiddenByFilter = false;
     const isInExternal = (deps.externalLibrary?.getRootPaths?.() || []).some((root) => strictlyInside(newPath, root));
-    if (!isDirectory && isInExternal) {
-        await deps.externalLibrary?.ensureLoaded?.();
-        const mode = deps.externalLibrary?.getFilterMode?.() || 'markdown';
-        if (mode === 'markdown' && !MARKDOWN_EXT_PATTERN.test(safeSegment)) {
-            hiddenByFilter = true;
+    if (!isDirectory) {
+        const ext = path.extname(safeSegment).toLowerCase();
+        if (isInExternal) {
+            await deps.externalLibrary?.ensureLoaded?.();
+            const mode = deps.externalLibrary?.getFilterMode?.() || 'markdown';
+            const allowed = deps.externalLibrary?.extensionsForFilter?.(mode) || deps.fixedExtensions;
+            if (!ext || (allowed && !allowed.has(ext))) {
+                hiddenByFilter = true;
+            }
+        } else if (deps.fixedExtensions) {
+            if (!ext || !deps.fixedExtensions.has(ext)) {
+                hiddenByFilter = true;
+            }
         }
     }
 

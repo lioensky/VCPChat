@@ -15,6 +15,7 @@ const { extractThemePreviewVariables } = require('../services/themePreviewVariab
 const scriptoriumImportService = require('../services/scriptoriumImportService');
 // Markdown、网页、PDF、表格、文本等文件原位打开（modules/scriptorium）。
 const fileViews = require('../scriptorium/fileViews');
+const fileTypes = require('../scriptorium/fileTypes');
 const {
     ScriptoriumFontCacheService,
 } = require('../services/scriptoriumFontCacheService');
@@ -27,9 +28,7 @@ const PROJECT_EXTENSIONS = new Set(['.vdocx', '.vpptx']);
 const EXPORT_FORMATS = new Set(['html-flow', 'html-paged', 'pdf']);
 const IMPORT_EXTENSIONS = new Set(scriptoriumImportService.SUPPORTED_EXTENSIONS);
 const OPEN_EXTENSIONS = new Set([...PROJECT_EXTENSIONS, ...IMPORT_EXTENSIONS, '.excalidraw']);
-const LIBRARY_EXTENSIONS = new Set([
-    '.vdocx', '.vpptx', '.docx', '.pptx', '.txt', '.html', '.md', '.excalidraw',
-]);
+const LIBRARY_EXTENSIONS = new Set(fileTypes.COMPACT_LIBRARY_EXTENSIONS);
 const RECENT_LIMIT = 12;
 const AGENT_REQUEST_TIMEOUT_MS = 30000;
 const AGENT_REVIEW_TIMEOUT_MS = 5 * 60 * 1000;

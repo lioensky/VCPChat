@@ -19,7 +19,10 @@ test('externalLibrary 支持持久化、筛选切换、移除保留在读文件�
         const extDir = path.join(tmpDir, 'notes');
         await fs.ensureDir(path.join(extDir, 'sub'));
         await fs.writeFile(path.join(extDir, 'README.md'), '# 目录说明', 'utf8');
+        await fs.writeFile(path.join(extDir, 'plain.txt'), '普通文本', 'utf8');
         await fs.writeFile(path.join(extDir, 'sub', 'data.json'), '{"a":1}', 'utf8');
+        await fs.writeFile(path.join(extDir, 'sub', 'script.py'), 'print(1)', 'utf8');
+        await fs.writeFile(path.join(extDir, 'sub', 'app.log'), 'debug log', 'utf8');
 
         externalLibrary.configure({ filePath: cfgFile });
         fileAccess.configure({
@@ -32,16 +35,20 @@ test('externalLibrary 支持持久化、筛选切换、移除保留在读文件�
         assert.equal(added.firstFilePath, path.join(extDir, 'README.md'));
         assert.equal(await fileAccess.allowed(path.join(extDir, 'README.md')), true);
 
-        // 默认 markdown 筛选下仅显示 README.md
+        // 默认「文档」筛选（markdown 枚举）包含 .md 与 .txt，不含 .json/.py/.log
         const mdSnap = await externalLibrary.buildExternalLibraryRoots();
         assert.equal(mdSnap.filterMode, 'markdown');
         assert.equal(mdSnap.externalRoots.length, 1);
-        assert.equal(mdSnap.externalRoots[0].children.length, 1);
-        assert.equal(mdSnap.externalRoots[0].children[0].name, 'README.md');
+        assert.deepEqual(
+            mdSnap.externalRoots[0].children.map((c) => c.name).sort(),
+            ['README.md', 'plain.txt']
+        );
 
-        // 切换 all-docs 后可见 sub/data.json
+        // 切换「更多类型的文档」（all-docs 枚举）后可见 sub/data.json 与 sub/script.py，但仍过滤 sub/app.log
         const allSnap = await externalLibrary.buildExternalLibraryRoots({ filterMode: 'all-docs' });
-        assert.equal(allSnap.externalRoots[0].children.some((c) => c.type === 'directory' && c.name === 'sub'), true);
+        const subDir = allSnap.externalRoots[0].children.find((c) => c.type === 'directory' && c.name === 'sub');
+        assert.ok(subDir);
+        assert.deepEqual(subDir.children.map((c) => c.name).sort(), ['data.json', 'script.py']);
 
         // 重置加载验证磁盘持久化
         externalLibrary.configure({ filePath: cfgFile });
@@ -199,7 +206,7 @@ test('ScriptoriumLibrary 渲染外部目录、离线卡片、筛选切换与行�
     elements['library-filter-btn'].click();
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(calls[1], ['filter', 'all-docs']);
-    assert.equal(elements['library-filter-btn'].textContent, '全部文档');
+    assert.equal(elements['library-filter-btn'].textContent, '更多类型');
     controller.dispose();
 });
 

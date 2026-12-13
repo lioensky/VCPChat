@@ -6,15 +6,10 @@
 const path = require('path');
 const fs = require('fs-extra');
 const { grant: grantFileAccess } = require('./fileAccess');
+const fileTypes = require('./fileTypes');
 
-const EXTERNAL_MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
-const EXTERNAL_ALL_DOC_EXTENSIONS = new Set([
-    '.vdocx', '.docx', '.vpptx', '.pptx',
-    '.md', '.markdown', '.txt', '.html', '.htm',
-    '.pdf', '.xlsx', '.xls', '.csv', '.tsv',
-    '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg',
-    '.json', '.yaml', '.yml',
-]);
+const EXTERNAL_MARKDOWN_EXTENSIONS = new Set(fileTypes.COMPACT_LIBRARY_EXTENSIONS);
+const EXTERNAL_ALL_DOC_EXTENSIONS = new Set(fileTypes.EXTENDED_LIBRARY_EXTENSIONS);
 const EXTERNAL_IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '__pycache__']);
 const OFFLINE_MOUNT_ERROR_CODES = new Set(['ENODEV', 'EIO', 'EHOSTUNREACH', 'ETIMEDOUT', 'ENOTCONN']);
 const EXTERNAL_SCAN_MAX_DEPTH = 6;
