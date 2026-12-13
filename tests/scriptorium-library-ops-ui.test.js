@@ -8,13 +8,14 @@ const libraryModule = require('../ScriptoriumModules/scriptorium-library');
 
 function createDomHarness() {
     const dom = new JSDOM(`<!doctype html><html><body>
-        <button id="library-filter-btn" aria-pressed="true">仅 MD</button>
+        <button id="library-filter-btn" aria-pressed="true">文档</button>
         <button id="library-add-btn"></button>
         <button id="library-refresh-btn"></button>
         <div id="document-library-tree"></div>
     </body></html>`, { url: 'https://localhost/' });
     const { window } = dom;
     const { document } = window;
+    window.ScriptoriumFileTypes = require('../modules/scriptorium/fileTypes');
     const elements = {
         'library-filter-btn': document.getElementById('library-filter-btn'),
         'library-add-btn': document.getElementById('library-add-btn'),
@@ -299,7 +300,7 @@ test('ScriptoriumLibrary: 离线外部根目录恢复后动态刷新状态，且
     assert.equal(extRoot.dataset.offline, '0');
     assert.ok(extRoot.querySelector('.library-file[data-path="/mnt/remote/pi5plus4/docs/online.md"]'));
     extRoot.querySelector(':scope > summary').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
-    const createBtn = Array.from(document.querySelectorAll('.scriptorium-menu button')).find((b) => b.textContent === '新建 Markdown');
+    const createBtn = Array.from(document.querySelectorAll('.scriptorium-menu button')).find((b) => b.textContent === '新建文件');
     assert.equal(createBtn.disabled, false);
 
     // 展开 folderB 后将其重命名为 folderB2 -> folderB2 保持展开
@@ -322,9 +323,10 @@ test('ScriptoriumLibrary: 离线外部根目录恢复后动态刷新状态，且
 });
 
 
-test('ScriptoriumLibrary: 新建 Markdown 确认时先关闭弹窗再调用 openPath，避免遮挡未保存确认框', async () => {
+test('ScriptoriumLibrary: 右键新建文件预填高亮主名、按档位前置拦阻非法后缀，并在关闭弹窗后再调用 openPath', async () => {
     const { window, document, elements } = createDomHarness();
     let scrimStillPresentWhenOpenPathCalled = null;
+    let createCalledCount = 0;
 
     window.ScriptoriumFileViews = {
         toast: () => {},
@@ -338,9 +340,10 @@ test('ScriptoriumLibrary: 新建 Markdown 确认时先关闭弹窗再调用 open
         renderRecent: async () => {},
     };
     window.scriptoriumAPI = {
-        library: async (cmd) => {
+        library: async (cmd, payload) => {
             if (cmd === 'create-file') {
-                return { success: true, filePath: '/notes/中文新文稿.md' };
+                createCalledCount += 1;
+                return { success: true, filePath: `/notes/${payload.fileName}` };
             }
             if (cmd === 'scan-dir') {
                 return {
@@ -357,15 +360,6 @@ test('ScriptoriumLibrary: 新建 Markdown 确认时先关闭弹窗再调用 open
         view: async () => ({}),
     };
 
-    const snapshot = {
-        success: true,
-        filterMode: 'markdown',
-        roots: [
-            { id: 'notes', label: '用户笔记', description: '笔记', path: '/notes', children: [] },
-        ],
-        externalRoots: [],
-    };
-
     const controller = libraryModule.createLibraryController({
         document,
         elements,
@@ -374,20 +368,42 @@ test('ScriptoriumLibrary: 新建 Markdown 确认时先关闭弹窗再调用 open
             assert.equal(filePath, '/notes/中文新文稿.md');
         },
         notificationPort: { show: () => {} },
-        persistencePort: { listDocumentLibrary: async () => snapshot },
+        persistencePort: {
+            listDocumentLibrary: async () => ({
+                success: true,
+                filterMode: 'markdown',
+                roots: [
+                    { id: 'notes', label: '用户笔记', description: '笔记', path: '/notes', children: [] },
+                ],
+                externalRoots: [],
+            }),
+        },
     });
     controller.bind();
     await controller.refresh();
 
     const summary = document.querySelector('details[data-dir-path="/notes"] > summary');
     summary.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
-    Array.from(document.querySelectorAll('.scriptorium-menu button')).find((b) => b.textContent === '新建 Markdown').click();
+    Array.from(document.querySelectorAll('.scriptorium-menu button')).find((b) => b.textContent === '新建文件').click();
 
     const input = document.querySelector('.scriptorium-dlg input');
-    input.value = '中文新文稿';
+    assert.match(input.value, /^新建笔记-\d{4}\.md$/);
+    assert.equal(input.selectionStart, 0);
+    assert.equal(input.selectionEnd, input.value.lastIndexOf('.'));
+
+    // 输入精简档不支持的 .py 后缀：留在弹窗内红字拦截，绝不发 IPC
+    input.value = 'bad.py';
+    document.querySelector('.scriptorium-dlg').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(createCalledCount, 0);
+    assert.ok(document.querySelector('.scriptorium-dlg-scrim'));
+    assert.match(document.querySelector('.scriptorium-dlg-err').textContent, /不支持/);
+
+    input.value = '中文新文稿.md';
     document.querySelector('.scriptorium-dlg').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 30));
 
+    assert.equal(createCalledCount, 1);
     assert.equal(scrimStillPresentWhenOpenPathCalled, false);
     assert.equal(document.querySelector('.scriptorium-dlg-scrim'), null);
 

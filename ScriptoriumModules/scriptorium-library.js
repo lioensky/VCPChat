@@ -211,16 +211,42 @@
             });
         }
 
+        function resolveFileTypes() {
+            if (windowRef?.ScriptoriumFileTypes) return windowRef.ScriptoriumFileTypes;
+            if (globalThis?.ScriptoriumFileTypes) return globalThis.ScriptoriumFileTypes;
+            if (typeof require === 'function') {
+                try {
+                    return require('../modules/scriptorium/fileTypes');
+                } catch {
+                    return null;
+                }
+            }
+            return null;
+        }
+
+        function defaultNewNoteFileName() {
+            const now = new Date();
+            const hh = String(now.getHours()).padStart(2, '0');
+            const mm = String(now.getMinutes()).padStart(2, '0');
+            return `新建笔记-${hh}${mm}.md`;
+        }
+
+        function createScopeForRootKind(rootKind) {
+            return rootKind === 'external' && currentFilterMode === 'all-docs'
+                ? 'extended'
+                : 'compact';
+        }
+
         function syncFilterButton(mode) {
             currentFilterMode = mode === 'all-docs' ? 'all-docs' : 'markdown';
             const btn = elements['library-filter-btn'];
             if (!btn) return;
-            const mdOnly = currentFilterMode === 'markdown';
-            btn.setAttribute('aria-pressed', String(mdOnly));
-            btn.textContent = mdOnly ? '仅 MD' : '全部文档';
-            btn.title = mdOnly
-                ? '外部目录当前仅显示 Markdown；点击切换为全部可读文档'
-                : '外部目录当前显示全部可读文档；点击切回仅 Markdown';
+            const compactMode = currentFilterMode === 'markdown';
+            btn.setAttribute('aria-pressed', String(compactMode));
+            btn.textContent = compactMode ? '文档' : '更多类型';
+            btn.title = compactMode
+                ? '外部目录当前显示日常文档；点击切换为显示更多类型（配置与代码，不含 .log）'
+                : '外部目录当前显示更多类型的文档；点击切回日常文档';
         }
 
         function closeFallbackMenu() {
@@ -588,7 +614,12 @@
 
             let res;
             try {
-                res = await callLibrary('scan-dir', { dirPath, rootKind, rootId });
+                res = await callLibrary('scan-dir', {
+                    dirPath,
+                    rootKind,
+                    rootId,
+                    filterMode: currentFilterMode,
+                });
             } catch (error) {
                 if (force) showNotice(`刷新目录失败：${error.message}`, 'error', 4000);
                 return false;
@@ -648,7 +679,7 @@
                 empty.className = 'library-root-empty';
                 empty.textContent = isRoot
                     ? (rootKind === 'external' ? '当前筛选条件下暂无匹配文档。' : '目录为空。保存或放入支持的文件后刷新。')
-                    : '文件夹为空，可右键新建 Markdown。';
+                    : '文件夹为空，可右键新建文件。';
                 childrenHost.replaceChildren(empty);
             }
 
@@ -704,18 +735,34 @@
             }
         }
 
-        function promptCreateFile(dirPath) {
+        function promptCreateFile(dirPath, rootKind = 'fixed') {
+            const scope = createScopeForRootKind(rootKind);
+            const fileTypes = resolveFileTypes();
+            const hint = fileTypes?.buildCreatableHint?.(scope)
+                || '当前目录支持新建：.md、.markdown、.txt、.html、.htm';
+            const defaultName = defaultNewNoteFileName();
             openModalDialog({
-                title: '新建 Markdown 文档',
-                description: `将在「${baseNameOf(dirPath)}」下创建 .md 文件（留空则自动按当前时间命名）。`,
-                inputLabel: '文件名（自动补全 .md 后缀）',
-                initialValue: '',
-                placeholder: '例如：会议纪要 或 方案 v1.2',
+                title: '新建文件',
+                description: `将在「${baseNameOf(dirPath)}」下创建新文件。${hint}。`,
+                inputLabel: '文件名（含扩展名）',
+                initialValue: defaultName,
+                selectStemOnly: true,
+                placeholder: '例如：会议纪要.md 或 备忘.txt',
                 confirmLabel: '创建并打开',
                 onConfirm: async (rawName) => {
+                    const trimmed = String(rawName || '').trim();
+                    if (fileTypes?.validateCreatableFileName) {
+                        const check = fileTypes.validateCreatableFileName(trimmed, scope);
+                        if (!check.ok) {
+                            throw new Error(check.error);
+                        }
+                    } else if (!trimmed) {
+                        throw new Error('请输入文件名（包含扩展名）。');
+                    }
                     const res = await callLibrary('create-file', {
                         parentDir: dirPath,
-                        fileName: rawName,
+                        fileName: trimmed,
+                        filterMode: currentFilterMode,
                     });
                     pinnedEmptyDirs.delete(normalizePathKey(dirPath));
                     await refreshDirectory(dirPath, { force: true, openAfter: true });
@@ -821,7 +868,7 @@
                     });
 
                     if (res?.hiddenByFilter) {
-                        showNotice('已重命名为非 Markdown 文件，当前「仅 MD」筛选下已隐藏。', 'info', 4200);
+                        showNotice('已重命名；在当前目录筛选下已从目录树隐藏。', 'info', 4200);
                     }
 
                     if (res?.newPath) {
@@ -907,11 +954,14 @@
             const offline = Boolean(dirInfo.offline);
             const items = [];
             if (hasLibraryOpsSupport()) {
+                const targetRootKind = dirInfo.rootKind === 'external' || dirInfo.isExternalRoot
+                    ? 'external'
+                    : 'fixed';
                 items.push(
                     {
-                        label: '新建 Markdown',
+                        label: '新建文件',
                         disabled: offline,
-                        act: () => promptCreateFile(dirInfo.path),
+                        act: () => promptCreateFile(dirInfo.path, targetRootKind),
                     },
                     {
                         label: '新建文件夹',
@@ -1020,6 +1070,7 @@
                                 path: entry.path,
                                 isRoot: false,
                                 isExternalRoot: false,
+                                rootKind: rootMeta.rootKind === 'external' ? 'external' : 'fixed',
                                 offline: false,
                             });
                         });
@@ -1040,7 +1091,7 @@
                     } else if (entry.pinnedEmpty) {
                         const tip = documentRef.createElement('div');
                         tip.className = 'library-root-empty';
-                        tip.textContent = '文件夹为空，可右键新建 Markdown。';
+                        tip.textContent = '文件夹为空，可右键新建文件。';
                         children.appendChild(tip);
                     }
                     details.append(summary, children);

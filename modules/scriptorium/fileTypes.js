@@ -139,5 +139,94 @@
         return { name, script, mode };
     };
 
-    return Object.freeze({ TYPES, typeOf, kindOf, nameOfKind, opensInPlace, isOverlay, overlayExtensions, languageOf, extensionOf, markText });
+    const COMPACT_LIBRARY_EXTENSIONS = Object.freeze([
+        '.vdocx', '.vpptx', '.docx', '.pptx',
+        '.txt', '.html', '.htm', '.md', '.markdown', '.excalidraw',
+    ]);
+    const COMPACT_CREATE_EXTENSIONS = Object.freeze([
+        '.md', '.markdown', '.txt', '.html', '.htm',
+    ]);
+    const EXTENDED_CREATE_EXTENSIONS = Object.freeze(Array.from(new Set([
+        ...COMPACT_CREATE_EXTENSIONS,
+        ...Object.keys(LANGUAGES).filter((ext) => ext !== '.log'),
+    ])));
+    const EXTENDED_LIBRARY_EXTENSIONS = Object.freeze(Array.from(new Set([
+        ...COMPACT_LIBRARY_EXTENSIONS,
+        ...EXTENDED_CREATE_EXTENSIONS,
+        '.csv', '.tsv', '.xlsx', '.xls', '.xlsm',
+        '.pdf',
+        '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.bmp', '.ico', '.avif',
+    ])));
+
+    const creatableExtensionsFor = (scope) => (
+        scope === 'extended' || scope === 'all-docs'
+            ? EXTENDED_CREATE_EXTENSIONS
+            : COMPACT_CREATE_EXTENSIONS
+    );
+
+    const buildCreatableHint = (scope) => {
+        const isExtended = scope === 'extended' || scope === 'all-docs';
+        if (!isExtended) {
+            return `当前目录仅支持新建：${COMPACT_CREATE_EXTENSIONS.join('、')}`;
+        }
+        return '当前目录支持新建：.md、.markdown、.txt、.html、.htm 及常见配置/代码后缀（不含 .log）';
+    };
+
+    const validateCreatableFileName = (rawName, scope = 'compact') => {
+        const segment = String(rawName || '').trim();
+        if (!segment) {
+            return { ok: false, reason: 'empty', error: '请输入文件名（包含扩展名）。' };
+        }
+        if (segment.startsWith('.')) {
+            return { ok: false, reason: 'dotfile', error: '请输入完整文件名，不能以 "." 开头。' };
+        }
+        const dot = segment.lastIndexOf('.');
+        if (dot <= 0 || dot >= segment.length - 1) {
+            return {
+                ok: false,
+                reason: 'missing-extension',
+                error: `请明确填写文件扩展名。${buildCreatableHint(scope)}`,
+            };
+        }
+        const ext = segment.slice(dot).toLowerCase();
+        const allowed = creatableExtensionsFor(scope);
+        if (allowed.includes(ext)) {
+            return { ok: true, name: segment, ext };
+        }
+        const isExtended = scope === 'extended' || scope === 'all-docs';
+        if (!isExtended && EXTENDED_CREATE_EXTENSIONS.includes(ext)) {
+            return {
+                ok: false,
+                reason: 'compact-only',
+                ext,
+                error: `不支持在当前模式下新建 "${ext}" 文件。${buildCreatableHint(scope)}（在外部目录切换至「更多类型」可新建此格式）`,
+            };
+        }
+        return {
+            ok: false,
+            reason: 'unsupported',
+            ext,
+            error: `不支持新建 "${ext}" 文件。${buildCreatableHint(scope)}`,
+        };
+    };
+
+    return Object.freeze({
+        TYPES,
+        typeOf,
+        kindOf,
+        nameOfKind,
+        opensInPlace,
+        isOverlay,
+        overlayExtensions,
+        languageOf,
+        extensionOf,
+        markText,
+        COMPACT_LIBRARY_EXTENSIONS,
+        COMPACT_CREATE_EXTENSIONS,
+        EXTENDED_CREATE_EXTENSIONS,
+        EXTENDED_LIBRARY_EXTENSIONS,
+        creatableExtensionsFor,
+        buildCreatableHint,
+        validateCreatableFileName,
+    });
 });

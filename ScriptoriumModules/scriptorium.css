@@ -1145,10 +1145,15 @@ body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-side
 
 .library-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     padding: 20px 16px 8px 18px;
+}
+
+.library-header > div {
+    min-width: 0;
 }
 
 .library-header h2 {
@@ -1161,17 +1166,21 @@ body:is(:not(.home-state), .scriptorium-file-view-open) .outline-panel[data-side
     display: inline-flex;
     align-items: center;
     flex-shrink: 0;
+    max-width: 100%;
     gap: 5px;
 }
 
 .library-filter-btn {
     height: 28px;
+    max-width: 108px;
     padding: 0 8px;
+    overflow: hidden;
     border: 1px solid var(--scriptorium-hairline);
     border-radius: 999px;
     color: var(--secondary-text);
     background: color-mix(in srgb, var(--input-bg) 58%, transparent);
     font: 650 var(--scriptorium-local-micro-fs)/1 var(--scriptorium-ui);
+    text-overflow: ellipsis;
     white-space: nowrap;
     cursor: pointer;
     transition: color .16s ease, border-color .16s ease, background .16s ease;
