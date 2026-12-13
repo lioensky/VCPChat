@@ -28,6 +28,9 @@
     };
     const welcomeShown = () => document.getElementById('welcome-state')?.hidden === false;
     const MAX_BUBBLE_CHARS = 20 * 1024 * 1024;
+    const MIN_FONT_PX = 10;
+    const MAX_FONT_PX = 36;
+    const MAX_TEXT_HIGHLIGHTS = 1500;
 
     let file = null; // { filePath, name, eol, bom, encoding, mtime, generation, saving, readOnly, rawText }
     let generation = 0;
@@ -36,7 +39,12 @@
     let loading = false;
     let bubbleMode = false;
     let bubbleZoom = 100;
+    let tempFontPx = null;
     let savedScroll = null;
+    let textMatchIndex = -1;
+    let lastTextQuery = '';
+    let textFindMarks = [];
+    let findDebounceTimer = 0;
     const loadedModes = new Map();
 
     const work = make('div', 'scriptorium-text-work');
@@ -49,6 +57,8 @@
     conflict.append(make('span', '', '文件已在别处修改'),
         button('scriptorium-file-button', '', '使用文件中的版本', () => void reload({ discard: true })),
         button('scriptorium-file-button', '', '保留我的修改', () => void save({ force: true })));
+    const fontBtn = button('scriptorium-file-button scriptorium-text-font-btn', '', '', () => applyTempFontPx(null));
+    fontBtn.hidden = true;
     const bubbleBtn = button('scriptorium-file-button', '用 VCP 气泡阅读排版查看当前纯文本（不创建临时文件）', '气泡阅读', () => void toggleBubbleMode());
     bubbleBtn.hidden = true;
     bubbleBtn.setAttribute('aria-pressed', 'false');
@@ -56,18 +66,20 @@
     saveAsMdBtn.hidden = true;
     const foldNote = make('small', 'scriptorium-text-note');
     foldNote.hidden = true;
-    head.append(label, foldNote, make('span', 'grow'), conflict, bubbleBtn, saveAsMdBtn);
+    head.append(label, foldNote, make('span', 'grow'), conflict, fontBtn, bubbleBtn, saveAsMdBtn);
 
     const findBar = make('div', 'scriptorium-text-findbar');
     findBar.hidden = true;
     const findInput = make('input');
     findInput.type = 'search';
-    findInput.placeholder = '在气泡阅读中查找…';
-    findInput.setAttribute('aria-label', '在气泡阅读中查找');
-    const findPrevBtn = button('scriptorium-file-button', '上一个 (Shift+Enter)', '↑', () => forwardBubbleFind(true));
-    const findNextBtn = button('scriptorium-file-button', '下一个 (Enter)', '↓', () => forwardBubbleFind(false));
-    const findCloseBtn = button('scriptorium-file-button', '关闭查找 (Esc)', '×', () => closeBubbleFind());
-    findBar.append(findInput, findPrevBtn, findNextBtn, findCloseBtn);
+    findInput.placeholder = '在文本中查找…';
+    findInput.setAttribute('aria-label', '在文本中查找');
+    const findCount = make('span', 'scriptorium-text-find-count');
+    findCount.hidden = true;
+    const findPrevBtn = button('scriptorium-file-button', '上一个 (Shift+Enter)', '↑', () => stepFind(true));
+    const findNextBtn = button('scriptorium-file-button', '下一个 (Enter)', '↓', () => stepFind(false));
+    const findCloseBtn = button('scriptorium-file-button', '关闭查找 (Esc)', '×', () => closeFind());
+    findBar.append(findInput, findCount, findPrevBtn, findNextBtn, findCloseBtn);
 
     const bodyStage = make('div', 'scriptorium-text-stage');
     const host = make('div', 'scriptorium-pane-body scriptorium-text-source source-editor-shell');
@@ -83,7 +95,7 @@
     const bubbleBridge = window.ScriptoriumBubbleBridge?.createEmbeddedBridge?.({
         frame: bubbleFrame,
         loadAppearance: () => api()?.loadViewerAppearance?.(),
-        onOpenFind: () => { if (file && bubbleMode) openBubbleFind(); },
+        onOpenFind: () => { if (file && bubbleMode) openFind(); },
         onZoomStep: (delta) => {
             if (!file || !bubbleMode || !delta) return;
             bubbleZoom = Math.max(50, Math.min(200, Math.round((bubbleZoom + delta) / 5) * 5));
@@ -109,59 +121,215 @@
         },
     }) || null;
 
+    function readBaseFontPx() {
+        const raw = getComputedStyle(document.documentElement).getPropertyValue('--scriptorium-fs-code');
+        const parsed = Number.parseFloat(raw);
+        return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 12;
+    }
+
+    function syncFontButton() {
+        const active = Boolean(file && !bubbleMode);
+        fontBtn.hidden = !active;
+        if (!active) return;
+        const base = readBaseFontPx();
+        const shown = tempFontPx ?? base;
+        fontBtn.textContent = `${shown}px`;
+        fontBtn.dataset.overridden = tempFontPx !== null ? 'true' : 'false';
+        fontBtn.title = tempFontPx !== null
+            ? `当前临时字号 ${shown}px（仅本次打开有效，点击恢复默认 ${base}px；可用 Ctrl+滚轮 调整）`
+            : `当前文本字号 ${shown}px（跟随设置「源码、Diff 与代码文件」，可用 Ctrl+滚轮 临时调整）`;
+    }
+
+    function applyTempFontPx(nextPx) {
+        if (nextPx === null || nextPx === undefined) {
+            tempFontPx = null;
+            host.style.removeProperty('--scriptorium-fs-code');
+        } else {
+            const clamped = Math.max(MIN_FONT_PX, Math.min(MAX_FONT_PX, Math.round(nextPx)));
+            tempFontPx = clamped;
+            host.style.setProperty('--scriptorium-fs-code', `${clamped}px`);
+        }
+        syncFontButton();
+        refresh();
+    }
+
     function currentText() {
         if (!file) return '';
         if (file.readOnly && typeof file.rawText === 'string') return file.rawText;
         return editor?.getValue() ?? file.rawText ?? '';
     }
 
-    function openBubbleFind() {
-        if (!file || !bubbleMode) return;
+    function clearTextFindMarks() {
+        if (!textFindMarks.length) return;
+        const marks = textFindMarks;
+        textFindMarks = [];
+        if (editor) {
+            editor.operation(() => {
+                marks.forEach((mark) => mark.clear());
+            });
+        }
+    }
+
+    function updateFindCount(currentOneBased, total) {
+        const hasQuery = Boolean(String(findInput.value || ''));
+        if (bubbleMode || !hasQuery) {
+            findCount.hidden = true;
+            findCount.textContent = '';
+            return;
+        }
+        findCount.hidden = false;
+        findCount.textContent = total > 0 ? `${currentOneBased} / ${total}` : '0 / 0';
+    }
+
+    function applyTextSearch(query, { jump = false, backward = false, scrollToActive = true } = {}) {
+        if (!file || bubbleMode || !editor) return;
+        const needle = String(query || '').toLowerCase();
+        if (!needle) {
+            lastTextQuery = '';
+            textMatchIndex = -1;
+            clearTextFindMarks();
+            updateFindCount(0, 0);
+            return;
+        }
+        if (needle !== lastTextQuery) {
+            lastTextQuery = needle;
+            textMatchIndex = -1;
+        }
+        const doc = editor.getDoc();
+        const lineCount = doc.lineCount();
+        const matches = [];
+        const needleLen = needle.length;
+        for (let lineNo = 0; lineNo < lineCount; lineNo += 1) {
+            const lineText = doc.getLine(lineNo).toLowerCase();
+            let fromIdx = 0;
+            while (fromIdx <= lineText.length - needleLen) {
+                const hit = lineText.indexOf(needle, fromIdx);
+                if (hit < 0) break;
+                matches.push({
+                    from: { line: lineNo, ch: hit },
+                    to: { line: lineNo, ch: hit + needleLen },
+                });
+                fromIdx = hit + needleLen;
+            }
+        }
+        if (!matches.length) {
+            textMatchIndex = -1;
+            clearTextFindMarks();
+            updateFindCount(0, 0);
+            return;
+        }
+
+        if (jump) {
+            if (textMatchIndex < 0) {
+                textMatchIndex = backward ? matches.length - 1 : 0;
+            } else {
+                textMatchIndex = (textMatchIndex + (backward ? -1 : 1) + matches.length) % matches.length;
+            }
+        } else if (textMatchIndex < 0 || textMatchIndex >= matches.length) {
+            const cursor = doc.getCursor('from');
+            const firstAfter = matches.findIndex((m) => (
+                m.from.line > cursor.line
+                || (m.from.line === cursor.line && m.from.ch >= cursor.ch)
+            ));
+            textMatchIndex = firstAfter >= 0 ? firstAfter : 0;
+        }
+
+        const activeIdx = textMatchIndex;
+        editor.operation(() => {
+            textFindMarks.forEach((mark) => mark.clear());
+            textFindMarks = [];
+            const limit = Math.min(matches.length, MAX_TEXT_HIGHLIGHTS);
+            for (let i = 0; i < limit; i += 1) {
+                const m = matches[i];
+                const cls = i === activeIdx
+                    ? 'scriptorium-text-find-match scriptorium-text-find-current'
+                    : 'scriptorium-text-find-match';
+                textFindMarks.push(doc.markText(m.from, m.to, { className: cls }));
+            }
+            if (activeIdx >= limit) {
+                const m = matches[activeIdx];
+                textFindMarks.push(doc.markText(m.from, m.to, {
+                    className: 'scriptorium-text-find-match scriptorium-text-find-current',
+                }));
+            }
+        });
+
+        const active = matches[activeIdx];
+        if (scrollToActive && active) {
+            editor.setSelection(active.from, active.to, { scroll: false });
+            editor.scrollIntoView({ from: active.from, to: active.to }, 80);
+        }
+        updateFindCount(activeIdx + 1, matches.length);
+    }
+
+    function openFind() {
+        if (!file) return;
+        const placeholder = bubbleMode ? '在气泡阅读中查找…' : '在文本中查找…';
+        findInput.placeholder = placeholder;
+        findInput.setAttribute('aria-label', placeholder);
+        if (!bubbleMode && editor) {
+            const sel = String(editor.getSelection() || '');
+            if (sel && !sel.includes('\n') && !findInput.value) {
+                findInput.value = sel;
+            }
+        }
         findBar.hidden = false;
+        if (!bubbleMode && findInput.value) {
+            applyTextSearch(findInput.value, { jump: false });
+        } else {
+            updateFindCount(0, 0);
+        }
         findInput.focus();
         findInput.select();
     }
 
-    function closeBubbleFind() {
-        if (findBar.hidden) return;
+    function closeFind({ restoreFocus = true } = {}) {
+        clearTimeout(findDebounceTimer);
+        const wasOpen = !findBar.hidden;
         findBar.hidden = true;
-        bubbleBridge?.postFind?.('', false);
+        findCount.hidden = true;
+        findCount.textContent = '';
+        clearTextFindMarks();
+        lastTextQuery = '';
+        textMatchIndex = -1;
+        if (bubbleMode) {
+            bubbleBridge?.postFind?.('', false);
+        } else if (wasOpen && restoreFocus && file) {
+            editor?.focus?.();
+        }
     }
 
-    function forwardBubbleFind(backward = false) {
-        if (!file || !bubbleMode) return;
-        bubbleBridge?.postFind?.(String(findInput.value || ''), backward);
+    function stepFind(backward = false) {
+        if (!file) return;
+        clearTimeout(findDebounceTimer);
+        if (bubbleMode) {
+            bubbleBridge?.postFind?.(String(findInput.value || ''), backward);
+            findInput.focus();
+            return;
+        }
+        applyTextSearch(findInput.value, { jump: true, backward });
         findInput.focus();
     }
+
+    findInput.addEventListener('input', () => {
+        if (!file || bubbleMode) return;
+        clearTimeout(findDebounceTimer);
+        findDebounceTimer = setTimeout(() => {
+            applyTextSearch(findInput.value, { jump: false });
+        }, 60);
+    });
 
     findInput.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
             event.preventDefault();
             event.stopPropagation();
-            forwardBubbleFind(event.shiftKey);
+            stepFind(event.shiftKey);
         } else if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
-            closeBubbleFind();
+            closeFind();
         }
     });
-
-    window.addEventListener('keydown', (event) => {
-        if (!file || !bubbleMode) return;
-        if (document.querySelector('.scriptorium-dlg-scrim:not([hidden])')) return;
-        const modifier = event.ctrlKey || event.metaKey;
-        if (modifier && !event.altKey && event.key.toLowerCase() === 'f') {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            openBubbleFind();
-            return;
-        }
-        if (!findBar.hidden && event.key === 'Escape') {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            closeBubbleFind();
-        }
-    }, true);
 
     function syncBubbleButtons() {
         const supported = Boolean(file && bubbleBridge && isPlainTextForBubble(file.filePath));
@@ -169,6 +337,7 @@
         saveAsMdBtn.hidden = !Boolean(file && isPlainTextForBubble(file.filePath));
         bubbleBtn.classList.toggle('active', Boolean(supported && bubbleMode));
         bubbleBtn.setAttribute('aria-pressed', String(Boolean(supported && bubbleMode)));
+        syncFontButton();
     }
 
     async function renderBubble() {
@@ -188,7 +357,7 @@
     function exitBubbleMode() {
         if (!bubbleMode && bubbleFrame.hidden) return;
         bubbleMode = false;
-        closeBubbleFind();
+        closeFind({ restoreFocus: false });
         bubbleFrame.hidden = true;
         host.hidden = false;
         bubbleBridge?.clear?.();
@@ -212,6 +381,7 @@
             UI.toast('文档超过 20 MB，暂不通过气泡阅读打开。');
             return;
         }
+        closeFind({ restoreFocus: false });
         savedScroll = editor?.getScrollInfo?.() || null;
         bubbleMode = true;
         host.hidden = true;
@@ -247,6 +417,9 @@
             autoCloseBrackets: true, viewportMargin: 20 });
         editor.on('change', () => {
             if (loading || !file) return;
+            if (!findBar.hidden && !bubbleMode && findInput.value) {
+                applyTextSearch(findInput.value, { jump: false, scrollToActive: false });
+            }
             UI.sync?.();
         });
         return editor;
@@ -258,6 +431,7 @@
         const cursor = keepView ? cm.getCursor() : null;
         const scroll = keepView ? cm.getScrollInfo() : null;
         loading = true;
+        textFindMarks = [];
         cm.setValue(text);
         cm.clearHistory();
         loading = false;
@@ -360,7 +534,10 @@
     function leave() {
         if (!file) return;
         exitBubbleMode();
+        closeFind({ restoreFocus: false });
         findInput.value = '';
+        tempFontPx = null;
+        host.style.removeProperty('--scriptorium-fs-code');
         file = null;
         savedScroll = null;
         document.body.classList.remove('scriptorium-text-mode');
@@ -380,12 +557,16 @@
     async function open(path) {
         if (!isText(path)) return false;
         if (file && same(file.filePath, path)) return true;
-        exitBubbleMode();
         const result = await read(path);
         if (!result?.success) {
             UI.toast(`未能打开这个文件：${result?.error || '读取失败'}`, 'error', 5000);
             return false;
         }
+        exitBubbleMode();
+        closeFind({ restoreFocus: false });
+        findInput.value = '';
+        tempFontPx = null;
+        host.style.removeProperty('--scriptorium-fs-code');
         file = { filePath: result.filePath, name: result.name, eol: result.eol, bom: result.bom, encoding: result.encoding, mtime: result.mtime,
             generation: ++generation, saving: false };
         conflict.hidden = true;
@@ -454,6 +635,9 @@
             setSource(result.text, { keepView: true });
         }
         if (bubbleMode) void renderBubble();
+        else if (!findBar.hidden && findInput.value) {
+            applyTextSearch(findInput.value, { jump: false, scrollToActive: false });
+        }
         UI.sync?.();
     }
     api()?.onViewChanged?.((payload) => {
@@ -466,11 +650,22 @@
     });
     UI.on('disk-check', () => { if (file) void api()?.view?.('check').catch(() => {}); });
 
-    // 打开文本时，撤销、重做不能作用到后面的文稿上（保存由 scriptorium-file-views.js 统一处理）。
+    // 打开文本时，撤销、重做不能作用到后面的文稿上（保存与 Ctrl+F 由 scriptorium-file-views.js 统一分发）。
     window.addEventListener('keydown', (event) => {
+        if (!file) return;
         if (document.querySelector('.scriptorium-dlg-scrim:not([hidden])')) return;
-        if (!file || !(event.ctrlKey || event.metaKey) || event.altKey) return;
-        if (['z', 'y'].includes(event.key.toLowerCase()) && !work.contains(event.target)) {
+        const unsaved = document.getElementById('unsaved-dialog');
+        if (unsaved && !unsaved.hidden) return;
+        const modifier = event.ctrlKey || event.metaKey;
+        const key = event.key.toLowerCase();
+        if (!findBar.hidden && event.key === 'Escape' && !document.querySelector('.scriptorium-menu')) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            closeFind();
+            return;
+        }
+        if (!modifier || event.altKey) return;
+        if (['z', 'y'].includes(key) && !work.contains(event.target)) {
             event.preventDefault();
             event.stopImmediatePropagation();
         }
@@ -478,8 +673,21 @@
     work.addEventListener('keydown', (event) => {
         if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) event.stopPropagation();
     });
+    work.addEventListener('wheel', (event) => {
+        if (!file || bubbleMode || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+        if (Math.abs(event.deltaY) < 0.01) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const step = event.deltaY < 0 ? 1 : -1;
+        const current = tempFontPx ?? readBaseFontPx();
+        applyTempFontPx(current + step);
+    }, { passive: false, capture: true });
     if (window.ResizeObserver) new ResizeObserver(() => { if (file) refresh(); }).observe(host);
-    window.addEventListener('scriptorium:appearance-applied', () => { if (file) refresh(); });
+    window.addEventListener('scriptorium:appearance-applied', () => {
+        if (!file) return;
+        syncFontButton();
+        refresh();
+    });
 
     UI.on('start', () => {
         session()?.subscribe?.((event) => {
@@ -492,6 +700,7 @@
         open,
         route,
         leave,
+        find: () => openFind(),
         save: () => save(),
         reload: () => reload({ discard: true }),
         active: () => Boolean(file),
@@ -499,7 +708,13 @@
         agent: Object.freeze({ text: () => editor?.getValue() ?? '', source: () => editor?.getValue() ?? '', surface: () => work }),
         doc: () => (file ? Object.freeze({ kind: 'text', filePath: file.filePath, name: file.name, generation: file.generation,
             dirty: dirty(), saving: file.saving, readOnly: Boolean(file.readOnly), revision: 0 }) : null),
-        _state: () => ({ file: file && { ...file }, dirty: dirty(), language: file ? Types.languageOf(file.filePath).name : '', mode: editor?.getOption('mode') ?? null }),
+        _state: () => ({
+            file: file && { ...file },
+            dirty: dirty(),
+            language: file ? Types.languageOf(file.filePath).name : '',
+            mode: editor?.getOption('mode') ?? null,
+            tempFontPx,
+        }),
     });
     window.ScriptoriumTextView = view;
     UI.registerOverlay?.(view);

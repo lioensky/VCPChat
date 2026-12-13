@@ -39,6 +39,10 @@ body.scriptorium-file-view-open :is(#find-btn, #focus-mode-btn, .resource-collec
     opacity: .38;
     pointer-events: none;
 }
+body.scriptorium-file-view-open.scriptorium-text-mode #find-btn {
+    opacity: 1;
+    pointer-events: auto;
+}
 /* 状态栏中原来文档的字数、模式和缩放与视图无关，视图打开时不显示。 */
 body.scriptorium-file-view-open .document-statusbar :is(.status-group:first-child, .zoom-group > :not(#security-review-toggle)) { visibility: hidden; }
 /* “篇章”面板：原来的标题树、段落索引让开；PDF 显示页面缩略图或书签，表格显示工作表，其他类型显示一句说明。 */
@@ -457,6 +461,31 @@ body.focus-mode :is(.scriptorium-text-work, .scriptorium-image-work, .scriptoriu
     outline: 0;
 }
 .scriptorium-text-findbar input:focus { border-color: var(--scriptorium-accent-mid); }
+.scriptorium-text-find-count {
+    min-width: 44px;
+    color: var(--scriptorium-file-text-3);
+    font-size: var(--scriptorium-file-fs-meta);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    white-space: nowrap;
+}
+.scriptorium-text-find-count[hidden] { display: none; }
+.scriptorium-text-font-btn {
+    min-width: 44px;
+    font-variant-numeric: tabular-nums;
+}
+.scriptorium-text-font-btn[data-overridden="true"] {
+    border-color: var(--scriptorium-accent-mid);
+    color: var(--highlight-text);
+}
+.scriptorium-text-source .CodeMirror .scriptorium-text-find-match {
+    background: color-mix(in srgb, var(--scriptorium-file-mark) 34%, transparent);
+    border-radius: 2px;
+}
+.scriptorium-text-source .CodeMirror .scriptorium-text-find-current {
+    background: color-mix(in srgb, var(--scriptorium-file-accent) 46%, var(--scriptorium-file-mark) 42%);
+    outline: 1px solid var(--scriptorium-file-accent);
+}
 .scriptorium-file-button.active {
     border-color: var(--scriptorium-accent-mid);
     color: var(--highlight-text);

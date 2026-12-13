@@ -352,6 +352,10 @@
             event.preventDefault();
             event.stopImmediatePropagation();
             void goHome();
+        } else if (id === 'find-btn') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            top.find?.();
         } else if (LEAVING.has(id) && top.doc?.()?.dirty) {
             event.preventDefault();
             event.stopImmediatePropagation();
@@ -373,6 +377,7 @@
         } else if (key === 'f') {
             event.preventDefault();
             event.stopImmediatePropagation();
+            top.find?.();
         } else if ((key === 'o' || key === 'n') && top.doc?.()?.dirty) {
             event.preventDefault();
             event.stopImmediatePropagation();
@@ -387,7 +392,7 @@
         // 网页、文本、图片等没有篇章结构，打开时“篇章”面板中显示这句（scriptorium-file-views.css）。
         $('outline-panel')?.append(make('p', 'scriptorium-file-note scriptorium-left-empty', '这类文件没有篇章结构。'));
         document.addEventListener('click', routeCommand, true);
-        document.addEventListener('keydown', routeKey, true);
+        window.addEventListener('keydown', routeKey, true);
         document.addEventListener('keydown', (event) => {
             if (event.key === 'Escape' && menuState) {
                 closeMenu();
