@@ -203,7 +203,7 @@
             onZoomStep: (delta) => {
                 const rangeEl = document.getElementById('zoom-range');
                 if (rangeEl && delta) {
-                    const next = Math.max(50, Math.min(200, (Number(rangeEl.value) || currentZoomPercent()) + delta));
+                    const next = Math.max(50, Math.min(200, Math.round((currentZoomPercent() + delta) / 5) * 5));
                     rangeEl.value = String(next);
                     rangeEl.dispatchEvent(new Event('input', { bubbles: true }));
                 }
