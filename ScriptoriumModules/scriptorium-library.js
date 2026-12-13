@@ -18,6 +18,8 @@
     });
 
     const LOCAL_REFRESH_COOLDOWN_MS = 1500;
+    const TREE_STATE_STORAGE_KEY = 'scriptorium:library-tree-state';
+    const MAX_PERSISTED_EXPANDED_DIRS = 300;
 
     function formatFileSize(value) {
         const size = Math.max(0, Number(value) || 0);
@@ -154,6 +156,107 @@
         const localRefreshCooldown = new Map();
         const directoryScanSeq = new Map();
         const pinnedEmptyDirs = new Map(); // normPath -> { path, name, parentKey }
+
+        function resolveStorage() {
+            if (context.storage) return context.storage;
+            try {
+                return windowRef?.localStorage || null;
+            } catch {
+                return null;
+            }
+        }
+
+        function loadTreeState() {
+            const empty = { collapsedRoots: new Set(), expandedDirs: new Set() };
+            const storage = resolveStorage();
+            if (!storage?.getItem) return empty;
+            try {
+                const raw = storage.getItem(TREE_STATE_STORAGE_KEY);
+                if (!raw) return empty;
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== 'object') return empty;
+                const collapsed = Array.isArray(parsed.collapsedRoots)
+                    ? parsed.collapsedRoots.map((item) => normalizePathKey(item) || String(item || '')).filter(Boolean)
+                    : [];
+                const expanded = Array.isArray(parsed.expandedDirs)
+                    ? parsed.expandedDirs.map((item) => normalizePathKey(item)).filter(Boolean).slice(-MAX_PERSISTED_EXPANDED_DIRS)
+                    : [];
+                return {
+                    collapsedRoots: new Set(collapsed),
+                    expandedDirs: new Set(expanded),
+                };
+            } catch {
+                return empty;
+            }
+        }
+
+        const treeState = loadTreeState();
+
+        function saveTreeState() {
+            const storage = resolveStorage();
+            if (!storage?.setItem) return;
+            try {
+                while (treeState.expandedDirs.size > MAX_PERSISTED_EXPANDED_DIRS) {
+                    const oldest = treeState.expandedDirs.values().next().value;
+                    if (!oldest) break;
+                    treeState.expandedDirs.delete(oldest);
+                }
+                storage.setItem(TREE_STATE_STORAGE_KEY, JSON.stringify({
+                    collapsedRoots: Array.from(treeState.collapsedRoots),
+                    expandedDirs: Array.from(treeState.expandedDirs),
+                }));
+            } catch {
+                // 隐私模式或存储配额已满时安全降级为内存状态
+            }
+        }
+
+        function rootKeyForDetails(details) {
+            return normalizePathKey(details?.dataset?.dirPath) || String(details?.dataset?.rootId || '');
+        }
+
+        function rootKeyForNode(rootNode) {
+            return normalizePathKey(rootNode?.path) || String(rootNode?.id || '');
+        }
+
+        function recordToggleState(details, isOpen) {
+            if (!details) return;
+            const isRoot = details.classList?.contains('library-root');
+            if (isRoot) {
+                const key = rootKeyForDetails(details);
+                if (!key) return;
+                if (isOpen) treeState.collapsedRoots.delete(key);
+                else treeState.collapsedRoots.add(key);
+                saveTreeState();
+                return;
+            }
+            const dirKey = normalizePathKey(details.dataset?.dirPath);
+            if (!dirKey) return;
+            if (isOpen) {
+                treeState.expandedDirs.delete(dirKey);
+                treeState.expandedDirs.add(dirKey);
+            } else {
+                treeState.expandedDirs.delete(dirKey);
+            }
+            saveTreeState();
+        }
+
+        function pruneTreeStatePrefix(targetPath) {
+            if (!targetPath) return;
+            let changed = false;
+            for (const key of Array.from(treeState.expandedDirs)) {
+                if (isSameOrInsidePath(key, targetPath)) {
+                    treeState.expandedDirs.delete(key);
+                    changed = true;
+                }
+            }
+            for (const key of Array.from(treeState.collapsedRoots)) {
+                if (isSameOrInsidePath(key, targetPath)) {
+                    treeState.collapsedRoots.delete(key);
+                    changed = true;
+                }
+            }
+            if (changed) saveTreeState();
+        }
 
         const showNotice = (msg, type = 'info', duration = 3400) => {
             if (context.notificationPort?.show) {
@@ -581,14 +684,17 @@
             };
             details.addEventListener('toggle', () => {
                 const isOpen = Boolean(details.open);
-                if (isOpen && !lastKnownOpen) {
+                if (isOpen === lastKnownOpen) return;
+                if (isOpen) {
                     lastKnownOpen = true;
+                    recordToggleState(details, true);
                     if (!disposed && hasLibraryOpsSupport() && details.dataset.dirPath) {
                         void refreshDirectory(details.dataset.dirPath);
                     }
                     return;
                 }
-                lastKnownOpen = isOpen;
+                lastKnownOpen = false;
+                recordToggleState(details, false);
             });
         }
 
@@ -652,6 +758,9 @@
             }
 
             const expandedKeys = collectExpandedSubdirKeys(childrenHost);
+            for (const savedKey of treeState.expandedDirs) {
+                expandedKeys.add(savedKey);
+            }
             if (Array.isArray(remapExpanded) && remapExpanded.length === 2) {
                 const [oldP, newP] = remapExpanded;
                 const oldKey = normalizePathKey(oldP);
@@ -697,8 +806,11 @@
                 updateParentCountsUpward(currentDetails);
             }
 
-            if (openAfter && !currentDetails.open) {
-                currentDetails.__setKnownOpen?.(true);
+            if (openAfter) {
+                if (!currentDetails.open) {
+                    currentDetails.__setKnownOpen?.(true);
+                }
+                recordToggleState(currentDetails, true);
             }
             syncActiveFileHighlight();
             return true;
@@ -711,6 +823,9 @@
                     path: rootNode.path,
                     activeFilePath: currentActiveFilePath(),
                 });
+                if (res?.success !== false) {
+                    pruneTreeStatePrefix(rootNode.path || rootNode.id);
+                }
                 if (res?.success && Array.isArray(res.roots)) {
                     applyLibraryResult(validateLibraryResult(res));
                 } else {
@@ -723,8 +838,19 @@
 
         async function clearInvalidRoots() {
             if (disposed || !hasExternalSupport()) return;
+            const prevPaths = lastExternalRootsSnapshot.map((item) => item?.path).filter(Boolean);
             try {
                 const res = await callLibrary('clear-invalid-roots');
+                if (res?.success !== false && Array.isArray(res?.externalRoots)) {
+                    const nextSet = new Set(
+                        res.externalRoots.map((item) => normalizePathKey(item?.path)).filter(Boolean)
+                    );
+                    for (const prevPath of prevPaths) {
+                        if (!nextSet.has(normalizePathKey(prevPath))) {
+                            pruneTreeStatePrefix(prevPath);
+                        }
+                    }
+                }
                 if (res?.success && Array.isArray(res.roots)) {
                     applyLibraryResult(validateLibraryResult(res));
                 } else {
@@ -829,6 +955,31 @@
             }
             localRefreshCooldown.clear();
             for (const [k, v] of nextCooldown.entries()) localRefreshCooldown.set(k, v);
+
+            let treeChanged = false;
+            const nextExpanded = new Set();
+            for (const key of treeState.expandedDirs) {
+                if (isSameOrInsidePath(key, oldDir)) {
+                    nextExpanded.add(normalizePathKey(remapPathPrefix(key, oldDir, newDir)));
+                    treeChanged = true;
+                } else {
+                    nextExpanded.add(key);
+                }
+            }
+            const nextCollapsed = new Set();
+            for (const key of treeState.collapsedRoots) {
+                if (isSameOrInsidePath(key, oldDir)) {
+                    nextCollapsed.add(normalizePathKey(remapPathPrefix(key, oldDir, newDir)));
+                    treeChanged = true;
+                } else {
+                    nextCollapsed.add(key);
+                }
+            }
+            if (treeChanged) {
+                treeState.expandedDirs = nextExpanded;
+                treeState.collapsedRoots = nextCollapsed;
+                saveTreeState();
+            }
         }
 
         function promptRenameItem(targetPath, isDirectory) {
@@ -932,6 +1083,9 @@
                     const res = await callLibrary('trash-item', { targetPath });
                     for (const k of Array.from(pinnedEmptyDirs.keys())) {
                         if (isSameOrInsidePath(k, targetPath)) pinnedEmptyDirs.delete(k);
+                    }
+                    if (isDirectory) {
+                        pruneTreeStatePrefix(targetPath);
                     }
                     const parentDir = res?.parentDir || parentDirOf(targetPath);
                     await refreshDirectory(parentDir, { force: true });
@@ -1044,7 +1198,7 @@
             openContextMenu(event, items);
         }
 
-        function renderEntries(entries = [], rootMeta = {}, expandedKeys = null) {
+        function renderEntries(entries = [], rootMeta = {}, expandedKeys = treeState.expandedDirs) {
             const fragment = documentRef.createDocumentFragment();
             const currentPath = currentActiveFilePath();
             entries.forEach((entry) => {
@@ -1144,8 +1298,9 @@
             details.dataset.rootId = rootNode.id;
             details.dataset.offline = isOffline ? '1' : '0';
             details.dataset.baseDescription = String(rootNode.description || '');
-            details.open = true;
-            bindDirectoryToggle(details, true);
+            const initialOpen = !treeState.collapsedRoots.has(rootKeyForNode(rootNode));
+            details.open = initialOpen;
+            bindDirectoryToggle(details, initialOpen);
 
             const summary = documentRef.createElement('summary');
             summary.className = 'library-root-summary';
@@ -1203,7 +1358,7 @@
                 empty.textContent = '路径暂不可达（如远端设备未开机），恢复后点击刷新重试。';
                 children.appendChild(empty);
             } else if (rootNode.children.length) {
-                children.appendChild(renderEntries(rootNode.children, meta));
+                children.appendChild(renderEntries(rootNode.children, meta, treeState.expandedDirs));
             } else {
                 const empty = documentRef.createElement('div');
                 empty.className = 'library-root-empty';

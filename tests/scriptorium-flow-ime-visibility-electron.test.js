@@ -32,6 +32,9 @@ app.whenReady().then(async () => {
         fs.writeFileSync(navPath, '第一行\n↵\n第二行\n', 'utf8');
         const crossPath = path.join(notesDir, 'cross-region.md');
         fs.writeFileSync(crossPath, '# 标题\n\n↵\n\n正文\n', 'utf8');
+        const treeSubDir = path.join(notesDir, '记忆目录', '深层子目录');
+        fs.mkdirSync(treeSubDir, { recursive: true });
+        fs.writeFileSync(path.join(treeSubDir, 'item.md'), '# 子项\n', 'utf8');
 
         ipcMain.handle('get-current-theme', () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light'));
         ipcMain.on('window-lifecycle:ready', () => {});
@@ -277,6 +280,43 @@ app.whenReady().then(async () => {
         const crossSource = await page(`return window.ScriptoriumFileSession.source();`);
         assert.equal(crossSource.includes('中文'), true);
         assert.equal(crossSource.includes('↵'), false);
+
+        // 4. 展开多级子文件夹并折叠一个根目录，重载文坊页面后保持停在首页并自动恢复展开/折叠状态
+        await page(`document.getElementById('sidebar-tab-library').click();`);
+        await until(`document.querySelector('#document-library-tree details.library-directory')`, '目录树就绪');
+        await page(`
+            const dir1 = [...document.querySelectorAll('#document-library-tree details.library-directory')].find((d) => d.dataset.dirPath?.endsWith('记忆目录'));
+            dir1.querySelector(':scope > summary').click();
+        `);
+        await until(`([...document.querySelectorAll('#document-library-tree details.library-directory')].find((d) => d.dataset.dirPath?.endsWith('深层子目录')))`, '渲染嵌套子目录');
+        await page(`
+            const dir2 = [...document.querySelectorAll('#document-library-tree details.library-directory')].find((d) => d.dataset.dirPath?.endsWith('深层子目录'));
+            dir2.querySelector(':scope > summary').click();
+            const docsRoot = document.querySelector('#document-library-tree details.library-root[data-root-id="documents"]');
+            docsRoot.querySelector(':scope > summary').click();
+        `);
+        await delay(120);
+
+        await windowRef.loadFile(path.join(projectRoot, 'ScriptoriumModules', 'scriptorium.html'), {
+            query: { theme: 'dark' },
+        });
+        await until('window.ScriptoriumFileSession', '重载后页面初始化');
+        await until(`document.querySelector('#document-library-tree details.library-directory')`, '重载后目录树就绪');
+        const restored = await page(`
+            const dir1 = [...document.querySelectorAll('#document-library-tree details.library-directory')].find((d) => d.dataset.dirPath?.endsWith('记忆目录'));
+            const dir2 = [...document.querySelectorAll('#document-library-tree details.library-directory')].find((d) => d.dataset.dirPath?.endsWith('深层子目录'));
+            const docsRoot = document.querySelector('#document-library-tree details.library-root[data-root-id="documents"]');
+            return {
+                dir1Open: Boolean(dir1?.open),
+                dir2Open: Boolean(dir2?.open),
+                docsRootOpen: Boolean(docsRoot?.open),
+                isHome: document.body.classList.contains('home-state'),
+            };
+        `);
+        assert.equal(restored.isHome, true, '重开文坊应停在首页不自动重开上次文件');
+        assert.equal(restored.dir1Open, true, '重载后一级展开目录保持展开');
+        assert.equal(restored.dir2Open, true, '重载后二级展开目录保持展开');
+        assert.equal(restored.docsRootOpen, false, '重载后手动折叠的根目录保持折叠');
 
         console.log('[IME Visibility & Arrow Nav Test] PASSED');
         app.exit(0);
