@@ -340,3 +340,238 @@ test('a call still running when its topic is cleared does not write the file bac
         assert.deepEqual(fs.readdirSync(rootDir), ['agent_a__topic_2.jsonl']);
     } finally { cleanup(); }
 });
+
+test('multi-round tool_calls reusing index=0 stay split and accumulate per-round usage without double counting', async () => {
+    const { recorder, cleanup } = tempRecorder();
+    try {
+        const call = recorder.begin({ sessionKey: 'a__t_loop', model: 'm', messages: [{ role: 'user', content: 'run tools' }] });
+        // 第 1 轮：流式增量 usage（同一轮内不应重复累加），带 2 个并发工具
+        call.chunk({ choices: [{ delta: { reasoning_content: 'r1' } }], usage: { prompt_tokens: 1000, completion_tokens: 10, total_tokens: 1010 } });
+        call.chunk({ choices: [{ delta: { content: 'step1', tool_calls: [
+            { index: 0, id: 'call_1', function: { name: 'vcptools', arguments: '{"a":1}' } },
+            { index: 1, id: 'call_2', function: { name: 'vcptools', arguments: '{"b":2}' } }
+        ] } }], usage: { prompt_tokens: 1000, completion_tokens: 30, total_tokens: 1030 } });
+        // 第 2 轮：VCP 复用 index=0 发新 id，同时第 2 轮输入变长、输出重新计数
+        call.chunk({ choices: [{ delta: { tool_calls: [
+            { index: 0, id: 'call_3', function: { name: 'vcptools', arguments: '{"c":3}' } }
+        ] } }] });
+        call.chunk({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+        call.chunk({ usage: { prompt_tokens: 1500, completion_tokens: 20, total_tokens: 1520 } });
+        // 第 3 轮：无 id 但已有 args 后再来新 name 的兜底切分，并经过动态裁剪输入变小
+        call.chunk({ choices: [{ delta: { content: 'done', tool_calls: [
+            { index: 0, function: { name: 'other_tool', arguments: '{"d":4}' } }
+        ] }, finish_reason: 'stop' }] });
+        call.chunk({ usage: { prompt_tokens: 1200, completion_tokens: 40, total_tokens: 1240, prompt_tokens_details: { cached_tokens: 600 } } });
+        call.finish();
+
+        const { records } = await recorder.list('a__t_loop');
+        assert.equal(records.length, 1);
+        const resp = records[0].response;
+        assert.deepEqual(resp.toolCalls, [
+            { kind: 'tool-call', toolCallId: 'call_1', toolName: 'vcptools', input: '{"a":1}' },
+            { kind: 'tool-call', toolCallId: 'call_2', toolName: 'vcptools', input: '{"b":2}' },
+            { kind: 'tool-call', toolCallId: 'call_3', toolName: 'vcptools', input: '{"c":3}' },
+            { kind: 'tool-call', toolName: 'other_tool', input: '{"d":4}' }
+        ]);
+        assert.deepEqual(resp.usage, {
+            inputTokens: 3700,
+            outputTokens: 90,
+            totalTokens: 3790,
+            cachedInputTokens: 600,
+            rounds: 3,
+            lastRound: {
+                inputTokens: 1200,
+                outputTokens: 40,
+                totalTokens: 1240,
+                cachedInputTokens: 600
+            }
+        });
+    } finally { cleanup(); }
+});
+
+test('seals active tool calls and commits round usage at text boundary when finish_reason is stripped', async () => {
+    const { recorder, cleanup } = tempRecorder();
+    try {
+        const call = recorder.begin({ sessionKey: 'a__t_stripped', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+        // 第 1 轮：VCP streamHandler 剥离 finish_reason，先发 usage，再发 tool_calls(finish_reason: null)
+        call.chunk({ choices: [{ delta: { content: 'thinking' }, finish_reason: null }] });
+        call.chunk({ choices: [{ delta: {} }], usage: { prompt_tokens: 1000, completion_tokens: 25, total_tokens: 1025 } });
+        call.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_a', function: { name: 'vcptools', arguments: '{"k":1}' } }] }, finish_reason: null }] });
+        // 第 2 轮：紧跟工具结果文本且没有新 tool_calls，即便巧合出现相同 inputTokens 且 outputTokens 更大也不得覆盖第 1 轮
+        call.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\nok' }, finish_reason: 'stop' }] });
+        call.chunk({ choices: [{ delta: {} }], usage: { prompt_tokens: 1000, completion_tokens: 30, total_tokens: 1030 } });
+        call.finish();
+
+        const { records } = await recorder.list('a__t_stripped');
+        assert.deepEqual(records[0].response.toolCalls, [
+            { kind: 'tool-call', toolCallId: 'call_a', toolName: 'vcptools', input: '{"k":1}' }
+        ]);
+        assert.deepEqual(records[0].response.usage, {
+            inputTokens: 2000,
+            outputTokens: 55,
+            totalTokens: 2055,
+            rounds: 2,
+            lastRound: {
+                inputTokens: 1000,
+                outputTokens: 30,
+                totalTokens: 1030
+            }
+        });
+    } finally { cleanup(); }
+});
+
+test('preserves input and cache tokens when trailing same-round usage delta omits prompt_tokens or sends 0', async () => {
+    const { recorder, cleanup } = tempRecorder();
+    try {
+        const call1 = recorder.begin({ sessionKey: 'a__t_partial_usage', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+        call1.chunk({ choices: [{ delta: {} }], usage: { input_tokens: 1000, output_tokens: 1, cache_read_input_tokens: 800 } });
+        call1.chunk({ choices: [{ delta: { content: 'ok' } }], usage: { completion_tokens: 50, total_tokens: 50 } });
+        call1.finish();
+
+        const call2 = recorder.begin({ sessionKey: 'a__t_partial_usage', model: 'm', messages: [{ role: 'user', content: 'hi2' }] });
+        call2.chunk({ choices: [{ delta: {} }], usage: { prompt_tokens: 1200, completion_tokens: 2, total_tokens: 1202, prompt_tokens_details: { cached_tokens: 900 } } });
+        call2.chunk({ choices: [{ delta: { content: 'ok2' } }], usage: { prompt_tokens: 0, completion_tokens: 60, total_tokens: 60 } });
+        call2.finish();
+
+        const { records } = await recorder.list('a__t_partial_usage');
+        assert.deepEqual(records[0].response.usage, {
+            inputTokens: 1000,
+            outputTokens: 50,
+            totalTokens: 1050,
+            cachedInputTokens: 800
+        });
+        assert.deepEqual(records[1].response.usage, {
+            inputTokens: 1200,
+            outputTokens: 60,
+            totalTokens: 1260,
+            cachedInputTokens: 900
+        });
+    } finally { cleanup(); }
+});
+
+test('does not double-count leading usage frames across rounds and does not split same-id tool deltas repeating function.name', async () => {
+    const { recorder, cleanup } = tempRecorder();
+    try {
+        // S1/S2: 第 2 轮先发首帧 usage(delta:{})，紧接着才发正文/reasoning，不应把第 2 轮首帧重复提交
+        const call = recorder.begin({ sessionKey: 'a__t_audit', model: 'm', messages: [{ role: 'user', content: 'go' }] });
+        call.chunk({ choices: [{ delta: { content: 'r1' } }], usage: { prompt_tokens: 1000, completion_tokens: 10, total_tokens: 1010 } });
+        // 同 id 续传重复带 function.name，必须合并成 1 条而不是拦腰劈两半
+        call.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_same', function: { name: 'vcptools', arguments: '{"a":' } }] } }] });
+        call.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_same', function: { name: 'vcptools', arguments: '1}' } }] } }] });
+        // 第 2 轮首帧先到 usage（无 delta 内容），带新 inputTokens 与 cache
+        call.chunk({ choices: [{ delta: {} }], usage: { input_tokens: 1500, output_tokens: 1, cache_read_input_tokens: 900 } });
+        // 随后第 2 轮先吐 reasoning_content，再吐正文，最后尾帧只补 output_tokens
+        call.chunk({ choices: [{ delta: { reasoning_content: 'think2' } }] });
+        call.chunk({ choices: [{ delta: { content: 'done2' }, finish_reason: 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 40, total_tokens: 40 } });
+        call.finish();
+
+        // 验证 reasoning_content 在静默工具后也能作为轮次边界
+        const silentTool = recorder.begin({ sessionKey: 'a__t_audit', model: 'm', messages: [{ role: 'user', content: 'go2' }] });
+        silentTool.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c_silent', function: { name: 'vcptools', arguments: '{}' } }] } }], usage: { prompt_tokens: 500, completion_tokens: 5, total_tokens: 505 } });
+        silentTool.chunk({ choices: [{ delta: { reasoning_content: 'r2_only' } }] });
+        silentTool.chunk({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 500, completion_tokens: 15, total_tokens: 515 } });
+        silentTool.finish();
+
+        const { records } = await recorder.list('a__t_audit');
+        assert.deepEqual(records[0].response.toolCalls, [
+            { kind: 'tool-call', toolCallId: 'call_same', toolName: 'vcptools', input: '{"a":1}' }
+        ]);
+        assert.deepEqual(records[0].response.usage, {
+            inputTokens: 2500,
+            outputTokens: 50,
+            totalTokens: 2550,
+            cachedInputTokens: 900,
+            rounds: 2,
+            lastRound: {
+                inputTokens: 1500,
+                outputTokens: 40,
+                totalTokens: 1540,
+                cachedInputTokens: 900
+            }
+        });
+        assert.deepEqual(records[1].response.usage, {
+            inputTokens: 1000,
+            outputTokens: 20,
+            totalTokens: 1020,
+            rounds: 2,
+            lastRound: {
+                inputTokens: 500,
+                outputTokens: 15,
+                totalTokens: 515
+            }
+        });
+    } finally { cleanup(); }
+});
+
+test('chunk() emits throttled running updates during streaming and never leaks a stale running event after finish', async () => {
+    const { recorder, cleanup } = tempRecorder({ progressIntervalMs: 30 });
+    const events = [];
+    const unsubscribe = recorder.subscribe(event => events.push(event));
+    try {
+        const call = recorder.begin({ sessionKey: 'a__stream', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+        assert.equal(events.length, 1);
+        assert.equal(events[0].status, 'running');
+
+        // 空心跳不触发进度推送
+        call.chunk({ choices: [{ delta: { role: 'assistant', content: '' } }] });
+        call.chunk({ choices: [{ delta: { content: 'hello ' } }] });
+        call.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'vcptools', arguments: '{"x":' } }] } }] });
+
+        await new Promise(resolve => setTimeout(resolve, 60));
+        assert.ok(events.length >= 2, 'throttled running event emitted during streaming');
+        assert.equal(events.at(-1).status, 'running');
+
+        const { records: live } = await recorder.list('a__stream');
+        assert.equal(live[0].status, 'running');
+        assert.equal(live[0].response.text, 'hello ');
+        assert.equal(live[0].response.toolCalls[0].input, '{"x":');
+
+        // 刚发新 chunk 马上 finish，定时器必须被清掉，不能在 completed 之后补发 running
+        call.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '1}' } }] } }] });
+        call.finish();
+        const countAtFinish = events.length;
+        assert.equal(events.at(-1).status, 'completed');
+
+        await new Promise(resolve => setTimeout(resolve, 60));
+        assert.equal(events.length, countAtFinish);
+    } finally {
+        unsubscribe();
+        cleanup();
+    }
+});
+
+test('records per-tool-call hosted batch indices while omitting the field for non-hosted calls', async () => {
+    const { recorder, cleanup } = tempRecorder();
+    try {
+        const plain = recorder.begin({ sessionKey: 'a__batch_idx', model: 'm', messages: [{ role: 'user', content: 'plain' }] });
+        plain.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'p1', function: { name: 'weather', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] });
+        plain.finish();
+
+        const hosted = recorder.begin({ sessionKey: 'a__batch_idx', model: 'm', messages: [{ role: 'user', content: 'hosted' }] });
+        // 行内反引号与围栏代码块中的字面提及不得递增批次计数
+        hosted.chunk({ choices: [{ delta: { content: '示例 `<<<[VCP_TOOL_BATCH_START:fake]>>>` 与\n```\n<<<[VCP_TOOL_BATCH_START:fake2]>>>\n```\n' } }] });
+        hosted.chunk({ choices: [{ delta: {} }], usage: { prompt_tokens: 1000, completion_tokens: 20, total_tokens: 1020, prompt_tokens_details: { cached_tokens: 800 } } });
+        hosted.chunk({ choices: [{ delta: { tool_calls: [
+            { index: 0, id: 'c1', function: { name: 'vcptools', arguments: '{"s":1}' } },
+            { index: 1, id: 'c2', function: { name: 'vcptools', arguments: '{"s":2}' } }
+        ] } }] });
+        hosted.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\nok0\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n继续' } }] });
+        // 第 2 小轮故意不返回 usage，验证 batchUsages[1] 为 null 且绝不借用第 1 小轮
+        hosted.chunk({ choices: [{ delta: { tool_calls: [
+            { index: 0, id: 'c3', function: { name: 'vcptools', arguments: '{"s":3}' } }
+        ] } }] });
+        hosted.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b1]>>>\nok1\n<<<[VCP_TOOL_BATCH_END:b1]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n完成' }, finish_reason: 'stop' }] });
+        hosted.chunk({ choices: [{ delta: {} }], usage: { prompt_tokens: 1600, completion_tokens: 45, total_tokens: 1645, prompt_tokens_details: { cached_tokens: 1100 } } });
+        hosted.finish();
+
+        const { records } = await recorder.list('a__batch_idx');
+        assert.equal(records[0].response.toolCallBatchIndices, undefined);
+        assert.equal(records[0].response.batchUsages, undefined);
+        assert.deepEqual(records[1].response.toolCallBatchIndices, [0, 0, 1]);
+        assert.deepEqual(records[1].response.batchUsages, [
+            { inputTokens: 1000, outputTokens: 20, totalTokens: 1020, cachedInputTokens: 800 },
+            null
+        ]);
+        assert.equal(records[1].response.usage.lastRound.inputTokens, 1600);
+    } finally { cleanup(); }
+});
