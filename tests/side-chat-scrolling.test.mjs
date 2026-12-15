@@ -72,6 +72,28 @@ test('a wheel tick up during streaming detaches before the next growth pins back
     scrolling.dispose();
 });
 
+test('wheel tail near bottom does not reattach before reaching bottom', () => {
+    const { win, root, ro, scrolling, grow } = setup();
+    const move = deltaY => {
+        root.dispatchEvent(new win.WheelEvent('wheel', { deltaY }));
+        root.scrollTop += deltaY;
+        root.dispatchEvent(new win.Event('scroll'));
+    };
+    try {
+        root.scrollTop = 500;
+        root.dispatchEvent(new win.Event('scroll'));
+        move(-40);
+        root.firstElementChild.dispatchEvent(new win.Event('pointerdown', { bubbles: true }));
+        move(8);
+        move(2);
+        grow(100);
+        ro.fire(root.firstElementChild);
+        assert.equal(root.scrollTop, 470);
+        move(130);
+        assert.equal(scrolling.isSticky(), true);
+    } finally { scrolling.dispose(); win.close(); }
+});
+
 test('a small scroll up within the bottom threshold still detaches; scrolling back down re-attaches', () => {
     const { win, root, scrolling } = setup();
     root.scrollTop = 500;
