@@ -105,3 +105,68 @@ test('a VCP server error relayed as a normal stream is not reported as a clean f
     assert.equal(effectiveFinishReason({ finishReason: 'length', text: '[ERROR] x' }), 'length');
     assert.equal(effectiveFinishReason(undefined), undefined);
 });
+
+test('hosted FC replay placeholders from previous turn are filtered out of next turn inputs and batch receipts split cleanly in outputs', () => {
+    const toolCallMsg = (id, name = 'vcptools') => ({
+        role: 'assistant',
+        parts: [{ kind: 'tool-call', toolCallId: id, toolName: name, input: '{"command":"ls"}' }]
+    });
+    const hostedToolResult = id => ({
+        role: 'tool',
+        parts: [{ kind: 'tool-result', toolCallId: id, output: '原始结果保留上下文摘要' }]
+    });
+    const receiptUser = id => msg('user', `\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:${id}]>>>\n[本轮工具调用摘要:]\nDemo 成功。\n[本轮工具调用摘要结束]\n<<<[VCP_TOOL_BATCH_END:${id}]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n`);
+
+    const r1 = record('r1', [msg('system', 'sys'), msg('user', '第一问')], {
+        text: `\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b1]>>>\n[本轮工具调用摘要:]\nDemo 成功。\n[本轮工具调用摘要结束]\n<<<[VCP_TOOL_BATCH_END:b1]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n第一轮答复`,
+        toolCalls: [{ kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{"a":1}' }]
+    });
+    const r2 = record('r2', [
+        msg('system', 'sys'),
+        msg('user', '第一问'),
+        toolCallMsg('c1'),
+        hostedToolResult('c1'),
+        receiptUser('b1'),
+        msg('assistant', '第一轮答复'),
+        msg('user', '第二问')
+    ]);
+    // 非托管的客户端工具回执（真实结果，不是占位符）仍必须保留在下一轮输入区
+    const r3 = record('r3', [
+        msg('system', 'sys'),
+        msg('user', '第一问'),
+        toolCallMsg('c1'),
+        hostedToolResult('c1'),
+        receiptUser('b1'),
+        msg('assistant', '第一轮答复'),
+        msg('user', '第二问'),
+        toolCallMsg('c2', 'weather'),
+        { role: 'tool', parts: [{ kind: 'tool-result', toolCallId: 'c2', output: '{"temp":22}' }] }
+    ]);
+
+    const items = buildTimeline([r1, r2, r3]);
+    assert.deepEqual(items[0].outputRows.map(r => [r.visualRole, r.key]), [
+        ['tool-call', 'tool-call:0'],
+        ['tool-result', 'tool-result:0'],
+        ['assistant', 'message']
+    ]);
+    assert.equal(items[0].outputRows[2].message.parts[0].text, '第一轮答复');
+    assert.deepEqual(items[1].inputMessages.map(m => [m.role, messagePreview(m)]), [
+        ['user', '第二问']
+    ]);
+    assert.deepEqual(items[2].inputMessages.map(m => [m.role, messagePreview(m)]), [
+        ['tool', '{"temp":22}']
+    ]);
+
+    const withPreProse = buildOutputRows({
+        reasoningText: '先想一下',
+        text: `我先查查\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b2]>>>\n[本轮工具调用摘要:]\nok\n<<<[VCP_TOOL_BATCH_END:b2]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n查完了`,
+        toolCalls: [{ kind: 'tool-call', toolCallId: 'c3', toolName: 'vcptools', input: '{}' }]
+    });
+    assert.deepEqual(withPreProse.map(r => [r.visualRole, r.key, messagePreview(r.message)]), [
+        ['reasoning', 'reasoning', '先想一下'],
+        ['assistant', 'message', '我先查查'],
+        ['tool-call', 'tool-call:0', '{}'],
+        ['tool-result', 'tool-result:0', '[本轮工具调用摘要:] ok'],
+        ['assistant', 'message:1', '查完了']
+    ]);
+});
