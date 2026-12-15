@@ -383,3 +383,57 @@ test('源码接线守卫：main.html / chat-input.css / renderer.js / 主聊天�
     assert.match(composition, /onLiveStreamPressure/);
     assert.match(surface, /onLiveStreamPressure/);
 });
+
+test('工具轮逐次覆盖，存档先回落、复用不重复提示，后续实报接管', t => {
+    const dom = new JSDOM('<div><button></button></div>', { url: 'https://example.test/' });
+    const { document, localStorage } = dom.window;
+    const notices = [];
+    const context = { agentId: 'a', topicId: 't' };
+    const history = [{ id: 'm', role: 'assistant', content: 'ok' }];
+    let topic = 't';
+    const mount = () => mountComposerContextPressure({
+        button: document.querySelector('button'), composerCard: document.querySelector('div'),
+        getSelectedItem: () => ({ type: 'agent', id: 'a', config: { contextTokenLimit: 10000 } }),
+        getHistory: () => history, getTopicId: () => topic,
+        getSettings: () => ({ enableContextCompaction: true }), notify: text => notices.push(text),
+    });
+    let meter = mount();
+    t.after(() => { meter.dispose(); dom.window.close(); });
+    meter.openPopover();
+    const send = chunk => meter.acceptPressureEvent({ type: 'data', messageId: 'm', context, chunk });
+    send({ usage: { prompt_tokens: 5000 } });
+    assert.equal(meter.getSnapshot().totalTokens, 5000);
+    meter.setLiveStream({ messageId: 'm', context, text: 'long text'.repeat(100) });
+    send({ usage: { prompt_tokens: 8000, completion_tokens: 200 } });
+    assert.equal(meter.getSnapshot().totalTokens, 8200);
+    const cp = { tokensBefore: 8200, tokensAfter: 3200, triggerTokens: 8000, waitTokens: 9300,
+        tokenParts: { system: 2000, archive: 600, retained: 450, tail: 150 } };
+    send({ vcp_checkpoint: cp });
+    assert.equal(meter.getSnapshot().totalTokens, 3200);
+    assert.match(document.body.textContent, /触发线.*等待线.*保留原文/);
+    send({ usage: { prompt_tokens: 3400 }, vcp_input_audit: { items: [
+        { kind: 'tool', name: 'Search', round: 2, tokensEstimate: 1700, content: 'private' },
+        { kind: 'image', width: 800, height: 600, source: 'private' }, { kind: 'private' },
+    ] } });
+    send({ vcp_checkpoint: cp });
+    assert.equal(meter.getSnapshot().totalTokens, 3400);
+    assert.equal(notices.length, 1);
+    assert.doesNotMatch(localStorage.getItem(localStorage.key(0)), /private/);
+    meter.clearLiveStream('m');
+    meter.dispose();
+    meter = mount();
+    meter.openPopover();
+    assert.equal(meter.getSnapshot().totalTokens, 3400);
+    const rows = document.querySelectorAll('.vcp-pressure-sources summary');
+    assert.equal(rows.length, 2);
+    rows[0].click();
+    assert.equal(rows[0].parentElement.open, true);
+    assert.match(rows[0].parentElement.textContent, /50.0%.*Search/);
+    assert.match(rows[1].parentElement.textContent, /未计量.*800×600/);
+    topic = 'other';
+    assert.equal(meter.refresh().report, null);
+    assert.doesNotMatch(document.body.textContent, /Search/);
+    topic = 't';
+    history.pop();
+    assert.equal(meter.refresh().report, null);
+});

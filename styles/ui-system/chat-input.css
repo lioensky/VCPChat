@@ -521,6 +521,52 @@ html .vcp-ui-scope .vcp-context-pressure-popover {
     color: var(--vcp-ui-text-0, var(--vcp-ui-composer-foreground));
     font-size: var(--vcp-ui-text-sm);
     line-height: 1.4;
+    overflow-y: auto;
+    box-sizing: border-box;
+    scrollbar-width: thin;
+}
+html .vcp-ui-scope .vcp-context-pressure-popover > * { flex-shrink: 0; }
+
+html .vcp-ui-scope .vcp-pressure-segments {
+    display: flex;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 999px;
+}
+
+html .vcp-ui-scope .vcp-pressure-segments:empty,
+html .vcp-ui-scope .vcp-pressure-budget:empty { display: none; }
+html .vcp-ui-scope .vcp-context-pressure-popover [data-kind] { --source-color: var(--vcp-ui-text-2); }
+html .vcp-ui-scope .vcp-context-pressure-popover [data-kind="system"] { --source-color: var(--vcp-ui-accent); }
+html .vcp-ui-scope .vcp-context-pressure-popover :is([data-kind="archive"], [data-kind="image"]) { --source-color: var(--vcp-ui-palette-green); }
+html .vcp-ui-scope .vcp-context-pressure-popover :is([data-kind="tool"], [data-kind="tail"]) { --source-color: var(--vcp-ui-palette-amber); }
+html .vcp-ui-scope .vcp-context-pressure-popover :is([data-kind="message"], [data-kind="retained"]) { --source-color: var(--vcp-ui-palette-cyan); }
+html .vcp-ui-scope .vcp-pressure-segments > span { background: var(--source-color); }
+
+html .vcp-ui-scope .vcp-pressure-sources [data-kind] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 0;
+    font-variant-numeric: tabular-nums;
+}
+
+html .vcp-ui-scope .vcp-pressure-sources [data-kind]::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--source-color);
+}
+html .vcp-ui-scope .vcp-pressure-sources [data-kind] span:last-child { margin-left: auto; }
+html .vcp-ui-scope .vcp-pressure-sources summary { cursor: pointer; }
+html .vcp-ui-scope .vcp-pressure-sources summary::after { content: '›'; }
+html .vcp-ui-scope .vcp-pressure-sources details[open] summary::after { transform: rotate(90deg); }
+
+html .vcp-ui-scope .vcp-pressure-sources details div {
+    padding: 3px 0 3px 13px;
+    overflow-wrap: anywhere;
+    color: var(--vcp-ui-text-2);
 }
 
 html .vcp-ui-scope .vcp-context-pressure-popover[hidden] {
