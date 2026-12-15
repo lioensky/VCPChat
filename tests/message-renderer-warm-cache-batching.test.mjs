@@ -329,7 +329,8 @@ test('warm far-offscreen messages mount directly as pre-measured cold shells wit
         body.getBoundingClientRect = () => ({ height: 60 });
         body.dataset.vcpOffscreenReady = 'true';
         container.dispatchEvent(new env.dom.window.Event('scroll'));
-        await new Promise(r => setTimeout(r, 50));
+        // Unknown-height shells are measured only after scrolling has been idle for about 100ms.
+        await new Promise(r => setTimeout(r, 150));
         assert.equal(changed.style.height, '80px');
     } finally {
         await env.restore(renderer);

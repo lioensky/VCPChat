@@ -972,7 +972,8 @@ test('cold content is destroyed and restored with fresh tool leases on the same 
         const oldId = content.querySelector('[data-vcp-lazy-tool-id]').dataset.vcpLazyToolId;
         content.querySelector('.vcp-tool-row-toggle').click();
         scroll.dispatchEvent(new fixture.dom.window.Event('scroll'));
-        await new Promise(resolve => setTimeout(resolve, 60));
+        // Unknown-height shells are measured only after scrolling has been idle for about 100ms.
+        await new Promise(resolve => setTimeout(resolve, 150));
         assert.equal(item.dataset.vcpDomEvicted, 'true');
         assert.equal(content.childNodes.length, 0);
         assert.equal(fixture.renderer.getLazyToolStats().entries, 0);
@@ -1000,7 +1001,8 @@ test('editing cold content revokes the tombstone and cannot restore its stale so
         item.getBoundingClientRect = () => ({ top: -6000, bottom: -5500, height: 500 });
         content.getBoundingClientRect = () => ({ height: 400 });
         scroll.dispatchEvent(new fixture.dom.window.Event('scroll'));
-        await new Promise(resolve => setTimeout(resolve, 50));
+        // Unknown-height shells are measured only after scrolling has been idle for about 100ms.
+        await new Promise(resolve => setTimeout(resolve, 150));
         assert.equal(item.dataset.vcpDomEvicted, 'true');
         fixture.historyRef.get()[0].content = 'new body';
         fixture.renderer.updateMessageContent(item.dataset.messageId, 'new body');
@@ -1080,7 +1082,8 @@ test('cold message with an active text selection remains mounted until selection
         assert.match(content.textContent, /selected body/);
         fixture.dom.window.getSelection().removeAllRanges();
         scroll.dispatchEvent(new fixture.dom.window.Event('scroll'));
-        await new Promise(resolve => setTimeout(resolve, 40));
+        // Unknown-height shells are measured only after scrolling has been idle for about 100ms.
+        await new Promise(resolve => setTimeout(resolve, 150));
         assert.equal(item.dataset.vcpDomEvicted, 'true');
     } finally { await disposeFixture(fixture); }
 });

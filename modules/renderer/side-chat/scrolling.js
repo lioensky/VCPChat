@@ -13,6 +13,8 @@ export function createSideChatScrolling({
     let stickToBottom = true;
 
     let lastScrollTop = 0;
+    // 滚轮上翻后，往回的滚轮尾段不代表要跟随新消息：要么真正回到底部，要么换用键盘、触摸、拖动滚动条，才恢复原阈值。
+    let wheelReading = false;
 
     function pinToBottomIfSticky() {
         if (!store.isDisposed && stickToBottom && root && root.clientHeight > 0) {
@@ -27,9 +29,12 @@ export function createSideChatScrolling({
             const movedUp = root.scrollTop < lastScrollTop - 1;
             // 真正到底（含内容变短被夹回底部）才无条件贴底；往上滚哪怕只滚了一格也算离开，
             // 往下滚回接近底部才恢复。内容增长引起的滚动事件不改变贴底状态
-            if (distance < 2) stickToBottom = true;
+            if (distance <= 1 || (!wheelReading && distance < 2)) {
+                stickToBottom = true;
+                wheelReading = false;
+            }
             else if (movedUp) stickToBottom = false;
-            else if (distance < 48 && root.scrollTop > lastScrollTop + 1) stickToBottom = true;
+            else if (!wheelReading && distance < 48 && root.scrollTop > lastScrollTop + 1) stickToBottom = true;
             lastScrollTop = root.scrollTop;
         };
         // 用户意图先于 scroll 事件生效：流式期间 ResizeObserver 可能在滚轮产生的 scroll 事件之前
@@ -37,9 +42,16 @@ export function createSideChatScrolling({
         const escape = () => {
             if (root.scrollHeight > root.clientHeight) stickToBottom = false;
         };
-        const onWheel = (event) => { if (event.deltaY < 0) escape(); };
+        const onWheel = (event) => {
+            if (event.deltaY < 0 && root.scrollHeight > root.clientHeight) {
+                wheelReading = true;
+                stickToBottom = false;
+            }
+        };
         const onKeyDown = (event) => {
-            if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) && !event.target?.closest?.('textarea, input, [contenteditable="true"]')) escape();
+            if (event.target?.closest?.('textarea, input, [contenteditable="true"]')) return;
+            if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) wheelReading = false;
+            if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) escape();
         };
         const IN_PLACE_EXPAND_IGNORE_SELECTOR = [
             '.vcp-tool-result-delete-btn',
@@ -66,6 +78,7 @@ export function createSideChatScrolling({
         // 在已完成的消息里点展开类控件时让展开部分向下长，不再贴底把被点的控件推走；
         // 明确不改变展开高度的动作按钮（复制代码、切换工具结果显隐等）不打断贴底。
         const onInPlaceExpand = (event) => {
+            if (event.type === 'pointerdown' && event.target === root && event.offsetX >= root.clientWidth) wheelReading = false;
             const target = event.target;
             if (!target?.closest) return;
             const messageItem = target.closest('.message-item');
@@ -76,7 +89,7 @@ export function createSideChatScrolling({
             }
         };
         let touchY = null;
-        const onTouchStart = (event) => { touchY = event.touches?.[0]?.clientY ?? null; };
+        const onTouchStart = (event) => { wheelReading = false; touchY = event.touches?.[0]?.clientY ?? null; };
         const onTouchMove = (event) => {
             const y = event.touches?.[0]?.clientY;
             if (touchY !== null && y > touchY + 2) escape(); // 手指下拉 = 内容往上翻
@@ -121,5 +134,5 @@ export function createSideChatScrolling({
         }
     }
 
-    return Object.freeze({ pinToBottomIfSticky, isSticky: () => stickToBottom, resume() { stickToBottom = true; }, dispose() { disposeCleanups.splice(0).forEach(fn => { try { fn(); } catch {} }); } });
+    return Object.freeze({ pinToBottomIfSticky, isSticky: () => stickToBottom, resume() { wheelReading = false; stickToBottom = true; }, dispose() { disposeCleanups.splice(0).forEach(fn => { try { fn(); } catch {} }); } });
 }

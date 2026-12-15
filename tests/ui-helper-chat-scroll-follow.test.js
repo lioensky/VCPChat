@@ -244,6 +244,28 @@ test('a small upward wheel step inside the bottom threshold cannot be relocked b
     fixture.dom.window.close();
 });
 
+// 向上翻后往回的滚轮尾段还差 30px：不能把下一次正文增高当作回到底部。
+test('wheel tail near the bottom stays released until a late native scroll reaches bottom', () => {
+    const fixture = createFixture();
+    const { window, container, uiHelper } = fixture;
+    uiHelper.captureChatScrollFollow();
+    for (const [deltaY, scrollTop] of [[-40, 560], [8, 568], [2, 570]]) {
+        container.dispatchEvent(new window.WheelEvent('wheel', { deltaY }));
+        fixture.setGeometry({ scrollTop });
+        container.dispatchEvent(new window.Event('scroll'));
+        fixture.flushAnimationFrames();
+        assert.equal(uiHelper.captureChatScrollFollow().followBottom, false);
+    }
+    fixture.setGeometry({ scrollHeight: 1085 });
+    fixture.triggerResize();
+    fixture.flushAnimationFrames();
+    assert.equal(fixture.geometry().scrollTop, 570);
+    fixture.setGeometry({ scrollTop: 684.5 });
+    container.dispatchEvent(new window.Event('scroll'));
+    assert.equal(uiHelper.captureChatScrollFollow().followBottom, true);
+    fixture.dom.window.close();
+});
+
 test('returning to the bottom re-enables continuous follow for subsequent async growth', () => {
     const fixture = createFixture();
     fixture.uiHelper.captureChatScrollFollow();
