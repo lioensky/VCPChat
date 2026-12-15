@@ -57,6 +57,29 @@ test('warm margin restores on the same shell; middle zone does not thrash', asyn
         assert.equal(f.owner.getStats().cold, 0);
     } finally { f.close(); }
 });
+for (const dispatched of [false, true]) {
+    test(`restore anchors at shell release, scroll dispatched: ${dispatched}`, async () => {
+        let finish;
+        const f = fixture(2, { restore: () => new Promise(resolve => { finish = resolve; }) });
+        try {
+            const [cold, visible] = f.items;
+            visible.top = 80;
+            await f.owner.check();
+            cold.top = -600;
+            visible.getBoundingClientRect = () => {
+                const top = 80 - f.root.scrollTop + (cold.style.height ? 0 : 20);
+                return { top, bottom: top + 500, height: 500 };
+            };
+            await f.owner.check();
+            f.root.scrollTop = 4;
+            if (dispatched) f.root.dispatchEvent(new f.dom.window.Event('scroll'));
+            finish();
+            await Promise.resolve();
+            assert.equal(f.owner.getStats().restored, 1);
+            assert.equal(visible.getBoundingClientRect().top, 76);
+        } finally { f.close(); }
+    });
+}
 test('unobserve revokes pending restoration before it can write stale DOM', async () => {
     let release;
     const barrier = new Promise(resolve => { release = resolve; });
@@ -279,3 +302,93 @@ for (const known of [false, true]) {
         } finally { f.close(); }
     });
 }
+
+test('visible shells wake before distant previews and far measurement waits for a later pass', async () => {
+    const f = fixture(3, { batchSize: 1, evictBatchSize: 2 });
+    try {
+        await f.owner.check();
+        const [preview, visible, far] = f.items;
+        preview.top = -1200;
+        visible.top = 30;
+        await f.owner.check();
+        assert.equal(visible.firstChild.textContent, 'restored');
+        assert.equal(preview.firstChild.textContent, '');
+        assert.equal(far.firstChild.textContent, 'original');
+        await f.owner.check();
+        assert.equal(preview.firstChild.textContent, 'restored');
+        assert.equal(far.firstChild.textContent, 'original');
+        await f.owner.check();
+        assert.equal(far.firstChild.textContent, '');
+    } finally { f.close(); }
+});
+
+test('2x zoom compensates a half-CSS-pixel shift on restore', async () => {
+    const f = fixture(2);
+    try {
+        f.dom.window.devicePixelRatio = 2;
+        const [cold, visible] = f.items;
+        visible.top = 80;
+        await f.owner.check();
+        cold.top = -600;
+        visible.getBoundingClientRect = () => ({ top: 80 + (cold.style.height ? 0 : 0.5), bottom: 580 });
+        await f.owner.check();
+        await Promise.resolve();
+        assert.equal(f.root.scrollTop, 0.5);
+    } finally { f.close(); }
+});
+
+test('scroll delays distant measurements without blocking near restores', async () => {
+    const f = fixture(2, { evictBatchSize: 1 });
+    try {
+        const win = f.dom.window;
+        const timers = new Set();
+        win.setTimeout = fn => { timers.add(fn); return fn; };
+        win.clearTimeout = fn => timers.delete(fn);
+        await f.owner.check();
+        f.items[0].top = 0;
+        const scroll = () => f.root.dispatchEvent(new win.Event('scroll'));
+        scroll(); scroll();
+        await f.owner.check();
+        assert.equal(f.owner.getStats().restored, 1);
+        assert.equal(f.owner.getStats().cold, 0);
+        assert.equal(timers.size, 1);
+        for (const [id, run] of [...f.frames]) {
+            f.frames.delete(id);
+            run();
+        }
+        const [resume] = timers;
+        timers.delete(resume);
+        resume();
+        assert.equal(f.frames.size, 1);
+        await f.owner.check();
+        assert.equal(f.owner.getStats().cold, 1);
+        scroll();
+        f.owner.destroy();
+        assert.equal(timers.size, 0);
+    } finally { f.close(); }
+});
+test('fast scrolling restores cold shells ahead of the viewport by scroll speed', async () => {
+    for (const fast of [false, true]) {
+        const f = fixture(1);
+        try {
+            const win = f.dom.window;
+            let now = 1000;
+            win.performance.now = () => now;
+            win.setTimeout = () => 0;
+            win.clearTimeout = () => {};
+            const [item] = f.items;
+            await f.owner.check();
+            assert.equal(f.owner.getStats().cold, 1);
+            // Outside the 1500px warm margin, above the viewport.
+            item.top = -3000;
+            f.root.scrollTop = 20000;
+            f.root.dispatchEvent(new win.Event('scroll'));
+            now += 16;
+            f.root.scrollTop = fast ? 19000 : 19990;
+            f.root.dispatchEvent(new win.Event('scroll'));
+            await f.owner.check();
+            await Promise.resolve();
+            assert.equal(item.textContent, fast ? 'restored' : '', `fast=${fast}`);
+        } finally { f.close(); }
+    }
+});

@@ -14,7 +14,7 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
     let scrollRevision = 0;
     let layoutRevision = 0;
     const entries = new Map();
-    // UTTU: 导出图片等需要整段 DOM 的功能先 hold 住消息：冷的立即恢复，持有期间不再回收。
+    // 导出图片等需要整段 DOM 的功能先 hold 住消息：冷的立即恢复，持有期间不再回收。
     const held = new Map();
     const stats = { evicted: 0, restored: 0, protected: 0, failures: 0 };
     const properties = ['height', 'minHeight', 'maxHeight', 'boxSizing', 'overflow', 'contentVisibility'];
@@ -26,14 +26,52 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
         if (disposed || !root || frame !== null) return;
         frame = win.requestAnimationFrame(() => { frame = null; void check(); });
     }
-    function onScroll() { scrollRevision++; suspended = false; schedule(); }
-    function anchor() {
+    // 测量远处未知高度的消息会强制排版：滚动停下约 100ms 后再测，近处恢复不受影响。
+    let measurementTimer = null;
+    // 恢复正文是异步的，快速连续滑动时视口先到、正文后到，会露出一瞬间的空白占位。
+    // 按滚动速度向前多恢复一段：提前量 = 速度 × 约 0.4 秒，最多 12000 像素；回收也让开这一段，免得刚恢复又被收走。
+    let lastScroll = null;
+    let velocity = 0;
+    function trackVelocity() {
+        const now = win.performance.now();
+        const top = root.scrollTop;
+        if (lastScroll && now > lastScroll.at) {
+            const sample = (top - lastScroll.top) / Math.max(4, now - lastScroll.at);
+            velocity = Math.abs(sample) < Math.abs(velocity) ? velocity * 0.7 + sample * 0.3 : sample;
+        }
+        lastScroll = { at: now, top };
+    }
+    function lead() {
+        if (!lastScroll || win.performance.now() - lastScroll.at > 300) return { up: 0, down: 0 };
+        const distance = Math.min(12000, Math.abs(velocity) * 400);
+        return velocity > 0 ? { up: 0, down: distance } : { up: distance, down: 0 };
+    }
+    function onScroll() {
+        trackVelocity();
+        scrollRevision++;
+        suspended = false;
+        if (measurementTimer !== null) win.clearTimeout(measurementTimer);
+        measurementTimer = win.setTimeout(() => {
+            measurementTimer = null;
+            schedule();
+        }, 100);
+        schedule();
+    }
+    function anchor(preferred) {
         const bounds = root.getBoundingClientRect();
-        for (const item of entries.keys()) {
+        function measure(item) {
             const rect = item.getBoundingClientRect();
-            if (rect.bottom > bounds.top && rect.top < bounds.bottom) {
-                return { item, top: rect.top, revision: scrollRevision };
-            }
+            return rect.bottom > bounds.top && rect.top < bounds.bottom
+                ? { item, top: rect.top, revision: scrollRevision } : null;
+        }
+        if (preferred?.isConnected && entries.has(preferred)) {
+            const current = measure(preferred);
+            if (current) return current;
+        }
+        for (const item of entries.keys()) {
+            if (!item.isConnected || item === preferred) continue;
+            const current = measure(item);
+            if (current) return current;
         }
         return null;
     }
@@ -42,18 +80,23 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
         // Chromium may already have applied automatic scroll anchoring. Compare
         // actual viewport positions, never add a second estimated height delta.
         const delta = saved.item.getBoundingClientRect().top - saved.top;
-        if (Math.abs(delta) > 0.5) root.scrollTop += delta;
+        // 按设备像素补偿：两倍缩放下半个 CSS 像素就是一个物理像素。
+        const scale = root.ownerDocument.defaultView?.devicePixelRatio || 1;
+        const pixels = Math.round(delta * scale);
+        if (pixels) root.scrollTop += pixels / scale;
     }
-    function wake(item, entry, precomputedAnchor = undefined) {
+    function wake(item, entry, preferredItem) {
         if (entry.restoring) return entry.wait;
         if (!entry.cold || !item.isConnected) return Promise.resolve();
         const version = entry.version;
-        const savedAnchor = precomputedAnchor !== undefined ? precomputedAnchor : anchor();
         entry.restoring = true;
         entry.wait = (async () => {
             try {
                 await restore(item, () => entries.get(item) === entry && entry.version === version && !disposed);
                 if (entries.get(item) !== entry || entry.version !== version || disposed) return;
+                // 等待正文期间滚动位置可能已经变化，scroll 事件却还没派发。
+                // 解锁占位前重新量锚点位置，只补偿本次布局造成的差值。
+                const savedAnchor = anchor(preferredItem);
                 restoreStyle(item, entry.shellStyle);
                 restoreStyle(entry.content, entry.contentStyle);
                 delete item.dataset.vcpDomEvicted;
@@ -71,6 +114,7 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
         })();
         return entry.wait;
     }
+    let deferredFor = null;
     async function check() {
         if (disposed || suspended || restoreAllTask || !root?.isConnected) return;
         const bounds = root.getBoundingClientRect();
@@ -83,6 +127,7 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
         const toEvictKnown = [];
         const toEvictMeasure = [];
         const knownBudget = Math.max(effectiveEvictBatchSize, 64);
+        const ahead = lead();
 
         // Pass 1: single pure-read classification sweep (no interleaved layout invalidations).
         for (const [item, entry] of entries) {
@@ -92,21 +137,16 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
                 savedAnchor = { item, top: rect.top, revision: scrollRevision };
             }
             if (entry.cold) {
-                const near = rect.bottom >= bounds.top - warmMargin && rect.top <= bounds.bottom + warmMargin;
+                const near = rect.bottom >= bounds.top - warmMargin - ahead.up && rect.top <= bounds.bottom + warmMargin + ahead.down;
                 if (near && !entry.restoring) {
-                    const estHeight = Math.max(1, rect.height || Number.parseFloat(item.dataset?.vcpMeasuredHeight) || 400);
-                    if (wakeCount >= batchSize || (wakeCount >= 1 && wakeHeight + estHeight > effectiveWakeHeightBudget)) {
-                        remaining = true;
-                        continue;
-                    }
-                    wakeCount++;
-                    wakeHeight += estHeight;
-                    toWake.push([item, entry]);
+                    const height = Math.max(1, rect.height || Number.parseFloat(item.dataset?.vcpMeasuredHeight) || 400);
+                    const distance = Math.max(0, bounds.top - rect.bottom, rect.top - bounds.bottom);
+                    toWake.push({ item, entry, height, distance });
                 }
                 continue;
             }
             if (evictionDeferred) continue;
-            const far = rect.bottom < bounds.top - coldMargin || rect.top > bounds.bottom + coldMargin;
+            const far = rect.bottom < bounds.top - coldMargin - ahead.up || rect.top > bounds.bottom + coldMargin + ahead.down;
             if (!far || entry.restoring || held.has(item)) continue;
             const knownShell = Number.parseFloat(item.dataset?.vcpKnownShellHeight);
             const knownContent = Number.parseFloat(item.dataset?.vcpKnownContentHeight);
@@ -119,11 +159,27 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
                 toEvictKnown.push({ item, entry, shellHeight: knownShell, contentHeight: knownContent });
                 continue;
             }
-            toEvictMeasure.push([item, entry]);
+            if (measurementTimer === null) toEvictMeasure.push([item, entry]);
         }
 
-        for (const [item, entry] of toWake) {
-            void wake(item, entry, savedAnchor);
+        // Registration order can put distant previews ahead of visible text after a jump.
+        toWake.sort((a, b) => a.distance - b.distance);
+        for (const { item, entry, height } of toWake) {
+            if (wakeCount >= batchSize || (wakeCount && wakeHeight + height > effectiveWakeHeightBudget + ahead.up + ahead.down)) {
+                remaining = true;
+                continue;
+            }
+            wakeCount++;
+            wakeHeight += height;
+            void wake(item, entry, savedAnchor?.item);
+        }
+        // Measuring distant shells forces layout; don't charge it to the restore frame.
+        const previous = deferredFor;
+        deferredFor = null;
+        if (wakeCount && toWake[0].item !== previous && (toEvictKnown.length || toEvictMeasure.length)) {
+            deferredFor = toWake[0].item;
+            schedule();
+            return;
         }
 
         if (toEvictKnown.length > 0 || toEvictMeasure.length > 0) {
@@ -233,7 +289,7 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
         releaseMessagePreview(entry.content);
         delete item.dataset.vcpDomEvicted;
     }
-    // UTTU: 返回 release()；恢复失败的消息仍带 data-vcp-dom-evicted，调用方据此报错。
+    // 返回 release()；恢复失败的消息仍带 data-vcp-dom-evicted，调用方据此报错。
     async function hold(items) {
         const list = [...new Set(items)].filter(item => item?.isConnected);
         for (const item of list) held.set(item, (held.get(item) || 0) + 1);
@@ -303,6 +359,8 @@ export function createOffscreenDomWindow({ canEvict, evict, restore, onEvicted =
         mutationObserver?.disconnect();
         mutationObserver = null;
         root?.removeEventListener('scroll', onScroll);
+        if (measurementTimer !== null) win.clearTimeout(measurementTimer);
+        measurementTimer = null;
         win?.removeEventListener('resize', onResize);
         for (const item of entries.keys()) unobserve(item);
         root = null;
