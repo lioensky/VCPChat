@@ -325,7 +325,8 @@
             state.requestedGeneration = null;
         };
 
-        const markUserIntent = () => {
+        const markUserIntent = (event) => {
+            state.wheelIntent = event?.type === 'wheel';
             state.programmatic = false;
             state.userScrollActive = true;
             state.generation += 1;
@@ -338,9 +339,11 @@
                 // 结算必须仍属于发起它的那次用户操作。比如一次向下滚动排队后，
                 // 用户立刻改为向上滚动，旧结算不得在下一帧重新开启跟随。
                 if (!container.isConnected || state.generation !== expectedGeneration) return;
-                const nearBottom = isChatNearBottom(container);
                 // 用户主动回到底部时重新授权持续跟随；离开底部则保持关闭。
-                setChatFollowBottom(container, state, nearBottom);
+                // 向上滚轮解锁后，往回的滚轮尾段可能仍停在 50px 阈值内：此时只认真正回到底部
+                // （和下方原生 scroll 一样留 1px 取整误差）。拖动、触摸等仍用原阈值。
+                const threshold = state.wheelIntent && !state.followBottom ? 1 : CHAT_BOTTOM_THRESHOLD_PX;
+                setChatFollowBottom(container, state, isChatNearBottom(container, threshold));
                 state.userScrollActive = false;
             });
         };
@@ -358,13 +361,13 @@
 
         container.addEventListener('wheel', (event) => {
             if (event.deltaY < 0) {
-                markUserIntent();
+                markUserIntent(event);
                 // 向上滚轮是明确的解锁意图。保持 userScrollActive，直到后续
                 // 向下滚动结算；这样该滚轮默认行为产生的近底部 scroll 事件
                 // 不会在同一轮事件中立刻把 followBottom 改回 true。
                 setChatFollowBottom(container, state, false);
             } else if (event.deltaY > 0) {
-                markUserIntent();
+                markUserIntent(event);
                 settleUserScrollIntent();
             }
             // deltaY === 0 是纯横向滚动（触控板常在同一手势里带出），
