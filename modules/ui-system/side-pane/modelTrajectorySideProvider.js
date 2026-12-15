@@ -243,6 +243,8 @@ export function createModelTrajectorySideProvider({
             let searchIndex = { query: '', matches: [] };
             let searchActive = 0;
             let highlightFrame = 0;
+            // 高亮可以反复刷新，定位只消费一次：记下触发定位时的滚动位置，读者随后自己滚动就作废。
+            let searchJumpTop = null;
             let version = 0;
             let commands = Object.fromEntries(EXPANSION_KINDS.map(name => [name, { expanded: false, version: 0 }]));
             /** @type {Map<string, {open: boolean, commandVersion: number}>} 用户手动展开 / 收起过的行 */
@@ -332,6 +334,7 @@ export function createModelTrajectorySideProvider({
                 : null;
             if (buildObserver) own.own(() => buildObserver.disconnect(), 'card-build-observer', 'observer');
             own.listen(scroller, 'scroll', () => {
+                if (scroller.scrollTop !== searchJumpTop) searchJumpTop = null;
                 stickToBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= FOLLOW_THRESHOLD_PX;
             }, { passive: true });
 
@@ -1017,15 +1020,22 @@ export function createModelTrajectorySideProvider({
                 return ranges;
             }
 
-            function matchRange(match, preferExpanded) {
+            function matchRange(match, preferExpanded, cache) {
                 const rowEl = rowRegistry.get(match.expansionKey)?.el;
                 if (!rowEl) return null;
+                // 同一字段的命中共用一次扫描；缓存只在本次绘制内有效，不跨搜索或卡片重建保留 Range。
+                let byField = cache.get(rowEl);
+                if (!byField) cache.set(rowEl, byField = new Map());
+                const key = `${preferExpanded}:${match.field}`;
+                let ranges = byField.get(key);
+                if (ranges) return ranges[match.fieldMatchIndex] || ranges[0] || null;
                 let fields = [...rowEl.querySelectorAll(`[data-trajectory-search-field="${match.field}"]`)];
                 if (preferExpanded && rowEl.classList.contains('open')) {
                     const expandedFields = fields.filter(el => el.closest('.side-traj-expanded'));
                     if (expandedFields.length) fields = expandedFields;
                 }
-                const ranges = fields.flatMap(el => collectRanges(el, searchIndex.query));
+                ranges = fields.flatMap(el => collectRanges(el, searchIndex.query));
+                byField.set(key, ranges);
                 return ranges[match.fieldMatchIndex] || ranges[0] || null;
             }
 
@@ -1033,13 +1043,17 @@ export function createModelTrajectorySideProvider({
                 highlightFrame = 0;
                 if (!searchIndex.query) { clearHighlights(); return; }
                 const active = searchIndex.matches[clampActive()] || null;
-                const activeRange = active ? matchRange(active, true) : null;
+                const fieldRanges = new Map();
+                const activeRange = active ? matchRange(active, true, fieldRanges) : null;
                 if (hasHighlights) {
-                    const ranges = searchIndex.matches.map(match => matchRange(match, false)).filter(Boolean);
+                    const ranges = searchIndex.matches.map(match => matchRange(match, false, fieldRanges)).filter(Boolean);
                     win.CSS.highlights.set(HIGHLIGHT, new win.Highlight(...ranges));
                     win.CSS.highlights.set(HIGHLIGHT_ACTIVE, new win.Highlight(...(activeRange ? [activeRange] : [])));
                 }
-                if (scrollToActive && activeRange && typeof activeRange.getBoundingClientRect === 'function') {
+                if (!scrollToActive || cancelSearch || searchJumpTop === null) return;
+                const stillHere = scroller.scrollTop === searchJumpTop;
+                searchJumpTop = null;
+                if (stillHere && activeRange && typeof activeRange.getBoundingClientRect === 'function') {
                     const rect = activeRange.getBoundingClientRect();
                     const box = scroller.getBoundingClientRect();
                     if (rect.top < box.top || rect.bottom > box.bottom) {
@@ -1066,11 +1080,13 @@ export function createModelTrajectorySideProvider({
             };
 
             function recomputeSearch(resetActive = true) {
+                const keepJump = resetActive && searchJumpTop !== null && searchJumpTop === scroller.scrollTop;
                 searchIndex = searchOpen ? buildSearchIndex(items, searchQuery) : { query: '', matches: [] };
                 if (resetActive) searchActive = 0;
                 ensureActiveMatchBuilt();
                 renderSearchBar();
                 updateAllRows();
+                if (resetActive) searchJumpTop = keepJump && searchIndex.matches.length ? scroller.scrollTop : null;
                 scheduleHighlights(resetActive);
             }
 
@@ -1082,6 +1098,9 @@ export function createModelTrajectorySideProvider({
             }
             function closeSearch() {
                 if (!searchOpen && !searchQuery) return;
+                cancelSearch?.();
+                cancelSearch = null;
+                searchJumpTop = null;
                 searchOpen = false;
                 searchQuery = '';
                 searchActive = 0;
@@ -1093,6 +1112,8 @@ export function createModelTrajectorySideProvider({
                 updateAllRows();
             }
             function moveSearch(direction) {
+                // 输入还在防抖等待时先按新词结算，翻项才对得上当前输入。
+                if (cancelSearch) { cancelSearch(); cancelSearch = null; recomputeSearch(true); }
                 const count = searchIndex.matches.length;
                 if (count === 0) return;
                 searchActive = (clampActive() + direction + count) % count;
@@ -1101,10 +1122,12 @@ export function createModelTrajectorySideProvider({
                 updateAllRows();
                 const card = timeline.querySelector(`[data-trajectory-call="${CSS_escape(searchIndex.matches[clampActive()].callKey)}"]`);
                 card?.scrollIntoView?.({ block: 'nearest' });
+                searchJumpTop = scroller.scrollTop;
                 scheduleHighlights();
             }
             own.listen(searchInput, 'input', () => {
                 searchQuery = searchInput.value;
+                searchJumpTop = scroller.scrollTop;
                 cancelSearch?.();
                 cancelSearch = own.timeout(() => { cancelSearch = null; recomputeSearch(true); }, SEARCH_DEBOUNCE_MS, 'search-debounce');
             });
@@ -1112,7 +1135,6 @@ export function createModelTrajectorySideProvider({
                 if (event.key === 'Escape') { event.preventDefault(); closeSearch(); }
                 else if (event.key === 'Enter') {
                     event.preventDefault();
-                    if (cancelSearch) { cancelSearch(); cancelSearch = null; recomputeSearch(true); }
                     moveSearch(event.shiftKey ? -1 : 1);
                 }
             });
@@ -1215,6 +1237,7 @@ export function createModelTrajectorySideProvider({
                 const card = ensureCard(entry.key)?.el;
                 if (!card) return false;
                 updateAllRows();
+                searchJumpTop = null;
                 stickToBottom = false;
                 card.scrollIntoView?.({ block: 'start' });
                 card.classList.add('flash');
