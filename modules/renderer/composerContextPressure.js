@@ -1,3 +1,4 @@
+import { createPressureReports, renderInputSources } from './contextPressureReport.js';
 /**
  * 聊天输入栏「动态上下文压力」图标与详情浮卡控制器。
  *
@@ -170,6 +171,7 @@ export function computeContextPressureSnapshot({
     history = [],
     settings = {},
     liveStream = null,
+    report = null,
     draft = null,
     isCompacting = false,
     compactionBlockReason = '',
@@ -265,11 +267,15 @@ export function computeContextPressureSnapshot({
         : 0;
 
     const draftTokens = draft ? estimateDraftTokens(draft) : 0;
-    const baseTokens = Math.max(0, Number(measured?.total) || 0);
-    const fixedTokens = Math.max(0, Number(measured?.fixed) || 0);
+    const current = itemType === 'agent' && !windowSize && report &&
+        (liveMatchesScope ? liveStream.messageId : effective.at(-1)?.id) === report.messageId ? report : null;
+    const increment = liveMatchesScope && current ? Math.max(0, liveStreamTokens - (current.offset || 0)) : 0;
+    const baseTokens = current ? current.total + increment : Math.max(0, Number(measured?.total) || 0);
+    const fixedTokens = current ? Math.min(baseTokens, current.estimated ? current.checkpoint?.tokenParts?.system || 0 : 0)
+        : Math.max(0, Number(measured?.fixed) || 0);
     const historyTokens = Math.max(0, baseTokens - fixedTokens);
     const totalTokens = baseTokens + draftTokens;
-    const source = measured?.source === 'provider_usage' ? 'provider_usage' : 'estimate';
+    const source = current?.estimated ? 'checkpoint' : current || measured?.source === 'provider_usage' ? 'provider_usage' : 'estimate';
 
     const rawLimit = Number(config.contextTokenLimit);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : null;
@@ -325,7 +331,8 @@ export function computeContextPressureSnapshot({
         fixedTokens,
         historyTokens,
         draftTokens,
-        liveStreamTokens,
+        report: current,
+        liveStreamTokens: current ? increment : liveStreamTokens,
         limit,
         windowRatio,
         fillRatio,
@@ -347,7 +354,8 @@ function buildButtonSummary(snapshot) {
     if (!snapshot.hasConversation) {
         return '上下文压力：未选择对话（点击查看详情）';
     }
-    const sourceText = snapshot.source === 'provider_usage' ? '上游实报' : '本地估算';
+    const sourceText = snapshot.source === 'checkpoint' ? '存档后估算'
+        : snapshot.source === 'provider_usage' ? '上游实报' : '本地估算';
     const compactState = snapshot.isCompacting
         ? ' · 正在压缩'
         : (!snapshot.compactionEnabled ? ' · 压缩已关闭' : '');
@@ -429,9 +437,15 @@ function createPopoverDom(doc) {
     refreshBtn.textContent = '刷新';
     actions.append(compactBtn, refreshBtn);
 
-    root.append(header, headline, barTrack, grid, extraNote, actions);
+    const sources = doc.createElement('div');
+    sources.className = 'vcp-pressure-sources';
+    const segments = doc.createElement('div');
+    segments.className = 'vcp-pressure-segments';
+    const budget = doc.createElement('div');
+    budget.className = 'vcp-pressure-budget';
+    root.append(header, headline, barTrack, budget, segments, sources, grid, extraNote, actions);
     return {
-        root,
+        root, sources, segments, budget,
         pill,
         tokensEl,
         percentEl,
@@ -476,6 +490,7 @@ export function mountComposerContextPressure({
             refresh() {},
             setLiveStream() {},
             clearLiveStream() {},
+            acceptPressureEvent() {},
             setCompacting() {},
             getSnapshot() { return null; },
             dispose() {},
@@ -501,6 +516,7 @@ export function mountComposerContextPressure({
     let disposed = false;
     let popoverOpen = false;
     const liveStreams = new Map();
+    const reports = createPressureReports(win);
     let forcedCompacting = false;
     let manualCompactRunning = false;
     let draftTimer = null;
@@ -518,6 +534,16 @@ export function mountComposerContextPressure({
         popover.root.dataset.pressureLevel = snapshot.level;
         popover.root.dataset.compacting = String(snapshot.isCompacting);
         popover.pill.textContent = snapshot.levelLabel;
+        renderInputSources(popover.sources, popover.segments, snapshot.report, formatTokenCount);
+        const cp = snapshot.report?.checkpoint;
+        const local = snapshot.compactionEnabled && snapshot.autoCompactTokens;
+        const remaining = line => formatTokenCount(Math.max(0, line - snapshot.totalTokens));
+        popover.budget.textContent = [
+            local && `距本地自动压缩 ${remaining(local)}`,
+            cp && `存档已生效 ${formatTokenCount(cp.tokensBefore)} → ${formatTokenCount(cp.tokensAfter)}`,
+            cp?.triggerTokens && `服务端触发线 ${formatTokenCount(cp.triggerTokens)}（余 ${remaining(cp.triggerTokens)}）`,
+            cp?.waitTokens && `等待线 ${formatTokenCount(cp.waitTokens)}`,
+        ].filter(Boolean).join(' · ');
 
         if (!snapshot.hasConversation) {
             popover.tokensEl.textContent = '未选择会话';
@@ -571,11 +597,16 @@ export function mountComposerContextPressure({
             popover.autoTick.hidden = true;
         }
 
-        popover.sourceVal.textContent = snapshot.source === 'provider_usage' ? '上游实报锚定' : '本地算法估算';
+        popover.sourceVal.textContent = snapshot.source === 'checkpoint' ? '存档后估算'
+            : snapshot.source === 'provider_usage' ? '上游实报锚定' : '本地算法估算';
         popover.fixedVal.textContent = `${formatTokenCount(snapshot.fixedTokens)} tokens`;
         const cpHint = snapshot.checkpointCount > 0 ? ` · ${snapshot.checkpointCount} 压缩点` : '';
         popover.historyVal.textContent = `${formatTokenCount(snapshot.historyTokens)} (${snapshot.effectiveMessageCount}条${cpHint})`;
 
+        if (snapshot.report) {
+            popover.fixedVal.textContent = snapshot.fixedTokens ? formatTokenCount(snapshot.fixedTokens) : '未单独计量';
+            popover.historyVal.textContent = `${snapshot.effectiveMessageCount} 条`;
+        }
         if (!snapshot.compactionEnabled) {
             popover.thresholdVal.textContent = '已关闭';
         } else if (snapshot.autoCompactTokens !== null) {
@@ -586,7 +617,7 @@ export function mountComposerContextPressure({
 
         const notes = [];
         if (snapshot.isStreaming) {
-            notes.push(`流式生成中（本轮约 +${formatTokenCount(snapshot.liveStreamTokens)}）`);
+            notes.push(snapshot.liveStreamTokens ? `流式生成中（本轮约 +${formatTokenCount(snapshot.liveStreamTokens)}）` : '流式生成中');
         }
         if (snapshot.draftTokens > 0) {
             notes.push(`含输入框草稿/附件 +${formatTokenCount(snapshot.draftTokens)}`);
@@ -633,6 +664,7 @@ export function mountComposerContextPressure({
             selectedItem,
             topicId,
             history: getHistory?.() || [],
+            report: selectedItem?.type === 'agent' && topicId ? reports.get(selectedItem.id, topicId) : null,
             settings,
             liveStream,
             draft: readDraft(),
@@ -679,6 +711,7 @@ export function mountComposerContextPressure({
         const clampedLeft = Math.max(8, Math.min(rawLeft, Math.max(8, cardRect.width - popWidth - 8)));
         popover.root.style.left = `${Math.round(clampedLeft)}px`;
         popover.root.style.width = `${Math.round(popWidth)}px`;
+        if (cardRect.top > 0) popover.root.style.maxHeight = `${Math.max(80, cardRect.top - 22)}px`;
     };
 
     const setPopoverOpen = (nextOpen) => {
@@ -857,6 +890,26 @@ export function mountComposerContextPressure({
 
     return {
         refresh: render,
+        acceptPressureEvent(event) {
+            if (disposed || !event?.messageId) return;
+            if (event.type === 'end' || event.type === 'error') {
+                if (liveStreams.get(event.messageId)?.reportOnly) clearLiveStream(event.messageId);
+                return;
+            }
+            if (event.type !== 'data' || !(event.chunk?.usage || event.chunk?.vcp_checkpoint)) return;
+            const stream = liveStreams.get(event.messageId);
+            const offset = estimateTextTokens(stream?.text || '') + (stream?.tool_calls?.length
+                ? estimateTextTokens(JSON.stringify(stream.tool_calls)) : 0);
+            const update = reports.accept(event, offset);
+            if (!update) return;
+            if (!stream) liveStreams.set(event.messageId, {
+                reportOnly: true, messageId: event.messageId,
+                itemId: event.context.agentId, itemType: 'agent', topicId: event.context.topicId,
+            });
+            if (!matchesLiveConversation(liveStreams.get(event.messageId), getSelectedItem?.(), getTopicId?.())) return;
+            const snapshot = render();
+            if (update.applied && snapshot?.report) notify('上下文存档已生效', 'info');
+        },
         setLiveStream,
         clearLiveStream,
         setCompacting,

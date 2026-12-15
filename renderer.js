@@ -1257,6 +1257,11 @@ mainChatSettingsPresentationOwner.configureStartup({
         acceptStreamEvent: eventData => {
             // 侧栏说话状态必须先于当前会话路由更新，后台 Agent/群聊也能保持可见。
             window.itemListManager?.consumeStreamActivityEvent?.(eventData);
+            try {
+                composerContextPressureController?.acceptPressureEvent(eventData);
+            } catch (error) {
+                console.warn('[ContextPressure] 更新读数失败', error);
+            }
             return mainChatAdapter?.acceptStreamEvent(eventData) === true;
         },
         consumeNonStreamingEvent: eventData => nonStreamingEventConsumer?.consume(eventData),
