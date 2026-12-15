@@ -36,6 +36,106 @@ const BUILD_MARGIN = '600px 0px';
 const EAGER_TAIL_CARDS = 3;
 const HIGHLIGHT = 'vcp-trajectory-find';
 const HIGHLIGHT_ACTIVE = 'vcp-trajectory-find-active';
+const FOLD_MEMORY_KEY = 'vcp.modelTrajectory.foldMemory.v1';
+const MAX_FOLD_MEMORY_SESSIONS = 100;
+const MAX_FOLD_MEMORY_CALLS = 1000;
+const MAX_FOLD_MEMORY_SUBROUNDS = 4000;
+
+function createFoldMemory(win) {
+    const fallback = new Map();
+    const getStorage = () => {
+        try { return win?.localStorage || null; } catch { return null; }
+    };
+    const readAll = () => {
+        const storage = getStorage();
+        if (!storage) return null;
+        try {
+            const raw = storage.getItem(FOLD_MEMORY_KEY);
+            if (!raw) return {};
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch {
+            return {};
+        }
+    };
+    const writeAll = (store) => {
+        const storage = getStorage();
+        if (!storage) return;
+        const entries = Object.entries(store)
+            .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+            .slice(0, MAX_FOLD_MEMORY_SESSIONS);
+        try {
+            if (entries.length === 0) storage.removeItem(FOLD_MEMORY_KEY);
+            else storage.setItem(FOLD_MEMORY_KEY, JSON.stringify(Object.fromEntries(entries)));
+        } catch {
+            if (entries.length > 1) {
+                try {
+                    const trimmed = entries.slice(0, Math.max(1, Math.floor(entries.length / 2)));
+                    storage.setItem(FOLD_MEMORY_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+                } catch { /* 存储配额满或受限时静默忽略 */ }
+            }
+        }
+    };
+    const pruneArray = (list, limit) => (list.length > limit ? list.slice(-limit) : list);
+    const loadSession = (sessionKey) => {
+        if (!sessionKey) return { calls: new Map(), subRounds: new Map() };
+        const store = readAll();
+        const bucket = store ? store[sessionKey] : fallback.get(sessionKey);
+        const calls = new Map();
+        const subRounds = new Map();
+        if (bucket && Array.isArray(bucket.calls)) {
+            for (const id of bucket.calls) if (typeof id === 'string') calls.set(id, { open: true, commandVersion: 0 });
+        }
+        if (bucket && Array.isArray(bucket.subRounds)) {
+            for (const id of bucket.subRounds) if (typeof id === 'string') subRounds.set(id, { open: true, commandVersion: 0 });
+        }
+        return { calls, subRounds };
+    };
+    const updateBucket = (sessionKey, mutate) => {
+        if (!sessionKey) return;
+        const store = readAll();
+        if (!store) {
+            const bucket = fallback.get(sessionKey) || { updatedAt: 0, calls: [], subRounds: [] };
+            mutate(bucket);
+            bucket.updatedAt = Date.now();
+            if (bucket.calls.length === 0 && bucket.subRounds.length === 0) fallback.delete(sessionKey);
+            else fallback.set(sessionKey, bucket);
+            return;
+        }
+        const bucket = store[sessionKey] && typeof store[sessionKey] === 'object'
+            ? { updatedAt: 0, calls: Array.isArray(store[sessionKey].calls) ? [...store[sessionKey].calls] : [], subRounds: Array.isArray(store[sessionKey].subRounds) ? [...store[sessionKey].subRounds] : [] }
+            : { updatedAt: 0, calls: [], subRounds: [] };
+        mutate(bucket);
+        bucket.updatedAt = Date.now();
+        if (bucket.calls.length === 0 && bucket.subRounds.length === 0) delete store[sessionKey];
+        else store[sessionKey] = bucket;
+        writeAll(store);
+    };
+    const toggleList = (list, key, open, limit) => {
+        const next = list.filter(item => item !== key);
+        if (open) next.push(key);
+        return pruneArray(next, limit);
+    };
+    return {
+        loadSession,
+        setCallOpen(sessionKey, callId, open) {
+            if (!callId) return;
+            updateBucket(sessionKey, bucket => { bucket.calls = toggleList(bucket.calls, callId, open, MAX_FOLD_MEMORY_CALLS); });
+        },
+        setSubRoundOpen(sessionKey, subRoundId, open) {
+            if (!subRoundId) return;
+            updateBucket(sessionKey, bucket => { bucket.subRounds = toggleList(bucket.subRounds, subRoundId, open, MAX_FOLD_MEMORY_SUBROUNDS); });
+        },
+        clearSession(sessionKey) {
+            if (!sessionKey) return;
+            fallback.delete(sessionKey);
+            const store = readAll();
+            if (!store || !Object.prototype.hasOwnProperty.call(store, sessionKey)) return;
+            delete store[sessionKey];
+            writeAll(store);
+        }
+    };
+}
 
 export const EXPANSION_KINDS = Object.freeze(['system', 'user', 'reasoning', 'assistant', 'tool-call', 'tool-result']);
 const EXPANSION_LABELS = Object.freeze({
@@ -147,7 +247,17 @@ export function createModelTrajectorySideProvider({
             let commands = Object.fromEntries(EXPANSION_KINDS.map(name => [name, { expanded: false, version: 0 }]));
             /** @type {Map<string, {open: boolean, commandVersion: number}>} 用户手动展开 / 收起过的行 */
             let overrides = new Map();
-            /** @type {Map<string, {el: HTMLElement, sig: string, rows: Array<{key: string, update: () => void}>, built: boolean, ensure: () => boolean}>} */
+            let callVersion = 0;
+            let globalCallsExpanded = false;
+            /** @type {Map<string, {open: boolean, commandVersion: number}>} 用户手动展开 / 收起过的大轮卡片 */
+            let expandedCalls = new Map();
+            /** @type {Map<string, {open: boolean, commandVersion: number}>} 用户手动展开 / 收起过的托管小轮 */
+            let expandedSubRounds = new Map();
+            let transientRevealedCallId = null;
+            const foldMemory = createFoldMemory(win);
+            /** @type {Set<string>} 长文本行已点「展开」的键，流式重建卡片时保留 */
+            let expandedFullRows = new Set();
+            /** @type {Map<string, {el: HTMLElement, sig: string, rows: Array<{key: string, update: () => void}>, built: boolean, ensure: () => boolean, updateFold: () => void}>} */
             let cardCache = new Map();
             let stickToBottom = true;
             /** @type {Map<string, {update: () => void}>} */
@@ -226,6 +336,9 @@ export function createModelTrajectorySideProvider({
             }, { passive: true });
 
             // ---------------------------------------------------------------- 展开状态（command / override 版本号）
+            const clampActive = () => (searchIndex.matches.length === 0 ? -1 : Math.min(searchActive, searchIndex.matches.length - 1));
+            const activeMatch = () => searchIndex.matches[clampActive()] || null;
+            const revealedKey = () => activeMatch()?.expansionKey || null;
             const rowOpen = (visualRole, expansionKey) => {
                 const command = commands[visualRole];
                 const override = overrides.get(expansionKey);
@@ -234,10 +347,25 @@ export function createModelTrajectorySideProvider({
                     : (command ? command.expanded : false);
                 return { open: userOpen || revealedKey() === expansionKey, revealed: revealedKey() === expansionKey };
             };
-            const revealedKey = () => (searchIndex.matches[clampActive()]?.expansionKey) || null;
-            const clampActive = () => (searchIndex.matches.length === 0 ? -1 : Math.min(searchActive, searchIndex.matches.length - 1));
+            const isCardUserOpen = (callId, status) => {
+                const defaultOpen = globalCallsExpanded || status === 'running';
+                const override = callId ? expandedCalls.get(callId) : null;
+                return override
+                    ? (callVersion > override.commandVersion ? globalCallsExpanded : override.open)
+                    : defaultOpen;
+            };
+            const isSubRoundUserOpen = (subRoundId, autoOpen = false) => {
+                const defaultOpen = globalCallsExpanded || autoOpen;
+                const override = subRoundId ? expandedSubRounds.get(subRoundId) : null;
+                return override
+                    ? (callVersion > override.commandVersion ? globalCallsExpanded : override.open)
+                    : defaultOpen;
+            };
 
-            const updateAllRows = () => { for (const row of rowRegistry.values()) row.update(); };
+            const updateAllRows = () => {
+                for (const card of cardCache.values()) card.updateFold?.();
+                for (const row of rowRegistry.values()) row.update();
+            };
 
             // 行高测量所有行共用一帧：先把每行的高度都读完，再统一改 class。
             // 逐行“读一次写一次”的话每行都强制一次布局，一百多行的轨迹打开要卡好几秒
@@ -259,6 +387,7 @@ export function createModelTrajectorySideProvider({
                 if (measureFrame && typeof win.cancelAnimationFrame === 'function') win.cancelAnimationFrame(measureFrame);
                 measureFrame = 0;
                 pendingMeasures.clear();
+                expandedFullRows.clear();
             }, 'row-measure-frame');
 
             // ---------------------------------------------------------------- 行
@@ -324,7 +453,7 @@ export function createModelTrajectorySideProvider({
                 row.append(head, expanded);
 
                 let built = false;
-                let showAll = false;
+                let showAll = expandedFullRows.has(expansionKey);
 
                 const build = () => {
                     built = true;
@@ -364,11 +493,20 @@ export function createModelTrajectorySideProvider({
 
                 // read 只读布局，write 只改 DOM：同一帧里先跑完所有行的 read 再跑 write
                 const measureJob = {
-                    read: () => (row.classList.contains('open') && !showAll
-                        ? content.scrollHeight > content.clientHeight + 2
-                        : null),
-                    write: (overflowing) => {
-                        if (overflowing === null) return;
+                    read: () => {
+                        if (!row.classList.contains('open')) return null;
+                        if (showAll) return 'expanded';
+                        return content.scrollHeight > content.clientHeight + 2 ? 'overflowing' : 'fit';
+                    },
+                    write: (status) => {
+                        if (status === null) return;
+                        if (status === 'expanded') {
+                            shell.classList.add('overflowing');
+                            more.hidden = row.classList.contains('revealed');
+                            more.textContent = '收起';
+                            return;
+                        }
+                        const overflowing = status === 'overflowing';
                         shell.classList.toggle('overflowing', overflowing);
                         more.hidden = !overflowing || row.classList.contains('revealed');
                         more.textContent = '展开';
@@ -376,6 +514,8 @@ export function createModelTrajectorySideProvider({
                 };
                 more.addEventListener('click', () => {
                     showAll = !showAll;
+                    if (showAll) expandedFullRows.add(expansionKey);
+                    else expandedFullRows.delete(expansionKey);
                     shell.classList.toggle('show-all', showAll);
                     more.textContent = showAll ? '收起' : '展开';
                     more.hidden = false;
@@ -387,8 +527,11 @@ export function createModelTrajectorySideProvider({
                     row.classList.toggle('open', open);
                     row.classList.toggle('revealed', revealed);
                     head.setAttribute('aria-expanded', String(open));
-                    if (!open) { showAll = false; shell.classList.remove('show-all', 'overflowing'); more.hidden = true; }
-                    else scheduleMeasure(measureJob);
+                    if (!open) { showAll = false; expandedFullRows.delete(expansionKey); shell.classList.remove('show-all', 'overflowing'); more.hidden = true; }
+                    else {
+                        if (showAll) { shell.classList.add('overflowing'); more.hidden = revealed; more.textContent = '收起'; }
+                        scheduleMeasure(measureJob);
+                    }
                     shell.classList.toggle('show-all', showAll || revealed);
                 };
                 const toggle = () => {
@@ -412,16 +555,38 @@ export function createModelTrajectorySideProvider({
                 return box;
             }
 
+            function formatSubRoundUsageMeta(subRound) {
+                const ru = subRound?.usage;
+                if (!ru) return [];
+                const parts = [];
+                const approx = ru.estimated ? '≈' : '';
+                if (typeof ru.inputTokens === 'number') {
+                    parts.push({ text: `IN ${approx}${ru.inputTokens.toLocaleString()}`, title: `第 ${subRound.index} 小轮上下文输入 ${ru.inputTokens.toLocaleString()} token` });
+                }
+                if (typeof ru.cachedInputTokens === 'number') {
+                    parts.push({ text: `缓存 ${ru.cachedInputTokens.toLocaleString()}`, title: `第 ${subRound.index} 小轮命中提示词缓存 ${ru.cachedInputTokens.toLocaleString()} token` });
+                }
+                if (typeof ru.outputTokens === 'number') {
+                    const reasoning = typeof ru.reasoningTokens === 'number' ? `（其中思考 ${ru.reasoningTokens.toLocaleString()} token）` : '';
+                    parts.push({ text: `OUT ${approx}${ru.outputTokens.toLocaleString()}`, title: `第 ${subRound.index} 小轮输出 ${ru.outputTokens.toLocaleString()} token${reasoning}` });
+                }
+                return parts;
+            }
+
             function buildCard(item, index) {
                 const { record } = item;
                 const rows = [];
-                const entry = { el: null, sig: '', rows, built: false, ensure: () => false };
+                const subRounds = [];
+                const entry = { el: null, sig: '', rows, built: false, ensure: () => false, updateFold: () => {} };
                 const card = h('li', 'side-traj-call');
                 card.dataset.trajectoryCall = item.key;
                 if (record.requestId) card.dataset.requestId = record.requestId;
                 const status = record.status || 'completed';
 
                 const bar = h('div', 'side-traj-call-bar');
+                bar.setAttribute('role', 'button');
+                bar.tabIndex = 0;
+                bar.appendChild(icon('chevron_right', 'side-traj-chevron'));
                 bar.appendChild(h('span', 'side-traj-call-index', String(index + 1).padStart(2, '0')));
                 const sourceWrap = h('span', 'side-traj-call-source');
                 const source = h('span', 'side-traj-call-source-title', sourceLabel(record.source));
@@ -441,23 +606,53 @@ export function createModelTrajectorySideProvider({
                     pill.dataset.finishReason = finishReason;
                     sourceWrap.appendChild(pill);
                 }
-                bar.appendChild(sourceWrap);
                 const usage = record.response?.usage;
+                const isMultiRound = Number(usage?.rounds) > 1 && usage?.lastRound;
+                if (isMultiRound) {
+                    sourceWrap.appendChild(h('span', 'side-traj-pill', `${usage.rounds} 轮`));
+                }
+                bar.appendChild(sourceWrap);
                 const approx = usage?.estimated ? '≈' : '';
                 const estimatedTitle = usage?.estimated ? '服务端没有返回用量，按字符数估算' : '';
                 const metaParts = [];
-                if (typeof usage?.inputTokens === 'number') metaParts.push({ text: `IN ${approx}${usage.inputTokens.toLocaleString()}`, title: estimatedTitle });
-                if (typeof usage?.cachedInputTokens === 'number') metaParts.push({ text: `缓存 ${usage.cachedInputTokens.toLocaleString()}`, title: '输入里命中服务端提示词缓存的 token 数' });
+                const lastRound = isMultiRound ? usage.lastRound : null;
+                if (typeof usage?.inputTokens === 'number') {
+                    const hasLastIn = typeof lastRound?.inputTokens === 'number';
+                    const text = hasLastIn
+                        ? `IN ${approx}${lastRound.inputTokens.toLocaleString()} (累计 ${approx}${usage.inputTokens.toLocaleString()})`
+                        : `IN ${approx}${usage.inputTokens.toLocaleString()}`;
+                    const multiTitle = hasLastIn
+                        ? `最近一轮上下文输入 ${lastRound.inputTokens.toLocaleString()} token；${usage.rounds} 轮累计输入 ${usage.inputTokens.toLocaleString()} token`
+                        : '';
+                    metaParts.push({ text, title: [estimatedTitle, multiTitle].filter(Boolean).join('；') });
+                }
+                if (typeof usage?.cachedInputTokens === 'number') {
+                    const lastCached = isMultiRound ? (lastRound?.cachedInputTokens ?? 0) : null;
+                    const text = lastCached !== null
+                        ? `缓存 ${lastCached.toLocaleString()} (累计 ${usage.cachedInputTokens.toLocaleString()})`
+                        : `缓存 ${usage.cachedInputTokens.toLocaleString()}`;
+                    const title = lastCached !== null
+                        ? `最近一轮命中提示词缓存 ${lastCached.toLocaleString()} token；${usage.rounds} 轮累计命中 ${usage.cachedInputTokens.toLocaleString()} token`
+                        : '输入里命中服务端提示词缓存的 token 数';
+                    metaParts.push({ text, title });
+                }
                 if (typeof usage?.outputTokens === 'number') {
+                    const hasLastOut = typeof lastRound?.outputTokens === 'number';
+                    const text = hasLastOut
+                        ? `OUT ${approx}${lastRound.outputTokens.toLocaleString()} (累计 ${approx}${usage.outputTokens.toLocaleString()})`
+                        : `OUT ${approx}${usage.outputTokens.toLocaleString()}`;
+                    const multiOut = hasLastOut
+                        ? `最近一轮输出 ${lastRound.outputTokens.toLocaleString()} token；${usage.rounds} 轮累计输出 ${usage.outputTokens.toLocaleString()} token`
+                        : '';
                     const reasoning = typeof usage.reasoningTokens === 'number' ? `其中思考 ${usage.reasoningTokens.toLocaleString()} token` : '';
-                    metaParts.push({ text: `OUT ${approx}${usage.outputTokens.toLocaleString()}`, title: [estimatedTitle, reasoning].filter(Boolean).join('；') });
+                    metaParts.push({ text, title: [estimatedTitle, multiOut, reasoning].filter(Boolean).join('；') });
                 }
                 if (typeof record.durationMs === 'number') metaParts.push({ text: formatDuration(record.durationMs) });
                 metaParts.push({ text: formatClockTime(record.startedAt), title: formatDateTime(record.startedAt) });
                 const meta = h('span', 'side-traj-call-meta');
-                metaParts.forEach((entry, i) => {
-                    const piece = h('span', '', `${i > 0 ? '· ' : ''}${entry.text}`);
-                    if (entry.title) piece.title = entry.title;
+                metaParts.forEach((part, i) => {
+                    const piece = h('span', '', `${i > 0 ? '· ' : ''}${part.text}`);
+                    if (part.title) piece.title = part.title;
                     meta.appendChild(piece);
                 });
                 bar.appendChild(meta);
@@ -465,19 +660,135 @@ export function createModelTrajectorySideProvider({
 
                 const body = h('div', 'side-traj-call-body pending');
                 card.appendChild(body);
+                const computeCardOpen = () => {
+                    const match = activeMatch();
+                    const revealedBySearch = Boolean(match && match.callKey === item.key);
+                    const revealedByFocus = Boolean(record.id && record.id === transientRevealedCallId);
+                    return isCardUserOpen(record.id, status) || revealedBySearch || revealedByFocus;
+                };
+                const updateFold = () => {
+                    const open = computeCardOpen();
+                    card.classList.toggle('open', open);
+                    bar.setAttribute('aria-expanded', String(open));
+                    const matchKey = activeMatch()?.expansionKey || null;
+                    for (const sr of subRounds) sr.update(matchKey);
+                };
+                const toggleCard = () => {
+                    if (win.getSelection?.()?.toString()) return;
+                    const nextOpen = !computeCardOpen();
+                    if (!nextOpen && record.id === transientRevealedCallId) transientRevealedCallId = null;
+                    if (record.id) {
+                        expandedCalls.set(record.id, { open: nextOpen, commandVersion: callVersion });
+                        foldMemory.setCallOpen(sessionKey, record.id, nextOpen);
+                    }
+                    updateFold();
+                    if (nextOpen) {
+                        entry.ensure();
+                        for (const row of rows) row.update();
+                    }
+                };
+                bar.addEventListener('click', toggleCard);
+                bar.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleCard(); }
+                });
                 entry.el = card;
+                entry.isOpen = computeCardOpen;
+                entry.updateFold = updateFold;
                 entry.ensure = () => {
                     if (entry.built) return false;
                     entry.built = true;
                     body.classList.remove('pending');
-                    buildBody(item, record, status, body, rows);
+                    buildBody(item, record, status, body, rows, subRounds);
                     for (const row of rows) rowRegistry.set(row.key, row);
+                    updateFold();
                     return true;
                 };
+                updateFold();
                 return entry;
             }
 
-            function buildBody(item, record, status, body, rows) {
+            function buildSubRoundBox(record, status, group, subRounds, rows, isLatestRunning = false) {
+                const { meta: sr, items: groupRows } = group;
+                const subRoundId = record.id ? `${record.id}:r${sr.index}` : null;
+                const box = h('div', 'side-traj-subround');
+                box.dataset.trajectorySubround = String(sr.index);
+                const bar = h('div', 'side-traj-subround-bar');
+                bar.setAttribute('role', 'button');
+                bar.tabIndex = 0;
+                bar.appendChild(icon('chevron_right', 'side-traj-chevron'));
+                bar.appendChild(h('span', 'side-traj-subround-title', sr.label || `Round ${sr.index}`));
+
+                let callCount = 0;
+                let hasResult = false;
+                let hasProse = false;
+                for (const itemRow of groupRows) {
+                    if (itemRow.visualRole === 'tool-call') callCount += 1;
+                    else if (itemRow.visualRole === 'tool-result') hasResult = true;
+                    else if (itemRow.visualRole === 'assistant') hasProse = true;
+                }
+                const summaryParts = [];
+                if (callCount > 0) summaryParts.push(`${callCount} 工具调用`);
+                if (hasResult) summaryParts.push('工具结果');
+                if (sr.isFinal && hasProse) summaryParts.push('最终答复');
+                else if (hasProse && callCount === 0 && !hasResult) summaryParts.push('回复');
+                if (status === 'running' && !hasResult && !sr.isFinal) summaryParts.push('进行中');
+                bar.appendChild(h('span', 'side-traj-subround-summary', summaryParts.join(' · ')));
+
+                const usageMeta = formatSubRoundUsageMeta(sr);
+                if (usageMeta.length > 0) {
+                    const metaEl = h('span', 'side-traj-subround-meta');
+                    usageMeta.forEach((part, idx) => {
+                        const span = h('span', '', `${idx > 0 ? '· ' : ''}${part.text}`);
+                        if (part.title) span.title = part.title;
+                        metaEl.appendChild(span);
+                    });
+                    bar.appendChild(metaEl);
+                }
+
+                const body = h('div', 'side-traj-subround-body');
+                const rowKeys = new Set();
+                const localRows = [];
+                groupRows.forEach((outputRow, idx) => {
+                    const row = createRow({
+                        expansionKey: outputRowKey(group.timelineItem, outputRow), message: outputRow.message, role: 'assistant',
+                        visualRole: outputRow.visualRole === 'reasoning' ? 'reasoning' : undefined,
+                        roleLabel: outputRow.roleLabel, record, alt: idx % 2 === 1
+                    });
+                    rowKeys.add(row.key);
+                    localRows.push(row);
+                    rows.push(row);
+                    body.appendChild(row.el);
+                });
+
+                const update = (matchKey = activeMatch()?.expansionKey || null) => {
+                    const open = isSubRoundUserOpen(subRoundId, isLatestRunning) || (Boolean(matchKey) && rowKeys.has(matchKey));
+                    box.classList.toggle('open', open);
+                    bar.setAttribute('aria-expanded', String(open));
+                };
+                const toggleSubRound = () => {
+                    if (win.getSelection?.()?.toString()) return;
+                    const matchKey = activeMatch()?.expansionKey || null;
+                    const openNow = isSubRoundUserOpen(subRoundId, isLatestRunning) || (Boolean(matchKey) && rowKeys.has(matchKey));
+                    const nextOpen = !openNow;
+                    if (subRoundId) {
+                        expandedSubRounds.set(subRoundId, { open: nextOpen, commandVersion: callVersion });
+                        foldMemory.setSubRoundOpen(sessionKey, subRoundId, nextOpen);
+                    }
+                    update(matchKey);
+                    if (nextOpen) for (const row of localRows) row.update();
+                };
+                bar.addEventListener('click', toggleSubRound);
+                bar.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleSubRound(); }
+                });
+                box.append(bar, body);
+                const srHandle = { el: box, rowKeys, update };
+                subRounds.push(srHandle);
+                update();
+                return box;
+            }
+
+            function buildBody(item, record, status, body, rows, subRounds) {
                 const omitted = record.request?.omittedMessages;
                 if (omitted) body.appendChild(h('div', 'side-traj-call-note', `记录文件只读到了尾部，这次调用更早的 ${omitted} 条上下文没能还原`));
                 if (item.inputMessages.length) {
@@ -496,15 +807,38 @@ export function createModelTrajectorySideProvider({
                 }
                 if (item.outputRows.length) {
                     const box = section('输出', 'output');
-                    item.outputRows.forEach((outputRow, i) => {
-                        const row = createRow({
-                            expansionKey: outputRowKey(item, outputRow), message: outputRow.message, role: 'assistant',
-                            visualRole: outputRow.visualRole === 'reasoning' ? 'reasoning' : undefined,
-                            roleLabel: outputRow.roleLabel, record, alt: (item.inputMessages.length + i) % 2 === 1
-                        });
-                        rows.push(row);
-                        box.appendChild(row.el);
-                    });
+                    const segments = [];
+                    let activeGroup = null;
+                    for (const outputRow of item.outputRows) {
+                        if (outputRow.subRound) {
+                            if (!activeGroup || activeGroup.meta.index !== outputRow.subRound.index) {
+                                activeGroup = { meta: outputRow.subRound, timelineItem: item, items: [] };
+                                segments.push({ kind: 'group', group: activeGroup });
+                            }
+                            activeGroup.items.push(outputRow);
+                        } else {
+                            activeGroup = null;
+                            segments.push({ kind: 'row', outputRow });
+                        }
+                    }
+                    const lastGroupSegment = segments.findLast(seg => seg.kind === 'group');
+                    let flatIndex = 0;
+                    for (const seg of segments) {
+                        if (seg.kind === 'group') {
+                            const isLatestRunning = status === 'running' && seg === lastGroupSegment;
+                            box.appendChild(buildSubRoundBox(record, status, seg.group, subRounds, rows, isLatestRunning));
+                        } else {
+                            const { outputRow } = seg;
+                            const row = createRow({
+                                expansionKey: outputRowKey(item, outputRow), message: outputRow.message, role: 'assistant',
+                                visualRole: outputRow.visualRole === 'reasoning' ? 'reasoning' : undefined,
+                                roleLabel: outputRow.roleLabel, record, alt: (item.inputMessages.length + flatIndex) % 2 === 1
+                            });
+                            flatIndex += 1;
+                            rows.push(row);
+                            box.appendChild(row.el);
+                        }
+                    }
                     body.appendChild(box);
                 }
                 if (record.error) {
@@ -530,8 +864,28 @@ export function createModelTrajectorySideProvider({
 
             const signature = (item, index) => {
                 const { record } = item;
-                return [index, record.status, record.endedAt || 0, record.response?.text?.length || 0, record.response?.reasoningText?.length || 0, record.response?.toolCalls?.length || 0,
-                    item.inputMessages.length, record.error?.message || ''].join('|');
+                const toolSig = (record.response?.toolCalls || [])
+                    .map((tc, tcIndex) => `${tc.toolCallId || ''}:${tc.toolName || ''}:${String(tc.input ?? '').length}:${record.response?.toolCallBatchIndices?.[tcIndex] ?? ''}`)
+                    .join(',');
+                const u = record.response?.usage;
+                const batchUsageSig = (record.response?.batchUsages || [])
+                    .map(bu => (bu ? `${bu.inputTokens ?? ''}:${bu.outputTokens ?? ''}:${bu.cachedInputTokens ?? ''}` : ''))
+                    .join(',');
+                const usageSig = u
+                    ? `${u.inputTokens ?? ''}:${u.outputTokens ?? ''}:${u.totalTokens ?? ''}:${u.cachedInputTokens ?? ''}:${u.reasoningTokens ?? ''}:${u.estimated ? 1 : 0}:${u.rounds ?? ''}:${u.lastRound?.inputTokens ?? ''}:${u.lastRound?.outputTokens ?? ''}:${u.lastRound?.cachedInputTokens ?? ''}|${batchUsageSig}`
+                    : batchUsageSig;
+                return [
+                    index,
+                    record.status,
+                    record.endedAt || 0,
+                    record.response?.text?.length || 0,
+                    record.response?.reasoningText?.length || 0,
+                    toolSig,
+                    record.response?.finishReason || '',
+                    usageSig,
+                    item.inputMessages.length,
+                    record.error?.message || ''
+                ].join('|');
             };
 
             // ---------------------------------------------------------------- 渲染
@@ -619,7 +973,7 @@ export function createModelTrajectorySideProvider({
                 const entries = [...cardCache.values()];
                 entries.forEach((entry, index) => {
                     if (entry.built) return;
-                    if (!buildObserver || index >= entries.length - EAGER_TAIL_CARDS) entry.ensure();
+                    if (!buildObserver || index >= entries.length - EAGER_TAIL_CARDS || entry.isOpen?.()) entry.ensure();
                     else buildObserver.observe(entry.el);
                 });
                 updateAllRows();
@@ -675,7 +1029,7 @@ export function createModelTrajectorySideProvider({
                 return ranges[match.fieldMatchIndex] || ranges[0] || null;
             }
 
-            function applyHighlights() {
+            function applyHighlights(scrollToActive = true) {
                 highlightFrame = 0;
                 if (!searchIndex.query) { clearHighlights(); return; }
                 const active = searchIndex.matches[clampActive()] || null;
@@ -685,7 +1039,7 @@ export function createModelTrajectorySideProvider({
                     win.CSS.highlights.set(HIGHLIGHT, new win.Highlight(...ranges));
                     win.CSS.highlights.set(HIGHLIGHT_ACTIVE, new win.Highlight(...(activeRange ? [activeRange] : [])));
                 }
-                if (activeRange && typeof activeRange.getBoundingClientRect === 'function') {
+                if (scrollToActive && activeRange && typeof activeRange.getBoundingClientRect === 'function') {
                     const rect = activeRange.getBoundingClientRect();
                     const box = scroller.getBoundingClientRect();
                     if (rect.top < box.top || rect.bottom > box.bottom) {
@@ -693,11 +1047,11 @@ export function createModelTrajectorySideProvider({
                     }
                 }
             }
-            function scheduleHighlights() {
+            function scheduleHighlights(scrollToActive = true) {
                 if (highlightFrame && typeof win.cancelAnimationFrame === 'function') win.cancelAnimationFrame(highlightFrame);
-                if (typeof win.requestAnimationFrame !== 'function') { applyHighlights(); return; }
+                if (typeof win.requestAnimationFrame !== 'function') { applyHighlights(scrollToActive); return; }
                 // 两帧：先让被展开的行排好版，再按文本位置定位
-                highlightFrame = win.requestAnimationFrame(() => { highlightFrame = win.requestAnimationFrame(applyHighlights); });
+                highlightFrame = win.requestAnimationFrame(() => { highlightFrame = win.requestAnimationFrame(() => applyHighlights(scrollToActive)); });
             }
 
             function renderSearchBar() {
@@ -717,7 +1071,7 @@ export function createModelTrajectorySideProvider({
                 ensureActiveMatchBuilt();
                 renderSearchBar();
                 updateAllRows();
-                scheduleHighlights();
+                scheduleHighlights(resetActive);
             }
 
             function openSearch() {
@@ -774,8 +1128,27 @@ export function createModelTrajectorySideProvider({
             function toggleAll() {
                 const expanded = EXPANSION_KINDS.some(name => !commands[name].expanded);
                 version += 1;
+                callVersion += 1;
+                globalCallsExpanded = expanded;
                 overrides = new Map();
+                if (!expanded) {
+                    expandedFullRows.clear();
+                    expandedCalls.clear();
+                    expandedSubRounds.clear();
+                    transientRevealedCallId = null;
+                    foldMemory.clearSession(sessionKey);
+                    for (const item of items) {
+                        if (item.record.status === 'running' && item.record.id) {
+                            expandedCalls.set(item.record.id, { open: false, commandVersion: callVersion });
+                        }
+                    }
+                }
                 commands = Object.fromEntries(EXPANSION_KINDS.map(name => [name, { expanded, version }]));
+                if (expanded) {
+                    for (const [callKey, entry] of cardCache.entries()) {
+                        if (entry.isOpen?.()) ensureCard(callKey);
+                    }
+                }
                 renderHeader();
                 renderMenu();
                 updateAllRows();
@@ -838,8 +1211,10 @@ export function createModelTrajectorySideProvider({
                 const entry = items.findLast(item => item.record.requestId === requestId);
                 if (!entry) return false;
                 focusRequestId = null;
+                transientRevealedCallId = entry.record.id || null;
                 const card = ensureCard(entry.key)?.el;
                 if (!card) return false;
+                updateAllRows();
                 stickToBottom = false;
                 card.scrollIntoView?.({ block: 'start' });
                 card.classList.add('flash');
@@ -854,21 +1229,32 @@ export function createModelTrajectorySideProvider({
                 return trajectoryKeyFor(conversation);
             };
 
-            async function load() {
+            async function load({ silent = false } = {}) {
                 const key = currentKey();
                 const seq = ++loadSeq;
-                if (key !== sessionKey) {
+                const switched = key !== sessionKey;
+                if (switched) {
                     sessionKey = key;
                     data = { records: [], truncated: false, total: 0 };
                     items = [];
                     overrides = new Map();
+                    callVersion = 0;
+                    globalCallsExpanded = false;
+                    transientRevealedCallId = null;
+                    const remembered = foldMemory.loadSession(sessionKey);
+                    expandedCalls = remembered.calls;
+                    expandedSubRounds = remembered.subRounds;
+                    expandedFullRows.clear();
                     cardCache = new Map();
                     closeSearch();
                 }
                 if (!sessionKey) { loading = false; loadError = ''; renderAll(); return; }
-                loading = true;
-                renderHeader();
-                renderState();
+                const quiet = silent && !switched && data.records.length > 0 && !loadError;
+                if (!quiet) {
+                    loading = true;
+                    renderHeader();
+                    renderState();
+                }
                 let res;
                 try {
                     res = await api?.modelTrajectoryList?.(sessionKey, { limit: 200 });
@@ -894,7 +1280,7 @@ export function createModelTrajectorySideProvider({
 
             function scheduleReload() {
                 if (cancelReload || disposed()) return;
-                cancelReload = own.timeout(() => { cancelReload = null; void load(); }, RELOAD_DEBOUNCE_MS, 'reload-debounce');
+                cancelReload = own.timeout(() => { cancelReload = null; void load({ silent: true }); }, RELOAD_DEBOUNCE_MS, 'reload-debounce');
             }
 
             async function openDirectory() {
@@ -913,7 +1299,17 @@ export function createModelTrajectorySideProvider({
                     : (typeof win.confirm === 'function' ? win.confirm(message) : true);
                 if (!confirmed || disposed()) return;
                 const res = await api?.modelTrajectoryClear?.(key);
-                if (res?.success) toast('已清空调用轨迹', 'success');
+                if (res?.success) {
+                    foldMemory.clearSession(key);
+                    if (key === sessionKey) {
+                        callVersion = 0;
+                        globalCallsExpanded = false;
+                        expandedCalls.clear();
+                        expandedSubRounds.clear();
+                        transientRevealedCallId = null;
+                    }
+                    toast('已清空调用轨迹', 'success');
+                }
                 else toast(res?.error || '清空失败', 'error');
             }
 
@@ -981,6 +1377,13 @@ export function createModelTrajectorySideProvider({
                 if (Array.isArray(restoredState.overrides)) overrides = new Map(restoredState.overrides);
                 if (restoredState.commands) commands = restoredState.commands;
                 if (Number.isFinite(restoredState.version)) version = restoredState.version;
+                if (Number.isFinite(restoredState.callVersion)) callVersion = restoredState.callVersion;
+                if (typeof restoredState.globalCallsExpanded === 'boolean') globalCallsExpanded = restoredState.globalCallsExpanded;
+                if (Array.isArray(restoredState.expandedCalls)) expandedCalls = new Map(restoredState.expandedCalls);
+                if (Array.isArray(restoredState.expandedSubRounds)) expandedSubRounds = new Map(restoredState.expandedSubRounds);
+                for (const [callKey, entry] of cardCache.entries()) {
+                    if (entry.isOpen?.()) ensureCard(callKey);
+                }
                 renderHeader();
                 renderMenu();
                 updateAllRows();
@@ -993,7 +1396,18 @@ export function createModelTrajectorySideProvider({
             return {
                 focus() { searchOpen ? searchInput.focus() : scroller.focus?.({ preventScroll: true }); },
                 captureState() {
-                    return { sessionKey, overrides: [...overrides], commands, version, stickToBottom, scrollTop: scroller.scrollTop };
+                    return {
+                        sessionKey,
+                        overrides: [...overrides],
+                        commands,
+                        version,
+                        callVersion,
+                        globalCallsExpanded,
+                        expandedCalls: [...expandedCalls],
+                        expandedSubRounds: [...expandedSubRounds],
+                        stickToBottom,
+                        scrollTop: scroller.scrollTop
+                    };
                 },
                 suspend() {
                     // 还没到点的重读留到重新显示时再做

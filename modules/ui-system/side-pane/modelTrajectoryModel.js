@@ -15,6 +15,7 @@
 'use strict';
 
 import { replaceToolRequestBlocks } from '../../renderer/toolRequestScanner.js';
+import { collectToolBatchRanges, stripToolBatches, TOOL_BATCH_START_PREFIX } from '../../renderer/toolBatchRegions.js';
 import { collectToolResultRanges, TOOL_RESULT_START_MARKER, TOOL_RESULT_END_MARKER } from '../../renderer/toolResultRegions.js';
 import { parseToolFields } from '../message-file-changes.js';
 
@@ -141,7 +142,34 @@ export function expandMessage(message) {
     return [message];
 }
 
-/** 响应 → 输出区的行：思考过程 / 助手回答 / 每个工具调用（OpenAI tool_calls 与回答原文里的 TOOL_REQUEST 都算）。 */
+const HOSTED_PLACEHOLDER_SUMMARY = '原始结果保留上下文摘要';
+const HOSTED_RECEIPT_USER_RE = /^\s*(?:<<<\[ROLE_DIVIDE_USER\]>>>\s*)?<<<\[VCP_TOOL_BATCH_START:/u;
+const ROLE_DIVIDE_WRAPPER_RE = /<<<\[(?:END_)?ROLE_DIVIDE_USER\]>>>/gu;
+
+function stripBatchBoundaryWrappers(text, { stripLeadingEnd = false, stripTrailingStart = false } = {}) {
+    let result = String(text || '');
+    if (stripLeadingEnd) result = result.replace(/^\s*<<<\[END_ROLE_DIVIDE_USER\]>>>/u, '');
+    if (stripTrailingStart) result = result.replace(/<<<\[ROLE_DIVIDE_USER\]>>>\s*$/u, '');
+    return result.trim();
+}
+
+function isLineStartHostedBatch(text, range) {
+    if (range.start > 0 && text[range.start - 1] !== '\n') return false;
+    // 跳过反引号行内引用或围栏代码块里的字面协议示例
+    let inFence = false;
+    let cursor = 0;
+    while (cursor < range.start) {
+        const nl = text.indexOf('\n', cursor);
+        const lineEnd = nl === -1 ? range.start : Math.min(nl, range.start);
+        const line = text.slice(cursor, lineEnd);
+        if (/^\s*```/.test(line)) inFence = !inFence;
+        if (nl === -1 || nl >= range.start) break;
+        cursor = nl + 1;
+    }
+    return !inFence;
+}
+
+/** 响应 → 输出区的行：思考过程 / 助手回答 / 托管批次结果 / 每个工具调用（OpenAI tool_calls 与回答原文里的 TOOL_REQUEST 都算）。 */
 export function buildOutputRows(response) {
     if (!response) return [];
     const rows = [];
@@ -149,10 +177,139 @@ export function buildOutputRows(response) {
         rows.push({ key: 'reasoning', visualRole: 'reasoning', roleLabel: '思考过程', message: { role: 'assistant', parts: [{ kind: 'text', text: response.reasoningText }] } });
     }
     const { text, toolCalls: textToolCalls } = extractToolCalls(response.text || '');
-    if (text) rows.push({ key: 'message', visualRole: 'assistant', roleLabel: ROLE_LABELS.assistant, message: { role: 'assistant', parts: [{ kind: 'text', text }] } });
-    [...(response.toolCalls || []), ...textToolCalls].forEach((toolCall, index) => {
-        rows.push({ key: `tool-call:${index}`, visualRole: 'tool-call', roleLabel: '工具调用', message: { role: 'assistant', parts: [toolCall] } });
+    const responseToolCalls = response.toolCalls || [];
+    const allToolCalls = [...responseToolCalls, ...textToolCalls];
+    const pushAllToolCalls = () => {
+        allToolCalls.forEach((toolCall, index) => {
+            rows.push({ key: `tool-call:${index}`, visualRole: 'tool-call', roleLabel: '工具调用', message: { role: 'assistant', parts: [toolCall] } });
+        });
+    };
+    const ranges = text && text.includes(TOOL_BATCH_START_PREFIX)
+        ? collectToolBatchRanges(text).filter(range => isLineStartHostedBatch(text, range))
+        : [];
+    if (ranges.length === 0) {
+        if (text) rows.push({ key: 'message', visualRole: 'assistant', roleLabel: ROLE_LABELS.assistant, message: { role: 'assistant', parts: [{ kind: 'text', text }] } });
+        pushAllToolCalls();
+        return rows;
+    }
+    const batchIndices = Array.isArray(response.toolCallBatchIndices)
+        && response.toolCallBatchIndices.length === responseToolCalls.length
+        ? response.toolCallBatchIndices
+        : null;
+    const batchUsages = Array.isArray(response.batchUsages) ? response.batchUsages : null;
+    const finalRoundUsage = Number(response.usage?.rounds) > 1 ? (response.usage?.lastRound || null) : null;
+    let cursor = 0;
+    let proseCount = 0;
+    let resultCount = 0;
+    const pushProse = (rawGap, opts, roundMeta = null) => {
+        const clean = stripBatchBoundaryWrappers(rawGap, opts);
+        if (!clean) return;
+        rows.push({
+            key: proseCount === 0 ? 'message' : `message:${proseCount}`,
+            visualRole: 'assistant',
+            roleLabel: ROLE_LABELS.assistant,
+            ...(roundMeta ? { roundUsage: roundMeta.usage, roundNumber: roundMeta.round, subRound: roundMeta.subRound } : {}),
+            message: { role: 'assistant', parts: [{ kind: 'text', text: clean }] }
+        });
+        proseCount += 1;
+    };
+    pushProse(text.slice(0, ranges[0].start), { stripLeadingEnd: false, stripTrailingStart: true });
+    if (!batchIndices) {
+        // 旧轨迹无批次游标时回退为「前置说明 → 工具调用 → 工具结果 → 最终答复」
+        pushAllToolCalls();
+        for (let i = 0; i < ranges.length; i++) {
+            const range = ranges[i];
+            if (i > 0) pushProse(text.slice(cursor, range.start), { stripLeadingEnd: true, stripTrailingStart: true });
+            const body = text.slice(range.contentStart, range.contentEnd).trim();
+            if (body) {
+                const ru = batchUsages?.[i] || null;
+                const subRound = { index: i + 1, label: `Round ${i + 1}`, usage: ru, isFinal: false };
+                rows.push({
+                    key: `tool-result:${resultCount}`,
+                    visualRole: 'tool-result',
+                    roleLabel: ROLE_LABELS.tool,
+                    ...(ru ? { roundUsage: ru, roundNumber: i + 1 } : {}),
+                    subRound,
+                    message: { role: 'tool', parts: [{ kind: 'tool-result', output: body }] }
+                });
+                resultCount += 1;
+            }
+            cursor = range.end;
+        }
+        const finalRound = ranges.length + 1;
+        const finalSubRound = { index: finalRound, label: `Round ${finalRound}`, usage: finalRoundUsage, isFinal: true };
+        pushProse(
+            text.slice(cursor),
+            { stripLeadingEnd: true, stripTrailingStart: false },
+            { usage: finalRoundUsage, round: finalRoundUsage ? finalRound : null, subRound: finalSubRound }
+        );
+        return rows;
+    }
+    // 有批次游标时严格按「第 i 轮调用 → 第 i 轮结果」逐轮交错展开，并附带所属小轮分组信息
+    const pushed = new Array(responseToolCalls.length).fill(false);
+    const pushBatchCalls = (maxBatch, subRound) => {
+        for (let k = 0; k < responseToolCalls.length; k++) {
+            if (pushed[k] || batchIndices[k] > maxBatch) continue;
+            pushed[k] = true;
+            rows.push({
+                key: `tool-call:${k}`,
+                visualRole: 'tool-call',
+                roleLabel: '工具调用',
+                subRound,
+                message: { role: 'assistant', parts: [responseToolCalls[k]] }
+            });
+        }
+    };
+    for (let i = 0; i < ranges.length; i++) {
+        const range = ranges[i];
+        const ru = batchUsages?.[i] || null;
+        const subRound = { index: i + 1, label: `Round ${i + 1}`, usage: ru, isFinal: false };
+        if (i > 0) {
+            pushProse(text.slice(cursor, range.start), { stripLeadingEnd: true, stripTrailingStart: true }, { usage: null, round: null, subRound });
+        }
+        pushBatchCalls(i, subRound);
+        const body = text.slice(range.contentStart, range.contentEnd).trim();
+        if (body) {
+            rows.push({
+                key: `tool-result:${resultCount}`,
+                visualRole: 'tool-result',
+                roleLabel: ROLE_LABELS.tool,
+                ...(ru ? { roundUsage: ru, roundNumber: i + 1 } : {}),
+                subRound,
+                message: { role: 'tool', parts: [{ kind: 'tool-result', output: body }] }
+            });
+            resultCount += 1;
+        }
+        cursor = range.end;
+    }
+    const trailingProse = stripBatchBoundaryWrappers(text.slice(cursor), { stripLeadingEnd: true, stripTrailingStart: false });
+    const trailingRound = ranges.length + 1;
+    const trailingSubRound = {
+        index: trailingRound,
+        label: `Round ${trailingRound}`,
+        usage: finalRoundUsage,
+        isFinal: Boolean(trailingProse)
+    };
+    pushBatchCalls(Number.POSITIVE_INFINITY, trailingSubRound);
+    textToolCalls.forEach((toolCall, j) => {
+        rows.push({
+            key: `tool-call:${responseToolCalls.length + j}`,
+            visualRole: 'tool-call',
+            roleLabel: '工具调用',
+            subRound: trailingSubRound,
+            message: { role: 'assistant', parts: [toolCall] }
+        });
     });
+    if (trailingProse) {
+        rows.push({
+            key: proseCount === 0 ? 'message' : `message:${proseCount}`,
+            visualRole: 'assistant',
+            roleLabel: ROLE_LABELS.assistant,
+            ...(finalRoundUsage ? { roundUsage: finalRoundUsage, roundNumber: trailingRound } : {}),
+            subRound: trailingSubRound,
+            message: { role: 'assistant', parts: [{ kind: 'text', text: trailingProse }] }
+        });
+    }
     return rows;
 }
 
@@ -216,6 +373,66 @@ const usesConversationDelta = record => {
     return kind === undefined || kind === 'main' || kind === 'group';
 };
 
+function assistantToolCallInfo(message) {
+    let hasToolCalls = false;
+    const ids = new Set();
+    for (const part of message?.parts || []) {
+        if (part.kind !== 'tool-call') continue;
+        hasToolCalls = true;
+        if (part.toolCallId) ids.add(part.toolCallId);
+    }
+    return { hasToolCalls, ids };
+}
+
+function isHostedToolPlaceholder(message, activeToolIds) {
+    if (message?.role !== 'tool' || !Array.isArray(message.parts) || message.parts.length === 0) return false;
+    return message.parts.every(part => {
+        if (part.kind !== 'tool-result') return false;
+        if (activeToolIds?.size && part.toolCallId && !activeToolIds.has(part.toolCallId)) return false;
+        const text = typeof part.output === 'string' ? part.output : '';
+        return text.trim() === HOSTED_PLACEHOLDER_SUMMARY;
+    });
+}
+
+function isHostedReceiptUser(message) {
+    if (message?.role !== 'user') return false;
+    const text = partsText(message);
+    if (!HOSTED_RECEIPT_USER_RE.test(text)) return false;
+    return stripToolBatches(text).replace(ROLE_DIVIDE_WRAPPER_RE, '').trim() === '';
+}
+
+/**
+ * 过滤掉增量切片里上一轮已经展示过的 assistant 消息及其随行托管 FC 历史回执
+ * （assistant(tool_calls) → tool("原始结果保留上下文摘要")… → user(VCP_TOOL_BATCH_START)），
+ * 防止上一轮的托管工具回执溢出到下一轮输入区顶部。
+ */
+function filterHostedIncrementalInputs(messages) {
+    const out = [];
+    let hostedIds = null;
+    let sawHostedTool = false;
+    for (const message of messages) {
+        if (message?.role === 'assistant') {
+            const info = assistantToolCallInfo(message);
+            hostedIds = info.hasToolCalls ? info.ids : null;
+            sawHostedTool = false;
+            continue;
+        }
+        if (hostedIds && isHostedToolPlaceholder(message, hostedIds)) {
+            sawHostedTool = true;
+            continue;
+        }
+        if (sawHostedTool && isHostedReceiptUser(message)) {
+            hostedIds = null;
+            sawHostedTool = false;
+            continue;
+        }
+        hostedIds = null;
+        sawHostedTool = false;
+        out.push(message);
+    }
+    return out;
+}
+
 /**
  * 每条调用要展示的输入消息。主会话首条完整、后续只展示相对上一条新增的非 assistant 消息；
  * 标题生成等辅助请求完整展示。消息数变少（历史被截断 / 删除）时回退为完整展示。
@@ -227,8 +444,8 @@ export function buildTimeline(records) {
         let inputs = messages;
         if (usesConversationDelta(record)) {
             if (index === 0) inputs = messages;
-            else if (messages.length > previousCount) inputs = messages.slice(previousCount).filter(message => message.role !== 'assistant');
-            else if (messages.length < previousCount) inputs = messages.filter(message => message.role !== 'assistant');
+            else if (messages.length > previousCount) inputs = filterHostedIncrementalInputs(messages.slice(previousCount));
+            else if (messages.length < previousCount) inputs = filterHostedIncrementalInputs(messages);
             else inputs = [];
             previousCount = messages.length;
         }

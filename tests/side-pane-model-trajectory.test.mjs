@@ -676,3 +676,218 @@ test('picking a topic whose history renders slowly moves the trajectory tab at o
     await handle.dispose();
     assert.equal(intent.size + committed.size, 0, 'both notices are released with the tab');
 });
+
+test('streaming running updates refresh tool call args, usage, and keep expanded full rows without spinner flicker', async (t) => {
+    fakeTimers(t);
+    const runningRec = () => ({
+        id: 'call_live', requestId: 'm_live', startedAt: 1700000005000, status: 'running',
+        source: { kind: 'main', agentName: '小助手' }, model: { modelId: 'deepseek-v4' },
+        request: { messages: [msg('user', '执行工具')] },
+        response: null
+    });
+    const env = makeEnv({ recs: [runningRec()] });
+    Object.defineProperty(env.dom.window.HTMLElement.prototype, 'scrollHeight', { configurable: true, get() { return 400; } });
+    Object.defineProperty(env.dom.window.HTMLElement.prototype, 'clientHeight', { configurable: true, get() { return 100; } });
+
+    const handle = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
+    assert.match(env.view.textContent, /进行中/);
+    assert.equal(env.view.querySelector('.side-traj-call').classList.contains('open'), true, '进行中的最新轮次自动展开');
+    assert.equal(env.view.querySelectorAll('[data-trajectory-role="tool-call"]').length, 0);
+
+    // 第 1 次流式增量：出现推理、正文与第 1 个工具参数
+    env.state.recs = [{
+        ...runningRec(),
+        response: {
+            text: '正在调用工具',
+            reasoningText: '思考一段长内容',
+            toolCalls: [{ kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{"a":' }],
+            usage: { inputTokens: 1000, outputTokens: 20, totalTokens: 1020 }
+        }
+    }];
+    env.fire({ sessionKey: 'agent1__t1', id: 'call_live', status: 'running' });
+    mock.timers.tick(RELOAD_MS);
+    await settle();
+    assert.equal(env.view.querySelector('.side-traj-call').classList.contains('open'), true);
+    assert.equal(env.view.querySelector('[data-action="refresh"]').classList.contains('loading'), false);
+    assert.match(env.view.querySelector('.side-traj-summary').textContent, /1,?020/);
+    assert.match(env.view.textContent, /vcptools/);
+
+    // 展开工具调用行并点「展开」看全量
+    const toolRow = [...env.view.querySelectorAll('.side-traj-row')].find(r => r.dataset.trajectoryRole === 'tool-call');
+    toolRow.querySelector('.side-traj-row-head').click();
+    toolRow.querySelector('.side-traj-more').click();
+    assert.ok(toolRow.querySelector('.side-traj-expanded-shell').classList.contains('show-all'));
+
+    // 第 2 次流式增量：Round 1 工具出结果并自动收起，同时保留其中 tool-call:0 的 show-all 展开态；活跃的 Round 2 自动展开
+    env.state.recs = [{
+        ...runningRec(),
+        response: {
+            text: '<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\nok0\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n',
+            reasoningText: '思考一段长内容',
+            toolCalls: [
+                { kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{"a":12345}' },
+                { kind: 'tool-call', toolCallId: 'c2', toolName: 'vcptools', input: '{"step":2}' }
+            ],
+            toolCallBatchIndices: [0, 1],
+            batchUsages: [{ inputTokens: 900, outputTokens: 20, totalTokens: 920 }],
+            usage: { inputTokens: 1000, outputTokens: 45, totalTokens: 1045, rounds: 2, lastRound: { inputTokens: 1000, outputTokens: 45, totalTokens: 1045 } }
+        }
+    }];
+    env.fire({ sessionKey: 'agent1__t1', id: 'call_live', status: 'running' });
+    mock.timers.tick(RELOAD_MS);
+    await settle();
+
+    assert.match(env.view.querySelector('.side-traj-summary').textContent, /1,?045/);
+    const liveSubRounds = [...env.view.querySelectorAll('.side-traj-subround')];
+    assert.equal(liveSubRounds.length, 2);
+    assert.equal(liveSubRounds[0].classList.contains('open'), false, '已结束的 Round 1 自动收起');
+    assert.equal(liveSubRounds[1].classList.contains('open'), true, '正在进行的 Round 2 自动展开');
+    const rebuiltToolRow = [...liveSubRounds[0].querySelectorAll('.side-traj-row')].find(r => r.dataset.trajectoryRole === 'tool-call');
+    assert.match(rebuiltToolRow.textContent, /12345/);
+    assert.ok(rebuiltToolRow.querySelector('.side-traj-expanded-shell').classList.contains('show-all'));
+
+    // 第 3 次增量：整轮结束后未手动固定展开的大轮与小轮自动折叠收口，同时展示末轮上下文数、累计总数与每小轮 IN/缓存/OUT
+    env.state.recs = [{
+        ...runningRec(),
+        status: 'completed',
+        endedAt: 1700000010000,
+        response: {
+            text: '<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\nok0\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n完成',
+            toolCalls: [{ kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{"a":12345}' }],
+            toolCallBatchIndices: [0],
+            batchUsages: [{ inputTokens: 350000, outputTokens: 450, totalTokens: 350450, cachedInputTokens: 300000 }],
+            finishReason: 'stop',
+            usage: {
+                inputTokens: 3175929,
+                outputTokens: 7764,
+                totalTokens: 3183693,
+                cachedInputTokens: 2761404,
+                rounds: 8,
+                lastRound: { inputTokens: 431151, outputTokens: 927, totalTokens: 432078, cachedInputTokens: 380000 }
+            }
+        }
+    }];
+    env.fire({ sessionKey: 'agent1__t1', id: 'call_live', status: 'completed' });
+    mock.timers.tick(RELOAD_MS);
+    await settle();
+    const cardBarText = env.view.querySelector('.side-traj-call-bar').textContent;
+    assert.match(cardBarText, /8 轮/);
+    assert.match(cardBarText, /IN 431,151 \(累计 3,175,929\)/);
+    assert.match(cardBarText, /缓存 380,000 \(累计 2,761,404\)/);
+    assert.match(cardBarText, /OUT 927 \(累计 7,764\)/);
+    const subRounds = [...env.view.querySelectorAll('.side-traj-subround')];
+    assert.equal(subRounds.length, 2);
+    assert.equal(subRounds[0].classList.contains('open'), false);
+    assert.equal(subRounds[1].classList.contains('open'), false);
+    assert.equal(subRounds[0].querySelector('.side-traj-subround-title').textContent, 'Round 1');
+    assert.match(subRounds[0].querySelector('.side-traj-subround-meta').textContent, /IN 350,000.*缓存 300,000.*OUT 450/);
+    assert.equal(subRounds[1].querySelector('.side-traj-subround-title').textContent, 'Round 2');
+    assert.match(subRounds[1].querySelector('.side-traj-subround-meta').textContent, /IN 431,151.*缓存 380,000.*OUT 927/);
+
+    // 手动展开外层卡片与 Round 1 小轮框
+    const callCard = env.view.querySelector('.side-traj-call');
+    assert.equal(callCard.classList.contains('open'), false, '结束后未手动固定展开的卡片自动折叠');
+    callCard.querySelector('.side-traj-call-bar').click();
+    assert.equal(callCard.classList.contains('open'), true);
+    subRounds[0].querySelector('.side-traj-subround-bar').click();
+    assert.equal(subRounds[0].classList.contains('open'), true);
+    assert.equal(subRounds[1].classList.contains('open'), false);
+
+    // 若多轮累计有缓存而末轮缓存为 0，应显式标出 0 而不把累计值当成末轮值
+    env.state.recs = [{
+        ...runningRec(),
+        status: 'completed',
+        endedAt: 1700000011000,
+        response: {
+            text: '完成2',
+            toolCalls: [{ kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{"a":12345}' }],
+            finishReason: 'stop',
+            usage: {
+                inputTokens: 2000,
+                outputTokens: 60,
+                totalTokens: 2060,
+                cachedInputTokens: 500,
+                rounds: 2,
+                lastRound: { inputTokens: 1000, outputTokens: 30, totalTokens: 1030 }
+            }
+        }
+    }];
+    env.fire({ sessionKey: 'agent1__t1', id: 'call_live', status: 'completed' });
+    mock.timers.tick(RELOAD_MS);
+    await settle();
+    assert.match(env.view.querySelector('.side-traj-call-bar').textContent, /缓存 0 \(累计 500\)/);
+    // 刚才手动展开的 call_live 记忆在重载后仍保持展开
+    assert.equal(env.view.querySelector('.side-traj-call').classList.contains('open'), true);
+
+    await handle.dispose();
+});
+
+test('outer cards and inner sub-rounds remember manual fold state across remount via localStorage and clear on clearAll', async (t) => {
+    const dom = new JSDOM('<div id="view"></div>', { url: 'https://vcpchat.local/', pretendToBeVisual: true });
+    openWindows.push(dom.window);
+    dom.window.confirm = () => true;
+    const doc = dom.window.document;
+    const hostedRecs = [
+        {
+            id: 'call_mem_1', requestId: 'm1', startedAt: 1700000000000, endedAt: 1700000005000, durationMs: 5000, status: 'completed',
+            source: { kind: 'main', agentName: '小助手' }, model: { modelId: 'm' },
+            request: { messages: [msg('user', '第一轮问题')] },
+            response: {
+                text: '<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\nok0\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n答复1',
+                toolCalls: [{ kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{"k":1}' }],
+                toolCallBatchIndices: [0],
+                batchUsages: [{ inputTokens: 1000, outputTokens: 20, totalTokens: 1020, cachedInputTokens: 600 }],
+                finishReason: 'stop',
+                usage: {
+                    inputTokens: 2200, outputTokens: 50, totalTokens: 2250, cachedInputTokens: 1500, rounds: 2,
+                    lastRound: { inputTokens: 1200, outputTokens: 30, totalTokens: 1230, cachedInputTokens: 900 }
+                }
+            }
+        },
+        {
+            id: 'call_mem_2', requestId: 'm2', startedAt: 1700000010000, endedAt: 1700000012000, durationMs: 2000, status: 'completed',
+            source: { kind: 'main', agentName: '小助手' }, model: { modelId: 'm' },
+            request: { messages: [msg('user', '第一轮问题'), msg('assistant', '答复1'), msg('user', '第二轮问题')] },
+            response: { text: '答复2', finishReason: 'stop', usage: { inputTokens: 1300, outputTokens: 20, totalTokens: 1320 } }
+        }
+    ];
+    let recs = hostedRecs;
+    const api = {
+        modelTrajectoryList: async () => ({ success: true, data: { records: recs, truncated: false, total: recs.length } }),
+        modelTrajectoryClear: async () => { recs = []; return { success: true }; },
+        modelTrajectoryWatch: async () => ({ success: true }),
+        modelTrajectoryUnwatch: async () => ({ success: true }),
+        onModelTrajectoryChanged: () => () => {}
+    };
+    const makeProvider = () => createModelTrajectorySideProvider({
+        document: doc, api, sidePaneController: {}, getConversation: () => ({ item: { id: 'agent1', name: '小助手' }, topicId: 't_mem' })
+    });
+
+    const first = await makeProvider().mountTab({ id: 'x' }, doc.getElementById('view'));
+    t.after(() => first?.dispose());
+    const cards1 = [...doc.querySelectorAll('.side-traj-call')];
+    assert.equal(cards1[0].classList.contains('open'), false);
+    assert.equal(cards1[1].classList.contains('open'), false);
+    // 手动展开第 1 张大轮卡与它的 Round 1 小轮框
+    cards1[0].querySelector('.side-traj-call-bar').click();
+    cards1[0].querySelector('[data-trajectory-subround="1"] .side-traj-subround-bar').click();
+    assert.equal(cards1[0].classList.contains('open'), true);
+    assert.equal(cards1[0].querySelector('[data-trajectory-subround="1"]').classList.contains('open'), true);
+    assert.equal(cards1[0].querySelector('[data-trajectory-subround="2"]').classList.contains('open'), false);
+    await first.dispose();
+
+    // 模拟重启 / 重新挂载同一话题：之前手动展开的卡片与小轮自动恢复展开，未展开的保持折叠
+    const second = await makeProvider().mountTab({ id: 'x' }, doc.getElementById('view'));
+    t.after(() => second?.dispose());
+    const cards2 = [...doc.querySelectorAll('.side-traj-call')];
+    assert.equal(cards2[0].classList.contains('open'), true);
+    assert.equal(cards2[1].classList.contains('open'), false);
+    assert.equal(cards2[0].querySelector('[data-trajectory-subround="1"]').classList.contains('open'), true);
+    assert.equal(cards2[0].querySelector('[data-trajectory-subround="2"]').classList.contains('open'), false);
+
+    // 清空话题后，持久化折叠记忆同步清零
+    doc.querySelector('[data-action="clear"]').click();
+    await waitFor(() => recs.length === 0, { message: 'clear did not finish' });
+    assert.equal(dom.window.localStorage.getItem('vcp.modelTrajectory.foldMemory.v1'), null);
+    await second.dispose();
+});
