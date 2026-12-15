@@ -305,6 +305,115 @@ test('cards are built lazily: the newest ones at once, the rest when scrolled ne
     await handle.dispose();
 });
 
+// 同一字段有大量命中时，一次绘制中只遍历每个文本区域一次。
+test('trajectory highlights reuse a field scan for repeated matches', async t => {
+    fakeTimers(t);
+    const recs = manyRecords(1);
+    recs[0].response.text = '回答 '.repeat(100);
+    const { dom, provider, view, doc } = makeEnv({ recs });
+    const win = dom.window;
+    const highlights = new Map();
+    win.CSS = { highlights };
+    win.Highlight = class extends Array {};
+    const frames = new Map();
+    let id = 0;
+    win.requestAnimationFrame = cb => { frames.set(++id, cb); return id; };
+    win.cancelAnimationFrame = key => frames.delete(key);
+    const handle = await provider.mountTab({ id: 'many' }, view);
+    t.after(() => handle.dispose());
+    view.querySelector('[data-action="search"]').click();
+    typeInto(view.querySelector('.side-traj-search-input'), '回答');
+    mock.timers.tick(SEARCH_MS);
+    let created = 0;
+    const create = doc.createRange.bind(doc);
+    doc.createRange = () => { created++; return create(); };
+    for (let i = 0; i < 3; i++) {
+        for (const [key, cb] of [...frames]) if (frames.delete(key)) cb();
+    }
+    const ranges = [...highlights.values()].find(group => group.length === 100);
+    assert.ok(ranges);
+    assert.equal(new Set(ranges).size, 100);
+    assert.ok(created <= 300, `created ${created} ranges for 100 matches`);
+});
+
+// JSDOM 没有布局，按卡片序号提供命中文本坐标；搜索、构建和定位走真实提供者。
+async function trajectoryNavigation(t, query = '回答') {
+    fakeTimers(t);
+    const env = makeEnv({ recs: manyRecords(8) });
+    const win = env.dom.window;
+    const observers = installObserver(win);
+    const frames = new Map();
+    let id = 0;
+    win.requestAnimationFrame = cb => { frames.set(++id, cb); return id; };
+    win.cancelAnimationFrame = key => frames.delete(key);
+    const frame = () => {
+        for (const [key, cb] of [...frames]) if (frames.delete(key)) cb();
+    };
+    const handle = await env.provider.mountTab({ id: 'x' }, env.view);
+    t.after(() => handle.dispose());
+    const cards = [...env.view.querySelectorAll('.side-traj-call')];
+    const scroller = env.view.querySelector('.side-traj-scroll');
+    Object.defineProperties(scroller, { scrollHeight: { value: 5000 }, clientHeight: { value: 400 } });
+    scroller.getBoundingClientRect = () => new win.DOMRect(0, 0, 300, 400);
+    win.Range.prototype.getBoundingClientRect = function () {
+        const card = this.startContainer.parentElement.closest('.side-traj-call');
+        return new win.DOMRect(0, 600 + cards.indexOf(card) * 500 - scroller.scrollTop, 40, 20);
+    };
+    const scroll = top => {
+        scroller.scrollTop = top;
+        scroller.dispatchEvent(new win.Event('scroll'));
+    };
+    scroll(0);
+    env.view.querySelector('[data-action="search"]').click();
+    typeInto(env.view.querySelector('.side-traj-search-input'), query);
+    mock.timers.tick(SEARCH_MS);
+    return { env, cards, observer: observers[0], frame, scroller, scroll };
+}
+
+test('trajectory navigation: only the latest match centers, lazy builds do not pull the reader back', async t => {
+    const { env, cards, observer, frame, scroller, scroll } = await trajectoryNavigation(t);
+    const next = env.view.querySelector('[data-action="search-next"]');
+    cards[2].scrollIntoView = () => { scroller.scrollTop = 1100; };
+    frame(); next.click(); frame(); next.click();
+    scroller.dispatchEvent(new env.dom.window.Event('scroll'));
+    frame(); frame();
+    assert.equal(env.view.querySelector('.side-traj-search-count').textContent, '3/8');
+    assert.equal(scroller.scrollTop, 1410);
+    scroll(2400);
+    observer.reveal(cards[4]);
+    frame(); frame();
+    assert.ok(cards[4].querySelector('.side-traj-row'));
+    assert.equal(scroller.scrollTop, 2400);
+});
+
+test('trajectory navigation: next during debounce uses the new query and stays selected', async t => {
+    const { env, frame, scroller } = await trajectoryNavigation(t, '独有词');
+    assert.equal(env.view.querySelector('.side-traj-search-count').textContent, '1/1');
+    typeInto(env.view.querySelector('.side-traj-search-input'), '回答');
+    env.view.querySelector('[data-action="search-next"]').click();
+    await settle();
+    mock.timers.tick(SEARCH_MS);
+    frame(); frame();
+    assert.equal(env.view.querySelector('.side-traj-search-count').textContent, '2/8');
+    assert.equal(scroller.scrollTop, 910);
+});
+
+test('trajectory navigation: scrolling between layout frames supersedes search', async t => {
+    const { frame, scroller, scroll } = await trajectoryNavigation(t);
+    frame(); scroll(1800); frame();
+    assert.equal(scroller.scrollTop, 1800);
+});
+
+test('trajectory navigation: viewing another call supersedes a pending search jump', async t => {
+    const { env, frame, cards, scroller } = await trajectoryNavigation(t);
+    cards[3].scrollIntoView = () => { scroller.scrollTop = 1500; };
+    frame();
+    await env.provider.openModelTrajectoryTab({ requestId: 'm3' });
+    assert.equal(scroller.scrollTop, 1500);
+    frame(); frame();
+    assert.equal(scroller.scrollTop, 1500);
+});
+
 test('focusing a reply without a recorded call says so once; cached tokens and omitted context are shown', async (t) => {
     fakeTimers(t);
     const recs = manyRecords(2);
