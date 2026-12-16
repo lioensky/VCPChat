@@ -40,8 +40,8 @@ html body {
 
 /* Wallpaper scope is an appearance decision, not a theme-content decision.
    Themes continue to own --chat-wallpaper-* and may recommend a scope through
-   --vcp-theme-wallpaper-scope; AppearanceEngine publishes the resolved mode. */
-html[data-vcp-wallpaper-scope="panel"] body {
+   --vcp-theme-wallpaper-scope. Standalone text viewers have no panel, so they keep the body wallpaper. */
+html[data-vcp-wallpaper-scope="panel"]:not(:where([data-vcp-text-viewer]:not(.embedded-mode))) body {
     background-image: none !important;
 }
 
