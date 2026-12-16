@@ -7,14 +7,15 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname,
     '../VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js'), 'utf8');
+// 终端池——尺寸、PTY 挂在各自的终端记录上
 function resizeFixture(pty = true) {
     const calls = [], notices = [];
+    const terminal = { size: { cols: 80, rows: 24 }, pty: pty ? { resize: (...args) => calls.push(args) } : null };
     const context = vm.createContext({
-        lastKnownSize: { cols: 80, rows: 24 },
-        ptyProcess: pty ? { resize: (...args) => calls.push(args) } : null,
-        notifyMirrors: (...args) => notices.push(args), console
+        defaultSize: null, terminal, windowTerminal: () => terminal,
+        notifyMirrors: (_terminal, ...args) => notices.push(args), console
     });
-    const fn = source.match(/function applyPtyResize\(cols, rows\) \{[\s\S]*?\n\}/);
+    const fn = source.match(/function applyPtyResize\(cols, rows, terminal = windowTerminal\(\)\) \{[\s\S]*?\n\}/);
     assert.ok(fn);
     vm.runInContext(fn[0], context);
     return { context, calls, notices };
@@ -33,30 +34,35 @@ test('same-size and invalid resize requests never reach native PTY', () => {
 test('resize before spawn preserves initial geometry without requiring PTY', () => {
     const { context: c, notices } = resizeFixture(false);
     c.applyPtyResize(100, 30);
-    assert.equal(c.lastKnownSize.cols, 100);
-    assert.equal(c.lastKnownSize.rows, 30);
+    assert.equal(c.terminal.size.cols, 100);
+    assert.equal(c.terminal.size.rows, 30);
+    assert.deepEqual({ ...c.defaultSize }, { cols: 100, rows: 30 }, 'new terminals start at the latest view size');
     assert.equal(notices.length, 1);
 });
 test('old PTY output cannot touch replacement projection or dispatch after restart/exit', () => {
+    // 监听器挂在终端记录上（terminal.dataListener），只认这个终端当前的 PTY
     const old = {}, next = {}, delivered = [];
     let projected = 0;
+    const terminal = {
+        pty: old,
+        projection: { push(data) { projected++; return `projected:${data}`; } },
+    };
     const c = vm.createContext({
-        currentPtyProcess: old, ptyProcess: old,
-        terminalProjection: { push(data) { projected++; return `projected:${data}`; } },
-        dispatchPtyData: data => delivered.push(data)
+        currentPtyProcess: old, terminal,
+        dispatchPtyData: (_terminal, data) => delivered.push(data)
     });
-    const listener = source.match(/guiDataListener = \(data\) => \{[\s\S]*?\n    \};/);
+    const listener = source.match(/terminal\.dataListener = \(data\) => \{[\s\S]*?\n    \};/);
     assert.ok(listener);
     vm.runInContext(listener[0], c);
-    c.guiDataListener('current');
-    c.ptyProcess = next;
-    c.guiDataListener('late-old');
-    c.ptyProcess = null;
-    c.guiDataListener('after-exit');
+    terminal.dataListener('current');
+    terminal.pty = next;
+    terminal.dataListener('late-old');
+    terminal.pty = null;
+    terminal.dataListener('after-exit');
     assert.equal(projected, 1);
     assert.deepEqual(delivered, ['projected:current']);
-    c.ptyProcess = old;
-    c.terminalProjection = null;
-    c.guiDataListener('raw-current');
+    terminal.pty = old;
+    terminal.projection = null;
+    terminal.dataListener('raw-current');
     assert.deepEqual(delivered, ['projected:current', 'raw-current']);
 });
