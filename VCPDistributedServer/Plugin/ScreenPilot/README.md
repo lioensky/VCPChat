@@ -60,7 +60,7 @@ screen_pilot.py --worker
 - 工具请求串行化。
 - 请求 ID 与响应关联。
 - 超时后终止并重建 Worker。
-- 只读命令失败后的安全重试。
+- 单条只读命令失败后的安全重试；批次不自动重发。
 - 服务关闭时清理 Worker。
 - 保持 direct 插件返回主体与旧同步插件解包后的 `result` 一致。
 
@@ -230,3 +230,20 @@ node --check ScreenPilotService.js
 - GDI 黑屏 fallback。
 - 图生图标记差分。
 - UIA 动作后的状态验证。
+
+## 串行批量调用
+
+用 `command1`、`command2` 等依次写出各步，参数带相同编号：
+
+```text
+hwnd: 12345
+command1: ClickText, text1: 搜索
+command2: TypeText, text2: 你好
+command3: ScreenCapture, ocr3: true
+```
+
+- 某一步没有指定窗口时，使用不带编号的 `hwnd`、`windowTitle`、`processName` 等窗口参数。其他参数必须带编号。
+- 步骤间隔 1 秒。各步返回的文字和截图按顺序放在顶层 `content`。
+- 某一步失败时停止，`skipped` 列出未执行的编号。`continueOnError=true` 时继续执行后续步骤。
+- `command` 与编号指令不能混用，混用时整批不执行。
+- 批次超时或 Worker 中断时可能已有部分步骤生效，服务不会重发，应先查看当前界面。

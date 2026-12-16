@@ -316,9 +316,31 @@ const READ_ONLY_COMMANDS = new Set([
     'waitforelement', 'waitforui', 'waitfortext', 'waitfordisappear',
 ]);
 
+// 串行批量调用：command1、command2……。批次可能已执行到一半，失败后不自动重发。
+async function processSerialCall(args, numbered, executionContext) {
+    if (args.command !== undefined) {
+        throw new Error('[ScreenPilot] command 不能与 command1、command2 等编号指令混用，本次未执行。');
+    }
+    if (numbered.some((key) => typeof args[key] !== 'string' || !args[key].trim())) {
+        throw new Error('[ScreenPilot] 编号指令不能为空，本次未执行。');
+    }
+    return enqueue(async () => {
+        try {
+            return await sendRequest(args, executionContext);
+        } catch (error) {
+            error.message = `批次没有返回完整结果，可能已有部分步骤生效，请先查看当前界面再继续。${error.message}`;
+            throw error;
+        }
+    });
+}
+
 async function processToolCall(args = {}, executionContext = {}) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
         throw new Error('[ScreenPilot] 工具参数必须是对象。');
+    }
+    const numbered = Object.keys(args).filter((key) => /^command\d+$/.test(key));
+    if (numbered.length > 0) {
+        return processSerialCall(args, numbered, executionContext);
     }
     if (typeof args.command !== 'string' || !args.command.trim()) {
         throw new Error('[ScreenPilot] 缺少 command 参数。');

@@ -1592,6 +1592,9 @@ def cmd_type_text(args):
 
     # 双轨窗口查找
     hwnd, title = _resolve_hwnd(a)
+    if hwnd is None and title:
+        # 指定了窗口却没找到时不能退回前台，否则会操作到别的窗口
+        return {"status": "error", "error": title}
 
     # ── 双轨：后台模式（PostMessage WM_CHAR，不劫持键盘） ──
     if hwnd:
@@ -1695,6 +1698,9 @@ def cmd_scroll_at(args):
 
     # 尝试查找目标窗口（双轨查找）
     hwnd, title = _resolve_hwnd(a)
+    if hwnd is None and title:
+        # 指定了窗口却没找到时不能退回前台，否则会操作到别的窗口
+        return {"status": "error", "error": title}
 
     # 滚动量：向上为正，向下为负（标准 Windows 滚轮逻辑）
     scroll_delta = amount * WHEEL_DELTA if direction == "up" else -(amount * WHEEL_DELTA)
@@ -2076,6 +2082,36 @@ def dispatch_command(command, params):
     return handler(params)
 
 
+# 批次中可以不带编号、由各步共用的窗口参数（与 resolve_window 接受的名称一致）
+WINDOW_SELECTORS = {
+    "hwnd", "windowtitle", "window_title", "title", "processname", "process_name",
+    "process", "pid", "processid", "classname", "class_name",
+}
+
+
+def _serial_step_params(request, index):
+    """取出某一步的参数：编号须完整匹配；该步没有指定窗口时，使用不带编号的窗口参数。"""
+    params = {}
+    for key, value in request.items():
+        match = re.match(r'^(.*\D)(\d+)$', key)
+        if match and match.group(2) == index and match.group(1) != "command":
+            params[match.group(1)] = value
+    if not any(key.lower() in WINDOW_SELECTORS for key in params):
+        params.update({k: v for k, v in request.items() if k.lower() in WINDOW_SELECTORS})
+    return params
+
+
+def _serial_step_content(result):
+    """把一步的返回转成内容块。后端只把顶层 content 交给模型，截图和控件列表须放到那里。"""
+    if result.get("status") != "success":
+        return [{"type": "text", "text": f"错误: {result.get('error', '未知错误')}"}]
+    body = result.get("result")
+    if isinstance(body, dict) and isinstance(body.get("content"), list):
+        return body.pop("content")
+    text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, default=str)
+    return [{"type": "text", "text": text}]
+
+
 def process_request(request):
     """处理请求，支持单个和串行批量调用"""
 
@@ -2084,8 +2120,10 @@ def process_request(request):
                          key=lambda k: int(re.search(r'\d+', k).group()))
 
     if serial_keys:
-        # 串行批量模式
+        # 串行批量模式：默认在第一个失败的步骤停下，后面的步骤往往依赖它的结果
+        continue_on_error = _bool_arg(normalize_args(request).get("continueonerror"))
         results = []
+        content = []
         for i, cmd_key in enumerate(serial_keys):
             # 串行指令间插入 1 秒延迟，等待界面载入/刷新
             if i > 0:
@@ -2094,45 +2132,40 @@ def process_request(request):
 
             idx = re.search(r'\d+', cmd_key).group()
             command = request[cmd_key]
+            try:
+                result = dispatch_command(command, _serial_step_params(request, idx))
+            except Exception as e:
+                # 一步抛出异常时仍要返回前面各步的结果
+                result = {"status": "error", "error": str(e)}
 
-            # 提取该命令对应的参数（带相同数字后缀的 key）
-            params = {}
-            suffix = idx
-            for k, v in request.items():
-                if k == cmd_key:
-                    continue
-                if k.endswith(suffix) and k != cmd_key:
-                    # 去掉数字后缀得到参数名
-                    param_name = k[:-len(suffix)]
-                    params[param_name] = v
-
-            result = dispatch_command(command, params)
+            status = result.get("status", "unknown")
+            icon = "✅" if status == "success" else "❌"
+            content.append({"type": "text", "text": f"{icon} 指令{idx}({command}): {status}"})
+            content.extend(_serial_step_content(result))
             results.append({
                 "commandIndex": int(idx),
                 "command": command,
                 "result": result
             })
+            if status != "success" and not continue_on_error:
+                break
 
         # 汇总串行结果 — 始终返回 success（VCP 只认 success/error）
         # 每步的成功/失败信息写在 content 和 serialResults 里
         success_count = sum(1 for r in results if r["result"].get("status") == "success")
-        total = len(results)
-        summary_parts = []
-        for r in results:
-            s = r["result"].get("status", "unknown")
-            icon = "✅" if s == "success" else "❌"
-            summary_parts.append(f"  {icon} 指令{r['commandIndex']}({r['command']}): {s}")
-
-        header = f"串行执行完成: {success_count}/{total} 成功"
+        total = len(serial_keys)
+        skipped = [int(k[len("command"):]) for k in serial_keys[len(results):]]
+        header = f"串行执行{'中止' if skipped else '完成'}: {success_count}/{total} 成功"
+        if skipped:
+            header += f"，未执行的指令: {', '.join(map(str, skipped))}"
         return {
             "status": "success",
             "result": {
-                "content": [
-                    {"type": "text", "text": header + "\n" + "\n".join(summary_parts)}
-                ],
+                "content": [{"type": "text", "text": header}] + content,
                 "serialResults": results,
                 "totalCommands": total,
                 "successCount": success_count,
+                "skipped": skipped,
             }
         }
 
