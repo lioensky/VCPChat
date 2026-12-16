@@ -197,8 +197,11 @@ if (window.electronAPI) {
     // --- 查询可见文本 ---
     window.electronAPI.on('query-visible-text', (payload = {}) => {
         const { requestId = null, maxLines = null } = payload;
-        const text = extractVisibleText(maxLines);
-        window.electronAPI.send('visible-text-response', { requestId, text });
+        // xterm 异步解析 write()；等已收到的输出画完再读，换终端后不会读到上一个终端的屏幕
+        term.write('', () => {
+            const text = extractVisibleText(maxLines);
+            window.electronAPI.send('visible-text-response', { requestId, text });
+        });
     });
 
     // --- AI 串行交互请求的 xterm 原生粘贴 ---
@@ -226,6 +229,10 @@ if (window.electronAPI) {
 
     window.electronAPI.on('powershell-clear', () => {
         term.clear();
+    });
+    // 窗口换到终端池里的另一个终端：整个复位后再回放它的输出
+    window.electronAPI.on('powershell-reset', () => {
+        term.reset();
     });
     window.electronAPI.on('theme-init', ({ themeName }) => {
         // 恢复主程序使用的标准主题切换逻辑：

@@ -572,6 +572,170 @@ test('records per-tool-call hosted batch indices while omitting the field for no
             { inputTokens: 1000, outputTokens: 20, totalTokens: 1020, cachedInputTokens: 800 },
             null
         ]);
+        assert.deepEqual(records[1].response.trailingRoundUsage, {
+            inputTokens: 1600,
+            outputTokens: 45,
+            totalTokens: 1645,
+            cachedInputTokens: 1100
+        });
         assert.equal(records[1].response.usage.lastRound.inputTokens, 1600);
+    } finally { cleanup(); }
+});
+
+test('trailingRoundUsage stays null during incomplete final rounds and same-chunk batch boundaries advance toolCallBatchIndices', async () => {
+    const { recorder, cleanup } = tempRecorder();
+    try {
+        // 2 轮工具都有 usage，第 3 轮正在打字或中途 abort 未报 usage 时，trailingRoundUsage 必须为 null
+        const abortedCall = recorder.begin({ sessionKey: 'a__trailing', model: 'm', messages: [{ role: 'user', content: 'go' }] });
+        abortedCall.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 't1', function: { name: 'vcptools', arguments: '{}' } }] } }], usage: { prompt_tokens: 1000, completion_tokens: 10, total_tokens: 1010 } });
+        abortedCall.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\nok0\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n' } }] });
+        abortedCall.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 't2', function: { name: 'vcptools', arguments: '{}' } }] } }], usage: { prompt_tokens: 1200, completion_tokens: 15, total_tokens: 1215 } });
+        // 同一个 chunk 同时携带 b1 批次起始标记与下一轮 tool_calls（t3）
+        abortedCall.chunk({
+            choices: [{
+                delta: {
+                    content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b1]>>>\nok1\n<<<[VCP_TOOL_BATCH_END:b1]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n',
+                    tool_calls: [{ index: 0, id: 't3', function: { name: 'vcptools', arguments: '{"k":3}' } }]
+                }
+            }]
+        });
+        const liveSnap = (await recorder.list('a__trailing')).records[0];
+        assert.deepEqual(liveSnap.response.toolCallBatchIndices, [0, 1, 2]);
+        assert.equal(liveSnap.response.trailingRoundUsage, null);
+
+        abortedCall.finish({ aborted: true });
+        const { records } = await recorder.list('a__trailing');
+        assert.equal(records[0].response.trailingRoundUsage, null);
+        assert.equal(records[0].response.usage.lastRound.inputTokens, 1200);
+
+        // 第 1 轮未上报 usage，仅第 2 轮上报时，trailingRoundUsage 仍应拿到第 2 轮用量
+        const lateOnly = recorder.begin({ sessionKey: 'a__trailing', model: 'm', messages: [{ role: 'user', content: 'go2' }] });
+        lateOnly.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 't4', function: { name: 'vcptools', arguments: '{}' } }] } }] });
+        lateOnly.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\nok\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n完毕' }, finish_reason: 'stop' }], usage: { prompt_tokens: 900, completion_tokens: 25, total_tokens: 925 } });
+        lateOnly.finish();
+        const afterLate = await recorder.list('a__trailing');
+        assert.deepEqual(afterLate.records[1].response.trailingRoundUsage, {
+            inputTokens: 900,
+            outputTokens: 25,
+            totalTokens: 925
+        });
+    } finally { cleanup(); }
+});
+
+test('records reasoningBatchBreaks across multi-round hosted calls and omits when reasoning is empty', async () => {
+    const { recorder, cleanup } = tempRecorder();
+    try {
+        const call = recorder.begin({ sessionKey: 'a__rbreaks', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+        call.chunk({ choices: [{ delta: { reasoning_content: 'R1想一下', tool_calls: [{ index: 0, id: 'c1', function: { name: 'vcptools', arguments: '{}' } }] } }] });
+        call.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\n结果1\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n' } }] });
+        // 第 2 轮无思考直接出工具
+        call.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c2', function: { name: 'vcptools', arguments: '{}' } }] } }] });
+        // 第 2 轮边界与第 3 轮思考同帧到达时，先打断点再累加新思考
+        call.chunk({
+            choices: [{
+                delta: {
+                    content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b1]>>>\n结果2\n<<<[VCP_TOOL_BATCH_END:b1]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n最终答案',
+                    reasoning_content: 'R3总结一下'
+                },
+                finish_reason: 'stop'
+            }]
+        });
+        call.finish();
+
+        const noReason = recorder.begin({ sessionKey: 'a__rbreaks', model: 'm', messages: [{ role: 'user', content: 'no' }] });
+        noReason.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c3', function: { name: 'vcptools', arguments: '{}' } }] } }] });
+        noReason.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\nok\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n好' } }] });
+        noReason.finish();
+
+        const { records } = await recorder.list('a__rbreaks');
+        assert.equal(records[0].response.reasoningText, 'R1想一下R3总结一下');
+        assert.deepEqual(records[0].response.reasoningBatchBreaks, [5, 5]);
+        assert.equal(records[1].response.reasoningBatchBreaks, undefined);
+
+        // 工具结果正文里自带行首嵌套标记或未闭合围栏代码块时，不能污染后续轮次计数与断点
+        const nested = recorder.begin({ sessionKey: 'a__rbreaks', model: 'm', messages: [{ role: 'user', content: 'nested' }] });
+        nested.chunk({ choices: [{ delta: { reasoning_content: 'R1', tool_calls: [{ index: 0, id: 'n1', function: { name: 'vcptools', arguments: '{}' } }] } }], usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } });
+        nested.chunk({
+            choices: [{
+                delta: {
+                    content: [
+                        '\n<<<[ROLE_DIVIDE_USER]>>>',
+                        '<<<[VCP_TOOL_BATCH_START:b0]>>>',
+                        '```js\n<<<[VCP_TOOL_BATCH_START:fake]>>>',
+                        '<<<[VCP_TOOL_BATCH_END:b0]>>>',
+                        '<<<[END_ROLE_DIVIDE_USER]>>>\n'
+                    ].join('\n')
+                }
+            }]
+        });
+        nested.chunk({ choices: [{ delta: { reasoning_content: 'R2', tool_calls: [{ index: 0, id: 'n2', function: { name: 'vcptools', arguments: '{}' } }] } }], usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 220 } });
+        nested.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b1]>>>\nok\n<<<[VCP_TOOL_BATCH_END:b1]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n完成' } }] });
+        nested.finish();
+        const afterNested = await recorder.list('a__rbreaks');
+        assert.deepEqual(afterNested.records[2].response.reasoningBatchBreaks, [2, 4]);
+        assert.deepEqual(afterNested.records[2].response.toolCallBatchIndices, [0, 1]);
+        assert.equal(afterNested.records[2].response.batchUsages.length, 2);
+
+        // 长 batchId 若在跨 chunk 传输时被从中间切开，末片 ]>>> 到齐时仍应准确触发批次计数与断点
+        const splitHeader = recorder.begin({ sessionKey: 'a__rbreaks', model: 'm', messages: [{ role: 'user', content: 'split' }] });
+        splitHeader.chunk({ choices: [{ delta: { reasoning_content: 'R1', tool_calls: [{ index: 0, id: 's1', function: { name: 'vcptools', arguments: '{}' } }] } }], usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } });
+        splitHeader.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:2026-12-16T08:34:53.' } }] });
+        splitHeader.chunk({ choices: [{ delta: { content: '123+08:00]>>>\nok\n<<<[VCP_TOOL_BATCH_END:2026-12-16T08:34:53.123+08:00]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n' } }] });
+        splitHeader.chunk({ choices: [{ delta: { reasoning_content: 'R2', tool_calls: [{ index: 0, id: 's2', function: { name: 'vcptools', arguments: '{}' } }] } }] });
+        splitHeader.finish();
+        const afterSplit = await recorder.list('a__rbreaks');
+        assert.deepEqual(afterSplit.records[3].response.reasoningBatchBreaks, [2]);
+        assert.deepEqual(afterSplit.records[3].response.toolCallBatchIndices, [0, 1]);
+        assert.equal(afterSplit.records[3].response.batchUsages.length, 1);
+    } finally { cleanup(); }
+});
+
+test('records per-round and per-tool timings without counting batch wrapper text as model prose', async () => {
+    let clock = 1700000000000;
+    const { recorder, cleanup } = tempRecorder({ now: () => (clock += 1000) });
+    try {
+        const call = recorder.begin({ sessionKey: 'a__timings', model: 'm', messages: [{ role: 'user', content: 'go' }] });
+        const startAt = clock;
+        call.chunk({
+            choices: [{
+                delta: {
+                    reasoning_content: '先思考',
+                    tool_calls: [
+                        { index: 0, id: 't1', function: { name: 'vcptools', arguments: '{}' } },
+                        { index: 1, id: 't2', function: { name: 'vcptools', arguments: '{}' } }
+                    ]
+                }
+            }]
+        });
+        const r1ReasonAt = clock;
+        call.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\nok0\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n' } }] });
+        const batch0At = clock;
+        call.chunk({ choices: [{ delta: { reasoning_content: '再思考' } }] });
+        const r2ReasonAt = clock;
+        call.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 't3', function: { name: 'vcptools', arguments: '{}' } }] } }] });
+        const t3At = clock;
+        call.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b1]>>>\nok1\n<<<[VCP_TOOL_BATCH_END:b1]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n最终答案' }, finish_reason: 'stop' }] });
+        const batch1AndProseAt = clock;
+        call.finish();
+
+        const { records } = await recorder.list('a__timings');
+        assert.deepEqual(records[0].response.timings, {
+            roundStarts: [startAt, batch0At, batch1AndProseAt],
+            batchReceived: [batch0At, batch1AndProseAt],
+            reasoningStarts: [r1ReasonAt, r2ReasonAt, null],
+            proseStarts: [null, null, batch1AndProseAt],
+            toolCallStarts: [r1ReasonAt, r1ReasonAt, t3At]
+        });
+
+        const fragmented = recorder.begin({ sessionKey: 'a__timings', model: 'm', messages: [{ role: 'user', content: 'frag' }] });
+        fragmented.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'f1', function: { name: 'vcptools', arguments: '{}' } }] } }] });
+        fragmented.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:2026-12-16T10:00:' } }] });
+        fragmented.chunk({ choices: [{ delta: { content: '01.000+08:00]>>>\n很长的工具正文第一片' } }] });
+        fragmented.chunk({ choices: [{ delta: { content: '\n很长的工具正文第二片\n<<<[VCP_TOOL_BATCH_END:2026-12-16T10:00:01.000+08:00]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n' } }] });
+        fragmented.chunk({ choices: [{ delta: { content: '真正答复' }, finish_reason: 'stop' }] });
+        const realReplyAt = clock;
+        fragmented.finish();
+        const fragRecords = (await recorder.list('a__timings')).records;
+        assert.deepEqual(fragRecords[1].response.timings.proseStarts, [null, realReplyAt]);
     } finally { cleanup(); }
 });

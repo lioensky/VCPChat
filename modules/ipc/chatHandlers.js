@@ -1983,10 +1983,13 @@ function initialize(mainWindow, context) {
         return { success: true };
     });
 
-    const interruptVcpRequest = async (event, { messageId }) => {
+    const interruptVcpRequest = async (event, { messageId, closeLocal = false }) => {
         const reservation = activeHandoffs.get(messageId);
         if (reservation?.sender === event.sender) reservation.handle.seal();
-        let upstreamAccepted = false;
+        // 主聊天按停止时界面已在本地收尾，这里先关掉本窗口的 HTTP 读取，再通知后台。
+        // 连接一断，后台按“客户端断开”同样中止模型（chatCompletionHandler 的 triggerClientDisconnectAbort），不用等这次通知。
+        if (closeLocal) vcpStreamTasks.cancel(event.sender, messageId, 'user-stop');
+        let upstreamAccepted = closeLocal;
         try {
             const settingsPath = path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json');
             if (!await fs.pathExists(settingsPath)) {

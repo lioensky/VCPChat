@@ -131,6 +131,16 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
         labelTitle: '开启后，AI回复中的按钮将可以点击并自动发送消息',
         rowStyle: 33,
     }),
+    // 发出后多久内按停止算发错，连同提问一起撤回、原话放回输入框；0 = 不撤回
+    number('stopRetractSeconds', {
+        label: '发出后撤回时限 (秒):',
+        hint: '发出后这段时间内按停止，提问和回复一起撤回，原话放回输入框。设为 0 或清空则不撤回，默认 3 秒。',
+        defaultValue: 3,
+        step: 0.5,
+        min: 0,
+        max: 30,
+        save: { parse: 'float', nanFallback: 3, min: 0, max: 30 }, // 不设 fallback：0 要留作“不撤回”
+    }),
     switchField('enableContextSanitizer', {
         label: '上下文HTML标签转MD净化器',
         labelTitle: '开启后，在提交给AI的上下文中，较早的AI消息的HTML将被转换为Markdown以节省Token。',
@@ -197,4 +207,81 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
     }), ['desktopWidgetModel'], {
         saveMap: { desktopWidgetModel: { trim: true } },
     }),
+    custom('notificationBehaviorSettingsRow', buildNotificationBehaviorSettingsRow),
 ]);
+
+function buildNotificationBehaviorSettingsRow(doc) {
+    const row = doc.createElement('div');
+    row.className = 'vcp-settings-row vcp-settings-action-row';
+    row.id = 'notificationBehaviorSettingsRow';
+
+    const copy = doc.createElement('div');
+    copy.className = 'vcp-settings-action-row-text';
+    const title = doc.createElement('div');
+    title.className = 'vcp-settings-action-row-title';
+    title.textContent = '通知栏与过滤设置';
+    const desc = doc.createElement('div');
+    desc.className = 'vcp-settings-action-row-description';
+    desc.textContent = '管理通知折叠、悬浮通知过滤白名单与工具调用默认允许规则。';
+    copy.append(title, desc);
+
+    const actions = doc.createElement('div');
+    actions.className = 'vcp-settings-action-row-actions';
+
+    const toggleBtn = doc.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.id = 'globalSettingsNotificationFilterToggleBtn';
+    toggleBtn.className = 'vcp-settings-action-pill';
+
+    const openBtn = doc.createElement('button');
+    openBtn.type = 'button';
+    openBtn.id = 'openNotificationFilterSettingsFromGlobalBtn';
+    openBtn.className = 'vcp-settings-action-pill';
+    openBtn.textContent = '打开规则设置';
+
+    const win = doc.defaultView;
+    const readEnabled = state => {
+        if (typeof state?.enabled === 'boolean') return state.enabled;
+        try {
+            return win?.filterManager?.isFilterEnabled?.() === true;
+        } catch {
+            return false;
+        }
+    };
+    const syncToggleLabel = state => {
+        const enabled = readEnabled(state);
+        toggleBtn.setAttribute('aria-pressed', String(enabled));
+        toggleBtn.textContent = enabled ? '过滤：已开启' : '过滤：已关闭';
+    };
+    syncToggleLabel();
+
+    let unsubscribe = null;
+    if (typeof win?.filterManager?.subscribe === 'function') {
+        unsubscribe = win.filterManager.subscribe(state => {
+            if (!row.isConnected) {
+                unsubscribe?.();
+                unsubscribe = null;
+                return;
+            }
+            syncToggleLabel(state);
+        });
+    }
+
+    toggleBtn.addEventListener('click', async () => {
+        if (toggleBtn.disabled) return;
+        toggleBtn.disabled = true;
+        try {
+            await win?.MainChatCommands?.toggleNotificationFilter?.();
+        } finally {
+            toggleBtn.disabled = false;
+            syncToggleLabel();
+        }
+    });
+    openBtn.addEventListener('click', () => {
+        win?.MainChatCommands?.openNotificationFilterSettings?.();
+    });
+
+    actions.append(toggleBtn, openBtn);
+    row.append(copy, actions);
+    return row;
+}

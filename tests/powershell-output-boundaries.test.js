@@ -60,8 +60,11 @@ test('short output is handed over right away while the command is still running'
 
 test('GUI IPC failure does not escape the PTY dispatcher', () => {
     const source = fs.readFileSync(path.join(__dirname, '../VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js'), 'utf8');
-    const begin = source.indexOf('function dispatchPtyData(');
-    const finish = source.indexOf('\n}', begin) + 2;
+    // 每个终端各自投影，独立窗口只收它正在显示的终端（sendToWindow）
+    const pick = name => {
+        const begin = source.indexOf(`function ${name}(`);
+        return source.slice(begin, source.indexOf('\n}', begin) + 2);
+    };
     let warnings = 0;
     const mirrored = [];
     const context = {
@@ -73,42 +76,54 @@ test('GUI IPC failure does not escape the PTY dispatcher', () => {
             }
         },
         console: { warn: () => { warnings++; } },
-        mirrorStartupPending: false,
-        emitMirrorData: (data) => { mirrored.push(data); }
+        windowTerminalId: 'user',
+        emitMirrorData: (_terminal, data) => { mirrored.push(data); }
     };
     vm.createContext(context);
-    vm.runInContext(source.slice(begin, finish), context);
-    assert.doesNotThrow(() => context.dispatchPtyData('output'));
+    vm.runInContext(pick('dispatchPtyData') + '\n' + pick('sendToWindow'), context);
+    assert.doesNotThrow(() => context.dispatchPtyData({ id: 'user', startupPending: false }, 'output'));
     assert.equal(warnings, 1);
     assert.deepEqual(mirrored, ['output'], 'the side-pane mirror still receives output when the GUI window fails');
 });
 test('the startup handshake is held back from the side-pane mirror until PowerShell is ready', () => {
     const source = fs.readFileSync(path.join(__dirname, '../VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js'), 'utf8');
-    const pick = (name, isLet = false) => {
-        const begin = source.indexOf(isLet ? `let ${name}` : `function ${name}(`);
-        return source.slice(begin, isLet ? source.indexOf('\n', begin) : source.indexOf('\n}', begin) + 2);
+    const pick = (name) => {
+        const begin = source.indexOf(`function ${name}(`);
+        return source.slice(begin, source.indexOf('\n}', begin) + 2);
     };
     const notified = [];
-    const context = { guiWindow: null, console, notifyMirrors: (method, data) => notified.push([method, data]) };
+    // 握手状态、回放和输入暂存挂在终端记录上（每个池内终端各一份）
+    const context = { guiWindow: null, console, notifyMirrors: (_terminal, method, data) => notified.push([method, data]) };
     vm.createContext(context);
     vm.runInContext([
         'const MIRROR_REPLAY_LIMIT = 1024;',
-        'var replayChunks = [], replayHead = 0, replayLength = 0;',
+        "var windowTerminalId = 'user';",
+        'var written = [];',
+        "var terminal = { id: 't1', replay: { chunks: [], head: 0, length: 0 }, startupPending: true, startupHeld: '',",
+        "    startupInput: '', pty: { write: data => written.push(data) } };",
+        'var getPool = () => ({ touch() {}, setHeld() {} });',
         pick('appendReplay'),
         pick('readReplay'),
-        'var mirrorStartupPending = true;',
-        "var mirrorStartupHeld = '';",
         pick('emitMirrorData'),
+        pick('sendToWindow'),
         pick('releaseMirrorStartup'),
         pick('dispatchPtyData'),
-        'this.release = releaseMirrorStartup; this.getReplay = readReplay;'
+        pick('writeTerminalInput'),
+        'this.release = text => releaseMirrorStartup(terminal, text); this.getReplay = () => readReplay(terminal);',
+        'this.write = data => writeTerminalInput(terminal, data); this.written = written;',
+        'this.dispatch = data => dispatchPtyData(terminal, data);'
     ].join('\n'), context);
-    context.dispatchPtyData("[Console]::OutputEncoding = ...; Write-Host $__vcpReady\r\n__VCP_PTY_READY_x__\r\n");
+    context.dispatch("[Console]::OutputEncoding = ...; Write-Host $__vcpReady\r\n__VCP_PTY_READY_x__\r\n");
     assert.deepEqual(notified, [], 'nothing reaches the side pane during startup');
+    assert.equal(context.write('ls\r'), true);
+    assert.deepEqual([...context.written], [], 'input typed during the handshake is held');
     context.release('PS C:\\> ');
-    context.dispatchPtyData('dir\r\n');
+    assert.deepEqual([...context.written], ['ls\r'], 'held input reaches the shell after the release');
+    context.dispatch('dir\r\n');
     assert.deepEqual(notified.map(([, data]) => data), ['PS C:\\> ', 'dir\r\n']);
     assert.equal(context.getReplay(), 'PS C:\\> dir\r\n');
+    context.write('x');
+    assert.deepEqual([...context.written], ['ls\r', 'x'], 'after startup input goes straight through');
 });
 function loadReplayBuffer(limit) {
     const source = fs.readFileSync(path.join(__dirname, '../VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js'), 'utf8');
@@ -120,9 +135,11 @@ function loadReplayBuffer(limit) {
     vm.createContext(context);
     vm.runInContext([
         `const MIRROR_REPLAY_LIMIT = ${limit};`,
-        'var replayChunks = [], replayHead = 0, replayLength = 0;',
+        // 回放缓存按终端分开
+        'var terminal = { replay: { chunks: [], head: 0, length: 0 } };',
         pick('appendReplay'), pick('readReplay'), pick('clearReplay'),
-        'this.append = appendReplay; this.read = readReplay; this.clear = clearReplay;'
+        'this.append = data => appendReplay(terminal, data); this.read = () => readReplay(terminal);',
+        'this.clear = () => clearReplay(terminal);'
     ].join('\n'), context);
     return context;
 }
@@ -160,17 +177,19 @@ test('a PTY resize tells the mirror views the new size, once per change', () => 
     const finish = source.indexOf('\n}', begin) + 2;
     const notices = [];
     const resized = [];
+    // 尺寸按终端分开
+    const terminal = { size: { cols: 120, rows: 30 }, pty: { resize: (cols, rows) => resized.push([cols, rows]) } };
     const context = {
-        lastKnownSize: { cols: 120, rows: 30 },
-        ptyProcess: { resize: (cols, rows) => resized.push([cols, rows]) },
-        notifyMirrors: (method, ...args) => notices.push([method, ...args]),
+        defaultSize: null,
+        windowTerminal: () => terminal,
+        notifyMirrors: (_terminal, method, ...args) => notices.push([method, ...args]),
         console,
     };
     vm.createContext(context);
     vm.runInContext(source.slice(begin, finish), context);
-    context.applyPtyResize(45, 20);
-    context.applyPtyResize(45, 20);
-    context.applyPtyResize('bad', 0);
+    context.applyPtyResize(45, 20, terminal);
+    context.applyPtyResize(45, 20, terminal);
+    context.applyPtyResize('bad', 0, terminal);
     assert.deepEqual(resized, [[45, 20]], 'unchanged and invalid requests must not resize the native PTY');
     assert.deepEqual(notices, [['onResize', 45, 20]]);
 });
