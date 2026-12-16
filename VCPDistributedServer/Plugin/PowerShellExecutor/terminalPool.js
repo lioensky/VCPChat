@@ -71,6 +71,7 @@ function createTerminalPool(options = {}) {
             queue: [],
             interactive: false,
             broken: false,
+            held: false, // 用户在侧栏或窗口里接管了这个 Agent 终端：不再自动分给别的调用，也不按空闲回收
             createdAt: at,
             lastActivityAt: at,
             removed: false,
@@ -100,7 +101,7 @@ function createTerminalPool(options = {}) {
 
     function isFree(terminal) {
         return !terminal.removed && !terminal.lease && terminal.queue.length === 0
-            && !terminal.interactive && !terminal.broken;
+            && !terminal.interactive && !terminal.broken && !terminal.held;
     }
 
     function touch(terminal) {
@@ -187,13 +188,13 @@ function createTerminalPool(options = {}) {
                 if (terminal) emitChange('dequeued', terminal);
             };
             waiter.leave = leave;
+            if (signal && signal.aborted) {
+                reject(new TerminalPoolError('CANCELLED', '调用已取消。'));
+                return;
+            }
             waiter.timer = timers.setTimeout(() => leave(new TerminalPoolError('QUEUE_TIMEOUT', timeoutMessage)),
                 config.queueWaitMs);
             if (signal) {
-                if (signal.aborted) {
-                    reject(new TerminalPoolError('CANCELLED', '调用已取消。'));
-                    return;
-                }
                 waiter.onAbort = () => leave(new TerminalPoolError('CANCELLED', '调用已取消，已从排队中移除。'));
                 signal.addEventListener?.('abort', waiter.onAbort, { once: true });
             }
@@ -269,6 +270,15 @@ function createTerminalPool(options = {}) {
         emitChange('interactive', terminal);
     }
 
+    /** 用户接管 / 交还一个 Agent 终端 */
+    function setHeld(terminal, value) {
+        if (!terminal || terminal.kind !== 'agent' || terminal.held === Boolean(value)) return;
+        terminal.held = Boolean(value);
+        touch(terminal);
+        if (!terminal.held) servePoolWaiters();
+        emitChange('held', terminal);
+    }
+
     function setBroken(terminal, value) {
         if (!terminal) return;
         terminal.broken = Boolean(value);
@@ -316,8 +326,10 @@ function createTerminalPool(options = {}) {
     function sweepIdle() {
         const cutoff = now() - config.idleReclaimMs;
         for (const terminal of agentTerminals()) {
-            // 交互程序（codex、snow 之类）可能有人在用，不按空闲回收
-            if (isFree(terminal) && terminal.lastActivityAt <= cutoff) remove(terminal, 'idle');
+            // 交互程序（codex、snow 之类）和用户接管的终端可能有人在用，不按空闲回收。
+            // 回执异常的终端谁也用不了，闲置到期同样回收，免得占满名额
+            const stale = terminal.broken && !terminal.held && terminal.queue.length === 0;
+            if ((isFree(terminal) || stale) && terminal.lastActivityAt <= cutoff) remove(terminal, 'idle');
         }
     }
 
@@ -337,6 +349,7 @@ function createTerminalPool(options = {}) {
         else if (terminal.lease?.background) state = 'background';
         else if (terminal.lease) state = 'busy';
         else if (terminal.interactive) state = 'interactive';
+        else if (terminal.held) state = 'held';
         return {
             id: terminal.id,
             kind: terminal.kind,
@@ -373,6 +386,7 @@ function createTerminalPool(options = {}) {
         ensureUserTerminal,
         markBackground,
         setInteractive,
+        setHeld,
         setBroken,
         resetTerminal,
         remove,

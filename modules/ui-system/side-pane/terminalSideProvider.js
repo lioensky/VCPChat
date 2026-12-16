@@ -15,6 +15,7 @@ import { normalizePowerShellReadlineRedraw } from './terminalDataTransform.js';
 import { createSidePaneRootScope } from './side-pane-occurrence.js';
 import { USER_TERMINAL_ID, normalizeTerminalId, terminalIdFromTab, terminalTab, terminalTabId } from './terminalTabIds.js';
 
+const REPLAY_SETTLE_MS = 1500; // 回放迟迟不来时也要改回视图自己的尺寸
 const GO_OPTION_VALUE = '';
 const XTERM_SCRIPT = 'vendor/xterm/xterm.js';
 const XTERM_FIT_SCRIPT = 'vendor/xterm/xterm-addon-fit.js';
@@ -203,6 +204,7 @@ export function createTerminalSideProvider({
         session.setStatus = setStatus;
 
         session.fit = () => {
+            if (session.awaitingReplay) return; // 回放画完之前不改尺寸，见 session.attach
             if (session.disposed || !session.fitAddon || !screen.offsetWidth || !screen.offsetHeight) return;
             // 不持有尺寸的视图跟着 PTY 的真实尺寸画，不按自己的容器排
             if (session.ptySize && !hasFocus()) {
@@ -257,7 +259,7 @@ export function createTerminalSideProvider({
             if (size && (term.cols !== size.cols || term.rows !== size.rows)) term.resize?.(size.cols, size.rows);
         }
         session.claimSize = () => {
-            if (!session.sessionId || session.disposed) return;
+            if (!session.sessionId || session.disposed || session.awaitingReplay) return;
             const size = session.ptySize;
             if (size && size.cols === term.cols && size.rows === term.rows) return;
             session.ptySize = { cols: term.cols, rows: term.rows };
@@ -273,7 +275,8 @@ export function createTerminalSideProvider({
 
         const unsubscribeData = api.onTerminalData?.((payload) => {
             if (payload?.id === session.sessionId && typeof payload.data === 'string') {
-                term.write(normalizePowerShellReadlineRedraw(payload.data, session.powershell));
+                term.write(normalizePowerShellReadlineRedraw(payload.data, session.powershell),
+                    session.awaitingReplay ? session.finishReplay : undefined);
             }
         });
         // 主进程只在起了新 PTY 时清屏（AI 跑命令或托盘终端重启了共享会话）：这时已经活过来了，别再显示已退出
@@ -356,6 +359,21 @@ export function createTerminalSideProvider({
                 ? `已连接 Agent 终端 ${session.terminalId}${res.data.pid ? ` · PID ${res.data.pid}` : ''}`
                 : `已连接终端 · 与终端窗口共用同一个会话${res.data.pid ? ` · PID ${res.data.pid}` : ''}`);
             if (Number.isInteger(res.data.cols) && Number.isInteger(res.data.rows)) session.ptySize = { cols: res.data.cols, rows: res.data.rows };
+            // 已有的输出是按 PTY 当时的尺寸排的（ConPTY 用绝对光标位置重绘整屏），按这个视图的尺寸画会留下大段空行、
+            // 命令行错位。拿着焦点的视图也先按 PTY 的尺寸画完回放，再改成自己的尺寸，xterm 自己重排
+            if (res.data.replayed && session.ptySize && (term.cols !== session.ptySize.cols || term.rows !== session.ptySize.rows)) {
+                session.awaitingReplay = true;
+                term.resize?.(session.ptySize.cols, session.ptySize.rows);
+                const fallback = setTimeout(() => session.finishReplay(), REPLAY_SETTLE_MS);
+                session.finishReplay = () => {
+                    clearTimeout(fallback);
+                    if (!session.awaitingReplay) return;
+                    session.awaitingReplay = false;
+                    session.fit();
+                    if (hasFocus()) session.claimSize();
+                };
+                return;
+            }
             // 只有拿着焦点的视图改 PTY 尺寸；后台挂上的视图跟着 PTY 画（用户点进来时 focusin 再接管）
             if (hasFocus()) session.claimSize();
             else followPtySize();

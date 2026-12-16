@@ -48,3 +48,38 @@ test('pushed lists add new terminals and drop reclaimed ones; dispose removes al
     assert.equal(f.registered.size, 0);
     assert.equal(f.subscribed(), false);
 });
+
+test('a failed first list is retried on the next use', async () => {
+    let calls = 0;
+    const registered = new Map();
+    const owner = createTerminalPoolEntries({
+        chatAPI: {
+            terminalList: async () => (++calls === 1 ? { success: false, error: 'not ready' } : { success: true, data: [{ id: 't1' }] }),
+            onTerminalPoolChanged: () => () => {},
+        },
+        registerEntry: (entry) => { registered.set(entry.id, entry); return () => registered.delete(entry.id); },
+        openTerminal: () => {},
+    });
+    await owner.ensureWatching();
+    assert.equal(registered.size, 0);
+    await owner.ensureWatching();
+    assert.equal(calls, 2);
+    assert.deepEqual([...registered.keys()], ['terminal:t1']);
+});
+
+test('a reclaimed terminal is reported so its unmounted tab can be closed', async () => {
+    const gone = [];
+    let push = null;
+    const owner = createTerminalPoolEntries({
+        chatAPI: {
+            terminalList: async () => ({ success: true, data: [{ id: 't1' }, { id: 't2' }] }),
+            onTerminalPoolChanged: (listener) => { push = listener; return () => {}; },
+        },
+        registerEntry: () => () => {},
+        openTerminal: () => {},
+        onTerminalGone: id => gone.push(id),
+    });
+    await owner.ensureWatching();
+    push([{ id: 't2' }]);
+    assert.deepEqual(gone, ['t1']);
+});

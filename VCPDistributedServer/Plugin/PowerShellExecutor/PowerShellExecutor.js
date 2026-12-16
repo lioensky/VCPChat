@@ -195,6 +195,7 @@ ipcMain.on('powershell-command', (event, command) => {
         // 将用户输入的命令写入 pty 进程
         terminal.pty.write(`${command}\r`);
         getPool().touch(terminal);
+        getPool().setHeld(terminal, true);
     }
 });
 
@@ -247,6 +248,7 @@ ipcMain.on('powershell-input', (event, data) => {
     if (terminal && terminal.pty && typeof data === 'string') {
         terminal.pty.write(data);
         getPool().touch(terminal);
+        getPool().setHeld(terminal, true);
     }
 });
 
@@ -340,6 +342,7 @@ const childProcesses = new Set();
 // （上限 10，任何一条超时或出错就整队清空）。现在每个终端一条记录（terminalPool.js），PTY、输出回放、镜像视图、
 // 尺寸、交互标志和执行租约都挂在记录上；排队只排在自己要用的那个终端身后，出事只影响那个终端。
 let terminalPool = null;
+const poolSubscriptions = new Set();
 // 独立窗口（VCP PowerShell Executor）同一时间显示一个终端：默认用户终端，Agent 带 terminalTarget:window 时切到它的终端
 let windowTerminalId = USER_TERMINAL_ID;
 let guiSize = null;
@@ -730,6 +733,7 @@ function getPool() {
         },
     });
     terminalPool.startSweeper();
+    for (const entry of poolSubscriptions) entry.resubscribe(terminalPool);
     return terminalPool;
 }
 
@@ -798,8 +802,11 @@ function showTerminalInWindow(terminal) {
 function refreshWindowView() {
     try {
         if (!guiWindow || guiWindow.isDestroyed() || guiWindow.webContents.isDestroyed() || !guiReady) return;
-        guiWindow.webContents.send('powershell-clear');
+        // 换终端要整个复位（备用屏、光标、终端模式），clear 只清屏幕内容
+        guiWindow.webContents.send('powershell-reset');
         const terminal = windowTerminal();
+        guiWindow.setTitle(terminal && terminal.id !== USER_TERMINAL_ID
+            ? `VCP PowerShell Executor — 终端 ${terminal.id}` : 'VCP PowerShell Executor');
         const replay = terminal ? readReplay(terminal) : '';
         if (replay) guiWindow.webContents.send('powershell-data', replay);
     } catch (error) {
@@ -883,12 +890,24 @@ function writeTerminalInput(terminal, data) {
         return false;
     }
     getPool().touch(terminal);
+    // 用户亲手在 Agent 终端里打字＝接管：不再自动分给别的调用、不按空闲回收，关掉它的标签才交还
+    getPool().setHeld(terminal, true);
     terminal.pty.write(data);
     return true;
 }
 
 function writeSessionInput(data, terminalId = USER_TERMINAL_ID) {
     return writeTerminalInput(findTerminal(terminalId), data);
+}
+
+/** 侧栏关掉一个 Agent 终端的标签：用户不再接管它，交还终端池 */
+function releaseTerminalHold(terminalId) {
+    if (!terminalPool) return false;
+    const terminal = findTerminal(terminalId);
+    if (!terminal || !terminal.held) return false;
+    if (windowTerminalId === terminal.id && guiWindow && !guiWindow.isDestroyed()) return false;
+    terminalPool.setHeld(terminal, false);
+    return true;
 }
 
 // 侧栏清屏时让 shell 自己也清一次。Windows 的 ConPTY 记着整屏内容，PTY 一改尺寸就按它整屏重绘，
@@ -1632,11 +1651,15 @@ function requestedTerminalId(args) {
     return id;
 }
 
+const TERMINAL_STATE_LABELS = {
+    idle: '空闲', busy: '执行中', background: '后台任务', interactive: '交互程序', broken: '回执异常', held: '用户接管',
+};
+
 function describeTerminals() {
     const pool = getPool();
     const items = pool.list().map(terminal => {
         const info = pool.snapshot(terminal);
-        const label = { idle: '空闲', busy: '执行中', background: '后台任务', interactive: '交互程序', broken: '回执异常' }[info.state];
+        const label = TERMINAL_STATE_LABELS[info.state];
         return `${terminal.id}（${label}${terminal.lastCommand ? `，最近：${terminal.lastCommand}` : ''}）`;
     });
     return items.length ? `现有终端：${items.join('；')}。` : '现在没有终端。';
@@ -1662,6 +1685,19 @@ function resolveFollowUpTerminal(args, purpose) {
         throw new Error(`${purpose}找不到 Agent 终端：还没有 Agent 开过终端。要操作用户自己的终端请传 terminalId: user。`);
     }
     throw new Error(`${purpose}需要 terminalId：现在有 ${agents.length} 个 Agent 终端。${describeTerminals()}`);
+}
+
+/**
+ * InterruptPowerShell 没带编号时：调用方一般正卡在一次同步的 ExecutePowerShell 里，还不知道终端编号。
+ * 只有一个 Agent 终端有同步等待中的命令，就中断它；否则照交互类的规则找，不去猜。
+ */
+function resolveInterruptTarget(args) {
+    if (!requestedTerminalId(args)) {
+        const blocked = getPool().list().filter(terminal => terminal.kind === 'agent'
+            && terminal.currentJob && terminal.currentJob.waiter);
+        if (blocked.length === 1) return blocked[0];
+    }
+    return resolveFollowUpTerminal(args, 'InterruptPowerShell ');
 }
 
 /** StartInteractive / RunInteractiveSequence 没带编号时：从池里拿一个空闲终端，标成交互中（不再分给别的调用） */
@@ -1763,7 +1799,17 @@ async function runInteractiveSequence(args) {
 
     const target = terminalTarget(args);
     const { terminal, previousMode } = await claimInteractiveTerminal(args);
-    const targetPtyProcess = await ensureInteractiveTerminal(terminal, args.newSession === true, target, previousMode);
+    try {
+        return await runSequenceSteps(steps, terminal, target,
+            await ensureInteractiveTerminal(terminal, args.newSession === true, target, previousMode));
+    } catch (error) {
+        // 不带编号时终端是这次才分到的，调用方还不知道编号：报错里给出来，好让它 EndInteractive 或接着用
+        throw new Error(`[终端 ${terminal.id}] ${error.message}`
+            + (terminal.interactive ? `（终端 ${terminal.id} 仍标为交互中；不用了就 EndInteractive，terminalId: ${terminal.id}）` : ''));
+    }
+}
+
+async function runSequenceSteps(steps, terminal, target, targetPtyProcess) {
     const queryResults = [];
 
     for (const step of steps) {
@@ -1863,6 +1909,7 @@ function startJob(lease, commandEntries, finalReturnMode, args) {
         waiter: null,
         settled: false,
         cancelRequested: false,
+        stopRequested: false, // 中断或取消后，这次调用剩下的命令不再执行
         startedAt: Date.now(),
     };
     terminal.currentJob = job;
@@ -1875,6 +1922,10 @@ function startJob(lease, commandEntries, finalReturnMode, args) {
                 throw new Error(`终端 ${terminal.id} 在等待就绪期间被交互式程序占用。`);
             }
             for (const entry of commandEntries) {
+                if (job.stopRequested) {
+                    const skipped = commandEntries.length - job.outputs.length;
+                    throw new Error(`已中断，剩下的 ${skipped} 条命令没有执行。`);
+                }
                 const command = entry.value;
                 const currentReturnModeKey = `returnMode${entry.index || ''}`;
                 const currentReturnMode = args[currentReturnModeKey] || finalReturnMode;
@@ -1911,7 +1962,7 @@ function settleJob(job, error, text) {
 function recordTaskResult(job) {
     const store = getBackgroundStore();
     let status = 'completed';
-    if (job.cancelRequested) status = 'cancelled';
+    if (job.cancelRequested || job.stopRequested) status = 'cancelled';
     else if (job.error) status = 'failed';
     const body = job.error
         ? `${liveJobOutput(job)}${job.outputs.length ? '\n\n' : ''}[错误] ${job.error.message}`
@@ -1935,7 +1986,8 @@ function backgroundize(job, mode) {
     if (job.currentRun && job.currentRun.status === 'running') finishCommandRun(job.currentRun, 'running_detached');
     if (job.settled) {
         recordTaskResult(job);
-    } else {
+    } else if (mode !== 'interrupted') {
+        // 中断时命令马上收尾，排在这个终端后面的调用照常等；超时或 isLongRunning 才把它们退回
         getPool().markBackground(job.lease, `终端 ${job.terminal.id} 的命令已转为后台任务 ${task.taskId}，`
             + '排在它后面的调用已退回（别的终端不受影响）。不带 terminalId 重新调用会用另一个终端。');
     }
@@ -1993,11 +2045,12 @@ function awaitJobResult(job) {
     });
 }
 
-/** 中断一个终端：只对它发 Ctrl+C，排队的调用和别的终端不受影响。同步等待中的调用被解除，命令转后台等回执收尾 */
+/** 中断一个终端：只对它发 Ctrl+C，这次调用剩下的命令不再执行；排队的调用和别的终端不受影响。同步等待中的调用被解除，命令转后台等回执收尾 */
 function interruptTerminal(terminalId = USER_TERMINAL_ID) {
     const terminal = findTerminal(terminalId);
     if (!terminal || !terminal.pty) return { interrupted: false, terminalId };
     const job = terminal.currentJob;
+    if (job) job.stopRequested = true;
     if (terminal.activeAbort) terminal.activeAbort();
     else terminal.pty.write('\x03');
     if (job && job.waiter) {
@@ -2057,6 +2110,7 @@ function cancelBackgroundTask(args) {
         return { content: [{ type: 'text', text: `后台任务 ${task.taskId} 的终端已经不在，记为已丢失。` }] };
     }
     job.cancelRequested = true;
+    job.stopRequested = true;
     const terminal = job.terminal;
     if (terminal.activeAbort) terminal.activeAbort();
     else if (terminal.pty) terminal.pty.write('\x03');
@@ -2078,7 +2132,7 @@ function cancelBackgroundTask(args) {
 
 function listTerminals() {
     const pool = getPool();
-    const labels = { idle: '空闲', busy: '执行中', background: '后台任务', interactive: '交互程序', broken: '回执异常' };
+    const labels = TERMINAL_STATE_LABELS;
     const lines = pool.list().map(terminal => {
         const info = pool.snapshot(terminal);
         const job = terminal.currentJob;
@@ -2113,6 +2167,30 @@ async function processToolCall(args) {
         }
         throw error;
     }
+}
+
+// --- 工作目录：workingDirectory 指定这次调用在哪个目录跑（之后终端留在那里） ---
+function existingDirectory(dir) {
+    try {
+        return typeof dir === 'string' && path.isAbsolute(dir) && fs.statSync(dir).isDirectory();
+    } catch (_error) {
+        return false;
+    }
+}
+
+function parseWorkingDirectory(args) {
+    const value = args && args.workingDirectory;
+    if (value === undefined || value === null || value === '') return null;
+    const dir = String(value).trim();
+    if (/[\r\n]/.test(dir) || !existingDirectory(dir)) {
+        throw new Error(`workingDirectory 必须是已存在目录的绝对路径：${dir}`);
+    }
+    return dir;
+}
+
+/** PowerShell 把 ‘ ’ ‚ ‛ 也当单引号，一并转义 */
+function setLocationCommand(dir) {
+    return `Set-Location -LiteralPath '${dir.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
 }
 
 async function processToolCallInternal(args) {
@@ -2198,7 +2276,7 @@ async function processToolCallInternal(args) {
     if (action === 'interrupt') {
         let terminal;
         try {
-            terminal = resolveFollowUpTerminal(args, 'InterruptPowerShell ');
+            terminal = resolveInterruptTarget(args);
         } catch (error) {
             if (getPool().list().some(item => item.kind === 'agent')) throw error;
             return { content: [{ type: 'text', text: 'No active PowerShell session to interrupt.' }] };
@@ -2313,6 +2391,7 @@ async function processToolCallInternal(args) {
         if (commandEntries.length > 1) {
             throw new Error('startInteractive 只支持单条 command。');
         }
+        const workingDirectory = parseWorkingDirectory(args);
         const { terminal, previousMode } = await claimInteractiveTerminal(args);
         if (terminalId && terminal.interactive && !newSession) {
             throw new Error(`终端 ${terminal.id} 正被交互式程序占用，请先退出并调用 EndInteractive，或使用 newSession:true 重置它。`);
@@ -2322,7 +2401,7 @@ async function processToolCallInternal(args) {
         const command = commandEntries[0].value;
         terminal.lastCommand = commandPreview(commandEntries);
         // 不设置执行租约；交互式 TUI 输出走常驻数据监听，否则会黑屏。
-        terminal.pty.write(`${command}\r`);
+        terminal.pty.write(`${workingDirectory ? `${setLocationCommand(workingDirectory)}; ` : ''}${command}\r`);
         return { content: [{ type: 'text', text: `${terminalHeader(terminal)}\nInteractive session started: ${command}` }] };
     }
 
@@ -2339,6 +2418,7 @@ async function processToolCallInternal(args) {
         }
     }
 
+    const workingDirectory = parseWorkingDirectory(args);
     const lease = await pool.acquire({ terminalId, owner: 'execute' });
     const terminal = lease.terminal;
     try {
@@ -2353,7 +2433,9 @@ async function processToolCallInternal(args) {
         throw error;
     }
 
-    const job = startJob(lease, commandEntries, finalReturnMode, args);
+    const job = startJob(lease, workingDirectory
+        ? commandEntries.map((entry, i) => (i === 0 ? { ...entry, value: `${setLocationCommand(workingDirectory)}; ${entry.value}` } : entry))
+        : commandEntries, finalReturnMode, args);
     if (isLongRunning) {
         backgroundize(job, 'long-running');
         return detachedResult(job, 'long-running');
@@ -2430,9 +2512,15 @@ function cleanup() {
     }
 }
 
-/** 终端新建、回收时通知（侧栏新标签页列表用），收到的是 { reason, terminalId } */
+/** 终端新建、回收时通知（侧栏新标签页列表用），收到的是 { reason, terminalId }；订阅跨终端池重建保留 */
 function subscribeTerminalPool(listener) {
-    return getPool().subscribe(listener);
+    let off = getPool().subscribe(listener);
+    const entry = { resubscribe: pool => { off = pool.subscribe(listener); } };
+    poolSubscriptions.add(entry);
+    return () => {
+        poolSubscriptions.delete(entry);
+        try { off(); } catch (_error) { /* 池已关闭 */ }
+    };
 }
 
 /** 侧栏和诊断用的终端列表（只有编号、种类、状态） */
@@ -2460,6 +2548,7 @@ module.exports = {
     restartSession,
     getSessionState,
     writeSessionInput,
+    releaseTerminalHold,
     clearSessionScreen,
     resizeSession,
     interruptTerminal,

@@ -98,6 +98,15 @@ function detachView(view) {
     } catch (_error) {
         // 已取消
     }
+    // 用户接管的 Agent 终端，最后一个视图关掉就交还终端池
+    if (view.terminalId !== 'user' && ![...views.values()].some(other => other.terminalId === view.terminalId)) {
+        try {
+            const executor = loadExecutor();
+            if (typeof executor.releaseTerminalHold === 'function') executor.releaseTerminalHold(view.terminalId);
+        } catch (_error) {
+            // 执行器不可用时没有可交还的终端
+        }
+    }
 }
 
 function detachViewsOf(sender) {
@@ -254,8 +263,12 @@ function createView(event, options = {}) {
         emit('terminal:data', { id, data });
         dataTimer = setTimeout(endWindow, DATA_FLUSH_MS);
     };
+    // 挂上时有没有回放已有输出；有的话侧栏先按 PTY 的尺寸画完回放，再改成自己的尺寸
+    let attaching = true;
+    let replayed = false;
     const detachMirror = executor.attachMirror({
         onData: (data) => {
+            if (attaching) replayed = true;
             if (!dataTimer) {
                 emit('terminal:data', { id, data });
                 dataTimer = setTimeout(endWindow, DATA_FLUSH_MS);
@@ -278,6 +291,7 @@ function createView(event, options = {}) {
         // PTY 尺寸变了（哪个视图改的都算）：不持有尺寸的视图据此跟着画；之前的输出按旧宽度排的，先发完
         onResize: (cols, rows) => { flushData(); emit('terminal:resized', { id, cols, rows }); },
     }, terminalId);
+    attaching = false;
     const detach = () => {
         dropData();
         detachMirror();
@@ -291,7 +305,7 @@ function createView(event, options = {}) {
 
     return {
         id, pid: state.pid, cols: state.cols, rows: state.rows, shared: true, windowsPty: windowsPtyInfo(),
-        terminalId, kind: state.kind || 'user',
+        terminalId, kind: state.kind || 'user', replayed,
     };
 }
 

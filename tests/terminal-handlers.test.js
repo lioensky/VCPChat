@@ -250,3 +250,20 @@ test('records AI commands as runs: listed, readable and pushed to watching pages
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(sender.sent.length, before);
 });
+
+test('typing into an agent terminal holds it for the user; closing its last view hands it back', {
+    skip: process.platform !== 'win32' ? 'PowerShell terminal pool only' : false, timeout: 60000,
+}, async () => {
+    const result = await executor.processToolCall({ command: 'ExecutePowerShell', powershell: "'pool hold probe'" });
+    const terminalId = (result.content[0].text.match(/^终端 (t\d+)/) || [])[1];
+    assert.ok(terminalId, result.content[0].text);
+    const state = () => executor.listTerminalStates().find(item => item.id === terminalId)?.state;
+    const sender = new FakeSender();
+    const view = await call('terminal:create', sender, { terminalId });
+    assert.equal(view.success, true, view.error);
+    assert.equal(state(), 'idle');
+    assert.equal((await call('terminal:write', sender, view.data.id, ' ')).success, true);
+    assert.equal(state(), 'held', 'user input takes the terminal over');
+    await call('terminal:kill', sender, view.data.id);
+    assert.equal(state(), 'idle', 'closing the last view returns it to the pool');
+});

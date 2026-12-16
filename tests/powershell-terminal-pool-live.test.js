@@ -28,7 +28,8 @@ Module._load = function loadWithElectronMock(request, parent, isMain) {
 const executor = skip ? null : require('../VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js');
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-pool-live-'));
-const SYNC_WAIT_MS = 6000;
+// 和其他起 pwsh 的测试一起跑时，新 shell 启动要好几秒；同步等待留够，免得探针命令被转后台
+const SYNC_WAIT_MS = 15000;
 
 if (executor) {
     executor._configureForTest({
@@ -65,7 +66,7 @@ test('two unbound calls run at the same time in different terminals', { skip, ti
         + "\"SPAN=$s-$([DateTimeOffset]::Now.ToUnixTimeMilliseconds())-$PID\"";
     const [a, b] = await Promise.all([run(probe), run(probe)]);
     const ids = [terminalOf(a), terminalOf(b)].sort();
-    assert.deepEqual(ids, ['t1', 't2']);
+    assert.deepEqual(ids, ['t1', 't2'], `${text(a)}\n${text(b)}`);
     const spans = [a, b].map(result => text(result).match(/SPAN=(\d+)-(\d+)-(\d+)/).slice(1).map(Number));
     assert.notEqual(spans[0][2], spans[1][2], 'two separate shells');
     const overlap = Math.min(spans[0][1], spans[1][1]) - Math.max(spans[0][0], spans[1][0]);
@@ -146,4 +147,32 @@ test('interrupting one terminal leaves the others alone', { skip, timeout: 60000
         }
     });
     assert.match(text(after), /t2 back/);
+});
+
+test('interrupting a call stops the commands after the current one', { skip, timeout: 60000 }, async () => {
+    const marker = path.join(tempDir, 'chain-marker.txt');
+    const call = executor.processToolCall({
+        command: 'ExecutePowerShell', terminalId: 't1',
+        powershell: 'Start-Sleep -Seconds 20', powershell1: `Set-Content -LiteralPath '${marker}' -Value reached`,
+    });
+    call.catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    await executor.processToolCall({ command: 'InterruptPowerShell', terminalId: 't1' });
+    await assert.rejects(call, /interrupt/);
+    const after = await waitFor(async () => {
+        try { return await run("'t1 back'", { terminalId: 't1' }); } catch (_error) { return null; }
+    });
+    assert.match(text(after), /t1 back/);
+    assert.equal(fs.existsSync(marker), false, 'the second command did not run');
+    const list = text(await executor.processToolCall({ command: 'ListBackgroundTasks' }));
+    assert.match(list, /已取消[^\n]*Start-Sleep -Seconds 20/);
+});
+
+test('an interrupt without a terminal id reaches the one blocked call', { skip, timeout: 60000 }, async () => {
+    const call = run("Start-Sleep -Seconds 20; 'not reached'");
+    call.catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    const reply = text(await executor.processToolCall({ command: 'InterruptPowerShell' }));
+    assert.match(reply, /已向终端 t\d+ 发送 Ctrl\+C/);
+    await assert.rejects(call, /interrupt/);
 });

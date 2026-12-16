@@ -7,7 +7,7 @@ const ENTRY_ORDER = 51; // 紧跟「终端」（50）
 
 const agentNumber = id => Number.parseInt(String(id).slice(1), 10) || 0;
 
-export function createTerminalPoolEntries({ chatAPI, registerEntry, openTerminal }) {
+export function createTerminalPoolEntries({ chatAPI, registerEntry, openTerminal, onTerminalGone }) {
     const entries = new Map(); // terminalId → 注销函数
     let watching = null;
     let offPush = null;
@@ -22,6 +22,7 @@ export function createTerminalPoolEntries({ chatAPI, registerEntry, openTerminal
             if (ids.has(id)) continue;
             unregister();
             entries.delete(id);
+            try { onTerminalGone?.(id); } catch (error) { console.warn('[SideTerminal] 关闭回收终端的标签失败:', error); }
         }
         for (const id of [...ids].sort((a, b) => agentNumber(a) - agentNumber(b))) {
             if (entries.has(id)) continue;
@@ -39,9 +40,19 @@ export function createTerminalPoolEntries({ chatAPI, registerEntry, openTerminal
     function ensureWatching() {
         if (disposed || watching || typeof chatAPI?.terminalList !== 'function') return watching;
         if (typeof chatAPI.onTerminalPoolChanged === 'function') offPush = chatAPI.onTerminalPoolChanged(apply);
-        watching = chatAPI.terminalList()
-            .then(result => { if (result?.success) apply(result.data); })
-            .catch(error => console.warn('[SideTerminal] 读取终端列表失败:', error));
+        const current = chatAPI.terminalList()
+            .then(result => {
+                if (!result?.success) throw new Error(result?.error || 'terminalList 失败');
+                apply(result.data);
+            })
+            .catch(error => {
+                // 没读到就当没开始：下次用到终端时再试
+                console.warn('[SideTerminal] 读取终端列表失败:', error);
+                if (watching === current) watching = null;
+                if (typeof offPush === 'function') offPush();
+                offPush = null;
+            });
+        watching = current;
         return watching;
     }
 

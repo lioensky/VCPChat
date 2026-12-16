@@ -159,3 +159,30 @@ test('a broken terminal blocks bound calls until reset, then serves its queue', 
     lease.release();
     assert.equal(lease.terminal.lease, again, 'a stale release does not free the new holder');
 });
+
+test('a terminal the user took over is not handed out or reclaimed until released', async () => {
+    const { pool, destroyed, advance } = fixture({ maxAgentTerminals: 1 });
+    const a = await pool.acquire();
+    a.release();
+    pool.setHeld(a.terminal, true);
+    assert.equal(pool.snapshot(a.terminal).state, 'held');
+    advance(120000);
+    pool.sweepIdle();
+    assert.deepEqual(destroyed, [], 'a held terminal is not reclaimed when idle');
+    let served = null;
+    const waiting = pool.acquire().then(lease => { served = lease; });
+    await Promise.resolve();
+    assert.equal(served, null, 'a held terminal is not given to an unbound call');
+    pool.setHeld(a.terminal, false);
+    await waiting.catch(() => {});
+    assert.equal(served?.terminal.id, 't1', 'released: the waiting call gets it');
+});
+
+test('a broken terminal nobody uses is reclaimed after the idle period, freeing its slot', async () => {
+    const { pool, destroyed, advance } = fixture();
+    const a = await pool.acquire();
+    pool.setBroken(a.terminal, true);
+    advance(120000);
+    pool.sweepIdle();
+    assert.deepEqual(destroyed, [['t1', 'idle']]);
+});

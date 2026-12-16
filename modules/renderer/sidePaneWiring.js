@@ -82,6 +82,13 @@ export function initWorkspaceSidePane({
         chatAPI,
         registerEntry: entry => controller.registerOpenTabEntry(entry),
         openTerminal: terminalId => terminalType.provider.openTerminalTab({ terminalId }),
+        // 在后台补上、还没挂载过的标签收不到终端退出通知；终端回收时在这里关掉它（当前标签不动）
+        onTerminalGone: terminalId => {
+            const tabId = terminalTabId(terminalId);
+            const snapshot = controller.getSnapshot();
+            if (controller.getTabHandle(tabId) || snapshot.activeTabId === tabId) return;
+            if (snapshot.tabs.some(tab => tab.id === tabId)) controller.closeTab(tabId);
+        },
     });
     subscriptions.add(terminalPool);
     const terminal = Object.freeze({ ...terminalType, entry: { ...terminalType.entry, open: () => { terminalPool.ensureWatching(); return terminalType.entry.open(); } } });
