@@ -346,6 +346,10 @@ test('advanced-features：依赖行、分隔线与模型复合控件', () => {
     restoreSectionValues(form, snapshot);
     assert.equal(form.querySelector('#topicSummaryModel').value, 'gpt-x');
     assert.equal(form.querySelector('#mermaidRepairModel').value, 'gpt-4o-mini');
+    // 通知栏与过滤设置入口应直出在高级功能分区中，且不参与表单值快照
+    assert.ok(form.querySelector('#notificationBehaviorSettingsRow'), 'missing #notificationBehaviorSettingsRow');
+    assert.ok(form.querySelector('#globalSettingsNotificationFilterToggleBtn'), 'missing #globalSettingsNotificationFilterToggleBtn');
+    assert.ok(form.querySelector('#openNotificationFilterSettingsFromGlobalBtn'), 'missing #openNotificationFilterSettingsFromGlobalBtn');
 });
 
 test('appearance-settings：裸 select 行、几何滑杆与主页视觉开关', () => {
@@ -1010,4 +1014,76 @@ test('schema-surface：渲染产物为动态填充留出业务锚点', () => {
     assert.ok(form.querySelector('#assistantAgentContainer'), '助手选择容器锚点存在');
     assert.ok(form.querySelector('#rustDebugPanel'), '渲染产物其余行正常');
     assert.deepEqual(applySchemaSurface(form, doc), [], '重复 refresh 不重渲染');
+});
+
+test('advanced-features：通知栏与过滤设置行交互、并发锁与断开退订正常', async () => {
+    const localDom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+    const localDoc = localDom.window.document;
+    let enabled = false;
+    let subscriber = null;
+    let unsubscribed = false;
+    let openCalls = 0;
+    let toggleCalls = 0;
+    let resolveToggle;
+
+    localDom.window.filterManager = {
+        isFilterEnabled: () => enabled,
+        subscribe: listener => {
+            subscriber = listener;
+            return () => {
+                unsubscribed = true;
+                subscriber = null;
+            };
+        },
+    };
+    localDom.window.MainChatCommands = {
+        toggleNotificationFilter: () => {
+            toggleCalls += 1;
+            return new Promise(resolve => {
+                resolveToggle = () => {
+                    enabled = !enabled;
+                    subscriber?.({ enabled });
+                    resolve();
+                };
+            });
+        },
+        openNotificationFilterSettings: () => {
+            openCalls += 1;
+        },
+    };
+
+    const form = localDoc.createElement('form');
+    const host = localDoc.createElement('div');
+    host.id = 'section-advanced-features';
+    host.className = 'settings-section';
+    form.append(host);
+    localDoc.body.append(form);
+
+    assert.deepEqual(applySchemaSurface(form, localDoc), ['advanced-features']);
+    const row = form.querySelector('#notificationBehaviorSettingsRow');
+    const toggleBtn = form.querySelector('#globalSettingsNotificationFilterToggleBtn');
+    const openBtn = form.querySelector('#openNotificationFilterSettingsFromGlobalBtn');
+    assert.ok(row && toggleBtn && openBtn);
+    assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(toggleBtn.textContent, '过滤：已关闭');
+
+    toggleBtn.click();
+    toggleBtn.click();
+    assert.equal(toggleCalls, 1, '在途期间忽略二次点击');
+    assert.equal(toggleBtn.disabled, true);
+
+    resolveToggle();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(toggleBtn.disabled, false);
+    assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(toggleBtn.textContent, '过滤：已开启');
+
+    openBtn.click();
+    assert.equal(openCalls, 1);
+
+    row.remove();
+    subscriber?.({ enabled: false });
+    assert.equal(unsubscribed, true, '行从 DOM 脱离后触发推送应自动退订');
+
+    localDom.window.close();
 });

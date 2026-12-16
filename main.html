@@ -721,36 +721,43 @@
                 <button type="button" class="notification-chip" data-filter="info" aria-pressed="false">通知<span class="notification-chip-count"></span></button>
                 <button type="button" class="notification-chip" data-filter="error" aria-pressed="false">错误<span class="notification-chip-count"></span></button>
                 <button type="button" class="notification-chip" data-filter="resolved" aria-pressed="false">已处理<span class="notification-chip-count"></span></button>
-                <button id="nextUiNotificationClear" class="notification-toolbar-clear" type="button"
-                    title="清空通知（保留待审批）" aria-label="清空通知">
-                    <span class="vcp-ui-icon" aria-hidden="true">delete_sweep</span>
-                </button>
-                <div class="next-ui-notification-actions">
-                    <button id="nextUiNotificationMenuBtn" class="next-ui-notification-menu-trigger" type="button"
-                        title="通知选项" aria-label="通知选项" aria-haspopup="menu"
-                        aria-controls="nextUiNotificationMenu" aria-expanded="false">
-                        <svg class="lucide lucide-ellipsis-vertical" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-                            aria-hidden="true">
-                            <circle cx="12" cy="12" r="1"></circle>
-                            <circle cx="12" cy="5" r="1"></circle>
-                            <circle cx="12" cy="19" r="1"></circle>
-                        </svg>
+                <div class="notification-toolbar-controls">
+                    <button id="nextUiNotificationClear" class="notification-toolbar-clear" type="button"
+                        title="清空通知（保留待审批）" aria-label="清空通知">
+                        <span class="vcp-ui-icon" aria-hidden="true">delete_sweep</span>
                     </button>
-                    <div id="nextUiNotificationMenu" class="next-ui-notification-menu" role="menu"
-                        aria-label="通知选项" hidden>
-                        <button id="nextUiNotificationFilterToggle" class="next-ui-notification-menu-item"
-                            type="button" role="menuitemcheckbox" aria-checked="false"
-                            title="切换通知过滤模式">
-                            <span class="vcp-ui-icon" aria-hidden="true">list_filter</span>
-                            <span>过滤模式</span>
-                            <span id="nextUiNotificationFilterState" class="next-ui-notification-menu-state">关闭</span>
+                    <button id="nextUiNotificationFilterShortcut" class="notification-toolbar-filter" type="button"
+                        title="通知过滤：已关闭（左键切换开关，右键打开过滤规则）"
+                        aria-label="切换通知过滤（当前已关闭）" aria-pressed="false">
+                        <span class="vcp-ui-icon" aria-hidden="true">filter</span>
+                    </button>
+                    <div class="next-ui-notification-actions">
+                        <button id="nextUiNotificationMenuBtn" class="next-ui-notification-menu-trigger" type="button"
+                            title="通知选项" aria-label="通知选项" aria-haspopup="menu"
+                            aria-controls="nextUiNotificationMenu" aria-expanded="false">
+                            <svg class="lucide lucide-ellipsis-vertical" viewBox="0 0 24 24" fill="none"
+                                stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                                aria-hidden="true">
+                                <circle cx="12" cy="12" r="1"></circle>
+                                <circle cx="12" cy="5" r="1"></circle>
+                                <circle cx="12" cy="19" r="1"></circle>
+                            </svg>
                         </button>
-                        <button id="nextUiNotificationSettings" class="next-ui-notification-menu-item"
-                            type="button" role="menuitem" title="打开通知栏行为设置">
-                            <span class="vcp-ui-icon" aria-hidden="true">settings</span>
-                            <span>通知栏设置</span>
-                        </button>
+                        <div id="nextUiNotificationMenu" class="next-ui-notification-menu" role="menu"
+                            aria-label="通知选项" hidden>
+                            <button id="nextUiNotificationFilterToggle" class="next-ui-notification-menu-item"
+                                type="button" role="menuitemcheckbox" aria-checked="false"
+                                title="切换通知过滤模式">
+                                <span class="vcp-ui-icon" aria-hidden="true">list_filter</span>
+                                <span>过滤模式</span>
+                                <span id="nextUiNotificationFilterState" class="next-ui-notification-menu-state">关闭</span>
+                            </button>
+                            <button id="nextUiNotificationSettings" class="next-ui-notification-menu-item"
+                                type="button" role="menuitem" title="打开通知栏行为设置">
+                                <span class="vcp-ui-icon" aria-hidden="true">settings</span>
+                                <span>通知栏设置</span>
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>

@@ -94,7 +94,8 @@ html .vcp-ui-scope#notificationsSidebar #vchatAppTray > .app-tray-more-btn {
     }
 
     html .vcp-ui-scope#notificationsSidebar .notification-toolbar {
-        gap: 0;
+        column-gap: 0;
+        row-gap: var(--vcp-ui-space-1);
     }
 
     html .vcp-ui-scope#notificationsSidebar .notification-chip {
