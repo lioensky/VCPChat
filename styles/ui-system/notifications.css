@@ -239,10 +239,18 @@
     /* Popovers may be wider than a resized notification rail. Relax clipping
      * only while one is open; notification rows retain their own scrolling and
      * the closed rail keeps its original boundary. */
+    html .vcp-ui-scope#notificationsSidebar .notification-toolbar {
+        position: relative;
+    }
+
     html .vcp-ui-scope.notifications-sidebar:has(#appTrayDrawer:is(.active, .is-closing)),
     html .vcp-ui-scope.notifications-sidebar:has(#nextUiNotificationMenu:not([hidden])) {
         z-index: calc(var(--vcp-ui-z-dropdown) - 1);
         overflow: visible;
+    }
+
+    html .vcp-ui-scope.notifications-sidebar:has(#nextUiNotificationMenu:not([hidden])) > .notification-toolbar {
+        z-index: 20;
     }
 
     /* Once the rail is narrower than the menu, anchor to the rail's left edge
