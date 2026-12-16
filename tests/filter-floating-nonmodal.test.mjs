@@ -142,14 +142,21 @@ test('notification behavior settings and rule editors float non-modally, preserv
     const openState = await page.evaluate(() => {
         const modal = document.getElementById('filterRulesModal');
         const content = modal.querySelector('.modal-content');
+        const header = content.querySelector('h2');
         const closeBtn = modal.querySelector('.close-button');
         const style = getComputedStyle(modal);
+        const contentStyle = getComputedStyle(content);
+        const headerStyle = getComputedStyle(header);
+        const closeStyle = getComputedStyle(closeBtn);
         const contentRect = content.getBoundingClientRect();
         const closeRect = closeBtn.getBoundingClientRect();
         return {
             activeElementId: document.activeElement?.id || null,
             modalPointerEvents: style.pointerEvents,
             modalBackground: style.backgroundColor,
+            contentAppRegion: contentStyle.webkitAppRegion || contentStyle.appRegion,
+            headerAppRegion: headerStyle.webkitAppRegion || headerStyle.appRegion,
+            closeAppRegion: closeStyle.webkitAppRegion || closeStyle.appRegion,
             closeBtnTopOffset: closeRect.top - contentRect.top,
             closeBtnRightOffset: contentRect.right - closeRect.right,
         };
@@ -157,6 +164,9 @@ test('notification behavior settings and rule editors float non-modally, preserv
     assert.equal(openState.activeElementId, 'chatDraftInput', 'opening notification settings must not steal focus from chat');
     assert.equal(openState.modalPointerEvents, 'none', 'outer floating modal wrapper must not block pointer events');
     assert.equal(openState.modalBackground, 'rgba(0, 0, 0, 0)', 'floating modal must not paint a full-screen backdrop');
+    assert.equal(openState.contentAppRegion, 'no-drag', 'floating modal box must declare no-drag');
+    assert.equal(openState.headerAppRegion, 'no-drag', 'floating modal header must declare no-drag so top-edge drag works');
+    assert.equal(openState.closeAppRegion, 'no-drag', 'floating modal close button must declare no-drag');
     assert.ok(openState.closeBtnTopOffset >= 0 && openState.closeBtnTopOffset < 20 && openState.closeBtnRightOffset >= 0 && openState.closeBtnRightOffset < 24,
         `close button must stay pinned to top-right corner of modal-content (top=${openState.closeBtnTopOffset}, right=${openState.closeBtnRightOffset})`);
 
@@ -166,12 +176,26 @@ test('notification behavior settings and rule editors float non-modally, preserv
         return el.boundingBox();
     };
 
-    // Shrink #filterRulesModal using bottom-right resize handle while keeping top-left anchored
+    // Enlarge #filterRulesModal vertically past 80vh (768px at 960px viewport) to ensure ID max-height rule does not cap custom resize
     const parentBeforeResize = await boxOf('#filterRulesModal .modal-content');
+    const parentHandleStart = await boxOf('#filterRulesModal .floating-resize-handle');
+    await page.mouse.move(parentHandleStart.x + parentHandleStart.width / 2, parentHandleStart.y + parentHandleStart.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(parentHandleStart.x + 80, 940, { steps: 6 });
+    await page.mouse.up();
+    await new Promise(r => setTimeout(r, 30));
+
+    const parentTallResize = await boxOf('#filterRulesModal .modal-content');
+    const tallMaxHeight = await page.evaluate(() => getComputedStyle(document.querySelector('#filterRulesModal .modal-content')).maxHeight);
+    assert.equal(tallMaxHeight, 'none', 'resized #filterRulesModal must lift default 80vh max-height cap');
+    assert.ok(parentTallResize.height > 800,
+        `#filterRulesModal height should enlarge past 80vh (768px) when dragged down (got ${parentTallResize.height})`);
+
+    // Shrink #filterRulesModal using bottom-right resize handle while keeping top-left anchored
     const parentHandleBox = await boxOf('#filterRulesModal .floating-resize-handle');
     await page.mouse.move(parentHandleBox.x + parentHandleBox.width / 2, parentHandleBox.y + parentHandleBox.height / 2);
     await page.mouse.down();
-    await page.mouse.move(parentHandleBox.x - 360, parentHandleBox.y - 260, { steps: 6 });
+    await page.mouse.move(parentBeforeResize.x + 360, parentBeforeResize.y + 280, { steps: 6 });
     await page.mouse.up();
     await new Promise(r => setTimeout(r, 30));
 

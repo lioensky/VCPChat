@@ -1,4 +1,8 @@
 @layer vcp-ui.components {
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal:not(.modal-floating-nonmodal) {
+        -webkit-app-region: no-drag;
+    }
+
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal {
         z-index: var(--vcp-ui-z-overlay);
         padding: var(--vcp-ui-space-4);
@@ -19,9 +23,10 @@
         font-family: 'Noto Sans SC Variable', var(--vcp-chat-font-family, sans-serif);
         overflow: auto;
         scrollbar-color: var(--vcp-ui-scrollbar-thumb) transparent;
+        -webkit-app-region: no-drag;
     }
 
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope#filterRulesModal .modal-content {
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope#filterRulesModal .modal-content:not(.has-floating-custom-size) {
         width: min(calc(100vw - var(--vcp-ui-space-4)), var(--vcp-ui-modal-wide-width));
         max-width: none;
         max-height: min(80vh, calc(100vh - var(--vcp-ui-space-4)));
@@ -63,7 +68,7 @@
         box-shadow: var(--vcp-ui-shadow-lg);
     }
 
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal:is(#filterRuleEditorModal, #toolAutoApprovalRuleEditorModal) .modal-content {
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal:is(#filterRuleEditorModal, #toolAutoApprovalRuleEditorModal) .modal-content:not(.has-floating-custom-size) {
         width: min(calc(100vw - var(--vcp-ui-space-4)), var(--vcp-ui-modal-width));
         max-width: none;
         max-height: calc(100vh - var(--vcp-ui-space-4));
@@ -82,6 +87,7 @@
         cursor: grab;
         user-select: none;
         touch-action: none;
+        -webkit-app-region: no-drag;
     }
 
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal .modal-content.is-floating-dragging > h2,
@@ -109,6 +115,7 @@
         right: var(--vcp-ui-space-2);
         z-index: 2;
         cursor: pointer;
+        -webkit-app-region: no-drag;
     }
 
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal .floating-resize-handle {
