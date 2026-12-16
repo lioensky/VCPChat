@@ -11,6 +11,7 @@
 
 import { getHttpLinksForTerminalBufferLine } from './terminalLinks.js';
 import { buildTerminalTheme } from './terminalTheme.js';
+import { readTerminalFont, watchTerminalFont } from './terminalFont.js';
 import { normalizePowerShellReadlineRedraw } from './terminalDataTransform.js';
 import { createSidePaneRootScope } from './side-pane-occurrence.js';
 
@@ -116,11 +117,13 @@ export function createTerminalSideProvider({
         };
 
         const initialTheme = buildTerminalTheme(doc, screen);
+        // 字体跟随设置里的代码字体，字号取“终端字号”；先用默认值建，读到设置后再改
+        const initialFont = readTerminalFont(null);
         const term = new xterm.Terminal({
             // 光标不闪：xterm 的闪烁动画让侧栏里一个空闲终端每秒重算样式约 55 次（约 2.5% 单核），用 xterm 默认的不闪烁光标。
             cursorBlink: false,
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-            fontSize: 13,
+            fontFamily: initialFont.fontFamily,
+            fontSize: initialFont.fontSize,
             scrollback: 5000,
             allowProposedApi: false,
             theme: initialTheme,
@@ -173,6 +176,14 @@ export function createTerminalSideProvider({
         const ThemeObserver = doc.defaultView?.MutationObserver;
         const themeObserver = ThemeObserver && doc.body ? new ThemeObserver(applyTheme) : null;
         themeObserver?.observe(doc.body, { attributes: true, attributeFilter: ['class', 'data-vcp-theme'] });
+        // 设置里改了代码字体或终端字号：当场换，格子大小变了再排一次
+        const stopWatchingFont = watchTerminalFont(doc.defaultView, api, (font) => {
+            if (session.disposed || !term?.options) return;
+            if (term.options.fontFamily === font.fontFamily && term.options.fontSize === font.fontSize) return;
+            term.options.fontFamily = font.fontFamily;
+            term.options.fontSize = font.fontSize;
+            session.fit?.();
+        });
         if (xterm.FitAddon) {
             session.fitAddon = new xterm.FitAddon();
             term.loadAddon(session.fitAddon);
@@ -384,6 +395,7 @@ export function createTerminalSideProvider({
             session.generation += 1;
             session.view = null;
             themeObserver?.disconnect();
+            stopWatchingFont();
             unsubscribeData?.();
             unsubscribeClear?.();
             unsubscribeResized?.();

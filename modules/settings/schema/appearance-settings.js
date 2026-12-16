@@ -14,6 +14,7 @@
 import { section, switchField, text, select, range, radio, radioGroup, numberCells, number, custom, disclosure } from './kernel.js';
 import { clampBubbleWidthPercent } from '../value-semantics.js';
 import { buildAppearanceWorkbenchCard, buildFontScenarioPreviewRow, buildChatPresentationModeFieldset } from '../render/widgets.js';
+import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX } from '../../ui-system/side-pane/terminalFont.js';
 
 const CHAT_BUBBLE_WIDE_WIDTH_DEFAULT = 92;
 const HOME_TAGLINE_DEFAULT = '语义级打穿 AI、UI/UX、APP 与人类想象力的边界';
@@ -119,6 +120,16 @@ export const appearanceSettingsSection = section('appearance-settings', '界面�
             chatToolFontPreset: { currentFallback: 'chatToolFontPreset', fallback: 'system' },
             chatToolFontCustom: { trim: true, falsy: '' },
         },
+    }),
+    // 侧栏终端：字体跟随上面的代码字体，这里只调字号（terminalFont.js 读取）
+    number('terminalFontSize', {
+        label: '终端字号（px）:',
+        hint: '侧栏终端的文字大小，10–20；字体跟随上面的代码字体。',
+        min: TERMINAL_FONT_SIZE_MIN,
+        max: TERMINAL_FONT_SIZE_MAX,
+        step: 1,
+        defaultValue: TERMINAL_FONT_SIZE_DEFAULT,
+        save: { parse: 'int', nanFallback: TERMINAL_FONT_SIZE_DEFAULT, min: TERMINAL_FONT_SIZE_MIN, max: TERMINAL_FONT_SIZE_MAX },
     }),
     disclosure('interfaceWidgetsSettings', {
         title: '界面功能组件',

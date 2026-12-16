@@ -326,6 +326,7 @@ function historicalPayload(payload) {
     delete historical.gpuPreference;
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
+    delete historical.terminalFontSize;
     for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
@@ -589,4 +590,24 @@ test('输入优化开关关闭时仍独立保存已选模型', () => {
     const payload = collectSettings(schemaSurfaceSections(), { form, ...makeScope(baseCurrentSettings()) });
     assert.equal(payload.enableInputOptimization, false);
     assert.equal(payload.inputOptimizationModel, 'polish-model');
+});
+
+test('终端字号按整数保存，越界钳到 10–20，读不出数时取 13', () => {
+    const scope = makeScope(baseCurrentSettings());
+    // 新渲染的表单（设置文件里还没有这一项）显示默认值；重复渲染时 id 会和共享表单重名，按属性查
+    const fresh = renderAllSections();
+    assert.equal(fresh.querySelector('[id="terminalFontSize"]')?.value, '13');
+    fresh.remove();
+    const input = form.querySelector('#terminalFontSize');
+    assert.ok(input, '界面与外观里有终端字号');
+    const previous = input.value;
+    const run = (value) => {
+        input.value = value;
+        return collectSettings(schemaSurfaceSections(), { form, ...scope }).terminalFontSize;
+    };
+    assert.equal(run('16'), 16);
+    assert.equal(run('99'), 20);
+    assert.equal(run('3'), 10);
+    assert.equal(run(''), 13);
+    input.value = previous;
 });

@@ -370,6 +370,7 @@ class SettingsManager extends EventEmitter {
             chatDiaryFontCustom: '',
             chatToolFontPreset: 'system',
             chatToolFontCustom: '',
+            terminalFontSize: 13,
             enableUserChatBubbleUi: true,
             showUserMetaInChatBubbleUi: true,
             enableTurnNavigator: true,
