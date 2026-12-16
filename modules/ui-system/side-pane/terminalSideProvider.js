@@ -13,6 +13,7 @@ import { getHttpLinksForTerminalBufferLine } from './terminalLinks.js';
 import { buildTerminalTheme } from './terminalTheme.js';
 import { normalizePowerShellReadlineRedraw } from './terminalDataTransform.js';
 import { createSidePaneRootScope } from './side-pane-occurrence.js';
+import { mountTerminalPixelScroll } from './terminalPixelScroll.js';
 
 const GO_OPTION_VALUE = '';
 const SINGLETON_TAB_ID = 'terminal:main';
@@ -388,6 +389,7 @@ export function createTerminalSideProvider({
             unsubscribeClear?.();
             unsubscribeResized?.();
             unsubscribeExit?.();
+            session.stopPixelScroll?.();
             // Only closes this view; the terminal session belongs to VCPChat's terminal.
             if (session.sessionId) api.terminalKill?.(session.sessionId);
             session.sessionId = null;
@@ -550,6 +552,7 @@ export function createTerminalSideProvider({
 
             if (!resumed) {
                 term.open(screen);
+                session.stopPixelScroll = mountTerminalPixelScroll(term);
                 if (onOpenUrl && typeof term.registerLinkProvider === 'function') {
                     term.registerLinkProvider({
                         provideLinks(bufferLineNumber, callback) {
