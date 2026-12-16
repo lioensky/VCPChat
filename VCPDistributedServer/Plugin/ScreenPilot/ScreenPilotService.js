@@ -46,6 +46,8 @@ function parseEnvFile(filePath) {
     return result;
 }
 
+let workerStarts = 0;
+
 function buildWorkerEnv() {
     const fileConfig = parseEnvFile(path.join(PLUGIN_DIR, 'config.env'));
     const injectedConfig = Object.fromEntries(
@@ -57,6 +59,7 @@ function buildWorkerEnv() {
         ...injectedConfig,
         PYTHONIOENCODING: 'utf-8',
         PYTHONUNBUFFERED: '1',
+        SCREENPILOT_WORKER_RESTARTS: String(workerStarts++),
     };
 }
 

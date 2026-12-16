@@ -282,6 +282,30 @@ def find_window_by_title(title_keyword):
     return selected["hwnd"], selected["title"]
 
 
+def _stretch_unscaled_window(hwnd, img):
+    """
+    不支持高 DPI 的软件由系统放大显示，PrintWindow 得到的却是放大前的画面，只占左上角。
+    还原到实际显示尺寸，截图坐标和 OCR 坐标才能与屏幕一致。
+    """
+    import win32api
+    import win32con
+
+    monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
+    monitor_dpi, unused = ctypes.c_uint(), ctypes.c_uint()
+    ctypes.windll.shcore.GetDpiForMonitor(
+        int(monitor), 0, ctypes.byref(monitor_dpi), ctypes.byref(unused))
+    window_dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
+    if not window_dpi or window_dpi >= monitor_dpi.value:
+        return img
+    width = round(img.width * window_dpi / monitor_dpi.value)
+    height = round(img.height * window_dpi / monitor_dpi.value)
+    # 右侧和下方确实没有内容时才放大，避免误伤已经按实际尺寸输出的窗口
+    if (img.crop((width + 1, 0, img.width, img.height)).getbbox()
+            or img.crop((0, height + 1, img.width, img.height)).getbbox()):
+        return img
+    return img.crop((0, 0, width, height)).resize(img.size)
+
+
 def _capture_window_gdi(hwnd):
     """通过 Win32 GDI API 截取指定窗口的图像，返回 PIL Image（原始方法）"""
     import win32gui
@@ -332,7 +356,11 @@ def _capture_window_gdi(hwnd):
     mfc_dc.DeleteDC()
     win32gui.ReleaseDC(hwnd, hwnd_dc)
 
-    return img
+    try:
+        return _stretch_unscaled_window(hwnd, img)
+    except Exception as error:
+        debug_log(f"DPI scale check failed: {error}")
+        return img
 
 
 # ============================================================
@@ -499,6 +527,81 @@ def image_to_base64(img, fmt="PNG", quality=85):
 # ScreenCapture 指令
 # ============================================================
 
+def _remember_view(hwnd, *, image, root=None):
+    """记下模型这次看到的界面，供后续点击核对坐标。记录失败不影响查看结果。"""
+    from screenpilot_core import views
+    from screenpilot_core.uia import snapshot
+
+    try:
+        views.remember(hwnd, snapshot(hwnd, root) if hwnd else None, image=image)
+    except Exception as error:
+        debug_log(f"remember view failed: {error}")
+
+
+_deferred = []
+
+
+def _run_deferred():
+    """补做返回结果之后才做的记录；下一条指令开始前一定已经做完。"""
+    while _deferred:
+        _deferred.pop(0)()
+
+
+def _remember_captured(hwnd):
+    """记下截图对应的控件。读取控件比截图慢，所以放到返回截图之后。"""
+    from screenpilot_core.native import is_responding
+
+    if hwnd is None or is_responding(hwnd):
+        _remember_view(hwnd, image=True)
+
+
+class _ChangeReport:
+    """操作前后各看一次界面，得出变化说明。观察失败不影响操作本身。"""
+
+    def __init__(self, hwnd):
+        self.hwnd = int(hwnd)
+
+    def _capture(self):
+        from screenpilot_core.native import is_responding
+        return _capture_window_gdi(self.hwnd) if is_responding(self.hwnd) else None
+
+    def before(self):
+        from screenpilot_core.native import is_responding
+        from screenpilot_core.uia import observe_before
+        try:
+            return observe_before(self.hwnd, self._capture) if is_responding(self.hwnd) else None
+        except Exception as error:
+            debug_log(f"observe before action failed: {error}")
+            return None
+
+    def after(self, before):
+        """返回内容块；模型最近是用截图查看该窗口时，附上变化区域的截图。"""
+        import win32gui
+        from screenpilot_core import views
+        from screenpilot_core.native import is_responding
+        from screenpilot_core.uia import describe_changes
+        try:
+            if win32gui.IsWindow(self.hwnd) and not is_responding(self.hwnd, 1500):
+                return [{"type": "text", "text": "界面变化: 窗口没有响应，未能查看变化"}]
+            with_images = views.saw_image(self.hwnd)
+            changes = describe_changes(self.hwnd, before, with_images=with_images)
+            parts = [{"type": "text", "text": changes["text"]}]
+            for x, y, image in changes["images"]:
+                parts.append({
+                    "type": "text",
+                    "text": f"变化区域截图: 左上角屏幕坐标 ({x},{y})，{image.width}×{image.height} 像素，未缩放",
+                })
+                parts.append({
+                    "type": "image_url",
+                    "image_url": {"url": image_to_base64(image, fmt="JPEG", quality=85)},
+                })
+            views.acknowledge(self.hwnd, changes, before["elements"])
+            return parts
+        except Exception as error:
+            debug_log(f"observe after action failed: {error}")
+            return None
+
+
 def cmd_screen_capture(args):
     """执行 ScreenCapture 指令（支持 processName 按进程名查找游戏窗口）"""
     a = normalize_args(args)
@@ -563,6 +666,9 @@ def cmd_screen_capture(args):
         captured_title = "全屏截图"
 
     capture_rect = _last_capture_info.get("capture_rect")
+    # 紧接着截图记录，识字可能要几秒，期间界面会变
+    viewed = hwnd or (window_rect or {}).get("hwnd")
+    _deferred.append(lambda: _remember_captured(int(viewed) if viewed else None))
     width, height = img.size
     encoded_format = "PNG" if output_format == "png" else "JPEG"
     data_uri = image_to_base64(img, fmt=encoded_format, quality=jpeg_quality)
@@ -766,6 +872,22 @@ def _post_click(hwnd, client_x, client_y, button="left", clicks=1):
             time.sleep(0.05)
 
 
+def _covering_window(hwnd, x, y):
+    """该点实际属于另一个软件的窗口时返回其标题。"""
+    import win32con
+    import win32gui
+    import win32process
+
+    under = win32gui.WindowFromPoint((x, y))
+    top = win32gui.GetAncestor(under, win32con.GA_ROOT) if under else None
+    if not top or top == win32gui.GetAncestor(hwnd, win32con.GA_ROOT):
+        return None
+    # 菜单、下拉列表是同一进程的独立窗口
+    if win32process.GetWindowThreadProcessId(top)[1] == win32process.GetWindowThreadProcessId(hwnd)[1]:
+        return None
+    return win32gui.GetWindowText(top) or f"HWND:{top}"
+
+
 def cmd_click_at(args):
     """
     执行 ClickAt 指令（双轨制）
@@ -862,6 +984,13 @@ def cmd_click_at(args):
             )
         }
 
+    covering = _covering_window(hwnd, x, y) if hwnd else None
+    if covering:
+        return {
+            "status": "error",
+            "error": f"没有点击：窗口 HWND:{hwnd} 未能置于前台，({x}, {y}) 处现在是“{covering}”。"
+                     "可改用 background=true，或先处理挡在前面的窗口。",
+        }
     pyautogui.click(x, y, button=button, clicks=clicks)
 
     result_text = f"已在{coord_mode}坐标 ({x}, {y}) 执行 {button} 键点击 {clicks} 次。"
@@ -880,7 +1009,8 @@ def cmd_click_at(args):
 
 def cmd_inspect_ui(args):
     """通过独立 UIA 模块探测窗口；保持旧字段并追加稳定元数据。"""
-    from screenpilot_core.uia import inspect
+    from screenpilot_core.uia import describe_state, inspect
+    from screenpilot_core.uia_tree import awaken, read_tree
 
     a = normalize_args(args)
     hwnd, title = _resolve_hwnd(a)
@@ -891,7 +1021,7 @@ def cmd_inspect_ui(args):
         }
 
     control_type_filter = a.get("controltype") or a.get("control_type") or a.get("type")
-    max_depth = int(a.get("maxdepth") or a.get("max_depth") or 5)
+    max_depth = int(a.get("maxdepth") or a.get("max_depth") or 200)
     max_items = int(a.get("maxitems") or a.get("max_items") or 50)
     time_budget_ms = int(
         a.get("timebudgetms") or a.get("time_budget_ms") or a.get("uitimeoutms") or 3000
@@ -901,8 +1031,11 @@ def cmd_inspect_ui(args):
     ).lower() in ("true", "1", "yes")
 
     try:
+        awaken(hwnd)
+        root = read_tree(hwnd)
         inspected = inspect(
             hwnd,
+            root=root,
             max_depth=max_depth,
             max_items=max_items,
             control_type=control_type_filter,
@@ -913,6 +1046,7 @@ def cmd_inspect_ui(args):
         details = error_payload(e, "UIA_INSPECT_FAILED")
         return {"status": "error", "error": details["message"], "errorDetails": details}
 
+    _remember_view(int(hwnd), image=False, root=root)
     elements = inspected["elements"]
     actual_title = inspected.get("windowTitle") or title
     text_lines = [
@@ -925,21 +1059,23 @@ def cmd_inspect_ui(args):
                 f"，结果已截断({inspected['truncatedReason']})"
                 if inspected["truncated"] else ""
             )
+            + (
+                f"，{max_depth} 层以下还有内容未列出，可增大 maxDepth"
+                if inspected["reachedMaxDepth"] else ""
+            )
         ),
         "",
     ]
-    for i, elem in enumerate(elements, 1):
+    for elem in elements:
         cp = elem["clickablePoint"]
         br = elem["boundingRect"]
         identity = elem.get("automationId") or elem.get("className") or elem["elementId"]
         text_lines.append(
-            f"  [{i}] {elem['controlType']}: \"{elem['name']}\" "
+            f"  [{elem['number']}] {elem['controlType']}: \"{elem['name']}\" "
             f"@ 点击坐标({cp['x']}, {cp['y']}) "
             f"区域({br['x']},{br['y']} {br['width']}×{br['height']}) "
             f"标识={identity}"
-            + (f" 值=\"{elem.get('value', '')}\"" if elem.get("value") else "")
-            + (" [屏幕外]" if elem.get("isOffscreen") else "")
-            + (" [已禁用]" if not elem.get("isEnabled", True) else "")
+            + describe_state(elem)
         )
 
     return {
@@ -1001,7 +1137,10 @@ def cmd_ui_action(args):
         value = a.get("text")
 
     try:
-        action_result = perform_action(hwnd, selector, action, value)
+        action_result = perform_action(
+            hwnd, selector, action, value,
+            report=_ChangeReport(hwnd) if _bool_arg(a.get("reportchanges"), True) else None,
+        )
     except Exception as e:
         details = error_payload(e, "UIA_ACTION_FAILED")
         return {"status": "error", "error": details["message"], "errorDetails": details}
@@ -1013,10 +1152,12 @@ def cmd_ui_action(args):
         f"元素: {element.get('controlType')} \"{element.get('name')}\"\n"
         f"原生模式: {action_result['pattern']}"
     )
+    changes = action_result.pop("changes", None)
     return {
         "status": "success",
+        "settled": bool(changes),
         "result": {
-            "content": [{"type": "text", "text": result_text}],
+            "content": [{"type": "text", "text": result_text}] + (changes or []),
             "hwnd": int(hwnd),
             **action_result,
         },
@@ -1461,6 +1602,10 @@ def cmd_click_visual(args):
     if img is None:
         return {"status": "error", "error": captured_title}
 
+    if hwnd:
+        import win32gui
+        located_rect = win32gui.GetWindowRect(int(hwnd))
+
     # 2. 原图转 base64
     original_data_uri = image_to_base64(img, fmt="PNG")
     debug_log(f"ClickVisual: 截图完成 {img.size}, 准备调用图像编辑模型...")
@@ -1529,6 +1674,9 @@ def cmd_click_visual(args):
 
     # 8. 置前窗口并点击
     if hwnd:
+        import win32gui
+        if win32gui.GetWindowRect(int(hwnd)) != located_rect:
+            return {"status": "error", "error": "定位期间窗口移动过或改变了大小，没有点击。请重试。"}
         try:
             import win32gui
             import win32con
@@ -1600,17 +1748,20 @@ def cmd_type_text(args):
     if hwnd:
         user32 = ctypes.windll.user32
 
+        # 字符要发给窗口内正在接收输入的控件，发给顶层窗口时输入框收不到
+        from screenpilot_core.native import focused_child
+        target = focused_child(hwnd) or hwnd
         for ch in text:
-            user32.PostMessageW(hwnd, WM_CHAR, ord(ch), 0)
+            user32.PostMessageW(target, WM_CHAR, ord(ch), 0)
             time.sleep(0.005)  # 微小延迟避免丢字
 
         if press_enter:
             VK_RETURN = 0x0D
             WM_KEYDOWN = 0x0100
             WM_KEYUP = 0x0101
-            user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0x001C0001)
+            user32.PostMessageW(target, WM_KEYDOWN, VK_RETURN, 0x001C0001)
             time.sleep(0.02)
-            user32.PostMessageW(hwnd, WM_KEYUP, VK_RETURN, 0xC01C0001)
+            user32.PostMessageW(target, WM_KEYUP, VK_RETURN, 0xC01C0001)
 
         result_text = (
             f"[后台模式] 已向窗口 \"{title}\" (HWND:{hwnd}) 发送文本输入。\n"
@@ -1791,6 +1942,7 @@ def cmd_wait_for(args):
     )
     hwnd, title = _resolve_hwnd(a)
 
+    disappear = condition in ("disappear", "hidden", "absent")
     use_ocr = command_hint == "text" or (
         target_text and not selector.get("automationId")
         and not selector.get("elementId")
@@ -1825,10 +1977,10 @@ def cmd_wait_for(args):
             except ScreenPilotError as error:
                 if error.code in ("ELEMENT_NOT_FOUND", "ELEMENT_STALE"):
                     return None
+                if error.code == "SCAN_INCOMPLETE":
+                    return error if disappear else None
                 raise
         description = f"UIA 元素 {selector}"
-
-    disappear = condition in ("disappear", "hidden", "absent")
 
     def probe():
         value = raw_probe()
@@ -1913,9 +2065,10 @@ def cmd_interact(args):
         and target_text
         and not any(
             selector.get(key)
-            for key in ("elementId", "name", "automationId", "controlType")
+            for key in ("elementId", "name", "automationId")
         )
     ):
+        # 只给出类型和文字时也要按文字找，否则会点到该类型的第一个控件
         selector["name"] = target_text
 
     has_uia_identity = any(
@@ -1928,17 +2081,19 @@ def cmd_interact(args):
     ):
         uia_args = dict(a)
         uia_args["action"] = "invoke" if action == "click" else action
+        if selector.get("name"):
+            uia_args["name"] = selector["name"]
         handlers["uia"] = lambda: cmd_ui_action(uia_args)
 
     if target_text and action in ("click", "invoke"):
         ocr_args = dict(a)
         ocr_args["text"] = target_text
-        handlers["ocr"] = lambda: cmd_click_text(ocr_args)
+        handlers["ocr"] = lambda: _run_with_changes(cmd_click_text, ocr_args)
 
     if (description or target_text) and action in ("click", "invoke"):
         image_edit_args = dict(a)
         image_edit_args["description"] = description or target_text
-        handlers["image_edit"] = lambda: cmd_click_visual(image_edit_args)
+        handlers["image_edit"] = lambda: _run_with_changes(cmd_click_visual, image_edit_args)
 
     try:
         action_response, used_channel, attempts = run_fallback(channels, handlers)
@@ -1960,12 +2115,16 @@ def cmd_interact(args):
         }
 
     inner_result = action_response.get("result") if isinstance(action_response, dict) else action_response
+    inner_content = inner_result.get("content", []) if isinstance(inner_result, dict) else []
+    if inner_content:
+        inner_result["content"] = inner_content[:1]  # 变化说明和截图只在顶层返回一次
     summary = (
         f"统一交互执行成功。\n动作: {action}\n"
         f"使用通道: {used_channel}\n尝试通道数: {len(attempts)}"
     )
     result = {
-        "content": [{"type": "text", "text": summary}],
+        # 通道自己的返回里第一段是执行说明，之后是界面变化
+        "content": [{"type": "text", "text": summary}] + inner_content[1:],
         "action": action,
         "usedChannel": used_channel,
         "channelAttempts": attempts,
@@ -1973,7 +2132,8 @@ def cmd_interact(args):
     }
     if verification:
         result["verification"] = verification.get("result")
-    return {"status": "success", "result": result}
+    settled = isinstance(action_response, dict) and action_response.get("settled", False)
+    return {"status": "success", "settled": settled, "result": result}
 
 
 # ============================================================
@@ -2073,12 +2233,102 @@ COMMAND_MAP = {
 }
 
 
+# 这些指令只负责把鼠标或键盘操作送出去，由 dispatch_command 统一补上操作后的界面变化
+REPORT_CHANGES = (cmd_click_at, cmd_click_text, cmd_click_visual, cmd_type_text, cmd_scroll_at)
+
+
+def _operated_window(handler, params):
+    """操作指令实际作用的顶层窗口；判断不了时返回 None。"""
+    import win32api
+    import win32con
+    import win32gui
+
+    a = normalize_args(params)
+    hwnd, message = _resolve_hwnd(a)
+    if hwnd or message:
+        return hwnd
+    if a.get("x") is not None and a.get("y") is not None:
+        point = (int(a["x"]), int(a["y"]))
+    elif handler is cmd_scroll_at:
+        point = win32api.GetCursorPos()
+    elif handler is cmd_type_text:
+        return win32gui.GetForegroundWindow() or None
+    else:
+        return None  # 全屏查找目标时，点击之前还不知道会落在哪个窗口
+    under = win32gui.WindowFromPoint(point)
+    return win32gui.GetAncestor(under, win32con.GA_ROOT) if under else None
+
+
+def _check_click(hwnd, params, elements):
+    """按坐标点击之前核对坐标；已过期时返回错误响应。"""
+    from screenpilot_core import views
+
+    a = normalize_args(params)
+    if a.get("x") is None or a.get("y") is None:
+        return None
+    relative = a.get("relativetowindow") or a.get("relative_to_window") or a.get("relative")
+    explicit = any(a.get(key) for key in (
+        "hwnd", "windowtitle", "window_title", "title", "processname", "process_name", "process",
+        "pid", "classname", "class_name"))
+    try:
+        views.check_point(
+            hwnd, int(a["x"]), int(a["y"]), elements, relative=_bool_arg(relative), explicit=explicit)
+    except ScreenPilotError as error:
+        return {"status": "error", "error": error.message, "errorDetails": error_payload(error)}
+    except Exception as error:
+        debug_log(f"check point failed: {error}")
+    return None
+
+
+def _run_with_changes(handler, params):
+    """执行操作并附上界面变化；按坐标点击之前先核对坐标是否仍然有效。"""
+    from screenpilot_core import views
+    from screenpilot_core.uia import snapshot
+
+    wanted = _bool_arg(normalize_args(params).get("reportchanges"), True)
+    checked = handler is cmd_click_at and views.has_record()
+    if not wanted and not checked:
+        return handler(params)
+    try:
+        hwnd = _operated_window(handler, params)
+    except Exception as error:
+        debug_log(f"operated window unknown: {error}")
+        hwnd = None
+    report = _ChangeReport(hwnd) if hwnd and wanted else None
+    before = report.before() if report else None
+    if hwnd and checked:
+        stale = _check_click(hwnd, params, before["elements"] if before else snapshot(hwnd))
+        if stale:
+            return stale
+
+    response = handler(params)
+    if not report or response.get("status") != "success":
+        return response
+    changes = report.after(before) if before else None
+    response["settled"] = bool(changes)
+    changes = changes or [{"type": "text", "text": "界面变化: 未能查看变化"}]
+    result = response.get("result")
+    if isinstance(result, str):
+        response["result"] = {"content": [{"type": "text", "text": result}] + changes}
+    elif isinstance(result, dict) and isinstance(result.get("content"), list):
+        result["content"].extend(changes)
+    return response
+
+
+def _is_read_only(command):
+    handler = COMMAND_MAP.get(str(command).lower().replace("_", "").replace("-", ""))
+    return handler in (cmd_screen_capture, cmd_inspect_ui, cmd_query_windows)
+
+
 def dispatch_command(command, params):
     """根据 command 名调度到对应函数"""
+    _run_deferred()
     cmd_key = command.lower().replace("_", "").replace("-", "")
     handler = COMMAND_MAP.get(cmd_key)
     if handler is None:
         return {"status": "error", "error": f"未知指令: '{command}'。可用指令: ScreenCapture, ClickAt, ClickText, ClickVisual, InspectUI, UIAction, Interact, WaitForElement, WaitForText, WaitForDisappear, ScrollAt, TypeText, QueryWindows"}
+    if handler in REPORT_CHANGES:
+        return _run_with_changes(handler, params)
     return handler(params)
 
 
@@ -2125,8 +2375,8 @@ def process_request(request):
         results = []
         content = []
         for i, cmd_key in enumerate(serial_keys):
-            # 串行指令间插入 1 秒延迟，等待界面载入/刷新
-            if i > 0:
+            # 上一步没有等到界面稳定时，间隔 1 秒等待界面载入/刷新
+            if i > 0 and not settled:
                 debug_log(f"串行指令间延迟 1 秒，等待界面刷新...")
                 time.sleep(1)
 
@@ -2138,6 +2388,7 @@ def process_request(request):
                 # 一步抛出异常时仍要返回前面各步的结果
                 result = {"status": "error", "error": str(e)}
 
+            settled = result.pop("settled", False) or _is_read_only(command)
             status = result.get("status", "unknown")
             icon = "✅" if status == "success" else "❌"
             content.append({"type": "text", "text": f"{icon} 指令{idx}({command}): {status}"})
@@ -2176,7 +2427,9 @@ def process_request(request):
 
     # 移除 command 键，剩余的都作为参数
     params = {k: v for k, v in request.items() if k != "command"}
-    return dispatch_command(command, params)
+    result = dispatch_command(command, params)
+    result.pop("settled", None)
+    return result
 
 
 # ============================================================
@@ -2253,6 +2506,7 @@ def run_worker():
                     "status": "success",
                     "result": response.get("result"),
                 })
+            _run_deferred()
         except json.JSONDecodeError as e:
             _write_worker_message({
                 "id": request_id,

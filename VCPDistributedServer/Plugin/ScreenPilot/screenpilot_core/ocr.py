@@ -1,17 +1,42 @@
 # -*- coding: utf-8 -*-
 """RapidOCR 常驻引擎、图像预处理与坐标归一化。"""
 
+import os
+
 from .geometry import image_point_to_screen
 
+_THREADS = min(4, os.cpu_count() or 4)
 _engine = None
+
+
+def _create_engine():
+    """
+    限制推理线程数。默认按全部核心开线程，多出的线程大多在空转：20 线程的机器上识别
+    同一张截图，4 线程耗时相近，CPU 时间从约 12 核秒降到约 4 核秒，文字结果相同。
+    RapidOCR 不向下传递线程设置，只能在创建会话时补上。
+    """
+    import onnxruntime
+    from rapidocr_onnxruntime import RapidOCR
+
+    original = onnxruntime.InferenceSession.__init__
+
+    def limited(self, path_or_bytes, sess_options=None, *args, **kwargs):
+        sess_options = sess_options or onnxruntime.SessionOptions()
+        sess_options.intra_op_num_threads = _THREADS
+        original(self, path_or_bytes, sess_options, *args, **kwargs)
+
+    onnxruntime.InferenceSession.__init__ = limited
+    try:
+        return RapidOCR()
+    finally:
+        onnxruntime.InferenceSession.__init__ = original
 
 
 def get_engine(debug_log=None):
     """延迟初始化 RapidOCR；常驻 Worker 生命周期内复用。"""
     global _engine
     if _engine is None:
-        from rapidocr_onnxruntime import RapidOCR
-        _engine = RapidOCR()
+        _engine = _create_engine()
         if debug_log:
             debug_log("RapidOCR 引擎已初始化")
     return _engine
