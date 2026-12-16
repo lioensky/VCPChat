@@ -46,5 +46,6 @@ module.exports = {
         sendToggleNotificationsSidebar: send('toggle-notifications-sidebar').roles('chat', 'utility'),
         onDoToggleNotificationsSidebar: onSignal('do-toggle-notifications-sidebar').roles('chat', 'utility'),
         openAdminPanel: invoke('open-admin-panel').roles('chat', 'utility'),
+        desktopTaskNotify: invoke('desktop-task-notify', 'payload').roles('chat'),
     },
 };

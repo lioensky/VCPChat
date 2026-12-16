@@ -1521,7 +1521,7 @@ if (!gotTheLock) {
         // RAG 独立模式：不创建主窗口，仅初始化 RAG 所需 IPC 并直接打开 RAG 窗口
         if (isRagObserverOnlyMode) {
             console.log('[Main] Starting in RAG observer only mode.');
-            windowHandlers.initialize(mainWindow, openChildWindows);
+            windowHandlers.initialize(mainWindow, openChildWindows, { settingsManager: appSettingsManager, projectRoot: PROJECT_ROOT });
             themeHandlers.initialize({ mainWindow, openChildWindows, projectRoot: PROJECT_ROOT, APP_DATA_ROOT_IN_PROJECT, settingsManager: appSettingsManager });
             ipcMain.handle('get-platform', () => process.platform);
 
@@ -1839,6 +1839,8 @@ if (!gotTheLock) {
 
         windowHandlers.initialize(mainWindow, openChildWindows, {
             getMainWindow: () => mainWindow,
+            settingsManager: appSettingsManager,
+            projectRoot: PROJECT_ROOT,
             hasActiveMainChatWork: () => Boolean(
                 topicAdmissionHost?.service?.hasActiveWork?.()
                 || groupChat.hasActiveGroupWork?.()

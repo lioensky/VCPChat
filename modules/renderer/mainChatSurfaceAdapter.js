@@ -3,6 +3,7 @@ import { createStreamConsumerRegistry } from '../chat/streamConsumerRegistry.js'
 import { createVcpStreamBridge } from '../chat/vcpStreamBridge.js';
 import { createMainChatStreamConsumer } from './mainChatStreamConsumer.js';
 import { isSideChatChildTopicId } from '../chat/sideChatSessionService.js';
+import { notifyDesktopTaskOutcome } from './desktopTaskNotificationNotifier.js';
 
 import { createUnsavedReplyRecovery } from './unsavedReplyRecovery.js';
 
@@ -135,6 +136,20 @@ function createStreamCapabilities(root, services, recovery) {
                 finishReason: finalized?.finishReason || terminal.finishReason || terminal.kind,
                 error: terminal.error || null,
             })));
+            const finishReason = finalized?.finishReason || terminal.finishReason || terminal.kind;
+            if (!isSideChatChildTopicId(finalizedContext?.topicId) && terminal.kind !== 'cancelled' && finishReason !== 'cancelled' && typeof notifyDesktopTaskOutcome === 'function') {
+                const bridgeApi = ownerDocument.defaultView?.chatAPI || ownerDocument.defaultView?.electronAPI;
+                void notifyDesktopTaskOutcome({
+                    api: bridgeApi,
+                    status: terminal.kind === 'failed' ? 'failed' : 'completed',
+                    messageId,
+                    context: finalizedContext,
+                    content: finalizedContent,
+                    error: terminal.error || null,
+                    isActiveTopic: Boolean(relevant),
+                    selectedItem: selected,
+                });
+            }
             const results = await Promise.allSettled(effects);
             await services.chatManager?.finishStreamContextCompaction?.({ messageId, context: finalizedContext });
             results.forEach(result => {
@@ -142,11 +157,27 @@ function createStreamCapabilities(root, services, recovery) {
             });
         },
         renderError({ event, context, messageId }) {
-            if (event.outcome?.persistence?.error && recovery.has(context, messageId)) return;
+            const bridgeApi = ownerDocument.defaultView?.chatAPI || ownerDocument.defaultView?.electronAPI;
             const selected = services.getSelection();
-            const relevant = context && selected
+            const isActiveTopic = Boolean(
+                context
+                && selected
                 && (context.groupId ? context.groupId === selected.id : context.agentId === selected.id)
-                && context.topicId === services.getTopicId();
+                && context.topicId === services.getTopicId()
+            );
+            if (!event?.outcome?.transport?.cancelled && typeof notifyDesktopTaskOutcome === 'function') {
+                void notifyDesktopTaskOutcome({
+                    api: bridgeApi,
+                    status: 'failed',
+                    messageId: messageId || event?.messageId || '',
+                    context,
+                    error: event?.outcome?.transport?.error || event?.outcome?.persistence?.error,
+                    isActiveTopic,
+                    selectedItem: selected,
+                });
+            }
+            if (event.outcome?.persistence?.error && recovery.has(context, messageId)) return;
+            const relevant = isActiveTopic;
             if (!relevant) return;
             const error = event.outcome?.transport?.error?.message
                 || event.outcome?.transport?.error

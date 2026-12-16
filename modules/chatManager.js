@@ -2441,6 +2441,28 @@ export const chatManager = (() => {
         let releaseStreamConsumerRoute = null;
         let settleOwnedStreamOperation = null;
         let ownedStreamSettled = false;
+        const triggerDesktopNotify = (opts = {}) => {
+            if (isSideConversation || sendContext.itemType === 'group' || typeof electronAPI?.desktopTaskNotify !== 'function') {
+                return;
+            }
+            const notifyContext = opts.context || sendContext;
+            const activeSelected = currentSelectedItemRef.get();
+            const isActiveTopic = Boolean(
+                activeSelected?.id
+                && notifyContext?.agentId === activeSelected.id
+                && notifyContext?.topicId === currentTopicIdRef.get()
+            );
+            import('./renderer/desktopTaskNotificationNotifier.js')
+                .then(m => m.notifyDesktopTaskOutcome({
+                    api: electronAPI,
+                    messageId: thinkingMessage.id,
+                    context: notifyContext,
+                    isActiveTopic,
+                    selectedItem: activeSelected,
+                    ...opts,
+                }))
+                .catch(() => {});
+        };
         const ownedStreamTerminal = request?.awaitTerminal
             ? new Promise(resolve => { settleOwnedStreamOperation = resolve; })
             : null;
@@ -2666,6 +2688,7 @@ export const chatManager = (() => {
                 if (response.error) {
                     await removeThinkingFromSource();
                     settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error: response.error } } } });
+                    triggerDesktopNotify({ status: 'failed', context: responseContext, error: response.error, isActiveTopic: Boolean(isForActiveChat) });
                     if (isForActiveChat && renderTarget) {
                         renderTarget.renderMessage({ role: 'system', notice: 'error', content: `VCP错误: ${response.error}`, timestamp: Date.now() });
                     }
@@ -2715,9 +2738,17 @@ export const chatManager = (() => {
                     settleOwnedStreamOperation?.({ event: persistenceError
                         ? { type: 'failed', outcome: { persistence: { error: persistenceError } } }
                         : { type: 'completed' } });
+                    triggerDesktopNotify({
+                        status: persistenceError ? 'failed' : 'completed',
+                        context: responseContext,
+                        content: assistantMessageContent,
+                        error: persistenceError,
+                        isActiveTopic: Boolean(isForActiveChat),
+                    });
                 } else {
                     await removeThinkingFromSource();
                     settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error: 'Unknown response format' } } } });
+                    triggerDesktopNotify({ status: 'failed', context: responseContext, error: 'VCP 返回了未知格式的响应。', isActiveTopic: Boolean(isForActiveChat) });
                     if (isForActiveChat && renderTarget) {
                         renderTarget.renderMessage({ role: 'system', notice: 'error', content: 'VCP 返回了未知格式的响应。', timestamp: Date.now() });
                     }
@@ -2727,6 +2758,7 @@ export const chatManager = (() => {
                     console.error("Streaming setup failed in main process:", vcpResponse.error);
                     await removeThinkingFromSource();
                     settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error: vcpResponse.error } } } });
+                    triggerDesktopNotify({ status: 'failed', context: sendContext, error: vcpResponse.error || '请求流式回复失败' });
                     if (isSendContextCurrent() && renderTarget) {
                         renderTarget.renderMessage({ role: 'system', notice: 'error', content: `请求流式回复失败: ${vcpResponse.error || '未知错误'}`, timestamp: Date.now() });
                     }
@@ -2735,6 +2767,7 @@ export const chatManager = (() => {
                     console.warn("Expected streaming to start, but main process returned non-streaming or error:", vcpResponse);
                     await removeThinkingFromSource();
                     settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error: 'Expected streaming to start' } } } });
+                    triggerDesktopNotify({ status: 'failed', context: sendContext, error: '请求流式回复失败，收到非流式响应或错误。' });
                     if (isSendContextCurrent() && renderTarget) {
                         renderTarget.renderMessage({ role: 'system', notice: 'error', content: '请求流式回复失败，收到非流式响应或错误。', timestamp: Date.now() });
                     }
@@ -2749,6 +2782,9 @@ export const chatManager = (() => {
         } catch (error) {
             console.error('发送消息或处理VCP响应时出错', error);
             settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error } } } });
+            if (error?.name !== 'AbortError' && !request?.signal?.aborted) {
+                triggerDesktopNotify({ status: 'failed', context: sendContext, error });
+            }
             await removeThinkingFromSource();
             // 上面已经在对话里报过的错误（shownInChat）只是继续往调用方抛，不再补一条“错误: …”
             if (isSendContextCurrent() && renderTarget && !error?.shownInChat) {
