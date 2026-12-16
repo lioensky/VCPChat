@@ -110,6 +110,23 @@
         gap: 10px 14px;
     }
 
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope#filterRulesModal .sidebar-button.small-button {
+        min-height: var(--vcp-ui-control-md);
+        padding: 0 var(--vcp-ui-space-3);
+        border: 1px solid var(--vcp-ui-accent);
+        border-radius: var(--vcp-ui-radius-sm);
+        background: var(--vcp-ui-accent);
+        color: var(--vcp-ui-on-accent);
+        font: inherit;
+        cursor: pointer;
+        transition: background-color var(--vcp-ui-transition-fast), border-color var(--vcp-ui-transition-fast);
+    }
+
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope#filterRulesModal .sidebar-button.small-button:hover:not(:disabled) {
+        border-color: var(--vcp-ui-accent-hover);
+        background: var(--vcp-ui-accent-hover);
+    }
+
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal .modal-content .close-button {
         top: var(--vcp-ui-space-1);
         right: var(--vcp-ui-space-2);

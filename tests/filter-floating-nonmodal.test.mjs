@@ -167,6 +167,22 @@ test('notification behavior settings and rule editors float non-modally, preserv
     assert.equal(openState.contentAppRegion, 'no-drag', 'floating modal box must declare no-drag');
     assert.equal(openState.headerAppRegion, 'no-drag', 'floating modal header must declare no-drag so top-edge drag works');
     assert.equal(openState.closeAppRegion, 'no-drag', 'floating modal close button must declare no-drag');
+
+    // 浅色主题下两个主要操作按钮应使用高对比 --vcp-ui-on-accent，不应被 .vcp-ui-scope button 压成黑字
+    const lightBtnContrast = await page.evaluate(() => {
+        document.body.classList.add('light-theme');
+        document.body.setAttribute('data-vcp-theme', 'light');
+        const addFilter = document.getElementById('addFilterRuleBtn');
+        const addApproval = document.getElementById('addToolAutoApprovalRuleBtn');
+        const text0 = getComputedStyle(document.querySelector('#filterRulesModal .modal-content')).color;
+        const filterColor = getComputedStyle(addFilter).color;
+        const approvalColor = getComputedStyle(addApproval).color;
+        document.body.classList.remove('light-theme');
+        document.body.removeAttribute('data-vcp-theme');
+        return { text0, filterColor, approvalColor };
+    });
+    assert.notEqual(lightBtnContrast.filterColor, lightBtnContrast.text0, 'addFilterRuleBtn must not inherit dark text on accent background');
+    assert.notEqual(lightBtnContrast.approvalColor, lightBtnContrast.text0, 'addToolAutoApprovalRuleBtn must not inherit dark text on accent background');
     assert.ok(openState.closeBtnTopOffset >= 0 && openState.closeBtnTopOffset < 20 && openState.closeBtnRightOffset >= 0 && openState.closeBtnRightOffset < 24,
         `close button must stay pinned to top-right corner of modal-content (top=${openState.closeBtnTopOffset}, right=${openState.closeBtnRightOffset})`);
 
