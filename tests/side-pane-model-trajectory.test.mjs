@@ -827,7 +827,7 @@ test('streaming running updates refresh tool call args, usage, and keep expanded
     toolRow.querySelector('.side-traj-more').click();
     assert.ok(toolRow.querySelector('.side-traj-expanded-shell').classList.contains('show-all'));
 
-    // 第 2 次流式增量：Round 1 工具出结果并自动收起，同时保留其中 tool-call:0 的 show-all 展开态；活跃的 Round 2 自动展开
+    // 第 2 次流式增量：因用户手动展开了 tool-call:0 并点了「展开」，Round 1 保持展开护住阅读状态且保留 show-all；同时 Round 2 也自动展开
     env.state.recs = [{
         ...runningRec(),
         response: {
@@ -849,13 +849,15 @@ test('streaming running updates refresh tool call args, usage, and keep expanded
     assert.match(env.view.querySelector('.side-traj-summary').textContent, /1,?045/);
     const liveSubRounds = [...env.view.querySelectorAll('.side-traj-subround')];
     assert.equal(liveSubRounds.length, 2);
-    assert.equal(liveSubRounds[0].classList.contains('open'), false, '已结束的 Round 1 自动收起');
+    assert.equal(liveSubRounds[0].classList.contains('open'), true, '内部行被用户手动展开时 Round 1 不应被抢收');
     assert.equal(liveSubRounds[1].classList.contains('open'), true, '正在进行的 Round 2 自动展开');
     const rebuiltToolRow = [...liveSubRounds[0].querySelectorAll('.side-traj-row')].find(r => r.dataset.trajectoryRole === 'tool-call');
     assert.match(rebuiltToolRow.textContent, /12345/);
     assert.ok(rebuiltToolRow.querySelector('.side-traj-expanded-shell').classList.contains('show-all'));
+    // 用户看完了手动把 tool-call:0 点合，解除保护
+    rebuiltToolRow.querySelector('.side-traj-row-head').click();
 
-    // 第 3 次增量：整轮结束后未手动固定展开的大轮与小轮自动折叠收口，同时展示末轮上下文数、累计总数与每小轮 IN/缓存/OUT
+    // 第 3 次增量：解除保护后整轮结束，大轮与小轮自动折叠收口，同时展示末轮上下文数、累计总数与每小轮 IN/缓存/OUT
     env.state.recs = [{
         ...runningRec(),
         status: 'completed',
@@ -999,4 +1001,544 @@ test('outer cards and inner sub-rounds remember manual fold state across remount
     await waitFor(() => recs.length === 0, { message: 'clear did not finish' });
     assert.equal(dom.window.localStorage.getItem('vcp.modelTrajectory.foldMemory.v1'), null);
     await second.dispose();
+});
+
+test('a reader following the bottom stays pinned through async height growth and external clear wipes fold memory', async (t) => {
+    fakeTimers(t);
+    const dom = new JSDOM('<div id="view"></div>', { url: 'https://vcpchat.local/', pretendToBeVisual: true });
+    openWindows.push(dom.window);
+    const doc = dom.window.document;
+    let contentHeight = 1200;
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+    let recs = manyRecords(4);
+    let changed = null;
+    const provider = createModelTrajectorySideProvider({
+        document: doc,
+        api: {
+            modelTrajectoryList: async () => ({ success: true, data: { records: recs, truncated: false, total: recs.length } }),
+            modelTrajectoryClear: async () => { recs = []; return { success: true }; },
+            modelTrajectoryWatch: async () => ({ success: true }),
+            modelTrajectoryUnwatch: async () => ({ success: true }),
+            onModelTrajectoryChanged: cb => { changed = cb; return () => {}; }
+        },
+        sidePaneController: {},
+        getConversation: () => ({ item: { id: 'agent1', name: '小助手' }, topicId: 't1' })
+    });
+    const view = doc.getElementById('view');
+    const handle = await provider.mountTab({ id: 'model-trajectory:main' }, view);
+    const scroller = view.querySelector('.side-traj-scroll');
+    assert.equal(scroller.scrollTop, 1200);
+
+    // 模拟异步排版/rAF测高在无用户滚轮动作下撑高 scrollHeight > 阈值（不再误洗掉贴底状态）
+    contentHeight = 1600;
+    recs = [...recs, ...manyRecords(5).slice(4)];
+    changed?.({ sessionKey: 'agent1__t1' });
+    mock.timers.tick(RELOAD_MS);
+    await settle();
+    assert.equal(scroller.scrollTop, 1600);
+
+    // 外部（如主聊天）清空话题触发 cleared 事件时，同步清理折叠记忆
+    view.querySelector('.side-traj-call-bar').click();
+    assert.ok(dom.window.localStorage.getItem('vcp.modelTrajectory.foldMemory.v1'));
+    recs = [];
+    changed?.({ sessionKey: 'agent1__t1', id: null, status: 'cleared' });
+    mock.timers.tick(RELOAD_MS);
+    await settle();
+    assert.equal(dom.window.localStorage.getItem('vcp.modelTrajectory.foldMemory.v1'), null);
+
+    await handle.dispose();
+});
+
+test('per-round reasoning slices render inside their Round boxes and follow the reasoning toggle', async (t) => {
+    fakeTimers(t);
+    const rec = {
+        id: 'call_rbreaks_ui',
+        requestId: 'req_rb',
+        sessionKey: 'agent1__t1',
+        startedAt: Date.now(),
+        endedAt: Date.now() + 500,
+        status: 'completed',
+        source: { kind: 'main' },
+        model: { modelId: 'gpt-5', params: {} },
+        request: { messages: [{ role: 'user', parts: [{ kind: 'text', text: '分析一下' }] }] },
+        response: {
+            reasoningText: '先查配置再做总结',
+            reasoningBatchBreaks: [4],
+            text: [
+                '<<<[ROLE_DIVIDE_USER]>>>',
+                '<<<[VCP_TOOL_BATCH_START:b0]>>>',
+                '配置内容',
+                '<<<[VCP_TOOL_BATCH_END:b0]>>>',
+                '<<<[END_ROLE_DIVIDE_USER]>>>',
+                '结论如下'
+            ].join('\n'),
+            toolCalls: [{ kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{}' }],
+            toolCallBatchIndices: [0]
+        }
+    };
+    const env = makeEnv({ recs: [rec] });
+    const handle = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
+
+    // 展开大卡片后，外层不应再有孤立思考行，而是各进各的 Round 框
+    env.view.querySelector('.side-traj-call-bar').click();
+    const callBody = env.view.querySelector('.side-traj-call-body');
+    const directRows = [...callBody.children].filter(el => el.classList.contains('side-traj-row'));
+    assert.equal(directRows.some(el => el.dataset.trajectoryRole === 'reasoning'), false);
+
+    const subRounds = [...env.view.querySelectorAll('.side-traj-subround')];
+    assert.equal(subRounds.length, 2);
+    assert.match(subRounds[0].querySelector('.side-traj-row[data-trajectory-role="reasoning"]')?.textContent || '', /先查配置/);
+    assert.match(subRounds[1].querySelector('.side-traj-row[data-trajectory-role="reasoning"]')?.textContent || '', /再做总结/);
+
+    // 展开两个 Round 并切换右上角自定义「思考过程」开关，两轮内的思考行同步展开/收起
+    subRounds.forEach(sr => sr.querySelector('.side-traj-subround-bar').click());
+    const rHeads = () => [...env.view.querySelectorAll('.side-traj-subround .side-traj-row[data-trajectory-role="reasoning"] .side-traj-row-head')];
+    assert.equal(rHeads().every(el => el.getAttribute('aria-expanded') === 'false'), true);
+    env.view.querySelector('[data-action="expansion-menu"]').click();
+    env.view.querySelector('[data-trajectory-expansion-kind="reasoning"]').click();
+    assert.equal(rHeads().every(el => el.getAttribute('aria-expanded') === 'true'), true);
+
+    await handle.dispose();
+});
+
+test('streaming reload inside the 2-frame search jump window preserves scrollToActive via OR-merge', async (t) => {
+    fakeTimers(t);
+    const recs = manyRecords(3);
+    recs[0].response.text = '目标命中片段 alpha';
+    const env = makeEnv({ recs });
+    const win = env.dom.window;
+    const frames = new Map();
+    let nextFrame = 1;
+    win.requestAnimationFrame = cb => { const id = nextFrame++; frames.set(id, cb); return id; };
+    win.cancelAnimationFrame = id => { frames.delete(id); };
+    const origRangeRect = win.Range.prototype.getBoundingClientRect;
+    win.Range.prototype.getBoundingClientRect = () => ({ top: -180, bottom: -160, height: 20 });
+
+    const handle = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
+    try {
+        const scroller = env.view.querySelector('.side-traj-scroll');
+        scroller.getBoundingClientRect = () => ({ top: 0, bottom: 300, height: 300 });
+        scroller.scrollTop = 900;
+
+        env.view.querySelector('[data-action="search"]').click();
+        typeInto(env.view.querySelector('.side-traj-search-input'), 'alpha');
+        mock.timers.tick(180);
+        while (frames.size) {
+            const batch = [...frames.entries()];
+            frames.clear();
+            for (const [, cb] of batch) cb(0);
+        }
+        scroller.scrollTop = 900;
+        env.view.querySelector('[data-action="search-next"]').click();
+
+        // 在两帧高亮等待窗口内落入一次流式刷新（recomputeSearch(false) -> scheduleHighlights(false)）
+        env.state.recs[2].response.text = '流式新文字';
+        env.fire({ sessionKey: 'agent1__t1' });
+        mock.timers.tick(RELOAD_MS);
+        await settle();
+
+        while (frames.size) {
+            const batch = [...frames.entries()];
+            frames.clear();
+            for (const [, cb] of batch) cb(0);
+        }
+        assert.ok(scroller.scrollTop < 900, 'scrollToActive should still scroll to active match after streaming reload');
+    } finally {
+        win.Range.prototype.getBoundingClientRect = origRangeRect;
+        await handle.dispose();
+    }
+});
+
+test('manually opened inner rows shield ancestor Round and outer card from auto-folding until closed or superseded', async (t) => {
+    fakeTimers(t);
+    const dom = new JSDOM('<div id="view"></div>', { url: 'https://vcpchat.local/', pretendToBeVisual: true });
+    openWindows.push(dom.window);
+    const doc = dom.window.document;
+    let recs = [
+        {
+            id: 'call_hist', requestId: 'r_hist', startedAt: 1700000000000, endedAt: 1700000001000, status: 'completed',
+            source: { kind: 'main' }, model: { modelId: 'm' },
+            request: { messages: [{ role: 'user', parts: [{ kind: 'text', text: '历史' }] }] },
+            response: {
+                text: '<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\n历史结果\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n完成',
+                toolCalls: [{ kind: 'tool-call', toolCallId: 'ch1', toolName: 'vcptools', input: '{}' }],
+                toolCallBatchIndices: [0],
+                finishReason: 'stop'
+            }
+        },
+        {
+            id: 'call_pin_live', requestId: 'r_pin', startedAt: 1700000005000, status: 'running',
+            source: { kind: 'main' }, model: { modelId: 'm' },
+            request: { messages: [{ role: 'user', parts: [{ kind: 'text', text: '实时' }] }] },
+            response: {
+                text: '<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\n第一轮结果内容\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n',
+                toolCalls: [{ kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{}' }],
+                toolCallBatchIndices: [0]
+            }
+        }
+    ];
+    let changed = null;
+    const api = {
+        modelTrajectoryList: async () => ({ success: true, data: { records: recs, truncated: false, total: recs.length } }),
+        modelTrajectoryClear: async () => { recs = []; return { success: true }; },
+        modelTrajectoryWatch: async () => ({ success: true }),
+        modelTrajectoryUnwatch: async () => ({ success: true }),
+        onModelTrajectoryChanged: cb => { changed = cb; return () => {}; }
+    };
+    const makeProvider = () => createModelTrajectorySideProvider({
+        document: doc, api, sidePaneController: {}, getConversation: () => ({ item: { id: 'agent1', name: '小助手' }, topicId: 't_pin' })
+    });
+
+    const first = await makeProvider().mountTab({ id: 'model-trajectory:main' }, doc.getElementById('view'));
+    const liveCard = () => doc.querySelectorAll('.side-traj-call')[1];
+    const histCard = () => doc.querySelectorAll('.side-traj-call')[0];
+
+    // 用户在 Round 1 进行中手动点开里面的工具结果行
+    liveCard().querySelector('[data-trajectory-subround="1"] [data-trajectory-role="tool-result"] .side-traj-row-head').click();
+
+    // 进入 Round 2 且整轮完成：Round 1 和外层卡片因内部行在看而保持展开；未动的 Round 2 自动折叠；历史卡片也不被全局开关误锁
+    recs = [
+        recs[0],
+        {
+            ...recs[1],
+            status: 'completed',
+            endedAt: 1700000010000,
+            response: {
+                text: '<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\n第一轮结果内容\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b1]>>>\n第二轮结果内容\n<<<[VCP_TOOL_BATCH_END:b1]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n最终答复',
+                toolCalls: [
+                    { kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{}' },
+                    { kind: 'tool-call', toolCallId: 'c2', toolName: 'vcptools', input: '{}' }
+                ],
+                toolCallBatchIndices: [0, 1],
+                finishReason: 'stop'
+            }
+        }
+    ];
+    changed?.({ sessionKey: 'agent1__t_pin', id: 'call_pin_live', status: 'completed' });
+    mock.timers.tick(RELOAD_MS);
+    await settle();
+
+    assert.equal(histCard().classList.contains('open'), false);
+    assert.equal(liveCard().classList.contains('open'), true);
+    assert.equal(liveCard().querySelector('[data-trajectory-subround="1"]').classList.contains('open'), true);
+    assert.equal(liveCard().querySelector('[data-trajectory-subround="2"]').classList.contains('open'), false);
+
+    // 切去其它话题 / 重启再挂回同一话题：手动点开的行与护住的 Round 1 / 外层卡片依然保持展开
+    await first.dispose();
+    const remounted = await makeProvider().mountTab({ id: 'model-trajectory:main' }, doc.getElementById('view'));
+    assert.equal(liveCard().classList.contains('open'), true);
+    assert.equal(liveCard().querySelector('[data-trajectory-subround="1"]').classList.contains('open'), true);
+    assert.equal(liveCard().querySelector('[data-trajectory-subround="1"] [data-trajectory-role="tool-result"] .side-traj-row-head').getAttribute('aria-expanded'), 'true');
+
+    // 打开右上角全局「自定义展开 -> 工具结果」不能锁死未手动点开的历史卡片
+    doc.querySelector('[data-action="expansion-menu"]').click();
+    doc.querySelector('[data-trajectory-expansion-kind="tool-result"]').click();
+    assert.equal(histCard().classList.contains('open'), false);
+    // 即使在展开菜单开着时点过「展开」全文且卡片随后重建/未展开，关闭全局「工具结果」后也必须清掉同类 expandedFullRows，防再开菜单时幽灵锁卡
+    const liveResultMore = liveCard().querySelector('[data-trajectory-subround="1"] [data-trajectory-role="tool-result"] .side-traj-more');
+    liveResultMore?.click();
+    // 关掉全局「工具结果」后，会顺带清掉该类型的行记忆与 expandedFullRows，此时 liveCard 释放回自动折叠
+    doc.querySelector('[data-trajectory-expansion-kind="tool-result"]').click();
+    assert.equal(liveCard().classList.contains('open'), false);
+    // 再次打开全局「工具结果」，已清除的 expandedFullRows 不得再锁死该卡（仅全局开关自身不锁卡）
+    doc.querySelector('[data-trajectory-expansion-kind="tool-result"]').click();
+    assert.equal(liveCard().classList.contains('open'), false);
+    doc.querySelector('[data-trajectory-expansion-kind="tool-result"]').click();
+
+    // 若用户显式点合了父级 Round 或外层卡片，显式关闭永远优先生效
+    liveCard().querySelector('.side-traj-call-bar').click();
+    liveCard().querySelector('[data-trajectory-subround="1"] .side-traj-subround-bar').click();
+    liveCard().querySelector('[data-trajectory-subround="1"] [data-trajectory-role="tool-result"] .side-traj-row-head').click();
+    assert.equal(liveCard().querySelector('[data-trajectory-subround="1"]').classList.contains('open'), true);
+    liveCard().querySelector('[data-trajectory-subround="1"] .side-traj-subround-bar').click();
+    assert.equal(liveCard().querySelector('[data-trajectory-subround="1"]').classList.contains('open'), false);
+    liveCard().querySelector('.side-traj-call-bar').click();
+    assert.equal(liveCard().classList.contains('open'), false);
+
+    await remounted.dispose();
+});
+
+test('returning from hidden window or delayed async scroll keeps bottom-pinned reader at latest trajectory', async (t) => {
+    fakeTimers(t);
+    const dom = new JSDOM('<div id="view"></div>', { url: 'https://vcpchat.local/', pretendToBeVisual: true });
+    openWindows.push(dom.window);
+    const doc = dom.window.document;
+    let hidden = false;
+    Object.defineProperty(doc, 'hidden', { configurable: true, get: () => hidden });
+    let contentHeight = 1200;
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+    let recs = manyRecords(3);
+    let changed = null;
+    let resizeCb = null;
+    dom.window.ResizeObserver = class {
+        constructor(cb) { resizeCb = cb; }
+        observe() {}
+        disconnect() {}
+    };
+    const provider = createModelTrajectorySideProvider({
+        document: doc,
+        api: {
+            modelTrajectoryList: async () => ({ success: true, data: { records: recs, truncated: false, total: recs.length } }),
+            modelTrajectoryClear: async () => { recs = []; return { success: true }; },
+            modelTrajectoryWatch: async () => ({ success: true }),
+            modelTrajectoryUnwatch: async () => ({ success: true }),
+            onModelTrajectoryChanged: cb => { changed = cb; return () => {}; }
+        },
+        sidePaneController: {},
+        getConversation: () => ({ item: { id: 'agent1', name: '小助手' }, topicId: 't_vis' })
+    });
+
+    const handle = await provider.mountTab({ id: 'model-trajectory:main' }, doc.getElementById('view'));
+    const scroller = doc.querySelector('.side-traj-scroll');
+    assert.equal(scroller.scrollTop, 1200);
+
+    // 1. 窗口切走隐藏（doc.hidden = true）期间模型继续输出，切回可见时必须自动贴回最新底部
+    hidden = true;
+    contentHeight = 2400;
+    recs = manyRecords(5);
+    changed?.({ sessionKey: 'agent1__t_vis' });
+    mock.timers.tick(RELOAD_MS);
+    await settle();
+    assert.equal(scroller.scrollTop, 1200);
+
+    hidden = false;
+    doc.dispatchEvent(new dom.window.Event('visibilitychange'));
+    assert.equal(scroller.scrollTop, 2400);
+
+    // 2. 浏览器在同一帧滞后触发被动 scroll 且此时内容刚好长高，不得误杀 stickToBottom
+    contentHeight = 2900;
+    scroller.dispatchEvent(new dom.window.Event('scroll'));
+    resizeCb?.();
+    assert.equal(scroller.scrollTop, 2900);
+
+    // 3. 用户真正往上翻离开底部后，ResizeObserver 不得把读者强拉回底部
+    scroller.scrollTop = 400;
+    scroller.dispatchEvent(new dom.window.Event('scroll'));
+    contentHeight = 3300;
+    resizeCb?.();
+    assert.equal(scroller.scrollTop, 400);
+
+    await handle.dispose();
+});
+
+test('switching to another topic and back preserves bottom pinning without being poisoned by old timeline scrollHeight', async (t) => {
+    fakeTimers(t);
+    const dom = new JSDOM('<div id="view"></div>', { url: 'https://vcpchat.local/', pretendToBeVisual: true });
+    openWindows.push(dom.window);
+    const doc = dom.window.document;
+    let topicId = 't_a';
+    let onConvChange = null;
+    const store = {
+        agent1__t_a: manyRecords(4),
+        agent1__t_b: manyRecords(2)
+    };
+    const heights = { agent1__t_a: 2000, agent1__t_b: 900 };
+    const timelineHeights = { current: 2000 };
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollHeight', {
+        configurable: true,
+        get() { return this.classList?.contains('side-traj-scroll') ? timelineHeights.current : 0; }
+    });
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+
+    const provider = createModelTrajectorySideProvider({
+        document: doc,
+        api: {
+            modelTrajectoryList: async (key) => {
+                const recs = store[key] || [];
+                timelineHeights.current = heights[key] || 0;
+                return { success: true, data: { records: recs, truncated: false, total: recs.length } };
+            },
+            modelTrajectoryClear: async () => ({ success: true }),
+            modelTrajectoryWatch: async () => ({ success: true }),
+            modelTrajectoryUnwatch: async () => ({ success: true }),
+            onModelTrajectoryChanged: () => () => {}
+        },
+        sidePaneController: {},
+        getConversation: () => ({ item: { id: 'agent1', name: '小助手' }, topicId }),
+        onConversationChange: cb => { onConvChange = cb; return () => {}; }
+    });
+
+    const handle = await provider.mountTab({ id: 'model-trajectory:main' }, doc.getElementById('view'));
+    const scroller = doc.querySelector('.side-traj-scroll');
+    assert.equal(scroller.scrollTop, 2000);
+
+    // 切去话题 B（高度更矮），再回到在后台新添了记录的话题 A：必须重新贴到 A 的最新底部（2800）
+    topicId = 't_b';
+    onConvChange?.();
+    await settle();
+    assert.equal(scroller.scrollTop, 900);
+
+    store.agent1__t_a = manyRecords(6);
+    heights.agent1__t_a = 2800;
+    topicId = 't_a';
+    onConvChange?.();
+    await settle();
+    assert.equal(scroller.scrollTop, 2800);
+
+    // 若用户先主动在话题 A 往上翻到 350，切去 B 再回 A 时停在 350（即使加载清空旧时间线期间触发被动 scroll 也不丢位置）
+    scroller.scrollTop = 350;
+    scroller.dispatchEvent(new dom.window.Event('scroll'));
+    topicId = 't_b';
+    onConvChange?.();
+    await settle();
+    topicId = 't_a';
+    onConvChange?.();
+    // 模拟切换回 A 处于 loading 清空旧时间线时浏览器派发的异步 scroll 事件
+    timelineHeights.current = 400;
+    scroller.scrollTop = 0;
+    scroller.dispatchEvent(new dom.window.Event('scroll'));
+    await settle();
+    assert.equal(scroller.scrollTop, 350);
+
+    await handle.dispose();
+});
+
+test('hidden-load scroll restoration and inactive-tab visibility isolation work cleanly', async (t) => {
+    fakeTimers(t);
+    const dom = new JSDOM('<div id="view"></div>', { url: 'https://vcpchat.local/', pretendToBeVisual: true });
+    openWindows.push(dom.window);
+    const doc = dom.window.document;
+    let hidden = false;
+    let tabVisible = true;
+    let topicId = 't_a';
+    let onConvChange = null;
+    let listCalls = 0;
+    let changed = null;
+    Object.defineProperty(doc, 'hidden', { configurable: true, get: () => hidden });
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 2000 });
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 400 });
+
+    let releasePending = null;
+    const provider = createModelTrajectorySideProvider({
+        document: doc,
+        api: {
+            modelTrajectoryList: async (key) => {
+                listCalls += 1;
+                if (releasePending && key === 'agent1__t_a') {
+                    await new Promise(resolve => { releasePending = resolve; });
+                }
+                return { success: true, data: { records: manyRecords(4), truncated: false, total: 4 } };
+            },
+            modelTrajectoryClear: async () => ({ success: true }),
+            modelTrajectoryWatch: async () => ({ success: true }),
+            modelTrajectoryUnwatch: async () => ({ success: true }),
+            onModelTrajectoryChanged: cb => { changed = cb; return () => {}; }
+        },
+        sidePaneController: {},
+        getConversation: () => ({ item: { id: 'agent1', name: '小助手' }, topicId }),
+        onConversationChange: cb => { onConvChange = cb; return () => {}; }
+    });
+
+    const handle = await provider.mountTab({ id: 'model-trajectory:main' }, doc.getElementById('view'), {
+        occurrence: { isVisible: () => tabVisible }
+    });
+    const scroller = doc.querySelector('.side-traj-scroll');
+    scroller.scrollTop = 350;
+    scroller.dispatchEvent(new dom.window.Event('scroll'));
+
+    topicId = 't_b';
+    onConvChange?.();
+    await settle();
+
+    // 切回 A 时恰好把窗口切后台，等 A 数据返回后切回可见，仍应还原到 350
+    let done = false;
+    releasePending = () => { done = true; };
+    const resolverRef = () => releasePending;
+    topicId = 't_a';
+    onConvChange?.();
+    hidden = true;
+    scroller.scrollTop = 0;
+    if (!done) resolverRef()?.();
+    releasePending = null;
+    await settle();
+    assert.equal(scroller.scrollTop, 0);
+    hidden = false;
+    doc.dispatchEvent(new dom.window.Event('visibilitychange'));
+    assert.equal(scroller.scrollTop, 350);
+
+    // 当切在别的侧栏标签页（tabVisible = false）收到更新，仅窗口切回可见时不能提前在后台重载
+    tabVisible = false;
+    const callsBefore = listCalls;
+    changed?.({ sessionKey: 'agent1__t_a' });
+    hidden = true;
+    hidden = false;
+    doc.dispatchEvent(new dom.window.Event('visibilitychange'));
+    await settle();
+    assert.equal(listCalls, callsBefore);
+
+    // 真正切回轨迹标签页（resume）时才补刷
+    tabVisible = true;
+    handle.resume();
+    await settle();
+    assert.equal(listCalls, callsBefore + 1);
+
+    // 切去其他侧栏标签页时 display:none 会把 scrollTop 归零：suspend/captureState/resume 必须保留原阅读位置 350
+    scroller.scrollTop = 350;
+    scroller.dispatchEvent(new dom.window.Event('scroll'));
+    tabVisible = false;
+    handle.suspend();
+    scroller.scrollTop = 0; // 模拟 Chromium display: none 清零 scrollTop
+    assert.equal(handle.captureState().scrollTop, 350);
+    tabVisible = true;
+    handle.resume();
+    assert.equal(scroller.scrollTop, 350);
+
+    await handle.dispose();
+});
+
+test('renders per-round duration and per-row distinct timestamps instead of repeating call.startedAt everywhere', async (t) => {
+    fakeTimers(t);
+    const t0 = new Date('2026-12-16T09:00:00.000+08:00').getTime();
+    const rec = {
+        id: 'call_times_ui',
+        requestId: 'req_times_ui',
+        sessionKey: 'agent1__t1',
+        startedAt: t0,
+        endedAt: t0 + 18500,
+        durationMs: 18500,
+        status: 'completed',
+        source: { kind: 'main' },
+        model: { modelId: 'gpt-5', params: {} },
+        request: { messages: [{ role: 'user', parts: [{ kind: 'text', text: '查时间' }] }] },
+        response: {
+            reasoningText: '第一轮先思考第二轮再整合',
+            reasoningBatchBreaks: [6],
+            text: [
+                '<<<[ROLE_DIVIDE_USER]>>>',
+                '<<<[VCP_TOOL_BATCH_START:b0]>>>',
+                '工具返回',
+                '<<<[VCP_TOOL_BATCH_END:b0]>>>',
+                '<<<[END_ROLE_DIVIDE_USER]>>>',
+                '答复内容'
+            ].join('\n'),
+            toolCalls: [{ kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{}' }],
+            toolCallBatchIndices: [0],
+            batchUsages: [{ inputTokens: 1000, outputTokens: 20, totalTokens: 1020 }],
+            trailingRoundUsage: { inputTokens: 1200, outputTokens: 30, totalTokens: 1230 },
+            usage: { inputTokens: 2200, outputTokens: 50, totalTokens: 2250, rounds: 2, lastRound: { inputTokens: 1200, outputTokens: 30, totalTokens: 1230 } },
+            timings: {
+                roundStarts: [t0, t0 + 12300],
+                batchReceived: [t0 + 12300],
+                reasoningStarts: [t0 + 2000, t0 + 14000],
+                proseStarts: [null, t0 + 16000],
+                toolCallStarts: [t0 + 5000]
+            }
+        }
+    };
+    const env = makeEnv({ recs: [rec] });
+    const handle = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
+
+    env.view.querySelector('.side-traj-call-bar').click();
+    const subRoundMetas = [...env.view.querySelectorAll('.side-traj-subround-meta')].map(el => el.textContent);
+    assert.match(subRoundMetas[0], /12\.3s/);
+    assert.match(subRoundMetas[0], /09:00:12/);
+    assert.match(subRoundMetas[1], /6\.20s/);
+    assert.match(subRoundMetas[1], /09:00:18/);
+
+    const rowMetas = [...env.view.querySelectorAll('.side-traj-subround .side-traj-row-meta')].map(el => el.textContent);
+    assert.deepEqual(rowMetas, ['09:00:02', '09:00:05', '09:00:12', '09:00:14', '09:00:16']);
+
+    await handle.dispose();
 });
