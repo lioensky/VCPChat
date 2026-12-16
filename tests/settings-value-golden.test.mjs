@@ -327,6 +327,8 @@ function historicalPayload(payload) {
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
     delete historical.terminalFontSize;
+    delete historical.terminalColorScheme;
+    delete historical.terminalPromptLine;
     for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
@@ -610,4 +612,23 @@ test('终端字号按整数保存，越界钳到 10–20，读不出数时取 13
     assert.equal(run('3'), 10);
     assert.equal(run(''), 13);
     input.value = previous;
+});
+
+test('终端配色默认跟随主题，可选几套常见配色；提示行默认关，打开后保存为 true', () => {
+    const scope = makeScope(baseCurrentSettings());
+    const fresh = renderAllSections();
+    const freshScheme = fresh.querySelector('[id="terminalColorScheme"]');
+    assert.equal(freshScheme?.value, 'follow');
+    assert.ok([...freshScheme.options].some(option => option.value === 'dracula'));
+    assert.equal(fresh.querySelector('[id="terminalPromptLine"]')?.checked, false);
+    fresh.remove();
+    const scheme = form.querySelector('#terminalColorScheme');
+    const promptLine = form.querySelector('#terminalPromptLine');
+    const previous = [scheme.value, promptLine.checked];
+    scheme.value = 'nord';
+    promptLine.checked = true;
+    const payload = collectSettings(schemaSurfaceSections(), { form, ...scope });
+    assert.equal(payload.terminalColorScheme, 'nord');
+    assert.equal(payload.terminalPromptLine, true);
+    [scheme.value, promptLine.checked] = previous;
 });

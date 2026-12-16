@@ -371,6 +371,8 @@ class SettingsManager extends EventEmitter {
             chatToolFontPreset: 'system',
             chatToolFontCustom: '',
             terminalFontSize: 13,
+            terminalColorScheme: 'follow',
+            terminalPromptLine: false,
             enableUserChatBubbleUi: true,
             showUserMetaInChatBubbleUi: true,
             enableTurnNavigator: true,

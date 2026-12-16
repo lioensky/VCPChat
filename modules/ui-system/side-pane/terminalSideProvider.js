@@ -11,7 +11,8 @@
 
 import { getHttpLinksForTerminalBufferLine } from './terminalLinks.js';
 import { buildTerminalTheme } from './terminalTheme.js';
-import { readTerminalFont, watchTerminalFont } from './terminalFont.js';
+import { TERMINAL_COLOR_PRESETS, readTerminalAppearance, watchTerminalAppearance } from './terminalAppearance.js';
+import { mountPromptLine } from './terminalPromptLine.js';
 import { normalizePowerShellReadlineRedraw } from './terminalDataTransform.js';
 import { createSidePaneRootScope } from './side-pane-occurrence.js';
 
@@ -116,14 +117,15 @@ export function createTerminalSideProvider({
             dispose: null
         };
 
-        const initialTheme = buildTerminalTheme(doc, screen);
-        // 字体跟随设置里的代码字体，字号取“终端字号”；先用默认值建，读到设置后再改
-        const initialFont = readTerminalFont(null);
+        // 外观（字体跟随代码字体、终端字号、配色、提示行）先用默认值建，读到设置后再改
+        let appearance = readTerminalAppearance(null);
+        session.appearance = appearance;
+        const initialTheme = buildTerminalTheme(doc, screen, appearance.scheme);
         const term = new xterm.Terminal({
             // 光标不闪：xterm 的闪烁动画让侧栏里一个空闲终端每秒重算样式约 55 次（约 2.5% 单核），用 xterm 默认的不闪烁光标。
             cursorBlink: false,
-            fontFamily: initialFont.fontFamily,
-            fontSize: initialFont.fontSize,
+            fontFamily: appearance.fontFamily,
+            fontSize: appearance.fontSize,
             scrollback: 5000,
             allowProposedApi: false,
             theme: initialTheme,
@@ -166,7 +168,11 @@ export function createTerminalSideProvider({
             if (!term?.options) return;
             if (!screen.isConnected || screen.closest?.('[data-side-terminal-stash]')) { themeStale = true; return; }
             themeStale = false;
-            const theme = buildTerminalTheme(doc, screen);
+            // 固定配色时外框（内边距那一圈）也涂成同一底色；跟随主题时交回 CSS，再从 CSS 读
+            const preset = TERMINAL_COLOR_PRESETS[appearance.scheme]?.colors;
+            screen.style.backgroundColor = preset?.background || '';
+            screen.style.color = preset?.foreground || '';
+            const theme = buildTerminalTheme(doc, screen, appearance.scheme);
             const serialized = JSON.stringify(theme);
             if (serialized === appliedTheme) return;
             appliedTheme = serialized;
@@ -176,13 +182,21 @@ export function createTerminalSideProvider({
         const ThemeObserver = doc.defaultView?.MutationObserver;
         const themeObserver = ThemeObserver && doc.body ? new ThemeObserver(applyTheme) : null;
         themeObserver?.observe(doc.body, { attributes: true, attributeFilter: ['class', 'data-vcp-theme'] });
-        // 设置里改了代码字体或终端字号：当场换，格子大小变了再排一次
-        const stopWatchingFont = watchTerminalFont(doc.defaultView, api, (font) => {
+        // 设置里改了外观：当场换。字体、字号变了格子大小跟着变，提示行开关会占掉一行高度，都要再排一次
+        const stopWatchingAppearance = watchTerminalAppearance(doc.defaultView, api, (next) => {
             if (session.disposed || !term?.options) return;
-            if (term.options.fontFamily === font.fontFamily && term.options.fontSize === font.fontSize) return;
-            term.options.fontFamily = font.fontFamily;
-            term.options.fontSize = font.fontSize;
-            session.fit?.();
+            const previous = appearance;
+            appearance = next;
+            session.appearance = next;
+            if (next.scheme !== previous.scheme) applyTheme();
+            let relayout = next.promptLine !== previous.promptLine;
+            if (term.options.fontFamily !== next.fontFamily || term.options.fontSize !== next.fontSize) {
+                term.options.fontFamily = next.fontFamily;
+                term.options.fontSize = next.fontSize;
+                relayout = true;
+            }
+            session.view?.refreshPromptLine?.();
+            if (relayout) session.fit?.();
         });
         if (xterm.FitAddon) {
             session.fitAddon = new xterm.FitAddon();
@@ -288,6 +302,7 @@ export function createTerminalSideProvider({
         const unsubscribeClear = api.onTerminalClear?.((payload) => {
             if (payload?.id !== session.sessionId) return;
             term.reset();
+            session.view?.promptLine?.reset();
             session.workspaceId = GO_OPTION_VALUE;
             session.view?.render();
             if (session.exited) {
@@ -395,7 +410,7 @@ export function createTerminalSideProvider({
             session.generation += 1;
             session.view = null;
             themeObserver?.disconnect();
-            stopWatchingFont();
+            stopWatchingAppearance();
             unsubscribeData?.();
             unsubscribeClear?.();
             unsubscribeResized?.();
@@ -512,9 +527,10 @@ export function createTerminalSideProvider({
             }
 
             // Workspaces (shared with the Git tab / V工程) as "jump to directory" shortcuts
+            let workspaces = [];
             try {
                 const res = await api.gitListWorkspaces?.();
-                const workspaces = res?.data?.workspaces || [];
+                workspaces = res?.data?.workspaces || [];
                 for (const ws of workspaces) {
                     const opt = doc.createElement('option');
                     opt.value = ws.id;
@@ -557,8 +573,19 @@ export function createTerminalSideProvider({
                 wsSelect.value = session.workspaceId;
                 wsSelect.disabled = session.directoryOperation || wsSelect.options.length <= 1;
             } };
+            // 提示行属于这一次挂载：挂在画面上方，不进终端缓冲区；开关、配色和字体变了都在这里重画
+            view.refreshPromptLine = () => {
+                if (session.appearance?.promptLine) {
+                    view.promptLine ??= mountPromptLine({ api, term, screen, workspaces, session });
+                    view.promptLine.refresh();
+                } else if (view.promptLine) {
+                    view.promptLine.dispose();
+                    view.promptLine = null;
+                }
+            };
             session.view = view;
             view.render();
+            view.refreshPromptLine();
 
             if (!resumed) {
                 term.open(screen);
@@ -639,6 +666,8 @@ export function createTerminalSideProvider({
                 if (viewReleased) return;
                 viewReleased = true;
                 void own.dispose('terminal-view-released');
+                view.promptLine?.dispose();
+                view.promptLine = null;
                 if (session.view === view) session.view = null;
                 if (!session.disposed && occurrence && !occurrence.signal?.aborted) {
                     stashFor(doc)?.appendChild(screen);
