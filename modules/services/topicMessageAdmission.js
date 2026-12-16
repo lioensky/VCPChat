@@ -414,8 +414,12 @@ class TopicMessageAdmission {
                 !ids.has(entry.entryId) || (token && entry.leaseToken === token))
                 .map(entry => ids.has(entry.entryId)
                     ? { ...entry, cancellationRequested: true } : entry);
+            // 交回被丢掉的用户消息（没写进历史），界面放回输入框，不让排队的话白丢。
+            const dropped = this.entries.filter(entry => ids.has(entry.entryId)
+                && !(token && entry.leaseToken === token) && !entry.committed && entry.message?.role === 'user')
+                .map(entry => copy(entry.message));
             await this.save(next);
-            return { success: true, cancelled: ids.size, activeRetained: Boolean(token) };
+            return { success: true, cancelled: ids.size, activeRetained: Boolean(token), dropped };
         });
     }
 
