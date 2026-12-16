@@ -161,6 +161,11 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
         label: '启用Agent音乐控制',
         rowStyle: 35,
     }),
+    switchField('enableDesktopTaskNotification', {
+        label: '后台完成单聊回复时发送系统通知',
+        labelTitle: '开启后，当单聊话题不在当前前台查看或主窗口位于后台时，回复完成或失败将发送系统桌面通知。',
+        rowStyle: 35,
+    }),
     // 旧 advancedDivider（<hr>，data-vcp-style=36）不再编译输出：行语义分隔
     // 由 canonical 行自带的 hairline 承担，投影 pass 本就挂载即删（M5-b）。
     custom('topicSummaryModelContainer', buildTopicSummaryModelRow, ['topicSummaryModel'], {

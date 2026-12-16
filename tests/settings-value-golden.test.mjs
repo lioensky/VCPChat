@@ -258,7 +258,7 @@ function fillFormRandomly(form, rng) {
     const inputs = form.querySelectorAll('input, textarea, select');
     for (const control of inputs) {
         // The new fields are covered separately; preserve the historical seed sequence.
-        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'enableInputOptimization', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'gpuPreference'].includes(control.id)) continue;
+        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'enableInputOptimization', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'gpuPreference', 'enableDesktopTaskNotification'].includes(control.id)) continue;
         const type = control.type;
         if (type === 'file' || type === 'button' || type === 'submit' || control.disabled) continue;
         if (type === 'checkbox') {
@@ -326,10 +326,7 @@ function historicalPayload(payload) {
     delete historical.gpuPreference;
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
-    delete historical.terminalFontSize;
-    delete historical.terminalColorScheme;
-    delete historical.terminalPromptLine;
-    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
+    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt', 'enableDesktopTaskNotification']) {
         delete historical[key];
     }
     return historical;
@@ -594,41 +591,22 @@ test('输入优化开关关闭时仍独立保存已选模型', () => {
     assert.equal(payload.inputOptimizationModel, 'polish-model');
 });
 
-test('终端字号按整数保存，越界钳到 10–20，读不出数时取 13', () => {
-    const scope = makeScope(baseCurrentSettings());
-    // 新渲染的表单（设置文件里还没有这一项）显示默认值；重复渲染时 id 会和共享表单重名，按属性查
-    const fresh = renderAllSections();
-    assert.equal(fresh.querySelector('[id="terminalFontSize"]')?.value, '13');
-    fresh.remove();
-    const input = form.querySelector('#terminalFontSize');
-    assert.ok(input, '界面与外观里有终端字号');
-    const previous = input.value;
-    const run = (value) => {
-        input.value = value;
-        return collectSettings(schemaSurfaceSections(), { form, ...scope }).terminalFontSize;
-    };
-    assert.equal(run('16'), 16);
-    assert.equal(run('99'), 20);
-    assert.equal(run('3'), 10);
-    assert.equal(run(''), 13);
-    input.value = previous;
-});
+test('后台单聊桌面通知开关默认为 false 并按开关值保存', () => {
+    const sections = schemaSurfaceSections().filter(section => section.key === 'advanced-features');
+    const freshDom = new JSDOM('<!doctype html><html><body></body></html>');
+    const freshForm = freshDom.window.document.createElement('form');
+    freshForm.replaceChildren(...renderSchemaSection(sections[0], freshDom.window.document));
+    const freshControl = freshForm.querySelector('#enableDesktopTaskNotification');
+    assert.ok(freshControl, 'advanced-features 应渲染 #enableDesktopTaskNotification');
+    assert.equal(freshControl.checked, false);
+    assert.equal(collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) }).enableDesktopTaskNotification, false);
 
-test('终端配色默认跟随主题，可选几套常见配色；提示行默认关，打开后保存为 true', () => {
-    const scope = makeScope(baseCurrentSettings());
-    const fresh = renderAllSections();
-    const freshScheme = fresh.querySelector('[id="terminalColorScheme"]');
-    assert.equal(freshScheme?.value, 'follow');
-    assert.ok([...freshScheme.options].some(option => option.value === 'dracula'));
-    assert.equal(fresh.querySelector('[id="terminalPromptLine"]')?.checked, false);
-    fresh.remove();
-    const scheme = form.querySelector('#terminalColorScheme');
-    const promptLine = form.querySelector('#terminalPromptLine');
-    const previous = [scheme.value, promptLine.checked];
-    scheme.value = 'nord';
-    promptLine.checked = true;
-    const payload = collectSettings(schemaSurfaceSections(), { form, ...scope });
-    assert.equal(payload.terminalColorScheme, 'nord');
-    assert.equal(payload.terminalPromptLine, true);
-    [scheme.value, promptLine.checked] = previous;
+    applySettings(sections, freshForm, { enableDesktopTaskNotification: true });
+    assert.equal(freshControl.checked, true);
+    assert.equal(collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) }).enableDesktopTaskNotification, true);
+
+    applySettings(sections, freshForm, { enableDesktopTaskNotification: false });
+    assert.equal(freshControl.checked, false);
+    assert.equal(collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) }).enableDesktopTaskNotification, false);
+    freshDom.window.close();
 });

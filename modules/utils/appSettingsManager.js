@@ -405,6 +405,7 @@ class SettingsManager extends EventEmitter {
             enableDistributedServerLogs: false,
             enableVcpToolInjection: false,
             enableThoughtChainInjection: false,
+            enableDesktopTaskNotification: false,
             ragOverlaySettings: {
                 enabled: true,
                 passThrough: true,

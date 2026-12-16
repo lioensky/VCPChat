@@ -72,6 +72,7 @@ const mainChatSettingsOwner = createMainChatSettingsOwner({ initial: {
     enableRegenerateConfirmation: true, // 重新回复确认机制开关
     flowlockContinueDelay: 5, // 心流锁续写延迟（秒）
     enableThoughtChainInjection: false, // 元思考注入上下文开关
+    enableDesktopTaskNotification: false, // 后台完成单聊回复时发送系统桌面通知
     fileKey: '',
     enableWideChatLayout: false,
     chatHeaderStyle: 'classic',
