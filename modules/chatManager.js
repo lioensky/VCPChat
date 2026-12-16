@@ -80,6 +80,43 @@ export const chatManager = (() => {
         }
     }
 
+    // 发出去的草稿留一份（原样的文字和附件对象），按停止撤回时放回输入框。
+    // 只留最近几条：撤回只针对刚发出的、或还在排队没入场的消息。
+    const SENT_DRAFT_LIMIT = 20;
+    const sentDrafts = new Map();
+    function rememberSentDraft(messageId, draft) {
+        if (!messageId) return;
+        sentDrafts.delete(messageId);
+        sentDrafts.set(messageId, { ...draft, sentAt: Date.now() });
+        while (sentDrafts.size > SENT_DRAFT_LIMIT) sentDrafts.delete(sentDrafts.keys().next().value);
+    }
+    function getSentDraft(messageId) {
+        return sentDrafts.get(messageId) || null;
+    }
+    // 把撤回的消息放回输入框：没有草稿留底的，用消息里的文字。输入框里已经写了新的，放回的接在前面，两段都不丢。
+    function restoreSentDrafts(messages) {
+        const { messageInput } = elements;
+        if (!messageInput || !Array.isArray(messages) || messages.length === 0) return false;
+        const texts = [];
+        const files = [];
+        for (const message of messages) {
+            const draft = sentDrafts.get(message?.id);
+            sentDrafts.delete(message?.id);
+            const text = draft ? draft.content : (typeof message?.content === 'string' ? message.content : '');
+            if (text) texts.push(text);
+            if (draft?.attachedFiles?.length) files.push(...draft.attachedFiles);
+        }
+        if (!texts.length && !files.length) return false;
+        const current = messageInput.value;
+        messageInput.value = [...texts, ...(current ? [current] : [])].join('\n\n');
+        if (files.length) attachedFilesRef.set([...files, ...(attachedFilesRef.get() || [])]);
+        mainRendererFunctions.updateAttachmentPreview?.();
+        uiHelper.autoResizeTextarea(messageInput);
+        messageInput.dispatchEvent?.(new Event('input', { bubbles: true }));
+        messageInput.focus?.();
+        return true;
+    }
+
     function cancelStreamAdmissionRelay(messageId) {
         const checking = streamBoundaryChecks.get(messageId);
         const intent = streamCompactionRequests.get(messageId);
@@ -2320,6 +2357,7 @@ export const chatManager = (() => {
                 if (!accepted?.success) {
                     throw new Error(accepted?.error || accepted?.code || '消息暂挂失败');
                 }
+                if (!request) rememberSentDraft(userMessage.id, { content: rawInputSnapshot, attachedFiles: [...attachedFiles] });
                 if (isSendContextCurrent() && input.value === rawInputSnapshot
                     && (request || attachedFilesRef.get() === attachedFiles)) {
                     if (!request) {
@@ -3238,6 +3276,8 @@ export const chatManager = (() => {
         prepareStreamCompressionReady,
         hasStreamAdmissionRelay,
         cancelStreamAdmissionRelay,
+        getSentDraft,
+        restoreSentDrafts,
         finishStreamAdmissionRelay,
         finishStreamContextCompaction,
         abandonStreamContextCompaction,

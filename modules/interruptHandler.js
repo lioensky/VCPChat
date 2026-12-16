@@ -15,7 +15,7 @@ function initialize(api) {
  * @param {string} messageId - The ID of the message/request to interrupt.
  * @returns {Promise<{success: boolean, error?: string, message?: string}>}
  */
-async function interrupt(messageId) {
+async function interrupt(messageId, { closeLocal = false } = {}) {
     if (!electronAPI || typeof electronAPI.interruptVcpRequest !== 'function') {
         const errorMsg = 'Interrupt handler is not initialized or interruptVcpRequest is not available on electronAPI.';
         console.error(errorMsg);
@@ -28,7 +28,7 @@ async function interrupt(messageId) {
 
     console.log(`[InterruptHandler] Requesting interruption for messageId: ${messageId}`);
     try {
-        const result = await electronAPI.interruptVcpRequest({ messageId });
+        const result = await electronAPI.interruptVcpRequest(closeLocal ? { messageId, closeLocal: true } : { messageId });
         if (result.success) {
             console.log(`[InterruptHandler] Successfully sent interrupt for ${messageId}.`);
         } else {

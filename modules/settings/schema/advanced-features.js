@@ -131,6 +131,16 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
         labelTitle: '开启后，AI回复中的按钮将可以点击并自动发送消息',
         rowStyle: 33,
     }),
+    // 发出后多久内按停止算发错，连同提问一起撤回、原话放回输入框；0 = 不撤回
+    number('stopRetractSeconds', {
+        label: '发出后撤回时限 (秒):',
+        hint: '发出后这段时间内按停止，提问和回复一起撤回，原话放回输入框。设为 0 或清空则不撤回，默认 3 秒。',
+        defaultValue: 3,
+        step: 0.5,
+        min: 0,
+        max: 30,
+        save: { parse: 'float', nanFallback: 3, min: 0, max: 30 }, // 不设 fallback：0 要留作“不撤回”
+    }),
     switchField('enableContextSanitizer', {
         label: '上下文HTML标签转MD净化器',
         labelTitle: '开启后，在提交给AI的上下文中，较早的AI消息的HTML将被转换为Markdown以节省Token。',

@@ -326,6 +326,8 @@ function historicalPayload(payload) {
     delete historical.gpuPreference;
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
+    // 发出后撤回时限，旧收集器没有；取值在本文件末尾测。
+    delete historical.stopRetractSeconds;
     for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
@@ -589,4 +591,14 @@ test('输入优化开关关闭时仍独立保存已选模型', () => {
     const payload = collectSettings(schemaSurfaceSections(), { form, ...makeScope(baseCurrentSettings()) });
     assert.equal(payload.enableInputOptimization, false);
     assert.equal(payload.inputOptimizationModel, 'polish-model');
+});
+
+test('发出后撤回时限按秒保存，0 保留为“不撤回”，清空等于 0，钳在 0–30', () => {
+    const control = form.querySelector('#stopRetractSeconds');
+    assert.ok(control);
+    const scope = makeScope(baseCurrentSettings());
+    for (const [raw, expected] of [['0', 0], ['1.5', 1.5], ['', 0], ['99', 30], ['-2', 0]]) {
+        control.value = raw;
+        assert.equal(collectSettings(schemaSurfaceSections(), { form, ...scope }).stopRetractSeconds, expected, raw);
+    }
 });
