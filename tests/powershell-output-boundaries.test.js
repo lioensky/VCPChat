@@ -92,28 +92,38 @@ test('the startup handshake is held back from the side-pane mirror until PowerSh
         return source.slice(begin, source.indexOf('\n}', begin) + 2);
     };
     const notified = [];
-    // 握手状态和回放挂在终端记录上（每个池内终端各一份）
+    // 握手状态、回放和输入暂存挂在终端记录上（每个池内终端各一份）
     const context = { guiWindow: null, console, notifyMirrors: (_terminal, method, data) => notified.push([method, data]) };
     vm.createContext(context);
     vm.runInContext([
         'const MIRROR_REPLAY_LIMIT = 1024;',
         "var windowTerminalId = 'user';",
-        "var terminal = { id: 't1', replay: { chunks: [], head: 0, length: 0 }, startupPending: true, startupHeld: '' };",
+        'var written = [];',
+        "var terminal = { id: 't1', replay: { chunks: [], head: 0, length: 0 }, startupPending: true, startupHeld: '',",
+        "    startupInput: '', pty: { write: data => written.push(data) } };",
+        'var getPool = () => ({ touch() {}, setHeld() {} });',
         pick('appendReplay'),
         pick('readReplay'),
         pick('emitMirrorData'),
         pick('sendToWindow'),
         pick('releaseMirrorStartup'),
         pick('dispatchPtyData'),
+        pick('writeTerminalInput'),
         'this.release = text => releaseMirrorStartup(terminal, text); this.getReplay = () => readReplay(terminal);',
+        'this.write = data => writeTerminalInput(terminal, data); this.written = written;',
         'this.dispatch = data => dispatchPtyData(terminal, data);'
     ].join('\n'), context);
     context.dispatch("[Console]::OutputEncoding = ...; Write-Host $__vcpReady\r\n__VCP_PTY_READY_x__\r\n");
     assert.deepEqual(notified, [], 'nothing reaches the side pane during startup');
+    assert.equal(context.write('ls\r'), true);
+    assert.deepEqual([...context.written], [], 'input typed during the handshake is held');
     context.release('PS C:\\> ');
+    assert.deepEqual([...context.written], ['ls\r'], 'held input reaches the shell after the release');
     context.dispatch('dir\r\n');
     assert.deepEqual(notified.map(([, data]) => data), ['PS C:\\> ', 'dir\r\n']);
     assert.equal(context.getReplay(), 'PS C:\\> dir\r\n');
+    context.write('x');
+    assert.deepEqual([...context.written], ['ls\r', 'x'], 'after startup input goes straight through');
 });
 function loadReplayBuffer(limit) {
     const source = fs.readFileSync(path.join(__dirname, '../VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js'), 'utf8');

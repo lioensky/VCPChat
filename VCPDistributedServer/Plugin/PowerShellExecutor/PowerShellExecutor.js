@@ -651,6 +651,10 @@ function sendToWindow(terminal, dataStr) {
 // 输入与尺寸调整直接落到同一个 PTY，AI 工具执行的命令因此对两处都可见。
 // 每个终端一个 PTY，镜像、回放缓存、握手暂存都按终端分开
 const MIRROR_REPLAY_LIMIT = 256 * 1024;
+// 握手后发 Ctrl+L 清掉 ConPTY 屏上的握手残留，最多等这么久
+const STARTUP_CLEAR_TIMEOUT_MS = 3000;
+// 握手期间视图（侧栏）写进来的输入先攒着（terminal.startupInput），握手放行后按顺序补发。
+// 不然 shell 先执行了这些输入，输出落在清屏之前，被握手一起收掉
 // 回放缓存按块存：满了从头部整块丢掉，每块均摊 O(1)，只在挂载回放时拼一次。
 // 原来每块都把 256KB 拼接再切片，刷屏输出时主进程每秒要复制几百 MB（改成有界缓冲预算）
 
@@ -698,6 +702,10 @@ function releaseMirrorStartup(terminal, afterReady = null) {
     terminal.startupHeld = '';
     const releasedOutput = afterReady === null ? held : afterReady;
     emitMirrorData(terminal, releasedOutput);
+    // 握手期间视图打进来的字现在才交给 shell，见 writeTerminalInput
+    const input = terminal.startupInput;
+    terminal.startupInput = '';
+    if (input && terminal.pty) terminal.pty.write(input);
     sendToWindow(terminal, releasedOutput);
 }
 
@@ -757,6 +765,7 @@ function initTerminalState(terminal) {
     terminal.replay = { chunks: [], head: 0, length: 0 };
     terminal.startupPending = false;
     terminal.startupHeld = '';
+    terminal.startupInput = '';
     terminal.sinks = new Set();
     terminal.size = { ...defaultSize };
     terminal.activeAbort = null;
@@ -892,6 +901,10 @@ function writeTerminalInput(terminal, data) {
     getPool().touch(terminal);
     // 用户亲手在 Agent 终端里打字＝接管：不再自动分给别的调用、不按空闲回收，关掉它的标签才交还
     getPool().setHeld(terminal, true);
+    if (terminal.startupPending) {
+        terminal.startupInput += data;
+        return true;
+    }
     terminal.pty.write(data);
     return true;
 }
@@ -1062,6 +1075,7 @@ function createNewPtySession(terminal) {
     const encodedReadyBoundary = Buffer.from(readyBoundary, 'utf8').toString('base64');
     terminal.startupPending = true;
     terminal.startupHeld = '';
+    terminal.startupInput = '';
 
     terminal.readyPromise = new Promise((resolve, reject) => {
         let startupOutput = '';
@@ -1083,8 +1097,27 @@ function createNewPtySession(terminal) {
             }
         };
 
+        // 握手的输入回显（初始化命令按列宽折成十几行）和就绪标记虽然不投影，却还占着
+        // ConPTY 屏幕的上方，shell 的光标停在它们下面。侧栏只收到标记之后的提示符、画在第一行，
+        // 之后 PSReadLine 按绝对坐标重绘时光标跳下去，上方留出一大片空白；改尺寸时 ConPTY 整屏重绘还会把初始化命令画出来。
+        // 所以 Windows 上看到标记后先发 Ctrl+L（PSReadLine 的清屏键，不回显、不进历史），等 ConPTY 输出清屏
+        // （ESC[2J）后才放行，只放清屏之后的重绘；等不到就照旧放出标记之后的内容。
+        let afterMarker = null;
+        const finishStartup = (released) => {
+            settled = true;
+            cleanupReadyProbe();
+            if (terminal.pty === currentPtyProcess) releaseMirrorStartup(terminal, released);
+            resolve();
+        };
+
         readyListener = currentPtyProcess.onData((data) => {
             if (settled) {
+                return;
+            }
+            if (afterMarker !== null) {
+                afterMarker += data.toString('utf8');
+                const clearIndex = afterMarker.indexOf('\x1b[2J');
+                if (clearIndex !== -1) finishStartup(afterMarker.slice(clearIndex + 4));
                 return;
             }
 
@@ -1114,12 +1147,17 @@ function createNewPtySession(terminal) {
             const flatIndex = startupFlattened.indexOf(readyBoundary);
             if (flatIndex !== -1) {
                 const rawEnd = flatToRaw[flatIndex + readyBoundary.length - 1] + 1;
-                settled = true;
-                cleanupReadyProbe();
-                if (terminal.pty === currentPtyProcess) {
-                    releaseMirrorStartup(terminal, startupOutput.slice(rawEnd).replace(/^\r?\n/, ''));
+                const tail = startupOutput.slice(rawEnd).replace(/^\r?\n/, '');
+                if (os.platform() !== 'win32' || terminal.pty !== currentPtyProcess) {
+                    finishStartup(tail);
+                    return;
                 }
-                resolve();
+                afterMarker = tail;
+                if (timeoutId) clearTimeout(timeoutId);
+                timeoutId = setTimeout(() => {
+                    if (!settled) finishStartup(afterMarker);
+                }, STARTUP_CLEAR_TIMEOUT_MS);
+                currentPtyProcess.write('\x0c');
             }
         });
 
