@@ -1746,18 +1746,17 @@ body[data-vcp-theme="dark"] .vcp-tool-result-bubble th {
 /* --- User Clicked Button Bubble --- */
 .user-clicked-button-bubble {
     display: inline-block;
-    background: color-mix(in srgb, var(--secondary-bg) 92%, var(--highlight-text) 8%);
-    background-size: 200% 200%;
-    animation: none;
-    color: #ffffff;
+    background: color-mix(in srgb, var(--secondary-bg) 88%, var(--highlight-text) 12%);
+    color: var(--primary-text);
+    border: 1px solid color-mix(in srgb, var(--highlight-text) 24%, var(--border-color));
     padding: 5px 12px;
     border-radius: 16px;
     font-size: 0.9em;
     font-weight: 500;
     margin: 2px 4px;
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+    box-shadow: 0 1px 4px color-mix(in srgb, var(--primary-text) 10%, transparent);
     cursor: default;
-    transition: transform 0.2s ease, box-shadow 0.2s ease;
+    transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
     position: relative;
     overflow: hidden;
 }
@@ -1770,8 +1769,9 @@ body[data-vcp-theme="dark"] .vcp-tool-result-bubble th {
 }
 
 .user-clicked-button-bubble:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.3);
+    transform: translateY(-1px);
+    border-color: color-mix(in srgb, var(--highlight-text) 42%, var(--border-color));
+    box-shadow: 0 3px 8px color-mix(in srgb, var(--primary-text) 14%, transparent);
 }
 
 /* --- VCPChatCanvas Placeholder (Mini IDE Style) --- */
