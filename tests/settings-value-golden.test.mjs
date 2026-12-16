@@ -326,8 +326,9 @@ function historicalPayload(payload) {
     delete historical.gpuPreference;
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
-    // 发出后撤回时限，旧收集器没有；取值在本文件末尾测。
-    delete historical.stopRetractSeconds;
+    delete historical.terminalFontSize;
+    delete historical.terminalColorScheme;
+    delete historical.terminalPromptLine;
     for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
         delete historical[key];
     }
@@ -593,12 +594,41 @@ test('输入优化开关关闭时仍独立保存已选模型', () => {
     assert.equal(payload.inputOptimizationModel, 'polish-model');
 });
 
-test('发出后撤回时限按秒保存，0 保留为“不撤回”，清空等于 0，钳在 0–30', () => {
-    const control = form.querySelector('#stopRetractSeconds');
-    assert.ok(control);
+test('终端字号按整数保存，越界钳到 10–20，读不出数时取 13', () => {
     const scope = makeScope(baseCurrentSettings());
-    for (const [raw, expected] of [['0', 0], ['1.5', 1.5], ['', 0], ['99', 30], ['-2', 0]]) {
-        control.value = raw;
-        assert.equal(collectSettings(schemaSurfaceSections(), { form, ...scope }).stopRetractSeconds, expected, raw);
-    }
+    // 新渲染的表单（设置文件里还没有这一项）显示默认值；重复渲染时 id 会和共享表单重名，按属性查
+    const fresh = renderAllSections();
+    assert.equal(fresh.querySelector('[id="terminalFontSize"]')?.value, '13');
+    fresh.remove();
+    const input = form.querySelector('#terminalFontSize');
+    assert.ok(input, '界面与外观里有终端字号');
+    const previous = input.value;
+    const run = (value) => {
+        input.value = value;
+        return collectSettings(schemaSurfaceSections(), { form, ...scope }).terminalFontSize;
+    };
+    assert.equal(run('16'), 16);
+    assert.equal(run('99'), 20);
+    assert.equal(run('3'), 10);
+    assert.equal(run(''), 13);
+    input.value = previous;
+});
+
+test('终端配色默认跟随主题，可选几套常见配色；提示行默认关，打开后保存为 true', () => {
+    const scope = makeScope(baseCurrentSettings());
+    const fresh = renderAllSections();
+    const freshScheme = fresh.querySelector('[id="terminalColorScheme"]');
+    assert.equal(freshScheme?.value, 'follow');
+    assert.ok([...freshScheme.options].some(option => option.value === 'dracula'));
+    assert.equal(fresh.querySelector('[id="terminalPromptLine"]')?.checked, false);
+    fresh.remove();
+    const scheme = form.querySelector('#terminalColorScheme');
+    const promptLine = form.querySelector('#terminalPromptLine');
+    const previous = [scheme.value, promptLine.checked];
+    scheme.value = 'nord';
+    promptLine.checked = true;
+    const payload = collectSettings(schemaSurfaceSections(), { form, ...scope });
+    assert.equal(payload.terminalColorScheme, 'nord');
+    assert.equal(payload.terminalPromptLine, true);
+    [scheme.value, promptLine.checked] = previous;
 });
