@@ -26,6 +26,7 @@ function summarizeCommandRun(run) {
         endedAt: run.endedAt,
         outputSource: run.outputSource,
         receipt: run.receipt,
+        terminalId: run.terminalId, // 终端池里哪个终端跑的
     };
 }
 
@@ -40,7 +41,7 @@ function emitCommandRunChanged(run) {
     }
 }
 
-function beginCommandRun(command, { outputSource = 'pty' } = {}) {
+function beginCommandRun(command, { outputSource = 'pty', terminalId = null } = {}) {
     commandRunSequence += 1;
     const run = {
         id: `run-${Date.now().toString(36)}-${commandRunSequence}`,
@@ -52,6 +53,7 @@ function beginCommandRun(command, { outputSource = 'pty' } = {}) {
         rawTruncated: false,
         outputSource,
         receipt: null,
+        terminalId,
     };
     commandRuns.push(run);
     if (commandRuns.length > COMMAND_RUN_LIMIT) {

@@ -1,11 +1,11 @@
 :root {
     --viewer-header-height: 40px;
     --viewer-strip-height: 72px;
-    --viewer-panel-bg: var(--secondary-bg);
-    --viewer-button-hover: color-mix(in srgb, var(--primary-text) 10%, transparent);
 }
 
 body {
+    --viewer-panel-bg: var(--secondary-bg);
+    --viewer-button-hover: color-mix(in srgb, var(--primary-text) 10%, transparent);
     box-sizing: border-box;
     display: grid;
     grid-template-columns: minmax(0, 1fr);

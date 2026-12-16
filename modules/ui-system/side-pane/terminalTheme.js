@@ -10,6 +10,8 @@
 
 'use strict';
 
+import { TERMINAL_COLOR_PRESETS } from './terminalAppearance.js';
+
 export const LIGHT_PALETTE = Object.freeze({
     black: '#5c5c5c', red: '#e03131', green: '#1e8a3e', yellow: '#e07b00',
     blue: '#0b7fff', magenta: '#9e77ed', cyan: '#0aa7a7', white: '#adadad',
@@ -54,7 +56,10 @@ export const DARK_FALLBACK_BG = '#14161a';
 
 const isTransparent = (value) => !value || value === 'transparent' || /^rgba\([^)]*,\s*0\)$/.test(value);
 
-export function buildTerminalTheme(doc, element) {
+/** scheme 为“设置 → 终端配色”的值：follow（默认）跟随界面主题，其余是固定配色，不随明暗切换 */
+export function buildTerminalTheme(doc, element, scheme = 'follow') {
+    const preset = TERMINAL_COLOR_PRESETS[scheme];
+    if (preset) return { ...preset.colors };
     const light = isLightTheme(doc);
     // 底色和前景由 CSS（.side-terminal-screen 的 background / color）决定，这里只读浏览器算好的结果，
     // 保证 xterm 画布和外框同色，主题切换时也跟着变。

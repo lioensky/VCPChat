@@ -88,6 +88,16 @@ def wait_until(probe, *, timeout_ms=10000, poll_interval_ms=200,
         time.sleep(min(poll_interval_ms, remaining_ms) / 1000)
 
 
+# 指定了控件引用而引用已失效时，换通道按文字去找可能点到另一个同名控件
+_NO_FALLBACK = ("ELEMENT_STALE", "ELEMENT_MISMATCH", "COORDINATE_STALE")
+
+
+class _Abort(Exception):
+    def __init__(self, response):
+        super().__init__(response.get("error"))
+        self.response = response
+
+
 def run_fallback(channels, handlers):
     """
     按通道依次执行定位/动作。
@@ -118,6 +128,8 @@ def run_fallback(channels, handlers):
                     "error": str(result.get("error") or "通道执行失败。"),
                     "errorDetails": result.get("errorDetails"),
                 })
+                if (result.get("errorDetails") or {}).get("code") in _NO_FALLBACK:
+                    raise _Abort(result)
                 continue
             attempts.append({
                 "channel": channel,
@@ -125,6 +137,12 @@ def run_fallback(channels, handlers):
                 "elapsedMs": elapsed_ms,
             })
             return result, channel, attempts
+        except _Abort as abort:
+            details = abort.response["errorDetails"]
+            raise ScreenPilotError(
+                details["code"], abort.response.get("error") or details.get("message"),
+                retryable=True, details={"attempts": attempts},
+            ) from None
         except Exception as error:
             attempts.append({
                 "channel": channel,

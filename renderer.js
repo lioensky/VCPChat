@@ -445,6 +445,11 @@ const mainChatSendOwner = createMainChatSendOwner({
     notify: (message, type) => uiHelperFunctions?.showToastNotification?.(message, type),
     isGroupQueueActive: (groupId, topicId) => activeGroupQueueScopes.has(toGroupQueueScopeKey(groupId, topicId)),
     clearGroupQueueActive: (groupId, topicId) => activeGroupQueueScopes.delete(toGroupQueueScopeKey(groupId, topicId)),
+    // 发出后多久内按停止算“发错了”，连同提问一起撤回、放回输入框
+    getRetractWindowMs: () => {
+        const seconds = Number(mainChatSettingsOwner.get()?.stopRetractSeconds);
+        return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 3000;
+    },
 });
 const mainChatSettingsPresentationOwner = createMainChatSettingsPresentationOwner({
     documentRef: document,

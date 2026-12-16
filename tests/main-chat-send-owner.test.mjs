@@ -61,9 +61,12 @@ test('send owner projects interrupt mode and dispatches the matching agent reque
     assert.equal(sendButton.attributes['aria-label'], '中止回复');
     assert.equal(sendButton.attributes['aria-busy'], 'true');
     await owner.handleAction();
+    // 先在本地收尾，再通知后台、不等它；还没开始流的占位直接撤掉，不弹“已发送中止信号”
     assert.deepEqual(calls, [
+        ['cancel', 'message-a', 'user-stop'],
         ['agent-interrupt', 'message-a'],
-        ['notify', '已发送中止信号。', 'success'],
+        ['discard', 'message-a'],
+        ['remove', 'message-a', false],
     ]);
 });
 
@@ -131,9 +134,10 @@ test('send owner suppresses late interrupt completion after dispose', async () =
     const pending = owner.interrupt();
     owner.dispose();
     owner.dispose();
-    resolveInterrupt({ success: true });
+    resolveInterrupt?.({ success: true });
     assert.equal(await pending, false);
-    assert.deepEqual(calls, []);
+    // 本地收尾在按下时同步发起；释放后的迟到结果不再提示
+    assert.deepEqual(calls, ['cancel']);
     assert.equal(await owner.handleAction(), false);
 });
 
@@ -193,7 +197,7 @@ test('active reply with a draft sends to admission instead of interrupting; empt
     assert.deepEqual(calls, ['send', ['interrupt', 'active']]);
 });
 
-test('user Stop freezes the active scope and never waits for cancellation disk ACK before local fallback', async () => {
+test('user Stop freezes the active scope, finishes locally first and never waits for the backend', async () => {
     const events = [];
     let finishCancellation;
     const selected = ref({ id: 'a', type: 'agent' });
@@ -222,8 +226,8 @@ test('user Stop freezes the active scope and never waits for cancellation disk A
     assert.deepEqual(events, [
         ['cancel-relay', 'active'],
         ['cancel-pending', { itemType: 'agent', itemId: 'a', topicId: 't' }],
-        ['interrupt', 'active'],
         ['local', 'active'],
+        ['interrupt', 'active'],
     ]);
     finishCancellation({ success: true });
     await Promise.resolve();
@@ -409,13 +413,12 @@ test('focus-following switches between queue-send and interrupt while keeping dr
     }
 });
 
-test('Stop enters stopping-mode immediately, deduplicates in-flight clicks, and clears when reply ends or fails', async () => {
+// （管理员：按下去就停，不等后台确认；发出后马上按停止就是发错了，撤回到输入框)
+test('Stop lights stopping-mode at once, dedupes clicks, and clears after the local finish without waiting for the backend', async () => {
     const calls = [];
-    let resolveInterrupt1;
-    let resolveInterrupt2;
     let currentMsg = { id: 'msg-a', role: 'assistant', isThinking: true };
-    let callCount = 0;
     const sendButton = button();
+    let finishLocal;
     const owner = createMainChatSendOwner({
         button: sendButton,
         messagesRoot: { querySelector: () => (currentMsg ? { isConnected: true, classList: { contains: () => true } } : null) },
@@ -429,17 +432,12 @@ test('Stop enters stopping-mode immediately, deduplicates in-flight clicks, and 
             discardStreamingMessage: id => calls.push(['discard', id]),
         },
         chatAPI: {},
-        interruptHandler: {
-            interrupt: id => {
-                calls.push(['interrupt', id]);
-                callCount += 1;
-                return new Promise(resolve => {
-                    if (callCount === 1) resolveInterrupt1 = resolve;
-                    else resolveInterrupt2 = resolve;
-                });
-            },
-        },
-        getAdapter: () => ({ cancelStream: async (id, reason) => (calls.push(['cancel', id, reason]), { kind: 'cancelled' }) }),
+        // 后台通知永远不回：停止不能卡在这里
+        interruptHandler: { interrupt: (id, options) => { calls.push(['interrupt', id, options]); return new Promise(() => {}); } },
+        getAdapter: () => ({ cancelStream: (id, reason) => {
+            calls.push(['cancel', id, reason]);
+            return new Promise(resolve => { finishLocal = () => { currentMsg = null; resolve({ kind: 'cancelled' }); }; });
+        } }),
         getChatManager: () => null,
         messageRenderer: { removeMessageById: (id, p) => calls.push(['remove', id, p]) },
         notify: (msg, type) => calls.push(['notify', msg, type]),
@@ -447,87 +445,132 @@ test('Stop enters stopping-mode immediately, deduplicates in-flight clicks, and 
 
     owner.update();
     assert.equal(sendButton.dataset.stopping, 'false');
-    assert.equal(sendButton.classList.contains('stopping-mode'), false);
-
-    // First Stop click lights up stopping-mode immediately; duplicate click while in-flight is deduplicated.
     const first = owner.interrupt();
     assert.equal(sendButton.dataset.stopping, 'true');
     assert.equal(sendButton.classList.contains('stopping-mode'), true);
-    assert.equal(sendButton.title, '正在中止回复…');
     assert.equal(sendButton.attributes['aria-label'], '正在中止回复');
-
     await owner.interrupt();
-    assert.equal(calls.filter(c => c[0] === 'interrupt').length, 1);
+    assert.equal(calls.filter(c => c[0] === 'cancel').length, 1);
+    assert.deepEqual(calls.find(c => c[0] === 'interrupt'), ['interrupt', 'msg-a', { closeLocal: true }]);
 
-    // After server ACK, stays lit until stream finishes.
-    resolveInterrupt1({ success: true });
-    await first;
-    assert.equal(sendButton.dataset.stopping, 'true');
-    currentMsg = null;
-    owner.update();
+    finishLocal();
+    assert.equal(await first, true);
     assert.equal(sendButton.dataset.stopping, 'false');
-    assert.equal(sendButton.classList.contains('stopping-mode'), false);
-
-    // On failed interrupt, local fallback runs and clears stopping-mode immediately.
-    calls.length = 0;
-    currentMsg = { id: 'msg-b', role: 'assistant', isThinking: true };
-    owner.update();
-    const second = owner.interrupt();
-    assert.equal(sendButton.dataset.stopping, 'true');
-    resolveInterrupt2({ success: false, error: 'timeout' });
-    await second;
-    assert.equal(sendButton.dataset.stopping, 'false');
-    assert.equal(sendButton.classList.contains('stopping-mode'), false);
-    assert.equal(calls.some(c => c[0] === 'cancel' && c[1] === 'msg-b' && c[2] === 'timeout'), true);
-
-    // Dispose clears any active stopping state cleanly.
-    currentMsg = { id: 'msg-c', role: 'assistant', isThinking: true };
-    owner.update();
-    const third = owner.interrupt();
-    assert.equal(sendButton.dataset.stopping, 'true');
+    assert.equal(sendButton.dataset.mode, 'send');
+    assert.equal(calls.some(c => c[0] === 'notify'), false);
     owner.dispose();
-    assert.equal(sendButton.dataset.stopping, 'false');
-    assert.equal(sendButton.classList.contains('stopping-mode'), false);
-    resolveInterrupt2?.({ success: true });
-    await third;
 });
 
-test('DOM-fallback thinking message keeps stopping-mode lit even if streamProjection.isMessageActive returns false', async () => {
-    let resolveInterrupt;
+test('DOM-fallback thinking placeholder is removed at once when there is no stream to finish', async () => {
     const domMsg = { id: 'msg-dom-only', role: 'assistant', isThinking: true };
     const history = ref([domMsg]);
     const sendButton = button();
     const domItem = { isConnected: true, classList: { contains: () => false }, dataset: { messageId: 'msg-dom-only' } };
+    const removed = [];
     const owner = createMainChatSendOwner({
         button: sendButton,
         messagesRoot: { querySelector: () => (history.get().length ? domItem : null) },
         historyRef: history,
         selectedItemRef: ref({ id: 'agent-a', type: 'agent' }),
         topicIdRef: ref('topic-a'),
-        streamProjection: {
-            getActiveStreamingMessageId: () => null,
-            getActiveStreamingContext: () => null,
-            isMessageActive: () => false,
-        },
+        streamProjection: { getActiveStreamingMessageId: () => null, getActiveStreamingContext: () => null, isMessageActive: () => false },
         chatAPI: {},
-        interruptHandler: {
-            interrupt: () => new Promise(resolve => { resolveInterrupt = resolve; }),
-        },
+        interruptHandler: { interrupt: () => new Promise(() => {}) },
         getAdapter: () => null,
         getChatManager: () => null,
-        messageRenderer: {},
+        messageRenderer: { removeMessageById: (id, p) => removed.push([id, p]) },
         notify: () => {},
     });
-
     owner.update();
-    const pending = owner.interrupt();
-    assert.equal(sendButton.dataset.stopping, 'true');
-    resolveInterrupt({ success: true });
-    await pending;
-    assert.equal(sendButton.dataset.stopping, 'true', 'stays lit while DOM fallback message is still active');
-
-    history.set([]);
-    owner.update();
+    assert.equal(await owner.interrupt(), true);
+    assert.deepEqual(history.get(), []);
+    assert.deepEqual(removed, [['msg-dom-only', false]]);
     assert.equal(sendButton.dataset.stopping, 'false');
+    owner.dispose();
+});
+
+function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = [] }) {
+    const clock = 1_000_000;
+    const user = { id: 'u1', role: 'user', content: '发错了的话', timestamp: clock - sentAgoMs };
+    const reply = { id: 'r1', role: 'assistant', isThinking: true, agentId: 'agent-a', topicId: 'topic-a',
+        context: { agentId: 'agent-a', topicId: 'topic-a' }, ...(replyTo ? { replyToMessageId: 'u1' } : {}) };
+    const history = ref([{ id: 'old', role: 'assistant', content: '更早' }, user, reply]);
+    const calls = [];
+    const restored = [];
+    const owner = createMainChatSendOwner({
+        button: button(),
+        messagesRoot: { querySelector: () => null },
+        historyRef: history,
+        selectedItemRef: ref({ id: 'agent-a', type: 'agent' }),
+        topicIdRef: ref('topic-a'),
+        streamProjection: {
+            getActiveStreamingMessageId: () => (history.get().some(m => m.id === 'r1' && m.isThinking) ? 'r1' : null),
+            getActiveStreamingContext: () => ({ agentId: 'agent-a', topicId: 'topic-a' }),
+            isMessageActive: () => false,
+        },
+        chatAPI: { topicAdmissionCancelPending: async () => ({ success: true, dropped }) },
+        interruptHandler: { interrupt: async () => ({ success: true }) },
+        getAdapter: () => ({ cancelStream: async id => {
+            calls.push(['cancel', id]);
+            history.set(history.get().map(m => (m.id === id ? { ...m, isThinking: false, content: '回了一半' } : m)));
+            return { kind: 'cancelled' };
+        } }),
+        getChatManager: () => ({
+            getSentDraft: id => (id === 'u1' ? { content: '发错了的话', attachedFiles: [], sentAt: clock - sentAgoMs } : null),
+            restoreSentDrafts: messages => restored.push(messages.map(m => m.id)),
+        }),
+        messageRenderer: { removeMessageById: (id, persist) => {
+            calls.push(['remove', id, persist]);
+            history.set(history.get().filter(m => m.id !== id));
+        } },
+        notify: (msg, type) => calls.push(['notify', msg, type]),
+        getRetractWindowMs: () => windowMs,
+        now: () => clock,
+    });
+    return { owner, history, calls, restored };
+}
+
+test('Stop within the retract window removes the question and the reply and puts the draft back', async () => {
+    const { owner, history, calls, restored } = retractHarness({ sentAgoMs: 1200 });
+    assert.equal(await owner.interrupt(), true);
+    assert.deepEqual(history.get().map(m => m.id), ['old']);
+    assert.deepEqual(calls, [
+        ['cancel', 'r1'],
+        ['remove', 'r1', true],
+        ['remove', 'u1', true],
+    ]);
+    assert.deepEqual(restored, [['u1']]);
+    owner.dispose();
+});
+
+test('Stop after the retract window keeps both messages (the partial reply stays)', async () => {
+    const { owner, history, calls, restored } = retractHarness({ sentAgoMs: 3500 });
+    assert.equal(await owner.interrupt(), true);
+    assert.deepEqual(history.get().map(m => m.id), ['old', 'u1', 'r1']);
+    assert.equal(history.get().at(-1).content, '回了一半');
+    assert.equal(calls.some(c => c[0] === 'remove'), false);
+    assert.deepEqual(restored, []);
+    owner.dispose();
+});
+
+test('retract only follows an explicit reply link or the message right before the reply; window is configurable', async () => {
+    // 没有 replyToMessageId 时认紧挨在前面的用户消息
+    const adjacent = retractHarness({ sentAgoMs: 500, replyTo: false });
+    await adjacent.owner.interrupt();
+    assert.deepEqual(adjacent.restored, [['u1']]);
+    adjacent.owner.dispose();
+    // 窗口设为 0：不撤回
+    const off = retractHarness({ sentAgoMs: 500, windowMs: 0 });
+    await off.owner.interrupt();
+    assert.deepEqual(off.restored, []);
+    off.owner.dispose();
+});
+
+test('queued messages cancelled by Stop come back to the input box', async () => {
+    const queued = [{ id: 'q1', role: 'user', content: '排队的话' }];
+    const { owner, restored } = retractHarness({ sentAgoMs: 9000, dropped: queued });
+    await owner.interrupt();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(restored, [['q1']]);
     owner.dispose();
 });

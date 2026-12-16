@@ -15,7 +15,7 @@
 'use strict';
 
 import { replaceToolRequestBlocks } from '../../renderer/toolRequestScanner.js';
-import { collectToolBatchRanges, stripToolBatches, TOOL_BATCH_START_PREFIX } from '../../renderer/toolBatchRegions.js';
+import { stripToolBatches, TOOL_BATCH_START_PREFIX } from '../../renderer/toolBatchRegions.js';
 import { collectToolResultRanges, TOOL_RESULT_START_MARKER, TOOL_RESULT_END_MARKER } from '../../renderer/toolResultRegions.js';
 import { parseToolFields } from '../message-file-changes.js';
 
@@ -153,83 +153,204 @@ function stripBatchBoundaryWrappers(text, { stripLeadingEnd = false, stripTraili
     return result.trim();
 }
 
-function isLineStartHostedBatch(text, range) {
-    if (range.start > 0 && text[range.start - 1] !== '\n') return false;
-    // 跳过反引号行内引用或围栏代码块里的字面协议示例
+function collectLineStartHostedBatches(text) {
+    if (typeof text !== 'string' || !text.includes(TOOL_BATCH_START_PREFIX)) return [];
+    const ranges = [];
+    // 与记录器 countLineStartHostedBatches 同构：跳过围栏代码块及已确认批次正文，防止字面示例或残缺反引号截断后续轮次
     let inFence = false;
     let cursor = 0;
-    while (cursor < range.start) {
+    while (cursor <= text.length) {
         const nl = text.indexOf('\n', cursor);
-        const lineEnd = nl === -1 ? range.start : Math.min(nl, range.start);
+        const lineEnd = nl === -1 ? text.length : nl;
         const line = text.slice(cursor, lineEnd);
-        if (/^\s*```/.test(line)) inFence = !inFence;
-        if (nl === -1 || nl >= range.start) break;
+        if (/^\s*```/.test(line)) {
+            inFence = !inFence;
+        } else if (!inFence && line.startsWith(TOOL_BATCH_START_PREFIX)) {
+            const match = /^<<<\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>>>/.exec(line);
+            if (match) {
+                const contentStart = cursor + match[0].length;
+                const endToken = `<<<[VCP_TOOL_BATCH_END:${match[1]}]>>>`;
+                const contentEnd = text.indexOf(endToken, contentStart);
+                const closed = contentEnd !== -1;
+                const end = closed ? contentEnd + endToken.length : text.length;
+                ranges.push({
+                    start: cursor,
+                    end,
+                    contentStart,
+                    contentEnd: closed ? contentEnd : text.length,
+                    closed,
+                    batchId: match[1]
+                });
+                if (!closed) break;
+                cursor = end;
+                continue;
+            }
+        }
+        if (nl === -1) break;
         cursor = nl + 1;
     }
-    return !inFence;
+    return ranges;
 }
 
+const ISO_BATCH_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+function parseBatchTimestamp(batchId) {
+    if (typeof batchId !== 'string' || !ISO_BATCH_TS_RE.test(batchId)) return undefined;
+    const parsed = Date.parse(batchId);
+    return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+const finiteTimestamp = value => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+
 /** 响应 → 输出区的行：思考过程 / 助手回答 / 托管批次结果 / 每个工具调用（OpenAI tool_calls 与回答原文里的 TOOL_REQUEST 都算）。 */
-export function buildOutputRows(response) {
+export function buildOutputRows(response, callMeta = null) {
     if (!response) return [];
     const rows = [];
-    if (response.reasoningText) {
-        rows.push({ key: 'reasoning', visualRole: 'reasoning', roleLabel: '思考过程', message: { role: 'assistant', parts: [{ kind: 'text', text: response.reasoningText }] } });
-    }
+    const rawReasoning = typeof response.reasoningText === 'string' ? response.reasoningText : '';
     const { text, toolCalls: textToolCalls } = extractToolCalls(response.text || '');
     const responseToolCalls = response.toolCalls || [];
     const allToolCalls = [...responseToolCalls, ...textToolCalls];
+    const timings = response.timings && typeof response.timings === 'object' ? response.timings : null;
+    const callStartedAt = finiteTimestamp(callMeta?.startedAt) ?? finiteTimestamp(timings?.roundStarts?.[0]);
+    const callEndedAt = typeof callMeta?.endedAt === 'number' && Number.isFinite(callMeta.endedAt) && callMeta.endedAt > 0 ? callMeta.endedAt : undefined;
+    const toolCallTimestamp = (index, fallbackTs) => finiteTimestamp(timings?.toolCallStarts?.[index]) ?? fallbackTs;
+
     const pushAllToolCalls = () => {
         allToolCalls.forEach((toolCall, index) => {
-            rows.push({ key: `tool-call:${index}`, visualRole: 'tool-call', roleLabel: '工具调用', message: { role: 'assistant', parts: [toolCall] } });
+            const ts = toolCallTimestamp(index, callStartedAt);
+            rows.push({
+                key: `tool-call:${index}`,
+                visualRole: 'tool-call',
+                roleLabel: '工具调用',
+                ...(ts !== undefined ? { timestamp: ts } : {}),
+                message: { role: 'assistant', parts: [toolCall] }
+            });
         });
     };
-    const ranges = text && text.includes(TOOL_BATCH_START_PREFIX)
-        ? collectToolBatchRanges(text).filter(range => isLineStartHostedBatch(text, range))
-        : [];
+    const ranges = collectLineStartHostedBatches(text);
+    const batchEndedAt = index => (
+        index >= 0 && index < ranges.length
+            ? (finiteTimestamp(timings?.batchReceived?.[index]) ?? parseBatchTimestamp(ranges[index].batchId))
+            : undefined
+    );
+    const roundStartAt = roundIdx => {
+        const direct = finiteTimestamp(timings?.roundStarts?.[roundIdx]);
+        if (direct !== undefined) return direct;
+        if (roundIdx === 0) return callStartedAt;
+        return batchEndedAt(roundIdx - 1) ?? callStartedAt;
+    };
+    const makeSubRound = (roundIdx, usage, isFinal) => {
+        const startedAt = roundStartAt(roundIdx);
+        const endedAt = roundIdx < ranges.length ? batchEndedAt(roundIdx) : callEndedAt;
+        const durationMs = startedAt !== undefined && endedAt !== undefined ? Math.max(0, endedAt - startedAt) : undefined;
+        return {
+            index: roundIdx + 1,
+            label: `Round ${roundIdx + 1}`,
+            usage,
+            isFinal,
+            ...(startedAt !== undefined ? { startedAt } : {}),
+            ...(endedAt !== undefined ? { endedAt } : {}),
+            ...(durationMs !== undefined ? { durationMs } : {})
+        };
+    };
+
+    const reasoningBreaks = Array.isArray(response.reasoningBatchBreaks) && ranges.length > 0 && rawReasoning
+        ? response.reasoningBatchBreaks
+        : null;
+    if (!reasoningBreaks && rawReasoning) {
+        const ts = finiteTimestamp(timings?.reasoningStarts?.[0]) ?? callStartedAt;
+        rows.push({
+            key: 'reasoning',
+            visualRole: 'reasoning',
+            roleLabel: '思考过程',
+            ...(ts !== undefined ? { timestamp: ts } : {}),
+            message: { role: 'assistant', parts: [{ kind: 'text', text: rawReasoning }] }
+        });
+    }
     if (ranges.length === 0) {
-        if (text) rows.push({ key: 'message', visualRole: 'assistant', roleLabel: ROLE_LABELS.assistant, message: { role: 'assistant', parts: [{ kind: 'text', text }] } });
+        if (text) {
+            const ts = finiteTimestamp(timings?.proseStarts?.[0]) ?? callEndedAt ?? callStartedAt;
+            rows.push({
+                key: 'message',
+                visualRole: 'assistant',
+                roleLabel: ROLE_LABELS.assistant,
+                ...(ts !== undefined ? { timestamp: ts } : {}),
+                message: { role: 'assistant', parts: [{ kind: 'text', text }] }
+            });
+        }
         pushAllToolCalls();
         return rows;
     }
+    let reasoningCount = 0;
+    const clampReasoningBreak = index => {
+        if (!reasoningBreaks || index >= reasoningBreaks.length) return rawReasoning.length;
+        const val = Number(reasoningBreaks[index]);
+        return Number.isFinite(val) ? Math.max(0, Math.min(rawReasoning.length, val)) : rawReasoning.length;
+    };
+    const pushReasoningSlice = (start, end, subRound = null) => {
+        if (!reasoningBreaks || end <= start) return;
+        const slice = rawReasoning.slice(start, end).trim();
+        if (!slice) return;
+        const roundIdx = subRound ? subRound.index - 1 : 0;
+        const ts = finiteTimestamp(timings?.reasoningStarts?.[roundIdx]) ?? subRound?.startedAt ?? callStartedAt;
+        rows.push({
+            key: reasoningCount === 0 ? 'reasoning' : `reasoning:${reasoningCount}`,
+            visualRole: 'reasoning',
+            roleLabel: '思考过程',
+            ...(subRound ? { subRound } : {}),
+            ...(ts !== undefined ? { timestamp: ts } : {}),
+            message: { role: 'assistant', parts: [{ kind: 'text', text: slice }] }
+        });
+        reasoningCount += 1;
+    };
     const batchIndices = Array.isArray(response.toolCallBatchIndices)
         && response.toolCallBatchIndices.length === responseToolCalls.length
         ? response.toolCallBatchIndices
         : null;
     const batchUsages = Array.isArray(response.batchUsages) ? response.batchUsages : null;
-    const finalRoundUsage = Number(response.usage?.rounds) > 1 ? (response.usage?.lastRound || null) : null;
+    const finalRoundUsage = Object.prototype.hasOwnProperty.call(response, 'trailingRoundUsage')
+        ? (response.trailingRoundUsage || null)
+        : (Number(response.usage?.rounds) > ranges.length ? (response.usage?.lastRound || null) : null);
     let cursor = 0;
     let proseCount = 0;
     let resultCount = 0;
-    const pushProse = (rawGap, opts, roundMeta = null) => {
+    const pushProse = (rawGap, opts, roundMeta = null, proseRoundIdx = 0) => {
         const clean = stripBatchBoundaryWrappers(rawGap, opts);
         if (!clean) return;
+        const ts = finiteTimestamp(timings?.proseStarts?.[proseRoundIdx])
+            ?? (proseRoundIdx === ranges.length
+                ? (callEndedAt ?? roundMeta?.subRound?.startedAt)
+                : (roundMeta?.subRound?.startedAt ?? (proseRoundIdx === 0 ? callStartedAt : batchEndedAt(proseRoundIdx))))
+            ?? callStartedAt;
         rows.push({
             key: proseCount === 0 ? 'message' : `message:${proseCount}`,
             visualRole: 'assistant',
             roleLabel: ROLE_LABELS.assistant,
             ...(roundMeta ? { roundUsage: roundMeta.usage, roundNumber: roundMeta.round, subRound: roundMeta.subRound } : {}),
+            ...(ts !== undefined ? { timestamp: ts } : {}),
             message: { role: 'assistant', parts: [{ kind: 'text', text: clean }] }
         });
         proseCount += 1;
     };
-    pushProse(text.slice(0, ranges[0].start), { stripLeadingEnd: false, stripTrailingStart: true });
+    pushProse(text.slice(0, ranges[0].start), { stripLeadingEnd: false, stripTrailingStart: true }, null, 0);
     if (!batchIndices) {
         // 旧轨迹无批次游标时回退为「前置说明 → 工具调用 → 工具结果 → 最终答复」
         pushAllToolCalls();
         for (let i = 0; i < ranges.length; i++) {
             const range = ranges[i];
-            if (i > 0) pushProse(text.slice(cursor, range.start), { stripLeadingEnd: true, stripTrailingStart: true });
+            if (i > 0) pushProse(text.slice(cursor, range.start), { stripLeadingEnd: true, stripTrailingStart: true }, null, i);
             const body = text.slice(range.contentStart, range.contentEnd).trim();
+            const ru = batchUsages?.[i] || null;
+            const subRound = makeSubRound(i, ru, false);
+            pushReasoningSlice(i === 0 ? 0 : clampReasoningBreak(i - 1), clampReasoningBreak(i), subRound);
             if (body) {
-                const ru = batchUsages?.[i] || null;
-                const subRound = { index: i + 1, label: `Round ${i + 1}`, usage: ru, isFinal: false };
+                const resultTs = batchEndedAt(i) ?? subRound?.startedAt ?? callStartedAt;
                 rows.push({
                     key: `tool-result:${resultCount}`,
                     visualRole: 'tool-result',
                     roleLabel: ROLE_LABELS.tool,
                     ...(ru ? { roundUsage: ru, roundNumber: i + 1 } : {}),
                     subRound,
+                    ...(resultTs !== undefined ? { timestamp: resultTs } : {}),
                     message: { role: 'tool', parts: [{ kind: 'tool-result', output: body }] }
                 });
                 resultCount += 1;
@@ -237,25 +358,29 @@ export function buildOutputRows(response) {
             cursor = range.end;
         }
         const finalRound = ranges.length + 1;
-        const finalSubRound = { index: finalRound, label: `Round ${finalRound}`, usage: finalRoundUsage, isFinal: true };
+        const finalSubRound = makeSubRound(ranges.length, finalRoundUsage, true);
+        pushReasoningSlice(clampReasoningBreak(ranges.length - 1), rawReasoning.length, finalSubRound);
         pushProse(
             text.slice(cursor),
             { stripLeadingEnd: true, stripTrailingStart: false },
-            { usage: finalRoundUsage, round: finalRoundUsage ? finalRound : null, subRound: finalSubRound }
+            { usage: finalRoundUsage, round: finalRoundUsage ? finalRound : null, subRound: finalSubRound },
+            ranges.length
         );
         return rows;
     }
-    // 有批次游标时严格按「第 i 轮调用 → 第 i 轮结果」逐轮交错展开，并附带所属小轮分组信息
+    // 有批次游标时严格按「第 i 轮思考 → 第 i 轮调用 → 第 i 轮结果」逐轮交错展开，并附带所属小轮分组信息
     const pushed = new Array(responseToolCalls.length).fill(false);
     const pushBatchCalls = (maxBatch, subRound) => {
         for (let k = 0; k < responseToolCalls.length; k++) {
             if (pushed[k] || batchIndices[k] > maxBatch) continue;
             pushed[k] = true;
+            const ts = toolCallTimestamp(k, subRound?.startedAt ?? callStartedAt);
             rows.push({
                 key: `tool-call:${k}`,
                 visualRole: 'tool-call',
                 roleLabel: '工具调用',
                 subRound,
+                ...(ts !== undefined ? { timestamp: ts } : {}),
                 message: { role: 'assistant', parts: [responseToolCalls[k]] }
             });
         }
@@ -263,19 +388,22 @@ export function buildOutputRows(response) {
     for (let i = 0; i < ranges.length; i++) {
         const range = ranges[i];
         const ru = batchUsages?.[i] || null;
-        const subRound = { index: i + 1, label: `Round ${i + 1}`, usage: ru, isFinal: false };
+        const subRound = makeSubRound(i, ru, false);
+        pushReasoningSlice(i === 0 ? 0 : clampReasoningBreak(i - 1), clampReasoningBreak(i), subRound);
         if (i > 0) {
-            pushProse(text.slice(cursor, range.start), { stripLeadingEnd: true, stripTrailingStart: true }, { usage: null, round: null, subRound });
+            pushProse(text.slice(cursor, range.start), { stripLeadingEnd: true, stripTrailingStart: true }, { usage: null, round: null, subRound }, i);
         }
         pushBatchCalls(i, subRound);
         const body = text.slice(range.contentStart, range.contentEnd).trim();
         if (body) {
+            const resultTs = batchEndedAt(i) ?? subRound?.startedAt ?? callStartedAt;
             rows.push({
                 key: `tool-result:${resultCount}`,
                 visualRole: 'tool-result',
                 roleLabel: ROLE_LABELS.tool,
                 ...(ru ? { roundUsage: ru, roundNumber: i + 1 } : {}),
                 subRound,
+                ...(resultTs !== undefined ? { timestamp: resultTs } : {}),
                 message: { role: 'tool', parts: [{ kind: 'tool-result', output: body }] }
             });
             resultCount += 1;
@@ -284,29 +412,29 @@ export function buildOutputRows(response) {
     }
     const trailingProse = stripBatchBoundaryWrappers(text.slice(cursor), { stripLeadingEnd: true, stripTrailingStart: false });
     const trailingRound = ranges.length + 1;
-    const trailingSubRound = {
-        index: trailingRound,
-        label: `Round ${trailingRound}`,
-        usage: finalRoundUsage,
-        isFinal: Boolean(trailingProse)
-    };
+    const trailingSubRound = makeSubRound(ranges.length, finalRoundUsage, Boolean(trailingProse));
+    pushReasoningSlice(clampReasoningBreak(ranges.length - 1), rawReasoning.length, trailingSubRound);
     pushBatchCalls(Number.POSITIVE_INFINITY, trailingSubRound);
     textToolCalls.forEach((toolCall, j) => {
+        const ts = toolCallTimestamp(responseToolCalls.length + j, trailingSubRound.startedAt ?? callStartedAt);
         rows.push({
             key: `tool-call:${responseToolCalls.length + j}`,
             visualRole: 'tool-call',
             roleLabel: '工具调用',
             subRound: trailingSubRound,
+            ...(ts !== undefined ? { timestamp: ts } : {}),
             message: { role: 'assistant', parts: [toolCall] }
         });
     });
     if (trailingProse) {
+        const ts = finiteTimestamp(timings?.proseStarts?.[ranges.length]) ?? callEndedAt ?? trailingSubRound.startedAt ?? callStartedAt;
         rows.push({
             key: proseCount === 0 ? 'message' : `message:${proseCount}`,
             visualRole: 'assistant',
             roleLabel: ROLE_LABELS.assistant,
             ...(finalRoundUsage ? { roundUsage: finalRoundUsage, roundNumber: trailingRound } : {}),
             subRound: trailingSubRound,
+            ...(ts !== undefined ? { timestamp: ts } : {}),
             message: { role: 'assistant', parts: [{ kind: 'text', text: trailingProse }] }
         });
     }
@@ -454,7 +582,7 @@ export function buildTimeline(records) {
             key: `${record.id || record.requestId}:${index}`,
             record,
             inputMessages,
-            outputRows: buildOutputRows(record.response)
+            outputRows: buildOutputRows(record.response, { startedAt: record.startedAt, endedAt: record.endedAt })
         };
     });
 }

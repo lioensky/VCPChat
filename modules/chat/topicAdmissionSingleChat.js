@@ -42,12 +42,16 @@ export async function prepareTopicAdmissionSingleChat({
                 message: {
                     id: messageId, role: 'assistant', name: agentConfig.name, agentId, topicId,
                     admissionToken: request.token, context,
+                    // 记下回的是哪条用户消息：发出后很快按停止时连同它一起撤回（mainChatSendOwner）
+                    ...(currentUserMessageId ? { replyToMessageId: currentUserMessageId } : {}),
                     avatarUrl: context.avatarUrl, avatarColor: context.avatarColor,
                     content: '', isThinking: true, timestamp: Date.now(),
                 },
             });
             const result = await orchestrator.sendPrepared(prepared, settings);
             if (prepared.modelConfig.stream === true) {
+                // 用户按停止、页面已在本地收尾（并放开了话题），首包前断开不算失败
+                if (result?.aborted === true) return;
                 if (!result?.streamingStarted || result.streamError) {
                     throw new Error(result?.error || '流式启动失败');
                 }

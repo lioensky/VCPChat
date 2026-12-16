@@ -11,11 +11,15 @@
 
 import { getHttpLinksForTerminalBufferLine } from './terminalLinks.js';
 import { buildTerminalTheme } from './terminalTheme.js';
+import { TERMINAL_COLOR_PRESETS, readTerminalAppearance, watchTerminalAppearance } from './terminalAppearance.js';
+import { mountPromptLine } from './terminalPromptLine.js';
 import { normalizePowerShellReadlineRedraw } from './terminalDataTransform.js';
 import { createSidePaneRootScope } from './side-pane-occurrence.js';
+import { mountTerminalPixelScroll } from './terminalPixelScroll.js';
+import { USER_TERMINAL_ID, normalizeTerminalId, terminalIdFromTab, terminalTab, terminalTabId } from './terminalTabIds.js';
 
+const REPLAY_SETTLE_MS = 1500; // 回放迟迟不来时也要改回视图自己的尺寸
 const GO_OPTION_VALUE = '';
-const SINGLETON_TAB_ID = 'terminal:main';
 const XTERM_SCRIPT = 'vendor/xterm/xterm.js';
 const XTERM_FIT_SCRIPT = 'vendor/xterm/xterm-addon-fit.js';
 const XTERM_STYLE = 'vendor/xterm/xterm.css';
@@ -95,11 +99,14 @@ export function createTerminalSideProvider({
     /**
      * @param {AbortSignal | null} signal 标签关掉时 abort；没有时（旧的两参数挂载）由视图的 dispose 一起释放
      */
-    function createSession(xterm, signal) {
+    function createSession(xterm, signal, terminalId = USER_TERMINAL_ID) {
         const screen = doc.createElement('div');
         screen.className = 'side-terminal-screen';
 
         const session = {
+            // 终端池里的哪个终端：user 是用户自己的，t1、t2… 是 Agent 开的
+            terminalId,
+            agent: terminalId !== USER_TERMINAL_ID,
             screen,
             term: null,
             fitAddon: null,
@@ -115,12 +122,15 @@ export function createTerminalSideProvider({
             dispose: null
         };
 
-        const initialTheme = buildTerminalTheme(doc, screen);
+        // 外观（字体跟随代码字体、终端字号、配色、提示行）先用默认值建，读到设置后再改
+        let appearance = readTerminalAppearance(null);
+        session.appearance = appearance;
+        const initialTheme = buildTerminalTheme(doc, screen, appearance.scheme);
         const term = new xterm.Terminal({
             // 光标不闪：xterm 的闪烁动画让侧栏里一个空闲终端每秒重算样式约 55 次（约 2.5% 单核），用 xterm 默认的不闪烁光标。
             cursorBlink: false,
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-            fontSize: 13,
+            fontFamily: appearance.fontFamily,
+            fontSize: appearance.fontSize,
             scrollback: 5000,
             allowProposedApi: false,
             theme: initialTheme,
@@ -163,7 +173,11 @@ export function createTerminalSideProvider({
             if (!term?.options) return;
             if (!screen.isConnected || screen.closest?.('[data-side-terminal-stash]')) { themeStale = true; return; }
             themeStale = false;
-            const theme = buildTerminalTheme(doc, screen);
+            // 固定配色时外框（内边距那一圈）也涂成同一底色；跟随主题时交回 CSS，再从 CSS 读
+            const preset = TERMINAL_COLOR_PRESETS[appearance.scheme]?.colors;
+            screen.style.backgroundColor = preset?.background || '';
+            screen.style.color = preset?.foreground || '';
+            const theme = buildTerminalTheme(doc, screen, appearance.scheme);
             const serialized = JSON.stringify(theme);
             if (serialized === appliedTheme) return;
             appliedTheme = serialized;
@@ -173,6 +187,22 @@ export function createTerminalSideProvider({
         const ThemeObserver = doc.defaultView?.MutationObserver;
         const themeObserver = ThemeObserver && doc.body ? new ThemeObserver(applyTheme) : null;
         themeObserver?.observe(doc.body, { attributes: true, attributeFilter: ['class', 'data-vcp-theme'] });
+        // 设置里改了外观：当场换。字体、字号变了格子大小跟着变，提示行开关会占掉一行高度，都要再排一次
+        const stopWatchingAppearance = watchTerminalAppearance(doc.defaultView, api, (next) => {
+            if (session.disposed || !term?.options) return;
+            const previous = appearance;
+            appearance = next;
+            session.appearance = next;
+            if (next.scheme !== previous.scheme) applyTheme();
+            let relayout = next.promptLine !== previous.promptLine;
+            if (term.options.fontFamily !== next.fontFamily || term.options.fontSize !== next.fontSize) {
+                term.options.fontFamily = next.fontFamily;
+                term.options.fontSize = next.fontSize;
+                relayout = true;
+            }
+            session.view?.refreshPromptLine?.();
+            if (relayout) session.fit?.();
+        });
         if (xterm.FitAddon) {
             session.fitAddon = new xterm.FitAddon();
             term.loadAddon(session.fitAddon);
@@ -200,6 +230,7 @@ export function createTerminalSideProvider({
         session.setStatus = setStatus;
 
         session.fit = () => {
+            if (session.awaitingReplay) return; // 回放画完之前不改尺寸，见 session.attach
             if (session.disposed || !session.fitAddon || !screen.offsetWidth || !screen.offsetHeight) return;
             // 不持有尺寸的视图跟着 PTY 的真实尺寸画，不按自己的容器排
             if (session.ptySize && !hasFocus()) {
@@ -254,7 +285,7 @@ export function createTerminalSideProvider({
             if (size && (term.cols !== size.cols || term.rows !== size.rows)) term.resize?.(size.cols, size.rows);
         }
         session.claimSize = () => {
-            if (!session.sessionId || session.disposed) return;
+            if (!session.sessionId || session.disposed || session.awaitingReplay) return;
             const size = session.ptySize;
             if (size && size.cols === term.cols && size.rows === term.rows) return;
             session.ptySize = { cols: term.cols, rows: term.rows };
@@ -270,13 +301,15 @@ export function createTerminalSideProvider({
 
         const unsubscribeData = api.onTerminalData?.((payload) => {
             if (payload?.id === session.sessionId && typeof payload.data === 'string') {
-                term.write(normalizePowerShellReadlineRedraw(payload.data, session.powershell));
+                term.write(normalizePowerShellReadlineRedraw(payload.data, session.powershell),
+                    session.awaitingReplay ? session.finishReplay : undefined);
             }
         });
         // 主进程只在起了新 PTY 时清屏（AI 跑命令或托盘终端重启了共享会话）：这时已经活过来了，别再显示已退出
         const unsubscribeClear = api.onTerminalClear?.((payload) => {
             if (payload?.id !== session.sessionId) return;
             term.reset();
+            session.view?.promptLine?.reset();
             session.workspaceId = GO_OPTION_VALUE;
             session.view?.render();
             if (session.exited) {
@@ -293,6 +326,18 @@ export function createTerminalSideProvider({
         const unsubscribeExit = api.onTerminalExit?.((payload) => {
             if (payload?.id !== session.sessionId) return;
             session.exited = true;
+            // Agent 终端空闲回收了，不会再起来：没在看这个标签就直接关掉，正看着就留一句话
+            if (payload.removed) {
+                session.removed = true;
+                const tabId = terminalTabId(session.terminalId);
+                if (sidePaneController?.getSnapshot?.().activeTabId !== tabId) {
+                    void sidePaneController?.closeTab?.(tabId);
+                    return;
+                }
+                term.write(`\r\n\x1b[2m[终端 ${session.terminalId} 已${payload.reason === 'idle' ? '空闲回收' : '关闭'}，可以关掉这个标签]\x1b[0m\r\n`);
+                setStatus('终端已关闭', 'exited');
+                return;
+            }
             term.write(`\r\n\x1b[2m[进程已退出，代码 ${payload.exitCode ?? '?'}，点击右上角刷新按钮重新启动]\x1b[0m\r\n`);
             setStatus('终端已退出', 'exited');
         });
@@ -319,7 +364,8 @@ export function createTerminalSideProvider({
             session.fit();
             setStatus('连接中...');
             // 在屏上打开时带上自己的尺寸，让新会话一开始就按这个宽度排版
-            const res = await api.terminalCreate(screen.offsetWidth ? { cols: term.cols, rows: term.rows } : {});
+            const target = session.agent ? { terminalId: session.terminalId } : {};
+            const res = await api.terminalCreate(screen.offsetWidth ? { cols: term.cols, rows: term.rows, ...target } : target);
             if (session.disposed || myGeneration !== session.generation) {
                 if (res?.success) api.terminalKill?.(res.data.id);
                 return;
@@ -336,9 +382,25 @@ export function createTerminalSideProvider({
             if (res.data.windowsPty && typeof res.data.windowsPty === 'object') term.options.windowsPty = res.data.windowsPty;
             // 共享终端在 Windows 上起的是 pwsh / powershell，其余平台是 bash
             session.powershell = Boolean(res.data.windowsPty);
-            setStatus('已连接终端', 'connected',
-                `已连接终端 · 与终端窗口 / AI 命令共用同一个会话${res.data.pid ? ` · PID ${res.data.pid}` : ''}`);
+            setStatus('已连接终端', 'connected', session.agent
+                ? `已连接 Agent 终端 ${session.terminalId}${res.data.pid ? ` · PID ${res.data.pid}` : ''}`
+                : `已连接终端 · 与终端窗口共用同一个会话${res.data.pid ? ` · PID ${res.data.pid}` : ''}`);
             if (Number.isInteger(res.data.cols) && Number.isInteger(res.data.rows)) session.ptySize = { cols: res.data.cols, rows: res.data.rows };
+            // 已有的输出是按 PTY 当时的尺寸排的（ConPTY 用绝对光标位置重绘整屏），按这个视图的尺寸画会留下大段空行、
+            // 命令行错位。拿着焦点的视图也先按 PTY 的尺寸画完回放，再改成自己的尺寸，xterm 自己重排
+            if (res.data.replayed && session.ptySize && (term.cols !== session.ptySize.cols || term.rows !== session.ptySize.rows)) {
+                session.awaitingReplay = true;
+                term.resize?.(session.ptySize.cols, session.ptySize.rows);
+                const fallback = setTimeout(() => session.finishReplay(), REPLAY_SETTLE_MS);
+                session.finishReplay = () => {
+                    clearTimeout(fallback);
+                    if (!session.awaitingReplay) return;
+                    session.awaitingReplay = false;
+                    session.fit();
+                    if (hasFocus()) session.claimSize();
+                };
+                return;
+            }
             // 只有拿着焦点的视图改 PTY 尺寸；后台挂上的视图跟着 PTY 画（用户点进来时 focusin 再接管）
             if (hasFocus()) session.claimSize();
             else followPtySize();
@@ -350,8 +412,12 @@ export function createTerminalSideProvider({
             // 确认框开着时再点重启：等同一个确认，不叠第二个框
             if (session.restartConfirm) return session.restartConfirm;
             // shell 已经退出时没有可中止的命令，直接重启，不再问
+            if (session.removed) return Promise.resolve();
             if (session.sessionId && !session.exited) {
-                session.restartConfirm = confirmAction('重新启动共享终端？AI 工具、终端窗口和所有侧栏视图的当前命令都会中止。', '重启终端', '重启')
+                const question = session.agent
+                    ? `重新启动 Agent 终端 ${session.terminalId}？它正在运行的命令会中止，目录和环境变量回到初始状态。`
+                    : '重新启动终端？终端窗口和这个终端所有视图里的当前命令都会中止。';
+                session.restartConfirm = confirmAction(question, '重启终端', '重启')
                     .then(confirmed => {
                         session.restartConfirm = null;
                         // 确认框开着时标签关了，或者别处已经开始重连
@@ -378,16 +444,25 @@ export function createTerminalSideProvider({
             });
         };
 
+        // 中断这个终端的前台命令（Ctrl+C）。Agent 正在同步等的命令转为后台任务，等回执收尾
+        session.interrupt = async () => {
+            if (session.disposed || !session.sessionId || session.exited) return;
+            const res = await api.terminalInterrupt?.(session.sessionId);
+            if (res && res.success === false) setStatus(res.error || '中断失败', 'error');
+        };
+
         session.dispose = () => {
             if (session.disposed) return;
             session.disposed = true;
             session.generation += 1;
             session.view = null;
             themeObserver?.disconnect();
+            stopWatchingAppearance();
             unsubscribeData?.();
             unsubscribeClear?.();
             unsubscribeResized?.();
             unsubscribeExit?.();
+            session.stopPixelScroll?.();
             // Only closes this view; the terminal session belongs to VCPChat's terminal.
             if (session.sessionId) api.terminalKill?.(session.sessionId);
             session.sessionId = null;
@@ -407,19 +482,13 @@ export function createTerminalSideProvider({
         kind,
 
         /**
-         * Opens (or focuses) the terminal tab. There is a single shared session, so there is a single tab.
+         * Opens (or focuses) a terminal tab.
+         * 终端池里每个终端一个标签；不带 terminalId 打开用户终端
          */
         async openTerminalTab(options = {}) {
             if (!sidePaneController) return null;
-            return sidePaneController.openTab({
-                id: SINGLETON_TAB_ID,
-                kind,
-                title: '终端',
-                icon: 'terminal',
-                closable: true,
-                scopeMode: 'global',
-                ...options
-            });
+            const { terminalId, ...rest } = options || {};
+            return sidePaneController.openTab({ ...terminalTab(normalizeTerminalId(terminalId)), ...rest });
         },
 
         async mountTab(tab, viewElement, { scope: viewScope = null, occurrence = null } = {}) {
@@ -453,6 +522,14 @@ export function createTerminalSideProvider({
             restartBtn.setAttribute('aria-label', '重新启动终端');
             restartBtn.innerHTML = '<span class="vcp-ui-icon" aria-hidden="true">refresh</span>';
 
+            // 中断按钮，只对这个终端发 Ctrl+C
+            const interruptBtn = doc.createElement('button');
+            interruptBtn.type = 'button';
+            interruptBtn.className = 'side-terminal-btn';
+            interruptBtn.dataset.action = 'interrupt';
+            interruptBtn.setAttribute('aria-label', '中断当前命令');
+            interruptBtn.innerHTML = '<span class="vcp-ui-icon" aria-hidden="true">stop</span>';
+
             const clearBtn = doc.createElement('button');
             clearBtn.type = 'button';
             clearBtn.className = 'side-terminal-btn';
@@ -479,7 +556,7 @@ export function createTerminalSideProvider({
             const divider = doc.createElement('span');
             divider.className = 'side-terminal-actions-divider';
             divider.setAttribute('aria-hidden', 'true');
-            actions.append(clearBtn, divider, restartBtn);
+            actions.append(interruptBtn, clearBtn, divider, restartBtn);
 
             toolbar.append(wsPill, statusEl, actions);
             container.append(toolbar);
@@ -500,9 +577,10 @@ export function createTerminalSideProvider({
             }
 
             // Workspaces (shared with the Git tab / V工程) as "jump to directory" shortcuts
+            let workspaces = [];
             try {
                 const res = await api.gitListWorkspaces?.();
-                const workspaces = res?.data?.workspaces || [];
+                workspaces = res?.data?.workspaces || [];
                 for (const ws of workspaces) {
                     const opt = doc.createElement('option');
                     opt.value = ws.id;
@@ -528,7 +606,7 @@ export function createTerminalSideProvider({
                     throw new Error(`终端组件加载失败：${err?.message || err}`, { cause: err });
                 }
                 if (occurrence?.signal?.aborted) return null;
-                session = createSession(xterm, occurrence?.signal || null);
+                session = createSession(xterm, occurrence?.signal || null, terminalIdFromTab(tab));
                 if (occurrence) sessions.set(occurrence, session);
             }
             const { term, screen } = session;
@@ -545,11 +623,23 @@ export function createTerminalSideProvider({
                 wsSelect.value = session.workspaceId;
                 wsSelect.disabled = session.directoryOperation || wsSelect.options.length <= 1;
             } };
+            // 提示行属于这一次挂载：挂在画面上方，不进终端缓冲区；开关、配色和字体变了都在这里重画
+            view.refreshPromptLine = () => {
+                if (session.appearance?.promptLine) {
+                    view.promptLine ??= mountPromptLine({ api, term, screen, workspaces, session });
+                    view.promptLine.refresh();
+                } else if (view.promptLine) {
+                    view.promptLine.dispose();
+                    view.promptLine = null;
+                }
+            };
             session.view = view;
             view.render();
+            view.refreshPromptLine();
 
             if (!resumed) {
                 term.open(screen);
+                session.stopPixelScroll = mountTerminalPixelScroll(term);
                 if (onOpenUrl && typeof term.registerLinkProvider === 'function') {
                     term.registerLinkProvider({
                         provideLinks(bufferLineNumber, callback) {
@@ -600,6 +690,10 @@ export function createTerminalSideProvider({
                 term.focus();
                 session.restart();
             });
+            own.listen(interruptBtn, 'click', () => {
+                term.focus();
+                void session.interrupt();
+            });
             own.listen(clearBtn, 'click', () => {
                 term.clear();
                 // Windows 的 ConPTY 自己也记着整屏内容，改尺寸时会整屏重绘；只清 xterm 的话，
@@ -627,6 +721,8 @@ export function createTerminalSideProvider({
                 if (viewReleased) return;
                 viewReleased = true;
                 void own.dispose('terminal-view-released');
+                view.promptLine?.dispose();
+                view.promptLine = null;
                 if (session.view === view) session.view = null;
                 if (!session.disposed && occurrence && !occurrence.signal?.aborted) {
                     stashFor(doc)?.appendChild(screen);

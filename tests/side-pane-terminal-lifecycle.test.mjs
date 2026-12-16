@@ -293,7 +293,8 @@ test('a live terminal view holds its buttons and size observer through the view 
         const handle = await h.provider.openTerminalTab();
         await until(() => handle.getSessionId() === 'view:1');
         const live = terminalTab().resources;
-        assert.equal(live.byType.listener, 3, 'workspace jump, clear and restart listen through the view scope');
+        // 加了中断按钮，监听从 3 个变成 4 个
+        assert.equal(live.byType.listener, 4, 'workspace jump, interrupt, clear and restart listen through the view scope');
         assert.equal(live.byType.observer, 1);
         assert.equal(observers[0].targets.size, 1);
 

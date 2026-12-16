@@ -23,6 +23,8 @@
             this.escapeDisposer = null;
             this.filterDisposer = null;
             this.elements = null;
+            this.filterShortcut = null;
+            this.filterShortcutBusy = false;
             this.mounted = false;
         }
 
@@ -45,6 +47,7 @@
             this.mounted = true;
             this.scope = scope;
             this.elements = elements;
+            this.filterShortcut = byId('nextUiNotificationFilterShortcut');
             if (!scope) {
                 const AbortControllerConstructor = this.window.AbortController || AbortController;
                 this.abortController = new AbortControllerConstructor();
@@ -76,6 +79,40 @@
                 );
             });
             listen(elements.clear, 'click', () => void this.runAction(() => this.commands()?.clearNotifications?.()));
+            if (this.filterShortcut) {
+                const shortcut = this.filterShortcut;
+                listen(shortcut, 'click', async () => {
+                    if (this.filterShortcutBusy) return;
+                    this.filterShortcutBusy = true;
+                    shortcut.setAttribute('aria-busy', 'true');
+                    try {
+                        await this.runAction(
+                            () => this.commands()?.toggleNotificationFilter?.(),
+                            { restoreFocus: false },
+                        );
+                    } finally {
+                        this.filterShortcutBusy = false;
+                        shortcut.removeAttribute('aria-busy');
+                    }
+                });
+                listen(this.filterShortcut, 'contextmenu', event => {
+                    event.preventDefault();
+                    void this.runAction(
+                        () => this.commands()?.openNotificationFilterSettings?.(),
+                        { restoreFocus: false },
+                    );
+                });
+                listen(this.filterShortcut, 'keydown', event => {
+                    const isContextKey = event.key === 'ContextMenu'
+                        || (event.shiftKey && event.key === 'F10');
+                    if (!isContextKey) return;
+                    event.preventDefault();
+                    void this.runAction(
+                        () => this.commands()?.openNotificationFilterSettings?.(),
+                        { restoreFocus: false },
+                    );
+                });
+            }
             listen(this.document, 'pointerdown', event => {
                 if (!elements.menu.hidden
                     && !elements.menu.contains(event.target)
@@ -127,6 +164,12 @@
             }
             this.elements.filter.setAttribute('aria-checked', String(enabled));
             this.elements.filterState.textContent = enabled ? '开启' : '关闭';
+            if (this.filterShortcut) {
+                this.filterShortcut.setAttribute('aria-pressed', String(enabled));
+                const stateText = enabled ? '已开启' : '已关闭';
+                this.filterShortcut.setAttribute('title', `通知过滤：${stateText}（左键切换开关，右键打开过滤规则）`);
+                this.filterShortcut.setAttribute('aria-label', `切换通知过滤（当前${stateText}）`);
+            }
         }
 
         open() {
@@ -195,6 +238,8 @@
             this.escapeDisposer = null;
             this.filterDisposer = null;
             this.elements = null;
+            this.filterShortcut = null;
+            this.filterShortcutBusy = false;
             this.scope = null;
         }
     }
