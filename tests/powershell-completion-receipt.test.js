@@ -28,14 +28,14 @@ function fixture() {
         beginCommandRun: () => run,
         appendCommandRunOutput: (_, text) => { run.raw += text; },
         finishCommandRun: (_, state, receipt) => { run.status = state; states.push({ state, receipt }); },
-        buildCaptureWrapper, parseCaptureReceipt,
-        pendingCommandCleanup: null, activeCommandAbort: null, commandUnresolved: false,
-        purgeExecutionQueue() {}, console
+        buildCaptureWrapper, parseCaptureReceipt, console
     });
     vm.runInContext(code, context);
-    const promise = context.executeSingleCommandInPty({ write: text => writes.push(text) }, 'echo hello');
+    // 终端池——每个终端自己的 PTY、中止器和未决清理挂在终端记录上
+    const terminal = { id: 't1', pty: { write: text => writes.push(text) }, activeAbort: null, pendingCleanup: null };
+    const promise = context.executeSingleCommandInPty(terminal, 'echo hello');
     return {
-        promise, files, intervals, timeouts, states, writes, context, run,
+        promise, files, intervals, timeouts, states, writes, context, run, terminal,
         output(text) { files.set('/tmp/vcp-capture-test-id.log', text); },
         receipt(overrides = {}) {
             files.set('/tmp/vcp-capture-test-id.json', JSON.stringify({
@@ -63,36 +63,38 @@ test('completion uses bottom-level output, preserves tabs and blanks, and cleans
     assert.equal(h.writes.length, 1);
 });
 
-test('timeout keeps capture and execution lease until a late receipt', async () => {
+// 同步等待多久、超时转后台由调用方（job）决定，采集本身没有超时，只认回执
+test('capture has no timeout of its own and completes on a late receipt', async () => {
     const h = fixture();
-    const rejected = assert.rejects(h.promise, /60 秒/);
-    h.expire(); await rejected;
-    assert.equal(h.context.commandUnresolved, true);
-    assert.equal(h.intervals.size, 1);
-    assert.equal(h.run.status, 'running_detached');
+    assert.equal(h.timeouts.size, 0);
+    h.tick();
+    assert.equal(h.run.status, 'running');
     h.output('late output'); h.receipt(); h.tick();
-    assert.equal(h.context.commandUnresolved, false);
+    assert.match(await h.promise, /late output/);
     assert.equal(h.states.at(-1).state, 'completed');
     assert.equal(h.files.size, 0);
+    assert.equal(h.terminal.pendingCleanup, null);
 });
 
-test('interrupt is a request, lease remains until the receipt', async () => {
+test('interrupt is a request, the capture still ends on the receipt', async () => {
     const h = fixture();
-    const rejected = assert.rejects(h.promise, /interrupt/);
-    h.context.activeCommandAbort(); await rejected;
+    assert.equal(h.terminal.activeAbort(), true);
     assert.equal(h.writes.at(-1), '\x03');
-    assert.equal(h.context.commandUnresolved, true);
+    assert.equal(h.run.status, 'cancelling');
+    assert.ok(h.terminal.pendingCleanup, 'the terminal stays occupied until the receipt');
     h.receipt(); h.tick();
+    assert.match(await h.promise, /execution=cancelled/);
     assert.equal(h.states.at(-1).state, 'cancelled');
-    assert.equal(h.context.commandUnresolved, false);
+    assert.equal(h.terminal.activeAbort, null);
 });
 
 test('foreign receipt never releases the lease; session abandonment cleans it', async () => {
     const h = fixture();
-    const rejected = assert.rejects(h.promise, /采集失败/);
+    const rejected = assert.rejects(h.promise, error => error.code === 'CAPTURE_BROKEN' && /采集失败/.test(error.message));
     h.receipt({ runId: 'foreign' }); h.tick(); await rejected;
-    assert.equal(h.context.commandUnresolved, true);
-    h.context.pendingCommandCleanup();
+    assert.ok(h.terminal.pendingCleanup, 'a broken receipt keeps the terminal occupied');
+    assert.equal(h.intervals.size, 1);
+    h.terminal.pendingCleanup();
     assert.equal(h.files.size, 0);
     assert.equal(h.intervals.size, 0);
 });
@@ -115,15 +117,23 @@ test('run store notifies detached state without declaring completion', () => {
 test('interactive preparation rejects unresolved execution and rolls back failed view setup', async () => {
     const begin = source.indexOf('async function ensureInteractiveTerminal(');
     const snippet = source.slice(begin, source.indexOf('\n}', begin) + 2);
+    // 按终端检查占用；交互标志经终端池设置
+    const pool = {
+        setInteractive(terminal, value) { terminal.interactive = Boolean(value); },
+        resetTerminal(terminal) { terminal.broken = false; terminal.lease = null; }
+    };
     const context = vm.createContext({
-        isExecutingCommand: false, queueProcessing: false, executionQueue: [],
-        commandUnresolved: true, interactiveMode: false, ptyProcess: {},
+        getPool: () => pool,
         prepareTerminalView: async () => { throw new Error('view unavailable'); },
         createNewPtySession() {}, waitForPtyReady: async () => {}
     });
     vm.runInContext(snippet, context);
-    await assert.rejects(context.ensureInteractiveTerminal(), /占用/);
-    context.commandUnresolved = false;
-    await assert.rejects(context.ensureInteractiveTerminal(), /view unavailable/);
-    assert.equal(context.interactiveMode, false);
+    const terminal = { id: 't1', lease: {}, broken: false, queue: [], interactive: false, pty: {} };
+    await assert.rejects(context.ensureInteractiveTerminal(terminal), /占用/);
+    terminal.lease = null;
+    terminal.broken = true;
+    await assert.rejects(context.ensureInteractiveTerminal(terminal), /占用/);
+    terminal.broken = false;
+    await assert.rejects(context.ensureInteractiveTerminal(terminal), /view unavailable/);
+    assert.equal(terminal.interactive, false);
 });

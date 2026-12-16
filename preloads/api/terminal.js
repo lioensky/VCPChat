@@ -19,6 +19,10 @@ module.exports = {
         terminalKill: invoke('terminal:kill', 'id'),
         terminalRestart: invoke('terminal:restart', 'id'),
         terminalChangeDirectory: invoke('terminal:cd', 'id', 'workspaceId'),
+        // 终端池：中断某个终端、列出终端、终端新建或回收时的通知
+        terminalInterrupt: invoke('terminal:interrupt', 'id'),
+        terminalList: invoke('terminal:list'),
+        onTerminalPoolChanged: on('terminal:pool-changed'),
         terminalListCommandRuns: invoke('terminal:command-runs'),
         terminalGetCommandRun: invoke('terminal:command-run', 'id', 'options'),
         terminalWatchCommandRuns: invoke('terminal:watch-command-runs'),

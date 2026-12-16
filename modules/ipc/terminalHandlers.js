@@ -5,6 +5,8 @@
 // - 仅放行主窗口页面（与 Git / 源码侧栏同样按调用页面 URL 校验）。
 // - 会话归属于创建镜像的 webContents：页面销毁 / 刷新时只取消镜像，不结束终端会话（它可能正被 AI 使用）。
 // - 「跳转到工作区」只接收 workspaceId，路径由主进程按工作区列表解析。
+// - 执行器改成终端池（用户终端 user + Agent 终端 t1、t2…）。每个视图绑定一个终端编号，
+//   输入、尺寸、清屏、重启、跳转、中断都落到那个终端；不带编号的老调用按用户终端处理。
 'use strict';
 
 const fs = require('fs');
@@ -30,6 +32,9 @@ const CHANNELS = [
     'terminal:watch-command-runs',
     'terminal:unwatch-command-runs',
     'terminal:view-response',
+    // 中断某个终端的前台命令；列出终端池
+    'terminal:interrupt',
+    'terminal:list',
 ];
 
 const PTY_EXECUTOR_PATH = path.join(__dirname, "..", "..", "VCPDistributedServer", "Plugin", "PTYShellExecutor", "PTYShellExecutor.js");
@@ -64,6 +69,9 @@ const views = new Map();
 const trackedSenders = new WeakMap(); // sender → 取消离开登记
 /** @type {Map<Electron.WebContents, { refs: number, unsubscribe: Function, pending: Map<string, object>, timer: NodeJS.Timeout|null }>} */
 const runWatchers = new Map();
+// 终端池新建、回收终端时推给页面（terminal:pool-changed），页面第一次 terminal:list 时开始
+const poolWatchers = new Map(); // sender → 取消订阅
+const POOL_LIST_CHANGES = new Set(['created', 'removed']);
 
 const isAllowedSender = createApplicationSenderGuard({ getMainWebContents: () => resolveWindowWebContents(getMainWindow) });
 
@@ -132,6 +140,27 @@ function startRunWatcher(sender) {
     trackSender(sender);
 }
 
+function stopPoolWatcher(sender) {
+    const unsubscribe = poolWatchers.get(sender);
+    if (!unsubscribe) return;
+    poolWatchers.delete(sender);
+    try { unsubscribe(); } catch (_error) { /* 已取消 */ }
+}
+
+function startPoolWatcher(sender, executor) {
+    if (poolWatchers.has(sender) || typeof executor.subscribeTerminalPool !== 'function') return;
+    let timer = null;
+    const unsubscribe = executor.subscribeTerminalPool((change) => {
+        if (!POOL_LIST_CHANGES.has(change?.reason) || timer) return;
+        timer = setTimeout(() => {
+            timer = null;
+            try { safeSend(sender, 'terminal:pool-changed', executor.listTerminalStates()); } catch (_error) { /* 执行器已清理 */ }
+        }, RUN_NOTIFY_INTERVAL_MS);
+    });
+    poolWatchers.set(sender, () => { if (timer) clearTimeout(timer); unsubscribe(); });
+    trackSender(sender);
+}
+
 function releaseRunWatcher(sender) {
     const watcher = runWatchers.get(sender);
     if (!watcher) return;
@@ -147,6 +176,7 @@ function trackSender(sender) {
         trackedSenders.delete(sender);
         detachViewsOf(sender);
         stopRunWatcher(sender);
+        stopPoolWatcher(sender);
     }));
 }
 
@@ -182,16 +212,20 @@ function createView(event, options = {}) {
     }
     const opts = options && typeof options === 'object' ? options : {};
     const executor = loadExecutor();
+    // 视图接哪个终端；Agent 终端只能接已有的（由 Agent 的命令开出来）
+    const terminalId = typeof opts.terminalId === 'string' && /^(user|t\d+)$/.test(opts.terminalId) ? opts.terminalId : 'user';
     // 先定尺寸再启动：PowerShell 的首屏按 PTY 当时的宽度排版，事后再改会留下错位的提示符。
     // 会话已经在跑（终端窗口或另一个视图正用着）就不改：只有拿着焦点的视图才定尺寸
-    const current = executor.getSessionState();
+    const current = executor.getSessionState(terminalId);
+    if (current.exists === false) throw new Error(`终端 ${terminalId} 不存在或已空闲回收。`);
     if (!current.running && (opts.cols !== undefined || opts.rows !== undefined)) {
         executor.resizeSession(
             clampInt(opts.cols, MIN_COLS, MAX_COLS, current.cols),
             clampInt(opts.rows, MIN_ROWS, MAX_ROWS, current.rows),
+            terminalId,
         );
     }
-    const state = executor.ensureMirrorSession();
+    const state = executor.ensureMirrorSession(terminalId);
 
     const sender = event.sender;
     const id = `term-${Date.now().toString(36)}-${(sequence += 1)}`;
@@ -236,10 +270,14 @@ function createView(event, options = {}) {
         },
         // 清屏之前攒着的输出反正要被清掉；退出前先把剩下的发完，顺序不乱
         onClear: () => { dropData(); emit('terminal:clear', { id }); },
-        onExit: (exitCode) => { flushData(); emit('terminal:exit', { id, exitCode: exitCode ?? null }); },
+        // removed 表示终端被回收或池关闭，不会再起来，侧栏据此关掉标签
+        onExit: (exitCode, info) => {
+            flushData();
+            emit('terminal:exit', { id, exitCode: exitCode ?? null, removed: Boolean(info && info.removed), reason: info?.reason || null });
+        },
         // PTY 尺寸变了（哪个视图改的都算）：不持有尺寸的视图据此跟着画；之前的输出按旧宽度排的，先发完
         onResize: (cols, rows) => { flushData(); emit('terminal:resized', { id, cols, rows }); },
-    });
+    }, terminalId);
     const detach = () => {
         dropData();
         detachMirror();
@@ -248,10 +286,13 @@ function createView(event, options = {}) {
         released = true;
         for (const [channel, payload] of pending.splice(0)) safeSend(sender, channel, payload);
     });
-    views.set(id, { id, sender, detach, flushData });
+    views.set(id, { id, sender, detach, flushData, terminalId });
     trackSender(sender);
 
-    return { id, pid: state.pid, cols: state.cols, rows: state.rows, shared: true, windowsPty: windowsPtyInfo() };
+    return {
+        id, pid: state.pid, cols: state.cols, rows: state.rows, shared: true, windowsPty: windowsPtyInfo(),
+        terminalId, kind: state.kind || 'user',
+    };
 }
 
 /**
@@ -282,7 +323,9 @@ function requestTerminalView(action, params = {}) {
         };
         viewRequests.set(requestId, { sender, finish });
         // 先送完镜像合并队列，再发查询/粘贴请求；渲染端解析屏障才能覆盖最新输出。
-        for (const view of views.values()) if (view.sender === sender) view.flushData();
+        // 只送这个终端的视图
+        const terminalId = params.terminalId || 'user';
+        for (const view of views.values()) if (view.sender === sender && view.terminalId === terminalId) view.flushData();
         try { sender.send('terminal:view-request', { requestId, action, ...params }); }
         catch (error) { finish(false, error.message); }
     });
@@ -322,7 +365,7 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
         if (!getOwnedView(event, id)) return missing;
         if (typeof data !== 'string' || data.length > MAX_WRITE_CHARS) return { success: false, error: '输入内容无效。' };
         try {
-            return loadExecutor().writeSessionInput(data)
+            return loadExecutor().writeSessionInput(data, getOwnedView(event, id).terminalId)
                 ? { success: true }
                 : { success: false, error: '终端会话已结束，请重新启动。' };
         } catch (error) {
@@ -334,7 +377,8 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
         if (!isAllowedSender(event)) return denied;
         if (!getOwnedView(event, id)) return missing;
         try {
-            loadExecutor().resizeSession(clampInt(cols, MIN_COLS, MAX_COLS, 80), clampInt(rows, MIN_ROWS, MAX_ROWS, 24));
+            loadExecutor().resizeSession(clampInt(cols, MIN_COLS, MAX_COLS, 80), clampInt(rows, MIN_ROWS, MAX_ROWS, 24),
+                getOwnedView(event, id).terminalId);
             return { success: true };
         } catch (error) {
             return failure(error);
@@ -347,7 +391,7 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
         if (!isAllowedSender(event)) return denied;
         if (!getOwnedView(event, id)) return missing;
         try {
-            return { success: true, data: { shellCleared: loadExecutor().clearSessionScreen() } };
+            return { success: true, data: { shellCleared: loadExecutor().clearSessionScreen(getOwnedView(event, id).terminalId) } };
         } catch (error) {
             return failure(error);
         }
@@ -364,7 +408,7 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
         if (!isAllowedSender(event)) return denied;
         if (!getOwnedView(event, id)) return missing;
         try {
-            const state = loadExecutor().restartSession();
+            const state = loadExecutor().restartSession(getOwnedView(event, id).terminalId);
             return { success: true, data: { pid: state.pid } };
         } catch (error) {
             return failure(error);
@@ -411,15 +455,43 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
 
     ipcMain.handle('terminal:cd', (event, id, workspaceId) => {
         if (!isAllowedSender(event)) return denied;
-        if (!getOwnedView(event, id)) return missing;
+        const view = getOwnedView(event, id);
+        if (!view) return missing;
         try {
             const dir = resolveWorkspacePath(workspaceId);
             const executor = loadExecutor();
-            const state = executor.getSessionState();
+            const state = executor.getSessionState(view.terminalId);
             if (!state.running) return { success: false, error: '终端会话已结束，请先重新启动。' };
             if (state.busy) return { success: false, error: '终端正在执行命令，请等它结束后再切换目录。' };
-            executor.writeSessionInput(buildChangeDirectoryCommand(dir));
+            executor.writeSessionInput(buildChangeDirectoryCommand(dir), view.terminalId);
             return { success: true, data: { cwd: dir } };
+        } catch (error) {
+            return failure(error);
+        }
+    });
+
+    // 用户在侧栏中断这个终端：只给它发 Ctrl+C；Agent 正在同步等的命令转后台等回执收尾
+    ipcMain.handle('terminal:interrupt', (event, id) => {
+        if (!isAllowedSender(event)) return denied;
+        const view = getOwnedView(event, id);
+        if (!view) return missing;
+        try {
+            const executor = loadExecutor();
+            if (typeof executor.interruptTerminal !== 'function') return { success: false, error: '当前终端不支持中断。' };
+            return { success: true, data: executor.interruptTerminal(view.terminalId) };
+        } catch (error) {
+            return failure(error);
+        }
+    });
+
+    // 终端池里有哪些终端（编号、种类、状态），不含输出和命令
+    ipcMain.handle('terminal:list', (event) => {
+        if (!isAllowedSender(event)) return denied;
+        try {
+            const executor = loadExecutor();
+            if (typeof executor.listTerminalStates !== 'function') return { success: true, data: [] };
+            startPoolWatcher(event.sender, executor);
+            return { success: true, data: executor.listTerminalStates() };
         } catch (error) {
             return failure(error);
         }
