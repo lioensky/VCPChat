@@ -1026,10 +1026,15 @@ test('advanced-features：通知栏与过滤设置行交互、并发锁与断开
     let toggleCalls = 0;
     let resolveToggle;
 
+    let shouldRejectToggle = false;
+    const warnings = [];
+    localDom.window.console = { ...console, warn: (...args) => warnings.push(args) };
     localDom.window.filterManager = {
         isFilterEnabled: () => enabled,
         subscribe: listener => {
             subscriber = listener;
+            // 模拟真实 StateChannel.subscribe 默认 immediate: true 的首帧同步推送（此时节点尚未挂树）
+            listener({ enabled });
             return () => {
                 unsubscribed = true;
                 subscriber = null;
@@ -1039,6 +1044,7 @@ test('advanced-features：通知栏与过滤设置行交互、并发锁与断开
     localDom.window.MainChatCommands = {
         toggleNotificationFilter: () => {
             toggleCalls += 1;
+            if (shouldRejectToggle) return Promise.reject(new Error('filter toggle boom'));
             return new Promise(resolve => {
                 resolveToggle = () => {
                     enabled = !enabled;
@@ -1060,10 +1066,24 @@ test('advanced-features：通知栏与过滤设置行交互、并发锁与断开
     localDoc.body.append(form);
 
     assert.deepEqual(applySchemaSurface(form, localDoc), ['advanced-features']);
+    await Promise.resolve();
     const row = form.querySelector('#notificationBehaviorSettingsRow');
     const toggleBtn = form.querySelector('#globalSettingsNotificationFilterToggleBtn');
     const openBtn = form.querySelector('#openNotificationFilterSettingsFromGlobalBtn');
     assert.ok(row && toggleBtn && openBtn);
+    assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(toggleBtn.textContent, '过滤：已关闭');
+
+    // 未点击自身前，由外部（如侧栏/三点菜单）多次推送状态变更，必须持续同步且不可误退订
+    enabled = true;
+    subscriber?.({ enabled: true });
+    assert.equal(unsubscribed, false, '经过 canonicalizeRenderedRow 后外部首次推送不得误退订');
+    assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(toggleBtn.textContent, '过滤：已开启');
+
+    enabled = false;
+    subscriber?.({ enabled: false });
+    assert.equal(unsubscribed, false);
     assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false');
     assert.equal(toggleBtn.textContent, '过滤：已关闭');
 
@@ -1077,6 +1097,12 @@ test('advanced-features：通知栏与过滤设置行交互、并发锁与断开
     assert.equal(toggleBtn.disabled, false);
     assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true');
     assert.equal(toggleBtn.textContent, '过滤：已开启');
+
+    shouldRejectToggle = true;
+    toggleBtn.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(toggleBtn.disabled, false, '切换异常时也应恢复按钮可用状态并捕获错误');
+    assert.equal(warnings.length, 1);
 
     openBtn.click();
     assert.equal(openCalls, 1);

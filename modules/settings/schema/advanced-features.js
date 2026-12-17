@@ -261,22 +261,37 @@ function buildNotificationBehaviorSettingsRow(doc) {
     syncToggleLabel();
 
     let unsubscribe = null;
+    let everConnected = Boolean(toggleBtn.isConnected);
+    let subscribed = false;
     if (typeof win?.filterManager?.subscribe === 'function') {
         unsubscribe = win.filterManager.subscribe(state => {
-            if (!row.isConnected) {
+            if (!subscribed) {
+                syncToggleLabel(state);
+                return;
+            }
+            if (toggleBtn.isConnected) {
+                everConnected = true;
+            } else if (everConnected) {
                 unsubscribe?.();
                 unsubscribe = null;
                 return;
             }
             syncToggleLabel(state);
         });
+        subscribed = true;
+        queueMicrotask(() => {
+            if (toggleBtn.isConnected) everConnected = true;
+        });
     }
 
     toggleBtn.addEventListener('click', async () => {
         if (toggleBtn.disabled) return;
+        if (toggleBtn.isConnected) everConnected = true;
         toggleBtn.disabled = true;
         try {
             await win?.MainChatCommands?.toggleNotificationFilter?.();
+        } catch (error) {
+            win?.console?.warn?.('[Settings] 切换通知过滤状态失败:', error);
         } finally {
             toggleBtn.disabled = false;
             syncToggleLabel();
