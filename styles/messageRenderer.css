@@ -204,6 +204,7 @@
     flex-wrap: wrap;
     gap: 7px;
     cursor: pointer;
+    user-select: none;
     min-width: 0;
 }
 .vcp-tool-details {
@@ -1264,6 +1265,7 @@ body[data-vcp-theme="light"] {
     align-items: center;
     flex-wrap: wrap;
     gap: 7px;
+    user-select: none;
     min-width: 0;
 }
 .vcp-tool-result-label {
@@ -2679,6 +2681,7 @@ body[data-vcp-theme="light"] .vcp-thought-chain-bubble {
     align-items: center;
     gap: 7px;
     margin-bottom: 7px;
+    user-select: none;
 }
 .vcp-tool-call-summary-icon { font-size: 1em; color: var(--secondary-text); }
 .vcp-tool-call-summary-title { font-weight: 600; color: var(--secondary-text); }
@@ -2723,6 +2726,334 @@ body[data-vcp-theme="light"] .vcp-thought-chain-bubble {
     color: var(--secondary-text);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+
+.vcp-tool-call-summary-bubble.has-microcard-open {
+    width: 100%;
+}
+.vcp-tool-call-summary-chip.is-clickable {
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+.vcp-tool-call-summary-chip.is-clickable:hover {
+    border-color: color-mix(in srgb, var(--tool-summary-state, var(--highlight-text)) 65%, var(--border-color));
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--tool-summary-state, var(--highlight-text)) 16%, transparent);
+}
+.vcp-tool-call-summary-chip.is-clickable:focus-visible {
+    outline: 2px solid var(--highlight-text);
+    outline-offset: 2px;
+}
+.vcp-tool-call-summary-chip.is-active {
+    border-color: color-mix(in srgb, var(--tool-summary-state, var(--highlight-text)) 82%, var(--border-color));
+    background: color-mix(in srgb, var(--tool-summary-state, var(--highlight-text)) 14%, var(--secondary-bg));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tool-summary-state, var(--highlight-text)) 20%, transparent);
+}
+
+/* --- 气泡方案 A 两段式：毛玻璃原位微卡 --- */
+.vcp-tool-summary-microcard {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
+    background: color-mix(in srgb, var(--secondary-bg) 82%, transparent);
+    color: var(--primary-text);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+    box-shadow: 0 6px 20px color-mix(in srgb, var(--primary-text) 8%, transparent);
+}
+.vcp-summary-card-head {
+    display: flex;
+    user-select: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+.vcp-summary-card-head-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 200px;
+    min-width: 0;
+}
+.vcp-summary-card-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    flex: none;
+    background: var(--secondary-text);
+}
+.vcp-summary-card-dot[data-status="success"] { background: var(--success-color); }
+.vcp-summary-card-dot[data-status="failure"] { background: var(--danger-color); }
+.vcp-summary-card-dot[data-status="rejected"],
+.vcp-summary-card-dot[data-status="timeout"] { background: var(--highlight-text); }
+.vcp-summary-card-title {
+    font-weight: 600;
+    font-size: 0.94em;
+    flex: none;
+    color: var(--primary-text);
+}
+.vcp-summary-card-headline {
+    font-size: 0.88em;
+    color: var(--secondary-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+.vcp-summary-card-meta {
+    font-size: 0.8em;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
+    background: color-mix(in srgb, var(--accent-bg) 42%, transparent);
+    color: var(--secondary-text);
+    flex: none;
+}
+.vcp-summary-card-meta[hidden] { display: none; }
+.vcp-summary-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+}
+.vcp-summary-card-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.vcp-summary-card-nav[hidden] { display: none; }
+.vcp-summary-card-counter {
+    font-size: 0.82em;
+    color: var(--secondary-text);
+    padding: 0 4px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.vcp-summary-card-btn {
+    display: inline-flex;
+    user-select: none;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+    background: color-mix(in srgb, var(--accent-bg) 45%, transparent);
+    color: var(--primary-text);
+    font-size: 0.82em;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.vcp-summary-card-btn[hidden] { display: none; }
+.vcp-summary-card-btn:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--highlight-text) 65%, var(--border-color));
+    background: color-mix(in srgb, var(--highlight-text) 12%, var(--accent-bg));
+}
+.vcp-summary-card-btn:disabled {
+    opacity: 0.42;
+    cursor: default;
+}
+.vcp-summary-card-btn.is-copied {
+    border-color: color-mix(in srgb, var(--success-color) 70%, var(--border-color));
+    color: var(--success-color);
+}
+.vcp-summary-card-btn-primary {
+    border-color: color-mix(in srgb, var(--highlight-text) 52%, var(--border-color));
+    background: color-mix(in srgb, var(--highlight-text) 14%, var(--accent-bg));
+    color: var(--highlight-text);
+    font-weight: 550;
+}
+.vcp-summary-card-icon-btn {
+    padding: 2px 7px;
+    font-size: 0.92em;
+}
+.vcp-summary-card-notice {
+    display: flex;
+    user-select: text;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
+    background: color-mix(in srgb, var(--accent-bg) 35%, transparent);
+    color: var(--secondary-text);
+    font-size: 0.82em;
+}
+.vcp-summary-card-notice[hidden] { display: none; }
+.vcp-summary-card-input,
+.vcp-summary-card-output {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+.vcp-summary-card-input[hidden] { display: none; }
+.vcp-summary-card-section-toggle,
+.vcp-summary-card-output-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82em;
+    color: var(--secondary-text);
+    user-select: none;
+}
+.vcp-summary-card-section-toggle {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+}
+.vcp-summary-card-section-toggle:hover .vcp-summary-card-section-title {
+    color: var(--primary-text);
+}
+.vcp-summary-card-section-title {
+    font-weight: 600;
+    color: var(--secondary-text);
+}
+.vcp-summary-card-section-meta {
+    font-size: 0.92em;
+    opacity: 0.85;
+}
+.vcp-summary-card-section-arrow {
+    margin-left: auto;
+    font-size: 0.9em;
+}
+.vcp-summary-card-input-body {
+    box-sizing: border-box;
+    max-height: var(--vcp-summary-input-max-height, 120px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 55%, transparent);
+    background: color-mix(in srgb, var(--accent-bg) 36%, transparent);
+}
+.vcp-summary-card-input-body[hidden] { display: none; }
+.vcp-summary-card-output-body {
+    box-sizing: border-box;
+    display: block;
+    max-height: var(--vcp-summary-output-max-height, 280px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 55%, transparent);
+    background: color-mix(in srgb, var(--accent-bg) 36%, transparent);
+}
+.vcp-summary-card-resizer {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 10px;
+    margin-top: 2px;
+    cursor: ns-resize;
+    touch-action: none;
+    user-select: none;
+}
+.vcp-summary-card-resizer[hidden] { display: none; }
+.vcp-summary-card-resizer::before {
+    content: "";
+    width: 34px;
+    height: 3px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--border-color) 90%, transparent);
+    transition: width 0.14s ease, background-color 0.14s ease;
+}
+.vcp-summary-card-resizer:hover::before,
+.vcp-summary-card-resizer.is-dragging::before {
+    width: 52px;
+    background: var(--highlight-text);
+}
+.vcp-tool-summary-microcard.is-resizing,
+.vcp-tool-summary-microcard.is-resizing * {
+    user-select: none;
+}
+.vcp-summary-card-input-body::-webkit-scrollbar,
+.vcp-summary-card-output-body::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+.vcp-summary-card-input-body::-webkit-scrollbar-thumb,
+.vcp-summary-card-output-body::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--border-color) 85%, transparent);
+}
+.vcp-tool-summary-microcard pre.vcp-summary-card-pre,
+.message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre,
+body[data-vcp-theme] .message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 0;
+    border: 0;
+    background: transparent;
+    background-color: transparent;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 0.85em;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: normal;
+    overflow-wrap: anywhere;
+    color: var(--primary-text);
+    user-select: text;
+    max-height: none;
+    overflow: visible;
+}
+.vcp-tool-summary-microcard pre.vcp-summary-card-output-pre,
+.message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-output-pre,
+body[data-vcp-theme] .message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-output-pre {
+    padding: 0;
+}
+.vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-attr,
+.message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-attr,
+body[data-vcp-theme] .message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-attr {
+    color: var(--highlight-text);
+}
+.vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-string,
+.message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-string,
+body[data-vcp-theme] .message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-string {
+    color: var(--success-color);
+}
+.vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-number,
+.message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-number,
+body[data-vcp-theme] .message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-number {
+    color: var(--highlight-text);
+}
+.vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-literal,
+.vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-keyword,
+.message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-literal,
+.message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-keyword,
+body[data-vcp-theme] .message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-literal,
+body[data-vcp-theme] .message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-keyword {
+    color: var(--danger-color);
+}
+.vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-punctuation,
+.message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-punctuation,
+body[data-vcp-theme] .message-item .md-content .vcp-tool-summary-microcard pre.vcp-summary-card-pre.hljs .hljs-punctuation {
+    color: var(--secondary-text);
+}
+.vcp-summary-card-chunk-bar {
+    display: flex;
+    user-select: none;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+}
+.vcp-summary-card-chunk-bar[hidden] { display: none; }
+.vcp-summary-card-chunk-meta {
+    font-size: 0.8em;
+    color: var(--secondary-text);
+    margin-right: auto;
 }
 
 /* --- Role Divider: quiet marginal annotation, not a badge --- */

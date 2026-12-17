@@ -10,6 +10,7 @@ import { stripToolBatches, collectToolBatchRanges } from './renderer/toolBatchRe
 import { splitToolBatchDomains, transformToolBatchText, composeToolBatchHtml } from './renderer/toolBatchDomains.js';
 import { isContextCheckpoint } from './chat/contextCompactionState.js';
 import { createProjectForgeTopicSurface } from './renderer/projectForgeTopicSurface.js';
+import { createMessageSummaryViewer } from './renderer/messageSummaryViewer.js';
 import { avatarColorCache, getDominantAvatarColor } from './renderer/colorUtils.js';
 import { createImageHandler } from './renderer/imageHandler.js';
 import { prepareChatMediaHtml, cleanupChatMedia } from './renderer/mediaLifecycle.js';
@@ -278,7 +279,7 @@ function releaseLazyTools(root, incomingHtml = '') {
 
 // Cache inert HTML templates + lazy tool descriptors, never DOM / postprocessing /
 // message objects. Runtime registrations are regenerated on every cache hit.
-const RENDER_PIPELINE_VERSION = '2026-12-11-inline-dollar-v5';
+const RENDER_PIPELINE_VERSION = '2026-12-17-tcr-summary-chip-v6';
 const DEFAULT_RENDER_HTML_CACHE_MAX_BYTES = 20 * 1024 * 1024;
 const DEFAULT_RENDER_HTML_CACHE_MAX_ENTRIES = 500;
 const RENDER_HTML_CACHE_MAX_BYTES = Math.max(
@@ -2316,6 +2317,7 @@ function canEvictMessage(item, evictContext = null) {
     for (let i = 0; i < thoughts.length; i++) {
         if (thoughts[i].classList.contains('expanded')) return false;
     }
+    if (content.getElementsByClassName('vcp-tool-summary-microcard').length > 0) return false;
     const mermaids = content.getElementsByClassName('mermaid-viewer');
     for (let i = 0; i < mermaids.length; i++) {
         const scale = mermaids[i].dataset?.scale;
@@ -2491,7 +2493,9 @@ let contentRuntime = null;
 let rendererListenerDisposers = [];
 let toolPresentation = null;
 let chartEmbedHost = null;
+let summaryViewer = null;
 function disposeRendererListeners() {
+    summaryViewer?.closeMicrocard?.();
     chartEmbedHost?.dispose();
     chartEmbedHost = null;
     toolPresentation?.dispose();
@@ -2509,6 +2513,8 @@ function disposeRendererResources() {
     for (const content of [...ownedAnimationContents]) {
         try { cleanupAnimationsInContent(content); } catch (error) { console.warn('[Animation] renderer cleanup failed:', error); }
     }
+    summaryViewer?.dispose?.();
+    summaryViewer = null;
     offscreenWindow?.destroy();
     renderWorkerClient?.dispose();
     disposeRendererListeners();
@@ -2601,6 +2607,7 @@ function cleanupToolResultFullContentForRoot(root) {
 
 function cleanupMessageDomResources(messageItem, messageId = null, cleanupOptions = {}) {
     if (!messageItem) return;
+    summaryViewer?.cleanupForMessage?.(messageItem);
     const release = action => {
         try { action(); } catch (error) { console.warn('[MessageRenderer] resource cleanup failed:', error); }
     };
@@ -2677,6 +2684,7 @@ function clearChat(root = mainRendererReferences.chatMessagesDiv) {
     }
     activeMermaidRepairControllers.clear();
     autoRepairedMermaidKeys.clear();
+    summaryViewer?.closeAll?.();
     projectForgeTopicSurface.clear(root);
     invalidateRenderSession(root);
     chartEmbedHost?.clear();
@@ -2794,6 +2802,9 @@ function initializeMessageRenderer(refs) {
         }
     });
 
+    summaryViewer?.dispose?.();
+    summaryViewer = createMessageSummaryViewer(mainRendererReferences);
+
     // --- Event Delegation ---
     ownRendererListener(mainRendererReferences.chatMessagesDiv, 'scroll', (e) => {
         const target = e.target;
@@ -2810,6 +2821,22 @@ function initializeMessageRenderer(refs) {
             e.preventDefault();
             e.stopPropagation();
             handleToolResultDeleteClick(toolResultDeleteBtn);
+            return;
+        }
+
+        const summaryChip = e.target.closest('.vcp-tool-call-summary-chip');
+        if (summaryChip) {
+            const messageItem = summaryChip.closest('.message-item');
+            if (messageItem) {
+                const messageId = messageItem.dataset.messageId;
+                const message = mainRendererReferences.currentChatHistoryRef?.get?.()
+                    ?.find?.(m => m.id === messageId)
+                    || messageItem._vcpMessageModel
+                    || null;
+                if (summaryViewer?.openFromChip?.(summaryChip, { messageItem, message })) {
+                    e.stopPropagation();
+                }
+            }
             return;
         }
 
@@ -2900,6 +2927,22 @@ function initializeMessageRenderer(refs) {
                 mainRendererReferences.electronAPI.sovitsStop();
             }
         }
+    });
+
+    ownRendererListener(mainRendererReferences.chatMessagesDiv, 'keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const summaryChip = e.target?.closest?.('.vcp-tool-call-summary-chip');
+        if (!summaryChip) return;
+        const messageItem = summaryChip.closest('.message-item');
+        if (!messageItem) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const messageId = messageItem.dataset.messageId;
+        const message = mainRendererReferences.currentChatHistoryRef?.get?.()
+            ?.find?.(m => m.id === messageId)
+            || messageItem._vcpMessageModel
+            || null;
+        summaryViewer?.openFromChip?.(summaryChip, { messageItem, message });
     });
 
     // Delegated context menu
