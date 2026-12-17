@@ -127,12 +127,13 @@
             </button>
         </nav>
         <div class="next-ui-topbar-actions">
-            <div id="nextUiWeather" class="next-ui-weather" role="group" tabindex="0" hidden>
-                <span class="next-ui-weather-chip">
+            <div id="nextUiWeather" class="next-ui-weather" role="group" hidden>
+                <button type="button" class="next-ui-weather-chip" aria-expanded="false" aria-controls="nextUiWeatherDetail">
                     <span class="vcp-ui-icon" aria-hidden="true">cloud</span>
                     <span data-weather-temperature></span>
-                </span>
+                </button>
                 <div id="nextUiWeatherForecast" class="next-ui-weather-forecast" role="tooltip" hidden></div>
+                <div id="nextUiWeatherDetail" class="next-ui-weather-forecast next-weather-detail" role="region" aria-label="详细天气预报" hidden></div>
             </div>
             <div class="next-ui-presentation-switcher">
                 <button id="nextUiPresentationBtn" class="next-ui-icon-button" type="button"
