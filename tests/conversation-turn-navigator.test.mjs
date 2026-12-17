@@ -324,3 +324,31 @@ test('loading older turns reuses the existing bars and keeps the hover card on t
     navigator.dispose();
     dom.window.close();
 });
+
+test('onJump receives live userMessageId and assistantIds on bar click', () => {
+    const { doc, root, dom } = makeChat([{ q: '问一', a: '答一' }, { q: '问二', a: '答二' }]);
+    const extraAssistant = doc.createElement('div');
+    extraAssistant.className = 'message-item assistant';
+    extraAssistant.dataset.messageId = 'a0-extra';
+    extraAssistant.innerHTML = '<div class="md-content">补充</div>';
+    root.children[1].after(extraAssistant);
+
+    const jumps = [];
+    const navigator = createConversationTurnNavigator({
+        document: doc,
+        messagesRoot: root,
+        onJump: payload => jumps.push(payload)
+    });
+    const nav = navigator.mount();
+    const buttons = [...nav.querySelectorAll('.vcp-turn-nav-item')];
+    buttons[0].click();
+    assert.equal(jumps.length, 1);
+    assert.deepEqual(jumps[0], {
+        id: 'u0',
+        assistantIds: ['a0', 'a0-extra'],
+        index: 0
+    });
+
+    navigator.dispose();
+    dom.window.close();
+});

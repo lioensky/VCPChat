@@ -74,7 +74,12 @@ export function initWorkspaceSidePane({
         win,
         chatAPI,
         controller,
-        openModelTrajectory: (options = {}) => modelTrajectory.provider.openModelTrajectoryTab(options)
+        openModelTrajectory: (options = {}) => modelTrajectory.provider.openModelTrajectoryTab(options),
+        syncModelTrajectoryTurn: (options = {}) => (
+            modelTrajectory.provider.isLoaded()
+                ? modelTrajectory.provider.syncTrajectoryTurn(options)
+                : false
+        )
     }));
     const terminalType = defineTerminalTabType({ ...deps, onOpenUrl: url => browser.provider.openBrowserTab({ url, forceNew: true }) });
     // 新标签页里列出终端池的 Agent 终端，关掉的标签从这里重开；用户打开终端后开始跟踪

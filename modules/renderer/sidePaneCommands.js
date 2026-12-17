@@ -14,7 +14,7 @@ const PROJECT_FORGE_ACTION = 'open-project-forge-window';
 // projectforge.js 打开时读这个键定位工程（读完就删，超过一分钟作废）
 const PROJECT_FORGE_FOCUS_KEY = 'vcp-projectforge-focus';
 
-export function registerSidePaneCommands({ win, chatAPI, controller, openModelTrajectory, commands = win?.VCPContributions?.commands }) {
+export function registerSidePaneCommands({ win, chatAPI, controller, openModelTrajectory, syncModelTrajectoryTurn, commands = win?.VCPContributions?.commands }) {
     const LifecycleScope = globalThis.VCPLifecycle?.LifecycleScope;
     if (!commands || !LifecycleScope) return { dispose() {} };
     const owner = new LifecycleScope('side-pane-commands');
@@ -34,6 +34,7 @@ export function registerSidePaneCommands({ win, chatAPI, controller, openModelTr
     const definitions = [
         { id: 'sidepane.open-tab', title: '在侧栏打开标签', handler: tab => controller.openTab(tab) },
         { id: 'sidepane.open-trajectory', title: '查看调用轨迹', handler: (options = {}) => openModelTrajectory(options) },
+        { id: 'sidepane.sync-trajectory-turn', title: '随主聊天跳转同步定位调用轨迹', handler: (options = {}) => syncModelTrajectoryTurn?.(options) ?? false },
         {
             id: 'notifications.toggle',
             title: '开关通知面板',

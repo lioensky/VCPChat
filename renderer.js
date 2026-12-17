@@ -1105,6 +1105,17 @@ mainChatSettingsPresentationOwner.configureStartup({
             readOutline: (...args) => chatAPI.getTopicOutline(...args),
             releaseFollow: () => uiHelperFunctions.releaseChatScrollFollow?.(),
             onJumpUnavailable: () => uiHelperFunctions.showToastNotification('目标楼层尚未就绪或已变更，请稍后重试。', 'info'),
+            onJump: ({ id, assistantIds }) => {
+                const selected = currentSelectedItemRef.get();
+                if (selected?.type !== 'agent') return;
+                const topicId = currentTopicIdRef.get();
+                const conversationKey = selected.id && topicId ? `${selected.id}__${topicId}` : '';
+                window.VCPContributions?.commands?.execute?.('sidepane.sync-trajectory-turn', {
+                    userMessageId: id,
+                    assistantIds,
+                    conversationKey,
+                });
+            },
         });
         conversationTurnNavigator.mount();
     };
