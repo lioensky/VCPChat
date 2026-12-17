@@ -691,11 +691,12 @@
             if (!target?.isConnected || isExcluded(target)) return;
             activeTarget = target;
             // Body portal does not inherit its anchor's stacking context.
-            // Lift only Tavern-owned hints; do not raise all tooltips above dialogs.
-            const tavern = target.closest('.tavern-popover');
-            if (tavern) {
-                const layer = Number.parseInt(window.getComputedStyle(tavern).zIndex, 10);
-                host.style.zIndex = String((Number.isFinite(layer) ? layer : 5000) + 1);
+            // Lift tooltip only when its anchor belongs to an elevated popover/modal/floating window.
+            const ownerLayer = target.closest('.tavern-popover, .modal-floating-nonmodal, .vcp-ui-modal-overlay, .modal.active');
+            if (ownerLayer) {
+                const layer = Number.parseInt(window.getComputedStyle(ownerLayer).zIndex, 10);
+                const fallbackLayer = ownerLayer.classList.contains('tavern-popover') ? 5000 : 1400;
+                host.style.zIndex = String((Number.isFinite(layer) ? layer : fallbackLayer) + 1);
             } else {
                 host.style.removeProperty('z-index');
             }
