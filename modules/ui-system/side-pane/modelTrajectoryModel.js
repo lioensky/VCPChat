@@ -17,6 +17,7 @@
 import { replaceToolRequestBlocks } from '../../renderer/toolRequestScanner.js';
 import { stripToolBatches, TOOL_BATCH_START_PREFIX } from '../../renderer/toolBatchRegions.js';
 import { collectToolResultRanges, TOOL_RESULT_START_MARKER, TOOL_RESULT_END_MARKER } from '../../renderer/toolResultRegions.js';
+import { isVcpResultStatusSuccess, pairBatchToolResults, parseHostedToolBatch } from '../../renderer/hostedToolSummary.js';
 import { parseToolFields } from '../message-file-changes.js';
 
 // ------------------------------------------------------------------ 格式化
@@ -94,7 +95,7 @@ function toolResultFromBlock(block) {
     body = body.trim();
     const toolName = /工具名称:\s*([^\n]+)/u.exec(body)?.[1]?.trim() || '';
     const status = /执行状态:\s*([^\n]+)/u.exec(body)?.[1]?.trim() || '';
-    const failed = status !== '' && !/^(success|succeeded|ok|成功)/iu.test(status);
+    const failed = status !== '' && !isVcpResultStatusSuccess(status);
     return { kind: 'tool-result', toolName, output: failed ? { type: 'error-text', value: body } : body };
 }
 
@@ -206,8 +207,35 @@ export function buildOutputRows(response, callMeta = null) {
     if (!response) return [];
     const rows = [];
     const rawReasoning = typeof response.reasoningText === 'string' ? response.reasoningText : '';
-    const { text, toolCalls: textToolCalls } = extractToolCalls(response.text || '');
+    const rawResponseText = response.text || '';
+    const rawBatchRanges = collectLineStartHostedBatches(rawResponseText);
     const responseToolCalls = response.toolCalls || [];
+    let text = rawResponseText;
+    const textToolCalls = [];
+    if (rawBatchRanges.length === 0) {
+        const extracted = extractToolCalls(rawResponseText);
+        text = extracted.text;
+        textToolCalls.push(...extracted.toolCalls);
+    } else if (rawResponseText.includes('<<<[TOOL_REQUEST]>>>')) {
+        const stripOutsideSlice = (slice) => {
+            if (!slice.includes('<<<[TOOL_REQUEST]>>>')) return slice;
+            const extracted = extractToolCalls(slice);
+            textToolCalls.push(...extracted.toolCalls);
+            if (extracted.toolCalls.length === 0) return slice;
+            const leadNl = /^\n/.test(slice) ? '\n' : '';
+            const trailNl = /\n$/.test(slice) ? '\n' : '';
+            return extracted.text ? `${leadNl}${extracted.text}${trailNl}` : (leadNl || trailNl);
+        };
+        const parts = [];
+        let cursor = 0;
+        for (const range of rawBatchRanges) {
+            if (range.start > cursor) parts.push(stripOutsideSlice(rawResponseText.slice(cursor, range.start)));
+            parts.push(rawResponseText.slice(range.start, range.end));
+            cursor = range.end;
+        }
+        if (cursor < rawResponseText.length) parts.push(stripOutsideSlice(rawResponseText.slice(cursor)));
+        text = parts.join('');
+    }
     const allToolCalls = [...responseToolCalls, ...textToolCalls];
     const timings = response.timings && typeof response.timings === 'object' ? response.timings : null;
     const callStartedAt = finiteTimestamp(callMeta?.startedAt) ?? finiteTimestamp(timings?.roundStarts?.[0]);
@@ -331,9 +359,51 @@ export function buildOutputRows(response, callMeta = null) {
         });
         proseCount += 1;
     };
+    const emitBatchResults = (body, batchIndex, subRound, ru, batchCalls, resultTs) => {
+        const parsed = parseHostedToolBatch(body);
+        if (!parsed.hasStructuredSummary || !parsed.items.length) {
+            rows.push({
+                key: `tool-result:${resultCount++}`,
+                visualRole: 'tool-result',
+                roleLabel: ROLE_LABELS.tool,
+                ...(ru ? { roundUsage: ru, roundNumber: batchIndex + 1 } : {}),
+                subRound,
+                ...(resultTs !== undefined ? { timestamp: resultTs } : {}),
+                message: { role: 'tool', parts: [{ kind: 'tool-result', batchIndex, output: body }] }
+            });
+            return;
+        }
+        const pairs = pairBatchToolResults(batchCalls, parsed.items);
+        parsed.items.forEach((item, idx) => {
+            const paired = pairs[idx];
+            const isLast = idx === parsed.items.length - 1;
+            const part = {
+                kind: 'tool-result',
+                toolName: item.toolName,
+                status: item.status,
+                statusText: item.statusText,
+                batchIndex,
+                ...(item.tcrId ? { tcrId: item.tcrId } : {}),
+                ...(paired?.toolCallId ? { toolCallId: paired.toolCallId } : {}),
+                ...(paired?.pairedToolCallKey ? { pairedToolCallKey: paired.pairedToolCallKey } : {}),
+                ...(paired?.matchMode ? { pairMatchMode: paired.matchMode } : {}),
+                output: item.isError ? { type: 'error-text', value: item.displayText } : item.displayText
+            };
+            rows.push({
+                key: `tool-result:${resultCount++}`,
+                visualRole: 'tool-result',
+                roleLabel: ROLE_LABELS.tool,
+                ...(isLast && ru ? { roundUsage: ru, roundNumber: batchIndex + 1 } : {}),
+                subRound,
+                ...(resultTs !== undefined ? { timestamp: resultTs } : {}),
+                message: { role: 'tool', parts: [part] }
+            });
+        });
+    };
     pushProse(text.slice(0, ranges[0].start), { stripLeadingEnd: false, stripTrailingStart: true }, null, 0);
     if (!batchIndices) {
         // 旧轨迹无批次游标时回退为「前置说明 → 工具调用 → 工具结果 → 最终答复」
+        const allCalls = responseToolCalls.map((toolCall, k) => ({ ...toolCall, key: `tool-call:${k}` }));
         pushAllToolCalls();
         for (let i = 0; i < ranges.length; i++) {
             const range = ranges[i];
@@ -344,16 +414,7 @@ export function buildOutputRows(response, callMeta = null) {
             pushReasoningSlice(i === 0 ? 0 : clampReasoningBreak(i - 1), clampReasoningBreak(i), subRound);
             if (body) {
                 const resultTs = batchEndedAt(i) ?? subRound?.startedAt ?? callStartedAt;
-                rows.push({
-                    key: `tool-result:${resultCount}`,
-                    visualRole: 'tool-result',
-                    roleLabel: ROLE_LABELS.tool,
-                    ...(ru ? { roundUsage: ru, roundNumber: i + 1 } : {}),
-                    subRound,
-                    ...(resultTs !== undefined ? { timestamp: resultTs } : {}),
-                    message: { role: 'tool', parts: [{ kind: 'tool-result', output: body }] }
-                });
-                resultCount += 1;
+                emitBatchResults(body, i, subRound, ru, ranges.length === 1 ? allCalls : [], resultTs);
             }
             cursor = range.end;
         }
@@ -371,12 +432,15 @@ export function buildOutputRows(response, callMeta = null) {
     // 有批次游标时严格按「第 i 轮思考 → 第 i 轮调用 → 第 i 轮结果」逐轮交错展开，并附带所属小轮分组信息
     const pushed = new Array(responseToolCalls.length).fill(false);
     const pushBatchCalls = (maxBatch, subRound) => {
+        const pushedCalls = [];
         for (let k = 0; k < responseToolCalls.length; k++) {
             if (pushed[k] || batchIndices[k] > maxBatch) continue;
             pushed[k] = true;
+            const key = `tool-call:${k}`;
+            pushedCalls.push({ ...responseToolCalls[k], key });
             const ts = toolCallTimestamp(k, subRound?.startedAt ?? callStartedAt);
             rows.push({
-                key: `tool-call:${k}`,
+                key,
                 visualRole: 'tool-call',
                 roleLabel: '工具调用',
                 subRound,
@@ -384,6 +448,7 @@ export function buildOutputRows(response, callMeta = null) {
                 message: { role: 'assistant', parts: [responseToolCalls[k]] }
             });
         }
+        return pushedCalls;
     };
     for (let i = 0; i < ranges.length; i++) {
         const range = ranges[i];
@@ -393,20 +458,11 @@ export function buildOutputRows(response, callMeta = null) {
         if (i > 0) {
             pushProse(text.slice(cursor, range.start), { stripLeadingEnd: true, stripTrailingStart: true }, { usage: null, round: null, subRound }, i);
         }
-        pushBatchCalls(i, subRound);
+        const batchCalls = pushBatchCalls(i, subRound);
         const body = text.slice(range.contentStart, range.contentEnd).trim();
         if (body) {
             const resultTs = batchEndedAt(i) ?? subRound?.startedAt ?? callStartedAt;
-            rows.push({
-                key: `tool-result:${resultCount}`,
-                visualRole: 'tool-result',
-                roleLabel: ROLE_LABELS.tool,
-                ...(ru ? { roundUsage: ru, roundNumber: i + 1 } : {}),
-                subRound,
-                ...(resultTs !== undefined ? { timestamp: resultTs } : {}),
-                message: { role: 'tool', parts: [{ kind: 'tool-result', output: body }] }
-            });
-            resultCount += 1;
+            emitBatchResults(body, i, subRound, ru, batchCalls, resultTs);
         }
         cursor = range.end;
     }
@@ -461,9 +517,11 @@ export const toolHasError = message => (message.parts || []).some(part => (part.
 
 export function toolMetadata(message) {
     const parts = (message.parts || []).filter(part => part.kind === 'tool-result' || part.kind === 'tool-call');
+    const recordIds = [...new Set(parts.flatMap(part => (part.tcrId ? [part.tcrId] : [])))].join(', ');
     return {
         names: parts.flatMap(part => (part.toolName ? [part.toolName] : [])).join(', '),
-        ids: parts.flatMap(part => (part.toolCallId ? [part.toolCallId.startsWith('call_') ? part.toolCallId.slice(5) : part.toolCallId] : [])).join(', ')
+        ids: parts.flatMap(part => (part.toolCallId ? [part.toolCallId.startsWith('call_') ? part.toolCallId.slice(5) : part.toolCallId] : [])).join(', '),
+        ...(recordIds ? { recordIds } : {})
     };
 }
 
@@ -567,6 +625,7 @@ function filterHostedIncrementalInputs(messages) {
  */
 export function buildTimeline(records) {
     let previousCount = 0;
+    const seenBaseKeys = new Map();
     return (records || []).map((record, index) => {
         const messages = record.request?.messages || [];
         let inputs = messages;
@@ -578,8 +637,11 @@ export function buildTimeline(records) {
             previousCount = messages.length;
         }
         const inputMessages = inputs.flatMap(expandMessage);
+        const baseKey = String(record.id || record.requestId || `anon-${record.startedAt ?? index}`);
+        const occurrence = seenBaseKeys.get(baseKey) || 0;
+        seenBaseKeys.set(baseKey, occurrence + 1);
         return {
-            key: `${record.id || record.requestId}:${index}`,
+            key: occurrence === 0 ? baseKey : `${baseKey}#${occurrence}`,
             record,
             inputMessages,
             outputRows: buildOutputRows(record.response, { startedAt: record.startedAt, endedAt: record.endedAt })

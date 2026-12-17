@@ -1542,3 +1542,282 @@ test('renders per-round duration and per-row distinct timestamps instead of repe
 
     await handle.dispose();
 });
+
+test('streaming updates during pending search jump do not snap visible scroller back to bottom', async (t) => {
+    fakeTimers(t);
+    const recs = manyRecords(3);
+    recs[0].response.text = '顶部命中词 beta';
+    const env = makeEnv({ recs });
+    const win = env.dom.window;
+    const frames = new Map();
+    let nextFrame = 1;
+    win.requestAnimationFrame = cb => { const id = nextFrame++; frames.set(id, cb); return id; };
+    win.cancelAnimationFrame = id => { frames.delete(id); };
+    const origRangeRect = win.Range.prototype.getBoundingClientRect;
+    win.Range.prototype.getBoundingClientRect = () => ({ top: -400, bottom: -380, height: 20 });
+
+    const handle = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
+    try {
+        const scroller = env.view.querySelector('.side-traj-scroll');
+        Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 300 });
+        Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 1800 });
+        scroller.getBoundingClientRect = () => ({ top: 0, bottom: 300, height: 300 });
+        scroller.scrollTop = 1500;
+
+        // 从贴底态触发搜索：pendingScrollToActive = true，但 stickToBottom 尚未在 applyHighlights 中置 false
+        env.view.querySelector('[data-action="search"]').click();
+        typeInto(env.view.querySelector('.side-traj-search-input'), 'beta');
+        mock.timers.tick(SEARCH_MS);
+
+        // 搜索跳转窗口期尚未到 rAF 执行，模拟连续两次流式刷新，renderTimeline 不应强行把滚动条拉回 1800
+        env.state.recs[2].response.text = '流式新片段1';
+        env.fire({ sessionKey: 'agent1__t1' });
+        mock.timers.tick(RELOAD_MS);
+        await settle();
+        assert.notEqual(scroller.scrollTop, 1800);
+
+        while (frames.size) {
+            const batch = [...frames.entries()];
+            frames.clear();
+            for (const [, cb] of batch) cb(0);
+        }
+        assert.ok(scroller.scrollTop < 1500, 'active search match should still scroll into view');
+    } finally {
+        win.Range.prototype.getBoundingClientRect = origRangeRect;
+        await handle.dispose();
+    }
+});
+
+test('explicitly collapsed sub-round and call card stay collapsed across remount even with pinned inner rows', async () => {
+    const dom = new JSDOM('<div id="view"></div>', { url: 'https://vcpchat.local/', pretendToBeVisual: true });
+    openWindows.push(dom.window);
+    const doc = dom.window.document;
+    const recs = [
+        {
+            id: 'call_persist_fold', requestId: 'r_pf', startedAt: 1700000000000, endedAt: 1700000005000, status: 'completed',
+            source: { kind: 'main' }, model: { modelId: 'm' },
+            request: { messages: [msg('user', '问题')] },
+            response: {
+                text: '<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\n结果内容\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n答复',
+                toolCalls: [{ kind: 'tool-call', toolCallId: 'c1', toolName: 'vcptools', input: '{}' }],
+                toolCallBatchIndices: [0],
+                finishReason: 'stop'
+            }
+        }
+    ];
+    const api = {
+        modelTrajectoryList: async () => ({ success: true, data: { records: recs, truncated: false, total: recs.length } }),
+        modelTrajectoryClear: async () => ({ success: true }),
+        modelTrajectoryWatch: async () => ({ success: true }),
+        modelTrajectoryUnwatch: async () => ({ success: true }),
+        onModelTrajectoryChanged: () => () => {}
+    };
+    const makeProvider = () => createModelTrajectorySideProvider({
+        document: doc, api, sidePaneController: {}, getConversation: () => ({ item: { id: 'agent1', name: '小助手' }, topicId: 't_fold_closed' })
+    });
+
+    const first = await makeProvider().mountTab({ id: 'model-trajectory:main' }, doc.getElementById('view'));
+    const card = () => doc.querySelector('.side-traj-call');
+    const subRound = () => doc.querySelector('[data-trajectory-subround="1"]');
+    // 依次展开卡片 -> 小轮 -> 内层 tool-result 行，再手动折叠小轮和外层卡片
+    card().querySelector('.side-traj-call-bar').click();
+    subRound().querySelector('.side-traj-subround-bar').click();
+    subRound().querySelector('[data-trajectory-role="tool-result"] .side-traj-row-head').click();
+    subRound().querySelector('.side-traj-subround-bar').click();
+    card().querySelector('.side-traj-call-bar').click();
+    assert.equal(subRound().classList.contains('open'), false);
+    assert.equal(card().classList.contains('open'), false);
+    await first.dispose();
+
+    // 重新挂载后，显式收起状态仍压制内层已展开行，不得复活展开
+    const second = await makeProvider().mountTab({ id: 'model-trajectory:main' }, doc.getElementById('view'));
+    assert.equal(card().classList.contains('open'), false);
+    assert.equal(subRound().classList.contains('open'), false);
+    await second.dispose();
+});
+
+test('search centering scroll suppresses async stickToBottom flip and closeSearch cancels pending highlight frame', async (t) => {
+    fakeTimers(t);
+    const recs = manyRecords(3);
+    recs[2].response.text = '底部附近命中词 gamma';
+    const env = makeEnv({ recs });
+    const win = env.dom.window;
+    const frames = new Map();
+    const cancelled = [];
+    let nextFrame = 1;
+    win.requestAnimationFrame = cb => { const id = nextFrame++; frames.set(id, cb); return id; };
+    win.cancelAnimationFrame = id => { cancelled.push(id); frames.delete(id); };
+    const origRangeRect = win.Range.prototype.getBoundingClientRect;
+    win.Range.prototype.getBoundingClientRect = () => ({ top: 310, bottom: 330, height: 20 });
+
+    const handle = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
+    try {
+        const scroller = env.view.querySelector('.side-traj-scroll');
+        let height = 1200;
+        Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 300 });
+        Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height });
+        scroller.getBoundingClientRect = () => ({ top: 0, bottom: 300, height: 300 });
+        scroller.scrollTop = 700;
+
+        env.view.querySelector('[data-action="search"]').click();
+        typeInto(env.view.querySelector('.side-traj-search-input'), 'gamma');
+        mock.timers.tick(SEARCH_MS);
+        // 确认关闭搜索会取消仍在排队中的 highlightFrame（不再保留旧帧），再重新搜索可干净重建并居中
+        const cancelledBefore = cancelled.length;
+        env.view.querySelector('[data-action="search-close"]').click();
+        assert.ok(cancelled.length > cancelledBefore);
+
+        env.view.querySelector('[data-action="search"]').click();
+        typeInto(env.view.querySelector('.side-traj-search-input'), 'gamma');
+        mock.timers.tick(SEARCH_MS);
+        const beforeTop = scroller.scrollTop;
+        for (let step = 0; step < 3 && frames.size && scroller.scrollTop === beforeTop; step += 1) {
+            const batch = [...frames.entries()];
+            frames.clear();
+            for (const [, cb] of batch) cb(0);
+        }
+        const centeredTop = scroller.scrollTop;
+        assert.ok(centeredTop > 700 && (height - 300 - centeredTop) <= 40, 'centered position should land inside near-bottom zone');
+        // 居中后虽然距底部已落入 isNearBottom() 阈值内，在 reset rAF 到来前异步派发的 scroll 事件不得误翻 stickToBottom
+        scroller.dispatchEvent(new win.Event('scroll'));
+        while (frames.size) {
+            const batch = [...frames.entries()];
+            frames.clear();
+            for (const [, cb] of batch) cb(0);
+        }
+
+        height = 1900;
+        env.state.recs[2].response.text = '底部附近命中词 gamma 后续流式追加';
+        env.fire({ sessionKey: 'agent1__t1' });
+        mock.timers.tick(RELOAD_MS);
+        await settle();
+        assert.notEqual(scroller.scrollTop, 1900, 'programmatic search centering must not re-enable stickToBottom');
+    } finally {
+        win.Range.prototype.getBoundingClientRect = origRangeRect;
+        await handle.dispose();
+    }
+});
+
+test('openModelTrajectoryTab focuses target request once on initial mount without duplicate scrollIntoView', async () => {
+    const dom = new JSDOM('<div id="view"></div>', { url: 'https://vcpchat.local/', pretendToBeVisual: true });
+    openWindows.push(dom.window);
+    const doc = dom.window.document;
+    const recs = manyRecords(2);
+    let scrollIntoViewCalls = 0;
+    dom.window.Element.prototype.scrollIntoView = () => { scrollIntoViewCalls += 1; };
+    const api = {
+        modelTrajectoryList: async () => ({ success: true, data: { records: recs, truncated: false, total: recs.length } }),
+        modelTrajectoryClear: async () => ({ success: true }),
+        modelTrajectoryWatch: async () => ({ success: true }),
+        modelTrajectoryUnwatch: async () => ({ success: true }),
+        onModelTrajectoryChanged: () => () => {}
+    };
+    let handle = null;
+    const provider = createModelTrajectorySideProvider({
+        document: doc,
+        api,
+        sidePaneController: {
+            openTab: async tab => {
+                handle = await provider.mountTab(tab, doc.getElementById('view'));
+                return { focus: () => {} };
+            },
+            setVisible: () => {}
+        },
+        getConversation: () => ({ item: { id: 'agent1', name: '小助手' }, topicId: 't_once' })
+    });
+    await provider.openModelTrajectoryTab({ requestId: recs[0].requestId });
+    assert.equal(scrollIntoViewCalls, 1);
+    await handle?.dispose();
+});
+
+test('sliding-window record shift reuses cached card DOM while updating index, and closeSearch cancels pending debounce', async (t) => {
+    fakeTimers(t);
+    const env = makeEnv({ recs: manyRecords(3) });
+    const handle = await env.provider.mountTab({ id: 'model-trajectory:main' }, env.view);
+    try {
+        const cards = () => [...env.view.querySelectorAll('.side-traj-call')];
+        const thirdCardEl = cards()[2];
+        assert.equal(thirdCardEl.querySelector('.side-traj-call-index').textContent, '03');
+
+        // 模拟 >200 条滑窗淘汰掉第 0 条：非首张的后续卡片（原第 3 张）应复用 DOM 节点且序号原地更新为 02
+        env.state.recs.shift();
+        env.fire({ sessionKey: 'agent1__t1' });
+        mock.timers.tick(RELOAD_MS);
+        await settle();
+        assert.equal(cards().length, 2);
+        assert.equal(cards()[1], thirdCardEl);
+        assert.equal(cards()[1].querySelector('.side-traj-call-index').textContent, '02');
+
+        // 输入搜索词后在防抖窗口内关闭并立即重开：旧的防抖定时器不得错算或重置新搜索
+        env.view.querySelector('[data-action="search"]').click();
+        typeInto(env.view.querySelector('.side-traj-search-input'), '不存在的词');
+        env.view.querySelector('[data-action="search-close"]').click();
+        env.view.querySelector('[data-action="search"]').click();
+        mock.timers.tick(SEARCH_MS * 2);
+        assert.equal(env.view.querySelector('.side-traj-search-count').textContent, '0/0');
+        assert.equal(env.view.querySelector('.side-traj-search-input').value, '');
+    } finally {
+        await handle.dispose();
+    }
+});
+
+test('hosted multi-tool round renders split tool-result rows with badges, tcrId metadata, error highlight and search hit', async (t) => {
+    fakeTimers(t);
+    const recs = [{
+        id: 'rec-multi-tools',
+        sessionKey: 'agent1__t1',
+        startedAt: Date.parse('2026-12-15T23:52:00Z'),
+        durationMs: 320,
+        request: { model: 'gemini-3-pro', messages: [{ role: 'user', parts: [{ kind: 'text', text: '查两个文件' }] }] },
+        response: {
+            text: [
+                '<<<[ROLE_DIVIDE_USER]>>>',
+                '<<<[VCP_TOOL_BATCH_START:b0]>>>',
+                '[本轮工具调用摘要:]',
+                'FileOperator 调用成功 (记录ID: tcr-alpha-11)；LinuxShellExecutor 调用失败 (记录ID: tcr-beta-22)。',
+                '[本轮工具调用摘要结束]',
+                '<<<[VCP_TOOL_BATCH_END:b0]>>>',
+                '<<<[END_ROLE_DIVIDE_USER]>>>',
+                '完成'
+            ].join('\n'),
+            toolCalls: [
+                { kind: 'tool-call', toolCallId: 'call_one', toolName: 'vcptools', input: '{"tool_name":"FileOperator"}' },
+                { kind: 'tool-call', toolCallId: 'call_two', toolName: 'vcptools', input: '{"tool_name":"LinuxShellExecutor"}' }
+            ],
+            toolCallBatchIndices: [0, 0],
+            batchUsages: [{ inputTokens: 80, outputTokens: 20, totalTokens: 100 }],
+            finalRoundUsage: { inputTokens: 90, outputTokens: 10, totalTokens: 100 },
+            finishReason: 'stop'
+        },
+        status: 'done'
+    }];
+
+    const { dom, view, provider } = makeEnv({ recs });
+    const handle = await provider.mountTab({ id: 'model-trajectory:main' }, view);
+
+    const subroundSummaries = [...view.querySelectorAll('.side-traj-subround-summary')].map(el => el.textContent);
+    assert.equal(subroundSummaries[0], '2 工具调用 · 2 工具结果');
+
+    const resultRows = [...view.querySelectorAll('.side-traj-row.role-tool-result')];
+    assert.equal(resultRows.length, 2);
+    assert.equal(resultRows[0].dataset.tcrId, 'tcr-alpha-11');
+    assert.equal(resultRows[1].dataset.tcrId, 'tcr-beta-22');
+    assert.equal(resultRows[0].querySelector('.side-traj-badge')?.textContent, 'FileOperator');
+    assert.equal(resultRows[0].querySelector('.side-traj-badge-id')?.textContent, 'one');
+    assert.equal(resultRows[0].querySelector('.side-traj-direction')?.classList.contains('error'), false);
+    assert.equal(resultRows[1].querySelector('.side-traj-direction')?.classList.contains('error'), true);
+    assert.match(resultRows[1].querySelector('.side-traj-direction')?.textContent || '', /^!\s*输出/);
+
+    // 搜索 tcr-beta-22 应自动展开对应 Round 与结果行并高亮
+    view.querySelector('[data-action="search"]').click();
+    const input = view.querySelector('.side-traj-search-input');
+    typeInto(input, 'tcr-beta-22');
+    mock.timers.tick(SEARCH_MS);
+    await settle();
+    assert.equal(view.querySelector('.side-traj-search-count').textContent, '1/1');
+    assert.equal(resultRows[1].querySelector('.side-traj-row-head')?.getAttribute('aria-expanded'), 'true');
+    assert.equal(resultRows[1].closest('.side-traj-subround')?.classList.contains('open'), true);
+
+    await handle.dispose();
+    dom.window.close();
+});
