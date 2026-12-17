@@ -435,12 +435,23 @@ async function publishManagedBootstrapReadyAfterRenderer() {
 
     const deadline = Date.now() + 20_000;
     while (Date.now() < deadline && mainWindow && !mainWindow.isDestroyed()) {
+        if (!managedReadyPending && !nativeLauncherReadyPending && (distributedServerStartPromise || distributedServer)) {
+            return;
+        }
         try {
             const ready = await mainWindow.webContents.executeJavaScript(
                 "document.documentElement.dataset.vcpRendererReady === 'true'",
                 true
             );
             if (ready) {
+                // 只要渲染进程真实就绪，立即脱离窗口可见性与启动器 20s 超时限制异步拉起分布式服务器。
+                // MobileSync 的首次索引可能包含大量同步 SQLite/哈希工作，放在就绪之后避免争抢首屏主线程。
+                setImmediate(() => {
+                    void startDistributedServerAfterRenderer();
+                });
+                if (!managedReadyPending && !nativeLauncherReadyPending) {
+                    return;
+                }
                 if (mainWindow.isMinimized()) mainWindow.restore();
                 if (!mainWindow.isVisible()) mainWindow.show();
                 mainWindow.focus();
@@ -460,12 +471,6 @@ async function publishManagedBootstrapReadyAfterRenderer() {
                     nativeLauncherReadyReported = true;
                     reportLauncherProgress('renderer-ready', 1, '准备完成');
                 }
-                // MobileSync 的首次索引可能包含大量同步 SQLite/哈希工作。
-                // 必须在真实渲染就绪和 Splash 完成信号之后再启动，避免与首屏争抢
-                // Electron 主线程；后续启动由 history_source_state 差异化跳过。
-                setImmediate(() => {
-                    void startDistributedServerAfterRenderer();
-                });
                 return;
             }
         } catch (error) {
@@ -473,7 +478,9 @@ async function publishManagedBootstrapReadyAfterRenderer() {
         }
         await new Promise(resolve => setTimeout(resolve, 100));
     }
-    console.warn('[Main] Renderer did not reach launcher readiness before the publication deadline.');
+    if (managedReadyPending || nativeLauncherReadyPending) {
+        console.warn('[Main] Renderer did not reach launcher readiness before the publication deadline.');
+    }
 }
 
 function clearMainRendererRecoveryTimers() {
@@ -2129,6 +2136,10 @@ if (!gotTheLock) {
         ipcMain.on('lifecycle:renderer-ready', event => {
             if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
             if (launchMarks.mark('renderer-ready')) stabilityLog.note('launch', launchMarks.summary());
+            // 兜底：即使启动耗时超过 20s 轮询死线或窗口处于后台不可见，收到就绪信号仍确保拉起分布式服务器
+            setImmediate(() => {
+                void startDistributedServerAfterRenderer();
+            });
         });
         // 诊断导出复用同一份生命周期快照；侧栏终端处理器是懒加载的，没加载就只记 loaded:false
         const TERMINAL_HANDLERS_PATH = path.join(__dirname, 'modules', 'ipc', 'terminalHandlers.js');
