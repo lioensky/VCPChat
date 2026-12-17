@@ -63,6 +63,7 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) .vcp-tool-row-toggle, html[data-
     line-height: 1.5;
     padding: 7px 10px;
     cursor: pointer;
+    user-select: none;
     text-align: left;
 }
 html[data-ui-mode="next"] :where(.vcp-ui-scope) .vcp-tool-result-header > .vcp-tool-row-toggle {
@@ -163,6 +164,7 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) .vcp-tool-process-artifact {
     width: 100%;
     padding: 8px 12px;
     cursor: pointer;
+    user-select: none;
 }
 @media (max-width: 640px) {
     html[data-ui-mode="next"] :where(.vcp-ui-scope) .vcp-tool-row-toggle { flex-wrap: wrap; gap: 6px; }
@@ -349,3 +351,11 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation=
 html[data-ui-mode="next"] :where(.vcp-ui-scope) .vcp-tool-process-body > .vcp-tool-presented .vcp-tool-result-delete-btn { right: 9px; }
 html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented > .vcp-tool-result-header:is(:hover, :focus-within) .vcp-tool-row-state,
 html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented.vcp-tool-result-bubble--hidden .vcp-tool-row-state { visibility: hidden; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented.expanded.has-microcard-open > .vcp-tool-call-summary-content {
+    max-height: none;
+    overflow: visible;
+}
+html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented .vcp-tool-summary-microcard pre.vcp-summary-card-pre {
+    max-height: none;
+    overflow: visible;
+}

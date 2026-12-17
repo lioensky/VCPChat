@@ -1821,3 +1821,69 @@ test('hosted multi-tool round renders split tool-result rows with badges, tcrId 
     await handle.dispose();
     dom.window.close();
 });
+
+test('clicking tool-result big-screen view button opens modal without toggling row and disposes cleanly', async () => {
+    const recs = [{
+        id: 'rec-viewer-hook',
+        sessionKey: 'agent1__t1',
+        startedAt: Date.parse('2026-12-16T00:15:00Z'),
+        durationMs: 180,
+        request: { model: 'gemini-3-pro', messages: [{ role: 'user', content: '看详情' }] },
+        response: {
+            text: [
+                '<<<[ROLE_DIVIDE_USER]>>>',
+                '<<<[VCP_TOOL_BATCH_START:b0]>>>',
+                '[本轮工具调用摘要:]',
+                'FileOperator 调用成功 (记录ID: tcr-view-99)。',
+                '[本轮工具调用摘要结束]',
+                '<<<[VCP_TOOL_BATCH_END:b0]>>>',
+                '<<<[END_ROLE_DIVIDE_USER]>>>',
+                '好了'
+            ].join('\n'),
+            toolCalls: [
+                { kind: 'tool-call', toolCallId: 'call_v99', toolName: 'vcptools', input: '{"tool_name":"FileOperator","filePath":"demo.txt"}' }
+            ],
+            toolCallBatchIndices: [0]
+        },
+        status: 'done'
+    }];
+
+    const fetched = [];
+    const { dom, api, view, provider } = makeEnv({ recs });
+    api.modelTrajectoryGetToolRecords = async (sk, ids) => {
+        fetched.push({ sk, ids });
+        return {
+            success: true,
+            data: {
+                records: {
+                    'tcr-view-99': {
+                        id: 'tcr-view-99',
+                        toolName: 'FileOperator',
+                        success: true,
+                        callContent: { filePath: 'demo.txt' },
+                        returnContent: '远端完整内容 xyz'
+                    }
+                },
+                missingIds: [],
+                authStatus: 'ok'
+            }
+        };
+    };
+    const handle = await provider.mountTab({ id: 'model-trajectory:main' }, view);
+    const resultRow = view.querySelector('.side-traj-row.role-tool-result');
+    const viewBtn = resultRow.querySelector('.side-traj-row-view');
+    assert.ok(viewBtn);
+
+    viewBtn.click();
+    await settle();
+    await new Promise(r => setTimeout(r, 15));
+
+    assert.equal(resultRow.classList.contains('open'), false);
+    assert.deepEqual(fetched, [{ sk: 'agent1__t1', ids: ['tcr-view-99'] }]);
+    const modalText = dom.window.document.querySelector('.tcr-viewer-scope')?.textContent || '';
+    assert.match(modalText, /远端完整内容 xyz/);
+
+    await handle.dispose();
+    assert.equal(dom.window.document.querySelector('.tcr-viewer-scope'), null);
+    dom.window.close();
+});

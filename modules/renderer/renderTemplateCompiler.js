@@ -13,6 +13,7 @@ import { parseJevToolUse } from './jevToolUse.js';
 import { findMalformedToolFields, describeToolRequestMarkerProblem } from './toolRequestMarkers.js';
 import { escapeHtml as escapeTopicQuoteHtml } from '../ui-system/text-escape.js';
 import { renderDailyNoteCard } from './dailyNoteCard.js';
+import { parseHostedToolSummaryEntry, getHostedToolStatusLabel } from './hostedToolSummary.js';
 
 // Decode one layer only. The result is escaped as HTML by renderTopicRiverQuote.
 const decodeTopicQuoteText = text => text.replace(/&#(\d{1,5});/g, (entity, digits) => {
@@ -1010,7 +1011,7 @@ function renderToolResultBlock(fullMatch, ordinal = -1, deferred = true) {
 }
 
 function renderToolCallSummaryHtml(rawContent) {
-    const statuses = [
+    const legacyStatuses = [
         [/拒绝|被拒|denied|rejected|refused/i, 'rejected', '拒绝'],
         [/失败|错误|异常|error|failed/i, 'failure', '失败'],
         [/超时|timeout/i, 'timeout', '超时'],
@@ -1018,11 +1019,31 @@ function renderToolCallSummaryHtml(rawContent) {
         [/取消|中止|cancel/i, 'cancelled', '取消'],
         [/跳过|skip/i, 'skipped', '跳过'],
     ];
-    const entries = String(rawContent || '').trim().split(/[；;。]\s*/u).map(value => value.trim()).filter(Boolean);
+    const entries = String(rawContent || '').trim().split(/[；;。\r\n]+/u).map(value => value.trim()).filter(Boolean);
     const chips = entries.map(entry => {
-        const [, key, label] = statuses.find(([pattern]) => pattern.test(entry)) || [null, 'unknown', '未知'];
-        const name = (entry.match(/^(.+?)\s*调用/u)?.[1] || entry.replace(/调用.*/u, '') || 'Tool').trim();
-        return `<span class="vcp-tool-call-summary-chip status-${key}"><span class="vcp-tool-call-summary-tool">${escapeHtml(name)}</span><span class="vcp-tool-call-summary-status">${label}</span></span>`;
+        const parsed = parseHostedToolSummaryEntry(entry);
+        let key;
+        let label;
+        let name;
+        let tcrId;
+        if (parsed) {
+            key = parsed.status || 'unknown';
+            label = getHostedToolStatusLabel(key);
+            name = parsed.toolName || 'Tool';
+            tcrId = parsed.tcrId || '';
+        } else {
+            const idMatch = /(?:[（(]\s*记录\s*ID\s*[:：]\s*([^)\s）]+)\s*[）)]|[,，]\s*记录\s*ID\s*[:：]\s*([^\s,，;；。]+))/iu.exec(entry);
+            tcrId = idMatch ? (idMatch[1] || idMatch[2] || '').trim() : '';
+            const cleanEntry = idMatch
+                ? `${entry.slice(0, idMatch.index)} ${entry.slice(idMatch.index + idMatch[0].length)}`.trim()
+                : entry;
+            [, key, label] = legacyStatuses.find(([pattern]) => pattern.test(cleanEntry)) || [null, 'unknown', '未知'];
+            name = (cleanEntry.match(/^(.+?)\s*调用/u)?.[1] || cleanEntry.replace(/调用.*/u, '') || 'Tool').trim();
+        }
+        const safeName = escapeHtml(name);
+        const safeSummary = escapeHtml(entry);
+        const tcrAttr = tcrId ? ` data-tcr-id="${escapeHtml(tcrId)}"` : '';
+        return `<span class="vcp-tool-call-summary-chip status-${key} is-clickable" role="button" tabindex="0" data-tool-name="${safeName}" data-tool-status="${escapeHtml(key)}"${tcrAttr} data-tool-summary="${safeSummary}" title="点击查看 ${safeName} 调用详情"><span class="vcp-tool-call-summary-tool">${safeName}</span><span class="vcp-tool-call-summary-status">${label}</span></span>`;
     }).join('');
     return `<div class="vcp-tool-call-summary-bubble" data-vcp-block-type="tool-call-summary" data-vcp-preserve-children="true"><div class="vcp-tool-call-summary-header"><span class="vcp-tool-call-summary-icon">🧾</span><span class="vcp-tool-call-summary-title">本轮工具调用摘要</span></div>${chips ? `<div class="vcp-tool-call-summary-list">${chips}</div>` : '<div class="vcp-tool-call-summary-raw">无摘要内容</div>'}</div>`;
 }
