@@ -1478,6 +1478,11 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
         streamingRequested = modelConfigForVCP.stream;
         streamContext = context;
 
+        // 准备请求期间（附件可能要重新提取）用户已按停止、占位已撤：不再发出，话题占用由外层归还
+        if (mainRefs.currentSelectedItemRef.get()?.id === currentSelectedItemVal.id
+            && mainRefs.currentTopicIdRef.get() === currentTopicIdVal
+            && !mainRefs.currentChatHistoryRef.get().some(message => message.id === regenerationThinkingMessage.id)) return;
+
         // 与正常单聊发送保持同一运行态契约：流式请求必须在交给上游前建立
         // StreamProjection 所有权。它会给占位同时添加 streaming + thinking，
         // 从而启用循环省略号和外层流光边框；首个 IPC start/thinking 事件再次
