@@ -237,3 +237,36 @@ test('the renderer, preload and inspector carry the renderer-ready signal and th
     assert.match(inspector, /stability:\s*result\?\.stability\s*\?\s*Object\.freeze\(result\.stability\)\s*:\s*null/);
     assert.match(inspector, /launch:\s*result\?\.launch\s*\?\s*Object\.freeze\(result\.launch\)\s*:\s*null/);
 });
+
+test('main.js starts the distributed server on renderer-ready even past the launcher deadline or when hidden', () => {
+    const mainSource = fs.readFileSync(path.join(projectRoot, 'main.js'), 'utf8');
+
+    const readyListenerMatch = mainSource.match(/ipcMain\.on\('lifecycle:renderer-ready',\s*event\s*=>\s*\{[\s\S]{0,600}?\n\s*\}\);/);
+    assert.ok(readyListenerMatch, 'lifecycle:renderer-ready listener exists');
+    assert.match(
+        readyListenerMatch[0],
+        /startDistributedServerAfterRenderer\(\)/,
+        'lifecycle:renderer-ready triggers distributed server startup regardless of the 20s launcher deadline'
+    );
+
+    const publishStart = mainSource.indexOf('async function publishManagedBootstrapReadyAfterRenderer()');
+    const publishEnd = mainSource.indexOf('\nfunction clearMainRendererRecoveryTimers()', publishStart);
+    assert.ok(publishStart >= 0 && publishEnd > publishStart);
+    const publishBlock = mainSource.slice(publishStart, publishEnd);
+    const startCallIndex = publishBlock.indexOf('startDistributedServerAfterRenderer()');
+    const visibilityGuardIndex = publishBlock.indexOf('if (!mainWindow.isVisible())');
+    assert.ok(
+        startCallIndex >= 0 && visibilityGuardIndex > startCallIndex,
+        'distributed server startup runs as soon as renderer is ready without blocking on window visibility'
+    );
+    assert.match(
+        publishBlock,
+        /if\s*\(!managedReadyPending\s*&&\s*!nativeLauncherReadyPending\s*&&\s*\(distributedServerStartPromise\s*\|\|\s*distributedServer\)\)\s*\{\s*return;\s*\}/,
+        'non-launcher polling exits early once renderer-ready event has already triggered distributed server startup'
+    );
+    assert.match(
+        publishBlock,
+        /if\s*\(managedReadyPending\s*\|\|\s*nativeLauncherReadyPending\)\s*\{\s*console\.warn\('\[Main\] Renderer did not reach launcher readiness before the publication deadline\.'\);\s*\}/,
+        'launcher readiness deadline warning is only emitted when a launcher is actually waiting'
+    );
+});

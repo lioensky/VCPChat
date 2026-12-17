@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { createMainChatSendOwner } from '../modules/renderer/mainChatSendOwner.js';
+import { createVcpStreamBridge } from '../modules/chat/vcpStreamBridge.js';
+import { prepareTopicAdmissionSingleChat } from '../modules/chat/topicAdmissionSingleChat.js';
+import topicMessageAdmission from '../modules/services/topicMessageAdmission.js';
+
+const { TopicMessageAdmission } = topicMessageAdmission;
 
 const ref = value => ({ get: () => value, set: next => (value = next) });
 const button = () => {
@@ -489,7 +494,7 @@ test('DOM-fallback thinking placeholder is removed at once when there is no stre
     owner.dispose();
 });
 
-function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = [] }) {
+function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = [], onCancel = () => {}, topic = ref('topic-a') }) {
     const clock = 1_000_000;
     const user = { id: 'u1', role: 'user', content: '发错了的话', timestamp: clock - sentAgoMs };
     const reply = { id: 'r1', role: 'assistant', isThinking: true, agentId: 'agent-a', topicId: 'topic-a',
@@ -502,7 +507,7 @@ function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = 
         messagesRoot: { querySelector: () => null },
         historyRef: history,
         selectedItemRef: ref({ id: 'agent-a', type: 'agent' }),
-        topicIdRef: ref('topic-a'),
+        topicIdRef: topic,
         streamProjection: {
             getActiveStreamingMessageId: () => (history.get().some(m => m.id === 'r1' && m.isThinking) ? 'r1' : null),
             getActiveStreamingContext: () => ({ agentId: 'agent-a', topicId: 'topic-a' }),
@@ -512,6 +517,7 @@ function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = 
         interruptHandler: { interrupt: async () => ({ success: true }) },
         getAdapter: () => ({ cancelStream: async id => {
             calls.push(['cancel', id]);
+            onCancel();
             history.set(history.get().map(m => (m.id === id ? { ...m, isThinking: false, content: '回了一半' } : m)));
             return { kind: 'cancelled' };
         } }),
@@ -553,12 +559,13 @@ test('Stop after the retract window keeps both messages (the partial reply stays
     owner.dispose();
 });
 
-test('retract only follows an explicit reply link or the message right before the reply; window is configurable', async () => {
-    // 没有 replyToMessageId 时认紧挨在前面的用户消息
-    const adjacent = retractHarness({ sentAgoMs: 500, replyTo: false });
-    await adjacent.owner.interrupt();
-    assert.deepEqual(adjacent.restored, [['u1']]);
-    adjacent.owner.dispose();
+test('retract only follows an explicit reply link; window is configurable', async () => {
+    // 没有 replyToMessageId（重新生成、续写）：不动前面那条提问
+    const unlinked = retractHarness({ sentAgoMs: 500, replyTo: false });
+    await unlinked.owner.interrupt();
+    assert.deepEqual(unlinked.restored, []);
+    assert.deepEqual(unlinked.history.get().map(m => m.id), ['old', 'u1', 'r1']);
+    unlinked.owner.dispose();
     // 窗口设为 0：不撤回
     const off = retractHarness({ sentAgoMs: 500, windowMs: 0 });
     await off.owner.interrupt();
@@ -572,5 +579,113 @@ test('queued messages cancelled by Stop come back to the input box', async () =>
     await owner.interrupt();
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.deepEqual(restored, [['q1']]);
+    owner.dispose();
+});
+
+test('switching topics while the stopped reply is being saved leaves both topics alone', async () => {
+    const topic = ref('topic-a');
+    const { owner, history, calls, restored } = retractHarness({
+        sentAgoMs: 500, topic, onCancel: () => topic.set('topic-b'),
+    });
+    assert.equal(await owner.interrupt(), true);
+    assert.deepEqual(history.get().map(m => m.id), ['old', 'u1', 'r1']);
+    assert.equal(calls.some(c => c[0] === 'remove'), false);
+    assert.deepEqual(restored, []);
+    owner.dispose();
+});
+
+// 首个数据到达前停止：用真实的准入服务和流桥接，确认话题占用归还、下一条消息能入场
+for (const phase of ['before response headers', 'after streamingStarted, before the first chunk']) {
+    test(`Stop ${phase} releases the topic so the next message is admitted`, async () => {
+        const scope = { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' };
+        const until = async (check, label) => {
+            for (let i = 0; i < 200; i++) {
+                if (check()) return;
+                await new Promise(resolve => setTimeout(resolve, 5));
+            }
+            assert.fail(`timed out: ${label}`);
+        };
+        const history = ref([]);
+        const advanced = [];
+        let streaming = null;
+        let closeRequest = () => {};
+        let saved = [];
+        const admission = new TopicMessageAdmission({
+            store: { load: async () => saved, save: async entries => { saved = structuredClone(entries); } },
+            validate: async () => {},
+            commit: async (_scope, messages) => { history.set([...history.get(), ...[messages].flat()]); },
+            logger: { warn() {}, error() {} },
+            advance: async request => {
+                advanced.push(request.messageId);
+                const operation = await prepareTopicAdmissionSingleChat({
+                    request,
+                    settings: { vcpServerUrl: 'https://test.invalid/v1/chat/completions' },
+                    api: {
+                        getAgentConfig: async () => ({ name: 'A', model: 'test', streamOutput: true, systemPrompt: '' }),
+                        getChatHistory: async () => history.get(),
+                        tavernGetRules: async () => ({ success: true, store: { rules: [] } }),
+                        sendToVCP: () => (phase === 'before response headers'
+                            ? new Promise(resolve => { closeRequest = () => resolve({ streamError: true, error: 'aborted', aborted: true }); })
+                            : Promise.resolve({ streamingStarted: true })),
+                    },
+                    onStarting: async ({ message }) => {
+                        history.set([...history.get(), message]);
+                        streaming = message;
+                    },
+                });
+                await operation.start();
+            },
+        });
+        await admission.initialize();
+        const bridge = createVcpStreamBridge({ createConsumer: () => ({}) });
+        const owner = createMainChatSendOwner({
+            button: button(), messagesRoot: { querySelector: () => null },
+            historyRef: history, selectedItemRef: ref({ id: 'agent-a', type: 'agent' }), topicIdRef: ref('topic-a'),
+            streamProjection: {
+                getActiveStreamingMessageId: () => streaming?.id || null,
+                getActiveStreamingContext: () => streaming?.context || null,
+                discardStreamingMessage: () => { streaming = null; },
+            },
+            chatAPI: {
+                topicAdmissionCancelPending: target => admission.cancelPending(target),
+                topicAdmissionRelease: (target, token, outcome) => admission.release(target, token, outcome),
+            },
+            interruptHandler: { interrupt: async () => { closeRequest(); return { success: true }; } },
+            getAdapter: () => ({ cancelStream: (id, reason) => bridge.cancelOperation(id, reason) }),
+            getChatManager: () => null,
+            messageRenderer: { removeMessageById: id => history.set(history.get().filter(m => m.id !== id)) },
+            notify: message => assert.fail(message),
+        });
+        const send = id => admission.submit({
+            scope, message: { id, role: 'user', content: id, timestamp: 1 }, triggerPolicy: 'reply',
+        });
+        await send('u1');
+        await until(() => streaming, 'first reply placeholder');
+        await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(await owner.interrupt(), true);
+        await until(() => admission.leases.size === 0, 'lease release');
+        await send('u2');
+        await until(() => advanced.length === 2, 'next message admitted');
+        assert.deepEqual(advanced, ['u1', 'u2']);
+        owner.dispose();
+        await bridge.dispose();
+        await admission.dispose();
+    });
+}
+
+test('Stop does not release a non-streaming reply, whose sender still settles it', async () => {
+    const released = [];
+    const message = { id: 'r1', role: 'assistant', isThinking: true, admissionToken: 'lease-1',
+        agentId: 'agent-a', topicId: 'topic-a', context: { agentId: 'agent-a', topicId: 'topic-a' } };
+    const owner = createMainChatSendOwner({
+        button: button(), messagesRoot: { querySelector: () => ({ isConnected: true, classList: { contains: () => false } }) },
+        historyRef: ref([message]), selectedItemRef: ref({ id: 'agent-a', type: 'agent' }), topicIdRef: ref('topic-a'),
+        streamProjection: {}, chatAPI: { topicAdmissionRelease: async (...args) => { released.push(args); return { success: true }; } },
+        interruptHandler: { interrupt: async () => ({ success: true }) },
+        getAdapter: () => ({ cancelStream: async () => null }), getChatManager: () => null,
+        messageRenderer: {}, notify: () => {},
+    });
+    assert.equal(await owner.interrupt(), true);
+    assert.deepEqual(released, []);
     owner.dispose();
 });

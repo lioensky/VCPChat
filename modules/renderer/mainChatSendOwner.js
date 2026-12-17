@@ -215,15 +215,23 @@ export function createMainChatSendOwner({
     };
 
     // （管理员：按下去就停，不等后台；发出后马上按停止就是发错了，连提问一起撤回到输入框)。
-    // 这条回复回的是哪条用户消息：占位记了 replyToMessageId 就用它；没记的，只认紧挨在它前面的那条用户消息。
-    const findRepliedUserMessage = message => {
-        const history = historyRef.get();
-        if (message.replyToMessageId) {
-            return history.find(entry => entry?.id === message.replyToMessageId && entry.role === 'user') || null;
-        }
-        const index = history.findIndex(entry => entry?.id === message.id);
-        const previous = index > 0 ? history[index - 1] : null;
-        return previous?.role === 'user' ? previous : null;
+    // 只认占位里明确记下的 replyToMessageId：重新生成、续写、自动接话都没有记，按停止时不能撤掉前面那条提问。
+    const findRepliedUserMessage = message => (message.replyToMessageId
+        ? historyRef.get().find(entry => entry?.id === message.replyToMessageId && entry.role === 'user') || null
+        : null);
+
+    // 首个数据到达前没有流可收尾，也就没有人归还话题占用：由按停止的这一方归还，否则之后的消息会一直排队。
+    // 非流式回复不在这里归还：它的请求在主进程里照常返回，由发起方自己收尾。
+    const releaseStoppedAdmission = (scope, token) => {
+        if (!token || typeof chatAPI?.topicAdmissionRelease !== 'function') return;
+        Promise.resolve(chatAPI.topicAdmissionRelease(scope, token, { saved: true })).then(receipt => {
+            if (!receipt?.success && receipt?.code !== 'STALE_LEASE') {
+                throw new Error(receipt?.error || receipt?.code || '未知错误');
+            }
+        }).catch(error => {
+            console.error('[MainChatSendOwner] topic release failed:', error);
+            if (!disposed) notify?.(`话题占用未能释放：${error.message}`, 'error');
+        });
     };
 
     const stopSingleNow = async (activeMessage, selected) => {
@@ -236,6 +244,8 @@ export function createMainChatSendOwner({
         const userMessage = findRepliedUserMessage(activeMessage);
         const draft = userMessage ? manager?.getSentDraft?.(userMessage.id) : null;
         const sentAt = Number(draft?.sentAt ?? userMessage?.timestamp);
+        const admissionToken = activeMessage.isStreaming === true
+            ? activeMessage.admissionToken || activeMessage.context?.admissionToken : null;
         const retract = Boolean(userMessage) && Number.isFinite(sentAt) && now() - sentAt <= getRetractWindowMs();
         try {
             manager?.cancelStreamAdmissionRelay?.(id);
@@ -259,6 +269,7 @@ export function createMainChatSendOwner({
                 .then(result => { if (!result?.success) console.warn('[MainChatSendOwner] 后台未确认中止（连接已断开）:', result?.error); })
                 .catch(error => console.warn('[MainChatSendOwner] interrupt notice failed:', error));
             const outcome = await local;
+            if (!outcome) releaseStoppedAdmission(scope, admissionToken);
             if (disposed) return false;
             // 还没开始流（占位“思考中”）时没有可收尾的流：直接撤掉占位
             if (!outcome && getInterruptibleMessage()?.id === id) {
@@ -266,7 +277,8 @@ export function createMainChatSendOwner({
                 historyRef.set(historyRef.get().filter(message => message?.id !== id));
                 messageRenderer?.removeMessageById?.(id, false);
             }
-            if (retract) {
+            // 等收尾存盘时可能已切到别的话题：删除和放回输入框都只认当前话题，这时不撤回，原话题里的问答照样保留
+            if (retract && isContextCurrent({ agentId: scope.itemId, topicId: scope.topicId })) {
                 // 收尾已存盘、话题已放开，再把这一问一答从历史里删掉，原话放回输入框
                 messageRenderer?.removeMessageById?.(id, true);
                 messageRenderer?.removeMessageById?.(userMessage.id, true);

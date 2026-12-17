@@ -29,32 +29,35 @@ function fakeWindow({ apps = [], shell = null } = {}) {
     };
 }
 
-function setup({ win = fakeWindow(), controller = fakeController(), chatAPI = {}, trajectory = [] } = {}) {
+function setup({ win = fakeWindow(), controller = fakeController(), chatAPI = {}, trajectory = [], syncTurns = [] } = {}) {
     const commands = new globalThis.VCPContributions.CommandRegistry();
     const registration = registerSidePaneCommands({
         win, chatAPI, controller, commands,
-        openModelTrajectory: options => trajectory.push(options)
+        openModelTrajectory: options => trajectory.push(options),
+        syncModelTrajectoryTurn: options => { syncTurns.push(options); return true; }
     });
-    return { commands, registration, win, controller, trajectory };
+    return { commands, registration, win, controller, trajectory, syncTurns };
 }
 
 test('side pane actions are registered as commands owned by the side pane', async () => {
     const { commands, registration } = setup();
     const ids = commands.list().map(entry => entry.id).sort();
-    assert.deepEqual(ids, ['notifications.toggle', 'projectforge.open', 'sidepane.open-tab', 'sidepane.open-trajectory']);
+    assert.deepEqual(ids, ['notifications.toggle', 'projectforge.open', 'sidepane.open-tab', 'sidepane.open-trajectory', 'sidepane.sync-trajectory-turn']);
     assert.ok(commands.list().every(entry => entry.ownerId === 'side-pane'));
 
     await registration.dispose();
     assert.deepEqual(commands.list(), []);
 });
 
-test('open-tab and open-trajectory forward to the side pane', () => {
-    const { commands, controller, trajectory } = setup();
+test('open-tab, open-trajectory, and sync-trajectory-turn forward to the side pane', () => {
+    const { commands, controller, trajectory, syncTurns } = setup();
     const tab = { id: 'code-viewer:x', kind: 'code-viewer' };
     assert.equal(commands.execute('sidepane.open-tab', tab), tab);
     assert.deepEqual(controller.calls, [['openTab', tab]]);
     commands.execute('sidepane.open-trajectory', { requestId: 'm1' });
     assert.deepEqual(trajectory, [{ requestId: 'm1' }]);
+    assert.equal(commands.execute('sidepane.sync-trajectory-turn', { userMessageId: 'u1', assistantIds: ['a1'] }), true);
+    assert.deepEqual(syncTurns, [{ userMessageId: 'u1', assistantIds: ['a1'] }]);
 });
 
 test('notifications.toggle opens the notifications, or closes the pane when they are already showing', () => {

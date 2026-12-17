@@ -64,10 +64,20 @@ html .side-traj-truncated:where(.vcp-ui-scope, .vcp-ui-scope *) { margin: 8px 0 
 html .side-traj-truncated[hidden]:where(.vcp-ui-scope, .vcp-ui-scope *) { display: none; }
 
 /* ---- 调用卡片 ---- */
-html .side-traj-call:where(.vcp-ui-scope, .vcp-ui-scope *) { border: 1px solid var(--zc-border); border-radius: 10px; background: var(--zc-card-bg); overflow: hidden; content-visibility: auto; contain-intrinsic-size: auto 44px; }
+html .side-traj-call:where(.vcp-ui-scope, .vcp-ui-scope *) { border: 1px solid var(--zc-border); border-radius: 10px; background: var(--zc-card-bg); overflow: hidden; content-visibility: auto; contain-intrinsic-size: auto 44px; transition: border-color 0.45s ease, box-shadow 0.45s ease; }
 html .side-traj-call.flash:where(.vcp-ui-scope, .vcp-ui-scope *) { animation: side-traj-flash 1.6s ease-out; }
-html .side-traj-call-bar:where(.vcp-ui-scope, .vcp-ui-scope *) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 10px; background: var(--zc-secondary); font-size: calc(var(--vcp-ui-font-size) - 2px); cursor: pointer; }
+html .side-traj-call-bar:where(.vcp-ui-scope, .vcp-ui-scope *) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 10px; background: var(--zc-secondary); font-size: calc(var(--vcp-ui-font-size) - 2px); cursor: pointer; transition: background-color 0.45s ease; }
 html .side-traj-call:not(.open) > .side-traj-call-bar:where(.vcp-ui-scope, .vcp-ui-scope *) { background: var(--zc-card-bg); }
+html .side-traj-call.is-sync-highlight:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    border-color: color-mix(in srgb, var(--vcp-ui-accent) 82%, var(--zc-border));
+    box-shadow:
+        inset 3px 0 0 var(--vcp-ui-accent),
+        0 0 0 2px color-mix(in srgb, var(--vcp-ui-accent) 24%, transparent),
+        0 6px 18px color-mix(in srgb, var(--vcp-ui-accent) 16%, transparent);
+}
+html .side-traj-call.is-sync-highlight > .side-traj-call-bar:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    background: color-mix(in srgb, var(--vcp-ui-accent) 13%, var(--zc-card-bg));
+}
 html .side-traj-call-bar:hover:where(.vcp-ui-scope, .vcp-ui-scope *) { background: var(--zc-menu-hover); }
 html .side-traj-call-bar:focus-visible:where(.vcp-ui-scope, .vcp-ui-scope *) { outline: 2px solid var(--zc-primary); outline-offset: -2px; }
 html .side-traj-call.open > .side-traj-call-bar .side-traj-chevron:where(.vcp-ui-scope, .vcp-ui-scope *) { transform: rotate(90deg); }
