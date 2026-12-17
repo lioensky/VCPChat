@@ -78,6 +78,7 @@ export function createRenderDependencies(input = {}) {
         flowlockProtocol: input.flowlockProtocol || null,
 
         // Flat aliases are temporary D4 migration adapters, not public globals.
+        hljs: input.hljs || ownerWindow?.hljs || null,
         chatMessagesDiv: root,
         currentChatHistoryRef: state.history,
         currentSelectedItemRef: state.selection,

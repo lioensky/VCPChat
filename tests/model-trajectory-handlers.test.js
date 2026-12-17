@@ -141,3 +141,36 @@ test('pushes stop when the page loads another document, and resume after it watc
         fs.rmSync(path.dirname(rootDir), { recursive: true, force: true });
     }
 });
+
+test('model-trajectory:get-tool-records enforces sender guard, validates inputs, and delegates to injected cache', async () => {
+    const rootDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-trajectory-tcr-ipc-')), 'ModelTrajectory');
+    const calls = [];
+    const fakeCache = {
+        async getRecords(payload) {
+            calls.push(payload);
+            return {
+                records: { 'tcr-1': { id: 'tcr-1', toolName: 'FileOperator', callContent: { a: 1 }, returnContent: 'ok' } },
+                missingIds: [],
+                authStatus: 'ok',
+                errorMessage: ''
+            };
+        }
+    };
+    trajectoryHandlers.initialize({ rootDir, toolRecordCache: fakeCache });
+    try {
+        const sender = new FakeSender();
+        const ok = await call('model-trajectory:get-tool-records', sender, 'a__t', ['tcr-1', 'tcr-1', ''], { forceRefresh: true });
+        assert.equal(ok.success, true);
+        assert.equal(ok.data.records['tcr-1'].returnContent, 'ok');
+        assert.deepEqual(calls, [{ sessionKey: 'a__t', ids: ['tcr-1'], forceRefresh: true }]);
+
+        const badIds = await call('model-trajectory:get-tool-records', sender, 'a__t', 'not-array');
+        assert.equal(badIds.success, false);
+
+        const denied = await call('model-trajectory:get-tool-records', new FakeSender('https://evil.example/x.html'), 'a__t', ['tcr-1']);
+        assert.equal(denied.success, false);
+    } finally {
+        trajectoryHandlers.disposeAll();
+        fs.rmSync(path.dirname(rootDir), { recursive: true, force: true });
+    }
+});

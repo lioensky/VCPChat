@@ -18,6 +18,7 @@
 
 import { createSidePaneRootScope, pollWhileVisible } from './side-pane-occurrence.js';
 import { moveMenuFocus } from './menu-position.js';
+import { openToolRecordViewerModal } from '../tool-record-viewer-modal.js';
 import {
     ROLE_LABELS, formatClockTime, formatDateTime, formatDuration, finishReasonLabel, effectiveFinishReason, sourceLabel,
     buildTimeline, summarizeRecords, buildSearchIndex, findTextMatches,
@@ -271,6 +272,11 @@ export function createModelTrajectorySideProvider({
             // 卡片和菜单项每次渲染都重建，它们自己的监听跟着元素一起丢弃，不挂到 own 上，免得记录越积越多
             const own = createSidePaneRootScope(viewScope, 'model-trajectory');
             const disposed = () => !own.active;
+            let activeViewer = null;
+            own.own(() => {
+                try { activeViewer?.close?.(); } catch (_err) { /* ignore */ }
+                activeViewer = null;
+            }, 'tool-record-viewer');
 
             const h = (tag, className, text) => {
                 const node = doc.createElement(tag);
@@ -605,8 +611,28 @@ export function createModelTrajectorySideProvider({
                 expandedFullRows.clear();
             }, 'row-measure-frame');
 
+            const openToolViewer = (itemKey, rowKey) => {
+                try { activeViewer?.close?.(); } catch (_err) { /* ignore */ }
+                activeViewer = openToolRecordViewerModal({
+                    items: items.slice(),
+                    initialItemKey: itemKey,
+                    initialRowKey: rowKey,
+                    sessionKey,
+                    fetchRecords: typeof api?.modelTrajectoryGetToolRecords === 'function'
+                        ? async ({ sessionKey: sk, ids, forceRefresh }) => {
+                            const res = await api.modelTrajectoryGetToolRecords(sk, ids, { forceRefresh });
+                            if (res?.success) return res.data;
+                            return { records: {}, missingIds: ids, authStatus: 'network-error', errorMessage: res?.error || '读取记录失败' };
+                        }
+                        : null,
+                    win,
+                    doc,
+                    onClose: () => { activeViewer = null; }
+                });
+            };
+
             // ---------------------------------------------------------------- 行
-            function createRow({ expansionKey, message, role, visualRole: forcedRole, roleLabel, record, alt, timestamp }) {
+            function createRow({ expansionKey, message, role, visualRole: forcedRole, roleLabel, record, alt, itemKey, rowKey, timestamp }) {
                 const visualRole = visualRoleOf(message, forcedRole);
                 const metadata = toolMetadata(message);
                 const hasError = toolHasError(message);
@@ -616,6 +642,7 @@ export function createModelTrajectorySideProvider({
                 const row = h('div', `side-traj-row role-${visualRole}${alt ? ' alt' : ''}`);
                 row.dataset.trajectorySearchTargetKey = expansionKey;
                 row.dataset.trajectoryRole = visualRole;
+                if (metadata.recordIds) row.dataset.tcrId = metadata.recordIds;
 
                 const head = h('div', 'side-traj-row-head');
                 head.setAttribute('role', 'button');
@@ -629,11 +656,12 @@ export function createModelTrajectorySideProvider({
                 }
                 const preview = h('span', 'side-traj-preview', messagePreview(message));
                 preview.dataset.trajectorySearchField = 'content';
+                if (metadata.recordIds) preview.title = `记录ID: ${metadata.recordIds}`;
                 body.appendChild(preview);
                 if (metadata.names) {
                     const badge = h('span', 'side-traj-badge', metadata.names);
                     badge.dataset.trajectorySearchField = 'tool-name';
-                    badge.title = metadata.names;
+                    badge.title = metadata.recordIds ? `${metadata.names} · ${metadata.recordIds}` : metadata.names;
                     body.appendChild(badge);
                 }
                 if (metadata.ids) {
@@ -656,7 +684,21 @@ export function createModelTrajectorySideProvider({
                     }
                 }, 'side-traj-row-copy', { inline: true });
                 copyBtn.disabled = !copyText;
-                head.append(chevron, label, body, meta, copyBtn);
+                copyBtn.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+                });
+                if (visualRole === 'tool-result' && itemKey && rowKey) {
+                    const viewBtn = iconButton('open_in_new', '大屏查看输入与完整输出', event => {
+                        event.stopPropagation();
+                        openToolViewer(itemKey, rowKey);
+                    }, 'side-traj-row-view', { inline: true });
+                    viewBtn.addEventListener('keydown', event => {
+                        if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+                    });
+                    head.append(chevron, label, body, meta, viewBtn, copyBtn);
+                } else {
+                    head.append(chevron, label, body, meta, copyBtn);
+                }
 
                 const expanded = h('div', 'side-traj-expanded');
                 const shell = h('div', 'side-traj-expanded-shell');
@@ -963,22 +1005,22 @@ export function createModelTrajectorySideProvider({
                 bar.appendChild(h('span', 'side-traj-subround-title', sr.label || `Round ${sr.index}`));
 
                 let callCount = 0;
-                let hasResult = false;
+                let resultCount = 0;
                 let hasProse = false;
                 let hasReasoning = false;
                 for (const itemRow of groupRows) {
                     if (itemRow.visualRole === 'tool-call') callCount += 1;
-                    else if (itemRow.visualRole === 'tool-result') hasResult = true;
+                    else if (itemRow.visualRole === 'tool-result') resultCount += 1;
                     else if (itemRow.visualRole === 'assistant') hasProse = true;
                     else if (itemRow.visualRole === 'reasoning') hasReasoning = true;
                 }
                 const summaryParts = [];
                 if (callCount > 0) summaryParts.push(`${callCount} 工具调用`);
-                if (hasResult) summaryParts.push('工具结果');
+                if (resultCount > 0) summaryParts.push(resultCount > 1 ? `${resultCount} 工具结果` : '工具结果');
                 if (sr.isFinal && hasProse) summaryParts.push('最终答复');
-                else if (hasProse && callCount === 0 && !hasResult) summaryParts.push('回复');
-                else if (hasReasoning && callCount === 0 && !hasResult && !hasProse) summaryParts.push('思考');
-                if (status === 'running' && !hasResult && !sr.isFinal) summaryParts.push('进行中');
+                else if (hasProse && callCount === 0 && !resultCount) summaryParts.push('回复');
+                else if (hasReasoning && callCount === 0 && !resultCount && !hasProse) summaryParts.push('思考');
+                if (status === 'running' && !resultCount && !sr.isFinal) summaryParts.push('进行中');
                 bar.appendChild(h('span', 'side-traj-subround-summary', summaryParts.join(' · ')));
 
                 const usageMeta = formatSubRoundUsageMeta(sr, status);
@@ -1000,6 +1042,7 @@ export function createModelTrajectorySideProvider({
                         expansionKey: outputRowKey(group.timelineItem, outputRow), message: outputRow.message, role: 'assistant',
                         visualRole: outputRow.visualRole === 'reasoning' ? 'reasoning' : undefined,
                         roleLabel: outputRow.roleLabel, record, alt: idx % 2 === 1,
+                        itemKey: group.timelineItem?.key, rowKey: outputRow.key,
                         timestamp: outputRow.timestamp
                     });
                     rowKeys.add(row.key);
@@ -1081,6 +1124,7 @@ export function createModelTrajectorySideProvider({
                                 expansionKey: outputRowKey(item, outputRow), message: outputRow.message, role: 'assistant',
                                 visualRole: outputRow.visualRole === 'reasoning' ? 'reasoning' : undefined,
                                 roleLabel: outputRow.roleLabel, record, alt: (item.inputMessages.length + flatIndex) % 2 === 1,
+                                itemKey: item?.key, rowKey: outputRow.key,
                                 timestamp: outputRow.timestamp
                             });
                             flatIndex += 1;

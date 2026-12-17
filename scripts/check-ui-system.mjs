@@ -150,6 +150,7 @@ const inlineStyleCompatibilityAllowlist = new Set([
     path.join(moduleDir, 'conversation-status-panel', 'floating.js'), // Popovers follow the measured anchor.
     path.join(moduleDir, 'conversation-status-panel', 'git-graph.js'), // The commit graph is sized from its layout.
     path.join(moduleDir, 'music-capsule.js'), // The measured expanded capsule width is published as a CSS variable.
+    path.join(moduleDir, 'tool-record-viewer-modal.js'), // Floating viewer geometry, pointer drag/resize coordinates, and split pane ratio are measured at runtime.
 ]);
 
 for (const file of filesIn(moduleDir, '.js')) {

@@ -773,3 +773,36 @@ test('split END marker across ] and >>>, split wrapper tags, and trailing whites
         cleanup();
     }
 });
+
+test('recorder notifies toolRecordCache on streaming batch summary, finish, clear, and clearOwner', async () => {
+    const events = [];
+    const fakeCache = {
+        scheduleCaptureFromText(sessionKey, text) { events.push(['schedule', sessionKey, text.includes('tcr-live-1')]); },
+        captureNowFromText(sessionKey, text) { events.push(['now', sessionKey, text.includes('tcr-live-1')]); return Promise.resolve(); },
+        clearSession(sessionKey) { events.push(['clearSession', sessionKey]); return Promise.resolve(); },
+        clearOwner(owner) { events.push(['clearOwner', owner]); return Promise.resolve(); }
+    };
+    const { rootDir, recorder, cleanup } = tempRecorder({ toolRecordCache: fakeCache });
+    try {
+        const call = recorder.begin({ sessionKey: 'agentZ__t1', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+        call.chunk({
+            choices: [{
+                delta: {
+                    content: '\n<<<[VCP_TOOL_BATCH_START:b0]>>>\n[本轮工具调用摘要:]\nDemo 调用成功 (记录ID: tcr-live-1)。\n[本轮工具调用摘要结束]\n<<<[VCP_TOOL_BATCH_END:b0]>>>\n'
+                }
+            }]
+        });
+        call.finish();
+        await recorder.clear('agentZ__t1');
+        await recorder.clearOwner('agentZ');
+        assert.deepEqual(events, [
+            ['schedule', 'agentZ__t1', true],
+            ['now', 'agentZ__t1', true],
+            ['clearSession', 'agentZ__t1'],
+            ['clearOwner', 'agentZ']
+        ]);
+        assert.equal(typeof rootDir, 'string');
+    } finally {
+        cleanup();
+    }
+});
