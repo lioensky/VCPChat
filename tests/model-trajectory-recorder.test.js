@@ -739,3 +739,37 @@ test('records per-round and per-tool timings without counting batch wrapper text
         assert.deepEqual(fragRecords[1].response.timings.proseStarts, [null, realReplyAt]);
     } finally { cleanup(); }
 });
+
+test('split END marker across ] and >>>, split wrapper tags, and trailing whitespace chunks preserve proseStarts and trailingRoundUsage', async () => {
+    let clock = 5000;
+    const { recorder, cleanup } = tempRecorder({ now: () => { clock += 20; return clock; } });
+    try {
+        const call = recorder.begin({ sessionKey: 'a__split', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+        call.chunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: 't1', function: { name: 'vcptools', arguments: '{}' } }] } }] });
+        // 先来半个 ROLE_DIVIDE_USER 标签，不能误计为第 0 轮正文
+        call.chunk({ choices: [{ delta: { content: '\n<<<[ROLE_' } }] });
+        call.chunk({ choices: [{ delta: { content: 'DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:b0]>>>\nok\n<<<[VCP_TOOL_BATCH_END:b0]' } }] });
+        // 结束标签恰好劈在 ] 与 >>> 之间，后接半个 END_ROLE_DIVIDE_USER
+        call.chunk({ choices: [{ delta: { content: '>>>\n<<<[END_ROLE_' } }] });
+        call.chunk({ choices: [{ delta: { content: 'DIVIDE_USER]>>>\n' } }] });
+        call.chunk({ choices: [{ delta: { content: '真正答复' } }] });
+        const realProseAt = clock;
+        call.chunk({
+            choices: [{ delta: {}, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 300, completion_tokens: 20, total_tokens: 320 }
+        });
+        // 末轮 finish_reason + usage 之后再落入一个尾随空白 chunk，不能丢失 trailingRoundUsage
+        call.chunk({ choices: [{ delta: { content: '\n' } }] });
+        call.finish();
+
+        const { records } = await recorder.list('a__split');
+        assert.deepEqual(records[0].response.timings.proseStarts, [null, realProseAt]);
+        assert.deepEqual(records[0].response.trailingRoundUsage, {
+            inputTokens: 300,
+            outputTokens: 20,
+            totalTokens: 320
+        });
+    } finally {
+        cleanup();
+    }
+});

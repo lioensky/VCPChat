@@ -413,3 +413,39 @@ test('buildOutputRows computes per-row timestamps and subRound durations from ti
     assert.equal(legacyIso.find(r => r.subRound?.index === 3).subRound.durationMs, 1000);
     assert.equal(legacyIso.find(r => r.key === 'message' && !r.subRound).timestamp, b0 + 200);
 });
+
+test('buildTimeline item keys remain stable when older records roll off a sliding window', () => {
+    const records = [
+        { id: 'call_a', requestId: 'req_1', request: { messages: [msg('user', 'q1')] }, response: { text: 'a1' } },
+        { id: 'call_b', requestId: 'req_2', request: { messages: [msg('user', 'q2')] }, response: { text: 'a2' } },
+        { id: 'call_c', requestId: 'req_3', request: { messages: [msg('user', 'q3')] }, response: { text: 'a3' } }
+    ];
+    const full = buildTimeline(records);
+    const shifted = buildTimeline(records.slice(1));
+    assert.deepEqual(shifted.map(item => item.key), full.slice(1).map(item => item.key));
+});
+
+test('buildOutputRows preserves TOOL_REQUEST samples inside hosted tool batches while extracting outside requests', () => {
+    const sampleBlock = '<<<[TOOL_REQUEST]>>>\ntool_name:「始」DocSample「末」\n<<<[END_TOOL_REQUEST]>>>';
+    const outsideBlock = '<<<[TOOL_REQUEST]>>>\ntool_name:「始」RealTool「末」\n<<<[END_TOOL_REQUEST]>>>';
+    const rows = buildOutputRows({
+        text: [
+            '<<<[ROLE_DIVIDE_USER]>>>',
+            '<<<[VCP_TOOL_BATCH_START:b0]>>>',
+            `文档内容含示例：\n${sampleBlock}`,
+            '<<<[VCP_TOOL_BATCH_END:b0]>>>',
+            '<<<[END_ROLE_DIVIDE_USER]>>>',
+            `真正发起：\n${outsideBlock}`
+        ].join('\n'),
+        toolCalls: [{ kind: 'tool-call', toolCallId: 'fc_1', toolName: 'DocTool', input: '{}' }],
+        toolCallBatchIndices: [0],
+        finishReason: 'stop'
+    });
+    const flatRows = rows.flatMap(r => (r.kind === 'subround' ? r.rows : [r]));
+    const resultRow = flatRows.find(r => r.visualRole === 'tool-result');
+    assert.ok(resultRow);
+    const resultText = resultRow.message.parts.map(p => (typeof p.output === 'string' ? p.output : (p.text || ''))).join('\n');
+    assert.ok(resultText.includes('DocSample'), 'batch result must keep example TOOL_REQUEST intact');
+    const toolCallNames = flatRows.filter(r => r.visualRole === 'tool-call').map(r => r.message.parts[0].toolName);
+    assert.deepEqual(toolCallNames, ['DocTool', 'RealTool']);
+});

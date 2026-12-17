@@ -206,8 +206,35 @@ export function buildOutputRows(response, callMeta = null) {
     if (!response) return [];
     const rows = [];
     const rawReasoning = typeof response.reasoningText === 'string' ? response.reasoningText : '';
-    const { text, toolCalls: textToolCalls } = extractToolCalls(response.text || '');
+    const rawResponseText = response.text || '';
+    const rawBatchRanges = collectLineStartHostedBatches(rawResponseText);
     const responseToolCalls = response.toolCalls || [];
+    let text = rawResponseText;
+    const textToolCalls = [];
+    if (rawBatchRanges.length === 0) {
+        const extracted = extractToolCalls(rawResponseText);
+        text = extracted.text;
+        textToolCalls.push(...extracted.toolCalls);
+    } else if (rawResponseText.includes('<<<[TOOL_REQUEST]>>>')) {
+        const stripOutsideSlice = (slice) => {
+            if (!slice.includes('<<<[TOOL_REQUEST]>>>')) return slice;
+            const extracted = extractToolCalls(slice);
+            textToolCalls.push(...extracted.toolCalls);
+            if (extracted.toolCalls.length === 0) return slice;
+            const leadNl = /^\n/.test(slice) ? '\n' : '';
+            const trailNl = /\n$/.test(slice) ? '\n' : '';
+            return extracted.text ? `${leadNl}${extracted.text}${trailNl}` : (leadNl || trailNl);
+        };
+        const parts = [];
+        let cursor = 0;
+        for (const range of rawBatchRanges) {
+            if (range.start > cursor) parts.push(stripOutsideSlice(rawResponseText.slice(cursor, range.start)));
+            parts.push(rawResponseText.slice(range.start, range.end));
+            cursor = range.end;
+        }
+        if (cursor < rawResponseText.length) parts.push(stripOutsideSlice(rawResponseText.slice(cursor)));
+        text = parts.join('');
+    }
     const allToolCalls = [...responseToolCalls, ...textToolCalls];
     const timings = response.timings && typeof response.timings === 'object' ? response.timings : null;
     const callStartedAt = finiteTimestamp(callMeta?.startedAt) ?? finiteTimestamp(timings?.roundStarts?.[0]);
@@ -567,6 +594,7 @@ function filterHostedIncrementalInputs(messages) {
  */
 export function buildTimeline(records) {
     let previousCount = 0;
+    const seenBaseKeys = new Map();
     return (records || []).map((record, index) => {
         const messages = record.request?.messages || [];
         let inputs = messages;
@@ -578,8 +606,11 @@ export function buildTimeline(records) {
             previousCount = messages.length;
         }
         const inputMessages = inputs.flatMap(expandMessage);
+        const baseKey = String(record.id || record.requestId || `anon-${record.startedAt ?? index}`);
+        const occurrence = seenBaseKeys.get(baseKey) || 0;
+        seenBaseKeys.set(baseKey, occurrence + 1);
         return {
-            key: `${record.id || record.requestId}:${index}`,
+            key: occurrence === 0 ? baseKey : `${baseKey}#${occurrence}`,
             record,
             inputMessages,
             outputRows: buildOutputRows(record.response, { startedAt: record.startedAt, endedAt: record.endedAt })

@@ -34,20 +34,30 @@ const MAX_CACHED_SESSIONS = 16;
 const DEFAULT_PROGRESS_EMIT_INTERVAL_MS = 500;
 const HOSTED_BATCH_START_MARKER = '<<<[VCP_TOOL_BATCH_START:';
 
-function hasModelProseDelta(chunkText, wasInOpenBatch, isStillInOpenBatch) {
-    if (typeof chunkText !== 'string' || chunkText.length === 0) return false;
-    if (wasInOpenBatch && isStillInOpenBatch) return false;
-    let text = chunkText;
-    if (wasInOpenBatch) {
-        const endMatch = /<<<\[VCP_TOOL_BATCH_END:[^\]\r\n]+\]>>>/.exec(text);
-        if (!endMatch) return false;
-        text = text.slice(endMatch.index + endMatch[0].length);
-    }
+const WRAPPER_TAG_PREFIXES = [
+    '<<<[ROLE_DIVIDE_USER]>>>',
+    '<<<[END_ROLE_DIVIDE_USER]>>>',
+    HOSTED_BATCH_START_MARKER
+];
+
+function stripPendingWrapperSuffix(text) {
+    const match = /(?:<<<\[[^\]\r\n]*(?:\]>{0,2})?|<<<|<<|<)$/.exec(text);
+    if (!match) return text;
+    const tail = match[0];
+    return WRAPPER_TAG_PREFIXES.some(tag => tag.startsWith(tail)) ? text.slice(0, match.index) : text;
+}
+
+function hasUnwrappedModelProse(segmentText, allowPendingPrefix = true) {
+    if (typeof segmentText !== 'string' || segmentText.length === 0) return false;
+    let text = segmentText;
     if (text.includes('<<<[')) {
         text = text
             .replace(/<<<\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>>>[\s\S]*?<<<\[VCP_TOOL_BATCH_END:\1\]>>>/g, '')
             .replace(/<<<\[VCP_TOOL_BATCH_START:[^\r\n]*[\s\S]*$/g, '')
             .replace(/<<<\[(?:ROLE_DIVIDE_USER|END_ROLE_DIVIDE_USER)\]>>>/g, '');
+    }
+    if (allowPendingPrefix && text.includes('<')) {
+        text = stripPendingWrapperSuffix(text);
     }
     return text.trim().length > 0;
 }
@@ -64,11 +74,15 @@ function normalizeSparseTimestamps(arr, length) {
 const SECRET_KEY = /(api[-_]?key|secret|authorization|password|bearer)/i;
 
 function scanLineStartHostedBatches(text) {
-    if (!text || !text.includes(HOSTED_BATCH_START_MARKER)) return { count: 0, hasOpen: false };
+    if (!text || !text.includes(HOSTED_BATCH_START_MARKER)) {
+        return { count: 0, hasOpen: false, roundIntervals: [[0, text ? text.length : 0]], lastBatchEnd: 0 };
+    }
     let count = 0;
     let hasOpen = false;
     let inFence = false;
     let cursor = 0;
+    let roundStart = 0;
+    const roundIntervals = [];
     while (cursor <= text.length) {
         const nl = text.indexOf('\n', cursor);
         const lineEnd = nl === -1 ? text.length : nl;
@@ -78,6 +92,7 @@ function scanLineStartHostedBatches(text) {
         } else if (!inFence && line.startsWith(HOSTED_BATCH_START_MARKER)) {
             const match = /^<<<\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>>>/.exec(line);
             if (match) {
+                roundIntervals.push([roundStart, cursor]);
                 count += 1;
                 const endToken = `<<<[VCP_TOOL_BATCH_END:${match[1]}]>>>`;
                 const endIdx = text.indexOf(endToken, cursor + match[0].length);
@@ -86,16 +101,21 @@ function scanLineStartHostedBatches(text) {
                     break;
                 }
                 cursor = endIdx + endToken.length;
+                roundStart = cursor;
                 continue;
             }
             // 跨 chunk 劈开长批次头时（尚未收到 ]>>>），也视作已进入开放批次以屏蔽后续工具正文
+            roundIntervals.push([roundStart, cursor]);
             hasOpen = true;
             break;
         }
         if (nl === -1) break;
         cursor = nl + 1;
     }
-    return { count, hasOpen };
+    if (!hasOpen) {
+        roundIntervals.push([roundStart, text.length]);
+    }
+    return { count, hasOpen, roundIntervals, lastBatchEnd: roundStart };
 }
 
 function truncateText(value, max) {
@@ -563,6 +583,8 @@ function createModelTrajectoryRecorder({
                 usageEpoch: 0,
                 lastBoundUsageEpoch: 0,
                 hostedBatchCount: 0,
+                inHostedBatch: false,
+                roundProseStartOffset: 0,
                 batchUsages: [],
                 roundClosed: false,
                 responseModel: null,
@@ -677,8 +699,9 @@ function createModelTrajectoryRecorder({
                     ...(entries.length > 0 ? { toolCallStarts: entries.map(entry => (typeof entry.startedAt === 'number' ? entry.startedAt : call.startedAt)) } : {})
                 } : undefined;
                 const usage = currentUsage();
+                const latestRoundUsage = call.roundUsage || call.lastCommittedUsage;
                 const trailingRoundUsage = hasHostedRounds
-                    ? (call.roundUsage && call.usageEpoch > call.lastBoundUsageEpoch ? { ...call.roundUsage } : null)
+                    ? (latestRoundUsage && call.usageEpoch > call.lastBoundUsageEpoch ? { ...latestRoundUsage } : null)
                     : undefined;
                 if (!call.text && !call.reasoning && toolCalls.length === 0 && !call.finishReason && !usage) return null;
                 return {
@@ -752,25 +775,39 @@ function createModelTrajectoryRecorder({
                         const frameNow = () => (frameTs || (frameTs = now()));
                         let textUpdated = false;
                         const prevTextLen = call.text.length;
-                        const wasInOpenBatch = Boolean(call.inHostedBatch);
+                        const prevBatchCount = call.hostedBatchCount;
                         if (delta) {
                             if (typeof delta.content === 'string' && delta.content.length > 0) {
                                 call.text += delta.content;
                                 textUpdated = true;
                                 changed = true;
                             }
-                            if (textUpdated && (call.text.slice(Math.max(0, prevTextLen - HOSTED_BATCH_START_MARKER.length)).includes(HOSTED_BATCH_START_MARKER) || (delta.content.includes("]") && call.text.includes(HOSTED_BATCH_START_MARKER)))) {
+                            const markerWindowStart = Math.max(0, prevTextLen - HOSTED_BATCH_START_MARKER.length);
+                            let rescannedBatches = false;
+                            if (textUpdated && (call.inHostedBatch || call.text.slice(markerWindowStart).includes(HOSTED_BATCH_START_MARKER))) {
+                                rescannedBatches = true;
                                 const batchScan = scanLineStartHostedBatches(call.text);
                                 call.hostedBatchCount = batchScan.count;
                                 call.inHostedBatch = batchScan.hasOpen;
+                                call.roundProseStartOffset = batchScan.hasOpen ? -1 : batchScan.lastBatchEnd;
                                 syncBatchUsages(call.hostedBatchCount);
                                 syncReasoningBreaks(call.hostedBatchCount);
                                 if (call.batchReceived.length < call.hostedBatchCount) {
                                     syncBatchTimings(call.hostedBatchCount, frameNow());
                                 }
+                                for (let r = prevBatchCount; r < batchScan.roundIntervals.length; r++) {
+                                    if (call.proseStarts[r] != null) continue;
+                                    const [segStart, segEnd] = batchScan.roundIntervals[r];
+                                    const isTrailingOpenEdge = !batchScan.hasOpen && r === batchScan.roundIntervals.length - 1;
+                                    if (hasUnwrappedModelProse(call.text.slice(segStart, segEnd), isTrailingOpenEdge)) {
+                                        call.proseStarts[r] = frameNow();
+                                    }
+                                }
                             }
-                            if (textUpdated && call.proseStarts[call.hostedBatchCount] == null && hasModelProseDelta(delta.content, wasInOpenBatch, Boolean(call.inHostedBatch))) {
-                                call.proseStarts[call.hostedBatchCount] = frameNow();
+                            if (textUpdated && !rescannedBatches && call.roundProseStartOffset >= 0 && call.proseStarts[call.hostedBatchCount] == null) {
+                                if (hasUnwrappedModelProse(call.text.slice(call.roundProseStartOffset), true)) {
+                                    call.proseStarts[call.hostedBatchCount] = frameNow();
+                                }
                             }
                             if (typeof reasoning === 'string' && reasoning.length > 0) {
                                 if (call.reasoningStarts[call.hostedBatchCount] == null) {
@@ -832,6 +869,11 @@ function createModelTrajectoryRecorder({
                         call.progressDirty = false;
                         sealActiveToolCalls();
                         call.endedAt = now();
+                        if (!response && call.roundProseStartOffset >= 0 && call.proseStarts[call.hostedBatchCount] == null) {
+                            if (hasUnwrappedModelProse(call.text.slice(call.roundProseStartOffset), false)) {
+                                call.proseStarts[call.hostedBatchCount] = call.endedAt;
+                            }
+                        }
                         if (response && typeof response === 'object') {
                             const choice = response.choices?.[0];
                             const message = choice?.message ?? {};
