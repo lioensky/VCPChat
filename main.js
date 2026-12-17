@@ -1433,7 +1433,19 @@ if (!gotTheLock) {
         const { getArchiveFence } = require('./VCPDistributedServer/Plugin/VCPMobileSync/sync/archiveFence');
         const { createTopicArchiveHost } = require('./modules/services/topicArchiveHost');
         const archiveFence = getArchiveFence(APP_DATA_ROOT_IN_PROJECT);
-        configureSharedRecorder({ rootDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'ModelTrajectory') });
+        const { configureSharedToolRecordCache } = require('./modules/toolRecordCache');
+        const { sanitizeFileKey, ownerFilePrefixes } = require('./modules/modelTrajectory');
+        const sharedToolRecordCache = configureSharedToolRecordCache({
+            rootDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'ToolRecordCache'),
+            settingsFile: SETTINGS_FILE,
+            forumConfigFile: path.join(USER_DATA_DIR, 'forum.config.json'),
+            sanitizeKey: sanitizeFileKey,
+            ownerPrefixes: ownerFilePrefixes
+        });
+        configureSharedRecorder({
+            rootDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'ModelTrajectory'),
+            toolRecordCache: sharedToolRecordCache
+        });
         const archiveGroupDir = path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups');
         const archiveSingleInstance = !process.argv.includes('--allow-multiple-instances');
         // A verified child holds the root's native CDS lock; a disabled setting does not.

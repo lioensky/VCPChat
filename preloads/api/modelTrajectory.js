@@ -13,6 +13,7 @@ module.exports = {
         modelTrajectoryOpenDirectory: invoke('model-trajectory:open-directory'),
         modelTrajectoryWatch: invoke('model-trajectory:watch'),
         modelTrajectoryUnwatch: invoke('model-trajectory:unwatch'),
+        modelTrajectoryGetToolRecords: invoke('model-trajectory:get-tool-records', 'sessionKey', 'ids', 'options'),
         onModelTrajectoryChanged: on('model-trajectory:changed'),
     },
 };
