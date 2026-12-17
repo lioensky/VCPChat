@@ -122,30 +122,39 @@ html .side-traj-subround-body:where(.vcp-ui-scope, .vcp-ui-scope *) { display: f
 html .side-traj-subround:not(.open) > .side-traj-subround-body:where(.vcp-ui-scope, .vcp-ui-scope *) { display: none; }
 
 /* ---- 消息行 ---- */
-html .side-traj-row:where(.vcp-ui-scope, .vcp-ui-scope *) { border-top: 1px solid transparent; }
+html .side-traj-row:where(.vcp-ui-scope, .vcp-ui-scope *) { width: 100%; border-top: 1px solid transparent; container-type: inline-size; }
 html .side-traj-row.alt:where(.vcp-ui-scope, .vcp-ui-scope *) { background: color-mix(in srgb, var(--zc-secondary) 45%, transparent); }
-html .side-traj-row-head:where(.vcp-ui-scope, .vcp-ui-scope *) { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 10px; font-size: calc(var(--vcp-ui-font-size) - 2px); cursor: pointer; }
+html .side-traj-row-head:where(.vcp-ui-scope, .vcp-ui-scope *) { display: flex; align-items: center; gap: 5px; min-height: 28px; padding: 3px 8px; font-size: calc(var(--vcp-ui-font-size) - 2px); cursor: pointer; }
 html .side-traj-row-head:hover:where(.vcp-ui-scope, .vcp-ui-scope *) { background: var(--zc-menu-hover); }
 html .side-traj-row-head:focus-visible:where(.vcp-ui-scope, .vcp-ui-scope *) { outline: 2px solid var(--zc-primary); outline-offset: -2px; }
 html .side-traj-chevron:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 0 auto; width: 14px; height: 14px; font-size: calc(var(--vcp-ui-font-size)); color: var(--zc-fg-subtlest); transition: transform 0.15s; }
 html .side-traj-row.open > .side-traj-row-head .side-traj-chevron:where(.vcp-ui-scope, .vcp-ui-scope *) { transform: rotate(90deg); }
-html .side-traj-role:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 0 auto; min-width: 4.6em; font-weight: 600; white-space: nowrap; }
+html .side-traj-role:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 0 auto; min-width: 4em; font-weight: 600; white-space: nowrap; }
 html .side-traj-row.role-system .side-traj-role:where(.vcp-ui-scope, .vcp-ui-scope *) { color: var(--zc-fg-subtle); }
 html .side-traj-row.role-user .side-traj-role:where(.vcp-ui-scope, .vcp-ui-scope *) { color: var(--zc-primary); }
 html .side-traj-row.role-reasoning .side-traj-role:where(.vcp-ui-scope, .vcp-ui-scope *) { color: var(--zc-fg-subtlest); font-style: italic; }
 html .side-traj-row.role-assistant .side-traj-role:where(.vcp-ui-scope, .vcp-ui-scope *) { color: var(--zc-success); }
 html .side-traj-row.role-tool-call .side-traj-role:where(.vcp-ui-scope, .vcp-ui-scope *) { color: var(--zc-lane-modified); }
 html .side-traj-row.role-tool-result .side-traj-role:where(.vcp-ui-scope, .vcp-ui-scope *) { color: var(--zc-lane-added); }
-html .side-traj-row-main:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
+html .side-traj-row-main:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 1 1 auto; min-width: 0; overflow: hidden; display: flex; align-items: center; gap: 5px; }
 html .side-traj-preview:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--zc-fg-subtle); }
 html .side-traj-row.open > .side-traj-row-head .side-traj-preview:where(.vcp-ui-scope, .vcp-ui-scope *) { opacity: 0.55; }
-html .side-traj-direction:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 0 auto; padding: 0 6px; border-radius: 4px; font-size: calc(var(--vcp-ui-font-size) - 3px); line-height: 17px; background: var(--zc-secondary-hover); color: var(--zc-fg-subtle); }
+html .side-traj-direction:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 0 auto; white-space: nowrap; padding: 0 6px; border-radius: 4px; font-size: calc(var(--vcp-ui-font-size) - 3px); line-height: 17px; background: var(--zc-secondary-hover); color: var(--zc-fg-subtle); }
 html .side-traj-direction.error:where(.vcp-ui-scope, .vcp-ui-scope *) { color: var(--zc-danger); }
-html .side-traj-badge:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 1 auto; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 4px; font: calc(var(--vcp-ui-font-size) - 3px)/17px var(--font-mono, ui-monospace, Consolas, monospace); background: var(--zc-secondary-hover); color: var(--zc-fg-subtle); }
+html .side-traj-badge:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 1 auto; min-width: 0; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 4px; font: calc(var(--vcp-ui-font-size) - 3px)/17px var(--font-mono, ui-monospace, Consolas, monospace); background: var(--zc-secondary-hover); color: var(--zc-fg-subtle); }
 html .side-traj-badge-id:where(.vcp-ui-scope, .vcp-ui-scope *) { color: var(--zc-fg-subtlest); }
 html .side-traj-row-meta:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 0 auto; font-size: calc(var(--vcp-ui-font-size) - 3px); font-variant-numeric: tabular-nums; color: var(--zc-fg-subtlest); white-space: nowrap; }
-html .side-traj-row-copy:where(.vcp-ui-scope, .vcp-ui-scope *) { opacity: 0; width: 22px; height: 22px; }
-html .side-traj-row-head:hover .side-traj-row-copy:where(.vcp-ui-scope, .vcp-ui-scope *), html .side-traj-row-copy:focus-visible:where(.vcp-ui-scope, .vcp-ui-scope *) { opacity: 1; }
+html .side-traj-row-copy:where(.vcp-ui-scope, .vcp-ui-scope *) { flex: 0 0 auto; display: none; opacity: 0; width: 22px; height: 22px; }
+html .side-traj-row-head:hover .side-traj-row-copy:where(.vcp-ui-scope, .vcp-ui-scope *), html .side-traj-row-head:focus-within .side-traj-row-copy:where(.vcp-ui-scope, .vcp-ui-scope *) { display: inline-flex; opacity: 1; }
+
+@container (max-width: 320px) {
+    html .side-traj-badge-id:where(.vcp-ui-scope, .vcp-ui-scope *) { display: none; }
+}
+
+@container (max-width: 270px) {
+    html .side-traj-badge:where(.vcp-ui-scope, .vcp-ui-scope *),
+    html .side-traj-preview:where(.vcp-ui-scope, .vcp-ui-scope *) { display: none; }
+}
 
 html .side-traj-expanded:where(.vcp-ui-scope, .vcp-ui-scope *) { display: none; padding: 0 10px 8px 30px; }
 html .side-traj-row.open > .side-traj-expanded:where(.vcp-ui-scope, .vcp-ui-scope *) { display: block; }

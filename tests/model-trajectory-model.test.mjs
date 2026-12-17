@@ -413,3 +413,124 @@ test('buildOutputRows computes per-row timestamps and subRound durations from ti
     assert.equal(legacyIso.find(r => r.subRound?.index === 3).subRound.durationMs, 1000);
     assert.equal(legacyIso.find(r => r.key === 'message' && !r.subRound).timestamp, b0 + 200);
 });
+
+test('buildTimeline item keys remain stable when older records roll off a sliding window', () => {
+    const records = [
+        { id: 'call_a', requestId: 'req_1', request: { messages: [msg('user', 'q1')] }, response: { text: 'a1' } },
+        { id: 'call_b', requestId: 'req_2', request: { messages: [msg('user', 'q2')] }, response: { text: 'a2' } },
+        { id: 'call_c', requestId: 'req_3', request: { messages: [msg('user', 'q3')] }, response: { text: 'a3' } }
+    ];
+    const full = buildTimeline(records);
+    const shifted = buildTimeline(records.slice(1));
+    assert.deepEqual(shifted.map(item => item.key), full.slice(1).map(item => item.key));
+});
+
+test('buildOutputRows preserves TOOL_REQUEST samples inside hosted tool batches while extracting outside requests', () => {
+    const sampleBlock = '<<<[TOOL_REQUEST]>>>\ntool_name:「始」DocSample「末」\n<<<[END_TOOL_REQUEST]>>>';
+    const outsideBlock = '<<<[TOOL_REQUEST]>>>\ntool_name:「始」RealTool「末」\n<<<[END_TOOL_REQUEST]>>>';
+    const rows = buildOutputRows({
+        text: [
+            '<<<[ROLE_DIVIDE_USER]>>>',
+            '<<<[VCP_TOOL_BATCH_START:b0]>>>',
+            `文档内容含示例：\n${sampleBlock}`,
+            '<<<[VCP_TOOL_BATCH_END:b0]>>>',
+            '<<<[END_ROLE_DIVIDE_USER]>>>',
+            `真正发起：\n${outsideBlock}`
+        ].join('\n'),
+        toolCalls: [{ kind: 'tool-call', toolCallId: 'fc_1', toolName: 'DocTool', input: '{}' }],
+        toolCallBatchIndices: [0],
+        finishReason: 'stop'
+    });
+    const flatRows = rows.flatMap(r => (r.kind === 'subround' ? r.rows : [r]));
+    const resultRow = flatRows.find(r => r.visualRole === 'tool-result');
+    assert.ok(resultRow);
+    const resultText = resultRow.message.parts.map(p => (typeof p.output === 'string' ? p.output : (p.text || ''))).join('\n');
+    assert.ok(resultText.includes('DocSample'), 'batch result must keep example TOOL_REQUEST intact');
+    const toolCallNames = flatRows.filter(r => r.visualRole === 'tool-call').map(r => r.message.parts[0].toolName);
+    assert.deepEqual(toolCallNames, ['DocTool', 'RealTool']);
+});
+
+test('buildOutputRows splits multi-tool hosted summaries, pairs tool-calls despite archery/truncation, and indexes tcrId', () => {
+    const rows = buildOutputRows({
+        text: [
+            '<<<[ROLE_DIVIDE_USER]>>>',
+            '<<<[VCP_TOOL_BATCH_START:b0]>>>',
+            '[本轮工具调用摘要:]',
+            'FileOperator 调用成功 (记录ID: tcr-100)；LinuxShellExecutor 调用失败 (记录ID: tcr-101)；ToolCallRecordQuery 调用成功。',
+            '[本轮工具调用摘要结束]',
+            '<<<[VCP_TOOL_BATCH_END:b0]>>>',
+            '<<<[END_ROLE_DIVIDE_USER]>>>',
+            '收尾文本'
+        ].join('\n'),
+        toolCalls: [
+            { kind: 'tool-call', toolCallId: 'call_arch', toolName: 'vcptools', input: '{"tool_name":"FileOperator","archery":"no_reply"}' },
+            { kind: 'tool-call', toolCallId: 'call_fo', toolName: 'vcptools', input: '{"tool_name":"FileOperator","content":"截断半成品...' },
+            { kind: 'tool-call', toolCallId: 'call_sh', toolName: 'vcptools', input: '{"tool_name":"LinuxShellExecutor"}' },
+            { kind: 'tool-call', toolCallId: 'call_q', toolName: 'vcptools', input: '{"tool_name":"ToolCallRecordQuery"}' }
+        ],
+        toolCallBatchIndices: [0, 0, 0, 0],
+        batchUsages: [{ inputTokens: 120, outputTokens: 30, totalTokens: 150 }],
+        finalRoundUsage: { inputTokens: 200, outputTokens: 40, totalTokens: 240 }
+    });
+
+    const resultRows = rows.filter(r => r.visualRole === 'tool-result');
+    assert.equal(resultRows.length, 3);
+    assert.deepEqual(resultRows.map(r => r.key), ['tool-result:0', 'tool-result:1', 'tool-result:2']);
+
+    assert.equal(resultRows[0].message.parts[0].toolName, 'FileOperator');
+    assert.equal(resultRows[0].message.parts[0].tcrId, 'tcr-100');
+    assert.equal(resultRows[0].message.parts[0].toolCallId, 'call_fo');
+    assert.equal(resultRows[0].message.parts[0].pairedToolCallKey, 'tool-call:1');
+    assert.equal(resultRows[0].roundUsage, undefined);
+
+    assert.equal(resultRows[1].message.parts[0].toolName, 'LinuxShellExecutor');
+    assert.equal(resultRows[1].message.parts[0].toolCallId, 'call_sh');
+    assert.equal(toolHasError(resultRows[1].message), true);
+    assert.equal(resultRows[1].roundUsage, undefined);
+
+    assert.equal(resultRows[2].message.parts[0].toolName, 'ToolCallRecordQuery');
+    assert.equal(resultRows[2].message.parts[0].tcrId, undefined);
+    assert.equal(resultRows[2].message.parts[0].toolCallId, 'call_q');
+    // 同一批的 roundUsage 只挂在最后一条拆分后的结果行，避免重复计数
+    assert.equal(resultRows[2].roundUsage?.inputTokens, 120);
+    assert.equal(resultRows[2].roundNumber, 1);
+
+    assert.deepEqual(toolMetadata(resultRows[0].message), {
+        names: 'FileOperator',
+        ids: 'fo',
+        recordIds: 'tcr-100'
+    });
+
+    // tcrId 与配对后的 toolCallId 都能被搜索命中
+    const item = {
+        key: 'rec-split',
+        record: { id: 'rec-split', response: { text: '' } },
+        inputMessages: [],
+        outputRows: rows
+    };
+    const byTcr = buildSearchIndex([item], 'tcr-101');
+    assert.equal(byTcr.matches.length, 1);
+    assert.equal(byTcr.matches[0].expansionKey, 'rec-split:output:tool-result:1');
+    assert.equal(byTcr.matches[0].field, 'content');
+
+    const byCallId = buildSearchIndex([item], 'fo');
+    assert.deepEqual(byCallId.matches.map(m => m.expansionKey), ['rec-split:output:tool-call:1', 'rec-split:output:tool-result:0']);
+});
+
+test('toolResultFromBlock treats emoji-prefixed ✅ SUCCESS as success instead of error', () => {
+    const expanded = expandMessage({
+        role: 'user',
+        parts: [{
+            kind: 'text',
+            text: [
+                '[[VCP调用结果信息汇总:',
+                '- 工具名称: TopicMemo',
+                '- 执行状态: ✅ SUCCESS',
+                '- 返回内容: 正常',
+                'VCP调用结果结束]]'
+            ].join('\n')
+        }]
+    });
+    assert.equal(expanded.length, 1);
+    assert.equal(toolHasError(expanded[0]), false);
+});
