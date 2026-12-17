@@ -254,6 +254,7 @@ export function createConversationTurnNavigator({
     minWidthPx = TURN_NAVIGATOR_MIN_WIDTH_PX,
     outlineScope = null, readOutline = null,
     releaseFollow = null, // 主聊天传 uiHelperFunctions.releaseChatScrollFollow
+    onJump = null,
     onJumpUnavailable = null
 } = {}) {
     const win = doc.defaultView;
@@ -629,6 +630,19 @@ export function createConversationTurnNavigator({
         win.clearTimeout(pendingJump.timer);
         pendingJump = null;
     }
+    function collectAssistantIdsForTurn(userElement) {
+        const ids = [];
+        let node = userElement?.nextElementSibling || null;
+        while (node) {
+            if (node.classList?.contains('user')) break;
+            if (node.classList?.contains('assistant') && node.dataset?.messageId) {
+                ids.push(node.dataset.messageId);
+            }
+            node = node.nextElementSibling;
+        }
+        return ids;
+    }
+
     function jumpTo(index, behavior, fromPending = false) {
         clearPendingJump();
         const entry = entries[index];
@@ -647,6 +661,17 @@ export function createConversationTurnNavigator({
         const smooth = behavior === 'smooth'
             && Math.abs(top - scroller.scrollTop) <= scroller.clientHeight * JUMP_SMOOTH_MAX_VIEWPORTS;
         scroller.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+        if (typeof onJump === 'function') {
+            try {
+                onJump({
+                    id: entry.id,
+                    assistantIds: collectAssistantIdsForTurn(entry.element),
+                    index,
+                });
+            } catch (error) {
+                console.warn('[TurnNavigator] onJump callback failed:', error);
+            }
+        }
         if (!released) return; // 落在底部附近的交给粘底跟随，两边不能抢
 
         // until 从第一帧算起：跳过去后渲染长回答的那一帧本身可能就超过一秒

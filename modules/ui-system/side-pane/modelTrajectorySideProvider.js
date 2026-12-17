@@ -231,6 +231,13 @@ export function createModelTrajectorySideProvider({
             return handle;
         },
 
+        syncTrajectoryTurn(options = {}) {
+            for (const instance of instances) {
+                if (instance.syncTurn?.(options)) return true;
+            }
+            return false;
+        },
+
         async mountTab(tab, viewElement, { scope: viewScope = null, restoredState = null, occurrence = null } = {}) {
             if (!viewElement) return null;
             viewElement.innerHTML = '';
@@ -304,6 +311,10 @@ export function createModelTrajectorySideProvider({
             /** @type {Map<string, {el: HTMLElement, sig: string, rows: Array<{key: string, update: () => void}>, built: boolean, ensure: () => boolean, updateFold: () => void}>} */
             let cardCache = new Map();
             let stickToBottom = true;
+            let navigatorSyncArmed = false;
+            let syncHighlightKey = null;
+            let cancelSyncHighlightFade = null;
+            let syncScrollIgnoreUntil = 0;
             let suppressScrollSync = false;
             let pendingProgrammaticScroll = false;
             let lastPinnedScrollTop = 0;
@@ -425,7 +436,29 @@ export function createModelTrajectorySideProvider({
                     writeScrollTop(targetTop);
                 }
             };
-            own.own(() => cancelProgrammaticScrollReset?.(), 'programmatic-scroll-reset');
+            const clearSyncHighlight = () => {
+                cancelSyncHighlightFade?.();
+                cancelSyncHighlightFade = null;
+                const prevKey = syncHighlightKey;
+                syncHighlightKey = null;
+                if (prevKey) cardCache.get(prevKey)?.el?.classList?.remove('is-sync-highlight');
+            };
+            const armSyncHighlightFade = () => {
+                if (!syncHighlightKey || cancelSyncHighlightFade || disposed()) return;
+                cancelSyncHighlightFade = own.timeout(() => {
+                    cancelSyncHighlightFade = null;
+                    clearSyncHighlight();
+                }, 2500, 'sync-highlight-fade');
+            };
+            own.own(() => {
+                cancelProgrammaticScrollReset?.();
+                cancelSyncHighlightFade?.();
+                cancelSyncHighlightFade = null;
+            }, 'programmatic-scroll-reset');
+            own.listen(doc, 'wheel', () => {
+                if (loading || !syncHighlightKey || disposed()) return;
+                armSyncHighlightFade();
+            }, { passive: true });
 
             // 卡片懒构建：没有 IntersectionObserver（比如测试环境）时退回一次全部构建
             const buildObserver = typeof win.IntersectionObserver === 'function'
@@ -466,14 +499,24 @@ export function createModelTrajectorySideProvider({
             own.listen(win, 'focus', () => {
                 if (!doc.hidden && isTabVisible() && !disposed() && !staleWhileHidden) syncScrollOnReveal();
             });
+            own.listen(scroller, 'wheel', () => {
+                if (loading || !isScrollerVisible()) return;
+                navigatorSyncArmed = false;
+                armSyncHighlightFade();
+            }, { passive: true });
             own.listen(scroller, 'scroll', () => {
                 if (suppressScrollSync || loading || !isScrollerVisible()) return;
                 if (scroller.scrollTop !== searchJumpTop) searchJumpTop = null;
                 if (pendingProgrammaticScroll && Math.abs(scroller.scrollTop - lastPinnedScrollTop) <= 4) return;
+                const wasProgrammatic = pendingProgrammaticScroll;
                 pendingProgrammaticScroll = false;
                 stickToBottom = isNearBottom();
                 knownScrollTop = scroller.scrollTop;
                 restoredScrollTop = null;
+                if (!wasProgrammatic && syncScrollIgnoreUntil <= Date.now()) {
+                    navigatorSyncArmed = false;
+                    armSyncHighlightFade();
+                }
             }, { passive: true });
 
             // ---------------------------------------------------------------- 展开状态（command / override 版本号）
@@ -876,12 +919,14 @@ export function createModelTrajectorySideProvider({
                 const updateFold = () => {
                     const open = computeCardOpen();
                     card.classList.toggle('open', open);
+                    card.classList.toggle('is-sync-highlight', Boolean(syncHighlightKey && item.key === syncHighlightKey));
                     bar.setAttribute('aria-expanded', String(open));
                     const matchKey = activeMatch()?.expansionKey || null;
                     for (const sr of subRounds) sr.update(matchKey);
                 };
                 const toggleCard = () => {
                     if (win.getSelection?.()?.toString()) return;
+                    navigatorSyncArmed = false;
                     const nextOpen = !computeCardOpen();
                     if (!nextOpen && record.id === transientRevealedCallId) transientRevealedCallId = null;
                     if (record.id) {
@@ -1331,6 +1376,7 @@ export function createModelTrajectorySideProvider({
             }
 
             function openSearch() {
+                navigatorSyncArmed = false;
                 searchOpen = true;
                 searchBar.hidden = false;
                 searchInput.focus();
@@ -1392,6 +1438,7 @@ export function createModelTrajectorySideProvider({
 
             // ---------------------------------------------------------------- 展开 / 收起
             function toggleAll() {
+                navigatorSyncArmed = false;
                 const expanded = EXPANSION_KINDS.some(name => !commands[name].expanded);
                 version += 1;
                 callVersion += 1;
@@ -1421,6 +1468,7 @@ export function createModelTrajectorySideProvider({
                 updateAllRows();
             }
             function toggleKind(name) {
+                navigatorSyncArmed = false;
                 version += 1;
                 const nextExpanded = !commands[name].expanded;
                 commands = { ...commands, [name]: { expanded: nextExpanded, version } };
@@ -1480,6 +1528,56 @@ export function createModelTrajectorySideProvider({
                 moveMenuFocus(event, [...menu.querySelectorAll('[role="menuitemcheckbox"]')]);
             });
 
+            // ---------------------------------------------------------------- 随单聊左侧提问跳转同步定位
+            function syncTurn({ userMessageId = null, assistantIds = [], conversationKey = null } = {}) {
+                if (disposed() || loading || !isTabVisible() || pinnedConversation || searchOpen) return false;
+                if (!stickToBottom && !navigatorSyncArmed) return false;
+                if (conversationKey && sessionKey && conversationKey !== sessionKey) return false;
+
+                const candidates = [
+                    ...(Array.isArray(assistantIds) ? assistantIds : []),
+                    userMessageId
+                ].filter(Boolean);
+                if (!candidates.length) return false;
+
+                let matchedItem = null;
+                for (const candidateId of candidates) {
+                    const found = items.findLast(item => item?.record?.requestId === candidateId);
+                    if (found) {
+                        matchedItem = found;
+                        break;
+                    }
+                }
+                if (!matchedItem) return false;
+
+                const entry = cardCache.get(matchedItem.key);
+                if (!entry) return false;
+
+                clearSyncHighlight();
+                transientRevealedCallId = matchedItem.record?.id || null;
+                const card = ensureCard(matchedItem.key)?.el;
+                if (!card) return false;
+                syncHighlightKey = matchedItem.key;
+                updateAllRows();
+
+                searchJumpTop = null;
+                stickToBottom = false;
+                navigatorSyncArmed = true;
+                syncScrollIgnoreUntil = Date.now() + 260;
+                restoredScrollTop = null;
+                suppressScrollSync = true;
+                pendingProgrammaticScroll = true;
+                try {
+                    card.scrollIntoView?.({ block: 'start' });
+                } finally {
+                    suppressScrollSync = false;
+                }
+                knownScrollTop = scroller.scrollTop;
+                lastPinnedScrollTop = scroller.scrollTop;
+                scheduleProgrammaticScrollReset();
+                return true;
+            }
+
             // ---------------------------------------------------------------- 定位到某次调用（来自消息的「查看调用轨迹」）
             function focusCall(requestId) {
                 const entry = items.findLast(item => item.record.requestId === requestId);
@@ -1488,13 +1586,22 @@ export function createModelTrajectorySideProvider({
                 transientRevealedCallId = entry.record.id || null;
                 const card = ensureCard(entry.key)?.el;
                 if (!card) return false;
+                navigatorSyncArmed = false;
+                clearSyncHighlight();
                 updateAllRows();
                 searchJumpTop = null;
                 stickToBottom = false;
                 restoredScrollTop = null;
-                pendingProgrammaticScroll = false;
-                card.scrollIntoView?.({ block: 'start' });
+                suppressScrollSync = true;
+                pendingProgrammaticScroll = true;
+                try {
+                    card.scrollIntoView?.({ block: 'start' });
+                } finally {
+                    suppressScrollSync = false;
+                }
                 knownScrollTop = scroller.scrollTop;
+                lastPinnedScrollTop = scroller.scrollTop;
+                scheduleProgrammaticScrollReset();
                 card.classList.add('flash');
                 if (!disposed()) own.timeout(() => card.classList.remove('flash'), 1600, 'focus-flash');
                 return true;
@@ -1519,6 +1626,8 @@ export function createModelTrajectorySideProvider({
                     callVersion = 0;
                     globalCallsExpanded = false;
                     transientRevealedCallId = null;
+                    navigatorSyncArmed = false;
+                    clearSyncHighlight();
                     const remembered = foldMemory.loadSession(sessionKey);
                     overrides = remembered.rows;
                     expandedCalls = remembered.calls;
@@ -1599,6 +1708,8 @@ export function createModelTrajectorySideProvider({
                         expandedCalls.clear();
                         expandedSubRounds.clear();
                         transientRevealedCallId = null;
+                        navigatorSyncArmed = false;
+                        clearSyncHighlight();
                         stickToBottom = true;
                         restoredScrollTop = null;
                         knownScrollTop = 0;
@@ -1630,6 +1741,8 @@ export function createModelTrajectorySideProvider({
                         expandedSubRounds.clear();
                         expandedFullRows.clear();
                         transientRevealedCallId = null;
+                        navigatorSyncArmed = false;
+                        clearSyncHighlight();
                         stickToBottom = true;
                         restoredScrollTop = null;
                         knownScrollTop = 0;
@@ -1639,6 +1752,7 @@ export function createModelTrajectorySideProvider({
             };
 
             const instance = {
+                syncTurn,
                 show: requestId => {
                     if (requestId) focusRequestId = requestId;
                     // 换了要看的会话（比如从辅助对话打开）先读那个会话，读完再定位
