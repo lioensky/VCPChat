@@ -10,7 +10,7 @@ const { JSDOM } = require('jsdom');
 const moduleFile = path.resolve(__dirname, '../modules/renderer/messageContextMenu.js');
 const source = fs.readFileSync(moduleFile, 'utf8');
 
-for (const scenario of ['agent-prompt', 'tavern-only', 'all-workspaces', 'conflict', 'busy', 'nonstream']) {
+for (const scenario of ['agent-prompt', 'tavern-only', 'all-workspaces', 'conflict', 'busy', 'nonstream', 'stopped-while-preparing']) {
 test(`streaming regeneration expands workspace before transport: ${scenario}`, async () => {
     const dom = new JSDOM(
         '<!doctype html><div id="chat"></div>',
@@ -105,6 +105,8 @@ test(`streaming regeneration expands workspace before transport: ${scenario}`, a
                 assert.equal(receivedSnapshot, snapshot);
                 assert.match(text, /TAVERN \{\{VCPChatWorkSpace\}\}/);
                 callOrder.push('expand');
+                // 准备期间按停止：发送按钮已把占位从历史里撤掉
+                if (scenario === 'stopped-while-preparing') history.splice(1);
                 return {
                     success: true,
                     text: text.replaceAll('{{VCPChatWorkSpace}}',
@@ -175,6 +177,13 @@ test(`streaming regeneration expands workspace before transport: ${scenario}`, a
         assert.deepEqual(callOrder, scenario === 'busy' ? ['acquire'] : ['acquire', 'release']);
         assert.equal(sentMessages, null, 'busy/conflict must not dispatch');
         assert.equal(history.length, 2, 'conflict must not truncate visible history');
+        dom.window.__messageRegenerationTestApi.dispose();
+        dom.window.close();
+        return;
+    }
+    if (scenario === 'stopped-while-preparing') {
+        assert.deepEqual(callOrder, ['acquire', 'expand', 'release']);
+        assert.equal(sentMessages, null, 'a reply stopped while preparing must not dispatch');
         dom.window.__messageRegenerationTestApi.dispose();
         dom.window.close();
         return;
