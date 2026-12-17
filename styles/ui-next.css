@@ -500,6 +500,10 @@ html .next-ui-topbar-actions {
 }
 
 .next-ui-weather-chip {
+    background: none;
+    border: 0;
+    font: inherit;
+    color: inherit;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -548,9 +552,134 @@ html .next-ui-topbar-actions {
     content: "";
 }
 
-.next-ui-weather:not([data-forecast-dismissed]):is(:hover, :focus-visible) > .next-ui-weather-forecast:not([hidden]) {
+.next-ui-weather:not([data-forecast-dismissed]):is(:hover, :has(.next-ui-weather-chip:focus-visible)) > .next-ui-weather-chip[aria-expanded="false"] + [role="tooltip"]:not([hidden]) {
     display: grid;
     gap: 14px;
+}
+
+.next-weather-detail:not([hidden]) {
+    --cool: color-mix(in oklab, var(--vcp-ui-palette-cyan) 68%, var(--next-text));
+    --warm: color-mix(in oklab, var(--vcp-ui-palette-amber) 68%, var(--next-text));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    container-type: inline-size;
+    gap: 10px;
+    width: min(412px, var(--weather-space, 100vw), calc(100vw - 24px));
+    max-height: calc(100vh - 80px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.next-weather-detail .weather-current {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.next-weather-detail .weather-current b { font-size: 2em; }
+.next-weather-detail .weather-current small { margin-inline-start: auto; }
+
+.next-weather-detail .weather-metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+    gap: 5px;
+    color: var(--next-muted);
+}
+.next-weather-detail .weather-metrics b { color: var(--next-text); }
+.next-weather-detail :is(summary, [data-sky="sunny"], [data-sky="cloud-lightning"]) { color: var(--warm); }
+.next-weather-detail :is([data-sky="rainy"], [data-sky="ac_unit"]) { color: var(--cool); }
+.next-weather-detail [data-sky="cloud-sun"] :is(circle, line) { stroke: var(--warm); }
+
+.next-weather-detail .weather-degree[style] {
+    --mild: color-mix(in oklab, var(--cool) clamp(0%, (20 - var(--degree)) * 100% / 30, 100%), var(--next-text));
+    --hot: color-mix(in oklab, var(--warm) clamp(0%, (var(--degree) - 20) * 10%, 100%), var(--mild));
+
+    color: color-mix(in oklab, var(--vcp-ui-palette-red) clamp(0%, (var(--degree) - 30) * 10%, 100%), var(--hot));
+}
+
+.next-weather-detail .weather-rail {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    user-select: none;
+    scrollbar-width: thin;
+}
+
+.next-weather-detail .weather-hours {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    position: relative;
+    width: max(100%, calc(var(--hours) * max(12.5%, 3.6em)));
+}
+
+.next-weather-detail .weather-hours > svg {
+    position: absolute;
+    top: 1.6em;
+    width: 100%;
+    height: 40px;
+    stroke: var(--next-muted);
+    fill: none;
+}
+
+.next-weather-detail .weather-hour {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 3px;
+}
+
+.next-weather-detail .weather-hour b {
+    position: relative;
+    line-height: 1.6;
+    margin-bottom: 40px;
+}
+
+.next-weather-detail .weather-hour b[style]::after {
+    position: absolute;
+    content: '';
+    top: calc(100% + var(--point));
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.next-weather-detail .weather-hour small {
+    margin-top: auto;
+    width: 80%;
+    padding-bottom: 2px;
+    color: color-mix(in oklab, var(--cool) var(--pop, 0%), var(--next-muted));
+    background: linear-gradient(currentColor, currentColor) center bottom / var(--pop, 0%) 2px no-repeat;
+}
+
+.next-weather-detail time[style] {
+    --night: oklch(from var(--cool) l c calc(h + 48));
+    --dawn: color-mix(in oklab, var(--cool) min(100%, var(--light) * 3), var(--night));
+    --horizon: color-mix(in oklab, var(--next-text) clamp(0%, (var(--light) - 33%) * 6, 100%), var(--dawn));
+
+    color: color-mix(in oklab, var(--warm) max(0%, (var(--light) - 50%) * 2), var(--horizon));
+}
+
+.next-weather-detail table {
+    border-top: 1px solid var(--next-border);
+    border-spacing: 0 5px;
+    text-align: center;
+}
+.next-weather-detail th { color: var(--next-muted); }
+
+.next-weather-detail .weather-condition {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+@container (width < 340px) {
+    .next-weather-detail tr > :nth-child(4) { display: none; }
 }
 
 .next-weather-header,

@@ -16,9 +16,12 @@
         return /云|阴/.test(text) ? 'cloud' : 'thermometer';
     }
 
+    function numeric(value) {
+        return (typeof value === 'number' || (typeof value === 'string' && value.trim())) && Number.isFinite(Number(value));
+    }
+
     function formatTemp(value) {
-        return (typeof value === 'number' || (typeof value === 'string' && value.trim())) && Number.isFinite(Number(value))
-            ? `${Number(value)}°` : '';
+        return numeric(value) ? `${Number(value)}°` : '';
     }
 
     function renderForecast(panel, weather, current, observed, now) {
@@ -136,10 +139,210 @@
         panel.hidden = false;
     }
 
+    function part(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        node.textContent = text ?? '';
+        return node;
+    }
+
+    function degree(value) {
+        const label = part('b', 'weather-degree', formatTemp(value) || '—');
+        if (formatTemp(value)) label.style.setProperty('--degree', Number(value));
+        return label;
+    }
+
+    function symbol(code, text, night = false) {
+        let kind = weatherIcon(code, text);
+        if (kind === 'cloud' && text !== '阴' && Number(code) !== 104) {
+            kind = night || Number(code) >= 151 ? 'cloud-moon' : 'cloud-sun';
+        }
+        if (night && kind === 'sunny') kind = 'dark_mode';
+        const icon = window.VCPIcons?.create?.(kind) || part('span');
+        icon.dataset.sky = kind;
+        return icon;
+    }
+
+    function minutes(value) {
+        if (typeof value !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return NaN;
+        return Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+    }
+
+    function renderHours(hours, days) {
+        const rail = part('div', 'weather-rail');
+        rail.tabIndex = 0;
+        rail.setAttribute('role', 'region');
+        rail.setAttribute('aria-label', '逐时预报');
+        const grid = part('div', 'weather-hours');
+        grid.style.setProperty('--hours', hours.length);
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('viewBox', `0 0 ${100 * hours.length} 40`);
+        svg.setAttribute('preserveAspectRatio', 'none');
+        const path = document.createElementNS(svg.namespaceURI, 'path');
+        path.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.append(path);
+        grid.append(svg);
+        const values = hours.filter(h => formatTemp(h.temp)).map(h => Number(h.temp));
+        const low = Math.min(...values), high = Math.max(...values);
+        const validPop = v => numeric(v) && v >= 0 && v <= 100;
+        const rain = hours.some(h => validPop(h.pop));
+        let line = '';
+        hours.forEach((h, i) => {
+            const col = part('div', 'weather-hour');
+            const at = Date.parse(h.fxTime);
+            const temp = degree(h.temp);
+            if (formatTemp(h.temp)) {
+                const y = high === low ? 20 : 34 - (h.temp - low) * 28 / (high - low);
+                const prev = hours[i - 1];
+                const link = formatTemp(prev?.temp) && at - Date.parse(prev.fxTime) === 3600000;
+                line += `${link ? 'L' : 'M'}${100 * i + 50} ${y}`;
+                temp.style.setProperty('--point', `${y}px`);
+            }
+            col.append(temp, symbol(h.icon, h.text), part('span', '', h.text || '—'));
+            if (rain) {
+                const pop = part('small', '', validPop(h.pop) ? `${Number(h.pop)}%` : '—');
+                if (validPop(h.pop)) pop.style.setProperty('--pop', `${Number(h.pop)}%`);
+                col.append(pop);
+            }
+            const time = localClock.format(at);
+            const stamp = part('time', '', h.observation ? '实况' : time.replace(/:00$/, '时'));
+            const day = days.find(d => d.fxDate === chinaDate.format(at));
+
+            const rise = minutes(day?.sunrise), set = minutes(day?.sunset), t = minutes(time);
+            if (rise > 0 && rise < set) {
+                const phase = t < rise ? t / rise : t > set ? (1440 - t) / (1440 - set) : 1 + 2 * (t - rise) / (set - rise);
+                stamp.style.setProperty('--light', `${50 - 50 * Math.cos(phase * Math.PI / 2)}%`);
+            }
+            col.append(stamp);
+            grid.append(col);
+        });
+        path.setAttribute('d', line);
+        rail.append(grid);
+        rail.addEventListener('pointerdown', event => {
+            if (event.pointerType !== 'mouse' || event.button !== 0 || rail.scrollWidth <= rail.clientWidth) return;
+            const origin = event.clientX + rail.scrollLeft;
+            rail.setPointerCapture(event.pointerId);
+            const drag = move => { rail.scrollLeft = origin - move.clientX; };
+            rail.addEventListener('pointermove', drag);
+            rail.addEventListener('lostpointercapture', () => rail.removeEventListener('pointermove', drag), { once: true });
+        });
+        return [part('strong', '', rain ? '逐时预报 · 气温与降水概率' : '逐时预报'), rail];
+    }
+
+    function renderDetail(panel, weather, current, observed) {
+        const now = Date.now();
+        const today = chinaDate.format(now);
+        const list = rows => Array.isArray(rows) ? rows.filter(Boolean) : [];
+        const days = list(weather.daily).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d.fxDate) && d.fxDate >= today)
+            .sort((a, b) => a.fxDate.localeCompare(b.fxDate)).slice(0, 3);
+        const day = days.find(d => d.fxDate === today);
+        const header = part('div', 'weather-current');
+        const at = Date.parse(observed ? current.obsTime : current.fxTime);
+        header.append(part('strong', '', weather.city), symbol(current.icon, current.text), degree(current.temp),
+            part('span', '', current.text), part('small', '', [Number.isFinite(at) && localClock.format(at), observed ? '实况' : '预报'].filter(Boolean).join(' ')));
+        const metrics = part('div', 'weather-metrics');
+        function metric(name, value, unit = '') {
+            if (value == null || value === '') return;
+            const cell = part('span', '', `${name} `);
+            cell.append(part('b', '', `${value}${unit}`));
+            metrics.append(cell);
+        }
+        if (numeric(current.feelsLike)) {
+            const feels = part('span', '', '体感 ');
+            feels.append(degree(current.feelsLike));
+            metrics.append(feels);
+        }
+        metric('湿度', current.humidity, '%');
+        metric(current.windDir || '风力', current.windScale, '级');
+        if (numeric(day?.uvIndex) && day.uvIndex >= 0) metric('今日紫外线', day.uvIndex);
+        metric('AQI', weather.airQuality?.aqi);
+        metric('PM2.5', weather.airQuality?.pm2p5);
+        metric('能见度', current.vis, ' km');
+        metric('日出', day?.sunrise);
+        metric('日落', day?.sunset);
+        panel.replaceChildren(header);
+        if (metrics.childElementCount) panel.append(metrics);
+        for (const w of list(weather.warning)) {
+            if (Date.parse(w.endTime) <= now || Date.parse(w.startTime) > now) continue;
+            const alert = part('details');
+            alert.append(part('summary', '', w.title || w.typeName || '气象预警'), part('div', '', w.text));
+            panel.append(alert);
+        }
+        const start = Math.floor(now / 3600000) * 3600000;
+        const hours = list(weather.hourly).filter(h => Date.parse(h.fxTime) >= start)
+            .sort((a, b) => Date.parse(a.fxTime) - Date.parse(b.fxTime));
+        if (hours.length) {
+            if (observed && at >= start && at <= now && Date.parse(hours[0].fxTime) >= start + 3600000) {
+                hours.unshift({ ...current, observation: true, fxTime: new Date(start).toISOString() });
+            }
+            panel.append(...renderHours(hours.slice(0, 24), days));
+        }
+        if (!days.length) return;
+        const table = part('table');
+        const titles = table.createTHead().insertRow();
+        ['每日预报', '白天', '夜间', '白天风力', '最低', '最高'].forEach(title => titles.append(part('th', '', title)));
+        const body = table.createTBody();
+        for (const d of days) {
+            const row = body.insertRow();
+            row.insertCell().textContent = d.fxDate === today ? '今天' : d.fxDate.slice(5).replace('-', '/');
+            for (const period of ['Day', 'Night']) {
+                const cell = row.insertCell(), text = d[`text${period}`];
+                const condition = part('span', 'weather-condition');
+                if (text) condition.append(symbol(d[`icon${period}`], text, period === 'Night'));
+                condition.append(text || '—');
+                cell.append(condition);
+            }
+            row.insertCell().textContent = d.windScaleDay == null || d.windScaleDay === '' ? '—' : `${d.windScaleDay}级`;
+            row.insertCell().append(degree(d.tempMin));
+            row.insertCell().append(degree(d.tempMax));
+        }
+        panel.append(table);
+    }
+
     function startPolling(element, api, initialSettings) {
         const temperature = element.querySelector('[data-weather-temperature]');
-        const panel = element.querySelector('.next-ui-weather-forecast');
+        const panel = element.querySelector('[role="tooltip"]');
+        const chip = element.querySelector('.next-ui-weather-chip');
+        const detail = element.querySelector('.next-weather-detail');
         const lifetime = new AbortController();
+        const options = { signal: lifetime.signal };
+        let snapshot;
+
+        function closeDetail() {
+            if (!detail || detail.hidden) return;
+            if (detail.contains(document.activeElement)) chip.focus({ preventScroll: true });
+            detail.hidden = true;
+            detail.replaceChildren();
+            chip.setAttribute('aria-expanded', 'false');
+            element.dataset.forecastDismissed = 'true';
+        }
+
+        function fitDetail() {
+            if (!detail || detail.hidden) return;
+            const space = element.getBoundingClientRect().right - 12;
+            detail.style.setProperty('--weather-space', `${Math.max(0, space)}px`);
+        }
+        window.addEventListener('resize', fitDetail, options);
+        chip?.addEventListener('click', () => {
+            if (!detail || !snapshot) return;
+            if (!detail.hidden) return closeDetail();
+            renderDetail(detail, ...snapshot);
+            detail.hidden = false;
+            fitDetail();
+            detail.scrollTop = 0;
+            chip.setAttribute('aria-expanded', 'true');
+        }, options);
+        const outside = event => {
+            if (!element.contains(event.target)) closeDetail();
+        };
+        document.addEventListener('pointerdown', outside, { ...options, capture: true });
+        document.addEventListener('focusin', outside, options);
+        window.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || !detail || detail.hidden) return;
+            closeDetail();
+            event.stopPropagation();
+        }, { ...options, capture: true });
         let timer;
 
         async function refresh(settingsSnapshot) {
@@ -174,17 +377,20 @@
                 temperature.textContent = temp;
                 window.VCPIcons?.set(element.querySelector('.vcp-ui-icon'), weatherIcon(current.icon, text));
                 const source = observed ? '天气实况' : `${String(current.fxTime).slice(11, 16)} 天气预报`;
-                element.setAttribute('aria-label', [source, weather.city, text, `${Number(current.temp)}摄氏度`].filter(Boolean).join('，'));
+                snapshot = [weather, current, observed];
+                if (detail && !detail.hidden) renderDetail(detail, ...snapshot);
+                (chip || element).setAttribute('aria-label', ['详细天气预报', source, weather.city, text, `${Number(current.temp)}摄氏度`].filter(Boolean).join('，'));
                 if (panel) {
                     renderForecast(panel, weather, current, observed, now);
-                    if (panel.hidden) element.removeAttribute('aria-describedby');
-                    else element.setAttribute('aria-describedby', panel.id);
+                    if (panel.hidden) (chip || element).removeAttribute('aria-describedby');
+                    else (chip || element).setAttribute('aria-describedby', panel.id);
                 }
                 available = true;
             } catch {
                 // The status is optional and must not disrupt the shell.
             } finally {
                 if (!lifetime.signal.aborted) {
+                    if (!available) closeDetail();
                     element.hidden = !available;
                     timer = setTimeout(refresh, REFRESH_MS);
                 }
@@ -195,6 +401,7 @@
         return () => {
             lifetime.abort();
             clearTimeout(timer);
+            closeDetail();
             element.hidden = true;
         };
     }
@@ -220,9 +427,9 @@
         window.addEventListener('global-settings-updated', event => sync(event.detail?.settings), options);
         const resetDismissal = () => { delete element.dataset.forecastDismissed; };
         element.addEventListener('pointerenter', resetDismissal, options);
-        element.addEventListener('focus', resetDismissal, options);
+        element.addEventListener('focusin', resetDismissal, options);
         window.addEventListener('keydown', event => {
-            if (event.key !== 'Escape' || element.dataset.forecastDismissed || !element.matches(':hover, :focus-visible')) return;
+            if (event.key !== 'Escape' || element.dataset.forecastDismissed || !element.matches(':hover, :has(.next-ui-weather-chip:focus-visible)')) return;
             const panel = element.querySelector('.next-ui-weather-forecast');
             if (!panel || panel.hidden || element.hidden) return;
             element.dataset.forecastDismissed = 'true';
