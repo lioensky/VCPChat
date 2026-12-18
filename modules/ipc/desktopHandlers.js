@@ -1741,6 +1741,18 @@ function initialize(params) {
     ipcMain.handle('desktop-get-credentials', readDesktopCredentials);
     const readNews = require('../services/newsFeed').createNewsFeed(app.getAppPath(), readDesktopCredentials);
     ipcMain.handle('news:dailyhot', event => readNews(event));
+    ipcMain.handle('news:open-article', (event, raw) => {
+        if (!vchatNewsWindow || vchatNewsWindow.isDestroyed() || event.sender !== vchatNewsWindow.webContents ||
+            !event.senderFrame || event.senderFrame !== event.sender.mainFrame || typeof raw !== 'string') return false;
+        try {
+            const url = new URL(raw);
+            if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return false;
+            const target = ensureMainWindowVisible();
+            if (!target || target.webContents.isLoadingMainFrame()) return false;
+            target.webContents.send('news:article', url.href);
+            return true;
+        } catch { return false; }
+    });
 
     ipcMain.removeHandler('desktop-save-widget-default-model');
     ipcMain.handle('desktop-save-widget-default-model', async (_event, model) => {

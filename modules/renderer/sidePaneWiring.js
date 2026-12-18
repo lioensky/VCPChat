@@ -155,7 +155,19 @@ export function initWorkspaceSidePane({
     });
     if (typeof unsubscribeBrowserShortcut === 'function') subscriptions.add({ dispose: unsubscribeBrowserShortcut });
     subscriptions.add(createSidePaneWorkspaceServices({ doc, win, chatAPI, chatManager, uiHelper, historyRef, controller, codeViewerProvider: codeViewer.provider, toolOutputProvider: toolOutput.provider, planDetailProvider: planDetail.provider }));
-    subscriptions.add(createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller }));
+    const openNewsUrl = async url => {
+        const parsed = new URL(url);
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('无效新闻链接');
+        controller.setVisible(true);
+        const handle = await browser.provider.openBrowserTab({ url: parsed.href, forceNew: true, compact: true });
+        if (!handle) throw new Error('浏览器不可用');
+        return true;
+    };
+    const offNews = chatAPI?.onNewsOpenArticle?.(url => {
+        void openNewsUrl(url).catch(() => uiHelper?.showToastNotification?.('无法在侧栏打开新闻', 'warning'));
+    });
+    if (typeof offNews === 'function') subscriptions.add({ dispose: offNews });
+    subscriptions.add(createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller, openNewsUrl }));
     subscriptions.add(createSidePaneHostBindings({ win, chatAPI, uiHelper, chatManager, selectedItemRef, topicIdRef, toggleChatBtn, controller, restoreSessions: sideChat.restoreSessions }));
     // 标签类型都登记完才能认出存档里的标签；放在宿主同步 setParent 之后，存档直接按当前对话投影，
     // 不会先展开、挂上上次话题的激活标签，再被 setParent 收起

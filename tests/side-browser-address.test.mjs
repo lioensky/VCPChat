@@ -224,7 +224,9 @@ test('the more menu is keyboard reachable: focus moves in, arrows move, Escape a
         assert.equal(more.getAttribute('aria-expanded'), 'true');
         assert.equal(doc.activeElement.getAttribute('data-action'), 'open-external', 'focus moves into the menu');
         key('ArrowDown');
-        assert.equal(doc.activeElement.getAttribute('data-action'), 'clear-data', 'disabled devtools item is skipped');
+        assert.equal(doc.activeElement.getAttribute('data-action'), 'toggle-width', 'disabled devtools item is skipped');
+        key('ArrowDown');
+        assert.equal(doc.activeElement.getAttribute('data-action'), 'clear-data');
         key('ArrowDown');
         assert.equal(doc.activeElement.getAttribute('data-action'), 'open-external');
         key('Escape');
@@ -237,6 +239,12 @@ test('the more menu is keyboard reachable: focus moves in, arrows move, Escape a
         assert.equal(doc.activeElement, more);
         assert.equal(more.getAttribute('aria-expanded'), 'false');
 
+        const width = menu.querySelector('[data-action="toggle-width"]');
+        for (const expected of [true, false]) {
+            more.click();
+            width.click();
+            assert.equal(doc.querySelector('.side-browser-container').classList.contains('is-news-compact'), expected);
+        }
         more.click();
         const clearItem = menu.querySelector('[data-action="clear-data"]');
         const confirmBox = menu.querySelector('.side-browser-clear-confirm');
@@ -247,6 +255,7 @@ test('the more menu is keyboard reachable: focus moves in, arrows move, Escape a
         clearItem.click();
         assert.equal(menu.hidden, false);
         assert.equal(confirmBox.hidden, false);
+        assert.equal(width.hidden, true);
         assert.equal(clearedCount, 0, 'does not clear before confirmation');
         assert.match(confirmDesc.textContent, /将清理：.*Service Worker/);
         assert.match(confirmDesc.textContent, /将保留：.*Cookies/);

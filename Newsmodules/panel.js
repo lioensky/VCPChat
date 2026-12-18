@@ -1,4 +1,4 @@
-export function mountNewsPanel(host, api, floating = false) {
+export function mountNewsPanel(host, api, floating = false, openNewsUrl) {
     const doc = host.ownerDocument;
     const make = (tag, text, cls) => {
         const node = doc.createElement(tag);
@@ -53,10 +53,17 @@ export function mountNewsPanel(host, api, floating = false) {
                 link.title = `打开原文 · ${new URL(row.url).hostname}`;
                 link.classList.toggle('is-read', visited.has(row.url));
                 link.append(make('small', `${row.source}  ·  #${row.rank}`), make('span', row.title));
-                link.addEventListener('click', () => {
-                    api.sendOpenExternalLink(row.url);
-                    visited.add(row.url);
-                    link.classList.add('is-read');
+                link.addEventListener('click', async () => {
+                    link.disabled = true;
+                    try {
+                        const opened = await (floating ? api.newsOpenArticle(row.url) : openNewsUrl(row.url));
+                        if (!opened) throw new Error();
+                        if (disposed) return;
+                        visited.add(row.url);
+                        link.classList.add('is-read');
+                    } catch {
+                        if (!disposed) status.textContent = '侧栏浏览器暂不可用，请稍后重试';
+                    } finally { link.disabled = false; }
                 });
                 fragment.append(link);
             }

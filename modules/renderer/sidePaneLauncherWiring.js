@@ -4,7 +4,7 @@ import { hasPortraitVariants } from '../emotion/portraitVariants.js';
 import { createAgentEmotionFeed } from './agentEmotionFeed.js';
 import { PORTRAIT_EXPRESSIONS_ENABLED, visiblePortraits } from '../ui-system/side-pane/portrait-features.js';
 
-export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller }) {
+export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller, openNewsUrl }) {
     const owners = [];
     let disposed = false;
     const subscriptions = { add: owner => owners.push(owner) };
@@ -169,9 +169,10 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
     };
     subscriptions.add({ dispose: controller.registerTabType({
         kind: 'news', label: '新闻', icon: 'newspaper', searchHint: '新闻 今日热榜 热点',
+        entry: { label: '新闻热点', order: 45, open: openNewsTab },
         load: async () => {
             const { mountNewsPanel } = await import('../../Newsmodules/panel.js');
-            return { mountTab: (_tab, view) => mountNewsPanel(view, chatAPI || win.electronAPI) };
+            return { mountTab: (_tab, view) => mountNewsPanel(view, chatAPI || win.electronAPI, false, openNewsUrl) };
         },
     }) });
     const paneActions = new Map([['open-mijia-window', openMijiaTab], ['open-news-window', openNewsTab]]);

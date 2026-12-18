@@ -41,9 +41,9 @@ test('新闻：总览交错、翻页、筛选、原文、浮窗和失败保留',
     const api = {
         newsDailyHot: async () => ({ data: [a, ...Array(48).fill({...a,title:'第二条'}), b] }),
         desktopLaunchVchatApp: async name => { action = name; return { success: true }; },
-        sendOpenExternalLink: url => { opened = url; },
+        newsOpenArticle: async url => { opened = 'popup:' + url; return true; },
     };
-    const view = mountNewsPanel(host, api);
+    const view = mountNewsPanel(host, api, false, url => { opened = url; return true; });
     await tick();
     assert.equal(items().length, 48);
     assert.equal(get('.news-story b'), null);
@@ -66,8 +66,14 @@ test('新闻：总览交错、翻页、筛选、原文、浮窗和失败保留',
     assert.equal(items().length, 1);
     view.dispose();
     assert.equal(host.childElementCount, 0);
+    api.newsDailyHot = async () => ({ data: [a] });
     const popup = mountNewsPanel(host, api, true);
     assert.equal(host.querySelectorAll('.news-head button').length, 1);
+    await tick();
+    get('.news-story').click();
+    await tick();
+    assert.equal(opened, 'popup:' + a.url);
+    assert.ok(get('.news-story').classList.contains('is-read'));
     popup.dispose();
     await tick();
     window.close();

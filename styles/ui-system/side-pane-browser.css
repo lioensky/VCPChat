@@ -331,3 +331,8 @@ html .side-browser-assistance .side-browser-btn:where(.vcp-ui-scope, .vcp-ui-sco
     border: 1px solid var(--border-color, currentColor);
     border-radius: 6px;
 }
+
+html .side-browser-container.is-news-compact .side-browser-webview:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    max-width: min(100%, 430px);
+    margin-inline: auto;
+}
