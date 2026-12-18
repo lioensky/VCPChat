@@ -1233,3 +1233,38 @@ test('hosted FC cards appear before receipts and keep the same order after reope
         await disposeFixture(fixture);
     }
 });
+
+test('tool result markdown preserves single line breaks and CSS keeps preformatted whitespace intact', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const body = 'first line\nsecond line\n\n```txt\n  keep indent\n  keep newline\n```';
+    const fixture = await createRendererFixture(RESULT('LinuxShellExecutor', body), {
+        toolPresentation: 'legacy',
+        toolExpansion: 'none',
+    });
+    try {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        const result = fixture.messageItem.querySelector('.vcp-tool-result-bubble');
+        result.querySelector('.vcp-tool-result-header').click();
+        const md = result.querySelector('.vcp-tool-result-markdown-content');
+        assert.ok(md, 'tool result markdown container should mount');
+        assert.ok(md.querySelector('p br'), 'single line breaks inside tool result paragraphs should render as <br>');
+        const code = md.querySelector('pre code');
+        assert.ok(code, 'fenced code block should render inside <pre><code>');
+        assert.match(code.textContent, / {2}keep indent\n {2}keep newline/);
+
+        const css = fs.readFileSync(path.resolve(process.cwd(), 'styles/messageRenderer.css'), 'utf8');
+        assert.doesNotMatch(
+            css,
+            /\.vcp-tool-result-markdown-content \*,\s*\.vcp-tool-result-footer \*,\s*\.vcp-tool-result-raw-content\s*\{[^}]*white-space:\s*normal/s,
+            'wildcard reset must not crush preformatted tool result whitespace into normal'
+        );
+        assert.match(
+            css,
+            /\.vcp-tool-result-markdown-content pre,\s*\.vcp-tool-result-markdown-content pre \*,\s*\.vcp-tool-result-footer pre,\s*\.vcp-tool-result-footer pre \*\s*\{[^}]*white-space:\s*pre-wrap/s,
+            'code blocks inside tool result bubbles must explicitly preserve pre-wrap'
+        );
+    } finally {
+        await disposeFixture(fixture);
+    }
+});
