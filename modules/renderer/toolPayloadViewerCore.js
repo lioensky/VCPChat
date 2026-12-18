@@ -180,6 +180,21 @@ export function formatToolPayloadText(value, { rawJson = false } = {}) {
             for (const block of contentBlocks) {
                 if (block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
                     parts.push(block.text);
+                } else if (block && typeof block === 'object' && block.type === 'image_url') {
+                    const imgUrl = typeof block.image_url === 'string'
+                        ? block.image_url
+                        : (typeof block.image_url?.url === 'string' ? block.image_url.url : '');
+                    const dataMatch = imgUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]*)$/i);
+                    if (dataMatch) {
+                        const mime = dataMatch[1].toLowerCase();
+                        const b64Payload = dataMatch[2].trim();
+                        const approxBytes = Math.floor((b64Payload.length * 3) / 4);
+                        parts.push(`[多模态图片: ${mime}, 约 ${formatByteLabel(approxBytes)} — 切换 Raw JSON 可查看完整编码]`);
+                    } else if (imgUrl) {
+                        parts.push(`[多模态图片: ${imgUrl}]`);
+                    } else {
+                        parts.push(JSON.stringify(block, null, 2));
+                    }
                 } else {
                     parts.push(JSON.stringify(block, null, 2));
                 }

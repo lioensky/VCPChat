@@ -1076,6 +1076,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!args.maid && !requiresExplicitScope) {
             args.maid = USER_NAME;
         }
+
+        const selectedCommandLabel = args.command || '';
+        const toolDef = allTools[toolName];
+        if (toolDef?.commandParam && args.command !== undefined) {
+            const mappedCmd = toolDef.commandValueMap?.[args.command] ?? args.command;
+            args[toolDef.commandParam] = mappedCmd;
+            delete args.command;
+        }
         // 计时器
         const startTime = Date.now();
         let timerInterval;
@@ -1102,7 +1110,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             executionHistory.unshift({
                 toolName: finalToolName,
                 displayName: tools[finalToolName]?.displayName || finalToolName,
-                command: args.command || '',
+                command: selectedCommandLabel,
                 time: new Date().toLocaleTimeString(),
                 success: executionSucceeded,
                 duration: duration
@@ -1122,7 +1130,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             executionHistory.unshift({
                 toolName: finalToolName,
                 displayName: tools[finalToolName]?.displayName || finalToolName,
-                command: args.command || '',
+                command: selectedCommandLabel,
                 time: new Date().toLocaleTimeString(),
                 success: false,
                 duration: duration

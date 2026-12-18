@@ -481,35 +481,72 @@ export const tools = {
     },
     'BilibiliFetch': {
         displayName: 'B站内容获取',
-        description: '获取B站视频文本、弹幕、评论及快照。[后端插件: BilibiliFetch]',
+        description: '获取B站视频/课堂内容（四级字幕+ASR兜底、双轨视觉分镜、弹幕、评论、搜索及UP主投稿）。[后端插件: BilibiliFetch v2.6]',
+        commandParam: 'action',
+        commandValueMap: { 'fetch': 'fetch_video' },
         commands: {
             'fetch': {
-                description: '获取视频内容',
+                description: '获取视频或课堂内容',
                 params: [
                     { name: 'maid', type: 'text', required: true, placeholder: '你的名字' },
-                    { name: 'url', type: 'text', required: true, placeholder: 'Bilibili 视频的URL' },
-                    { name: 'lang', type: 'text', required: false, placeholder: 'ai-zh' },
-                    { name: 'danmaku_num', type: 'number', required: false, default: 0 },
-                    { name: 'comment_num', type: 'number', required: false, default: 0 },
-                    { name: 'snapshots', type: 'text', required: false, placeholder: '10,60,120' },
-                    { name: 'hd_snapshot', type: 'checkbox', required: false, default: false },
-                    { name: 'need_subs', type: 'checkbox', required: false, default: true }
+                    { name: 'url', type: 'text', required: true, placeholder: 'BV号 / 视频链接 / b23·bili2233短链 / 课堂 ss7344 或 ep279605' },
+                    { name: 'snapshots', type: 'text', required: false, advanced: false, description: '视觉取样 (snapshots)', placeholder: '留空=默认全片分镜 | all | none | cover | 45-49 | 10,60' },
+                    { name: 'sub_range', type: 'text', required: false, description: '字幕续读区间 (sub_range)', placeholder: '例如: 90-180 或 180-（秒）' },
+                    { name: 'lang', type: 'text', required: false, description: '字幕语言 (lang)', placeholder: 'ai-zh' },
+                    { name: 'danmaku_num', type: 'number', required: false, default: 0, description: '弹幕抽样组数 (danmaku_num)' },
+                    { name: 'comment_num', type: 'number', required: false, default: 0, description: '热门评论条数 (comment_num)' },
+                    { name: 'hd_snapshot', type: 'checkbox', required: false, default: false, description: '1080P 高清视频流抽帧 (hd_snapshot，单点精看建议开启)' },
+                    {
+                        name: 'need_subs',
+                        type: 'select',
+                        required: false,
+                        options: ['', 'true', 'false'],
+                        default: '',
+                        description: '获取字幕 (need_subs)',
+                        optionLabels: {
+                            '': '自动（初次/all 开启，单点/区间/封面关闭）',
+                            'true': '强制开启 (true)',
+                            'false': '强制关闭 (false)'
+                        }
+                    },
+                    {
+                        name: 'need_pbp',
+                        type: 'select',
+                        required: false,
+                        options: ['', 'true', 'false'],
+                        default: '',
+                        description: '获取高能进度条 (need_pbp)',
+                        optionLabels: {
+                            '': '自动（策略同字幕）',
+                            'true': '强制开启 (true)',
+                            'false': '强制关闭 (false)'
+                        }
+                    }
                 ]
             },
             'search': {
-                description: '搜索视频/用户',
+                description: '搜索视频/UP主',
                 params: [
                     { name: 'maid', type: 'text', required: true, placeholder: '你的名字' },
-                    { name: 'keyword', type: 'text', required: true },
-                    { name: 'search_type', type: 'select', options: ['video', 'bili_user'], default: 'video' },
+                    { name: 'keyword', type: 'text', required: true, placeholder: '搜索关键词' },
+                    {
+                        name: 'search_type',
+                        type: 'select',
+                        options: ['video', 'bili_user'],
+                        default: 'video',
+                        optionLabels: {
+                            'video': '视频 (video)',
+                            'bili_user': 'UP主/用户 (bili_user)'
+                        }
+                    },
                     { name: 'page', type: 'number', default: 1 }
                 ]
             },
             'get_up_videos': {
-                description: '获取UP主视频列表',
+                description: '获取UP主投稿列表',
                 params: [
                     { name: 'maid', type: 'text', required: true, placeholder: '你的名字' },
-                    { name: 'mid', type: 'text', required: true },
+                    { name: 'mid', type: 'text', required: true, placeholder: '目标 UP 主 MID（如 927587）' },
                     { name: 'pn', type: 'number', default: 1 },
                     { name: 'ps', type: 'number', default: 30 }
                 ]
