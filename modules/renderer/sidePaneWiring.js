@@ -82,7 +82,7 @@ export function initWorkspaceSidePane({
         )
     }));
     const terminalType = defineTerminalTabType({ ...deps, onOpenUrl: url => browser.provider.openBrowserTab({ url, forceNew: true }) });
-    // 新标签页里列出终端池的 Agent 终端，关掉的标签从这里重开；用户打开终端后开始跟踪
+    // 新标签页的「终端」主按钮直开 user；左侧图标展开池里的 Agent 终端。
     const terminalPool = createTerminalPoolEntries({
         chatAPI,
         registerEntry: entry => controller.registerOpenTabEntry(entry),
@@ -96,7 +96,18 @@ export function initWorkspaceSidePane({
         },
     });
     subscriptions.add(terminalPool);
-    const terminal = Object.freeze({ ...terminalType, entry: { ...terminalType.entry, open: () => { terminalPool.ensureWatching(); return terminalType.entry.open(); } } });
+    const terminal = Object.freeze({
+        ...terminalType,
+        entry: {
+            ...terminalType.entry,
+            group: {
+                label: 'Agent 终端列表',
+                emptyLabel: '暂无 Agent 终端',
+                onExpand: terminalPool.ensureWatching,
+            },
+            open: () => { terminalPool.ensureWatching(); return terminalType.entry.open(); },
+        },
+    });
     for (const definition of [defineNotificationsTabType(), defineChatTabType({ provider: sideChat.provider, openSideChat: sideChat.openSideChat, onClosed: sideChat.onTabClosed, requestClose: sideChat.requestTabClose, canOpen: () => controller.getSnapshot().parent?.itemType === 'agent' }), codeViewer, browser, terminal, toolOutput, planDetail, modelTrajectory, appearance]) {
         controller.registerTabType(definition);
     }

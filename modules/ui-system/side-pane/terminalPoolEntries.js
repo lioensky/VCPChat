@@ -1,9 +1,7 @@
-// 终端池里的 Agent 终端（t1、t2…）在「新标签页」列表里各占一行。
+// Agent 终端（t1、t2…）只出现在「终端」展开列表中。
 // 关掉的 Agent 终端标签从这里重新打开；标签已开时点它切过去。终端被回收后这一行随之消失。
 // 主进程只在终端新建、回收时推送（terminal:pool-changed）；第一次用到终端之前不加载执行器，也不登记。
 import { USER_TERMINAL_ID, normalizeTerminalId, terminalTabId, terminalTabTitle } from './terminalTabIds.js';
-
-const ENTRY_ORDER = 51; // 紧跟「终端」（50）
 
 const agentNumber = id => Number.parseInt(String(id).slice(1), 10) || 0;
 
@@ -30,7 +28,8 @@ export function createTerminalPoolEntries({ chatAPI, registerEntry, openTerminal
                 id: terminalTabId(id),
                 label: terminalTabTitle(id),
                 icon: 'terminal',
-                order: ENTRY_ORDER,
+                parentId: 'terminal',
+                order: agentNumber(id),
                 open: () => openTerminal(id),
             }));
         }

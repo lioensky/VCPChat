@@ -3,12 +3,14 @@
 
 export function createSidePaneEntries({ doc, list, addButton, hideMenus, syncSections, onEntriesChanged }) {
     let disposed = false;
-    // ---- 打开标签页入口：{ id, label, icon?, order?, open(), isAvailable?() } ----
+    // parentId 将入口收进一个可展开的顶层入口；子项不参与顶层入口计数。
+    const expandedEntries = new Set();
     const entryMap = new Map();
     let entrySeq = 0;
 
-    function availableEntries() {
+    function availableEntries(parentId = null) {
         return Array.from(entryMap.values())
+            .filter(entry => entry.parentId === parentId)
             .filter(entry => {
                 try { return entry.isAvailable?.() !== false; } catch { return false; }
             })
@@ -32,11 +34,62 @@ export function createSidePaneEntries({ doc, list, addButton, hideMenus, syncSec
 
     function renderEntries() {
         const entries = availableEntries();
-        list?.replaceChildren(...entries.map(entry => {
-            const row = createEntryRow(entry);
-            row.setAttribute('data-open-tab-entry', entry.id);
-            return row;
-        }));
+        if (list) {
+            const focused = doc.activeElement;
+            const toggleId = list.contains(focused) ? focused.dataset.openTabToggle : null;
+            const entryId = list.contains(focused) ? focused.dataset.openTabEntry : null;
+            const parentId = entryMap.get(entryId)?.parentId || focused?.closest('[data-open-tab-group]')?.dataset.openTabGroup;
+            const buttons = new Map();
+            const toggles = new Map();
+            const makeButton = entry => {
+                const button = createEntryRow(entry);
+                button.dataset.openTabEntry = entry.id;
+                buttons.set(entry.id, button);
+                return button;
+            };
+            list.replaceChildren(...entries.map(entry => {
+                const button = makeButton(entry);
+                if (!entry.group) return button;
+                const expanded = expandedEntries.has(entry.id);
+                const group = doc.createElement('div');
+                group.dataset.openTabGroup = entry.id;
+                const row = doc.createElement('div');
+                row.className = 'side-pane-open-tab-split';
+                const toggle = createEntryRow({ icon: expanded ? 'expand_more' : entry.icon, label: '' });
+                toggle.lastElementChild.remove();
+                toggle.dataset.openTabToggle = entry.id;
+                toggle.title = entry.group.label;
+                toggle.setAttribute('aria-label', entry.group.label);
+                toggle.setAttribute('aria-expanded', String(expanded));
+                toggle.addEventListener('click', () => {
+                    if (expandedEntries.delete(entry.id)) {
+                        renderEntries();
+                        return;
+                    }
+                    expandedEntries.add(entry.id);
+                    renderEntries();
+                    entry.group.onExpand?.();
+                });
+                toggles.set(entry.id, toggle);
+                button.firstElementChild.remove();
+                row.append(toggle, button);
+                group.append(row);
+                if (expanded) {
+                    const children = doc.createElement('div');
+                    children.className = 'side-pane-open-tab-children';
+                    children.append(...availableEntries(entry.id).map(makeButton));
+                    if (!children.childElementCount) {
+                        const empty = doc.createElement('span');
+                        empty.className = 'side-pane-open-tab-empty';
+                        empty.textContent = entry.group.emptyLabel;
+                        children.append(empty);
+                    }
+                    group.append(children);
+                }
+                return group;
+            }));
+            (toggles.get(toggleId) || buttons.get(entryId) || toggles.get(parentId))?.focus();
+        }
         syncSections();
         if (addButton) {
             addButton.hidden = entries.length === 0;
@@ -69,6 +122,8 @@ export function createSidePaneEntries({ doc, list, addButton, hideMenus, syncSec
             icon: entry.icon ? String(entry.icon) : 'tab',
             order: Number.isFinite(entry.order) ? entry.order : 100,
             seq: entrySeq++,
+            parentId: entry.parentId || null,
+            group: entry.group || null,
             open: entry.open,
             isAvailable: typeof entry.isAvailable === 'function' ? entry.isAvailable : null
         });
@@ -77,6 +132,7 @@ export function createSidePaneEntries({ doc, list, addButton, hideMenus, syncSec
         return () => {
             if (entryMap.get(stored.id) !== stored) return;
             entryMap.delete(stored.id);
+            expandedEntries.delete(stored.id);
             if (!disposed) renderEntries();
         };
     }

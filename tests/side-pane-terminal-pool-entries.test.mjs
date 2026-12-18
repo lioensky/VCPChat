@@ -2,6 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTerminalPoolEntries } from '../modules/ui-system/side-pane/terminalPoolEntries.js';
+import { JSDOM } from 'jsdom';
+import { createSidePaneLauncher } from '../modules/ui-system/side-pane/side-pane-launcher.js';
 
 function fixture(initial) {
     const registered = new Map();
@@ -82,4 +84,57 @@ test('a reclaimed terminal is reported so its unmounted tab can be closed', asyn
     await owner.ensureWatching();
     push([{ id: 't2' }]);
     assert.deepEqual(gone, ['t1']);
+});
+
+test('terminal icon discloses agent entries without opening a shell; the main action opens user', async t => {
+    const { window } = new JSDOM('<main><section id="sidePaneViewLauncher"><div class="side-pane-open-tab-list"></div></section></main><button id="add"></button>');
+    const doc = window.document;
+    const opened = [];
+    const addButton = doc.querySelector('#add');
+    const launcher = createSidePaneLauncher({
+        contentContainer: doc.querySelector('main'), addButton,
+        showLauncher: () => assert.fail('agent children must not count as launcher entries'),
+    });
+    let push;
+    let listCalls = 0;
+    const pool = createTerminalPoolEntries({
+        chatAPI: {
+            terminalList: async () => { listCalls++; return { success: true, data: [{ id: 'user' }, { id: 't10' }] }; },
+            onTerminalPoolChanged: listener => { push = listener; },
+        },
+        registerEntry: launcher.registerEntry,
+        openTerminal: id => opened.push(id),
+    });
+    t.after(() => { pool.dispose(); launcher.dispose(); window.close(); });
+    launcher.registerEntry({
+        id: 'terminal', label: '终端', icon: 'terminal', open: () => opened.push('user'),
+        group: { label: 'Agent 终端列表', emptyLabel: '暂无 Agent 终端', onExpand: pool.ensureWatching },
+    });
+    const toggle = () => doc.querySelector('[data-open-tab-toggle="terminal"]');
+    const terminal = id => doc.querySelector(`[data-open-tab-entry="${id}"]`);
+    const visibleIds = () => [...doc.querySelectorAll('[data-open-tab-entry]')].map(node => node.dataset.openTabEntry);
+    assert.equal(listCalls, 0);
+    assert.deepEqual(visibleIds(), ['terminal']);
+    assert.equal(toggle().getAttribute('aria-expanded'), 'false');
+    toggle().focus();
+    toggle().click();
+    await pool.ensureWatching();
+    assert.equal(listCalls, 1);
+    assert.deepEqual(opened, []);
+    assert.equal(doc.activeElement, toggle());
+    assert.equal(toggle().getAttribute('aria-expanded'), 'true');
+    push([{ id: 't10' }, { id: 't2' }]);
+    assert.deepEqual(visibleIds(), ['terminal', 'terminal:t2', 'terminal:t10']);
+    terminal('terminal:t2').focus();
+    terminal('terminal:t2').click();
+    assert.deepEqual(opened, ['t2']);
+    push([]);
+    assert.equal(doc.activeElement, toggle());
+    assert.equal(doc.querySelector('.side-pane-open-tab-empty').textContent, '暂无 Agent 终端');
+    push([{ id: 't3' }]);
+    toggle().click();
+    assert.deepEqual(visibleIds(), ['terminal']);
+    terminal('terminal').click();
+    addButton.click();
+    assert.deepEqual(opened, ['t2', 'user', 'user']);
 });
