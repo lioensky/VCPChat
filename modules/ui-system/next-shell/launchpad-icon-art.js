@@ -230,6 +230,14 @@ const angle=Math.PI+span*.78*Math.sin(t*1.8)*e;
 const px=d+radius*Math.cos(angle),py=radius*Math.sin(angle);
 circle(c,px,py,7,'#ffcc8040');circle(c,px,py,4.2,'#ffc379');circle(c,px-1,py-1,1.6,'#fff2d3');
 c.restore();
+}else if(type==='news'){
+box(c,17,36,93,70,10,'#8297ae');
+box(c,28,21,82,82,8,gradient(c,28,21,106,103,['#fffdf5','#ecf2f7','#c0cbdb']));
+c.shadowBlur=0;c.shadowOffsetY=0;
+box(c,37,32,64,10,2,'#385475');
+box(c,37,49,29,24,3,'#df785c');
+for(const y of [49,59,69]) box(c,72,y,29,4,2,'#8196ac');
+for(const y of [80,89]) box(c,37,y,64,4,2,'#8196ac');
 }else if(type==='mijia'){
 // Ceramic smart home: beveled teal roof and a warm window.
 box(c,30,53,68,49,10,'#578b89');

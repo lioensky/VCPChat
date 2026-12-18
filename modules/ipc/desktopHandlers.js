@@ -41,6 +41,7 @@ let vchatPluginManagerWindow = null;
 let vchatProjectForgeWindow = null;
 let vchatGameWindow = null;
 let vchatMijiaWindow = null;
+let vchatNewsWindow = null;
 
 // --- 收藏系统路径 - 使用项目根目录的 AppData ---
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
@@ -541,6 +542,7 @@ function createOrFocusChildWindow(existingWindow, options) {
         if (win === vchatProjectForgeWindow) vchatProjectForgeWindow = null;
         if (win === vchatGameWindow) vchatGameWindow = null;
         if (win === vchatMijiaWindow) vchatMijiaWindow = null;
+        if (win === vchatNewsWindow) vchatNewsWindow = null;
     });
 
     console.log(`[DesktopHandlers] Created child window: ${options.title}`);
@@ -858,6 +860,8 @@ function resolveAppActionToAppId(appAction) {
             return WINDOW_APP_IDS.GAME;
         case 'open-mijia-window':
             return WINDOW_APP_IDS.MIJIA;
+        case 'open-news-window':
+            return WINDOW_APP_IDS.NEWS;
         case 'open-task-window':
             return WINDOW_APP_IDS.TASK;
         case 'open-plugin-manager-window':
@@ -1090,6 +1094,19 @@ function initialize(params) {
     CATALOG_PATH = path.join(DESKTOP_WIDGETS_DIR, 'CATALOG.md');
     registerManagedWindows();
     registerGameWindow();
+    windowService.register(WINDOW_APP_IDS.NEWS, {
+        owner: 'desktopHandlers',
+        getWindow: () => vchatNewsWindow,
+        open: async () => {
+            if (vchatNewsWindow && !vchatNewsWindow.isDestroyed() && vchatNewsWindow.isMinimized()) vchatNewsWindow.restore();
+            vchatNewsWindow = createOrFocusChildWindow(vchatNewsWindow, {
+                width: 800, height: 760, minWidth: 340, minHeight: 400,
+                title: '新闻 · VChat',
+                htmlPath: path.join(app.getAppPath(), 'Newsmodules', 'news.html'),
+            });
+            return vchatNewsWindow;
+        },
+    });
     require('./mijiaHandlers').initialize();
     windowService.register(WINDOW_APP_IDS.MIJIA, {
         owner: 'desktopHandlers',
@@ -1675,7 +1692,7 @@ function initialize(params) {
     });
 
     // 获取 VCP 后端凭据（供桌面 widget 的 vcpAPI 使用）：
-    ipcMain.handle('desktop-get-credentials', async () => {
+    async function readDesktopCredentials() {
         try {
             const settingsPath = path.join(PROJECT_ROOT, 'AppData', 'settings.json');
             const forumConfigPath = path.join(PROJECT_ROOT, 'AppData', 'UserData', 'forum.config.json');
@@ -1720,7 +1737,10 @@ function initialize(params) {
             console.error('[DesktopHandlers] Get credentials error:', err);
             return { success: false, error: err.message };
         }
-    });
+    }
+    ipcMain.handle('desktop-get-credentials', readDesktopCredentials);
+    const readNews = require('../services/newsFeed').createNewsFeed(app.getAppPath(), readDesktopCredentials);
+    ipcMain.handle('news:dailyhot', event => readNews(event));
 
     ipcMain.removeHandler('desktop-save-widget-default-model');
     ipcMain.handle('desktop-save-widget-default-model', async (_event, model) => {

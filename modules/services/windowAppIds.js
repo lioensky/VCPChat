@@ -14,6 +14,7 @@ module.exports = Object.freeze({
     THEMES: 'themes',
     GAME: 'game-hall',
     MIJIA: 'mijia',
+    NEWS: 'news',
     TASK: 'task',
     PLUGIN_MANAGER: 'plugin-manager',
     PROJECT_FORGE: 'project-forge',

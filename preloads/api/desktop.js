@@ -32,6 +32,7 @@ module.exports = {
         desktopListWidgetFiles: invoke('desktop-list-widget-files', 'widgetId'),
         desktopCaptureWidget: invoke('desktop-capture-widget', 'rect'),
         desktopGetCredentials: invoke('desktop-get-credentials'),
+        newsDailyHot: invoke('news:dailyhot').roles('chat', 'utility'),
         desktopSaveWidgetDefaultModel: invoke('desktop-save-widget-default-model', 'model'),
         // 在画布窗口里编辑小组件源码，保存后回推给桌面
         desktopOpenWidgetInCanvas: invoke('desktop-open-widget-in-canvas', 'data').roles('utility', 'desktop'),
