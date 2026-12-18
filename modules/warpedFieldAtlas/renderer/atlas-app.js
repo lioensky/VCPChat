@@ -354,6 +354,9 @@ export function mountAtlas(container, source, options = {}) {
 
     async function switchKind(kind, keepSelection = false) {
         if (kind === state.kind && state.fields[kind]) return;
+        searchList.hidden = true;
+        searchInput.value = '';
+        matches = [];
         // 换场时还没回来的节点详情作废，不让它落到另一个场里。
         if (!keepSelection) { rememberSelection(); requestToken++; }
         if (state.available[kind] && !state.available[kind].available) {
@@ -1758,6 +1761,12 @@ export function mountAtlas(container, source, options = {}) {
 
     // ---------- 查找 ----------
     let matches = [];
+    let activeMatch = 0;
+    function highlightMatch(index) {
+        searchList.children[activeMatch]?.removeAttribute('data-active');
+        activeMatch = index;
+        searchList.children[index].dataset.active = 'true';
+    }
     function renderSearch() {
         const text = searchInput.value.trim().toLowerCase();
         const f = field();
@@ -1782,6 +1791,8 @@ export function mountAtlas(container, source, options = {}) {
         if (!matches.length) searchList.replaceChildren(el(doc, 'div', 'wa-search-note', '没有找到'));
         if (!matches.length) searchList.firstChild.style.padding = '8px 10px';
         searchList.hidden = false;
+        searchList.scrollTop = 0;
+        if (matches.length) highlightMatch(0);
     }
     function pickMatch(item) {
         searchList.hidden = true;
@@ -2307,9 +2318,32 @@ export function mountAtlas(container, source, options = {}) {
     mini.addEventListener('wheel', onMiniWheel, { passive: false });
     reset.addEventListener('click', onReset);
     searchInput.addEventListener('input', renderSearch);
-    searchInput.addEventListener('keydown', event => {
-        if (event.key === 'Enter' && matches.length) { event.preventDefault(); pickMatch(matches[0]); }
-        if (event.key === 'Escape') { event.stopPropagation(); searchList.hidden = true; searchInput.blur(); }
+    searchInput.addEventListener('focus', () => {
+        if (searchList.hidden && searchInput.value.trim()) renderSearch();
+    });
+    search.addEventListener('focusout', event => {
+        if (event.relatedTarget && !search.contains(event.relatedTarget)) searchList.hidden = true;
+    });
+    search.addEventListener('keydown', event => {
+        // 输入法提交时可能只带 229，不能把选字当成选择节点。
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            searchList.hidden = true;
+            event.target.blur();
+            return;
+        }
+        if (event.target !== searchInput || searchList.hidden || !matches.length) return;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const next = activeMatch + (event.key === 'ArrowDown' ? 1 : -1);
+            highlightMatch(Math.max(0, Math.min(matches.length - 1, next)));
+            searchList.children[activeMatch].scrollIntoView({ block: 'nearest' });
+        } else if (event.key === 'Enter') {
+            event.preventDefault();
+            pickMatch(matches[activeMatch]);
+        }
     });
     const onDocumentDown = event => { if (!search.contains(event.target)) searchList.hidden = true; };
     doc.addEventListener('pointerdown', onDocumentDown);
