@@ -55,6 +55,12 @@
         z-index: 1420;
     }
 
+    /* True modal dialogs that can be launched from inside floating settings must
+       stack above the floating window band (1410-1489) and below --vcp-ui-z-toast (1500). */
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal:is(#regexRuleModal, #avatarCropperModal, #modelSelectModal, #createGroupModal, #forwardMessageModal) {
+        z-index: 1495;
+    }
+
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal .modal-content {
         position: fixed;
         box-sizing: border-box;
