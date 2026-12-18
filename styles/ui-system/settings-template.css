@@ -2532,6 +2532,87 @@
     grid-column: 1 / -1;
 }
 
+/* Floating non-modal global settings: zero backdrop blur, no focus stealing,
+   draggable dual-column top header, and bottom-right resize handle. */
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal {
+    display: none;
+    z-index: var(--vcp-fw-z, 1410);
+    padding: 0;
+    background: transparent;
+    backdrop-filter: none;
+    pointer-events: none;
+    overflow: visible;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal.active {
+    display: block;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal > .vcp-uiux-settings-panel {
+    position: fixed;
+    flex-direction: row;
+    min-width: min(560px, calc(100vw - 16px));
+    min-height: min(360px, calc(100vh - 16px));
+    border: 1px solid var(--vcp-ui-border-strong) !important;
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal > .vcp-uiux-settings-panel:not(.has-floating-position) {
+    inset: 0;
+    margin: auto;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal.vcp-global-settings-surface > .vcp-uiux-settings-panel.has-floating-position {
+    inset: auto;
+    margin: 0;
+    left: var(--vcp-fw-left);
+    top: var(--vcp-fw-top);
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal.vcp-global-settings-surface > .vcp-uiux-settings-panel.has-floating-custom-size {
+    width: var(--vcp-fw-width);
+    height: var(--vcp-fw-height);
+    max-width: none;
+    max-height: none;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-title-row,
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-header {
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+    -webkit-app-region: no-drag;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-panel.is-floating-dragging {
+    user-select: none;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-panel.is-floating-dragging .vcp-uiux-settings-title-row,
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-panel.is-floating-dragging .vcp-uiux-settings-header {
+    cursor: grabbing;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-search,
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-search-button,
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-search-input,
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-close {
+    cursor: auto;
+    -webkit-app-region: no-drag;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-search-button,
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal .vcp-uiux-settings-close {
+    cursor: pointer;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope.modal.modal-floating-nonmodal#globalSettingsModal > .vcp-uiux-settings-panel > .floating-resize-handle {
+    right: 7px;
+    bottom: 7px;
+    z-index: 5;
+}
+
 /* Canonicalized template presentation declarations. Generated from the settings template; no inline style ownership. */
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope #globalSettingsModal [data-vcp-style="1"] { display: block; }
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope #globalSettingsModal [data-vcp-style="2"] { display: none; }

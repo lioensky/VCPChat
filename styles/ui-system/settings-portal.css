@@ -22,6 +22,18 @@
     z-index: calc(var(--vcp-ui-z-overlay) + 20) !important;
 }
 
+/* Non-modal floating settings can elevate up to z-index 1489; lift UIUX body
+   modal overlays cleanly above that ceiling (and below body menus/Toasts). */
+:is(html, html.vcp-global-settings-host) > body .vcp-uiux-modal-root {
+    z-index: calc(var(--vcp-ui-z-overlay) + 95) !important;
+}
+
+/* Non-modal floating settings can elevate up to z-index 1489; lift all body-level
+   settings dropdowns and model picker popovers cleanly above that ceiling. */
+:is(html, html.vcp-global-settings-host) > body :is(.vcp-uiux-primitive-menu, .vcp-uiux-menu-portal, .vcp-uiux-popup-select-card) {
+    z-index: calc(var(--vcp-ui-z-overlay) + 520) !important;
+}
+
 /* Menu width standard: compact max-content width (180px-280px)
    instead of expanding to 360px with wide empty space. */
 :is(html, html.vcp-global-settings-host) > body :is(.vcp-uiux-menu-portal, .vcp-uiux-primitive-menu) {
