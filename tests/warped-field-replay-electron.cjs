@@ -67,10 +67,47 @@ async function run() {
             key('Escape');
             return kept && $id('stages').hidden && document.activeElement === $id('pick');
         })()`), true);
-        if (process.env.ATLAS_SHOT) {
-            await js(`$id('edit-query').click(); tick()`);
-            fs.writeFileSync(process.env.ATLAS_SHOT, (await wc.capturePage()).resize({ width: 800 }).toPNG());
-        }
+        const axis = await js(`(() => {
+            const bar = $id('replay-progress');
+            bar.style.width = '220px';
+            bar.focus();
+            bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
+            return [state.player.inspect().key, bar.scrollWidth > bar.clientWidth, bar.scrollLeft > 0];
+        })()`);
+        assert.deepEqual(axis, ['hits', true, true]);
+        const read = await js(`(async () => {
+            const link = $id('source-toggle');
+            link.scrollIntoView({ block: 'center' });
+            const top = link.getBoundingClientRect().top;
+            link.click();
+            const reading = document.activeElement === $id('original');
+            $id('back-to-rank')?.click();
+            await tick();
+            return [reading, document.activeElement === link, Math.abs(link.getBoundingClientRect().top - top) <= 1];
+        })()`);
+        assert.deepEqual(read, [true, true, true]);
+        const rect = await js(`(async () => {
+            const bar = $id('replay-progress');
+            bar.scrollLeft = bar.scrollWidth;
+            await tick();
+            return bar.getBoundingClientRect().toJSON();
+        })()`);
+        wc.debugger.attach('1.3');
+        const mouse = (type, x) => wc.debugger.sendCommand('Input.dispatchMouseEvent', {
+            type, x, y: rect.top + 16, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1,
+        });
+        const scroll = () => js(`$id('replay-progress').scrollLeft`);
+        const before = await scroll();
+        await mouse('mousePressed', rect.left + 80);
+        await mouse('mouseMoved', rect.left + 1);
+        await js(`(async () => { for (let i = 0; i < 5; i++) await tick(); })()`);
+        assert.ok(await scroll() < before);
+        await mouse('mouseReleased', rect.left + 1);
+        const after = await scroll();
+        await js('tick()');
+        assert.equal(await scroll(), after);
+        assert.equal(await js(`state.player.inspect().index === [...$id('replay-progress').children].findIndex(s => s.getBoundingClientRect().right >= $id('replay-progress').getBoundingClientRect().left + 1)`), true);
+        wc.debugger.detach();
         await js('state.dispose()');
     } finally { win.destroy(); }
 }

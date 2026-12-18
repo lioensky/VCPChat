@@ -146,9 +146,30 @@ body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
     .dock-badge[data-active="true"] { color: var(--wa-text); border-color: var(--wa-mark); }
 
     /* 整段回放的进度：每一步一段，当前一段随时间填满。 */
-    .replay-progress { display: flex; gap: 3px; height: 3px; margin: 0 16px 6px; }
-    .replay-progress i { flex: 1 1 0; min-width: 4px; overflow: hidden; background: var(--wa-line-soft); }
-    .replay-progress i[data-current] { background: var(--wa-line); }
+    .replay-progress {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        height: 32px;
+        min-width: 0;
+        margin: 0 16px;
+        overflow-x: auto;
+        scrollbar-width: none;
+        cursor: pointer;
+        touch-action: none;
+        user-select: none;
+    }
+    .replay-progress i {
+        flex: 1 1 0;
+        min-width: 32px;
+        height: 4px;
+        overflow: hidden;
+        background: var(--wa-line-soft);
+    }
+    .replay-progress i[data-current] {
+        height: 8px;
+        background: var(--wa-line);
+    }
     .replay-progress b { display: block; height: 100%; background: var(--wa-mark); transform: scaleX(0); transform-origin: left center; }
 
     .plot-caption {

@@ -103,7 +103,10 @@
                     </div>
                     <p id="selected-status"></p>
                     <button type="button" class="wa-btn" id="source-toggle" aria-expanded="false" aria-controls="original" hidden>展开原文</button>
-                    <div id="original" hidden><p id="source-file" class="note"></p><p id="source-text"></p></div>
+                    <div id="original" tabindex="-1" hidden>
+                        <p id="source-file" class="note"></p><p id="source-text"></p>
+                        <button type="button" class="wa-btn" id="back-to-rank">返回名次</button>
+                    </div>
                 </section>
                 <section class="replay-chunks" id="chunk-list" aria-labelledby="chunk-list-label" hidden>
                     <h3 id="chunk-list-label"></h3>
@@ -117,7 +120,7 @@
                     <div class="layer" id="tag-layer" aria-hidden="true"></div>
                     <div class="layer" id="chunk-layer" aria-hidden="true"></div>
                 </div>
-                <div class="replay-progress" id="replay-progress" role="progressbar" aria-label="回放进度" aria-valuemin="0" aria-valuemax="100"></div>
+                <div class="replay-progress" id="replay-progress" role="slider" tabindex="0" aria-label="回放阶段" aria-valuemin="1"></div>
                 <footer class="plot-caption">
                     <div class="plot-caption-main">
                         <div class="caption-kicker">

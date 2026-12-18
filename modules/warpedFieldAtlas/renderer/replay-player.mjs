@@ -85,26 +85,90 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
     let elapsed = 0, frame = 0, lastTime = null, fromIndex = null, ended = false;
     // 整段回放的进度：每一步按它的时长占一段。
     const stageMs = playbackStages.map(stage => beatMs(stage.key));
-    const totalMs = stageMs.reduce((sum, ms) => sum + ms, 0) || 1;
-    const progressBar = $('replay-progress');
-    if (progressBar) {
-        progressBar.replaceChildren(...stageMs.map(ms => {
-            const segment = document.createElement('i');
-            segment.style.flexGrow = String(ms);
-            segment.append(document.createElement('b'));
-            return segment;
-        }));
-    }
+    const bar = $('replay-progress');
+    const segments = stageMs.map(ms => {
+        const segment = document.createElement('i');
+        segment.style.flexGrow = String(ms);
+        segment.append(document.createElement('b'));
+        return segment;
+    });
+    bar.replaceChildren(...segments);
+    bar.setAttribute('aria-valuemax', String(segments.length));
+    let shown = -1, drag = null, seekFrame = 0;
     function updateProgress() {
-        if (!progressBar) return;
-        [...progressBar.children].forEach((segment, i) => {
-            const amount = i < index ? 1 : i === index ? (motion.matches ? 1 : elapsed) : 0;
-            segment.firstChild.style.transform = `scaleX(${amount.toFixed(3)})`;
-            segment.toggleAttribute('data-current', i === index);
-        });
-        const done = stageMs.slice(0, index).reduce((sum, ms) => sum + ms, 0) + stageMs[index] * (motion.matches ? 1 : elapsed);
-        progressBar.setAttribute('aria-valuenow', String(Math.round(done / totalMs * 100)));
+        if (shown !== index) {
+            shown = index;
+            segments.forEach((segment, i) => {
+                segment.firstChild.style.transform = i < index ? 'scaleX(1)' : 'scaleX(0)';
+                segment.toggleAttribute('data-current', i === index);
+            });
+            bar.setAttribute('aria-valuenow', String(index + 1));
+            bar.setAttribute('aria-valuetext', `第 ${index + 1} 步：${playbackStages[index].title}`);
+            if (!drag) segments[index].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        segments[index].firstChild.style.transform = `scaleX(${motion.matches ? 1 : elapsed})`;
     }
+    function seek(target) {
+        if (index === target && !playing && !stepping && elapsed === 1) return;
+        playing = false;
+        go(target, false, 1);
+    }
+    function seekAt(x) {
+        const rect = bar.getBoundingClientRect();
+        const point = Math.max(rect.left, Math.min(rect.right - 1, x));
+        const next = segments.findIndex(segment => segment.getBoundingClientRect().right >= point);
+        seek(next < 0 ? segments.length - 1 : next);
+    }
+    function seekTick(now) {
+        seekFrame = 0;
+        const { left, right } = bar.getBoundingClientRect();
+        // 两端各 18 像素，按时间累计小数位移，最高每秒 360 像素。
+        const edge = Math.max(-18, Math.min(0, drag.x - left - 18)) + Math.min(18, Math.max(0, drag.x - right + 18));
+        const limit = bar.scrollWidth - bar.clientWidth;
+        const delta = edge * Math.max(0, Math.min(50, now - drag.last)) / 50;
+        drag.last = now;
+        drag.scroll = Math.max(0, Math.min(limit, drag.scroll + delta));
+        bar.scrollLeft = drag.scroll;
+        seekAt(drag.x);
+        if ((edge < 0 && drag.scroll > 0) || (edge > 0 && drag.scroll < limit)) seekFrame = win.requestAnimationFrame(seekTick);
+    }
+    function cancelSeek(event) {
+        if (!drag || (event?.pointerId != null && drag.id !== event.pointerId)) return;
+        const { id } = drag;
+        drag = null;
+        win.cancelAnimationFrame(seekFrame);
+        seekFrame = 0;
+        if (bar.hasPointerCapture(id)) bar.releasePointerCapture(id);
+    }
+    listen(bar, 'pointerdown', event => {
+        if (event.button !== 0 || drag) return;
+        bar.setPointerCapture(event.pointerId);
+        drag = { id: event.pointerId, start: event.clientX, scroll: bar.scrollLeft };
+    });
+    listen(bar, 'pointermove', event => {
+        if (drag?.id !== event.pointerId) return;
+        if (drag.x == null && Math.abs(event.clientX - drag.start) < 4) return;
+        drag.x = event.clientX;
+        if (!seekFrame) {
+            drag.last = win.performance.now();
+            seekFrame = win.requestAnimationFrame(seekTick);
+        }
+    });
+    listen(bar, 'pointerup', event => {
+        if (drag?.id !== event.pointerId) return;
+        seekAt(event.clientX);
+        cancelSeek();
+    });
+    for (const type of ['pointercancel', 'lostpointercapture']) listen(bar, type, cancelSeek);
+    listen(win, 'blur', cancelSeek);
+    listen(bar, 'keydown', event => {
+        if (drag || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+        const next = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1,
+            Home: 0, End: segments.length - 1 }[event.key];
+        if (!Number.isInteger(next)) return;
+        event.preventDefault();
+        seek(Math.max(0, Math.min(segments.length - 1, next)));
+    });
     const ENTRY_MS = 640;
     let entryElapsed = entry && !motion.matches ? 0 : 1;
     let lastRenderedIndex = -1;
@@ -327,11 +391,11 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
             lastTime = null;
         }
     }
-    function go(next, preview = false) {
+    function go(next, preview = false, position = 0) {
         entryElapsed = 1;
         fromIndex = next === index ? null : index;
         index = next;
-        elapsed = 0;
+        elapsed = position;
         ended = false;
         lastTime = null;
         stepping = preview && !motion.matches;
@@ -519,6 +583,7 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         $('selected-name').textContent = item ? chunkDisplayName(item) : '';
         $('selected-status').textContent = item ? chunkStatus(item) : '';
         const mayRead = stage.key === 'hits' && item?.hit && typeof item.text === 'string' && Boolean(item.text);
+        if (!expanded || !mayRead) readingOffset = null;
         $('source-toggle').hidden = !mayRead;
         $('source-toggle').textContent = expanded ? '收起原文' : '展开原文';
         $('source-toggle').setAttribute('aria-expanded', String(mayRead && expanded));
@@ -631,11 +696,31 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         } else return;
         event.preventDefault();
     });
-    listen($('source-toggle'), 'click', () => { expanded = !expanded; updateSelection(); });
+    const pane = root.querySelector('.inspect');
+    const readButton = $('source-toggle');
+    const readOffset = () => readButton.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+    let readingOffset = null;
+    listen(readButton, 'click', () => {
+        readingOffset = expanded ? null : readOffset();
+        expanded = !expanded;
+        updateSelection();
+        if (expanded) {
+            $('original').focus({ preventScroll: true });
+            $('original').scrollIntoView({ block: 'start' });
+        }
+    });
+    listen($('back-to-rank'), 'click', () => {
+        const offset = readingOffset;
+        expanded = false;
+        updateSelection();
+        readButton.focus({ preventScroll: true });
+        if (offset != null) pane.scrollTop += readOffset() - offset;
+    });
     listen(motion, 'change', () => {
         drawAt();
     });
     function dispose() {
+        cancelSeek();
         playing = false;
         stepping = false;
         scheduleShow();

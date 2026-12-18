@@ -169,7 +169,7 @@ test('window.html：内容安全策略不放宽，回放的界面齐全，只有
         assert.ok(template.querySelector(`#${id}`), id);
     }
     assert.ok(template.querySelector('.plot .plot-caption .plot-caption-main #stage-title'));
-    assert.equal(template.querySelector('#replay-progress').getAttribute('role'), 'progressbar');
+    assert.equal(template.querySelector('#replay-progress').getAttribute('role'), 'slider');
     for (const node of [...doc.querySelectorAll('[title]'), ...template.querySelectorAll('[title]')]) {
         assert.ok(node.closest('.wa-window-controls') && !node.textContent.trim(), `带 title 的只能是纯图标按钮：${node.outerHTML}`);
     }
