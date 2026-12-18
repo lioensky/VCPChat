@@ -1,0 +1,15 @@
+[package]
+name = "loom_shield"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+adblock = { version = "=0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "css-validation"] }
+napi = { version = "2", features = ["napi8"] }
+napi-derive = "2"
+
+[build-dependencies]
+napi-build = "2"

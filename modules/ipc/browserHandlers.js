@@ -100,7 +100,8 @@ function isSideBrowserPopupContents(contents) {
     }
 }
 
-const CHANNELS = ['browser:open-external', 'browser:clear-data', 'browser:register-target',
+const shield = require('../loom/shield');
+const CHANNELS = ['browser:shield', 'browser:open-external', 'browser:clear-data', 'browser:register-target',
     'browser:unregister-target', 'browser:agent-response', 'browser:active-target', 'browser:complete-assistance'];
 const ownedGuests = new WeakMap();
 const popupOwnerHosts = new WeakMap();
@@ -740,6 +741,7 @@ function configureGuestSession(ses) {
             return false;
         }
     });
+    shield.start();
     ses.webRequest?.onBeforeRequest?.((details, callback) => {
         let cancel = true;
         try {
@@ -751,7 +753,8 @@ function configureGuestSession(ses) {
         } catch (_error) {
             cancel = true;
         }
-        callback({ cancel });
+        if (cancel) return callback({ cancel:true });
+        shield.intercept(details, callback);
     });
     configureGoogleAuthGateway(ses);
     ses.on('will-download', (event, item, guest) => {
@@ -893,6 +896,7 @@ function attachToWindow(mainWindow) {
     };
     host.on('did-attach-webview', (_event, guest) => {
         guests.set(guest.id, guest);
+        shield.attach(guest, host);
         guest.once('destroyed', () => guests.delete(guest.id));
         // 最近一次真实输入；开过一个弹窗或交出一次下载就作废，下一个要等下一次输入
         guest.on('input-event', (_event, input) => {
@@ -993,6 +997,10 @@ function initialize({
     handleAgent('browser:complete-assistance', (service, sender, tabId, requestId, cancelled) =>
         service.completeAssistance(sender, tabId, requestId, cancelled === true));
 
+    ipcMain.handle('browser:shield', (event, id, action) => {
+        if (!isAllowedSender(event)) throw Error('Unauthorized sender');
+        return shield.control(event.sender, id, action);
+    });
     ipcMain.handle('browser:open-external', async (event, url) => {
         if (!isAllowedSender(event)) return { success: false, error: 'Unauthorized sender' };
         if (!isExternalUrl(url)) return { success: false, error: '仅支持在默认浏览器中打开 http / https 地址' };

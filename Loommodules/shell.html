@@ -42,6 +42,10 @@
         .tool:disabled { opacity: .3; cursor: default; }
         .identity { min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px; padding-left: 5px; }
         .name { flex: 0 1 auto; font-size: 12px; font-weight: 650; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+        .shield-field { display:flex; position:relative; flex:1; min-width:80px; }
+        .shield-field .url { padding-right:35px; }
+        .shield-field .tool { position:absolute;right:2px;top:0;height:27px;width:29px; }
+        .shield-field .tool[data-count]:not([data-count=''])::after {content:attr(data-count);position:absolute;bottom:0;right:0;background:#235c4e;color:white;border-radius:5px;font:9px monospace;padding:1px 3px;}
         .url {
             min-width: 80px; flex: 1; height: 27px; padding: 0 8px; border: 1px solid transparent; border-radius: 7px;
             outline: none; background: transparent; color: var(--muted); font: 10px/1 "Segoe UI", "Microsoft YaHei UI", sans-serif;
@@ -96,7 +100,8 @@
         <div class="identity">
             <span class="loading" id="loading"></span>
             <span class="name" id="name">VCP Loom</span>
-            <input class="url" id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-label="网址" placeholder="输入网址并按 Enter">
+            <div class="shield-field"><input class="url" id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-label="网址" placeholder="输入网址并按 Enter">
+            <button class="tool" id="shield" title="Loom Shield" aria-label="广告防护"><svg width="17" height="19" viewBox="0 0 24 26" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2L22 6V13Q21 20 12 24Q3 20 2 13V6Z M7 12L11 16L17 9"/></svg></button></div>
         </div>
         <button class="tool" id="external" title="在系统浏览器中打开">↗</button>
         <div class="device-center">
@@ -120,6 +125,19 @@
         let currentUrl = '';
         let deviceMenuOpen = false;
 
+        function paintShield(s) {
+            const b = $('shield');
+            b.style.color = s.error || s.partial ? '#dfa64a' : s.enabled ? '#42b78e' : 'var(--muted)';
+            b.dataset.count = s.count ? (s.count>99?'99+':String(s.count)) : '';
+            b.title = `Loom Shield · ${s.error || (s.enabled?'防护中':'未开启')} · 拦截 ${s.count}`;
+        }
+        async function syncShield(op) {
+            try { paintShield(unwrap(await api.shellAction('shield',op))); }
+            catch { $('shield').title='Loom Shield 暂不可用'; }
+        }
+        $('shield').addEventListener('click',()=>syncShield('open'));
+        api.onShield?.(paintShield);
+        void syncShield('get');
         function applyTheme(theme) {
             document.body.classList.toggle('light-theme', theme === 'light');
         }

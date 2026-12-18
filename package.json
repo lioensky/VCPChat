@@ -26,7 +26,9 @@
     "evidence:managed": "node scripts/vcpchat-release-evidence.mjs",
     "start:desktop": "electron . --desktop-only",
     "start:rag-observer": "electron . --rag-observer-only",
-    "build": "node rust_chat_data_service/build-runtime.js && node rust_voice_input_engine/build-runtime.js && node rust_projectforge_indexer/build-runtime.js",
+    "build": "node rust_chat_data_service/build-runtime.js && node rust_voice_input_engine/build-runtime.js && node rust_projectforge_indexer/build-runtime.js && npm run build:shield",
+    "build:shield": "node rust_loom_shield/build-runtime.js",
+    "test:shield": "node -e \"require('node:child_process').execFileSync(require('electron'),['tests/loom-shield.electron.cjs'],{stdio:'inherit'})\"",
     "build:pf-indexer": "node rust_projectforge_indexer/build-runtime.js",
     "test:voice-input-parser": "cargo test --manifest-path rust_voice_input_engine/Cargo.toml --locked",
     "test:voice-input": "npm run test:voice-input-parser && node --test tests/voice-input-engine.test.js",
@@ -190,6 +192,7 @@
     "appId": "com.vcp.chatdesktop",
     "productName": "VCP聊天客户端",
     "asarUnpack": [
+      "rust_loom_shield/shield.node",
       "modules/services/chatDataService/bin/**/*",
       "audio_engine/**/*",
       "rust_assistant_engine/runtime/**/*",
@@ -211,6 +214,8 @@
       "VCPDistributedServer/shared/**/*"
     ],
     "files": [
+      "rust_loom_shield/shield.node",
+      "Loommodules/**/*",
       "main.js",
       "preload.js",
       "preloads/**/*",

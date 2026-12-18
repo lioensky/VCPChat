@@ -1,0 +1,74 @@
+'use strict';
+const {app,BrowserWindow,session} = require('electron');
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
+const {setTimeout:wait}=require('node:timers/promises');
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'loom-shield-'));
+app.setPath('userData',root);
+const shield=require('../modules/loom/shield');
+const hits=[];
+const server=require('node:http').createServer((req,res)=>{
+    hits.push(req.url);
+    if(req.url.endsWith('.js')) return res.end('');
+    res.setHeader('Content-Type','text/html');res.end('<div class="promo">sponsor</div><p>body</p><script src="/ads.js"></script><script src="/ok.js"></script>');
+});
+setTimeout(()=>app.exit(2),42000).unref();
+app.whenReady().then(async()=>{
+    const dir=path.join(root,'LoomShield');fs.mkdirSync(dir);
+    const disabled=['EasyList','EasyList China','EasyPrivacy'];
+    if (process.env.SHIELD_LIVE_TEST==='1') {
+        globalThis.fetch=()=>{throw Error('Unexpected Node fetch');};
+        shield.start(root); await shield.whenReady();
+        const end=Date.now()+35000;
+        while (!disabled.every(k=>fs.existsSync(path.join(dir,k+'.json'))) && Date.now()<end) await wait(200);
+        for (const k of disabled) {
+            const {text}=JSON.parse(fs.readFileSync(path.join(dir,k+'.json'),'utf8'));
+            assert(text.startsWith('[Adblock Plus')); console.log(k,text.length);
+        }
+        await wait(1000); return app.exit(0);
+    }
+    fs.writeFileSync(path.join(dir,'settings.json'),JSON.stringify({disabled,exceptions:[],custom:'/ads.js$script\n127.0.0.1##.promo'}));
+    await new Promise(r=>server.listen(0,'127.0.0.1',r));
+    const ses=session.fromPartition('shield-e2e');shield.start(root);shield.install(ses);await shield.whenReady();
+    const win=new BrowserWindow({show:true,webPreferences:{session:ses}}),wc=win.webContents;
+    const other=new BrowserWindow({show:false,webPreferences:{session:ses}});
+    shield.attach(other.webContents,wc);
+    shield.attach(wc,wc);
+    const url=`http://127.0.0.1:${server.address().port}/`;
+    await wc.loadURL(url);await wait(350);
+    const display=()=>wc.executeJavaScript('getComputedStyle(document.querySelector(".promo")).display');
+    console.log('requests',hits,'display',await display(),shield.control(wc,wc.id,'get'));
+    assert(!hits.includes('/ads.js'));assert(hits.includes('/ok.js'));assert.equal(await display(),'none');
+    assert.throws(()=>shield.control({},wc.id,'open'));
+    assert.equal(shield.control(wc,other.webContents.id,'get').count,0);
+    await other.loadURL(url);
+    assert.equal(shield.control(wc,other.webContents.id,'get').count,1);
+    assert.equal(shield.control(wc,wc.id,'get').count,1);
+    shield.control(wc,wc.id,'open');await wait(700);
+    const modal=win.getChildWindows()[0], panel=modal.webContents;
+    assert(modal.isModal()); assert(!win.isEnabled());
+    console.log('panel',await panel.executeJavaScript('document.body.innerText.slice(0,160)'));
+    assert.equal(await panel.executeJavaScript('document.querySelectorAll("input").length'),3);
+    await panel.executeJavaScript('document.getElementById("pick").click()');await wait(250);
+    const point=await wc.executeJavaScript('(()=>{const b=document.querySelector("p").getBoundingClientRect();return {x:Math.round(b.x+5),y:Math.round(b.y+5)}})()');
+    const {dialog}=require('electron');
+    let picked;
+    dialog.showMessageBox=async(_,opts)=>{picked=opts.detail;return {response:1};};
+    assert(win.isEnabled()); wc.focus();
+    for (const type of ['mouseMove','mouseDown','mouseUp']) wc.sendInputEvent({type,...point,button:'left',clickCount:1});
+    await wait(600);
+    console.log('picker',picked);
+    assert.match(picked || '',/^127\.0\.0\.1##p/);
+    assert.equal(await wc.executeJavaScript('getComputedStyle(document.querySelector("p")).display'),'none');
+    await panel.executeJavaScript('document.getElementById("pause").click()');await wait(250);
+    assert.equal(shield.control(wc,wc.id,'get').enabled,false);
+    assert.equal(shield.control(wc,other.webContents.id,'get').enabled,true);
+    await panel.executeJavaScript('document.getElementById("toggle").click()');await wait(300);
+    assert.equal(shield.control(wc,other.webContents.id,'get').enabled,false);
+    console.log('after toggle',shield.control(wc,wc.id,'get'),await panel.executeJavaScript('document.getElementById("msg").textContent'),await display());
+    assert.equal(await display(),'block');
+    await wc.loadURL(url);assert(hits.includes('/ads.js'));assert.equal(shield.control(wc,wc.id,'get').count,0);
+    assert(!win.isEnabled());
+    panel.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+    await wait(300); assert(modal.isDestroyed()); assert(win.isEnabled());
+    console.log('PASS network, CSS, modal, picker, exception, reset, Esc');app.exit(0);
+}).catch(e=>{console.error(e);app.exit(1);});

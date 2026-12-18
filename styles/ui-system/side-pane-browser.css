@@ -336,3 +336,35 @@ html .side-browser-container.is-news-compact .side-browser-webview:where(.vcp-ui
     max-width: min(100%, 430px);
     margin-inline: auto;
 }
+
+html .side-browser-field {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+}
+html .side-browser-field .side-browser-address { padding-right: 42px; }
+
+html .side-browser-field .side-browser-shield {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 30px;
+    height: 28px;
+    color: var(--secondary-text);
+}
+html .side-browser-field .side-browser-shield[data-state="on"] { color: var(--vcp-ui-success, #42b78e); }
+html .side-browser-field .side-browser-shield[data-state="warn"] { color: #dfa64a; }
+
+html .side-browser-shield:not([data-count=""])[data-count]::after {
+    content: attr(data-count);
+    position: absolute;
+    bottom: 0;
+    right: -2px;
+    background: #235c4e;
+    color: white;
+    padding: 1px 3px;
+    font: 9px/1.1 monospace;
+    border-radius: 6px;
+}

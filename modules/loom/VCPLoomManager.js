@@ -1618,6 +1618,7 @@ class VCPLoomManager {
     configureSession(manifest) {
         const partition = this.partitionName(manifest.id);
         const persistentSession = session.fromPartition(partition, { cache: true });
+        require('./shield').install(persistentSession);
         const userAgent = this.resolveUserAgent(manifest);
 
         // 由 Chromium 会话原生设置 User-Agent。不要通过 webRequest 强制伪造
@@ -1767,6 +1768,7 @@ class VCPLoomManager {
         });
 
         const shellUrl = `file:///${this.shellUiPath.replace(/\\/g, '/')}?appId=${encodeURIComponent(manifest.id)}`;
+        require('./shield').attach(view.webContents, win.webContents);
         await win.loadURL(shellUrl);
 
         // 首次导航前设置真实 WebContentsView 尺寸与请求配置。
@@ -2422,6 +2424,7 @@ class VCPLoomManager {
         handle('loom:shell-action', async (event, action, payload) => {
             const instance = this.getInstanceBySender(event.sender);
             if (!instance) throw new Error('无法识别 Loom 壳窗口。');
+            if (action === 'shield') return require('./shield').control(event.sender, instance.view.webContents.id, payload);
             if (['back', 'forward', 'reload', 'home'].includes(action)) {
                 await this.navigate(instance, action);
             } else if (action === 'navigate') {

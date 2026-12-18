@@ -1,0 +1,14 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'self'"><title>Loom Shield · 广告防护</title>
+<style>
+:root{color-scheme:dark light;--green:light-dark(#087451,#78e4bb);--line:light-dark(#ccd6de,#374757)}body{margin:20px;font:14px/1.6 system-ui;background:light-dark(#f6f9fa,#182330);color:light-dark(#203140,#e1eaf4)}h2{color:var(--green);margin:0}section,details{border-top:1px solid var(--line);padding:12px 0}button,textarea{font:inherit;color:inherit;background:#8098ae12;border:1px solid var(--line);border-radius:9px;padding:6px 10px}button,summary{cursor:pointer}button:hover{border-color:var(--green)}button:disabled{opacity:.5}label{display:flex;gap:6px;align-items:center;margin:7px 0}small{margin-left:auto;opacity:.75}textarea{resize:vertical;width:100%;box-sizing:border-box;font:12px/1.6 monospace;margin:10px 0}pre{max-height:135px;overflow:auto;font-size:11px}#msg{font-size:12px;overflow-wrap:anywhere;color:var(--green);min-height:20px}#site{overflow-wrap:anywhere}.row{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}#count{float:right;font-size:13px}#toggle,#save{color:var(--green)}input{accent-color:var(--green)}
+body{margin:0 18px 16px;background:var(--surface)}:root{--surface:light-dark(#f6f9fa,#182330)}
+header{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:12px;background:var(--surface);padding:12px 0;border-bottom:1px solid var(--line);margin-bottom:12px;app-region:drag}
+header h2{font-size:18px;margin-right:auto}#dismiss{app-region:no-drag;font-size:20px;padding:0 9px}#count{color:var(--green)}
+</style></head><body>
+<header><h2>Loom Shield</h2><span id="count"></span><button id="dismiss" aria-label="关闭广告防护面板" title="关闭 (Esc)">×</button></header><div id="site"></div><div id="msg" role="status"></div>
+<div class="row"><button id="toggle"></button><button id="pause"></button><button id="reload">刷新页面</button></div>
+<div class="row"><button id="pick">⊹ 拾取元素 · Esc 取消</button></div>
+<details><summary>本页拦截记录 · 最近 100 条</summary><pre id="log"></pre></details>
+<section><b>全局订阅</b><div id="lists"></div><button id="update">更新已启用的订阅</button></section>
+<section><b>我的规则</b><textarea id="custom" rows="5" placeholder="||ads.example.org^&#10;example.org##.ad-banner&#10;@@||static.example.org^"></textarea><button id="save">保存订阅与规则</button><p>网络规则和普通元素隐藏规则。更改后刷新网页可完整应用。本站例外按主机名跨窗口共享。</p></section>
+<script src="shield.js"></script></body></html>

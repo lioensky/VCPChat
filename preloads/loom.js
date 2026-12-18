@@ -36,6 +36,7 @@ const loomAPI = Object.freeze({
     importApp: () => invoke('loom:import-app'),
     openAppFolder: (appId) => invoke('loom:open-app-folder', appId),
 
+    onShield: callback => subscribe('loom:shield-state', callback),
     shellReady: () => invoke('loom:shell-ready'),
     shellAction: (action, payload) => invoke('loom:shell-action', action, payload),
 

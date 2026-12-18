@@ -421,7 +421,29 @@ export function createBrowserSideProvider({
             const nav = el('div', 'side-browser-nav');
             nav.append(backBtn, forwardBtn, el('span', 'side-browser-nav-divider', { 'aria-hidden': 'true' }), reloadBtn, el('span', 'side-browser-nav-divider', { 'aria-hidden': 'true' }), engineBtn);
             moreBtn.classList.add('side-browser-more');
-            toolbar.append(nav, address, moreBtn);
+            const shield = iconButton('shield', 'Loom Shield');
+            shield.classList.add('side-browser-shield');
+            const field = el('div', 'side-browser-field');
+            field.append(address, shield);
+            toolbar.append(nav, field, moreBtn);
+            const paintShield = state => {
+                if (!state) return;
+                shield.dataset.count = state.count ? (state.count>99?'99+':String(state.count)) : '';
+                shield.dataset.state = state.error || state.partial ? 'warn' : state.enabled ? 'on' : 'off';
+                shield.title = `Loom Shield · ${state.error || (state.enabled?'防护中':'未开启')} · 拦截 ${state.count}`;
+                shield.setAttribute('aria-label',shield.title);
+            };
+            const syncShield = async action => {
+                const guest = webview;
+                if (!guest || !api?.browserShield) return;
+                try {
+                    const state = await api.browserShield(guest.getWebContentsId(),action);
+                    if (guest===webview && !disposed()) paintShield(state);
+                } catch { shield.title='Loom Shield 暂不可用'; }
+            };
+            own.listen(shield,'click',()=>void syncShield('open'));
+            const stopShield = api?.onBrowserShield?.(s=>{ if (registeredGuestId===s.id) paintShield(s); });
+            if (stopShield) own.own(stopShield,'shield','subscription');
 
             const body = el('div', 'side-browser-body');
             const empty = el('div', 'side-browser-empty');
@@ -543,6 +565,7 @@ export function createBrowserSideProvider({
                 });
                 on('dom-ready', () => {
                     domReady = true;
+                    void syncShield('get');
                     registerGuest();
                     flushPendingNavigation();
                 });
