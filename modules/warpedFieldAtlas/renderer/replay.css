@@ -18,6 +18,7 @@
 #atlas-browse > .wa-root > .wa-body > .wa-plot-column,
 .wa-replay-player .plot,
 .wa-replay-setup { grid-area: 1 / 1; }
+
 /* 编辑查询时保留旧回放，避免它的浮层与表单重叠。 */
 .wa-replay-setup:not([hidden]) + .wa-replay-player :is(.query-banner, .dock-badge) { visibility: hidden; }
 #atlas-browse > .wa-root > .wa-body > .wa-side,
@@ -63,6 +64,7 @@
     font: inherit;
     color-scheme: dark;
 }
+body.light-theme .wa-replay-player .controls select.wa-input,
 body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
 .wa-replay-form select { max-width: min(220px, 45%); }
 .wa-replay-form input { flex: 1 1 12rem; }
@@ -229,6 +231,7 @@ body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
         animation: wa-replay-panel-in 320ms cubic-bezier(.22, 1, .36, 1) both;
     }
     .inspect > * + * { margin-top: 12px; }
+    .controls select.wa-input { width: auto; color-scheme: dark; }
     .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .position { margin-inline-start: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
     .pick { padding: 10px 12px; border: 1px solid var(--wa-line); }

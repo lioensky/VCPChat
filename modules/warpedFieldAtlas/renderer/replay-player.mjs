@@ -82,11 +82,7 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
     let scoreTerms = [];
     let scoreItem = null;
     let index = 0, selected = initialSelection, expanded = false, playing = autoplay, stepping = false;
-    let slow = false, elapsed = 0, frame = 0, lastTime = null, fromIndex = null;
-    let flowClock = 0, ended = false;
-    // 标签场画面上有连线时，线上的流动一直在走，暂停和播完也不停。
-    const hasTagEdges = allTagEdges.length > 0;
-    const flowing = () => hasTagEdges && !motion.matches && playbackStages[index].key !== 'hits';
+    let elapsed = 0, frame = 0, lastTime = null, fromIndex = null, ended = false;
     // 整段回放的进度：每一步按它的时长占一段。
     const stageMs = playbackStages.map(stage => beatMs(stage.key));
     const totalMs = stageMs.reduce((sum, ms) => sum + ms, 0) || 1;
@@ -289,7 +285,6 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
                 dockWake: kind === 'tag' ? dockWake : 0,
                 entryCam,
                 queryAnchor: kind === 'chunk' ? queryAnchor : null,
-                flowClock: kind === 'tag' ? flowClock : null,
                 // 开场那一步有自己的剥离动画，不再叠光环；停靠在右上角的标签盘也不要。
                 focus: enters && !opening && !(kind === 'tag' && dockProgress > .01),
                 energy: kind === 'tag' ? energyScale : null,
@@ -307,10 +302,9 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         lastTime = now;
         const dt = Math.min(now - previous, 100);
         if (entryElapsed < 1) entryElapsed = Math.min(1, entryElapsed + dt / ENTRY_MS);
-        flowClock += dt;
         const advancing = playing || stepping;
         if (advancing && entryElapsed >= .55) {
-            elapsed = Math.min(1, elapsed + dt / beatMs(playbackStages[index].key, slow));
+            elapsed = Math.min(1, elapsed + dt * Number($('pace').value) / stageMs[index]);
         }
         if (!motion.matches) drawAt();
         updateProgress();
@@ -325,7 +319,7 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         scheduleShow();
     }
     function scheduleShow() {
-        if (playing || stepping || flowing()) {
+        if (playing || stepping) {
             if (!frame) frame = win.requestAnimationFrame(animate);
         } else {
             if (frame) win.cancelAnimationFrame(frame);
@@ -592,8 +586,6 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         const stepTotal = String(playbackStages.length).padStart(2, '0');
         $('play').textContent = playing ? '暂停' : '播放';
         $('play').disabled = !playing && index === playbackStages.length - 1 && (motion.matches || elapsed === 1);
-        $('pace').textContent = slow ? '节奏：舒缓' : '节奏：标准';
-        $('pace').setAttribute('aria-pressed', String(slow));
         $('prev').disabled = index === 0;
         $('next').disabled = index === playbackStages.length - 1;
         $('position').textContent = ended ? `回放结束 · 共 ${playbackStages.length} 步` : `第 ${index + 1} 步 / 共 ${playbackStages.length} 步`;
@@ -653,7 +645,6 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
     });
     listen($('prev'), 'click', () => { playing = false; go(index - 1, true); });
     listen($('next'), 'click', () => { playing = false; go(index + 1, true); });
-    listen($('pace'), 'click', () => { slow = !slow; render(); });
     listen($('pick'), 'click', () => setPicker($('stages').hidden));
     listen($('filter'), 'input', stageList);
     listen($('stages'), 'keydown', event => {

@@ -59,7 +59,7 @@ export function exactState(exactTrace, timing) {
     const position = timing.reduced ? total : timing.travel * total;
     const window = Math.max(1.5, total * .07);
     for (let i = 0; i < total; i++) {
-        const amount = timing.reduced ? 1 : easeOut(clamp((position - i) / window));
+        const amount = timing.reduced ? 1 : easeOut(clamp((position - i) / Math.min(window, total - i)));
         if (amount > 0) fade.set(exactTrace.steps[i].id, amount);
     }
     return { verified: true, count, activeIds, threshold, fade };
@@ -268,13 +268,8 @@ export function paintShow(ctx, frame, position, color, layer, view = null) {
     const { to, points, selected, timing, trails, queryAnchor } = frame;
     const clear = view?.clear ?? (() => 'transparent');
     if (layer === 'edges') {
-        // 连线的画法：
-        //   线是弧线（来回两个方向各弯一边，不会叠在一起）；第一次连上时沿弧线“长”出来，强的先走；
-        //   连上以后线常驻，每隔一阵有一道柔和的光脉冲从发出方滑到接收方：头亮尾淡、慢起慢停，
-        //   到达时接收方泛一下光。脉冲只表示“这条边上有能量流过”，节拍不对应引擎里的时间。
+        // 记录只给出轮次。同一轮同时沿弧线推进一次，用线宽表示强弱，历史边保持静止。
         const flowMax = frame.flowMax > 0 ? frame.flowMax : null;
-        const clock = frame.flowClock;
-        const p = timing.p ?? 1;
         const SAMPLES = 28;
         const shareOf = flow => (flowMax && Number.isFinite(flow) ? Math.sqrt(Math.min(1, flow / flowMax)) : .5);
         function arc([id, target]) {
@@ -322,43 +317,22 @@ export function paintShow(ctx, frame, position, color, layer, view = null) {
             const [x, y] = curve.at(head);
             glow(ctx, x, y, 5 + width * 2.6, color.mark, strength * .5, clear);
         }
-        // 到达：接收方泛一下光。不画扩散的圆环：这张图里圆环表示半径。
-        function ripple(curve, amount, strength) {
-            if (amount <= 0 || amount >= 1 || strength <= 0) return;
-            glow(ctx, curve.b[0], curve.b[1], 10 + 12 * easeOut(amount), color.mark, strength * (1 - amount) ** 1.4 * .5, clear);
-        }
         function rest(pair, strength) {
             const curve = arc(pair);
             if (!curve) return;
             const share = shareOf(pair[2]);
             const width = flowMax ? .7 + 2.1 * share : 1.1;
             span(curve, 0, 1, width, color.mark, strength * (flowMax ? .34 : .16), pair[3] ? [5, 5] : null);
-            if (timing.reduced || clock == null || curve.length < 14) return;
-            // 每条线自己的节拍错开，强的线脉冲更亮；一个周期里前六成在路上，之后是泛光和停顿。
-            const seed = ((pair[0] * 31 + pair[1] * 17) % 97) / 97;
-            const u = (clock / (3600 + 9 * curve.length) + seed) % 1;
-            const travel = u / .6;
-            if (travel < 1) {
-                const head = easeInOut(travel);
-                const edge = Math.sin(Math.PI * travel) ** .5;
-                pulse(curve, head, .22, width, strength * edge * (.45 + .55 * share));
-            } else {
-                ripple(curve, (u - .6) / .25, strength * (.4 + .6 * share));
-            }
         }
         // 深色底上叠加发亮；浅色底上叠加只会发白看不见，照常覆盖。
         const previous = ctx.globalCompositeOperation;
         if (!view?.light) ctx.globalCompositeOperation = 'lighter';
         for (const pair of trails) rest(pair, 1);
-        // 这一步新连上的线：按能量从强到弱依次长出来，每条有自己的起跑时间。
-        const fresh = to?.edges ?? [];
-        fresh.forEach((pair, order) => {
-            const begin = .12 + .30 * (fresh.length > 1 ? order / (fresh.length - 1) : 0);
-            const raw = timing.reduced ? 1 : ramp(p, begin, begin + .30);
-            if (raw >= 1) { rest(pair, 1); return; }
+        (to?.edges ?? []).forEach(pair => {
+            const grow = timing.reduced ? 1 : timing.travel;
+            if (grow >= 1) { rest(pair, 1); return; }
             const curve = arc(pair);
-            if (!curve || raw <= 0) return;
-            const grow = easeInOut(raw);
+            if (!curve || grow <= 0) return;
             const width = flowMax ? .7 + 2.1 * shareOf(pair[2]) : 1.4;
             span(curve, 0, grow, width, color.mark, .34, pair[3] ? [5, 5] : null);
             pulse(curve, grow, .3, width + .4, 1);
@@ -389,7 +363,6 @@ export function paintShow(ctx, frame, position, color, layer, view = null) {
     }
     const hits = to?.key === 'hits' ? new Set(to.points) : null;
     const settle = timing?.close ?? 1;
-    const clock = frame.flowClock;
     const wake = frame.dockWake ?? 0;
     for (const [id, { solid, hollow }] of points) {
         const point = position(id);
@@ -402,10 +375,9 @@ export function paintShow(ctx, frame, position, color, layer, view = null) {
         // 标签场：点的大小按能量（面积正比于能量，相对这次查询里最高的标签）。
         const energy = frame.energy?.get(id);
         const base = energy == null ? (exact ? 3.3 : 3.8) : 2.2 + 6.4 * Math.sqrt(energy);
-        // 点亮起来时从小长到位；带能量的标签光晕缓慢起伏。
+        // 点亮起来时从小长到位。
         const grown = .55 + .45 * easeOut(clamp(solid));
-        const breath = energy == null || clock == null || timing.reduced ? 1 : 1 + .12 * Math.sin(clock / 1250 + id * 1.7);
-        glow(ctx, x, y, ((energy == null ? 10 : base * 2.8) + 6 * lift) * breath, color.mark, solid * (.26 + .32 * lift), clear);
+        glow(ctx, x, y, (energy == null ? 10 : base * 2.8) + 6 * lift, color.mark, solid * (.26 + .32 * lift), clear);
         dot(ctx, x, y, (base + .9 * lift) * grown, color.mark, solid);
         dot(ctx, x, y, 1.45, color.text, solid * lift * .9);
         dot(ctx, x, y, 4.7, color.mark, hollow, true);

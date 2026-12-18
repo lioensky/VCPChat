@@ -142,7 +142,7 @@ export const STAGE_DEFINITIONS = [
     {
         key: 'stop',
         kind: 'tag',
-        beatMs: 4600,
+        beatMs: 2400,
         cue: '新到的标签能量太低，发不出下一轮信号，传播到此为止。',
         legend: '点的大小：标签能量 · 细线：已经走过的转移',
         build(ctx) {
@@ -271,7 +271,7 @@ export const STAGE_DEFINITIONS = [
     {
         key: 'hits',
         kind: 'chunk',
-        beatMs: 6400,
+        beatMs: 3000,
         cue: '按重排得分输出最终命中的记忆片段，点选右栏条目可展开原文。',
         legend: '带芯的点：最终命中 · 带刻线的圈：追踪片段',
         build(ctx) {

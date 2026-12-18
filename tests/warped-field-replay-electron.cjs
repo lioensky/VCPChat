@@ -43,9 +43,14 @@ async function run() {
             return [hidden, getComputedStyle($id('query-banner')).visibility, reset.disabled, state.player.inspect().playing];
         })()`);
         assert.deepEqual(result, [true, 'visible', false, false]);
+        assert.equal(await js(`$id('pace').value`), '1.5');
+        await js(`$id('next').click(); $id('play').click(); $id('play').click()`);
+        const paused = await js('state.player.inspect()');
+        assert.equal(paused.index, 1);
+        assert.deepEqual(await js('tick().then(() => state.player.inspect())'), paused);
         if (process.env.ATLAS_SHOT) {
             await js(`$id('edit-query').click(); tick()`);
-            fs.writeFileSync(process.env.ATLAS_SHOT, (await wc.capturePage()).toPNG());
+            fs.writeFileSync(process.env.ATLAS_SHOT, (await wc.capturePage()).resize({ width: 800 }).toPNG());
         }
         await js('state.dispose()');
     } finally { win.destroy(); }
