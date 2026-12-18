@@ -1,6 +1,6 @@
 # VCPChat 项目文件目录结构
 
-> 自动生成于：2026-12-06 14:53:32  
+> 自动生成于：2026-12-18 22:39:28  
 
 > 项目根目录：`H:\VCP\VCPMain\VCPChat`  
 
@@ -10,27 +10,27 @@
 
 ## 文件统计
 
-- **总目录数**：265
-- **总文件数**：2115
+- **总目录数**：269
+- **总文件数**：2186
 - **文件类型数**：23
 
 | 类型 | 扩展名 | 数量 |
 | :--- | :--- | ---: |
-| JavaScript | `.js` | 1342 |
-| CSS | `.css` | 208 |
-| JSON | `.json` | 163 |
-| Rust | `.rs` | 141 |
+| JavaScript | `.js` | 1390 |
+| CSS | `.css` | 211 |
+| JSON | `.json` | 162 |
+| Rust | `.rs` | 148 |
 | Markdown | `.md` | 79 |
-| HTML | `.html` | 57 |
-| Python | `.py` | 30 |
+| HTML | `.html` | 59 |
+| Python | `.py` | 34 |
 | JavaScript (CommonJS) | `.cjs` | 24 |
+| JavaScript (ESM) | `.mjs` | 12 |
 | Batch Script | `.bat` | 10 |
 | .example | `.example` | 10 |
-| TOML | `.toml` | 8 |
+| TOML | `.toml` | 9 |
 | Plain Text | `.txt` | 8 |
 | VBScript | `.vbs` | 7 |
 | YAML | `.yml` | 6 |
-| JavaScript (ESM) | `.mjs` | 5 |
 | .ini | `.ini` | 4 |
 | TypeScript | `.ts` | 3 |
 | PowerShell | `.ps1` | 3 |
@@ -39,7 +39,7 @@
 | C# | `.cs` | 1 |
 | SQL | `.sql` | 1 |
 | .lock | `.lock` | 1 |
-| **合计** | - | **2115** |
+| **合计** | - | **2186** |
 
 ## 目录结构树
 
@@ -485,7 +485,9 @@ VCPChat/
 ├── Loommodules/
 │   ├── device-menu.html
 │   ├── manager.html
-│   └── shell.html
+│   ├── shell.html
+│   ├── shield.html
+│   └── shield.js
 ├── Memomodules/
 │   ├── memo-graph.js
 │   ├── memo-thread.css
@@ -698,6 +700,10 @@ VCPChat/
 │   │   ├── windowHandlers.js
 │   │   └── workspaceHandlers.js
 │   ├── loom/
+│   │   ├── shield/
+│   │   │   ├── index.js
+│   │   │   ├── page.js
+│   │   │   └── rules.js
 │   │   ├── webcore/
 │   │   │   ├── adapter-contract.js
 │   │   │   ├── chrome-adapter.js
@@ -761,11 +767,14 @@ VCPChat/
 │   │   ├── chat-header-style.js
 │   │   ├── colorUtils.js
 │   │   ├── composerCommands.js
+│   │   ├── composerContextPressure.js
 │   │   ├── composerModelSelect.js
 │   │   ├── contentPipeline.js
 │   │   ├── contentProcessor.js
+│   │   ├── contextPressureReport.js
 │   │   ├── dailyNoteCard.js
 │   │   ├── desktopPushConsumer.js
+│   │   ├── desktopTaskNotificationNotifier.js
 │   │   ├── divIslandTagLiteral.js
 │   │   ├── documentAnimationIslands.js
 │   │   ├── documentContentSurface.js
@@ -776,6 +785,7 @@ VCPChat/
 │   │   ├── floatingSelectionButton.js
 │   │   ├── forwardMessageOwner.js
 │   │   ├── hostedToolCallRendering.js
+│   │   ├── hostedToolSummary.js
 │   │   ├── htmlThemeAdapter.js
 │   │   ├── imageHandler.js
 │   │   ├── inlineDollarMath.js
@@ -800,6 +810,7 @@ VCPChat/
 │   │   ├── mediaLifecycle.js
 │   │   ├── messageContextMenu.js
 │   │   ├── messagePreviewText.js
+│   │   ├── messageSummaryViewer.js
 │   │   ├── messenger-presentation.js
 │   │   ├── middleClickHandler.js
 │   │   ├── model-picker-popup.js
@@ -835,8 +846,10 @@ VCPChat/
 │   │   ├── surfaceTaskOwner.js
 │   │   ├── toolBatchDomains.js
 │   │   ├── toolBatchRegions.js
+│   │   ├── toolCallSummaryExtractor.js
 │   │   ├── toolCardHistoryEdit.js
 │   │   ├── toolDataHtml.js
+│   │   ├── toolPayloadViewerCore.js
 │   │   ├── toolPresentation.js
 │   │   ├── toolRequestMarkers.js
 │   │   ├── toolRequestScanner.js
@@ -853,11 +866,22 @@ VCPChat/
 │   ├── scholar/
 │   │   ├── agent.js
 │   │   ├── index.html
+│   │   ├── indexReview.mjs
 │   │   ├── library.js
+│   │   ├── mineru.js
+│   │   ├── pandoc.js
 │   │   ├── paperFind.mjs
+│   │   ├── paperStore.js
 │   │   ├── scholar.css
 │   │   ├── scholar.mjs
-│   │   └── sources.js
+│   │   ├── semanticIndex.js
+│   │   ├── sources.js
+│   │   ├── tagKey.js
+│   │   ├── taskApi.js
+│   │   ├── taskDispatch.js
+│   │   ├── tasks.js
+│   │   ├── translate.js
+│   │   └── withdraw.js
 │   ├── scriptorium/
 │   │   ├── fileAccess/
 │   │   │   └── index.js
@@ -875,9 +899,13 @@ VCPChat/
 │   │   │   └── index.js
 │   │   ├── atomicReplace.js
 │   │   ├── dropOpen.js
+│   │   ├── externalLibrary.js
 │   │   ├── fileTypes.js
 │   │   ├── fileViews.js
-│   │   └── textEncoding.js
+│   │   ├── libraryFileOps.js
+│   │   ├── remotePaths.js
+│   │   ├── textEncoding.js
+│   │   └── viewerAppearance.js
 │   ├── services/
 │   │   ├── chatDataService/
 │   │   │   ├── client.js
@@ -897,6 +925,7 @@ VCPChat/
 │   │   ├── conversationContext.js
 │   │   ├── conversationOverrides.js
 │   │   ├── deepWikiService.js
+│   │   ├── desktopTaskNotification.js
 │   │   ├── dotGitPath.js
 │   │   ├── embeddedAppSessionManager.js
 │   │   ├── gameService.js
@@ -909,6 +938,7 @@ VCPChat/
 │   │   ├── jevClient.js
 │   │   ├── musicGrooveBus.js
 │   │   ├── networkNotesCacheStore.js
+│   │   ├── newsFeed.js
 │   │   ├── pdfAttachmentService.js
 │   │   ├── pdfRasterizer.js
 │   │   ├── pdfRegionLayout.mjs
@@ -977,6 +1007,7 @@ VCPChat/
 │   ├── shared/
 │   │   ├── attachment-edit-modal.js
 │   │   ├── brace-path-mentions.js
+│   │   ├── chatFontPresets.js
 │   │   ├── close-confirm-modal.js
 │   │   ├── code-context-format.js
 │   │   ├── embeddedAppAllowlist.js
@@ -1096,9 +1127,15 @@ VCPChat/
 │   │   │   ├── side-pane-tab-utils.js
 │   │   │   ├── side-pane-types.js
 │   │   │   ├── side-pane-visibility.js
+│   │   │   ├── terminalAppearance.js
 │   │   │   ├── terminalDataTransform.js
 │   │   │   ├── terminalLinks.js
+│   │   │   ├── terminalPixelScroll.js
+│   │   │   ├── terminalPoolEntries.js
+│   │   │   ├── terminalPromptLine.js
+│   │   │   ├── terminalSearchHighlights.js
 │   │   │   ├── terminalSideProvider.js
+│   │   │   ├── terminalTabIds.js
 │   │   │   ├── terminalTheme.js
 │   │   │   └── toolOutputSideProvider.js
 │   │   ├── sources/
@@ -1123,6 +1160,7 @@ VCPChat/
 │   │   ├── conversation-scope.js
 │   │   ├── conversation-status-panel.js
 │   │   ├── conversation-turn-navigator.js
+│   │   ├── floating-window.js
 │   │   ├── git-file-diff.js
 │   │   ├── git-graph-layout.js
 │   │   ├── interactive-chat-app.js
@@ -1147,6 +1185,7 @@ VCPChat/
 │   │   ├── task-handle.js
 │   │   ├── text-escape.js
 │   │   ├── theme-runtime.js
+│   │   ├── tool-record-viewer-modal.js
 │   │   ├── typed-field-owners.js
 │   │   ├── ui-surface-policy.js
 │   │   ├── vcp-main-ui-runtime.js
@@ -1208,6 +1247,7 @@ VCPChat/
 │   │   ├── agentConfigManager.js
 │   │   ├── appSettingsManager.js
 │   │   ├── atomicReplace.js
+│   │   ├── translationContract.js
 │   │   ├── vcpServerRoutes.js
 │   │   └── vcpServerRoutes.mjs
 │   ├── voice/
@@ -1232,6 +1272,13 @@ VCPChat/
 │   │   │   ├── atlas.css
 │   │   │   ├── index.js
 │   │   │   ├── metric-slice.mjs
+│   │   │   ├── replay-measures.mjs
+│   │   │   ├── replay-player.mjs
+│   │   │   ├── replay-record.mjs
+│   │   │   ├── replay-show.mjs
+│   │   │   ├── replay-stages.mjs
+│   │   │   ├── replay.css
+│   │   │   ├── window-controller.mjs
 │   │   │   ├── window.html
 │   │   │   └── window.js
 │   │   ├── feature.json
@@ -1281,6 +1328,7 @@ VCPChat/
 │   ├── tavernRulesEngine.js
 │   ├── text-viewer.html
 │   ├── text-viewer.js
+│   ├── toolRecordCache.js
 │   ├── topicListManager.js
 │   ├── topicMarkerModal.js
 │   ├── topicSummarizer.js
@@ -1498,6 +1546,11 @@ VCPChat/
 │   ├── build.rs
 │   ├── build_and_deploy.bat
 │   └── Cargo.toml
+├── Newsmodules/
+│   ├── news.css
+│   ├── news.html
+│   ├── panel.js
+│   └── window.js
 ├── Notemodules/
 │   ├── notemini.css
 │   ├── notemini.html
@@ -1564,6 +1617,7 @@ VCPChat/
 │   ├── loom.js
 │   ├── README.md
 │   ├── scholar.js
+│   ├── shield.js
 │   ├── topic-library.js
 │   ├── utility.js
 │   └── voice-input-capture.js
@@ -1724,6 +1778,12 @@ VCPChat/
 │   ├── build-runtime.js
 │   ├── Cargo.toml
 │   └── README.md
+├── rust_loom_shield/
+│   ├── src/
+│   │   └── lib.rs
+│   ├── build-runtime.js
+│   ├── build.rs
+│   └── Cargo.toml
 ├── rust_projectforge_indexer/
 │   ├── src/
 │   │   ├── binary/
@@ -1758,6 +1818,10 @@ VCPChat/
 │   │   ├── lang.rs
 │   │   ├── line_diff.rs
 │   │   ├── main.rs
+│   │   ├── native_graph.rs
+│   │   ├── native_refs.rs
+│   │   ├── native_search.rs
+│   │   ├── persist_index.rs
 │   │   ├── project_path.rs
 │   │   ├── scan.rs
 │   │   ├── service.rs
@@ -1771,7 +1835,8 @@ VCPChat/
 │   │   ├── todo_refs.rs
 │   │   ├── transport.rs
 │   │   ├── validation.rs
-│   │   └── validation_process.rs
+│   │   ├── validation_process.rs
+│   │   └── watcher.rs
 │   ├── bench.js
 │   ├── build-runtime.js
 │   └── Cargo.toml
@@ -1793,12 +1858,14 @@ VCPChat/
 │   ├── scriptorium-board-lineage.js
 │   ├── scriptorium-board-model.js
 │   ├── scriptorium-board.js
+│   ├── scriptorium-bubble-bridge.js
 │   ├── scriptorium-deck-adapter.js
 │   ├── scriptorium-deck-editor.js
 │   ├── scriptorium-deck-export.js
 │   ├── scriptorium-deck-renderer.js
 │   ├── scriptorium-document-store.js
 │   ├── scriptorium-dom-selection.js
+│   ├── scriptorium-dropdowns.js
 │   ├── scriptorium-edit-history.js
 │   ├── scriptorium-export-resources.js
 │   ├── scriptorium-export.js
@@ -1833,6 +1900,7 @@ VCPChat/
 │   ├── scriptorium-runtime.js
 │   ├── scriptorium-runtime.origin.js
 │   ├── scriptorium-session.js
+│   ├── scriptorium-settings-dialog.js
 │   ├── scriptorium-settings.js
 │   ├── scriptorium-shell.js
 │   ├── scriptorium-source-editor.js
@@ -1842,6 +1910,7 @@ VCPChat/
 │   ├── scriptorium-table-view.js
 │   ├── scriptorium-text-fragment.js
 │   ├── scriptorium-text-view.js
+│   ├── scriptorium-theme-boot.js
 │   ├── scriptorium-visibility.js
 │   ├── scriptorium-web-page.js
 │   ├── scriptorium.css
@@ -1954,6 +2023,7 @@ VCPChat/
 │   │   ├── status-tokens.css
 │   │   ├── tokens.css
 │   │   ├── tool-presentation.css
+│   │   ├── tool-record-viewer.css
 │   │   ├── turn-navigator.css
 │   │   └── webawesome-adapter.css
 │   ├── animations.css
@@ -2094,6 +2164,7 @@ VCPChat/
 │   │   │   │   ├── PowerShellViewer.js
 │   │   │   │   └── preload.js
 │   │   │   ├── AdminConfirm.py
+│   │   │   ├── backgroundTaskStore.js
 │   │   │   ├── command-output-parser.js
 │   │   │   ├── commandCapture.js
 │   │   │   ├── commandRunStore.js
@@ -2103,6 +2174,7 @@ VCPChat/
 │   │   │   ├── PowerShellExecutor.js
 │   │   │   ├── secretRedactor.js
 │   │   │   ├── terminalOutputSanitizer.js
+│   │   │   ├── terminalPool.js
 │   │   │   ├── test_approval_order.js
 │   │   │   ├── test_ast_idle.js
 │   │   │   ├── test_egress_refresh.js
@@ -2112,7 +2184,6 @@ VCPChat/
 │   │   │   ├── mcpbridge/
 │   │   │   │   ├── bridge.cjs
 │   │   │   │   ├── bridge.test.cjs
-│   │   │   │   ├── config.example.json
 │   │   │   │   ├── MCPPrompt.md
 │   │   │   │   ├── package-lock.json
 │   │   │   │   ├── package.json
@@ -2183,12 +2254,16 @@ VCPChat/
 │   │   │   ├── screenpilot_core/
 │   │   │   │   ├── __init__.py
 │   │   │   │   ├── capture.py
+│   │   │   │   ├── diff.py
 │   │   │   │   ├── errors.py
 │   │   │   │   ├── geometry.py
 │   │   │   │   ├── image_edit.py
 │   │   │   │   ├── interaction.py
+│   │   │   │   ├── native.py
 │   │   │   │   ├── ocr.py
 │   │   │   │   ├── uia.py
+│   │   │   │   ├── uia_tree.py
+│   │   │   │   ├── views.py
 │   │   │   │   └── windows.py
 │   │   │   ├── plugin-manifest.json
 │   │   │   ├── README.md
@@ -2436,5 +2511,5 @@ VCPChat/
   `.astro`, `.cache`, `.docusaurus`, `.git`, `.gradle`, `.hg`, `.hypothesis`, `.idea`, `.ipynb_checkpoints`, `.m2`, `.mypy_cache`, `.next`, `.nox`, `.nuxt`, `.output`, `.parcel-cache`, `.pnpm-store`, `.pyre`, `.pytest_cache`, `.ruff_cache`, `.svelte-kit`, `.svn`, `.temp`, `.tmp`, `.tox`, `.turbo`, `.venv`, `.virtualenv`, `.vite`, `.vs`, `.vscode`, `.webpack`, `.yarn`, `__pycache__`, `__tests__`, `appdata`, `arm64`, `artifacts`, `bin`, `bower_components`, `build`, `carthage`, `checkpoints`, `coverage`, `data_cache`, `debug`, `dist`, `doc`, `docs`, `documentation`, `env`, `example`, `examples`, `htmlcov`, `indexeddb`, `jspm_packages`, `local_storage`, `logs`, `models`, `node_modules`, `obj`, `out`, `output`, `packages`, `pip-wheel-metadata`, `pkg`, `pods`, `pretrained_models`, `project_structure.md`, `python_embedded`, `python_embeded`, `release`, `reports`, `screenshots`, `scripts`, `sessions`, `site-packages`, `storybook-static`, `target`, `temp`, `test`, `test-results`, `tests`, `tmp`, `user_data`, `userdata`, `vendor`, `venv`, `wheelhouse`, `x64`, `x86`, `开发文档`
 - **默认通配符排除**：
   `cmake-build-*`, `*.egg-info`, `*.dist-info`, `*.tmp`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `*.pyc`, `*.pyo`, `*.pyd`, `*.o`, `*.obj`, `*.class`, `*.tsbuildinfo`, `*.log`, `*.tmp`, `*.temp`, `*.swp`, `*.swo`, `*.bak`, `*~`, `*.suo`, `*.user`, `scripts`, `开发文档`, `doc`, `docs`, `documentation`, `test`, `tests`, `__tests__`, `example`, `examples`, `artifacts`, `screenshots`, `test-results`, `reports`, `models`, `checkpoints`, `pretrained_models`, `site-packages`, `python_embedded`, `python_embeded`, `PROJECT_STRUCTURE.md`
-- **.gitignore 生效规则**：共 59 条规则已并入跳过逻辑
+- **.gitignore 生效规则**：共 64 条规则已并入跳过逻辑
 </details>
