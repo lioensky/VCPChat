@@ -159,7 +159,7 @@ export function initWorkspaceSidePane({
         const parsed = new URL(url);
         if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('无效新闻链接');
         controller.setVisible(true);
-        const handle = await browser.provider.openBrowserTab({ url: parsed.href, forceNew: true, compact: true });
+        const handle = await browser.provider.openBrowserTab({ url: parsed.href, forceNew: true });
         if (!handle) throw new Error('浏览器不可用');
         return true;
     };
