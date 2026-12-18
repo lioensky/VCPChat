@@ -52,8 +52,10 @@
                     <button class="wa-btn" id="replay" type="button">重播</button>
                     <button class="wa-btn" id="prev" type="button">上一步</button>
                     <button class="wa-btn" id="next" type="button">下一步</button>
-                    <button class="wa-btn" id="pace" type="button" aria-pressed="false">节奏：标准</button>
-                    <button class="wa-btn" id="auto-camera" type="button" hidden>回到自动镜头</button>
+                    <select class="wa-input" id="pace" aria-label="回放倍速">
+                        <option value="0.75">0.75×</option><option value="1">1×</option>
+                        <option value="1.5" selected>1.5×</option><option value="2">2×</option>
+                    </select>
                     <button class="wa-btn" id="pick" aria-expanded="false" aria-controls="stages" type="button">查找阶段</button>
                     <span class="position note" id="position" aria-live="polite"></span>
                 </nav>
@@ -101,7 +103,10 @@
                     </div>
                     <p id="selected-status"></p>
                     <button type="button" class="wa-btn" id="source-toggle" aria-expanded="false" aria-controls="original" hidden>展开原文</button>
-                    <div id="original" hidden><p id="source-file" class="note"></p><p id="source-text"></p></div>
+                    <div id="original" tabindex="-1" hidden>
+                        <p id="source-file" class="note"></p><p id="source-text"></p>
+                        <button type="button" class="wa-btn" id="back-to-rank">返回名次</button>
+                    </div>
                 </section>
                 <section class="replay-chunks" id="chunk-list" aria-labelledby="chunk-list-label" hidden>
                     <h3 id="chunk-list-label"></h3>
@@ -115,7 +120,7 @@
                     <div class="layer" id="tag-layer" aria-hidden="true"></div>
                     <div class="layer" id="chunk-layer" aria-hidden="true"></div>
                 </div>
-                <div class="replay-progress" id="replay-progress" role="progressbar" aria-label="回放进度" aria-valuemin="0" aria-valuemax="100"></div>
+                <div class="replay-progress" id="replay-progress" role="slider" tabindex="0" aria-label="回放阶段" aria-valuemin="1"></div>
                 <footer class="plot-caption">
                     <div class="plot-caption-main">
                         <div class="caption-kicker">

@@ -157,6 +157,7 @@ test('只有记录里跳过的片段画成空心；明暗按当前名次', () =>
     const early = exactState(trace, cue('exact', 0.2));
     assert.ok(early.count < trace.steps.length && early.activeIds.has(4) && !early.activeIds.has(6));
     assert.equal(exactState(trace, cue('exact', 0, true)).count, trace.steps.length);
+    assert.deepEqual(exactState(trace, cue('exact', 1)), exactState(trace, cue('exact', 0, true)));
 });
 
 test('开场：有残差金字塔时逐层演，入选起点留下、未入选的过门控淡出；减少动态效果时不演', () => {
@@ -187,7 +188,7 @@ test('开场：有残差金字塔时逐层演，入选起点留下、未入选�
     assert.deepEqual(centers, [[91, 120]]);
 });
 
-test('连线：新连上的线按能量强弱先后长出来；减少动态效果时只画静止的线，不画光', () => {
+test('连线：同轮新连线同步推进；减少动态效果时只画静止的线，不画光', () => {
     const drawn = [];
     let path = null;
     const ctx = {
@@ -201,11 +202,13 @@ test('连线：新连上的线按能量强弱先后长出来；减少动态效�
     const position = id => coords.get(id);
     const to = { key: 'round', edges: [[1, 2, 0.4, false], [1, 3, 0.1, true]] };
     const color = { mark: 'mark', text: 'text' };
-    // 进度 0.3：第一条（强）已经在长，第二条（弱）还没起跑。
-    paintShow(ctx, { to, timing: cue('round', 0.3), trails: [], flowMax: 0.4 }, position, color, 'edges');
+    const timing = cue('round', 0.3);
+    paintShow(ctx, { to, timing, trails: [], flowMax: 0.4 }, position, color, 'edges');
     const ends = drawn.map(item => item.path.at(-1));
-    assert.ok(ends.length > 0 && ends.every(([, y]) => Math.abs(y) < 30), '只有指向 (100, 0) 的那条线在画');
-    assert.ok(ends[0][0] > 0 && ends[0][0] < 100, '线还没长到头');
+    assert.equal(ctx.glows, 2);
+    const x = Math.max(...ends.map(point => point[0]));
+    const y = Math.max(...ends.map(point => point[1]));
+    assert.ok(x > 0 && x < 100 && Math.abs(x - y) < 0.01);
     assert.equal(ctx.globalCompositeOperation, 'source-over', '画完还原合成方式');
     // 减少动态效果：两条线都画满，虫洞边是虚线，没有光晕。
     drawn.length = 0;

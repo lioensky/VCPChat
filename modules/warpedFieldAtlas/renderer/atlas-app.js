@@ -354,6 +354,9 @@ export function mountAtlas(container, source, options = {}) {
 
     async function switchKind(kind, keepSelection = false) {
         if (kind === state.kind && state.fields[kind]) return;
+        searchList.hidden = true;
+        searchInput.value = '';
+        matches = [];
         // 换场时还没回来的节点详情作废，不让它落到另一个场里。
         if (!keepSelection) { rememberSelection(); requestToken++; }
         if (state.available[kind] && !state.available[kind].available) {
@@ -458,7 +461,8 @@ export function mountAtlas(container, source, options = {}) {
         if (kind !== state.kind) await switchKind(kind, true);
         if (mine !== requestToken || disposed) return;
         recent[kind] = recent[kind].filter(row => row.id !== target.id);
-        if (!keepNearby) state.nearby = nearby;
+        if (keepNearby) dropHover();
+        else state.nearby = nearby;
         state.selected = { kind, index: target.index ?? null, id: target.id, outside: target.index == null };
         holdSelection = { selected: keepDetail ? previous : null };
         if (!keepDetail) state.detail = null;
@@ -724,7 +728,7 @@ export function mountAtlas(container, source, options = {}) {
         resetHits(f ? f.count : 0);
         groupBoxes = [];
         named.clear();
-        if (!f || state.view !== 'panorama') mini.hidden = true;
+        if (!f || state.view !== 'panorama') { clearMiniDrag(); mini.hidden = true; }
         if (f) {
             stepMotion(f);
             if (state.view === 'query') {
@@ -753,7 +757,7 @@ export function mountAtlas(container, source, options = {}) {
             return [...merged].map(([index, weight]) => ({ index, weight: weight / top }));
         }
         if (state.lines === 'none' && state.kind === 'tag') return [];
-        if (state.kind === 'chunk' || state.lines === 'navigation') return d.navigation.filter(i => i < f.count).map(index => ({ index, weight: 0 }));
+        if (state.kind === 'chunk' || state.lines === 'navigation') return (d.navigation ?? []).filter(i => i < f.count).map(index => ({ index, weight: 0 }));
         return [];
     }
 
@@ -1188,7 +1192,7 @@ export function mountAtlas(container, source, options = {}) {
     }
     function drawMini(f, cam, show, picked, focused) {
         mini.hidden = !show;
-        if (!show) return;
+        if (!show) return clearMiniDrag();
         const ratio = size.ratio;
         const pixels = Math.round(MINI * ratio);
         if (mini.width !== pixels) { mini.width = pixels; mini.height = pixels; }
@@ -1242,28 +1246,33 @@ export function mountAtlas(container, source, options = {}) {
         schedule();
     }
     function onMiniDown(event) {
+        if (mini.hidden || drag || miniDrag) return;
         const f = field();
         if (event.button !== 0 || !f) return;
         const [mx, my] = miniPoint(event);
         const [left, top, right, bottom] = miniView(f, camera());
         // 按在框里：拖着框走，框不跳；按在框外：框的中心直接到这一点。
         const inside = mx >= left - 4 && mx <= right + 4 && my >= top - 4 && my <= bottom + 4;
-        miniDrag = inside ? { dx: mx - (left + right) / 2, dy: my - (top + bottom) / 2 } : { dx: 0, dy: 0 };
+        miniDrag = { id: event.pointerId, dx: inside ? mx - (left + right) / 2 : 0, dy: inside ? my - (top + bottom) / 2 : 0 };
         miniMoveTo(mx - miniDrag.dx, my - miniDrag.dy);
         mini.setPointerCapture(event.pointerId);
     }
     function onMiniMove(event) {
-        if (!miniDrag) return;
+        if (!miniDrag || event.pointerId !== miniDrag.id) return;
+        if (!event.buttons) return clearMiniDrag();
         const [mx, my] = miniPoint(event);
         miniMoveTo(mx - miniDrag.dx, my - miniDrag.dy);
     }
-    function onMiniUp(event) {
+    function clearMiniDrag(event) {
+        if (!miniDrag || (event && event.pointerId !== miniDrag.id)) return;
+        const { id } = miniDrag;
         miniDrag = null;
-        if (mini.hasPointerCapture(event.pointerId)) mini.releasePointerCapture(event.pointerId);
+        if (mini.hasPointerCapture(id)) mini.releasePointerCapture(id);
     }
     function onMiniWheel(event) {
         if (!field()) return;
         event.preventDefault();
+        if (drag || miniDrag) return;
         zoomAt(size.width / 2, size.height / 2, Math.exp(-event.deltaY * 0.0016));
         schedule();
     }
@@ -1578,7 +1587,7 @@ export function mountAtlas(container, source, options = {}) {
             const [px, py] = hoverPoint;
             hoverPoint = null;
             const node = nearest(px, py);
-            setHover(node ? node.index : null, node ? null : groupAt(px, py));
+            setHover(node ? node.index : null, node ? null : groupAt(px, py, true));
         });
     }
     function dropHover() {
@@ -1600,26 +1609,44 @@ export function mountAtlas(container, source, options = {}) {
     }
     /** 这一点附近的全部节点，由近到远。 */
     function around(x, y, limit = NEAR) {
-        const found = [];
-        eachHitNear(x, y, limit, (k, d) => { found.push([d, hitIndex[k]]); });
-        return found.sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(item => item[1]);
+        const indices = [], distances = [];
+        let total = 0;
+        eachHitNear(x, y, limit, (k, d) => {
+            total++;
+            const id = hitIndex[k];
+            let i = indices.length;
+            while (i && (d < distances[i - 1] || (d === distances[i - 1] && id < indices[i - 1]))) i--;
+            if (i >= 12) return;
+            if (indices.length === 12) { indices.pop(); distances.pop(); }
+            indices.splice(i, 0, id);
+            distances.splice(i, 0, d);
+        });
+        return { indices, total };
     }
     /** 全景图上这一点指着哪个话题团：它的名称，或者它在环外的那段弧。 */
-    function groupAt(x, y) {
+    function groupAt(x, y, hovering = false) {
         const f = field();
         if (!f || state.view !== 'panorama') return null;
         for (const item of groupBoxes) {
             if (x >= item.box[0] && x <= item.box[2] && y >= item.box[1] && y <= item.box[3]) return item.index;
         }
+        // 实际文字优先，扩展区相交时取离文字最近的团。退出容差只用于悬停。
+        let label = null, best = Infinity;
+        for (const { box, index } of groupBoxes) {
+            const d = Math.hypot(Math.max(box[0] - x, 0, x - box[2]), Math.max(box[1] - y, 0, y - box[3]));
+            if (d <= (hovering && hoverGroup === index ? 14 : 8) && d < best) { label = index; best = d; }
+        }
+        if (label != null) return label;
         const cam = camera();
-        const distance = Math.hypot(x - cam.x, y - cam.y);
         const arc = (f.radiusRange[1] + 0.03) * cam.scale;
-        if (Math.abs(distance - arc) > 7) return null;
+        const offset = Math.hypot(x - cam.x, y - cam.y) - arc;
+        if (offset < -18 || offset > 30) return null;
         let angle = Math.atan2(x - cam.x, cam.y - y);
         if (angle < 0) angle += TAU;
         const slack = 4 / arc;
         const index = f.arcs.findIndex(([from, to]) => angle >= from - slack && angle <= to + slack);
-        return index < 0 ? null : index;
+        const extra = hovering && index === hoverGroup ? 6 : 0;
+        return index < 0 || offset < -12 - extra || offset > 24 + extra ? null : index;
     }
     function point(event) {
         const rect = canvas.getBoundingClientRect();
@@ -1627,7 +1654,7 @@ export function mountAtlas(container, source, options = {}) {
     }
     /** 全景图里的三种拖动：左键照旧（点选，拖动平移），右键只平移，按住 Shift 的左键拉框放大。查询视图只有左键。 */
     function onDown(event) {
-        if (!field()) return;
+        if (!field() || miniDrag || (drag && drag.id !== event.pointerId)) return;
         if (drag) {
             // 拖动途中再按别的键不另起一次拖动；上一次拖动没有收到松开（除这个键以外没有键按着）就先收掉。
             if (event.buttons !== (event.button === 2 ? 2 : 1)) return;
@@ -1641,7 +1668,12 @@ export function mountAtlas(container, source, options = {}) {
         canvas.setPointerCapture(event.pointerId);
     }
     /** 拖动收场：松开、被系统打断、窗口失去焦点都走这里，框和指针捕获一起清掉。 */
-    function clearDrag() {
+    function stopGestures() {
+        clearMiniDrag();
+        clearDrag();
+    }
+    function clearDrag(event) {
+        if (event && event.pointerId !== drag?.id) return;
         const id = drag?.id;
         drag = null;
         zoomBox.hidden = true;
@@ -1663,7 +1695,8 @@ export function mountAtlas(container, source, options = {}) {
     function onMove(event) {
         const [x, y] = point(event);
         // 没有键按着却还记着拖动：松开那一下没有收到，就此收掉。
-        if (drag && !event.buttons) clearDrag();
+        if (miniDrag) return;
+        if (drag && !event.buttons) clearDrag(event);
         if (!drag) { trackHover(x, y); return; }
         if (event.pointerId !== drag.id || drag.mode === 'cancelled') return;
         if (drag.mode === 'box') {
@@ -1712,16 +1745,16 @@ export function mountAtlas(container, source, options = {}) {
         if (mode !== 'normal' || moved || event.button !== 0) return;
         const [x, y] = point(event);
         const f = field();
-        const close = f ? around(x, y) : [];
+        if (!f) return;
         if (replay) {
-            // 回放里点一个亮着的片段：交给播放器去追踪它，这里不取详情。
-            if (close.length) replay.pick?.(f.ids[close[0]]);
+            const node = nearest(x, y);
+            if (node) replay.pick?.(f.ids[node.index]);
             return;
         }
-        if (close.length) {
-            // 这一处不止一个节点：选中最近的，其余的列在右侧栏里，不用反复瞄准。
-            const nearby = close.length > 1 ? { kind: state.kind, indices: close.slice(0, 12), total: close.length } : null;
-            select(state.kind, { index: close[0], id: f.ids[close[0]] }, { nearby });
+        const { indices, total } = around(x, y);
+        if (total) {
+            const nearby = total > 1 ? { kind: state.kind, indices, total } : null;
+            select(state.kind, { index: indices[0], id: f.ids[indices[0]] }, { nearby });
             return;
         }
         const group = groupAt(x, y);
@@ -1731,6 +1764,7 @@ export function mountAtlas(container, source, options = {}) {
     function onWheel(event) {
         if (!field()) return;
         event.preventDefault();
+        if (drag || miniDrag) return;
         const [x, y] = point(event);
         const factor = Math.exp(-event.deltaY * 0.0016);
         if (state.view === 'query' && query()) {
@@ -1748,6 +1782,7 @@ export function mountAtlas(container, source, options = {}) {
     }
     /** 复位：查询视图回到默认的夹角范围；全景图回到整圈，展开的话题团收起。 */
     function onReset() {
+        if (body.hasAttribute('data-replay-playing')) { options.onReplayReset?.(); return; }
         if (state.view === 'query') { state.window[state.kind] = null; schedule(); return; }
         const f = field();
         if (f && state.focus[state.kind] != null) { setFocus(null); return; }
@@ -1758,6 +1793,12 @@ export function mountAtlas(container, source, options = {}) {
 
     // ---------- 查找 ----------
     let matches = [];
+    let activeMatch = 0;
+    function highlightMatch(index) {
+        searchList.children[activeMatch]?.removeAttribute('data-active');
+        activeMatch = index;
+        searchList.children[index].dataset.active = 'true';
+    }
     function renderSearch() {
         const text = searchInput.value.trim().toLowerCase();
         const f = field();
@@ -1782,6 +1823,8 @@ export function mountAtlas(container, source, options = {}) {
         if (!matches.length) searchList.replaceChildren(el(doc, 'div', 'wa-search-note', '没有找到'));
         if (!matches.length) searchList.firstChild.style.padding = '8px 10px';
         searchList.hidden = false;
+        searchList.scrollTop = 0;
+        if (matches.length) highlightMatch(0);
     }
     function pickMatch(item) {
         searchList.hidden = true;
@@ -2008,7 +2051,7 @@ export function mountAtlas(container, source, options = {}) {
                 lines.append(el(doc, 'div', 'wa-more', `它指向的 ${d.river.outgoing.length} 条`), relationList(d.river.outgoing, render, jump));
             }
         } else if (state.lines === 'navigation') {
-            const items = d.navigation.map(index => ({ index, id: f.ids[index], name: f.labels[index] }));
+            const items = (d.navigation ?? []).map(index => ({ index, id: f.ids[index], name: f.labels[index] }));
             lines.append(el(doc, 'div', 'wa-more', `检索时从它能走到的 ${items.length} 个`));
             lines.append(nodeList(items, (row, item) => {
                 row.append(el(doc, 'span', 'wa-fade', item.name), el(doc, 'span', 'wa-num', fixed(f.radius[item.index], 3)));
@@ -2296,20 +2339,44 @@ export function mountAtlas(container, source, options = {}) {
     canvas.addEventListener('contextmenu', event => { if (state.view === 'panorama') event.preventDefault(); });
     canvas.addEventListener('pointercancel', clearDrag);
     // 指针捕获丢了而键还按着时，拖动照旧（指针还在图上，事件照常到）；键已经松开才收场。
-    canvas.addEventListener('lostpointercapture', event => { if (!event.buttons) clearDrag(); });
-    win.addEventListener('blur', clearDrag);
+    canvas.addEventListener('lostpointercapture', event => { if (!event.buttons) clearDrag(event); });
+    win.addEventListener('blur', stopGestures);
     canvas.addEventListener('pointerleave', dropHover);
     canvas.addEventListener('wheel', onWheel, { passive: false });
     mini.addEventListener('pointerdown', onMiniDown);
     mini.addEventListener('pointermove', onMiniMove);
-    mini.addEventListener('pointerup', onMiniUp);
-    mini.addEventListener('pointercancel', () => { miniDrag = null; });
+    mini.addEventListener('pointerup', clearMiniDrag);
+    mini.addEventListener('pointercancel', clearMiniDrag);
+    mini.addEventListener('lostpointercapture', clearMiniDrag);
     mini.addEventListener('wheel', onMiniWheel, { passive: false });
     reset.addEventListener('click', onReset);
     searchInput.addEventListener('input', renderSearch);
-    searchInput.addEventListener('keydown', event => {
-        if (event.key === 'Enter' && matches.length) { event.preventDefault(); pickMatch(matches[0]); }
-        if (event.key === 'Escape') { event.stopPropagation(); searchList.hidden = true; searchInput.blur(); }
+    searchInput.addEventListener('focus', () => {
+        if (searchList.hidden && searchInput.value.trim()) renderSearch();
+    });
+    search.addEventListener('focusout', event => {
+        if (event.relatedTarget && !search.contains(event.relatedTarget)) searchList.hidden = true;
+    });
+    search.addEventListener('keydown', event => {
+        // 输入法提交时可能只带 229，不能把选字当成选择节点。
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            searchList.hidden = true;
+            event.target.blur();
+            return;
+        }
+        if (event.target !== searchInput || searchList.hidden || !matches.length) return;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const next = activeMatch + (event.key === 'ArrowDown' ? 1 : -1);
+            highlightMatch(Math.max(0, Math.min(matches.length - 1, next)));
+            searchList.children[activeMatch].scrollIntoView({ block: 'nearest' });
+        } else if (event.key === 'Enter') {
+            event.preventDefault();
+            pickMatch(matches[activeMatch]);
+        }
     });
     const onDocumentDown = event => { if (!search.contains(event.target)) searchList.hidden = true; };
     doc.addEventListener('pointerdown', onDocumentDown);
@@ -2332,14 +2399,15 @@ export function mountAtlas(container, source, options = {}) {
                 const cam = state.view === 'panorama' && field() ? camera() : null;
                 return { kind: state.kind, view: state.view, camera: cam ? { x: cam.x, y: cam.y, scale: cam.scale } : null };
             },
-            /** 回放播放时浏览的图和右侧栏让出位置（仍占着格子，样式在 replay.css），复位和查找停用；退出回放时恢复。 */
+            /** 回放播放时浏览的图和右侧栏让出位置（仍占着格子，样式在 replay.css），复位交给播放器，查找停用；退出回放时恢复。 */
             setBrowseVisible(visible) {
                 body.toggleAttribute('data-replay-playing', !visible);
                 for (const node of [plotColumn, side]) {
                     node.inert = !visible;
                     node.setAttribute('aria-hidden', String(!visible));
                 }
-                for (const node of [reset, searchInput]) node.disabled = !visible;
+                searchInput.disabled = !visible;
+                reset.disabled = !visible && !options.onReplayReset;
                 if (!visible) searchList.hidden = true;
             },
         } : {}),
@@ -2357,8 +2425,8 @@ export function mountAtlas(container, source, options = {}) {
             disposed = true;
             if (frame) win.cancelAnimationFrame(frame);
             if (hoverFrame) win.cancelAnimationFrame(hoverFrame);
-            clearDrag();
-            win.removeEventListener('blur', clearDrag);
+            stopGestures();
+            win.removeEventListener('blur', stopGestures);
             observer.disconnect();
             doc.fonts?.removeEventListener?.('loadingdone', onFontsLoaded);
             doc.removeEventListener('pointerdown', onDocumentDown);

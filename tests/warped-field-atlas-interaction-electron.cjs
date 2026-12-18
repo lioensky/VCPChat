@@ -234,6 +234,34 @@ async function run() {
         assert.equal(await js('requests.at(-1)'), '/field/tag?scope=diary');
         assert.doesNotMatch(await sideText(), /思维簇/);
 
+        // 查找：输入法确认不是选点，重新筛选后回车目标必须可见。
+        await js(`(() => {
+            const input = document.querySelector('.wa-search input');
+            window.results = document.querySelector('.wa-search-list');
+            window.findNodes = value => {
+                input.focus();
+                input.value = value;
+                input.dispatchEvent(new Event('input'));
+            };
+            window.searchKey = (key, extra = {}) => input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...extra }));
+            findNodes('节点');
+            searchKey('Enter', { isComposing: true });
+            searchKey('Enter', { keyCode: 229 });
+        })()`);
+        assert.equal((await inspect()).selected, null, '输入法确认不选点');
+        await js(`for (let i = 0; i < 13; i++) searchKey('ArrowDown')`);
+        assert.ok(await js(`results.scrollTop > 0 && results.lastChild.dataset.active === 'true'`));
+        await js(`findNodes('节点 '); results.children[1].focus()`);
+        assert.ok(await js(`!results.hidden && results.scrollTop === 0`));
+        await js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); searchKey('Enter')`);
+        assert.ok(await js('results.hidden'));
+        assert.equal((await inspect()).selected, null);
+        await js(`document.querySelector('.wa-search input').focus(); searchKey('ArrowDown')`);
+        assert.ok(await js(`!results.hidden && results.children[1].dataset.active === 'true'`));
+        await js(`searchKey('Enter')`);
+        assert.equal((await inspect()).selected.id, 2);
+        await js(`findNodes('节点'); [...document.querySelectorAll('button')].find(b => b.textContent === 'Chunk 场').click()`);
+        assert.ok(await js(`results.hidden && !document.querySelector('.wa-search input').value`));
         console.log('PASS: scope default, hover layer, selection without flicker, back to previous, gestures, query scroll, cluster toggle');
     } finally {
         win.destroy();

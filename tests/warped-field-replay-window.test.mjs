@@ -17,7 +17,7 @@ test('窗口能从空名单和失败里恢复，等待时不重复提交，退�
     let diaryCalls = 0;
     let replayCalls = 0;
     let mountCalls = 0;
-    let playerDisposals = 0;
+    let playerDisposals = 0, resets = 0;
     let browseMounts = 0;
     let browseDisposals = 0;
     let browseVisible = true;
@@ -53,7 +53,7 @@ test('窗口能从空名单和失败里恢复，等待时不重复提交，退�
                 assert.deepEqual(options.entry, { kind: 'chunk', view: 'panorama', camera: { x: 420, y: 310, scale: 80 } });
             }
             mountCalls++;
-            return { refreshTheme() { themeRefreshes++; }, dispose() { playerDisposals++; } };
+            return { resetCamera() { resets++; }, refreshTheme() { themeRefreshes++; }, dispose() { playerDisposals++; } };
         },
     });
     const submit = () => $('replay-form').dispatchEvent(new window.Event('submit', { cancelable: true }));
@@ -111,6 +111,8 @@ test('窗口能从空名单和失败里恢复，等待时不重复提交，退�
     assert.equal($('replay-status').textContent, '');
     assert.equal(mountCalls, 1);
     assert.ok(state.player);
+    browseOptions.onReplayReset();
+    assert.equal(resets, 1);
     assert.equal(browseVisible, false);
     assert.equal($('replay-setup').hidden, true);
     state.refreshTheme();
@@ -161,13 +163,13 @@ test('window.html：内容安全策略不放宽，回放的界面齐全，只有
     assert.deepEqual([...doc.querySelectorAll('script')].map(node => [node.getAttribute('src'), node.textContent]), [['./window.js', '']]);
     assert.equal(doc.getElementById('replay-text').maxLength, 500);
     const template = doc.getElementById('atlas-replay-template').content;
-    for (const id of ['edit-query', 'play', 'replay', 'prev', 'next', 'pace', 'auto-camera', 'pick', 'position', 'stage-list',
+    for (const id of ['edit-query', 'play', 'replay', 'prev', 'next', 'pace', 'pick', 'position', 'stage-list',
         'tag-layer', 'chunk-layer', 'tag-dock-badge', 'query-banner', 'replay-progress', 'stage-title', 'cue', 'end-note', 'legend',
         'selection', 'replay-measures', 'rank-story', 'source-toggle', 'chunks']) {
         assert.ok(template.querySelector(`#${id}`), id);
     }
     assert.ok(template.querySelector('.plot .plot-caption .plot-caption-main #stage-title'));
-    assert.equal(template.querySelector('#replay-progress').getAttribute('role'), 'progressbar');
+    assert.equal(template.querySelector('#replay-progress').getAttribute('role'), 'slider');
     for (const node of [...doc.querySelectorAll('[title]'), ...template.querySelectorAll('[title]')]) {
         assert.ok(node.closest('.wa-window-controls') && !node.textContent.trim(), `带 title 的只能是纯图标按钮：${node.outerHTML}`);
     }

@@ -18,6 +18,9 @@
 #atlas-browse > .wa-root > .wa-body > .wa-plot-column,
 .wa-replay-player .plot,
 .wa-replay-setup { grid-area: 1 / 1; }
+
+/* 编辑查询时保留旧回放，避免它的浮层与表单重叠。 */
+.wa-replay-setup:not([hidden]) + .wa-replay-player :is(.query-banner, .dock-badge) { visibility: hidden; }
 #atlas-browse > .wa-root > .wa-body > .wa-side,
 .wa-replay-player .inspect { grid-area: 1 / 2; }
 
@@ -32,8 +35,6 @@
     transition: opacity 280ms cubic-bezier(.22, 1, .36, 1), visibility 0s linear 280ms;
 }
 @keyframes wa-replay-panel-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes wa-replay-swap-out { from { opacity: 1; } to { opacity: 0; } }
-@keyframes wa-replay-swap-in { from { opacity: 0; } to { opacity: 1; } }
 
 /* 查询表单：叠在图的上沿。 */
 .wa-replay-setup {
@@ -61,6 +62,7 @@
     font: inherit;
     color-scheme: dark;
 }
+body.light-theme .wa-replay-player .controls select.wa-input,
 body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
 .wa-replay-form select { max-width: min(220px, 45%); }
 .wa-replay-form input { flex: 1 1 12rem; }
@@ -144,9 +146,30 @@ body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
     .dock-badge[data-active="true"] { color: var(--wa-text); border-color: var(--wa-mark); }
 
     /* 整段回放的进度：每一步一段，当前一段随时间填满。 */
-    .replay-progress { display: flex; gap: 3px; height: 3px; margin: 0 16px 6px; }
-    .replay-progress i { flex: 1 1 0; min-width: 4px; overflow: hidden; background: var(--wa-line-soft); }
-    .replay-progress i[data-current] { background: var(--wa-line); }
+    .replay-progress {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        height: 32px;
+        min-width: 0;
+        margin: 0 16px;
+        overflow-x: auto;
+        scrollbar-width: none;
+        cursor: pointer;
+        touch-action: none;
+        user-select: none;
+    }
+    .replay-progress i {
+        flex: 1 1 0;
+        min-width: 32px;
+        height: 4px;
+        overflow: hidden;
+        background: var(--wa-line-soft);
+    }
+    .replay-progress i[data-current] {
+        height: 8px;
+        background: var(--wa-line);
+    }
     .replay-progress b { display: block; height: 100%; background: var(--wa-mark); transform: scaleX(0); transform-origin: left center; }
 
     .plot-caption {
@@ -195,23 +218,8 @@ body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
     }
     .plot-legend { font-size: 12px; line-height: 1.45; color: var(--wa-text-3); }
 
-    /* 换步时旧文字淡出、新文字淡入，不移动位置。 */
-    .inspect-stage { position: relative; display: grid; gap: 8px; transition: height 360ms ease; }
-    .swap-ghost {
-        position: absolute;
-        inset: 0;
-        display: inherit;
-        gap: inherit;
-        align-content: start;
-        justify-items: inherit;
-        text-align: inherit;
-        padding-inline-start: inherit;
-        pointer-events: none;
-        animation: wa-replay-swap-out 340ms ease forwards;
-    }
-    .plot-caption-main[data-step-swap] > :not(.swap-ghost),
-    .plot-caption-meta[data-step-swap] > :not(.swap-ghost),
-    .inspect-stage[data-step-swap] > :not(.swap-ghost) { animation: wa-replay-swap-in 540ms ease both; }
+    /* 阶段说明和图注与步号同步替换。 */
+    .inspect-stage { display: grid; gap: 8px; }
     .source[data-panel-enter],
     .replay-chunks[data-panel-enter] { animation: wa-replay-panel-in 480ms ease both; }
 
@@ -227,11 +235,18 @@ body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
         animation: wa-replay-panel-in 320ms cubic-bezier(.22, 1, .36, 1) both;
     }
     .inspect > * + * { margin-top: 12px; }
+    .controls select.wa-input { width: auto; color-scheme: dark; }
     .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .position { margin-inline-start: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
     .pick { padding: 10px 12px; border: 1px solid var(--wa-line); }
     .pick label { font-size: 12px; color: var(--wa-text-2); }
     .pick .wa-input { margin-block: 6px; }
+
+    :scope .pick button.line {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        min-height: 32px;
+    }
     /* 行有的是按钮：带上 :scope，盖过 atlas.css 里 .wa-root button 的清零。 */
     :scope .line {
         display: flex;
@@ -340,7 +355,6 @@ body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
 @media (prefers-reduced-motion: reduce) {
     #atlas-browse > .wa-root > .wa-body > :is(.wa-plot-column, .wa-side),
     .wa-body[data-replay-playing] > :is(.wa-plot-column, .wa-side) { transition: none; }
-    .wa-replay-player :is(.inspect, .plot-caption, .swap-ghost, .source[data-panel-enter], .replay-chunks[data-panel-enter]),
-    .wa-replay-player :is(.plot-caption-main, .plot-caption-meta, .inspect-stage)[data-step-swap] > * { animation: none; }
-    .wa-replay-player :is(.inspect-stage, .layer[data-docked], .dock-badge) { transition: none; }
+    .wa-replay-player :is(.inspect, .plot-caption, .source[data-panel-enter], .replay-chunks[data-panel-enter]) { animation: none; }
+    .wa-replay-player :is(.layer[data-docked], .dock-badge) { transition: none; }
 }
