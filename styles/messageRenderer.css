@@ -1493,12 +1493,16 @@ body.chat-presentation-immersive.chat-wide-layout .message-item .md-content.cont
 
 /* 🔴 工具结果纯文本内容（禁止 markdown 渲染后的 <pre> 容器） */
 .vcp-tool-result-raw-content {
+    max-width: 100%;
+    min-width: 0;
     margin: 4px 0;
     padding: 8px 10px;
     background: rgba(0, 0, 0, 0.06);
     border-radius: 6px;
     white-space: pre-wrap;
-    word-break: break-word;
+    word-break: normal;
+    overflow-wrap: anywhere;
+    line-break: auto;
     font-family: var(--vcp-chat-code-font-family, 'Consolas', 'Monaco', 'Courier New', monospace) !important;
     font-size: 0.88em;
     line-height: 1.5;
@@ -1528,7 +1532,7 @@ body[data-vcp-theme="dark"] .vcp-tool-result-raw-content {
     white-space: normal;
     word-break: normal;
     overflow-wrap: anywhere;
-    line-break: anywhere;
+    line-break: auto;
 }
 
 .vcp-tool-result-markdown-content pre {
@@ -1536,6 +1540,10 @@ body[data-vcp-theme="dark"] .vcp-tool-result-raw-content {
     padding: 8px 10px;
     background: rgba(0, 0, 0, 0.06);
     border-radius: 6px;
+    white-space: pre-wrap;
+    word-break: normal;
+    overflow-wrap: anywhere;
+    line-break: auto;
     font-family: var(--vcp-chat-code-font-family, 'Consolas', 'Monaco', 'Courier New', monospace) !important;
     font-size: 0.88em;
     line-height: 1.5;
@@ -1547,14 +1555,19 @@ body[data-vcp-theme="dark"] .vcp-tool-result-markdown-content pre {
 }
 
 .vcp-tool-result-markdown-content *,
-.vcp-tool-result-footer *,
-.vcp-tool-result-raw-content {
+.vcp-tool-result-footer * {
     max-width: 100%;
     min-width: 0;
-    white-space: normal;
     word-break: normal;
     overflow-wrap: anywhere;
-    line-break: anywhere;
+    line-break: auto;
+}
+
+.vcp-tool-result-markdown-content pre,
+.vcp-tool-result-markdown-content pre *,
+.vcp-tool-result-footer pre,
+.vcp-tool-result-footer pre * {
+    white-space: pre-wrap;
 }
 
 .vcp-tool-result-markdown-content p,
@@ -1568,7 +1581,7 @@ body[data-vcp-theme="dark"] .vcp-tool-result-markdown-content pre {
     white-space: normal;
     word-break: normal;
     overflow-wrap: anywhere;
-    line-break: anywhere;
+    line-break: auto;
 }
 
 .vcp-tool-result-markdown-content a,
@@ -1622,7 +1635,7 @@ body[data-vcp-theme="dark"] .vcp-tool-result-bubble table {
     white-space: normal;
     word-break: normal;
     overflow-wrap: anywhere;
-    line-break: anywhere;
+    line-break: auto;
 }
 
 .vcp-tool-result-bubble th {
