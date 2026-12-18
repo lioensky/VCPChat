@@ -48,6 +48,25 @@ async function run() {
         const paused = await js('state.player.inspect()');
         assert.equal(paused.index, 1);
         assert.deepEqual(await js('tick().then(() => state.player.inspect())'), paused);
+        const focus = await js(`(() => {
+            $id('pick').click();
+            const row = $id('stage-list').querySelector('button');
+            row.focus();
+            $id('next').click();
+            return [document.activeElement === row, document.querySelectorAll('.swap-ghost').length,
+                $id('caption-step').textContent, $id('stage-list').querySelector('[aria-current]')?.textContent];
+        })()`);
+        assert.deepEqual(focus.slice(0, 2), [true, 0]);
+        assert.match(focus[2], /^03/);
+        assert.match(focus[3], /第 3 步/);
+        assert.equal(await js(`(() => {
+            const key = (key, extra) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...extra }));
+            key('ArrowDown');
+            key('Escape', { keyCode: 229 });
+            const kept = !$id('stages').hidden && document.activeElement === $id('stage-list').querySelectorAll('button')[1];
+            key('Escape');
+            return kept && $id('stages').hidden && document.activeElement === $id('pick');
+        })()`), true);
         if (process.env.ATLAS_SHOT) {
             await js(`$id('edit-query').click(); tick()`);
             fs.writeFileSync(process.env.ATLAS_SHOT, (await wc.capturePage()).resize({ width: 800 }).toPNG());

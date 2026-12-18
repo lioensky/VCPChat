@@ -526,59 +526,31 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         $('source-file').textContent = mayRead ? (item.file ?? '') : '';
         $('source-text').textContent = mayRead ? item.text : '';
     }
+    const rows = new Map();
+    function markStage() {
+        $('stage-list').querySelector('[aria-current]')?.removeAttribute('aria-current');
+        rows.get(index)?.setAttribute('aria-current', 'step');
+    }
     function stageList() {
+        rows.clear();
         const query = $('filter').value.trim();
         const items = playbackStages.flatMap((stage, i) => {
             if (!stage.title.includes(query)) return [];
             const { li, row } = rowItem(stage.title, `第 ${i + 1} 步`, () => {
                 playing = false; setPicker(false); go(i, true); $('pick').focus();
             });
-            if (i === index) row.setAttribute('aria-current', 'step');
+            rows.set(i, row);
             return [li];
         });
         $('stage-list').replaceChildren(...items);
         $('no-stages').hidden = items.length > 0;
+        markStage();
     }
     function setPicker(show) {
         $('stages').hidden = !show;
         $('pick').setAttribute('aria-expanded', String(show));
         $('pick').textContent = show ? '收起阶段' : '查找阶段';
         if (show) { stageList(); $('filter').focus(); }
-    }
-    function stageSwap(container, update) {
-        if (!container) { update(); return; }
-        const animate = !motion.matches && lastRenderedIndex !== -1 && lastRenderedIndex !== index;
-        if (!animate) { update(); return; }
-        for (const old of container.querySelectorAll(':scope > .swap-ghost')) old.remove();
-        const smoothHeight = container.id === 'inspect-stage';
-        const prevH = smoothHeight ? container.getBoundingClientRect().height : 0;
-        const ghost = document.createElement('div');
-        ghost.className = 'swap-ghost';
-        ghost.setAttribute('aria-hidden', 'true');
-        for (const child of container.children) {
-            const clone = child.cloneNode(true);
-            clone.removeAttribute('id');
-            for (const nested of clone.querySelectorAll('[id]')) nested.removeAttribute('id');
-            ghost.append(clone);
-        }
-        if (smoothHeight) container.style.height = '';
-        update();
-        const nextH = smoothHeight ? container.getBoundingClientRect().height : 0;
-        if (smoothHeight && prevH > 0 && nextH > 0 && Math.abs(prevH - nextH) > 1) {
-            container.style.height = `${prevH}px`;
-            void container.offsetHeight;
-            container.style.height = `${nextH}px`;
-            const release = () => { container.style.height = ''; };
-            container.addEventListener('transitionend', release, { once: true });
-            win.setTimeout(release, 420);
-        }
-        container.append(ghost);
-        const drop = () => ghost.remove();
-        ghost.addEventListener('animationend', drop, { once: true });
-        win.setTimeout(drop, 400);
-        container.removeAttribute('data-step-swap');
-        void container.offsetWidth;
-        container.setAttribute('data-step-swap', '');
     }
     function render() {
         const stage = playbackStages[index], tag = stage.kind === 'tag';
@@ -605,17 +577,13 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         const banner = $('query-banner');
         banner.hidden = false;
         $('query-banner-text').textContent = `查询：${phrase}`;
-        stageSwap(root.querySelector('.plot-caption-main'), () => {
+        if (lastRenderedIndex !== index) {
             $('caption-step').textContent = `${stepNo} / ${stepTotal}`;
             $('caption-phase').textContent = tag ? 'Tag 语义观测' : stage.key === 'rank' ? '评分重排' : stage.key === 'hits' ? '命中输出' : 'Chunk 向量检索';
             $('stage-title').textContent = stage.title;
             $('cue').textContent = stage.cue ?? def.cue;
-        });
-        stageSwap(root.querySelector('.plot-caption-meta'), () => {
             $('legend').textContent = stage.legend ?? def.legend;
-        });
-        const edges = stage.edges || [];
-        stageSwap($('inspect-stage'), () => {
+            const edges = stage.edges || [];
             $('query-radius').textContent = queryRadius == null ? '' : `查询半径 ${queryRadius.toFixed(3)}`;
             $('show-evidence').hidden = false;
             $('query-thread').textContent = tag ? '当前计算 · 标签语义观测'
@@ -629,12 +597,12 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
             $('transfers').replaceChildren(...edges.map(([from, to, flow, wormhole]) => rowItem(
                 `${playbackTags.get(from)} → ${playbackTags.get(to)}`,
                 `${Number.isFinite(flow) ? `送达 ${flow.toFixed(4)}` : ''}${wormhole ? ' · 虫洞边' : ''}`).li));
-        });
-        lastRenderedIndex = index;
+            lastRenderedIndex = index;
+            if (!$('stages').hidden) markStage();
+        }
         updateSelection();
         const progress = motion.matches ? 1 : elapsed;
         updateMeasureFrame(stage, progress, cue(stage.key, progress, motion.matches));
-        if (!$('stages').hidden) stageList();
     }
     listen($('play'), 'click', () => { playing = !playing; stepping = false; render(); scheduleShow(); });
     listen($('replay'), 'click', () => {
@@ -648,7 +616,20 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
     listen($('pick'), 'click', () => setPicker($('stages').hidden));
     listen($('filter'), 'input', stageList);
     listen($('stages'), 'keydown', event => {
-        if (event.key === 'Escape') { setPicker(false); $('pick').focus(); }
+        if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const buttons = [...rows.values()];
+        if (event.key === 'Escape') {
+            event.stopPropagation();
+            setPicker(false);
+            $('pick').focus();
+        } else if (event.key === 'Enter' && event.target === $('filter') && buttons.length === 1) {
+            buttons[0].click();
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            const i = buttons.indexOf(event.target);
+            const next = event.key === 'ArrowDown' ? Math.min(i + 1, buttons.length - 1) : i < 0 ? buttons.length - 1 : i - 1;
+            (buttons[next] ?? $('filter')).focus();
+        } else return;
+        event.preventDefault();
     });
     listen($('source-toggle'), 'click', () => { expanded = !expanded; updateSelection(); });
     listen(motion, 'change', () => {

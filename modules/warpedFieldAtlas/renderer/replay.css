@@ -35,8 +35,6 @@
     transition: opacity 280ms cubic-bezier(.22, 1, .36, 1), visibility 0s linear 280ms;
 }
 @keyframes wa-replay-panel-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes wa-replay-swap-out { from { opacity: 1; } to { opacity: 0; } }
-@keyframes wa-replay-swap-in { from { opacity: 0; } to { opacity: 1; } }
 
 /* 查询表单：叠在图的上沿。 */
 .wa-replay-setup {
@@ -199,23 +197,8 @@ body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
     }
     .plot-legend { font-size: 12px; line-height: 1.45; color: var(--wa-text-3); }
 
-    /* 换步时旧文字淡出、新文字淡入，不移动位置。 */
-    .inspect-stage { position: relative; display: grid; gap: 8px; transition: height 360ms ease; }
-    .swap-ghost {
-        position: absolute;
-        inset: 0;
-        display: inherit;
-        gap: inherit;
-        align-content: start;
-        justify-items: inherit;
-        text-align: inherit;
-        padding-inline-start: inherit;
-        pointer-events: none;
-        animation: wa-replay-swap-out 340ms ease forwards;
-    }
-    .plot-caption-main[data-step-swap] > :not(.swap-ghost),
-    .plot-caption-meta[data-step-swap] > :not(.swap-ghost),
-    .inspect-stage[data-step-swap] > :not(.swap-ghost) { animation: wa-replay-swap-in 540ms ease both; }
+    /* 阶段说明和图注与步号同步替换。 */
+    .inspect-stage { display: grid; gap: 8px; }
     .source[data-panel-enter],
     .replay-chunks[data-panel-enter] { animation: wa-replay-panel-in 480ms ease both; }
 
@@ -237,6 +220,12 @@ body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
     .pick { padding: 10px 12px; border: 1px solid var(--wa-line); }
     .pick label { font-size: 12px; color: var(--wa-text-2); }
     .pick .wa-input { margin-block: 6px; }
+
+    :scope .pick button.line {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        min-height: 32px;
+    }
     /* 行有的是按钮：带上 :scope，盖过 atlas.css 里 .wa-root button 的清零。 */
     :scope .line {
         display: flex;
@@ -345,7 +334,6 @@ body.light-theme .wa-replay-form :is(input, select) { color-scheme: light; }
 @media (prefers-reduced-motion: reduce) {
     #atlas-browse > .wa-root > .wa-body > :is(.wa-plot-column, .wa-side),
     .wa-body[data-replay-playing] > :is(.wa-plot-column, .wa-side) { transition: none; }
-    .wa-replay-player :is(.inspect, .plot-caption, .swap-ghost, .source[data-panel-enter], .replay-chunks[data-panel-enter]),
-    .wa-replay-player :is(.plot-caption-main, .plot-caption-meta, .inspect-stage)[data-step-swap] > * { animation: none; }
-    .wa-replay-player :is(.inspect-stage, .layer[data-docked], .dock-badge) { transition: none; }
+    .wa-replay-player :is(.inspect, .plot-caption, .source[data-panel-enter], .replay-chunks[data-panel-enter]) { animation: none; }
+    .wa-replay-player :is(.layer[data-docked], .dock-badge) { transition: none; }
 }
