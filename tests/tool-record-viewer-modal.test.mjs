@@ -1071,3 +1071,21 @@ test('hljs skips bracketed shell logs that are not valid JSON while still highli
     viewer.close();
     dom.window.close();
 });
+
+test('formatToolPayloadText 预览态折叠多模态 image_url Base64 数据块，Raw JSON 模式完整保留', () => {
+    const fakeBase64 = 'A'.repeat(4096);
+    const payload = {
+        content: [
+            { type: 'text', text: '【视频信息】BV1CC4y1a7ee\n【字幕来源：B站CC字幕】' },
+            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${fakeBase64}` } }
+        ]
+    };
+
+    const preview = formatToolPayloadText(payload, { rawJson: false });
+    assert.match(preview, /【视频信息】BV1CC4y1a7ee/);
+    assert.match(preview, /\[多模态图片: image\/jpeg, 约 3\.0 KB/);
+    assert.equal(preview.includes(fakeBase64), false);
+
+    const raw = formatToolPayloadText(payload, { rawJson: true });
+    assert.equal(raw.includes(fakeBase64), true);
+});
