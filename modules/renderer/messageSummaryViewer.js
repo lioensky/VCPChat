@@ -800,12 +800,21 @@ export function createMessageSummaryViewer(refs = {}) {
         if (!info) return;
         const clamped = Math.min(info.chunks.length, Math.max(1, targetCount));
         const hljs = getHljs();
+        const allowJsonHighlight = info.chunks.length === 1;
         for (let i = state.outputChunkCount; i < clamped; i++) {
             const chunk = info.chunks[i];
-            const pre = h(doc, 'pre', 'vcp-summary-card-pre vcp-summary-card-output-pre');
-            const isJson = isLikelyJsonText(chunk.text);
-            renderHighlightedPre(doc, pre, chunk.text, '', [], { hljs, isJson });
-            outputBody.appendChild(pre);
+            const prevPre = outputBody.lastElementChild;
+            const canContinuePrev = Boolean(chunk.continuesPreviousLine) && prevPre?.tagName === 'PRE';
+            const targetEl = canContinuePrev
+                ? h(doc, 'span', 'vcp-summary-card-pre-cont')
+                : h(doc, 'pre', 'vcp-summary-card-pre vcp-summary-card-output-pre');
+            const isJson = allowJsonHighlight && isLikelyJsonText(chunk.text);
+            renderHighlightedPre(doc, targetEl, chunk.text, '', [], { hljs, isJson });
+            if (canContinuePrev) {
+                prevPre.appendChild(targetEl);
+            } else {
+                outputBody.appendChild(targetEl);
+            }
         }
         state.outputChunkCount = clamped;
 
@@ -815,13 +824,20 @@ export function createMessageSummaryViewer(refs = {}) {
         }
         chunkBar.hidden = false;
         const shown = info.chunks[clamped - 1];
+        const nextChunk = info.chunks[clamped];
         const shownLines = Math.max(1, shown.endLine);
         const totalLines = Math.max(1, info.totalLines);
         const isSingleGiantLine = totalLines <= 2 && info.totalChars > MICROCARD_CHUNK_MAX_BYTES;
-        chunkMeta.textContent = isSingleGiantLine
-            ? `已显示 ${formatByteLabel(shown.endChar)} / ${formatByteLabel(info.totalChars)}`
-            : `已显示 ${shownLines} / ${totalLines} 行（${formatByteLabel(shown.endChar)} / ${formatByteLabel(info.totalChars)}）`;
-        moreBtn.textContent = info.chunks[clamped]?.lineCount <= 1 ? `+${Math.round(MICROCARD_CHUNK_MAX_BYTES / 1024)} KB` : '+100 行';
+        if (isSingleGiantLine) {
+            chunkMeta.textContent = `已显示 ${formatByteLabel(shown.endChar)} / ${formatByteLabel(info.totalChars)}`;
+        } else if (nextChunk?.continuesPreviousLine) {
+            chunkMeta.textContent = `已显示至第 ${shownLines} / ${totalLines} 行（未完 · ${formatByteLabel(shown.endChar)} / ${formatByteLabel(info.totalChars)}）`;
+        } else {
+            chunkMeta.textContent = `已显示 ${shownLines} / ${totalLines} 行（${formatByteLabel(shown.endChar)} / ${formatByteLabel(info.totalChars)}）`;
+        }
+        moreBtn.textContent = nextChunk?.partialLongLine
+            ? `+${formatByteLabel(nextChunk.charCount)}`
+            : `+${nextChunk?.lineCount || 100} 行`;
         expandAllBtn.hidden = false;
     }
 
