@@ -3,6 +3,7 @@ import { messageContent, toolHasError } from './side-pane/modelTrajectoryModel.j
 import { extractHostedCallInfo } from '../renderer/hostedToolSummary.js';
 import { extractToolCallHighlights } from '../renderer/toolCallSummaryExtractor.js';
 import {
+    DEFAULT_MAX_CHUNK_CHARS,
     DEFAULT_STEP_CHUNK_LINES,
     formatByteLabel,
     splitTextIntoChunks,
@@ -14,6 +15,9 @@ import {
 } from '../renderer/toolPayloadViewerCore.js';
 
 export { splitTextIntoChunks, formatToolPayloadText, isLikelyJsonText, renderHighlightedPre };
+
+const TCR_INPUT_MAX_CHUNK_CHARS = 131_072; // 128 KB：WriteFile / ApplyDiff 等中等体量入参首屏整块展示
+const TCR_OUTPUT_MAX_CHUNK_CHARS = 65_536; // 64 KB：大屏输出区避免中等体积单行 JSON 过早折断
 
 function h(doc, tag, className, text) {
     const el = doc.createElement(tag);
@@ -578,7 +582,17 @@ export function openToolRecordViewerModal({
     let currentOutputText = '';
     let globalMatches = [];
 
-    const createPaneState = (bodyEl, headMetaEl, chunkBarEl, chunkMetaEl, moreBtnEl, allBtnEl, emptyText, allowTruncatedJson = false) => ({
+    const createPaneState = (
+        bodyEl,
+        headMetaEl,
+        chunkBarEl,
+        chunkMetaEl,
+        moreBtnEl,
+        allBtnEl,
+        emptyText,
+        allowTruncatedJson = false,
+        maxChunkChars = DEFAULT_MAX_CHUNK_CHARS
+    ) => ({
         bodyEl,
         headMetaEl,
         chunkBarEl,
@@ -587,6 +601,7 @@ export function openToolRecordViewerModal({
         allBtnEl,
         emptyText,
         allowTruncatedJson,
+        maxChunkChars,
         lastText: null,
         lastQuery: null,
         isJson: false,
@@ -595,8 +610,28 @@ export function openToolRecordViewerModal({
         chunkMatches: [] // Array<Array<Array<markEl>>>
     });
 
-    const inputPaneState = createPaneState(inputBody, inputHeadMeta, inputChunkBar, inputChunkMeta, inputMoreBtn, inputAllBtn, '（本次调用未记录本地入参）', true);
-    const outputPaneState = createPaneState(outputBody, outputHeadMeta, outputChunkBar, outputChunkMeta, outputMoreBtn, outputAllBtn, '（暂无输出内容）', false);
+    const inputPaneState = createPaneState(
+        inputBody,
+        inputHeadMeta,
+        inputChunkBar,
+        inputChunkMeta,
+        inputMoreBtn,
+        inputAllBtn,
+        '（本次调用未记录本地入参）',
+        true,
+        TCR_INPUT_MAX_CHUNK_CHARS
+    );
+    const outputPaneState = createPaneState(
+        outputBody,
+        outputHeadMeta,
+        outputChunkBar,
+        outputChunkMeta,
+        outputMoreBtn,
+        outputAllBtn,
+        '（暂无输出内容）',
+        false,
+        TCR_OUTPUT_MAX_CHUNK_CHARS
+    );
 
     function updatePaneChunkBar(pane) {
         const { chunks, totalLines, totalChars } = pane.split;
@@ -608,7 +643,10 @@ export function openToolRecordViewerModal({
         let shownChars = 0;
         for (let i = 0; i < pane.visibleChunks; i += 1) shownChars += chunks[i].charCount;
         const nextChunk = chunks[pane.visibleChunks];
-        pane.chunkMetaEl.textContent = `已显示 ${shownEndLine} / ${totalLines} 行（${formatByteLabel(shownChars)} / ${formatByteLabel(totalChars)}）`;
+        const lineIncomplete = Boolean(nextChunk?.continuesPreviousLine);
+        pane.chunkMetaEl.textContent = lineIncomplete
+            ? `已显示至第 ${shownEndLine} / ${totalLines} 行（未完 · ${formatByteLabel(shownChars)} / ${formatByteLabel(totalChars)}）`
+            : `已显示 ${shownEndLine} / ${totalLines} 行（${formatByteLabel(shownChars)} / ${formatByteLabel(totalChars)}）`;
         pane.moreBtnEl.textContent = nextChunk?.partialLongLine
             ? `+${formatByteLabel(nextChunk.charCount)}`
             : `+${nextChunk?.lineCount || DEFAULT_STEP_CHUNK_LINES} 行`;
@@ -617,18 +655,27 @@ export function openToolRecordViewerModal({
 
     function appendChunkDom(pane, chunkIdx, query) {
         const chunk = pane.split.chunks[chunkIdx];
-        const pre = h(doc, 'pre', 'tcr-viewer-pre');
-        const markGroups = [];
         const isPlaceholder = chunkIdx === 0 && pane.split.totalChars === 0;
+        const prevPre = pane.bodyEl.lastElementChild;
+        const canContinuePrev = Boolean(chunk.continuesPreviousLine) && !isPlaceholder && prevPre?.tagName === 'PRE';
+        const targetEl = canContinuePrev
+            ? h(doc, 'span', 'tcr-viewer-pre-cont')
+            : h(doc, 'pre', 'tcr-viewer-pre');
+        const markGroups = [];
+        const shouldHighlightJson = !isPlaceholder && pane.isJson && pane.split.chunks.length === 1;
         renderHighlightedPre(
             doc,
-            pre,
+            targetEl,
             isPlaceholder ? pane.emptyText : chunk.text,
             isPlaceholder ? '' : query,
             markGroups,
-            { hljs, isJson: !isPlaceholder && pane.isJson }
+            { hljs, isJson: shouldHighlightJson }
         );
-        pane.bodyEl.appendChild(pre);
+        if (canContinuePrev) {
+            prevPre.appendChild(targetEl);
+        } else {
+            pane.bodyEl.appendChild(targetEl);
+        }
         pane.chunkMatches[chunkIdx] = markGroups;
         let globalIdx = 0;
         for (const m of globalMatches) {
@@ -643,7 +690,7 @@ export function openToolRecordViewerModal({
         if (pane.lastText === text) return;
         pane.lastText = text;
         pane.isJson = isLikelyJsonText(text, { allowTruncated: pane.allowTruncatedJson || rawJsonMode });
-        pane.split = splitTextIntoChunks(text);
+        pane.split = splitTextIntoChunks(text, { maxChunkChars: pane.maxChunkChars });
         pane.visibleChunks = 1;
     }
 

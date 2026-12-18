@@ -1089,3 +1089,140 @@ test('formatToolPayloadText 预览态折叠多模态 image_url Base64 数据块�
     const raw = formatToolPayloadText(payload, { rawJson: true });
     assert.equal(raw.includes(fakeBase64), true);
 });
+
+test('splitTextIntoChunks avoids tiny stub first chunk before a giant JSON line, modal renders 37KB WriteFile input intact, and ultra-huge continuations stitch seamlessly', async () => {
+    const { splitTextIntoChunks } = await import('../modules/ui-system/tool-record-viewer-modal.js');
+    const writeFileObj = {
+        tool_name: 'FileOperator',
+        arguments: {
+            command: 'WriteFile',
+            content: `package main\n${'const line = "hello world";\n'.repeat(1300)}// TAIL_MARKER`,
+            filePath: '/tmp/ip_guard.go',
+            maid: 'Nova'
+        }
+    };
+    const formatted = formatToolPayloadText(writeFileObj);
+    assert.ok(formatted.length > 35_000 && formatted.length < 60_000);
+
+    // 1) 在默认 24KB 限制下，Chunk 0 应包含前导键并填满预算，而不是只剩 77 字节残废头块
+    const split24k = splitTextIntoChunks(formatted);
+    assert.ok(split24k.chunks[0].charCount >= 24_000, 'first chunk should pack giant line head up to budget');
+    assert.equal(split24k.chunks[0].partialLongLine, true);
+    assert.equal(split24k.chunks[0].continuesPreviousLine, false);
+    assert.equal(split24k.chunks[1].continuesPreviousLine, true);
+    // 按 continuesPreviousLine 无缝拼回完整原文应逐字一致
+    const stitched = split24k.chunks.reduce(
+        (acc, c, i) => (i === 0 ? c.text : `${acc}${c.continuesPreviousLine ? '' : '\n'}${c.text}`),
+        ''
+    );
+    assert.equal(stitched, formatted);
+
+    // 1b) 贴边边界：前导 77B + 恰好略小于 24KB（24,520B）的长行，也不能退回 77B 残废头块
+    const nearEdgeFormatted = formatToolPayloadText({
+        tool_name: 'FileOperator',
+        arguments: {
+            command: 'WriteFile',
+            content: 'B'.repeat(24_500),
+            filePath: '/tmp/near_edge.txt'
+        }
+    });
+    const splitNearEdge = splitTextIntoChunks(nearEdgeFormatted);
+    assert.ok(splitNearEdge.chunks[0].charCount >= 24_000, 'near-threshold long line must also pack into first chunk');
+    assert.equal(splitNearEdge.chunks[1].continuesPreviousLine, true);
+    const stitchedNearEdge = splitNearEdge.chunks.reduce(
+        (acc, c, i) => (i === 0 ? c.text : `${acc}${c.continuesPreviousLine ? '' : '\n'}${c.text}`),
+        ''
+    );
+    assert.equal(stitchedNearEdge, nearEdgeFormatted);
+
+    // 2) 大屏查看器打开 37KB WriteFile 入参：首屏一次性完整显示，不出现残废截断与多余分块栏
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const hljs = require('../vendor/highlight.min.js');
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+    const doc = dom.window.document;
+    const win = dom.window;
+    const viewer = openToolRecordViewerModal({
+        items: makeSampleItems(),
+        initialItemKey: 'turn-1',
+        initialRowKey: 'tool-result:0',
+        win,
+        doc,
+        hljs,
+        fetchRecords: async () => ({
+            records: {
+                'tcr-1': {
+                    id: 'tcr-1',
+                    toolName: 'FileOperator',
+                    success: true,
+                    callContent: writeFileObj,
+                    returnContent: {
+                        status: 'ok',
+                        blob: 'R'.repeat(40_000)
+                    }
+                },
+                'tcr-2': {
+                    id: 'tcr-2',
+                    toolName: 'FileOperator',
+                    success: true,
+                    callContent: {
+                        tool_name: 'FileOperator',
+                        arguments: {
+                            command: 'WriteFile',
+                            content: `${'A'.repeat(150_000)}__END_HUGE__`,
+                            filePath: '/tmp/giant.txt'
+                        }
+                    },
+                    returnContent: 'ok'
+                }
+            },
+            missingIds: [],
+            authStatus: 'ok'
+        })
+    });
+
+    await new Promise(r => setTimeout(r, 15));
+    const inPane = doc.querySelector('[data-pane="input"]');
+    const outPane = doc.querySelector('[data-pane="output"]');
+    assert.equal(inPane.querySelector('.tcr-viewer-chunk-bar').hidden, true);
+    assert.equal(inPane.querySelectorAll('.tcr-viewer-pre').length, 1);
+    // 37KB 超过 24KB hljs 性能护栏降级纯文本时，不应残留空 .hljs 类名
+    assert.equal(inPane.querySelector('.tcr-viewer-pre').classList.contains('hljs'), false);
+    assert.match(inPane.querySelector('.tcr-viewer-pre').textContent, /TAIL_MARKER/);
+    assert.match(inPane.querySelector('.tcr-viewer-pre').textContent, /"filePath": "\/tmp\/ip_guard\.go"/);
+    // UTF-16 代理对切缝保护：Emoji 恰好跨在 maxChunkChars 边界时绝不被劈成孤立高低代理
+    const emojiLine = `${'x'.repeat(24_575)}🚀${'y'.repeat(100)}`;
+    const splitEmoji = splitTextIntoChunks(emojiLine);
+    assert.equal(splitEmoji.chunks.length, 2);
+    assert.equal(splitEmoji.chunks[0].text.endsWith('\uD83D'), false);
+    assert.equal(splitEmoji.chunks[1].text.startsWith('🚀'), true);
+    assert.equal(splitEmoji.chunks[0].text + splitEmoji.chunks[1].text, emojiLine);
+    // 右栏 40KB 输出（< 64KB）也一镜到底完整显示
+    assert.equal(outPane.querySelector('.tcr-viewer-chunk-bar').hidden, true);
+    assert.equal(outPane.querySelectorAll('.tcr-viewer-pre').length, 1);
+
+    // 3) 切到 >150KB 的巨型单行入参：
+    //    - 底部应提示“未完”而不是误导性的“已显示 N / M 行”；
+    //    - 续块无缝拼接在第一个 <pre> 内部；
+    //    - 分块尾巴不单独染成 hljs 彩色，通篇视觉一致。
+    doc.querySelector('[data-tcr-step-index="2"]').click();
+    assert.equal(inPane.querySelector('.tcr-viewer-chunk-bar').hidden, false);
+    assert.match(inPane.querySelector('.tcr-viewer-chunk-meta').textContent, /未完/);
+    assert.equal(inPane.querySelectorAll('.tcr-viewer-pre').length, 1);
+    assert.ok(inPane.querySelector('.tcr-viewer-pre').textContent.length >= 120_000);
+
+    inPane.querySelector('[data-tcr-chunk-action="all-input"]').click();
+    assert.equal(inPane.querySelector('.tcr-viewer-chunk-bar').hidden, true);
+    // 块0+块1（同一行续块）共用第1个 <pre>，后续的 filePath 与闭合括号在第2个 <pre>
+    const pres = [...inPane.querySelectorAll('.tcr-viewer-pre')];
+    assert.equal(pres.length, 2);
+    assert.ok(pres[0].querySelector('.tcr-viewer-pre-cont'));
+    assert.match(pres[0].textContent, /__END_HUGE__/);
+    assert.match(pres[1].textContent, /"filePath": "\/tmp\/giant\.txt"/);
+    assert.equal(pres[1].classList.contains('hljs'), false);
+    assert.equal(pres[1].querySelector('.hljs-attr'), null);
+
+    viewer.close();
+    dom.window.close();
+});
+

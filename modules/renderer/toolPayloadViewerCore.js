@@ -44,6 +44,16 @@ export function formatJsonInputText(raw) {
     return String(raw);
 }
 
+function adjustSliceEndForSurrogate(text, start, proposedEnd) {
+    if (proposedEnd <= start || proposedEnd >= text.length) return proposedEnd;
+    const prevCode = text.charCodeAt(proposedEnd - 1);
+    // 避免把 UTF-16 代理对（Emoji / 四字节汉字）从中间劈开成孤立乱码
+    if (prevCode >= 0xD800 && prevCode <= 0xDBFF && proposedEnd - 1 > start) {
+        return proposedEnd - 1;
+    }
+    return proposedEnd;
+}
+
 export function splitTextIntoChunks(
     text,
     {
@@ -65,7 +75,8 @@ export function splitTextIntoChunks(
                 lineCount: 0,
                 charCount: raw.length,
                 endChar: raw.length,
-                partialLongLine: false
+                partialLongLine: false,
+                continuesPreviousLine: false
             }]
         };
     }
@@ -81,8 +92,9 @@ export function splitTextIntoChunks(
         const firstLine = lines[idx];
 
         if (firstLine.length > maxChunkChars) {
-            for (let pos = 0; pos < firstLine.length; pos += maxChunkChars) {
-                const slice = firstLine.slice(pos, pos + maxChunkChars);
+            for (let pos = 0; pos < firstLine.length; ) {
+                const nextPos = adjustSliceEndForSurrogate(firstLine, pos, Math.min(firstLine.length, pos + maxChunkChars));
+                const slice = firstLine.slice(pos, nextPos);
                 totalShownChars += slice.length;
                 chunks.push({
                     text: slice,
@@ -91,8 +103,10 @@ export function splitTextIntoChunks(
                     lineCount: 1,
                     charCount: slice.length,
                     endChar: totalShownChars,
-                    partialLongLine: true
+                    partialLongLine: true,
+                    continuesPreviousLine: pos > 0
                 });
+                pos = nextPos;
             }
             idx += 1;
             continue;
@@ -101,10 +115,32 @@ export function splitTextIntoChunks(
         const startIdx = idx;
         let charSum = 0;
         const picked = [];
+        let longLineRemainder = null;
         while (idx < lines.length && picked.length < maxLines) {
             const line = lines[idx];
-            const addLen = picked.length > 0 ? line.length + 1 : line.length;
-            if (picked.length > 0 && charSum + addLen > maxChunkChars) break;
+            const sepLen = picked.length > 0 ? 1 : 0;
+            const addLen = line.length + sepLen;
+            if (picked.length > 0 && charSum + addLen > maxChunkChars) {
+                const remainingBudget = maxChunkChars - charSum - sepLen;
+                // 当当前块尚未装满一半且下一行单行就吃掉超过半箱预算时，把该长行前缀拼入当前块，
+                // 彻底避免前导短行留下几十字节的残废头块（含刚好卡在阈值下方的贴边长行）
+                if (
+                    remainingBudget >= 256
+                    && charSum < maxChunkChars * 0.5
+                    && line.length > maxChunkChars * 0.5
+                ) {
+                    const cut = adjustSliceEndForSurrogate(line, 0, Math.min(line.length, remainingBudget));
+                    const headSlice = line.slice(0, cut);
+                    picked.push(headSlice);
+                    charSum += headSlice.length + sepLen;
+                    longLineRemainder = {
+                        lineNumber: idx + 1,
+                        text: line.slice(cut)
+                    };
+                    idx += 1;
+                }
+                break;
+            }
             picked.push(line);
             charSum += addLen;
             idx += 1;
@@ -119,8 +155,29 @@ export function splitTextIntoChunks(
             lineCount: picked.length,
             charCount: chunkText.length,
             endChar: totalShownChars,
-            partialLongLine: false
+            partialLongLine: Boolean(longLineRemainder),
+            continuesPreviousLine: false
         });
+
+        if (longLineRemainder) {
+            const { lineNumber, text: rem } = longLineRemainder;
+            for (let pos = 0; pos < rem.length; ) {
+                const nextPos = adjustSliceEndForSurrogate(rem, pos, Math.min(rem.length, pos + maxChunkChars));
+                const slice = rem.slice(pos, nextPos);
+                totalShownChars += slice.length;
+                chunks.push({
+                    text: slice,
+                    startLine: lineNumber,
+                    endLine: lineNumber,
+                    lineCount: 1,
+                    charCount: slice.length,
+                    endChar: totalShownChars,
+                    partialLongLine: true,
+                    continuesPreviousLine: true
+                });
+                pos = nextPos;
+            }
+        }
     }
 
     return { totalLines: lines.length, totalChars: raw.length, chunks };
@@ -325,13 +382,14 @@ export function renderHighlightedPre(
     { hljs = null, isJson = false, markClassName = 'tcr-viewer-mark' } = {}
 ) {
     preEl.textContent = '';
-    preEl.classList.toggle('hljs', Boolean(isJson && hljs?.highlight));
+    preEl.classList.remove('hljs');
     if (!text) return;
 
     const ranges = collectSearchRanges(text, query);
     if (isJson && hljs?.highlight) {
         const jsonFrag = buildHighlightedJsonFragment(doc, text, ranges, hljs, markGroupsOut, markClassName);
         if (jsonFrag) {
+            preEl.classList.add('hljs');
             preEl.appendChild(jsonFrag);
             return;
         }
