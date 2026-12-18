@@ -162,6 +162,7 @@ export function mountAtlasWindow(root, source, options = {}) {
     atlas = mountBrowse(browse, source, {
         ownWindow: true, windowControls: options.windowControls, replayEntry: replayMode, replayPanel: replay,
         onBrowseField: () => setMode('browse'),
+        onReplayReset: () => player?.resetCamera(),
     });
     listen(replayMode, 'click', () => setMode(mode === 'replay' ? 'browse' : 'replay'));
     listen($('replay-close-setup'), 'click', () => {

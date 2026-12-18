@@ -1751,6 +1751,7 @@ export function mountAtlas(container, source, options = {}) {
     }
     /** 复位：查询视图回到默认的夹角范围；全景图回到整圈，展开的话题团收起。 */
     function onReset() {
+        if (body.hasAttribute('data-replay-playing')) { options.onReplayReset?.(); return; }
         if (state.view === 'query') { state.window[state.kind] = null; schedule(); return; }
         const f = field();
         if (f && state.focus[state.kind] != null) { setFocus(null); return; }
@@ -2366,14 +2367,15 @@ export function mountAtlas(container, source, options = {}) {
                 const cam = state.view === 'panorama' && field() ? camera() : null;
                 return { kind: state.kind, view: state.view, camera: cam ? { x: cam.x, y: cam.y, scale: cam.scale } : null };
             },
-            /** 回放播放时浏览的图和右侧栏让出位置（仍占着格子，样式在 replay.css），复位和查找停用；退出回放时恢复。 */
+            /** 回放播放时浏览的图和右侧栏让出位置（仍占着格子，样式在 replay.css），复位交给播放器，查找停用；退出回放时恢复。 */
             setBrowseVisible(visible) {
                 body.toggleAttribute('data-replay-playing', !visible);
                 for (const node of [plotColumn, side]) {
                     node.inert = !visible;
                     node.setAttribute('aria-hidden', String(!visible));
                 }
-                for (const node of [reset, searchInput]) node.disabled = !visible;
+                searchInput.disabled = !visible;
+                reset.disabled = !visible && !options.onReplayReset;
                 if (!visible) searchList.hidden = true;
             },
         } : {}),

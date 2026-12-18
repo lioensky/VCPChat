@@ -72,7 +72,6 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
     // 粗筛名单没有逐项的距离时，整份名单一起渐亮，不按猜测的先后演。
     const ceiling = coarseDistances.length && coarseDistances.length === playbackChunks.filter(row => row.coarse).length
         ? Math.max(...coarseDistances, cutoff ?? 0) : null;
-    const manualCameras = new Set();
     const layers = { tag: $('tag-layer'), chunk: $('chunk-layer') };
     const motion = win.matchMedia('(prefers-reduced-motion: reduce)');
     const chunkById = new Map(playbackChunks.map(row => [row.id, row]));
@@ -118,7 +117,6 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         for (const [kind, layer] of Object.entries(layers)) {
             atlases[kind] = mountAtlas(layer, playbackSource, { replay: {
                 kind, paint: paintShow, pick: kind === 'chunk' ? selectChunk : undefined,
-                steered() { manualCameras.add(kind); updateCameraControl(); },
             } });
         }
     } catch (error) {
@@ -131,9 +129,6 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         return t < .5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
     };
 
-    function updateCameraControl() {
-        $('auto-camera').hidden = !manualCameras.has(playbackStages[index].kind);
-    }
 
     const rankStory = $('rank-story');
     let rankRevealed = false;
@@ -615,7 +610,6 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
         }
         updateProgress();
         const def = stageDef(stage.key);
-        updateCameraControl();
         const banner = $('query-banner');
         banner.hidden = false;
         $('query-banner-text').textContent = `查询：${phrase}`;
@@ -660,13 +654,6 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
     listen($('prev'), 'click', () => { playing = false; go(index - 1, true); });
     listen($('next'), 'click', () => { playing = false; go(index + 1, true); });
     listen($('pace'), 'click', () => { slow = !slow; render(); });
-    listen($('auto-camera'), 'click', () => {
-        const { kind } = playbackStages[index];
-        atlases[kind].releaseCamera();
-        manualCameras.delete(kind);
-        updateCameraControl();
-        $('play').focus();
-    });
     listen($('pick'), 'click', () => setPicker($('stages').hidden));
     listen($('filter'), 'input', stageList);
     listen($('stages'), 'keydown', event => {
@@ -695,6 +682,7 @@ export function mountReplay(root, model, fallbackText, { autoplay = false, entry
     }
     return {
         dispose,
+        resetCamera() { atlases[playbackStages[index].kind].releaseCamera(); },
         /** 主题换了：两张底图各自重读颜色并重画，回放画上去的点和线用的也是那一份颜色。 */
         refreshTheme() { for (const atlas of Object.values(atlases)) atlas.refreshTheme(); },
         /** 自动核对用：现在停在哪一步、是不是在播、播完没有。 */

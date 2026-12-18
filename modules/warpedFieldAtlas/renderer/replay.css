@@ -18,6 +18,8 @@
 #atlas-browse > .wa-root > .wa-body > .wa-plot-column,
 .wa-replay-player .plot,
 .wa-replay-setup { grid-area: 1 / 1; }
+/* 编辑查询时保留旧回放，避免它的浮层与表单重叠。 */
+.wa-replay-setup:not([hidden]) + .wa-replay-player :is(.query-banner, .dock-badge) { visibility: hidden; }
 #atlas-browse > .wa-root > .wa-body > .wa-side,
 .wa-replay-player .inspect { grid-area: 1 / 2; }
 
