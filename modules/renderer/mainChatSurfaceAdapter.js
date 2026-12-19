@@ -275,7 +275,9 @@ export function createMainChatSurfaceAdapter({
             if (disposed) return Promise.resolve(false);
             return streamServices.streamProjection.startStreamingMessage(message, messageItem);
         },
-        cancelStream(messageId, reason) { return disposed ? Promise.resolve(null) : bridge.cancelOperation(messageId, reason); },
+        cancelStream(messageId, reason, pendingContext) {
+            return disposed ? Promise.resolve(null) : bridge.cancelOperation(messageId, reason, pendingContext);
+        },
         disposeStream(messageId, reason) { return disposed ? Promise.resolve(false) : bridge.disposeOperation(messageId, reason); },
         async dispose() {
             if (disposed) return;
