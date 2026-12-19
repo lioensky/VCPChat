@@ -481,15 +481,15 @@ export const tools = {
     },
     'BilibiliFetch': {
         displayName: 'B站内容获取',
-        description: '获取B站视频/课堂内容（四级字幕+ASR兜底、双轨视觉分镜、弹幕、评论、搜索及UP主投稿）。[后端插件: BilibiliFetch v2.6]',
+        description: '获取B站视频/番剧/课堂内容（四级字幕+ASR兜底、双轨视觉分镜、弹幕、评论、搜索及UP主投稿）。[后端插件: BilibiliFetch v2.7]',
         commandParam: 'action',
         commandValueMap: { 'fetch': 'fetch_video' },
         commands: {
             'fetch': {
-                description: '获取视频或课堂内容',
+                description: '获取视频、番剧或课堂内容',
                 params: [
                     { name: 'maid', type: 'text', required: true, placeholder: '你的名字' },
-                    { name: 'url', type: 'text', required: true, placeholder: 'BV号 / 视频链接 / b23·bili2233短链 / 课堂 ss7344 或 ep279605' },
+                    { name: 'url', type: 'text', required: true, placeholder: 'BV号 / 视频链接 / 番剧 bangumi/play/ep<id> / b23·bili2233短链 / 课堂 ss7344 或 ep279605' },
                     { name: 'snapshots', type: 'text', required: false, advanced: false, description: '视觉取样 (snapshots)', placeholder: '留空=默认全片分镜 | all | none | cover | 45-49 | 10,60' },
                     { name: 'sub_range', type: 'text', required: false, description: '字幕续读区间 (sub_range)', placeholder: '例如: 90-180 或 180-（秒）' },
                     { name: 'lang', type: 'text', required: false, description: '字幕语言 (lang)', placeholder: 'ai-zh' },
