@@ -465,3 +465,26 @@ test('内容卡片：取消勾选的序号只交给本次渲染，总开关显�
     await f.result;
     assert.deepEqual(JSON.parse([...storage.values()][0]), defaults);
 });
+
+test('适应内容只在选中时附加 fit，成功导出后下次沿用；拖宽度滑块改为自定义', async (t) => {
+    const storage = new Map();
+    const renders = [];
+    const f = fixture(t, { render: async (settings) => { renders.push(settings); return first; } }, storage);
+    await until(() => !f.action('copy').disabled);
+    f.$('[data-mode="fit"]').click();
+    await until(() => renders.length === 2 && !f.action('copy').disabled);
+    assert.deepEqual(renders[1], { ...defaults, fit: true });
+    assert.equal(f.$('[data-value="width"]').textContent, '按内容');
+    f.action('copy').click();
+    await f.result;
+    assert.deepEqual(JSON.parse([...storage.values()][0]), { ...defaults, fit: true });
+
+    const next = fixture(t, { render: async (settings) => { renders.push(settings); return first; } }, storage);
+    assert.equal(next.$('[data-mode="fit"]').getAttribute('aria-pressed'), 'true');
+    await until(() => !next.action('copy').disabled);
+    next.input('width', 700);
+    next.input('width', 700, 'change');
+    await until(() => renders.at(-1).width === 700);
+    assert.equal(renders.at(-1).fit, undefined);
+    assert.equal(next.$('[data-mode="custom"]').getAttribute('aria-pressed'), 'true');
+});

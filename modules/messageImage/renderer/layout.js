@@ -220,7 +220,9 @@ function serializeStaticItem(source, settings) {
     })) {
         clone.style.setProperty(key, value, 'important');
     }
-    return { html: clone.outerHTML, width };
+    // 适应内容：排版不变，只把输出裁到助手正文与名字、时间的右沿。
+    const fit = Boolean(settings.fit) && settings.width == null && source.matches?.('.assistant');
+    return fit ? { html: clone.outerHTML, width, fit } : { html: clone.outerHTML, width };
 }
 
 function collectHeadNodes(doc) {

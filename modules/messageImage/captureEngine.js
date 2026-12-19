@@ -28,6 +28,20 @@ function normalizeScale(rawScale) {
     return Math.round(Math.min(MAX_SCALE, Math.max(1, parsed)) * 100) / 100;
 }
 
+// 适应内容：在捕获窗口里量助手正文、名字和时间的右沿。
+function fittedRight(item) {
+    const wrapper = item.querySelector(':scope.assistant > .details-and-bubble-wrapper');
+    const body = wrapper?.querySelector(':scope > .md-content');
+    if (!body) return null;
+    let right = body.getBoundingClientRect().right;
+    for (const node of wrapper.querySelectorAll(':scope > *, :scope > .name-time-block > *')) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width && rect.height) right = Math.max(right, rect.right);
+    }
+    return right;
+}
+
+
 function gcd(a, b) {
     while (b) [a, b] = [b, a % b];
     return a;
@@ -75,10 +89,13 @@ function buildInjectScript(payload, background, { padCss = 0 } = {}) {
         bgCss: `rgb(${background[0]}, ${background[1]}, ${background[2]})`,
         gap: clampInt(payload.gap, 0, 200, GAP),
         padCss: Number(padCss) > 0 ? Number(padCss) : 0,
+        fit: (Array.isArray(payload.items) ? payload.items : []).map((item) => item?.fit === true),
     });
 
     return `(async () => {
         const data = ${serialized};
+        ${fittedRight.toString()}
+
         const resetAttrs = (el, pairs) => {
             for (const attr of [...el.attributes]) {
                 if (attr.name !== 'lang') el.removeAttribute(attr.name);
@@ -190,12 +207,13 @@ function buildInjectScript(payload, background, { padCss = 0 } = {}) {
 
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
-        return targets.map((el) => {
+        return targets.map((el, index) => {
             const rect = el.getBoundingClientRect();
+            const right = data.fit[index] ? fittedRight(el) : null;
             return {
                 x: rect.left + window.scrollX,
                 y: rect.top + window.scrollY,
-                width: rect.width,
+                width: right > rect.left ? Math.min(rect.width, right - rect.left) : rect.width,
                 height: rect.height,
             };
         });

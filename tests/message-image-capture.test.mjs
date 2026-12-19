@@ -579,7 +579,7 @@ test('createCaptureSession 放行跨代 agentId 头像、群头像、集中头�
     }
 });
 
-test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片不进入负载', () => {
+test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片与适应内容标记写入负载', () => {
     const dom = new JSDOM(`<!DOCTYPE html><body><div id="chatMessages">
         <div class="message-item assistant" data-message-id="1" style="padding:0">
             <div class="details-and-bubble-wrapper"><div class="md-content">
@@ -603,11 +603,13 @@ test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片�
     try {
         const cards = exportCards(items);
         assert.deepEqual(cards.map((card) => card.label), ['消息 1 · 1. 今日天气', '消息 1 · 2. 未来三天', '消息 2 · 3. 单块内容']);
-        const settings = { tools: true, thoughts: true, pad: 0, scale: 1, width: null, excluded: new Set([cards[0].node, cards[2].root]) };
+        const settings = { tools: true, thoughts: true, pad: 0, scale: 1, fit: true, width: null, excluded: new Set([cards[0].node, cards[2].root]) };
         const payload = collectCapturePayload(items, settings, { background: { r: 0, g: 0, b: 0 } });
         assert.doesNotMatch(payload.items[0].html, /今日天气/);
         assert.match(payload.items[0].html, /未来三天/);
         assert.doesNotMatch(payload.items[1].html, /单块内容/);
+        assert.equal(payload.items[0].fit, true);
+        assert.equal(payload.items[1].fit, undefined); // 只裁助手消息
     } finally {
         globalThis.window = prevWindow;
         globalThis.getComputedStyle = prevGetComputedStyle;

@@ -24,6 +24,7 @@ function readPreferences(defaults) {
             pad: bounded(saved.pad, 0, PAD_MAX) ? Math.round(saved.pad) : defaults.pad,
             scale: bounded(saved.scale, 1, 2) ? Math.round(saved.scale * 100) / 100 : defaults.scale,
             ...Object.fromEntries(CONTENT_KEYS.map(key => [key, typeof saved[key] === 'boolean' ? saved[key] : defaults[key]])),
+            ...(saved.fit === true && !bounded(saved.width, WIDTH_MIN, WIDTH_MAX) ? { fit: true } : {}),
         };
     } catch {
         return null;
@@ -96,6 +97,7 @@ function buildPanel({ primaryAction, scales, count, available, cards }) {
                         <span class="message-image-preview-label">排版宽度</span>
                         <div class="message-image-preview-group" role="group" aria-label="宽度模式">
                             <button type="button" data-mode="original">原宽</button>
+                            <button type="button" data-mode="fit">适应内容</button>
                             <button type="button" data-mode="custom">自定义</button>
                         </div>
                         <div class="message-image-preview-range">
@@ -276,13 +278,15 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         $('[data-value="width"]').textContent = `${Math.round(settings.width ?? originalWidth)} px`;
         pad.value = settings.pad;
         $('[data-value="pad"]').textContent = `${settings.pad} px`;
+        const mode = settings.width !== null ? 'custom' : settings.fit ? 'fit' : 'original';
+        if (settings.fit && settings.width === null) $('[data-value="width"]').textContent = '按内容';
         if (master) {
             master.checked = cardInputs.every((input) => input.checked);
             master.indeterminate = !master.checked && cardInputs.some((input) => input.checked);
         }
         for (const button of dialog.querySelectorAll('[data-mode], [data-scale], [data-zoom]')) {
             let pressed;
-            if (button.dataset.mode) pressed = button.dataset.mode === (settings.width === null ? 'original' : 'custom');
+            if (button.dataset.mode) pressed = button.dataset.mode === mode;
             else if (button.dataset.zoom) pressed = button.dataset.zoom === zoom;
             else pressed = Number(button.dataset.scale) === settings.scale;
             button.setAttribute('aria-pressed', String(pressed));
@@ -340,9 +344,10 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     }
 
     function resetSettings() {
-        const changed = cardInputs.some((input) => !input.checked)
+        const changed = Boolean(settings.fit) || cardInputs.some((input) => !input.checked)
             || Object.keys(defaults).some(key => settings[key] !== defaults[key]);
         Object.assign(settings, defaults);
+        delete settings.fit;
         for (const input of cardInputs) input.checked = true;
         customWidth = widthInRange(originalWidth);
         preferenceHint = '已恢复默认 · 成功导出后记住';
@@ -480,6 +485,8 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
             syncView();
         } else if (mode && button.getAttribute('aria-pressed') !== 'true') {
             settings.width = mode === 'custom' ? customWidth : null;
+            if (mode === 'fit') settings.fit = true;
+            else delete settings.fit;
             changeSettings();
         } else if (nextScale && Number(nextScale) !== settings.scale) {
             settings.scale = Number(nextScale);
@@ -497,7 +504,10 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         }
         const key = input.dataset.setting;
         // 拖宽度滑块就是自定义宽度，不用先点“自定义”。
-        if (key === 'width') settings.width = customWidth = widthInRange(Number(input.value));
+        if (key === 'width') {
+            settings.width = customWidth = widthInRange(Number(input.value));
+            delete settings.fit;
+        }
         else if (key === 'pad') settings.pad = Math.min(PAD_MAX, Math.max(0, Math.round(Number(input.value))));
         else if (CONTENT_KEYS.includes(key) && has[key]) settings[key] = input.checked;
         else return;
