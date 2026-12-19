@@ -191,6 +191,23 @@ for (const sign of [-1, 1]) {
 }
 
 for (const direction of [-1, 1]) {
+    test(`inertia at the edge is consumed only until the last paint (${direction})`, () => {
+        const f = wheelFixture(120);
+        const edge = direction > 0 ? f.active.baseY * 18 : 0;
+        f.wheel(direction * 6000);
+        for (let i = 0; i < 60; i++) {
+            f.tick();
+            if (f.active.viewportY * 18 === edge && f.frames.size === 1) break;
+        }
+        assert.equal(f.active.viewportY * 18, edge);
+        assert.notEqual(f.painted(), edge);
+        assert.equal(f.wheel(direction * 0.5), false);
+        f.tick();
+        assert.equal(f.painted(), edge);
+        assert.equal(f.wheel(direction * 0.5), true);
+        f.dispose();
+    });
+
     test(`press freezes the displayed row and cancels queued travel (${direction})`, () => {
         for (const delay of [0, 1, 2, 5, 8]) {
             const f = wheelFixture(120);
