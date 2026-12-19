@@ -1173,6 +1173,16 @@ export const chatManager = (() => {
             if (!isSelectionCurrent()) return;
 
             if (topics && !topics.error && topics.length > 0) {
+                const existingItemConfig = currentSelectedItem.config;
+                if (existingItemConfig && typeof existingItemConfig === 'object') {
+                    currentSelectedItem = {
+                        ...currentSelectedItem,
+                        config: { ...existingItemConfig, topics },
+                    };
+                    currentSelectedItemRef.set(currentSelectedItem);
+                    chatContext?.setSelectedItem(currentSelectedItem);
+                }
+                itemListManager?.updateLoadedItemConfig?.(itemId, itemType, { topics });
                 let topicToLoadId = topics[0].id;
                 const lockedTopicId = itemType === 'agent'
                     ? window.flowlockManager?.getLockedTopicId?.(itemId)
@@ -1454,6 +1464,35 @@ export const chatManager = (() => {
         return true;
     }
 
+    function replaceSelectedAgentTopicUnread(targetRef, agentId, targetTopicId, unread, unreadSource = null) {
+        const snapshot = targetRef?.get?.();
+        if (!snapshot || snapshot.type !== 'agent' || snapshot.id !== agentId) return null;
+        const baseConfig = snapshot.config && typeof snapshot.config === 'object' ? snapshot.config : null;
+        const existingTopics = Array.isArray(baseConfig?.topics)
+            ? baseConfig.topics
+            : (Array.isArray(snapshot.topics) ? snapshot.topics : null);
+        if (!Array.isArray(existingTopics)) return null;
+        let changed = false;
+        const nextTopics = existingTopics.map(entry => {
+            if (String(entry?.id) !== String(targetTopicId)) return entry;
+            changed = true;
+            const updated = { ...entry, unread };
+            if (unread && unreadSource) updated.unreadSource = unreadSource;
+            else delete updated.unreadSource;
+            return updated;
+        });
+        if (!changed) return null;
+        const nextSelected = baseConfig
+            ? { ...snapshot, config: { ...baseConfig, topics: nextTopics } }
+            : { ...snapshot, topics: nextTopics };
+        targetRef.set(nextSelected);
+        if (targetRef === currentSelectedItemRef) {
+            chatContext?.setSelectedItem(nextSelected);
+        }
+        itemListManager?.updateLoadedItemConfig?.(agentId, 'agent', { topics: nextTopics });
+        return nextTopics;
+    }
+
     async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, watcherLeaseToken = null) {
         const loadToken = ++activeHistoryLoadToken;
         setNextUiEmptyStateActive(false);
@@ -1530,13 +1569,38 @@ export const chatManager = (() => {
             return;
         }
 
-        if (Array.isArray(historyResult)) {
+        const resolveTopicUnreadSnapshot = () => {
             const manager = topicListManager || window.topicListManager;
+            const activeSelected = currentSelectedItemRef.get();
+            const ownerTopics = (activeSelected?.id === itemId && activeSelected?.type === itemType)
+                ? (activeSelected?.config || activeSelected)?.topics
+                : null;
+            const ownerTopic = Array.isArray(ownerTopics)
+                ? ownerTopics.find(t => String(t?.id) === String(topicId))
+                : null;
+            const topicMeta = manager?.getTopicMeta?.(itemId, itemType, topicId) || ownerTopic;
+            const isManualUnread = topicMeta?.unread === true && topicMeta?.unreadSource === 'manual';
+            const shouldAutoClearUnread = itemType === 'agent'
+                && !String(topicId || '').startsWith('sidechat_')
+                && topicMeta?.unread === true
+                && !isManualUnread;
+            return { manager, ownerTopics, ownerTopic, topicMeta, isManualUnread, shouldAutoClearUnread };
+        };
+
+        let pendingAutoUnreadClear = false;
+        if (Array.isArray(historyResult)) {
+            const { manager, topicMeta, isManualUnread, shouldAutoClearUnread } = resolveTopicUnreadSnapshot();
+            pendingAutoUnreadClear = shouldAutoClearUnread;
+            const initialUnreadCount = isManualUnread
+                ? -1
+                : (shouldAutoClearUnread
+                    ? (globalThis.topicUnread?.calculateTopicUnreadCount?.(topicMeta, historyResult) ?? -1)
+                    : 0);
             manager?.updateTopicMessageCount?.(topicId, historyResult.length, {
                 itemId,
                 itemType,
                 isCurrent: true,
-                unreadCount: 0
+                unreadCount: initialUnreadCount
             });
         }
 
@@ -1628,6 +1692,39 @@ export const chatManager = (() => {
         // This never persists partial output; terminal persistence remains coordinator-owned.
         await streamProjection?.reconcileConversation?.({ itemType, itemId, topicId });
         if (abortIfStale()) return;
+
+        // 仅在历史与活动流完整投影至界面且当前会话未被抢占取消后，才将非手动自动未读话题持久化标为已读。
+        // 被快速切换/启动恢复覆盖的加载绝不吞掉未读；写盘失败时亦不污染内存状态。
+        if (pendingAutoUnreadClear && Array.isArray(historyResult) && typeof electronAPI?.setTopicUnread === 'function') {
+            const { manager, shouldAutoClearUnread } = resolveTopicUnreadSnapshot();
+            if (shouldAutoClearUnread) {
+                try {
+                    const readResult = await electronAPI.setTopicUnread(itemId, topicId, false);
+                    if (readResult?.success) {
+                        replaceSelectedAgentTopicUnread(currentSelectedItemRef, itemId, topicId, false);
+                        manager?.markTopicReadInMemory?.(itemId, itemType, topicId);
+                        if (!abortIfStale()) {
+                            manager?.updateTopicMessageCount?.(topicId, historyResult.length, {
+                                itemId,
+                                itemType,
+                                isCurrent: true,
+                                unreadCount: 0
+                            });
+                        }
+                        if (itemListManager && typeof itemListManager.refreshUnreadCounts === 'function') {
+                            itemListManager.refreshUnreadCounts();
+                        } else if (itemListManager) {
+                            itemListManager.loadItems();
+                        }
+                    } else {
+                        console.warn('[ChatManager] Failed to auto-clear topic unread on open:', readResult?.error);
+                    }
+                } catch (error) {
+                    console.warn('[ChatManager] Failed to auto-clear topic unread state:', error);
+                }
+                if (abortIfStale()) return;
+            }
+        }
 
         if (electronAPI.watcherStart && agentConfigForHistory?.agentDataPath) {
             const historyFilePath = joinAgentTopicHistoryPath(agentConfigForHistory.agentDataPath, topicId);
@@ -2341,6 +2438,36 @@ export const chatManager = (() => {
                 return;
             }
         }
+        const clearTopicUnreadOnUserSend = async (targetAgentId, targetTopicId) => {
+            if (!targetAgentId || !targetTopicId || String(targetTopicId).startsWith('sidechat_')) return;
+            let clearedOnDisk = false;
+            if (typeof electronAPI?.setTopicUnread === 'function') {
+                try {
+                    const readResult = await electronAPI.setTopicUnread(targetAgentId, targetTopicId, false);
+                    if (readResult?.success) {
+                        clearedOnDisk = true;
+                    } else {
+                        console.warn('[ChatManager] Failed to mark topic as read:', readResult?.error);
+                    }
+                } catch (error) {
+                    console.warn('[ChatManager] Failed to clear persistent topic unread state:', error);
+                }
+            }
+            if (clearedOnDisk) {
+                const manager = topicListManager || window.topicListManager;
+                manager?.markTopicReadInMemory?.(targetAgentId, 'agent', targetTopicId);
+                const seenRefs = new Set([sendSelectedItemRef, currentSelectedItemRef]);
+                for (const targetRef of seenRefs) {
+                    replaceSelectedAgentTopicUnread(targetRef, targetAgentId, targetTopicId, false);
+                }
+            }
+            if (itemListManager && typeof itemListManager.refreshUnreadCounts === 'function') {
+                itemListManager.refreshUnreadCounts();
+            } else if (itemListManager) {
+                itemListManager.loadItems();
+            }
+        };
+
         if (!request?.conversation && !request?.checkpointMessageId
             && typeof electronAPI.topicAdmissionSubmit === 'function') {
             try {
@@ -2367,6 +2494,7 @@ export const chatManager = (() => {
                         uiHelper.autoResizeTextarea(input);
                     }
                 }
+                await clearTopicUnreadOnUserSend(sendContext.agentId, sendContext.topicId);
                 notifySendState();
                 return accepted;
             } catch (error) {
@@ -2433,30 +2561,12 @@ export const chatManager = (() => {
             }
         }
 
-        // 用户已参与该话题：同步清除 TopicSponsor/手动设置的持久化未读标记。
-        // 之前这里只刷新徽章，并未真正修改 topic.unread，导致无数字“未读”长期残留。
-        // 侧聊子话题不在 Agent 话题列表里，不参与未读标记与主列表角标刷新
+        // 用户真实发言已持久化落盘：同步清除 TopicSponsor/手动设置的持久化未读标记。
+        // 侧聊子话题与流中自动压缩接续（checkpointMessageId）不触碰主话题未读书签与主列表角标。
         const isSideConversation = !!request?.conversation;
-        if (!isSideConversation) try {
-            const readResult = await electronAPI.setTopicUnread(
-                currentSelectedItem.id,
-                currentTopicId,
-                false
-            );
-            if (!readResult?.success) {
-                console.warn('[ChatManager] Failed to mark topic as read:', readResult?.error);
-            }
-        } catch (error) {
-            console.warn('[ChatManager] Failed to clear persistent topic unread state:', error);
-        }
-
-        // After saving history and clearing the persistent marker, refresh the unread counts.
-        if (isSideConversation) {
-            // 侧聊不刷新主列表
-        } else if (itemListManager && typeof itemListManager.refreshUnreadCounts === 'function') {
-            itemListManager.refreshUnreadCounts();
-        } else if (itemListManager) {
-            itemListManager.loadItems();
+        const isAutomaticCompactionContinuation = Boolean(request?.checkpointMessageId);
+        if (!isSideConversation && !isAutomaticCompactionContinuation) {
+            await clearTopicUnreadOnUserSend(sendContext.agentId, sendContext.topicId);
         }
 
         const thinkingMessageId = `msg_${Date.now()}_assistant_${Math.random().toString(36).substring(2, 9)}`;

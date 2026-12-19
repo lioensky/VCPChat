@@ -269,7 +269,16 @@ test('a hidden old config request cannot publish over a newly selected assistant
 
 test('unread prioritization uses bounded workers and stops dispatching when hidden', async () => {
     const pending = [];
-    const f = await fixture({ history: () => new Promise(resolve => pending.push(resolve)) });
+    const unreadTopics = Array.from({ length: 100 }, (_, i) => ({
+        id: `t${i}`,
+        name: `Topic ${i}`,
+        unread: true,
+        unreadSource: 'plugin'
+    }));
+    const f = await fixture({
+        config: () => ({ id: 'agent-a', topics: unreadTopics }),
+        history: () => new Promise(resolve => pending.push(resolve))
+    });
     try {
         f.doc.getElementById('topicSearchInput').value = '未读话题';
         const load = f.window.topicListManager.loadTopicList();

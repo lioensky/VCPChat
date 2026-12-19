@@ -454,6 +454,9 @@ window.topicListManager = (() => {
                 return;
             }
             if (payload?.kind === 'purge' && payload.topicIds?.length) mainRendererFunctions.onTopicsDeleted?.(payload);
+            if (payload?.itemType === 'agent' && ['archive', 'restore', 'purge'].includes(payload?.kind)) {
+                itemListManager?.refreshUnreadCounts?.();
+            }
             const item = currentSelectedItemRef.get();
             if (item?.type !== payload?.itemType || item?.id !== payload?.itemId) return;
             snapshotDirty = true;
@@ -511,64 +514,136 @@ window.topicListManager = (() => {
         return chatRepository.getHistory(itemId, itemType, topicId);
     }
 
-    function hasUserParticipation(history) {
-        return Array.isArray(history) && history.some(message =>
-            message &&
-            message.role === 'user' &&
-            message.isThinking !== true
+    const topicSummaryEpochs = new Map();
+    const clearingLegacyUnreadKeys = new Set();
+
+    const topicUnreadAuthority = globalThis.topicUnread || (() => {
+        const sources = new Set(['manual', 'plugin', 'deskpet', 'sync', 'auto']);
+        const isCheckpoint = m => Boolean(
+            m && m.role === 'user'
+            && m.contextCompaction?.kind === 'vchat-context-checkpoint'
+            && m.contextCompaction?.version === 1
+            && typeof m.contextCompaction.checkpoint === 'string'
         );
+        const isRealUser = m => Boolean(m && m.role === 'user' && m.isThinking !== true && !isCheckpoint(m));
+        const hasUser = history => Array.isArray(history) && history.some(isRealUser);
+        const countAuto = history => {
+            if (!Array.isArray(history) || history.length === 0) return 0;
+            let count = 0;
+            for (const m of history) {
+                if (!m || m.role === 'system' || m.isThinking === true || isCheckpoint(m)) continue;
+                if (m.role === 'user') return 0;
+                if (m.role === 'assistant') count += 1;
+            }
+            return count;
+        };
+        const isStaleLegacy = (topic, history) => topic?.unread === true && !sources.has(topic.unreadSource) && hasUser(history);
+        const hasValidMarker = (topic, history) => topic?.unread === true && !isStaleLegacy(topic, history);
+        const calcCount = (topic, history) => {
+            if (topic?.unread !== true) return 0;
+            if (topic.unreadSource === 'manual') return -1;
+            const auto = countAuto(history);
+            if (auto > 0) return auto;
+            return hasValidMarker(topic, history) ? -1 : 0;
+        };
+        return {
+            isContextCheckpoint: isCheckpoint,
+            isRealUserMessage: isRealUser,
+            hasUserParticipation: hasUser,
+            countAutoUnreadMessages: countAuto,
+            isStaleLegacyUnreadMarker: isStaleLegacy,
+            hasValidPersistentUnreadMarker: hasValidMarker,
+            calculateTopicUnreadCount: calcCount,
+        };
+    })();
+
+    function bumpTopicSummaryEpoch(key) {
+        const next = (topicSummaryEpochs.get(key) || 0) + 1;
+        topicSummaryEpochs.set(key, next);
+        if (topicSummaryEpochs.size > TOPIC_SUMMARY_CACHE_LIMIT * 2) {
+            topicSummaryEpochs.delete(topicSummaryEpochs.keys().next().value);
+        }
+        return next;
     }
 
-    function hasValidPersistentUnreadMarker(topic, history) {
-        if (topic?.unread !== true) return false;
-        if (topic.unreadSource === 'manual') return true;
-
-        // Agent/TopicSponsor 产生的旧未读标记在用户参与后即失效。
-        return !hasUserParticipation(history);
+    function isStaleLegacyUnreadMarker(topic, history) {
+        return topicUnreadAuthority.isStaleLegacyUnreadMarker(topic, history);
     }
 
-    async function clearStalePersistentUnreadMarker(topic, itemId, history) {
-        if (
-            topic?.unread !== true ||
-            topic.unreadSource === 'manual' ||
-            !hasUserParticipation(history)
-        ) {
+    async function clearStalePersistentUnreadMarker(topic, itemId, history, itemType = 'agent') {
+        if (itemType !== 'agent' || !itemId || !topic?.id || !isStaleLegacyUnreadMarker(topic, history)) {
             return;
         }
+        const flightKey = `${itemId}:${topic.id}`;
+        if (clearingLegacyUnreadKeys.has(flightKey)) return;
+        clearingLegacyUnreadKeys.add(flightKey);
 
+        const prevUnread = topic.unread;
+        const prevSource = topic.unreadSource;
         topic.unread = false;
         delete topic.unreadSource;
 
         try {
             const result = await electronAPI.setTopicUnread(itemId, topic.id, false);
             if (!result?.success) {
+                topic.unread = prevUnread;
+                if (prevSource !== undefined) topic.unreadSource = prevSource;
                 console.warn(`[TopicListManager] 清理话题 ${topic.id} 的残留未读标记失败:`, result?.error);
             }
         } catch (error) {
+            topic.unread = prevUnread;
+            if (prevSource !== undefined) topic.unreadSource = prevSource;
             console.warn(`[TopicListManager] 清理话题 ${topic.id} 的残留未读标记失败:`, error);
+        } finally {
+            clearingLegacyUnreadKeys.delete(flightKey);
         }
     }
 
-    /**
-     * 统计完全由 Agent 主动发起、尚无用户参与的话题消息数。
-     * 系统消息和思考占位不参与判断；历史中只要出现过用户消息就返回 0。
-     * @param {Array} history - 消息历史
-     * @returns {number}
-     */
-    function countUnreadMessages(history) {
-        if (!Array.isArray(history) || history.length === 0) return 0;
-
-        const effectiveMessages = history.filter(message =>
-            message &&
-            message.role !== 'system' &&
-            message.isThinking !== true
-        );
-
-        if (effectiveMessages.some(message => message.role === 'user')) {
-            return 0;
+    function getTopicMeta(itemId, itemType, topicId) {
+        if (!itemId || !itemType || !topicId) return null;
+        if (managedItemKey === `${itemType}:${itemId}`) {
+            const found = availableTopics.find(topic => String(topic?.id) === String(topicId));
+            if (found) return found;
         }
+        if (Array.isArray(currentItemConfig?.topics) && managedItemKey === `${itemType}:${itemId}`) {
+            return currentItemConfig.topics.find(topic => String(topic?.id) === String(topicId)) || null;
+        }
+        return null;
+    }
 
-        return effectiveMessages.filter(message => message.role === 'assistant').length;
+    function markTopicReadInMemory(itemId, itemType, topicId) {
+        if (!itemId || itemType !== 'agent' || !topicId) return;
+        const key = JSON.stringify([itemType, itemId, String(topicId)]);
+        bumpTopicSummaryEpoch(key);
+        if (managedItemKey === `${itemType}:${itemId}`) {
+            for (const list of [availableTopics, currentItemConfig?.topics]) {
+                const target = Array.isArray(list) ? list.find(t => String(t?.id) === String(topicId)) : null;
+                if (target) {
+                    target.unread = false;
+                    delete target.unreadSource;
+                }
+            }
+            const li = findTopicListItem(topicId);
+            if (li) {
+                if (li.__topicData) {
+                    li.__topicData.unread = false;
+                    delete li.__topicData.unreadSource;
+                }
+                const span = li.querySelector('.message-count');
+                if (span) {
+                    span.classList.remove('has-unread', 'unread-marker-only');
+                }
+                removeTopicUnreadIndicator(li);
+            }
+            if (categoryFilter.has(unreadFilter) && !draggingTopic && !isInlineTitleEditing()) {
+                if (isTopicSurfaceVisible()) void loadTopicList();
+                else snapshotDirty = true;
+            }
+        }
+        const cached = topicSummaryCache.get(key);
+        if (cached && cached.unreadCount !== 0) {
+            topicSummaryCache.set(key, { ...cached, unreadCount: 0, at: Date.now() });
+        }
     }
 
     function normalizeTopicTitle(topicTitle) {
@@ -604,10 +679,17 @@ window.topicListManager = (() => {
     }
 
     /**
-     * 读取各话题历史，并将未读话题稳定地移到顶部。
+     * 读取各话题分面（未读 / 通讯），对无需读取历史的已读或手动未读话题执行零 IO 短路。
      * 未读组与已读组内部均保留用户自定义顺序。
      */
-    async function projectSidebarFacets(topics, currentSelectedItem, wantUnread, maintainUnread) {
+    async function projectSidebarFacets(topics, currentSelectedItem, options = {}) {
+        const {
+            wantUnread = false,
+            maintainUnread = false,
+            wantCorrespondence = false,
+        } = typeof options === 'boolean'
+            ? { wantUnread: options, maintainUnread: Boolean(arguments[3]), wantCorrespondence: true }
+            : options;
         const generation = topicListRenderGeneration;
         const results = new Array(topics.length);
         let cursor = 0;
@@ -615,6 +697,14 @@ window.topicListManager = (() => {
             while (cursor < topics.length && generation === topicListRenderGeneration && isTopicSurfaceVisible()) {
                 const index = cursor++;
                 const topic = topics[index];
+                if (!wantCorrespondence && topic?.unread !== true) {
+                    results[index] = { topic, isUnread: false, calculatedUnreadCount: 0, correspondence: false };
+                    continue;
+                }
+                if (!wantCorrespondence && topic?.unread === true && topic.unreadSource === 'manual') {
+                    results[index] = { topic, isUnread: Boolean(wantUnread), calculatedUnreadCount: wantUnread ? -1 : 0, correspondence: false };
+                    continue;
+                }
                 let history = [];
                 try {
                     history = await getHistory(currentSelectedItem.id, currentSelectedItem.type, topic.id);
@@ -622,11 +712,14 @@ window.topicListManager = (() => {
                     console.warn(`[TopicListManager] 读取话题 ${topic.id} 的未读状态失败:`, error);
                 }
                 if (generation !== topicListRenderGeneration || !isTopicSurfaceVisible()) return;
-                const calculatedUnreadCount = wantUnread ? countUnreadMessages(history) : 0;
-                const isUnread = wantUnread && (calculatedUnreadCount > 0 || hasValidPersistentUnreadMarker(topic, history));
-                const firstSpeaker = Array.isArray(history) && history.find(message => message && !message.isThinking
+                if (maintainUnread && currentSelectedItem.type === 'agent') {
+                    await clearStalePersistentUnreadMarker(topic, currentSelectedItem.id, history, currentSelectedItem.type);
+                }
+                const calculatedUnreadCount = wantUnread ? calculateTopicUnreadCount(topic, history) : 0;
+                const isUnread = wantUnread && calculatedUnreadCount !== 0;
+                const firstSpeaker = wantCorrespondence && Array.isArray(history) && history.find(message =>
+                    message && !message.isThinking && !topicUnreadAuthority.isContextCheckpoint?.(message)
                     && (message.role === 'user' || message.role === 'assistant'));
-                if (maintainUnread) await clearStalePersistentUnreadMarker(topic, currentSelectedItem.id, history);
                 results[index] = { topic, isUnread, calculatedUnreadCount, correspondence: firstSpeaker?.role === 'assistant' };
             }
         };
@@ -663,15 +756,7 @@ window.topicListManager = (() => {
      * @returns {number} - 未读消息数，-1 表示仅显示小点
      */
     function calculateTopicUnreadCount(topic, history) {
-        const count = countUnreadMessages(history);
-        if (count > 0) return count;
-
-        // 没有自动计数时，仅保留仍有效的持久化未读标记。
-        if (hasValidPersistentUnreadMarker(topic, history)) {
-            return -1; // 仅显示小点，不显示数字
-        }
-
-        return 0; // 不显示
+        return topicUnreadAuthority.calculateTopicUnreadCount(topic, history);
     }
 
     function isTopicSurfaceVisible() {
@@ -795,12 +880,17 @@ window.topicListManager = (() => {
             const { li, key, generation } = job;
             if (generation !== topicListRenderGeneration || !li.isConnected || !isTopicSurfaceVisible()) continue;
             activeCountReads++;
+            const readEpoch = topicSummaryEpochs.get(key) || 0;
             const isCurrent = () => generation === topicListRenderGeneration && li.isConnected && isTopicSurfaceVisible();
             Promise.resolve().then(() => getHistory(li.dataset.itemId, li.dataset.itemType, li.dataset.topicId)).then(async history => {
                 if (!isCurrent()) return;
                 if (!Array.isArray(history)) throw new Error('Invalid topic history');
-                await clearStalePersistentUnreadMarker(li.__topicData, li.dataset.itemId, history);
+                await clearStalePersistentUnreadMarker(li.__topicData, li.dataset.itemId, history, li.dataset.itemType);
                 if (!isCurrent()) return;
+                if ((topicSummaryEpochs.get(key) || 0) !== readEpoch) {
+                    li.dataset.countDirty = 'true';
+                    return;
+                }
                 const summary = { count: history.length, unreadCount: calculateTopicUnreadCount(li.__topicData, history), at: Date.now() };
                 topicSummaryCache.delete(key);
                 topicSummaryCache.set(key, summary);
@@ -811,6 +901,11 @@ window.topicListManager = (() => {
             }).finally(() => {
                 li.dataset.countLoading = 'false';
                 activeCountReads--;
+                if (li.dataset.countDirty === 'true' && isCurrent()) {
+                    li.dataset.countDirty = 'false';
+                    li.dataset.countLoaded = 'false';
+                    loadTopicMessageCount(li);
+                }
                 drainTopicCountQueue();
             });
         }
@@ -877,12 +972,26 @@ window.topicListManager = (() => {
     }
 
     function onTopicActivityChanged({ itemId, itemType, topicId, time }) {
+        const isSideChat = /^sidechat_/.test(String(topicId || ''));
+        if (!isSideChat && itemId && itemType) {
+            const summaryKey = JSON.stringify([itemType, itemId, String(topicId)]);
+            topicSummaryCache.delete(summaryKey);
+            bumpTopicSummaryEpoch(summaryKey);
+        }
         const selected = currentSelectedItemRef.get();
-        if (selected?.id !== itemId || selected.type !== itemType) return;
+        if (selected?.id !== itemId || selected.type !== itemType) {
+            if (!isSideChat && itemType === 'agent') {
+                itemListManager?.refreshUnreadCounts?.();
+            }
+            return;
+        }
+        if (!isSideChat && itemType === 'agent' && String(topicId) !== String(currentTopicIdRef?.get?.())) {
+            itemListManager?.refreshUnreadCounts?.();
+        }
         if (draggingTopic) { activityDuringDrag = true; return; }
         if (!surfaceActive || !isTopicSurfaceVisible()) { snapshotDirty = true; return; }
         if (snapshotDirty || managedItemKey !== `${itemType}:${itemId}`) return;
-        if (!/^sidechat_/.test(String(topicId || '')) && !availableTopics.some(topic => topic.id === topicId)) {
+        if (!isSideChat && !availableTopics.some(topic => topic.id === topicId)) {
             if (isInlineTitleEditing()) {
                 snapshotDirty = true;
                 return;
@@ -895,13 +1004,34 @@ window.topicListManager = (() => {
             void loadTopicList();
             return;
         }
-        if (topicSortMode !== 'activity') return;
-        if (activityTimes.get(topicId) === time) return;
+        const refreshRowSummaryInPlace = () => {
+            if (isSideChat || String(topicId) === String(currentTopicIdRef?.get?.())) return;
+            const li = findTopicListItem(topicId);
+            if (!li) return;
+            if (li.dataset.countLoading === 'true') {
+                li.dataset.countDirty = 'true';
+                return;
+            }
+            li.dataset.countDirty = 'false';
+            li.dataset.countLoaded = 'false';
+            loadTopicMessageCount(li);
+        };
+        if (topicSortMode !== 'activity') {
+            refreshRowSummaryInPlace();
+            return;
+        }
+        if (activityTimes.get(topicId) === time) {
+            refreshRowSummaryInPlace();
+            return;
+        }
         activityTimes.set(topicId, time);
         if (parseTopicSearchQuery(snapshotSearch).prioritizeUnread) { void loadTopicList(); return; }
         const visibleIds = new Set(displayedTopics.map(topic => topic.id));
         const sorted = sortTopics(availableTopics).filter(topic => visibleIds.has(topic.id));
-        if (sorted.every((topic, i) => topic === displayedTopics[i])) return;
+        if (sorted.every((topic, i) => topic === displayedTopics[i])) {
+            refreshRowSummaryInPlace();
+            return;
+        }
         savedScrollTop = virtualView?.scrollContainer.scrollTop ?? savedScrollTop;
         cleanupProgressiveTopicRendering();
         displayedTopics = sorted;
@@ -949,15 +1079,19 @@ window.topicListManager = (() => {
         const itemType = options.itemType || currentItem?.type;
         const isCurrent = options.isCurrent ?? (String(topicId) === String(currentTopicIdRef?.get?.()));
 
+        let resolvedUnreadCount = options.unreadCount;
         if (itemId && itemType) {
             const key = JSON.stringify([itemType, itemId, String(topicId)]);
+            bumpTopicSummaryEpoch(key);
             const existing = topicSummaryCache.get(key);
-            const unreadCount = options.unreadCount !== undefined
+            const meta = getTopicMeta(itemId, itemType, topicId);
+            const defaultCurrentUnread = (meta?.unread === true && meta?.unreadSource === 'manual') ? -1 : 0;
+            resolvedUnreadCount = options.unreadCount !== undefined
                 ? options.unreadCount
-                : (isCurrent ? 0 : (existing ? existing.unreadCount : 0));
+                : (isCurrent ? defaultCurrentUnread : (existing ? existing.unreadCount : 0));
             const summary = {
                 count: numericCount,
-                unreadCount,
+                unreadCount: resolvedUnreadCount,
                 at: Date.now()
             };
             topicSummaryCache.delete(key);
@@ -969,12 +1103,14 @@ window.topicListManager = (() => {
 
         const li = findTopicListItem(topicId);
         if (!li) return;
-        const unreadCount = options.unreadCount !== undefined
-            ? options.unreadCount
-            : (isCurrent ? 0 : undefined);
+        if (resolvedUnreadCount === undefined) {
+            const rowTopic = li.__topicData;
+            const defaultRowUnread = (rowTopic?.unread === true && rowTopic?.unreadSource === 'manual') ? -1 : 0;
+            resolvedUnreadCount = isCurrent ? defaultRowUnread : 0;
+        }
         applyTopicSummary(li, {
             count: numericCount,
-            unreadCount: unreadCount !== undefined ? unreadCount : 0
+            unreadCount: resolvedUnreadCount
         });
         li.dataset.countLoading = 'false';
     }
@@ -989,7 +1125,7 @@ window.topicListManager = (() => {
         li.classList.toggle('topic-position-pinned', pinnedPositions.has(topic.id));
 
         const isCurrentActiveTopic = topic.id === currentTopicId;
-        const isPersistentlyUnread = topic.unread === true || topic.__calculatedUnreadCount > 0;
+        const isPersistentlyUnread = topic.unread === true;
         li.classList.toggle('active', isCurrentActiveTopic);
         li.classList.toggle('active-topic-glowing', isCurrentActiveTopic);
         li.classList.toggle('has-unread-topic', isPersistentlyUnread);
@@ -1556,8 +1692,11 @@ window.topicListManager = (() => {
             }
 
             if (searchQuery.prioritizeUnread || filterUnread || filterCorrespondence) {
-                const facets = await projectSidebarFacets(topicsToProcess, currentSelectedItem,
-                    searchQuery.prioritizeUnread || filterUnread, searchQuery.prioritizeUnread);
+                const facets = await projectSidebarFacets(topicsToProcess, currentSelectedItem, {
+                    wantUnread: searchQuery.prioritizeUnread || filterUnread,
+                    maintainUnread: searchQuery.prioritizeUnread || filterUnread,
+                    wantCorrespondence: filterCorrespondence,
+                });
                 if (loadGeneration !== topicListRenderGeneration || !isTopicSurfaceVisible()) return;
                 const matched = facets.filter(row => row && (!filterStates || matchesState(row.topic)
                     || (filterUnread && row.isUnread) || (filterCorrespondence && row.correspondence)));
@@ -2244,41 +2383,62 @@ window.topicListManager = (() => {
         };
         menu.appendChild(pendingOption);
 
-        // Part C: 标记为未读/已读选项
-        const toggleUnreadOption = document.createElement('div');
-        toggleUnreadOption.classList.add('context-menu-item');
-        const isUnread = topic.unread === true;
-        toggleUnreadOption.innerHTML = isUnread
-            ? `<i class="fas fa-check"></i> 标记为已读`
-            : `<i class="fas fa-envelope"></i> 标记为未读`;
-        toggleUnreadOption.onclick = async () => {
-            closeTopicContextMenu();
-            try {
-                const result = await electronAPI.setTopicUnread(targetItemId, targetTopicId, !isUnread);
-                if (result.success) {
-                    topic.unread = result.unread;
-                    if (result.unreadSource) {
-                        topic.unreadSource = result.unreadSource;
+        // Part C: 标记为未读/已读选项（仅 Agent 单聊话题支持持久化未读）
+        if (targetItemType === 'agent') {
+            const toggleUnreadOption = document.createElement('div');
+            toggleUnreadOption.classList.add('context-menu-item');
+            const isUnread = topic.unread === true;
+            toggleUnreadOption.innerHTML = isUnread
+                ? `<i class="fas fa-check"></i> 标记为已读`
+                : `<i class="fas fa-envelope"></i> 标记为未读`;
+            toggleUnreadOption.onclick = async () => {
+                closeTopicContextMenu();
+                try {
+                    const result = await electronAPI.setTopicUnread(targetItemId, targetTopicId, !isUnread);
+                    if (result.success) {
+                        const applyUnreadState = (target) => {
+                            if (!target) return;
+                            target.unread = result.unread;
+                            if (result.unreadSource) {
+                                target.unreadSource = result.unreadSource;
+                            } else {
+                                delete target.unreadSource;
+                            }
+                        };
+                        applyUnreadState(topic);
+                        if (Array.isArray(itemFullConfig?.topics)) {
+                            const nextTopics = itemFullConfig.topics.map(t => {
+                                if (t?.id !== targetTopicId) return t;
+                                const copy = { ...t };
+                                applyUnreadState(copy);
+                                return copy;
+                            });
+                            itemFullConfig.topics = nextTopics;
+                            const selectedNow = currentSelectedItemRef.get();
+                            if (selectedNow?.type === 'agent' && selectedNow.id === targetItemId) {
+                                mainRendererFunctions.updateCurrentItemConfig?.({ ...itemFullConfig, topics: nextTopics });
+                            }
+                            itemListManager?.updateLoadedItemConfig?.(targetItemId, 'agent', { topics: nextTopics });
+                        }
+                        uiHelper.showToastNotification(
+                            topic.unread ? '已标记为未读' : '已标记为已读',
+                            'success'
+                        );
+                        loadTopicList();
+                        if (itemListManager && typeof itemListManager.refreshUnreadCounts === 'function') {
+                            itemListManager.refreshUnreadCounts();
+                        } else if (itemListManager) {
+                            itemListManager.loadItems();
+                        }
                     } else {
-                        delete topic.unreadSource;
+                        uiHelper.showToastNotification(`操作失败: ${result.error}`, 'error');
                     }
-                    uiHelper.showToastNotification(
-                        topic.unread ? '已标记为未读' : '已标记为已读',
-                        'success'
-                    );
-                    loadTopicList(); // 刷新列表
-                    // 同时刷新助手列表以更新计数
-                    if (itemListManager) {
-                        itemListManager.loadItems();
-                    }
-                } else {
-                    uiHelper.showToastNotification(`操作失败: ${result.error}`, 'error');
+                } catch (error) {
+                    uiHelper.showToastNotification(`操作失败: ${error.message}`, 'error');
                 }
-            } catch (error) {
-                uiHelper.showToastNotification(`操作失败: ${error.message}`, 'error');
-            }
-        };
-        menu.appendChild(toggleUnreadOption);
+            };
+            menu.appendChild(toggleUnreadOption);
+        }
 
         const deleteTopicPermanentlyOption = document.createElement('div');
         deleteTopicPermanentlyOption.classList.add('context-menu-item', 'danger-item');
@@ -2703,6 +2863,8 @@ window.topicListManager = (() => {
         topicMarkerSettingsLoaded = false;
         topicMarkerSettingsPromise = null;
         topicSummaryCache.clear();
+        topicSummaryEpochs.clear();
+        clearingLegacyUnreadKeys.clear();
         closeTopicContextMenu();
         selectedTopicIds.clear();
         displayedTopics = [];
@@ -2732,6 +2894,8 @@ window.topicListManager = (() => {
         handleExportTopic,
         setupMouseShortcuts,
         updateTopicMessageCount,
+        getTopicMeta,
+        markTopicReadInMemory,
         dispose
     };
 })();
