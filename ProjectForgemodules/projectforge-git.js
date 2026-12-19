@@ -359,6 +359,10 @@
         const msg = $('git-commit-message').value.trim();
 
         $('git-commit-btn').disabled = !isRepo || !hasStaged || !msg || git.busy;
+        const pull = $('git-pull-btn');
+        pull.disabled = !isRepo || !b?.upstream || b.detached || b.initial || Boolean(git.status?.prefix) || git.busy;
+        pull.title = git.status?.prefix ? '请在仓库根工作区同步' : !b?.upstream ? '当前分支没有上游' : '抓取上游并同步当前分支，不自动推送';
+        pull.textContent = git.busyOp === 'pull' ? '同步中…' : '↓ 同步';
         $('git-push-btn').disabled = !isRepo || !b || b.detached || b.initial || git.busy;
         $('git-refresh-btn').disabled = !git.workspaceId || git.busy;
         $('git-workspace-select').disabled = git.workspaces.length === 0 || git.busy;
@@ -449,6 +453,27 @@
         } catch (error) {
             toast(`推送失败：${error.message}`, 'error');
             showOpOutput('推送失败', error.message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function doPull() {
+        if (!git.workspaceId || $('git-pull-btn').disabled) return;
+        setBusy(true, 'pull');
+        hideOpOutput();
+        try {
+            const res = await gitCall(api.gitPull(git.workspaceId));
+            const title = res.ok ? '同步完成' : '同步未完成';
+            toast(title, res.ok ? 'success' : 'error');
+            if (res.warning) toast(res.warning, 'warning');
+            if (res.output) showOpOutput(title, res.output, res.ok ? 'success' : 'error');
+            if (res.status) applyStatus(res.status);
+            else git.stale = true;
+        } catch (error) {
+            toast(`同步失败：${error.message}`, 'error');
+            showOpOutput('同步失败', error.message);
+            git.stale = true;
         } finally {
             setBusy(false);
         }
@@ -722,6 +747,7 @@
         }
 
         $('git-commit-btn').addEventListener('click', doCommit);
+        $('git-pull-btn').addEventListener('click', doPull);
         $('git-push-btn').addEventListener('click', doPush);
         $('git-op-close').addEventListener('click', hideOpOutput);
 

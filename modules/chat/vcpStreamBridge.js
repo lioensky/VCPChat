@@ -96,10 +96,12 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
         }
         return operation.disposePromise;
     };
-    const cancelOperation = (messageId, reason = 'cancelled') => {
+    const cancelOperation = (messageId, reason = 'cancelled', pendingContext = null) => {
         const visibleId = String(messageId || '').trim();
         const sessionId = messageOperations.get(visibleId) || visibleId;
-        const operation = operations.get(sessionId);
+        // 已投影的占位可能早于首个 IPC。只补齐收尾所需的操作，不重复 start 投影。
+        const operation = operations.get(sessionId) ?? (pendingContext && reason === 'user-stop'
+            ? ensureOperation({ messageId: visibleId, context: pendingContext }) : null);
         if (!operation) {
             retireSession(sessionId);
             return Promise.resolve(null);

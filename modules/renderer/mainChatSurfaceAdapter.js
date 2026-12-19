@@ -125,8 +125,24 @@ function createStreamCapabilities(root, services, recovery) {
                 && (finalizedContext.groupId ? finalizedContext.groupId === selected.id : finalizedContext.agentId === selected.id)
                 && finalizedContext.topicId === services.getTopicId();
             const effects = [];
-            if (terminal.kind === 'completed' && finalizedContext && !finalizedContext.isGroupMessage && relevant) {
-                effects.push(Promise.resolve().then(() => services.chatManager?.attemptTopicSummarizationIfNeeded?.()));
+            if (terminal.kind === 'completed'
+                && finalizedContext
+                && !finalizedContext.isGroupMessage
+                && !finalizedContext.groupId
+                && finalizedContext.agentId
+                && finalizedContext.topicId
+                && !isSideChatChildTopicId(finalizedContext.topicId)) {
+                // 不阻塞 afterPersist / 租约释放 / 上下文压缩收尾，且支持后台完成的话题继续自动命名
+                try {
+                    Promise.resolve(services.chatManager?.attemptTopicSummarizationIfNeeded?.({
+                        agentId: finalizedContext.agentId,
+                        topicId: finalizedContext.topicId,
+                    })).catch(error => {
+                        reportError('[MainChatSurfaceAdapter] topic summarization failed', error);
+                    });
+                } catch (error) {
+                    reportError('[MainChatSurfaceAdapter] topic summarization threw', error);
+                }
             }
             // 心流锁按助手加锁：侧聊回复若参与，会认领主聊天的待接续请求，或把整个助手锁到看不见的侧聊话题上，
             // 主聊天随之无法切换、新建话题
@@ -275,7 +291,9 @@ export function createMainChatSurfaceAdapter({
             if (disposed) return Promise.resolve(false);
             return streamServices.streamProjection.startStreamingMessage(message, messageItem);
         },
-        cancelStream(messageId, reason) { return disposed ? Promise.resolve(null) : bridge.cancelOperation(messageId, reason); },
+        cancelStream(messageId, reason, pendingContext) {
+            return disposed ? Promise.resolve(null) : bridge.cancelOperation(messageId, reason, pendingContext);
+        },
         disposeStream(messageId, reason) { return disposed ? Promise.resolve(false) : bridge.disposeOperation(messageId, reason); },
         async dispose() {
             if (disposed) return;

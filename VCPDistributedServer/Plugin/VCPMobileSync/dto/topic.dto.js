@@ -38,6 +38,11 @@ function applyAgentTopicDTO(topic, dto) {
   topic.createdAt = dto.createdAt;
   topic.locked = dto.locked ?? topic.locked ?? true;
   topic.unread = dto.unread ?? topic.unread ?? false;
+  if (topic.unread) {
+    topic.unreadSource = topic.unreadSource || "sync";
+  } else {
+    delete topic.unreadSource;
+  }
   topic.creatorSource = topic.creatorSource ?? "ui";
 
   return topic;

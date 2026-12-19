@@ -91,7 +91,7 @@ export function createMainChatSendOwner({
                 ? { ...message, isStreaming } : null;
         }
         const existing = history.find(message => message?.id === messageId && message.role === 'assistant');
-        if (existing) return { ...existing, isStreaming: true };
+        if (existing) return { ...existing, context: existing.context ?? context, isStreaming: true };
         const selected = selectedItemRef.get();
         return {
             id: messageId,
@@ -102,6 +102,7 @@ export function createMainChatSendOwner({
             isGroupMessage: context.isGroupMessage === true,
             avatarUrl: context.avatarUrl || selected?.avatarUrl,
             avatarColor: context.avatarColor || selected?.config?.avatarCalculatedColor,
+            context,
             isStreaming: true,
         };
     };
@@ -263,7 +264,10 @@ export function createMainChatSendOwner({
             }
             // 先在本地收尾（同步那一步就不再接收后续内容），再通知后台、不等它：
             // 主进程先断开这条连接，后台按“客户端断开”同样停掉模型，通知没送到也不会接着花钱。
-            const local = Promise.resolve(getAdapter?.()?.cancelStream?.(id, 'user-stop'))
+            const pendingContext = !retract && admissionToken ? {
+                ...activeMessage.context, agentId: scope.itemId, topicId: scope.topicId, admissionToken,
+            } : null;
+            const local = Promise.resolve(getAdapter?.()?.cancelStream?.(id, 'user-stop', pendingContext))
                 .catch(error => { console.warn('[MainChatSendOwner] local stop failed:', error); return null; });
             Promise.resolve(interruptHandler?.interrupt?.(id, { closeLocal: true }))
                 .then(result => { if (!result?.success) console.warn('[MainChatSendOwner] 后台未确认中止（连接已断开）:', result?.error); })

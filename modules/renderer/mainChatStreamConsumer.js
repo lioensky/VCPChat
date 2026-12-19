@@ -176,6 +176,9 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             }
             let assistantSegments = value.snapshot?.assistantSegments;
             let fullResponse = assistantSegments ? value.snapshot.text : (terminal.fullResponse || value.snapshot?.text || '');
+            if (terminal.kind === 'cancelled' && terminal.reason === 'user-stop' && !fullResponse.trim() && !assistantSegments) {
+                fullResponse = '用户已中止消息';
+            }
             const error = terminal.error?.message || terminal.error || '';
             if (terminal.kind === 'failed' && (fullResponse.trim() || assistantSegments)) {
                 const warning = `\n\n> [!WARNING]\n> **流式响应中断**: ${error || '未知连接错误'}。已保存已接收的部分内容。`;

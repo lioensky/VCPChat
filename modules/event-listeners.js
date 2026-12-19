@@ -349,10 +349,25 @@ export function setupEventListeners(deps) {
                         }
                         messageRenderer?.removeMessageById(thinkingMessage.id);
                         await messageRenderer?.renderMessage(assistantMessage, false, true, null, { allowAutoMermaidRepair: true });
-                        await chatManager.attemptTopicSummarizationIfNeeded();
                     }
                 } catch (uiError) {
                     console.error('[ContinueWriting] post-commit UI failed', uiError);
+                }
+                if (scope.itemType === 'agent'
+                    && scope.itemId
+                    && scope.topicId
+                    && !/^sidechat_/.test(String(scope.topicId))) {
+                    try {
+                        Promise.resolve(chatManager.attemptTopicSummarizationIfNeeded({
+                            agentId: scope.itemId,
+                            topicId: scope.topicId,
+                            history: finalHistory,
+                        })).catch(summaryError => {
+                            console.error('[ContinueWriting] background topic summarization failed', summaryError);
+                        });
+                    } catch (summaryError) {
+                        console.error('[ContinueWriting] background topic summarization threw', summaryError);
+                    }
                 }
                 try { notifySendStateChanged?.(); } catch (uiError) {
                     console.error('[ContinueWriting] post-commit state notification failed', uiError);

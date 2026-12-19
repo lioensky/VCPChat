@@ -20,7 +20,7 @@ module.exports = {
         assignTopicLibraryCategory: invoke('topic-library:main-assign-category', 'request'),
         getAgentTopics: invoke('get-agent-topics', 'agentId'),
         createNewTopicForAgent: invoke('create-new-topic-for-agent', 'agentId', 'topicName', 'isBranch'),
-        saveAgentTopicTitle: invoke('save-agent-topic-title', 'agentId', 'topicId', 'newTitle'),
+        saveAgentTopicTitle: invoke('save-agent-topic-title', 'agentId', 'topicId', 'newTitle', 'options'),
         regenerateAgentTopicTitle: invoke('regenerate-agent-topic-title', 'agentId', 'topicId'),
         saveAgentTopicMarker: invoke('save-agent-topic-marker', 'agentId', 'topicId', 'marker'),
         getTopicMarkerSettings: invoke('get-topic-marker-settings'),

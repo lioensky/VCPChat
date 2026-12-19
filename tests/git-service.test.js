@@ -130,6 +130,69 @@ test('a rejected current-branch push leaves other remote branches unchanged', { 
     assert.equal(git(f.remote, ['rev-parse', 'refs/heads/other']), f.beforeOther);
 });
 
+function updateRemote(t, f, relPath, content) {
+    const peer = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-pull-peer-'));
+    t.after(() => fs.rmSync(peer, { recursive: true, force: true }));
+    git(peer, ['clone', '-q', '--branch', f.target, f.remote, '.']);
+    for (const [key, value] of [['user.name', 'Peer'], ['user.email', 'peer@example.invalid'], ['commit.gpgsign', 'false'], ['core.hooksPath', '.vcp-test-no-hooks']]) git(peer, ['config', key, value]);
+    write(peer, relPath, content);
+    git(peer, ['add', relPath]);
+    git(peer, ['commit', '-qm', 'remote update']);
+    git(peer, ['push', 'origin', `HEAD:refs/heads/${f.target}`]);
+    return git(peer, ['rev-parse', 'HEAD']);
+}
+
+test('pull rebases after fetch-first rejection without pushing or moving other local branches', { skip: SKIP_GIT }, async t => {
+    const f = createPushFixture(t, 'published/main');
+    git(f.root, ['branch', 'keep-local-tip']);
+    git(f.root, ['config', 'rebase.updateRefs', 'true']);
+    git(f.root, ['config', 'pull.ff', 'only']);
+    const before = git(f.root, ['rev-parse', 'HEAD']);
+    const remoteTip = updateRemote(t, f, 'server.txt', 'new on upstream\n');
+    await assert.rejects(gitService.push(f.root), /rejected|non-fast-forward|fetch first/);
+    const result = await gitService.pull(f.root);
+    assert.equal(result.ok, true, result.output);
+    assert.equal(result.status.branch.upstream, 'origin/published/main');
+    assert.equal(result.status.branch.ahead, 1);
+    assert.equal(result.status.branch.behind, 0);
+    assert.equal(git(f.root, ['rev-parse', 'HEAD^']), remoteTip);
+    assert.equal(git(f.root, ['rev-parse', 'keep-local-tip']), before);
+    assert.equal(git(f.root, ['show', 'HEAD:src/app.js']), 'current branch update');
+    assert.equal(git(f.remote, ['rev-parse', 'refs/heads/published/main']), remoteTip);
+});
+
+test('pull fast-forwards a clean branch, refusing a dirty index or untracked changes', { skip: SKIP_GIT }, async t => {
+    const f = createPushFixture(t);
+    git(f.root, ['reset', '--hard', f.beforeMain]);
+    const remoteTip = updateRemote(t, f, 'server.txt', 'new on upstream\n');
+    const untracked = path.join(f.root, 'draft.txt');
+    write(f.root, 'draft.txt', 'keep my work\n');
+    await assert.rejects(gitService.pull(f.root), /未提交或未跟踪/);
+    assert.equal(fs.readFileSync(untracked, 'utf8'), 'keep my work\n');
+    git(f.root, ['add', 'draft.txt']);
+    await assert.rejects(gitService.pull(f.root), /未提交或未跟踪/);
+    assert.equal(git(f.root, ['show', ':draft.txt']), 'keep my work');
+    assert.equal(git(f.root, ['rev-parse', 'HEAD']), f.beforeMain);
+    git(f.root, ['reset', '--hard', 'HEAD']);
+    const result = await gitService.pull(f.root);
+    assert.equal(result.ok, true, result.output);
+    assert.equal(result.status.branch.oid, remoteTip);
+    assert.equal(result.status.branch.behind, 0);
+});
+
+test('pull stops at rebase conflicts and returns the updated conflict list', { skip: SKIP_GIT }, async t => {
+    const f = createPushFixture(t);
+    const before = git(f.root, ['rev-parse', 'HEAD']);
+    updateRemote(t, f, 'src/app.js', 'conflicting upstream work\n');
+    const result = await gitService.pull(f.root);
+    assert.equal(result.ok, false);
+    assert.match(result.output, /git rebase --continue/);
+    assert.deepEqual(pairs(result.status.conflicts), [['UU', 'src/app.js']]);
+    await assert.rejects(gitService.pull(f.root), /正在进行/);
+    git(f.root, ['rebase', '--abort']);
+    assert.equal(git(f.root, ['rev-parse', 'HEAD']), before);
+});
+
 test('parsePorcelainV2 handles branch headers, spaces, renames, conflicts and untracked files', () => {
     const raw = [
         '# branch.oid 1234abcd',

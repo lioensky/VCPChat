@@ -52,12 +52,13 @@ test('missing topicSummaryModel uses the settings-page default', async () => {
         assert.equal(requestBody.messages[1].content, ['用户: 你好', '助手: 你好',
             `用户: ${'长问题'.repeat(166)}长…`, `助手: ${'😀'.repeat(499)}…`].join('\n'));
         requestFails = true;
+        // 失败时返回 null 而非 "(备用)"，配合 onlyIfDefault 原子守卫保留默认标题待下轮自动重试
         assert.equal(await globalThis.window.summarizeTopicFromMessages([
             { role: 'user', content: '旧问题' },
             { role: 'assistant', content: '旧回答' },
             { role: 'user', content: { text: '长问题'.repeat(400) } },
             { role: 'assistant', content: '回答' },
-        ], '助手'), '关于 "长问题长问题长问题长问题长问题..." (备用)');
+        ], '助手'), null);
     } finally {
         if (previousWindow === undefined) delete globalThis.window;
         else globalThis.window = previousWindow;

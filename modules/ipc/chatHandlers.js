@@ -23,6 +23,8 @@ const { createSleepStreamIdle, getChatStreamDispatcher } = require('../chat/slee
 const { createSleepStreamRequests } = require('../chat/sleepStreamRequests');
 const { applyHostedNativeFc } = require('../chat/hostedNativeFc');
 const { createTopicMarkerStore, normalizeTopicMarker } = require('../services/topicMarkerStore');
+const { calculateTopicUnreadCount, isAuthoritativeUnreadSource } = require('../shared/topicUnread');
+const { isUntitled: isUntitledTopicTitle } = require('../shared/topicTitleInput');
 
 /**
  * 若 filePath 属于已登记工作区且是文本/代码文件，创建真实路径实时引用；否则返回 null，
@@ -807,36 +809,66 @@ function initialize(mainWindow, context) {
         }
     });
 
-    ipcMain.handle('save-agent-topic-title', async (event, agentId, topicId, newTitle) => {
-        if (!topicId || !newTitle) return { error: "保存话题标题失败: topicId 或 newTitle 未提供。" };
+    ipcMain.handle('save-agent-topic-title', async (event, agentId, topicId, newTitle, options = {}) => {
+        const isSafeSegment = value => typeof value === 'string'
+            && value.trim().length > 0
+            && value !== '.'
+            && value !== '..'
+            && !/[\\/\0]/.test(value);
+        const trimmedTitle = typeof newTitle === 'string'
+            ? Array.from(
+                newTitle
+                    .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]+/g, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+            ).slice(0, 200).join('')
+            : '';
+        if (!isSafeSegment(agentId) || !isSafeSegment(topicId) || !trimmedTitle) {
+            return { success: false, error: "保存话题标题失败: agentId、topicId 或 newTitle 未提供或包含非法字符。" };
+        }
+        const onlyIfDefault = Boolean(options?.onlyIfDefault);
         try {
             if (agentConfigManager) {
-                await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
+                return await agentConfigManager.runAgentOperation(agentId, async () => {
+                    const { configPath } = agentConfigManager.getAgentPaths(agentId);
+                    if (!await fs.pathExists(configPath)) {
+                        throw new Error('AGENT_DELETED');
+                    }
+                    const existingConfig = await agentConfigManager.readAgentConfig(agentId);
                     if (!existingConfig.topics || !Array.isArray(existingConfig.topics)) {
-                        return existingConfig;
+                        return { success: false, skipped: true, error: '话题不存在或已被删除。', topics: [] };
+                    }
+                    const topicIndex = existingConfig.topics.findIndex(t => t.id === topicId);
+                    if (topicIndex === -1) {
+                        return { success: false, skipped: true, error: '话题不存在或已被删除。', topics: existingConfig.topics };
+                    }
+                    if (onlyIfDefault && !isUntitledTopicTitle(existingConfig.topics[topicIndex].name, 'agent')) {
+                        return { success: false, skipped: true, topics: existingConfig.topics };
                     }
                     const updatedConfig = { ...existingConfig, topics: [...existingConfig.topics] };
-                    const topicIndex = updatedConfig.topics.findIndex(t => t.id === topicId);
-                    if (topicIndex !== -1) {
-                        updatedConfig.topics[topicIndex] = { ...updatedConfig.topics[topicIndex], name: newTitle };
-                    }
-                    return updatedConfig;
+                    updatedConfig.topics[topicIndex] = { ...updatedConfig.topics[topicIndex], name: trimmedTitle };
+                    await agentConfigManager.writeAgentConfig(agentId, updatedConfig, { requireExisting: true });
+                    return { success: true, topics: updatedConfig.topics };
                 });
-                const updatedConfig = await agentConfigManager.readAgentConfig(agentId);
-                return { success: true, topics: updatedConfig.topics };
             } else {
                 console.error(`AgentConfigManager not available, cannot safely save topic title for agent ${agentId}`);
-                return { error: 'AgentConfigManager 未初始化，无法安全保存话题标题。' };
+                return { success: false, error: 'AgentConfigManager 未初始化，无法安全保存话题标题。' };
             }
         } catch (error) {
-            console.error(`保存Agent ${agentId} 话题 ${topicId} 标题为 "${newTitle}" 失败:`, error);
-            return { error: error.message };
+            const errorMessage = error?.code === 'ENOENT' ? 'AGENT_DELETED' : error.message;
+            console.error(`保存Agent ${agentId} 话题 ${topicId} 标题为 "${trimmedTitle}" 失败:`, error);
+            return { success: false, error: errorMessage };
         }
     });
 
     ipcMain.handle('regenerate-agent-topic-title', async (event, agentId, topicId) => {
-        if (!agentId || !topicId) {
-            return { success: false, error: 'Agent ID 或话题 ID 不能为空。' };
+        const isSafeSegment = value => typeof value === 'string'
+            && value.trim().length > 0
+            && value !== '.'
+            && value !== '..'
+            && !/[\\/\0]/.test(value);
+        if (!isSafeSegment(agentId) || !isSafeSegment(topicId)) {
+            return { success: false, error: 'Agent ID 或话题 ID 不能为空或包含非法路径字符。' };
         }
         try {
             const agentConfig = agentConfigManager
@@ -847,10 +879,17 @@ function initialize(mainWindow, context) {
                 return { success: false, error: `未找到 Agent 话题 ${topicId}。` };
             }
 
-            const historyFile = path.join(USER_DATA_DIR, agentId, 'topics', topicId, 'history.json');
             let history = [];
-            if (await fs.pathExists(historyFile)) {
-                history = await fs.readJson(historyFile);
+            if (historyMutationQueue?.readCached) {
+                history = await historyMutationQueue.readCached(
+                    { itemId: agentId, itemType: 'agent', topicId },
+                    { clone: true }
+                );
+            } else {
+                const historyFile = path.join(USER_DATA_DIR, agentId, 'topics', topicId, 'history.json');
+                if (await fs.pathExists(historyFile)) {
+                    history = await fs.readJson(historyFile);
+                }
             }
             const effectiveMessageCount = Array.isArray(history)
                 ? history.filter(message => message && message.role !== 'system' && message.isThinking !== true).length
@@ -881,7 +920,8 @@ function initialize(mainWindow, context) {
 
             let savedTopics = null;
             if (agentConfigManager) {
-                await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
+                let topicUpdated = false;
+                const update = await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
                     if (!existingConfig.topics || !Array.isArray(existingConfig.topics)) {
                         return existingConfig;
                     }
@@ -889,20 +929,24 @@ function initialize(mainWindow, context) {
                     const topicIndex = updatedConfig.topics.findIndex(t => t.id === topicId);
                     if (topicIndex !== -1) {
                         updatedConfig.topics[topicIndex] = { ...updatedConfig.topics[topicIndex], name: newTitle };
+                        topicUpdated = true;
                     }
                     return updatedConfig;
                 });
-                const updatedConfig = await agentConfigManager.readAgentConfig(agentId);
-                savedTopics = updatedConfig.topics;
+                if (!topicUpdated) {
+                    return { success: false, error: `未找到 Agent 话题 ${topicId}。` };
+                }
+                savedTopics = update?.config?.topics || (await agentConfigManager.readAgentConfig(agentId)).topics;
             } else {
                 const configPath = path.join(AGENT_DIR, agentId, 'config.json');
                 const config = await fs.readJson(configPath);
                 const topicIndex = (config.topics || []).findIndex(t => t.id === topicId);
-                if (topicIndex !== -1) {
-                    config.topics[topicIndex].name = newTitle;
-                    await fs.writeJson(configPath, config, { spaces: 2 });
-                    savedTopics = config.topics;
+                if (topicIndex === -1) {
+                    return { success: false, error: `未找到 Agent 话题 ${topicId}。` };
                 }
+                config.topics[topicIndex].name = newTitle;
+                await fs.writeJson(configPath, config, { spaces: 2 });
+                savedTopics = config.topics;
             }
 
             return {
@@ -2052,104 +2096,66 @@ function initialize(mainWindow, context) {
         interrupt: id => interruptVcpRequest({sender: mainWindow.webContents}, {messageId: id}),
     };
 
-    /**
-     * 统计完全由 Agent 主动发起、尚无用户参与的话题消息数。
-     * 系统消息和思考占位不参与判断；历史中只要出现过用户消息就返回 0。
-     * @param {Array} history - 消息历史
-     * @returns {number}
-     */
-    function countUnreadMessages(history) {
-        if (!Array.isArray(history) || history.length === 0) return 0;
-
-        const effectiveMessages = history.filter(message =>
-            message &&
-            message.role !== 'system' &&
-            message.isThinking !== true
-        );
-
-        if (effectiveMessages.some(message => message.role === 'user')) {
-            return 0;
-        }
-
-        return effectiveMessages.filter(message => message.role === 'assistant').length;
-    }
-
-    /**
-     * 判断话题历史中是否出现过用户参与（用户真实消息）。
-     * @param {Array} history - 消息历史
-     * @returns {boolean}
-     */
-    function hasUserParticipation(history) {
-        return Array.isArray(history) && history.some(message =>
-            message &&
-            message.role === 'user' &&
-            message.isThinking !== true
-        );
-    }
-
-     /**
-      * Part C: 计算单个话题的未读消息数
-      * @param {Object} topic - 话题对象
-      * @param {Array} history - 话题历史消息
-      * @returns {number} - 未读消息数，-1 表示仅显示小点
-      */
-     function calculateTopicUnreadCount(topic, history) {
-         const count = countUnreadMessages(history);
-         if (count > 0) return count;
- 
-         // 明确的手动未读始终保留；Agent/TopicSponsor 旧标记在用户参与后失效。
-         if (
-             topic.unread === true &&
-             (topic.unreadSource === 'manual' || !hasUserParticipation(history))
-         ) {
-             return -1; // 仅显示小点，不显示数字
-         }
- 
-         return 0; // 不显示
-     }
     ipcMain.handle('get-unread-topic-counts', async () => {
         const counts = {};
         try {
             const agentDirs = await fs.readdir(AGENT_DIR, { withFileTypes: true });
-            for (const dirent of agentDirs) {
-                if (dirent.isDirectory()) {
-                    const agentId = dirent.name;
-                    let totalCount = 0;
-                    let hasUnreadMarker = false; // 用于标记是否有未读标记但无计数
-                    const configPath = path.join(AGENT_DIR, agentId, 'config.json');
+            await Promise.all(agentDirs.map(async (dirent) => {
+                if (!dirent.isDirectory()) return;
+                const agentId = dirent.name;
+                const configPath = path.join(AGENT_DIR, agentId, 'config.json');
+                if (!await fs.pathExists(configPath)) return;
 
-                    if (await fs.pathExists(configPath)) {
-                        const config = await fs.readJson(configPath);
-                        if (config.topics && Array.isArray(config.topics)) {
-                            for (const topic of config.topics) {
-                                const historyPath = path.join(USER_DATA_DIR, agentId, 'topics', topic.id, 'history.json');
-                                if (await fs.pathExists(historyPath)) {
-                                    try {
-                                        const history = await fs.readJson(historyPath);
-                                        const topicCount = calculateTopicUnreadCount(topic, history);
-                                        if (topicCount > 0) {
-                                            totalCount += topicCount;
-                                        } else if (topicCount === -1) {
-                                            // 有未读标记但无计数，记录这个状态
-                                            hasUnreadMarker = true;
-                                        }
-                                    } catch (readJsonError) {
-                                        console.error(`读取 history.json 失败: ${historyPath}`, readJsonError);
-                                    }
-                                }
-                            }
-                        }
+                let config;
+                try {
+                    config = agentConfigManager
+                        ? await agentConfigManager.readAgentConfig(agentId)
+                        : await fs.readJson(configPath);
+                } catch (configError) {
+                    console.error(`读取 Agent 配置失败: ${configPath}`, configError);
+                    return;
+                }
+                if (!Array.isArray(config?.topics) || config.topics.length === 0) return;
+
+                let totalCount = 0;
+                let hasUnreadMarker = false;
+                for (const topic of config.topics) {
+                    // 唯信磁盘持久化 topic.unread === true 为前置门控，已读话题零 history.json IO
+                    if (topic?.unread !== true) continue;
+
+                    if (topic.unreadSource === 'manual') {
+                        hasUnreadMarker = true;
+                        continue;
                     }
 
-                    // 如果有计数，显示数字
-                    if (totalCount > 0) {
-                        counts[agentId] = totalCount;
-                    } else if (hasUnreadMarker) {
-                        // 如果只有未读标记没有计数，返回 0（前端会识别为仅显示小点）
-                        counts[agentId] = 0;
+                    let history = [];
+                    try {
+                        history = await historyMutationQueue.read({
+                            itemId: agentId,
+                            itemType: 'agent',
+                            topicId: topic.id,
+                        });
+                    } catch (readJsonError) {
+                        console.error(`读取话题历史失败 (${agentId}/${topic.id}):`, readJsonError);
+                        hasUnreadMarker = true;
+                        continue;
+                    }
+
+                    const topicCount = calculateTopicUnreadCount(topic, history);
+                    if (topicCount > 0) {
+                        totalCount += topicCount;
+                    } else if (topicCount === -1) {
+                        hasUnreadMarker = true;
                     }
                 }
-            }
+
+                if (totalCount > 0) {
+                    counts[agentId] = totalCount;
+                } else if (hasUnreadMarker) {
+                    // 只有未读标记而无数字计数时返回 0（前端识别为仅显示圆点）
+                    counts[agentId] = 0;
+                }
+            }));
             return { success: true, counts };
         } catch (error) {
             console.error('获取未读话题计数时出错:', error);
@@ -2158,7 +2164,7 @@ function initialize(mainWindow, context) {
     });
 
     // Part A: 设置话题未读状态
-    ipcMain.handle('set-topic-unread', async (event, agentId, topicId, unread) => {
+    ipcMain.handle('set-topic-unread', async (event, agentId, topicId, unread, source = 'manual') => {
         try {
             if (!agentId || !topicId || typeof unread !== 'boolean') {
                 return { success: false, error: '缺少有效的 agentId、topicId 或 unread 参数。' };
@@ -2168,6 +2174,7 @@ function initialize(mainWindow, context) {
                 return { success: false, error: 'AgentConfigManager 未初始化，无法安全更新话题未读状态。' };
             }
 
+            const resolvedSource = isAuthoritativeUnreadSource(source) ? source : 'manual';
             let unreadSource = null;
             await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
                 if (!Array.isArray(existingConfig.topics)) {
@@ -2181,9 +2188,8 @@ function initialize(mainWindow, context) {
                     found = true;
                     const updatedTopic = { ...topic, unread };
                     if (unread) {
-                        // 该 IPC 入口用于用户右键手动标记；Agent 自动未读由创建方直接写入配置。
-                        updatedTopic.unreadSource = 'manual';
-                        unreadSource = 'manual';
+                        updatedTopic.unreadSource = resolvedSource;
+                        unreadSource = resolvedSource;
                     } else {
                         delete updatedTopic.unreadSource;
                     }

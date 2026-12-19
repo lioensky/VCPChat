@@ -703,3 +703,187 @@ test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片�
         window.close();
     }
 });
+
+test('collectCapturePayload 在关闭工具调用时清理空壳角色分界线与 tool-process 外壳，但保留真实正文与非空分界', () => {
+    const dom = new JSDOM(`<!DOCTYPE html><html><body>
+        <div id="chatMessages">
+            <div class="message-item assistant" id="m-legacy">
+                <div class="md-content">
+                    <div class="vcp-role-divider role-user type-start"><span class="divider-text">User 分界之始</span></div>
+                    <div class="vcp-tool-result-bubble" data-vcp-block-type="tool-result">res1</div>
+                    <div class="vcp-role-divider role-user type-end"><span class="divider-text">User 分界之末</span></div>
+                    <br>
+                    <div class="vcp-role-divider role-user type-start"><span class="divider-text">User 分界之始</span></div>
+                    <div class="vcp-tool-result-bubble" data-vcp-block-type="tool-result">res2</div>
+                    <div class="vcp-role-divider role-user type-end"><span class="divider-text">User 分界之末</span></div>
+                    <br>
+                    <p class="answer">最终回答</p>
+                </div>
+            </div>
+            <div class="message-item assistant" id="m-mixed">
+                <div class="md-content">
+                    <div class="vcp-role-divider role-user type-start"><span class="divider-text">User 分界之始</span></div>
+                    <p class="keep-me">分界内正文</p>
+                    <div class="vcp-tool-result-bubble" data-vcp-block-type="tool-result">res</div>
+                    <div class="vcp-role-divider role-user type-end"><span class="divider-text">User 分界之末</span></div>
+                    <div class="vcp-role-divider role-assistant type-start"><span class="divider-text">Assistant 分界之始</span></div>
+                    <div class="vcp-role-divider role-assistant type-end"><span class="divider-text">Assistant 分界之末</span></div>
+                </div>
+            </div>
+            <div class="message-item assistant" id="m-process-collapsed">
+                <div class="md-content">
+                    <section class="vcp-tool-process" data-variant="turn">
+                        <button type="button" class="vcp-tool-process-toggle" data-vcp-block-type="tool-process">已处理 · 2 次工具调用</button>
+                        <div class="vcp-tool-process-body" style="display:none">
+                            <div class="vcp-tool-use-bubble" data-vcp-block-type="tool-use">req</div>
+                        </div>
+                        <button type="button" class="vcp-tool-process-artifact" data-vcp-block-type="tool-process">图片 / 媒体结果 · 查看</button>
+                    </section>
+                    <section class="vcp-tool-process" data-vcp-block-type="tool-process">
+                        <button type="button" class="vcp-tool-process-toggle">工具过程 · 1 请求</button>
+                        <div class="vcp-tool-process-body"><div class="vcp-tool-use-bubble">req2</div></div>
+                    </section>
+                    <p class="final">折叠后顶格正文</p>
+                </div>
+            </div>
+            <div class="message-item assistant" id="m-process-expanded">
+                <div class="md-content">
+                    <section class="vcp-tool-process" data-variant="turn">
+                        <button type="button" class="vcp-tool-process-toggle" data-vcp-block-type="tool-process">已处理 · 2 次工具调用</button>
+                        <div class="vcp-tool-process-body">
+                            <div class="vcp-tool-use-bubble" data-vcp-block-type="tool-use">req1</div>
+                            <div class="vcp-role-divider role-user type-start"><span class="divider-text">User 分界之始</span></div>
+                            <div class="vcp-tool-result-bubble" data-vcp-block-type="tool-result">res1</div>
+                            <div class="vcp-role-divider role-user type-end"><span class="divider-text">User 分界之末</span></div>
+                            <p class="mid-prose">中间说明正文</p>
+                            <div class="vcp-tool-use-bubble" data-vcp-block-type="tool-use">req2</div>
+                        </div>
+                    </section>
+                    <p class="final">展开后最终回答</p>
+                </div>
+            </div>
+            <div class="message-item assistant" id="m-nested-trailing">
+                <div class="md-content">
+                    <p class="lead">前段正文</p>
+                    <div class="vcp-role-divider role-assistant type-start"><span class="divider-text">Assistant 分界之始</span></div>
+                    <div class="vcp-role-divider role-user type-start"><span class="divider-text">User 分界之始</span></div>
+                    <div class="vcp-tool-result-bubble" data-vcp-block-type="tool-result">nested</div>
+                    <div class="vcp-role-divider role-user type-end"><span class="divider-text">User 分界之末</span></div>
+                    <div class="vcp-role-divider role-assistant type-end"><span class="divider-text">Assistant 分界之末</span></div>
+                    <br>
+                </div>
+            </div>
+            <div class="message-item assistant" id="m-between-prose">
+                <div class="md-content">
+                    <p class="p1">上段</p>
+                    <div class="vcp-tool-use-bubble" data-vcp-block-type="tool-use">req</div>
+                    <br>
+                    <p class="p2">下段</p>
+                </div>
+            </div>
+            <div class="message-item assistant" id="m-unwrapped-batch-data">
+                <div class="md-content">
+                    <div class="vcp-role-divider role-user type-start"><span class="divider-text">User 分界之始</span></div>
+                    <pre data-vcp-tool-data="true" data-vcp-block-type="tool-batch-data">【工具返回批次开始】</pre>
+                    <div class="vcp-tool-call-summary-bubble" data-vcp-block-type="tool-call-summary" data-vcp-tool-data="true">摘要</div>
+                    <pre data-vcp-tool-data="true" data-vcp-block-type="tool-batch-data">【工具返回批次结束】</pre>
+                    <div class="vcp-role-divider role-user type-end"><span class="divider-text">User 分界之末</span></div>
+                    <p class="after-batch">批次后正文</p>
+                </div>
+            </div>
+            <div class="message-item assistant" id="m-trailing-multi-tools">
+                <div class="md-content">
+                    <p class="only-prose">唯一正文</p>
+                    <br>
+                    <div class="vcp-tool-use-bubble" data-vcp-block-type="tool-use">t1</div>
+                    <br>
+                    <div class="vcp-tool-use-bubble" data-vcp-block-type="tool-use">t2</div>
+                    <br>
+                </div>
+            </div>
+        </div>
+    </body></html>`, { url: 'file:///app/index.html' });
+
+    const prevGlobals = {
+        window: globalThis.window,
+        document: globalThis.document,
+        getComputedStyle: globalThis.getComputedStyle,
+    };
+    const { window } = dom;
+    globalThis.window = window;
+    globalThis.document = window.document;
+    globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+    try {
+        const parse = (html) => new JSDOM(html).window.document;
+        const baseOpts = { width: 640, thoughts: true, timestamps: true, pad: 12, scale: 1 };
+
+        // 1. legacy 模式连续多组 User 分界包裹工具结果 -> 全清且去掉开头孤立 <br>
+        const legacyOff = collectCapturePayload([window.document.getElementById('m-legacy')], { ...baseOpts, tools: false });
+        const legacyDoc = parse(legacyOff.items[0].html);
+        assert.equal(legacyDoc.querySelectorAll('.vcp-role-divider').length, 0);
+        assert.equal(legacyDoc.querySelectorAll('.vcp-tool-result-bubble').length, 0);
+        assert.equal(legacyDoc.querySelectorAll('.md-content br').length, 0);
+        assert.equal(legacyDoc.querySelector('.answer')?.textContent, '最终回答');
+
+        // tools: true 时必须原样保留
+        const legacyOn = collectCapturePayload([window.document.getElementById('m-legacy')], { ...baseOpts, tools: true });
+        const legacyOnDoc = parse(legacyOn.items[0].html);
+        assert.equal(legacyOnDoc.querySelectorAll('.vcp-role-divider').length, 4);
+        assert.equal(legacyOnDoc.querySelectorAll('.vcp-tool-result-bubble').length, 2);
+
+        // 2. 分界内夹杂真实正文，以及本身不含工具的空分界 -> 分界线都必须保留
+        const mixedOff = collectCapturePayload([window.document.getElementById('m-mixed')], { ...baseOpts, tools: false });
+        const mixedDoc = parse(mixedOff.items[0].html);
+        assert.equal(mixedDoc.querySelectorAll('.vcp-tool-result-bubble').length, 0);
+        assert.equal(mixedDoc.querySelectorAll('.vcp-role-divider').length, 4);
+        assert.equal(mixedDoc.querySelector('.keep-me')?.textContent, '分界内正文');
+
+        // 3. process 折叠态与 grouped 纯工具组 -> 整块外壳连同空 <section> 一并清除
+        const collapsedOff = collectCapturePayload([window.document.getElementById('m-process-collapsed')], { ...baseOpts, tools: false });
+        const collapsedDoc = parse(collapsedOff.items[0].html);
+        assert.equal(collapsedDoc.querySelectorAll('.vcp-tool-process').length, 0);
+        assert.equal(collapsedDoc.querySelectorAll('[data-vcp-block-type="tool-process"]').length, 0);
+        assert.equal(collapsedDoc.querySelector('.final')?.textContent, '折叠后顶格正文');
+
+        // 4. process 展开态含中间正文 -> 删按钮、工具与空壳分界，完整保留中间正文
+        const expandedOff = collectCapturePayload([window.document.getElementById('m-process-expanded')], { ...baseOpts, tools: false });
+        const expandedDoc = parse(expandedOff.items[0].html);
+        assert.equal(expandedDoc.querySelectorAll('[data-vcp-block-type="tool-process"]').length, 0);
+        assert.equal(expandedDoc.querySelectorAll('.vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-role-divider').length, 0);
+        assert.equal(expandedDoc.querySelector('.mid-prose')?.textContent, '中间说明正文');
+        assert.equal(expandedDoc.querySelector('.final')?.textContent, '展开后最终回答');
+
+        // 5. 嵌套分界包裹工具结果 + 末尾孤立 <br> -> 一并清除，保留前段正文
+        const nestedOff = collectCapturePayload([window.document.getElementById('m-nested-trailing')], { ...baseOpts, tools: false });
+        const nestedDoc = parse(nestedOff.items[0].html);
+        assert.equal(nestedDoc.querySelectorAll('.vcp-role-divider, .vcp-tool-result-bubble').length, 0);
+        assert.equal(nestedDoc.querySelectorAll('.md-content br').length, 0);
+        assert.equal(nestedDoc.querySelector('.lead')?.textContent, '前段正文');
+
+        // 6. 上下两段正文之间被工具隔开的单个 <br> -> 保留分隔，避免两段文字粘连
+        const betweenOff = collectCapturePayload([window.document.getElementById('m-between-prose')], { ...baseOpts, tools: false });
+        const betweenDoc = parse(betweenOff.items[0].html);
+        assert.equal(betweenDoc.querySelectorAll('.vcp-tool-use-bubble').length, 0);
+        assert.equal(betweenDoc.querySelectorAll('.md-content br').length, 1);
+        assert.equal(betweenDoc.querySelector('.p1')?.textContent, '上段');
+        assert.equal(betweenDoc.querySelector('.p2')?.textContent, '下段');
+
+        // 7. tool-batch 拆壳后的 data-vcp-tool-data 残余 <pre> -> 一并清除，不阻塞外层分界线清理
+        const batchOff = collectCapturePayload([window.document.getElementById('m-unwrapped-batch-data')], { ...baseOpts, tools: false });
+        const batchDoc = parse(batchOff.items[0].html);
+        assert.equal(batchDoc.querySelectorAll('[data-vcp-tool-data], .vcp-tool-call-summary-bubble, .vcp-role-divider').length, 0);
+        assert.equal(batchDoc.querySelector('.after-batch')?.textContent, '批次后正文');
+
+        // 8. 末尾多组工具与前后多个 <br> -> 末尾空隙对称清干净
+        const trailOff = collectCapturePayload([window.document.getElementById('m-trailing-multi-tools')], { ...baseOpts, tools: false });
+        const trailDoc = parse(trailOff.items[0].html);
+        assert.equal(trailDoc.querySelectorAll('.vcp-tool-use-bubble').length, 0);
+        assert.equal(trailDoc.querySelectorAll('.md-content br').length, 0);
+        assert.equal(trailDoc.querySelector('.only-prose')?.textContent, '唯一正文');
+    } finally {
+        globalThis.window = prevGlobals.window;
+        globalThis.document = prevGlobals.document;
+        globalThis.getComputedStyle = prevGlobals.getComputedStyle;
+        window.close();
+    }
+});
