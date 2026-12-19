@@ -1759,8 +1759,13 @@ body[data-vcp-theme="dark"] .vcp-tool-result-bubble th {
 
 
 /* --- User Clicked Button Bubble --- */
-.user-clicked-button-bubble {
+/* 高于 chat.css 中 .message-item .md-content p > span (0,2,2)，避免长文案折行时被压回 inline 导致腰斩叠边 */
+.user-clicked-button-bubble,
+.message-item .md-content .user-clicked-button-bubble {
     display: inline-block;
+    box-sizing: border-box;
+    max-width: calc(100% - 8px);
+    overflow-wrap: anywhere;
     background: color-mix(in srgb, var(--secondary-bg) 88%, var(--highlight-text) 12%);
     color: var(--primary-text);
     border: 1px solid color-mix(in srgb, var(--highlight-text) 24%, var(--border-color));
