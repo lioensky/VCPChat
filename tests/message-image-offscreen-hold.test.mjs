@@ -3,9 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { setTimeout as pause } from 'node:timers/promises';
 import { createOffscreenDomWindow } from '../modules/renderer/offscreenDomWindow.js';
 
-function fixture() {
+function fixture(html = '<b>restored</b>') {
     const dom = new JSDOM('<main></main>', { pretendToBeVisual: true });
     const root = dom.window.document.querySelector('main');
     dom.window.requestAnimationFrame = () => 0;
@@ -22,7 +23,7 @@ function fixture() {
         canEvict: () => true, evict() {},
         restore: async (target, valid) => {
             restores.push(target);
-            if (valid()) target.firstChild.innerHTML = '<b>restored</b>';
+            if (valid()) target.firstChild.innerHTML = html;
         },
     });
     owner.initialize(root);
@@ -63,3 +64,79 @@ test('两处同时持有时，放开一处仍保持', async () => {
         assert.equal(f.item.dataset.vcpDomEvicted, 'true');
     } finally { f.close(); }
 });
+
+for (const cold of [true, false]) {
+    test(cold ? '开窗列出冷消息卡片并释放持有' : '预览后回收重建仍按原选择过滤，内容变化时拒绝错删', async (t) => {
+        const html = '<div id="vcp-root"><section>甲</section><section>乙</section></div>';
+        const f = fixture(html);
+        const { item, owner } = f;
+        const doc = item.ownerDocument;
+        const win = doc.defaultView;
+        doc.querySelector('main').id = 'chatMessages';
+        item.style.padding = '0';
+        item.firstChild.innerHTML = html;
+        item.getBoundingClientRect = () => ({ top: -6000, bottom: -5500, height: 500, width: 700 });
+        win.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+        win.HTMLDialogElement.prototype.close = function () { this.open = false; };
+        win.HTMLImageElement.prototype.decode = async () => {};
+        win.HTMLCanvasElement.prototype.getContext = () => ({
+            fillRect() {}, getImageData: () => ({ data: [20, 17, 14, 255] }),
+        });
+        const globals = { window: win, document: doc, Image: win.Image, getComputedStyle: win.getComputedStyle };
+        const saved = Object.getOwnPropertyDescriptors(globalThis);
+        Object.assign(globalThis, globals);
+        t.after(() => {
+            win.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape' }));
+            for (const key of Object.keys(globals)) {
+                if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
+                else delete globalThis[key];
+            }
+            f.close();
+        });
+        const payloads = [];
+        const mod = await import('../modules/messageImage/renderer/index.js');
+        mod.install({
+            messageRenderer: { holdMessagesForCapture: owner.hold },
+            chatAPI: {
+                messageImageRender: async ({ items }) => { payloads.push(items[0].html); return Uint8Array.of(1); },
+                messageImageOutput: async () => ({ ok: true }),
+            },
+        });
+        const $ = (selector) => doc.querySelector('dialog ' + selector);
+        const wait = async (fn) => {
+            for (let i = 0; i < 100 && !fn(); i++) await pause(10);
+            assert.ok(fn(), $('[role="status"]')?.textContent);
+        };
+        const items = [item];
+        if (cold) {
+            await owner.check();
+            const warm = doc.createElement('article');
+            warm.className = 'message-item';
+            warm.style.padding = '0';
+            warm.innerHTML = '<div class="md-content"><div id="vcp-root">另一条消息</div></div>';
+            warm.getBoundingClientRect = () => ({ height: 50, width: 700 });
+            item.after(warm);
+            items.push(warm);
+        }
+        void mod._test.exportItems(items, 'copy');
+        await wait(() => $('[data-card="1"]'));
+        if (cold) assert.match($('[data-card="2"]').parentElement.textContent, /消息 2.*另一条消息/);
+        if (!cold) {
+            $('[data-action="generate-stage"]').click();
+            await wait(() => !$('[data-action="copy"]').disabled);
+        }
+        await owner.check();
+        assert.equal(item.dataset.vcpDomEvicted, 'true');
+        $('[data-card="0"]').click();
+        $(cold ? '[data-action="generate-stage"]' : '[data-action="generate"]').click();
+        await wait(() => !$('[data-action="copy"]').disabled);
+        assert.doesNotMatch(payloads.at(-1), /甲/);
+        assert.match(payloads.at(-1), /乙/);
+        item.querySelector('section').textContent = '丙';
+        $('[data-mode="custom"]').click();
+        $('[data-action="generate"]').click();
+        await wait(() => /内容已变化/.test($('[role="status"]').textContent));
+        await owner.check();
+        assert.equal(item.dataset.vcpDomEvicted, 'true');
+    });
+}

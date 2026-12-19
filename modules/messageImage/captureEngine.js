@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { placeBitmaps, stitchBitmaps, MAX_PIXELS } = require('./stitch');
 const { fitMediaToPage, measureBreaks, planPages } = require('./pagePlan');
+const { cardBlocks, ISLAND, TITLE } = require('./cardBlocks.mjs');
 
 const SLICE = 16000;
 const GAP = 8;
@@ -31,17 +32,34 @@ function normalizeScale(rawScale, max = MAX_SCALE) {
     return Math.round(Math.min(max, Math.max(1, parsed)) * 100) / 100;
 }
 
-// 适应内容：在捕获窗口里量助手正文、名字和时间的右沿。
-function fittedRight(item) {
-    const wrapper = item.querySelector(':scope.assistant > .details-and-bubble-wrapper');
+// 气泡和沉浸阅读列保留盒子边缘；面板正文铺满整行，量实际文字和配图。
+function fittedBounds(item) {
+    const wrapper = item.querySelector(':scope > .details-and-bubble-wrapper');
     const body = wrapper?.querySelector(':scope > .md-content');
     if (!body) return null;
-    let right = body.getBoundingClientRect().right;
-    for (const node of wrapper.querySelectorAll(':scope > *, :scope > .name-time-block > *')) {
-        const rect = node.getBoundingClientRect();
-        if (rect.width && rect.height) right = Math.max(right, rect.right);
+    let left = Infinity;
+    let right = -Infinity;
+    const include = (rect) => {
+        if (!rect.width || !rect.height) return;
+        left = Math.min(left, rect.left);
+        right = Math.max(right, rect.right);
+    };
+    const doc = item.ownerDocument;
+    if (doc.body.classList.contains('chat-presentation-panel')) {
+        const range = doc.createRange();
+        for (const child of body.childNodes) {
+            if (child.nodeType === 3 || child.localName === 'p') {
+                range.selectNodeContents(child);
+                for (const rect of range.getClientRects()) include(rect);
+            } else if (child.nodeType === 1) include(child.getBoundingClientRect());
+        }
+    } else {
+        include(body.getBoundingClientRect());
     }
-    return right;
+    for (const node of item.querySelectorAll(':scope > .chat-avatar, :scope > .details-and-bubble-wrapper > :not(.md-content, .name-time-block), :scope > .details-and-bubble-wrapper > .name-time-block > *')) {
+        include(node.getBoundingClientRect());
+    }
+    return right > left ? { left, right } : null;
 }
 
 function readPage(page) {
@@ -105,7 +123,10 @@ function buildInjectScript(payload, background, { padCss = 0, pageCapacity = 0 }
 
     return `(async () => {
         const data = ${serialized};
-        ${fittedRight.toString()}
+        ${fittedBounds.toString()}
+        const ISLAND = ${JSON.stringify(ISLAND)};
+        const TITLE = ${JSON.stringify(TITLE)};
+        ${cardBlocks.toString()}
         ${measureBreaks.toString()}
         ${fitMediaToPage.toString()}
         const resetAttrs = (el, pairs) => {
@@ -221,13 +242,17 @@ function buildInjectScript(payload, background, { padCss = 0, pageCapacity = 0 }
 
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
+        // 用同一对裁边保留多选时的左右对齐。
+        const bounds = targets.map((el, i) => (data.fit[i] && fittedBounds(el)) || el.getBoundingClientRect());
+        const left = Math.min(...bounds.map((b) => b.left));
+        const right = Math.max(...bounds.map((b) => b.right));
         return targets.map((el, index) => {
             const rect = el.getBoundingClientRect();
-            const right = data.fit[index] ? fittedRight(el) : null;
+            const x = data.fit[index] ? Math.max(rect.left, left) : rect.left;
             return {
-                x: rect.left + window.scrollX,
+                x: x + window.scrollX,
                 y: rect.top + window.scrollY,
-                width: right > rect.left ? Math.min(rect.width, right - rect.left) : rect.width,
+                width: data.fit[index] ? Math.min(rect.right, right) - x : rect.width,
                 height: rect.height,
                 ...(data.pageCapacity ? { breaks: measureBreaks(el) } : {}),
             };

@@ -1,5 +1,7 @@
 // 从主窗口静态提取消息 DOM、样式表与主题上下文，交给主进程离屏窗口原生光栅化；不触动主窗口活 DOM 排版。
 
+import { cardBlocks, ISLAND, TITLE } from '../cardBlocks.mjs';
+
 export const TOOL_BLOCKS = [
     '.vcp-tool-run-line', '.vcp-tool-use-bubble', '.vcp-tool-result-bubble',
     '.vcp-tool-call-summary-bubble', '.vcp-tool-run-calls', '[data-vcp-tool-run]',
@@ -7,8 +9,7 @@ export const TOOL_BLOCKS = [
 ];
 export const THOUGHT_BLOCKS = ['.vcp-thought-chain-bubble', '.thinking-indicator'];
 export const TIMESTAMP_SELECTOR = '.message-timestamp';
-// 回复里的 HTML 内容（#vcp-root 等）。外层按纵向排列的卡片可以逐张取舍。
-export const ISLAND = '[id="vcp-root"], .vcp-island, [data-vcp-island]';
+export { ISLAND };
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const EMPTY_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -17,37 +18,6 @@ const OMIT_TAGS = new Set(['script', 'object', 'embed', 'iframe']);
 export function contentWidth(item) {
     const style = getComputedStyle(item);
     return item.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-}
-
-const BLOCK = 'div,section,article,header,footer,aside,main,figure,details';
-const TITLE = 'h1,h2,h3,h4,h5,h6,[role="heading"],summary';
-
-// 只拆第一组纵向排列的卡片；卡片内部并排的指标、图例、按钮不单列。认不出卡片组就整块算一项。
-function cardBlocks(root) {
-    const view = root.ownerDocument.defaultView;
-    for (let layer = root; layer; ) {
-        const children = [...layer.children].filter((child) => !child.matches('script,style,template,link,br,[hidden]')
-            && view.getComputedStyle(child).display !== 'none');
-        const blocks = children.filter((child) => child.matches(BLOCK));
-        if (children.length === 1 && blocks.length === 1) {
-            layer = blocks[0];
-            continue;
-        }
-        if (blocks.length < 2) break;
-        const cards = blocks.filter((block) => {
-            const css = view.getComputedStyle(block);
-            if (css.position === 'absolute' || css.position === 'fixed') return false;
-            return block.matches(`section,article,header,footer,figure,details,${ISLAND}`)
-                || block.querySelector(`:scope > :is(${TITLE}),p,svg,canvas,img`)
-                || parseFloat(css.borderTopWidth) > 0 || parseFloat(css.borderTopLeftRadius) > 0
-                || /(?:^|[-_ ])(?:card|panel|section)(?:$|[-_ ])/i.test(block.className);
-        });
-        if (cards.length < 2) break;
-        const rects = cards.map((card) => card.getBoundingClientRect());
-        if (rects.some((rect, i) => i && rect.top < rects[i - 1].bottom - 1)) break;
-        return cards;
-    }
-    return [root];
 }
 
 function cardLabel(node) {
@@ -225,8 +195,8 @@ function serializeStaticItem(source, settings) {
         const body = clone.querySelector(':scope.assistant > .details-and-bubble-wrapper > .md-content');
         for (const key of ['width', 'max-width']) body?.style.setProperty(key, '100%', 'important');
     }
-    // 适应内容：排版不变，只把输出裁到助手正文与名字、时间的右沿。
-    const fit = Boolean(settings.fit) && settings.width == null && source.matches?.('.assistant');
+    // 适应内容保留原排版，在离屏窗口按整组消息的可见范围裁切。
+    const fit = Boolean(settings.fit) && settings.width == null && source.matches?.('.assistant, .user');
     return fit ? { html: clone.outerHTML, width, fit } : { html: clone.outerHTML, width };
 }
 

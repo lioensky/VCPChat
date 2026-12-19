@@ -45,7 +45,17 @@ async function savePages(event, pages) {
         properties: ['openDirectory', 'createDirectory'],
     });
     if (canceled || !filePaths?.length) return { ok: false, canceled: true };
-    const dir = await fs.promises.mkdtemp(path.join(filePaths[0], `对话 ${stamp()}-`));
+    const base = path.join(filePaths[0], `对话 ${stamp()}`);
+    let dir = base;
+    for (let n = 2; ; n += 1) {
+        try {
+            await fs.promises.mkdir(dir, { mode: 0o700 });
+            break;
+        } catch (error) {
+            if (error.code !== 'EEXIST') throw error;
+            dir = `${base} (${n})`;
+        }
+    }
     for (const [index, png] of images.entries()) {
         try {
             await fs.promises.writeFile(path.join(dir, `${String(index + 1).padStart(3, '0')}.png`), png, { flag: 'wx' });

@@ -52,7 +52,7 @@ function createFakeElectron({ rects = [{ x: 0, y: 0, width: 100, height: 40 }], 
                 },
                 executeJavaScript: async (code) => {
                     this.executed.push(code);
-                    if (code.includes('data-message-image-target')) return rects;
+                    if (code.includes('data-message-image-target')) return typeof rects === 'function' ? rects(code) : rects;
                     return null;
                 },
             };
@@ -91,6 +91,35 @@ function createFakeElectron({ rects = [{ x: 0, y: 0, width: 100, height: 40 }], 
     };
 
     return { FakeBrowserWindow, nativeImage, windows, events };
+}
+
+for (const [mode, role, left, right, expected] of [
+    ['panel', 'assistant', 54, 1125, [0, 154]],
+    ['immersive', 'assistant', 228.5, 908.5, [228, 681]],
+    ['bubble', 'user', 850, 1080, [850, 275]],
+]) {
+    test(`适应内容按 ${mode} 的可见左右沿截取，保留头像和名字`, async (t) => {
+        const { window } = new JSDOM('', { runScripts: 'outside-only' });
+        t.after(() => window.close());
+        window.requestAnimationFrame = (callback) => callback();
+        const rect = (a, b) => ({ left: a, right: b, top: 0, bottom: 60, width: b - a, height: 60 });
+        window.Element.prototype.getBoundingClientRect = function () {
+            if (this.matches('.message-item')) return rect(0, 1125);
+            if (this.matches('.chat-avatar')) return role === 'user' ? rect(1085, 1125) : rect(0, 40);
+            if (this.matches('.sender-name')) return rect(left, left + 100);
+            return rect(left, right);
+        };
+        window.Range.prototype.getClientRects = () => [rect(left, left + 16)];
+        const shots = [];
+        const fake = createFakeElectron({ rects: (code) => window.eval(code), onScreenshot: ({ clip }) => shots.push([clip.x, clip.width]) });
+        const engine = createCaptureEngine({ BrowserWindow: fake.FakeBrowserWindow, nativeImage: fake.nativeImage });
+        t.after(() => engine.dispose());
+        const avatar = mode === 'immersive' ? '' : '<div class="chat-avatar"></div>';
+        const html = `<div class="message-item ${role}">${avatar}<div class="details-and-bubble-wrapper">
+            <div class="name-time-block"><span class="sender-name">名字</span></div><div class="md-content"><p>好</p></div></div></div>`;
+        await engine.render({ bodyAttrs: [['class', 'chat-presentation-' + mode]], items: [{ fit: true, width: 1125, html }] });
+        assert.deepEqual(shots[0], expected);
+    });
 }
 
 test('captureEngine 复用离屏窗口并在空闲超时后自动销毁，dispose 立即释放', async () => {
@@ -506,6 +535,49 @@ for (const mode of ['abort', 'timeout']) {
     });
 }
 
+test('分页目录使用时间戳，重名才递增编号，文件仍为独占写入', async (t) => {
+    const root = process.cwd();
+    const url = pathToFileURL(path.join(root, 'main.html')).href;
+    const senderFrame = { url };
+    const sender = { mainFrame: senderFrame, isDestroyed: () => false, getType: () => 'window', getURL: () => url };
+    const handlers = {};
+    const electron = {
+        app: { once() {}, removeListener() {}, getPath: () => root },
+        ipcMain: { handle: (name, fn) => { handlers[name] = fn; }, removeHandler() {} },
+        BrowserWindow: { fromWebContents() {} },
+        dialog: { showOpenDialog: async () => ({ filePaths: [root] }) },
+        session: { fromPartition: () => ({
+            webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {} },
+            setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+        }) },
+    };
+    const id = require.resolve('electron');
+    const feature = require.resolve('../modules/messageImage');
+    const previous = [require.cache[id], require.cache[feature]];
+    require.cache[id] = { exports: electron, loaded: true };
+    delete require.cache[feature];
+    t.after(() => [id, feature].forEach((key, i) => {
+        if (previous[i]) require.cache[key] = previous[i];
+        else delete require.cache[key];
+    }));
+    const handle = require(feature).register({ projectRoot: root });
+    t.after(() => handle.dispose());
+    const dirs = [];
+    const files = [];
+    t.mock.method(fs.promises, 'mkdtemp', async (prefix) => prefix + 'a8Kp2Z');
+    t.mock.method(fs.promises, 'mkdir', async (dir) => {
+        dirs.push(dir);
+        if (dirs.length === 1) throw Object.assign(new Error('重名'), { code: 'EEXIST' });
+    });
+    t.mock.method(fs.promises, 'writeFile', async (file, _, options) => files.push([file, options.flag]));
+    const png = Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001000000000000000000', 'hex');
+    const saved = await handlers['message-image:output']({ senderFrame, sender }, 'pages', [png, png]);
+    assert.equal(saved.ok, true, saved.error);
+    assert.match(path.basename(saved.filePath), /^对话 \d{8}-\d{6} \(2\)$/);
+    assert.equal(saved.filePath, dirs[0] + ' (2)');
+    assert.deepEqual(files, ['001.png', '002.png'].map((name) => [path.join(saved.filePath, name), 'wx']));
+});
+
 test('createCaptureSession 放行跨代 agentId 头像、群头像、集中头像、立绘缓存与用户头像，拦截 AppData 非受管资源', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'msgimg-session-'));
     try {
@@ -579,6 +651,15 @@ test('createCaptureSession 放行跨代 agentId 头像、群头像、集中头�
     }
 });
 
+test('严格动画岛可选，深层段落或图标不会让外层布局容器误判为两张卡片', (t) => {
+    const { window } = new JSDOM(`<div data-vcp-animation-island="a"><article>A</article><article>B</article></div>
+        <div id="vcp-root"><div><span><img></span></div><div><section><p>B</p></section></div></div>`);
+    t.after(() => window.close());
+    const cards = exportCards([window.document.body]);
+    assert.deepEqual(cards.map(({ node }) => node.localName), ['article', 'article', 'div']);
+    assert.equal(cards.at(-1).node.id, 'vcp-root');
+});
+
 test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片与适应内容标记写入负载', () => {
     const dom = new JSDOM(`<!DOCTYPE html><body><div id="chatMessages">
         <div class="message-item assistant" data-message-id="1" style="padding:0">
@@ -609,7 +690,8 @@ test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片�
         assert.match(payload.items[0].html, /未来三天/);
         assert.doesNotMatch(payload.items[1].html, /单块内容/);
         assert.equal(payload.items[0].fit, true);
-        assert.equal(payload.items[1].fit, undefined); // 只裁助手消息
+        assert.equal(collectCapturePayload([items[1]], settings).items[0].fit, true);
+        assert.equal(payload.items[1].fit, true);
         assert.equal(payload.page, undefined);
         const paged = collectCapturePayload(items.slice(0, 1), { ...settings, fit: undefined, width: 360, page: { width: 1080, height: 1920 } },
             { background: { r: 0, g: 0, b: 0 }, page: { width: 1080, height: 1920 } });

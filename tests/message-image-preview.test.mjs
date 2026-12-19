@@ -490,6 +490,63 @@ test('模板分页逐页预览：翻页不重新生成；复制当前页，保�
     assert.equal(f.urls.size, 0);
 });
 
+async function pagedPreview(t, count, output) {
+    const bytes = [first, second, Uint8Array.of(3)].slice(0, count);
+    const f = fixture(t, { render: async (settings) => settings.page ? bytes : first, output });
+    f.$('[data-paged="yes"]').click();
+    await until(() => !f.action('copy').disabled);
+    return f;
+}
+
+test('快速连按两次右键到第三页，慢解码不能覆盖最后一次操作', async (t) => {
+    let copied;
+    const f = await pagedPreview(t, 3, async (_, bytes) => { copied = bytes; return { ok: true }; });
+    const pending = [];
+    f.window.HTMLImageElement.prototype.decode = () => new Promise((resolve) => pending.push(resolve));
+    f.key('ArrowRight');
+    f.key('ArrowRight');
+    pending.reverse().forEach((resolve) => resolve());
+    await pause(0);
+    assert.equal(f.$('[data-value="page"]').textContent, '3 / 3');
+    f.action('copy').click();
+    await f.result;
+    assert.deepEqual(copied, Uint8Array.of(3));
+    assert.equal(f.urls.size, 0);
+});
+
+test('第二页快速右再左回到第二页，解码期间不能导出旧页', async (t) => {
+    const writes = [];
+    const f = await pagedPreview(t, 3, async (action) => { writes.push(action); return { canceled: true }; });
+    f.key('ArrowRight');
+    await until(() => f.$('[data-value="page"]').textContent === '2 / 3');
+    const pending = [];
+    f.window.HTMLImageElement.prototype.decode = () => new Promise((resolve) => pending.push(resolve));
+    f.key('ArrowRight');
+    const disabled = f.action('copy').disabled;
+    f.key('c', { ctrlKey: true });
+    f.key('ArrowLeft');
+    pending.reverse().forEach((resolve) => resolve());
+    await pause(0);
+    assert.equal(f.$('[data-value="page"]').textContent, '2 / 3');
+    assert.deepEqual(await f.shownBytes(), second);
+    assert.equal(disabled, true);
+    assert.deepEqual(writes, []);
+    assert.equal(f.action('copy').disabled, false);
+});
+
+for (const count of [1, 2]) {
+    test(`分页 ${count} 页时保存按钮、输出动作和错误提示一致`, async (t) => {
+        let action;
+        const f = await pagedPreview(t, count, async (name) => { action = name; return { error: '磁盘满' }; });
+        const label = count === 1 ? '保存为图片' : '保存全部页';
+        assert.equal(f.action('save').textContent, label);
+        f.action('save').click();
+        await until(() => !f.action('save').disabled);
+        assert.equal(action, count === 1 ? 'save' : 'pages');
+        assert.equal(f.$('[role="status"]').textContent, `${label}失败。磁盘满`);
+    });
+}
+
 test('内容卡片：取消勾选的序号只交给本次渲染，总开关显示部分保留，不写入偏好', async (t) => {
     const storage = new Map();
     const renders = [];

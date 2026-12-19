@@ -70,14 +70,15 @@ function awaitAbortable(promise, signal) {
 
 let sliceLimit = SLICE; // 测试可调小，验证分段接缝
 
-async function renderPreview(items, settings, { signal } = {}) {
+async function renderPreview(items, settings, { signal } = {}, cardKeys) {
     throwIfAborted(signal);
     const background = backgroundOf(document.getElementById('chatMessages'));
     let payload = null;
     const release = await holdItems(items, signal);
     try {
         throwIfAborted(signal);
-        payload = collectCapturePayload(items, settings, { background, gap: GAP, sliceLimit, page: settings.page });
+        const selected = pickCards(items, settings, cardKeys);
+        payload = collectCapturePayload(items, selected, { background, gap: GAP, sliceLimit, page: settings.page });
     } finally {
         release();
     }
@@ -95,7 +96,7 @@ async function renderPreview(items, settings, { signal } = {}) {
 }
 
 // 消息离开视口太远时，正文会被回收（offscreenDomWindow），公式、图表也要滚到附近才补画。
-// 在真正点击“生成预览”时按需恢复被选中的消息并在序列完成后立即释放，让右键开窗保持零阻塞。
+// 面板列出冷消息卡片和实际序列化时分别短暂持有，用完即释放。
 async function holdItems(items, signal) {
     throwIfAborted(signal);
     const holdPromise = Promise.resolve(messageRenderer?.holdMessagesForCapture?.(items)).then((rel) => {
@@ -125,6 +126,21 @@ function contentKinds(items) {
     };
 }
 
+// 回收重建后节点引用会失效。面板只保存顺序和内容，生成时在持有期间重新定位。
+const cardKey = ({ label, node }) => [label, node.localName, node.textContent, node.querySelector('img')?.getAttribute('src')].join('\0');
+
+function pickCards(items, settings, keys) {
+    const omitted = new Set(settings.omittedCards);
+    if (!omitted.size) return settings;
+    const cards = exportCards(items);
+    if (cards.length !== keys.length || cards.some((card, i) => cardKey(card) !== keys[i])) {
+        throw new Error('消息内容已变化，请关闭并重新打开预览。');
+    }
+    const kept = new Set(cards.filter((_, i) => !omitted.has(i)).map((card) => card.root));
+    const excluded = new Set([...omitted].map((i) => (kept.has(cards[i].root) ? cards[i].node : cards[i].root)));
+    return { ...settings, excluded };
+}
+
 let previewActive = false;
 async function exportItems(items, how) {
     if (previewActive) return { canceled: true };
@@ -133,16 +149,7 @@ async function exportItems(items, how) {
     previewActive = true;
     try {
         const { openPreview } = await import('./preview.js');
-        // 内容卡片在打开面板时列出；取消勾选的卡片只从本次导出的副本中去掉。整块全不要时去掉整块。
-        const cards = exportCards(items);
-        const pick = (settings) => {
-            const omitted = new Set(settings.omittedCards || []);
-            if (!omitted.size) return settings;
-            const kept = new Set(cards.filter((_, i) => !omitted.has(i)).map((card) => card.root));
-            const excluded = new Set([...omitted].map((i) => (kept.has(cards[i].root) ? cards[i].node : cards[i].root)));
-            if ([...excluded].some((node) => !node.isConnected)) throw new Error('消息内容已变化，请关闭并重新打开预览。');
-            return { ...settings, excluded };
-        };
+        let cardKeys;
         return await openPreview({
             initialWidth: Math.max(...items.map(contentWidth)),
             initialScale: normalizeScale(window.devicePixelRatio || 1),
@@ -150,8 +157,18 @@ async function exportItems(items, how) {
             count: items.length,
             available: contentKinds(items),
             autoPreview: false,
-            cards: cards.map((card) => card.label),
-            render: (settings, ctx) => renderPreview(items, pick(settings), ctx),
+            loadCards: async (signal) => {
+                const cold = items.some((item) => item.dataset.vcpDomEvicted === 'true');
+                const release = cold ? await holdItems(items, signal) : null;
+                try {
+                    const cards = exportCards(items);
+                    cardKeys = cards.map(cardKey);
+                    return cards.map((card) => card.label);
+                } finally {
+                    release?.();
+                }
+            },
+            render: (settings, ctx) => renderPreview(items, settings, ctx, cardKeys),
             output: (action, bytes) => chatAPI.messageImageOutput(action, bytes),
             isCurrent: () => topic === topicKey() && items.every((node) => node.isConnected),
         });

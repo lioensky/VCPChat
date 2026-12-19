@@ -6,33 +6,43 @@
 // - 页高按内容，不补空白；页数最少优先，其次少拆卡片、少缩小。
 // 全部按 CSS 像素计算。
 
+const { cardBlocks, ISLAND } = require('./cardBlocks.mjs');
 const MAX_PAGES = 100;
 const MIN_ZOOM = 0.7;
 // 断点级别：0 卡片之间，1 卡片内段落之间，2 段落内的行之间。
 const BREAK_COST = [0, 300, 600];
 const COST = { page: 1000, cut: 5000, shrink: 300 };
 
-// 在捕获窗口里执行（captureEngine 以源码注入，须自包含）。返回 [[y, 级别, 续页起点], ...]，均为相对消息上沿的整数 CSS 像素：
+// 在捕获窗口里执行（captureEngine 连同 cardBlocks 一起注入）。返回 [[y, 级别, 续页起点], ...]，均为相对消息上沿的整数 CSS 像素：
 // 本页可以在 y 处结束，下一页从续页起点开始。卡片之间的空白不放在页首或页尾，此时续页起点为下一张卡的上沿。
 function measureBreaks(item) {
     const CARDS = [
-        '[id="vcp-root"] > *', '.vcp-island > *', '[data-vcp-island] > *',
         '.vcp-tool-run-line', '.vcp-tool-use-bubble', '.vcp-tool-result-bubble', '.vcp-tool-call-summary-bubble',
         '.vcp-tool-run-calls', '[data-vcp-tool-run]', '[data-vcp-block-type="tool-batch"]',
         '.vcp-thought-chain-bubble', '.name-time-block',
     ].join(',');
     const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
     const BLOCKS = `p,li,pre,blockquote,figure,table,${HEADINGS}`;
-    const ATOMS = 'img,canvas,svg,video,tr';
+    const ATOMS = 'img,canvas,svg,video,tr,hr,.frac-line';
     const box = item.getBoundingClientRect();
     const origin = box.top;
     const full = Math.ceil(box.height);
+    const body = item.querySelector('.md-content');
+    const bottom = body ? body.getBoundingClientRect().bottom - origin : 0;
+    let lastLine = 0;
     const levels = { card: [], block: [], atom: [] };
-    const add = (level, rect) => {
+    const add = (level, rect, node) => {
         const start = rect.top - origin;
         const end = rect.bottom - origin;
-        if (end - start >= 1) levels[level].push([start, end]);
+        if (!(end > start)) return;
+        levels[level].push([start, end]);
+        // 末行到气泡底边不能单独成页。只保护尾部，保留正文内部的卡片级别。
+        if (node && end > lastLine && end <= bottom && body?.contains(node)) lastLine = end;
     };
+    for (const root of item.querySelectorAll(ISLAND)) {
+        if (root.parentElement?.closest(ISLAND) || root.closest('pre,code')) continue;
+        for (const card of cardBlocks(root, true)) add('card', card.getBoundingClientRect());
+    }
     for (const node of item.querySelectorAll(CARDS)) add('card', node.getBoundingClientRect());
     for (const node of item.querySelectorAll(BLOCKS)) add('block', node.getBoundingClientRect());
     // 标题、紧挨着的上方小标签和下一块的开头算一个整体，不把标题留在页底。
@@ -44,9 +54,10 @@ function measureBreaks(item) {
         const bottom = after && after.height ? after.top + Math.min(after.height, 60) : rect.bottom;
         add('atom', { top, bottom });
     }
-    for (const node of item.querySelectorAll(ATOMS)) {
+    // 空盒子也可能画了背景或边框（例如纯样式分割条）。
+    for (const node of item.querySelectorAll(`${ATOMS}, :empty`)) {
         if (node.parentElement?.closest('svg')) continue;
-        add('atom', node.getBoundingClientRect());
+        add('atom', node.getBoundingClientRect(), node);
     }
     const doc = item.ownerDocument;
     const walker = doc.createTreeWalker(item, 4 /* NodeFilter.SHOW_TEXT */);
@@ -54,7 +65,7 @@ function measureBreaks(item) {
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
         if (!text.length || text.parentElement?.closest('style,script,svg')) continue;
         range.selectNodeContents(text);
-        for (const rect of range.getClientRects()) add('atom', rect);
+        for (const rect of range.getClientRects()) add('atom', rect, text);
     }
     // 区间按上沿、下沿各自排序，二分求“上沿 < y < 下沿”的区间数。
     const below = (list, value, strict) => {
@@ -78,13 +89,15 @@ function measureBreaks(item) {
             ys.add(Math.ceil(b));
         }
     }
-    const empty = (y) => !inside('atom', y) && !inside('block', y) && !inside('card', y);
+    // 检查整个候选空隙，不能只抽查中点，细线可能偏在一侧。
+    const empty = (a, b) => Object.values(sorted).every(([starts, ends]) => below(starts, b, true) === below(ends, a, false));
     const breaks = [];
     for (const y of [...ys].sort((a, b) => a - b)) {
         if (y <= 0 || y >= full || inside('atom', y)) continue;
+        if (lastLine && y >= lastLine && y < bottom) continue;
         const level = inside('block', y) ? 2 : inside('card', y) ? 1 : 0;
         const last = breaks[breaks.length - 1];
-        if (last && !level && !last[1] && empty((last[2] + y) / 2)) last[2] = y;
+        if (last && !level && !last[1] && empty(last[2], y)) last[2] = y;
         else breaks.push([y, level, y]);
     }
     return breaks;
@@ -100,10 +113,15 @@ function fitMediaToPage(targets, capacity) {
         for (const media of target.querySelectorAll('img,video,canvas,svg')) {
             if (media.parentElement?.closest('svg')) continue;
             const { width, height } = media.getBoundingClientRect();
-            if (height > page) tall.push([media, width * page / height]);
+            if (height > page) tall.push([media, width, height]);
         }
     }
-    for (const [media, width] of tall) {
+    for (const [media, originalWidth, height] of tall) {
+        // 内联 SVG 的 CSS 宽高只改视口，补上原坐标系才能连同图形一起缩放。
+        if (media.localName === 'svg' && !media.hasAttribute('viewBox') && originalWidth > 0) {
+            media.setAttribute('viewBox', `0 0 ${originalWidth} ${height}`);
+        }
+        const width = originalWidth * page / height;
         for (const [key, value] of Object.entries({ width: `${width}px`, height: `${page}px`, 'max-width': '100%', 'object-fit': 'contain' })) {
             media.style.setProperty(key, value, 'important');
         }
@@ -119,6 +137,7 @@ function planPages(items, capacity, { gap = 8, minZoom = MIN_ZOOM } = {}) {
     if (!(room > 0)) throw new Error('页面高度无效。');
     const limit = room / minZoom;
     const step = Math.floor(limit);
+    if (step < 1) throw new Error('页面高度无效。');
     const starts = [];
     // 每个候选断点：start 为下一页的起点，end 为本页的终点（消息之间两者相差一个间隔）。
     const nodes = [{ start: 0, end: 0, cost: 0 }];
@@ -129,9 +148,10 @@ function planPages(items, capacity, { gap = 8, minZoom = MIN_ZOOM } = {}) {
         if (!full) return;
         let last = 0;
         const push = (y, cost, resume = y) => {
-            // 两个断点隔得比一页还远（超长图、超长行）：按页高硬切，代价最高。
+            // 无自然断点时按所需页数均分，避免最后一页只剩几像素底边。
             while (y - last > limit) {
-                last += step;
+                const remaining = y - last;
+                last += Math.ceil(remaining / Math.ceil(remaining / step));
                 nodes.push({ start: offset + last, end: offset + last, cost: COST.cut });
             }
             if (y < full) nodes.push({ start: offset + resume, end: offset + y, cost });
@@ -153,7 +173,7 @@ function planPages(items, capacity, { gap = 8, minZoom = MIN_ZOOM } = {}) {
     for (let k = 1; k < nodes.length; k += 1) {
         for (let j = k - 1; j >= 0; j -= 1) {
             const height = nodes[k].end - nodes[j].start;
-            if (height > limit + 0.5) break;
+            if (height > limit) break;
             if (height <= 0 || best[j] === Infinity) continue;
             const zoom = Math.min(1, room / height);
             const cost = best[j] + COST.page + nodes[k].cost + COST.shrink * (1 - zoom) / (1 - minZoom);

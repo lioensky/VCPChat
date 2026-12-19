@@ -67,7 +67,7 @@ function ratioIcon(width, height) {
     return `<svg viewBox="0 0 40 32" aria-hidden="true"><rect x="${20 - w / 2}" y="${16 - h / 2}" width="${w}" height="${h}" rx="1.5"/></svg>`;
 }
 
-function buildPanel({ primaryAction, scales, count, available, cards }) {
+function buildPanel({ primaryAction, scales, count, available }) {
     const dialog = document.createElement('dialog');
     dialog.className = 'message-image-preview';
     dialog.tabIndex = -1;
@@ -149,11 +149,11 @@ function buildPanel({ primaryAction, scales, count, available, cards }) {
                         ${toggle('tools', '保留工具调用', '所选消息不含工具调用')}
                         ${toggle('thoughts', '保留思考过程', '所选消息不含思考过程')}
                         ${toggle('timestamps', '保留消息时间', '所选消息不含时间')}
-                    </div>${cards.length ? `
-                    <div class="message-image-preview-setting" data-cards>
-                        <span class="message-image-preview-label">内容卡片 · 仅本次</span>${cards.length > 1 ? `
-                        <label class="message-image-preview-toggle"><span>全部保留</span><input type="checkbox" data-card="all" checked></label>` : ''}
-                    </div>` : ''}
+                    </div>
+                    <div class="message-image-preview-setting" data-cards hidden>
+                        <span class="message-image-preview-label">内容卡片 · 仅本次</span>
+                        <label class="message-image-preview-toggle"><span>全部保留</span><input type="checkbox" data-card="all" checked></label>
+                    </div>
                     <div class="message-image-preview-setting" data-long>
                         <span class="message-image-preview-label">图片四周留白</span>
                         <div class="message-image-preview-range">
@@ -176,15 +176,6 @@ function buildPanel({ primaryAction, scales, count, available, cards }) {
                 </div>
             </footer>
         </div>`;
-    const cardGroup = dialog.querySelector('[data-cards]');
-    cards.forEach((title, index) => {
-        const row = document.createElement('label');
-        row.className = 'message-image-preview-toggle';
-        row.innerHTML = '<span class="message-image-preview-card-title"></span><input type="checkbox" checked>';
-        row.firstElementChild.textContent = title;
-        row.lastElementChild.dataset.card = String(index);
-        cardGroup.append(row);
-    });
     const scaleGroup = dialog.querySelector('[aria-label="清晰度"]');
     for (const scale of scales) {
         const button = document.createElement('button');
@@ -206,7 +197,7 @@ function buildPanel({ primaryAction, scales, count, available, cards }) {
     return dialog;
 }
 
-export async function openPreview({ initialWidth, initialScale, primaryAction, count = 1, available = {}, cards = [], autoPreview = true, render, output, isCurrent }) {
+export async function openPreview({ initialWidth, initialScale, primaryAction, count = 1, available = {}, cards = [], loadCards, autoPreview = true, render, output, isCurrent }) {
     if (!isCurrent()) return CANCELLED;
     const scale = Number.isFinite(initialScale) && initialScale > 0 ? initialScale : 1;
     const originalWidth = Number.isFinite(initialWidth) && initialWidth > 0 ? initialWidth : WIDTH_MIN;
@@ -223,10 +214,11 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     let formatIndex = 0;
     let pages = null; // 分页结果：每页一份 PNG 字节
     let page = 0;
+    let pendingTurn = null;
     loadStyle();
 
     const dialog = buildPanel({
-        primaryAction: defaultAction, count, available: has, cards,
+        primaryAction: defaultAction, count, available: has,
         scales: [...new Set([1, scale, settings.scale, 2])].sort((a, b) => a - b),
     });
     const $ = (selector) => dialog.querySelector(selector);
@@ -244,13 +236,14 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     const buttons = [...dialog.querySelectorAll('[data-action="copy"], [data-action="save"]')];
     const width = $('[data-setting="width"]');
     const pad = $('[data-setting="pad"]');
-    const cardInputs = [...dialog.querySelectorAll('[data-card]:not([data-card="all"])')];
+    const cardInputs = [];
     const master = $('[data-card="all"]');
     const neighbors = [...dialog.querySelectorAll('.message-image-preview-neighbor')];
     const neighborUrls = new Map();
     let closed = false;
     let rendering = false;
     let writing = false;
+    let loadingCards = Boolean(loadCards);
     let failed = false;
     let revision = 0;
     let shown = -1; // 当前显示的图对应的设置版本；不等于 revision 时图已过时，不能导出
@@ -295,6 +288,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     }
 
     function clearImage() {
+        pendingTurn = null;
         pages = null;
         page = 0;
         syncNeighbors();
@@ -362,7 +356,6 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
             master.checked = cardInputs.every((input) => input.checked);
             master.indeterminate = !master.checked && cardInputs.some((input) => input.checked);
         }
-        for (const button of buttons) button.textContent = (paged ? PAGED_LABEL : ACTION_LABEL)[button.dataset.action];
         for (const button of dialog.querySelectorAll('[data-mode], [data-scale], [data-zoom]')) {
             let pressed;
             if (button.dataset.mode) pressed = button.dataset.mode === mode;
@@ -380,6 +373,8 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         if (!image.hidden && image.naturalWidth) image.style.width = `${image.naturalWidth / imageScale}px`;
     }
 
+    const actionLabels = () => paged && pages?.length !== 1 ? PAGED_LABEL : ACTION_LABEL;
+
     function syncOutput() {
         const active = !closed && (waiting || rendering);
         const updating = active && Boolean(png);
@@ -394,22 +389,24 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         generate.disabled = writing || active;
         generate.textContent = '重新生成预览';
         generate.classList.toggle('is-primary', showFooterGenerate);
-        generateStage.disabled = writing || active;
+        generateStage.disabled = writing || active || loadingCards;
         for (const button of buttons) {
-            button.disabled = !current() || writing;
+            button.textContent = actionLabels()[button.dataset.action];
+            button.disabled = !current() || writing || Boolean(pendingTurn);
             button.classList.toggle('is-primary', !showIdle && !showFooterGenerate && button.dataset.action === defaultAction);
         }
         cancel.disabled = writing;
-        options.disabled = writing;
+        options.disabled = writing || loadingCards;
         $('[data-pager]').hidden = !pages || pages.length < 2;
         $('[data-value="page"]').textContent = pages ? `${page + 1} / ${pages.length}` : '';
         for (const button of dialog.querySelectorAll('[data-turn]')) {
-            const to = page + Number(button.dataset.turn);
+            const to = (pendingTurn?.to ?? page) + Number(button.dataset.turn);
             button.disabled = writing || !current() || !pages || to < 0 || to >= pages.length;
         }
     }
 
     function markManualStale() {
+        pendingTurn = null;
         abortActiveRender();
         clearTimeout(delay);
         delay = undefined;
@@ -449,6 +446,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
 
     function requestRender(immediate = false) {
         if (!checkCurrent()) return;
+        pendingTurn = null;
         revision++;
         abortActiveRender();
         clearTimeout(delay);
@@ -552,11 +550,14 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         return pages ? `共 ${pages.length} 页 · ${size}` : size;
     }
 
-    // 翻页只换显示的那一页，不重新生成。
+    // 连按从目标页累加，只有最后一次解码能换图。换图完成前不能导出旧字节。
     async function turn(step) {
-        const to = page + step;
+        const to = (pendingTurn?.to ?? page) + step;
         if (!pages || !current() || writing || to < 0 || to >= pages.length) return;
-        const version = revision;
+        const request = { to };
+        pendingTurn = to === page ? null : request;
+        syncOutput();
+        if (!pendingTurn) return;
         const bytes = pages[to];
         const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
         const next = new Image();
@@ -565,12 +566,18 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
             await next.decode();
         } catch {
             URL.revokeObjectURL(url);
+            if (pendingTurn === request) {
+                pendingTurn = null;
+                syncOutput();
+                say('该页图片无法打开。', 'error');
+            }
             return;
         }
-        if (closed || version !== revision || !pages || pages[to] !== bytes) {
+        if (pendingTurn !== request || closed || writing || !current()) {
             URL.revokeObjectURL(url);
             return;
         }
+        pendingTurn = null;
         if (imageUrl) URL.revokeObjectURL(imageUrl);
         imageUrl = url;
         image.src = url;
@@ -584,7 +591,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     }
 
     async function write(action) {
-        if (!checkCurrent() || !current() || writing) return;
+        if (!checkCurrent() || !current() || writing || pendingTurn) return;
         writing = true;
         syncOutput();
         say(action === 'save' ? '正在保存图片' : '正在复制图片');
@@ -600,7 +607,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
                 throw new Error(response?.error || '请重试。');
             }
         } catch (error) {
-            if (checkCurrent()) say(`${ACTION_LABEL[action]}失败。${error?.message || '请重试。'}`, 'error');
+            if (checkCurrent()) say(`${actionLabels()[action]}失败。${error?.message || '请重试。'}`, 'error');
         } finally {
             writing = false;
             if (checkCurrent()) syncOutput();
@@ -707,7 +714,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         if (event.repeat) return;
         if (act === 'cancel') onCancel(event);
         else if (act === 'generate') {
-            if (!waiting && !rendering && !writing && !failed) requestRender(true);
+            if (!loadingCards && !waiting && !rendering && !writing && !failed) requestRender(true);
         } else void write(act);
     }
 
@@ -729,6 +736,34 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     dialog.addEventListener('close', onClose);
     window.addEventListener('keydown', onKey, true);
     watcher = setInterval(checkCurrent, 100);
+    if (loadCards) {
+        say('正在读取内容卡片');
+        activeAbort = new AbortController();
+        try {
+            cards = await loadCards(activeAbort.signal);
+        } catch (error) {
+            if (closed) return result;
+            close(CANCELLED);
+            throw error;
+        } finally {
+            activeAbort = null;
+            loadingCards = false;
+        }
+        if (!checkCurrent()) return result;
+    }
+    const cardGroup = $('[data-cards]');
+    cardGroup.hidden = !cards.length;
+    master.parentElement.hidden = cards.length < 2;
+    cards.forEach((title, index) => {
+        const row = document.createElement('label');
+        row.className = 'message-image-preview-toggle';
+        row.innerHTML = '<span class="message-image-preview-card-title"></span><input type="checkbox" checked>';
+        row.firstElementChild.textContent = title;
+        row.lastElementChild.dataset.card = String(index);
+        cardInputs.push(row.lastElementChild);
+        cardGroup.append(row);
+    });
+    syncOutput();
     if (autoPreview) {
         requestRender(true);
     } else {

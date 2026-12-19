@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom';
 import { formats, pageScale, ratios } from '../modules/messageImage/renderer/pageFormats.js';
 
 const require = createRequire(import.meta.url);
-const { fitMediaToPage, planPages } = require('../modules/messageImage/pagePlan.js');
+const { fitMediaToPage, measureBreaks, planPages } = require('../modules/messageImage/pagePlan.js');
 const { createCaptureEngine } = require('../modules/messageImage/captureEngine.js');
 const { placeBitmaps } = require('../modules/messageImage/stitch.js');
 
@@ -82,6 +82,7 @@ test('只有竖版预设：手机按 450 宽、平板按 768 宽排版，倍率�
 test('captureEngine 分页模式按每页的缩放逐段截取，居中贴到页宽上，返回每页一份 PNG', async () => {
     const shots = [];
     const executed = [];
+    const margins = [];
     class FakeWindow {
         constructor() {
             this.webContents = {
@@ -118,9 +119,12 @@ test('captureEngine 分页模式按每页的缩放逐段截取，居中贴到页
     const nativeImage = {
         createFromBuffer(buf) {
             const [, w, h] = buf.toString('utf8').match(/^png:(\d+)x(\d+)/).map(Number);
-            return { isEmpty: () => false, getSize: () => ({ width: w, height: h }), toBitmap: () => Buffer.alloc(w * h * 4) };
+            return { isEmpty: () => false, getSize: () => ({ width: w, height: h }), toBitmap: () => Buffer.alloc(w * h * 4, 255) };
         },
         createFromBitmap(data, { width, height }) {
+            let x = 0;
+            while (x < width && data[4 * x] !== 255) x++;
+            margins.push(x);
             return { toPNG: () => Buffer.from(JSON.stringify({ width, height })) };
         },
     };
@@ -138,6 +142,7 @@ test('captureEngine 分页模式按每页的缩放逐段截取，居中贴到页
             { width: 1080, height: 450 * 2.4 },
         ]);
         const zoom = 800 / 858;
+        assert.deepEqual(margins, [37, 0]); // 缩小页居中，原倍率满宽页没有额外横向留白
         assert.deepEqual(shots.map(({ y, height, scale }) => [y, height, Number(scale.toFixed(4))]), [
             [0, 400, Number(zoom.toFixed(4))], [408, 450, Number(zoom.toFixed(4))], [858, 450, 1],
         ]);
@@ -166,6 +171,68 @@ test('分页时比一页高的图等比缩到一页内，小图和 SVG 内部元
     assert.equal(doc.getElementById('art').style.height, '524px');
     assert.equal(doc.getElementById('inner').style.height, '');
     window.close();
+});
+
+test('无 viewBox 的超高 SVG 使用原始视口，已有坐标系不变', (t) => {
+    const { window } = new JSDOM('<svg></svg><svg viewBox="10 20 30 40"></svg>');
+    t.after(() => window.close());
+    const doc = window.document;
+    const images = [...doc.querySelectorAll('svg')];
+    for (const svg of images) svg.getBoundingClientRect = () => ({ width: 450, height: 1600 });
+    fitMediaToPage([doc.body], 800);
+    assert.deepEqual(images.map((svg) => svg.getAttribute('viewBox')), ['0 0 450 1600', '10 20 30 40']);
+});
+
+test('800 高的页面不能让 1143 高的内容突破 70% 下限', () => {
+    const pages = planPages([{ height: 1143, breaks: [[600, 0]] }], 800);
+    assert.deepEqual(pages.map((p) => p.height), [600, 543]);
+    assert.ok(pages.every((p) => p.zoom >= 0.7));
+});
+
+// jsdom 不排版。用 data-y 指定每个盒子的上下沿，实际测断点并送入分页器。
+function measured(t, height, html, lines = []) {
+    const { window } = new JSDOM(`<main data-y="0 ${height}">${html}</main>`);
+    t.after(() => window.close());
+    window.Range.prototype.getClientRects = () => lines.map(([top, bottom]) => ({ top, bottom }));
+    const item = window.document.querySelector('main');
+    for (const node of window.document.querySelectorAll('[data-y]')) {
+        const [top, bottom] = node.dataset.y.split(' ').map(Number);
+        node.getBoundingClientRect = () => ({ top, bottom, height: bottom - top, width: 450 });
+    }
+    return { height, breaks: measureBreaks(item) };
+}
+
+for (const attr of ['id="vcp-root"', 'data-vcp-animation-island="a"']) {
+    test(`带包装层的 ${attr} 在卡片之间断开`, (t) => {
+        const cards = [0, 462, 924].map((y) => `<div class="card" data-y="${y} ${y + 450}"><p data-y="${y} ${y + 225}"></p><p data-y="${y + 225} ${y + 450}"></p></div>`);
+        const item = measured(t, 1374, `<div ${attr} data-y="0 1374"><div data-y="0 1374">${cards.join('')}</div></div>`);
+        assert.deepEqual(item.breaks.filter(([, level]) => !level), [[450, 0, 462], [912, 0, 924]]);
+        assert.deepEqual(planPages([item], 800).map((p) => p.height), [912, 450]);
+    });
+}
+
+for (const rule of ['<hr>', '<div style="background:red"></div>', '<span class="frac-line"></span>']) {
+    test(`段间的 ${rule} 不当作空白跳过`, (t) => {
+        const html = rule.replace('>', ' data-y="653 663">');
+        const item = measured(t, 1320, `<p data-y="0 650"></p>${html}<p data-y="670 1320"></p>`);
+        const pages = planPages([item], 800);
+        assert.ok(pages.some(({ pieces: [p] }) => p.top <= 653 && p.bottom >= 663), JSON.stringify(item.breaks));
+    });
+}
+
+test('气泡末段与底部留白、边框一起留在续页', (t) => {
+    // 末段底部的零代价断点会胜过段内换行，必须让最后一行与下边框一起走。
+    const item = measured(t, 1160, '<div class="md-content" data-y="0 1160"><p data-y="0 1130">正文</p></div>', [[0, 500], [500, 1120]]);
+    const plan = planPages([item, { height: 100 }], 800);
+    assert.deepEqual(item.breaks, [[500, 2, 500]]);
+    assert.equal(plan[1].pieces[0].top, 500);
+});
+
+test('只有一个超高盒子、无自然断点时，硬切也不能只剩气泡底边', (t) => {
+    const item = measured(t, 1160, '<div class="md-content" data-y="0 1160"><p data-y="0 1130"></p></div>');
+    const plan = planPages([item], 800);
+    assert.ok(plan[1].pieces[0].top < 1130, JSON.stringify(plan));
+    assert.equal(plan[0].height + plan[1].height, 1160);
 });
 
 test('placeBitmaps 按位置贴到底板上，空处为底色，超出底板的部分裁掉', () => {

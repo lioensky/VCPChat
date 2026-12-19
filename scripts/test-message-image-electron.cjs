@@ -76,17 +76,45 @@ async function testPagesAndFit() {
 
         const tall = await engine.render({
             ...phone,
-            items: [{ width: 450, html: '<div style="width:450px"><svg width="450" height="1600" style="display:block"><rect width="450" height="1600" fill="#c33"/></svg></div>' }],
+            items: [{ width: 450, html: '<div style="width:450px"><svg width="450" height="1600" style="display:block"><rect x="10" y="10" width="120" height="120" fill="#0f0"/><rect x="300" y="1400" width="120" height="120" fill="#00f"/></svg></div>' }],
         });
         // 1600 高的图超过一页（800），等比缩到 784 后整张留在一页
         assert.deepEqual(sizes(tall), [{ width: 1080, height: Math.ceil(784 * 2.4) }]);
+        assert.ok(near(pixel(tall[0], 50, 50), [0, 255, 0]));
+        assert.ok(near(pixel(tall[0], 420, 1700), [0, 0, 255]));
         console.log('Media taller than a page is scaled to fit one page');
+
+        const pagesFor = (html) => engine.render({ ...phone, items: [{ width: 450, html: `<div style="width:450px">${html}</div>` }] });
+        const wrapped = await pagesFor('<div id="vcp-root"><div class="wrapper">' +
+            ['red', 'lime', 'blue'].map((color) => `<div class="card" style="background:${color};margin-bottom:12px"><p style="height:225px;margin:0"></p><p style="height:225px;margin:0"></p></div>`).join('') + '</div></div>');
+        assert.equal(wrapped.length, 2);
+        const greenEdges = wrapped.flatMap((png) => [10, sizes([png])[0].height - 10].map((y) => near(pixel(png, 540, y), [0, 255, 0])));
+        assert.equal(greenEdges.filter(Boolean).length, 1, 'middle card must appear on only one page');
+        const paragraph = (height) => `<p style="margin:0;height:${height}px"></p>`;
+        const rule = await pagesFor(paragraph(650) + '<hr style="margin:0;border:none;height:10px;background:magenta">' + paragraph(650));
+        assert.equal(rule.length, 2);
+        assert.ok(near(pixel(rule[0], 540, sizes(rule)[0].height - 10), [255, 0, 255]) || near(pixel(rule[1], 540, 10), [255, 0, 255]));
+        const bubble = await pagesFor(`<div class="md-content" style="padding-bottom:20px;border-bottom:10px solid magenta">${paragraph(1130)}</div>`);
+        assert.deepEqual(sizes(bubble).map((s) => s.height), [1392, 1392]);
+        assert.ok(near(pixel(bubble[1], 540, 1382), [255, 0, 255]));
 
         const reply = '<div class="message-item assistant" style="width:700px"><div class="details-and-bubble-wrapper"><div class="md-content" style="width:200px;height:40px">x</div></div></div>';
         const fit = nativeImage.createFromBuffer(await engine.render({ items: [{ width: 700, fit: true, html: reply }], background: [0, 0, 0], scale: 1, pad: 0 }));
         const wide = nativeImage.createFromBuffer(await engine.render({ items: [{ width: 700, html: reply }], background: [0, 0, 0], scale: 1, pad: 0 }));
         assert.deepEqual([fit.getSize().width, wide.getSize().width], [200, 700]);
         console.log('Fit trims the reply to its body width');
+        for (const [mode, role] of [['panel', 'assistant'], ['immersive', 'assistant'], ['', 'user']]) {
+            const html = `<div class="message-item ${role}" style="width:1137px;margin:0;padding:0">
+                <div class="chat-avatar"></div><div class="details-and-bubble-wrapper">
+                <div class="name-time-block"><span class="sender-name">名字</span></div><div class="md-content"><p>好</p></div></div></div>`;
+            const png = await engine.render({
+                headNodes: [{ type: 'link', href: pathToFileURL(path.join(root, 'style.css')).href }],
+                bodyAttrs: [['class', 'chat-presentation-' + mode], ['style', '--chat-immersive-column-width:680px']],
+                items: [{ width: 1137, fit: true, html }], scale: 1, pad: 0,
+            });
+            const width = sizes([png])[0].width;
+            assert.ok(mode === 'immersive' ? Math.abs(width - 680) <= 1 : width > 40 && width < 400, `${mode} ${role}: ${width}`);
+        }
     } finally {
         engine.dispose();
     }
@@ -178,6 +206,7 @@ async function test() {
         assert.equal(saved.result.ok, true);
         assert.equal(saved.result.count, saved.pages.length);
         assert.equal(path.dirname(saved.result.filePath), folder);
+        assert.match(path.basename(saved.result.filePath), /^对话 \d{8}-\d{6}$/);
         const files = fs.readdirSync(saved.result.filePath);
         assert.deepEqual(files, saved.pages.map((_, i) => `${String(i + 1).padStart(3, '0')}.png`));
         files.forEach((file, i) => assert.deepEqual(fs.readFileSync(path.join(saved.result.filePath, file)), Buffer.from(saved.pages[i])));
@@ -186,7 +215,7 @@ async function test() {
         handle.dispose();
         win.destroy();
     }
-    await testCaptureResources();
+    if (!process.argv.includes('--skip-resources')) await testCaptureResources();
 }
 
 test().then(() => app.exit(0), (err) => { console.error(err); app.exit(1); });
