@@ -10,7 +10,10 @@ var TOPIC_SUMMARY_TIMEOUT_MS = 30000;
  * @returns {Promise<string|null>} 返回总结的标题，如果无法总结则返回null。
  */
 async function summarizeTopicFromMessages(messages, agentName) {
-    if (!messages || messages.length < 4) { // 至少需要两轮对话 (user, assistant, user, assistant)
+    const conversationalMessages = Array.isArray(messages)
+        ? messages.filter(msg => msg && (msg.role === 'user' || msg.role === 'assistant') && !msg.isThinking)
+        : [];
+    if (conversationalMessages.length < 4) { // 至少需要两轮有效对话 (user, assistant, user, assistant)
         return null;
     }
 
@@ -43,7 +46,7 @@ async function summarizeTopicFromMessages(messages, agentName) {
             }
         }
     }
-    const recentMessagesContent = messages.slice(-4).map(msg => {
+    const recentMessagesContent = conversationalMessages.slice(-4).map(msg => {
         const contentText = globalThis.topicTitleInput.boundBubbleText(msg.content, attachmentExtras(msg.attachments));
         return `${msg.role === 'user' ? (settings.userName || '用户') : agentName}: ${contentText}`;
     }).join('\n');
@@ -67,7 +70,7 @@ async function summarizeTopicFromMessages(messages, agentName) {
                 tool_choice: 'none',
                 model: settings.topicSummaryModel || 'gemini-2.5-flash-preview-05-20', // Use configured model or the settings-page default
                 temperature: 0.3,
-                max_tokens: 30000
+                max_tokens: 4000
             }),
             ...(controller ? { signal: controller.signal } : {})
         });
@@ -88,33 +91,44 @@ async function summarizeTopicFromMessages(messages, agentName) {
         if (timeoutId !== null) clearTimeout(timeoutId);
     }
     if (typeof vcpSummaryResponse?.choices?.[0]?.message?.content === 'string') {
-        let rawTitle = vcpSummaryResponse.choices[0].message.content.trim();
-        
-        // 尝试提取第一行作为标题，以应对AI可能返回多行的情况
-        rawTitle = rawTitle.split('\n')[0].trim();
+        // 剥除推理模型的 <think>...</think> 思考块（含未闭合截断块），防止把 "think" 误作标题写盘
+        const withoutThink = vcpSummaryResponse.choices[0].message.content
+            .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+            .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
+            .trim();
 
-        // 移除所有标点符号、数字编号和常见的前缀/后缀
-        // 保留汉字、字母、数字（如果需要数字的话，但提示词要求不要数字编号，这里可以更严格）
-        // 这里我们先移除所有非字母和非汉字的字符，除了空格（稍后处理）
-        let cleanedTitle = rawTitle.replace(/[^\u4e00-\u9fa5a-zA-Z\s]/g, '');
-        
-        // 进一步移除特定模式，如 "1. " 或 "标题："
-        cleanedTitle = cleanedTitle.replace(/^\s*\d+\s*[\.\uff0e\s]\s*/, ''); // 移除 "1. ", "1 . " 等
-        cleanedTitle = cleanedTitle.replace(/^(标题|总结|Topic)[:：\s]*/i, ''); // 移除 "标题：" 等
+        // 提取首个非空行作为候选标题
+        const rawTitle = withoutThink
+            .split(/\r?\n/)
+            .map(line => line.trim())
+            .find(Boolean) || '';
 
-        // 移除所有空格
-        cleanedTitle = cleanedTitle.replace(/\s+/g, '');
+        if (rawTitle && !globalThis.topicTitleInput.isUntitled(rawTitle, 'agent')) {
+            // 先剥除编号和常见前缀，再清理标点，避免保留数字时残留前缀编号或把 "新话题 12:00:00" 压成无法识别的串
+            const strippedPrefix = rawTitle
+                .replace(/^\s*(?:\d+|[①②③④⑤⑥⑦⑧⑨⑩一二三四五六七八九十]+)\s*[\.\uff0e、:：\)\）]\s*/, '')
+                .replace(/^(?:话题|标题|总结|Topic|Title|Summary)\s*[:：\-]\s*/i, '')
+                .trim();
 
-        // 截断到12个字符
-        if (cleanedTitle.length > 12) {
-            cleanedTitle = cleanedTitle.substring(0, 12);
-        }
-        
-        console.log('[TopicSummarizer] AI 原始返回:', rawTitle);
-        console.log('[TopicSummarizer] 清理并截断后的标题:', cleanedTitle);
+            if (strippedPrefix && !globalThis.topicTitleInput.isUntitled(strippedPrefix, 'agent')) {
+                // 保留所有 Unicode 字母与数字（涵盖中/英/日/韩/俄/扩展汉字及数字代号），去除标点与空白
+                let cleanedTitle = strippedPrefix
+                    .replace(/[^\p{L}\p{N}\s]/gu, '')
+                    .replace(/\s+/g, '');
 
-        if (cleanedTitle && !globalThis.topicTitleInput.isUntitled(cleanedTitle, 'agent')) { // 过滤空标题与默认占位标题
-            return cleanedTitle;
+                // 按 Unicode 码点安全截断到 12 个字符，避免截断高位代理对
+                const codePoints = Array.from(cleanedTitle);
+                if (codePoints.length > 12) {
+                    cleanedTitle = codePoints.slice(0, 12).join('');
+                }
+
+                console.log('[TopicSummarizer] AI 原始返回:', rawTitle);
+                console.log('[TopicSummarizer] 清理并截断后的标题:', cleanedTitle);
+
+                if (cleanedTitle && !globalThis.topicTitleInput.isUntitled(cleanedTitle, 'agent')) {
+                    return cleanedTitle;
+                }
+            }
         }
     }
     // ---------------------------------------------

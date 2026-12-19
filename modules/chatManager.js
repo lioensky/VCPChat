@@ -45,6 +45,7 @@ export const chatManager = (() => {
     let streamConsumerRegistry;
     let singleChatRequestOrchestrator;
     const inFlightTopicSummaries = new Set();
+    const topicSummaryRetryState = new Map();
     let contextCompactionService;
     let compactionFlowlock;
     const streamCompactionRequests = new Map();
@@ -2083,12 +2084,27 @@ export const chatManager = (() => {
             ? target?.topicId
             : activeTopicId;
 
-        if (!targetAgentId || !targetTopicId) return;
+        if (!targetAgentId || !targetTopicId || /^sidechat_/.test(String(targetTopicId))) return;
 
-        const summaryKey = `${targetAgentId}:${targetTopicId}`;
+        const isWindowsPlatform = typeof navigator !== 'undefined'
+            && /Win/i.test(navigator.platform || navigator.userAgent || '');
+        const normalizedAgentKey = isWindowsPlatform ? String(targetAgentId).toLowerCase() : String(targetAgentId);
+        const summaryKey = `${normalizedAgentKey}:${targetTopicId}`;
         if (inFlightTopicSummaries.has(summaryKey)) return;
         inFlightTopicSummaries.add(summaryKey);
 
+        const retryMap = typeof topicSummaryRetryState !== 'undefined' ? topicSummaryRetryState : null;
+        const recordRetryFailure = (messageCount) => {
+            if (!retryMap) return;
+            const prev = retryMap.get(summaryKey);
+            retryMap.set(summaryKey, {
+                failures: (prev?.failures || 0) + 1,
+                lastCount: messageCount,
+                lastAt: Date.now(),
+            });
+        };
+
+        let observedEffectiveCount = 0;
         try {
             // afterPersist 已完成落盘；未显式传入 history 时统一从权威历史存储读取，避免前台内存引用滞后漏判
             const targetHistory = Array.isArray(target?.history)
@@ -2096,22 +2112,41 @@ export const chatManager = (() => {
                 : await getHistory(targetAgentId, 'agent', targetTopicId);
 
             if (!Array.isArray(targetHistory)) return;
-            const effectiveMessages = targetHistory.filter(m => m && !m.isThinking);
-            if (effectiveMessages.length < 4) return;
+            const checkpointPredicate = typeof isContextCheckpoint === 'function' ? isContextCheckpoint : () => false;
+            const effectiveMessages = targetHistory.filter(m =>
+                m && !m.isThinking && (m.role === 'user' || m.role === 'assistant') && !checkpointPredicate(m)
+            );
+            observedEffectiveCount = effectiveMessages.length;
+            if (observedEffectiveCount < 4) return;
+
+            const retryEntry = retryMap?.get(summaryKey);
+            if (retryEntry) {
+                if (retryEntry.failures >= 3) return;
+                const hasNewTurn = observedEffectiveCount >= retryEntry.lastCount + 2;
+                const cooldownElapsed = Date.now() - retryEntry.lastAt >= 60000;
+                if (!hasNewTurn && !cooldownElapsed) return;
+            }
 
             // 强制从文件系统重新加载最新的配置，确保标题检查的准确性，且不提前写回内存状态以免切换串台
             const agentConfigForSummary = await electronAPI.getAgentConfig(targetAgentId);
             if (!agentConfigForSummary || agentConfigForSummary.error) {
                 console.error('[TopicSummary] Failed to get fresh agent config for summarization:', agentConfigForSummary?.error);
+                recordRetryFailure(observedEffectiveCount);
                 return;
             }
 
             const topics = Array.isArray(agentConfigForSummary.topics) ? agentConfigForSummary.topics : [];
             const currentTopicObject = topics.find(t => t.id === targetTopicId);
-            if (!currentTopicObject) return;
+            if (!currentTopicObject) {
+                retryMap?.delete(summaryKey);
+                return;
+            }
 
             const currentAgentName = agentConfigForSummary.name || 'AI';
-            if (!globalThis.topicTitleInput.isUntitled(currentTopicObject.name, 'agent')) return;
+            if (!globalThis.topicTitleInput.isUntitled(currentTopicObject.name, 'agent')) {
+                retryMap?.delete(summaryKey);
+                return;
+            }
 
             if (messageRenderer && typeof messageRenderer.summarizeTopicFromMessages === 'function') {
                 const summarizedTitle = await messageRenderer.summarizeTopicFromMessages(effectiveMessages, currentAgentName);
@@ -2122,10 +2157,18 @@ export const chatManager = (() => {
                         summarizedTitle,
                         { onlyIfDefault: true }
                     );
-                    if (saveResult?.skipped) return;
+                    if (saveResult?.skipped) {
+                        retryMap?.delete(summaryKey);
+                        return;
+                    }
                     if (saveResult?.success) {
+                        retryMap?.delete(summaryKey);
                         const latestSelected = currentSelectedItemRef?.get?.();
-                        if (latestSelected?.type === 'agent' && latestSelected.id === targetAgentId && Array.isArray(saveResult.topics)) {
+                        const sameSelectedAgent = latestSelected?.type === 'agent'
+                            && typeof latestSelected.id === 'string'
+                            && (latestSelected.id === targetAgentId
+                                || (isWindowsPlatform && latestSelected.id.toLowerCase() === normalizedAgentKey));
+                        if (sameSelectedAgent && Array.isArray(saveResult.topics)) {
                             const refreshedSelected = latestSelected.config
                                 ? { ...latestSelected, config: { ...latestSelected.config, topics: saveResult.topics } }
                                 : { ...latestSelected, topics: saveResult.topics };
@@ -2137,13 +2180,17 @@ export const chatManager = (() => {
                             }
                         }
                     } else {
+                        recordRetryFailure(observedEffectiveCount);
                         console.error(`[TopicSummary] Failed to save new topic title "${summarizedTitle}":`, saveResult?.error);
                     }
+                } else {
+                    recordRetryFailure(observedEffectiveCount);
                 }
             } else {
                 console.error('[TopicSummary] summarizeTopicFromMessages function is not defined or not accessible via messageRenderer.');
             }
         } catch (error) {
+            if (observedEffectiveCount >= 4) recordRetryFailure(observedEffectiveCount);
             console.error('[TopicSummary] Error during attemptTopicSummarizationIfNeeded:', error);
         } finally {
             inFlightTopicSummaries.delete(summaryKey);
@@ -2801,7 +2848,8 @@ export const chatManager = (() => {
                             && !responseContext?.isGroupMessage
                             && (responseContext?.itemType || 'agent') === 'agent'
                             && responseContext?.agentId
-                            && responseContext?.topicId) {
+                            && responseContext?.topicId
+                            && !/^sidechat_/.test(String(responseContext.topicId))) {
                             try {
                                 Promise.resolve(attemptTopicSummarizationIfNeeded({
                                     agentId: responseContext.agentId,

@@ -41,6 +41,7 @@ function setup() {
         ['../chat/sleepStreamRequests', require('../modules/chat/sleepStreamRequests.js')],
         ['../chat/hostedNativeFc', require('../modules/chat/hostedNativeFc.js')],
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
+        ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],
     ]);
     vm.runInNewContext('(function(require,module,exports){' + source + '\n})', { console: { log() {}, warn() {}, error() {} }, TextDecoder, URL, fetch, AbortSignal })(
         name => { assert.ok(dependencies.has(name), 'unreviewed fixture dependency: ' + name); return dependencies.get(name); }, module, module.exports);

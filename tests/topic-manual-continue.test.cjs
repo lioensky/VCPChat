@@ -69,8 +69,11 @@ function fixture(mode) {
         },
         chatManager: {
             isContextCompacting: () => false,
-            attemptTopicSummarizationIfNeeded: async () => {
+            attemptTopicSummarizationIfNeeded: async (target) => {
                 calls.push('summary');
+                assert.equal(target?.agentId, 'agent-1');
+                assert.equal(target?.topicId, 'topic-1');
+                assert.ok(Array.isArray(target?.history));
                 if (mode === 'ui-failed') throw new Error('UI failed');
             },
         },
@@ -92,9 +95,8 @@ for (const mode of ['saved', 'switch', 'ui-failed']) {
     test(`manual continuation atomic terminal: ${mode}`, async () => {
         const { run, calls, history } = fixture(mode);
         await run();
-        assert.deepEqual(calls, mode === 'switch'
-            ? ['acquire', 'send', 'persist', 'release']
-            : ['acquire', 'send', 'persist', 'summary', 'release']);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(calls, ['acquire', 'send', 'persist', 'summary', 'release']);
         assert.ok(history.some(value => value.id === 'plugin'));
         if (mode !== 'switch') {
             assert.equal(history.some(value => value.isThinking), false);

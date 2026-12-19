@@ -12,6 +12,7 @@ class AgentConfigManager extends EventEmitter {
         this.locks = new Map(); // 每个agent的锁文件路径
         this.caches = new Map(); // 每个agent的缓存
         this.cacheTimestamps = new Map(); // 每个agent的缓存时间戳
+        this.canonicalIds = new Map(); // win32 小写键 -> 磁盘真实目录大小写映射
     }
 
     normalizeId(agentId) {
@@ -21,6 +22,30 @@ class AgentConfigManager extends EventEmitter {
         // 为了兼容多系统，我们仅在 Windows 系统上保持强制转换。
         if (process.platform === 'win32') {
             return agentId.toLowerCase();
+        }
+        return agentId;
+    }
+
+    async resolveCanonicalId(agentId) {
+        if (!agentId || typeof agentId !== 'string' || process.platform !== 'win32') {
+            return agentId;
+        }
+        const id = this.normalizeId(agentId);
+        const cached = this.canonicalIds.get(id);
+        if (cached) return cached;
+        const { agentPath } = this.getAgentPaths(id);
+        try {
+            const realpathFn = fs.realpath?.native || fs.realpath;
+            if (typeof realpathFn === 'function') {
+                const resolvedPath = await realpathFn(agentPath);
+                const actualFolderName = path.basename(resolvedPath);
+                if (actualFolderName && actualFolderName.toLowerCase() === id) {
+                    this.canonicalIds.set(id, actualFolderName);
+                    return actualFolderName;
+                }
+            }
+        } catch {
+            // 目录尚未创建或已删除时回退到原始传入 ID
         }
         return agentId;
     }
@@ -202,8 +227,9 @@ class AgentConfigManager extends EventEmitter {
             this.caches.set(id, { ...config });
             this.cacheTimestamps.set(id, newStats ? newStats.mtimeMs : Date.now());
 
-            // 触发更新事件
-            this.emit('agent-config-updated', id, config);
+            // 触发更新事件（Windows 下还原磁盘真实目录大小写，避免渲染侧与 folderName 精确比对失配）
+            const emittedId = await this.resolveCanonicalId(agentId);
+            this.emit('agent-config-updated', emittedId, config);
 
             return true;
         } catch (error) {
@@ -307,12 +333,14 @@ class AgentConfigManager extends EventEmitter {
         const id = this.normalizeId(agentId);
         this.caches.delete(id);
         this.cacheTimestamps.delete(id);
+        this.canonicalIds.delete(id);
     }
 
     // 清理所有缓存
     clearAllCaches() {
         this.caches.clear();
         this.cacheTimestamps.clear();
+        this.canonicalIds.clear();
     }
 }
 

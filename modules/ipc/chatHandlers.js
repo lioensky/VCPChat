@@ -809,9 +809,21 @@ function initialize(mainWindow, context) {
     });
 
     ipcMain.handle('save-agent-topic-title', async (event, agentId, topicId, newTitle, options = {}) => {
-        const trimmedTitle = typeof newTitle === 'string' ? newTitle.trim() : '';
-        if (!agentId || !topicId || !trimmedTitle) {
-            return { success: false, error: "保存话题标题失败: agentId、topicId 或 newTitle 未提供。" };
+        const isSafeSegment = value => typeof value === 'string'
+            && value.trim().length > 0
+            && value !== '.'
+            && value !== '..'
+            && !/[\\/\0]/.test(value);
+        const trimmedTitle = typeof newTitle === 'string'
+            ? Array.from(
+                newTitle
+                    .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]+/g, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+            ).slice(0, 200).join('')
+            : '';
+        if (!isSafeSegment(agentId) || !isSafeSegment(topicId) || !trimmedTitle) {
+            return { success: false, error: "保存话题标题失败: agentId、topicId 或 newTitle 未提供或包含非法字符。" };
         }
         const onlyIfDefault = Boolean(options?.onlyIfDefault);
         try {
@@ -842,14 +854,20 @@ function initialize(mainWindow, context) {
                 return { success: false, error: 'AgentConfigManager 未初始化，无法安全保存话题标题。' };
             }
         } catch (error) {
+            const errorMessage = error?.code === 'ENOENT' ? 'AGENT_DELETED' : error.message;
             console.error(`保存Agent ${agentId} 话题 ${topicId} 标题为 "${trimmedTitle}" 失败:`, error);
-            return { success: false, error: error.message };
+            return { success: false, error: errorMessage };
         }
     });
 
     ipcMain.handle('regenerate-agent-topic-title', async (event, agentId, topicId) => {
-        if (!agentId || !topicId) {
-            return { success: false, error: 'Agent ID 或话题 ID 不能为空。' };
+        const isSafeSegment = value => typeof value === 'string'
+            && value.trim().length > 0
+            && value !== '.'
+            && value !== '..'
+            && !/[\\/\0]/.test(value);
+        if (!isSafeSegment(agentId) || !isSafeSegment(topicId)) {
+            return { success: false, error: 'Agent ID 或话题 ID 不能为空或包含非法路径字符。' };
         }
         try {
             const agentConfig = agentConfigManager
@@ -860,10 +878,17 @@ function initialize(mainWindow, context) {
                 return { success: false, error: `未找到 Agent 话题 ${topicId}。` };
             }
 
-            const historyFile = path.join(USER_DATA_DIR, agentId, 'topics', topicId, 'history.json');
             let history = [];
-            if (await fs.pathExists(historyFile)) {
-                history = await fs.readJson(historyFile);
+            if (historyMutationQueue?.readCached) {
+                history = await historyMutationQueue.readCached(
+                    { itemId: agentId, itemType: 'agent', topicId },
+                    { clone: true }
+                );
+            } else {
+                const historyFile = path.join(USER_DATA_DIR, agentId, 'topics', topicId, 'history.json');
+                if (await fs.pathExists(historyFile)) {
+                    history = await fs.readJson(historyFile);
+                }
             }
             const effectiveMessageCount = Array.isArray(history)
                 ? history.filter(message => message && message.role !== 'system' && message.isThinking !== true).length
@@ -894,7 +919,8 @@ function initialize(mainWindow, context) {
 
             let savedTopics = null;
             if (agentConfigManager) {
-                await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
+                let topicUpdated = false;
+                const update = await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
                     if (!existingConfig.topics || !Array.isArray(existingConfig.topics)) {
                         return existingConfig;
                     }
@@ -902,20 +928,24 @@ function initialize(mainWindow, context) {
                     const topicIndex = updatedConfig.topics.findIndex(t => t.id === topicId);
                     if (topicIndex !== -1) {
                         updatedConfig.topics[topicIndex] = { ...updatedConfig.topics[topicIndex], name: newTitle };
+                        topicUpdated = true;
                     }
                     return updatedConfig;
                 });
-                const updatedConfig = await agentConfigManager.readAgentConfig(agentId);
-                savedTopics = updatedConfig.topics;
+                if (!topicUpdated) {
+                    return { success: false, error: `未找到 Agent 话题 ${topicId}。` };
+                }
+                savedTopics = update?.config?.topics || (await agentConfigManager.readAgentConfig(agentId)).topics;
             } else {
                 const configPath = path.join(AGENT_DIR, agentId, 'config.json');
                 const config = await fs.readJson(configPath);
                 const topicIndex = (config.topics || []).findIndex(t => t.id === topicId);
-                if (topicIndex !== -1) {
-                    config.topics[topicIndex].name = newTitle;
-                    await fs.writeJson(configPath, config, { spaces: 2 });
-                    savedTopics = config.topics;
+                if (topicIndex === -1) {
+                    return { success: false, error: `未找到 Agent 话题 ${topicId}。` };
                 }
+                config.topics[topicIndex].name = newTitle;
+                await fs.writeJson(configPath, config, { spaces: 2 });
+                savedTopics = config.topics;
             }
 
             return {

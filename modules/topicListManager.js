@@ -908,13 +908,21 @@ window.topicListManager = (() => {
         renderTopicListProgressively(document.getElementById('topicList'), sorted, selected, currentTopicIdRef.get(), currentItemConfig, snapshotSearch);
     }
 
+    function isSameAgentId(left, right) {
+        if (typeof left !== 'string' || typeof right !== 'string' || !left || !right) return false;
+        if (left === right) return true;
+        const isWindows = typeof navigator !== 'undefined'
+            && /Win/i.test(navigator.platform || navigator.userAgent || '');
+        return isWindows && left.toLowerCase() === right.toLowerCase();
+    }
+
     function onAgentTopicsChanged(payload) {
         if (!payload || payload.itemType !== 'agent' || !payload.itemId) return;
         itemListManager?.refreshUnreadCounts?.();
 
         const selected = currentSelectedItemRef?.get?.();
-        if (!selected || selected.type !== 'agent' || selected.id !== payload.itemId) return;
-        if (Array.isArray(payload.topics) && managedItemKey === `agent:${payload.itemId}`) {
+        if (!selected || selected.type !== 'agent' || !isSameAgentId(selected.id, payload.itemId)) return;
+        if (Array.isArray(payload.topics) && managedItemKey === `agent:${selected.id}`) {
             if (buildTopicsSignature(payload.topics) === buildTopicsSignature(availableTopics)) return;
         }
         if (!isTopicSurfaceVisible() || draggingTopic || isInlineTitleEditing()) {
