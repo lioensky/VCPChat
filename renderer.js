@@ -948,7 +948,7 @@ mainChatSettingsPresentationOwner.configureStartup({
             summarizeTopicFromMessages: (messages, agentName) => {
                 if (typeof window.summarizeTopicFromMessages === 'function') return window.summarizeTopicFromMessages(messages, agentName);
                 console.error('[MessageRenderer] summarizeTopicFromMessages function not found on window scope.');
-                return `关于 "${messages.find(m => m.role === 'user')?.content.substring(0, 15) || '...'}" (备用)`;
+                return null;
             },
             handleCreateBranch: selectedMessage => chatManager?.handleCreateBranch(selectedMessage),
         };
