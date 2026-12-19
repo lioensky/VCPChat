@@ -147,10 +147,26 @@ async function recordLine({ agent, text, updateConfig, historyQueue, now = Date.
         const existing = topics.find((t) => t?.creatorSource === IDLE_TOPIC_SOURCE);
         if (existing) {
             topicId = existing.id;
-            return { config: { ...config, topics: topics.map((t) => (t.id === existing.id ? { ...t, unread: true } : t)) }, result: null };
+            return {
+                config: {
+                    ...config,
+                    topics: topics.map((t) => (t.id === existing.id
+                        ? { ...t, unread: true, unreadSource: t.unreadSource === 'manual' ? 'manual' : 'deskpet' }
+                        : t)),
+                },
+                result: null,
+            };
         }
         topicId = `topic_${now}_${crypto.randomUUID()}`;
-        const topic = { id: topicId, name: IDLE_TOPIC_NAME, createdAt: now, locked: false, unread: true, creatorSource: IDLE_TOPIC_SOURCE };
+        const topic = {
+            id: topicId,
+            name: IDLE_TOPIC_NAME,
+            createdAt: now,
+            locked: false,
+            unread: true,
+            unreadSource: 'deskpet',
+            creatorSource: IDLE_TOPIC_SOURCE,
+        };
         return { config: { ...config, topics: [topic, ...topics] }, result: null };
     });
     const message = {
