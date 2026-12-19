@@ -1,0 +1,187 @@
+'use strict';
+
+// 模板分页：先在捕获窗口里按阅读宽度排好每条消息并量出可以断开的位置，再由主进程决定每页装哪一段、缩多少。
+// - 断点优先落在卡片之间，其次卡片内段落之间，再次段落内的行之间；文字行、图片、表格行中间不断。
+// - 每页单独缩放，最低 70%：稍高一点的卡片缩一缩装进一页，两张卡缩一缩能同页就同页。
+// - 页高按内容，不补空白；页数最少优先，其次少拆卡片、少缩小。
+// 全部按 CSS 像素计算。
+
+const MAX_PAGES = 100;
+const MIN_ZOOM = 0.7;
+// 断点级别：0 卡片之间，1 卡片内段落之间，2 段落内的行之间。
+const BREAK_COST = [0, 300, 600];
+const COST = { page: 1000, cut: 5000, shrink: 300 };
+
+// 在捕获窗口里执行（captureEngine 以源码注入，须自包含）。返回 [[y, 级别, 续页起点], ...]，均为相对消息上沿的整数 CSS 像素：
+// 本页可以在 y 处结束，下一页从续页起点开始。卡片之间的空白不放在页首或页尾，此时续页起点为下一张卡的上沿。
+function measureBreaks(item) {
+    const CARDS = [
+        '[id="vcp-root"] > *', '.vcp-island > *', '[data-vcp-island] > *',
+        '.vcp-tool-run-line', '.vcp-tool-use-bubble', '.vcp-tool-result-bubble', '.vcp-tool-call-summary-bubble',
+        '.vcp-tool-run-calls', '[data-vcp-tool-run]', '[data-vcp-block-type="tool-batch"]',
+        '.vcp-thought-chain-bubble', '.name-time-block',
+    ].join(',');
+    const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+    const BLOCKS = `p,li,pre,blockquote,figure,table,${HEADINGS}`;
+    const ATOMS = 'img,canvas,svg,video,tr';
+    const box = item.getBoundingClientRect();
+    const origin = box.top;
+    const full = Math.ceil(box.height);
+    const levels = { card: [], block: [], atom: [] };
+    const add = (level, rect) => {
+        const start = rect.top - origin;
+        const end = rect.bottom - origin;
+        if (end - start >= 1) levels[level].push([start, end]);
+    };
+    for (const node of item.querySelectorAll(CARDS)) add('card', node.getBoundingClientRect());
+    for (const node of item.querySelectorAll(BLOCKS)) add('block', node.getBoundingClientRect());
+    // 标题、紧挨着的上方小标签和下一块的开头算一个整体，不把标题留在页底。
+    for (const heading of item.querySelectorAll(HEADINGS)) {
+        const rect = heading.getBoundingClientRect();
+        const before = heading.previousElementSibling?.getBoundingClientRect();
+        const after = heading.nextElementSibling?.getBoundingClientRect();
+        const top = before && before.height && before.height < 40 ? Math.min(before.top, rect.top) : rect.top;
+        const bottom = after && after.height ? after.top + Math.min(after.height, 60) : rect.bottom;
+        add('atom', { top, bottom });
+    }
+    for (const node of item.querySelectorAll(ATOMS)) {
+        if (node.parentElement?.closest('svg')) continue;
+        add('atom', node.getBoundingClientRect());
+    }
+    const doc = item.ownerDocument;
+    const walker = doc.createTreeWalker(item, 4 /* NodeFilter.SHOW_TEXT */);
+    const range = doc.createRange();
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        if (!text.length || text.parentElement?.closest('style,script,svg')) continue;
+        range.selectNodeContents(text);
+        for (const rect of range.getClientRects()) add('atom', rect);
+    }
+    // 区间按上沿、下沿各自排序，二分求“上沿 < y < 下沿”的区间数。
+    const below = (list, value, strict) => {
+        let lo = 0;
+        let hi = list.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (strict ? list[mid] < value : list[mid] <= value) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    };
+    const sorted = {};
+    for (const [key, rows] of Object.entries(levels)) {
+        sorted[key] = [rows.map((r) => r[0]).sort((a, b) => a - b), rows.map((r) => r[1]).sort((a, b) => a - b)];
+    }
+    const inside = (key, y) => below(sorted[key][0], y, true) - below(sorted[key][1], y, false);
+    const ys = new Set();
+    for (const rows of Object.values(levels)) {
+        for (const [a, b] of rows) {
+            ys.add(Math.floor(a));
+            ys.add(Math.ceil(b));
+        }
+    }
+    const empty = (y) => !inside('atom', y) && !inside('block', y) && !inside('card', y);
+    const breaks = [];
+    for (const y of [...ys].sort((a, b) => a - b)) {
+        if (y <= 0 || y >= full || inside('atom', y)) continue;
+        const level = inside('block', y) ? 2 : inside('card', y) ? 1 : 0;
+        const last = breaks[breaks.length - 1];
+        if (last && !level && !last[1] && empty((last[2] + y) / 2)) last[2] = y;
+        else breaks.push([y, level, y]);
+    }
+    return breaks;
+}
+
+// 在捕获窗口里执行：比一页还高的图片、视频、画布、SVG 等比缩到一页内（留 16px），分页时整块保留，
+// 不再从中间切开。只改确实超高的，小图标和普通配图不变。
+function fitMediaToPage(targets, capacity) {
+    const page = Math.floor(capacity) - 16;
+    if (!(page > 0)) return;
+    const tall = [];
+    for (const target of targets) {
+        for (const media of target.querySelectorAll('img,video,canvas,svg')) {
+            if (media.parentElement?.closest('svg')) continue;
+            const { width, height } = media.getBoundingClientRect();
+            if (height > page) tall.push([media, width * page / height]);
+        }
+    }
+    for (const [media, width] of tall) {
+        for (const [key, value] of Object.entries({ width: `${width}px`, height: `${page}px`, 'max-width': '100%', 'object-fit': 'contain' })) {
+            media.style.setProperty(key, value, 'important');
+        }
+    }
+}
+
+// items: [{ height, breaks }]（breaks 为 measureBreaks 的结果）；capacity：一页不缩放时可装的 CSS 高度；
+// gap：两条消息之间的间隔，页与页的交界处不计入页高。
+// 返回 [{ zoom, height, pieces: [{ item, top, bottom, offset }] }]：height 为该页内容在缩放前的 CSS 高度，
+// offset 为该段在页内的纵坐标（缩放前）。
+function planPages(items, capacity, { gap = 8, minZoom = MIN_ZOOM } = {}) {
+    const room = Number(capacity);
+    if (!(room > 0)) throw new Error('页面高度无效。');
+    const limit = room / minZoom;
+    const step = Math.floor(limit);
+    const starts = [];
+    // 每个候选断点：start 为下一页的起点，end 为本页的终点（消息之间两者相差一个间隔）。
+    const nodes = [{ start: 0, end: 0, cost: 0 }];
+    let offset = 0;
+    items.forEach((entry, index) => {
+        const full = Math.max(0, Math.ceil(Number(entry?.height) || 0));
+        starts.push(offset);
+        if (!full) return;
+        let last = 0;
+        const push = (y, cost, resume = y) => {
+            // 两个断点隔得比一页还远（超长图、超长行）：按页高硬切，代价最高。
+            while (y - last > limit) {
+                last += step;
+                nodes.push({ start: offset + last, end: offset + last, cost: COST.cut });
+            }
+            if (y < full) nodes.push({ start: offset + resume, end: offset + y, cost });
+            last = resume;
+        };
+        const breaks = Array.isArray(entry.breaks) ? entry.breaks : [];
+        for (const [y, level, resume = y] of breaks) {
+            if (y > last && y < full) push(y, BREAK_COST[level] ?? BREAK_COST[2], Math.min(full - 1, Math.max(y, resume)));
+        }
+        push(full, 0);
+        nodes.push({ start: offset + full + gap, end: offset + full, cost: 0 });
+        offset += full + gap;
+    });
+    const tail = nodes[nodes.length - 1];
+    tail.start = tail.end; // 最后一条消息之后没有间隔
+    const best = new Array(nodes.length).fill(Infinity);
+    const from = new Array(nodes.length).fill(-1);
+    best[0] = 0;
+    for (let k = 1; k < nodes.length; k += 1) {
+        for (let j = k - 1; j >= 0; j -= 1) {
+            const height = nodes[k].end - nodes[j].start;
+            if (height > limit + 0.5) break;
+            if (height <= 0 || best[j] === Infinity) continue;
+            const zoom = Math.min(1, room / height);
+            const cost = best[j] + COST.page + nodes[k].cost + COST.shrink * (1 - zoom) / (1 - minZoom);
+            if (cost < best[k]) {
+                best[k] = cost;
+                from[k] = j;
+            }
+        }
+    }
+    const cuts = [];
+    for (let k = nodes.length - 1; k > 0; k = from[k]) {
+        if (from[k] < 0) throw new Error('无法分页：有一段内容放不进一页。');
+        cuts.unshift([from[k], k]);
+    }
+    if (cuts.length > MAX_PAGES) throw new Error(`分页超过 ${MAX_PAGES} 页，请减少消息或换用更大的页面。`);
+    return cuts.map(([j, k]) => {
+        const top = nodes[j].start;
+        const bottom = nodes[k].end;
+        const height = bottom - top;
+        const pieces = [];
+        items.forEach((entry, item) => {
+            const full = Math.ceil(Number(entry?.height) || 0);
+            const a = Math.max(top, starts[item]);
+            const b = Math.min(bottom, starts[item] + full);
+            if (b - a >= 1) pieces.push({ item, top: a - starts[item], bottom: b - starts[item], offset: a - top });
+        });
+        return { zoom: Math.min(1, room / height), height, pieces };
+    });
+}
+
+module.exports = { MAX_PAGES, MIN_ZOOM, fitMediaToPage, measureBreaks, planPages };

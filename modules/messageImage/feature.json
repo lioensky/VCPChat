@@ -12,6 +12,7 @@
     "tests/message-image-capture.test.mjs",
     "tests/message-image-preview.test.mjs",
     "tests/message-image-math.test.mjs",
+    "tests/message-image-pages.test.mjs",
     "tests/message-image-offscreen-hold.test.mjs"
   ],
   "defaultEnabled": true

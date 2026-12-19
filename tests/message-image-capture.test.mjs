@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { setTimeout as pause } from 'node:timers/promises';
 import { JSDOM } from 'jsdom';
-import { collectCapturePayload } from '../modules/messageImage/renderer/layout.js';
+import { collectCapturePayload, exportCards } from '../modules/messageImage/renderer/layout.js';
 
 const require = createRequire(import.meta.url);
 const fs = require('node:fs');
@@ -576,5 +576,48 @@ test('createCaptureSession 放行跨代 agentId 头像、群头像、集中头�
         assert.equal(check(blockedAgentConfig), false);
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片与适应内容标记写入负载', () => {
+    const dom = new JSDOM(`<!DOCTYPE html><body><div id="chatMessages">
+        <div class="message-item assistant" data-message-id="1" style="padding:0">
+            <div class="details-and-bubble-wrapper"><div class="md-content">
+                <p>正文</p>
+                <div id="vcp-root"><style>.card{border:1px solid}</style>
+                    <div class="card"><div class="t" style="font-weight:700">今日天气</div>多云</div>
+                    <div class="card"><h3>未来三天</h3>小雨</div>
+                </div>
+                <pre><code><div id="vcp-root"><div class="card">代码里的示例</div></div></code></pre>
+            </div></div>
+        </div>
+        <div class="message-item user" data-message-id="2" style="padding:0"><div id="vcp-root"><p>单块内容</p></div></div>
+    </div></body>`, { url: 'file:///app/main.html', pretendToBeVisual: true });
+    const { window } = dom;
+    const items = [...window.document.querySelectorAll('.message-item')];
+    for (const item of items) item.getBoundingClientRect = () => ({ width: 700, height: 120 });
+    const prevWindow = globalThis.window;
+    const prevGetComputedStyle = globalThis.getComputedStyle;
+    globalThis.window = window;
+    globalThis.getComputedStyle = window.getComputedStyle;
+    try {
+        const cards = exportCards(items);
+        assert.deepEqual(cards.map((card) => card.label), ['消息 1 · 1. 今日天气', '消息 1 · 2. 未来三天', '消息 2 · 3. 单块内容']);
+        const settings = { tools: true, thoughts: true, pad: 0, scale: 1, fit: true, width: null, excluded: new Set([cards[0].node, cards[2].root]) };
+        const payload = collectCapturePayload(items, settings, { background: { r: 0, g: 0, b: 0 } });
+        assert.doesNotMatch(payload.items[0].html, /今日天气/);
+        assert.match(payload.items[0].html, /未来三天/);
+        assert.doesNotMatch(payload.items[1].html, /单块内容/);
+        assert.equal(payload.items[0].fit, true);
+        assert.equal(payload.items[1].fit, undefined); // 只裁助手消息
+        assert.equal(payload.page, undefined);
+        const paged = collectCapturePayload(items.slice(0, 1), { ...settings, fit: undefined, width: 360, page: { width: 1080, height: 1920 } },
+            { background: { r: 0, g: 0, b: 0 }, page: { width: 1080, height: 1920 } });
+        assert.deepEqual(paged.page, { width: 1080, height: 1920 });
+        assert.match(paged.items[0].html, /class="md-content" style="width: 100%[^"]*max-width: 100%/);
+    } finally {
+        globalThis.window = prevWindow;
+        globalThis.getComputedStyle = prevGetComputedStyle;
+        window.close();
     }
 });

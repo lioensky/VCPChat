@@ -6,7 +6,8 @@
 
 const crypto = require('crypto');
 const path = require('path');
-const { stitchBitmaps, MAX_PIXELS } = require('./stitch');
+const { placeBitmaps, stitchBitmaps, MAX_PIXELS } = require('./stitch');
+const { fitMediaToPage, measureBreaks, planPages } = require('./pagePlan');
 
 const SLICE = 16000;
 const GAP = 8;
@@ -15,6 +16,8 @@ const DEFAULT_IDLE_MS = 30_000;
 const DEFAULT_JOB_MS = 30_000;
 const MAX_ITEMS = 500;
 const MAX_SCALE = 2;
+const MAX_PAGE_SCALE = 4; // 模板分页按设备像素输出，手机模板为 3× 或 4×
+const MAX_PAGE_SIDE = 4096;
 
 function clampInt(value, min, max, fallback = 0) {
     const parsed = Math.round(Number(value));
@@ -22,10 +25,31 @@ function clampInt(value, min, max, fallback = 0) {
     return Math.max(min, Math.min(max, parsed));
 }
 
-function normalizeScale(rawScale) {
+function normalizeScale(rawScale, max = MAX_SCALE) {
     const parsed = Number(rawScale);
     if (!Number.isFinite(parsed)) return 1;
-    return Math.round(Math.min(MAX_SCALE, Math.max(1, parsed)) * 100) / 100;
+    return Math.round(Math.min(max, Math.max(1, parsed)) * 100) / 100;
+}
+
+// 适应内容：在捕获窗口里量助手正文、名字和时间的右沿。
+function fittedRight(item) {
+    const wrapper = item.querySelector(':scope.assistant > .details-and-bubble-wrapper');
+    const body = wrapper?.querySelector(':scope > .md-content');
+    if (!body) return null;
+    let right = body.getBoundingClientRect().right;
+    for (const node of wrapper.querySelectorAll(':scope > *, :scope > .name-time-block > *')) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width && rect.height) right = Math.max(right, rect.right);
+    }
+    return right;
+}
+
+function readPage(page) {
+    if (!page || typeof page !== 'object') return null;
+    const width = clampInt(page.width, 0, MAX_PAGE_SIDE, 0);
+    const height = clampInt(page.height, 0, MAX_PAGE_SIDE, 0);
+    if (width < 64 || height < 64) throw new Error('页面尺寸无效。');
+    return { width, height };
 }
 
 function gcd(a, b) {
@@ -61,7 +85,7 @@ function headSignature(headNodes, baseHref) {
     return hash.digest('hex');
 }
 
-function buildInjectScript(payload, background, { padCss = 0 } = {}) {
+function buildInjectScript(payload, background, { padCss = 0, pageCapacity = 0 } = {}) {
     const headNodes = Array.isArray(payload.headNodes) ? payload.headNodes : [];
     const baseHref = String(payload.baseHref || '');
     const serialized = JSON.stringify({
@@ -75,10 +99,15 @@ function buildInjectScript(payload, background, { padCss = 0 } = {}) {
         bgCss: `rgb(${background[0]}, ${background[1]}, ${background[2]})`,
         gap: clampInt(payload.gap, 0, 200, GAP),
         padCss: Number(padCss) > 0 ? Number(padCss) : 0,
+        fit: (Array.isArray(payload.items) ? payload.items : []).map((item) => item?.fit === true),
+        pageCapacity: Number(pageCapacity) > 0 ? Math.floor(Number(pageCapacity)) : 0,
     });
 
     return `(async () => {
         const data = ${serialized};
+        ${fittedRight.toString()}
+        ${measureBreaks.toString()}
+        ${fitMediaToPage.toString()}
         const resetAttrs = (el, pairs) => {
             for (const attr of [...el.attributes]) {
                 if (attr.name !== 'lang') el.removeAttribute(attr.name);
@@ -180,6 +209,8 @@ function buildInjectScript(payload, background, { padCss = 0 } = {}) {
             return Promise.race([img.decode().catch(() => {}), new Promise((r) => setTimeout(r, 2500))]);
         }));
 
+        if (data.pageCapacity) fitMediaToPage(targets, data.pageCapacity);
+
         // 把每条消息的垂直起点对齐到整数 CSS 像素。
         for (let i = 0; i < targets.length; i += 1) {
             const el = targets[i];
@@ -190,13 +221,15 @@ function buildInjectScript(payload, background, { padCss = 0 } = {}) {
 
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
-        return targets.map((el) => {
+        return targets.map((el, index) => {
             const rect = el.getBoundingClientRect();
+            const right = data.fit[index] ? fittedRight(el) : null;
             return {
                 x: rect.left + window.scrollX,
                 y: rect.top + window.scrollY,
-                width: rect.width,
+                width: right > rect.left ? Math.min(rect.width, right - rect.left) : rect.width,
                 height: rect.height,
+                ...(data.pageCapacity ? { breaks: measureBreaks(el) } : {}),
             };
         });
     })()`;
@@ -324,6 +357,46 @@ function createCaptureEngine({
         return true;
     }
 
+    async function screenshotRaw(dbg, signal, clip) {
+        signal.throwIfAborted();
+        const shot = await dbg.sendCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip });
+        signal.throwIfAborted();
+        return Buffer.from(shot.data, 'base64');
+    }
+
+    // 每页由若干段拼成：每段按该页的缩放截取（倍率 × 缩放），水平居中贴到页面宽度的底板上。
+    // 页高按实际内容，不补页底空白；两条消息之间留 gap，页与页的交界处不留。
+    async function capturePages({ clips, rects, page, pageCapacity, scale, gap, background, screenshot, signal }) {
+        if (!(pageCapacity > 0)) throw new Error('页面高度无效。');
+        const plan = planPages(clips.map((clip, i) => ({ height: clip.height, breaks: rects[i].breaks })), pageCapacity, { gap });
+        const pngs = [];
+        let total = 0;
+        for (const { zoom, height, pieces } of plan) {
+            const ratio = scale * zoom;
+            const parts = [];
+            for (const piece of pieces) {
+                const clip = clips[piece.item];
+                const bytes = await screenshot({ ...clip, y: clip.y + piece.top, height: piece.bottom - piece.top, scale: zoom });
+                const image = nativeImage.createFromBuffer(bytes);
+                if (image.isEmpty()) throw new Error('有一页没画出来。');
+                const size = image.getSize();
+                parts.push({
+                    width: size.width, height: size.height, data: image.toBitmap(),
+                    x: Math.max(0, Math.round((page.width - size.width) / 2)), y: Math.round(piece.offset * ratio),
+                });
+            }
+            signal.throwIfAborted();
+            const placed = placeBitmaps(parts, {
+                width: page.width, height: Math.min(page.height, Math.ceil(height * ratio)), background,
+            });
+            const png = nativeImage.createFromBitmap(placed.data, { width: placed.width, height: placed.height }).toPNG();
+            total += png.length;
+            if (total > 128 * 1024 * 1024) throw new Error('分页图片合计超过 128 MB，请减少消息。');
+            pngs.push(png);
+        }
+        return pngs;
+    }
+
     async function runCapture(payload, signal) {
         const tStart = Date.now();
         signal.throwIfAborted();
@@ -332,8 +405,9 @@ function createCaptureEngine({
             throw new Error(`一次请选择 1 至 ${MAX_ITEMS} 条消息。`);
         }
 
-        const scale = normalizeScale(payload.scale);
-        const pad = clampInt(payload.pad, 0, 200, 0);
+        const page = readPage(payload.page);
+        const scale = normalizeScale(payload.scale, page ? MAX_PAGE_SCALE : MAX_SCALE);
+        const pad = page ? 0 : clampInt(payload.pad, 0, 200, 0);
         const gap = clampInt(payload.gap, 0, 200, GAP);
         const padPx = Math.round(pad * scale);
         const gapPx = Math.round(gap * scale);
@@ -365,7 +439,8 @@ function createCaptureEngine({
             const tMetrics = Date.now();
             signal.throwIfAborted();
 
-            const rects = await targetWin.webContents.executeJavaScript(buildInjectScript(payload, background, { padCss }));
+            const pageCapacity = page ? Math.floor(page.height / scale) : 0;
+            const rects = await targetWin.webContents.executeJavaScript(buildInjectScript(payload, background, { padCss, pageCapacity }));
             const tInject = Date.now();
             signal.throwIfAborted();
 
@@ -390,6 +465,7 @@ function createCaptureEngine({
                     scale: 1,
                 };
             });
+            if (page) return await capturePages({ clips, rects, page, pageCapacity, scale, gap, background, screenshot: (clip) => screenshotRaw(dbg, signal, clip), signal });
             const stitchPad = items.length === 1 ? 0 : padPx;
             const maxW = Math.max(...clips.map((clip) => Math.ceil(clip.width * scale)));
             const totalH = clips.reduce((sum, clip) => sum + Math.ceil(clip.height * scale), 0);

@@ -4,7 +4,7 @@
 // 选中的整块提亮一档；输入框换成操作条。点“生成预览”时在主窗口静态提取消息 DOM 与生效样式，
 // 交给主进程原生离屏窗口（../captureEngine.js）光栅化并竖着拼成一张 PNG，复制到剪贴板或存成文件。
 
-import { THOUGHT_BLOCKS, TIMESTAMP_SELECTOR, TOOL_BLOCKS, collectCapturePayload, contentWidth } from './layout.js';
+import { THOUGHT_BLOCKS, TIMESTAMP_SELECTOR, TOOL_BLOCKS, collectCapturePayload, contentWidth, exportCards } from './layout.js';
 import { SLICE, normalizeScale } from './exportMath.js';
 
 const STYLESHEET = new URL('./shareImage.css', import.meta.url).href;
@@ -77,7 +77,7 @@ async function renderPreview(items, settings, { signal } = {}) {
     const release = await holdItems(items, signal);
     try {
         throwIfAborted(signal);
-        payload = collectCapturePayload(items, settings, { background, gap: GAP, sliceLimit });
+        payload = collectCapturePayload(items, settings, { background, gap: GAP, sliceLimit, page: settings.page });
     } finally {
         release();
     }
@@ -133,6 +133,16 @@ async function exportItems(items, how) {
     previewActive = true;
     try {
         const { openPreview } = await import('./preview.js');
+        // 内容卡片在打开面板时列出；取消勾选的卡片只从本次导出的副本中去掉。整块全不要时去掉整块。
+        const cards = exportCards(items);
+        const pick = (settings) => {
+            const omitted = new Set(settings.omittedCards || []);
+            if (!omitted.size) return settings;
+            const kept = new Set(cards.filter((_, i) => !omitted.has(i)).map((card) => card.root));
+            const excluded = new Set([...omitted].map((i) => (kept.has(cards[i].root) ? cards[i].node : cards[i].root)));
+            if ([...excluded].some((node) => !node.isConnected)) throw new Error('消息内容已变化，请关闭并重新打开预览。');
+            return { ...settings, excluded };
+        };
         return await openPreview({
             initialWidth: Math.max(...items.map(contentWidth)),
             initialScale: normalizeScale(window.devicePixelRatio || 1),
@@ -140,7 +150,8 @@ async function exportItems(items, how) {
             count: items.length,
             available: contentKinds(items),
             autoPreview: false,
-            render: (settings, ctx) => renderPreview(items, settings, ctx),
+            cards: cards.map((card) => card.label),
+            render: (settings, ctx) => renderPreview(items, pick(settings), ctx),
             output: (action, bytes) => chatAPI.messageImageOutput(action, bytes),
             isCurrent: () => topic === topicKey() && items.every((node) => node.isConnected),
         });
@@ -339,4 +350,4 @@ export function install(context = {}) {
 }
 
 // 测试用
-export const _test = { setSliceLimit: (value) => { sliceLimit = value || SLICE; }, startPicking, stopPicking, exportItems, renderPreview, holdItems, contentKinds, pickedItems: () => (picking ? pickedItems() : []), isPicking: () => Boolean(picking) };
+export const _test = { exportCards, setSliceLimit: (value) => { sliceLimit = value || SLICE; }, startPicking, stopPicking, exportItems, renderPreview, holdItems, contentKinds, pickedItems: () => (picking ? pickedItems() : []), isPicking: () => Boolean(picking) };
