@@ -267,6 +267,11 @@
 
 .message-image-preview input { accent-color: var(--button-bg); }
 
+.message-image-preview-card-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
 @media (width <= 620px) {
     .message-image-preview {
         width: calc(100vw - 16px);

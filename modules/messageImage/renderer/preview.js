@@ -54,7 +54,7 @@ function loadStyle() {
     document.head.append(link);
 }
 
-function buildPanel({ primaryAction, scales, count, available }) {
+function buildPanel({ primaryAction, scales, count, available, cards }) {
     const dialog = document.createElement('dialog');
     dialog.className = 'message-image-preview';
     dialog.tabIndex = -1;
@@ -110,7 +110,11 @@ function buildPanel({ primaryAction, scales, count, available }) {
                         ${toggle('tools', '保留工具调用', '所选消息不含工具调用')}
                         ${toggle('thoughts', '保留思考过程', '所选消息不含思考过程')}
                         ${toggle('timestamps', '保留消息时间', '所选消息不含时间')}
-                    </div>
+                    </div>${cards.length ? `
+                    <div class="message-image-preview-setting" data-cards>
+                        <span class="message-image-preview-label">内容卡片 · 仅本次</span>${cards.length > 1 ? `
+                        <label class="message-image-preview-toggle"><span>全部保留</span><input type="checkbox" data-card="all" checked></label>` : ''}
+                    </div>` : ''}
                     <div class="message-image-preview-setting">
                         <span class="message-image-preview-label">图片四周留白</span>
                         <div class="message-image-preview-range">
@@ -133,6 +137,15 @@ function buildPanel({ primaryAction, scales, count, available }) {
                 </div>
             </footer>
         </div>`;
+    const cardGroup = dialog.querySelector('[data-cards]');
+    cards.forEach((title, index) => {
+        const row = document.createElement('label');
+        row.className = 'message-image-preview-toggle';
+        row.innerHTML = '<span class="message-image-preview-card-title"></span><input type="checkbox" checked>';
+        row.firstElementChild.textContent = title;
+        row.lastElementChild.dataset.card = String(index);
+        cardGroup.append(row);
+    });
     const scaleGroup = dialog.querySelector('[aria-label="清晰度"]');
     for (const scale of scales) {
         const button = document.createElement('button');
@@ -154,7 +167,7 @@ function buildPanel({ primaryAction, scales, count, available }) {
     return dialog;
 }
 
-export async function openPreview({ initialWidth, initialScale, primaryAction, count = 1, available = {}, autoPreview = true, render, output, isCurrent }) {
+export async function openPreview({ initialWidth, initialScale, primaryAction, count = 1, available = {}, cards = [], autoPreview = true, render, output, isCurrent }) {
     if (!isCurrent()) return CANCELLED;
     const scale = Number.isFinite(initialScale) && initialScale > 0 ? initialScale : 1;
     const originalWidth = Number.isFinite(initialWidth) && initialWidth > 0 ? initialWidth : WIDTH_MIN;
@@ -170,7 +183,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     loadStyle();
 
     const dialog = buildPanel({
-        primaryAction: defaultAction, count, available: has,
+        primaryAction: defaultAction, count, available: has, cards,
         scales: [...new Set([1, scale, settings.scale, 2])].sort((a, b) => a - b),
     });
     const $ = (selector) => dialog.querySelector(selector);
@@ -188,6 +201,8 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     const buttons = [...dialog.querySelectorAll('[data-action="copy"], [data-action="save"]')];
     const width = $('[data-setting="width"]');
     const pad = $('[data-setting="pad"]');
+    const cardInputs = [...dialog.querySelectorAll('[data-card]:not([data-card="all"])')];
+    const master = $('[data-card="all"]');
     let closed = false;
     let rendering = false;
     let writing = false;
@@ -261,6 +276,10 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         $('[data-value="width"]').textContent = `${Math.round(settings.width ?? originalWidth)} px`;
         pad.value = settings.pad;
         $('[data-value="pad"]').textContent = `${settings.pad} px`;
+        if (master) {
+            master.checked = cardInputs.every((input) => input.checked);
+            master.indeterminate = !master.checked && cardInputs.some((input) => input.checked);
+        }
         for (const button of dialog.querySelectorAll('[data-mode], [data-scale], [data-zoom]')) {
             let pressed;
             if (button.dataset.mode) pressed = button.dataset.mode === (settings.width === null ? 'original' : 'custom');
@@ -321,8 +340,10 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     }
 
     function resetSettings() {
-        const changed = Object.keys(defaults).some(key => settings[key] !== defaults[key]);
+        const changed = cardInputs.some((input) => !input.checked)
+            || Object.keys(defaults).some(key => settings[key] !== defaults[key]);
         Object.assign(settings, defaults);
+        for (const input of cardInputs) input.checked = true;
         customWidth = widthInRange(originalWidth);
         preferenceHint = '已恢复默认 · 成功导出后记住';
         if (changed) {
@@ -368,6 +389,8 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         syncOutput();
         const version = revision;
         const snapshot = { ...settings };
+        const omitted = cardInputs.flatMap((input, index) => (input.checked ? [] : [index]));
+        if (omitted.length) snapshot.omittedCards = omitted;
         const controller = new AbortController();
         activeAbort = controller;
         const valid = () => checkCurrent() && version === revision && !controller.signal.aborted;
@@ -467,6 +490,11 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     function onInput(event) {
         if (!checkCurrent() || writing || event.target.disabled) return;
         const input = event.target;
+        if (input.dataset.card) {
+            if (input === master) for (const box of cardInputs) box.checked = master.checked;
+            changeSettings();
+            return;
+        }
         const key = input.dataset.setting;
         // 拖宽度滑块就是自定义宽度，不用先点“自定义”。
         if (key === 'width') settings.width = customWidth = widthInRange(Number(input.value));

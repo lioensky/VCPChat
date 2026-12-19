@@ -443,3 +443,25 @@ test('manual preview mode does not render until generate is clicked and aborts o
     assert.deepEqual(await f.result, { canceled: true });
     releaseSecond?.();
 });
+
+test('内容卡片：取消勾选的序号只交给本次渲染，总开关显示部分保留，不写入偏好', async (t) => {
+    const storage = new Map();
+    const renders = [];
+    const f = fixture(t, {
+        cards: ['1. 今日天气', '2. 未来三天'],
+        render: async (settings) => { renders.push(settings); return first; },
+    }, storage);
+    await until(() => !f.action('copy').disabled);
+    const master = f.$('[data-card="all"]');
+    f.$('[data-card="1"]').click();
+    assert.equal(master.indeterminate, true);
+    await until(() => renders.length === 2 && !f.action('copy').disabled);
+    assert.deepEqual(renders[1].omittedCards, [1]);
+    master.click();
+    await until(() => renders.length === 3 && !f.action('copy').disabled);
+    assert.equal(renders[2].omittedCards, undefined);
+    assert.equal(master.indeterminate, false);
+    f.action('copy').click();
+    await f.result;
+    assert.deepEqual(JSON.parse([...storage.values()][0]), defaults);
+});

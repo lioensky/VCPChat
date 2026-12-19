@@ -7,6 +7,8 @@ export const TOOL_BLOCKS = [
 ];
 export const THOUGHT_BLOCKS = ['.vcp-thought-chain-bubble', '.thinking-indicator'];
 export const TIMESTAMP_SELECTOR = '.message-timestamp';
+// 回复里的 HTML 内容（#vcp-root 等）。外层按纵向排列的卡片可以逐张取舍。
+export const ISLAND = '[id="vcp-root"], .vcp-island, [data-vcp-island]';
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const EMPTY_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -15,6 +17,61 @@ const OMIT_TAGS = new Set(['script', 'object', 'embed', 'iframe']);
 export function contentWidth(item) {
     const style = getComputedStyle(item);
     return item.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+}
+
+const BLOCK = 'div,section,article,header,footer,aside,main,figure,details';
+const TITLE = 'h1,h2,h3,h4,h5,h6,[role="heading"],summary';
+
+// 只拆第一组纵向排列的卡片；卡片内部并排的指标、图例、按钮不单列。认不出卡片组就整块算一项。
+function cardBlocks(root) {
+    const view = root.ownerDocument.defaultView;
+    for (let layer = root; layer; ) {
+        const children = [...layer.children].filter((child) => !child.matches('script,style,template,link,br,[hidden]')
+            && view.getComputedStyle(child).display !== 'none');
+        const blocks = children.filter((child) => child.matches(BLOCK));
+        if (children.length === 1 && blocks.length === 1) {
+            layer = blocks[0];
+            continue;
+        }
+        if (blocks.length < 2) break;
+        const cards = blocks.filter((block) => {
+            const css = view.getComputedStyle(block);
+            if (css.position === 'absolute' || css.position === 'fixed') return false;
+            return block.matches(`section,article,header,footer,figure,details,${ISLAND}`)
+                || block.querySelector(`:scope > :is(${TITLE}),p,svg,canvas,img`)
+                || parseFloat(css.borderTopWidth) > 0 || parseFloat(css.borderTopLeftRadius) > 0
+                || /(?:^|[-_ ])(?:card|panel|section)(?:$|[-_ ])/i.test(block.className);
+        });
+        if (cards.length < 2) break;
+        const rects = cards.map((card) => card.getBoundingClientRect());
+        if (rects.some((rect, i) => i && rect.top < rects[i - 1].bottom - 1)) break;
+        return cards;
+    }
+    return [root];
+}
+
+function cardLabel(node) {
+    const direct = [...node.children].filter((el) => !el.matches('style,script,template'));
+    const title = direct.find((el) => el.matches(TITLE)) || direct.find((el) => el.matches('b,strong')
+        || (el.matches('div,span') && parseInt(node.ownerDocument.defaultView.getComputedStyle(el).fontWeight, 10) >= 600));
+    const text = title?.innerText || title?.textContent || node.getAttribute('aria-label') || node.innerText || node.textContent || '';
+    const line = text.trim().split('\n', 1)[0].replace(/\s+/g, ' ');
+    return Array.from(line).slice(0, 32).join('') || '图形或交互内容';
+}
+
+// 按消息顺序列出可单独取舍的内容卡片：{ root, node, label }。
+export function exportCards(items) {
+    const result = [];
+    items.forEach((item, index) => {
+        const prefix = items.length > 1 ? `消息 ${index + 1} · ` : '';
+        for (const root of item.querySelectorAll(ISLAND)) {
+            if (root.parentElement?.closest(ISLAND) || root.closest('pre,code')) continue;
+            for (const node of cardBlocks(root)) {
+                result.push({ root, node, label: `${prefix}${result.length + 1}. ${cardLabel(node)}` });
+            }
+        }
+    });
+    return result;
 }
 
 function readAttrs(element, { removeClass } = {}) {
@@ -86,6 +143,7 @@ function cloneFiltered(doc, sourceNode, settings, rootItem) {
 
     if (isHtml) {
         if (sourceNode.classList?.contains('message-image-pick-box')) return null;
+        if (settings.excluded?.has(sourceNode)) return null;
         if (!settings.tools && matchesAny(sourceNode, TOOL_BLOCKS)) return null;
         if (!settings.thoughts && matchesAny(sourceNode, THOUGHT_BLOCKS)) return null;
         if (settings.timestamps === false && sourceNode.matches?.(TIMESTAMP_SELECTOR)) return null;
