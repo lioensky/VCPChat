@@ -135,7 +135,14 @@ export function mountTerminalPixelScroll(term) {
         if (remaining * delta < 0) remaining = 0;
         remaining = Math.max(-current, Math.min(b.baseY * h - current, remaining + delta));
         toBottom = delta > 0 && remaining >= b.baseY * h - current;
-        if (!remaining) return;
+        if (!remaining) {
+            // 已到边界但最后一帧还没画完。此时让惯性输入触发原生滚动会使视口跳动。
+            if (owned && (frame !== undefined || pendingPaint)) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            return;
+        }
         event.preventDefault();
         event.stopPropagation();
         owned = true;
