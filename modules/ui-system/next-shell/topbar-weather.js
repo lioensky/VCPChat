@@ -152,20 +152,39 @@
         return label;
     }
 
-    function symbol(code, text, night = false) {
+    function symbol(code, text, night = false, light) {
         let kind = weatherIcon(code, text);
+        const clear = kind === 'sunny' || kind === 'dark_mode';
+        if (clear && light) kind = light.kind;
         if (kind === 'cloud' && text !== '阴' && Number(code) !== 104) {
             kind = night || Number(code) >= 151 ? 'cloud-moon' : 'cloud-sun';
         }
         if (night && kind === 'sunny') kind = 'dark_mode';
         const icon = window.VCPIcons?.create?.(kind) || part('span');
         icon.dataset.sky = kind;
+        if (clear && light) icon.style.setProperty('--sky-color', light.color);
         return icon;
     }
 
     function minutes(value) {
         if (typeof value !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return NaN;
         return Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+    }
+
+    // Match sunrise and sunset to the nearest forecast hour; keep precipitation icons intact.
+    function daylight(day, time) {
+        const rise = minutes(day?.sunrise), set = minutes(day?.sunset), t = minutes(time);
+        if (!(rise > 0 && rise < set)) return;
+        const noon = (rise + set) / 2;
+        const stops = [[0, 'night'], [rise * .75, 'blue'], [rise, 'rise'], [(rise + noon) / 2, 'gold'],
+            [noon, 'noon'], [(noon + set) / 2, 'gold'], [set, 'set'], [set + (1440 - set) / 4, 'blue'], [1440, 'night']];
+        const i = stops.findIndex(([at]) => at > t);
+        const [start, from] = stops[i - 1], [end, to] = stops[i];
+        const mix = 100 * (t - start) / (end - start);
+        let kind = t < rise || t >= set ? 'dark_mode' : 'sunny';
+        if (t === Math.round(rise / 60) * 60) kind = 'sunrise';
+        if (t === Math.round(set / 60) * 60) kind = 'sunset';
+        return { kind, color: `color-mix(in oklab, var(--sky-${from}), var(--sky-${to}) ${mix}%)` };
     }
 
     function renderHours(hours, days) {
@@ -199,22 +218,17 @@
                 line += `${link ? 'L' : 'M'}${100 * i + 50} ${y}`;
                 temp.style.setProperty('--point', `${y}px`);
             }
-            col.append(temp, symbol(h.icon, h.text), part('span', '', h.text || '—'));
+            const time = localClock.format(at);
+            const light = daylight(days.find(d => d.fxDate === chinaDate.format(at)), time);
+            const icon = symbol(h.icon, h.text, false, light);
+            if (light) col.style.setProperty('--sky-color', light.color);
+            col.append(temp, icon, part('span', 'weather-label', h.text || '—'));
             if (rain) {
                 const pop = part('small', '', validPop(h.pop) ? `${Number(h.pop)}%` : '—');
                 if (validPop(h.pop)) pop.style.setProperty('--pop', `${Number(h.pop)}%`);
                 col.append(pop);
             }
-            const time = localClock.format(at);
-            const stamp = part('time', '', h.observation ? '实况' : time.replace(/:00$/, '时'));
-            const day = days.find(d => d.fxDate === chinaDate.format(at));
-
-            const rise = minutes(day?.sunrise), set = minutes(day?.sunset), t = minutes(time);
-            if (rise > 0 && rise < set) {
-                const phase = t < rise ? t / rise : t > set ? (1440 - t) / (1440 - set) : 1 + 2 * (t - rise) / (set - rise);
-                stamp.style.setProperty('--light', `${50 - 50 * Math.cos(phase * Math.PI / 2)}%`);
-            }
-            col.append(stamp);
+            col.append(part('time', '', h.observation ? '实况' : time.replace(/:00$/, '时')));
             grid.append(col);
         });
         path.setAttribute('d', line);
@@ -307,7 +321,20 @@
         const detail = element.querySelector('.next-weather-detail');
         const lifetime = new AbortController();
         const options = { signal: lifetime.signal };
-        let snapshot;
+        let snapshot, iconTimer;
+
+        function syncIcons() {
+            clearTimeout(iconTimer);
+            const [weather, current] = snapshot;
+            const now = Date.now();
+            const date = chinaDate.format(now);
+            const day = Array.isArray(weather.daily) && weather.daily.find(d => d?.fxDate === date);
+            const light = daylight(day, localClock.format(now - now % 3600000));
+            const icon = symbol(current.icon, current.text, false, light);
+            (chip || element).querySelector('.vcp-ui-icon, [data-sky]')?.replaceWith(icon);
+            detail?.querySelector('.weather-current [data-sky]')?.replaceWith(icon.cloneNode(true));
+            if (light) iconTimer = setTimeout(syncIcons, 3600000 - now % 3600000);
+        }
 
         function closeDetail() {
             if (!detail || detail.hidden) return;
@@ -328,6 +355,7 @@
             if (!detail || !snapshot) return;
             if (!detail.hidden) return closeDetail();
             renderDetail(detail, ...snapshot);
+            syncIcons();
             detail.hidden = false;
             fitDetail();
             detail.scrollTop = 0;
@@ -375,10 +403,10 @@
                 const temp = formatTemp(current.temp);
                 const text = typeof current.text === 'string' ? current.text : '';
                 temperature.textContent = temp;
-                window.VCPIcons?.set(element.querySelector('.vcp-ui-icon'), weatherIcon(current.icon, text));
                 const source = observed ? '天气实况' : `${String(current.fxTime).slice(11, 16)} 天气预报`;
                 snapshot = [weather, current, observed];
                 if (detail && !detail.hidden) renderDetail(detail, ...snapshot);
+                syncIcons();
                 (chip || element).setAttribute('aria-label', ['详细天气预报', source, weather.city, text, `${Number(current.temp)}摄氏度`].filter(Boolean).join('，'));
                 if (panel) {
                     renderForecast(panel, weather, current, observed, now);
@@ -401,6 +429,7 @@
         return () => {
             lifetime.abort();
             clearTimeout(timer);
+            clearTimeout(iconTimer);
             closeDetail();
             element.hidden = true;
         };
