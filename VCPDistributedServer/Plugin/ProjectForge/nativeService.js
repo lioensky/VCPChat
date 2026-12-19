@@ -669,10 +669,11 @@ function createNativeService(options = {}) {
         const scan = scanRootOf(ctx, args);
         const started = Date.now();
         const query = { glob: A.str(args, 'glob') || undefined };
-        const traceMode = String(A.str(args, 'traceMode') || '').trim().toLowerCase() === 'static'
+        const trustedExec = Boolean(runtime.resolver.isWritable(scan.root));
+        const traceMode = (!trustedExec || String(A.str(args, 'traceMode') || '').trim().toLowerCase() === 'static')
             ? 'static'
             : 'registry-assisted';
-        const staticDecls = () => ({ status: 'absent', apis: [], roleGlobals: null });
+        const staticDecls = () => ({ status: trustedExec ? 'absent' : 'disabled', apis: [], roleGlobals: null });
         let graph;
         let decls;
         if (!query.glob && typeof LG.defaultGraphCache?.getGraph === 'function') {
@@ -680,11 +681,12 @@ function createNativeService(options = {}) {
                 indexer: runtime.indexer,
                 ignoreDirs: ignoreDirsOf(),
                 traceMode,
+                allowPreloadExec: trustedExec,
             });
             graph = cached.graph;
-            decls = cached.decls || (traceMode === 'static' ? staticDecls() : await LG.loadPreloadDecls(scan.root));
+            decls = cached.decls || (traceMode === 'static' ? staticDecls() : await LG.loadPreloadDecls(scan.root, { allowExec: trustedExec }));
         } else {
-            decls = traceMode === 'static' ? staticDecls() : await LG.loadPreloadDecls(scan.root);
+            decls = traceMode === 'static' ? staticDecls() : await LG.loadPreloadDecls(scan.root, { allowExec: trustedExec });
             const base = LG.bridgeGlobalsOf(decls);
             let bridge = runtime.traceBridgeCache.get(scan.root) || base;
             let facts = await runtime.indexer.facts(scan.root, { ...query, bridgeGlobals: bridge });
@@ -1570,6 +1572,12 @@ function createNativeService(options = {}) {
                 return { items: all, total, offset: 0, limit: all.length, hasMore: false };
             },
             listTodos: projectId => q('store.listTodos', { projectId }),
+            listWorkTopics: projectId => q('store.listWorkTopics', { projectId }).catch(() => []),
+            getFileState: (projectId, filePath) => q('store.getFileState', { projectId, filePath }),
+            snapshotExports: (projectId, filePaths = []) => q('store.snapshotExports', {
+                projectId,
+                filePaths: Array.isArray(filePaths) ? filePaths : [],
+            }),
             contributors: projectId => q('store.contributors', { projectId }),
             changedFiles: projectId => q('store.changedFiles', { projectId }),
             projectStats: projectId => q('store.projectStats', { projectId }),
@@ -1715,7 +1723,7 @@ function createNativeService(options = {}) {
             const reader = readerFor(dbPath);
             const id = String(projectId || '').trim();
             const project = await guiProjectOf(id, reader);
-            const [todos, contributors, files, stats, tl, crossReverts] = await Promise.all([
+            const [todos, contributors, files, stats, tl, crossReverts, workTopics] = await Promise.all([
                 reader.listTodos(project.id),
                 reader.contributors(project.id),
                 reader.changedFiles(project.id),
@@ -1724,13 +1732,19 @@ function createNativeService(options = {}) {
                 dbPath && ledgerId
                     ? store().listCrossLedgerReverts({ sourceLedger: ledgerId, sourceProjectId: project.id })
                     : store().listCrossLedgerReverts({ guardianProjectId: project.id }),
+                reader.listWorkTopics(project.id),
             ]);
             const summary = summaryWithAggregates(project, todos, stats, contributors);
             return {
-                project: { ...summary, report: project.report || null },
+                project: {
+                    ...summary,
+                    report: project.report || null,
+                    work_topics: Array.isArray(workTopics) ? workTopics : [],
+                },
                 todos,
                 contributors,
                 files,
+                workTopics: Array.isArray(workTopics) ? workTopics : [],
                 crossLedgerReverts: crossReverts,
                 ...tl,
             };
@@ -1905,6 +1919,118 @@ function createNativeService(options = {}) {
         },
         findNodesByAfterHash(afterHashes = [], { limit = 250, dbPath = null } = {}) {
             return readerFor(dbPath).findNodesByAfterHash(afterHashes, { limit });
+        },
+        getNodeDiffSymbols(items = [], { dbPath = null } = {}) {
+            return store().nodeDiffSymbols(items, { dbPath });
+        },
+        async scanWriteImpact(projectId, { dbPath = null } = {}) {
+            const reader = readerFor(dbPath);
+            const id = String(projectId || '').trim();
+            const project = await guiProjectOf(id, reader);
+            const rootInfo = runtime.resolver.projectRoot(project);
+            if (!rootInfo.rootExistsOnDisk) {
+                return {
+                    fresh: false,
+                    status: 'missing_root',
+                    reason: '工程物理目录当前不存在于本机磁盘，仅展示账本历史快照，已停用实况断链扫描。',
+                    checkedFiles: 0,
+                    divergedFiles: [],
+                    brokenExports: [],
+                    affectedTests: [],
+                };
+            }
+            if (!rootInfo.writable) {
+                return {
+                    fresh: false,
+                    status: 'untrusted_workspace',
+                    reason: '工程目录尚未纳管至 VChat 受信工作区，出于安全沙箱策略已停用实况索引扫描（可点击「顺手纳管至 VChat 工作区」后开启）。',
+                    checkedFiles: 0,
+                    divergedFiles: [],
+                    brokenExports: [],
+                    affectedTests: [],
+                };
+            }
+            const changed = (await reader.changedFiles(project.id)).slice(0, 40);
+            if (!changed.length) {
+                return {
+                    fresh: true,
+                    status: 'clean',
+                    reason: '工程尚无改动文件。',
+                    checkedFiles: 0,
+                    divergedFiles: [],
+                    brokenExports: [],
+                    affectedTests: [],
+                };
+            }
+            const divergedFiles = [];
+            const activeChangedPaths = [];
+            await Promise.all(changed.map(async (entry) => {
+                const rel = String(entry.file_path || '').trim();
+                if (!rel) return;
+                let resolved;
+                try {
+                    resolved = runtime.resolver.resolveInProject(rootInfo, rel);
+                } catch {
+                    divergedFiles.push({ filePath: rel, recordedHash: null, diskHash: 'outside_root' });
+                    return;
+                }
+                const [stateRow, disk] = await Promise.all([
+                    reader.getFileState(project.id, rel),
+                    readDisk(resolved.abs),
+                ]);
+                const recordedHash = stateRow?.known ? (stateRow.hash ?? null) : null;
+                const diskHash = disk.exists ? disk.hash : null;
+                if (recordedHash !== diskHash) {
+                    divergedFiles.push({ filePath: rel, recordedHash, diskHash });
+                } else if (disk.exists) {
+                    activeChangedPaths.push(rel);
+                }
+            }));
+
+            if (divergedFiles.length > 0) {
+                divergedFiles.sort((a, b) => a.filePath.localeCompare(b.filePath));
+                return {
+                    fresh: false,
+                    status: 'diverged',
+                    reason: `当前磁盘工作树已有 ${divergedFiles.length} 个文件偏离该工程末态快照（如后续其他工程已继续改写或切换了分支），已自动停用实况断链告警以杜绝假阳性。`,
+                    checkedFiles: changed.length,
+                    divergedFiles: divergedFiles.slice(0, 10),
+                    brokenExports: [],
+                    affectedTests: [],
+                };
+            }
+            if (!activeChangedPaths.length) {
+                return {
+                    fresh: true,
+                    status: 'clean',
+                    reason: '全部涉及文件与工程末态快照严格一致，无存活导出断链。',
+                    checkedFiles: changed.length,
+                    divergedFiles: [],
+                    brokenExports: [],
+                    affectedTests: [],
+                };
+            }
+            const snap = await reader.snapshotExports(project.id, activeChangedPaths);
+            const beforeExports = snap?.beforeExports && typeof snap.beforeExports === 'object'
+                ? snap.beforeExports
+                : {};
+            const impact = await clientRequest('index.writeImpact', {
+                root: rootInfo.root,
+                changedPaths: activeChangedPaths,
+                beforeExports,
+                ignoreDirs: ignoreDirsOf(),
+                maxCallers: 12,
+                maxTests: 15,
+            });
+            return {
+                fresh: true,
+                status: 'ok',
+                reason: null,
+                checkedFiles: changed.length,
+                divergedFiles: [],
+                brokenExports: Array.isArray(impact?.brokenExports) ? impact.brokenExports : [],
+                affectedTests: Array.isArray(impact?.affectedTests) ? impact.affectedTests : [],
+            };
         },
         async acceptProject(projectId, signature = '') {
             const id = String(projectId || '').trim();

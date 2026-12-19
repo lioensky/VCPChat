@@ -415,15 +415,20 @@ impl Conn<'_> {
                             maids.entry(project.to_string()).or_default().push(row["maid"].clone());
                         }
                     }
-                    let topics = rows_values(&self.db,
-                        &format!("SELECT project_id,maid,registered_at,topic_id
-                            FROM project_work_topics WHERE project_id IN ({placeholders})
-                            ORDER BY project_id,registered_at DESC,maid,topic_id"),
-                        &ids)?;
-                    for mut row in topics {
-                        if let Some(project) = row.as_object_mut().and_then(|row| row.remove("project_id")) {
-                            if let Some(project) = project.as_str() {
-                                work_topics.entry(project.to_string()).or_default().push(row);
+                    let has_topics_table: bool = self.db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_work_topics')",
+                        [], |r| r.get(0)).unwrap_or(false);
+                    if has_topics_table {
+                        let topics = rows_values(&self.db,
+                            &format!("SELECT project_id,maid,registered_at,topic_id
+                                FROM project_work_topics WHERE project_id IN ({placeholders})
+                                ORDER BY project_id,registered_at DESC,maid,topic_id"),
+                            &ids)?;
+                        for mut row in topics {
+                            if let Some(project) = row.as_object_mut().and_then(|row| row.remove("project_id")) {
+                                if let Some(project) = project.as_str() {
+                                    work_topics.entry(project.to_string()).or_default().push(row);
+                                }
                             }
                         }
                     }
@@ -438,10 +443,18 @@ impl Conn<'_> {
                 let shown = items.len() as i64;
                 Ok(json!({"items":items,"total":total,"offset":off,"limit":n,"hasMore":off + shown < total}))
             }
-            "store.listWorkTopics" => Ok(json!(rows(&self.db,
-                "SELECT maid,registered_at,topic_id FROM project_work_topics
-                WHERE project_id=? ORDER BY registered_at DESC,maid,topic_id",
-                &[&required(p,"projectId")?])?)),
+            "store.listWorkTopics" => {
+                let has_table: bool = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_work_topics')",
+                    [], |r| r.get(0)).unwrap_or(false);
+                if !has_table {
+                    return Ok(json!([]));
+                }
+                Ok(json!(rows(&self.db,
+                    "SELECT maid,registered_at,topic_id FROM project_work_topics
+                    WHERE project_id=? ORDER BY registered_at DESC,maid,topic_id",
+                    &[&required(p,"projectId")?])?))
+            }
             "store.listTodos" => Ok(json!(rows(&self.db, "SELECT * FROM todos WHERE project_id=? ORDER BY seq,id", &[&required(p,"projectId")?])?)),
             "store.getFileState" => {
                 let row = first(&self.db, "SELECT hash FROM file_state WHERE project_id=? AND file_path=?",
@@ -715,6 +728,13 @@ impl Conn<'_> {
                      LIMIT ?"
                 );
                 Ok(json!(rows_values(&self.db, &sql, &args)?))
+            }
+            "store.nodeDiffSymbols" => {
+                let (res, _) = crate::diff_symbols::query_node_diff_symbols(self.db, self.db, p)?;
+                Ok(res)
+            }
+            "store.snapshotExports" => {
+                crate::diff_symbols::query_project_snapshot_exports(self.db, p)
             }
             "store.exportSnapshot" => {
                 // One SQLite read snapshot, not a sequence of potentially interleaved RPC reads.
@@ -1162,6 +1182,24 @@ impl Store {
                updated_at=excluded.updated_at",
             params![guardian_id, name, workspace_id, workspace_alias, root, subpath, maid, ts],
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn persist_diff_symbol_cache(&mut self, entries: &[(String, String)]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        let ts: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| r.get(0))?;
+        for (cache_key, symbols_json) in entries {
+            tx.execute(
+                "INSERT INTO blob_diff_symbols(cache_key, symbols_json, created_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(cache_key) DO UPDATE SET symbols_json=excluded.symbols_json",
+                params![cache_key, symbols_json, ts],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

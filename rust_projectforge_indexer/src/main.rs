@@ -50,6 +50,7 @@ mod edit_tickets;
 mod service_config;
 mod todo_refs;
 mod elision;
+mod diff_symbols;
 
 use std::io::{self, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};

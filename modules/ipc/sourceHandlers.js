@@ -68,15 +68,26 @@ async function prepareAndRelayToChat(payload = {}) {
     if (rawItems.length === 0) throw new Error('没有可发送的文件或代码片段。');
     if (rawItems.length > MAX_HANDOFF_ITEMS) throw new Error(`单次最多投递 ${MAX_HANDOFF_ITEMS} 项。`);
 
-    const ws = resolveWorkspaceRecord(payload.workspaceId);
+    const detachedDiffHunk = kind === 'diff-hunk' && (!payload.workspaceId || typeof payload.workspaceId !== 'string');
+    const ws = detachedDiffHunk ? null : resolveWorkspaceRecord(payload.workspaceId);
+    const customAlias = typeof payload.workspaceAlias === 'string' ? payload.workspaceAlias.trim().slice(0, 120) : '';
+    const effectiveAlias = (kind === 'diff-hunk' && customAlias) ? customAlias : (ws ? ws.alias : (customAlias || 'ProjectForge'));
     const resolvedItems = [];
     const oversizeCandidates = [];
 
     for (const raw of rawItems) {
-        if (!raw || typeof raw.relPath !== 'string' || !raw.relPath.trim()) {
+        if (!raw || typeof raw.relPath !== 'string' || !raw.relPath.trim() || raw.relPath.includes('\0')) {
             throw new Error('投递条目缺少有效的工作区相对路径。');
         }
-        const safeTarget = sourceService.resolveWorkspacePath(ws.path, raw.relPath);
+        const safeTarget = detachedDiffHunk
+            ? (() => {
+                const clean = raw.relPath.replace(/\\/g, '/').replace(/^\/+/, '').slice(0, 512);
+                if (!clean || clean.split('/').some(seg => seg === '..')) {
+                    throw new Error(`无效的快照相对路径: ${raw.relPath}`);
+                }
+                return { rel: clean, abs: '' };
+            })()
+            : sourceService.resolveWorkspacePath(ws.path, raw.relPath);
         const allowOversize = raw.allowOversize === true || payload.allowOversize === true;
 
         if (kind === 'file-live-ref') {
@@ -140,8 +151,8 @@ async function prepareAndRelayToChat(payload = {}) {
         kind,
         target,
         focusComposer,
-        workspaceId: ws.id,
-        workspaceAlias: ws.alias,
+        workspaceId: ws ? ws.id : '',
+        workspaceAlias: effectiveAlias,
         items: resolvedItems,
     };
 

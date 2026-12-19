@@ -94,6 +94,20 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
     std::thread::scope(|scope| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let writer = scope.spawn(move || -> io::Result<()> {
             while let Ok((id, method, params)) = writer_rx.recv() {
+                if method == "internal.cacheDiffSymbols" {
+                    if let Some(arr) = params.get("entries").and_then(Value::as_array) {
+                        let pairs: Vec<(String, String)> = arr
+                            .iter()
+                            .filter_map(|item| {
+                                let k = item.get(0)?.as_str()?.to_string();
+                                let v = item.get(1)?.as_str()?.to_string();
+                                Some((k, v))
+                            })
+                            .collect();
+                        let _ = store.persist_diff_symbol_cache(&pairs);
+                    }
+                    continue;
+                }
                 let result = match method.as_str() {
                     "store.createProject" => store.mutate_authorized(&method, &params,
                         config.as_ref().map(|config| config.allowed_roots.as_slice())),
@@ -190,6 +204,7 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
 
         let mut readers = Vec::with_capacity(budget.max_read_concurrency);
         for _ in 0..budget.max_read_concurrency {
+            let reader_cache_tx = writer_tx.clone();
             readers.push(scope.spawn(move || -> io::Result<()> {
                 loop {
                     let task = {
@@ -197,7 +212,7 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
                         guard.recv()
                     };
                     let Ok((id, method, params)) = task else { break; };
-                    let response = match reads_ref.query(&method, &params) {
+                    let response = match reads_ref.query_with_cache_sink(&method, &params, Some(&reader_cache_tx)) {
                         Ok(result) => json!({"id":id,"ok":true,"result":result}),
                         Err(error) => json!({"id":id,"ok":false,"error":{"code":"STORE_ERROR","message":error.to_string()}}),
                     };
@@ -271,12 +286,12 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
         }
 
         drop(read_tx);
-        drop(writer_tx);
-        drop(index_tx);
-        writer.join().map_err(|_| io::Error::other("writer worker panicked"))??;
         for reader in readers {
             reader.join().map_err(|_| io::Error::other("read worker panicked"))??;
         }
+        drop(writer_tx);
+        drop(index_tx);
+        writer.join().map_err(|_| io::Error::other("writer worker panicked"))??;
         index_worker.join().map_err(|_| io::Error::other("index worker panicked"))??;
         if let Some(id) = shutdown_id {
             send_frame(&output, &json!({"id":id,"ok":true,"result":{"bye":true}}))?;
@@ -423,7 +438,17 @@ impl ReadPool {
     }
 
     /// Run one pure read on a pooled read-only connection (primary or external ledger).
+    #[allow(dead_code)]
     fn query(&self, method: &str, params: &Value) -> crate::storage::Result<Value> {
+        self.query_with_cache_sink(method, params, None)
+    }
+
+    fn query_with_cache_sink(
+        &self,
+        method: &str,
+        params: &Value,
+        cache_sink: Option<&std::sync::mpsc::SyncSender<(Value, String, Value)>>,
+    ) -> crate::storage::Result<Value> {
         let _slot = self.enter()?;
         self.external.sweep_expired();
         let outcome = match method {
@@ -444,6 +469,43 @@ impl ReadPool {
             "external.evict" => {
                 let db_path = params.get("dbPath").and_then(Value::as_str);
                 self.external.evict(db_path)
+            }
+            "store.nodeDiffSymbols" => {
+                let idle = self.idle.lock().unwrap_or_else(|error| error.into_inner()).pop();
+                let primary_conn = match idle {
+                    Some(connection) => connection,
+                    None => Store::open_read_only(&self.path)?,
+                };
+                let ext_db = params
+                    .get("dbPath")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let res = if let Some(ext_path) = ext_db {
+                    self.external.with_connection(ext_path, |ext_conn| {
+                        crate::diff_symbols::query_node_diff_symbols(ext_conn, &primary_conn, params)
+                    })
+                } else {
+                    crate::diff_symbols::query_node_diff_symbols(&primary_conn, &primary_conn, params)
+                };
+                if res.is_ok() {
+                    self.idle.lock().unwrap_or_else(|error| error.into_inner()).push(primary_conn);
+                }
+                match res {
+                    Ok((val, new_cache_rows)) => {
+                        if !new_cache_rows.is_empty() {
+                            if let Some(tx) = cache_sink {
+                                let _ = tx.try_send((
+                                    Value::Null,
+                                    "internal.cacheDiffSymbols".to_string(),
+                                    json!({ "entries": new_cache_rows }),
+                                ));
+                            }
+                        }
+                        Ok(val)
+                    }
+                    Err(e) => Err(e),
+                }
             }
             _ => {
                 let idle = self.idle.lock().unwrap_or_else(|error| error.into_inner()).pop();

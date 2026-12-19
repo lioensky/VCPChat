@@ -1430,3 +1430,148 @@ body.light-theme .bp-dyn { --bp-op-mix: 45%; }
     border: 1px solid color-mix(in srgb, var(--pf-ok) 42%, var(--pf-border));
     flex: none;
 }
+
+/* ---------- 阶段四：架构栈分层泳道、双快照 AST 符号胶囊与新鲜度门禁实况断链面板 ---------- */
+.bp-group-toggle {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1px solid var(--pf-border);
+    background: rgb(128 128 128 / 10%);
+}
+
+.bp-group-btn {
+    padding: 3px 8px;
+    border: none;
+    background: transparent;
+    color: var(--pf-sub);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.bp-group-btn:hover {
+    color: var(--pf-text);
+}
+
+.bp-group-btn.active {
+    background: color-mix(in srgb, var(--pf-accent) 22%, transparent);
+    color: var(--pf-text);
+    font-weight: 600;
+}
+
+.bp-card-file {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-family: var(--bp-mono);
+    color: var(--pf-sub);
+    background: rgb(128 128 128 / 12%);
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bp-sym-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 5px;
+}
+
+.bp-sym-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-family: var(--bp-mono);
+    border: 1px solid var(--pf-border);
+    background: rgb(128 128 128 / 12%);
+    color: var(--pf-text);
+}
+
+.bp-sym-pill.sym-added {
+    color: var(--pf-ok);
+    border-color: color-mix(in srgb, var(--pf-ok) 38%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-ok) 11%, transparent);
+}
+
+.bp-sym-pill.sym-modified {
+    color: var(--pf-accent);
+    border-color: color-mix(in srgb, var(--pf-accent) 38%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-accent) 11%, transparent);
+}
+
+.bp-sym-pill.sym-removed {
+    color: var(--pf-danger);
+    border-color: color-mix(in srgb, var(--pf-danger) 38%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-danger) 11%, transparent);
+}
+
+.bp-sym-more {
+    font-size: 10px;
+    color: var(--pf-sub);
+    align-self: center;
+}
+
+.bp-impact-btn {
+    padding: 3px 9px;
+    border-radius: 7px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    color: var(--pf-text);
+    border: 1px solid color-mix(in srgb, var(--pf-accent) 42%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-accent) 15%, transparent);
+}
+
+.bp-impact-btn:hover {
+    background: color-mix(in srgb, var(--pf-accent) 25%, transparent);
+}
+
+.bp-impact-drawer {
+    margin: 0 12px 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.5;
+    border: 1px solid var(--pf-border);
+    background: rgb(128 128 128 / 10%);
+}
+
+.bp-impact-drawer.bp-impact-blocked {
+    border-color: color-mix(in srgb, var(--pf-warn) 45%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-warn) 10%, transparent);
+}
+
+.bp-impact-drawer.bp-impact-clean {
+    border-color: color-mix(in srgb, var(--pf-ok) 45%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-ok) 10%, transparent);
+}
+
+.bp-impact-drawer.bp-impact-broken {
+    border-color: color-mix(in srgb, var(--pf-danger) 48%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-danger) 10%, transparent);
+}
+
+.bp-impact-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.bp-impact-sub {
+    margin-top: 4px;
+    color: var(--pf-sub);
+    font-size: 11.5px;
+}
+
+.bp-impact-list {
+    margin: 6px 0 4px;
+    padding-left: 18px;
+}

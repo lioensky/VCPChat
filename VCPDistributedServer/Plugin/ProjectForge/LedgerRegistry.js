@@ -19,6 +19,44 @@ const FS_DEBOUNCE_MS = 180;
 const EMPTY_FILE_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 const MAX_PROVENANCE_HOPS = 32;
 
+const STACK_LAYERS = Object.freeze([
+    { id: 'ui', order: 1, label: '🎨 UI 视图与渲染层', shortLabel: 'UI 渲染层' },
+    { id: 'bridge', order: 2, label: '🛡 Preload 沙箱桥与 IPC 契约层', shortLabel: 'Preload / IPC 层' },
+    { id: 'mcp', order: 3, label: '🔌 MCP 协议与跨端适配器层', shortLabel: 'MCP 桥接层' },
+    { id: 'service', order: 4, label: '⚙️ 主进程与核心业务服务层', shortLabel: '业务服务层' },
+    { id: 'kernel', order: 5, label: '🦀 原生存储与 AST 引擎内核层', shortLabel: '原生存储内核层' },
+    { id: 'test_doc', order: 6, label: '🧪 验证测试与架构文档层', shortLabel: '测试与文档层' },
+]);
+
+function classifyStackLayer(filePath) {
+    const p = String(filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const lower = p.toLowerCase();
+    const byId = id => STACK_LAYERS.find(item => item.id === id) || STACK_LAYERS[3];
+
+    if (/(?:^|\/)(?:tests?|__tests__|specs?|docs?|\.github)\//i.test(lower)
+        || /\.(?:test|spec)\.[a-z0-9]+$/i.test(lower)
+        || /\.(?:md|markdown)$/i.test(lower)) {
+        return byId('test_doc');
+    }
+    if (/\.(?:rs|c|cc|cpp|cxx|h|hpp|cppm|ixx|go)$/i.test(lower)
+        || /(?:^|\/)(?:rust_[^/]*|native|cargo\.toml|cmakelists\.txt)(?:\/|$)/i.test(lower)) {
+        return byId('kernel');
+    }
+    if (/(?:^|\/)(?:preloads?|ipc|contracts?)(?:\/|$)/i.test(lower)
+        || /(?:^|\/)preload\.[a-z0-9]+$/i.test(lower)
+        || /handlers?\.[cm]?[jt]s$/i.test(lower) && /(?:^|\/)modules\/ipc\//i.test(lower)) {
+        return byId('bridge');
+    }
+    if (/(?:^|\/)mcpbridge(?:\/|$)/i.test(lower) || /(?:^|\/)mcp[-_][^/]+/i.test(lower)) {
+        return byId('mcp');
+    }
+    if (/\.(?:html?|css|scss|less|vue|jsx|tsx|svg)$/i.test(lower)
+        || /(?:^|\/)(?:projectforgemodules|canvasmodules|ui-system|renderer|views?|components?|pages?|frontend)(?:\/|\.|$)/i.test(lower)) {
+        return byId('ui');
+    }
+    return byId('service');
+}
+
 function isNonEmptySha256(hash) {
     if (typeof hash !== 'string') return false;
     const clean = hash.trim().toLowerCase();
@@ -1322,6 +1360,54 @@ class LedgerRegistry {
         };
     }
 
+    // ---------- 阶段四：跨账本双快照 AST 符号差分与新鲜度门禁实况断链影响 ----------
+
+    async getNodeDiffSymbols({ ledgerId = PRIMARY_LEDGER_ID, items = [] } = {}) {
+        if (!Array.isArray(items) || !items.length) return { byKey: {} };
+        const grouped = new Map();
+        for (const item of items.slice(0, 64)) {
+            if (!item || typeof item.key !== 'string' || !item.key) continue;
+            const lid = String(item.ledgerId || ledgerId || PRIMARY_LEDGER_ID).trim() || PRIMARY_LEDGER_ID;
+            if (!grouped.has(lid)) grouped.set(lid, []);
+            grouped.get(lid).push({
+                key: item.key,
+                filePath: String(item.filePath || ''),
+                beforeHash: item.beforeHash || null,
+                afterHash: item.afterHash || null,
+            });
+        }
+        const forge = this.getForge();
+        const merged = {};
+        const settled = await Promise.allSettled([...grouped.entries()].map(async ([lid, groupItems]) => {
+            if (lid === PRIMARY_LEDGER_ID) {
+                return forge.getNodeDiffSymbols(groupItems, { dbPath: null });
+            }
+            const ledger = await this.resolveLedger(lid);
+            return forge.getNodeDiffSymbols(groupItems, { dbPath: ledger.dbPath });
+        }));
+        for (const res of settled) {
+            if (res.status !== 'fulfilled') continue;
+            const byKey = res.value?.byKey;
+            if (byKey && typeof byKey === 'object') {
+                Object.assign(merged, byKey);
+            }
+        }
+        return { byKey: merged };
+    }
+
+    async scanWriteImpact(projectId, { ledgerId = PRIMARY_LEDGER_ID } = {}) {
+        const lid = String(ledgerId || PRIMARY_LEDGER_ID).trim() || PRIMARY_LEDGER_ID;
+        if (lid === ALL_LEDGERS_ID) {
+            throw new Error('实况断链扫描需要选定具体工程账本。');
+        }
+        const forge = this.getForge();
+        if (lid === PRIMARY_LEDGER_ID) {
+            return forge.scanWriteImpact(projectId, { dbPath: null });
+        }
+        const ledger = await this.resolveLedger(lid);
+        return forge.scanWriteImpact(projectId, { dbPath: ledger.dbPath });
+    }
+
     // ---------- 外部账本双擎水位脉冲监听（目录事件去抖 + 2s data_version/maxBatchId 极轻轮询） ----------
 
     watchLedger(ledgerId) {
@@ -1432,6 +1518,8 @@ module.exports = {
     ALL_LEDGERS_ID,
     EMPTY_FILE_SHA256,
     MAX_PROVENANCE_HOPS,
+    STACK_LAYERS,
+    classifyStackLayer,
     LedgerRegistry,
     orderSwimlaneNodes,
     posixJoin,

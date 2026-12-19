@@ -24,6 +24,8 @@ module.exports = {
         projectForgeGetNode: invoke('project-forge:get-node', 'projectId', 'nodeId', 'options'),
         projectForgeGetCompositeGroup: invoke('project-forge:get-composite-group', 'payload'),
         projectForgeStitchProvenance: invoke('project-forge:stitch-provenance', 'payload'),
+        projectForgeGetNodeDiffSymbols: invoke('project-forge:get-node-diff-symbols', 'payload'),
+        projectForgeScanWriteImpact: invoke('project-forge:scan-write-impact', 'projectId', 'options'),
         projectForgeListOverlays: invoke('project-forge:list-overlays', 'scope'),
         projectForgeSetOverlay: invoke('project-forge:set-overlay', 'scope', 'key', 'payload'),
         projectForgeDeleteOverlay: invoke('project-forge:delete-overlay', 'scope', 'key'),

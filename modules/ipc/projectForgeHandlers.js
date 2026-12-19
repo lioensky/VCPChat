@@ -26,6 +26,8 @@ const CHANNELS = [
     'project-forge:get-node',
     'project-forge:get-composite-group',
     'project-forge:stitch-provenance',
+    'project-forge:get-node-diff-symbols',
+    'project-forge:scan-write-impact',
     'project-forge:list-overlays',
     'project-forge:set-overlay',
     'project-forge:delete-overlay',
@@ -256,6 +258,24 @@ function initialize({ workspaceService = null, adoptWorkspace = null, subscripti
     ipcMain.handle('project-forge:stitch-provenance', wrap((payload = {}) => (
         registry().stitchProjectProvenance(payload || {})
     )));
+
+    ipcMain.handle('project-forge:get-node-diff-symbols', wrap((payload = {}) => {
+        const p = payload && typeof payload === 'object' ? payload : {};
+        const items = Array.isArray(p.items) ? p.items : [];
+        const hasCrossLedgerItem = items.some(item => item?.ledgerId && !isPrimaryOnly(item.ledgerId));
+        if (isPrimaryOnly(p.ledgerId) && !hasCrossLedgerItem) {
+            return forge().getNodeDiffSymbols(items, { dbPath: null });
+        }
+        return registry().getNodeDiffSymbols(p);
+    }));
+
+    ipcMain.handle('project-forge:scan-write-impact', wrap((projectId, options = {}) => {
+        const opts = options && typeof options === 'object' ? options : {};
+        if (isPrimaryOnly(opts.ledgerId)) {
+            return forge().scanWriteImpact(String(projectId || ''), { dbPath: null });
+        }
+        return registry().scanWriteImpact(String(projectId || ''), opts);
+    }));
 
     ipcMain.handle('project-forge:list-overlays', wrap(scope => forge().listOverlays(scope || null)));
     ipcMain.handle('project-forge:set-overlay', wrap((scope, key, payload) => forge().setOverlay(String(scope || ''), String(key || ''), payload)));

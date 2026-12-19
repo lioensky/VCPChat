@@ -343,6 +343,20 @@ class RustProjectStore {
         });
     }
 
+    nodeDiffSymbols(items = [], { dbPath = null } = {}) {
+        return this._request('store.nodeDiffSymbols', {
+            items: Array.isArray(items) ? items : [],
+            ...(dbPath ? { dbPath } : {}),
+        });
+    }
+
+    snapshotExports(projectId, filePaths = []) {
+        return this._request('store.snapshotExports', {
+            projectId,
+            filePaths: Array.isArray(filePaths) ? filePaths : [],
+        });
+    }
+
     externalInspect(dbPath) {
         return this._request('external.inspect', { dbPath });
     }

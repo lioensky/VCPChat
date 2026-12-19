@@ -573,6 +573,11 @@ function renderHeader() {
         }
     }
 
+    const workTopics = Array.isArray(project.work_topics) ? project.work_topics : (Array.isArray(state.detail.workTopics) ? state.detail.workTopics : []);
+    const topicsHtml = !isGroup && workTopics.length
+        ? `<span>关联话题 ${workTopics.slice(0, 4).map(wt => `<span class="bp-src-tag" title="${escapeHtml(`${wt.maid ? '@' + wt.maid + ' · ' : ''}${wt.registered_at || ''}`)}">💬 ${wt.maid ? '@' + escapeHtml(wt.maid) + ':' : ''}${escapeHtml(wt.topic_id)}</span>`).join(' ')}</span>`
+        : '';
+
     $('project-header').innerHTML = `
         <h2>${isGroup ? '<span class="ledger-tag group">🧬 联合编组</span> ' : ledgerTagHtml(project, { forceShow: isExternal })} ${escapeHtml(project.name)} ${statusBadge(project)}</h2>
         <div class="header-meta">
@@ -583,6 +588,7 @@ function renderHeader() {
             <span title="${escapeHtml(ri.root || project.root || '')}">根目录 <code>${escapeHtml(ri.root || project.root || '-')}</code>${adoptBtnHtml}</span>
             ${!isGroup ? `<span>创建者 ${maidHtml(project.created_by)}</span>` : ''}
             <span>${isGroup ? '时间跨度' : '创建于'} ${escapeHtml(fmtTime(project.created_at))}</span>
+            ${topicsHtml}
         </div>
         ${isExternal ? `<div class="warn-line">🛡 外部账本只读保护（${escapeHtml(project.ledgerLabel || lid)}）：原数据库零写入；如需人工回退某节点文件，将在 VChat 主权守护工程内安全落盘记账。</div>` : ''}
         ${ri.writable === false ? `<div class="warn-line">⚠ ${escapeHtml(ri.blockedReason || '工程只读')}${isGroup ? '' : '（无法回退）'}</div>` : ''}
@@ -944,6 +950,7 @@ async function openNode(nodeId, { ledgerId = null, projectId = null } = {}) {
         ${laterChanges ? `<span style="color:var(--pf-warn)">此后该文件还有 ${laterChanges} 次改动</span>` : ''}
         ${crossBadgeHtml}
         <span id="node-prov-slot">${renderProvMetaHtml(cachedProv)}</span>
+        <span id="node-sym-slot"></span>
         <span class="reason">${escapeHtml(node.reason || batch?.reason || node.summary || '（未记录原因）')}</span>`;
     $('revert-reason').value = '';
 
@@ -981,6 +988,32 @@ async function openNode(nodeId, { ledgerId = null, projectId = null } = {}) {
     const fallback = $('diff-fallback');
     const binary = before.binary || after.binary;
     $('diff-wrap-btn').disabled = binary;
+    const sendChatBtn = $('node-send-chat-btn');
+    if (sendChatBtn) {
+        sendChatBtn.disabled = binary || typeof api?.sourceSendToChat !== 'function';
+    }
+    if (!binary && typeof api?.projectForgeGetNodeDiffSymbols === 'function') {
+        call(api.projectForgeGetNodeDiffSymbols({
+            ledgerId: targetLid,
+            items: [{
+                key: currentNodeRef,
+                ledgerId: targetLid,
+                filePath: node.file_path,
+                beforeHash: node.before_hash || null,
+                afterHash: node.after_hash || null,
+            }],
+        })).then(res => {
+            if (state.nodeEpoch !== myNodeEpoch) return;
+            const entry = res?.byKey?.[currentNodeRef];
+            const slot = $('node-sym-slot');
+            if (slot && Array.isArray(entry?.symbols) && entry.symbols.length) {
+                const pfx = c => (c === 'added' ? '+' : (c === 'removed' ? '−' : '~'));
+                slot.innerHTML = entry.symbols.slice(0, 6).map(s => (
+                    `<span class="bp-sym-pill sym-${escapeHtml(s.change)}" title="${escapeHtml(`${s.change} ${s.kind} ${s.qualified} (L${s.start}-L${s.end})`)}">${pfx(s.change)} ${escapeHtml(s.qualified || s.name)}</span>`
+                )).join(' ');
+            }
+        }).catch(() => {});
+    }
     if (binary) {
         fallback.hidden = false;
         fallback.textContent = `二进制文件，无法显示差异（改动前 ${before.size} B → 改动后 ${after.size} B）。`;
@@ -1589,6 +1622,53 @@ function bindFederationEvents() {
         const jump = e.target.closest('[data-jump-project]');
         if (jump) {
             await jumpToLedgerProject(jump.dataset.jumpLedger || 'vchat', jump.dataset.jumpProject);
+        }
+    });
+
+    $('node-send-chat-btn')?.addEventListener('click', async () => {
+        const detail = state.currentNode;
+        if (!detail || typeof api?.sourceSendToChat !== 'function') return;
+        const { node, before, after } = detail;
+        if (before?.binary || after?.binary) return;
+        const targetLid = detail._contextLedgerId || 'vchat';
+        const targetPid = detail._contextProjectId || state.currentId;
+        const projMeta = detail._contextProjectMeta || state.detail?.project || {};
+        const ri = projMeta.rootInfo || {};
+        const ledgerBadge = projMeta.ledgerBadge || (targetLid === 'vchat' ? 'VChat' : targetLid);
+        const wsAlias = ri.workspaceAlias || projMeta.workspace_alias || '';
+        const aliasHeader = `${ledgerBadge}:${targetPid} · n${node.id}${wsAlias ? ' @ ' + wsAlias : ''}`;
+        const subpath = String(projMeta.subpath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        const cleanFile = String(node.file_path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const relPath = subpath && cleanFile ? `${subpath}/${cleanFile}` : (cleanFile || 'snapshot.diff');
+        const fmt = window.VCPCodeContextFormat;
+        const snippetText = fmt?.formatUnifiedNodeDiffSnippet
+            ? fmt.formatUnifiedNodeDiffSnippet({
+                beforeText: before?.exists ? before.text : '',
+                afterText: after?.exists ? after.text : '',
+                op: node.op,
+            })
+            : (after?.exists ? after.text : '').slice(0, 8000);
+        try {
+            const ack = await call(api.sourceSendToChat({
+                kind: 'diff-hunk',
+                target: 'main',
+                focusComposer: true,
+                ...(ri.vchatWorkspaceId ? { workspaceId: ri.vchatWorkspaceId } : {}),
+                workspaceAlias: aliasHeader,
+                items: [{
+                    relPath,
+                    language: 'diff',
+                    snippetText,
+                    bufferState: 'diff-hunk',
+                }],
+            }));
+            if (ack?.ok === false) {
+                toast(`引用到对话未完成：${ack.error || '主窗口未就绪'}`, 'error');
+                return;
+            }
+            toast(`已将 ${ledgerBadge}:${targetPid} n${node.id} 快照 Diff 引用投递至主对话`, 'success');
+        } catch (error) {
+            toast(`投递到对话失败：${error.message}`, 'error');
         }
     });
 }

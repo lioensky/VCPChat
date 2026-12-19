@@ -47,6 +47,8 @@ const ALLOWED_EXTERNAL_READ_METHODS: &[&str] = &[
     "store.getTodoBySeq",
     "store.searchNodes",
     "store.findNodesByAfterHash",
+    "store.nodeDiffSymbols",
+    "store.snapshotExports",
     "store.exportSnapshot",
     "store.getBlob",
     "store.diffBlobs",
@@ -277,10 +279,11 @@ impl ExternalLedgerPool {
         }))
     }
 
-    pub fn query(&self, raw_path: &str, query_method: &str, query_params: &Value) -> Result<Value> {
-        if !ALLOWED_EXTERNAL_READ_METHODS.contains(&query_method) {
-            return Err(format!("disallowed external read method: {query_method}").into());
-        }
+    pub fn with_connection<T>(
+        &self,
+        raw_path: &str,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
         let canonical = canonicalize_external_db_path(raw_path)?;
         if is_same_db_path(&canonical, &self.primary_db) {
             return Err("use primary store methods for the primary authority database".into());
@@ -289,10 +292,19 @@ impl ExternalLedgerPool {
             Some(c) => c,
             None => open_external_observer(&canonical)?.0,
         };
-        let outcome = Store::query_with_connection(&conn, query_method, query_params);
+        let outcome = f(&conn);
         if outcome.is_ok() {
             self.recycle(canonical, conn);
         }
         outcome
+    }
+
+    pub fn query(&self, raw_path: &str, query_method: &str, query_params: &Value) -> Result<Value> {
+        if !ALLOWED_EXTERNAL_READ_METHODS.contains(&query_method) {
+            return Err(format!("disallowed external read method: {query_method}").into());
+        }
+        self.with_connection(raw_path, |conn| {
+            Store::query_with_connection(conn, query_method, query_params)
+        })
     }
 }
