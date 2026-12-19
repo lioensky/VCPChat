@@ -14,11 +14,13 @@ const { createNativeService } = require('../VCPDistributedServer/Plugin/ProjectF
 const { WorkspaceResolver } = require('../VCPDistributedServer/Plugin/ProjectForge/workspace');
 const { LedgerRegistry } = require('../VCPDistributedServer/Plugin/ProjectForge/LedgerRegistry');
 
+const { resolveDefaultBinaryPath } = require('../VCPDistributedServer/Plugin/ProjectForge/indexerClient');
 const binName = process.platform === 'win32' ? 'projectforge_indexer.exe' : 'projectforge_indexer';
+const deployedBinary = resolveDefaultBinaryPath();
 const debugBinary = path.resolve(__dirname, '../rust_projectforge_indexer/target/debug', binName);
 const releaseBinary = path.resolve(__dirname, '../rust_projectforge_indexer/target/release', binName);
 const binaryPath = process.env.PF_SERVICE_BINARY
-    || (fs.existsSync(debugBinary) ? debugBinary : releaseBinary);
+    || (fs.existsSync(deployedBinary) ? deployedBinary : (fs.existsSync(debugBinary) ? debugBinary : releaseBinary));
 
 async function setupStage2Env() {
     const baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'pf-stage2-reg-'));

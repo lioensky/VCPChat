@@ -12,11 +12,13 @@ const { RustProjectStore } = require('../VCPDistributedServer/Plugin/ProjectForg
 const { createNativeService } = require('../VCPDistributedServer/Plugin/ProjectForge/nativeService');
 const { WorkspaceResolver } = require('../VCPDistributedServer/Plugin/ProjectForge/workspace');
 
+const { resolveDefaultBinaryPath } = require('../VCPDistributedServer/Plugin/ProjectForge/indexerClient');
 const binName = process.platform === 'win32' ? 'projectforge_indexer.exe' : 'projectforge_indexer';
+const deployedBinary = resolveDefaultBinaryPath();
 const debugBinary = path.resolve(__dirname, '../rust_projectforge_indexer/target/debug', binName);
 const releaseBinary = path.resolve(__dirname, '../rust_projectforge_indexer/target/release', binName);
 const binaryPath = process.env.PF_SERVICE_BINARY
-    || (fs.existsSync(debugBinary) ? debugBinary : releaseBinary);
+    || (fs.existsSync(deployedBinary) ? deployedBinary : (fs.existsSync(debugBinary) ? debugBinary : releaseBinary));
 
 async function makeTempContext() {
     const baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'pf-stage1-fed-'));

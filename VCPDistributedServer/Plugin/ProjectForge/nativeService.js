@@ -145,10 +145,11 @@ function createNativeService(options = {}) {
 
     function store() { return runtime.store; }
     function clientRequest(method, params = {}) {
-        if (!runtime.client || typeof runtime.client.request !== 'function') {
+        const activeClient = runtime.store?.client || runtime.client;
+        if (!activeClient || typeof activeClient.request !== 'function') {
             throw new Error(`${P} 原生服务 client 不可用，无法发送 ${method}。`);
         }
-        return runtime.client.request(method, params);
+        return activeClient.request(method, params);
     }
     function emitProjectChanged(payload = {}) {
         try { runtime.events.emit('changed', { timestamp: Date.now(), ...payload }); }
