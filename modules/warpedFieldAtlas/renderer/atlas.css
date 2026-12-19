@@ -36,7 +36,7 @@
 .wa-root ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb, var(--wa-line)); }
 .wa-root ::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover, var(--wa-text-2)); }
 
-/* 页头：名称、两组切换、查找 */
+/* 页头：名称、场与视图切换、查找 */
 .wa-head {
     display: flex;
     align-items: center;
@@ -55,9 +55,30 @@
 .wa-title-sub { font-family: var(--wa-font-letter); font-size: 11px; letter-spacing: .14em; color: var(--wa-umber); }
 .wa-seg { display: flex; flex: none; background: var(--wa-ink-2); }
 .wa-seg button { padding: 5px 14px; color: var(--wa-text-2); }
+.wa-dimension button { color: color-mix(in srgb, var(--wa-text) 70%, var(--wa-text-2)); }
 .wa-seg button:hover { background: var(--wa-lit); }
 .wa-seg button[aria-pressed="true"] { background: var(--wa-ink-3); color: var(--wa-text); }
-.wa-search { position: relative; flex: 0 1 280px; margin-left: auto; }
+.wa-dimension[hidden], .wa-submode[hidden] { display: none; }
+
+.wa-dimension button[aria-pressed="true"],
+.wa-submode button[aria-pressed="true"] {
+    box-shadow: inset 0 -2px var(--wa-mark);
+    font-weight: 600;
+}
+
+@media (max-width: 1120px) {
+    .wa-head { gap: 8px; }
+    .wa-title-sub { display: none; }
+    .wa-head .wa-seg button { padding-inline: 9px; }
+}
+
+.wa-search {
+    position: relative;
+    flex: 0 1 280px;
+    min-width: 0;
+    margin-left: auto;
+}
+
 .wa-search input {
     width: 100%;
     height: 30px;
@@ -105,10 +126,286 @@
 .wa-stage canvas.wa-hover-layer { pointer-events: none; }
 /* 缩略图：放大到看不全整圈时出现在左上角（右边已经有侧栏，不再往右边放）。 */
 .wa-stage canvas.wa-mini { inset: 14px auto auto 14px; width: 172px; height: 172px; background: var(--wa-ink-1); border: 1px solid var(--wa-line); }
+.wa-stage canvas[hidden],
 .wa-stage canvas.wa-mini[hidden] { display: none; }
 /* 按住 Shift 拖动时拉出来的放大框。 */
 .wa-zoom-box { position: absolute; pointer-events: none; border: 1px solid var(--wa-text-2); background: color-mix(in srgb, var(--wa-text) 10%, transparent); }
 .wa-zoom-box[hidden] { display: none; }
+
+/* Mnemosyne 星空探索模式深空背景：暗色主题呈深邃星海渐变与星云柔晕，浅色主题自动切换为清雅星盘底色 */
+.wa-stage[data-explore="true"] {
+    background:
+        radial-gradient(ellipse 68% 62% at 28% 48%, rgba(28, 72, 122, 0.36), transparent 62%),
+        radial-gradient(ellipse 52% 48% at 74% 46%, rgba(68, 56, 122, 0.24), transparent 58%),
+        radial-gradient(ellipse 42% 38% at 56% 72%, rgba(24, 82, 88, 0.18), transparent 54%),
+        radial-gradient(ellipse 90% 85% at 50% 48%,
+            color-mix(in srgb, var(--wa-ink-0) 48%, #0b1830) 0%,
+            color-mix(in srgb, var(--wa-ink-0) 36%, #050c1b) 58%,
+            color-mix(in srgb, var(--wa-ink-0) 26%, #030711) 100%);
+}
+body.light-theme .wa-stage[data-explore="true"] {
+    background:
+        radial-gradient(ellipse 65% 60% at 32% 48%, color-mix(in srgb, var(--wa-mark) 10%, transparent), transparent 64%),
+        radial-gradient(ellipse 58% 54% at 70% 52%, color-mix(in srgb, var(--wa-text-2) 9%, transparent), transparent 60%),
+        var(--wa-ink-0);
+}
+
+.wa-3d {
+    cursor: grab;
+    touch-action: none;
+    z-index: 1;
+}
+
+.wa-3d-hud {
+    pointer-events: none;
+    z-index: 2;
+}
+
+.wa-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* 三维顶部轻量化导航条：位于标签避让顶部安全区内，使用宿主主题变量 */
+.wa-3d-nav {
+    position: absolute;
+    top: 12px;
+    left: 14px;
+    right: 14px;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    pointer-events: none;
+}
+.wa-3d-nav[hidden], .wa-3d-bottom[hidden], .wa-3d-legend[hidden] { display: none; }
+.wa-3d-crumbs,
+.wa-3d-status,
+.wa-3d-rail {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 32px;
+    padding: 3px 8px;
+    background: color-mix(in srgb, var(--wa-ink-1) 86%, transparent);
+    border: 1px solid var(--wa-line);
+    color: var(--wa-text-2);
+    font-size: 12px;
+    max-width: 100%;
+    overflow: hidden;
+}
+.wa-stage[data-explore="true"] :is(.wa-3d-crumbs, .wa-3d-status, .wa-3d-rail) {
+    border-radius: 10px;
+    background: rgba(10, 21, 40, 0.82);
+    border-color: rgba(164, 196, 238, 0.2);
+    color: #c5d6ed;
+    backdrop-filter: blur(8px);
+}
+body.light-theme .wa-stage[data-explore="true"] :is(.wa-3d-crumbs, .wa-3d-status, .wa-3d-rail) {
+    background: color-mix(in srgb, var(--wa-ink-1) 90%, transparent);
+    border-color: var(--wa-line);
+    color: var(--wa-text-2);
+}
+.wa-3d-status {
+    flex: none;
+    padding-inline: 11px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.wa-root .wa-3d-nav-btn {
+    padding: 4px 8px;
+    color: var(--wa-text);
+    white-space: nowrap;
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.wa-stage[data-explore="true"] .wa-3d-nav-btn { border-radius: 6px; color: #ebf3ff; }
+body.light-theme .wa-stage[data-explore="true"] .wa-3d-nav-btn { color: var(--wa-text); }
+.wa-root .wa-3d-nav-btn:hover:not(:disabled) { background: var(--wa-lit); }
+.wa-root .wa-3d-nav-btn:disabled { opacity: 0.42; }
+.wa-root .wa-3d-cross { color: var(--wa-mark); font-weight: 600; }
+.wa-3d-sep { color: var(--wa-text-3); padding: 0 2px; }
+
+/* 三维底部轻量图例与对数缩放标尺 */
+.wa-3d-bottom {
+    position: absolute;
+    left: 14px;
+    right: 14px;
+    bottom: 12px;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    pointer-events: none;
+}
+.wa-3d-legend {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+    color: color-mix(in srgb, var(--wa-text) 78%, transparent);
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.wa-stage[data-explore="true"] .wa-3d-legend { color: #b2c5e0; }
+body.light-theme .wa-stage[data-explore="true"] .wa-3d-legend { color: var(--wa-text-2); text-shadow: none; }
+.wa-3d-legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.wa-3d-legend i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
+.wa-dot-sea { background: #78e0d9; box-shadow: 0 0 8px rgba(120, 224, 217, 0.65); }
+.wa-dot-ring { border: 1.3px solid #d8aef8; background: transparent; }
+.wa-dot-gold { background: #ffda98; box-shadow: 0 0 8px rgba(255, 218, 152, 0.65); }
+body.light-theme .wa-dot-sea { background: #147a78; box-shadow: none; }
+body.light-theme .wa-dot-ring { border-color: #6b429e; }
+body.light-theme .wa-dot-gold { background: var(--wa-mark); box-shadow: none; }
+
+.wa-3d-rail { margin-left: auto; gap: 5px; }
+.wa-root .wa-3d-rail-btn {
+    width: 24px;
+    height: 24px;
+    display: inline-grid;
+    place-items: center;
+    color: var(--wa-text);
+    font-size: 14px;
+    line-height: 1;
+}
+.wa-stage[data-explore="true"] .wa-3d-rail-btn { border-radius: 6px; color: #eaf2ff; }
+body.light-theme .wa-stage[data-explore="true"] .wa-3d-rail-btn { color: var(--wa-text); }
+.wa-root .wa-3d-rail-btn:hover { background: var(--wa-lit); }
+.wa-3d-range {
+    width: 108px;
+    accent-color: var(--wa-mark);
+    cursor: pointer;
+}
+.wa-stage[data-explore="true"] .wa-3d-range { accent-color: #ffda98; }
+body.light-theme .wa-stage[data-explore="true"] .wa-3d-range { accent-color: var(--wa-mark); }
+.wa-3d-zoom {
+    min-width: 44px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    color: var(--wa-mark);
+    font-size: 12px;
+}
+.wa-stage[data-explore="true"] .wa-3d-zoom { color: #ffda98; }
+body.light-theme .wa-stage[data-explore="true"] .wa-3d-zoom { color: var(--wa-mark); }
+
+@media (max-width: 980px) {
+    .wa-3d-legend { display: none; }
+    .wa-3d-range { width: 74px; }
+}
+
+/* 候选透镜侧栏面板与清晰可点击热区 */
+.wa-lens-box {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--wa-line);
+}
+.wa-lens-filter { margin-top: 8px; }
+.wa-lens-pager {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 0;
+    flex-wrap: wrap;
+}
+.wa-lens-meta {
+    margin: 0 auto;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--wa-text-2);
+}
+.wa-root .wa-lens-pager .wa-btn { padding: 4px 10px; font-size: 12px; }
+.wa-root .wa-lens-pager .wa-btn:disabled { opacity: 0.42; }
+.wa-root .wa-lens-list .wa-lens-item {
+    min-height: 38px;
+    padding: 8px 6px;
+    align-items: center;
+}
+.wa-root .wa-lens-list .wa-lens-item.wa-lens-active {
+    background: color-mix(in srgb, var(--wa-mark) 18%, transparent);
+    color: var(--wa-text);
+}
+.wa-lens-num {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--wa-mark);
+    color: var(--wa-mark);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.wa-lens-active .wa-lens-num {
+    background: var(--wa-terra);
+    border-color: var(--wa-terra);
+    color: var(--wa-on-terra);
+}
+.wa-river-limit {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+}
+.wa-root .wa-river-limit .wa-btn { padding: 3px 10px; font-size: 12px; }
+
+.wa-swatch {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+}
+
+.wa-3d-pin {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    color: var(--wa-mark);
+}
+
+.wa-3d-pin::before {
+    content: "";
+    position: absolute;
+    inset: -9px;
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+    background: radial-gradient(circle, currentColor 3px, transparent 4px);
+    box-shadow: 0 0 0 1px var(--wa-ink-0), inset 0 0 0 1px var(--wa-ink-0);
+}
+
+.wa-3d-hover { color: var(--wa-text); }
+
+.wa-3d-hover::before { inset: -7px; }
+
+.wa-3d-pin span {
+    position: absolute;
+    left: 13px;
+    width: max-content;
+    max-width: min(280px, 25vw);
+    padding: 2px 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--wa-text);
+    background: var(--wa-ink-0);
+    font-weight: 600;
+}
+
+.wa-3d-pin:where(.wa-flip) span {
+    left: auto;
+    right: 13px;
+}
 /* keep reading notes outside the plot, including in narrow windows. */
 .wa-plot-column { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 .wa-plate { display: flex; align-items: baseline; gap: 12px; padding: 7px 16px; border-top: 1px solid var(--wa-line-soft); }
@@ -118,6 +415,7 @@
 .wa-root .wa-reset:hover { background: var(--wa-ink-3); color: var(--wa-text); }
 .wa-message {
     position: absolute;
+    z-index: 1;
     inset: 0;
     display: flex;
     align-items: center;
