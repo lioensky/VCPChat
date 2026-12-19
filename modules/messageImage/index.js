@@ -28,8 +28,47 @@ function stamp(date = new Date()) {
     return `${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}`;
 }
 
+// 模板分页“保存全部页”：选一个目录，在其中新建一个子目录，按 001.png 起编号写入。
+async function savePages(event, pages) {
+    if (!Array.isArray(pages) || !pages.length || pages.length > 100) throw new Error('分页数量无效。');
+    let total = 0;
+    const images = pages.map((bytes) => {
+        const image = pngInfo(bytes);
+        total += image.png.byteLength;
+        if (total > 128 * 1024 * 1024) throw new Error('分页图片合计超过 128 MB。');
+        return image.png;
+    });
+    const owner = BrowserWindow.fromWebContents(event.sender) || undefined;
+    const { canceled, filePaths } = await dialog.showOpenDialog(owner, {
+        title: `选择保存位置（将新建文件夹保存 ${images.length} 页）`,
+        defaultPath: app.getPath('pictures'),
+        properties: ['openDirectory', 'createDirectory'],
+    });
+    if (canceled || !filePaths?.length) return { ok: false, canceled: true };
+    const base = path.join(filePaths[0], `对话 ${stamp()}`);
+    let dir = base;
+    for (let n = 2; ; n += 1) {
+        try {
+            await fs.promises.mkdir(dir, { mode: 0o700 });
+            break;
+        } catch (error) {
+            if (error.code !== 'EEXIST') throw error;
+            dir = `${base} (${n})`;
+        }
+    }
+    for (const [index, png] of images.entries()) {
+        try {
+            await fs.promises.writeFile(path.join(dir, `${String(index + 1).padStart(3, '0')}.png`), png, { flag: 'wx' });
+        } catch (error) {
+            throw new Error(`第 ${index + 1} 页写入失败，已保存 ${index} 页至 ${dir}。${error.message}`);
+        }
+    }
+    return { ok: true, filePath: dir, count: images.length };
+}
+
 async function output(event, action, bytes) {
     try {
+        if (action === 'pages') return await savePages(event, bytes);
         const { png, width, height } = pngInfo(bytes);
         if (action === 'copy') {
             await clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]);

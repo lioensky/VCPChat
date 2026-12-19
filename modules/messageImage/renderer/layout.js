@@ -1,5 +1,7 @@
 // 从主窗口静态提取消息 DOM、样式表与主题上下文，交给主进程离屏窗口原生光栅化；不触动主窗口活 DOM 排版。
 
+import { cardBlocks, ISLAND, TITLE } from '../cardBlocks.mjs';
+
 export const TOOL_BLOCKS = [
     '.vcp-tool-run-line', '.vcp-tool-use-bubble', '.vcp-tool-result-bubble',
     '.vcp-tool-call-summary-bubble', '.vcp-tool-run-calls', '[data-vcp-tool-run]',
@@ -8,6 +10,7 @@ export const TOOL_BLOCKS = [
 ];
 export const THOUGHT_BLOCKS = ['.vcp-thought-chain-bubble', '.thinking-indicator'];
 export const TIMESTAMP_SELECTOR = '.message-timestamp';
+export { ISLAND };
 
 const ROLE_DIVIDER_START = '.vcp-role-divider.type-start';
 const ROLE_DIVIDER_END = '.vcp-role-divider.type-end';
@@ -20,6 +23,30 @@ const OMIT_TAGS = new Set(['script', 'object', 'embed', 'iframe']);
 export function contentWidth(item) {
     const style = getComputedStyle(item);
     return item.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+}
+
+function cardLabel(node) {
+    const direct = [...node.children].filter((el) => !el.matches('style,script,template'));
+    const title = direct.find((el) => el.matches(TITLE)) || direct.find((el) => el.matches('b,strong')
+        || (el.matches('div,span') && parseInt(node.ownerDocument.defaultView.getComputedStyle(el).fontWeight, 10) >= 600));
+    const text = title?.innerText || title?.textContent || node.getAttribute('aria-label') || node.innerText || node.textContent || '';
+    const line = text.trim().split('\n', 1)[0].replace(/\s+/g, ' ');
+    return Array.from(line).slice(0, 32).join('') || '图形或交互内容';
+}
+
+// 按消息顺序列出可单独取舍的内容卡片：{ root, node, label }。
+export function exportCards(items) {
+    const result = [];
+    items.forEach((item, index) => {
+        const prefix = items.length > 1 ? `消息 ${index + 1} · ` : '';
+        for (const root of item.querySelectorAll(ISLAND)) {
+            if (root.parentElement?.closest(ISLAND) || root.closest('pre,code')) continue;
+            for (const node of cardBlocks(root)) {
+                result.push({ root, node, label: `${prefix}${result.length + 1}. ${cardLabel(node)}` });
+            }
+        }
+    });
+    return result;
 }
 
 function readAttrs(element, { removeClass } = {}) {
@@ -168,6 +195,7 @@ function cloneFilteredNode(doc, sourceNode, settings, rootItem) {
 
     if (isHtml) {
         if (sourceNode.classList?.contains('message-image-pick-box')) return { node: null, removedTool: false };
+        if (settings.excluded?.has(sourceNode)) return { node: null, removedTool: false };
         if (!settings.tools && matchesAny(sourceNode, TOOL_BLOCKS)) return { node: null, removedTool: true };
         if (!settings.thoughts && matchesAny(sourceNode, THOUGHT_BLOCKS)) return { node: null, removedTool: false };
         if (settings.timestamps === false && sourceNode.matches?.(TIMESTAMP_SELECTOR)) return { node: null, removedTool: false };
@@ -260,7 +288,14 @@ function serializeStaticItem(source, settings) {
     })) {
         clone.style.setProperty(key, value, 'important');
     }
-    return { html: clone.outerHTML, width };
+    // 模板分页：页面较窄，让助手正文占满页宽，不再按聊天区的气泡比例收窄。
+    if (settings.page) {
+        const body = clone.querySelector(':scope.assistant > .details-and-bubble-wrapper > .md-content');
+        for (const key of ['width', 'max-width']) body?.style.setProperty(key, '100%', 'important');
+    }
+    // 适应内容保留原排版，在离屏窗口按整组消息的可见范围裁切。
+    const fit = Boolean(settings.fit) && settings.width == null && source.matches?.('.assistant, .user');
+    return fit ? { html: clone.outerHTML, width, fit } : { html: clone.outerHTML, width };
 }
 
 function collectHeadNodes(doc) {
@@ -295,7 +330,7 @@ function collectAncestors(firstItem, body) {
     return ancestors;
 }
 
-export function collectCapturePayload(items, settings, { background, gap = 8, sliceLimit } = {}) {
+export function collectCapturePayload(items, settings, { background, gap = 8, sliceLimit, page } = {}) {
     if (!Array.isArray(items) || !items.length || items.length > 500) {
         throw new Error('一次请选择 1 至 500 条消息。');
     }
@@ -315,5 +350,6 @@ export function collectCapturePayload(items, settings, { background, gap = 8, sl
         pad: settings.pad,
         gap,
         sliceLimit,
+        ...(page ? { page } : {}),
     };
 }
