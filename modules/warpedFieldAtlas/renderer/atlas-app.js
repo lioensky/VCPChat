@@ -3,6 +3,7 @@ import { metricChart, sliceViewport } from './metric-slice.mjs';
 // source.get(route) 取数据（Chat 里经主进程转到后端插件，命令行预览时直接请求本机服务）。
 // 两个视图：全景（半径取实际数值，角度按近邻排布）和查询（横轴夹角、纵轴半径，等距离线取自精确距离）。
 // 交互：滚轮缩放、拖动平移、点选节点；说明和详情都在右侧栏，不做悬停提示。
+// 全景默认二维；三维按需载入，复用快照、选中项和详情，不接管查询投影。
 // 检索回放（window-controller.mjs、replay-player.mjs）用到这里两处：
 //   options.replayEntry / replayPanel / onBrowseField：窗口把“检索回放”的入口和面板交进来，接进页头和主体；
 //   options.replay：回放的播放器另挂两份只画全景底图的实例，每一帧用 setReplayFrame 告诉它该亮哪些点、画哪些线。
@@ -64,6 +65,13 @@ export function mountAtlas(container, source, options = {}) {
     title.append(el(doc, 'span', 'wa-title-main', '双曲场图'), el(doc, 'span', 'wa-title-sub', 'WARPED FIELD ATLAS'));
     const kindSeg = el(doc, 'div', 'wa-seg');
     const viewSeg = el(doc, 'div', 'wa-seg');
+    const dimensionSeg = el(doc, 'div', 'wa-seg wa-dimension');
+    dimensionSeg.setAttribute('role', 'group');
+    dimensionSeg.setAttribute('aria-label', '全景维度');
+    const submodeSeg = el(doc, 'div', 'wa-seg wa-submode');
+    submodeSeg.setAttribute('role', 'group');
+    submodeSeg.setAttribute('aria-label', '三维视图模式');
+    submodeSeg.hidden = true;
     const search = el(doc, 'div', 'wa-search');
     const searchInput = el(doc, 'input');
     searchInput.type = 'text';
@@ -74,7 +82,7 @@ export function mountAtlas(container, source, options = {}) {
     search.append(searchInput, searchList);
     const reset = el(doc, 'button', 'wa-reset', '复位');
     reset.type = 'button';
-    head.append(title, kindSeg, viewSeg);
+    head.append(title, kindSeg, viewSeg, dimensionSeg, submodeSeg);
     if (options.replayEntry) head.append(options.replayEntry);
     head.append(reset, search);
     if (options.windowControls) head.append(options.windowControls);
@@ -86,6 +94,39 @@ export function mountAtlas(container, source, options = {}) {
     // 缩略图：全景图放大到看不全整圈时出现在左上角，框出当前看到的范围，在上面拖动就移动画面。
     const mini = el(doc, 'canvas', 'wa-mini');
     mini.hidden = true;
+    // 三维顶部轻量化导航条：返回历史、星系/航区面包屑、跨场返回、当前层级与慢请求提示。
+    const nav3D = el(doc, 'div', 'wa-3d-nav');
+    nav3D.hidden = true;
+    const navCrumbs = el(doc, 'div', 'wa-3d-crumbs');
+    const navStatus = el(doc, 'div', 'wa-3d-status');
+    nav3D.append(navCrumbs, navStatus);
+
+    // 三维底部轻量图例与对数缩放标尺（与 Mnemosyne 天文台呼应）
+    const bottom3D = el(doc, 'div', 'wa-3d-bottom');
+    bottom3D.hidden = true;
+    const legend3D = el(doc, 'div', 'wa-3d-legend');
+    legend3D.innerHTML = '<span><i class="wa-dot-sea"></i>色相 · 话题团</span><span><i class="wa-dot-ring"></i>环 · 可进入</span><span><i class="wa-dot-gold"></i>金色 · 选中</span>';
+    const rail3D = el(doc, 'div', 'wa-3d-rail');
+    const zoomMinus = el(doc, 'button', 'wa-3d-rail-btn', '−');
+    zoomMinus.type = 'button';
+    zoomMinus.setAttribute('aria-label', '缩小');
+    const zoomRange = el(doc, 'input', 'wa-3d-range');
+    zoomRange.type = 'range';
+    zoomRange.min = '-74';   // log2(0.6) * 100 ≈ -73.7
+    zoomRange.max = '632';   // log2(80) * 100 ≈ 632.2
+    zoomRange.value = '0';
+    zoomRange.setAttribute('aria-label', '对数缩放倍率');
+    const zoomPlus = el(doc, 'button', 'wa-3d-rail-btn', '+');
+    zoomPlus.type = 'button';
+    zoomPlus.setAttribute('aria-label', '放大');
+    const zoomOutput = el(doc, 'output', 'wa-3d-zoom', '1.00×');
+    const zoomReset = el(doc, 'button', 'wa-3d-rail-btn', '⌖');
+    zoomReset.type = 'button';
+    zoomReset.title = '正视复位 (Home)';
+    zoomReset.setAttribute('aria-label', '复位');
+    rail3D.append(zoomMinus, zoomRange, zoomPlus, zoomOutput, zoomReset);
+    bottom3D.append(legend3D, rail3D);
+
     const plate = el(doc, 'div', 'wa-plate');
     const plateMark = el(doc, 'div', 'wa-plate-mark');
     const plateNote = el(doc, 'div', 'wa-plate-note');
@@ -94,7 +135,7 @@ export function mountAtlas(container, source, options = {}) {
     message.hidden = true;
     // measure only the drawing stage; its caption belongs below the canvas.
     const plotColumn = el(doc, 'div', 'wa-plot-column');
-    stage.append(canvas, hoverCanvas, mini, message);
+    stage.append(canvas, hoverCanvas, mini, nav3D, bottom3D, message);
     plotColumn.append(stage, plate);
     const side = el(doc, 'aside', 'wa-side');
     body.append(plotColumn, side);
@@ -104,10 +145,12 @@ export function mountAtlas(container, source, options = {}) {
     const style = win.getComputedStyle(root);
     const token = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
     const readColors = () => ({
-        ink: token('--wa-ink-0', '#14110e'), line: token('--wa-line', '#3b342b'), lineSoft: token('--wa-line-soft', '#2f2a23'),
+        ink: token('--wa-ink-0', '#14110e'), ink1: token('--wa-ink-1', '#20252a'),
+        line: token('--wa-line', '#3b342b'), lineSoft: token('--wa-line-soft', '#2f2a23'),
         text: token('--wa-text', '#ece3d3'), text2: token('--wa-text-2', '#b4a893'), text3: token('--wa-text-3', '#7d7262'),
-        terra: token('--wa-terra', '#c35f2c'), terraHi: token('--wa-terra-hi', '#db7a43'), mark: token('--wa-mark', '#dea06c'),
-        umber: token('--wa-umber', '#9b795d'),
+        terra: token('--wa-terra', '#c35f2c'), terraHi: token('--wa-terra-hi', '#db7a43'), onTerra: token('--wa-on-terra', '#171a1d'),
+        mark: token('--wa-mark', '#dea06c'),
+        umber: token('--wa-umber', '#9b795d'), light: doc.body.classList.contains('light-theme'),
     });
     let color = readColors();
     const fontBody = token('--wa-font', '"MiSans", "Noto Sans SC", "Microsoft YaHei", sans-serif');
@@ -120,22 +163,31 @@ export function mountAtlas(container, source, options = {}) {
     let replayFrame = null;     // 播放器这一帧要画的内容，见 setReplayFrame
     let replayTint = null;      // 回放画光晕用的颜色换算，主题换了就重算
     const state = {
-        kind: replay?.kind === 'chunk' ? 'chunk' : 'tag', view: 'panorama',
+        kind: replay?.kind === 'chunk' ? 'chunk' : 'tag', view: 'panorama', dimension: '2d',
+        submode3D: 'science', // 'science' | 'explore'
+        focus3D: {},          // kind -> 聚焦话题团下标（null 表示全景）
+        focusSector3D: {},    // kind -> 探索模式聚焦航区下标（null 表示未进入航区）
         fields: {},           // kind -> /field 的结果
+        fieldGen: { tag: 0, chunk: 0 }, // 快照加载代次，防止过期响应错配
         clusters: false,      // 是否画出只属于思维簇的节点。默认不画（请求带 scope=diary），打开后是快照里的全部节点
         available: {},        // kind -> /status 里的条目
-        selected: null,       // { kind, index, id, outside }
+        selected: null,       // { kind, index, id, outside, fieldRef, generation }
         detail: null,         // 当前选中节点的详情
         lines: 'river',       // 选中 Tag 时画哪种连线：river | navigation | none
+        showAllRiver: false,  // Tag River 连线是否展开全量（默认显示权重最高前 8 条）
         marks: { entry: true, direction: true, shell: false },
         query: {},            // kind -> 整理过的查询结果
         k: 10,
         camera: {},           // kind -> 全景图的镜头 { scale, x, y }
         window: {},           // kind -> 查询视图的夹角范围 [from, to]
         focus: {},            // kind -> 展开的话题团序号，没有展开就是 null
-        nearby: null,         // 上一次点下去的地方附近的节点 { kind, indices, total }，多于一个时右侧栏列出来让人挑
+        nearby: null,         // 2D 上一次点下去的地方附近的节点 { kind, indices, total }
+        lens: null,           // 3D 点击冻结的歧义候选透镜（绝不自动选中第一项）
+        crossOrigin: null,    // 跨场跳转来源快照 { fromKind, fromSubmode, fromSelected, fromFocus, fromSector, fromCamera, fromFieldRef, fromLabel }
     };
     const still = win.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    const LENS_PAGE_SIZE = 6;
+    const RIVER_DEFAULT_LIMIT = 8;
     let disposed = false;
     let frame = 0;
     let size = { width: 0, height: 0, ratio: 1 };
@@ -203,10 +255,320 @@ export function mountAtlas(container, source, options = {}) {
     const query = () => state.query[state.kind];
     /** 场、节点详情、查询这三种请求按当前范围取：不画思维簇时带上 scope=diary。不认识这个参数的旧后端照常返回全部节点。 */
     const scoped = route => (state.clusters ? route : `${route}${route.includes('?') ? '&' : '?'}scope=diary`);
+    const in3D = () => !replay && state.view === 'panorama' && state.dimension === '3d';
+    const inExplore = () => in3D() && state.submode3D === 'explore';
+    const focusedGroup = () => (in3D() ? state.focus3D : state.focus)[state.kind] ?? null;
+    const focusedSector = () => (inExplore() ? state.focusSector3D[state.kind] ?? null : null);
+    const hasNode = (f, i, id) => Number.isInteger(i) && i >= 0 && i < f.count && f.ids[i] != null
+        && (id === undefined || String(f.ids[i]) === String(id));
+    const loadingFields = new Map();
+    let statusLoaded = false, fieldError = '', queryError = '', querying = null;
+    let module3D, loading3D, atlas3D, command3D, links3D;
+    let fallback = '';
+    let prewarmTimer = 0;
+    const prewarmedFields = new WeakSet();
+
+    function cancelPrewarm() {
+        if (!prewarmTimer) return;
+        if (typeof win.cancelIdleCallback === 'function' && prewarmTimer.idle) win.cancelIdleCallback(prewarmTimer.id);
+        else win.clearTimeout(prewarmTimer.id);
+        prewarmTimer = 0;
+    }
+
+    function preload3DModule() {
+        if (disposed || module3D || loading3D) return;
+        loading3D = import('./atlas-3d.mjs').then(mod => {
+            if (disposed) return;
+            module3D = mod;
+            if (in3D()) { renderSide(); schedule(); }
+        }, error => {
+            loading3D = null;
+            if (in3D()) fail3D(error);
+        });
+    }
+
+    function scheduleExplorePrewarm(f) {
+        if (disposed || !in3D() || state.submode3D === 'explore' || !f?.count || !atlas3D || prewarmedFields.has(f)) return;
+        cancelPrewarm();
+        const run = () => {
+            prewarmTimer = 0;
+            if (disposed || !in3D() || !atlas3D || field() !== f || prewarmedFields.has(f)) return;
+            prewarmedFields.add(f);
+            try { atlas3D.prewarm(f, 'explore', color); } catch (_) {}
+        };
+        if (typeof win.requestIdleCallback === 'function') {
+            prewarmTimer = { idle: true, id: win.requestIdleCallback(run, { timeout: 220 }) };
+        } else {
+            prewarmTimer = { idle: false, id: win.setTimeout(run, 120) };
+        }
+    }
+    let last3DMeta = { kind: 'tag', submode: 'science', lod: 0, zoom: 1, history: 0 };
+    let slowDetailTimer = 0;
+    let slowDetailNotice = false;
+    let transientNotice = '';
+    let transientTimer = 0;
+    let nextDrawOptions = null;
+
+    function isReducedMotion() {
+        return still || win.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    }
+
+    function flashNotice(text, ms = 2600) {
+        transientNotice = text || '';
+        win.clearTimeout(transientTimer);
+        if (transientNotice && ms > 0) {
+            transientTimer = win.setTimeout(() => {
+                transientNotice = '';
+                renderNav3D();
+            }, ms);
+        }
+        renderNav3D();
+    }
+
+    function clearSlowTimer() {
+        if (slowDetailTimer) { win.clearTimeout(slowDetailTimer); slowDetailTimer = 0; }
+        if (slowDetailNotice) {
+            slowDetailNotice = false;
+            renderNav3D();
+        }
+    }
+
+    // ---------- 3D 候选透镜（严禁在确认前改写 state.selected 或请求详情） ----------
+    function lensFilteredIndices(lens = state.lens) {
+        if (!lens || lens.type !== 'nodes') return [];
+        const f = field();
+        if (!f || lens.fieldRef !== f || lens.kind !== state.kind) return [];
+        const q = (lens.filter || '').trim().toLowerCase();
+        if (!q) return lens.indices;
+        return lens.indices.filter(i => {
+            const label = String(f.labels?.[i] || '').toLowerCase();
+            const idStr = String(f.ids?.[i] ?? '').toLowerCase();
+            return label.includes(q) || idStr.includes(q);
+        });
+    }
+
+    function lensPageSlice(lens = state.lens) {
+        const filtered = lensFilteredIndices(lens);
+        const totalPages = Math.max(1, Math.ceil(filtered.length / LENS_PAGE_SIZE));
+        if (lens) lens.page = Math.max(0, Math.min(lens.page, totalPages - 1));
+        const start = (lens?.page || 0) * LENS_PAGE_SIZE;
+        return {
+            filtered,
+            totalPages,
+            page: lens?.page || 0,
+            slice: filtered.slice(start, start + LENS_PAGE_SIZE),
+        };
+    }
+
+    function lensHudPayload() {
+        const lens = state.lens;
+        const f = field();
+        if (!lens || lens.type !== 'nodes' || !f || lens.fieldRef !== f || lens.kind !== state.kind) return null;
+        const { filtered, totalPages, page, slice } = lensPageSlice(lens);
+        return {
+            anchor: lens.anchor,
+            page,
+            totalPages,
+            filteredTotal: filtered.length,
+            hoverIndex: lens.hoverIndex,
+            items: slice.map(index => ({ index, id: f.ids[index], label: f.labels?.[index] || String(f.ids[index]) })),
+        };
+    }
+
+    function closeLens(redraw = true) {
+        if (!state.lens) return false;
+        state.lens = null;
+        if (redraw) {
+            renderNav3D();
+            renderSide();
+            schedule();
+        }
+        return true;
+    }
+
+    function openNodeLens(snapshot, indices, total, tight, anchor) {
+        state.lens = {
+            type: 'nodes',
+            kind: state.kind,
+            fieldRef: snapshot,
+            generation: state.fieldGen[state.kind],
+            anchor,
+            indices: indices.slice(),
+            total,
+            tight,
+            page: 0,
+            filter: '',
+            hoverIndex: null,
+        };
+        renderNav3D();
+        renderSide();
+        schedule();
+    }
+
+    function openGalaxyLens(snapshot, galaxies, anchor) {
+        state.lens = {
+            type: 'galaxies',
+            kind: state.kind,
+            fieldRef: snapshot,
+            generation: state.fieldGen[state.kind],
+            anchor,
+            galaxies: galaxies.slice(),
+        };
+        renderNav3D();
+        renderSide();
+        schedule();
+    }
+
+    function turnLensPage(delta) {
+        const lens = state.lens;
+        if (!lens || lens.type !== 'nodes') return;
+        const { totalPages } = lensPageSlice(lens);
+        const next = Math.max(0, Math.min(totalPages - 1, lens.page + delta));
+        if (next === lens.page) return;
+        lens.page = next;
+        lens.hoverIndex = null;
+        updateLensListDOM();
+        schedule();
+    }
+
+    function confirmLensNode(index) {
+        const lens = state.lens;
+        const f = field();
+        if (!lens || lens.type !== 'nodes' || !f || lens.fieldRef !== f || !hasNode(f, index)) return;
+        const id = f.ids[index];
+        closeLens(false);
+        select(state.kind, { index, id }, { center: true });
+    }
+
+    function historyMeta() {
+        return {
+            focus: state.focus3D[state.kind] ?? null,
+            sector: state.focusSector3D[state.kind] ?? null,
+        };
+    }
+
+    function enterGalaxy3D(groupIndex, { recordHistory = true } = {}) {
+        const f = field();
+        if (!f?.count || !in3D()) return;
+        const prevMeta = historyMeta();
+        closeLens(false);
+        state.focus3D[state.kind] = groupIndex;
+        state.focusSector3D[state.kind] = null;
+        command3D = { group: groupIndex, recordHistory, historyMeta: prevMeta };
+        renderNav3D();
+        renderSide();
+        schedule();
+    }
+
+    function enterSector3D(groupIndex, sectorIndex, { recordHistory = true } = {}) {
+        const f = field();
+        if (!f?.count || !inExplore()) return;
+        const prevMeta = historyMeta();
+        closeLens(false);
+        state.focus3D[state.kind] = groupIndex;
+        state.focusSector3D[state.kind] = sectorIndex;
+        command3D = { group: groupIndex, sector: sectorIndex, recordHistory, historyMeta: prevMeta };
+        renderNav3D();
+        renderSide();
+        schedule();
+    }
+
+    function goHome3D({ recordHistory = true } = {}) {
+        if (!in3D()) return;
+        const prevMeta = historyMeta();
+        closeLens(false);
+        state.focus3D[state.kind] = null;
+        state.focusSector3D[state.kind] = null;
+        command3D = { reset: true, recordHistory, historyMeta: prevMeta };
+        renderNav3D();
+        renderSide();
+        schedule();
+    }
+
+    function goBack3D() {
+        if (!in3D()) return false;
+        if (closeLens(true)) return true;
+        const f = field();
+        if (f && atlas3D) {
+            const popped = atlas3D.popHistory(f, state.submode3D, { reducedMotion: isReducedMotion() });
+            if (popped) {
+                if (popped.meta) {
+                    state.focus3D[state.kind] = popped.meta.focus ?? null;
+                    state.focusSector3D[state.kind] = popped.meta.sector ?? null;
+                }
+                renderNav3D();
+                renderSide();
+                schedule();
+                return true;
+            }
+        }
+        if (state.focusSector3D[state.kind] != null) {
+            enterGalaxy3D(state.focus3D[state.kind], { recordHistory: false });
+            return true;
+        }
+        if (state.focus3D[state.kind] != null) {
+            goHome3D({ recordHistory: false });
+            return true;
+        }
+        return false;
+    }
+
+    async function crossJump(targetKind, item) {
+        const f = field();
+        const originSel = state.selected;
+        const originSnap = in3D() && f && atlas3D ? atlas3D.getCameraSnapshot(f, state.submode3D) : null;
+        if (originSel && originSel.kind === state.kind) {
+            const originLabel = state.detail?.name
+                || (originSel.index != null ? f?.labels?.[originSel.index] : null)
+                || String(originSel.id);
+            state.crossOrigin = {
+                fromKind: state.kind,
+                fromSubmode: state.submode3D,
+                fromSelected: { id: originSel.id, index: originSel.index, label: originLabel },
+                fromFocus: state.focus3D[state.kind] ?? null,
+                fromSector: state.focusSector3D[state.kind] ?? null,
+                fromCamera: originSnap,
+                fromFieldRef: f,
+            };
+        }
+        await select(targetKind, { index: item.index, id: item.id }, { center: true });
+    }
+
+    async function returnCrossOrigin() {
+        const origin = state.crossOrigin;
+        if (!origin) return;
+        state.crossOrigin = null;
+        const { fromKind, fromSubmode, fromSelected, fromFocus, fromSector, fromCamera, fromFieldRef } = origin;
+        if (state.dimension === '3d' && fromSubmode && state.submode3D !== fromSubmode) {
+            state.submode3D = fromSubmode;
+        }
+        await switchKind(fromKind, false, { keepCrossOrigin: true });
+        if (disposed || state.kind !== fromKind) return;
+        const f = field();
+        const sameSnapshot = f && f === fromFieldRef;
+        if (sameSnapshot) {
+            state.focus3D[fromKind] = fromFocus;
+            state.focusSector3D[fromKind] = fromSector;
+            if (in3D() && fromCamera) {
+                command3D = { restore: fromCamera, animate: true };
+            }
+            if (fromSelected) {
+                await select(fromKind, { index: fromSelected.index, id: fromSelected.id }, { center: false, keepCrossOrigin: true });
+            }
+        } else if (f && fromSelected) {
+            const resolved = f.ids ? f.ids.findIndex(id => String(id) === String(fromSelected.id)) : -1;
+            flashNotice('原场快照已更新，已按节点 ID 重新定位。');
+            await select(fromKind, { index: resolved >= 0 ? resolved : null, id: fromSelected.id }, { center: resolved >= 0, keepCrossOrigin: true });
+        }
+        renderHead();
+        renderNav3D();
+        renderSide();
+        schedule();
+    }
 
     function showMessage(text) {
-        message.textContent = text || '';
-        message.hidden = !text;
+        if (message.textContent !== (text || '')) message.textContent = text || '';
+        if (message.hidden !== !text) message.hidden = !text;
     }
 
     function segment(host, items, current, pick) {
@@ -220,27 +582,321 @@ export function mountAtlas(container, source, options = {}) {
         }));
     }
 
+    let lastCrumbsKey = '';
+
+    function updateNav3DReadout() {
+        const zoomText = `${last3DMeta.zoom.toFixed(last3DMeta.zoom >= 10 ? 1 : 2)}×`;
+        if (zoomOutput.textContent !== zoomText) zoomOutput.textContent = zoomText;
+        const nextRangeVal = String(Math.round(100 * Math.log2(Math.max(0.6, Math.min(80, last3DMeta.zoom)))));
+        if (zoomRange.value !== nextRangeVal && doc.activeElement !== zoomRange) zoomRange.value = nextRangeVal;
+        const lodLabel = inExplore() ? ['星系', '航区', '单星'][last3DMeta.lod] || '单星' : '12 圈螺旋';
+        const parts = [`${lodLabel} · ${zoomText}`];
+        if (slowDetailNotice) parts.push('读取关系中…');
+        else if (transientNotice) parts.push(transientNotice);
+        const statusText = parts.join(' · ');
+        if (navStatus.textContent !== statusText) navStatus.textContent = statusText;
+    }
+
+    function renderNav3D() {
+        const show = in3D() && Boolean(field()?.count);
+        nav3D.hidden = !show;
+        bottom3D.hidden = !show;
+        stage.dataset.explore = show && inExplore() ? 'true' : 'false';
+        if (!show) {
+            lastCrumbsKey = '';
+            return;
+        }
+        legend3D.hidden = !inExplore();
+        const f = field();
+        const canBack = Boolean(state.lens || last3DMeta.history > 0 || focusedSector() != null || focusedGroup() != null);
+        const gIdx = focusedGroup();
+        const sIdx = focusedSector();
+        const cross = state.crossOrigin && state.crossOrigin.fromKind !== state.kind ? state.crossOrigin : null;
+        const crumbsKey = `${state.kind}|${state.submode3D}|${canBack ? 1 : 0}|${gIdx ?? ''}|${sIdx ?? ''}|${cross ? `${cross.fromKind}:${cross.fromSelected.id}:${cross.fromSelected.label}` : ''}`;
+
+        // 仅在面包屑结构或状态真正改变时才重建按钮，避免飞行 120Hz 每帧重建 DOM 吞掉点击事件
+        if (crumbsKey !== lastCrumbsKey) {
+            lastCrumbsKey = crumbsKey;
+            const backBtn = el(doc, 'button', 'wa-3d-nav-btn', '↶ 返回');
+            backBtn.type = 'button';
+            backBtn.title = '返回上一视角 (Esc)';
+            backBtn.disabled = !canBack;
+            backBtn.addEventListener('click', () => goBack3D());
+
+            const homeBtn = el(doc, 'button', 'wa-3d-nav-btn', '全景');
+            homeBtn.type = 'button';
+            homeBtn.title = '回到全景 (Home)';
+            homeBtn.addEventListener('click', () => goHome3D());
+
+            const items = [backBtn, el(doc, 'span', 'wa-3d-sep', '·'), homeBtn];
+            if (gIdx != null) {
+                const gLabel = gIdx >= 0 && f.groups?.[gIdx] ? (f.groups[gIdx].label || `话题团 ${gIdx + 1}`) : '未分组';
+                items.push(el(doc, 'span', 'wa-3d-sep', '›'));
+                const gBtn = el(doc, 'button', 'wa-3d-nav-btn', gLabel);
+                gBtn.type = 'button';
+                gBtn.addEventListener('click', () => enterGalaxy3D(gIdx));
+                items.push(gBtn);
+                if (inExplore() && sIdx != null) {
+                    items.push(el(doc, 'span', 'wa-3d-sep', '›'));
+                    const sBtn = el(doc, 'button', 'wa-3d-nav-btn', `${String(sIdx + 1).padStart(2, '0')} 区`);
+                    sBtn.type = 'button';
+                    sBtn.addEventListener('click', () => enterSector3D(gIdx, sIdx));
+                    items.push(sBtn);
+                }
+            }
+            if (cross) {
+                items.push(el(doc, 'span', 'wa-3d-sep', '|'));
+                const crossBtn = el(doc, 'button', 'wa-3d-nav-btn wa-3d-cross',
+                    `↶ 返回${KIND_NAME[cross.fromKind]} · ${cross.fromSelected.label}`);
+                crossBtn.type = 'button';
+                crossBtn.addEventListener('click', () => returnCrossOrigin());
+                items.push(crossBtn);
+            }
+            navCrumbs.replaceChildren(...items);
+        }
+
+        updateNav3DReadout();
+    }
+
     function renderHead() {
-        // 回放开着的时候点这两组切换：先退出回放（onBrowseField），再照常切换。
+        // 回放开着的时候点切换按钮：先退出回放（onBrowseField），再照常切换。
         segment(kindSeg, [['tag', 'Tag 场'], ['chunk', 'Chunk 场']], state.kind, value => { options.onBrowseField?.(); switchKind(value); });
         segment(viewSeg, [['panorama', '全景'], ['query', '查询']], state.view, value => { options.onBrowseField?.(); switchView(value); });
+        dimensionSeg.hidden = Boolean(replay) || state.view !== 'panorama';
+        segment(dimensionSeg, [['2d', '二维'], ['3d', '三维']], state.dimension, value => { options.onBrowseField?.(); switchDimension(value); });
+        // 仅当用户指针移到“三维”按钮准备点击时提前预加载模块，保持纯 2D 零加载红线，同时把点三维的 30ms+ 模块加载藏在人类点击前摇内
+        const btn3D = dimensionSeg.children[1];
+        if (btn3D && !module3D) {
+            btn3D.addEventListener('pointerenter', preload3DModule, { once: true });
+            btn3D.addEventListener('focus', preload3DModule, { once: true });
+        }
+        submodeSeg.hidden = !in3D();
+        segment(submodeSeg, [['science', '科学'], ['explore', '探索']], state.submode3D, value => { options.onBrowseField?.(); switchSubmode(value); });
+        const btnExplore = submodeSeg.children[1];
+        if (btnExplore && in3D() && state.submode3D === 'science') {
+            btnExplore.addEventListener('pointerenter', () => {
+                const f = field();
+                if (f && atlas3D && !prewarmedFields.has(f)) {
+                    prewarmedFields.add(f);
+                    try { atlas3D.prewarm(f, 'explore', color); } catch (_) {}
+                }
+            }, { once: true });
+        }
+        canvas.hidden = hoverCanvas.hidden = in3D();
+        if (in3D() || state.view === 'query') mini.hidden = true;
         plateMark.textContent = state.view === 'query' ? PLATE.query : PLATE[state.kind];
-        const focused = state.view === 'panorama' && field() ? field().groups[state.focus[state.kind]] : null;
-        plateNote.textContent = focused
-            ? '展开只改变各团占用的圆弧，节点半径不变。'
-            : state.view === 'query' && query()?.metricMode
+        if (inExplore()) {
+            plateNote.textContent = 'Mnemosyne 星空探索 · 星系为话题团、航区为角序切片；点间展示距离不代表语义距离。';
+        } else if (in3D()) {
+            plateNote.textContent = '训练快照 · 保留原始半径，按 12 圈螺旋排布。点间直线距离不是测地距离。';
+        } else if (state.view === 'query') {
+            plateNote.textContent = query()?.metricMode
                 ? '查询的黎曼保角截面：横向为真实夹角，纵向依快照度规展开。虚线是到查询的等距线；屏幕上两点的直线距离不是它们的测地距离。'
-                : NOTE[state.view];
+                : NOTE.query;
+        } else {
+            plateNote.textContent = fallback || (focusedGroup() != null
+                ? '展开只改变各团占用的圆弧，节点半径不变。' : NOTE.panorama);
+        }
+        renderNav3D();
+    }
+
+    // 更换场或投影时立即撤掉旧命中区，不能让下一帧前的点击落在上一张图上。
+    function leaveProjection() {
+        querying = null;
+        queryError = '';
+        command3D = null;
+        state.lens = null;
+        drag = miniDrag = hover = hoverGroup = null;
+        groupBoxes = [];
+        hitCount = 0;
+        mini.hidden = true;
+        nav3D.hidden = true;
+        bottom3D.hidden = true;
+        stage.dataset.explore = 'false';
+        atlas3D?.cancelFlight?.();
+        atlas3D?.hide();
+    }
+
+    function switchDimension(value) {
+        if (value === state.dimension || state.view !== 'panorama') return;
+        leaveProjection();
+        fallback = '';
+        state.dimension = value;
+        renderHead();
+        renderSide();
+        schedule();
+    }
+
+    function switchSubmode(value) {
+        if (value === state.submode3D || !in3D()) return;
+        closeLens(false);
+        atlas3D?.cancelFlight?.();
+        command3D = null;
+        state.submode3D = value;
+        if (value !== 'explore') state.focusSector3D[state.kind] = null;
+        // 切换子模式时干净切换视图，若已有选中节点则在目标模式居中聚焦，不做伪造“记忆搬家”的坐标插值。
+        if (state.selected?.kind === state.kind && !state.selected.outside && state.selected.index != null) {
+            command3D = { index: state.selected.index, recordHistory: false };
+        }
+        renderHead();
+        renderSide();
+        schedule();
+    }
+
+    function fail3D(error) {
+        if (disposed) return;
+        console.warn('[WarpedFieldAtlas] 三维渲染不可用', error);
+        cancelPrewarm();
+        atlas3D?.dispose();
+        atlas3D = command3D = links3D = null;
+        state.focus3D = {};
+        state.focusSector3D = {};
+        state.lens = null;
+        nav3D.hidden = true;
+        bottom3D.hidden = true;
+        stage.dataset.explore = 'false';
+        if (state.dimension !== '3d') return;
+        state.dimension = '2d';
+        fallback = '三维暂不可用，已回到二维。可重新点“三维”重试。';
+        renderHead();
+        renderSide();
+        schedule();
+    }
+
+    function draw3D(f) {
+        if (!module3D) {
+            showMessage('正在载入三维全景');
+            preload3DModule();
+            return;
+        }
+        try {
+            atlas3D ??= module3D.createAtlas3D(stage, {
+                reach: NEAR, schedule, onError: fail3D,
+                onPick(snapshot, { indices, total, tight, x, y }) {
+                    if (disposed || !in3D() || snapshot !== field()) return;
+                    // 点击分流：命中 0 无动作；命中 1 直接确认；命中 >=2 立即打开候选透镜，确认前严禁选中或请求详情。
+                    if (!total) return;
+                    if (total === 1) {
+                        closeLens(false);
+                        select(state.kind, { index: indices[0], id: snapshot.ids[indices[0]] }, { center: false });
+                        return;
+                    }
+                    openNodeLens(snapshot, indices, total, tight, { x, y });
+                },
+                onNodeConfirm(snapshot, index) {
+                    if (disposed || !in3D() || snapshot !== field() || !hasNode(snapshot, index)) return;
+                    closeLens(false);
+                    select(state.kind, { index, id: snapshot.ids[index] }, { center: true });
+                },
+                onGalaxyPick(snapshot, groupIndex) {
+                    if (disposed || !inExplore() || snapshot !== field()) return;
+                    enterGalaxy3D(groupIndex);
+                },
+                onGalaxyAmbiguous(snapshot, galaxies, anchor) {
+                    if (disposed || !inExplore() || snapshot !== field()) return;
+                    openGalaxyLens(snapshot, galaxies, anchor);
+                },
+                onSectorPick(snapshot, groupIndex, sectorIndex) {
+                    if (disposed || !inExplore() || snapshot !== field()) return;
+                    enterSector3D(groupIndex, sectorIndex);
+                },
+                onCameraInterrupt() {
+                    closeLens(true);
+                },
+                onLensHover(index) {
+                    if (!state.lens || state.lens.type !== 'nodes') return;
+                    if (state.lens.hoverIndex === index) return;
+                    state.lens.hoverIndex = index;
+                    updateLensHighlightDOM();
+                    schedule();
+                },
+                onLensSelect(item) {
+                    confirmLensNode(item.index);
+                },
+                onLensClose() {
+                    closeLens(true);
+                },
+            });
+            if (links3D?.detail !== state.detail || links3D?.mode !== state.lines || links3D?.showAll !== state.showAllRiver) {
+                const res = activeLinks(f, { for3D: true });
+                links3D = { detail: state.detail, mode: state.lines, showAll: state.showAllRiver, links: res.links, total: res.total };
+            }
+            const picked = state.selected?.kind === state.kind && state.selected.fieldRef === f ? state.selected.index : null;
+            const drawOpts = nextDrawOptions;
+            nextDrawOptions = null;
+            const result = atlas3D.draw(f, {
+                size,
+                color,
+                fontBody,
+                submode: state.submode3D,
+                picked,
+                focus: focusedGroup(),
+                focusSector: focusedSector(),
+                command: command3D,
+                links: links3D.links,
+                river: state.kind === 'tag' && state.lines === 'river',
+                preview: relationPreview,
+                lens: lensHudPayload(),
+                reducedMotion: isReducedMotion(),
+                historyMeta: historyMeta(),
+                settleFlight: Boolean(drawOpts?.settleFlight),
+                now: drawOpts?.now,
+            });
+            command3D = null;
+            const prevMeta = last3DMeta;
+            let focusRelaxed = false;
+            if (inExplore() && !result.flying && prevMeta.kind === state.kind && prevMeta.submode === state.submode3D && result.lod < prevMeta.lod) {
+                if (result.lod < 2 && state.focusSector3D[state.kind] != null) {
+                    state.focusSector3D[state.kind] = null;
+                    focusRelaxed = true;
+                }
+                if (result.lod === 0 && state.focus3D[state.kind] != null) {
+                    state.focus3D[state.kind] = null;
+                    focusRelaxed = true;
+                }
+            }
+            const metaChanged = focusRelaxed
+                || prevMeta.kind !== state.kind
+                || prevMeta.submode !== state.submode3D
+                || result.lod !== prevMeta.lod
+                || Math.abs(result.zoom - prevMeta.zoom) > 0.01
+                || result.history !== prevMeta.history;
+            last3DMeta = { kind: state.kind, submode: state.submode3D, lod: result.lod, zoom: result.zoom, history: result.history };
+            if (metaChanged) renderNav3D();
+            if (focusRelaxed) { renderSide(); schedule(); }
+            if (!result.count) showMessage('当前快照没有可绘制的三维节点。');
+            else if (picked != null && !atlas3D.positionOf(picked)) showMessage('这个节点缺少三维坐标。');
+            if (result.flying) schedule();
+            else if (state.submode3D === 'science' && !prewarmedFields.has(f)) scheduleExplorePrewarm(f);
+        } catch (error) {
+            fail3D(error);
+        }
     }
 
     // ---------- 取数 ----------
-    async function loadField(kind) {
+    function loadField(kind) {
         if (state.fields[kind]) return state.fields[kind];
-        showMessage('正在读取');
         const fields = state.fields;
+        const existing = loadingFields.get(kind);
+        if (existing && existing.fields === fields) return existing.promise;
+        const entry = { fields, promise: null };
+        entry.promise = readField(kind, fields).finally(() => {
+            if (loadingFields.get(kind) === entry) loadingFields.delete(kind);
+        });
+        loadingFields.set(kind, entry);
+        return entry.promise;
+    }
+    async function readField(kind, fields) {
         const data = await source.get(scoped(`/field/${kind}`));
+        if (disposed) return;
         // 读取途中换了范围（setClusters 换掉了整张表）：这一份作废，按新范围重读。
         if (fields !== state.fields) return loadField(kind);
+        if (!Number.isInteger(data?.count) || data.count < 0) throw new Error('场快照缺少有效节点数。');
+        if (!data.count) {
+            state.fieldGen[kind] = (state.fieldGen[kind] || 0) + 1;
+            state.fields[kind] = data;
+            return data;
+        }
         data.maxQuantile = 1;
         data.bins = [0, 0, 0, 0, 0, 0];
         data.radius.forEach(r => { data.bins[Math.min(5, Math.max(0, Math.floor((r - 0.35) / 0.05 + 1e-9)))]++; });
@@ -248,18 +904,22 @@ export function mountAtlas(container, source, options = {}) {
         data.directions = data.flags.reduce((n, f) => n + (f & FLAG_DIRECTION ? 1 : 0), 0);
         data.shells = data.flags.reduce((n, f) => n + (f & FLAG_SHELL ? 1 : 0), 0);
         // shown 是现在画出来的角度：平时等于排布给的角度，展开话题团时不同。arcs 是各话题团的弧在图上的起止角。
-        data.shown = Float32Array.from(data.angle);
+        data.shown = new Float32Array(data.angle);
         data.arcs = data.groups.map(g => [g.start, g.end]);
         // 每个节点在图上的位置（半径 × 方向）算好存着，画的时候不再逐个算三角函数。
         data.wx = new Float32Array(data.count);
         data.wy = new Float32Array(data.count);
         place(data);
         // 标名称时里圈优先：先按半径排好，画的时候顺着取。
-        data.byRadius = Uint32Array.from({ length: data.count }, (_, i) => i).sort((a, b) => data.radius[a] - data.radius[b]);
+        const byRadius = new Uint32Array(data.count);
+        for (let i = 0; i < data.count; i++) byRadius[i] = i;
+        byRadius.sort((a, b) => data.radius[a] - data.radius[b]);
+        data.byRadius = byRadius;
         data.labelWidth = new Float32Array(data.count);
         if (replay) data.replayIndices = new Map(data.ids.map((id, index) => [id, index]));
+        state.fieldGen[kind] = (state.fieldGen[kind] || 0) + 1;
         state.fields[kind] = data;
-        showMessage('');
+        if (state.lens?.kind === kind) state.lens = null;
         return data;
     }
 
@@ -275,10 +935,18 @@ export function mountAtlas(container, source, options = {}) {
     /** group 为 null 是收起。镜头回到整圈，节点在 MOTION_MS 里移到新位置。 */
     function setFocus(group) {
         const f = field();
-        if (!f) return;
+        if (!f?.count) return;
         const kind = state.kind;
         const next = group == null || !f.groups[group] ? null : group;
-        if ((state.focus[kind] ?? null) === next) return;
+        if (focusedGroup() === next) return;
+        if (in3D()) {
+            if (next == null) {
+                goHome3D();
+            } else {
+                enterGalaxy3D(next);
+            }
+            return;
+        }
         state.focus[kind] = next;
         const map = focusMap(next == null ? null : f.groups[next], f.count);
         const cam = camera();
@@ -293,7 +961,7 @@ export function mountAtlas(container, source, options = {}) {
         renderSide();
         schedule();
     }
-    const toggleFocus = group => setFocus(state.focus[state.kind] === group ? null : group);
+    const toggleFocus = group => setFocus(focusedGroup() === group ? null : group);
 
     function stepMotion(f) {
         const m = f.motion;
@@ -335,60 +1003,87 @@ export function mountAtlas(container, source, options = {}) {
         renderHead();
         try {
             const status = await source.get('/status');
+            if (disposed) return;
             state.available = status.fields || {};
             state.messages = status.messages?.available === true;
-            if (!state.available.tag?.available && state.available.chunk?.available) state.kind = 'chunk';
-            if (!state.available[state.kind]?.available) {
-                showMessage(state.available[state.kind]?.reason || '这个知识库还没有双曲场文件。');
-                renderSide();
-                return;
-            }
-            await loadField(state.kind);
-            renderHead();
-            renderSide();
-            schedule();
         } catch (error) {
-            showMessage(error.message);
+            if (disposed) return;
+            fieldError = error.message;
+            schedule();
+            return;
+        } finally {
+            statusLoaded = true;
         }
-    }
-
-    async function switchKind(kind, keepSelection = false) {
-        if (kind === state.kind && state.fields[kind]) return;
-        searchList.hidden = true;
-        searchInput.value = '';
-        matches = [];
-        // 换场时还没回来的节点详情作废，不让它落到另一个场里。
-        if (!keepSelection) { rememberSelection(); requestToken++; }
-        if (state.available[kind] && !state.available[kind].available) {
-            state.kind = kind;
-            if (!keepSelection) { holdSelection = null; state.selected = null; state.detail = null; state.nearby = null; }
-            renderHead();
-            renderSide();
-            showMessage(state.available[kind].reason);
+        if (!replay && !state.available.tag?.available && state.available.chunk?.available) state.kind = 'chunk';
+        // 自动进入只读已确认可用的场；没有状态条目时仍允许用户手动选场重试。
+        if (!state.available[state.kind]) {
+            fieldError = '这个知识库还没有双曲场文件。';
             schedule();
             return;
         }
+        await switchKind(state.kind, true);
+    }
+
+    async function switchKind(kind, keepRequest = false, { keepCrossOrigin = false } = {}) {
+        if (disposed || (kind === state.kind && field())) return;
+        leaveProjection();
+        clearSlowTimer();
+        if (!keepRequest) {
+            rememberSelection();
+            requestToken++;
+        }
+        if (!keepCrossOrigin && state.crossOrigin && state.crossOrigin.fromKind === kind) {
+            state.crossOrigin = null;
+        }
         state.kind = kind;
-        if (!keepSelection) { holdSelection = null; state.selected = null; state.detail = null; state.nearby = null; }
+        if (!keepRequest) {
+            holdSelection = null;
+            state.selected = state.detail = state.nearby = state.lens = null;
+        } else {
+            state.lens = null;
+        }
+        state.showAllRiver = false;
+        matches = [];
+        searchList.hidden = true;
+        searchInput.value = '';
+        if (statusLoaded) fieldError = '';
         renderHead();
+        renderSide();
+        schedule();
+        if (!statusLoaded || field()) return;
+        if (state.available[kind] && !state.available[kind].available) {
+            fieldError = state.available[kind]?.reason || '这个知识库还没有双曲场文件。';
+            return;
+        }
         try {
             await loadField(kind);
         } catch (error) {
-            showMessage(error.message);
+            if (disposed || state.kind !== kind) return;
+            fieldError = error.message;
         }
+        if (disposed || state.kind !== kind) return;
+        renderHead();
         renderSide();
+        if (doc.activeElement === searchInput) renderSearch();
         schedule();
     }
 
     /** 画不画只属于思维簇的节点。两种范围的节点和排布都不同，所以两个场都按新范围重新读取，选择、查询和展开一并作废，回到全景。 */
     async function setClusters(shown) {
         if (shown === state.clusters) return;
+        leaveProjection();
+        clearSlowTimer();
         rememberSelection();
         requestToken++;
         holdSelection = null;
         hover = null;
         hoverGroup = null;
-        Object.assign(state, { clusters: shown, view: 'panorama', fields: {}, query: {}, focus: {}, window: {}, selected: null, detail: null, nearby: null });
+        links3D = null;
+        fieldError = '';
+        Object.assign(state, {
+            clusters: shown, view: 'panorama', fields: {}, query: {}, focus: {}, focus3D: {}, focusSector3D: {},
+            window: {}, selected: null, detail: null, nearby: null, lens: null, crossOrigin: null, showAllRiver: false,
+        });
         searchList.hidden = true;
         searchInput.value = '';
         matches = [];
@@ -396,6 +1091,7 @@ export function mountAtlas(container, source, options = {}) {
         try {
             await loadField(state.kind);
         } catch (error) {
+            fieldError = error.message;
             showMessage(error.message);
         }
         renderHead();
@@ -404,18 +1100,18 @@ export function mountAtlas(container, source, options = {}) {
     }
 
     function switchView(view) {
+        leaveProjection();
         state.view = view;
         renderHead();
-        if (view === 'query' && !query() && state.selected && state.selected.kind === state.kind && !state.selected.outside) {
-            runQuery(state.selected.id);
-            return;
-        }
         renderSide();
         schedule();
+        if (view === 'query' && !query() && state.selected?.kind === state.kind && !state.selected.outside) {
+            runQuery(state.selected.id);
+        }
     }
 
-    /** nearby：这次是在图上点出来的，点的地方附近还有哪些节点；keepNearby：从那张候选表里挑的，表留着。 */
-    // 详情还没取回来的这段时间，图和右侧栏继续显示上一次已经画出来的选择（可以是“没有选中”），
+    /** nearby：2D 上一次在图上点出来的附近节点；keepNearby：从候选表挑的，表留着。 */
+    // 2D 详情还没取回来的这段时间，图和右侧栏继续显示上一次已经画出来的选择（可以是“没有选中”），
     // 等详情到了一次换过去，中间不闪“正在读取”，也不闪一下没有连线的画面。
     let holdSelection = null;
     const shownSelection = () => (holdSelection ? holdSelection.selected : state.selected);
@@ -436,7 +1132,7 @@ export function mountAtlas(container, source, options = {}) {
         const previous = f ? recent[kind].shift() : null;
         if (!previous) return;
         const i = f.ids.indexOf(previous.id);
-        if (i >= 0 && state.view === 'panorama') {
+        if (i >= 0 && state.view === 'panorama' && !in3D()) {
             const cam = camera();
             const x = cam.x + f.wx[i] * cam.scale;
             const y = cam.y + f.wy[i] * cam.scale;
@@ -450,36 +1146,98 @@ export function mountAtlas(container, source, options = {}) {
                 state.window[kind] = [from, from + span];
             }
         }
-        select(kind, { id: previous.id, index: i < 0 ? null : i }, { restoring: true });
+        select(kind, { id: previous.id, index: i < 0 ? null : i }, { restoring: true, center: in3D() && i >= 0 });
     }
 
-    async function select(kind, target, { center = false, nearby = null, keepNearby = false, restoring = false } = {}) {
+    function returnToPanorama(index) {
+        switchView('panorama');
+        if (index != null && hasNode(field(), index)) reveal(index, true);
+    }
+
+    function selectNearby(f, indices, total) {
+        const nearby = total > 1 ? { kind: state.kind, indices: indices.slice(0, 12), total } : null;
+        select(state.kind, { index: indices[0], id: f.ids[indices[0]] }, { nearby });
+    }
+
+    async function select(kind, target, { center = false, nearby = null, keepNearby = false, keepCrossOrigin = false, restoring = false } = {}) {
+        if (disposed) return;
         const mine = ++requestToken;
+        clearSlowTimer();
         const previous = shownSelection();
         const keepDetail = previous?.kind === kind && Boolean(state.detail) && !state.detail.failed;
         if (!restoring && (state.selected?.id !== target.id || state.selected?.kind !== kind)) rememberSelection();
-        if (kind !== state.kind) await switchKind(kind, true);
-        if (mine !== requestToken || disposed) return;
+        if (!statusLoaded) await startup;
+        if (disposed || mine !== requestToken) return;
+        if (kind !== state.kind || !field()) await switchKind(kind, true, { keepCrossOrigin });
+        if (disposed || mine !== requestToken || state.kind !== kind) return;
+        const f = field();
+        if (!f) return;
+        const gen = state.fieldGen[kind];
         recent[kind] = recent[kind].filter(row => row.id !== target.id);
+        querying = null;
+        queryError = '';
+        state.lens = null;
+        state.showAllRiver = false;
         if (keepNearby) dropHover();
         else state.nearby = nearby;
-        state.selected = { kind, index: target.index ?? null, id: target.id, outside: target.index == null };
-        holdSelection = { selected: keepDetail ? previous : null };
-        if (!keepDetail) state.detail = null;
-        if (center && target.index != null && state.view === 'panorama') {
-            reveal(target.index, center === 'always');
+        // 跨场跳转或切换快照时，来源详情可能早于当前快照；绝不能把旧下标套在另一个节点上。
+        const index = target.index ?? null;
+        const stale = index != null && !hasNode(f, index, target.id);
+        state.selected = {
+            kind,
+            index: stale ? null : index,
+            id: target.id,
+            outside: index == null || stale,
+            fieldRef: f,
+            generation: gen,
+        };
+        if (stale || target.id == null) {
+            holdSelection = null;
+            state.detail = { failed: '节点与当前快照不匹配，请重新打开场图。' };
+            renderNav3D();
+            renderSide();
             schedule();
+            return;
         }
+        if (in3D()) {
+            holdSelection = null;
+            state.detail = null;
+        } else {
+            holdSelection = { selected: keepDetail ? previous : null };
+            if (!keepDetail) state.detail = null;
+        }
+        if (center && index != null && state.view === 'panorama') reveal(index, center === 'always');
+        renderNav3D();
+        if (in3D()) renderSide();
+        schedule();
+        // 超过 150 ms 仍未返回时显示不遮画布的“读取关系中”提示，允许随时离开。
+        slowDetailTimer = win.setTimeout(() => {
+            if (disposed || mine !== requestToken || state.detail) return;
+            slowDetailNotice = true;
+            renderNav3D();
+        }, 150);
         try {
             const detail = await source.get(scoped(`/field/${kind}/node/${target.id}`));
-            if (mine !== requestToken || disposed) return;
+            if (mine !== requestToken || disposed || field() !== f || state.fieldGen[kind] !== gen) return;
+            clearSlowTimer();
             holdSelection = null;
+            if (!detail || detail.kind !== kind || (detail.id != null && String(detail.id) !== String(target.id))
+                || (detail.inField && (detail.id == null || !hasNode(f, detail.index, detail.id)))
+                || (index != null && (!detail.inField || index !== detail.index))) {
+                throw new Error('节点已过期或与当前快照不匹配，请重新打开场图。');
+            }
+            if (detail.inField && index == null) {
+                state.selected = { kind, index: detail.index, id: detail.id, outside: false, fieldRef: f, generation: gen };
+                if (center && state.view === 'panorama') reveal(detail.index, center === 'always');
+            }
             state.detail = detail;
         } catch (error) {
-            if (mine !== requestToken) return;
+            if (mine !== requestToken || disposed || field() !== f || state.fieldGen[kind] !== gen) return;
+            clearSlowTimer();
             holdSelection = null;
             state.detail = { failed: error.message };
         }
+        renderNav3D();
         renderSide();
         schedule();
     }
@@ -488,29 +1246,48 @@ export function mountAtlas(container, source, options = {}) {
         rememberSelection();
         requestToken++;
         holdSelection = null;
+        clearSlowTimer();
+        querying = null;
+        queryError = '';
         state.selected = null;
         state.detail = null;
         state.nearby = null;
+        state.lens = null;
+        state.showAllRiver = false;
+        renderNav3D();
         renderSide();
         schedule();
     }
 
     /** target：节点编号，或 { message: 对话消息的 hash }。 */
     async function runQuery(target) {
+        if (disposed) return;
         const kind = state.kind;
+        const job = {};
+        querying = job;
+        queryError = '';
         const route = target && typeof target === 'object'
             ? `/field/${kind}/query?message=${encodeURIComponent(target.message)}`
             : `/field/${kind}/query?node=${encodeURIComponent(target)}`;
-        showMessage('正在计算');
+        schedule();
         try {
             const result = await source.get(scoped(route));
-            if (disposed) return;
-            state.query[kind] = prepareQuery(result);
+            if (disposed || job !== querying) return;
+            const f = field();
+            if (!f || result.theta.length !== f.count || result.distance.length !== f.count
+                || (result.query.message == null && result.query.index != null && !hasNode(f, result.query.index, target))) {
+                throw new Error('查询与当前快照不匹配，请重新打开场图。');
+            }
+            const prepared = prepareQuery(result);
+            if (!prepared.byDistance.length) throw new Error('当前快照没有可比较的节点。');
+            state.query[kind] = prepared;
             state.window[kind] = null;
+            leaveProjection();
             state.view = 'query';
-            showMessage('');
         } catch (error) {
-            showMessage(error.message);
+            if (disposed || job !== querying) return;
+            querying = null;
+            queryError = error.message;
         }
         renderHead();
         renderSide();
@@ -558,7 +1335,16 @@ export function mountAtlas(container, source, options = {}) {
     /** 跳到一个节点：已经在画面里就不动镜头，不在才把它移到中间。 */
     function reveal(index, always = false) {
         const f = field();
-        if (!f) return;
+        if (!f || !hasNode(f, index)) return;
+        if (in3D()) {
+            command3D = { index, recordHistory: true, historyMeta: historyMeta() };
+            if (state.focus3D[state.kind] !== f.group[index]) {
+                state.focus3D[state.kind] = null;
+                state.focusSector3D[state.kind] = null;
+            }
+            schedule();
+            return;
+        }
         const cam = camera();
         const x = cam.x + f.wx[index] * cam.scale;
         const y = cam.y + f.wy[index] * cam.scale;
@@ -596,10 +1382,21 @@ export function mountAtlas(container, source, options = {}) {
 
     // ---------- 画 ----------
     function schedule() {
-        if (frame || disposed) return;
+        if (frame || disposed || doc.hidden) return;
         frame = win.requestAnimationFrame(() => { frame = 0; draw(); });
     }
 
+    function onVisibility() {
+        if (doc.hidden) {
+            if (frame) win.cancelAnimationFrame(frame);
+            frame = 0;
+            atlas3D?.cancelFlight?.();
+            atlas3D?.hide();
+        } else {
+            resize();
+            schedule();
+        }
+    }
     function resize() {
         const rect = stage.getBoundingClientRect();
         const ratio = win.devicePixelRatio || 1;
@@ -720,20 +1517,28 @@ export function mountAtlas(container, source, options = {}) {
     }
 
     function draw() {
-        if (disposed || !size.width) return;
+        if (disposed || doc.hidden || !size.width) return;
+        const f = field();
+        showMessage(!f ? fieldError || '正在读取' : querying ? '正在计算' : queryError);
+        if (!f?.count) {
+            if (f) showMessage('当前快照没有节点。');
+            if (in3D()) { atlas3D?.hide(); return; }
+        } else if (in3D()) {
+            draw3D(f);
+            return;
+        }
         const ctx = canvas.getContext('2d');
         ctx.setTransform(size.ratio, 0, 0, size.ratio, 0, 0);
         ctx.clearRect(0, 0, size.width, size.height);
-        const f = field();
-        resetHits(f ? f.count : 0);
+        resetHits(f?.count || 0);
         groupBoxes = [];
         named.clear();
-        if (!f || state.view !== 'panorama') { clearMiniDrag(); mini.hidden = true; }
-        if (f) {
+        if (!f?.count || state.view !== 'panorama') { clearMiniDrag(); mini.hidden = true; }
+        if (f?.count) {
             stepMotion(f);
             if (state.view === 'query') {
                 if (query()) drawQuery(ctx, f, query());
-                else showMessage(state.available[state.kind]?.available === false ? state.available[state.kind].reason : (state.messages ? '在全景图里点选一个节点再按“以此为查询”，或者在右边选一条对话消息。' : '先在全景图里点选一个节点，再按“以此为查询”。'));
+                else if (!querying && !queryError) showMessage(state.available[state.kind]?.available === false ? state.available[state.kind].reason : (state.messages ? '在全景图里点选一个节点再按“以此为查询”，或者在右边选一条对话消息。' : '先在全景图里点选一个节点，再按“以此为查询”。'));
             } else {
                 drawPanorama(ctx, f);
             }
@@ -742,23 +1547,41 @@ export function mountAtlas(container, source, options = {}) {
         drawHoverOverlay();
     }
 
-    /** 选中节点要画的连线：[{ index, weight }]，weight 归一到 0–1；导航图的线不分粗细。 */
-    function activeLinks(f) {
+    /** 选中节点要画的连线：[{ index, weight, wormhole }]，weight 归一到 0–1；导航图的线不分粗细、保持接口顺序。 */
+    function activeLinks(f, { for3D = false } = {}) {
+        const wrap = (links, total = links.length) => (for3D ? { links, total } : links);
         const d = state.detail;
-        const shown = shownSelection();
-        if (!d || d.failed || !shown || shown.kind !== state.kind || !d.inField) return [];
+        const sel = for3D ? state.selected : shownSelection();
+        if (!d?.inField || d.failed || !sel || sel.kind !== state.kind || sel.index == null
+            || (sel.fieldRef && sel.fieldRef !== f)) return wrap([]);
         if (state.kind === 'tag' && state.lines === 'river' && d.river) {
             const merged = new Map();
+            let top = 1e-9;
             for (const row of [...d.river.incoming, ...d.river.outgoing]) {
-                if (row.index == null) continue;
-                merged.set(row.index, Math.max(merged.get(row.index) || 0, row.weight));
+                if (!hasNode(f, row.index, row.id) || !Number.isFinite(row.weight)) continue;
+                const prev = merged.get(row.index);
+                const weight = Math.max(prev?.weight || 0, row.weight);
+                const wormhole = Boolean(prev?.wormhole || row.wormhole);
+                merged.set(row.index, { weight, wormhole });
+                top = Math.max(top, row.weight);
             }
-            const top = Math.max(1e-9, ...merged.values());
-            return [...merged].map(([index, weight]) => ({ index, weight: weight / top }));
+            const ordered = Array.from(merged, ([index, info]) => ({
+                index,
+                weight: info.weight / top,
+                wormhole: info.wormhole,
+            })).sort((a, b) => b.weight - a.weight || a.index - b.index);
+            const total = ordered.length;
+            if (for3D && !state.showAllRiver && total > RIVER_DEFAULT_LIMIT) {
+                return wrap(ordered.slice(0, RIVER_DEFAULT_LIMIT), total);
+            }
+            return wrap(ordered, total);
         }
-        if (state.lines === 'none' && state.kind === 'tag') return [];
-        if (state.kind === 'chunk' || state.lines === 'navigation') return (d.navigation ?? []).filter(i => i < f.count).map(index => ({ index, weight: 0 }));
-        return [];
+        if (state.lines === 'none' && state.kind === 'tag') return wrap([]);
+        if (state.kind === 'chunk' || state.lines === 'navigation') {
+            const nav = (d.navigation ?? []).filter(i => hasNode(f, i)).map(index => ({ index, weight: 0, wormhole: false }));
+            return wrap(nav, nav.length);
+        }
+        return wrap([]);
     }
 
     function drawRiverEdge(ctx, x0, y0, x1, y1, width) {
@@ -1626,7 +2449,7 @@ export function mountAtlas(container, source, options = {}) {
     /** 全景图上这一点指着哪个话题团：它的名称，或者它在环外的那段弧。 */
     function groupAt(x, y, hovering = false) {
         const f = field();
-        if (!f || state.view !== 'panorama') return null;
+        if (!f?.count || state.view !== 'panorama') return null;
         for (const item of groupBoxes) {
             if (x >= item.box[0] && x <= item.box[2] && y >= item.box[1] && y <= item.box[3]) return item.index;
         }
@@ -1654,7 +2477,7 @@ export function mountAtlas(container, source, options = {}) {
     }
     /** 全景图里的三种拖动：左键照旧（点选，拖动平移），右键只平移，按住 Shift 的左键拉框放大。查询视图只有左键。 */
     function onDown(event) {
-        if (!field() || miniDrag || (drag && drag.id !== event.pointerId)) return;
+        if (!field()?.count || miniDrag || (drag && drag.id !== event.pointerId)) return;
         if (drag) {
             // 拖动途中再按别的键不另起一次拖动；上一次拖动没有收到松开（除这个键以外没有键按着）就先收掉。
             if (event.buttons !== (event.button === 2 ? 2 : 1)) return;
@@ -1753,8 +2576,8 @@ export function mountAtlas(container, source, options = {}) {
         }
         const { indices, total } = around(x, y);
         if (total) {
-            const nearby = total > 1 ? { kind: state.kind, indices, total } : null;
-            select(state.kind, { index: indices[0], id: f.ids[indices[0]] }, { nearby });
+            // 这一处不止一个节点：选中最近的，其余的列在右侧栏里，不用反复瞄准。
+            selectNearby(f, indices, total);
             return;
         }
         const group = groupAt(x, y);
@@ -1762,7 +2585,7 @@ export function mountAtlas(container, source, options = {}) {
         else if (state.selected) clearSelection();
     }
     function onWheel(event) {
-        if (!field()) return;
+        if (!field()?.count) return;
         event.preventDefault();
         if (drag || miniDrag) return;
         const [x, y] = point(event);
@@ -1784,6 +2607,10 @@ export function mountAtlas(container, source, options = {}) {
     function onReset() {
         if (body.hasAttribute('data-replay-playing')) { options.onReplayReset?.(); return; }
         if (state.view === 'query') { state.window[state.kind] = null; schedule(); return; }
+        if (in3D()) {
+            goHome3D();
+            return;
+        }
         const f = field();
         if (f && state.focus[state.kind] != null) { setFocus(null); return; }
         if (f?.motion) f.motion.camTo = null;
@@ -1805,11 +2632,12 @@ export function mountAtlas(container, source, options = {}) {
         if (!text || !f) { searchList.hidden = true; matches = []; return; }
         const found = [];
         const push = (item, label) => {
+            if (typeof label !== 'string' || item.id == null) return;
             const at = label.toLowerCase().indexOf(text);
             if (at >= 0) found.push({ ...item, label, at });
         };
-        f.labels.forEach((label, index) => push({ index, id: f.ids[index] }, label));
-        f.outside.forEach(row => push({ index: null, id: row.id }, row.name));
+        f.labels?.forEach((label, index) => push({ index, id: f.ids[index] }, label));
+        f.outside?.forEach(row => push({ index: null, id: row.id }, row.name));
         found.sort((a, b) => (a.index == null) - (b.index == null) || a.at - b.at || a.label.length - b.label.length);
         matches = found.slice(0, 14);
         searchList.replaceChildren(...matches.map(item => {
@@ -1827,9 +2655,11 @@ export function mountAtlas(container, source, options = {}) {
         if (matches.length) highlightMatch(0);
     }
     function pickMatch(item) {
+        if (!matches.includes(item)) return;
+        matches = [];
         searchList.hidden = true;
         searchInput.value = '';
-        if (state.view === 'panorama' && item.index != null) {
+        if (state.view === 'panorama' && !in3D() && item.index != null && hasNode(field(), item.index, item.id)) {
             const cam = camera();
             if (cam.scale < cam.base * 2.4) cam.scale = cam.base * 2.4;
         }
@@ -1864,6 +2694,8 @@ export function mountAtlas(container, source, options = {}) {
         schedule();
     }
     function relationList(items, render, jump) {
+        items = items.map(item => item.index != null && !hasNode(field(), item.index, item.id)
+            ? { ...item, index: null, stale: true } : item);
         const list = nodeList(items, (row, item) => {
             render(row, item);
             if (item.index != null) row.dataset.relationIndex = String(item.index);
@@ -1908,7 +2740,196 @@ export function mountAtlas(container, source, options = {}) {
         shell: '<svg width="16" height="16" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
     };
 
+    // ---------- 3D 候选透镜侧栏（完整冻结候选集、跨页筛选、1–6 编号、悬停同步预览） ----------
+    let lensListHost = null;
+    let lensPagerHost = null;
+
+    function updateLensHighlightDOM() {
+        if (!lensListHost || !state.lens || state.lens.type !== 'nodes') return;
+        const hi = state.lens.hoverIndex;
+        for (const btn of lensListHost.querySelectorAll('button[data-lens-index]')) {
+            const active = hi != null && Number(btn.dataset.lensIndex) === hi;
+            btn.classList.toggle('wa-lens-active', active);
+        }
+    }
+
+    function updateLensListDOM() {
+        const lens = state.lens;
+        const f = field();
+        if (!lens || lens.type !== 'nodes' || !f || !lensListHost || !lensPagerHost) return;
+        const { filtered, totalPages, page, slice } = lensPageSlice(lens);
+        const picked = state.selected && state.selected.kind === state.kind && state.selected.fieldRef === f ? state.selected.index : null;
+
+        const prevBtn = el(doc, 'button', 'wa-btn', '‹ 上页');
+        prevBtn.type = 'button';
+        prevBtn.disabled = page <= 0;
+        prevBtn.addEventListener('click', () => turnLensPage(-1));
+
+        const info = el(doc, 'span', 'wa-lens-meta', `${page + 1} / ${totalPages} · 共 ${filtered.length} 颗`);
+
+        const nextBtn = el(doc, 'button', 'wa-btn', '下页 ›');
+        nextBtn.type = 'button';
+        nextBtn.disabled = page >= totalPages - 1;
+        nextBtn.addEventListener('click', () => turnLensPage(1));
+
+        const pagerItems = [prevBtn, info, nextBtn];
+        if (totalPages > 2 && page < totalPages - 1) {
+            const endBtn = el(doc, 'button', 'wa-btn', '末页');
+            endBtn.type = 'button';
+            endBtn.addEventListener('click', () => turnLensPage(totalPages - 1 - page));
+            pagerItems.push(endBtn);
+        }
+        lensPagerHost.replaceChildren(...pagerItems);
+
+        if (!slice.length) {
+            lensListHost.replaceChildren(el(doc, 'div', 'wa-note', '没有匹配的候选，可清空筛选条件。'));
+            return;
+        }
+        const list = el(doc, 'ul', 'wa-list wa-lens-list');
+        slice.forEach((index, pos) => {
+            const li = el(doc, 'li');
+            const row = el(doc, 'button', 'wa-lens-item');
+            row.type = 'button';
+            row.dataset.lensIndex = String(index);
+            row.setAttribute('aria-pressed', String(index === picked));
+            if (lens.hoverIndex === index) row.classList.add('wa-lens-active');
+            row.append(
+                el(doc, 'span', 'wa-lens-num', String(pos + 1)),
+                el(doc, 'span', 'wa-fade', f.labels?.[index] || String(f.ids[index])),
+                el(doc, 'span', 'wa-num wa-dim', `#${f.ids[index]}`)
+            );
+            row.addEventListener('pointerenter', () => {
+                if (state.lens?.type !== 'nodes') return;
+                state.lens.hoverIndex = index;
+                updateLensHighlightDOM();
+                schedule();
+            });
+            row.addEventListener('pointerleave', () => {
+                if (state.lens?.type !== 'nodes') return;
+                if (state.lens.hoverIndex === index) {
+                    state.lens.hoverIndex = null;
+                    updateLensHighlightDOM();
+                    schedule();
+                }
+            });
+            row.addEventListener('click', () => confirmLensNode(index));
+            li.append(row);
+            list.append(li);
+        });
+        lensListHost.replaceChildren(list);
+    }
+
+    function renderLensSection(f) {
+        const lens = state.lens;
+        if (!lens || lens.kind !== state.kind || lens.fieldRef !== f) return [];
+        if (lens.type === 'galaxies') {
+            const box = section(`此处有 ${lens.galaxies.length} 个重叠星系`);
+            box.classList.add('wa-lens-box');
+            box.append(el(doc, 'div', 'wa-note', '当前视角下多个星系投影接近，请明确选择要进入的话题团（Esc 取消）。'));
+            const list = el(doc, 'ul', 'wa-list wa-lens-list');
+            for (const g of lens.galaxies) {
+                const li = el(doc, 'li');
+                const row = el(doc, 'button', 'wa-lens-item');
+                row.type = 'button';
+                if (module3D) {
+                    const swatch = el(doc, 'i', 'wa-swatch');
+                    swatch.style.backgroundColor = module3D.groupTint(g.groupIndex, color.light, inExplore());
+                    row.append(swatch);
+                }
+                row.append(el(doc, 'span', 'wa-fade', g.label), el(doc, 'span', 'wa-num', `${g.count} 颗`));
+                row.addEventListener('click', () => enterGalaxy3D(g.groupIndex));
+                li.append(row);
+                list.append(li);
+            }
+            const actions = el(doc, 'div', 'wa-actions');
+            actions.append(button('取消选择', () => closeLens(true)));
+            box.append(list, actions);
+            return [box];
+        }
+
+        const box = section(`候选透镜 · 共 ${lens.total} 颗（未确认）`);
+        box.classList.add('wa-lens-box');
+        box.append(el(doc, 'div', 'wa-note',
+            `已冻结 10 px 半径内全部 ${lens.total} 颗候选（内圈 ${lens.tight} 颗），确认前不修改当前选中。按 1–6 确认，←/→ 翻页，Esc 关闭。`));
+        const filterInput = el(doc, 'input', 'wa-input wa-lens-filter');
+        filterInput.type = 'text';
+        filterInput.placeholder = '按名称或 ID 跨页筛选全部候选';
+        filterInput.setAttribute('aria-label', '按名称或 ID 跨页筛选候选');
+        filterInput.spellcheck = false;
+        filterInput.value = lens.filter || '';
+        filterInput.addEventListener('input', () => {
+            if (!state.lens || state.lens.type !== 'nodes') return;
+            state.lens.filter = filterInput.value;
+            state.lens.page = 0;
+            state.lens.hoverIndex = null;
+            updateLensListDOM();
+            schedule();
+        });
+        lensPagerHost = el(doc, 'div', 'wa-lens-pager');
+        lensListHost = el(doc, 'div', 'wa-lens-body');
+        const actions = el(doc, 'div', 'wa-actions');
+        actions.append(button('收起透镜', () => closeLens(true)));
+        box.append(filterInput, lensPagerHost, lensListHost, actions);
+        updateLensListDOM();
+        return [box];
+    }
+
+    function renderExploreNavigation(f) {
+        const exploreData = atlas3D?.getExploreData?.(f);
+        if (!exploreData) return [];
+        const gIdx = focusedGroup();
+        const sIdx = focusedSector();
+        if (gIdx != null && exploreData.galaxyByGroup.has(gIdx)) {
+            const g = exploreData.galaxyByGroup.get(gIdx);
+            if (sIdx != null && g.sectors[sIdx]) {
+                const sec = g.sectors[sIdx];
+                const box = section(`航区 · ${g.label} / ${sec.label}`);
+                box.append(rows([['区域节点', String(sec.count)], ['星系航区数', String(g.sectors.length)]]));
+                const actions = el(doc, 'div', 'wa-actions');
+                actions.append(button('返回星系', () => enterGalaxy3D(gIdx)), button('回到全景', () => goHome3D()));
+                box.append(actions);
+                const reps = section('航区代表星入口');
+                reps.append(nodeList(sec.representatives.map(i => ({ index: i, id: f.ids[i], name: f.labels[i] || String(f.ids[i]) })), (row, item) => {
+                    row.append(el(doc, 'span', 'wa-fade', item.name), el(doc, 'span', 'wa-num', fixed(f.radius[item.index], 3)));
+                }, item => select(state.kind, { index: item.index, id: item.id }, { center: true })));
+                return [box, reps];
+            }
+            const box = section(`星系 · ${g.label}`);
+            box.append(rows([['有效节点', String(g.count)], ['角序航区', String(g.sectors.length)]]));
+            box.append(el(doc, 'div', 'wa-note', g.singleSector
+                ? '此星系仅含 1 个航区，可直接点击单星或下方入口查看详情。'
+                : '航区按原始角序均衡切分（仅作导航），点击任一航区拉近至单星层。'));
+            const actions = el(doc, 'div', 'wa-actions');
+            if (!g.singleSector && g.sectors.length) actions.append(button('进入 01 区', () => enterSector3D(gIdx, 0), true));
+            actions.append(button('回到全景', () => goHome3D()));
+            box.append(actions);
+            if (!g.singleSector) {
+                const secBox = section('航区目录');
+                const list = el(doc, 'ul', 'wa-list');
+                for (const sec of g.sectors) {
+                    const li = el(doc, 'li');
+                    const row = el(doc, 'button');
+                    row.type = 'button';
+                    row.append(el(doc, 'span', 'wa-fade', sec.label), el(doc, 'span', 'wa-num', `${sec.count} 颗`));
+                    row.addEventListener('click', () => enterSector3D(gIdx, sec.index));
+                    li.append(row);
+                    list.append(li);
+                }
+                secBox.append(list);
+                return [box, secBox];
+            }
+            const reps = section('星系代表星入口');
+            reps.append(nodeList(g.representatives.map(i => ({ index: i, id: f.ids[i], name: f.labels[i] || String(f.ids[i]) })), (row, item) => {
+                row.append(el(doc, 'span', 'wa-fade', item.name), el(doc, 'span', 'wa-num', fixed(f.radius[item.index], 3)));
+            }, item => select(state.kind, { index: item.index, id: item.id }, { center: true })));
+            return [box, reps];
+        }
+        return [];
+    }
+
     function renderOverview(f) {
+        const lensSections = renderLensSection(f);
+        const exploreSections = inExplore() ? renderExploreNavigation(f) : [];
         const info = section(KIND_NAME[state.kind]);
         info.append(rows([
             ['节点', String(f.count)],
@@ -1928,17 +2949,8 @@ export function mountAtlas(container, source, options = {}) {
             bars.append(el(doc, 'span', '', `${from.toFixed(2)}–${(from + 0.05).toFixed(2)}`), bar, el(doc, 'span', '', String(count)));
         });
         shells.append(bars);
-        const marks = section('标记');
-        for (const [key, name, count] of [['entry', '入口', f.entries], ['direction', '方向地标', f.directions], ['shell', '分圈地标', f.shells]]) {
-            const toggle = el(doc, 'button', 'wa-toggle');
-            toggle.type = 'button';
-            toggle.setAttribute('aria-pressed', String(state.marks[key]));
-            toggle.innerHTML = glyph[key];
-            toggle.append(el(doc, 'span', '', name), el(doc, 'span', 'wa-num', String(count)));
-            toggle.addEventListener('click', () => { state.marks[key] = !state.marks[key]; renderSide(); schedule(); });
-            marks.append(toggle);
-        }
-        if (state.kind === 'tag') marks.append(el(doc, 'div', 'wa-note', '点的大小分三档，入度分位越高越大。'));
+        const sections = [...lensSections, ...exploreSections, info, shells];
+        if (!in3D()) sections.push(markerControls(f));
         // 思维簇：只属于思维簇的节点默认不画。后端没有报告这类节点（库里没有，或者后端版本较早）时不出现这一段。
         let clusters = null;
         if (f.clusterNodes > 0) {
@@ -1951,19 +2963,30 @@ export function mountAtlas(container, source, options = {}) {
             toggle.addEventListener('click', () => setClusters(!state.clusters));
             clusters.append(toggle);
         }
-        // 话题团：点一个就展开，再点一次收起。节点很密、分不清也点不中时用。
-        const groups = section('话题团');
-        groups.append(el(doc, 'div', 'wa-note', '点团名或外弧展开，再点一次收起。'));
-        const focused = state.focus[state.kind] ?? null;
+        // 话题团 / 星系完整目录：探索模式列出全部非空话题团，确保完整可达。
+        const groups = section(inExplore() ? '星系目录（全部话题团）' : '话题团');
+        groups.append(el(doc, 'div', 'wa-note', inExplore()
+            ? '点击星系飞入该团，进入航区后再点选单星；Esc 回退镜头，Home 复位。'
+            : in3D()
+                ? '拖动旋转，Shift 拖动平移，滚轮缩放。点团名聚焦，再点一次复位。'
+                : '点团名或外弧展开，再点一次收起。'));
+        const focused = focusedGroup();
         const order = f.groups.map((group, index) => ({ group, index })).sort((a, b) => b.group.count - a.group.count);
-        const shown = order.slice(0, 24);
-        if (focused != null && !shown.some(item => item.index === focused)) shown.push({ group: f.groups[focused], index: focused });
+        const shown = inExplore() ? order.filter(item => item.group.count > 0) : order.slice(0, 24);
+        if (focused != null && !shown.some(item => item.index === focused) && f.groups[focused]) {
+            shown.push({ group: f.groups[focused], index: focused });
+        }
         const groupList = el(doc, 'ul', 'wa-list');
         for (const item of shown) {
             const li = el(doc, 'li');
             const row = el(doc, 'button');
             row.type = 'button';
             row.setAttribute('aria-pressed', String(item.index === focused));
+            if (in3D() && module3D) {
+                const swatch = el(doc, 'i', 'wa-swatch');
+                swatch.style.backgroundColor = module3D.groupTint(item.index, color.light, inExplore());
+                row.append(swatch);
+            }
             row.append(el(doc, 'span', 'wa-fade', item.group.label || '未命名'), el(doc, 'span', 'wa-num', String(item.group.count)));
             row.addEventListener('click', () => toggleFocus(item.index));
             li.append(row);
@@ -1978,7 +3001,22 @@ export function mountAtlas(container, source, options = {}) {
             ['向量维数', String(f.snapshot.dimension)],
             ['距离函数自检', check && check.ok ? `${check.identical} 个格点逐位相同` : '未通过，查询视图停用'],
         ]));
-        replaceSide(info, shells, marks, ...(clusters ? [clusters] : []), groups, origin);
+        replaceSide(...sections, ...(clusters ? [clusters] : []), groups, origin);
+    }
+
+    function markerControls(f) {
+        const marks = section('标记');
+        for (const [key, name, count] of [['entry', '入口', f.entries], ['direction', '方向地标', f.directions], ['shell', '分圈地标', f.shells]]) {
+            const toggle = el(doc, 'button', 'wa-toggle');
+            toggle.type = 'button';
+            toggle.setAttribute('aria-pressed', String(state.marks[key]));
+            toggle.innerHTML = glyph[key];
+            toggle.append(el(doc, 'span', '', name), el(doc, 'span', 'wa-num', String(count)));
+            toggle.addEventListener('click', () => { state.marks[key] = !state.marks[key]; renderSide(); schedule(); });
+            marks.append(toggle);
+        }
+        if (state.kind === 'tag') marks.append(el(doc, 'div', 'wa-note', '点的大小分三档，入度分位越高越大。'));
+        return marks;
     }
 
     /** 上一次点下去的地方不止一个节点时的候选表；没有就返回空数组，方便直接展开进 replaceChildren。 */
@@ -1994,28 +3032,42 @@ export function mountAtlas(container, source, options = {}) {
             row.type = 'button';
             row.setAttribute('aria-pressed', String(index === picked));
             row.append(el(doc, 'span', 'wa-fade', f.labels[index]), el(doc, 'span', 'wa-num', fixed(f.radius[index], 3)));
-            row.addEventListener('click', () => select(state.kind, { index, id: f.ids[index] }, { keepNearby: true }));
+            row.addEventListener('click', () => select(state.kind, { index, id: f.ids[index] }, { keepNearby: true, center: in3D() }));
             li.append(row);
             list.append(li);
         }
         box.append(list);
-        if (near.total > near.indices.length) box.append(el(doc, 'div', 'wa-more', `只列出离得最近的 ${near.indices.length} 个。放大，或展开所在的话题团，再点会更准。`));
+        if (near.total > near.indices.length) box.append(el(doc, 'div', 'wa-more',
+            `只列出离得最近的 ${near.indices.length} 个。` + (in3D() ? '旋转或放大后再点会更准。' : '放大，或展开所在的话题团，再点会更准。')));
         return [box];
     }
     /** 选中节点后的那个按钮：展开它所在的话题团，或者收起。只在全景图里有。 */
     function focusButton(group) {
-        if (state.view !== 'panorama' || group == null) return [];
-        const open = state.focus[state.kind] === group;
-        return [button(open ? '收起话题团' : '展开所在话题团', () => toggleFocus(group))];
+        if (state.view !== 'panorama') return [];
+        const open = focusedGroup() === group;
+        const buttons = [];
+        if (in3D()) buttons.push(button('聚焦节点', () => reveal(state.selected.index, true)));
+        if (field().groups[group]) {
+            const label = in3D() ? (open ? '显示全部话题团' : '聚焦话题团') : (open ? '收起话题团' : '展开所在话题团');
+            buttons.push(button(label, () => toggleFocus(group)));
+        }
+        return buttons;
     }
 
     function renderTag(d, f) {
+        const lensSections = renderLensSection(f);
         const headBox = section('TAG');
         headBox.append(el(doc, 'div', 'wa-name', d.name));
         if (!d.inField) {
-            headBox.append(el(doc, 'div', 'wa-sub', '未进入双曲场'));
+            headBox.append(el(doc, 'div', 'wa-sub', '未进入双曲场（有详情、无场内坐标）'));
             headBox.append(el(doc, 'div', 'wa-note', REASON[d.reason] || '没有残差记录，或不在 River 网络的节点表里。'));
-            replaceSide(headBox, ...candidates(f), fragments(d));
+            const outActions = el(doc, 'div', 'wa-actions');
+            outActions.append(button('返回总览', () => clearSelection()));
+            if (state.crossOrigin && state.crossOrigin.fromKind !== state.kind) {
+                outActions.append(button(`返回${KIND_NAME[state.crossOrigin.fromKind]}`, () => returnCrossOrigin()));
+            }
+            headBox.append(outActions);
+            replaceSide(...lensSections, headBox, ...candidates(f), fragments(d));
             return;
         }
         const group = f.groups[d.group];
@@ -2028,36 +3080,55 @@ export function mountAtlas(container, source, options = {}) {
         ]));
         const actions = el(doc, 'div', 'wa-actions');
         actions.append(button('以此为查询', () => runQuery(d.id), true), ...focusButton(d.group));
-        if (state.view === 'query') actions.append(button('回到全景', () => { state.view = 'panorama'; centerOn(d.index); renderHead(); renderSide(); schedule(); }));
+        if (state.view === 'query') actions.append(button('回到全景', () => returnToPanorama(d.index)));
+        if (state.crossOrigin && state.crossOrigin.fromKind !== state.kind) {
+            actions.append(button(`返回${KIND_NAME[state.crossOrigin.fromKind]}`, () => returnCrossOrigin()));
+        }
+        actions.append(button('返回总览', () => clearSelection()));
         headBox.append(actions);
 
         const lines = section('连线');
         const seg = el(doc, 'div', 'wa-seg');
         segment(seg, [['river', '共现'], ['navigation', '导航'], ['none', '不画']], state.lines, value => { state.lines = value; renderSide(); schedule(); });
         lines.append(seg);
-        const jump = item => select('tag', { index: item.index, id: item.id }, { center: false });
+        const jump = item => select('tag', { index: item.index, id: item.id }, { center: in3D() });
         if (state.lines === 'river') {
             if (!d.river) {
                 lines.append(el(doc, 'div', 'wa-note', '这个 Tag 不在 River 网络里。'));
             } else {
-                lines.append(el(doc, 'div', 'wa-note', '越粗亮，表示相对当前节点的其他连线越强；线长不表示强弱。'));
+                lines.append(el(doc, 'div', 'wa-note', in3D()
+                    ? '连线越亮，共现越强；虫洞/跨星系以强调色区分；线长不表示强弱。' : '越粗亮，表示相对当前节点的其他连线越强；线长不表示强弱。'));
+                if (in3D()) {
+                    const summary = activeLinks(f, { for3D: true });
+                    if (summary.total > RIVER_DEFAULT_LIMIT) {
+                        const toggleRow = el(doc, 'div', 'wa-river-limit');
+                        const shownCount = state.showAllRiver ? summary.total : Math.min(RIVER_DEFAULT_LIMIT, summary.total);
+                        toggleRow.append(el(doc, 'span', 'wa-note', `已显示 ${shownCount} / ${summary.total}`),
+                            button(state.showAllRiver ? '仅显示前 8 条' : '展开全部', () => {
+                                state.showAllRiver = !state.showAllRiver;
+                                renderSide();
+                                schedule();
+                            }));
+                        lines.append(toggleRow);
+                    }
+                }
                 const render = (row, item) => {
                     row.append(el(doc, 'span', 'wa-fade', item.name));
                     if (item.wormhole) row.append(el(doc, 'span', 'wa-num wa-dim', '虫洞'));
-                    if (item.index == null) row.append(el(doc, 'span', 'wa-num wa-dim', '未进场'));
+                    if (item.index == null) row.append(el(doc, 'span', 'wa-num wa-dim', item.stale ? '已过期' : '未进场'));
                     row.append(el(doc, 'span', 'wa-num', fixed(item.weight, 3)));
                 };
                 lines.append(el(doc, 'div', 'wa-more', `指向它的 ${d.river.incoming.length} 条`), relationList(d.river.incoming, render, jump));
                 lines.append(el(doc, 'div', 'wa-more', `它指向的 ${d.river.outgoing.length} 条`), relationList(d.river.outgoing, render, jump));
             }
         } else if (state.lines === 'navigation') {
-            const items = (d.navigation ?? []).map(index => ({ index, id: f.ids[index], name: f.labels[index] }));
-            lines.append(el(doc, 'div', 'wa-more', `检索时从它能走到的 ${items.length} 个`));
+            const items = (d.navigation ?? []).filter(i => hasNode(f, i)).map(index => ({ index, id: f.ids[index], name: f.labels[index] }));
+            lines.append(el(doc, 'div', 'wa-more', `检索时从它能走到的 ${items.length} 个（保持接口原序）`));
             lines.append(nodeList(items, (row, item) => {
                 row.append(el(doc, 'span', 'wa-fade', item.name), el(doc, 'span', 'wa-num', fixed(f.radius[item.index], 3)));
             }, jump));
         }
-        replaceSide(headBox, ...candidates(f), lines, fragments(d));
+        replaceSide(...lensSections, headBox, ...candidates(f), lines, fragments(d));
     }
 
     function fragments(d) {
@@ -2066,22 +3137,33 @@ export function mountAtlas(container, source, options = {}) {
         box.append(nodeList(d.chunks.rows, (row, item) => {
             row.classList.add('wa-stack');
             row.append(el(doc, 'span', '', `${item.diary} · ${String(item.path || '').split(/[\\/]/).pop()}`), el(doc, 'span', 'wa-excerpt', item.text));
-        }, item => select('chunk', { index: item.index, id: item.id }, { center: true })));
+        }, item => crossJump('chunk', item)));
         if (d.chunks.total > d.chunks.rows.length) box.append(el(doc, 'div', 'wa-more', `只列出最近的 ${d.chunks.rows.length} 条。`));
         return box;
     }
 
     function renderChunk(d, f) {
+        const lensSections = renderLensSection(f);
         const headBox = section('日记片段');
         headBox.append(el(doc, 'div', 'wa-name', `${d.diary} · ${String(d.path || '').split(/[\\/]/).pop()}`));
         if (!d.inField) {
-            headBox.append(el(doc, 'div', 'wa-sub', '未进入双曲场'));
+            headBox.append(el(doc, 'div', 'wa-sub', '未进入双曲场（有详情、无场内坐标）'));
+            const outActions = el(doc, 'div', 'wa-actions');
+            outActions.append(button('返回总览', () => clearSelection()));
+            if (state.crossOrigin && state.crossOrigin.fromKind !== state.kind) {
+                outActions.append(button(`返回${KIND_NAME[state.crossOrigin.fromKind]}`, () => returnCrossOrigin()));
+            }
+            headBox.append(outActions);
         } else {
             const group = f.groups[d.group];
             headBox.append(rows([['半径', fixed(d.radius, 4)], ['话题团', group ? `${group.label}（${group.count}）` : null]]));
             const actions = el(doc, 'div', 'wa-actions');
             actions.append(button('以此为查询', () => runQuery(d.id), true), ...focusButton(d.group));
-            if (state.view === 'query') actions.append(button('回到全景', () => { state.view = 'panorama'; centerOn(d.index); renderHead(); renderSide(); schedule(); }));
+            if (state.view === 'query') actions.append(button('回到全景', () => returnToPanorama(d.index)));
+            if (state.crossOrigin && state.crossOrigin.fromKind !== state.kind) {
+                actions.append(button(`返回${KIND_NAME[state.crossOrigin.fromKind]}`, () => returnCrossOrigin()));
+            }
+            actions.append(button('返回总览', () => clearSelection()));
             headBox.append(actions);
         }
         const text = section('正文');
@@ -2090,8 +3172,8 @@ export function mountAtlas(container, source, options = {}) {
         tags.append(nodeList(d.tags, (row, item) => {
             row.append(el(doc, 'span', 'wa-fade', item.name));
             if (item.index == null) row.append(el(doc, 'span', 'wa-num wa-dim', '未进场'));
-        }, item => select('tag', { index: item.index, id: item.id }, { center: true })));
-        replaceSide(headBox, ...candidates(f), text, tags);
+        }, item => crossJump('tag', item)));
+        replaceSide(...lensSections, headBox, ...candidates(f), text, tags);
     }
 
     function drawInset(target, f, q) {
@@ -2172,7 +3254,7 @@ export function mountAtlas(container, source, options = {}) {
         }
         const actions = el(doc, 'div', 'wa-actions');
         if (picked != null && picked !== q.query.index) actions.append(button('以选中的节点为查询', () => runQuery(f.ids[picked]), true));
-        actions.append(button('回到全景', () => { state.view = 'panorama'; renderHead(); renderSide(); schedule(); }));
+        actions.append(button('回到全景', () => returnToPanorama(state.dimension === '3d' ? picked : null)));
         headBox.append(actions);
 
         const where = section('这一段在半圆上的位置');
@@ -2229,7 +3311,7 @@ export function mountAtlas(container, source, options = {}) {
     }
 
     // 对话消息的挑选框：建一次一直用，重画右侧栏时输入的字和光标不丢。
-    let picker = null;
+    let picker = null, pickerTimer = 0;
     function messagePicker() {
         if (picker) return picker;
         const box = section('换一条对话消息来查');
@@ -2242,7 +3324,6 @@ export function mountAtlas(container, source, options = {}) {
         box.append(input, note, list);
         const two = value => String(value).padStart(2, '0');
         const stamp = at => { const d = new Date(at); return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
-        let timer = 0;
         let token = 0;
         const load = async () => {
             const mine = ++token;
@@ -2261,12 +3342,12 @@ export function mountAtlas(container, source, options = {}) {
                     return li;
                 }));
             } catch (error) {
-                if (mine !== token) return;
+                if (mine !== token || disposed) return;
                 note.textContent = error.message;
                 list.replaceChildren();
             }
         };
-        input.addEventListener('input', () => { win.clearTimeout(timer); timer = win.setTimeout(load, 250); });
+        input.addEventListener('input', () => { win.clearTimeout(pickerTimer); pickerTimer = win.setTimeout(load, 250); });
         load();
         picker = box;
         return box;
@@ -2302,9 +3383,9 @@ export function mountAtlas(container, source, options = {}) {
         if (replay) return;         // 回放用的实例没有右侧栏
         setRelationPreview(null);
         const f = field();
-        if (!f) { replaceSide(); return; }
+        if (!f || (!f.count && !state.selected)) { replaceSide(); return; }
         if (state.view === 'query' && query()) { renderQuerySide(f, query()); return; }
-        const shown = shownSelection();
+        const shown = in3D() ? state.selected : shownSelection();
         if (state.view === 'query' && (!shown || shown.kind !== state.kind)) {
             const hint = section('查询');
             hint.append(el(doc, 'div', 'wa-note', state.messages
@@ -2315,8 +3396,8 @@ export function mountAtlas(container, source, options = {}) {
         }
         if (!shown || shown.kind !== state.kind) { renderOverview(f); return; }
         const d = state.detail;
-        if (!d) { replaceSide(el(doc, 'div', 'wa-note', '正在读取'), ...candidates(f)); return; }
-        if (d.failed) { replaceSide(el(doc, 'div', 'wa-note', d.failed), ...candidates(f)); return; }
+        if (!d) { replaceSide(...renderLensSection(f), el(doc, 'div', 'wa-note', '正在读取'), ...candidates(f)); return; }
+        if (d.failed) { replaceSide(...renderLensSection(f), el(doc, 'div', 'wa-note', d.failed), ...candidates(f)); return; }
         if (d.kind === 'tag') renderTag(d, f); else renderChunk(d, f);
     }
 
@@ -2325,11 +3406,14 @@ export function mountAtlas(container, source, options = {}) {
     const onFontsLoaded = () => {
         // 字体换了，量过的名称宽度作废。
         for (const f of Object.values(state.fields)) f.labelWidth.fill(0);
+        atlas3D?.clearTextCache?.();
         schedule();
     };
     doc.fonts?.addEventListener?.('loadingdone', onFontsLoaded);
     const observer = new win.ResizeObserver(resize);
     observer.observe(stage);
+    doc.addEventListener('visibilitychange', onVisibility);
+    win.addEventListener('resize', resize);
     canvas.addEventListener('pointerdown', onDown);
     canvas.addEventListener('pointermove', onMove);
     canvas.addEventListener('pointerup', onUp);
@@ -2350,6 +3434,24 @@ export function mountAtlas(container, source, options = {}) {
     mini.addEventListener('lostpointercapture', clearMiniDrag);
     mini.addEventListener('wheel', onMiniWheel, { passive: false });
     reset.addEventListener('click', onReset);
+    const stepZoom3D = factor => {
+        if (!in3D()) return;
+        const prevMeta = historyMeta();
+        if (closeLens(false)) { renderNav3D(); renderSide(); }
+        const nextZoom = Math.max(0.6, Math.min(80, last3DMeta.zoom * factor));
+        command3D = { zoomTo: nextZoom, recordHistory: true, historyMeta: prevMeta };
+        schedule();
+    };
+    zoomMinus.addEventListener('click', () => stepZoom3D(1 / 1.65));
+    zoomPlus.addEventListener('click', () => stepZoom3D(1.65));
+    zoomReset.addEventListener('click', () => goHome3D());
+    zoomRange.addEventListener('input', () => {
+        if (!in3D() || !atlas3D) return;
+        const prevMeta = historyMeta();
+        if (closeLens(false)) { renderNav3D(); renderSide(); }
+        atlas3D.setZoomImmediate(2 ** (Number(zoomRange.value) / 100), prevMeta);
+        schedule();
+    });
     searchInput.addEventListener('input', renderSearch);
     searchInput.addEventListener('focus', () => {
         if (searchList.hidden && searchInput.value.trim()) renderSearch();
@@ -2379,9 +3481,80 @@ export function mountAtlas(container, source, options = {}) {
         }
     });
     const onDocumentDown = event => { if (!search.contains(event.target)) searchList.hidden = true; };
+    const onKeyDown = event => {
+        if (disposed || event.metaKey || event.ctrlKey || event.altKey) return;
+        const key = event.key;
+        const target = event.target;
+        const inInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+        if (key === 'Escape') {
+            if (!searchList.hidden) {
+                event.preventDefault();
+                searchList.hidden = true;
+                searchInput.blur();
+                return;
+            }
+            if (inInput && target.classList?.contains('wa-lens-filter') && target.value) {
+                event.preventDefault();
+                target.value = '';
+                target.dispatchEvent(new win.Event('input'));
+                return;
+            }
+            if (in3D()) {
+                event.preventDefault();
+                goBack3D();
+            }
+            return;
+        }
+        if (inInput || !in3D()) return;
+        if (key === '/') {
+            event.preventDefault();
+            searchInput.focus();
+            searchInput.select();
+            return;
+        }
+        if (key === 'Home') {
+            event.preventDefault();
+            goHome3D();
+            return;
+        }
+        if (key === '+' || key === '=' || key === '-') {
+            event.preventDefault();
+            stepZoom3D(key === '-' ? 1 / 1.65 : 1.65);
+            return;
+        }
+        if (state.lens?.type === 'nodes') {
+            if (key === 'ArrowLeft') {
+                event.preventDefault();
+                turnLensPage(-1);
+                return;
+            }
+            if (key === 'ArrowRight') {
+                event.preventDefault();
+                turnLensPage(1);
+                return;
+            }
+            if (/^[1-6]$/.test(key)) {
+                event.preventDefault();
+                const { slice } = lensPageSlice(state.lens);
+                const pickedIdx = slice[Number(key) - 1];
+                if (pickedIdx != null) confirmLensNode(pickedIdx);
+            }
+            return;
+        }
+        if (key.startsWith('Arrow') && atlas3D) {
+            event.preventDefault();
+            const dYaw = key === 'ArrowLeft' ? -0.14 : key === 'ArrowRight' ? 0.14 : 0;
+            const dPitch = key === 'ArrowUp' ? -0.14 : key === 'ArrowDown' ? 0.14 : 0;
+            if (dYaw || dPitch) {
+                atlas3D.nudgeRotate(dYaw, dPitch, historyMeta(), !event.repeat);
+                schedule();
+            }
+        }
+    };
     doc.addEventListener('pointerdown', onDocumentDown);
+    doc.addEventListener('keydown', onKeyDown);
     resize();
-    start();
+    const startup = start();
 
     return {
         refreshTheme() {
@@ -2389,6 +3562,19 @@ export function mountAtlas(container, source, options = {}) {
             color = readColors();
             replayTint = null;
             miniBase = null;
+            if (in3D()) {
+                const filterFocused = doc.activeElement?.classList?.contains('wa-lens-filter');
+                const selStart = filterFocused ? doc.activeElement.selectionStart : null;
+                const selEnd = filterFocused ? doc.activeElement.selectionEnd : null;
+                renderSide();
+                if (filterFocused) {
+                    const nextFilter = side.querySelector('.wa-lens-filter');
+                    if (nextFilter) {
+                        nextFilter.focus();
+                        if (selStart != null && selEnd != null) nextFilter.setSelectionRange(selStart, selEnd);
+                    }
+                }
+            }
             const inset = side.querySelector('.wa-inset');
             if (inset && field() && query()) drawInset(inset, field(), query());
             schedule();
@@ -2408,7 +3594,16 @@ export function mountAtlas(container, source, options = {}) {
                 }
                 searchInput.disabled = !visible;
                 reset.disabled = !visible && !options.onReplayReset;
-                if (!visible) searchList.hidden = true;
+                if (!visible) {
+                    searchList.hidden = true;
+                    atlas3D?.cancelFlight?.();
+                    atlas3D?.hide();
+                    nav3D.hidden = true;
+                    bottom3D.hidden = true;
+                } else {
+                    renderHead();
+                    schedule();
+                }
             },
         } : {}),
         ...(replay ? {
@@ -2422,7 +3617,18 @@ export function mountAtlas(container, source, options = {}) {
             },
         } : {}),
         dispose() {
+            if (disposed) return;
             disposed = true;
+            requestToken++;
+            querying = null;
+            cancelPrewarm();
+            clearSlowTimer();
+            win.clearTimeout(transientTimer);
+            win.clearTimeout(pickerTimer);
+            doc.removeEventListener('visibilitychange', onVisibility);
+            win.removeEventListener('resize', resize);
+            atlas3D?.dispose();
+            atlas3D = links3D = command3D = null;
             if (frame) win.cancelAnimationFrame(frame);
             if (hoverFrame) win.cancelAnimationFrame(hoverFrame);
             stopGestures();
@@ -2430,27 +3636,68 @@ export function mountAtlas(container, source, options = {}) {
             observer.disconnect();
             doc.fonts?.removeEventListener?.('loadingdone', onFontsLoaded);
             doc.removeEventListener('pointerdown', onDocumentDown);
+            doc.removeEventListener('keydown', onKeyDown);
             root.remove();
         },
-        /** 冒烟脚本用：不等下一帧，立刻重画；正在移动的节点直接到位。 */
-        flush: () => {
+        /** 冒烟与测试用：不等下一帧立刻重画；默认 settle=true 将动画/飞行推至终态，传 settle=false 与 now 可采样飞行中间帧。 */
+        flush: (opts = {}) => {
             if (frame) { win.cancelAnimationFrame(frame); frame = 0; }
-            if (field()?.motion) field().motion.start = -1e9;
+            const settle = opts.settle !== false;
+            if (!in3D() && settle && field()?.motion) field().motion.start = -1e9;
+            if (in3D()) nextDrawOptions = { settleFlight: settle, now: opts.now };
             draw();
         },
         /** 自动核对和冒烟脚本读这个。 */
-        inspect: () => ({ kind: state.kind, view: state.view, selected: state.selected, nodesOnScreen: hitCount, k: state.k, hover, hoverGroup,
-            sample: hitCount ? { index: hitIndex[hitCount >> 1], x: hitX[hitCount >> 1], y: hitY[hitCount >> 1] } : null,
-            focus: state.focus[state.kind] ?? null, mini: !mini.hidden, nearby: state.nearby ? state.nearby.total : 0,
-            groupLabels: groupBoxes.map(item => ({ index: item.index, x: (item.box[0] + item.box[2]) / 2, y: (item.box[1] + item.box[3]) / 2 })),
-            camera: state.view === 'panorama' && field() ? { ...camera() } : null,
-            query: query() ? { id: query().query.id, top: query().byDistance.slice(0, state.k).map(i => field().ids[i]) } : null }),
+        inspect: () => {
+            const lensInfo = state.lens?.type === 'nodes'
+                ? (() => {
+                    const { filtered, totalPages, page, slice } = lensPageSlice(state.lens);
+                    return {
+                        type: 'nodes',
+                        total: state.lens.total,
+                        tight: state.lens.tight,
+                        filtered: filtered.length,
+                        page: page + 1,
+                        pages: totalPages,
+                        items: slice.slice(),
+                        hoverIndex: state.lens.hoverIndex,
+                    };
+                })()
+                : state.lens?.type === 'galaxies'
+                    ? { type: 'galaxies', total: state.lens.galaxies.length, groups: state.lens.galaxies.map(g => g.groupIndex) }
+                    : null;
+            return {
+                kind: state.kind, view: state.view, dimension: state.dimension, submode: state.submode3D,
+                selected: state.selected ? { kind: state.selected.kind, index: state.selected.index, id: state.selected.id, outside: state.selected.outside } : null,
+                nodesOnScreen: hitCount, k: state.k, hover, hoverGroup,
+                sample: hitCount ? { index: hitIndex[hitCount >> 1], x: hitX[hitCount >> 1], y: hitY[hitCount >> 1] } : null,
+                focus: focusedGroup(), focusSector: focusedSector(), mini: !mini.hidden,
+                nearby: state.nearby ? state.nearby.total : 0,
+                lens: lensInfo,
+                crossOrigin: state.crossOrigin ? { fromKind: state.crossOrigin.fromKind, fromId: state.crossOrigin.fromSelected.id } : null,
+                groupLabels: groupBoxes.map(item => ({ index: item.index, x: (item.box[0] + item.box[2]) / 2, y: (item.box[1] + item.box[3]) / 2 })),
+                camera: state.view === 'panorama' && !in3D() && field()?.count ? { ...camera() } : null,
+                ...(in3D() ? atlas3D?.inspect() : null),
+                query: query() ? { id: query().query.id, top: query().byDistance.slice(0, state.k).map(i => field().ids[i]) } : null,
+            };
+        },
         /** 冒烟脚本用：节点现在画在画面上的哪里。 */
-        positionOf: index => { const f = field(); const cam = camera(); return f ? { x: cam.x + f.wx[index] * cam.scale, y: cam.y + f.wy[index] * cam.scale } : null; },
+        positionOf: index => {
+            if (in3D()) return atlas3D?.positionOf(index) ?? null;
+            const f = field();
+            if (!f || !hasNode(f, index)) return null;
+            const cam = camera();
+            return { x: cam.x + f.wx[index] * cam.scale, y: cam.y + f.wy[index] * cam.scale };
+        },
         focus: setFocus,
+        enterGalaxy: groupIndex => enterGalaxy3D(groupIndex),
+        enterSector: (groupIndex, sectorIndex) => enterSector3D(groupIndex, sectorIndex),
+        goBack: () => goBack3D(),
+        goHome: () => goHome3D(),
+        switchSubmode,
         select: (kind, id) => {
             const f = state.fields[kind];
-            const index = f ? f.ids.indexOf(id) : -1;
+            const index = f?.ids?.indexOf(id) ?? -1;
             return select(kind, { index: index < 0 ? null : index, id }, { center: true });
         },
         runQuery,
