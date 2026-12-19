@@ -212,12 +212,13 @@ function setupTerminalEvents() {
     
     // 与 PowerShell 窗口相同，回放时只转发用户自己的按键和粘贴。
     let userInput = false;
-    terminal._core?.coreService?.onUserInput?.(() => { userInput = true; });
+    const signal = terminal._core?.coreService?.onUserInput?.(() => { userInput = true; });
     terminal.onData((data) => {
         if (replaying && !userInput) return;
+        const protocol = Boolean(signal) && !userInput;
         userInput = false;
         if (window.shellAPI) {
-            window.shellAPI.sendInput(data);
+            window.shellAPI.sendInput(data, protocol);
         }
     });
     
@@ -249,6 +250,11 @@ function setupTerminalEvents() {
 
 let replaying = false;
 function handleShellData(payload) {
+    // 排队按键只给窗口显示，不写回终端。
+    if (typeof payload?.inputQueue === 'string') {
+        document.getElementById('input-queue').textContent = payload.inputQueue;
+        return;
+    }
     if (!terminal || !payload) return;
     if (typeof payload === 'string') {
         terminal.write(payload);

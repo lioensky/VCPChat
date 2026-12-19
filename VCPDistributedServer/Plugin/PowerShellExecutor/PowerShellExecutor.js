@@ -16,6 +16,8 @@ const { sanitizeTerminalOutput } = require('./terminalOutputSanitizer');
 const { buildCaptureWrapper, parseCaptureReceipt } = require('./commandCapture');
 // 终端池与后台任务记录（各自独立的纯逻辑模块，不碰 Electron）
 const { createTerminalPool, USER_TERMINAL_ID } = require('./terminalPool');
+// 自动命令在行编辑器内投递，普通按键保留给用户。
+const { createShellEditor } = require('./shellEditor');
 const { createBackgroundTaskStore } = require('./backgroundTaskStore');
 // 命令运行记录放在无副作用的独立模块里：主进程只读记录时不必加载整个执行器
 const {
@@ -107,11 +109,9 @@ function ensureGuiWindow() {
             resolveGuiReady = null;
         }
         guiWindow = null;
-        // 最后一个视图关闭时检查能否交还，不结束进程。
+        // 视图生命周期不改变输入状态。
         const previous = windowTerminalId;
         windowTerminalId = USER_TERMINAL_ID;
-        releaseTerminalHold(previous);
-        // 关窗也要刷新侧栏，即使没有接管状态需要交还。
         terminalPool?.notifyActivity(terminalPool.get(previous));
     });
 
@@ -720,7 +720,10 @@ function releaseMirrorStartup(terminal, afterReady = null) {
     // 握手期间视图打进来的字现在才交给 shell，见 writeTerminalInput
     const input = terminal.startupInput;
     terminal.startupInput = '';
-    if (input && terminal.pty) terminal.pty.write(input);
+    if (input && terminal.pty) {
+        terminal.pty.write(input);
+        terminal.editor?.probe();
+    }
     sendToWindow(terminal, releasedOutput);
 }
 
@@ -754,6 +757,11 @@ function getPool() {
             const job = terminal.currentJob;
             return job && job.taskId ? `${job.taskId}（${job.preview}）` : '';
         },
+    });
+    terminalPool.subscribe(({ terminalId, reason }) => {
+        if (!['queued', 'dequeued', 'leased', 'released', 'input', 'background', 'held'].includes(reason)) return;
+        const terminal = terminalPool.get(terminalId);
+        if (terminal) publishInputQueue(terminal);
     });
     terminalPool.startSweeper();
     for (const entry of poolSubscriptions) entry.resubscribe(terminalPool);
@@ -794,6 +802,7 @@ function initTerminalState(terminal) {
 }
 
 function destroyTerminalState(terminal, reason) {
+    terminal.editor?.dispose();
     if (terminal.pendingCleanup) terminal.pendingCleanup();
     const pty = terminal.pty;
     terminal.pty = null;
@@ -822,10 +831,7 @@ function windowTerminal() {
 /** 独立窗口换成显示另一个终端：清屏后回放它的输出，并把窗口的尺寸交给它 */
 function showTerminalInWindow(terminal) {
     if (!terminal || windowTerminalId === terminal.id) return;
-    // 切换和关窗都算离开旧终端，仍有侧栏视图时保留接管。
-    const previous = windowTerminalId;
     windowTerminalId = terminal.id;
-    releaseTerminalHold(previous);
     if (guiSize) applyPtyResize(guiSize.cols, guiSize.rows, terminal);
     refreshWindowView();
     // 读屏也能切换窗口，通知侧栏重读整个列表，不改变命令使用顺序。
@@ -843,6 +849,7 @@ function refreshWindowView() {
         const replay = terminal ? readReplay(terminal) : '';
         // 窗口回放中的设备查询不能当成实时请求回答。
         if (replay) guiWindow.webContents.send('powershell-data', replay, { replay: true });
+        if (terminal) publishInputQueue(terminal);
     } catch (error) {
         console.warn('[PowerShellExecutor] GUI view switch failed:', error.message);
     }
@@ -898,10 +905,9 @@ function restartSession(terminalId = USER_TERMINAL_ID) {
     return getSessionState(terminal.id);
 }
 
-// 先作废旧租约再交还，否则刚被唤醒的等待者拿到的租约也会失效。
+// 先作废旧租约再唤醒等待者。
 function resetShellOccupancy(terminal) {
     getPool().resetTerminal(terminal);
-    if (terminal.held) releaseTerminalHold(terminal.id);
 }
 
 function getSessionState(terminalId = USER_TERMINAL_ID) {
@@ -919,7 +925,8 @@ function getSessionState(terminalId = USER_TERMINAL_ID) {
         // AI 短命令、交互式 TUI、后台任务或排队占用期间，不应向会话里塞入额外命令。
         busy: Boolean(terminal.lease || terminal.broken || terminal.interactive || terminal.queue.length > 0),
         unresolved: terminal.broken,
-        unsafeHandoff: Boolean(terminal.unsafeHandoff),
+        inputPending: Boolean(terminal.manualInputPending),
+        inputQueue: describeInputQueue(terminal),
         queuedTasks: terminal.queue.length,
         cols: terminal.size.cols,
         rows: terminal.size.rows,
@@ -937,23 +944,81 @@ function isTerminalReport(data, protocol) {
     return /^\x1bP(?:0\$r|1\$r(?:[01]"q|61;1"p|\d+;\d+r|0m|[0-6] q))\x1b\\$/.test(data);
 }
 
-function writeTerminalInput(terminal, data, { protocol = false, directoryShortcut = false } = {}) {
-    if (!terminal || !terminal.pty || typeof data !== 'string') {
-        return false;
+// 排队信息只给本终端视图。不进 PTY、回放、读屏、任务记录或池列表。
+function describeInputQueue(terminal) {
+    const lines = terminal.queue.map(item => {
+        if (!item.manual) {
+            const status = terminal.manualInputPending ? 'Agent 等待输入结束' : 'Agent 待执行';
+            return item.label ? status + '　' + item.label : status;
+        }
+        const text = item.data.replace(/\x1b\[200~|\x1b\[201~/g, '')
+            .replace(/\x1b\[[0-9;]*[A-Za-z~]/g, '〈按键〉')
+            .replace(/[\r\n]$/, '').replace(/[\r\n]/g, ' ↵ ')
+            .replace(/\x7f|\x08/g, '⌫').replace(/\t/g, '⇥');
+        return (item.complete ? '待发送　' : '输入中　') + text;
+    });
+    if (terminal.inputWarning) lines.unshift(terminal.inputWarning);
+    return lines.join('\n');
+}
+
+function publishInputQueue(terminal) {
+    const text = describeInputQueue(terminal);
+    notifyMirrors(terminal, 'onInputQueue', text);
+    if (guiReady && isWindowTerminal(terminal)) {
+        try { guiWindow.webContents.send('powershell-queue', terminal.id, windowViewVersion, text); }
+        catch { /* 窗口正在关闭 */ }
     }
-    // Agent 命令运行时，键盘和窗口右键的 Ctrl+C 也要停止同一次调用的后续命令。
-    if (data === '\x03' && terminal.currentJob) return interruptTerminal(terminal.id).interrupted;
-    // 光标位置等协议应答要送回程序，但不会接管，也不延长空闲时间。
-    if (data && !isTerminalReport(data, protocol)) {
-        getPool().touch(terminal);
-        getPool().setHeld(terminal, true);
-        if (!directoryShortcut) terminal.manualInputPending = true;
+}
+
+function confirmEmptyEditor(terminal, pty) {
+    if (terminal.pty !== pty || !pty || terminal.removed || terminal.startupPending) return;
+    terminal.inputWarning = '';
+    getPool().setHeld(terminal, false);
+}
+
+function writeTerminalInput(terminal, data, options = {}) {
+    const { protocol = false, directoryShortcut = false, fromQueue = false } = options;
+    if (!terminal?.pty || typeof data !== 'string') return false;
+    if (!data) return true;
+    const report = protocol && isTerminalReport(data, protocol);
+    if (data === '\x03' && (terminal.currentJob || terminal.lease)) {
+        return interruptTerminal(terminal.id).interrupted;
+    }
+    if (!report) {
+        const pool = getPool();
+        pool.touch(terminal);
+        // 租约结束只送出队首，后续按键不能越过仍在等待的人工输入。
+        // 已出队的按键直接交给编辑器。只有 Agent 在等时，用户仍要能接着编辑原生半行。
+        const waitingInput = !fromQueue && terminal.queue?.some(item => item.manual);
+        if ((terminal.lease || waitingInput) && data !== '\x03') {
+            const pty = terminal.pty;
+            pool.enqueueInput(terminal, data, input => {
+                try {
+                    if (terminal.pty === pty && writeTerminalInput(terminal, input, { fromQueue: true })) return;
+                } catch { /* 显示原文，不能自动重试一次结果不确定的写入。 */ }
+                terminal.inputWarning = '未能确认输入已发送，请核对终端\n' + input;
+                publishInputQueue(terminal);
+            });
+            return true;
+        }
+        if (!terminal.lease && (!directoryShortcut || terminal.editor)) {
+            pool.setHeld(terminal, true);
+        }
     }
     if (terminal.startupPending) {
         terminal.startupInput += data;
         return true;
     }
+    // 只有后面还压着人工输入时才需询问本次回车是否进入续行。
+    if (fromQueue && terminal.editor && /[\r\n]$/.test(data) && terminal.queue.some(item => item.manual)) {
+        const pty = terminal.pty;
+        terminal.editor.sendQueued(data, () => {
+            if (terminal.pty === pty) getPool().continueInput(terminal);
+        });
+        return true;
+    }
     terminal.pty.write(data);
+    if (!report && !terminal.lease) terminal.editor?.probe();
     return true;
 }
 
@@ -961,29 +1026,12 @@ function writeSessionInput(data, terminalId = USER_TERMINAL_ID, protocol = false
     return writeTerminalInput(findTerminal(terminalId), data, { protocol });
 }
 
-// 仅供主进程的目录快捷操作，保留视图接管，但完整指令不产生新的半行标记。
+// 目录快捷操作也不能写进半行。
 function writeDirectoryCommand(data, terminalId) {
     const terminal = findTerminal(terminalId);
-    if (!terminal) return false;
+    if (!terminal || terminal.lease || terminal.interactive || terminal.broken) return false;
     checkHandoff(terminal);
     return writeTerminalInput(terminal, data, { directoryShortcut: true });
-}
-
-/** 最后一个视图离开且没有遗留手动输入的风险时交还。 */
-function releaseTerminalHold(terminalId) {
-    if (!terminalPool) return false;
-    const terminal = terminalPool.get(terminalId);
-    // user 不参与池分配，但 Agent 可以点名它。最后一个视图离开后也要防止拼接手动输入。
-    if (!terminal || (!terminal.held && !terminal.manualInputPending) || terminal.sinks.size) return false;
-    if (windowTerminalId === terminal.id && guiWindow && !guiWindow.isDestroyed()) return false;
-    // Enter 可能只是续行，Ctrl+C 也可能由前台程序消费。没有空行回执，
-    // 不猜测输入已清空，不代用户提交、取消或杀进程。原进程退出或重建后再交还。
-    if (terminal.pty && terminal.manualInputPending) {
-        terminal.unsafeHandoff = true;
-        return false;
-    }
-    terminalPool.setHeld(terminal, false);
-    return true;
 }
 
 // 侧栏清屏时让 shell 自己也清一次。Windows 的 ConPTY 记着整屏内容，PTY 一改尺寸就按它整屏重绘，
@@ -1078,12 +1126,26 @@ function resolveShell() {
     return { shell, args };
 }
 
+function resetEditor(terminal) {
+    terminal.editor?.dispose();
+    terminal.editor = null;
+    if (terminal.queue.some(item => item.manual) || terminal.startupInput) {
+        const pending = terminal.queue.filter(item => item.manual).map(item => item.data).join('');
+        terminal.inputWarning = '原会话已结束，以下输入未发送\n' + terminal.startupInput + pending;
+        for (let i = terminal.queue.length - 1; i >= 0; i--) {
+            if (terminal.queue[i].manual) terminal.queue.splice(i, 1);
+        }
+        publishInputQueue(terminal);
+    }
+}
+
 /**
  * 为一个终端创建新的伪终端 (pty) 进程；已有的先结束。
  * 终端池里每个新 pwsh 都走同一套就绪握手（下面 readyListener）。
  * 交互标志、执行租约由调用方经终端池处理，这里只管 PTY。
  */
 function createNewPtySession(terminal) {
+    resetEditor(terminal);
     if (terminal.pendingCleanup) terminal.pendingCleanup();
     terminal.activeAbort = null;
 
@@ -1099,6 +1161,9 @@ function createNewPtySession(terminal) {
     clearReplay(terminal);
     terminal.projection = null;
     notifyMirrors(terminal, 'onClear');
+
+    // 复位会清掉旧画面上的提示，新版本需要重发。
+    if (terminal.inputWarning) publishInputQueue(terminal);
 
     const { shell, args } = resolveShell();
     const targetCols = Math.max(20, Number(terminal.size && terminal.size.cols) || 80);
@@ -1127,7 +1192,15 @@ function createNewPtySession(terminal) {
     childProcesses.add(terminal.pty);
     const currentPtyProcess = terminal.pty;
     terminal.manualInputPending = false;
-    terminal.unsafeHandoff = false;
+    if (os.platform() === 'win32') {
+        terminal.editor = createShellEditor(currentPtyProcess,
+            () => confirmEmptyEditor(terminal, currentPtyProcess),
+            message => {
+                if (terminal.pty !== currentPtyProcess) return;
+                terminal.inputWarning = message;
+                publishInputQueue(terminal);
+            });
+    }
     // 创建GUI数据监听器（带 AI 短命令执行状态检查）
     terminal.dataListener = (data) => {
         // kill 的旧 PTY 仍可能投递排队输出，不得访问新会话的共享投影和启动缓存。
@@ -1190,6 +1263,7 @@ function createNewPtySession(terminal) {
                         console.error('[PowerShellExecutor] Failed to apply post-startup pty resize:', e);
                     }
                 }
+                terminal.editor?.verifyBinding();
             }
             resolve();
         };
@@ -1269,6 +1343,7 @@ function createNewPtySession(terminal) {
                 releaseMirrorStartup(terminal);
                 // Agent 终端探针超时后立即销毁半残 PTY 并置空槽位，避免释放租约后留下已 reject 的 readyPromise 导致后续调用 0ms 瞬败死循环
                 if (terminal.kind === 'agent') {
+                    resetEditor(terminal);
                     childProcesses.delete(currentPtyProcess);
                     terminal.pty = null;
                     terminal.readyPromise = Promise.resolve();
@@ -1307,6 +1382,7 @@ function createNewPtySession(terminal) {
             '$env:MANPAGER = "cat"',
             'function global:more { param([string[]]$paths) if ($paths) { foreach ($file in $paths) { Get-Content $file } } else { $input } }',
             'function global:help { Get-Help @args }',
+            terminal.editor.init,
             // 彻底移除 Clear-Host：ConPTY 二维字符屏幕扫描会在微秒级内将同一行的 Write-Host 输出连同 Clear-Host 擦除，导致丢失就绪标记引发死锁。
             // 启动握手期数据已由 startupPending 在内存层完全静音拦截，无需且绝不能在 shell 内清屏。
             `[System.Console]::Out.WriteLine([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${encodedReadyBoundary}')))`
@@ -1335,13 +1411,13 @@ function createNewPtySession(terminal) {
             abortStartupProbe(new Error(`PowerShell exited before completing its startup readiness probe (code ${exitInfo && exitInfo.exitCode !== undefined ? exitInfo.exitCode : 'unknown'}).`));
         }
         if (terminal.pendingCleanup) terminal.pendingCleanup();
+        resetEditor(terminal);
         terminal.pty = null;
         terminal.readyPromise = Promise.resolve();
         terminal.startupFailed = false;
         // 保留末屏，立即作废在途输入。下次创建时再通知窗口复位。
         if (terminal.id === windowTerminalId) windowViewVersion++;
         terminal.manualInputPending = false;
-        terminal.unsafeHandoff = false;
         terminal.dataListener = null;
         terminal.activeAbort = null;
         // shell 没了：未决占用、交互标志一起解除，排在这个终端后面的调用下次会拿到新开的 PTY
@@ -1450,7 +1526,7 @@ function openGuiTerminal() {
         const targetPtyProcess = terminal.pty;
         waitForTerminalReady(terminal)
             .then(() => {
-                if (terminal.pty === targetPtyProcess) {
+                if (terminal.pty === targetPtyProcess && getPool().isFree(terminal)) {
                     targetPtyProcess.write(buildHumanLaunchAnimationCommand());
                 }
             })
@@ -1463,9 +1539,9 @@ function openGuiTerminal() {
 }
 
 function checkHandoff(terminal) {
-    // 点名和原队列仍按原规则调度，但不能把带回车的脚本拼进离开视图时遗留的输入行。
-    if (terminal.unsafeHandoff) {
-        throw new Error(`终端 ${terminal.id} 可能留有手动输入，请换用其他终端，或请用户检查后退出或重启该会话。`);
+    // 即使视图仍在，点名、迟到的自动粘贴和快捷跳转也不得提交未确认的输入。
+    if (terminal.manualInputPending) {
+        throw new Error(`终端 ${terminal.id} 仍有手动输入或前台程序，等待行编辑器确认后自动恢复。`);
     }
 }
 
@@ -1524,6 +1600,12 @@ function executeSingleCommandInPty(terminal, singleCommand, hooks = {}) {
         };
         const abort = () => {
             if (closed) return false;
+            if (terminal.editor?.cancel()) {
+                finishCommandRun(run, 'cancelled');
+                release();
+                reject(new Error('行编辑器尚未接收命令，已取消投递。'));
+                return 'cancelled';
+            }
             targetPty.write('\x03');
             finishCommandRun(run, 'cancelling');
             return true;
@@ -1565,7 +1647,16 @@ function executeSingleCommandInPty(terminal, singleCommand, hooks = {}) {
                 scriptPath, outputPath, receiptPath, runId
             }), 'utf8');
             timer = setInterval(poll, 100);
-            targetPty.write(`& '${wrapperPath.replace(/'/g, "''")}'\r`);
+            if (!terminal.editor) throw new Error('PowerShell 行编辑器未就绪，未发送命令。');
+            terminal.editor.submit(`& '${wrapperPath.replace(/'/g, "''")}'`).catch(error => {
+                if (closed) return;
+                if (error.code !== 'CAPTURE_BROKEN') {
+                    finishCommandRun(run, 'spawn_error');
+                    release();
+                }
+                callerSettled = true;
+                reject(error);
+            });
         } catch (error) {
             finishCommandRun(run, 'spawn_error');
             release();
@@ -1890,7 +1981,7 @@ function requestedTerminalId(args) {
 }
 
 const TERMINAL_STATE_LABELS = {
-    idle: '空闲', busy: '执行中', background: '后台任务', interactive: '交互程序', broken: '回执异常', held: '用户接管',
+    idle: '空闲', busy: '执行中', background: '后台任务', interactive: '交互程序', broken: '回执异常', held: '等待输入结束',
 };
 
 function describeTerminals() {
@@ -1962,7 +2053,8 @@ async function ensureInteractiveTerminal(terminal, newSession = false, target = 
         throw new Error(`终端 ${terminal.id} 的交互已结束或被替换，输入未发送。`);
     }
     const previousMode = claim ? claim.previousMode : terminal.interactive;
-    if (!newSession) checkHandoff(terminal);
+    // 交互标志可能比前台程序活得久，方向键也会换掉手写的行。
+    checkHandoff(terminal);
     if ((terminal.lease && !terminal.broken) || terminal.queue.length > 0 || (terminal.broken && !newSession)) {
         throw new Error(`终端 ${terminal.id} 被同步、后台或未决命令占用，不能投递交互输入。`);
     }
@@ -1976,9 +2068,9 @@ async function ensureInteractiveTerminal(terminal, newSession = false, target = 
         if (terminal.interaction !== interaction || !terminal.interactive || terminal.removed || terminal.lease) {
             throw new Error(`终端 ${terminal.id} 的交互已结束或被替换。`);
         }
+        if (newSession) checkHandoff(terminal);
         if (newSession === true || !terminal.pty || terminal.startupFailed) {
             createNewPtySession(terminal);
-            if (terminal.held) releaseTerminalHold(terminal.id);
         }
         const session = { pty: terminal.pty, interaction };
         await waitForPtyReady(terminal);
@@ -2062,6 +2154,15 @@ async function runInteractiveSequence(args, executionContext = {}) {
     }
 }
 
+async function launchInEditor(terminal, session, command) {
+    interactivePty(terminal, session);
+    if (!terminal.editor) throw new Error('行编辑器尚未就绪，未启动交互程序。');
+    await terminal.editor.submit(command);
+    if (terminal.pty !== session.pty || terminal.interaction !== session.interaction) {
+        throw new Error('交互已结束或被替换，请核对终端。');
+    }
+}
+
 async function runSequenceSteps(steps, terminal, target, session) {
     const queryResults = [];
 
@@ -2070,7 +2171,7 @@ async function runSequenceSteps(steps, terminal, target, session) {
 
         switch (step.type) {
             case 'command':
-                targetPtyProcess.write(`${step.value}\r`);
+                await launchInEditor(terminal, session, step.value);
                 break;
             case 'wait':
                 await delay(step.durationMs);
@@ -2302,7 +2403,13 @@ function interruptTerminal(terminalId = USER_TERMINAL_ID) {
     if (!terminal || !terminal.pty) return { interrupted: false, terminalId };
     const job = terminal.currentJob;
     if (job) job.stopRequested = true;
-    if (terminal.activeAbort) terminal.activeAbort();
+    else if (terminal.lease) terminal.lease.stopRequested = true;
+    if (terminal.activeAbort) {
+        if (terminal.activeAbort() === 'cancelled') {
+            getPool().touch(terminal);
+            return { interrupted: true, cancelled: true, terminalId: terminal.id };
+        }
+    } else if (!job && !terminal.lease) writeTerminalInput(terminal, '\x03');
     else terminal.pty.write('\x03');
     if (job && job.waiter) {
         const taskId = backgroundize(job, 'interrupted');
@@ -2363,8 +2470,11 @@ function cancelBackgroundTask(args) {
     job.cancelRequested = true;
     job.stopRequested = true;
     const terminal = job.terminal;
-    if (terminal.activeAbort) terminal.activeAbort();
-    else if (terminal.pty) terminal.pty.write('\x03');
+    if (terminal.activeAbort) {
+        if (terminal.activeAbort() === 'cancelled') {
+            return { content: [{ type: 'text', text: '后台任务尚未启动，已取消投递。' }] };
+        }
+    } else if (terminal.pty) terminal.pty.write('\x03');
     // 先 Ctrl+C；宽限期内没有回执就重建这个终端（相当于 KILL），别的终端不受影响
     job.killTimer = setTimeout(() => {
         if (job.settled || terminal.removed) return;
@@ -2394,7 +2504,7 @@ function listTerminals() {
             `空闲 ${formatDuration(Date.now() - terminal.lastActivityAt)}`,
         ];
         if (info.queued) parts.push(`排队 ${info.queued}`);
-        if (terminal.unsafeHandoff) parts.push('可能留有手动输入，待用户退出或重启会话');
+        if (terminal.manualInputPending) parts.push('等待行编辑器确认空行');
         if (job && job.taskId) parts.push(`后台任务 ${job.taskId}`);
         if (terminal.lastCommand) parts.push(`最近：${terminal.lastCommand}`);
         return parts.join(' · ');
@@ -2521,6 +2631,7 @@ async function processToolCallInternal(args, executionContext = {}) {
 
     if (action === 'endInteractive') {
         const terminal = resolveFollowUpTerminal(args, 'EndInteractive ');
+        if (terminal.interactive) terminal.editor?.cancel();
         getPool().setInteractive(terminal, false);
         return { content: [{ type: 'text', text: `Interactive mode flag cleared for terminal ${terminal.id}. The existing PTY session was not terminated.` }] };
     }
@@ -2538,6 +2649,9 @@ async function processToolCallInternal(args, executionContext = {}) {
         }
         // 只中断这一个终端；原来这里会级联清空全局排队队列
         const result = interruptTerminal(terminal.id);
+        if (result.cancelled) {
+            return { content: [{ type: 'text', text: '命令尚未启动，已取消投递。' }] };
+        }
         const statusMessage = `🛑 **[中断请求已投递]** 已向终端 ${terminal.id} 发送 Ctrl+C；这是中断请求，不代表前台进程已退出。`
             + (result.taskId ? `\n正在等待的命令已转为后台任务 ${result.taskId}，可用 QueryBackgroundTask 确认收尾。` : '')
             + '\nℹ️ 其他终端和排队中的调用不受影响。';
@@ -2654,8 +2768,14 @@ async function processToolCallInternal(args, executionContext = {}) {
 
         const command = commandEntries[0].value;
         terminal.lastCommand = commandPreview(commandEntries);
-        // 不设置执行租约；交互式 TUI 输出走常驻数据监听，否则会黑屏。
-        interactivePty(terminal, session).write(`${workingDirectory ? `${setLocationCommand(workingDirectory)}; ` : ''}${command}\r`);
+        // 启动程序本身也是 shell 命令。之后才是前台程序的原始按键。
+        const launch = workingDirectory ? `${setLocationCommand(workingDirectory)}; ${command}` : command;
+        try {
+            await launchInEditor(terminal, session, launch);
+        } catch (error) {
+            if (terminal.interaction === session.interaction) pool.setInteractive(terminal, false);
+            throw error;
+        }
         return { content: [{ type: 'text', text: `${terminalHeader(terminal)}\nInteractive session started: ${command}` }] };
     }
 
@@ -2667,26 +2787,31 @@ async function processToolCallInternal(args, executionContext = {}) {
         }
         // 被后台任务或损坏回执占着的终端，newSession 直接重建（中止那条命令），不排队
         if (existing && newSession && (existing.broken || (existing.lease && existing.lease.background))) {
+            checkHandoff(existing);
             createNewPtySession(existing);
             resetShellOccupancy(existing);
         }
     }
 
     const workingDirectory = parseWorkingDirectory(args);
-    const lease = await pool.acquire({ terminalId, owner: 'execute' });
+    const lease = await pool.acquire({
+        terminalId, owner: 'execute', label: terminalPurpose(commandEntries[0].value),
+    });
     const terminal = lease.terminal;
     try {
+        if (lease.released) throw new Error('准备期间终端已被替换，命令未发送。');
         if (terminal.interactive) {
             if (!newSession) throw new Error(`终端 ${terminal.id} 正被交互式程序占用。`);
             pool.setInteractive(terminal, false);
         }
         if (!terminal.pty || terminal.startupFailed || newSession) {
             createNewPtySession(terminal);
-            if (terminal.held) releaseTerminalHold(terminal.id);
         }
         checkHandoff(terminal);
         const activity = recordTerminalUse(terminal, args, executionContext, commandEntries[0].value);
         await prepareTerminalView(target, false, terminal, activity);
+        if (lease.released) throw new Error('打开视图时终端已被替换，命令未发送。');
+        if (lease.stopRequested) throw new Error('准备期间已中断，命令未发送。');
     } catch (error) {
         lease.release();
         throw error;
@@ -2796,7 +2921,7 @@ module.exports = {
     processToolCall,
     openGuiTerminal,
     attachMirror,
-    // 后台读屏只取末屏回放，不启动或接管进程。
+    // 后台读屏只取末屏回放，不启动或切换进程。
     getTerminalReplay: terminalId => readReplay(requireTerminal(terminalId)),
     listCommandRuns,
     getCommandRun,
@@ -2817,7 +2942,6 @@ module.exports = {
     getSessionState,
     writeSessionInput,
     writeDirectoryCommand,
-    releaseTerminalHold,
     clearSessionScreen,
     resizeSession,
     interruptTerminal,

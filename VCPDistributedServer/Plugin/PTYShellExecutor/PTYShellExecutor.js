@@ -18,20 +18,34 @@ try {
     });
 }
 
+// 侧栏视图可以跨实现模块重载，关闭时须取消它在最新模块上的订阅。
+const mirrors = new Set();
+function attachMirror(sink) {
+    const view = { sink, detach: impl.attachMirror(sink) };
+    mirrors.add(view);
+    return () => {
+        if (mirrors.delete(view)) view.detach();
+    };
+}
+
 async function processToolCall(args) {
     const isNewSession = args && (args.newSession === true || args.newSession === "true" || args.reload === true || args.reload === "true");
     if (isNewSession) {
         try {
-            if (impl && typeof impl.cleanup === "function") {
-                impl.cleanup();
-            }
+            // 清理时才知道哪些按键未发出。只交接提示，不恢复旧输入队列。
+            const warning = impl?.cleanup?.();
             delete require.cache[require.resolve("./commandCapture")];
             delete require.cache[require.resolve("./commandRunStore")];
             delete require.cache[require.resolve("./terminalKeyParser")];
             delete require.cache[require.resolve("./AdminConfirm")];
             delete require.cache[require.resolve("./PTYShellExecutor.impl")];
             impl = require("./PTYShellExecutor.impl");
-} catch (reloadErr) {
+            if (warning) impl.restoreInputWarning(warning);
+            for (const view of mirrors) {
+                view.detach();
+                view.detach = impl.attachMirror(view.sink);
+            }
+        } catch (reloadErr) {
             console.warn("[PTYShellExecutor] Hot reload on newSession failed:", reloadErr.message);
         }
     }
@@ -73,7 +87,7 @@ module.exports = {
     cleanup,
     // 代理透传所有 impl 的底层控制和侧栏镜像方法
     openGuiTerminal: (...args) => impl?.openGuiTerminal(...args),
-    attachMirror: (...args) => impl?.attachMirror(...args),
+    attachMirror,
     listCommandRuns: (...args) => impl?.listCommandRuns(...args),
     getCommandRun: (...args) => impl?.getCommandRun(...args),
     subscribeCommandRuns: (...args) => impl?.subscribeCommandRuns(...args),
@@ -83,6 +97,8 @@ module.exports = {
     restartSession: () => impl?.restartSession(),
     getSessionState: (...args) => impl?.getSessionState(...args),
     writeSessionInput: (...args) => impl?.writeSessionInput(...args),
+    // 目录命令也须等待编辑器判空。
+    writeDirectoryCommand: (...args) => impl?.writeDirectoryCommand(...args),
     // 侧栏中断只发给前台程序。
     interruptTerminal: () => impl?.interruptTerminal() ?? { interrupted: false },
     clearSessionScreen: (...args) => impl?.clearSessionScreen(...args),

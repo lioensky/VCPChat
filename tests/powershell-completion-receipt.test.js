@@ -8,7 +8,7 @@ const { buildCaptureWrapper, parseCaptureReceipt } = require('../VCPDistributedS
 const source = fs.readFileSync(path.join(__dirname, '../VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js'), 'utf8');
 const start = source.indexOf('function executeSingleCommandInPty(');
 const code = source.slice(start, source.indexOf('\n}', start) + 2);
-// 把手动输入保护和执行函数一起加载。
+// 保留真实的手动输入保护，只有投递到 PSReadLine 这一步用替身。
 const guardStart = source.indexOf('function checkHandoff(');
 const guard = source.slice(guardStart, source.indexOf('\n}', guardStart) + 2);
 
@@ -36,6 +36,10 @@ function fixture() {
     vm.runInContext(guard + '\n' + code, context);
     // 终端池——每个终端自己的 PTY、中止器和未决清理挂在终端记录上
     const terminal = { id: 't1', pty: { write: text => writes.push(text) }, activeAbort: null, pendingCleanup: null };
+    terminal.editor = {
+        submit: async text => { writes.push({ request: text }); },
+        cancel: () => false,
+    };
     const promise = context.executeSingleCommandInPty(terminal, 'echo hello');
     return {
         promise, files, intervals, timeouts, states, writes, context, run, terminal,
@@ -63,7 +67,7 @@ test('completion uses bottom-level output, preserves tabs and blanks, and cleans
     assert.equal(h.intervals.size, 0);
     assert.equal(h.timeouts.size, 0);
     assert.equal(h.states.at(-1).state, 'completed');
-    assert.equal(h.writes.length, 1);
+    assert.deepEqual(h.writes, [{ request: "& '/tmp/vcp-capture-test-id-wrapper.ps1'" }]);
 });
 
 // 同步等待多久、超时转后台由调用方（job）决定，采集本身没有超时，只认回执

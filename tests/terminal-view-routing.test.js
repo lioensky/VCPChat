@@ -23,8 +23,8 @@ test('terminal targets default per call and never inherit the previous window ta
     assert.throws(() => context.terminalTarget({ terminalTarget: 'other' }), /terminalTarget/);
 });
 
-// 两类视图都离开后才交还，不依赖关窗顺序。
-test('a clean terminal can be handed back without killing the PTY when its last view leaves', async () => {
+// 视图切换和关闭都不能清除输入，行编辑器的确认也不依赖窗口关闭。
+test('only an editor acknowledgement releases a terminal even with both views open', async () => {
     const { createTerminalPool } = require('../VCPDistributedServer/Plugin/PowerShellExecutor/terminalPool');
     const pool = createTerminalPool({ maxAgentTerminals: 1 });
     const lease = await pool.acquire();
@@ -44,29 +44,25 @@ test('a clean terminal can be handed back without killing the PTY when its last 
         process, terminalPool: pool, findTerminal: pool.get, USER_TERMINAL_ID: 'user',
         guiSize: null, windowTerminalId: 'user', refreshWindowView() {}
     });
-    for (const name of ['ensureGuiWindow', 'releaseTerminalHold', 'showTerminalInWindow']) {
+    for (const name of ['ensureGuiWindow', 'showTerminalInWindow']) {
         vm.runInContext(pick(name), context);
     }
     const win = context.ensureGuiWindow();
     context.showTerminalInWindow(terminal);
     pool.setHeld(terminal, true);
-    assert.equal(context.releaseTerminalHold(terminal.id), false);
     const waiting = pool.acquire();
     context.showTerminalInWindow(pool.ensureUserTerminal());
+    assert.equal(pool.poolWaiting(), 1);
+    context.showTerminalInWindow(terminal);
+    terminal.sinks.add('sidebar');
+    pool.setHeld(terminal, false);
     assert.equal(pool.poolWaiting(), 0);
     (await waiting).release();
-    context.showTerminalInWindow(terminal);
     pool.setHeld(terminal, true);
-    terminal.sinks.add('sidebar');
     win.emit('closed');
     assert.equal(terminal.held, true);
     terminal.sinks.clear();
-    assert.equal(context.releaseTerminalHold(terminal.id), true);
-    context.ensureGuiWindow();
-    context.showTerminalInWindow(terminal);
-    pool.setHeld(terminal, true);
-    context.guiWindow.emit('closed');
-    assert.equal(pool.isFree(terminal), true);
+    assert.equal(pool.isFree(terminal), false);
     assert.equal(context.windowTerminalId, 'user');
     assert.equal(killed, 0);
     assert.equal(context.guiWindow, null);
@@ -79,7 +75,7 @@ test('the Linux sidebar sends Ctrl+C without cancelling pending calls', () => {
     const file = path.join(__dirname, '../VCPDistributedServer/Plugin/PTYShellExecutor/PTYShellExecutor.impl.js');
     const impl = fs.readFileSync(file, 'utf8');
     const writes = [];
-    const context = vm.createContext({ ptyProcess: null, activeCommandAbort: null });
+    const context = vm.createContext({ ptyProcess: null, activeCommandAbort: null, inputWarning: '' });
     for (const name of ['writeSessionInput', 'interruptTerminal']) {
         const start = impl.indexOf(`function ${name}(`);
         vm.runInContext(impl.slice(start, impl.indexOf('\n}', start) + 2), context);
@@ -98,6 +94,7 @@ test('late Linux PTY exit and output cannot replace a restarted shell', () => {
     const messages = [];
     const context = vm.createContext({
         path, pendingCommandCleanup: null, ptyProcess: null, process: { env: {} },
+        closeInput() {}, createPosixEditor() {}, inputWarning: '',
         killProcessGroup() {}, guiWindow: null,
         ensureHeadlessTerminal: () => ({ write(_text, done) { done(); }, reset() {} }),
         clearReplay() {}, notifyMirrors: name => messages.push(name), dispatchPtyData: s => messages.push(s),

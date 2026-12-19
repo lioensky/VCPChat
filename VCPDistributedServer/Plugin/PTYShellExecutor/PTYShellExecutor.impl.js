@@ -13,6 +13,8 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { BrowserWindow, ipcMain, clipboard, nativeTheme } = require("electron");
+// 普通命令不再通过用户的编辑行投递。
+const { createPosixEditor } = require('./shellEditor');
 const chokidar = require("chokidar");
 const { createShellThemeBridge } = require("./ShellThemeBridge");
 
@@ -75,7 +77,7 @@ function killProcessGroup(pid, signal = "SIGTERM") {
 
 const defaultConfig = {
     shellReturnMode: "delta",
-    shellPriority: ["bash", "zsh", "fish"],
+    shellPriority: process.platform === "darwin" ? ["zsh", "bash"] : ["bash", "zsh"],
     forbiddenCommands: ["rm -rf /", ":(){ :|:& };:"],
     authRequiredCommands: ["sudo", "pkexec", "chmod 777", "mkfs", "dd if="],
     commandTimeout: 60000,
@@ -102,6 +104,8 @@ if (fs.existsSync(configPath)) {
 }
 
 let ptyProcess = null;
+// 未发出的按键属于旧会话，提示保存在视图和 PTY 的生命周期之外。
+let inputWarning = "";
 let headlessTerminal = null;
 let guiWindow = null;
 let isExecutingCommand = false;
@@ -174,22 +178,24 @@ function ensureHeadlessTerminal() {
 }
 
 function detectShell(preferredShell) {
-    if (preferredShell) {
+    // 旧配置可能含 Fish。macOS 系统 Bash 3 也没有需要的 bind -X。
+    const choices = [preferredShell, ...defaultConfig.shellPriority, process.env.SHELL, "zsh", "bash"];
+    for (const sh of new Set(choices)) {
+        if (!sh || !["bash", "zsh"].includes(path.basename(sh))) continue;
         try {
             const { spawnSync } = require("child_process");
-            if (spawnSync("which", [preferredShell]).status === 0) return preferredShell;
+            if (spawnSync("which", [sh]).status !== 0) continue;
+            if (path.basename(sh) === "bash" && spawnSync(sh, ["--noprofile", "--norc", "-c",
+                "(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 403 ))"]).status !== 0) continue;
+            return sh;
         } catch (_) {}
     }
-    for (const sh of defaultConfig.shellPriority) {
-        try {
-            const { spawnSync } = require("child_process");
-            if (spawnSync("which", [sh]).status === 0) return sh;
-        } catch (_) {}
-    }
-    return process.env.SHELL || "/bin/bash";
+    throw new Error("终端需要 Bash 4.3 以上版本或 Zsh。");
 }
 
 function createNewPtySession(preferredShell) {
+    const shell = detectShell(preferredShell);
+    closeInput(ptyProcess);
     if (pendingCommandCleanup) pendingCommandCleanup();
     interactiveMode = false;
     isExecutingCommand = false;
@@ -208,7 +214,7 @@ function createNewPtySession(preferredShell) {
     if (guiWindow && !guiWindow.isDestroyed()) guiWindow.webContents.send("shell-clear");
     notifyMirrors("onClear");
 
-    const shell = detectShell(preferredShell);
+    if (inputWarning) showPendingInput(inputWarning);
     const args = path.basename(shell) === "bash" ? ["--login"] : [];
 
     ptyProcess = pty.spawn(shell, args, {
@@ -226,12 +232,16 @@ function createNewPtySession(preferredShell) {
 
     // 重启时旧进程的退出和输出可能迟到，不能清掉或污染新会话。
     const current = ptyProcess;
+    current.editor = createPosixEditor(current, shell);
+    current.pendingInput = "";
     current.onData(data => {
         if (ptyProcess === current) dispatchPtyData(data);
     });
 
     current.onExit(({ exitCode, signal }) => {
         if (ptyProcess !== current) return;
+        closeInput(current);
+        if (pendingCommandCleanup) pendingCommandCleanup();
         ptyProcess = null;
         notifyMirrors("onExit", exitCode, signal);
     });
@@ -254,8 +264,11 @@ function getSessionState() {
     return {
         running: Boolean(ptyProcess),
         pid: ptyProcess ? ptyProcess.pid : null,
-        busy: Boolean(isExecutingCommand || commandUnresolved || interactiveMode || executionQueue.length > 0),
+        busy: Boolean(isExecutingCommand || commandUnresolved || interactiveMode || executionQueue.length > 0
+            || ptyProcess?.editor?.delivering?.()),
         unresolved: commandUnresolved,
+        inputQueue: ptyProcess?.pendingInput ? "等待发送　" + ptyProcess.pendingInput : inputWarning,
+        inputPending: Boolean(ptyProcess?.editor?.pending() || ptyProcess?.unknownInput),
         queuedTasks: executionQueue.length,
         cols: lastKnownSize.cols,
         rows: lastKnownSize.rows,
@@ -263,10 +276,69 @@ function getSessionState() {
     };
 }
 
-function writeSessionInput(data) {
-    if (!ptyProcess) return false;
+// 原始按键整批暂存，保留历史、补全、退格和括号粘贴的原始编码。
+function showPendingInput(text) {
+    notifyMirrors("onInputQueue", text);
+    try {
+        if (guiWindow && !guiWindow.isDestroyed()) guiWindow.webContents.send("shell-data", { inputQueue: text });
+    } catch { /* 窗口正在退出，不能影响回执 */ }
+}
+
+function closeInput(current) {
+    if (!current) return;
+    current.editor?.dispose();
+    if (current.pendingInput) {
+        inputWarning = "原会话已结束，输入未发送　" + current.pendingInput;
+        showPendingInput(inputWarning);
+    }
+    current.pendingInput = "";
+}
+
+function flushPendingInput(current) {
+    if (current !== ptyProcess || !current?.pendingInput || commandUnresolved) return;
+    const data = current.pendingInput;
+    try {
+        writeSessionInput(data);
+        current.pendingInput = "";
+        showPendingInput("");
+    } catch {
+        current.pendingInput = "";
+        inputWarning = "未能确认输入已发送，请核对终端　" + data;
+        showPendingInput(inputWarning);
+    }
+}
+
+function writeSessionInput(data, _id, protocol = false) {
+    if (!ptyProcess || typeof data !== "string") return false;
+    if (data === "\x03" && ptyProcess.cancelDelivery?.()) return true;
+    const report = protocol === true && /^\x1b\[[?0-9;>]*[RIOnct]$/.test(data);
+    if (!report && data) {
+        ptyProcess.manualVersion = (ptyProcess.manualVersion || 0) + 1;
+        ptyProcess.launched = false;
+        if (inputWarning) {
+            inputWarning = "";
+            showPendingInput("");
+        }
+    }
+    if (!report && data !== "\x03" && (isExecutingCommand || commandUnresolved)) {
+        ptyProcess.pendingInput += data;
+        showPendingInput("等待发送　" + ptyProcess.pendingInput);
+        return true;
+    }
+    if (!report) {
+        if (ptyProcess.editor) ptyProcess.editor.typed(data);
+        else ptyProcess.unknownInput = true;
+    }
     ptyProcess.write(data);
     return true;
+}
+
+// 提示符可能先于预打的字重建，目录跳转也必须由编辑器领取。
+async function writeDirectoryCommand(data) {
+    const current = ptyProcess;
+    if (!current?.editor || getSessionState().busy) return false;
+    await current.editor.command(data.replace(/[\r\n]+$/, ""));
+    return current === ptyProcess;
 }
 
 // 等同手按 Ctrl+C，保留原来的回执等待和队列，不走插件的全局取消分支。
@@ -311,19 +383,21 @@ if (ipcMain) {
         if (ptyProcess) {
             event.sender.send("pty-status", { connected: true });
         }
+        const text = getSessionState().inputQueue;
+        if (text) event.sender.send("shell-data", { inputQueue: text });
     });
 
-    ipcMain.on("shell-input", (event, data) => {
+    ipcMain.on("shell-input", (event, data, protocol) => {
         if (!guiWindow || guiWindow.isDestroyed() || guiWindow.webContents !== event.sender) return;
         if (ptyProcess && typeof data === "string" && data) {
-            ptyProcess.write(data);
+            writeSessionInput(data, null, protocol);
         }
     });
 
     ipcMain.on("shell-command", (event, command) => {
         if (!guiWindow || guiWindow.isDestroyed() || guiWindow.webContents !== event.sender) return;
         if (ptyProcess && typeof command === "string" && command) {
-            ptyProcess.write(command + "\n");
+            writeSessionInput(command + "\n");
         }
     });
 
@@ -438,7 +512,8 @@ async function queryVisibleLines(maxLines = 200) {
 function executeSingleCommandInPty(targetPty, singleCommand) {
     return new Promise((resolve, reject) => {
         if (!targetPty) return reject(new Error("PTY 会话进程不可用。"));
-
+        if (!targetPty.editor) return reject(new Error("当前 Shell 不支持安全投递，请使用 Bash 或 Zsh。"));
+        if (targetPty.editor.delivering()) return reject(new Error("行编辑器正在接收命令。"));
         const run = beginCommandRun(singleCommand, { outputSource: "capture" });
         const runId = crypto.randomUUID();
         const prefix = path.join(os.tmpdir(), "vcp-pty-" + runId);
@@ -468,11 +543,17 @@ function executeSingleCommandInPty(targetPty, singleCommand) {
             if (closed) return;
             closed = true;
             clearInterval(timer);
+            targetPty.cancelDelivery = null;
+            targetPty.editor.cancel();
             clearTimeout(timeout);
             if (activeCommandAbort === abort) activeCommandAbort = null;
             if (pendingCommandCleanup === abandon) {
                 pendingCommandCleanup = null;
                 commandUnresolved = false;
+            }
+            if (targetPty === ptyProcess && targetPty.pendingInput) {
+                isExecutingCommand = false;
+                flushPendingInput(targetPty);
             }
             for (const file of [scriptPath, wrapperPath, outputPath, receiptPath, receiptPath + ".pending"]) {
                 try { if (fs.existsSync(file)) fs.unlinkSync(file); } catch (_) {}
@@ -491,6 +572,7 @@ function executeSingleCommandInPty(targetPty, singleCommand) {
 
         const abort = () => {
             if (closed) return false;
+            if (targetPty.cancelDelivery?.()) return "cancelled";
             targetPty.write("\x03");
             commandUnresolved = true;
             finishCommandRun(run, "cancelling");
@@ -510,7 +592,18 @@ let captureParser = parseCaptureReceipt;
             if (closed) return;
             try {
                 updateOutput();
-                if (!fs.existsSync(receiptPath)) return;
+                // Ctrl+C 会让 Shell 丢下整段包装脚本回到提示符，不再写回执。先看提示符再看回执，正常收尾不会误判。
+                const returned = targetPty.editor.returned();
+                if (!fs.existsSync(receiptPath)) {
+                    if (!returned) return;
+                    finishCommandRun(run, "cancelled");
+                    release();
+                    if (!callerSettled) {
+                        callerSettled = true;
+                        resolve("[execution=cancelled]\n命令已中断，终端回到提示符。\n" + output);
+                    }
+                    return;
+                }
                 const receipt = captureParser(fs.readFileSync(receiptPath, "utf8"), runId);
                 updateOutput();
                 output = fs.existsSync(outputPath) ? fs.readFileSync(outputPath, "utf8") : "";
@@ -564,6 +657,12 @@ captureParser = captureModule.parseCaptureReceipt || parseCaptureReceipt;
             timer = setInterval(poll, 100);
             timeout = setTimeout(() => {
                 if (closed || callerSettled) return;
+                if (targetPty.editor.cancel()) {
+                    finishCommandRun(run, "cancelled");
+                    release();
+                    reject(new Error("行编辑器未接收命令，已取消投递。"));
+                    return;
+                }
                 callerSettled = true;
                 commandUnresolved = true;
                 finishCommandRun(run, "running_detached");
@@ -571,7 +670,19 @@ captureParser = captureModule.parseCaptureReceipt || parseCaptureReceipt;
                 reject(new Error("命令超过 60 秒同步等待，仍在前台 Shell 持续执行中。执行锁保留以防踩踏；可使用 QueryVisible 巡视、InterruptPowerShell 发送中断或 newSession:true 重建会话。"));
             }, defaultConfig.commandTimeout);
 
-            targetPty.write("source '" + wrapperPath.replace(/'/g, "'\\''") + "'\r");
+            targetPty.cancelDelivery = () => {
+                if (!targetPty.editor.cancel()) return false;
+                finishCommandRun(run, "cancelled");
+                release();
+                reject(new Error("命令尚未启动，已取消投递。"));
+                return true;
+            };
+            targetPty.editor.submit(wrapperPath).catch(error => {
+                if (closed) return;
+                finishCommandRun(run, "spawn_error");
+                release();
+                reject(error);
+            });
         } catch (error) {
             finishCommandRun(run, "spawn_error");
             release();
@@ -617,14 +728,48 @@ async function processQueueLoop() {
 
 async function ensureInteractiveTerminal(newSession = false, target = "sidebar") {
     if (isExecutingCommand || queueProcessing || executionQueue.length > 0 || (commandUnresolved && !newSession)) {
-        throw new Error("共享终端正被未决或同步任务占用，无法进入交互模式。");
+        throw new Error("当前终端正被未决或同步任务占用，无法进入交互模式。");
     }
     await prepareTerminalView(target, true);
     if (newSession || !ptyProcess) {
         createNewPtySession();
     }
-    interactiveMode = true;
+    if (ptyProcess.editor?.pending() || ptyProcess.unknownInput || isExecutingCommand || commandUnresolved) {
+        throw new Error("终端仍有手动输入或前台任务，未发送交互输入。");
+    }
+    if (!ptyProcess.editor) throw new Error("当前 Shell 不支持安全投递。");
     return ptyProcess;
+}
+
+// 开程序必须由行编辑器判空。只有同次启动的前台程序可收原始交互键。
+async function startProgram(current, text) {
+    if (current !== ptyProcess || isExecutingCommand || commandUnresolved) throw new Error("终端会话已变化。");
+    const version = current.manualVersion;
+    const interaction = current.interaction;
+    const previous = interactiveMode;
+    interactiveMode = true;
+    try {
+        await current.editor.command(text);
+        if (current !== ptyProcess || interaction !== current.interaction || !interactiveMode ||
+            version !== current.manualVersion) {
+            throw new Error("会话已变化或收到手动输入，停止后续交互。");
+        }
+        current.launched = true;
+    } catch (error) {
+        if (current === ptyProcess && interaction === current.interaction && !current.launched) {
+            interactiveMode = previous;
+        }
+        throw error;
+    }
+}
+
+function sendProgramInput(current, data) {
+    const foreground = current.editor.foreground?.();
+    if (current !== ptyProcess || !interactiveMode || !current.launched || !foreground ||
+        /^(?:ba|z|da|k|fi)?sh$/.test(foreground) || isExecutingCommand || commandUnresolved) {
+        throw new Error("无法确认前台程序或已收到手动输入，未发送按键。");
+    }
+    current.write(data);
 }
 
 async function processToolCall(rawArgs = {}) {
@@ -633,12 +778,12 @@ async function processToolCall(rawArgs = {}) {
 
     if (commandName === "interruptpowershell" || commandName === "interruptcommand" || commandName === "interruptshell" ||
         (args.action === "cancel" && !args.taskId)) {
-        const interruptedCurrent = Boolean(activeCommandAbort && activeCommandAbort());
+        const interruptedCurrent = activeCommandAbort?.();
         const cancelledQueue = purgeExecutionQueue("命令队列被全局中断取消。");
         const cancelledText = cancelledQueue.length > 0
             ? "\n\n🛡️ 已同步取消排队的 " + cancelledQueue.length + " 个任务。"
             : "";
-        const msg = interruptedCurrent
+        const msg = interruptedCurrent === "cancelled" ? "命令尚未启动，已取消投递。" : interruptedCurrent
             ? "🛑 [中断请求已投递] 已向活动 Shell 会话发送 Ctrl+C；等待底层回执确认收尾。"
             : "ℹ️ 当前无正在等待的同步命令。";
         return { content: [{ type: "text", text: msg + cancelledText }] };
@@ -646,7 +791,12 @@ async function processToolCall(rawArgs = {}) {
 
     if (commandName === "endinteractive" || args.action === "endinteractive") {
         interactiveMode = false;
-        return { content: [{ type: "text", text: "✅ 交互模式已解除，Shell 提示符已复位。" }] };
+        if (ptyProcess) {
+            ptyProcess.launched = false;
+            ptyProcess.interaction = {};
+            if (!isExecutingCommand && !commandUnresolved) ptyProcess.editor?.cancel?.();
+        }
+        return { content: [{ type: "text", text: "交互模式已解除。" }] };
     }
 
     if (commandName === "queryvisible" || args.action === "queryvisible") {
@@ -659,17 +809,14 @@ async function processToolCall(rawArgs = {}) {
         if (!args.key) throw new Error("SendInteractiveKey 缺少 key 参数。");
         const keySpec = parseTerminalKey(args.key);
         const ptyProc = await ensureInteractiveTerminal(args.newSession === true, terminalTarget(args));
-        ptyProc.write(keySpec.data);
+        sendProgramInput(ptyProc, keySpec.data);
         return { content: [{ type: "text", text: "已发送按键 " + keySpec.keyName + " (" + keySpec.repeat + " 次)" }] };
     }
 
     if (commandName === "pasteinteractivetext" || args.action === "pasteinteractivetext") {
         if (typeof args.text !== "string") throw new Error("PasteInteractiveText 缺少 text 参数。");
         const ptyProc = await ensureInteractiveTerminal(args.newSession === true, terminalTarget(args));
-        ptyProc.write("\x1b[200~" + args.text + "\x1b[201~");
-        if (args.submit === true) {
-            ptyProc.write("\r");
-        }
+        sendProgramInput(ptyProc, "\x1b[200~" + args.text + "\x1b[201~" + (args.submit === true ? "\r" : ""));
         return { content: [{ type: "text", text: "已粘贴 " + args.text.length + " 个字符" + (args.submit ? " 并发送回车" : "") + "。" }] };
     }
 
@@ -677,10 +824,16 @@ async function processToolCall(rawArgs = {}) {
         const steps = parseInteractiveSequence(args);
         const ptyProc = await ensureInteractiveTerminal(args.newSession === true, terminalTarget(args));
         const receipts = [];
+        const version = ptyProc.manualVersion;
+        const interaction = ptyProc.interaction;
 
         for (const step of steps) {
+            if (ptyProc !== ptyProcess || interaction !== ptyProc.interaction ||
+                version !== ptyProc.manualVersion || ptyProc.editor.pending()) {
+                throw new Error("会话已变化或收到手动输入，停止后续交互。");
+            }
             if (step.type === "command") {
-                ptyProc.write(step.value + "\r");
+                await startProgram(ptyProc, step.value);
                 receipts.push("[Step " + step.index + "] 执行命令: " + step.value);
             } else if (step.type === "wait") {
                 const ms = parseWaitDuration(step.value);
@@ -688,10 +841,10 @@ async function processToolCall(rawArgs = {}) {
                 receipts.push("[Step " + step.index + "] 等待 " + ms + "ms");
             } else if (step.type === "key") {
                 const keySpec = parseTerminalKey(step.value);
-                ptyProc.write(keySpec.data);
+                sendProgramInput(ptyProc, keySpec.data);
                 receipts.push("[Step " + step.index + "] 按键: " + keySpec.keyName);
             } else if (step.type === "paste") {
-                ptyProc.write("\x1b[200~" + step.value + "\x1b[201~");
+                sendProgramInput(ptyProc, "\x1b[200~" + step.value + "\x1b[201~");
                 receipts.push("[Step " + step.index + "] 粘贴 " + String(step.value).length + " 字符");
             } else if (step.type === "queryVisible") {
                 const visible = await queryVisibleLines(parseInt(step.value, 10) || 200);
@@ -705,8 +858,8 @@ async function processToolCall(rawArgs = {}) {
         const cmd = args.powershell || args.command;
         if (!cmd) throw new Error("StartInteractive 缺少 command 参数。");
         const ptyProc = await ensureInteractiveTerminal(args.newSession === true, terminalTarget(args));
-        ptyProc.write(cmd + "\r");
-        return { content: [{ type: "text", text: "交互程序已启动：" + cmd + "，已在终端中接管。" }] };
+        await startProgram(ptyProc, cmd);
+        return { content: [{ type: "text", text: "交互程序已启动：" + cmd + "，可在终端中输入。" }] };
     }
 
     if (args.action === "async") {
@@ -764,6 +917,7 @@ async function processToolCall(rawArgs = {}) {
 }
 
 function cleanup() {
+    closeInput(ptyProcess);
     if (pendingCommandCleanup) pendingCommandCleanup();
     if (ptyProcess) {
         try { killProcessGroup(ptyProcess.pid); } catch (_) {}
@@ -777,6 +931,8 @@ function cleanup() {
     try {
         shellThemeBridge.dispose();
     } catch (_) {}
+    // newSession 会重载整个模块，提示需由引导层带回新实例。
+    return inputWarning;
 }
 
 module.exports = {
@@ -791,10 +947,12 @@ module.exports = {
     restartSession,
     getSessionState,
     writeSessionInput,
+    writeDirectoryCommand,
     interruptTerminal,
     clearSessionScreen,
     resizeSession: applyPtyResize,
     cleanup,
+    restoreInputWarning(text) { inputWarning = text; },
     parseInteractiveSequence,
     parseWaitDuration,
     parseTerminalKey

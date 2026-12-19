@@ -229,6 +229,13 @@ function handleContextMenuAction(action) {
 // --- IPC 与事件监听 ---
 
 if (window.electronAPI) {
+    // 和换屏在同一解析队列里更新，排队内容不进入终端缓冲。
+    const inputQueue = document.getElementById('input-queue');
+    window.electronAPI.on('powershell-queue', (id, version, text) => {
+        term.write('', () => {
+            if (displayedTerminalId === id && displayedVersion === version) inputQueue.textContent = text;
+        });
+    });
     window.electronAPI.on('powershell-input-rejected', reportRejected);
     window.electronAPI.on('powershell-command-result', (id, sent) => {
         sending = false;
@@ -252,7 +259,7 @@ if (window.electronAPI) {
     });
 
     // --- AI 串行交互请求的 xterm 原生粘贴 ---
-    // xterm.paste 同步触发 onData，收集编码结果交回原请求，不触发人工接管。
+    // xterm.paste 同步触发 onData，收集编码结果交回原请求，不进入用户输入队列。
     let pasteChunks = null;
     window.electronAPI.on('terminal-paste-request', (payload = {}) => {
         const { requestId, text } = payload;
@@ -297,6 +304,7 @@ if (window.electronAPI) {
             else drafts.delete(displayedTerminalId);
             displayedTerminalId = id;
             displayedVersion = version;
+            inputQueue.textContent = '';
             commandInput.value = drafts.get(id) || '';
             document.getElementById('window-title-text').textContent = id === 'user'
                 ? 'VCP PowerShell Terminal' : `终端 ${id} · VCP PowerShell`;

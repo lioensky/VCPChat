@@ -26,7 +26,7 @@
       },
       {
         "command": "StartInteractive",
-        "description": "功能: 启动 snow、codex、claude、vim、fzf 等交互式 CLI，锁定会话为交互模式，立即返回并由用户在终端中接管。\n参数:\n- command / powershell (字符串, 必需): 要启动的交互式命令。\n- newSession (布尔值, 可选, 默认 false): 启动前重建会话。\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 操作独立窗口。"
+        "description": "功能: 启动 snow、codex、claude、vim、fzf 等交互式 CLI，锁定会话为交互模式，立即返回，可在终端中逐键交互。\n参数:\n- command / powershell (字符串, 必需): 要启动的交互式命令。\n- newSession (布尔值, 可选, 默认 false): 启动前重建会话。\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 操作独立窗口。"
       },
       {
         "command": "SendInteractiveKey",

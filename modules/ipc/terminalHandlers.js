@@ -96,15 +96,6 @@ function detachView(view) {
     } catch (_error) {
         // 已取消
     }
-    // 最后一个视图关闭后由执行器检查能否安全交还。
-    if (![...views.values()].some(other => other.terminalId === view.terminalId)) {
-        try {
-            const executor = loadExecutor();
-            if (typeof executor.releaseTerminalHold === 'function') executor.releaseTerminalHold(view.terminalId);
-        } catch (_error) {
-            // 执行器不可用时没有可交还的终端
-        }
-    }
 }
 
 function detachViewsOf(sender) {
@@ -244,7 +235,9 @@ function createView(event, options = {}) {
             );
         }
     }
-    const state = executor.ensureMirrorSession(terminalId);
+    // POSIX 启动接口返回 PTY，挂载所需的尺寸和输入提示要从会话状态读取。
+    executor.ensureMirrorSession(terminalId);
+    const state = executor.getSessionState(terminalId);
 
     const sender = event.sender;
     const id = `term-${Date.now().toString(36)}-${(sequence += 1)}`;
@@ -297,6 +290,8 @@ function createView(event, options = {}) {
         },
         // 清屏之前攒着的输出反正要被清掉；退出前先把剩下的发完，顺序不乱
         onClear: () => { dropData(); emit('terminal:clear', { id }); },
+        // 视图状态和正文分开，排队内容不送入 xterm。
+        onInputQueue: inputQueue => emit('terminal:data', { id, inputQueue }),
         // removed 表示终端被回收或池关闭，不会再起来，侧栏据此关掉标签
         onExit: (exitCode, info) => {
             flushData();
@@ -319,7 +314,8 @@ function createView(event, options = {}) {
 
     return {
         id, pid: state.pid, cols: state.cols, rows: state.rows, shared: true, windowsPty: windowsPtyInfo(),
-        terminalId, kind: state.kind || 'user', replayed, unsafeHandoff: Boolean(state.unsafeHandoff),
+        terminalId, kind: state.kind || 'user', replayed, inputPending: Boolean(state.inputPending),
+        inputQueue: state.inputQueue || '',
     };
 }
 
@@ -388,7 +384,7 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
         }
     });
 
-    // 应答仍由视图所属终端接收，区分用户输入以免误接管。
+    // 协议应答仍送到所属终端，不进入手动输入队列。
     ipcMain.handle('terminal:write', (event, id, data, protocol) => {
         if (!isAllowedSender(event)) return denied;
         if (!getOwnedView(event, id)) return missing;
@@ -486,7 +482,7 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
         return { success: true };
     });
 
-    ipcMain.handle('terminal:cd', (event, id, workspaceId) => {
+    ipcMain.handle('terminal:cd', async (event, id, workspaceId) => {
         if (!isAllowedSender(event)) return denied;
         const view = getOwnedView(event, id);
         if (!view) return missing;
@@ -496,12 +492,10 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
             const state = executor.getSessionState(view.terminalId);
             if (!state.running) return { success: false, error: '终端会话已结束，请先重新启动。' };
             if (state.busy) return { success: false, error: '终端正在执行命令，请等它结束后再切换目录。' };
-            if (state.unsafeHandoff) return { success: false, error: '可能留有手动输入，请检查后手动切换目录。' };
+            if (state.inputPending) return { success: false, error: '手动输入尚未结束，暂时无法切换目录。' };
             // 快捷指令由主进程构造，页面的 terminal:write 不能声明自己是目录跳转。
             const command = buildChangeDirectoryCommand(dir);
-            const sent = executor.writeDirectoryCommand
-                ? executor.writeDirectoryCommand(command, view.terminalId)
-                : executor.writeSessionInput(command, view.terminalId);
+            const sent = await executor.writeDirectoryCommand(command, view.terminalId);
             if (!sent) return { success: false, error: '终端会话已结束，请重新启动。' };
             return { success: true, data: { cwd: dir } };
         } catch (error) {

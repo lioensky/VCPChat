@@ -28,6 +28,8 @@ async function fixture(t, max = 1) {
         './terminalPool': require(path.join(root, 'terminalPool')),
         './commandSecurityCheck': { intelligentSecurityCheckAsync: async () => ({}) },
         './secretRedactor': { redactSecrets: text => text },
+        './commandRunStore': { beginCommandRun: command => ({ command }), finishCommandRun() {} },
+        './commandCapture': { buildCaptureWrapper: () => '' },
         fs: { existsSync: () => false }, chokidar: { watch: () => new EventEmitter() },
         path, crypto: require('node:crypto'), os: { platform: () => 'linux' },
     };
@@ -63,6 +65,28 @@ function installShell(c, writes = []) {
         }),
     });
 }
+
+test('interactive sequence launches through the editor before sending program keys', async t => {
+    const { c, terminal, writes } = await fixture(t);
+    const submitted = [];
+    c.requestSidebar = async () => {};
+    terminal.editor = { submit: async command => submitted.push(command) };
+    await c.processToolCallInternal({
+        command: 'RunInteractiveSequence', terminalId: terminal.id, command1: 'demo', key2: 'up',
+    });
+    assert.deepEqual(submitted, ['demo']);
+    assert.deepEqual(writes, ['\x1b[A']);
+});
+
+test('an editor rejecting an interactive sequence never receives fallback text or Enter', async t => {
+    const { c, terminal, writes } = await fixture(t);
+    c.requestSidebar = async () => {};
+    terminal.editor = { submit: async () => { throw new Error('unfinished line'); } };
+    await assert.rejects(c.processToolCallInternal({
+        command: 'RunInteractiveSequence', terminalId: terminal.id, command1: 'demo', key2: 'enter',
+    }), /unfinished line/);
+    assert.deepEqual(writes, []);
+});
 
 for (const next of ['job', 'interaction']) {
     test('late paste and Enter cannot enter the next ' + next + ' on the same PTY', async t => {
@@ -130,6 +154,262 @@ test('ending an interaction during view setup must not resurrect it or send a pa
     assert.deepEqual(writes, []);
 });
 
+// 提示符是否已清空由 shell 确认，测试不从回显或按键猜测。
+for (const id of ['t1', 'user']) {
+    test('continuation: only the editor may ask for another manual group on ' + id, async t => {
+        const { c, pool, terminal, writes } = await fixture(t);
+        const target = id === 'user' ? pool.ensureUserTerminal() : terminal;
+        target.pty = terminal.pty;
+        const replies = [];
+        target.editor = {
+            probe() {}, dispose() {},
+            sendQueued(data, more) {
+                writes.push(data);
+                replies.push(more);
+            },
+        };
+        const lease = await pool.acquire({ terminalId: id });
+        c.writeSessionInput('echo "first\r', id);
+        const next = pool.acquire({ terminalId: id });
+        next.catch(() => {});
+        c.writeSessionInput('second\r', id);
+        c.writeSessionInput('thi', id);
+        lease.release();
+        assert.deepEqual(writes, ['echo "first\r']);
+        replies.shift()?.();
+        assert.deepEqual(writes, ['echo "first\r', 'second\r']);
+        replies.shift()?.();
+        c.writeSessionInput('rd"\r', id);
+        assert.equal(writes.join(''), 'echo "first\rsecond\rthird"\r');
+        assert.equal(target.lease, null);
+        c.confirmEmptyEditor(target, target.pty);
+        (await next).release();
+    });
+
+    // 用执行回执和空行确认分隔逐键输入，覆盖交还前、中、后三段。
+    test('handoff: live keys never overtake the second queued line on ' + id, async t => {
+        const { c, pool, terminal, writes } = await fixture(t);
+        const target = id === 'user' ? pool.ensureUserTerminal() : terminal;
+        target.pty = terminal.pty;
+        const type = text => {
+            for (const key of text) assert.equal(c.writeSessionInput(key, id), true);
+        };
+        const lease = await pool.acquire({ terminalId: id });
+        type('Get-Location\rWrite-');
+        assert.deepEqual(writes, []);
+        lease.release();
+        assert.deepEqual(writes, ['Get-Location\r']);
+        type('Output "admin typed"\r');
+        assert.deepEqual(writes, ['Get-Location\r'], 'the first manual command has not returned yet');
+        assert.match(c.getSessionState(id).inputQueue, /待发送　Write-Output "admin typed"/);
+        c.confirmEmptyEditor(target, target.pty);
+        assert.deepEqual(writes, ['Get-Location\r', 'Write-Output "admin typed"\r']);
+        c.confirmEmptyEditor(target, target.pty);
+        assert.equal(c.getSessionState(id).inputQueue, '');
+        assert.equal(pool.isFree(target), true);
+    });
+
+    test('handoff: a native half line stays native when an Agent asks for ' + id, async t => {
+        const { c, pool, terminal, writes } = await fixture(t);
+        const target = id === 'user' ? pool.ensureUserTerminal() : terminal;
+        target.pty = terminal.pty;
+        for (const key of 'Write-') c.writeSessionInput(key, id);
+        const next = pool.acquire({ terminalId: id });
+        next.catch(() => {});
+        for (const key of 'Output "admin typed"\r') c.writeSessionInput(key, id);
+        assert.equal(target.lease, null);
+        assert.equal(writes.join(''), 'Write-Output "admin typed"\r');
+        c.confirmEmptyEditor(target, target.pty);
+        (await next).release();
+        assert.equal(pool.isFree(target), true);
+    });
+
+    test('duplex: a named call waits for this shell to confirm a clean editor on ' + id, async t => {
+        const { c, pool, terminal, writes } = await fixture(t);
+        const target = id === 'user' ? pool.ensureUserTerminal() : terminal;
+        target.pty = terminal.pty;
+        c.writeSessionInput('echo "half', id);
+        const next = pool.acquire({ terminalId: id });
+        next.catch(() => {});
+        assert.equal(target.lease, null, 'the view is still attached and the line is incomplete');
+        c.writeSessionInput('\r', id);
+        c.writeSessionInput('more"', id);
+        c.writeSessionInput('\r', id);
+        assert.equal(target.lease, null, 'Enter can also mean continuation');
+        c.attachMirror({ onData() {} }, id)();
+        assert.deepEqual(writes, ['echo "half', '\r', 'more"', '\r']);
+        c.confirmEmptyEditor(target, target.pty);
+        const lease = await next;
+        assert.equal(lease.terminal, target);
+        lease.release();
+        assert.equal(pool.isFree(target), true);
+    });
+
+    test('duplex: queued typing survives backgrounding, gives Ctrl+C priority on ' + id, async t => {
+        const { c, pool, terminal, writes } = await fixture(t);
+        const target = id === 'user' ? pool.ensureUserTerminal() : terminal;
+        target.pty = terminal.pty;
+        const lease = await pool.acquire({ terminalId: id });
+        c.writeSessionInput('cd ', id);
+        c.writeSessionInput('中文\r', id);
+        pool.markBackground(lease);
+        c.writeSessionInput('\x1b[2;1R', id, true);
+        c.writeSessionInput('\x03', id);
+        assert.deepEqual(writes, ['\x1b[2;1R', '\x03']);
+        lease.release();
+        assert.deepEqual(writes, ['\x1b[2;1R', '\x03', 'cd 中文\r']);
+        assert.equal(pool.isFree(target), false);
+        c.confirmEmptyEditor(target, target.pty);
+        assert.equal(pool.isFree(target), true);
+    });
+}
+
+test('handoff: every split between queued typing, first prompt and live editing keeps key order', async t => {
+    const { c, pool, terminal, writes } = await fixture(t);
+    const first = 'Get-Location\r';
+    const keys = [...'Write-Output "admin typed"\r'];
+    const type = (start, end) => {
+        for (const key of keys.slice(start, end)) c.writeSessionInput(key, terminal.id);
+    };
+    // 不依赖计时器，枚举 Agent 结束和第一条人工命令返回时第二行分别打了多少个键。
+    for (let released = 1; released <= keys.length; released++) {
+        for (let ready = released; ready <= keys.length; ready++) {
+            const lease = await pool.acquire({ terminalId: terminal.id });
+            c.writeSessionInput(first, terminal.id);
+            type(0, released);
+            lease.release();
+            type(released, ready);
+            assert.deepEqual(writes, [first]);
+            c.confirmEmptyEditor(terminal, terminal.pty);
+            assert.equal(writes.join(''), first + keys.slice(0, ready).join(''));
+            type(ready, keys.length);
+            assert.equal(writes.join(''), first + keys.join(''));
+            c.confirmEmptyEditor(terminal, terminal.pty);
+            assert.equal(pool.isFree(terminal), true);
+            writes.length = 0;
+        }
+    }
+});
+
+test('handoff: submitted lines stay ahead of later keys but Ctrl+C and reports pass through', async t => {
+    const { c, pool, terminal, writes } = await fixture(t);
+    const id = terminal.id;
+    const lease = await pool.acquire({ terminalId: id });
+    c.writeSessionInput('first\r', id);
+    c.writeSessionInput('second\r', id);
+    lease.release();
+    c.writeSessionInput('th', id);
+    c.writeSessionInput('\x1b[2;1R', id, true);
+    c.writeSessionInput('\x03', id);
+    c.writeSessionInput('ird\r', id);
+    assert.deepEqual(writes, ['first\r', '\x1b[2;1R', '\x03']);
+    c.confirmEmptyEditor(terminal, terminal.pty);
+    assert.equal(writes.at(-1), 'second\r');
+    c.confirmEmptyEditor(terminal, terminal.pty);
+    assert.deepEqual(writes.slice(3), ['second\r', 'third\r']);
+    c.confirmEmptyEditor(terminal, terminal.pty);
+    assert.equal(pool.isFree(terminal), true);
+});
+
+test('stale TUI state cannot send navigation or Enter into a manual draft', async t => {
+    const { c, terminal, pool, writes } = await fixture(t);
+    c.requestSidebar = async () => {};
+    pool.setInteractive(terminal, true);
+    const terminalId = terminal.id;
+    const key = value => c.processToolCallInternal({ command: 'SendInteractiveKey', terminalId, key: value });
+    c.writeSessionInput('draft', terminalId);
+    await assert.rejects(key('up'), /手动输入/);
+    await assert.rejects(key('enter'), /手动输入/);
+    await assert.rejects(c.processToolCallInternal({
+        command: 'PasteInteractiveText', terminalId, text: 'hidden', submit: true,
+    }), /手动输入/);
+    c.writeSessionInput('\x03', terminalId);
+    assert.deepEqual(writes, ['draft', '\x03']);
+});
+
+test('interrupt before editor pickup reports cancellation without claiming Ctrl+C', async t => {
+    const { c, terminal, writes, modules } = await fixture(t);
+    modules.os.tmpdir = () => '.';
+    modules.fs.writeFileSync = () => {};
+    const delivery = Promise.withResolvers();
+    terminal.editor = {
+        submit: () => delivery.promise, dispose() {},
+        cancel() {
+            delivery.reject(new Error('已取消投递'));
+            return true;
+        },
+    };
+    const result = assert.rejects(c.executeSingleCommandInPty(terminal, 'echo test'), /取消投递/);
+    const reply = await c.processToolCallInternal({ command: 'InterruptPowerShell', terminalId: terminal.id });
+    await result;
+    assert.deepEqual(writes, []);
+    assert.match(reply.content[0].text, /取消投递/);
+    assert.doesNotMatch(reply.content[0].text, /已向.*发送 Ctrl\+C/);
+});
+
+test('restart republishes unsent input to the new standalone screen', async t => {
+    const { c, pool, terminal, ui, doc, writes } = await viewer(t);
+    await pool.acquire({ terminalId: terminal.id });
+    c.writeSessionInput('unsubmitted', terminal.id);
+    installShell(c, writes);
+    c.restartSession(terminal.id);
+    await drain(ui.term);
+    assert.deepEqual(writes, []);
+    assert.match(doc.getElementById('input-queue').textContent, /未发送[\s\S]*unsubmitted/);
+});
+
+test('duplex: a draft yields to an earlier submission and keeps editing keys intact', async t => {
+    const { c, pool, terminal, writes } = await fixture(t);
+    const id = terminal.id;
+    const first = await pool.acquire({ terminalId: id });
+    c.writeSessionInput('ab', id);
+    const second = pool.acquire({ terminalId: id });
+    c.writeSessionInput('\x7f\t\x1b[A\r', id);
+    const third = pool.acquire({ terminalId: id });
+    first.release();
+    const next = await second;
+    assert.deepEqual(writes, []);
+    next.release();
+    assert.deepEqual(writes, ['ab\x7f\t\x1b[A\r']);
+    c.confirmEmptyEditor(terminal, {});
+    assert.equal(terminal.lease, null);
+    c.confirmEmptyEditor(terminal, terminal.pty);
+    (await third).release();
+});
+
+test('duplex: restarting drops no pending input silently or into the replacement', async t => {
+    const { c, pool, terminal, writes } = await fixture(t);
+    await pool.acquire({ terminalId: terminal.id });
+    c.writeSessionInput('cd old\r', terminal.id);
+    installShell(c, writes);
+    c.restartSession(terminal.id);
+    await terminal.readyPromise;
+    assert.deepEqual(writes, []);
+    assert.match(c.getSessionState(terminal.id).inputQueue, /未发送[\s\S]*cd old/);
+    assert.equal(terminal.queue.length, 0);
+});
+
+test('duplex: window preview follows its own terminal and stays out of QueryVisible', async t => {
+    const { c, pool, terminal, ui, doc, writes, other } = await viewer(t);
+    const lease = await pool.acquire({ terminalId: terminal.id });
+    ui.term.paste('echo abc');
+    await drain(ui.term);
+    const preview = doc.getElementById('input-queue');
+    assert.match(preview.textContent, /输入中.*echo abc/);
+    assert.equal(c.readReplay(terminal), '');
+    assert.deepEqual(writes, []);
+    c.showTerminalInWindow(other);
+    await drain(ui.term);
+    assert.equal(preview.textContent, '');
+    c.showTerminalInWindow(terminal);
+    await drain(ui.term);
+    assert.match(preview.textContent, /echo abc/);
+    lease.release();
+    await drain(ui.term);
+    assert.equal(preview.textContent, '');
+    assert.deepEqual(writes, ['echo abc']);
+});
+
 for (const leave of ['close', 'switch', 'sidebar']) {
     test('unfinished input is not handed to a queued call on ' + leave, async t => {
         const { c, terminal, pool, writes } = await fixture(t);
@@ -140,11 +420,11 @@ for (const leave of ['close', 'switch', 'sidebar']) {
         waiting.catch(() => {});
         if (leave === 'close') win.emit('closed');
         if (leave === 'switch') c.showTerminalInWindow(pool.ensureUserTerminal());
-        if (leave === 'sidebar') c.releaseTerminalHold(terminal.id);
+        if (leave === 'sidebar') c.attachMirror({ onData() {} }, terminal.id)();
         assert.equal(pool.poolWaiting(), 1, 'cannot reuse a shell with an unsubmitted line');
         assert.deepEqual(writes, ['partial']);
         assert.equal(terminal.held, true);
-        assert.equal(c.getSessionState(terminal.id).unsafeHandoff, true);
+        assert.equal(c.getSessionState(terminal.id).inputPending, true);
         await assert.rejects(c.executeSingleCommandInPty(terminal, 'next'), /手动输入/);
         c.requestSidebar = async () => 'next';
         await assert.rejects(c.processToolCallInternal({
@@ -161,7 +441,7 @@ for (const action of ['exit', 'restart']) {
         c.restartSession(terminal.id);
         await terminal.readyPromise;
         c.writeSessionInput('partial', terminal.id);
-        c.releaseTerminalHold(terminal.id);
+        c.attachMirror({ onData() {} }, terminal.id)();
         const waiting = pool.acquire();
         if (action === 'exit') terminal.pty.exit({ exitCode: 0 });
         else c.restartSession(terminal.id);
@@ -170,7 +450,7 @@ for (const action of ['exit', 'restart']) {
         assert.equal(lease.released, false);
         assert.equal(terminal.lease, lease);
         assert.equal(terminal.held, false);
-        assert.equal(c.getSessionState(terminal.id).unsafeHandoff, false);
+        assert.equal(c.getSessionState(terminal.id).inputPending, false);
         lease.release();
     });
 }
@@ -261,9 +541,8 @@ test('PowerShell window cancels partial title sequences before switching termina
     assert.equal(ui.term.buffer.active.getLine(0).translateToString(true), 'new');
 });
 
-async function sidebarBridge(t) {
-    const h = await fixture(t);
-    const { c } = h;
+async function sidebarBridge(t, executor) {
+    const h = executor ? { modules: {} } : await fixture(t);
     const file = require.resolve('../modules/ipc/terminalHandlers');
     const localRequire = require('node:module').createRequire(file);
     const bridge = { exports: {} };
@@ -287,7 +566,7 @@ async function sidebarBridge(t) {
     const api = require('../preloads/api/terminal').api;
     const call = (name, ...args) => api[name].build({ ipcRenderer })(...args);
     bridge.exports.initialize({
-        ipcMain, mainWindow: { webContents: sender }, executorLoader: () => c.module.exports,
+        ipcMain, mainWindow: { webContents: sender }, executorLoader: () => executor || h.c.module.exports,
         workspaceService: { list: () => [{ id: 'test', enabled: true, path: __dirname }] },
     });
     h.modules['../../../modules/ipc/terminalHandlers'] = bridge.exports;
@@ -306,7 +585,7 @@ test('the preload and IPC preserve protocol input and protect a reopened view fr
         assert.equal(terminal.held, true);
         await call('terminalKill', view.data.id);
         const reopened = await call('terminalCreate', target);
-        assert.equal(reopened.data.unsafeHandoff, true);
+        assert.equal(reopened.data.inputPending, true);
         const jump = await call('terminalChangeDirectory', reopened.data.id, 'test');
         assert.match(jump.error, /手动输入/);
         assert.deepEqual(writes, ['\x1b[1;1R', 'unfinished']);
@@ -339,7 +618,7 @@ for (const [category, data] of [[true, 'echo manual\r'], [true, '\x1b[1;1R\r'], 
             await call('terminalKill', view.data.id);
             assert.deepEqual(writes, [data]);
             assert.equal(terminal.held, true);
-            assert.equal(terminal.unsafeHandoff, true);
+            assert.equal(terminal.manualInputPending, true);
         } finally {
             bridge.exports.disposeAll();
         }
@@ -377,10 +656,10 @@ test('the user terminal also remembers manual input when its window switches awa
     c.showTerminalInWindow(user);
     await drain(ui.term);
     ui.term.paste('unfinished');
-    assert.equal(c.getSessionState(user.id).unsafeHandoff, false);
+    assert.equal(c.getSessionState(user.id).inputPending, true, 'also protected before switching');
     c.showTerminalInWindow(terminal);
     await drain(ui.term);
-    assert.equal(c.getSessionState(user.id).unsafeHandoff, true);
+    assert.equal(c.getSessionState(user.id).inputPending, true);
     assert.deepEqual(writes, ['unfinished']);
 });
 
@@ -793,6 +1072,241 @@ test('old input arriving before the renderer learns of a switch gets an explicit
     assert.deepEqual(otherWrites, []);
 });
 
+// 只装入会话和投递函数，配置、命令记录、Electron 和 PTY 均不加载。
+function posixFixture() {
+    const source = read('../PTYShellExecutor/PTYShellExecutor.impl.js');
+    const writes = [];
+    const claimed = [];
+    const current = {
+        write: data => writes.push(data), process: 'bash', pendingInput: '',
+        editor: {
+            typed() {}, pending: () => false, dispose() {},
+            async command(text) {
+                claimed.push(text);
+                throw new Error('编辑器仍有手动输入');
+            },
+        },
+    };
+    const c = vm.createContext({
+        ptyProcess: current, isExecutingCommand: false, commandUnresolved: false, interactiveMode: false,
+        queueProcessing: false, executionQueue: [], lastKnownSize: {}, inputWarning: '', path,
+        guiWindow: null, notifyMirrors() {}, terminalTarget() {}, prepareTerminalView() {},
+        parseTerminalKey: () => ({ data: '\r' }), parseInteractiveSequence: () => [{ type: 'command', value: 'run' }],
+        defaultConfig: { shellPriority: ['bash', 'zsh', 'fish'] }, process: { env: { SHELL: 'fish' } },
+        require: () => ({ spawnSync: () => ({ status: 0 }) }),
+    });
+    vm.runInContext(source.slice(source.indexOf('function detectShell('), source.indexOf('function applyPtyResize(')), c);
+    vm.runInContext(source.slice(source.indexOf('async function ensureInteractiveTerminal('),
+        source.indexOf('function cleanup(')), c);
+    return { c, current, writes, claimed };
+}
+
+for (const command of ['StartInteractive', 'RunInteractiveSequence', 'PasteInteractiveText',
+    'SendInteractiveKey', 'directory']) {
+    test('POSIX recreated prompt cannot authorize ' + command + ' on a partial line', async () => {
+        const { c, writes, claimed } = posixFixture();
+        c.writeSessionInput('sleep 1\r');
+        c.writeSessionInput('draft');
+        const send = command === 'directory'
+            ? async () => (c.writeDirectoryCommand || c.writeSessionInput)('cd home\r')
+            : () => c.processToolCall({ command, powershell: 'run', text: 'bad', submit: true, key: 'enter' });
+        await assert.rejects(send(), /手动输入|前台程序/);
+        assert.deepEqual(writes, ['sleep 1\r', 'draft']);
+        if (['StartInteractive', 'RunInteractiveSequence', 'directory'].includes(command)) {
+            assert.equal(claimed.length, 1);
+        }
+        assert.equal(c.interactiveMode, false);
+    });
+}
+
+test('POSIX only sends raw keys to an acknowledged foreground program before manual input', async () => {
+    const { c, current, writes } = posixFixture();
+    let name = 'bash';
+    current.editor.foreground = () => name;
+    current.editor.command = async () => {};
+    await c.processToolCall({ command: 'StartInteractive', powershell: 'vim' });
+    const enter = () => c.processToolCall({ command: 'SendInteractiveKey', key: 'enter' });
+    await assert.rejects(enter(), /前台程序/);
+    name = 'vim';
+    await enter();
+    c.writeSessionInput('mine');
+    await assert.rejects(enter(), /手动输入/);
+    assert.deepEqual(writes, ['\r', 'mine']);
+});
+
+test('POSIX ending the interaction during a sequence invalidates later launch steps', async () => {
+    const { c, current, claimed } = posixFixture();
+    current.editor.command = async text => claimed.push(text);
+    c.parseInteractiveSequence = () => [
+        { type: 'command', value: 'first' }, { type: 'wait', value: 1 }, { type: 'command', value: 'late' },
+    ];
+    c.parseWaitDuration = Number;
+    c.delay = () => c.processToolCall({ command: 'EndInteractive' });
+    await assert.rejects(c.processToolCall({ command: 'RunInteractiveSequence' }), /交互/);
+    assert.deepEqual(claimed, ['first']);
+});
+
+test('POSIX rebuild retains the unsent text while the view is closed', () => {
+    const { c, current, writes } = posixFixture();
+    current.pendingInput = 'keep this';
+    c.closeInput(current);
+    c.ptyProcess = null;
+    assert.match(c.getSessionState().inputQueue, /未发送.*keep this/);
+    c.ptyProcess = { pendingInput: '' };
+    assert.match(c.getSessionState().inputQueue, /未发送.*keep this/);
+    c.ipcMain = new EventEmitter();
+    const messages = [];
+    const sender = { send: (name, data) => messages.push([name, data]) };
+    c.guiWindow = { webContents: sender, isDestroyed: () => false };
+    c.shellThemeBridge = { sendSnapshot() {} };
+    const source = read('../PTYShellExecutor/PTYShellExecutor.impl.js');
+    vm.runInContext(source.slice(source.indexOf('if (ipcMain) {'), source.indexOf('function openGuiTerminal(')), c);
+    c.ipcMain.emit('shell-gui-ready', { sender });
+    assert.equal(messages.at(-1)[0], 'shell-data');
+    assert.match(messages.at(-1)[1].inputQueue, /未发送.*keep this/);
+    assert.deepEqual(writes, []);
+});
+
+// 公开入口会删除模块缓存，必须用两个独立的实现上下文检验提示交接。
+function posixReloadFixture() {
+    const contexts = [];
+    const writes = [];
+    const launches = [];
+    const modules = {
+        path, fs: { existsSync: () => false },
+        './PluginErrorReporter': class { installProcessHooks() {} capture() {} },
+        './ShellThemeBridge': { createShellThemeBridge: () => ({ start: () => ({ dispose() {} }) }) },
+        './shellEditor': { createPosixEditor: () => ({
+            pending: () => false, typed() {}, dispose() {}, command: async text => launches.push(text),
+        }) },
+        '../../../modules/ipc/terminalHandlers': { requestTerminalView: async () => {} },
+        child_process: { spawnSync: () => ({ status: 0 }) },
+        '@xterm/headless': { Terminal: class { write(_data, done) { done(); } reset() {} } },
+        'node-pty': { spawn: () => ({
+            onData(fn) { this.output = fn; }, onExit() {}, kill() {}, write: data => writes.push(data),
+        }) },
+    };
+    const source = read('../PTYShellExecutor/PTYShellExecutor.impl.js');
+    function load(id) {
+        if (id !== './PTYShellExecutor.impl') return modules[id] || {};
+        if (!load.cache[id]) {
+            const context = vm.createContext({
+                module: {}, require: load, __dirname: '.', process: { env: {} }, console,
+            });
+            vm.runInContext(source, context);
+            contexts.push(context);
+            load.cache[id] = context.module.exports;
+        }
+        return load.cache[id];
+    }
+    load.cache = {};
+    load.resolve = id => id;
+    const entry = { module: {}, require: load, console };
+    vm.runInNewContext(read('../PTYShellExecutor/PTYShellExecutor.js'), entry);
+    return { api: entry.module.exports, contexts, writes, launches };
+}
+
+test('POSIX public newSession carries only the unsent warning across module reloads', async () => {
+    const { api, contexts, writes, launches } = posixReloadFixture();
+    api.ensureMirrorSession();
+    vm.runInContext('isExecutingCommand = true', contexts[0]);
+    api.writeSessionInput('echo queued\rdraft');
+    assert.match(api.getSessionState().inputQueue, /等待发送/);
+    for (const flag of [{ newSession: true }, { newSession: 'true' }, { reload: true }]) {
+        const count = contexts.length;
+        await api.processToolCall({ command: 'StartInteractive', powershell: 'run', ...flag });
+        assert.equal(contexts.length, count + 1);
+        assert.equal(api.getSessionState().running, true);
+        assert.match(api.getSessionState().inputQueue, /未发送.*echo queued\rdraft/);
+        assert.equal(api.ensureMirrorSession().pendingInput, '');
+    }
+    assert.deepEqual(launches, ['run', 'run', 'run']);
+    assert.deepEqual(writes, []);
+    api.writeSessionInput('new');
+    assert.equal(api.getSessionState().inputQueue, '');
+    assert.deepEqual(writes, ['new']);
+    api.cleanup();
+});
+
+// 经真实预加载、IPC 和可重载的工具入口验证新旧侧栏。
+for (const open of ['after', 'before']) {
+    test('POSIX sidebar opened ' + open + ' tool reload receives current session state', async t => {
+        const { api, contexts, writes } = posixReloadFixture();
+        const { call, bridge } = await sidebarBridge(t, api);
+        t.after(() => {
+            bridge.exports.disposeAll();
+            api.cleanup();
+        });
+        const events = [];
+        call('onTerminalClear', ({ id }) => events.push([id, 'clear']));
+        call('onTerminalData', ({ id, data, inputQueue }) => events.push([id, inputQueue ?? data]));
+        const create = async () => {
+            const view = await call('terminalCreate', { terminalId: 'user' });
+            assert.equal(view.success, true, view.error);
+            await new Promise(resolve => setImmediate(resolve));
+            return view.data;
+        };
+        const old = api.ensureMirrorSession();
+        let view = open === 'before' ? await create() : null;
+        vm.runInContext('isExecutingCommand = true', contexts[0]);
+        api.writeSessionInput('echo queued\rdraft');
+        const rebuild = flag => api.processToolCall({ command: 'StartInteractive', powershell: 'run', ...flag });
+        await rebuild({ newSession: true });
+        const warning = api.getSessionState().inputQueue;
+        assert.match(warning, /未发送.*echo queued\rdraft/);
+        if (!view) {
+            api.resizeSession(101, 31);
+            api.ensureMirrorSession().editor.pending = () => true;
+            view = await create();
+            assert.equal(view.inputQueue, warning);
+            assert.equal(view.inputPending, true);
+            assert.deepEqual([view.cols, view.rows], [101, 31]);
+        } else {
+            api.ensureMirrorSession().output('first');
+            assert.deepEqual(events.at(-1), [view.id, 'first']);
+        }
+        const { id } = view;
+        events.length = 0;
+        await rebuild({ reload: true });
+        old.output('stale');
+        api.ensureMirrorSession().output('fresh');
+        await call('terminalWrite', id, 'new');
+        assert.deepEqual(events, [[id, 'clear'], [id, warning], [id, 'fresh'], [id, '']]);
+        assert.deepEqual(writes, ['new']);
+        await call('terminalKill', id);
+        events.length = 0;
+        api.ensureMirrorSession().output('detached');
+        await rebuild({ newSession: true });
+        api.ensureMirrorSession().output('after detach');
+        assert.deepEqual(events, []);
+    });
+}
+
+test('POSIX unsupported preferred shell cannot create a permanently blocked session', () => {
+    const { c } = posixFixture();
+    assert.match(c.detectShell('/bin/fish'), /bash|zsh/);
+});
+
+test('duplex: POSIX keeps queued user input away from a running wrapper', () => {
+    const source = read('../PTYShellExecutor/PTYShellExecutor.impl.js');
+    const writes = [];
+    const current = { write: data => writes.push(data), pendingInput: '' };
+    const c = vm.createContext({
+        ptyProcess: current, isExecutingCommand: true, commandUnresolved: false,
+        guiWindow: null, inputWarning: '', notifyMirrors() {},
+    });
+    for (const name of ['writeSessionInput', 'showPendingInput', 'flushPendingInput']) {
+        const start = source.indexOf('function ' + name + '(');
+        if (start >= 0) vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), c);
+    }
+    c.writeSessionInput('echo hello\r');
+    c.writeSessionInput('\x03');
+    assert.deepEqual(writes, ['\x03']);
+    c.isExecutingCommand = false;
+    c.flushPendingInput(current);
+    assert.deepEqual(writes, ['\x03', 'echo hello\r']);
+});
+
 test('POSIX window replays the initial screen without writing historical reports to the shell', async t => {
     const { window: win } = new JSDOM('<main></main>', {
         pretendToBeVisual: true, runScripts: 'outside-only', virtualConsole: new VirtualConsole(),
@@ -812,12 +1326,16 @@ test('POSIX window replays the initial screen without writing historical reports
     const c = vm.createContext({
         ipcMain, path, __dirname: '.', guiWindow: null, shellThemeBridge: { sendSnapshot() {} },
         ptyProcess: { write: data => writes.push(data) }, replayBuffer: 'saved\x1b[6n',
+        inputWarning: '', getSessionState: () => ({ inputQueue: '' }),
         BrowserWindow: class extends EventEmitter {
             constructor() { super(); this.webContents = sender; }
             isDestroyed() { return false; }
             loadFile() {}
         },
     });
+    c.isExecutingCommand = c.commandUnresolved = false;
+    const startInput = impl.indexOf('function writeSessionInput(');
+    vm.runInContext(impl.slice(startInput, impl.indexOf('\n}', startInput) + 2), c);
     vm.runInContext(impl.slice(impl.indexOf('if (ipcMain) {'), impl.indexOf('function openGuiTerminal(')), c);
     c.ensureGuiWindow();
     const contextBridge = { exposeInMainWorld(name, api) { win[name] = api; } };
@@ -865,6 +1383,7 @@ test('Linux restart discards output already queued inside the real headless xter
     const impl = read('../PTYShellExecutor/PTYShellExecutor.impl.js');
     const c = vm.createContext({
         path, Terminal, lastKnownSize: { cols: 80, rows: 24 }, headlessTerminal: null, guiWindow: null,
+        closeInput() {}, createPosixEditor() {}, inputWarning: '',
         ptyProcess: null, pendingCommandCleanup: null, process: { env: {} }, withPagerDisabledEnv: env => env,
         notifyMirrors() {}, appendReplay() {}, clearReplay() {}, killProcessGroup() {}, detectShell: () => 'bash',
         pty: { spawn: () => ({ kill() {}, onExit() {}, onData(fn) { this.data = fn; } }) },
