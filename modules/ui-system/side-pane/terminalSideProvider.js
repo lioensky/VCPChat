@@ -12,11 +12,12 @@
 import { getHttpLinksForTerminalBufferLine } from './terminalLinks.js';
 import { buildTerminalTheme } from './terminalTheme.js';
 import { TERMINAL_COLOR_PRESETS, readTerminalAppearance, watchTerminalAppearance } from './terminalAppearance.js';
-import { mountPromptLine } from './terminalPromptLine.js';
+import { mountPromptLine, readPrompt } from './terminalPromptLine.js';
 import { normalizePowerShellReadlineRedraw } from './terminalDataTransform.js';
 import { createSidePaneRootScope } from './side-pane-occurrence.js';
 import { mountTerminalPixelScroll } from './terminalPixelScroll.js';
-import { USER_TERMINAL_ID, normalizeTerminalId, terminalIdFromTab, terminalTab, terminalTabId } from './terminalTabIds.js';
+import { USER_TERMINAL_ID, terminalIdFromTab, terminalTab } from './terminalTabIds.js';
+import { createTerminalPanel } from './terminalPanel.js';
 
 const REPLAY_SETTLE_MS = 1500; // 回放迟迟不来时也要改回视图自己的尺寸
 const GO_OPTION_VALUE = '';
@@ -84,6 +85,7 @@ export function createTerminalSideProvider({
     document: doc = document,
     api = (typeof window !== 'undefined' ? window.electronAPI : null),
     sidePaneController = null,
+    terminalPool = null,
     xtermLoader = loadXterm,
     onOpenUrl = null, // 点击终端里的 http(s) 链接：交给自带浏览器标签打开
     uiHelper = null
@@ -93,13 +95,39 @@ export function createTerminalSideProvider({
         ? uiHelper.showConfirmDialog(message, title, confirmText, '取消', true)
         : doc.defaultView.confirm(message));
     const kind = 'terminal';
+    // 现有画面和只读快照按同一规则取行。快照解析器不绑定输入或 PTY。
+    function screenText(term, maxLines) {
+        const buffer = term.buffer.active;
+        const count = Number.isInteger(maxLines) && maxLines > 0 ? Math.min(maxLines, 2000) : buffer.length;
+        const lines = [];
+        for (let i = Math.max(0, buffer.length - count); i < buffer.length; i++) {
+            lines.push(buffer.getLine(i)?.translateToString(true) || '');
+        }
+        return lines.join('\n').trim();
+    }
+
+    async function querySnapshot(terminalId, maxLines) {
+        const res = await api.terminalCreate({ terminalId, snapshotOnly: true });
+        if (!res?.success) throw new Error(res?.error || '终端读屏失败。');
+        const { replay, cols, rows, windowsPty } = res.data;
+        if (!replay) return '';
+        const { Terminal } = await xtermLoader(doc);
+        const term = new Terminal({ cols, rows, scrollback: 5000, windowsPty: windowsPty || undefined });
+        try {
+            await new Promise(resolve => term.write(normalizePowerShellReadlineRedraw(replay, !!windowsPty), resolve));
+            return screenText(term, maxLines);
+        } finally {
+            term.dispose();
+        }
+    }
+
     // 标签打开期间的终端会话：xterm、对应终端的连接、输出订阅都在这里，视图休眠不动它们，关标签才释放
     const sessions = new WeakMap(); // occurrence -> session
 
     /**
      * @param {AbortSignal | null} signal 标签关掉时 abort；没有时（旧的两参数挂载）由视图的 dispose 一起释放
      */
-    function createSession(xterm, signal, terminalId = USER_TERMINAL_ID) {
+    function createSession(xterm, signal, terminalId = USER_TERMINAL_ID, onInput, onRemoved, onDirectory) {
         const screen = doc.createElement('div');
         screen.className = 'side-terminal-screen';
 
@@ -146,6 +174,12 @@ export function createTerminalSideProvider({
             }
         });
         session.term = term;
+        // 切换器独立于提示行开关。订阅跟随会话，休眠重挂时不重复注册。
+        const directoryReader = onDirectory && term.onWriteParsed?.(() => {
+            if (session.disposed || !term.buffer?.active) return;
+            const cwd = readPrompt(term);
+            if (cwd) onDirectory(cwd);
+        });
         // 有选区时 Ctrl/Cmd+C 复制选区，不给当前 PTY 发 ^C（会打断正在跑的命令）；
         // 副屏自己的快捷键（Ctrl/Cmd+Alt+B、Ctrl+PageUp/PageDown）不写进 shell
         term.attachCustomKeyEventHandler?.((event) => {
@@ -276,12 +310,15 @@ export function createTerminalSideProvider({
         const inputSignal = term._core?.coreService?.onUserInput?.(() => { userInput = true; });
         term.onData((data) => {
             const protocol = Boolean(inputSignal) && !userInput;
+            // 回放里的光标等查询属于过去，不能把应答送给现在的进程。
+            if (session.replaying && !userInput && !pasteChunks) return;
             userInput = false;
             if (pasteChunks) {
                 pasteChunks.push(data);
                 return;
             }
             if (session.exited || session.disposed) return;
+            if (!protocol && data) onInput?.();
             if (data.length > WRITE_LIMIT_CHARS) noticeRejectedWrite();
             else if (session.sessionId) {
                 Promise.resolve(api.terminalWrite?.(session.sessionId, data, protocol)).then(result => {
@@ -310,6 +347,7 @@ export function createTerminalSideProvider({
         }
         session.claimSize = () => {
             if (!session.sessionId || session.disposed || session.awaitingReplay) return;
+            if (!session.view || session.view.isDisplayed?.() === false) return;
             const size = session.ptySize;
             if (size && size.cols === term.cols && size.rows === term.rows) return;
             session.ptySize = { cols: term.cols, rows: term.rows };
@@ -325,8 +363,16 @@ export function createTerminalSideProvider({
 
         const unsubscribeData = api.onTerminalData?.((payload) => {
             if (payload?.id === session.sessionId && typeof payload.data === 'string') {
-                term.write(normalizePowerShellReadlineRedraw(payload.data, session.powershell),
-                    session.awaitingReplay ? session.finishReplay : undefined);
+                const data = normalizePowerShellReadlineRedraw(payload.data, session.powershell);
+                if (payload.replay) {
+                    session.replaying = true;
+                    term.write(data, () => {
+                        session.replaying = false;
+                        session.finishReplay?.();
+                    });
+                } else {
+                    term.write(data, session.awaitingReplay ? session.finishReplay : undefined);
+                }
             }
         });
         // 主进程起了新 PTY，重置这个终端的各个视图。
@@ -336,6 +382,7 @@ export function createTerminalSideProvider({
             term.write('\x18', () => {
                 if (session.disposed) return;
                 term.reset();
+                onDirectory?.('');
                 session.view?.promptLine?.reset();
             });
             session.workspaceId = GO_OPTION_VALUE;
@@ -351,14 +398,10 @@ export function createTerminalSideProvider({
         const unsubscribeExit = api.onTerminalExit?.((payload) => {
             if (payload?.id !== session.sessionId) return;
             session.exited = true;
-            // Agent 终端空闲回收了，不会再起来：没在看这个标签就直接关掉，正看着就留一句话
+            // 回收只移除对应会话，其他终端和外层标签继续使用。
             if (payload.removed) {
                 session.removed = true;
-                const tabId = terminalTabId(session.terminalId);
-                if (sidePaneController?.getSnapshot?.().activeTabId !== tabId) {
-                    void sidePaneController?.closeTab?.(tabId);
-                    return;
-                }
+                if (onRemoved) return onRemoved();
                 term.write(`\r\n\x1b[2m[终端 ${session.terminalId} 已${payload.reason === 'idle' ? '空闲回收' : '关闭'}，可以关掉这个标签]\x1b[0m\r\n`);
                 setStatus('终端已关闭', 'exited');
                 return;
@@ -416,16 +459,20 @@ export function createTerminalSideProvider({
                     : '可能留有手动输入，退出或重启会话后可恢复自动输入', 'held');
             }
             if (Number.isInteger(res.data.cols) && Number.isInteger(res.data.rows)) session.ptySize = { cols: res.data.cols, rows: res.data.rows };
-            // 已有的输出是按 PTY 当时的尺寸排的（ConPTY 用绝对光标位置重绘整屏），按这个视图的尺寸画会留下大段空行、
-            // 命令行错位。拿着焦点的视图也先按 PTY 的尺寸画完回放，再改成自己的尺寸，xterm 自己重排
-            if (res.data.replayed && session.ptySize && (term.cols !== session.ptySize.cols || term.rows !== session.ptySize.rows)) {
-                session.awaitingReplay = true;
-                term.resize?.(session.ptySize.cols, session.ptySize.rows);
-                const fallback = setTimeout(() => session.finishReplay(), REPLAY_SETTLE_MS);
-                session.finishReplay = () => {
+            // 已有的输出是按 PTY 当时的尺寸排的（ConPTY 用绝对光标位置重绘整屏），
+            // 按这个视图的尺寸画会留下大段空行、命令行错位。先按 PTY 的尺寸画完回放，再改成自己的尺寸，xterm 自己重排
+            // 后台临时挂载时，即使尺寸相同，也得等首包回放到达并解析完括号粘贴模式。
+            if (res.data.replayed) {
+                let complete;
+                session.awaitingReplay = new Promise(resolve => { complete = resolve; });
+                if (session.ptySize) term.resize?.(session.ptySize.cols, session.ptySize.rows);
+                const fallback = setTimeout(() => session.finishReplay(false), REPLAY_SETTLE_MS);
+                session.finishReplay = (parsed = true) => {
                     clearTimeout(fallback);
                     if (!session.awaitingReplay) return;
-                    session.awaitingReplay = false;
+                    session.awaitingReplay = null;
+                    complete(parsed);
+                    if (session.disposed || !session.view || session.view.isDisplayed?.() === false) return;
                     session.fit();
                     if (hasFocus()) session.claimSize();
                 };
@@ -477,6 +524,7 @@ export function createTerminalSideProvider({
         session.dispose = () => {
             if (session.disposed) return;
             session.disposed = true;
+            session.finishReplay?.(false);
             session.generation += 1;
             session.view = null;
             themeObserver?.disconnect();
@@ -486,6 +534,7 @@ export function createTerminalSideProvider({
             unsubscribeResized?.();
             unsubscribeExit?.();
             inputSignal?.dispose();
+            directoryReader?.dispose();
             session.stopPixelScroll?.();
             // Only closes this view; the terminal session belongs to VCPChat's terminal.
             if (session.sessionId) api.terminalKill?.(session.sessionId);
@@ -502,20 +551,22 @@ export function createTerminalSideProvider({
         return session;
     }
 
-    return {
+    const single = {
         kind,
 
         /**
          * Opens (or focuses) a terminal tab.
-         * 终端池里每个终端一个标签；不带 terminalId 打开用户终端
+         * 不提供终端池的宿主仍使用单会话视图。
          */
         async openTerminalTab(options = {}) {
             if (!sidePaneController) return null;
             const { terminalId, ...rest } = options || {};
-            return sidePaneController.openTab({ ...terminalTab(normalizeTerminalId(terminalId)), ...rest });
+            return sidePaneController.openTab({ ...rest, ...terminalTab(), terminalId });
         },
 
-        async mountTab(tab, viewElement, { scope: viewScope = null, occurrence = null } = {}) {
+        async mountTab(tab, viewElement, {
+            scope: viewScope = null, occurrence = null, onInput, onRemoved, isDisplayed, onDirectory
+        } = {}) {
             if (!viewElement) return null;
             viewElement.innerHTML = '';
             viewElement.classList.add('side-terminal-view');
@@ -621,7 +672,7 @@ export function createTerminalSideProvider({
                     throw new Error(`终端组件加载失败：${err?.message || err}`, { cause: err });
                 }
                 if (occurrence?.signal?.aborted) return null;
-                session = createSession(xterm, occurrence?.signal || null, terminalIdFromTab(tab));
+                session = createSession(xterm, occurrence?.signal || null, terminalIdFromTab(tab), onInput, onRemoved, onDirectory);
                 if (occurrence) sessions.set(occurrence, session);
             }
             const { term, screen } = session;
@@ -633,10 +684,10 @@ export function createTerminalSideProvider({
             // 会话本身跟着 occurrence 走，不放进来
             const own = createSidePaneRootScope(viewScope, 'terminal');
             let cancelFit = null;
-            const view = { render: () => {
+            const view = { isDisplayed, render: () => {
                 renderStatus(session.status);
                 wsSelect.value = session.workspaceId;
-                // 已回收的标签保留最后一屏供复制，不能再操作原终端。
+                // 单会话宿主没有切换器，回收后保留末屏并禁用操作。
                 const offline = !session.sessionId || session.exited || session.status.state === 'pending';
                 wsSelect.disabled = offline || session.directoryOperation || wsSelect.options.length <= 1;
                 restartBtn.disabled = Boolean(session.removed);
@@ -750,6 +801,9 @@ export function createTerminalSideProvider({
             };
 
             return {
+                fit() {
+                    session.fit();
+                },
                 focus() {
                     session.fit();
                     term?.focus();
@@ -758,18 +812,13 @@ export function createTerminalSideProvider({
                 async handleTerminalRequest(request) {
                     if (session.disposed || !session.sessionId) throw new Error('终端视图已关闭。');
                     if (request.action === 'open') return { id: session.sessionId };
+                    if (session.awaitingReplay && !await session.awaitingReplay) {
+                        throw new Error('终端回放未完成，请重试。');
+                    }
                     // xterm.write 异步解析；空写回调是屏幕读取和粘贴前的解析屏障。
                     await new Promise(resolve => term.write('', resolve));
                     if (session.disposed) throw new Error('终端视图已关闭。');
-                    if (request.action === 'query') {
-                        const buffer = term.buffer.active;
-                        const count = Number.isInteger(request.maxLines) && request.maxLines > 0 ? Math.min(request.maxLines, 2000) : buffer.length;
-                        const lines = [];
-                        for (let i = Math.max(0, buffer.length - count); i < buffer.length; i++) {
-                            lines.push(buffer.getLine(i)?.translateToString(true) || '');
-                        }
-                        return lines.join('\n').trim();
-                    }
+                    if (request.action === 'query') return screenText(term, request.maxLines);
                     if (request.action === 'paste') {
                         if (typeof request.text !== 'string' || request.text.length > 100000) throw new Error('粘贴参数无效。');
                         if (session.exited) throw new Error('终端已退出。');
@@ -785,4 +834,7 @@ export function createTerminalSideProvider({
             };
         }
     };
+    return terminalPool ? createTerminalPanel({
+        doc, controller: sidePaneController, pool: terminalPool, mountSession: single.mountTab, querySnapshot, uiHelper,
+    }) : single;
 }

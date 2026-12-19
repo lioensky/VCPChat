@@ -384,8 +384,66 @@ test('the user terminal also remembers manual input when its window switches awa
     assert.deepEqual(writes, ['unfinished']);
 });
 
-async function sidebar(t, api) {
+test('a live lease publishes its topic and short label, then becomes idle without exposing arguments', async t => {
+    const { c, call, terminal, bridge } = await sidebarBridge(t);
+    const entered = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    c.executeSingleCommandInPty = () => { entered.resolve(); return finish.promise; };
+    c.formatJobOutput = () => 'done';
+    const sent = [];
+    const off = call('onTerminalPoolChanged', list => sent.push(list));
+    c.requestSidebar = async () => {};
+    const run = (powershell, topicId, terminalLabel, groupId) => c.processToolCallInternal({
+        command: 'ExecutePowerShell', powershell, terminalLabel, terminalId: terminal.id, topicId: 'spoof',
+    }, { vcpContext: { callerContext: { agentId: 'a', topicId, groupId } } });
+    try {
+        await call('terminalList');
+        const pending = run('git status private-argument', 'first', '检查改动');
+        await Promise.race([entered.promise, pending]);
+        const state = () => c.listTerminalStates().find(item => item.id === terminal.id);
+        assert.equal(state().label, '检查改动');
+        assert.equal(state().topicId, 'first');
+        assert.equal(state().agentId, 'a');
+        assert.equal(state().state, 'busy');
+        assert.ok(!JSON.stringify(state()).includes('private-argument'));
+        const first = state().useOrder;
+        const waitState = async expected => {
+            for (let i = 0; i < 50 && sent.at(-1)?.[0]?.state !== expected; i++) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            assert.equal(sent.at(-1)?.[0]?.state, expected);
+        };
+        await waitState('busy');
+        finish.resolve('ok');
+        await pending;
+        await waitState('idle');
+        await run('npm test -- private-argument', 'second');
+        assert.equal(state().label, 'npm test');
+        assert.equal(state().topicId, 'second');
+        assert.ok(state().useOrder > first);
+        await run('git status', 'second');
+        assert.equal(state().label, 'git');
+        for (const invalid of ['t12', '带换行\n', 'a/b', '1234567890123', 12]) {
+            await run('git status', 'second', invalid);
+            assert.equal(state().label, 'git');
+        }
+        await run('echo x', 'second', '提交代码');
+        assert.equal(state().label, '提交代码');
+        await run('git status', 'second');
+        assert.equal(state().label, '提交代码');
+        await run('git status', 'second', undefined, 'group1');
+        assert.equal(state().groupId, 'group1');
+        assert.equal(state().label, 'git');
+    } finally {
+        finish.resolve('ok');
+        off();
+        bridge.exports.disposeAll();
+    }
+});
+
+async function sidebar(t, api, mode = 'single') {
     const { createTerminalSideProvider } = await import('../modules/ui-system/side-pane/terminalSideProvider.js');
+    const { createTerminalPoolEntries } = await import('../modules/ui-system/side-pane/terminalPoolEntries.js');
     const { window: win } = new JSDOM('<main></main>', {
         pretendToBeVisual: true, runScripts: 'outside-only', virtualConsole: new VirtualConsole(),
     });
@@ -393,8 +451,11 @@ async function sidebar(t, api) {
     win.matchMedia = () => ({ matches: false, addListener() {}, removeListener() {} });
     win.eval(fs.readFileSync(require.resolve('xterm'), 'utf8'));
     let term;
+    const terminalPool = mode === 'single' ? undefined : createTerminalPoolEntries({ chatAPI: api });
+    t.after(() => terminalPool?.dispose());
     const provider = createTerminalSideProvider({
         document: win.document,
+        terminalPool,
         api: {
             loadSettings: async () => ({ terminalColorScheme: 'follow' }),
             ...api,
@@ -405,9 +466,109 @@ async function sidebar(t, api) {
             },
         }),
     });
+    if (mode === 'detached') return provider;
+    if (mode === 'panel') {
+        const main = win.document.querySelector('main');
+        const panel = await provider.mountTab({ id: 'terminal:main' }, main);
+        return { provider, panel, main };
+    }
     const view = await provider.mountTab({ id: 'terminal:t1' }, win.document.querySelector('main'));
     return { view, term };
 }
+
+// 查询由实际执行器发起，走完视图请求、预加载和 IPC，再核对原进程和输出。
+for (const mode of ['detached', 'panel']) {
+    for (const exited of [false, true]) {
+        test(`background QueryVisible preserves the last screen and PTY, ${mode}, exited=${exited}`,
+            t => checkBackgroundQuery(t, mode, exited));
+    }
+}
+
+async function checkBackgroundQuery(t, mode, exited) {
+    const { c, call, terminal, writes, bridge } = await sidebarBridge(t);
+    const api = Object.fromEntries(['terminalCreate', 'terminalKill', 'terminalWrite', 'onTerminalData']
+        .map(name => [name, (...args) => call(name, ...args)]));
+    api.terminalList = async () => call('terminalList');
+    installShell(c, writes);
+    c.restartSession(terminal.id);
+    await terminal.readyPromise;
+    c.appendReplay(terminal, 'first\r\nlast screen\x1b[6n');
+    if (exited) terminal.pty.exit({ exitCode: 0 });
+    const original = terminal.pty;
+    const replay = c.readReplay(terminal);
+    const mounted = await sidebar(t, api, mode);
+    const provider = mounted.provider || mounted;
+    const selected = () => mounted.main?.querySelector('[data-terminal-pane]:not([hidden])')?.dataset.terminalPane;
+    if (mode === 'panel') assert.equal(selected(), 'user');
+    const off = call('onTerminalViewRequest', async request => {
+        try {
+            const data = await provider.handleRequest(request);
+            await call('terminalViewResponse', { requestId: request.requestId, success: true, data });
+        } catch (error) {
+            await call('terminalViewResponse', { requestId: request.requestId, success: false, error: error.message });
+        }
+    });
+    try {
+        const result = await c.processToolCallInternal({ command: 'QueryVisible', terminalId: terminal.id });
+        assert.equal(terminal.pty, original);
+        assert.deepEqual(writes, []);
+        assert.equal(c.readReplay(terminal), replay);
+        assert.match(result.content[0].text, /first\nlast screen/);
+        assert.equal(terminal.sinks.size, 0);
+        if (mode === 'panel') assert.equal(selected(), 'user');
+    } finally {
+        off();
+        mounted.panel?.dispose();
+        bridge.exports.disposeAll();
+    }
+}
+
+test('sidebar suppresses cursor reports from replay but answers a new live query', async t => {
+    const { c, call, terminal, writes, bridge } = await sidebarBridge(t);
+    const api = Object.fromEntries(['terminalCreate', 'terminalKill', 'terminalWrite', 'onTerminalData']
+        .map(name => [name, (...args) => call(name, ...args)]));
+    c.appendReplay(terminal, 'first\x1b[6n');
+    const live = Promise.withResolvers();
+    api.onTerminalData = fn => call('onTerminalData', payload => {
+        fn(payload);
+        if (payload.data === '\x1b[6n') live.resolve();
+    });
+    const { view, term } = await sidebar(t, api);
+    try {
+        assert.equal(await view.handleTerminalRequest({ action: 'query' }), 'first');
+        assert.deepEqual(writes, []);
+        c.notifyMirrors(terminal, 'onData', '\x1b[6n');
+        await live.promise;
+        await drain(term);
+        assert.deepEqual(writes, ['\x1b[1;6R']);
+    } finally {
+        view.dispose();
+        bridge.exports.disposeAll();
+    }
+});
+
+test('a background paste waits for the initial IPC replay without opening a tab', async t => {
+    const { c, call, terminal, writes, bridge } = await sidebarBridge(t);
+    const api = Object.fromEntries(['terminalCreate', 'terminalKill', 'terminalWrite', 'onTerminalData']
+        .map(name => [name, (...args) => call(name, ...args)]));
+    api.onTerminalData = fn => call('onTerminalData', event => setTimeout(() => fn(event), 30));
+    const provider = await sidebar(t, api, 'detached');
+    c.appendReplay(terminal, 'ready\x1b[6n\x1b[?2004h');
+    const off = call('onTerminalViewRequest', async request => {
+        const data = await provider.handleRequest(request);
+        await call('terminalViewResponse', { requestId: request.requestId, success: true, data });
+    });
+    try {
+        await c.processToolCallInternal({
+            command: 'PasteInteractiveText', terminalId: terminal.id, text: 'a\nb', submit: true,
+        });
+        assert.deepEqual(writes, ['\x1b[200~a\rb\x1b[201~\r']);
+        assert.equal(terminal.sinks.size, 0);
+    } finally {
+        off();
+        bridge.exports.disposeAll();
+    }
+});
 
 test('sidebar paste goes through xterm, preload, IPC and the executor exactly once', async t => {
     const { c, call, terminal, writes, bridge } = await sidebarBridge(t);
@@ -469,6 +630,62 @@ test('window flags cannot exempt arbitrary text from takeover', async t => {
     assert.deepEqual(writes, ['manual']);
     assert.equal(terminal.held, true);
 });
+
+// 通过真实窗口脚本和 xterm 区分历史查询与实时查询，直接检查两个 PTY。
+test('window QueryVisible switches screens without answering historical cursor queries', async t => {
+    const { c, ui, terminal, other, writes, otherWrites } = await viewer(t);
+    c.appendReplay(other, 'last screen\x1b[6n\x1b[5n');
+    const result = await c.processToolCallInternal({
+        command: 'QueryVisible', terminalTarget: 'window', terminalId: other.id,
+    });
+    assert.match(result.content[0].text, /last screen/);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(otherWrites, []);
+    c.sendToWindow(other, '\x1b[6n');
+    await drain(ui.term);
+    assert.deepEqual(otherWrites, ['\x1b[1;12R']);
+    assert.equal(other.held, false);
+    assert.equal(terminal.held, false);
+});
+
+test('queued window replays suppress only historical replies across consecutive switches', async t => {
+    const { c, ui, terminal, other, writes, otherWrites } = await viewer(t);
+    c.appendReplay(other, 'other\x1b[5n');
+    c.appendReplay(terminal, 'original\x1b[6n');
+    c.showTerminalInWindow(other);
+    c.showTerminalInWindow(terminal);
+    c.sendToWindow(terminal, '\x1b[5n');
+    await drain(ui.term);
+    assert.deepEqual(otherWrites, []);
+    assert.deepEqual(writes, ['\x1b[0n']);
+});
+
+for (const change of ['close', 'switch']) {
+    test('window ownership follows the displayed screen on ' + change, async t => {
+        const { c, terminal, other } = await viewer(t);
+        const { createTerminalPoolEntries } = await import('../modules/ui-system/side-pane/terminalPoolEntries.js');
+        const entries = createTerminalPoolEntries({});
+        entries.setTopic({ itemId: 'a', topicId: 'alpha' });
+        c.executeSingleCommandInPty = async () => 'done';
+        c.formatJobOutput = () => 'done';
+        await c.processToolCallInternal({
+            command: 'ExecutePowerShell', powershell: 'Get-Location', terminalId: terminal.id, terminalTarget: 'window',
+        }, { vcpContext: { callerContext: { agentId: 'a', topicId: 'alpha' } } });
+        const list = () => Array.from(c.listTerminalStates());
+        const owners = () => list().filter(item => item.inWindow).map(item => item.id);
+        entries.apply(list());
+        assert.deepEqual(owners(), [terminal.id]);
+        assert.equal(entries.recent(), null);
+        const off = c.subscribeTerminalPool(() => entries.apply(list()));
+        t.after(() => { off(); entries.dispose(); });
+        if (change === 'close') c.ensureGuiWindow().emit('closed');
+        else await c.processToolCallInternal({
+            command: 'QueryVisible', terminalId: other.id, terminalTarget: 'window',
+        });
+        assert.deepEqual(owners(), change === 'close' ? [] : [other.id]);
+        assert.equal(entries.recent()?.id, terminal.id, 'subscribers see the previous terminal become eligible again');
+    });
+}
 
 test('xterm cursor reports do not take over the window, manual paste does', async t => {
     const { terminal, ui, sender, writes } = await viewer(t);
@@ -574,6 +791,53 @@ test('old input arriving before the renderer learns of a switch gets an explicit
     await drain(ui.term);
     assert.deepEqual(writes, []);
     assert.deepEqual(otherWrites, []);
+});
+
+test('POSIX window replays the initial screen without writing historical reports to the shell', async t => {
+    const { window: win } = new JSDOM('<main></main>', {
+        pretendToBeVisual: true, runScripts: 'outside-only', virtualConsole: new VirtualConsole(),
+    });
+    win.matchMedia = () => ({ matches: false, addListener() {}, removeListener() {} });
+    win.eval(fs.readFileSync(require.resolve('xterm'), 'utf8'));
+    const terminal = new win.Terminal();
+    terminal.open(win.document.querySelector('main'));
+    t.after(() => { terminal.dispose(); win.close(); });
+    const writes = [];
+    const ipcMain = new EventEmitter();
+    const ipcRenderer = new EventEmitter();
+    const sender = new EventEmitter();
+    sender.send = (event, ...args) => ipcRenderer.emit(event, {}, ...args);
+    ipcRenderer.send = (event, ...args) => ipcMain.emit(event, { sender }, ...args);
+    const impl = read('../PTYShellExecutor/PTYShellExecutor.impl.js');
+    const c = vm.createContext({
+        ipcMain, path, __dirname: '.', guiWindow: null, shellThemeBridge: { sendSnapshot() {} },
+        ptyProcess: { write: data => writes.push(data) }, replayBuffer: 'saved\x1b[6n',
+        BrowserWindow: class extends EventEmitter {
+            constructor() { super(); this.webContents = sender; }
+            isDestroyed() { return false; }
+            loadFile() {}
+        },
+    });
+    vm.runInContext(impl.slice(impl.indexOf('if (ipcMain) {'), impl.indexOf('function openGuiTerminal(')), c);
+    c.ensureGuiWindow();
+    const contextBridge = { exposeInMainWorld(name, api) { win[name] = api; } };
+    vm.runInNewContext(read('../PTYShellExecutor/gui/preload.js'), {
+        require: () => ({ contextBridge, ipcRenderer }), process: { argv: [] },
+    });
+    const script = read('../PTYShellExecutor/gui/ShellViewer.js');
+    const source = script.slice(script.indexOf('function setupTerminalEvents('), script.indexOf('function setupUIEvents('));
+    vm.runInNewContext(source + '\nsetupTerminalEvents(); setupIPCEvents();', {
+        terminal, window: win, addDebugLog() {}, updateConnectionStatus() {},
+    });
+    sender.emit('did-finish-load');
+    win.shellAPI.notifyReady();
+    await drain(terminal);
+    assert.equal(terminal.buffer.active.getLine(0).translateToString(true), 'saved');
+    assert.deepEqual(writes, []);
+    sender.send('shell-data', '\x1b[6n');
+    await drain(terminal);
+    terminal.paste('x');
+    assert.deepEqual(writes, ['\x1b[1;6R', 'x']);
 });
 
 test('ShellViewer cancels an unfinished title before the new shell writes', async t => {

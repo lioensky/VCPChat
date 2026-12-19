@@ -1,4 +1,4 @@
-export function createSidePaneHostBindings({ win, chatAPI, uiHelper, chatManager, selectedItemRef, topicIdRef, toggleChatBtn, controller, restoreSessions }) {
+export function createSidePaneHostBindings({ win, chatAPI, uiHelper, chatManager, selectedItemRef, topicIdRef, toggleChatBtn, controller, restoreSessions, terminalPool }) {
     const notify = (message, type) => uiHelper?.showToastNotification?.(message, type);
     const owners = [];
     const subscriptions = { add: owner => owners.push(owner) };
@@ -18,8 +18,12 @@ export function createSidePaneHostBindings({ win, chatAPI, uiHelper, chatManager
 
     // 跟随主聊天：切换助手或话题时，侧栏换成那个话题的标签
     const syncSidePaneParent = async ({ item, topicId }) => {
+        // 终端只跟随话题，群聊用群编号匹配。先切换再等历史加载。
+        const topic = item?.id ? { itemType: item.type, itemId: item.id, topicId } : null;
+        terminalPool?.setTopic(topic);
         if (item?.type !== 'agent') {
-            controller.setParent(null);
+            // 群聊不挂辅助对话，但收起偏好仍属于当前群话题。
+            controller.setParent(null, topic);
             return;
         }
         controller.setParent({ itemType: 'agent', itemId: item.id, topicId: topicId || '' });

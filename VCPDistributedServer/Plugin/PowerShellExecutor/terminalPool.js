@@ -388,6 +388,8 @@ function createTerminalPool(options = {}) {
         get,
         list,
         snapshot,
+        // 仅通知视图刷新用途，调度和空闲计时不受影响。
+        notifyActivity: terminal => emitChange('activity', terminal),
         ensureUserTerminal,
         markBackground,
         setInteractive,

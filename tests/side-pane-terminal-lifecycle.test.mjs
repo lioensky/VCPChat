@@ -386,7 +386,8 @@ test('AI sidebar requests query the selected xterm and return paste bytes separa
         term.paste('manual');
         assert.deepEqual(manual, [['view:1', '\x1b[200~manual\x1b[201~']]);
         await assert.rejects(handle.handleTerminalRequest({ action: 'unknown' }), /未知/);
-        await h.controller.closeTab('terminal:t2');
+        assert.equal(h.controller.getTabHandle('terminal:main'), handle);
+        await h.controller.closeTab('terminal:main');
         await assert.rejects(handle.handleTerminalRequest({ action: 'query' }), /关闭/);
     } finally { await h.cleanup(); }
 });

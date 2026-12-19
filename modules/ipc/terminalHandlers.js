@@ -68,9 +68,8 @@ const views = new Map();
 const trackedSenders = new WeakMap(); // sender → 取消离开登记
 /** @type {Map<Electron.WebContents, { refs: number, unsubscribe: Function, pending: Map<string, object>, timer: NodeJS.Timeout|null }>} */
 const runWatchers = new Map();
-// 终端池新建、回收终端时推给页面（terminal:pool-changed），页面第一次 terminal:list 时开始
+// 分配、用途变更、结束和回收均推送完整列表，同一时间段内合并。
 const poolWatchers = new Map(); // sender → 取消订阅
-const POOL_LIST_CHANGES = new Set(['created', 'removed']);
 
 const isAllowedSender = createApplicationSenderGuard({ getMainWebContents: () => resolveWindowWebContents(getMainWindow) });
 
@@ -158,8 +157,8 @@ function stopPoolWatcher(sender) {
 function startPoolWatcher(sender, executor) {
     if (poolWatchers.has(sender) || typeof executor.subscribeTerminalPool !== 'function') return;
     let timer = null;
-    const unsubscribe = executor.subscribeTerminalPool((change) => {
-        if (!POOL_LIST_CHANGES.has(change?.reason) || timer) return;
+    const unsubscribe = executor.subscribeTerminalPool(() => {
+        if (timer) return;
         timer = setTimeout(() => {
             timer = null;
             try { safeSend(sender, 'terminal:pool-changed', executor.listTerminalStates()); } catch (_error) { /* 执行器已清理 */ }
@@ -215,9 +214,6 @@ function buildChangeDirectoryCommand(dir, platform = process.platform) {
 }
 
 function createView(event, options = {}) {
-    if (views.size >= MAX_VIEWS) {
-        throw new Error(`终端视图数量已达上限（${MAX_VIEWS}），请先关闭不用的终端。`);
-    }
     const opts = options && typeof options === 'object' ? options : {};
     const executor = loadExecutor();
     // 视图接哪个终端；Agent 终端只能接已有的（由 Agent 的命令开出来）
@@ -226,6 +222,16 @@ function createView(event, options = {}) {
     // 会话已经在跑（终端窗口或另一个视图正用着）就不改：只有拿着焦点的视图才定尺寸
     const current = executor.getSessionState(terminalId);
     if (current.exists === false) throw new Error(`终端 ${terminalId} 不存在或已空闲回收。`);
+    // 没有画面的只读查询取快照，不挂镜像、不改尺寸，也不重启已退出的进程。
+    if (opts.snapshotOnly === true) {
+        return {
+            cols: current.cols, rows: current.rows, windowsPty: windowsPtyInfo(),
+            replay: executor.getTerminalReplay(terminalId),
+        };
+    }
+    if (views.size >= MAX_VIEWS) {
+        throw new Error(`终端视图数量已达上限（${MAX_VIEWS}），请先关闭不用的终端。`);
+    }
     if (!current.running && (opts.cols !== undefined || opts.rows !== undefined)) {
         executor.resizeSession(
             clampInt(opts.cols, MIN_COLS, MAX_COLS, current.cols),
@@ -267,7 +273,11 @@ function createView(event, options = {}) {
     let replayed = false;
     const detachMirror = executor.attachMirror({
         onData: (data) => {
-            if (attaching) replayed = true;
+            if (attaching) {
+                replayed = true;
+                emit('terminal:data', { id, data, replay: true });
+                return;
+            }
             if (!dataTimer) {
                 emit('terminal:data', { id, data });
                 dataTimer = setTimeout(endWindow, DATA_FLUSH_MS);
@@ -504,7 +514,7 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
         }
     });
 
-    // 终端池里有哪些终端（编号、种类、状态），不含输出和命令
+    // 只附用途、话题定位和使用顺序，不含输出和完整命令。
     ipcMain.handle('terminal:list', (event) => {
         if (!isAllowedSender(event)) return denied;
         try {

@@ -382,7 +382,8 @@ function ensureGuiWindow() {
     guiWindow.loadFile(path.join(__dirname, "gui", "ShellViewer.html"));
     guiWindow.webContents.on("did-finish-load", () => {
         if (replayBuffer) {
-            guiWindow.webContents.send("shell-data", replayBuffer);
+            // 首次显示的历史输出不应触发向当前 Shell 回送的设备应答。
+            guiWindow.webContents.send("shell-data", { replay: true, data: replayBuffer });
         }
         shellThemeBridge.sendSnapshot(guiWindow.webContents);
     });

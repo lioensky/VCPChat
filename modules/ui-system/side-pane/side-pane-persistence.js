@@ -82,7 +82,8 @@ function sanitizeEntries(entries, isValidValue) {
  * canPersist(kind)：这种标签能不能存。
  */
 export function serializeLayout({
-    tabs = [], activeTabId = null, visible = false, activeByParent = new Map(), collapsedByParent = new Map()
+    tabs = [], activeTabId = null, visible = false, activeByParent = new Map(), collapsedByParent = new Map(),
+    manualCollapseByParent = new Map()
 }, canPersist) {
     const persistedTabs = fitBudget(
         tabs.map(tab => sanitizeTab(tab, canPersist)).filter(Boolean).slice(-MAX_PERSISTED_TABS),
@@ -94,7 +95,8 @@ export function serializeLayout({
         activeTabId: isBuiltinTab(activeTabId) || persistedTabs.some(tab => tab.id === activeTabId) ? activeTabId : null,
         visible: visible === true,
         activeByParent: [...activeByParent].slice(-PARENT_MEMORY_LIMIT),
-        collapsedByParent: [...collapsedByParent].slice(-PARENT_MEMORY_LIMIT)
+        collapsedByParent: [...collapsedByParent].slice(-PARENT_MEMORY_LIMIT),
+        manualCollapseByParent: [...manualCollapseByParent].slice(-PARENT_MEMORY_LIMIT)
     };
 }
 
@@ -138,8 +140,12 @@ export function parseLayout(raw, canPersist) {
         tabs,
         activeTabId: typeof data.activeTabId === 'string' && (isBuiltinTab(data.activeTabId) || tabs.some(tab => tab.id === data.activeTabId)) ? data.activeTabId : null,
         visible: data.visible === true,
-        activeByParent: new Map(sanitizeEntries(data.activeByParent, value => typeof value === 'string' && !!value)),
-        collapsedByParent: new Map(sanitizeEntries(data.collapsedByParent, value => typeof value === 'boolean'))
+        // 旧版按终端编号记的选中项归并到统一入口，不恢复跨进程的编号。
+        activeByParent: new Map(sanitizeEntries(data.activeByParent, value => typeof value === 'string' && !!value)
+            .map(([key, id]) => [key, /^terminal:t\d+$/.test(id) ? 'terminal:main' : id])),
+        collapsedByParent: new Map(sanitizeEntries(data.collapsedByParent, value => typeof value === 'boolean')),
+        // 旧存档无法区分自动和手动收起，不能据此阻止首次显示终端。
+        manualCollapseByParent: new Map(sanitizeEntries(data.manualCollapseByParent, value => value === true))
     };
 }
 

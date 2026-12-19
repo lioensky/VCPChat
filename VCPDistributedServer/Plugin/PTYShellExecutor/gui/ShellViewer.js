@@ -210,8 +210,12 @@ function loadCSS(href) {
 function setupTerminalEvents() {
     if (!terminal) return;
     
-    // 用户在终端中输入 -> 发送原始按键数据到 PTY
+    // 与 PowerShell 窗口相同，回放时只转发用户自己的按键和粘贴。
+    let userInput = false;
+    terminal._core?.coreService?.onUserInput?.(() => { userInput = true; });
     terminal.onData((data) => {
+        if (replaying && !userInput) return;
+        userInput = false;
         if (window.shellAPI) {
             window.shellAPI.sendInput(data);
         }
@@ -243,10 +247,16 @@ function setupTerminalEvents() {
     });
 }
 
+let replaying = false;
 function handleShellData(payload) {
     if (!terminal || !payload) return;
     if (typeof payload === 'string') {
         terminal.write(payload);
+        return;
+    }
+    if (payload.replay === true && typeof payload.data === 'string') {
+        terminal.write('', () => { replaying = true; });
+        terminal.write(payload.data, () => { replaying = false; });
         return;
     }
     if (payload.version !== 1 || typeof payload.data !== 'string'

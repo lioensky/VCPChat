@@ -1,4 +1,80 @@
 /* --- Terminal tab (terminalSideProvider.js) --- */
+/* 切换入口宽度不随会话数量增加。列表沿用侧栏右键菜单的明暗主题。 */
+html .side-terminal-switcher:where(.vcp-ui-scope, .vcp-ui-scope *):not([hidden]) {
+    flex: none;
+    min-width: 0;
+    padding: 6px 8px 0;
+}
+
+html .side-terminal-switch-trigger:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    box-sizing: border-box;
+    max-width: 100%;
+    min-height: 28px;
+    padding: 4px 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--vcp-ui-text-primary, inherit);
+    font: inherit;
+    font-size: calc(var(--vcp-ui-font-size) - 1px);
+    cursor: default;
+}
+
+html .side-terminal-switch-trigger .vcp-ui-icon:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    flex: none;
+    --vcp-ui-icon-size: 16px;
+}
+
+html .side-terminal-switch-menu:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    box-sizing: border-box;
+    width: max-content;
+    min-width: min(12em, 100vw - 16px);
+    max-width: min(24em, 100vw - 16px);
+    max-height: min(20em, 60vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+html .side-terminal-switch-menu .side-pane-menu-item:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    flex: none;
+    cursor: default;
+}
+html .side-terminal-switch-trigger:is(:hover, [aria-expanded="true"]):where(.vcp-ui-scope, .vcp-ui-scope *),
+html .side-terminal-switch-menu [aria-selected="true"]:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+}
+html .side-terminal-switch-trigger:focus-visible:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    outline: 1px solid currentColor;
+    outline-offset: -1px;
+}
+html :is(.side-terminal-switch-trigger, .side-terminal-switch-menu button)[data-running="true"]:where(.vcp-ui-scope, .vcp-ui-scope *)::before {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--vcp-ui-palette-green, var(--success-color));
+}
+html :is(.side-terminal-switch-trigger, .side-terminal-switch-menu button) > span:first-child:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    padding-inline-end: 0.5em;
+    margin-inline-end: -0.5em;
+    mask-image: linear-gradient(to right, currentColor calc(100% - 0.5em), transparent);
+}
+html .side-terminal-panes:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+html .side-terminal-panes > [data-terminal-pane]:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    height: 100%;
+    min-height: 0;
+}
+
 html .side-terminal-container:where(.vcp-ui-scope, .vcp-ui-scope *) {
     display: flex;
     flex-direction: column;
