@@ -11,15 +11,17 @@ const Module = require('node:module');
 const { EventEmitter } = require('node:events');
 
 const handlers = new Map();
+// 显式注入，避免同进程下复用其他测试加载时的 Electron 对象。
+const ipcMain = {
+    handle: (channel, fn) => handlers.set(channel, fn),
+    removeHandler: (channel) => handlers.delete(channel),
+    on: () => {},
+};
 const originalLoad = Module._load;
 Module._load = function loadWithElectronMock(request, parent, isMain) {
     if (request === 'electron') {
         return {
-            ipcMain: {
-                handle: (channel, fn) => handlers.set(channel, fn),
-                removeHandler: (channel) => handlers.delete(channel),
-                on: () => {},
-            },
+            ipcMain,
             BrowserWindow: class {},
             clipboard: { writeText() {}, readText: () => '' },
             shell: {},
@@ -72,7 +74,7 @@ const viewOutput = (sender, id) => sender.sent
     .join('');
 
 test.before(() => {
-    terminalHandlers.initialize({ workspaceService: { list: () => workspaces } });
+    terminalHandlers.initialize({ ipcMain, executorLoader: () => executor, workspaceService: { list: () => workspaces } });
 });
 test.after(() => {
     terminalHandlers.disposeAll();
@@ -208,6 +210,8 @@ test('records AI commands as runs: listed, readable and pushed to watching pages
     assert.equal((await call('terminal:watch-command-runs', sender)).success, true, 'watching twice is harmless');
 
     const marker = `vcp-run-${Date.now()}`;
+    // 上一项用例在 user 会话手动输入后关掉视图。记录测试从干净会话开始。
+    if (executor.getSessionState().unsafeHandoff) executor.restartSession();
     executor.ensureMirrorSession();
     const ran = await executor._runCommandForTest(`echo ${marker}`);
     assert.match(ran, new RegExp(marker));
@@ -251,7 +255,7 @@ test('records AI commands as runs: listed, readable and pushed to watching pages
     assert.equal(sender.sent.length, before);
 });
 
-test('typing into an agent terminal holds it for the user; closing its last view hands it back', {
+test('closing the last view with unfinished input holds the shell until restart and close', {
     skip: process.platform !== 'win32' ? 'PowerShell terminal pool only' : false, timeout: 60000,
 }, async () => {
     const result = await executor.processToolCall({ command: 'ExecutePowerShell', powershell: "'pool hold probe'" });
@@ -265,5 +269,11 @@ test('typing into an agent terminal holds it for the user; closing its last view
     assert.equal((await call('terminal:write', sender, view.data.id, ' ')).success, true);
     assert.equal(state(), 'held', 'user input takes the terminal over');
     await call('terminal:kill', sender, view.data.id);
-    assert.equal(state(), 'idle', 'closing the last view returns it to the pool');
+    assert.equal(state(), 'held', 'closing the view cannot clear a partial command');
+    const reopened = await call('terminal:create', sender, { terminalId });
+    assert.equal(reopened.success, true, reopened.error);
+    const restarted = await call('terminal:restart', sender, reopened.data.id);
+    assert.equal(restarted.success, true, restarted.error);
+    await call('terminal:kill', sender, reopened.data.id);
+    assert.equal(state(), 'idle', 'the new shell is safe to reuse');
 });

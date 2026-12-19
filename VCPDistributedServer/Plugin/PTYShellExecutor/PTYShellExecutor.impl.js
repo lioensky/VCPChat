@@ -202,8 +202,10 @@ function createNewPtySession(preferredShell) {
         ptyProcess = null;
     }
     clearReplay();
-    ensureHeadlessTerminal();
-    headlessTerminal.reset();
+    // 旧输出解析后用 CAN 取消未结束的控制序列，reset 只复位屏幕不够。
+    const screen = ensureHeadlessTerminal();
+    screen.write("\x18", () => screen.reset());
+    if (guiWindow && !guiWindow.isDestroyed()) guiWindow.webContents.send("shell-clear");
     notifyMirrors("onClear");
 
     const shell = detectShell(preferredShell);
@@ -222,13 +224,16 @@ function createNewPtySession(preferredShell) {
         })
     });
 
-    ptyProcess.onData(data => {
-        dispatchPtyData(data);
+    // 重启时旧进程的退出和输出可能迟到，不能清掉或污染新会话。
+    const current = ptyProcess;
+    current.onData(data => {
+        if (ptyProcess === current) dispatchPtyData(data);
     });
 
-    ptyProcess.onExit(({ exitCode, signal }) => {
-        notifyMirrors("onExit", exitCode, signal);
+    current.onExit(({ exitCode, signal }) => {
+        if (ptyProcess !== current) return;
         ptyProcess = null;
+        notifyMirrors("onExit", exitCode, signal);
     });
 
     return ptyProcess;
@@ -262,6 +267,11 @@ function writeSessionInput(data) {
     if (!ptyProcess) return false;
     ptyProcess.write(data);
     return true;
+}
+
+// 等同手按 Ctrl+C，保留原来的回执等待和队列，不走插件的全局取消分支。
+function interruptTerminal() {
+    return { interrupted: writeSessionInput("\x03") };
 }
 
 function clearSessionScreen() {
@@ -412,8 +422,9 @@ async function prepareTerminalView(target, required = false) {
 }
 
 async function queryVisibleLines(maxLines = 200) {
-    ensureHeadlessTerminal();
-    const buffer = headlessTerminal.buffer.active;
+    const screen = ensureHeadlessTerminal();
+    await new Promise(resolve => screen.write("", resolve));
+    const buffer = screen.buffer.active;
     const lines = [];
     const limit = Math.min(maxLines, buffer.length);
     for (let i = buffer.length - limit; i < buffer.length; i++) {
@@ -779,6 +790,7 @@ module.exports = {
     restartSession,
     getSessionState,
     writeSessionInput,
+    interruptTerminal,
     clearSessionScreen,
     resizeSession: applyPtyResize,
     cleanup,

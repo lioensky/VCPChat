@@ -21,13 +21,14 @@
             <span class="title">VCP PTY Shell</span>
         </div>
         <div class="window-controls">
-            <button class="window-control-btn btn-minimize" title="最小化">
+            <!-- 窗口按钮保留无障碍名称，去掉悬停提示。 -->
+            <button class="window-control-btn btn-minimize" aria-label="最小化">
                 <svg viewBox="0 0 10 10"><path d="M0,5H10V6H0Z"/></svg>
             </button>
-            <button class="window-control-btn btn-maximize" title="最大化">
+            <button class="window-control-btn btn-maximize" aria-label="最大化">
                 <svg viewBox="0 0 10 10"><path d="M0,0V10H10V0ZM9,9H1V1H9Z"/></svg>
             </button>
-            <button class="window-control-btn btn-close" title="关闭">
+            <button class="window-control-btn btn-close" aria-label="关闭">
                 <svg viewBox="0 0 10 10"><path d="M0,0L10,10M10,0L0,10" stroke="currentColor" stroke-width="1.2"/></svg>
             </button>
         </div>

@@ -51,6 +51,16 @@ test('pushed lists add new terminals and drop reclaimed ones; dispose removes al
     assert.equal(f.subscribed(), false);
 });
 
+// 首次响应和列表推送可能交错。
+test('a late initial list cannot undo a creation or revive a reclaimed terminal', async () => {
+    const f = fixture([{ id: 't1' }]);
+    const initial = f.owner.ensureWatching();
+    f.push([{ id: 't2' }]);
+    await initial;
+    assert.deepEqual([...f.registered.keys()], ['terminal:t2']);
+    f.owner.dispose();
+});
+
 test('a failed first list is retried on the next use', async () => {
     let calls = 0;
     const registered = new Map();

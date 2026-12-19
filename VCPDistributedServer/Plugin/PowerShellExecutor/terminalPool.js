@@ -70,6 +70,7 @@ function createTerminalPool(options = {}) {
             lease: null,
             queue: [],
             interactive: false,
+            interaction: null,
             broken: false,
             held: false, // 用户在侧栏或窗口里接管了这个 Agent 终端：不再自动分给别的调用，也不按空闲回收
             createdAt: at,
@@ -264,6 +265,9 @@ function createTerminalPool(options = {}) {
 
     function setInteractive(terminal, value) {
         if (!terminal) return;
+        // 进程可跨交互复用。交互结束即作废旧输入，不改变分配顺序。
+        if (!value) terminal.interaction = null;
+        else if (!terminal.interactive) terminal.interaction = {};
         terminal.interactive = Boolean(value);
         touch(terminal);
         if (!terminal.interactive) dispatch(terminal);
@@ -291,6 +295,7 @@ function createTerminalPool(options = {}) {
         if (!terminal) return;
         terminal.broken = false;
         terminal.interactive = false;
+        terminal.interaction = null;
         if (terminal.lease) {
             const lease = terminal.lease;
             terminal.lease = null;

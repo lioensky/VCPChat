@@ -116,6 +116,12 @@ test('PSReadLine line redraws lose their black trailing background; command outp
     const redraw = `${ESC}[3;1H${ESC}[37mPS C:\\> ${ESC}[93mgit${ESC}[37;40m        ${ESC}[0m`;
     assert.equal(normalizePowerShellReadlineRedraw(redraw, true), `${ESC}[3;1H${ESC}[37mPS C:\\> ${ESC}[93mgit${ESC}[37;49m        ${ESC}[0m`);
     assert.equal(normalizePowerShellReadlineRedraw(redraw, false), redraw, 'bash sessions are left alone');
+    // 保留重绘里的调色板索引和 RGB 数值。
+    const colors = `${ESC}[38;5;40mA${ESC}[48;2;40;37;40mB${ESC}[58;5;40mC`;
+    const mixed = `${ESC}[1;1H${ESC}[37m${colors}${ESC}[37;40m   `;
+    assert.equal(normalizePowerShellReadlineRedraw(mixed, true), mixed.replace('[37;40m', '[37;49m'));
+    const ordinary = `${ESC}[1;1H${ESC}[38;5;37mtext${ESC}[40m`;
+    assert.equal(normalizePowerShellReadlineRedraw(ordinary, true), ordinary);
     const output = `${ESC}[37;40mblack box from a program${ESC}[0m\r\n`;
     assert.equal(normalizePowerShellReadlineRedraw(output, true), output, 'output with a newline is not a line redraw');
 });

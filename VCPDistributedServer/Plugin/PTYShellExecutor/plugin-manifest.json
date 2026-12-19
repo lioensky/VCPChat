@@ -3,7 +3,7 @@
   "name": "PTYShellExecutor",
   "version": "2.0.0",
   "displayName": "Linux PTY Shell 命令执行器 (VCPCLI 内核)",
-  "description": "在持久化 Linux Shell (bash/zsh) PTY 会话中执行命令，完全对齐 VCPCLI 标准架构。底层通过无损管道日志采集与原子完成回执驱动，PTY 仅作显示与交互。所有能力均支持可选参数 terminalTarget：sidebar（默认，主窗口侧栏）或 window（独立窗口）。支持同步执行、持久会话环境（如连续 cd、环境变量保留）、交互式程序（如 snow/vim/codex/claude）、键盘与粘贴串行自动化、可见文本查询、异步 Ctrl+C 中止与管理员提权拦截确认。",
+  "description": "Linux Shell (bash/zsh) 使用一个持久会话，命令在同一队列执行，不支持 PowerShell 终端池的 terminalId。底层通过无损管道日志采集与原子完成回执驱动，PTY 仅作显示与交互。普通执行和交互操作可用 terminalTarget 选择显示位置：sidebar（默认，主窗口侧栏）或 window（独立窗口）。支持同步执行、持久会话环境（如连续 cd、环境变量保留）、交互式程序（如 snow/vim/codex/claude）、键盘与粘贴串行自动化、可见文本查询、异步 Ctrl+C 中止与提权拦截确认。",
   "author": "Piko & 十一",
   "pluginType": "hybridservice",
   "entryPoint": {
@@ -18,7 +18,7 @@
     "invocationCommands": [
       {
         "command": "ExecuteCommand",
-        "description": "功能: 在持久化 Linux Shell (bash/zsh) PTY 会话中执行命令并同步等待原子完成回执。底层输出与真实退出码无损分流采集，保留连续 cd 与环境变量。适合短命令与构建查询。\n参数:\n- command / powershell / script (字符串, 必需): 要执行的 Shell 命令或脚本。\n- requireAdmin (布尔值, 可选, 默认 false): 请求管理员确认窗口与提权执行。\n- newSession (布尔值, 可选, 默认 false): 关闭当前会话并创建全新纯净会话。\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 在主窗口侧栏终端展现；window 操作独立 CLI 窗口。"
+        "description": "功能: 在持久化 Linux Shell (bash/zsh) PTY 会话中执行命令并同步等待原子完成回执。底层输出与真实退出码无损分流采集，保留连续 cd 与环境变量。适合短命令与构建查询。\n参数:\n- command / powershell / script (字符串, 必需): 要执行的 Shell 命令或脚本。\n- requireAdmin (布尔值, 可选, 默认 false): 请求提权确认并执行。\n- newSession (布尔值, 可选, 默认 false): 关闭当前会话并创建全新纯净会话。\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 在主窗口侧栏终端展现；window 操作独立 CLI 窗口。"
       },
       {
         "command": "ExecutePowerShell",
@@ -42,19 +42,19 @@
       },
       {
         "command": "QueryVisible",
-        "description": "功能: 从终端 buffer 查询当前屏幕可见文本，不向 PTY 发送命令，亦不破坏正在运行的交互式程序。\n参数:\n- maxLines (正整数, 可选, 默认 200): 最多返回最新多少行屏幕内容。"
+        "description": "功能: 从会话的后台终端缓冲区读取末尾文本，不跟随视图的滚动位置，不向 PTY 发送命令，亦不破坏正在运行的交互式程序。\n参数:\n- maxLines (正整数, 可选, 默认 200): 最多返回最新多少行屏幕内容。"
       },
       {
         "command": "InterruptCommand",
-        "description": "功能: 向当前 PTY 会话发送 Ctrl+C 中断信号，解除等待并保持未决占用直到收尾回执。\n参数: 无。"
+        "description": "功能: 取消所有排队任务。若有同步命令正在等待回执，向它发送 Ctrl+C 并解除等待，保持占用直到收到回执。不会中断手动输入的命令或交互程序。\n参数: 无。"
       },
       {
         "command": "InterruptPowerShell",
-        "description": "[兼容别名，功能等同于 InterruptCommand] 向当前 PTY 会话发送 Ctrl+C 中断信号。\n参数: 无。"
+        "description": "[兼容别名，功能等同于 InterruptCommand] 取消所有排队任务，有正在等待回执的同步命令时向它发送 Ctrl+C。\n参数: 无。"
       },
       {
         "command": "EndInteractive",
-        "description": "功能: 清除当前会话的 interactiveMode 交互占用标记，复位 Shell 提示符。\n参数: 无。"
+        "description": "功能: 仅清除交互占用标记，不退出程序。请在程序已退出、回到 Shell 提示符后调用。\n参数: 无。"
       }
     ]
   },
