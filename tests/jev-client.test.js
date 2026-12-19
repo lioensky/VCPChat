@@ -146,3 +146,24 @@ test('仅含分隔符和空白的 Key 配置视为未配置', () => {
     assert.equal(client.isConfigured(), false);
     assert.equal(client.getStatus().configured, false);
 });
+
+
+test('模型而非端点决定 Jev / Decision 请求格式', async t => {
+    const url = 'https://example.test/custom/decisions?fixture=1';
+    const state = { text: 'hello' };
+    const response = successResponse();
+    const post = t.mock.method(axios, 'post', async () => response);
+    const client = new JevClient({ url, apiKey: 'fixture', provider: 'openrouter', maxRetries: 0 });
+    assert.strictEqual(await client.decide(state, QUESTIONS, { model: '~typesafe/jev-latest' }), response.data);
+    const longText = '字'.repeat(33000);
+    assert.strictEqual(await client.decide(longText, QUESTIONS, { model: 'gemini-decision-2' }), response.data);
+    await client.decide(state, QUESTIONS, { model: 'google/gemini-decision-1' });
+    const [[jevUrl, jevBody], [decisionUrl, decisionBody, decisionRequest], [, objectBody]] =
+        post.mock.calls.map(call => call.arguments);
+    assert.equal(jevUrl, url);
+    assert.equal(decisionUrl, url);
+    assert.deepEqual(jevBody, { model: '~typesafe/jev-latest', state, questions: QUESTIONS });
+    assert.deepEqual(decisionBody, { model: 'gemini-decision-2', input: longText, questions: QUESTIONS });
+    assert.equal(objectBody.input, JSON.stringify(state));
+    assert.deepEqual(decisionRequest.headers, { Authorization: 'Bearer fixture', 'Content-Type': 'application/json' });
+});

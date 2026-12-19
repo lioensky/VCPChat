@@ -4,8 +4,8 @@ import { section, card, switchField, select, text, number } from './kernel.js';
 export const jevServiceSection = section('jev-service', 'Jev 服务', [
     card('jevConnection', {
         cardKey: 'jev-connection',
-        title: 'Jev 决策服务',
-        description: '为 VChat 后续功能提供快速、低成本、带置信度的结构化模糊判断。',
+        title: 'Jev / Gemini Decision 决策服务',
+        description: '支持 Jev 和 Gemini Decision；按模型名自动选择请求格式。',
         fields: [
             switchField('jevEnabled', {
                 label: '启用全局 Jev 服务',
@@ -30,7 +30,8 @@ export const jevServiceSection = section('jev-service', 'Jev 服务', [
             }),
             text('jevApiUrl', {
                 inputType: 'url',
-                label: 'API URL',
+                label: '完整 API URL',
+                description: 'Gemini Decision 必须填写网关的完整请求地址（如 https://gateway.example/v1/decisions），当前使用 Bearer 鉴权。不自动追加路径。',
                 placeholder: 'https://api.typesafe.ai/v1/systemone',
                 stacked: true,
                 save: { trim: true },
@@ -45,7 +46,7 @@ export const jevServiceSection = section('jev-service', 'Jev 服务', [
             }),
             text('jevModel', {
                 label: '模型',
-                placeholder: 'jev-latest',
+                placeholder: 'jev-latest 或 gemini-decision-2',
                 stacked: true,
                 save: { trim: true },
             }),

@@ -130,3 +130,14 @@ test('每次决策读取最新全局设置并归一化可靠性参数', async ()
     assert.equal(call.options.referer, 'https://vcp.example');
     assert.equal(call.options.title, 'VCPChat Test');
 });
+
+
+test('Decision 使用显式完整端点，不回退到旧提供商默认值', async () => {
+    const { service, update } = createService({ jevEnabled: true, jevModel: 'gemini-decision-2', jevApiKey: 'fixture' });
+    assert.equal((await service.getStatus()).configured, false);
+    const url = 'https://example.test/custom/v1/decisions?fixture=1';
+    update({ jevApiUrl: url });
+    const status = await service.getStatus();
+    assert.equal(status.configured, true);
+    assert.equal(status.url, url);
+});

@@ -17,6 +17,10 @@ const PROVIDER_DEFAULTS = Object.freeze({
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504, 529]);
 const QUESTION_TYPES = new Set(['noul', 'choice', 'score']);
 
+function isDecisionModel(model) {
+    return /^gemini-decision(?:-|$)/i.test(model.split('/').pop());
+}
+
 function parsePositiveInteger(value, fallback, max = Number.MAX_SAFE_INTEGER) {
     const parsed = Number.parseInt(value, 10);
     if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
@@ -67,12 +71,6 @@ class JevClient {
             || 'typesafe'
         ).trim().toLowerCase();
         const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.typesafe;
-        const url = String(
-            overrides.url
-            || this.options.url
-            || process.env.JEV_API_URL
-            || defaults.url
-        ).trim();
         const apiKeys = parseApiKeys(
             overrides.apiKey
             || this.options.apiKey
@@ -84,6 +82,11 @@ class JevClient {
             || this.options.model
             || process.env.JEV_MODEL
             || defaults.model
+        ).trim();
+        const decision = isDecisionModel(model);
+        const url = String(decision
+            ? (overrides.url ?? this.options.url ?? process.env.JEV_API_URL ?? '')
+            : (overrides.url || this.options.url || process.env.JEV_API_URL || defaults.url)
         ).trim();
         const timeoutMs = parsePositiveInteger(
             overrides.timeoutMs
@@ -119,6 +122,7 @@ class JevClient {
             url,
             apiKeys,
             model,
+            decision,
             timeoutMs,
             maxRetries,
             retryBaseDelayMs,
@@ -274,7 +278,7 @@ class JevClient {
         }
     }
 
-    _contextHeaders(state, questions, config) {
+    _contextHeaders(state, questions, config, body) {
         // Same lightweight weights as context compaction; not a tokenizer count
         // or a guarantee of the provider's actual budget.
         const count = value => {
@@ -284,6 +288,15 @@ class JevClient {
             }
             return Math.ceil(cost);
         };
+        if (config.decision) {
+            if (count(body) > 240000) {
+                throw new JevClientError('Decision 上下文估算超过 240000 tokens，已取消请求。', {
+                    code: 'JEV_CONTEXT_TOO_LARGE',
+                    provider: config.provider
+                });
+            }
+            return {};
+        }
         const total = count({ state, questions });
         let largest = 0;
         for (const [key, question] of Object.entries(questions)) {
@@ -310,7 +323,7 @@ class JevClient {
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json'
         };
-        if (config.provider === 'openrouter') {
+        if (!config.decision && config.provider === 'openrouter') {
             if (config.referer) headers['HTTP-Referer'] = config.referer;
             if (config.title) headers['X-OpenRouter-Title'] = config.title;
         }
@@ -369,7 +382,9 @@ class JevClient {
         const config = this._resolveConfig(options);
         if (!config.url || !config.apiKeys.length || !config.model) {
             throw new JevClientError(
-                'Jev 尚未配置，请设置一个或多个 JEV_API_KEY，并按需设置 JEV_PROVIDER、JEV_API_URL 与 JEV_MODEL。',
+                config.decision
+                    ? 'Gemini Decision 尚未配置，请填写完整 API URL 和 API Key。'
+                    : 'Jev 尚未配置，请设置一个或多个 JEV_API_KEY，并按需设置 JEV_PROVIDER、JEV_API_URL 与 JEV_MODEL。',
                 {
                     code: 'JEV_NOT_CONFIGURED',
                     provider: config.provider
@@ -377,16 +392,14 @@ class JevClient {
             );
         }
 
-        const body = {
-            model: config.model,
-            state,
-            questions
-        };
+        const body = config.decision
+            ? { model: config.model, input: typeof state === 'string' ? state : JSON.stringify(state), questions }
+            : { model: config.model, state, questions };
         // 一次 decide（包括其全部重试）固定使用同一个 Key。
         const apiKey = this._selectApiKey(config.apiKeys);
         const headers = this._buildHeaders(config, apiKey, {
             ...options.headers,
-            ...this._contextHeaders(state, questions, config)
+            ...this._contextHeaders(state, questions, config, body)
         });
         const proxyAgent = this._getProxyAgent(config.proxyUrl);
         let lastError = null;
@@ -450,3 +463,4 @@ module.exports = jevClient;
 module.exports.JevClient = JevClient;
 module.exports.JevClientError = JevClientError;
 module.exports.parseApiKeys = parseApiKeys;
+module.exports.isDecisionModel = isDecisionModel;
