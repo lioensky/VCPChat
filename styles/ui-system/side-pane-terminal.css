@@ -139,9 +139,7 @@ html .side-terminal-ws-select:where(.vcp-ui-scope, .vcp-ui-scope *) {
     font: inherit;
     font-size: calc(var(--vcp-ui-font-size) - 1px);
     color: var(--vcp-ui-text-primary, inherit);
-    text-overflow: clip;
-    mask-image: linear-gradient(to right, currentColor calc(100% - 42px),
-        transparent calc(100% - 28px), currentColor calc(100% - 20px));
+    text-overflow: ellipsis;
     outline: none;
     cursor: default;
 }
