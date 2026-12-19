@@ -31,13 +31,26 @@ test('chat Pele background token binds to defined --primary-bg across dark and l
     assert.doesNotMatch(lightViewerBlock, /--bg-color\b/);
     assert.match(viewerBlock, /var\(--primary-bg,\s*#202124\)/);
     assert.match(lightViewerBlock, /color-mix\(in srgb,\s*var\(--primary-bg,\s*#ffffff\)\s*96%,\s*transparent\)/);
+    assert.doesNotMatch(lightViewerBlock, /rgba\(30,\s*64,\s*100/);
+
+    const lightToolbarBlock = css.match(/^body\[data-vcp-theme="light"\]\s+\.mermaid-viewer-toolbar\s*\{([^}]+)\}/m)?.[1];
+    const lightBtnBlock = css.match(/^body\[data-vcp-theme="light"\]\s+\.mermaid-viewer-btn\s*\{([^}]+)\}/m)?.[1];
+    const lightBtnHoverBlock = css.match(/^body\[data-vcp-theme="light"\]\s+\.mermaid-viewer-btn:hover\s*\{([^}]+)\}/m)?.[1];
+    assert.ok(lightToolbarBlock && lightBtnBlock && lightBtnHoverBlock);
+    assert.match(lightToolbarBlock, /var\(--secondary-bg,/);
+    assert.match(lightBtnBlock, /color:\s*var\(--primary-text,/);
+    assert.match(lightBtnHoverBlock, /var\(--highlight-text,/);
+    for (const block of [lightToolbarBlock, lightBtnBlock, lightBtnHoverBlock]) {
+        assert.doesNotMatch(block, /rgba\(30,\s*64,\s*100|rgba\(25,\s*118,\s*210|#1f2a37/i);
+    }
 
     const darkThemeBlock = themesCss.match(/^:root\s*\{([^}]+)\}/m)?.[1];
     const lightThemeBlock = themesCss.match(/^body\.light-theme\s*\{([^}]+)\}/m)?.[1];
     assert.ok(darkThemeBlock, 'expected :root block in styles/themes.css');
     assert.ok(lightThemeBlock, 'expected body.light-theme block in styles/themes.css');
-    assert.match(darkThemeBlock, /--primary-bg\s*:/);
-    assert.match(lightThemeBlock, /--primary-bg\s*:/);
+    const concreteBgPattern = /--primary-bg\s*:\s*(?!(?:transparent|none|var\())[^;]+;/i;
+    assert.match(darkThemeBlock, concreteBgPattern);
+    assert.match(lightThemeBlock, concreteBgPattern);
 });
 
 test('real timeline period labels use the background token, not the foreground token', () => {

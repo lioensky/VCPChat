@@ -1978,27 +1978,31 @@ body[data-vcp-theme="dark"] .vcp-tool-result-bubble th {
 }
 
 body[data-vcp-theme="light"] .mermaid-viewer {
-    border-color: rgba(30, 64, 100, 0.16);
+    border-color: color-mix(in srgb, var(--border-color, #d2cbc0) 78%, transparent);
     background:
-        radial-gradient(circle at 18px 18px, rgba(30, 64, 100, 0.12) 1px, transparent 1px),
+        radial-gradient(circle at 18px 18px, color-mix(in srgb, var(--primary-text, #1b211f) 11%, transparent) 1px, transparent 1px),
         color-mix(in srgb, var(--primary-bg, #ffffff) 96%, transparent);
     background-size: 18px 18px, auto;
 }
 
 body[data-vcp-theme="light"] .mermaid-viewer-toolbar {
-    background: linear-gradient(180deg, rgba(245, 249, 255, 0.88), rgba(245, 249, 255, 0.62));
-    border-bottom-color: rgba(30, 64, 100, 0.12);
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--secondary-bg, #fcfaf4) 90%, transparent),
+        color-mix(in srgb, var(--secondary-bg, #fcfaf4) 68%, transparent)
+    );
+    border-bottom-color: color-mix(in srgb, var(--border-color, #d2cbc0) 72%, transparent);
 }
 
 body[data-vcp-theme="light"] .mermaid-viewer-btn {
-    border-color: rgba(30, 64, 100, 0.18);
-    background: rgba(30, 64, 100, 0.06);
-    color: #1f2a37;
+    border-color: color-mix(in srgb, var(--border-color, #d2cbc0) 90%, var(--primary-text, #1b211f) 10%);
+    background: color-mix(in srgb, var(--primary-text, #1b211f) 6%, transparent);
+    color: var(--primary-text, #1b211f);
 }
 
 body[data-vcp-theme="light"] .mermaid-viewer-btn:hover {
-    background: rgba(25, 118, 210, 0.12);
-    border-color: rgba(25, 118, 210, 0.32);
+    background: color-mix(in srgb, var(--highlight-text, #b94832) 14%, transparent);
+    border-color: color-mix(in srgb, var(--highlight-text, #b94832) 42%, var(--border-color, #d2cbc0));
 }
 
 .mermaid-error {
