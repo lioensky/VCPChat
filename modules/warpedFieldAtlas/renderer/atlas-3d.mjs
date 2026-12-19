@@ -8,6 +8,7 @@ import { createHud3D } from './hud-3d.mjs';
 
 const SCIENCE_HOME = { center: [0, 0, 0], zoom: 1, yaw: -0.38, pitch: 0.32 };
 const EXPLORE_HOME = { center: [0, 0, 0], zoom: 1, yaw: 0, pitch: 0.16 };
+const ARC_SEGMENTS = 16;
 
 // 哈勃深空天体光谱色板（暗色星海：冰晶青、星云紫、暖琥珀、天狼星蓝、玫瑰星云、月光青碧等）
 const EXPLORE_DARK_HUES = [
@@ -252,6 +253,92 @@ function createNebulaLayer(exploreLayout) {
     return points;
 }
 
+// 航区层（LOD 1）子星云柔光微晕：仅 ~100 个点、1 次极轻量 draw call，绝不进入拾取索引。
+// 在 1.45× -> 6.2× 缩放区间随倍率平滑淡入淡出，衔接「全景星系 -> 航区子星云 -> 单星碎钻」。
+function createSectorNebulaLayer(exploreLayout) {
+    const entries = [];
+    for (const g of exploreLayout.galaxies) {
+        if (g.sectors.length <= 1) continue;
+        for (const s of g.sectors) {
+            entries.push({ g, s });
+        }
+    }
+    const S = entries.length;
+    const positions = new Float32Array(S * 3);
+    const tints = new Float32Array(S * 3);
+    const radii = new Float32Array(S);
+    const groups = new Float32Array(S);
+    const sectorIdx = new Float32Array(S);
+    for (let k = 0; k < S; k++) {
+        const { g, s } = entries[k];
+        positions.set(s.center, k * 3);
+        radii[k] = s.radius;
+        groups[k] = g.groupIndex;
+        sectorIdx[k] = s.index;
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('tint', new THREE.BufferAttribute(tints, 3));
+    geometry.setAttribute('radius', new THREE.BufferAttribute(radii, 1));
+    geometry.setAttribute('community', new THREE.BufferAttribute(groups, 1));
+    geometry.setAttribute('sector', new THREE.BufferAttribute(sectorIdx, 1));
+    const material = new THREE.ShaderMaterial({
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+            scalePx: { value: 200 },
+            fade: { value: 0 },
+            focusGroup: { value: -2 },
+            focusSector: { value: -1 },
+            lightTheme: { value: 0 },
+        },
+        vertexShader: `
+            attribute vec3 tint;
+            attribute float radius;
+            attribute float community;
+            attribute float sector;
+            uniform float scalePx, fade, focusGroup, focusSector, lightTheme;
+            varying vec3 vTint;
+            varying float vAlpha;
+            varying float vLight;
+            void main() {
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                bool inGroup = (focusGroup < -1.5 || abs(focusGroup - community) < 0.25);
+                bool inSector = (focusSector < 0.0 || abs(focusSector - sector) < 0.25);
+                float strength = inGroup ? (inSector ? 1.0 : 0.34) : 0.14;
+                gl_PointSize = clamp(radius * scalePx * 2.75, 28.0, 290.0);
+                vTint = tint;
+                vAlpha = fade * strength * (lightTheme > 0.5 ? 0.09 : 0.24);
+                vLight = lightTheme;
+            }`,
+        fragmentShader: `
+            varying vec3 vTint;
+            varying float vAlpha;
+            varying float vLight;
+            void main() {
+                vec2 p = (gl_PointCoord - 0.5) * 2.0;
+                float d = length(p);
+                if (d > 1.0) discard;
+                float edge = pow(max(0.0, 1.0 - d), 1.9);
+                float mist = exp(-d * d * 3.6) * edge;
+                float core = exp(-d * d * 16.0) * edge;
+                if (vLight > 0.5) {
+                    gl_FragColor = vec4(vTint, clamp((mist * 0.5 + core * 0.4) * vAlpha, 0.0, 1.0));
+                } else {
+                    vec3 col = mix(vTint, vec3(0.98, 0.99, 1.0), core * 0.38);
+                    gl_FragColor = vec4(col, clamp((mist * 0.45 + core * 0.65) * vAlpha, 0.0, 1.0));
+                }
+                #include <colorspace_fragment>
+            }`,
+    });
+    const points = new THREE.Points(geometry, material);
+    points.renderOrder = -1;
+    points.visible = false;
+    return { points, entries };
+}
+
 // 远景深空银河微尘星（1600 颗确定性微星，仅探索模式装饰层，绝不进入拾取索引）。
 function createDustLayer(outer) {
     const N = 1600;
@@ -341,8 +428,9 @@ function createModeView(field, reach, submode) {
     const lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({
         vertexColors: true, transparent: true, depthTest: false, depthWrite: false,
     }));
-    const ends = new THREE.Points(lines.geometry, new THREE.PointsMaterial({
-        size: 5.5, sizeAttenuation: false, transparent: true, depthTest: false, depthWrite: false,
+    const ends = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({
+        size: isExplore ? 6.0 : 5.5, sizeAttenuation: false, transparent: true, depthTest: false, depthWrite: false,
+        vertexColors: isExplore,
     }));
     lines.renderOrder = 1;
     ends.renderOrder = 2;
@@ -350,13 +438,15 @@ function createModeView(field, reach, submode) {
     scene.add(cloud, lines, ends);
 
     let nebula = null;
+    let sectorNebula = null;
     let dust = null;
     let bgScene = null;
     let bgCamera = null;
     if (isExplore) {
         nebula = createNebulaLayer(layout);
+        sectorNebula = createSectorNebulaLayer(layout);
         dust = createDustLayer(extent);
-        scene.add(nebula);
+        scene.add(nebula, sectorNebula.points);
         // 远景微尘放进独立背景场景：随镜头旋转但几乎不随 center/zoom 缩放移走，拉近单星层仍保持浩瀚深空视差
         bgScene = new THREE.Scene();
         bgCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 12 * extent);
@@ -405,19 +495,46 @@ function createModeView(field, reach, submode) {
         const arr = tint.array;
         const rawGroup = field.group;
         const idxList = layout.indices;
+        const rawRadius = field.radius;
+        const rawQuantile = field.quantile;
+        const rLo = Array.isArray(field.radiusRange) && Number.isFinite(field.radiusRange[0]) ? field.radiusRange[0] : 0.35;
+        const rHi = Array.isArray(field.radiusRange) && Number.isFinite(field.radiusRange[1]) ? field.radiusRange[1] : 0.65;
+        const rInvSpan = 1 / Math.max(1e-6, rHi - rLo);
+        const isLight = Boolean(color.light);
+
         for (let k = 0, len = idxList.length; k < len; k++) {
             const i = idxList[k];
             const g = rawGroup[i];
             const j = i * 3;
+            let r = nr, gr = ng, b = nb;
             if (g >= 0 && g < G) {
-                arr[j] = palR[g];
-                arr[j + 1] = palG[g];
-                arr[j + 2] = palB[g];
-            } else {
-                arr[j] = nr;
-                arr[j + 1] = ng;
-                arr[j + 2] = nb;
+                r = palR[g];
+                gr = palG[g];
+                b = palB[g];
             }
+            // 探索模式恒星黑体色温微偏移（基于真实 radius + quantile，打破单星层纯单色感）
+            if (isExplore) {
+                const rv = rawRadius ? rawRadius[i] : rLo;
+                const rNorm = clamp((rv - rLo) * rInvSpan, 0, 1);
+                const qv = rawQuantile && Number.isFinite(rawQuantile[i]) ? clamp(rawQuantile[i], 0, 1) : 0.45;
+                if (!isLight) {
+                    // 里圈/高入度核星朝暖白金恒星色温偏移，外圈旋臂星朝冷蓝微辉偏移
+                    const warm = ((1 - rNorm) * 0.58 + qv * 0.42) * 0.30;
+                    const cool = rNorm * (1 - qv * 0.55) * 0.17;
+                    r = r + (255 - r) * warm + (142 - r) * cool;
+                    gr = gr + (242 - gr) * warm + (198 - gr) * cool;
+                    b = b + (214 - b) * warm + (255 - b) * cool;
+                } else {
+                    // 浅色古籍星图模式：里圈/高入度恒星沉稳加深，外圈清雅透亮
+                    const deepen = ((1 - rNorm) * 0.5 + qv * 0.5) * 0.24;
+                    r = r * (1 - deepen);
+                    gr = gr * (1 - deepen);
+                    b = b * (1 - deepen);
+                }
+            }
+            arr[j] = r < 0 ? 0 : r > 255 ? 255 : (r + 0.5) | 0;
+            arr[j + 1] = gr < 0 ? 0 : gr > 255 ? 255 : (gr + 0.5) | 0;
+            arr[j + 2] = b < 0 ? 0 : b > 255 ? 255 : (b + 0.5) | 0;
         }
         tint.needsUpdate = true;
 
@@ -449,6 +566,29 @@ function createModeView(field, reach, submode) {
                 });
                 nt.needsUpdate = true;
             }
+            if (sectorNebula) {
+                const smat = sectorNebula.points.material;
+                if (smat.blending !== targetBlend) {
+                    smat.blending = targetBlend;
+                    smat.needsUpdate = true;
+                }
+                const st = sectorNebula.points.geometry.attributes.tint;
+                const sa = st.array;
+                sectorNebula.entries.forEach(({ g: gal }, k) => {
+                    const g = gal.groupIndex;
+                    const j = k * 3;
+                    if (g >= 0 && g < G) {
+                        sa[j] = palR[g] / 255;
+                        sa[j + 1] = palG[g] / 255;
+                        sa[j + 2] = palB[g] / 255;
+                    } else {
+                        sa[j] = nr / 255;
+                        sa[j + 1] = ng / 255;
+                        sa[j + 2] = nb / 255;
+                    }
+                });
+                st.needsUpdate = true;
+            }
             if (dust) {
                 if (dust.material.blending !== targetBlend) {
                     dust.material.blending = targetBlend;
@@ -462,7 +602,8 @@ function createModeView(field, reach, submode) {
         theme = color;
     }
 
-    // 真实关系连线（仅确认选中节点后绘制；区分 River 暖金共现、跨星系玫瑰虫洞、普通导航边）。
+    // 真实关系连线（仅确认选中节点后绘制）：
+    // 科学模式保持精确直线；探索模式使用 16 段三维贝塞尔星际弧线 + 起点至终点渐变色（虫洞高拱玫瑰弧、共现低拱暖金弧）。
     function connect({ picked, links, river, preview, color, lensActive }) {
         if (edgeKey?.links !== links || edgeKey.picked !== picked || edgeKey.river !== river) {
             const edges = picked != null && layout.valid[picked]
@@ -471,16 +612,68 @@ function createModeView(field, reach, submode) {
             edgeKey = { links, picked, river, edges, preview: undefined, color: null, lensActive: null };
             lines.visible = ends.visible = edges.length > 0;
             lines.geometry.dispose();
-            lines.geometry = ends.geometry = new THREE.BufferGeometry();
+            ends.geometry.dispose();
+            lines.geometry = new THREE.BufferGeometry();
+            ends.geometry = isExplore ? new THREE.BufferGeometry() : lines.geometry;
             if (edges.length) {
-                const positions = new Float32Array(edges.length * 6);
-                const start = layout.xyz.subarray(3 * picked, 3 * picked + 3);
-                edges.forEach(({ index }, k) => {
-                    positions.set(start, k * 6);
-                    positions.set(layout.xyz.subarray(3 * index, 3 * index + 3), k * 6 + 3);
-                });
-                lines.geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-                lines.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(edges.length * 8), 4));
+                const pickedGroup = field.group?.[picked];
+                if (!isExplore) {
+                    const positions = new Float32Array(edges.length * 6);
+                    const start = layout.xyz.subarray(3 * picked, 3 * picked + 3);
+                    edges.forEach(({ index }, k) => {
+                        positions.set(start, k * 6);
+                        positions.set(layout.xyz.subarray(3 * index, 3 * index + 3), k * 6 + 3);
+                    });
+                    lines.geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+                    lines.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(edges.length * 8), 4));
+                } else {
+                    const segs = ARC_SEGMENTS;
+                    const positions = new Float32Array(edges.length * segs * 6);
+                    const endPositions = new Float32Array(edges.length * 3);
+                    const sx = layout.xyz[3 * picked], sy = layout.xyz[3 * picked + 1], sz = layout.xyz[3 * picked + 2];
+                    edges.forEach((edge, k) => {
+                        const j = 3 * edge.index;
+                        const ex = layout.xyz[j], ey = layout.xyz[j + 1], ez = layout.xyz[j + 2];
+                        endPositions[3 * k] = ex;
+                        endPositions[3 * k + 1] = ey;
+                        endPositions[3 * k + 2] = ez;
+
+                        const dx = ex - sx, dy = ey - sy, dz = ez - sz;
+                        const chord = Math.hypot(dx, dy, dz);
+                        const isWormhole = Boolean(edge.wormhole)
+                            || (river && pickedGroup != null && field.group?.[edge.index] !== pickedGroup);
+                        // 稳定垂直拱起方向（跨 XY 正交 + 轻微 Z 偏转，避免邻近弧线重影）
+                        let nx = -dy, ny = dx, nz = chord * 0.36;
+                        const nLen = Math.hypot(nx, ny, nz) || 1;
+                        nx /= nLen; ny /= nLen; nz /= nLen;
+                        // 交替极性与微角度让放射状多条弧线优雅散开
+                        const sign = (k % 2 === 0 ? 1 : -1);
+                        const archRatio = isWormhole ? 0.24 : (river ? 0.15 : 0.11);
+                        const archCap = (isWormhole ? 0.42 : 0.24) * extent;
+                        const arch = Math.min(archCap, chord * archRatio) * sign;
+                        const cx = (sx + ex) * 0.5 + nx * arch;
+                        const cy = (sy + ey) * 0.5 + ny * arch;
+                        const cz = (sz + ez) * 0.5 + nz * Math.abs(arch) * 0.65;
+
+                        const baseOff = k * segs * 6;
+                        let px = sx, py = sy, pz = sz;
+                        for (let s = 1; s <= segs; s++) {
+                            const t = s / segs;
+                            const u = 1 - t;
+                            const qx = u * u * sx + 2 * u * t * cx + t * t * ex;
+                            const qy = u * u * sy + 2 * u * t * cy + t * t * ey;
+                            const qz = u * u * sz + 2 * u * t * cz + t * t * ez;
+                            const o = baseOff + (s - 1) * 6;
+                            positions[o] = px; positions[o + 1] = py; positions[o + 2] = pz;
+                            positions[o + 3] = qx; positions[o + 4] = qy; positions[o + 5] = qz;
+                            px = qx; py = qy; pz = qz;
+                        }
+                    });
+                    lines.geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+                    lines.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(edges.length * segs * 8), 4));
+                    ends.geometry.setAttribute('position', new THREE.BufferAttribute(endPositions, 3));
+                    ends.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(edges.length * 3), 3));
+                }
             }
         }
         cloud.material.uniforms.dim.value = (lines.visible ? (isExplore ? 0.48 : 0.30) : 1) * (lensActive ? 0.36 : 1);
@@ -491,25 +684,59 @@ function createModeView(field, reach, submode) {
         edgeKey.lensActive = lensActive;
 
         const colors = lines.geometry.attributes.color;
-        const riverCol = new THREE.Color(isExplore && !color.light ? '#ffdc98' : color.mark);
-        const wormholeCol = new THREE.Color(isExplore && !color.light ? '#f2a2d0' : color.terraHi);
-        const navCol = new THREE.Color(isExplore && !color.light ? '#8ec8f5' : color.text2);
+        const darkExplore = isExplore && !color.light;
+        const startGold = new THREE.Color(darkExplore ? '#fff2cc' : color.mark);
+        const riverCol = new THREE.Color(darkExplore ? '#ffd584' : color.mark);
+        const wormholeCol = new THREE.Color(darkExplore ? '#f29ed0' : color.terraHi);
+        const navCol = new THREE.Color(darkExplore ? '#8ec8f5' : color.text2);
         const dimFactor = lensActive ? 0.38 : 1;
-        ends.material.color.set(river ? riverCol : navCol);
+        if (!isExplore) ends.material.color.set(river ? riverCol : navCol);
 
         const pickedGroup = field.group?.[picked];
+        const endColors = isExplore ? ends.geometry.attributes.color : null;
+
         edgeKey.edges.forEach((edge, k) => {
             const isWormhole = Boolean(edge.wormhole)
                 || (river && pickedGroup != null && field.group?.[edge.index] !== pickedGroup);
-            const c = river ? (isWormhole ? wormholeCol : riverCol) : navCol;
+            const cEnd = river ? (isWormhole ? wormholeCol : riverCol) : navCol;
+            const cStart = river ? startGold : navCol;
             const baseAlpha = river
                 ? (isWormhole ? 0.44 + 0.54 * edge.weight : 0.28 + 0.68 * edge.weight)
                 : 0.52;
-            const lit = (preview == null ? baseAlpha : (preview === edge.index ? 1 : baseAlpha * 0.32)) * dimFactor;
-            colors.setXYZW(2 * k, c.r, c.g, c.b, lit);
-            colors.setXYZW(2 * k + 1, c.r, c.g, c.b, lit);
+            const lit = (preview == null ? baseAlpha : (preview === edge.index ? 1 : baseAlpha * 0.28)) * dimFactor;
+
+            if (!isExplore) {
+                colors.setXYZW(2 * k, cEnd.r, cEnd.g, cEnd.b, lit);
+                colors.setXYZW(2 * k + 1, cEnd.r, cEnd.g, cEnd.b, lit);
+            } else {
+                const segs = ARC_SEGMENTS;
+                const vBase = k * segs * 2;
+                for (let s = 0; s < segs; s++) {
+                    const t0 = s / segs;
+                    const t1 = (s + 1) / segs;
+                    // 弧线中段微微提亮、两端柔和汇入星核，起点暖金渐变到终点主色
+                    const a0 = lit * (0.72 + 0.28 * Math.sin(t0 * Math.PI));
+                    const a1 = lit * (0.72 + 0.28 * Math.sin(t1 * Math.PI));
+                    colors.setXYZW(
+                        vBase + s * 2,
+                        cStart.r + (cEnd.r - cStart.r) * t0,
+                        cStart.g + (cEnd.g - cStart.g) * t0,
+                        cStart.b + (cEnd.b - cStart.b) * t0,
+                        a0
+                    );
+                    colors.setXYZW(
+                        vBase + s * 2 + 1,
+                        cStart.r + (cEnd.r - cStart.r) * t1,
+                        cStart.g + (cEnd.g - cStart.g) * t1,
+                        cStart.b + (cEnd.b - cStart.b) * t1,
+                        a1
+                    );
+                }
+                endColors.setXYZ(k, cEnd.r, cEnd.g, cEnd.b);
+            }
         });
         colors.needsUpdate = true;
+        if (endColors) endColors.needsUpdate = true;
     }
 
     function projectWorld(pt, width, height) {
@@ -642,6 +869,21 @@ function createModeView(field, reach, submode) {
                 nebula.material.uniforms.focusGroup.value = focus ?? -2;
                 nebula.material.uniforms.lightTheme.value = color.light ? 1 : 0;
             }
+            if (sectorNebula) {
+                // 航区子星云在 1.45× -> 6.4× 之间平滑淡入淡出，衔接全景星系与单星层
+                const secIn = clamp((pose.zoom - 1.35) / 0.85, 0, 1);
+                const secOut = clamp((7.2 - pose.zoom) / 2.4, 0.14, 1);
+                const secFade = secIn * secOut * (lensActive ? 0.32 : 1);
+                sectorNebula.points.visible = secFade > 0.02 && sectorNebula.entries.length > 0;
+                if (sectorNebula.points.visible) {
+                    const su = sectorNebula.points.material.uniforms;
+                    su.scalePx.value = scale * ratio;
+                    su.fade.value = secFade;
+                    su.focusGroup.value = focus ?? -2;
+                    su.focusSector.value = focus != null && focusSector != null ? focusSector : -1;
+                    su.lightTheme.value = color.light ? 1 : 0;
+                }
+            }
             if (dust) {
                 dust.visible = !reducedMotion;
                 dust.material.uniforms.ratio.value = ratio;
@@ -688,8 +930,10 @@ function createModeView(field, reach, submode) {
         cloud.material.dispose();
         lines.geometry.dispose();
         lines.material.dispose();
+        if (ends.geometry !== lines.geometry) ends.geometry.dispose();
         ends.material.dispose();
         if (nebula) { nebula.geometry.dispose(); nebula.material.dispose(); }
+        if (sectorNebula) { sectorNebula.points.geometry.dispose(); sectorNebula.points.material.dispose(); }
         if (dust) { dust.geometry.dispose(); dust.material.dispose(); }
     }
 
@@ -721,7 +965,7 @@ function createModeView(field, reach, submode) {
                 lod: isExplore ? controller.lod() : 2,
                 flying: controller.isFlying(),
                 history: controller.historyLength(),
-                edges: lines.visible ? lines.geometry.attributes.position.count / 2 : 0,
+                edges: lines.visible ? (edgeKey?.edges?.length ?? 0) : 0,
                 camera: { scale, zoom: pose.zoom, pitch: pose.pitch, yaw: pose.yaw, center: pose.center.slice() },
             };
         },
