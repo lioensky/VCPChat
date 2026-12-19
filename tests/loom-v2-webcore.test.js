@@ -403,3 +403,25 @@ test('原生点击后同标签文档切换返回需新快照，不重复点击�
         assert.equal(calls.filter(call => call === 'mouse-sequence').length, 1);
     } finally { fixture.dom.window.close(); }
 });
+
+test('plain page share preserves content without touching the agent snapshot', () => {
+    const { dom, document, runtime } = page(`<title>浏览页</title><main>
+        <h1>产品介绍</h1><div style="cursor:pointer"><p>可点击容器里的正文</p></div>
+        <p><a href="/read">原文</a> <a href="javascript:void(0)">危险链接</a></p>
+        <button>操作按钮</button><input value="private-value"><textarea>private-notes</textarea>
+        <div contenteditable>private-editor</div><p style="display:none">private-hidden</p>
+    </main>`);
+    try {
+        const identity = runtime.getIdentity();
+        const markdown = runtime.shareMarkdown();
+        assert.match(markdown, /^# 浏览页\n\n来源：https:\/\/www\.bing\.com\//);
+        assert.match(markdown, /# 产品介绍/);
+        assert.match(markdown, /可点击容器里的正文/);
+        assert.match(markdown, /\[原文\]\(https:\/\/www\.bing\.com\/read\)/);
+        assert.doesNotMatch(markdown, /vcp-id|vcp-h-|Snapshot:|操作按钮|private-|javascript:/i);
+        assert.equal(document.querySelector('[vcp-id], [data-vcp-handle]'), null);
+        assert.deepEqual(runtime.getIdentity(), identity);
+        assert.match(runtime.snapshot().markdown, /Snapshot: /);
+        assert.equal(runtime.shareMarkdown(), markdown);
+    } finally { dom.window.close(); }
+});

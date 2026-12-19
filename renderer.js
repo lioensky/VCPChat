@@ -1187,6 +1187,29 @@ mainChatSettingsPresentationOwner.configureStartup({
         }));
     }
 
+    const insertSharedText = (sharedText, append = false) => {
+        if (!messageInput || typeof sharedText !== 'string' || !sharedText) return false;
+        const draft = messageInput.value;
+        const start = !append && Number.isInteger(messageInput.selectionStart) ? messageInput.selectionStart : draft.length;
+        const end = !append && Number.isInteger(messageInput.selectionEnd) ? messageInput.selectionEnd : start;
+        const before = draft.slice(0, start);
+        const separator = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+        messageInput.setRangeText(`${separator}${sharedText}`, start, end, 'end');
+        messageInput.dispatchEvent(new Event('input', { bubbles: true }));
+        messageInput.focus();
+        uiHelperFunctions?.showToastNotification?.('Loom 页面文本已加入输入框。', 'success');
+        return true;
+    };
+    const createBrowserShareDelivery = () => {
+        const item = currentSelectedItemRef.get();
+        const topicId = currentTopicIdRef.get();
+        if (!item?.id || !topicId || !['agent', 'group'].includes(item.type)) return null;
+        return text => {
+            const current = currentSelectedItemRef.get();
+            return current?.id === item.id && current.type === item.type && currentTopicIdRef.get() === topicId &&
+                insertSharedText(text, true);
+        };
+    };
     const auxiliaryEventOwner = createMainChatAuxiliaryEventOwner({
         subscriptions: {
             loomShareText: chatAPI?.onLoomShareTextToInput,
@@ -1194,21 +1217,7 @@ mainChatSettingsPresentationOwner.configureStartup({
             logMessage: chatAPI?.onVCPLogMessage,
             groupTopicUpdated: chatAPI?.onVCPGroupTopicUpdated,
         },
-        insertSharedText: (sharedText) => {
-            if (!messageInput || typeof sharedText !== 'string' || !sharedText) return;
-            const start = Number.isInteger(messageInput.selectionStart)
-                ? messageInput.selectionStart
-                : messageInput.value.length;
-            const end = Number.isInteger(messageInput.selectionEnd)
-                ? messageInput.selectionEnd
-                : start;
-            const separator = start > 0 && !messageInput.value.slice(0, start).endsWith('\n') ? '\n\n' : '';
-            const insertion = `${separator}${sharedText}`;
-            messageInput.setRangeText(insertion, start, end, 'end');
-            messageInput.dispatchEvent(new Event('input', { bubbles: true }));
-            messageInput.focus();
-            uiHelperFunctions?.showToastNotification?.('Loom 页面文本已加入输入框。', 'success');
-        },
+        insertSharedText: text => insertSharedText(text),
         consumeLogStatus: statusUpdate => window.notificationRenderer?.updateVCPLogStatus(statusUpdate, vcpLogConnectionStatusDiv),
         consumeLogMessage: logData => {
             if (!window.notificationRenderer) return;
@@ -1555,6 +1564,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                 chatManager,
                 uiHelper: uiHelperFunctions,
                 createRenderer: createOwnedInternalChatRenderer,
+                createBrowserShareDelivery,
                 settingsRef: mainChatSettingsOwner.ref,
                 selectedItemRef: currentSelectedItemRef,
                 topicIdRef: currentTopicIdRef,

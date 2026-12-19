@@ -74,6 +74,67 @@ app.whenReady().then(async () => {
         await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.equal(height, '247px', 'Canvas and rAF ran inside a frame without parent DOM or preload');
+
+    const pixiSource = `<div class="pixi-repro">
+<button type="button">Start<br><small>Skill cost</small></button>
+
+<script src="https://cdn.jsdelivr.net/npm/pixi.js@8/dist/pixi.min.js"></script>
+<script>
+(async () => {
+    const root = container.querySelector('.pixi-repro');
+    try {
+        const app = new PIXI.Application();
+        await app.init({ width: 64, height: 48, autoStart: false });
+        root.append(app.canvas);
+        let ticks = 0;
+        app.ticker.add(() => { root.dataset.ticks = ++ticks; });
+        root.querySelector('button').addEventListener('click', () => app.start());
+        root.dataset.ready = 'true';
+    } catch (error) { root.dataset.error = error.message; }
+})();
+</script>
+</div>`;
+    await opener.webContents.executeJavaScript(`window.utilityAPI.openTextInNewWindow(${JSON.stringify(pixiSource)}, 'Pixi regression', 'dark')`);
+    const pixiViewer = context.openChildWindows.at(-1);
+
+    ipcMain.handle('get-current-theme', () => 'dark');
+    ipcMain.handle('get-notes-root-dir', () => '');
+    ipcMain.handle('read-notes-tree', () => ({}));
+    ipcMain.handle('get-cached-network-notes', () => ({}));
+    const notes = new BrowserWindow({ show: false, webPreferences: {
+        preload: path.join(root, 'preloads/utility.js'), contextIsolation: true, sandbox: false,
+    } });
+    await notes.loadFile(path.join(root, 'Notemodules/notes.html'));
+    await notes.webContents.executeJavaScript(`(() => {
+        const editor = document.querySelector('#noteContent');
+        editor.value = ${JSON.stringify(pixiSource)};
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+
+    await Promise.all([['reading mode', pixiViewer], ['notes preview', notes]].map(async ([name, win]) => {
+        win.webContents.setBackgroundThrottling(false);
+        const until = Date.now() + 6000;
+        let state;
+        let clicked = false;
+        do {
+            const frame = win.webContents.mainFrame.frames.find(frame => frame.url === 'about:srcdoc');
+            if (frame) {
+                state = await frame.executeJavaScript(`(() => {
+                    const root = document.querySelector('.pixi-repro');
+                    return { ready: root?.dataset.ready, error: root?.dataset.error,
+                        ticks: Number(root?.dataset.ticks || 0), canvas: Boolean(root?.querySelector('canvas')) };
+                })()`);
+                if (state.error || state.ticks >= 2) break;
+                if (state.ready && !clicked) {
+                    await frame.executeJavaScript('document.querySelector(".pixi-repro button small").click()');
+                    clicked = true;
+                }
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        } while (Date.now() < until);
+        assert.ok(clicked && state?.canvas && state.ticks >= 2, `${name}: ${JSON.stringify(state) || 'no animation iframe'}`);
+    }));
+    console.log('Electron: Pixi canvas and button-driven ticker passed in reading mode and notes preview');
     if (process.env.VCP_ANIMATION_HISTORY) {
         const history = JSON.parse(require('node:fs').readFileSync(process.env.VCP_ANIMATION_HISTORY, 'utf8'));
         const original = history.map(item => typeof item.content === 'string' ? item.content : item.content?.text)

@@ -5,7 +5,7 @@ import { readDivIslandTagLiteral } from './divIslandTagLiteral.js';
 // Deliberately exclude optional-end-tag/table/form/foreign integration rules.
 const CONTAINERS = new Set([
     'div', 'span', 'canvas', 'button', 'section', 'article', 'header', 'footer',
-    'strong', 'em', 'b', 'i', 'label', 'svg', 'g', 'defs', 'path', 'circle',
+    'strong', 'em', 'b', 'i', 'small', 'label', 'svg', 'g', 'defs', 'path', 'circle',
     'rect', 'ellipse', 'line', 'polyline', 'polygon', 'lineargradient',
     'radialgradient', 'stop', 'filter', 'text', 'tspan', 'style', 'script',
 ]);

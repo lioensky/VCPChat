@@ -25,6 +25,7 @@ export function initWorkspaceSidePane({
     chatManager,
     uiHelper,
     createRenderer,
+    createBrowserShareDelivery,
     settingsRef,
     selectedItemRef,
     topicIdRef,
@@ -62,7 +63,7 @@ export function initWorkspaceSidePane({
 
     const deps = { document: doc, window: win, chatAPI, sidePaneController: controller, uiHelper };
     const codeViewer = defineCodeViewerTabType(deps);
-    const browser = defineBrowserTabType(deps);
+    const browser = defineBrowserTabType({ ...deps, createShareDelivery: createBrowserShareDelivery });
     const toolOutput = defineToolOutputTabType(deps);
     const planDetail = definePlanDetailTabType({ ...deps, historyRef, openProjectForge });
     const modelTrajectory = defineModelTrajectoryTabType({ ...deps, selectedItemRef, topicIdRef, chatManager });

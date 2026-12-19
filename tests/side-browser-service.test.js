@@ -149,3 +149,28 @@ test('resolveBrowserOpenRequest supports flexible engine/query and sanitizeBrows
     assert.equal(sanitizeBrowserUserAgent(cleanUa), cleanUa);
     assert.equal(sanitizeBrowserUserAgent('   '), '');
 });
+
+test('sharing reads only the requested owned guest, without advancing its agent snapshot', async () => {
+    const { service, sender } = fixture();
+    const instance = service.resolve('browser:1');
+    const wc = instance.view.webContents;
+    let reads = 0;
+    wc.executeJavaScriptInIsolatedWorld = async (world, [{ code }]) => {
+        reads++;
+        assert.equal(world, 999);
+        assert.equal(code, 'globalThis.__vcpLoomWebAgentRuntime.shareMarkdown()');
+        return '# shared';
+    };
+    await assert.rejects(service.shareContent({}, 'browser:1', 1), { code: 'TARGET_NOT_FOUND' });
+    await assert.rejects(service.shareContent(sender, 'browser:1', 2), { code: 'TARGET_NOT_FOUND' });
+    assert.equal(reads, 0);
+    assert.equal(await service.shareContent(sender, 'browser:1', 1), '# shared');
+    assert.equal(reads, 1);
+    assert.equal(instance.webAgentAdapter.snapshotId, null);
+    assert.equal(service.activeId, 'browser:2');
+    wc.executeJavaScriptInIsolatedWorld = async () => {
+        wc.emit('did-start-navigation', {}, wc.getURL(), false, true);
+        return '# stale';
+    };
+    await assert.rejects(service.shareContent(sender, 'browser:1', 1), { code: 'LOOM_DOCUMENT_CHANGED' });
+});

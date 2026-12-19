@@ -231,6 +231,36 @@ class SideBrowserService {
         return { code: 'TARGET_CLOSED', result: { targetId: instance.tabId, closed: !this.targets.has(instance.tabId) } };
     }
 
+    async shareContent(sender, tabId, guestId) {
+        if (typeof tabId !== 'string' || !tabId) throw fail('INVALID_REQUEST', '缺少浏览器标签标识。');
+        const instance = this.resolve(tabId);
+        const guest = instance.view.webContents;
+        if (instance.sender !== sender || guest.id !== guestId) {
+            throw fail('TARGET_NOT_FOUND', '网页不属于当前浏览器标签。');
+        }
+        const generation = instance.documentGeneration;
+        const url = webUrl(guest.getURL());
+        const assertCurrent = () => {
+            if (this.targets.get(tabId) !== instance || guest.isDestroyed() ||
+                instance.documentGeneration !== generation || guest.getURL() !== url) {
+                throw fail('LOOM_DOCUMENT_CHANGED', '页面已切换，请重新分享。');
+            }
+        };
+        await this.manager.ensureWebAgentRuntime(instance);
+        assertCurrent();
+        let timer;
+        try {
+            const markdown = await Promise.race([
+                instance.webAgentAdapter.executeInWorld('globalThis.__vcpLoomWebAgentRuntime.shareMarkdown()', 'ISOLATED'),
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(fail('BROWSER_HOST_TIMEOUT', '读取页面内容超时。')), this.timeoutMs);
+                }),
+            ]);
+            assertCurrent();
+            if (typeof markdown !== 'string' || !markdown.trim()) throw fail('INVALID_REQUEST', '页面没有可分享的内容。');
+            return markdown;
+        } finally { clearTimeout(timer); }
+    }
     async pageInfo(targetId) {
         const instance = this.resolve(targetId);
         await this.manager.ensureWebAgentRuntime(instance);

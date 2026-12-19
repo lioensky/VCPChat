@@ -782,24 +782,21 @@
             return { contentHash, structureHash };
         }
 
-        function snapshot() {
-            const context = createSnapshotContext();
-            const body = documentObject.body;
-            const specializedSnapshot = comfyUIAdapter?.buildSnapshot?.(
-                documentObject,
-                windowObject
-            ) || null;
-            if (!body) {
-                return {
-                    protocolVersion: 3,
-                    runtimeInstanceId,
-                    documentGeneration,
-                    snapshotId: context.snapshotId,
-                    markdown: '',
-                    elements: [],
-                    elementCount: 0
-                };
-            }
+        function shareMarkdownUrl(value) {
+            if (!value) return '';
+            try {
+                const url = new URL(value, documentObject.baseURI);
+                if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
+                return url.href.replace(/[()<>]/g, ch => `%${ch.charCodeAt(0).toString(16)}`);
+            } catch { return ''; }
+        }
+
+        function escapeShareLabel(value) {
+            return String(value || '').replace(/\s+/g, ' ').trim().replace(/[\\[\]<>*_`]/g, '\\$&');
+        }
+
+        function walkPage(body, context = null) {
+            const share = context === null;
             const processed = new WeakSet();
             const ignored = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'IFRAME']);
             function walk(node) {
@@ -814,18 +811,23 @@
                 // Shadow DOM 中正常布局的子节点，不能按包装层矩形剪掉整树。
                 if (nodeStyle.display === 'none' || nodeStyle.visibility === 'hidden' ||
                     Number.parseFloat(nodeStyle.opacity || '1') <= 0) return '';
+                if (share && node.matches('input,textarea,select,button,option,script,template,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="searchbox"],[role="combobox"],[role="button"]')) return '';
                 const nodeVisible = isVisible(node);
                 // 上一轮快照写入的 data-vcp-handle 不得导致当前快照跳过整棵子树。
                 // processed 已负责本轮去重；交互节点分支也会优先扫描其内部视觉对象。
                 if (node.tagName === 'IMG' || node.tagName === 'VIDEO') {
                     processed.add(node);
-                    return nodeVisible ? registerPageImage(node, context) : '';
+                    if (!nodeVisible) return '';
+                    if (!share) return registerPageImage(node, context);
+                    if (node.tagName !== 'IMG' || !scoreContentImage(node).accepted) return '';
+                    const src = shareMarkdownUrl(node.currentSrc || node.getAttribute('src'));
+                    return src ? `\n![${escapeShareLabel(node.getAttribute('alt'))}](${src})\n` : '';
                 }
                 const explicitActionSelector =
                     'a,button,input,textarea,select,[role="button"],[role="link"],[onclick],[tabindex],[contenteditable]';
                 const shadowHasExplicitAction = node.shadowRoot?.querySelector(explicitActionSelector);
                 const heuristicShadowWrapper = shadowHasExplicitAction && !node.matches(explicitActionSelector);
-                if (nodeVisible && !heuristicShadowWrapper && pageCore.isInteractive(node)) {
+                if (!share && nodeVisible && !heuristicShadowWrapper && pageCore.isInteractive(node)) {
                     processed.add(node);
                     const visualMarkers = Array.from(node.querySelectorAll('img,video'))
                         .filter(visual => !processed.has(visual))
@@ -864,6 +866,14 @@
                 for (const child of node.childNodes) content += walk(child);
                 if (!content.trim()) return '';
                 const tag = node.tagName.toLowerCase();
+                if (share) {
+                    if (/^h[1-6]$/.test(tag)) return `\n\n${'#'.repeat(Number(tag[1]))} ${content.trim()}\n\n`;
+                    if (tag === 'li') return `\n- ${content.trim()}\n`;
+                    if (tag === 'a' && !content.includes('\n')) {
+                        const href = shareMarkdownUrl(node.getAttribute('href'));
+                        if (href) return `[${escapeShareLabel(content)}](${href}) `;
+                    }
+                }
                 if (tag === 'nav') return `\n## 导航区\n${content.trim()}\n`;
                 if (tag === 'aside') return `\n## 侧边栏\n${content.trim()}\n`;
                 const display = windowObject.getComputedStyle(node).display;
@@ -871,11 +881,38 @@
                     ? `\n${content.trim()}\n`
                     : content;
             }
-            let bodyMarkdown = walk(body)
+            return walk(body)
                 .replace(/[ \t]+/g, ' ')
                 .replace(/ (\n)/g, '\n')
                 .replace(/(\n\s*){3,}/g, '\n\n')
                 .trim();
+        }
+
+        function shareMarkdown() {
+            const bodyMarkdown = walkPage(documentObject.body);
+            if (!bodyMarkdown) return '';
+            const title = escapeShareLabel(documentObject.title) || '网页';
+            const url = shareMarkdownUrl(windowObject.location.href);
+            const markdown = [`# ${title}`, url && `来源：${url}`, bodyMarkdown].filter(Boolean).join('\n\n');
+            const maxLength = 120_000;
+            return markdown.length <= maxLength ? markdown :
+                `${markdown.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '')}\n\n> 页面内容过长，已截断。`;
+        }
+
+        function snapshot() {
+            const context = createSnapshotContext();
+            const body = documentObject.body;
+            const specializedSnapshot = comfyUIAdapter?.buildSnapshot?.(documentObject, windowObject) || null;
+            if (!body) return {
+                protocolVersion: 3,
+                runtimeInstanceId,
+                documentGeneration,
+                snapshotId: context.snapshotId,
+                markdown: '',
+                elements: [],
+                elementCount: 0
+            };
+            const bodyMarkdown = walkPage(body, context);
             const scrollContext = buildScrollContext(context.elements);
             const markdown = [
                 `# ${context.title}`,
@@ -2220,6 +2257,7 @@
             version: VERSION,
             pageCore,
             snapshot,
+            shareMarkdown,
             execute,
             resolveTarget,
             createPersistentTarget,

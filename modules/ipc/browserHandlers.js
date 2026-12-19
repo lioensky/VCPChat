@@ -102,7 +102,7 @@ function isSideBrowserPopupContents(contents) {
 
 const shield = require('../loom/shield');
 const CHANNELS = ['browser:shield', 'browser:open-external', 'browser:clear-data', 'browser:register-target',
-    'browser:unregister-target', 'browser:agent-response', 'browser:active-target', 'browser:complete-assistance'];
+    'browser:unregister-target', 'browser:agent-response', 'browser:active-target', 'browser:complete-assistance', 'browser:share-content'];
 const ownedGuests = new WeakMap();
 const popupOwnerHosts = new WeakMap();
 const sessionCookieWarmups = new WeakMap();
@@ -987,6 +987,7 @@ function initialize({
     });
     handleAgent('browser:unregister-target', (service, sender, tabId, guestId) => service.unregister(sender, tabId, guestId));
     handleAgent('browser:agent-response', (service, sender, payload) => service.respond(sender, payload));
+    handleAgent('browser:share-content', (service, sender, tabId, guestId) => service.shareContent(sender, tabId, guestId));
     handleAgent('browser:active-target', (service, sender, tabId) => {
         if (tabId === null) { service.activeId = null; return null; }
         const instance = service.resolve(tabId);

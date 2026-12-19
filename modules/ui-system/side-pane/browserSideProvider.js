@@ -162,7 +162,8 @@ export function createBrowserSideProvider({
     document: doc = document,
     api = (typeof window !== 'undefined' ? window.electronAPI : null),
     sidePaneController = null,
-    notify = null
+    notify = null,
+    createShareDelivery = null
 } = {}) {
     const kind = 'browser';
     let sequence = 0;
@@ -326,9 +327,11 @@ export function createBrowserSideProvider({
                         return;
                     }
                     resolveRegistration(res.data);
+                    return true;
                 }).catch(error => rejectRegistration(error));
             };
             let loading = false;
+            let sharing = false;
             // 静音的视频、摄像头预览也算在播：isCurrentlyAudible 只认出声的
             let mediaPlaying = false;
             let lastFailure = null;
@@ -382,6 +385,7 @@ export function createBrowserSideProvider({
             };
             const openExternalItem = menuItem('open_in_new', '在默认浏览器中打开', 'open-external');
             const devtoolsItem = menuItem('bug_report', '打开调试工具', 'devtools');
+            const shareItem = menuItem('share', '分享内容', 'share-content');
             const clearDataItem = menuItem('delete', '清除浏览缓存', 'clear-data');
             const confirmBox = el('div', 'side-browser-clear-confirm', { role: 'group', 'aria-label': '确认清除浏览缓存' });
             confirmBox.hidden = true;
@@ -416,7 +420,7 @@ export function createBrowserSideProvider({
                 widthItem.lastElementChild.textContent = compact ? '恢复全宽' : '手机宽度阅读';
             };
             syncWidth();
-            menu.append(openExternalItem, devtoolsItem, widthItem, clearDataItem, confirmBox);
+            menu.append(openExternalItem, shareItem, devtoolsItem, widthItem, clearDataItem, confirmBox);
             // 前进后退和刷新收进一个胶囊，地址栏、更多各自一颗：三块等高的圆角件
             const nav = el('div', 'side-browser-nav');
             nav.append(backBtn, forwardBtn, el('span', 'side-browser-nav-divider', { 'aria-hidden': 'true' }), reloadBtn, el('span', 'side-browser-nav-divider', { 'aria-hidden': 'true' }), engineBtn);
@@ -518,6 +522,8 @@ export function createBrowserSideProvider({
                 const hasUrl = /^https?:/i.test(currentUrl);
                 openExternalItem.disabled = !hasUrl;
                 devtoolsItem.disabled = !canUseGuest();
+                shareItem.disabled = !hasUrl || !canUseGuest() || Boolean(lastFailure) || sharing ||
+                    !registration || !api?.browserShareContent || !createShareDelivery;
                 empty.hidden = hasPage();
                 if (webview) webview.hidden = Boolean(lastFailure);
             };
@@ -798,6 +804,27 @@ export function createBrowserSideProvider({
                 } else if (action === 'open-external') {
                     const res = await api?.browserOpenExternal?.(currentUrl);
                     if (res && !res.success) toast(res.error || '无法在默认浏览器中打开', 'warning');
+                } else if (action === 'share-content') {
+                    const deliver = createShareDelivery();
+                    if (!deliver) { toast('请先选择聊天话题，再分享页面。', 'warning'); return; }
+                    const url = currentUrl;
+                    const guest = webview;
+                    sharing = true;
+                    syncControls();
+                    try {
+                        const ready = await registration;
+                        if (disposed() || guest !== webview || url !== currentUrl) return;
+                        if (!ready) throw new Error('浏览器标签未能注册到 Loom。');
+                        const res = await api.browserShareContent(tab.id, registeredGuestId);
+                        if (disposed() || guest !== webview || url !== currentUrl) return;
+                        if (!res?.success) throw new Error(res?.error || '读取页面内容失败。');
+                        if (!deliver(res.data)) toast('聊天话题已切换，请重新分享。', 'warning');
+                    } catch (error) {
+                        if (!disposed()) toast(error?.message || '分享失败。', 'warning');
+                    } finally {
+                        sharing = false;
+                        if (!disposed()) syncControls();
+                    }
                 } else if (action === 'devtools') {
                     if (canUseGuest()) webview.openDevTools();
                 } else if (action === 'confirm-clear-data') {

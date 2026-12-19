@@ -18,6 +18,7 @@ module.exports = {
         browserCompleteAssistance: invoke('browser:complete-assistance', 'tabId', 'requestId', 'cancelled'),
         onBrowserAgentRequest: on('browser:agent-request'),
         browserOpenExternal: invoke('browser:open-external', 'url'),
+        browserShareContent: invoke('browser:share-content', 'tabId', 'guestId'),
         browserClearData: invoke('browser:clear-data'),
         onBrowserOpenTab: on('browser:open-tab'),
         onBrowserSidePaneShortcut: on('browser:side-pane-shortcut'),

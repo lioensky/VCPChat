@@ -405,3 +405,39 @@ test('configurable search engines: resolveBrowserAddress, UI cycle button persis
     handle2.dispose();
     dom.window.close();
 });
+
+test('share menu delivers Markdown for the current webview once', async () => {
+    const { JSDOM } = await import('jsdom');
+    const { createBrowserSideProvider } = await import('../modules/ui-system/side-pane/browserSideProvider.js');
+    const { window } = new JSDOM('<div id="view"></div>');
+    const doc = window.document;
+    let finish;
+    const calls = [];
+    const delivered = [];
+    const provider = createBrowserSideProvider({
+        document: doc,
+        api: {
+            browserRegisterTarget: async () => ({ success: true, data: { webContentsId: 7 } }),
+            browserShareContent: (...args) => { calls.push(args); return new Promise(resolve => { finish = resolve; }); },
+        },
+        createShareDelivery: () => text => { delivered.push(text); return true; },
+    });
+    const handle = await provider.mountTab({ id: 'browser:1', payload: { url: 'https://example.com/' } }, doc.querySelector('#view'));
+    try {
+        const button = doc.querySelector('[data-action="share-content"]');
+        assert.equal(button.disabled, true);
+        const guest = doc.querySelector('webview');
+        Object.assign(guest, { getWebContentsId: () => 7, canGoBack: () => false, canGoForward: () => false });
+        guest.dispatchEvent(new window.Event('dom-ready'));
+        assert.equal(button.disabled, false);
+        button.click();
+        button.click();
+        assert.equal(button.disabled, true);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(calls, [['browser:1', 7]]);
+        finish({ success: true, data: '# 正文\n\n文稿' });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(delivered, ['# 正文\n\n文稿']);
+        assert.equal(button.disabled, false);
+    } finally { handle.dispose(); window.close(); }
+});
