@@ -484,6 +484,12 @@ html .next-ui-topbar-actions {
 }
 
 .next-ui-weather:not([hidden]) {
+    --sky-blue: color-mix(in oklab, var(--vcp-ui-palette-cyan) 68%, var(--next-text));
+    --sky-night: oklch(from var(--sky-blue) l c 278);
+    --sky-gold: var(--vcp-ui-palette-amber);
+    --sky-rise: color-mix(in oklab, var(--sky-gold) 45%, var(--next-text));
+    --sky-noon: oklch(from var(--sky-gold) l c 35);
+    --sky-set: color-mix(in oklab, var(--sky-blue) 65%, var(--next-text));
     --vcp-ui-icon-size: 16px;
 
     position: relative;
@@ -603,7 +609,7 @@ html .next-ui-topbar-actions {
     overflow-x: auto;
     overscroll-behavior-x: contain;
     user-select: none;
-    scrollbar-width: thin;
+    scrollbar-width: none;
 }
 
 .next-weather-detail .weather-hours {
@@ -657,12 +663,13 @@ html .next-ui-topbar-actions {
     background: linear-gradient(currentColor, currentColor) center bottom / var(--pop, 0%) 2px no-repeat;
 }
 
-.next-weather-detail time[style] {
-    --night: oklch(from var(--cool) l c calc(h + 48));
-    --dawn: color-mix(in oklab, var(--cool) min(100%, var(--light) * 3), var(--night));
-    --horizon: color-mix(in oklab, var(--next-text) clamp(0%, (var(--light) - 33%) * 6, 100%), var(--dawn));
+.next-weather-detail [data-sky="dark_mode"] { color: var(--sky-night); }
 
-    color: color-mix(in oklab, var(--warm) max(0%, (var(--light) - 50%) * 2), var(--horizon));
+.next-ui-weather-chip [data-sky][style],
+.next-weather-detail [data-sky][style],
+.next-weather-detail .weather-hour [data-sky][style] + .weather-label,
+.next-weather-detail .weather-hour[style] time {
+    color: var(--sky-color);
 }
 
 .next-weather-detail table {

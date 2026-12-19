@@ -18,11 +18,12 @@ test('weather detail shares preview data and closes independently', async () => 
     w.fetch = async () => {
         requests++;
         return { ok: true, json: async () => ({
-            now: { temp: 0, obsTime: new Date(now).toISOString() },
+            now: { temp: 0, icon: 100, text: '晴', obsTime: new Date(now).toISOString() },
             hourly: Array.from({ length: 24 }, (_, i) => ({
-                fxTime: new Date(now + (i + 0.5) * 3600000).toISOString(), temp: i === 1 ? null : i, pop: 0
+                fxTime: new Date(now + (i + 0.5) * 3600000).toISOString(), temp: i === 1 ? null : i, pop: 0, icon: i === 8 ? 305 : 100
             })),
-            daily: [{ fxDate: '2026-01-01', textDay: '晴', textNight: '小雨', uvIndex: 0 }]
+            daily: [{ fxDate: '2026-01-01', sunrise: '06:30', sunset: '17:00', textDay: '晴', textNight: '小雨', uvIndex: 0 },
+                { fxDate: '2026-01-02', sunrise: '06:30', sunset: '17:00' }]
         }) };
     };
     w.eval(read('modules/ui-system/next-shell/topbar-weather.js'));
@@ -38,7 +39,13 @@ test('weather detail shares preview data and closes independently', async () => 
         chip.click();
         assert.equal(chip.getAttribute('aria-expanded'), 'true');
         const detail = host.querySelector('.next-weather-detail');
-        assert.equal(detail.querySelectorAll('.weather-hour').length, 24);
+        const hours = detail.querySelectorAll('.weather-hour');
+        assert.equal(hours.length, 24);
+        assert.equal(chip.querySelector('[data-sky]')?.dataset.sky, 'dark_mode');
+        assert.equal(detail.querySelector('.weather-current [data-sky]').dataset.sky, 'dark_mode');
+        assert.equal(hours[9].querySelector('[data-sky]').dataset.sky, 'rainy');
+        assert.equal(hours[19].querySelector('[data-sky]').dataset.sky, 'sunset');
+        assert.equal(hours[20].querySelector('[data-sky]').dataset.sky, 'dark_mode');
         assert.match(detail.textContent, /实况.*0%/);
         assert.match(detail.textContent, /今日紫外线\s*0/);
         assert.match(detail.textContent, /晴小雨/);
