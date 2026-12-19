@@ -40,7 +40,9 @@ body, html {
 
 .title-text-container {
     overflow: hidden;
-    text-overflow: ellipsis;
+    /* 窄窗标题末尾渐隐，窗口按钮使用普通箭头。 */
+    padding-right: 1em;
+    mask-image: linear-gradient(to right, currentColor calc(100% - 1em), transparent);
     white-space: nowrap;
     display: flex;
     align-items: center;
@@ -67,7 +69,7 @@ body, html {
     height: 100%;
     border: none;
     background: transparent;
-    cursor: pointer;
+    cursor: default;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -231,7 +233,7 @@ body, html {
     border: none;
     padding: 0 16px;
     border-radius: 4px;
-    cursor: pointer;
+    cursor: default;
     font-weight: 500;
     font-size: 13px;
     transition: all 0.2s;
@@ -252,7 +254,7 @@ body, html {
 
 #send-button:disabled {
     opacity: 0.5;
-    cursor: not-allowed;
+    cursor: default;
 }
 
 /* --- 状态指示器 --- */
@@ -300,7 +302,7 @@ body, html {
     border-radius: 3px;
     padding: 2px 8px;
     font-size: 10px;
-    cursor: pointer;
+    cursor: default;
     transition: background 0.2s;
 }
 
@@ -349,7 +351,7 @@ body, html {
     padding: 2px 6px;
     border-radius: 3px;
     font-size: 10px;
-    cursor: pointer;
+    cursor: default;
 }
 
 #debug-logs {

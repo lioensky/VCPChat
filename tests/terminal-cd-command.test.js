@@ -1,6 +1,6 @@
 'use strict';
 
-// 侧栏终端「跳转到工作区」打到共享终端里的命令
+// 侧栏终端「跳转到工作区」发给当前终端的命令
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('node:module');
@@ -10,8 +10,12 @@ Module._load = function loadWithElectronMock(request, parent, isMain) {
     if (request === 'electron') return { ipcMain: { handle() {}, removeHandler() {}, on() {} }, BrowserWindow: class {}, clipboard: {}, shell: {} };
     return originalLoad.call(this, request, parent, isMain);
 };
-const { buildChangeDirectoryCommand } = require('../modules/ipc/terminalHandlers');
-Module._load = originalLoad;
+let buildChangeDirectoryCommand;
+try {
+    ({ buildChangeDirectoryCommand } = require('../modules/ipc/terminalHandlers'));
+} finally {
+    Module._load = originalLoad;
+}
 
 test('the jump command is submitted, so it never joins the next AI command on the input line', () => {
     for (const platform of ['win32', 'linux', 'darwin']) {

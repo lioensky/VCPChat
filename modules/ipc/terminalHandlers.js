@@ -1,7 +1,6 @@
 // modules/ipc/terminalHandlers.js
-// 侧栏「终端」标签的主进程桥。它不自带 shell，而是把 VCPChat 自带的终端（PowerShellExecutor 插件的 PTY 会话，
-// 即托盘「终端」与 AI 工具 PowerShellExecutor 共用的那一个）镜像到主窗口侧栏：
-// - 输出同时送往终端窗口和侧栏；侧栏里的输入 / 调整大小直接落到同一个 PTY。
+// 侧栏「终端」标签按编号连接执行器，独立窗口只镜像当前选中的终端。
+// - Windows 使用 PowerShell 终端池，其他平台的 PTYShellExecutor 仍使用单个会话。
 // - 仅放行主窗口页面（与 Git / 源码侧栏同样按调用页面 URL 校验）。
 // - 会话归属于创建镜像的 webContents：页面销毁 / 刷新时只取消镜像，不结束终端会话（它可能正被 AI 使用）。
 // - 「跳转到工作区」只接收 workspaceId，路径由主进程按工作区列表解析。
@@ -98,8 +97,8 @@ function detachView(view) {
     } catch (_error) {
         // 已取消
     }
-    // 用户接管的 Agent 终端，最后一个视图关掉就交还终端池
-    if (view.terminalId !== 'user' && ![...views.values()].some(other => other.terminalId === view.terminalId)) {
+    // 最后一个视图关闭后由执行器检查能否安全交还。
+    if (![...views.values()].some(other => other.terminalId === view.terminalId)) {
         try {
             const executor = loadExecutor();
             if (typeof executor.releaseTerminalHold === 'function') executor.releaseTerminalHold(view.terminalId);
@@ -205,7 +204,7 @@ function resolveWorkspacePath(workspaceId) {
 }
 
 // 终端窗口用的是 PowerShell（Windows）/ bash（其它平台）。
-// 带回车直接执行：AI 命令写进共享 PTY 前不清输入行，只打字不回车的话，留在输入行的跳转会和下一条 AI 命令拼成一行，
+// 带回车直接执行：在同一终端续用时，留在输入行的跳转会和下一条 AI 命令拼成一行，
 // 结束标记出不来，AI 那边要等到超时（Linux 实测 `cd '…'echo …` → too many arguments）。
 // PowerShell 把 ‘ ’ ‚ ‛（U+2018–U+201B）也当单引号，只转义 ASCII ' 的话，带弯引号的目录名会提前结束字符串。
 // 换行会直接提交半条命令，这种路径不往终端里写
@@ -305,7 +304,7 @@ function createView(event, options = {}) {
 
     return {
         id, pid: state.pid, cols: state.cols, rows: state.rows, shared: true, windowsPty: windowsPtyInfo(),
-        terminalId, kind: state.kind || 'user', replayed,
+        terminalId, kind: state.kind || 'user', replayed, unsafeHandoff: Boolean(state.unsafeHandoff),
     };
 }
 
@@ -374,12 +373,13 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
         }
     });
 
-    ipcMain.handle('terminal:write', (event, id, data) => {
+    // 应答仍由视图所属终端接收，区分用户输入以免误接管。
+    ipcMain.handle('terminal:write', (event, id, data, protocol) => {
         if (!isAllowedSender(event)) return denied;
         if (!getOwnedView(event, id)) return missing;
         if (typeof data !== 'string' || data.length > MAX_WRITE_CHARS) return { success: false, error: '输入内容无效。' };
         try {
-            return loadExecutor().writeSessionInput(data, getOwnedView(event, id).terminalId)
+            return loadExecutor().writeSessionInput(data, getOwnedView(event, id).terminalId, protocol === true)
                 ? { success: true }
                 : { success: false, error: '终端会话已结束，请重新启动。' };
         } catch (error) {
@@ -477,7 +477,13 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
             const state = executor.getSessionState(view.terminalId);
             if (!state.running) return { success: false, error: '终端会话已结束，请先重新启动。' };
             if (state.busy) return { success: false, error: '终端正在执行命令，请等它结束后再切换目录。' };
-            executor.writeSessionInput(buildChangeDirectoryCommand(dir), view.terminalId);
+            if (state.unsafeHandoff) return { success: false, error: '可能留有手动输入，请检查后手动切换目录。' };
+            // 快捷指令由主进程构造，页面的 terminal:write 不能声明自己是目录跳转。
+            const command = buildChangeDirectoryCommand(dir);
+            const sent = executor.writeDirectoryCommand
+                ? executor.writeDirectoryCommand(command, view.terminalId)
+                : executor.writeSessionInput(command, view.terminalId);
+            if (!sent) return { success: false, error: '终端会话已结束，请重新启动。' };
             return { success: true, data: { cwd: dir } };
         } catch (error) {
             return failure(error);

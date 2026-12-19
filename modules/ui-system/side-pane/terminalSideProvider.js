@@ -93,7 +93,7 @@ export function createTerminalSideProvider({
         ? uiHelper.showConfirmDialog(message, title, confirmText, '取消', true)
         : doc.defaultView.confirm(message));
     const kind = 'terminal';
-    // 标签打开期间的终端会话：xterm、对共享终端的连接、输出订阅都在这里，视图休眠不动它们，关标签才释放
+    // 标签打开期间的终端会话：xterm、对应终端的连接、输出订阅都在这里，视图休眠不动它们，关标签才释放
     const sessions = new WeakMap(); // occurrence -> session
 
     /**
@@ -117,7 +117,7 @@ export function createTerminalSideProvider({
             connectionOperation: null,
             workspaceId: GO_OPTION_VALUE,
             directoryOperation: false,
-            status: { text: '连接中...', state: 'pending', title: '' },
+            status: { text: '连接中', state: 'pending', title: '' },
             view: null, // 当前挂着的视图：{ render() }
             dispose: null
         };
@@ -146,7 +146,7 @@ export function createTerminalSideProvider({
             }
         });
         session.term = term;
-        // 有选区时 Ctrl/Cmd+C 复制选区，不给共享 PTY 发 ^C（会打断 AI 正在跑的命令）；
+        // 有选区时 Ctrl/Cmd+C 复制选区，不给当前 PTY 发 ^C（会打断正在跑的命令）；
         // 副屏自己的快捷键（Ctrl/Cmd+Alt+B、Ctrl+PageUp/PageDown）不写进 shell
         term.attachCustomKeyEventHandler?.((event) => {
             if (event.type !== 'keydown') return true;
@@ -258,16 +258,40 @@ export function createTerminalSideProvider({
                 session.view?.render();
             }, WRITE_REJECTED_NOTICE_MS);
         };
-        session.inputOperation = Promise.resolve();
+        // 只在 Agent 调用 xterm.paste 的同步期间收集编码后的输入。
+        // 交回原请求，由执行器写进原进程；用户键入和手动粘贴仍走 terminalWrite。
+        let pasteChunks = null;
+        session.encodePaste = text => {
+            pasteChunks = [];
+            try {
+                term.paste(text);
+                return pasteChunks.join('');
+            } finally {
+                pasteChunks = null;
+            }
+        };
+        // xterm 5.3 在键入和粘贴的 onData 前同步发 onUserInput，
+        // 自动应答没有这个事件。旧版本若不提供该信号，保守地按人工输入处理。
+        let userInput = false;
+        const inputSignal = term._core?.coreService?.onUserInput?.(() => { userInput = true; });
         term.onData((data) => {
+            const protocol = Boolean(inputSignal) && !userInput;
+            userInput = false;
+            if (pasteChunks) {
+                pasteChunks.push(data);
+                return;
+            }
+            if (session.exited || session.disposed) return;
             if (data.length > WRITE_LIMIT_CHARS) noticeRejectedWrite();
             else if (session.sessionId) {
-                const writing = Promise.resolve(api.terminalWrite?.(session.sessionId, data)).then(result => {
+                Promise.resolve(api.terminalWrite?.(session.sessionId, data, protocol)).then(result => {
                     if (result?.success === false) throw new Error(result.error || '终端输入失败');
+                }).catch(error => {
+                    if (!session.exited && !session.disposed) setStatus(error.message, 'error');
                 });
-                session.inputOperation = Promise.all([session.inputOperation.catch(() => {}), writing]);
-                session.inputOperation.catch(error => setStatus(error.message, 'error'));
-            } else if (session.connectionOperation && pendingInput.length + data.length <= PENDING_INPUT_LIMIT) pendingInput += data;
+            } else if (!protocol && session.connectionOperation && pendingInput.length + data.length <= PENDING_INPUT_LIMIT) {
+                pendingInput += data;
+            }
         });
         session.flushPendingInput = () => {
             const data = pendingInput;
@@ -305,17 +329,18 @@ export function createTerminalSideProvider({
                     session.awaitingReplay ? session.finishReplay : undefined);
             }
         });
-        // 主进程只在起了新 PTY 时清屏（AI 跑命令或托盘终端重启了共享会话）：这时已经活过来了，别再显示已退出
+        // 主进程起了新 PTY，重置这个终端的各个视图。
         const unsubscribeClear = api.onTerminalClear?.((payload) => {
             if (payload?.id !== session.sessionId) return;
-            term.reset();
-            session.view?.promptLine?.reset();
+            // 用 CAN 取消旧输出未结束的控制序列，再复位屏幕。只写给 xterm。
+            term.write('\x18', () => {
+                if (session.disposed) return;
+                term.reset();
+                session.view?.promptLine?.reset();
+            });
             session.workspaceId = GO_OPTION_VALUE;
-            session.view?.render();
-            if (session.exited) {
-                session.exited = false;
-                setStatus('已连接终端', 'connected');
-            }
+            session.exited = false;
+            setStatus('已连接终端', 'connected');
         });
         // 别的视图（终端窗口、另一个侧栏标签）改了 PTY 尺寸：没焦点就跟过去
         const unsubscribeResized = api.onTerminalResized?.((payload) => {
@@ -338,7 +363,7 @@ export function createTerminalSideProvider({
                 setStatus('终端已关闭', 'exited');
                 return;
             }
-            term.write(`\r\n\x1b[2m[进程已退出，代码 ${payload.exitCode ?? '?'}，点击右上角刷新按钮重新启动]\x1b[0m\r\n`);
+            term.write(`\r\n\x1b[2m[进程已退出，代码 ${payload.exitCode ?? '?'}，点击右上角重启按钮重新启动]\x1b[0m\r\n`);
             setStatus('终端已退出', 'exited');
         });
 
@@ -358,11 +383,11 @@ export function createTerminalSideProvider({
             return session.connectionOperation;
         }
 
-        // Attaches this view to the shared terminal session (starting it when none is running).
+        // 挂到这个标签对应的终端，必要时启动会话。
         session.attach = () => runConnection(async () => {
             const myGeneration = ++session.generation;
             session.fit();
-            setStatus('连接中...');
+            setStatus('连接中');
             // 在屏上打开时带上自己的尺寸，让新会话一开始就按这个宽度排版
             const target = session.agent ? { terminalId: session.terminalId } : {};
             const res = await api.terminalCreate(screen.offsetWidth ? { cols: term.cols, rows: term.rows, ...target } : target);
@@ -380,11 +405,16 @@ export function createTerminalSideProvider({
             session.flushPendingInput();
             session.exited = false;
             if (res.data.windowsPty && typeof res.data.windowsPty === 'object') term.options.windowsPty = res.data.windowsPty;
-            // 共享终端在 Windows 上起的是 pwsh / powershell，其余平台是 bash
+            // Windows 使用 pwsh / powershell，其余平台使用 Shell 执行器。
             session.powershell = Boolean(res.data.windowsPty);
             setStatus('已连接终端', 'connected', session.agent
                 ? `已连接 Agent 终端 ${session.terminalId}${res.data.pid ? ` · PID ${res.data.pid}` : ''}`
-                : `已连接终端 · 与终端窗口共用同一个会话${res.data.pid ? ` · PID ${res.data.pid}` : ''}`);
+                : `已连接终端${res.data.pid ? ` · PID ${res.data.pid}` : ''}`);
+            // 关掉最后一个视图后仍可能留有输入，重开时说明恢复方式。
+            if (res.data.unsafeHandoff) {
+                setStatus(session.agent ? '仍在接管，退出或重启会话后关闭标签可交还终端'
+                    : '可能留有手动输入，退出或重启会话后可恢复自动输入', 'held');
+            }
             if (Number.isInteger(res.data.cols) && Number.isInteger(res.data.rows)) session.ptySize = { cols: res.data.cols, rows: res.data.rows };
             // 已有的输出是按 PTY 当时的尺寸排的（ConPTY 用绝对光标位置重绘整屏），按这个视图的尺寸画会留下大段空行、
             // 命令行错位。拿着焦点的视图也先按 PTY 的尺寸画完回放，再改成自己的尺寸，xterm 自己重排
@@ -416,12 +446,12 @@ export function createTerminalSideProvider({
             if (session.sessionId && !session.exited) {
                 const question = session.agent
                     ? `重新启动 Agent 终端 ${session.terminalId}？它正在运行的命令会中止，目录和环境变量回到初始状态。`
-                    : '重新启动终端？终端窗口和这个终端所有视图里的当前命令都会中止。';
+                    : '重新启动当前终端？正在运行的命令会中止，目录和环境变量会重置。';
                 session.restartConfirm = confirmAction(question, '重启终端', '重启')
                     .then(confirmed => {
                         session.restartConfirm = null;
                         // 确认框开着时标签关了，或者别处已经开始重连
-                        if (!confirmed || session.disposed) return undefined;
+                        if (!confirmed || session.disposed || session.removed) return undefined;
                         return session.connectionOperation || restartNow();
                     }, error => { session.restartConfirm = null; console.error('[TerminalSideProvider] Restart confirm failed:', error); });
                 return session.restartConfirm;
@@ -431,7 +461,7 @@ export function createTerminalSideProvider({
         const restartNow = () => {
             if (!session.sessionId) return session.attach();
             return runConnection(async () => {
-                setStatus('重启中...');
+                setStatus('重启中');
                 const res = await api.terminalRestart(session.sessionId);
                 if (session.disposed) return;
                 if (!res?.success) {
@@ -442,13 +472,6 @@ export function createTerminalSideProvider({
                 setStatus('已连接终端', 'connected');
                 session.claimSize();
             });
-        };
-
-        // 中断这个终端的前台命令（Ctrl+C）。Agent 正在同步等的命令转为后台任务，等回执收尾
-        session.interrupt = async () => {
-            if (session.disposed || !session.sessionId || session.exited) return;
-            const res = await api.terminalInterrupt?.(session.sessionId);
-            if (res && res.success === false) setStatus(res.error || '中断失败', 'error');
         };
 
         session.dispose = () => {
@@ -462,6 +485,7 @@ export function createTerminalSideProvider({
             unsubscribeClear?.();
             unsubscribeResized?.();
             unsubscribeExit?.();
+            inputSignal?.dispose();
             session.stopPixelScroll?.();
             // Only closes this view; the terminal session belongs to VCPChat's terminal.
             if (session.sessionId) api.terminalKill?.(session.sessionId);
@@ -505,36 +529,26 @@ export function createTerminalSideProvider({
             const wsSelect = doc.createElement('select');
             wsSelect.className = 'side-terminal-ws-select';
             wsSelect.setAttribute('aria-label', '跳转到工作区目录');
-            wsSelect.title = '在终端里切换到所选工作区的根目录';
             const goOption = doc.createElement('option');
             goOption.value = GO_OPTION_VALUE;
-            goOption.textContent = '跳转到工作区…';
+            goOption.textContent = '跳转到工作区';
             wsSelect.appendChild(goOption);
 
             const statusEl = doc.createElement('span');
             statusEl.className = 'side-terminal-status';
+            statusEl.setAttribute('role', 'status');
 
             const restartBtn = doc.createElement('button');
             restartBtn.type = 'button';
             restartBtn.className = 'side-terminal-btn';
             restartBtn.dataset.action = 'restart';
-            restartBtn.title = '重新启动终端（终端窗口和 AI 共用同一个会话，会一并重置）';
-            restartBtn.setAttribute('aria-label', '重新启动终端');
+            restartBtn.setAttribute('aria-label', '重新启动当前终端');
             restartBtn.innerHTML = '<span class="vcp-ui-icon" aria-hidden="true">refresh</span>';
-
-            // 中断按钮，只对这个终端发 Ctrl+C
-            const interruptBtn = doc.createElement('button');
-            interruptBtn.type = 'button';
-            interruptBtn.className = 'side-terminal-btn';
-            interruptBtn.dataset.action = 'interrupt';
-            interruptBtn.setAttribute('aria-label', '中断当前命令');
-            interruptBtn.innerHTML = '<span class="vcp-ui-icon" aria-hidden="true">stop</span>';
 
             const clearBtn = doc.createElement('button');
             clearBtn.type = 'button';
             clearBtn.className = 'side-terminal-btn';
             clearBtn.dataset.action = 'clear';
-            clearBtn.title = '清屏';
             clearBtn.setAttribute('aria-label', '清屏');
             clearBtn.innerHTML = '<span class="vcp-ui-icon" aria-hidden="true">delete_sweep</span>';
 
@@ -545,7 +559,7 @@ export function createTerminalSideProvider({
             chevron.className = 'vcp-ui-icon side-terminal-select-chevron';
             chevron.setAttribute('aria-hidden', 'true');
             chevron.textContent = 'expand_more';
-            // 连接状态只用胶囊左侧一个小圆点表示，文字留给悬停提示；出错或过渡中才在旁边显示文字
+            // 已连接时用状态点，出错或过渡中在旁边显示文字。
             const statusDot = doc.createElement('span');
             statusDot.className = 'side-terminal-status-dot';
             statusDot.setAttribute('aria-hidden', 'true');
@@ -556,22 +570,23 @@ export function createTerminalSideProvider({
             const divider = doc.createElement('span');
             divider.className = 'side-terminal-actions-divider';
             divider.setAttribute('aria-hidden', 'true');
-            actions.append(interruptBtn, clearBtn, divider, restartBtn);
+            actions.append(clearBtn, divider, restartBtn);
 
             toolbar.append(wsPill, statusEl, actions);
             container.append(toolbar);
             viewElement.appendChild(container);
 
-            // state: connected | pending | exited | error
+            // state: connected | held | pending | exited | error
             const renderStatus = ({ text, state = 'pending', title = '' }) => {
                 statusEl.textContent = state === 'connected' ? '' : text;
                 statusEl.dataset.state = state;
                 statusEl.classList.toggle('is-error', state === 'error');
                 statusDot.dataset.state = state;
-                wsSelect.title = title || `${text} · 选择工作区，在终端里切到它的根目录`;
+                wsSelect.setAttribute('aria-description', title || text);
             };
 
             if (typeof api?.terminalCreate !== 'function') {
+                wsSelect.disabled = restartBtn.disabled = clearBtn.disabled = true;
                 renderStatus({ text: '当前窗口不支持终端', state: 'error' });
                 return { focus() {}, dispose() { viewElement.innerHTML = ''; } };
             }
@@ -585,7 +600,7 @@ export function createTerminalSideProvider({
                     const opt = doc.createElement('option');
                     opt.value = ws.id;
                     opt.textContent = ws.alias || ws.path;
-                    opt.title = ws.path;
+                    opt.setAttribute('aria-label', ws.alias ? `${ws.alias} · ${ws.path}` : ws.path);
                     wsSelect.appendChild(opt);
                 }
             } catch (_error) {
@@ -621,7 +636,11 @@ export function createTerminalSideProvider({
             const view = { render: () => {
                 renderStatus(session.status);
                 wsSelect.value = session.workspaceId;
-                wsSelect.disabled = session.directoryOperation || wsSelect.options.length <= 1;
+                // 已回收的标签保留最后一屏供复制，不能再操作原终端。
+                const offline = !session.sessionId || session.exited || session.status.state === 'pending';
+                wsSelect.disabled = offline || session.directoryOperation || wsSelect.options.length <= 1;
+                restartBtn.disabled = Boolean(session.removed);
+                clearBtn.disabled = Boolean(session.removed);
             } };
             // 提示行属于这一次挂载：挂在画面上方，不进终端缓冲区；开关、配色和字体变了都在这里重画
             view.refreshPromptLine = () => {
@@ -671,14 +690,16 @@ export function createTerminalSideProvider({
                 wsSelect.disabled = true;
                 try {
                     const res = await api.terminalChangeDirectory(session.sessionId, workspaceId);
-                    if (session.disposed || generation !== session.generation) return;
+                    if (session.disposed || session.exited || generation !== session.generation) return;
                     if (!res?.success) throw new Error(res?.error || '切换目录失败');
                     // 这里只表示最近一次已提交的跳转，不冒充 shell 的实时 cwd。
                     session.workspaceId = workspaceId;
                     session.setStatus('已连接终端', 'connected', `最近跳转目录：${res.data?.cwd || workspaceId}`);
                     if (own.active) term.focus();
                 } catch (error) {
-                    if (!session.disposed && generation === session.generation) session.setStatus(error?.message || String(error), 'error');
+                    if (!session.disposed && !session.exited && generation === session.generation) {
+                        session.setStatus(error?.message || String(error), 'error');
+                    }
                 } finally {
                     session.directoryOperation = false;
                     session.view?.render();
@@ -689,10 +710,6 @@ export function createTerminalSideProvider({
                 // 反过来的话终端会从确认框手里抢回焦点，按 Esc 关框时 Esc 也进了 shell，吃掉下一个字符
                 term.focus();
                 session.restart();
-            });
-            own.listen(interruptBtn, 'click', () => {
-                term.focus();
-                void session.interrupt();
             });
             own.listen(clearBtn, 'click', () => {
                 term.clear();
@@ -707,7 +724,7 @@ export function createTerminalSideProvider({
                     // 释放是异步逐条进行的，这期间画面挪进暂存区引起的尺寸变化不再排 fit
                     if (!own.active) return;
                     cancelFit?.();
-                    // 拖侧栏分隔条时停顿超过 30ms 就会重排一次、有焦点时还会改共享 PTY 的尺寸（ConPTY 每次都重排历史行）；
+                    // 拖侧栏分隔条时停顿超过 30ms 就会重排一次，持有尺寸时还会改当前 PTY 的尺寸（ConPTY 每次都重排历史行）；
                     // 拖动中等停下 300ms 再排
                     const resizing = doc.body?.classList.contains('vcp-sidebar-resizing');
                     cancelFit = own.timeout(session.fit, resizing ? FIT_WHILE_RESIZING_MS : FIT_DEBOUNCE_MS, 'fit-debounce');
@@ -755,9 +772,8 @@ export function createTerminalSideProvider({
                     }
                     if (request.action === 'paste') {
                         if (typeof request.text !== 'string' || request.text.length > 100000) throw new Error('粘贴参数无效。');
-                        term.paste(request.text);
-                        await session.inputOperation;
-                        return { pasted: true };
+                        if (session.exited) throw new Error('终端已退出。');
+                        return session.encodePaste(request.text);
                     }
                     throw new Error('未知终端视图操作。');
                 },

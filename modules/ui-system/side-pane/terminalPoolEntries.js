@@ -38,13 +38,22 @@ export function createTerminalPoolEntries({ chatAPI, registerEntry, openTerminal
     /** 第一次有终端在用时调用（Agent 跑命令、用户打开终端）；之后靠主进程推送 */
     function ensureWatching() {
         if (disposed || watching || typeof chatAPI?.terminalList !== 'function') return watching;
-        if (typeof chatAPI.onTerminalPoolChanged === 'function') offPush = chatAPI.onTerminalPoolChanged(apply);
+        // 推送是完整列表，先收到新列表时不能被迟到的首次查询覆盖。
+        let receivedPush = false;
+        if (typeof chatAPI.onTerminalPoolChanged === 'function') {
+            offPush = chatAPI.onTerminalPoolChanged(list => {
+                receivedPush = true;
+                apply(list);
+            });
+        }
         const current = chatAPI.terminalList()
             .then(result => {
+                if (receivedPush) return;
                 if (!result?.success) throw new Error(result?.error || 'terminalList 失败');
                 apply(result.data);
             })
             .catch(error => {
+                if (receivedPush || disposed) return;
                 // 没读到就当没开始：下次用到终端时再试
                 console.warn('[SideTerminal] 读取终端列表失败:', error);
                 if (watching === current) watching = null;

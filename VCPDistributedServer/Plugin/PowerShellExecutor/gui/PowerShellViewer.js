@@ -37,6 +37,36 @@ term.open(terminalContainer);
 // --- 功能函数 ---
 
 let fitTimer = null;
+// 独立窗口会换终端，手动输入始终带上正在显示的编号。
+let displayedTerminalId = 'user';
+// 切换期间停用执行，按终端保留草稿，只在主进程确认投递后清空。
+let displayedVersion = null;
+let pendingResets = 0;
+let sending = false;
+const drafts = new Map();
+const inputStatus = document.getElementById('input-status');
+let statusTimer;
+
+function updateControls() {
+    const disabled = pendingResets > 0 || displayedVersion === null || sending;
+    commandInput.disabled = disabled;
+    sendButton.disabled = disabled;
+}
+
+function reportRejected(id, interrupt) {
+    inputStatus.textContent = `终端 ${id} 的${interrupt ? '中断请求' : '输入'}未发送，请检查当前终端。`;
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => { inputStatus.textContent = ''; }, 8000);
+}
+
+function sendInput(data, protocol = false) {
+    if (pendingResets || displayedVersion === null) {
+        if (!protocol) reportRejected(displayedTerminalId, data === '\x03');
+        return;
+    }
+    window.electronAPI.send('powershell-input', data, displayedTerminalId, displayedVersion, protocol);
+}
+updateControls();
 
 function fitTerminal() {
     try {
@@ -62,12 +92,13 @@ function scheduleFitTerminal(delay = 100) {
 }
 
 function sendCommand() {
+    if (sendButton.disabled) return;
     const command = commandInput.value;
     if (command.trim() && window.electronAPI) {
         // 真实 PTY 会自行回显输入；前端本地 echo 会导致重复字符和 TUI 状态错位。
-        window.electronAPI.send('powershell-command', command);
-        commandInput.value = '';
-        term.focus();
+        sending = true;
+        updateControls();
+        window.electronAPI.send('powershell-command', command, displayedTerminalId, displayedVersion);
     }
 }
 
@@ -86,8 +117,12 @@ async function pasteFromClipboard() {
     }
 
     try {
+        const target = displayedTerminalId;
+        const version = displayedVersion;
         const text = await window.electronAPI.invoke('read-from-clipboard');
-        if (text) {
+        if (text && (target !== displayedTerminalId || version !== displayedVersion || pendingResets)) {
+            reportRejected(target, false);
+        } else if (text) {
             // 统一经过 xterm 的 paste 状态机，以支持 TUI 开启的 bracketed-paste 模式。
             term.paste(text);
             term.focus();
@@ -109,7 +144,7 @@ function selectAllTerminal() {
 
 function interruptCommand() {
     if (window.electronAPI) {
-        window.electronAPI.send('powershell-input', '\x03');
+        sendInput('\x03');
         term.focus();
     }
 }
@@ -194,6 +229,18 @@ function handleContextMenuAction(action) {
 // --- IPC 与事件监听 ---
 
 if (window.electronAPI) {
+    window.electronAPI.on('powershell-input-rejected', reportRejected);
+    window.electronAPI.on('powershell-command-result', (id, sent) => {
+        sending = false;
+        if (sent) {
+            drafts.delete(id);
+            if (displayedTerminalId === id) commandInput.value = '';
+        } else {
+            reportRejected(id, false);
+        }
+        updateControls();
+        if (sent && !pendingResets && displayedTerminalId === id) term.focus();
+    });
     // --- 查询可见文本 ---
     window.electronAPI.on('query-visible-text', (payload = {}) => {
         const { requestId = null, maxLines = null } = payload;
@@ -205,17 +252,26 @@ if (window.electronAPI) {
     });
 
     // --- AI 串行交互请求的 xterm 原生粘贴 ---
+    // xterm.paste 同步触发 onData，收集编码结果交回原请求，不触发人工接管。
+    let pasteChunks = null;
     window.electronAPI.on('terminal-paste-request', (payload = {}) => {
         const { requestId, text } = payload;
         if (!requestId || typeof text !== 'string') {
             return;
         }
 
-        // Terminal.paste 会依据当前 DECSET 2004 状态自动包裹 bracketed-paste
-        // 控制序列，并从 term.onData 走与真人粘贴完全相同的 PTY 输入链路。
-        term.paste(text);
-        term.focus();
-        window.electronAPI.send('terminal-paste-complete', { requestId });
+        term.write('', () => {
+            pasteChunks = [];
+            try {
+                term.paste(text);
+            } finally {
+                const data = pasteChunks.join('');
+                pasteChunks = null;
+                window.electronAPI.send('terminal-paste-complete', {
+                    requestId, data, id: displayedTerminalId, version: displayedVersion,
+                });
+            }
+        });
     });
 
     // --- 数据、清屏与主题 ---
@@ -227,12 +283,25 @@ if (window.electronAPI) {
         }
     });
 
-    window.electronAPI.on('powershell-clear', () => {
-        term.clear();
-    });
     // 窗口换到终端池里的另一个终端：整个复位后再回放它的输出
-    window.electronAPI.on('powershell-reset', () => {
-        term.reset();
+    window.electronAPI.on('powershell-reset', (id, version) => {
+        pendingResets++;
+        updateControls();
+        // 无边框窗口显示的是自绘标题，单改系统标题看不到编号。
+        // 等旧输出解析完，用 CAN 取消未结束的控制序列，再复位屏幕。
+        term.write('\x18', () => {
+            hideContextMenu();
+            if (commandInput.value) drafts.set(displayedTerminalId, commandInput.value);
+            else drafts.delete(displayedTerminalId);
+            displayedTerminalId = id;
+            displayedVersion = version;
+            commandInput.value = drafts.get(id) || '';
+            document.getElementById('window-title-text').textContent = id === 'user'
+                ? 'VCP PowerShell Terminal' : `终端 ${id} · VCP PowerShell`;
+            term.reset();
+            pendingResets--;
+            updateControls();
+        });
     });
     window.electronAPI.on('theme-init', ({ themeName }) => {
         // 恢复主程序使用的标准主题切换逻辑：
@@ -268,8 +337,14 @@ if (window.electronAPI) {
     });
 
     // --- 真实终端输入透传 ---
+    // xterm 5.3 的 onUserInput 先于同次 onData，查询光标等协议应答没有该信号。
+    let userInput = false;
+    const inputSignal = term._core?.coreService?.onUserInput?.(() => { userInput = true; });
     term.onData((data) => {
-        window.electronAPI.send('powershell-input', data);
+        const protocol = Boolean(inputSignal) && !userInput;
+        userInput = false;
+        if (pasteChunks) pasteChunks.push(data);
+        else sendInput(data, protocol);
     });
 
     terminalContainer.addEventListener('mousedown', () => {

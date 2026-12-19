@@ -23,7 +23,8 @@ function fixture({ create = async () => ({ success: true, data: { id: 'view:1', 
     class Terminal {
         constructor(options) { this.options = options; this.cols = 80; this.rows = 24; this.output = []; this.disposals = 0; terminals.push(this); }
         open(screen) { this.input = doc.createElement('textarea'); screen.append(this.input); }
-        onData() {} onResize() {} loadAddon() {}
+        onData(fn) { this.emitInput = fn; }
+        onResize() {} loadAddon() {}
         attachCustomKeyEventHandler(handler) { this.keyHandler = handler; }
         hasSelection() { return Boolean(this.selection); }
         getSelection() { return this.selection || ''; }
@@ -293,8 +294,7 @@ test('a live terminal view holds its buttons and size observer through the view 
         const handle = await h.provider.openTerminalTab();
         await until(() => handle.getSessionId() === 'view:1');
         const live = terminalTab().resources;
-        // 加了中断按钮，监听从 3 个变成 4 个
-        assert.equal(live.byType.listener, 4, 'workspace jump, interrupt, clear and restart listen through the view scope');
+        assert.equal(live.byType.listener, 3, 'workspace jump, clear and restart listen through the view scope');
         assert.equal(live.byType.observer, 1);
         assert.equal(observers[0].targets.size, 1);
 
@@ -367,24 +367,83 @@ test('Ctrl+C with a selection copies instead of interrupting the shared shell; p
 });
 
 
-test('AI sidebar requests query the selected xterm and await paste input acknowledgement', async () => {
+// 自动粘贴使用请求回包，不写入人工接管通道。
+test('AI sidebar requests query the selected xterm and return paste bytes separately from manual input', async () => {
     const h = fixture();
+    const manual = [];
+    h.api.terminalWrite = (id, data) => manual.push([id, data]);
     try {
-        const handle = await h.provider.openTerminalTab();
+        const handle = await h.provider.openTerminalTab({ terminalId: 't2' });
         const term = h.terminals[0];
         term.write = (_data, callback) => callback?.();
         term.buffer = { active: { length: 3, getLine: index => ({ translateToString: () => ['first', '', 'last'][index] }) } };
         assert.equal(await handle.handleTerminalRequest({ action: 'query', maxLines: 2 }), 'last');
         assert.equal(await handle.handleTerminalRequest({ action: 'query' }), 'first\n\nlast');
-        let pasted = null;
-        term.paste = text => { pasted = text; };
-        await handle.handleTerminalRequest({ action: 'paste', text: 'hello' });
-        assert.equal(pasted, 'hello');
+        term.paste = text => term.emitInput(`\x1b[200~${text}\x1b[201~`);
+        const encoded = await handle.handleTerminalRequest({ action: 'paste', text: 'hello' });
+        assert.equal(encoded, '\x1b[200~hello\x1b[201~');
+        assert.deepEqual(manual, []);
+        term.paste('manual');
+        assert.deepEqual(manual, [['view:1', '\x1b[200~manual\x1b[201~']]);
         await assert.rejects(handle.handleTerminalRequest({ action: 'unknown' }), /未知/);
-        await h.controller.closeTab('terminal:main');
+        await h.controller.closeTab('terminal:t2');
         await assert.rejects(handle.handleTerminalRequest({ action: 'query' }), /关闭/);
     } finally { await h.cleanup(); }
 });
+// 回收和按钮外观分别断言，确认框可能跨过回收时刻。
+test('a restart confirmation accepted after reclamation cannot restart the expired terminal', async () => {
+    const answer = Promise.withResolvers();
+    let asked = false;
+    const h = fixture({ uiHelper: { showConfirmDialog() { asked = true; return answer.promise; } } });
+    try {
+        await h.provider.openTerminalTab({ terminalId: 't2' });
+        h.retry().click();
+        assert.equal(asked, true);
+        h.listeners.get('exit')({ id: 'view:1', removed: true, reason: 'idle' });
+        answer.resolve(true);
+        await settle();
+        assert.deepEqual(h.restarts, []);
+    } finally { await h.cleanup(); }
+});
+
+test('reopening a held shell explains recovery and the hint goes away on restart', async () => {
+    const h = fixture({ create: async () => ({ success: true, data: { id: 'v', unsafeHandoff: true } }) });
+    try {
+        await h.provider.openTerminalTab({ terminalId: 't2' });
+        assert.match(h.status().textContent, /接管.*重启/);
+        h.retry().click();
+        await settle();
+        assert.deepEqual(h.restarts, ['v']);
+        assert.equal(h.status().textContent, '');
+    } finally { await h.cleanup(); }
+});
+
+test('terminal toolbar has no interrupt button and no hover hints', async () => {
+    const h = fixture();
+    try {
+        await h.provider.openTerminalTab();
+        const toolbar = h.doc.querySelector('.side-terminal-toolbar');
+        assert.equal(toolbar.querySelector('[title]'), null);
+        assert.equal(toolbar.querySelector('[data-action="interrupt"]'), null);
+        assert.deepEqual([...toolbar.querySelectorAll('button[data-action]')].map(b => b.dataset.action), ['clear', 'restart']);
+    } finally { await h.cleanup(); }
+});
+
+test('a reclaimed foreground tab preserves its output and disables its controls', async () => {
+    const h = fixture();
+    try {
+        await h.provider.openTerminalTab({ terminalId: 't2' });
+        assert.equal(h.creates[0].terminalId, 't2');
+        const toolbar = h.doc.querySelector('.side-terminal-toolbar');
+        h.listeners.get('exit')({ id: 'view:1', removed: true, reason: 'idle' });
+        assert.equal(h.status().dataset.state, 'exited');
+        assert.match(h.terminals[0].output.at(-1), /t2 已空闲回收/);
+        assert.equal(toolbar.querySelector('button:enabled, select:enabled'), null);
+        h.retry().click();
+        assert.deepEqual(h.restarts, []);
+    } finally { await h.cleanup(); }
+});
+
 test('workspace shortcut retains accepted selection, restores on rejection and clears on session reset', async () => {
     const h = fixture();
     h.api.gitListWorkspaces = async () => ({ data: { workspaces: [

@@ -8,6 +8,9 @@ const { buildCaptureWrapper, parseCaptureReceipt } = require('../VCPDistributedS
 const source = fs.readFileSync(path.join(__dirname, '../VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js'), 'utf8');
 const start = source.indexOf('function executeSingleCommandInPty(');
 const code = source.slice(start, source.indexOf('\n}', start) + 2);
+// 把手动输入保护和执行函数一起加载。
+const guardStart = source.indexOf('function checkHandoff(');
+const guard = source.slice(guardStart, source.indexOf('\n}', guardStart) + 2);
 
 function fixture() {
     const files = new Map(), intervals = new Set(), timeouts = new Set(), states = [], writes = [];
@@ -30,7 +33,7 @@ function fixture() {
         finishCommandRun: (_, state, receipt) => { run.status = state; states.push({ state, receipt }); },
         buildCaptureWrapper, parseCaptureReceipt, console
     });
-    vm.runInContext(code, context);
+    vm.runInContext(guard + '\n' + code, context);
     // 终端池——每个终端自己的 PTY、中止器和未决清理挂在终端记录上
     const terminal = { id: 't1', pty: { write: text => writes.push(text) }, activeAbort: null, pendingCleanup: null };
     const promise = context.executeSingleCommandInPty(terminal, 'echo hello');
@@ -99,7 +102,17 @@ test('foreign receipt never releases the lease; session abandonment cleans it', 
     assert.equal(h.intervals.size, 0);
 });
 test('run store notifies detached state without declaring completion', () => {
-    const store = require('../VCPDistributedServer/Plugin/PowerShellExecutor/commandRunStore');
+    // 只测记录状态，不让脱敏器间接读取插件配置。
+    const root = path.join(__dirname, '../VCPDistributedServer/Plugin/PowerShellExecutor');
+    const sandbox = {
+        module: {}, require(id) {
+            if (id === './secretRedactor') return { redactSecrets: text => text };
+            assert.equal(id, './terminalOutputSanitizer');
+            return require(path.join(root, id));
+        },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(root, 'commandRunStore.js'), 'utf8'), sandbox);
+    const store = sandbox.module.exports;
     const run = store.beginCommandRun('capture-state-test', { outputSource: 'capture' });
     const events = [];
     const unsubscribe = store.subscribeCommandRuns(summary => events.push(summary));
@@ -127,7 +140,7 @@ test('interactive preparation rejects unresolved execution and rolls back failed
         prepareTerminalView: async () => { throw new Error('view unavailable'); },
         createNewPtySession() {}, waitForPtyReady: async () => {}
     });
-    vm.runInContext(snippet, context);
+    vm.runInContext(guard + '\n' + snippet, context);
     const terminal = { id: 't1', lease: {}, broken: false, queue: [], interactive: false, pty: {} };
     await assert.rejects(context.ensureInteractiveTerminal(terminal), /占用/);
     terminal.lease = null;

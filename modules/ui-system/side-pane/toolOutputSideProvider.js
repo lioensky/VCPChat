@@ -3,8 +3,7 @@
  * VCPChat Universal Sub-screen - 命令输出 Provider
  *
  * 后台命令输出标签：在侧栏里看一条命令跑到哪了、输出什么。
- * 数据来自 VCPChat 自己的终端（PowerShellExecutor 记录的 AI 短命令运行），
- * 与状态面板「终端」章节、侧栏终端标签共用同一个会话，不另起进程。
+ * 和状态面板读取同一份命令记录，汇总各终端的输出，不另起进程。
  */
 
 'use strict';

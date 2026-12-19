@@ -78,10 +78,13 @@ module.exports = {
     getCommandRun: (...args) => impl?.getCommandRun(...args),
     subscribeCommandRuns: (...args) => impl?.subscribeCommandRuns(...args),
     _runCommandForTest: (...args) => impl?._runCommandForTest(...args),
-    ensureMirrorSession: (...args) => impl?.ensureMirrorSession(...args),
-    restartSession: (...args) => impl?.restartSession(...args),
+    // 侧栏给的是终端编号，单会话执行器不能拿 user 当作 shell 程序名。
+    ensureMirrorSession: () => impl?.ensureMirrorSession(),
+    restartSession: () => impl?.restartSession(),
     getSessionState: (...args) => impl?.getSessionState(...args),
     writeSessionInput: (...args) => impl?.writeSessionInput(...args),
+    // 侧栏中断只发给前台程序。
+    interruptTerminal: () => impl?.interruptTerminal() ?? { interrupted: false },
     clearSessionScreen: (...args) => impl?.clearSessionScreen(...args),
     resizeSession: (...args) => impl?.resizeSession(...args),
     parseInteractiveSequence: (...args) => impl?.parseInteractiveSequence(...args),

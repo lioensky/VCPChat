@@ -19,13 +19,14 @@
             <span id="window-title-text" class="title">VCP PowerShell Terminal</span>
         </div>
         <div class="window-controls">
-            <button id="minimize-btn" class="window-control-btn" title="最小化">
+            <!-- 窗口按钮保留无障碍名称，去掉悬停提示。 -->
+            <button id="minimize-btn" class="window-control-btn" aria-label="最小化">
                 <svg width="10" height="10" viewBox="0 0 10 10"><line x1="0" y1="5" x2="10" y2="5" stroke="currentColor" stroke-width="1.2"></line></svg>
             </button>
-            <button id="maximize-btn" class="window-control-btn" title="最大化">
+            <button id="maximize-btn" class="window-control-btn" aria-label="最大化">
                 <svg width="10" height="10" viewBox="0 0 10 10"><path fill="none" stroke="currentColor" stroke-width="1" d="M0.5,0.5 h9 v9 h-9 z"></path></svg>
             </button>
-            <button id="close-btn" class="window-control-btn" title="关闭">
+            <button id="close-btn" class="window-control-btn" aria-label="关闭">
                 <svg width="10" height="10" viewBox="0 0 10 10"><path fill="currentColor" d="M0.5,0.5 9.5,9.5 M9.5,0.5 0.5,9.5" stroke="currentColor" stroke-width="1.2"></path></svg>
             </button>
         </div>
@@ -47,6 +48,8 @@
         <div id="terminal-container"></div>
     </div>
 
+    <!-- 显式提示切换期间未送达的按键和命令。 -->
+    <div id="input-status" role="status"></div>
     <!-- 命令输入区域 -->
     <div id="input-area">
         <textarea id="command-input" placeholder="在这里输入命令... (Shift+Enter 换行)" rows="1"></textarea>

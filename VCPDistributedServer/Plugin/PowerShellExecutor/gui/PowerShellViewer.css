@@ -38,7 +38,9 @@ body, html {
 
 .title-text-container {
     overflow: hidden;
-    text-overflow: ellipsis;
+    /* 窄窗标题末尾渐隐，窗口按钮使用普通箭头。 */
+    padding-right: 1em;
+    mask-image: linear-gradient(to right, currentColor calc(100% - 1em), transparent);
     white-space: nowrap;
 }
 
@@ -64,7 +66,7 @@ body, html {
     display: flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
+    cursor: default;
     transition: background-color 0.2s ease, color 0.2s ease;
 }
 
@@ -157,6 +159,15 @@ body, html {
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
 }
 
+/* 切换期间的输入结果留在终端正文之外，避免混入屏幕查询。 */
+#input-status:not(:empty) {
+    padding: 4px 10px;
+    color: var(--primary-text);
+}
+#input-area :disabled {
+    opacity: 0.55;
+}
+
 #command-input {
     flex-grow: 1;
     background-color: transparent; /* 透明背景，效果由 #input-area 提供 */
@@ -184,7 +195,7 @@ body, html {
     padding: 10px 20px;
     margin-left: 8px;
     border-radius: 4px;
-    cursor: pointer;
+    cursor: default;
     font-weight: bold;
     font-size: 14px;
     transition: background-color 0.2s ease-in-out;
@@ -224,7 +235,7 @@ body, html {
     font: inherit;
     font-size: 13px;
     text-align: left;
-    cursor: pointer;
+    cursor: default;
     transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
 }
 

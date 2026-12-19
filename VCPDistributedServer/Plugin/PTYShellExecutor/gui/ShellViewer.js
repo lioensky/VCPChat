@@ -277,7 +277,9 @@ function setupIPCEvents() {
     // 清屏事件
     window.shellAPI.onClear(() => {
         if (terminal) {
-            terminal.clear();
+            // 用 CAN 取消旧输出未结束的控制序列，再复位屏幕。
+            const screen = terminal;
+            screen.write('\x18', () => screen.reset());
         }
     });
     

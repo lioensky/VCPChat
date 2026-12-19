@@ -13,7 +13,8 @@ module.exports = {
         terminalViewResponse: invoke('terminal:view-response', 'payload'),
         onTerminalViewRequest: on('terminal:view-request'),
         terminalCreate: invoke('terminal:create', 'options'),
-        terminalWrite: invoke('terminal:write', 'id', 'data'),
+        // xterm 协议应答不触发人工接管。
+        terminalWrite: invoke('terminal:write', 'id', 'data', 'protocol'),
         terminalResize: invoke('terminal:resize', 'id', 'cols', 'rows'),
         terminalClearScreen: invoke('terminal:clear-screen', 'id'),
         terminalKill: invoke('terminal:kill', 'id'),
