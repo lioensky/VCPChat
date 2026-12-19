@@ -103,11 +103,13 @@ function mount(t, routes, gl = false) {
         assert.equal(this.className, 'wa-3d');
         return gl ? { isContextLost: () => false } : null;
     };
+    const stripScope = route => route.replace(/([?&])scope=diary(&|$)/, (_, sep, end) => (end ? sep : ''));
     const atlas = mountAtlas(doc.querySelector('main'), { async get(route) {
-        calls.push(route);
-        if (route === '/status') return routes[route] ?? status;
-        assert.ok(route in routes, route);
-        return routes[route];
+        const clean = stripScope(route);
+        calls.push(clean);
+        if (clean === '/status') return routes[clean] ?? status;
+        assert.ok(clean in routes, route);
+        return routes[clean];
     } });
     const q = selector => doc.querySelector(selector);
     const click = label => {
@@ -347,7 +349,7 @@ test('三维按需加载、相机隔离、拾取与真实连线、查询切换�
     const input = q('.wa-search input');
     input.value = '乙';
     input.dispatchEvent(new win.Event('input'));
-    input.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter' }));
+    input.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await tick();
     atlas.flush();
     assert.equal(atlas.inspect().selected.id, 11);

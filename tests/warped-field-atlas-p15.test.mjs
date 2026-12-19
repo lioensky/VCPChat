@@ -73,14 +73,16 @@ function mountEnv(t, routes, { reducedMotion = false, dpr = 1 } = {}) {
         return null;
     };
     const status = { fields: { tag: { available: true }, chunk: { available: true } } };
+    const stripScope = route => route.replace(/([?&])scope=diary(&|$)/, (_, sep, end) => (end ? sep : ''));
     const atlas = mountAtlas(doc.querySelector('main'), {
         async get(route) {
-            calls.push(route);
-            if (route === '/status') return routes[route] ?? status;
-            if (typeof routes === 'function') return routes(route);
-            assert.ok(route in routes, `unexpected route: ${route}`);
-            const entry = routes[route];
-            return typeof entry === 'function' ? entry(route) : entry;
+            const clean = stripScope(route);
+            calls.push(clean);
+            if (clean === '/status') return routes[clean] ?? status;
+            if (typeof routes === 'function') return routes(clean);
+            assert.ok(clean in routes, `unexpected route: ${route}`);
+            const entry = routes[clean];
+            return typeof entry === 'function' ? entry(clean) : entry;
         },
     });
     const q = sel => doc.querySelector(sel);

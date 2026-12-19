@@ -43,10 +43,12 @@ function fixture() {
             geometry: { kappa: 2, alpha: 0.15, phi0: 1.5 },
         };
     }
+    const stripScope = route => route.replace(/([?&])scope=diary(&|$)/, (_, sep, end) => (end ? sep : ''));
     function get(route) {
-        calls.push(route);
-        if (route === '/status') return { fields: { tag: { available: true }, chunk: { available: true } } };
-        const [, , kind, action, value] = route.split('/');
+        const clean = stripScope(route);
+        calls.push(clean);
+        if (clean === '/status') return { fields: { tag: { available: true }, chunk: { available: true } } };
+        const [, , kind, action, value] = clean.split('/');
         if (!action) return snapshot(kind);
         const f = fields[kind];
         if (action.startsWith('query?node=')) {
