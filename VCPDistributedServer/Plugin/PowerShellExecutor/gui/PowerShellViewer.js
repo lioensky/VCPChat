@@ -276,11 +276,13 @@ if (window.electronAPI) {
 
     // --- 数据、清屏与主题 ---
     // 前端现在是一个纯粹的渲染器,所有状态和内容都由后端主导。
-    window.electronAPI.on('powershell-data', (data) => {
-        // 后端现在负责所有数据清理，前端只需直接写入即可。
-        if (data) {
-            term.write(data);
-        }
+    // 在 xterm 的解析队列里标记回放边界。连续切换时前后的实时输出仍正常应答。
+    let replaying = false;
+    window.electronAPI.on('powershell-data', (data, options) => {
+        if (!data) return;
+        if (!options?.replay) return term.write(data);
+        term.write('', () => { replaying = true; });
+        term.write(data, () => { replaying = false; });
     });
 
     // 窗口换到终端池里的另一个终端：整个复位后再回放它的输出
@@ -342,6 +344,7 @@ if (window.electronAPI) {
     const inputSignal = term._core?.coreService?.onUserInput?.(() => { userInput = true; });
     term.onData((data) => {
         const protocol = Boolean(inputSignal) && !userInput;
+        if (replaying && !userInput && !pasteChunks) return;
         userInput = false;
         if (pasteChunks) pasteChunks.push(data);
         else sendInput(data, protocol);

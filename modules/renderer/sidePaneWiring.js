@@ -10,7 +10,6 @@ import { defineChatTabType } from '../ui-system/side-pane/tab-types/chat.js';
 import { defineCodeViewerTabType } from '../ui-system/side-pane/tab-types/code-viewer.js';
 import { defineBrowserTabType } from '../ui-system/side-pane/tab-types/browser.js';
 import { defineTerminalTabType } from '../ui-system/side-pane/tab-types/terminal.js';
-import { normalizeTerminalId, terminalTab, terminalTabId } from '../ui-system/side-pane/terminalTabIds.js';
 import { createTerminalPoolEntries } from '../ui-system/side-pane/terminalPoolEntries.js';
 import { defineToolOutputTabType } from '../ui-system/side-pane/tab-types/tool-output.js';
 import { definePlanDetailTabType } from '../ui-system/side-pane/tab-types/plan-detail.js';
@@ -81,54 +80,18 @@ export function initWorkspaceSidePane({
                 : false
         )
     }));
-    const terminalType = defineTerminalTabType({ ...deps, onOpenUrl: url => browser.provider.openBrowserTab({ url, forceNew: true }) });
-    // 新标签页的「终端」主按钮直开 user；左侧图标展开池里的 Agent 终端。
-    const terminalPool = createTerminalPoolEntries({
-        chatAPI,
-        registerEntry: entry => controller.registerOpenTabEntry(entry),
-        openTerminal: terminalId => terminalType.provider.openTerminalTab({ terminalId }),
-        // 在后台补上、还没挂载过的标签收不到终端退出通知；终端回收时在这里关掉它（当前标签不动）
-        onTerminalGone: terminalId => {
-            const tabId = terminalTabId(terminalId);
-            const snapshot = controller.getSnapshot();
-            if (controller.getTabHandle(tabId) || snapshot.activeTabId === tabId) return;
-            if (snapshot.tabs.some(tab => tab.id === tabId)) controller.closeTab(tabId);
-        },
-    });
+    const terminalPool = createTerminalPoolEntries({ chatAPI });
     subscriptions.add(terminalPool);
-    const terminal = Object.freeze({
-        ...terminalType,
-        entry: {
-            ...terminalType.entry,
-            group: {
-                label: 'Agent 终端列表',
-                emptyLabel: '暂无 Agent 终端',
-                onExpand: terminalPool.ensureWatching,
-            },
-            open: () => { terminalPool.ensureWatching(); return terminalType.entry.open(); },
-        },
+    const terminal = defineTerminalTabType({
+        ...deps, terminalPool,
+        onOpenUrl: url => browser.provider.openBrowserTab({ url, forceNew: true }),
     });
     for (const definition of [defineNotificationsTabType(), defineChatTabType({ provider: sideChat.provider, openSideChat: sideChat.openSideChat, onClosed: sideChat.onTabClosed, requestClose: sideChat.requestTabClose, canOpen: () => controller.getSnapshot().parent?.itemType === 'agent' }), codeViewer, browser, terminal, toolOutput, planDetail, modelTrajectory, appearance]) {
         controller.registerTabType(definition);
     }
     const offTerminalView = chatAPI?.onTerminalViewRequest?.(async request => {
         try {
-            // 终端池里每个终端一个标签，请求带着终端编号
-            const terminalId = normalizeTerminalId(request.terminalId);
-            const tabId = terminalTabId(terminalId);
-            terminalPool.ensureWatching();
-            // Agent 跑命令时（open）：已经开着终端标签就把这个终端的标签在后台补上，不抢用户当前标签；
-            // 一个终端标签都没有时照旧打开它
-            if (request.action === 'open' && !controller.getTabHandle(tabId)
-                && controller.getSnapshot().tabs.some(tab => tab.kind === 'terminal')) {
-                await controller.restoreTabs([terminalTab(terminalId)]);
-                await chatAPI.terminalViewResponse({ requestId: request.requestId, success: true, data: { tabId, background: true } });
-                return;
-            }
-            // 已挂载的标签直接复用，不因每条 AI 命令抢走用户当前标签与焦点。
-            const handle = controller.getTabHandle(tabId) || await terminal.provider.openTerminalTab({ terminalId });
-            if (!handle?.getSessionId?.()) throw new Error('侧栏终端未能连接。');
-            const data = await handle.handleTerminalRequest(request);
+            const data = await terminal.provider.handleRequest(request);
             await chatAPI.terminalViewResponse({ requestId: request.requestId, success: true, data });
         } catch (error) {
             await chatAPI.terminalViewResponse({ requestId: request.requestId, success: false, error: error.message });
@@ -168,7 +131,7 @@ export function initWorkspaceSidePane({
     });
     if (typeof offNews === 'function') subscriptions.add({ dispose: offNews });
     subscriptions.add(createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller, openNewsUrl }));
-    subscriptions.add(createSidePaneHostBindings({ win, chatAPI, uiHelper, chatManager, selectedItemRef, topicIdRef, toggleChatBtn, controller, restoreSessions: sideChat.restoreSessions }));
+    subscriptions.add(createSidePaneHostBindings({ win, terminalPool, chatAPI, uiHelper, chatManager, selectedItemRef, topicIdRef, toggleChatBtn, controller, restoreSessions: sideChat.restoreSessions }));
     // 标签类型都登记完才能认出存档里的标签；放在宿主同步 setParent 之后，存档直接按当前对话投影，
     // 不会先展开、挂上上次话题的激活标签，再被 setParent 收起
     controller.restoreLayout();

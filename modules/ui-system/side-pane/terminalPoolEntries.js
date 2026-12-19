@@ -1,51 +1,90 @@
-// Agent 终端（t1、t2…）只出现在「终端」展开列表中。
-// 关掉的 Agent 终端标签从这里重新打开；标签已开时点它切过去。终端被回收后这一行随之消失。
-// 主进程只在终端新建、回收时推送（terminal:pool-changed）；第一次用到终端之前不加载执行器，也不登记。
-import { USER_TERMINAL_ID, normalizeTerminalId, terminalTabId, terminalTabTitle } from './terminalTabIds.js';
+// 切换器只保留存活的终端。话题按最近一次命令定位，状态刷新不重复切屏。
+import { USER_TERMINAL_ID, normalizeTerminalId } from './terminalTabIds.js';
 
-const agentNumber = id => Number.parseInt(String(id).slice(1), 10) || 0;
+const validId = id => typeof id === 'string' && normalizeTerminalId(id) === id;
+const personal = { id: USER_TERMINAL_ID, label: '终端', state: 'idle' };
 
-export function createTerminalPoolEntries({ chatAPI, registerEntry, openTerminal, onTerminalGone }) {
-    const entries = new Map(); // terminalId → 注销函数
+export function createTerminalPoolEntries({ chatAPI }) {
+    let entries = new Map();
     let watching = null;
     let offPush = null;
     let disposed = false;
+    let topic = null;
+    let lastOrder = 0;
+    const listeners = new Set();
 
-    function apply(list) {
-        if (disposed) return;
-        const ids = new Set((Array.isArray(list) ? list : [])
-            .map(item => item?.id)
-            .filter(id => typeof id === 'string' && normalizeTerminalId(id) === id && id !== USER_TERMINAL_ID));
-        for (const [id, unregister] of entries) {
-            if (ids.has(id)) continue;
-            unregister();
-            entries.delete(id);
-            try { onTerminalGone?.(id); } catch (error) { console.warn('[SideTerminal] 关闭回收终端的标签失败:', error); }
-        }
-        for (const id of [...ids].sort((a, b) => agentNumber(a) - agentNumber(b))) {
-            if (entries.has(id)) continue;
-            entries.set(id, registerEntry({
-                id: terminalTabId(id),
-                label: terminalTabTitle(id),
-                icon: 'terminal',
-                parentId: 'terminal',
-                order: agentNumber(id),
-                open: () => openTerminal(id),
-            }));
-        }
+    function matches(item) {
+        // 首次挂载、切题和回收后的自动选择都让独立窗口保有尺寸。仍可手动查看。
+        if (item?.inWindow || !topic?.topicId || !topic.itemId || item?.topicId !== topic.topicId) return false;
+        return topic.itemType === 'group' ? item.groupId === topic.itemId
+            : !item.groupId && item.agentId === topic.itemId;
     }
 
-    /** 第一次有终端在用时调用（Agent 跑命令、用户打开终端）；之后靠主进程推送 */
+    function recent() {
+        let result = null;
+        for (const item of entries.values()) {
+            if (matches(item) && item.useOrder > (result?.useOrder || 0)) result = item;
+        }
+        return result;
+    }
+
+    function list() {
+        const agents = [...entries.values()].filter(item => item.id !== USER_TERMINAL_ID);
+        agents.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+        return [{ ...personal, ...entries.get(USER_TERMINAL_ID), label: personal.label }, ...agents];
+    }
+
+    function notify(follow = null) {
+        for (const fn of listeners) fn(list(), follow?.id);
+    }
+
+    function setTopic(parent) {
+        if (topic?.topicId === parent?.topicId && topic?.itemId === parent?.itemId
+            && topic?.itemType === parent?.itemType) return;
+        topic = parent;
+        notify(recent());
+    }
+
+    function apply(items) {
+        if (disposed || !Array.isArray(items)) return;
+        const next = new Map();
+        for (const item of items) {
+            if (!validId(item?.id)) continue;
+            const previous = entries.get(item.id);
+            next.set(item.id, previous?.useOrder > (item.useOrder || 0) ? previous : item);
+        }
+        entries = next;
+        const latest = recent();
+        const follow = latest?.useOrder > lastOrder ? latest : null;
+        for (const item of entries.values()) lastOrder = Math.max(lastOrder, item.useOrder || 0);
+        notify(follow);
+    }
+
+    // open 比合并后的状态推送早。只更新本次命令，不把延迟的 open 当成新一次执行。
+    function started(id, activity) {
+        if (!activity?.useOrder || !validId(id) || disposed) return false;
+        const current = entries.get(id);
+        if (current?.useOrder > activity.useOrder) return false;
+        if (current?.useOrder !== activity.useOrder) {
+            if (activity.useOrder <= lastOrder) return false;
+            entries.set(id, { ...activity, id, state: 'busy' });
+            lastOrder = activity.useOrder;
+            notify(matches(activity) ? { id } : null);
+        }
+        return matches(activity) && recent()?.id === id;
+    }
+
+    function remove(id) {
+        if (entries.delete(id)) notify();
+    }
+
     function ensureWatching() {
         if (disposed || watching || typeof chatAPI?.terminalList !== 'function') return watching;
-        // 推送是完整列表，先收到新列表时不能被迟到的首次查询覆盖。
         let receivedPush = false;
-        if (typeof chatAPI.onTerminalPoolChanged === 'function') {
-            offPush = chatAPI.onTerminalPoolChanged(list => {
-                receivedPush = true;
-                apply(list);
-            });
-        }
+        offPush = chatAPI.onTerminalPoolChanged?.(items => {
+            receivedPush = true;
+            apply(items);
+        });
         const current = chatAPI.terminalList()
             .then(result => {
                 if (receivedPush) return;
@@ -54,22 +93,26 @@ export function createTerminalPoolEntries({ chatAPI, registerEntry, openTerminal
             })
             .catch(error => {
                 if (receivedPush || disposed) return;
-                // 没读到就当没开始：下次用到终端时再试
                 console.warn('[SideTerminal] 读取终端列表失败:', error);
                 if (watching === current) watching = null;
-                if (typeof offPush === 'function') offPush();
+                offPush?.();
                 offPush = null;
             });
         watching = current;
         return watching;
     }
 
+    function subscribe(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+    }
+
     function dispose() {
         disposed = true;
-        if (typeof offPush === 'function') offPush();
-        for (const unregister of entries.values()) unregister();
+        offPush?.();
+        listeners.clear();
         entries.clear();
     }
 
-    return Object.freeze({ ensureWatching, apply, dispose });
+    return { ensureWatching, apply, list, setTopic, recent, started, remove, subscribe, dispose };
 }

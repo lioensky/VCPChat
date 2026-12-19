@@ -148,7 +148,11 @@ export function createSidePaneController({
         initialWidth: Number(settingsRef?.get?.()?.notificationsSidebarWidth),
         onSync: syncHeaderButtons
     });
+    // 无标签和宽度不足也会收起。另记各话题的手动选择，避免被别的话题覆盖。
+    const manualCollapseByParent = new Map();
+    let collapseKey = parentKeyOf();
     const syncDomVisibility = (options = {}) => {
+        if (state.visible) manualCollapseByParent.delete(collapseKey);
         if (!state.visible) resizerOwner?.cancel?.();
         visibility.sync(state.visible, options);
         mountActiveIfNeeded();
@@ -169,7 +173,8 @@ export function createSidePaneController({
             activeTabId: state.activeTabId,
             visible: state.visible,
             activeByParent: activeTabByParent,
-            collapsedByParent
+            collapsedByParent,
+            manualCollapseByParent
         }, canPersistKind)
     }) : null;
     let layoutRestored = false;
@@ -733,8 +738,15 @@ export function createSidePaneController({
             return state;
         },
 
+        isManuallyCollapsed() {
+            return !state.visible && manualCollapseByParent.has(collapseKey);
+        },
+
         setVisible(visible, options = {}) {
             if (isDisposed) return;
+            if (!visible && state.visible && !options.automatic) {
+                rememberBounded(manualCollapseByParent, collapseKey, true);
+            }
             if (Boolean(visible) !== state.visible) navigationRevision++;
             const ownedFocus = focus.ownsFocus();
             if (visible) focus.rememberOrigin();
@@ -896,7 +908,8 @@ export function createSidePaneController({
          * @param {SidePaneTab | { kind: string }} rawTab
          * @returns {Promise<SidePaneTabHandle | null>}
          */
-        async openTab(rawTab) {
+        // Agent 首次显示终端时保持聊天输入框的键盘焦点。
+        async openTab(rawTab, { focus: takeFocus = true } = {}) {
             if (isDisposed || !rawTab) return null;
             focus.rememberOrigin();
             const origin = doc.activeElement;
@@ -925,10 +938,10 @@ export function createSidePaneController({
             try {
                 entry = await mounting;
             } catch (error) {
-                focusMountFailure(targetTabId, origin);
+                if (takeFocus) focusMountFailure(targetTabId, origin);
                 throw error;
             }
-            return finishOpen(targetTabId, entry, origin);
+            return finishOpen(targetTabId, entry, takeFocus ? origin : null);
         },
 
         /**
@@ -1109,6 +1122,9 @@ export function createSidePaneController({
             layout.collapsedByParent.forEach((collapsed, key) => {
                 if (!collapsedByParent.has(key)) rememberBounded(collapsedByParent, key, collapsed);
             });
+            layout.manualCollapseByParent.forEach((value, key) => {
+                rememberBounded(manualCollapseByParent, key, value);
+            });
             // 不按已恢复的标签过滤：辅助对话不进布局存档，要等读回话题后才补回来，到时还要回到它
             layout.activeByParent.forEach((tabId, key) => {
                 if (!activeTabByParent.has(key)) rememberBounded(activeTabByParent, key, tabId);
@@ -1146,8 +1162,10 @@ export function createSidePaneController({
             return tabCloseOwner.closeTab(tabId, options);
         },
 
-        setParent(parentRef) {
+        setParent(parentRef, collapseOwner = parentRef) {
             if (isDisposed) return;
+            // 群聊没有辅助对话的 parent，仍按群和话题分别记住手动收起。
+            collapseKey = SidePaneState.getParentKey(collapseOwner);
             const previousParent = state.parent;
             // 切走前记下当前对话的激活标签和展开状态
             if (state.parent) {
@@ -1273,7 +1291,7 @@ export function createSidePaneController({
             if (isDisposed || !state.visible) return;
             const mainWidthPx = doc.querySelector('.main-content')?.getBoundingClientRect?.()?.width ?? null;
             if (mainWidthPx !== null && mainWidthPx < CONVERSATION_AUTO_COLLAPSE_SIDE_PANE_WIDTH_PX) {
-                controller.setVisible(false);
+                controller.setVisible(false, { automatic: true });
             } else {
                 visibility.ensurePercentWidth();
             }

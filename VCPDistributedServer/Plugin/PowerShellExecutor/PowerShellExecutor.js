@@ -111,6 +111,8 @@ function ensureGuiWindow() {
         const previous = windowTerminalId;
         windowTerminalId = USER_TERMINAL_ID;
         releaseTerminalHold(previous);
+        // 关窗也要刷新侧栏，即使没有接管状态需要交还。
+        terminalPool?.notifyActivity(terminalPool.get(previous));
     });
 
     return guiWindow;
@@ -188,6 +190,7 @@ ipcMain.on('powershell-gui-ready', (event) => {
     // 独立窗口显示终端池里的一个终端（默认是用户终端），回放的是它的输出
     // 首次打开也要显示目标编号，和已打开时切换终端走同一条路径。
     refreshWindowView();
+    terminalPool?.notifyActivity(terminalPool.get(windowTerminalId));
 });
 
 // 重绘和 IPC 之间可能切换多次。旧画面的输入既不转投，也不静默丢弃。
@@ -815,6 +818,8 @@ function showTerminalInWindow(terminal) {
     releaseTerminalHold(previous);
     if (guiSize) applyPtyResize(guiSize.cols, guiSize.rows, terminal);
     refreshWindowView();
+    // 读屏也能切换窗口，通知侧栏重读整个列表，不改变命令使用顺序。
+    terminalPool?.notifyActivity(terminal);
 }
 
 function refreshWindowView() {
@@ -826,7 +831,8 @@ function refreshWindowView() {
         guiWindow.setTitle(terminal && terminal.id !== USER_TERMINAL_ID
             ? `VCP PowerShell Executor — 终端 ${terminal.id}` : 'VCP PowerShell Executor');
         const replay = terminal ? readReplay(terminal) : '';
-        if (replay) guiWindow.webContents.send('powershell-data', replay);
+        // 窗口回放中的设备查询不能当成实时请求回答。
+        if (replay) guiWindow.webContents.send('powershell-data', replay, { replay: true });
     } catch (error) {
         console.warn('[PowerShellExecutor] GUI view switch failed:', error.message);
     }
@@ -1716,14 +1722,53 @@ function requestSidebar(action, params = {}) {
     return require('../../../modules/ipc/terminalHandlers').requestTerminalView(action, params);
 }
 
-// 视图操作都带上终端编号：侧栏按编号找（或在后台补开）那个终端的标签，独立窗口切到那个终端
-async function prepareTerminalView(target, required = false, terminal = null) {
+// 切换器只需要短用途。回退不展示路径、任意参数或整条脚本。
+let terminalUseOrder = 0;
+function terminalPurpose(script) {
+    const [tool, verb] = String(script || '').trim().split(/\s+/, 2);
+    if (/^(npm|pnpm|yarn|cargo|dotnet)$/i.test(tool) && /^(test|build|start|run|install|check)$/i.test(verb)) {
+        return tool + ' ' + verb;
+    }
+    return /^(?!t\d+$)[a-z][a-z0-9_.-]{0,19}$/i.test(tool) ? tool : '执行命令';
+}
+
+// 只避让独立窗口当前显示的终端，不能靠上次调用的参数判断。
+function isWindowTerminal(terminal) {
+    return terminal.id === windowTerminalId && !!guiWindow && !guiWindow.isDestroyed();
+}
+
+function recordTerminalUse(terminal, args, executionContext, script) {
+    const caller = executionContext?.vcpContext?.callerContext;
+    const valid = id => typeof id === 'string' && /^[\w-]+$/.test(id);
+    const groupId = valid(caller?.groupId) ? caller.groupId : null;
+    const known = valid(caller?.topicId) && (groupId || valid(caller?.agentId));
+    const same = known && terminal.activity?.topicId === caller.topicId && terminal.activity.groupId === groupId
+        && (groupId || terminal.activity.agentId === caller.agentId);
+    // 同一话题续用时保留最近的明确用途，池位转给别的话题时从头命名。
+    const label = typeof args.terminalLabel === 'string' && !/[\r\n]/.test(args.terminalLabel)
+        ? args.terminalLabel.trim() : '';
+    if (!same) terminal.explicitLabel = null;
+    if (/^(?!t\d+$)[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,11}$/iu.test(label)) terminal.explicitLabel = label;
+    const activity = {
+        agentId: known && valid(caller.agentId) ? caller.agentId : null,
+        groupId,
+        topicId: known ? caller.topicId : null,
+        label: terminal.kind === 'user' ? '终端'
+            : terminal.explicitLabel || (!script && same ? terminal.activity.label : terminalPurpose(script)),
+        useOrder: ++terminalUseOrder,
+    };
+    terminal.activity = activity;
+    getPool().notifyActivity(terminal);
+    return { ...activity, inWindow: isWindowTerminal(terminal) };
+}
+
+async function prepareTerminalView(target, required = false, terminal = null, activity = null) {
     if (target === 'window') {
         ensureGuiWindow();
         showTerminalInWindow(terminal);
         await waitForGuiReady();
     } else {
-        const opening = requestSidebar('open', { terminalId: terminal ? terminal.id : USER_TERMINAL_ID });
+        const opening = requestSidebar('open', { terminalId: terminal ? terminal.id : USER_TERMINAL_ID, activity });
         if (required) await opening;
         else opening.catch(error => console.warn('[PowerShellExecutor] Sidebar unavailable:', error.message));
     }
@@ -1858,7 +1903,8 @@ async function ensureInteractiveTerminal(terminal, newSession = false, target = 
     if (newSession) terminal.interaction = {};
     const interaction = terminal.interaction;
     try {
-        await prepareTerminalView(target, true, terminal);
+        const activity = claim && recordTerminalUse(terminal, claim.args, claim.context, claim.script);
+        await prepareTerminalView(target, true, terminal, activity);
         if (terminal.interaction !== interaction || !terminal.interactive || terminal.removed || terminal.lease) {
             throw new Error(`终端 ${terminal.id} 的交互已结束或被替换。`);
         }
@@ -1915,7 +1961,7 @@ async function pasteSingleInteractiveText(args) {
     };
 }
 
-async function runInteractiveSequence(args) {
+async function runInteractiveSequence(args, executionContext = {}) {
     const steps = parseInteractiveSequence(args);
 
     for (const step of steps.filter(item => item.type === 'command')) {
@@ -1935,6 +1981,7 @@ async function runInteractiveSequence(args) {
     const target = terminalTarget(args);
     const claim = await claimInteractiveTerminal(args);
     const { terminal } = claim;
+    Object.assign(claim, { args, context: executionContext, script: steps.find(step => step.type === 'command')?.value });
     let session;
     try {
         session = await ensureInteractiveTerminal(terminal, args.newSession === true, target, claim);
@@ -2289,9 +2336,9 @@ function listTerminals() {
     return { content: [{ type: 'text', text: `${lines.length ? lines.join('\n') : '现在没有终端。'}\n${summary}` }] };
 }
 
-async function processToolCall(args) {
+async function processToolCall(args, executionContext = {}) {
     try {
-        const rawResult = await processToolCallInternal(args);
+        const rawResult = await processToolCallInternal(args, executionContext);
         refreshBeforeEgress();
         return redactToolResult(rawResult);
     } catch (error) {
@@ -2330,7 +2377,7 @@ function setLocationCommand(dir) {
     return `Set-Location -LiteralPath '${dir.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
 }
 
-async function processToolCallInternal(args) {
+async function processToolCallInternal(args, executionContext = {}) {
     const target = terminalTarget(args);
     const declaredCommands = new Set([
         'ExecutePowerShell',
@@ -2385,7 +2432,7 @@ async function processToolCallInternal(args) {
     }
 
     if (action === 'interactiveSequence') {
-        return runInteractiveSequence(args);
+        return runInteractiveSequence(args, executionContext);
     }
 
     if (action.startsWith('queryVisible')) {
@@ -2531,6 +2578,7 @@ async function processToolCallInternal(args) {
         const workingDirectory = parseWorkingDirectory(args);
         const claim = await claimInteractiveTerminal(args);
         const { terminal } = claim;
+        Object.assign(claim, { args, context: executionContext, script: commandEntries[0].value });
         if (terminalId && terminal.interactive && terminal.interaction === claim.interaction && !newSession) {
             throw new Error(`终端 ${terminal.id} 正被交互式程序占用，请先退出并调用 EndInteractive，或使用 newSession:true 重置它。`);
         }
@@ -2569,7 +2617,8 @@ async function processToolCallInternal(args) {
             if (terminal.held) releaseTerminalHold(terminal.id);
         }
         checkHandoff(terminal);
-        await prepareTerminalView(target, false, terminal);
+        const activity = recordTerminalUse(terminal, args, executionContext, commandEntries[0].value);
+        await prepareTerminalView(target, false, terminal, activity);
     } catch (error) {
         lease.release();
         throw error;
@@ -2665,10 +2714,13 @@ function subscribeTerminalPool(listener) {
     };
 }
 
-/** 侧栏和诊断用的终端列表（只有编号、种类、状态） */
+/** 最近一次使用的定位只保存在本进程，绝不按上次启动的编号恢复。 */
 function listTerminalStates() {
     const pool = getPool();
-    return pool.list().map(terminal => ({ ...pool.snapshot(terminal), running: Boolean(terminal.pty) }));
+    return pool.list().map(terminal => ({
+        ...pool.snapshot(terminal), ...terminal.activity, inWindow: isWindowTerminal(terminal),
+        running: Boolean(terminal.pty),
+    }));
 }
 
 // 导出主入口、GUI/清理函数，以及无 Electron 副作用的序列解析器供单元测试使用。
@@ -2676,6 +2728,8 @@ module.exports = {
     processToolCall,
     openGuiTerminal,
     attachMirror,
+    // 后台读屏只取末屏回放，不启动或接管进程。
+    getTerminalReplay: terminalId => readReplay(requireTerminal(terminalId)),
     listCommandRuns,
     getCommandRun,
     subscribeCommandRuns,
