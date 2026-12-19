@@ -11,7 +11,8 @@ const MAX_PENDING_BYTES = 64 * 1024 * 1024;
 const MUTATIONS = new Set([
     'store.createProject', 'store.registerWorkTopic', 'store.recordBatch', 'store.updateProject', 'store.addTodos',
     'store.updateTodo', 'store.removeTodo', 'store.softDeleteProjects',
-    'store.restoreProjects', 'store.purgeProjects', 'edit.execute', 'edit.resolve', 'file.execute',
+    'store.restoreProjects', 'store.purgeProjects', 'store.setOverlay', 'store.deleteOverlay',
+    'edit.execute', 'edit.resolve', 'file.execute',
 ]);
 
 class ServiceError extends Error {

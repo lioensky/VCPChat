@@ -74,8 +74,8 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
         "maxFrameBytes":transport::MAX_FRAME_BYTES,
         "capabilities":if config.is_some() {
             vec!["businessQueries","atomicHistory","operationStatus","nativeEditV1",
-                "boundedConcurrentQueries","unifiedIndex","nativeL2"]
-        } else {vec!["businessQueries","atomicHistory","operationStatus","boundedConcurrentQueries","unifiedIndex","nativeL2"]},
+                "boundedConcurrentQueries","unifiedIndex","nativeL2","externalLedgerPool"]
+        } else {vec!["businessQueries","atomicHistory","operationStatus","boundedConcurrentQueries","unifiedIndex","nativeL2","externalLedgerPool"]},
         "budgets":reads.budget_json(),
         "filesystemCommit":config.is_some()
     }))?;
@@ -100,6 +100,7 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
                     "store.registerWorkTopic" | "store.recordBatch" | "store.updateProject"
                         | "store.addTodos" | "store.updateTodo" | "store.removeTodo"
                         | "store.softDeleteProjects" | "store.restoreProjects" | "store.purgeProjects"
+                        | "store.setOverlay" | "store.deleteOverlay"
                         => store.mutate(&method, &params),
                     "edit.execute" | "edit.resolve" | "file.execute" => match (&config, &runtime) {
                         (Some(config), Some(runtime)) => if method == "file.execute" {
@@ -252,7 +253,9 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
                             "index query queue full: queue budget {}", budget.max_query_queue)}
                     }))?;
                 }
-            } else if method.starts_with("store.") && method != "store.info" && !is_mutation(method) {
+            } else if (method.starts_with("store.") && method != "store.info" && !is_mutation(method))
+                || matches!(method, "external.inspect" | "external.query" | "external.evict")
+            {
                 if let Err(std::sync::mpsc::TrySendError::Full((id, _, _))) = read_tx.try_send((id, method.to_string(), params)) {
                     send_frame(&output, &json!({
                         "id":id,"ok":false,"error":{"code":"STORE_ERROR","message":format!(
@@ -376,6 +379,7 @@ fn is_mutation(method: &str) -> bool {
         "store.createProject" | "store.registerWorkTopic" | "store.recordBatch" | "store.updateProject"
         | "store.addTodos" | "store.updateTodo" | "store.removeTodo"
         | "store.softDeleteProjects" | "store.restoreProjects" | "store.purgeProjects"
+        | "store.setOverlay" | "store.deleteOverlay"
         | "edit.execute" | "edit.resolve" | "file.execute")
 }
 
@@ -387,6 +391,7 @@ struct ReadPool {
     path: PathBuf,
     budget: QueryBudget,
     idle: Mutex<Vec<Connection>>,
+    external: crate::external_pool::ExternalLedgerPool,
     waiters: Mutex<usize>,
     wake: Condvar,
     stats: Stats,
@@ -402,9 +407,11 @@ const READ_QUEUE_WAIT: Duration = Duration::from_secs(30);
 
 impl ReadPool {
     fn new(path: PathBuf, budget: QueryBudget) -> Self {
+        let external = crate::external_pool::ExternalLedgerPool::new(path.clone());
         Self {
             path, budget,
             idle: Mutex::new(Vec::new()),
+            external,
             waiters: Mutex::new(0),
             wake: Condvar::new(),
             stats: Stats {
@@ -415,19 +422,43 @@ impl ReadPool {
         }
     }
 
-    /// Run one pure read on a pooled read-only connection.
+    /// Run one pure read on a pooled read-only connection (primary or external ledger).
     fn query(&self, method: &str, params: &Value) -> crate::storage::Result<Value> {
         let _slot = self.enter()?;
-        let idle = self.idle.lock().unwrap_or_else(|error| error.into_inner()).pop();
-        let connection = match idle {
-            Some(connection) => connection,
-            None => Store::open_read_only(&self.path)?,
+        self.external.sweep_expired();
+        let outcome = match method {
+            "external.inspect" => {
+                let db_path = params.get("dbPath").and_then(Value::as_str)
+                    .ok_or("missing nonempty string: dbPath")?;
+                self.external.inspect(db_path)
+            }
+            "external.query" => {
+                let db_path = params.get("dbPath").and_then(Value::as_str)
+                    .ok_or("missing nonempty string: dbPath")?;
+                let query_method = params.get("queryMethod").and_then(Value::as_str)
+                    .ok_or("missing nonempty string: queryMethod")?;
+                let empty = json!({});
+                let query_params = params.get("queryParams").unwrap_or(&empty);
+                self.external.query(db_path, query_method, query_params)
+            }
+            "external.evict" => {
+                let db_path = params.get("dbPath").and_then(Value::as_str);
+                self.external.evict(db_path)
+            }
+            _ => {
+                let idle = self.idle.lock().unwrap_or_else(|error| error.into_inner()).pop();
+                let connection = match idle {
+                    Some(connection) => connection,
+                    None => Store::open_read_only(&self.path)?,
+                };
+                let res = Store::query_with_connection(&connection, method, params);
+                // A connection that failed is dropped instead of recycled.
+                if res.is_ok() {
+                    self.idle.lock().unwrap_or_else(|error| error.into_inner()).push(connection);
+                }
+                res
+            }
         };
-        let outcome = Store::query_with_connection(&connection, method, params);
-        // A connection that failed is dropped instead of recycled.
-        if outcome.is_ok() {
-            self.idle.lock().unwrap_or_else(|error| error.into_inner()).push(connection);
-        }
         self.stats.completed_read_queries.fetch_add(1, Ordering::SeqCst);
         outcome
     }

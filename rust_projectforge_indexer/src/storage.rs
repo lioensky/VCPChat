@@ -126,7 +126,19 @@ impl Store {
             .join(path.file_name().ok_or("missing database name")?);
         let ownership = OpenOptions::new().read(true).write(true).create(true).truncate(false)
             .open(path.with_extension("service.lock"))?;
-        ownership.try_lock_exclusive().map_err(|e| format!("database service already owned: {e}"))?;
+        let mut lock_err = None;
+        for attempt in 0..4 {
+            match ownership.try_lock_exclusive() {
+                Ok(()) => { lock_err = None; break; }
+                Err(e) => {
+                    lock_err = Some(e);
+                    if attempt < 3 { std::thread::sleep(Duration::from_millis(35)); }
+                }
+            }
+        }
+        if let Some(e) = lock_err {
+            return Err(format!("database service already owned: {e}").into());
+        }
         let mut db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         let has_meta: bool = db.query_row(
@@ -163,8 +175,42 @@ impl Store {
             }
         }
         tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_batches_maid ON batches(maid);
+            CREATE INDEX IF NOT EXISTS idx_nodes_after_hash ON nodes(after_hash);
+            CREATE INDEX IF NOT EXISTS idx_nodes_before_hash ON nodes(before_hash);
             CREATE TABLE IF NOT EXISTS service_operations (
                 id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS federation_overlays (
+                scope TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (scope, item_key)
+            );
+            CREATE TABLE IF NOT EXISTS cross_ledger_reverts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_ledger TEXT NOT NULL,
+                source_db_path TEXT NOT NULL,
+                source_project_id TEXT NOT NULL,
+                source_batch_id INTEGER,
+                source_node_id INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                target_hash TEXT,
+                guardian_project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                revert_batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+                revert_node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                maid TEXT,
+                reason TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE (guardian_project_id, revert_node_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_clr_source ON cross_ledger_reverts(source_ledger, source_project_id, source_node_id);
+            CREATE INDEX IF NOT EXISTS idx_clr_guardian ON cross_ledger_reverts(guardian_project_id, revert_node_id);
+            CREATE TABLE IF NOT EXISTS blob_diff_symbols (
+                cache_key TEXT PRIMARY KEY,
+                symbols_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
             );")?;
         tx.execute_batch(crate::commit_journal::SCHEMA)?;
         tx.execute_batch(crate::file_commit::SCHEMA)?;
@@ -408,6 +454,71 @@ impl Conn<'_> {
                 &[&required(p,"projectId")?, &p.get("batchId").and_then(Value::as_i64).ok_or("batchId required")?]),
             "store.getBatchNodes" => Ok(json!(rows(&self.db, "SELECT * FROM nodes WHERE project_id=? AND batch_id=? ORDER BY id",
                 &[&required(p,"projectId")?, &p.get("batchId").and_then(Value::as_i64).ok_or("batchId required")?])?)),
+            "store.getBatchNodesBulk" => {
+                let project_id = required(p, "projectId")?;
+                let raw_ids = p.get("batchIds").and_then(Value::as_array).ok_or("batchIds array required")?;
+                if raw_ids.len() > 500 {
+                    return Err("batchIds count exceeds maximum budget of 500".into());
+                }
+                let mut batch_ids: Vec<i64> = Vec::with_capacity(raw_ids.len());
+                for item in raw_ids {
+                    let bid = item.as_i64().filter(|v| *v > 0).ok_or("batchIds must contain positive integers")?;
+                    if !batch_ids.contains(&bid) {
+                        batch_ids.push(bid);
+                    }
+                }
+                let mut by_batch = Map::new();
+                for bid in &batch_ids {
+                    by_batch.insert(bid.to_string(), json!([]));
+                }
+                if batch_ids.is_empty() {
+                    return Ok(json!({ "byBatch": by_batch, "totalNodes": 0 }));
+                }
+                let placeholders = std::iter::repeat("?").take(batch_ids.len()).collect::<Vec<_>>().join(",");
+                let mut args = Vec::with_capacity(batch_ids.len() + 1);
+                args.push(SqlValue::Text(project_id.to_string()));
+                for bid in &batch_ids {
+                    args.push(SqlValue::Integer(*bid));
+                }
+                let sql = format!(
+                    "SELECT * FROM nodes WHERE project_id=? AND batch_id IN ({placeholders}) ORDER BY batch_id, id"
+                );
+                let all_rows = rows_values(&self.db, &sql, &args)?;
+                let total_nodes = all_rows.len();
+                for row in all_rows {
+                    if let Some(bid) = row["batch_id"].as_i64() {
+                        if let Some(Value::Array(arr)) = by_batch.get_mut(&bid.to_string()) {
+                            arr.push(row);
+                        }
+                    }
+                }
+                Ok(json!({ "byBatch": by_batch, "totalNodes": total_nodes }))
+            }
+            "store.watermark" => {
+                let data_version: i64 = self.db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+                let mut wm = first(&self.db, "SELECT
+                    (SELECT COUNT(*) FROM projects WHERE deleted_at IS NULL) AS activeProjectCount,
+                    (SELECT COUNT(*) FROM projects) AS totalProjectCount,
+                    (SELECT MAX(updated_at) FROM projects) AS maxUpdatedAt,
+                    (SELECT COALESCE(MAX(id), 0) FROM batches) AS maxBatchId,
+                    (SELECT COALESCE(MAX(id), 0) FROM nodes) AS maxNodeId", &[])?;
+                wm["dataVersion"] = json!(data_version);
+                if let Some(since_batch) = p.get("sinceBatchId").and_then(Value::as_i64).filter(|v| *v >= 0) {
+                    let max_batch = wm["maxBatchId"].as_i64().unwrap_or(0);
+                    if max_batch > since_batch {
+                        let changed = rows(&self.db,
+                            "SELECT DISTINCT project_id FROM batches WHERE id > ? ORDER BY id DESC LIMIT 50",
+                            &[&since_batch])?;
+                        let ids: Vec<String> = changed.into_iter()
+                            .filter_map(|r| r["project_id"].as_str().map(String::from))
+                            .collect();
+                        wm["changedProjectIds"] = json!(ids);
+                    } else {
+                        wm["changedProjectIds"] = json!([]);
+                    }
+                }
+                Ok(wm)
+            }
             "store.timeline" => {
                 let n = limit(p, 20, 200)?;
                 let cursor = match p.get("beforeBatch") {
@@ -466,6 +577,7 @@ impl Conn<'_> {
                 let op=nullable(p,"op")?;
                 let maid=nullable(p,"maid")?;
                 let keyword=nullable(p,"keyword")?;
+                let content_kw=nullable(p,"contentKeyword")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                 let kw=keyword.as_ref().map(|s|format!("%{s}%"));
                 let optional_id=|key:&str|->Result<Option<i64>> {
                     match p.get(key) {
@@ -475,7 +587,8 @@ impl Conn<'_> {
                 };
                 let batch=optional_id("batchId")?;
                 let todo=optional_id("todoId")?;
-                Ok(json!(rows(&self.db,"SELECT n.*,COALESCE(n.reason,b.reason) AS effective_reason,b.kind AS batch_kind,
+                let sql_limit: i64 = if content_kw.is_some() { (n * 4).clamp(500, 2000) } else { n };
+                let candidates = rows(&self.db,"SELECT n.*,COALESCE(n.reason,b.reason) AS effective_reason,b.kind AS batch_kind,
                     b.maid AS maid,p.name AS project_name FROM nodes n JOIN projects p ON p.id=n.project_id
                     LEFT JOIN batches b ON b.id=n.batch_id WHERE p.deleted_at IS NULL
                     AND (? IS NULL OR n.project_id=?) AND (? IS NULL OR n.file_path LIKE ?)
@@ -485,7 +598,80 @@ impl Conn<'_> {
                     AND (? IS NULL OR n.reason LIKE ? OR b.reason LIKE ? OR n.summary LIKE ? OR n.file_path LIKE ?)
                     ORDER BY n.id DESC LIMIT ? OFFSET ?",
                     &[&project,&project,&file,&file,&since,&since,&until,&until,&op,&op,&maid,&maid,
-                    &batch,&batch,&todo,&todo,&keyword,&kw,&kw,&kw,&kw,&n,&off])?))
+                    &batch,&batch,&todo,&todo,&keyword,&kw,&kw,&kw,&kw,&sql_limit,&off])?;
+                let Some(needle) = content_kw else {
+                    return Ok(json!(candidates));
+                };
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let byte_budget: usize = 64 * 1024 * 1024;
+                let mut decompressed_bytes: usize = 0;
+                let mut memo: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+                let mut matched = Vec::new();
+                for row in candidates {
+                    if matched.len() >= n as usize || Instant::now() >= deadline || decompressed_bytes >= byte_budget {
+                        break;
+                    }
+                    let Some(after_hash) = row["after_hash"].as_str().filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let hit = if let Some(&cached) = memo.get(after_hash) {
+                        cached
+                    } else {
+                        let found = match Store::text_blob(self.db, after_hash) {
+                            Ok(Some(text)) => {
+                                decompressed_bytes = decompressed_bytes.saturating_add(text.len());
+                                text.contains(&needle)
+                            }
+                            _ => false,
+                        };
+                        memo.insert(after_hash.to_string(), found);
+                        found
+                    };
+                    if hit {
+                        matched.push(row);
+                    }
+                }
+                Ok(json!(matched))
+            }
+            "store.listOverlays" => {
+                let has_table: bool = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_overlays')",
+                    [], |r| r.get(0))?;
+                if !has_table {
+                    return Ok(json!([]));
+                }
+                let scope = nullable(p, "scope")?;
+                let raw_rows = rows(&self.db,
+                    "SELECT scope, item_key, payload, updated_at FROM federation_overlays
+                     WHERE (? IS NULL OR scope=?) ORDER BY updated_at DESC, scope, item_key LIMIT 500",
+                    &[&scope, &scope])?;
+                let mut out = Vec::with_capacity(raw_rows.len());
+                for mut item in raw_rows {
+                    let parsed = item["payload"].as_str()
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                        .unwrap_or(Value::Null);
+                    item["payload"] = parsed;
+                    out.push(item);
+                }
+                Ok(json!(out))
+            }
+            "store.listCrossLedgerReverts" => {
+                let has_table: bool = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cross_ledger_reverts')",
+                    [], |r| r.get(0))?;
+                if !has_table {
+                    return Ok(json!([]));
+                }
+                let source_ledger = nullable(p, "sourceLedger")?;
+                let source_project = nullable(p, "sourceProjectId")?;
+                let guardian_project = nullable(p, "guardianProjectId")?;
+                Ok(json!(rows(&self.db,
+                    "SELECT * FROM cross_ledger_reverts
+                     WHERE (? IS NULL OR source_ledger=?)
+                       AND (? IS NULL OR source_project_id=?)
+                       AND (? IS NULL OR guardian_project_id=?)
+                     ORDER BY id DESC LIMIT 500",
+                    &[&source_ledger, &source_ledger, &source_project, &source_project, &guardian_project, &guardian_project])?))
             }
             "store.exportSnapshot" => {
                 // One SQLite read snapshot, not a sequence of potentially interleaved RPC reads.
@@ -562,7 +748,7 @@ impl Store {
         Ok(bytes)
     }
 
-    fn text_blob(db: &Connection, h: &str) -> Result<Option<String>> {
+    pub(crate) fn text_blob(db: &Connection, h: &str) -> Result<Option<String>> {
         let bytes = Self::blob(db, h)?;
         if bytes.iter().take(8000).any(|&b| b == 0) {
             return Ok(None);
@@ -591,7 +777,7 @@ impl Store {
         if !matches!(method,
             "store.createProject"|"store.registerWorkTopic"|"store.recordBatch"|"store.updateProject"|"store.addTodos"|
             "store.updateTodo"|"store.removeTodo"|"store.softDeleteProjects"|
-            "store.restoreProjects"|"store.purgeProjects") {
+            "store.restoreProjects"|"store.purgeProjects"|"store.setOverlay"|"store.deleteOverlay") {
             return Err("unknown mutation".into());
         }
         let operation = required(p, "operationId")?;
@@ -871,6 +1057,36 @@ impl Store {
                 tx.execute("UPDATE projects SET updated_at=? WHERE id=?",params![ts,project])?;
                 json!({"batchId":batch,"nodeIds":ids})
             }
+            "store.setOverlay" => {
+                let scope = required(p, "scope")?.trim();
+                let item_key = required(p, "key")?.trim();
+                if scope.is_empty() || scope.len() > 64 || scope.chars().any(char::is_control) {
+                    return Err("invalid overlay scope".into());
+                }
+                if item_key.is_empty() || item_key.len() > 256 || item_key.chars().any(char::is_control) {
+                    return Err("invalid overlay key".into());
+                }
+                let payload = p.get("payload").ok_or("payload required")?;
+                let encoded = serde_json::to_string(payload)?;
+                if encoded.len() > 65_536 {
+                    return Err("overlay payload exceeds 64KiB budget".into());
+                }
+                tx.execute(
+                    "INSERT INTO federation_overlays(scope, item_key, payload, updated_at) VALUES (?, ?, ?, ?)
+                     ON CONFLICT(scope, item_key) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at",
+                    params![scope, item_key, encoded, ts],
+                )?;
+                json!({ "scope": scope, "key": item_key, "updatedAt": ts })
+            }
+            "store.deleteOverlay" => {
+                let scope = required(p, "scope")?.trim();
+                let item_key = required(p, "key")?.trim();
+                let deleted = tx.execute(
+                    "DELETE FROM federation_overlays WHERE scope=? AND item_key=?",
+                    params![scope, item_key],
+                )? > 0;
+                json!({ "deleted": deleted, "scope": scope, "key": item_key })
+            }
             _ => unreachable!(),
         };
         tx.execute("INSERT INTO service_operations(id,request_hash,result,created_at) VALUES (?,?,?,?)",
@@ -878,6 +1094,76 @@ impl Store {
         tx.commit()?;
         let _ = self.maybe_wal_checkpoint();
         Ok(result)
+    }
+
+    pub(crate) fn ensure_guardian_project(
+        &mut self,
+        guardian_id: &str,
+        name: &str,
+        workspace_id: Option<&str>,
+        workspace_alias: Option<&str>,
+        root: &str,
+        subpath: &str,
+        maid: Option<&str>,
+    ) -> Result<()> {
+        let ts: String = self.db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| r.get(0))?;
+        self.db.execute(
+            "INSERT INTO projects(id, name, workspace_id, workspace_alias, root, subpath, created_by, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+               name=excluded.name,
+               root=excluded.root,
+               subpath=excluded.subpath,
+               deleted_at=NULL,
+               deleted_by=NULL,
+               updated_at=excluded.updated_at",
+            params![guardian_id, name, workspace_id, workspace_alias, root, subpath, maid, ts],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_cross_ledger_revert(
+        &mut self,
+        source_ledger: &str,
+        source_db_path: &str,
+        source_project_id: &str,
+        source_batch_id: Option<i64>,
+        source_node_id: i64,
+        mode: &str,
+        file_path: &str,
+        target_hash: Option<&str>,
+        guardian_project_id: &str,
+        revert_batch_id: i64,
+        revert_node_id: i64,
+        maid: Option<&str>,
+        reason: &str,
+    ) -> Result<()> {
+        let ts: String = self.db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| r.get(0))?;
+        self.db.execute(
+            "INSERT OR IGNORE INTO cross_ledger_reverts(
+                source_ledger, source_db_path, source_project_id, source_batch_id, source_node_id,
+                mode, file_path, target_hash, guardian_project_id, revert_batch_id, revert_node_id,
+                maid, reason, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                source_ledger,
+                source_db_path,
+                source_project_id,
+                source_batch_id,
+                source_node_id,
+                mode,
+                file_path,
+                target_hash,
+                guardian_project_id,
+                revert_batch_id,
+                revert_node_id,
+                maid,
+                reason,
+                ts,
+            ],
+        )?;
+        Ok(())
     }
 }
 

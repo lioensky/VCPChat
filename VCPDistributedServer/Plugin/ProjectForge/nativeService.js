@@ -219,19 +219,19 @@ function createNativeService(options = {}) {
         const raw = buffer.toString('utf8', bom ? 3 : 0);
         return { bom, lineEnding: T.detectLineEnding(raw), text: T.normalizeEol(raw) };
     }
-    async function blobBuffer(hash) {
+    async function blobBuffer(hash, reader = store()) {
         if (!hash) return null;
-        return store().getBlob(hash);
+        return reader.getBlob(hash);
     }
-    async function blobText(hash) {
-        const buf = await blobBuffer(hash);
+    async function blobText(hash, reader = store()) {
+        const buf = await blobBuffer(hash, reader);
         if (!buf) return '';
         if (buf.subarray(0, 8000).includes(0)) return null;
         return T.normalizeEol(buf.toString('utf8').replace(/^\uFEFF/, ''));
     }
-    async function guiBlobText(hash) {
+    async function guiBlobText(hash, reader = store()) {
         if (!hash) return { exists: false, binary: false, truncated: false, size: 0, text: '' };
-        const buf = await blobBuffer(hash);
+        const buf = await blobBuffer(hash, reader);
         if (!buf) return { exists: false, binary: false, truncated: false, size: 0, text: '' };
         if (buf.subarray(0, 8000).includes(0)) return { exists: true, binary: true, truncated: false, size: buf.length, text: '' };
         const truncated = buf.length > 2 * 1024 * 1024;
@@ -1546,18 +1546,117 @@ function createNativeService(options = {}) {
             maids: contributors.map(item => item.maid || null),
         }, runtime.resolver.projectRoot(project));
     }
-    async function guiProjectOf(projectId) {
+    function readerFor(dbPath = null) {
+        const targetDb = typeof dbPath === 'string' && dbPath.trim() ? dbPath.trim() : null;
+        if (!targetDb) return store();
+        const q = (method, params = {}) => store().externalQuery(targetDb, method, params);
+        return {
+            getProject: (id, { includeDeleted = false } = {}) => q('store.getProject', { projectId: id, includeDeleted }),
+            async listAllProjectSummaries({ workspaceId = null, workspaceAlias = null, includeDeleted = false, query = null } = {}) {
+                const all = [];
+                let offset = 0;
+                let total = 0;
+                const pageSize = 500;
+                for (;;) {
+                    const page = await q('store.listProjectSummaries', {
+                        workspaceId, workspaceAlias, includeDeleted, query, limit: pageSize, offset,
+                    });
+                    all.push(...(page.items || []));
+                    total = page.total || 0;
+                    if (!page.hasMore) break;
+                    offset += (page.items || []).length;
+                    if (!(page.items || []).length) break;
+                }
+                return { items: all, total, offset: 0, limit: all.length, hasMore: false };
+            },
+            listTodos: projectId => q('store.listTodos', { projectId }),
+            contributors: projectId => q('store.contributors', { projectId }),
+            changedFiles: projectId => q('store.changedFiles', { projectId }),
+            projectStats: projectId => q('store.projectStats', { projectId }),
+            timeline: (projectId, { limit = 20, beforeBatch = null } = {}) => q('store.timeline', { projectId, limit, beforeBatch }),
+            exportSnapshot: projectId => q('store.exportSnapshot', { projectId }),
+            searchNodes: (filters = {}) => q('store.searchNodes', {
+                projectId: filters.projectId || null,
+                filePattern: filters.filePattern || null,
+                since: filters.since || null,
+                until: filters.until || null,
+                todoId: filters.todoId || null,
+                op: filters.op || null,
+                batchId: filters.batchId || null,
+                maid: filters.maid || null,
+                keyword: filters.keyword || null,
+                contentKeyword: filters.contentKeyword || null,
+                limit: filters.limit === undefined || filters.limit === null ? 50 : filters.limit,
+                offset: Number.isSafeInteger(filters.offset) && filters.offset > 0 ? filters.offset : 0,
+            }),
+            getBatch: (projectId, batchId) => q('store.getBatch', { projectId, batchId }),
+            getBatchNodes: (projectId, batchId) => q('store.getBatchNodes', { projectId, batchId }),
+            getBatchNodesBulk: (projectId, batchIds = []) => q('store.getBatchNodesBulk', { projectId, batchIds }),
+            getNode: (projectId, nodeId) => q('store.getNode', { projectId, nodeId }),
+            nodesAfter: (projectId, nodeId, filePath = null) => q('store.nodesAfter', { projectId, nodeId, filePath }),
+            async getBlob(hash) {
+                if (!hash) return null;
+                const row = await q('store.getBlob', { hash });
+                return row?.base64 ? Buffer.from(row.base64, 'base64') : null;
+            },
+            watermark: ({ sinceBatchId = null } = {}) => q(
+                'store.watermark',
+                Number.isSafeInteger(sinceBatchId) && sinceBatchId >= 0 ? { sinceBatchId } : {},
+            ),
+        };
+    }
+
+    function mapRevertResult(result, { normalizedMode, targetHash = null, fallbackFile = '', label = '', maid = '' } = {}) {
+        const value = result && typeof result === 'object' ? result : { status: 'unknown', value: result };
+        const changes = Array.isArray(value.changes) ? value.changes : [];
+        const first = changes[0] || {};
+        const conflictDetails = Array.isArray(value.conflicts) ? value.conflicts : [];
+        const conflicts = conflictDetails.flatMap(item => {
+            if (typeof item === 'string') return [item];
+            if (Array.isArray(item?.reasons)) return item.reasons.map(String);
+            return item?.reason ? [String(item.reason)] : [];
+        });
+        const hasAfter = Object.prototype.hasOwnProperty.call(first, 'afterHash');
+        const hasBefore = Object.prototype.hasOwnProperty.call(first, 'beforeHash');
+        let action = first.action || value.action;
+        if (!action) {
+            if (hasAfter) action = first.afterHash === null ? '删除（履历可回退）' : (first.beforeHash === null ? '重建文件' : '恢复内容');
+            else if (value.status === 'ok') {
+                const file = Array.isArray(value.files) ? value.files[0] : null;
+                action = file && (file.op === 'delete' || file.afterHash === null) ? '删除（履历可回退）' : '恢复内容';
+            } else action = targetHash === null ? '删除（履历可回退）' : '恢复内容';
+        }
+        const status = value.status === 'unchanged' ? 'noop' : (value.status || value.state || 'unknown');
+        const expected = hasBefore ? first.beforeHash : (Object.prototype.hasOwnProperty.call(value, 'expectedHash') ? value.expectedHash : undefined);
+        return {
+            ...value,
+            status,
+            label: first.summary || value.label || label,
+            file: first.filePath || value.filePath || fallbackFile,
+            action,
+            conflicts,
+            conflictDetails,
+            changes,
+            mode: normalizedMode,
+            nodeId: value.nodeId ?? (Array.isArray(value.nodeIds) ? value.nodeIds[0] : undefined),
+            expectedHash: expected,
+            maid: value.maid ?? maid,
+        };
+    }
+
+    async function guiProjectOf(projectId, reader = store()) {
         const id = String(projectId || '').trim();
-        const project = await store().getProject(id, { includeDeleted: true });
+        const project = await reader.getProject(id, { includeDeleted: true });
         if (!project) throw new Error(`${P} 工程 ${id || '(空)'} 不存在。`);
         return project;
     }
-    async function timelineOf(projectId, { limit = 100, beforeBatch = null } = {}) {
-        const project = await guiProjectOf(String(projectId || '').trim());
+    async function timelineOf(projectId, { limit = 100, beforeBatch = null, dbPath = null } = {}) {
+        const reader = readerFor(dbPath);
+        const project = await guiProjectOf(String(projectId || '').trim(), reader);
         const pageSize = Math.min(Math.max(Math.trunc(Number(limit)) || 100, 1), 100);
         const cursor = beforeBatch === null ? null : Number(beforeBatch);
         if (cursor !== null && (!Number.isSafeInteger(cursor) || cursor <= 0)) throw new Error('非法脉络游标。');
-        const rows = await store().timeline(project.id, { limit: pageSize + 1, beforeBatch: cursor });
+        const rows = await reader.timeline(project.id, { limit: pageSize + 1, beforeBatch: cursor });
         return {
             timeline: rows.slice(0, pageSize).map(row => ({ ...row, files: String(row.files || '').split(',').filter(Boolean) })),
             timelineHasMore: rows.length > pageSize,
@@ -1565,45 +1664,39 @@ function createNativeService(options = {}) {
         };
     }
     async function guiSearchHistory(filters = {}) {
+        const reader = readerFor(filters.dbPath);
         const contentKw = String(filters.content || '').trim();
         const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), 500);
         const glob = String(filters.file || '').trim();
-        let rows = await store().searchNodes({
+        return reader.searchNodes({
             projectId: filters.projectId || null,
             filePattern: glob ? `%${glob.replace(/\\/g, '/').replace(/\*/g, '%').replace(/\?/g, '_')}%` : null,
             op: filters.op || null,
             batchId: filters.batchId ? Number(filters.batchId) : null,
             maid: String(filters.byMaid || '').trim() || null,
             keyword: String(filters.keyword || '').trim() || null,
+            contentKeyword: contentKw || null,
             since: filters.since || null,
             until: filters.until || null,
-            limit: contentKw ? 500 : limit,
+            limit,
         });
-        if (contentKw) {
-            const filtered = [];
-            for (const row of rows) {
-                const text = await blobText(row.after_hash);
-                if (text !== null && text.includes(contentKw)) filtered.push(row);
-                if (filtered.length >= limit) break;
-            }
-            rows = filtered;
-        }
-        return rows;
     }
 
     const gui = {
-        async listProjects({ includeDeleted = false, query = '' } = {}) {
-            const page = await store().listAllProjectSummaries({
+        async listProjects({ includeDeleted = false, query = '', dbPath = null } = {}) {
+            const reader = readerFor(dbPath);
+            const page = await reader.listAllProjectSummaries({
                 includeDeleted: Boolean(includeDeleted),
                 query: String(query || '').trim() || null,
             });
             return page.items.map(project => guiProjectSummary(project, runtime.resolver.projectRoot(project)));
         },
-        async exportReport(projectId) {
+        async exportReport(projectId, { dbPath = null } = {}) {
+            const reader = readerFor(dbPath);
             const id = String(projectId || '').trim();
-            await guiProjectOf(id);
-            const snapshot = await store().exportSnapshot(id);
-            const contributors = await store().contributors(id);
+            await guiProjectOf(id, reader);
+            const snapshot = await reader.exportSnapshot(id);
+            const contributors = await reader.contributors(id);
             return {
                 filename: reportFilename(snapshot.project),
                 markdown: buildReport({
@@ -1614,20 +1707,28 @@ function createNativeService(options = {}) {
                 }),
             };
         },
-        async getProject(projectId, { timelineLimit = 100 } = {}) {
+        async getProject(projectId, { timelineLimit = 100, dbPath = null, ledgerId = null } = {}) {
+            const reader = readerFor(dbPath);
             const id = String(projectId || '').trim();
-            const project = await guiProjectOf(id);
-            const todos = await store().listTodos(project.id);
-            const contributors = await store().contributors(project.id);
-            const files = await store().changedFiles(project.id);
-            const stats = await store().projectStats(project.id);
+            const project = await guiProjectOf(id, reader);
+            const [todos, contributors, files, stats, tl, crossReverts] = await Promise.all([
+                reader.listTodos(project.id),
+                reader.contributors(project.id),
+                reader.changedFiles(project.id),
+                reader.projectStats(project.id),
+                timelineOf(project.id, { limit: timelineLimit, dbPath }),
+                dbPath && ledgerId
+                    ? store().listCrossLedgerReverts({ sourceLedger: ledgerId, sourceProjectId: project.id })
+                    : store().listCrossLedgerReverts({ guardianProjectId: project.id }),
+            ]);
             const summary = summaryWithAggregates(project, todos, stats, contributors);
             return {
                 project: { ...summary, report: project.report || null },
                 todos,
                 contributors,
                 files,
-                ...await timelineOf(project.id, { limit: timelineLimit }),
+                crossLedgerReverts: crossReverts,
+                ...tl,
             };
         },
         async getTimeline(projectId, options = {}) {
@@ -1636,28 +1737,47 @@ function createNativeService(options = {}) {
         async searchHistory(filters = {}) {
             return guiSearchHistory(filters || {});
         },
-        async getBatchNodes(projectId, batchId) {
+        async getBatchNodes(projectId, batchId, { dbPath = null } = {}) {
+            const reader = readerFor(dbPath);
             const id = String(projectId || '').trim();
-            const batch = await store().getBatch(id, Number(batchId));
+            const batch = await reader.getBatch(id, Number(batchId));
             if (!batch) throw new Error(`${P} 批次 b${batchId} 不存在。`);
-            return { batch, nodes: await store().getBatchNodes(id, batch.id) };
+            return { batch, nodes: await reader.getBatchNodes(id, batch.id) };
         },
-        async getNodeDetail(projectId, nodeId) {
+        async getBatchNodesBulk(projectId, batchIds = [], { dbPath = null } = {}) {
+            const reader = readerFor(dbPath);
             const id = String(projectId || '').trim();
-            const node = await store().getNode(id, Number(nodeId));
+            const ids = Array.isArray(batchIds)
+                ? [...new Set(batchIds.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))]
+                : [];
+            return reader.getBatchNodesBulk(id, ids);
+        },
+        async getNodeDetail(projectId, nodeId, { dbPath = null, ledgerId = null } = {}) {
+            const reader = readerFor(dbPath);
+            const id = String(projectId || '').trim();
+            const node = await reader.getNode(id, Number(nodeId));
             if (!node) throw new Error(`${P} 节点 n${nodeId} 不存在。`);
-            const batch = node.batch_id ? await store().getBatch(id, node.batch_id) : null;
-            const todos = node.todo_id ? await store().listTodos(id) : [];
-            const before = await guiBlobText(node.before_hash);
-            const after = await guiBlobText(node.after_hash);
-            const laterChanges = (await store().nodesAfter(id, node.id, node.file_path)).length;
+            const [batch, todos, before, after, laterList, crossReverts] = await Promise.all([
+                node.batch_id ? reader.getBatch(id, node.batch_id) : null,
+                node.todo_id ? reader.listTodos(id) : [],
+                guiBlobText(node.before_hash, reader),
+                guiBlobText(node.after_hash, reader),
+                reader.nodesAfter(id, node.id, node.file_path),
+                dbPath && ledgerId
+                    ? store().listCrossLedgerReverts({ sourceLedger: ledgerId, sourceProjectId: id })
+                    : store().listCrossLedgerReverts({ guardianProjectId: id }),
+            ]);
+            const nodeReverts = dbPath && ledgerId
+                ? crossReverts.filter(item => Number(item.source_node_id) === Number(node.id))
+                : crossReverts.filter(item => Number(item.revert_node_id) === Number(node.id));
             return {
                 node,
                 batch,
                 todo: node.todo_id ? todos.find(todo => todo.id === node.todo_id) || null : null,
                 before,
                 after,
-                laterChanges,
+                laterChanges: laterList.length,
+                crossLedgerReverts: nodeReverts,
             };
         },
         async revertFileChange({ projectId, nodeId, mode = 'before', signature, reason = '', dryRun = false, force = false, expectedHash } = {}) {
@@ -1691,44 +1811,93 @@ function createNativeService(options = {}) {
             if (!dryRun) {
                 await invalidateGraphForFiles(ctx.rootInfo.root, [path.resolve(ctx.rootInfo.root, node.file_path)]);
             }
-            const value = result && typeof result === 'object' ? result : { status: 'unknown', value: result };
-            const changes = Array.isArray(value.changes) ? value.changes : [];
-            const first = changes[0] || {};
-            const conflictDetails = Array.isArray(value.conflicts) ? value.conflicts : [];
-            const conflicts = conflictDetails.flatMap(item => {
-                if (typeof item === 'string') return [item];
-                if (Array.isArray(item?.reasons)) return item.reasons.map(String);
-                return item?.reason ? [String(item.reason)] : [];
-            });
-            const hasAfter = Object.prototype.hasOwnProperty.call(first, 'afterHash');
-            const hasBefore = Object.prototype.hasOwnProperty.call(first, 'beforeHash');
             const target = (normalizedMode === 'after' ? node.after_hash : node.before_hash) ?? null;
-            let action = first.action || value.action;
-            if (!action) {
-                if (hasAfter) action = first.afterHash === null ? '删除（履历可回退）' : (first.beforeHash === null ? '重建文件' : '恢复内容');
-                else if (value.status === 'ok') {
-                    const file = Array.isArray(value.files) ? value.files[0] : null;
-                    action = file && (file.op === 'delete' || file.afterHash === null) ? '删除（履历可回退）' : '恢复内容';
-                } else action = target === null ? '删除（履历可回退）' : '恢复内容';
+            const mapped = mapRevertResult(result, { normalizedMode, targetHash: target, fallbackFile: node.file_path, label, maid });
+            if (!dryRun && mapped.status === 'ok') {
+                emitProjectChanged({ action: 'gui:revert', projectId: ctx.project.id, batchId: mapped.batchId || null, nodeId: mapped.nodeId || null, maid });
             }
-            const status = value.status === 'unchanged' ? 'noop' : (value.status || value.state || 'unknown');
-            const expected = hasBefore ? first.beforeHash : (Object.prototype.hasOwnProperty.call(value, 'expectedHash') ? value.expectedHash : undefined);
-            const mapped = {
-                ...value,
-                status,
-                label: first.summary || value.label || label,
-                file: first.filePath || value.filePath || node.file_path,
-                action,
-                conflicts,
-                conflictDetails,
-                changes,
-                mode: normalizedMode,
-                nodeId: value.nodeId ?? (Array.isArray(value.nodeIds) ? value.nodeIds[0] : undefined),
-                expectedHash: expected,
-                maid: value.maid ?? maid,
-            };
-            emitProjectChanged({ action: 'gui:revert', projectId: ctx.project.id, batchId: mapped.batchId || null, nodeId: mapped.nodeId || null, maid });
             return mapped;
+        },
+        async revertExternalFileChange({
+            sourceLedger, sourceDbPath, projectId, nodeId, mode = 'before',
+            signature, reason = '', dryRun = false, force = false, expectedHash,
+        } = {}) {
+            const maid = String(signature || '').trim().slice(0, 100);
+            if (!maid) throw new Error(`${P} 回退需要署名。`);
+            const ledger = String(sourceLedger || '').trim();
+            const extDb = String(sourceDbPath || '').trim();
+            const srcProjId = String(projectId || '').trim();
+            if (!ledger || !extDb || !srcProjId) throw new Error(`${P} 跨账本回退需要 sourceLedger、sourceDbPath 与 projectId。`);
+            if (expectedHash !== undefined && expectedHash !== null
+                && (typeof expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash))) {
+                throw new Error(`${P} 回退预检的文件 hash 无效，请重新预检。`);
+            }
+            const reader = readerFor(extDb);
+            const extProject = await guiProjectOf(srcProjId, reader);
+            const rootInfo = runtime.resolver.projectRoot(extProject);
+            if (!rootInfo.writable) throw new Error(`${P} ${rootInfo.blockedReason || '工程根目录只读，无法回退。'}`);
+            const extNode = await reader.getNode(srcProjId, Number(nodeId));
+            if (!extNode) throw new Error(`${P} 外部账本节点 n${nodeId} 不存在。`);
+            fileOf({ rootInfo }, extNode.file_path, { write: true });
+            const normalizedMode = mode === 'after' ? 'after' : 'before';
+            const label = `${normalizedMode === 'after' ? '恢复到' : '撤销'}外部账本 ${ledger} 工程 ${srcProjId} 节点 n${extNode.id} · ${extNode.file_path}（GUI 跨端守护回退）`;
+            const params = {
+                operationId: newOperationId(),
+                kind: 'revertExternal',
+                sourceLedger: ledger,
+                sourceDbPath: extDb,
+                sourceProjectId: srcProjId,
+                nodeId: extNode.id,
+                mode: normalizedMode,
+                reason: String(reason || '').trim().slice(0, 500) || label,
+                maid,
+                dryRun: Boolean(dryRun),
+                force: Boolean(force),
+            };
+            if (expectedHash !== undefined) params.expectedHash = expectedHash;
+            const result = await clientRequest('file.execute', params);
+            if (!dryRun) {
+                await invalidateGraphForFiles(rootInfo.root, [path.resolve(rootInfo.root, extNode.file_path)]);
+            }
+            const target = (normalizedMode === 'after' ? extNode.after_hash : extNode.before_hash) ?? null;
+            const mapped = mapRevertResult(result, { normalizedMode, targetHash: target, fallbackFile: extNode.file_path, label, maid });
+            if (!dryRun && mapped.status === 'ok') {
+                emitProjectChanged({
+                    action: 'gui:revert-external',
+                    ledgerId: ledger,
+                    projectId: srcProjId,
+                    guardianProjectId: mapped.guardianProjectId || null,
+                    batchId: mapped.batchId || null,
+                    nodeId: mapped.nodeId || null,
+                    maid,
+                });
+            }
+            return mapped;
+        },
+        watermark({ dbPath = null, sinceBatchId = null } = {}) {
+            return readerFor(dbPath).watermark({ sinceBatchId });
+        },
+        externalInspect(dbPath) {
+            return store().externalInspect(dbPath);
+        },
+        externalEvict(dbPath = null) {
+            return store().externalEvict(dbPath);
+        },
+        listOverlays(scope = null) {
+            return store().listOverlays(scope);
+        },
+        async setOverlay(scope, key, payload) {
+            const res = await store().setOverlay(scope, key, payload);
+            emitProjectChanged({ action: 'gui:overlay-set', scope, key });
+            return res;
+        },
+        async deleteOverlay(scope, key) {
+            const res = await store().deleteOverlay(scope, key);
+            emitProjectChanged({ action: 'gui:overlay-delete', scope, key });
+            return res;
+        },
+        listCrossLedgerReverts(filters = {}) {
+            return store().listCrossLedgerReverts(filters);
         },
         async acceptProject(projectId, signature = '') {
             const id = String(projectId || '').trim();

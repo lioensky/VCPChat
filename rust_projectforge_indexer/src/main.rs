@@ -30,6 +30,7 @@ mod geo;
 mod component;
 mod transport;
 mod storage;
+mod external_pool;
 mod service;
 mod edit;
 mod text_snapshot;

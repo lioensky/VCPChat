@@ -35,6 +35,7 @@ fn reject_default() -> bool {
 #[serde(rename_all = "camelCase")]
 struct Request {
     operation_id: String,
+    #[serde(default)]
     project_id: String,
     kind: String,
     reason: String,
@@ -82,6 +83,12 @@ struct Request {
     // defaults to the pre-change image when no mode is supplied.
     #[serde(default)]
     mode: Option<String>,
+    #[serde(default)]
+    source_ledger: Option<String>,
+    #[serde(default)]
+    source_db_path: Option<String>,
+    #[serde(default)]
+    source_project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -260,6 +267,18 @@ pub async fn execute(
             return crate::commit_coordinator::resume(store, &intent, allowed_roots);
         }
         StatusAction::Continue => {}
+    }
+
+    if request.kind == "revertExternal" {
+        return execute_revert_external(
+            store,
+            &request,
+            params,
+            &request_hash,
+            allowed_roots,
+            validator,
+        )
+        .await;
     }
 
     let project = store.query(
@@ -443,7 +462,7 @@ fn validate_request(request: &Request) -> Result<()> {
             })
     };
     if !token(&request.operation_id, 128)
-        || !token(&request.project_id, 64)
+        || (request.kind != "revertExternal" && !token(&request.project_id, 64))
         || request.reason.trim().is_empty()
         || request.reason.len() > 2000
         || !matches!(
@@ -455,9 +474,21 @@ fn validate_request(request: &Request) -> Result<()> {
                 | "copyCode"
                 | "rollback"
                 | "revertFile"
+                | "revertExternal"
         )
     {
         return Err("invalid file.execute identity, kind or reason".into());
+    }
+    if request.kind == "revertExternal" {
+        let ledger = request.source_ledger.as_deref().unwrap_or("");
+        let src_proj = request.source_project_id.as_deref().unwrap_or("");
+        let src_db = request.source_db_path.as_deref().unwrap_or("");
+        let ledger_ok = !ledger.is_empty()
+            && ledger.len() <= 64
+            && ledger.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+        if !ledger_ok || !token(src_proj, 64) || src_db.trim().is_empty() || src_db.len() > 4096 || src_db.contains('\0') {
+            return Err("revertExternal requires valid sourceLedger, sourceDbPath and sourceProjectId".into());
+        }
     }
     if let Some(maid) = &request.maid {
         if maid.trim().is_empty() || maid.len() > 128 {
@@ -502,9 +533,298 @@ fn validate_request(request: &Request) -> Result<()> {
 fn plan_kind(kind: &str) -> &str {
     match kind {
         "moveCode" | "copyCode" => "edit",
-        "revertFile" => "rollback",
+        "revertFile" | "revertExternal" => "rollback",
         other => other,
     }
+}
+
+fn derive_guardian_project_id(source_ledger: &str, canonical_db: &Path, source_project_id: &str) -> String {
+    let raw_db = canonical_db.to_string_lossy().replace('\\', "/");
+    let norm_db = if cfg!(windows) { raw_db.to_ascii_lowercase() } else { raw_db };
+    let material = format!("{source_ledger}\0{norm_db}\0{source_project_id}");
+    let hex = digest(material.as_bytes());
+    format!("px_{}", &hex[..12])
+}
+
+async fn execute_revert_external(
+    store: &mut Store,
+    request: &Request,
+    params: &Value,
+    request_hash: &str,
+    allowed_roots: &[PathBuf],
+    validator: &ValidatorProcess,
+) -> Result<Value> {
+    let source_ledger = request.source_ledger.as_deref().ok_or("sourceLedger required")?;
+    let source_db_raw = request.source_db_path.as_deref().ok_or("sourceDbPath required")?;
+    let source_project_id = request.source_project_id.as_deref().ok_or("sourceProjectId required")?;
+    let node_id = request.node_id.ok_or("revertExternal requires nodeId")?;
+    if node_id <= 0 {
+        return Err("revertExternal nodeId must be positive".into());
+    }
+    let canonical_ext_db = crate::external_pool::canonicalize_external_db_path(source_db_raw)?;
+    if crate::external_pool::is_same_db_path(&canonical_ext_db, store.database_path()) {
+        return Err("revertExternal cannot target the primary authority database; use revertFile".into());
+    }
+    let expected_precheck = parse_expected_precheck(params)?;
+    let use_after = request.mode.as_deref() == Some("after");
+
+    let (
+        source_project_name,
+        workspace_id,
+        workspace_alias,
+        root_text,
+        subpath,
+        source_batch_id,
+        file_path,
+        target_hash,
+        target_bytes,
+        expected_hash,
+        later_count,
+    ) = {
+        let (ext_conn, _, _) = crate::external_pool::open_external_observer(&canonical_ext_db)?;
+        let ext_project = Store::query_with_connection(
+            &ext_conn,
+            "store.getProject",
+            &json!({ "projectId": source_project_id, "includeDeleted": true }),
+        )?;
+        if ext_project.is_null() {
+            return Err(format!("external project {source_project_id} does not exist").into());
+        }
+        let ext_node = Store::query_with_connection(
+            &ext_conn,
+            "store.getNode",
+            &json!({ "projectId": source_project_id, "nodeId": node_id }),
+        )?;
+        if ext_node.is_null() {
+            return Err(format!("external node n{node_id} does not exist").into());
+        }
+        let fp = ext_node["file_path"]
+            .as_str()
+            .ok_or("external node missing file_path")?
+            .to_string();
+        let tgt_hash = if use_after {
+            ext_node["after_hash"].as_str().map(str::to_string)
+        } else {
+            ext_node["before_hash"].as_str().map(str::to_string)
+        };
+        let tgt_bytes = match tgt_hash.as_deref() {
+            Some(h) => Some(Store::blob(&ext_conn, h)?),
+            None => None,
+        };
+        let ext_state = Store::query_with_connection(
+            &ext_conn,
+            "store.getFileState",
+            &json!({ "projectId": source_project_id, "filePath": fp }),
+        )?;
+        let exp_hash = if ext_state["known"].as_bool().unwrap_or(false) {
+            ext_state["hash"].as_str().map(str::to_string)
+        } else {
+            None
+        };
+        let later = Store::query_with_connection(
+            &ext_conn,
+            "store.nodesAfter",
+            &json!({ "projectId": source_project_id, "nodeId": node_id, "filePath": fp }),
+        )?
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or(0);
+
+        (
+            ext_project["name"].as_str().unwrap_or(source_project_id).to_string(),
+            ext_project["workspace_id"].as_str().map(str::to_string),
+            ext_project["workspace_alias"].as_str().map(str::to_string),
+            ext_project["root"]
+                .as_str()
+                .ok_or("external project missing root")?
+                .to_string(),
+            ext_project["subpath"].as_str().unwrap_or("").to_string(),
+            ext_node["batch_id"].as_i64(),
+            fp,
+            tgt_hash,
+            tgt_bytes,
+            exp_hash,
+            later,
+        )
+    };
+
+    let root = Path::new(&root_text).canonicalize()?;
+    ensure_writable_root(&root, allowed_roots)?;
+    let guardian_id = derive_guardian_project_id(source_ledger, &canonical_ext_db, source_project_id);
+    let label = format!(
+        "{}外部账本 {} 工程 {} 节点 n{} · {}（GUI 跨端守护回退）",
+        if use_after { "恢复到" } else { "撤销" },
+        source_ledger,
+        source_project_id,
+        node_id,
+        file_path
+    );
+
+    let item_opt = restore_item_with_bytes(
+        &root,
+        &file_path,
+        target_hash.clone(),
+        target_bytes,
+        expected_hash,
+        expected_precheck.as_ref().map(|e| e.as_deref()),
+        later_count,
+        None,
+        &label,
+    )?;
+
+    let Some(item) = item_opt else {
+        return Ok(json!({
+            "operationId": request.operation_id,
+            "status": "unchanged",
+            "guardianProjectId": guardian_id,
+            "sourceLedger": source_ledger,
+            "sourceProjectId": source_project_id,
+            "sourceNodeId": node_id,
+            "files": [],
+            "review": {"files": [], "syntaxRejected": false},
+        }));
+    };
+
+    if let Some(reason) = item.precheck_conflict {
+        return Ok(json!({
+            "operationId": request.operation_id,
+            "status": "conflict",
+            "guardianProjectId": guardian_id,
+            "conflicts": [{
+                "filePath": item.change.path,
+                "reasons": [reason],
+            }],
+        }));
+    }
+
+    let mut build = Build {
+        changes: vec![item.change],
+        text_reviews: item.text_review.into_iter().collect(),
+        conflicts: if item.conflicts.is_empty() {
+            Vec::new()
+        } else {
+            vec![ConflictPreview {
+                path: file_path.clone(),
+                reasons: item.conflicts,
+            }]
+        },
+    };
+
+    let change_preview = preview_changes(&build.changes);
+    let conflict_preview = preview_conflicts(&build.conflicts);
+
+    if !build.conflicts.is_empty() && !request.force {
+        return Ok(json!({
+            "operationId": request.operation_id,
+            "status": "conflict",
+            "guardianProjectId": guardian_id,
+            "changes": change_preview,
+            "conflicts": conflict_preview,
+        }));
+    }
+    if request.dry_run {
+        return Ok(json!({
+            "operationId": request.operation_id,
+            "status": "dryRun",
+            "guardianProjectId": guardian_id,
+            "sourceLedger": source_ledger,
+            "sourceProjectId": source_project_id,
+            "sourceProjectName": source_project_name,
+            "sourceNodeId": node_id,
+            "changes": change_preview,
+            "conflicts": conflict_preview,
+            "review": {"files": [], "syntaxRejected": false, "skipped": "dryRun"},
+        }));
+    }
+
+    let guardian_name = format!(
+        "[跨端回退] {} (@{}:{})",
+        source_project_name, source_ledger, source_project_id
+    );
+    store.ensure_guardian_project(
+        &guardian_id,
+        &guardian_name,
+        workspace_id.as_deref(),
+        workspace_alias.as_deref(),
+        &root_text,
+        &subpath,
+        request.maid.as_deref(),
+    )?;
+
+    let (review, syntax_rejected) =
+        review_build(&build, validator, request.reject_new_syntax).await?;
+    if syntax_rejected {
+        let result = json!({
+            "operationId": request.operation_id,
+            "state": "syntaxRejected",
+            "status": "syntaxRejected",
+            "guardianProjectId": guardian_id,
+            "filePath": build.text_reviews.first().map(|it| it.path.clone()),
+            "review": review,
+        });
+        return persist_terminal_result(
+            store,
+            &request.operation_id,
+            &guardian_id,
+            request_hash,
+            result,
+        );
+    }
+
+    let plan = Plan {
+        project_id: guardian_id.clone(),
+        root,
+        kind: "rollback".to_string(),
+        reason: request.reason.clone(),
+        maid: request.maid.clone(),
+        changes: std::mem::take(&mut build.changes),
+        review,
+    };
+    ensure_target_parents(&plan.changes, &plan.root, allowed_roots)?;
+    let mut committed = file_commit::commit(
+        store,
+        &request.operation_id,
+        request_hash,
+        plan,
+        allowed_roots,
+    )?;
+
+    let revert_batch_id = committed.get("batchId").and_then(Value::as_i64);
+    let revert_node_id = committed
+        .get("nodeId")
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            committed
+                .get("nodeIds")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_i64)
+        });
+    if let (Some(rb), Some(rn)) = (revert_batch_id, revert_node_id) {
+        let mode_str = if use_after { "after" } else { "before" };
+        store.record_cross_ledger_revert(
+            source_ledger,
+            &canonical_ext_db.to_string_lossy(),
+            source_project_id,
+            source_batch_id,
+            node_id,
+            mode_str,
+            &file_path,
+            target_hash.as_deref(),
+            &guardian_id,
+            rb,
+            rn,
+            request.maid.as_deref(),
+            &request.reason,
+        )?;
+    }
+    if let Some(obj) = committed.as_object_mut() {
+        obj.insert("guardianProjectId".into(), json!(guardian_id));
+        obj.insert("sourceLedger".into(), json!(source_ledger));
+        obj.insert("sourceProjectId".into(), json!(source_project_id));
+        obj.insert("sourceNodeId".into(), json!(node_id));
+    }
+    Ok(committed)
 }
 
 fn ensure_writable_root(root: &Path, allowed_roots: &[PathBuf]) -> Result<()> {
@@ -1389,6 +1709,41 @@ fn restore_item(
     if current_hash.as_deref() == target_hash.as_deref() {
         return Ok(None);
     }
+    let target_bytes = match target_hash.as_deref() {
+        Some(hash) => Some(load_blob(store, hash)?),
+        None => None,
+    };
+    restore_item_with_bytes(
+        root,
+        path,
+        target_hash,
+        target_bytes,
+        expected_hash,
+        precheck_expected,
+        later,
+        todo_id,
+        label,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn restore_item_with_bytes(
+    root: &Path,
+    path: &str,
+    target_hash: Option<String>,
+    target_bytes: Option<Vec<u8>>,
+    expected_hash: Option<String>,
+    precheck_expected: Option<Option<&str>>,
+    later: usize,
+    todo_id: Option<i64>,
+    label: &str,
+) -> Result<Option<RestoreItem>> {
+    let resolved = project_path::resolve(root, path, true)?;
+    let current = read_existing(&resolved.absolute)?;
+    let current_hash = current.as_ref().map(|bytes| digest(bytes));
+    if current_hash.as_deref() == target_hash.as_deref() {
+        return Ok(None);
+    }
     let precheck_conflict = match precheck_expected {
         Some(expected) if current_hash.as_deref() != expected => Some(format!(
             "file changed since precheck; expected {}, found {}",
@@ -1396,10 +1751,6 @@ fn restore_item(
             current_hash.as_deref().unwrap_or("missing")
         )),
         _ => None,
-    };
-    let target_bytes = match target_hash.as_deref() {
-        Some(hash) => Some(load_blob(store, hash)?),
-        None => None,
     };
     let mut conflicts = Vec::new();
     if current_hash.as_deref() != expected_hash.as_deref() {

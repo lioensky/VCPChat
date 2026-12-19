@@ -304,7 +304,10 @@ function processToolCall(args = {}, executionContext = {}) {
     return cancellableLaneCommands.has(command) ? projectLane(state, id, run) : run();
 }
 
-const MUTATING_GUI = new Set(['revertFileChange', 'acceptProject', 'deleteProject']);
+const MUTATING_GUI = new Set([
+    'revertFileChange', 'revertExternalFileChange', 'acceptProject', 'deleteProject',
+    'setOverlay', 'deleteOverlay',
+]);
 
 function currentRootsKey(state) {
     const roots = [...new Set(state.resolver.allowedRoots().map(root => path.resolve(root)))].sort();
@@ -313,7 +316,9 @@ function currentRootsKey(state) {
 
 const gui = Object.fromEntries([
     'listProjects', 'exportReport', 'getProject', 'getTimeline', 'searchHistory',
-    'getBatchNodes', 'getNodeDetail', 'revertFileChange', 'acceptProject', 'deleteProject',
+    'getBatchNodes', 'getBatchNodesBulk', 'getNodeDetail', 'revertFileChange', 'revertExternalFileChange',
+    'acceptProject', 'deleteProject', 'watermark', 'externalInspect', 'externalEvict',
+    'listOverlays', 'setOverlay', 'deleteOverlay', 'listCrossLedgerReverts',
 ].map(name => [name, (...args) => {
     const state = ensureRuntime();
     if (!MUTATING_GUI.has(name) && state.facade && state.rootsKey === currentRootsKey(state)) {
@@ -328,8 +333,14 @@ const gui = Object.fromEntries([
         if (runtime !== state) throw new Error('ProjectForge service closed');
         return (await ready(state)).gui[name](...args);
     });
-    return MUTATING_GUI.has(name) ? projectLane(state, name === 'revertFileChange' ? args[0]?.projectId : args[0], run) : run();
+    const laneKey = (name === 'revertFileChange' || name === 'revertExternalFileChange')
+        ? `${args[0]?.sourceLedger || 'vchat'}:${args[0]?.projectId || ''}`
+        : (name === 'setOverlay' || name === 'deleteOverlay')
+            ? `overlay:${args[0] || ''}`
+            : args[0];
+    return MUTATING_GUI.has(name) ? projectLane(state, laneKey, run) : run();
 }]));
+gui.getDatabasePath = () => runtime?.dbPath || defaultDatabasePath();
 
 function cleanup() {
     const state = runtime;

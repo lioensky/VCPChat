@@ -263,6 +263,16 @@ class RustProjectStore {
         return this._request('store.getBatchNodes', { projectId, batchId });
     }
 
+    getBatchNodesBulk(projectId, batchIds = []) {
+        return this._request('store.getBatchNodesBulk', { projectId, batchIds });
+    }
+
+    watermark({ sinceBatchId = null } = {}) {
+        const params = {};
+        if (Number.isSafeInteger(sinceBatchId) && sinceBatchId >= 0) params.sinceBatchId = sinceBatchId;
+        return this._request('store.watermark', params);
+    }
+
     nodesAfter(projectId, nodeId, filePath = null) {
         return this._request('store.nodesAfter', { projectId, nodeId, filePath });
     }
@@ -300,9 +310,42 @@ class RustProjectStore {
             batchId: filters.batchId || null,
             maid: filters.maid || null,
             keyword: filters.keyword || null,
+            contentKeyword: filters.contentKeyword || null,
             limit: filters.limit === undefined || filters.limit === null ? 50 : filters.limit,
             offset: Number.isSafeInteger(filters.offset) && filters.offset > 0 ? filters.offset : 0,
         });
+    }
+
+    listOverlays(scope = null) {
+        return this._request('store.listOverlays', { scope: scope || null });
+    }
+
+    setOverlay(scope, key, payload, { operationId } = {}) {
+        return this._mutate('store.setOverlay', { scope, key, payload, operationId });
+    }
+
+    deleteOverlay(scope, key, { operationId } = {}) {
+        return this._mutate('store.deleteOverlay', { scope, key, operationId });
+    }
+
+    listCrossLedgerReverts({ sourceLedger = null, sourceProjectId = null, guardianProjectId = null } = {}) {
+        return this._request('store.listCrossLedgerReverts', {
+            sourceLedger: sourceLedger || null,
+            sourceProjectId: sourceProjectId || null,
+            guardianProjectId: guardianProjectId || null,
+        });
+    }
+
+    externalInspect(dbPath) {
+        return this._request('external.inspect', { dbPath });
+    }
+
+    externalQuery(dbPath, queryMethod, queryParams = {}) {
+        return this._request('external.query', { dbPath, queryMethod, queryParams });
+    }
+
+    externalEvict(dbPath = null) {
+        return this._request('external.evict', dbPath ? { dbPath } : {});
     }
 
     projectStats(projectId) {
