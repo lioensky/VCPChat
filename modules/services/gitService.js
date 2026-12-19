@@ -75,7 +75,7 @@ function gitEnv(englishMessages) {
 }
 
 /** englishMessages：报错要拿来匹配（不是仓库、切分支被本地改动挡住）时传 true，其余保留用户语言的报错给人看 */
-function runGit(cwd, args, { timeout = DEFAULT_TIMEOUT, input = null, englishMessages = false } = {}) {
+function runGit(cwd, args, { timeout = DEFAULT_TIMEOUT, input = null, englishMessages = false, config = [] } = {}) {
     return new Promise((resolve, reject) => {
         const child = execFile('git', [
             '-c', 'core.quotepath=false',
@@ -83,6 +83,7 @@ function runGit(cwd, args, { timeout = DEFAULT_TIMEOUT, input = null, englishMes
             // 仓库自带的 .git/config 可以把 core.fsmonitor 设成任意命令，只读的 status 也会执行它
             '-c', 'core.fsmonitor=false',
             '--literal-pathspecs', // 路径按字面匹配，禁用 glob / 魔法前缀
+            ...config.flatMap(value => ['-c', value]),
             ...args,
         ], {
             cwd,
@@ -585,6 +586,36 @@ async function push(workspaceRoot, { setUpstream = false } = {}) {
     });
 }
 
+/** 同步当前分支的上游，只改本地；分叉时保留合并结构，不顺带更新其它本地分支。 */
+function pull(workspaceRoot) {
+    return mutate(workspaceRoot, async repo => {
+        // 拉取会改整棵工作树，不能在仅显示子目录状态的工作区中执行。
+        if (repo.prefix) throw new Error('同步会更新整个仓库，请切换到仓库根工作区。');
+        if (await hasOperationInProgress(repo)) throw new Error(BRANCH_ISSUES.operation.message);
+
+        const { stdout } = await runGit(repo.toplevel, [
+            'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--ignore-submodules=none',
+        ]);
+        const { branch, entries } = parsePorcelainV2(stdout);
+        if (branch.head === '(detached)' || branch.oid === '(initial)' || !branch.upstream) {
+            throw new Error('同步需要一个已有提交且关联上游的本地分支。');
+        }
+        if (entries.length) throw new Error('工作区有未提交或未跟踪的更改，请处理后再同步。未自动暂存或 stash。');
+
+        try {
+            const result = await runGit(repo.toplevel, [
+                'pull', '--rebase=merges', '--ff', '--no-autostash', '--no-recurse-submodules',
+            ], { timeout: PUSH_TIMEOUT, config: ['rebase.updateRefs=false', 'rebase.autoSquash=false'] });
+            return { ok: true, output: [result.stdout, result.stderr].map(part => part.toString('utf8').trim()).filter(Boolean).join('\n') };
+        } catch (error) {
+            // 即使拉取失败，抓取或变基也可能已改变仓库；照常读状态并通知其它窗口。
+            const inProgress = await hasOperationInProgress(repo);
+            const hint = inProgress ? '变基已停下。解决并暂存冲突后，在终端运行 git rebase --continue；或运行 git rebase --abort 取消。\n\n' : '';
+            return { ok: false, output: hint + error.message };
+        }
+    });
+}
+
 // ============================ Diff ============================
 
 function missingContent() {
@@ -830,6 +861,7 @@ module.exports = {
     discard,
     commit,
     push,
+    pull,
     listBranches,
     switchBranch,
     createBranch,

@@ -23,6 +23,7 @@ const CHANNELS = [
     'git:discard',
     'git:commit',
     'git:push',
+    'git:pull',
     'git:list-branches',
     'git:switch-branch',
     'git:create-branch',
@@ -159,6 +160,8 @@ function initialize({ workspaceService = null, mainWindow = null, getMainWindow:
         resolveWorkspaceRoot(workspaceId),
         { setUpstream: payload?.setUpstream === true },
     ), { mutates: true });
+
+    handle('git:pull', workspaceId => gitService.pull(resolveWorkspaceRoot(workspaceId)), { mutates: true });
 
     // 在系统文件管理器中定位文件：只接受工作区内的相对路径，越界一律拒绝。
     // base 'workspace'：路径相对工作区（代码查看器）；默认相对仓库根（Git 页的状态条目）

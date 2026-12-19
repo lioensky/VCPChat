@@ -32,6 +32,7 @@ module.exports = {
         gitDiscard: invoke('git:discard', 'workspaceId', 'paths'),
         gitCommit: invoke('git:commit', 'workspaceId', 'payload'),
         gitPush: invoke('git:push', 'workspaceId', 'payload'),
+        gitPull: invoke('git:pull', 'workspaceId'),
         gitListBranches: invoke('git:list-branches', 'workspaceId'),
         gitSwitchBranch: invoke('git:switch-branch', 'workspaceId', 'name'),
         gitCreateBranch: invoke('git:create-branch', 'workspaceId', 'name', 'startPoint'),
