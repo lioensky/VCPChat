@@ -77,7 +77,7 @@ async function renderPreview(items, settings, { signal } = {}) {
     const release = await holdItems(items, signal);
     try {
         throwIfAborted(signal);
-        payload = collectCapturePayload(items, settings, { background, gap: GAP, sliceLimit });
+        payload = collectCapturePayload(items, settings, { background, gap: GAP, sliceLimit, page: settings.page });
     } finally {
         release();
     }

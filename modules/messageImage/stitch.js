@@ -33,4 +33,28 @@ function stitchBitmaps(parts, { gap = 0, gaps = null, pad = 0, background = [0, 
     return { width, height, data };
 }
 
-module.exports = { stitchBitmaps, MAX_PIXELS };
+// 把几张位图按各自的 x、y 贴到一块 width × height 的底板上（模板分页用），超出底板的部分裁掉。
+function placeBitmaps(parts, { width, height, background = [0, 0, 0] } = {}) {
+    const W = Math.round(Number(width));
+    const H = Math.round(Number(height));
+    if (!(W > 0 && H > 0)) throw new Error('页面尺寸无效。');
+    if (W * H > MAX_PIXELS) throw new Error('图太大了，少选几条再试。');
+    const [red, green, blue] = background.map((value) => Math.max(0, Math.min(255, Math.round(Number(value) || 0))));
+    const data = Buffer.alloc(W * H * 4);
+    data.fill(Buffer.from([blue, green, red, 255]));
+    for (const part of Array.isArray(parts) ? parts : []) {
+        if (!part || !(part.width > 0 && part.height > 0)) continue;
+        if (part.data.length < part.width * part.height * 4) throw new Error('位图数据不完整。');
+        const x = Math.max(0, Math.round(part.x) || 0);
+        const y = Math.round(part.y) || 0;
+        const columns = Math.min(part.width, W - x);
+        if (columns <= 0) continue;
+        for (let row = Math.max(0, -y); row < part.height && y + row < H; row += 1) {
+            const from = row * part.width * 4;
+            part.data.copy(data, ((y + row) * W + x) * 4, from, from + columns * 4);
+        }
+    }
+    return { width: W, height: H, data };
+}
+
+module.exports = { placeBitmaps, stitchBitmaps, MAX_PIXELS };

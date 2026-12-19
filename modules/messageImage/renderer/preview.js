@@ -1,5 +1,8 @@
 // 消息图片导出前的预览面板（renderer/index.js 打开）。面板里显示的就是将要复制或保存的那张 PNG：
 // 改一项设置就按真实管线重画，画好之前旧图留在原处（变暗），导出按钮停用，画好后整张换上。
+// 输出方式可选长图或模板分页；分页时逐页预览，复制当前页或保存全部页。
+import { formats, pageScale, ratios } from './pageFormats.js';
+
 const STYLESHEET = new URL('./preview.css', import.meta.url).href;
 const WIDTH_MIN = 320;
 const WIDTH_MAX = 1920;
@@ -10,6 +13,7 @@ const PREFERENCE_KEY = 'message-image.exportPreferences.v1';
 const CONTENT_KEYS = ['tools', 'thoughts', 'timestamps'];
 
 const ACTION_LABEL = { copy: '复制为图片', save: '保存为图片' };
+const PAGED_LABEL = { copy: '复制当前页', save: '保存全部页' };
 const widthInRange = (width) => Math.min(WIDTH_MAX, Math.max(WIDTH_MIN, Math.round(width)));
 const megabytes = (bytes) => `${(bytes / 1048576).toFixed(bytes < 10485760 ? 2 : 1)} MB`;
 const scaleLabel = (scale) => `${Number(scale.toFixed(2))}×`;
@@ -55,6 +59,14 @@ function loadStyle() {
     document.head.append(link);
 }
 
+// 比例示意图：在 40×32 的框里按页面比例画一个矩形。
+function ratioIcon(width, height) {
+    const unit = 28 / Math.max(width, height);
+    const w = width * unit;
+    const h = height * unit;
+    return `<svg viewBox="0 0 40 32" aria-hidden="true"><rect x="${20 - w / 2}" y="${16 - h / 2}" width="${w}" height="${h}" rx="1.5"/></svg>`;
+}
+
 function buildPanel({ primaryAction, scales, count, available, cards }) {
     const dialog = document.createElement('dialog');
     dialog.className = 'message-image-preview';
@@ -73,6 +85,11 @@ function buildPanel({ primaryAction, scales, count, available, cards }) {
             <div class="message-image-preview-body">
                 <section class="message-image-preview-view" aria-label="图片预览">
                     <div class="message-image-preview-bar">
+                        <div class="message-image-preview-pager" data-pager hidden>
+                            <button type="button" data-turn="-1" aria-label="上一页">‹</button>
+                            <span data-value="page"></span>
+                            <button type="button" data-turn="1" aria-label="下一页">›</button>
+                        </div>
                         <span class="message-image-preview-size" data-value="size"></span>
                         <span class="message-image-preview-busy" hidden><span data-value="busy"></span></span>
                         <div class="message-image-preview-group" role="group" aria-label="预览缩放">
@@ -86,6 +103,8 @@ function buildPanel({ primaryAction, scales, count, available, cards }) {
                             <button type="button" class="message-image-preview-button is-primary" data-action="generate-stage">生成预览</button>
                         </div>
                         <img alt="待导出的消息图片" hidden>
+                        <button type="button" class="message-image-preview-neighbor" data-turn="-1" aria-label="上一页" hidden><img alt=""></button>
+                        <button type="button" class="message-image-preview-neighbor" data-turn="1" aria-label="下一页" hidden><img alt=""></button>
                     </div>
                 </section>
                 <fieldset class="message-image-preview-options" aria-label="导出设置">
@@ -94,6 +113,24 @@ function buildPanel({ primaryAction, scales, count, available, cards }) {
                         <button type="button" class="message-image-preview-button" data-action="reset">恢复默认</button>
                     </div>
                     <div class="message-image-preview-setting">
+                        <span class="message-image-preview-label">输出方式</span>
+                        <div class="message-image-preview-group" role="group" aria-label="输出方式">
+                            <button type="button" data-paged="no">长图</button>
+                            <button type="button" data-paged="yes">模板分页</button>
+                        </div>
+                    </div>
+                    <div class="message-image-preview-setting" data-page-options hidden>
+                        <span class="message-image-preview-label">页面比例</span>
+                        <div class="message-image-preview-ratios" role="group" aria-label="页面比例">${ratios.map(([name, ratio, w, h]) => `
+                            <button type="button" data-ratio="${ratio}">${ratioIcon(w, h)}<span>${name}<small>${ratio}</small></span></button>`).join('')}
+                        </div>
+                        <span class="message-image-preview-label">输出像素</span>
+                        <div class="message-image-preview-group" role="group" aria-label="输出像素" data-presets>${formats.map(([, w, h, ratio], i) => `
+                            <button type="button" data-format="${i}" data-shape="${ratio}">${w} × ${h}</button>`).join('')}
+                        </div>
+                        <p class="message-image-preview-note">优先在卡片之间分页，其次段落、文字行之间；稍高的内容整页缩小（最低 70%）装进一页，页高按实际内容。</p>
+                    </div>
+                    <div class="message-image-preview-setting" data-long>
                         <span class="message-image-preview-label">排版宽度</span>
                         <div class="message-image-preview-group" role="group" aria-label="宽度模式">
                             <button type="button" data-mode="original">原宽</button>
@@ -117,14 +154,14 @@ function buildPanel({ primaryAction, scales, count, available, cards }) {
                         <span class="message-image-preview-label">内容卡片 · 仅本次</span>${cards.length > 1 ? `
                         <label class="message-image-preview-toggle"><span>全部保留</span><input type="checkbox" data-card="all" checked></label>` : ''}
                     </div>` : ''}
-                    <div class="message-image-preview-setting">
+                    <div class="message-image-preview-setting" data-long>
                         <span class="message-image-preview-label">图片四周留白</span>
                         <div class="message-image-preview-range">
                             <input type="range" min="0" max="${PAD_MAX}" step="1" aria-label="图片四周留白（像素）" data-setting="pad">
                             <output data-value="pad"></output>
                         </div>
                     </div>
-                    <div class="message-image-preview-setting">
+                    <div class="message-image-preview-setting" data-long>
                         <span class="message-image-preview-label">清晰度</span>
                         <div class="message-image-preview-group" role="group" aria-label="清晰度"></div>
                     </div>
@@ -182,6 +219,10 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     let preferenceHint = remembered ? '已沿用上次导出设置' : '成功导出后记住设置';
     let customWidth = settings.width ?? widthInRange(originalWidth);
     let zoom = 'fit';
+    let paged = false;
+    let formatIndex = 0;
+    let pages = null; // 分页结果：每页一份 PNG 字节
+    let page = 0;
     loadStyle();
 
     const dialog = buildPanel({
@@ -205,6 +246,8 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     const pad = $('[data-setting="pad"]');
     const cardInputs = [...dialog.querySelectorAll('[data-card]:not([data-card="all"])')];
     const master = $('[data-card="all"]');
+    const neighbors = [...dialog.querySelectorAll('.message-image-preview-neighbor')];
+    const neighborUrls = new Map();
     let closed = false;
     let rendering = false;
     let writing = false;
@@ -232,7 +275,29 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         }
     }
 
+    function syncNeighbors() {
+        for (const button of neighbors) {
+            const img = button.querySelector('img');
+            const old = neighborUrls.get(button);
+            if (old) URL.revokeObjectURL(old);
+            neighborUrls.delete(button);
+            const bytes = pages?.[page + Number(button.dataset.turn)];
+            button.hidden = !pages || pages.length < 2;
+            button.classList.toggle('is-empty', !bytes);
+            if (bytes) {
+                const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+                neighborUrls.set(button, url);
+                img.src = url;
+            } else {
+                img.removeAttribute('src');
+            }
+        }
+    }
+
     function clearImage() {
+        pages = null;
+        page = 0;
+        syncNeighbors();
         png = undefined;
         shown = -1;
         image.hidden = true;
@@ -280,10 +345,24 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         $('[data-value="pad"]').textContent = `${settings.pad} px`;
         const mode = settings.width !== null ? 'custom' : settings.fit ? 'fit' : 'original';
         if (settings.fit && settings.width === null) $('[data-value="width"]').textContent = '按内容';
+        for (const element of dialog.querySelectorAll('[data-long]')) element.hidden = paged;
+        $('[data-page-options]').hidden = !paged;
+        const shape = formats[formatIndex][3];
+        for (const button of dialog.querySelectorAll('[data-paged], [data-ratio], [data-format]')) {
+            let pressed;
+            if (button.dataset.paged) pressed = (button.dataset.paged === 'yes') === paged;
+            else if (button.dataset.ratio) pressed = button.dataset.ratio === shape;
+            else {
+                pressed = Number(button.dataset.format) === formatIndex;
+                button.hidden = button.dataset.shape !== shape;
+            }
+            button.setAttribute('aria-pressed', String(pressed));
+        }
         if (master) {
             master.checked = cardInputs.every((input) => input.checked);
             master.indeterminate = !master.checked && cardInputs.some((input) => input.checked);
         }
+        for (const button of buttons) button.textContent = (paged ? PAGED_LABEL : ACTION_LABEL)[button.dataset.action];
         for (const button of dialog.querySelectorAll('[data-mode], [data-scale], [data-zoom]')) {
             let pressed;
             if (button.dataset.mode) pressed = button.dataset.mode === mode;
@@ -297,6 +376,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
 
     function syncView() {
         stage.dataset.zoom = zoom;
+        stage.classList.toggle('is-paged', Boolean(pages));
         if (!image.hidden && image.naturalWidth) image.style.width = `${image.naturalWidth / imageScale}px`;
     }
 
@@ -321,6 +401,12 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         }
         cancel.disabled = writing;
         options.disabled = writing;
+        $('[data-pager]').hidden = !pages || pages.length < 2;
+        $('[data-value="page"]').textContent = pages ? `${page + 1} / ${pages.length}` : '';
+        for (const button of dialog.querySelectorAll('[data-turn]')) {
+            const to = page + Number(button.dataset.turn);
+            button.disabled = writing || !current() || !pages || to < 0 || to >= pages.length;
+        }
     }
 
     function markManualStale() {
@@ -344,10 +430,12 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     }
 
     function resetSettings() {
-        const changed = Boolean(settings.fit) || cardInputs.some((input) => !input.checked)
+        const changed = paged || formatIndex !== 0 || Boolean(settings.fit) || cardInputs.some((input) => !input.checked)
             || Object.keys(defaults).some(key => settings[key] !== defaults[key]);
         Object.assign(settings, defaults);
         delete settings.fit;
+        paged = false;
+        formatIndex = 0;
         for (const input of cardInputs) input.checked = true;
         customWidth = widthInRange(originalWidth);
         preferenceHint = '已恢复默认 · 成功导出后记住';
@@ -394,6 +482,11 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         syncOutput();
         const version = revision;
         const snapshot = { ...settings };
+        const format = paged ? formats[formatIndex] : null;
+        if (format) {
+            delete snapshot.fit;
+            Object.assign(snapshot, { width: format[4], scale: pageScale(format), pad: 0, page: { width: format[1], height: format[2] } });
+        }
         const omitted = cardInputs.flatMap((input, index) => (input.checked ? [] : [index]));
         if (omitted.length) snapshot.omittedCards = omitted;
         const controller = new AbortController();
@@ -404,8 +497,11 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
                 await yieldPaint();
                 if (!valid()) return;
             }
-            const bytes = await serializeRender(() => (valid() ? render(snapshot, { signal: controller.signal }) : undefined));
+            const rendered = await serializeRender(() => (valid() ? render(snapshot, { signal: controller.signal }) : undefined));
             if (!valid()) return;
+            const list = format ? rendered : null;
+            if (format && (!Array.isArray(list) || !list.length)) throw new Error('未收到分页图片。');
+            const bytes = format ? list[0] : rendered;
             if (!(bytes instanceof Uint8Array) || !bytes.byteLength) throw new Error('未收到 PNG 图片。');
             const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
             const next = new Image();
@@ -425,12 +521,16 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
             imageUrl = url;
             image.src = url;
             png = bytes;
+            pages = list;
+            page = 0;
             shown = version;
             failed = false;
             imageScale = snapshot.scale;
             image.hidden = false;
+            syncNeighbors();
             syncView();
-            $('[data-value="size"]').textContent = `${next.naturalWidth} × ${next.naturalHeight} 像素 · ${megabytes(bytes.byteLength)}`;
+            if (pages) stage.scrollTop = 0;
+            $('[data-value="size"]').textContent = sizeText(next, bytes);
             say('');
         } catch (error) {
             if (error?.name === 'AbortError' || !valid()) return;
@@ -447,13 +547,49 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         }
     }
 
+    function sizeText(img, bytes) {
+        const size = `${img.naturalWidth} × ${img.naturalHeight} 像素 · ${megabytes(bytes.byteLength)}`;
+        return pages ? `共 ${pages.length} 页 · ${size}` : size;
+    }
+
+    // 翻页只换显示的那一页，不重新生成。
+    async function turn(step) {
+        const to = page + step;
+        if (!pages || !current() || writing || to < 0 || to >= pages.length) return;
+        const version = revision;
+        const bytes = pages[to];
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+        const next = new Image();
+        next.src = url;
+        try {
+            await next.decode();
+        } catch {
+            URL.revokeObjectURL(url);
+            return;
+        }
+        if (closed || version !== revision || !pages || pages[to] !== bytes) {
+            URL.revokeObjectURL(url);
+            return;
+        }
+        if (imageUrl) URL.revokeObjectURL(imageUrl);
+        imageUrl = url;
+        image.src = url;
+        png = bytes;
+        page = to;
+        syncNeighbors();
+        syncView();
+        stage.scrollTop = 0;
+        $('[data-value="size"]').textContent = sizeText(next, bytes);
+        syncOutput();
+    }
+
     async function write(action) {
         if (!checkCurrent() || !current() || writing) return;
         writing = true;
         syncOutput();
         say(action === 'save' ? '正在保存图片' : '正在复制图片');
         try {
-            const response = await output(action, png);
+            const response = pages && action === 'save' && pages.length > 1 ? await output('pages', pages) : await output(action, png);
             if (!checkCurrent()) return;
             if (response?.canceled) {
                 say('已取消保存，可继续调整或导出。');
@@ -475,6 +611,24 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         const button = event.target.closest('button');
         if (!button || button.disabled || !checkCurrent() || writing) return;
         const { action, mode, zoom: nextZoom, scale: nextScale } = button.dataset;
+        if (button.dataset.turn) {
+            void turn(Number(button.dataset.turn));
+            return;
+        }
+        if (button.dataset.paged || button.dataset.ratio || button.dataset.format !== undefined) {
+            if (button.getAttribute('aria-pressed') === 'true') return;
+            if (button.dataset.paged) paged = button.dataset.paged === 'yes';
+            else if (button.dataset.format !== undefined) formatIndex = Number(button.dataset.format);
+            else {
+                // 换比例时沿用当前的高低档。
+                const active = formats[formatIndex];
+                const tier = formats.filter((format) => format[3] === active[3]).indexOf(active);
+                const choices = formats.filter((format) => format[3] === button.dataset.ratio);
+                formatIndex = formats.indexOf(choices[tier] ?? choices[0]);
+            }
+            changeSettings();
+            return;
+        }
         if (action === 'cancel') close(CANCELLED);
         else if (action === 'retry' || action === 'generate' || action === 'generate-stage') requestRender(true);
         else if (action === 'reset') resetSettings();
@@ -532,6 +686,13 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         if (event.isComposing || closed) return;
         const ctrl = event.ctrlKey || event.metaKey;
         const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+        if ((key === 'ArrowLeft' || key === 'ArrowRight') && pages?.length > 1 && !ctrl && !event.altKey && !event.shiftKey
+            && !event.target?.closest?.('input, select, textarea')) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void turn(key === 'ArrowLeft' ? -1 : 1);
+            return;
+        }
         let act = null;
         if (key === 'Escape' && !ctrl) act = 'cancel';
         else if (key === 'Enter' && !ctrl && !event.altKey) {

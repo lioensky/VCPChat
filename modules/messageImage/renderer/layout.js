@@ -220,6 +220,11 @@ function serializeStaticItem(source, settings) {
     })) {
         clone.style.setProperty(key, value, 'important');
     }
+    // 模板分页：页面较窄，让助手正文占满页宽，不再按聊天区的气泡比例收窄。
+    if (settings.page) {
+        const body = clone.querySelector(':scope.assistant > .details-and-bubble-wrapper > .md-content');
+        for (const key of ['width', 'max-width']) body?.style.setProperty(key, '100%', 'important');
+    }
     // 适应内容：排版不变，只把输出裁到助手正文与名字、时间的右沿。
     const fit = Boolean(settings.fit) && settings.width == null && source.matches?.('.assistant');
     return fit ? { html: clone.outerHTML, width, fit } : { html: clone.outerHTML, width };
@@ -257,7 +262,7 @@ function collectAncestors(firstItem, body) {
     return ancestors;
 }
 
-export function collectCapturePayload(items, settings, { background, gap = 8, sliceLimit } = {}) {
+export function collectCapturePayload(items, settings, { background, gap = 8, sliceLimit, page } = {}) {
     if (!Array.isArray(items) || !items.length || items.length > 500) {
         throw new Error('一次请选择 1 至 500 条消息。');
     }
@@ -277,5 +282,6 @@ export function collectCapturePayload(items, settings, { background, gap = 8, sl
         pad: settings.pad,
         gap,
         sliceLimit,
+        ...(page ? { page } : {}),
     };
 }

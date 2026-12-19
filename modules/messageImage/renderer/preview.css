@@ -267,6 +267,93 @@
 
 .message-image-preview input { accent-color: var(--button-bg); }
 
+/* 模板分页：页码、两侧邻页（仅适应窗口时显示，点击翻页）、比例示意图与输出像素。 */
+.message-image-preview-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+
+.message-image-preview-pager button {
+    min-width: 26px;
+    padding: 0 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--primary-text);
+    font: inherit;
+    cursor: pointer;
+}
+
+.message-image-preview-stage.is-paged[data-zoom="fit"] { gap: 16px; }
+.message-image-preview-stage.is-paged[data-zoom="fit"] > img { max-width: 60%; }
+
+.message-image-preview-neighbor {
+    flex: 0 1 18%;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    opacity: .4;
+}
+
+.message-image-preview-neighbor[data-turn="-1"] {
+    order: -1;
+    mask-image: linear-gradient(to left, #000 40%, transparent);
+}
+
+.message-image-preview-neighbor[data-turn="1"] { mask-image: linear-gradient(to right, #000 40%, transparent); }
+.message-image-preview-neighbor img { display: block; width: 100%; height: auto; }
+.message-image-preview-neighbor.is-empty { visibility: hidden; }
+.message-image-preview-neighbor:not(:disabled):hover { opacity: .65; }
+.message-image-preview-stage[data-zoom="actual"] > .message-image-preview-neighbor { display: none; }
+
+.message-image-preview-ratios {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.message-image-preview-ratios button {
+    display: grid;
+    justify-items: center;
+    gap: 2px;
+    padding: 6px 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--primary-text);
+    font: inherit;
+    cursor: pointer;
+}
+
+.message-image-preview-ratios button[aria-pressed="true"] {
+    border-color: var(--button-bg);
+    background: color-mix(in srgb, var(--button-bg) 15%, transparent);
+}
+
+.message-image-preview-ratios svg {
+    width: 40px;
+    height: 32px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+}
+
+.message-image-preview-ratios span {
+    display: grid;
+    justify-items: center;
+    font-size: 12px;
+}
+
+.message-image-preview-ratios small {
+    color: var(--secondary-text);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
 .message-image-preview-card-title {
     min-width: 0;
     overflow-wrap: anywhere;

@@ -610,6 +610,11 @@ test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片�
         assert.doesNotMatch(payload.items[1].html, /单块内容/);
         assert.equal(payload.items[0].fit, true);
         assert.equal(payload.items[1].fit, undefined); // 只裁助手消息
+        assert.equal(payload.page, undefined);
+        const paged = collectCapturePayload(items.slice(0, 1), { ...settings, fit: undefined, width: 360, page: { width: 1080, height: 1920 } },
+            { background: { r: 0, g: 0, b: 0 }, page: { width: 1080, height: 1920 } });
+        assert.deepEqual(paged.page, { width: 1080, height: 1920 });
+        assert.match(paged.items[0].html, /class="md-content" style="width: 100%[^"]*max-width: 100%/);
     } finally {
         globalThis.window = prevWindow;
         globalThis.getComputedStyle = prevGetComputedStyle;

@@ -444,6 +444,52 @@ test('manual preview mode does not render until generate is clicked and aborts o
     releaseSecond?.();
 });
 
+test('模板分页逐页预览：翻页不重新生成；复制当前页，保存全部页', async (t) => {
+    const renders = [];
+    const outputs = [];
+    const pageA = Uint8Array.of(10);
+    const pageB = Uint8Array.of(11);
+    const f = fixture(t, {
+        render: async (settings) => {
+            renders.push(settings);
+            return settings.page ? [pageA, pageB] : first;
+        },
+        output: async (action, bytes) => {
+            outputs.push([action, bytes]);
+            return action === 'pages' ? { ok: true, filePath: 'dir', count: 2 } : { ok: true };
+        },
+    });
+    await until(() => !f.action('copy').disabled);
+    f.$('[data-paged="yes"]').click();
+    assert.equal(f.$('[data-setting="width"]').closest('[data-long]').hidden, true);
+    assert.equal(f.$('[data-page-options]').hidden, false);
+    await until(() => renders.length === 2 && !f.action('copy').disabled);
+    assert.deepEqual(renders[1], { ...defaults, width: 450, scale: 2.4, pad: 0, page: { width: 1080, height: 1920 } });
+    // 只有三种竖版比例，没有自定义尺寸
+    assert.deepEqual([...f.window.document.querySelectorAll('[data-ratio]')].map((button) => button.dataset.ratio), ['9:16', '9:20', '3:4']);
+    assert.equal(f.window.document.querySelector('[data-dimension]'), null);
+    assert.equal(f.action('copy').textContent, '复制当前页');
+    assert.equal(f.action('save').textContent, '保存全部页');
+    assert.equal(f.$('[data-value="page"]').textContent, '1 / 2');
+    assert.deepEqual(await f.shownBytes(), pageA);
+    assert.equal(f.key('ArrowRight'), false);
+    await until(() => f.$('[data-value="page"]').textContent === '2 / 2');
+    assert.deepEqual(await f.shownBytes(), pageB);
+    assert.equal(renders.length, 2);
+    // 换比例沿用高低档：手机 1080 档对应平板 768 档
+    f.$('[data-ratio="3:4"]').click();
+    await until(() => renders.length === 3 && !f.action('copy').disabled);
+    assert.deepEqual(renders[2].page, { width: 768, height: 1024 });
+    f.$('[data-turn="1"]').click();
+    await until(() => f.$('[data-value="page"]').textContent === '2 / 2');
+    f.action('save').click();
+    assert.deepEqual(await f.result, { ok: true, filePath: 'dir', count: 2, action: 'save' });
+    assert.equal(outputs.length, 1);
+    assert.equal(outputs[0][0], 'pages');
+    assert.deepEqual(outputs[0][1], [pageA, pageB]);
+    assert.equal(f.urls.size, 0);
+});
+
 test('内容卡片：取消勾选的序号只交给本次渲染，总开关显示部分保留，不写入偏好', async (t) => {
     const storage = new Map();
     const renders = [];
