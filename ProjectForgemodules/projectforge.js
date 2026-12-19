@@ -1,12 +1,27 @@
 // ProjectForgemodules/projectforge.js
-// ProjectForge 施工图 GUI：数据库展示器。只读浏览；唯一写操作为带署名的单文件回退。
+// ProjectForge 施工图 GUI：多账本联邦观测器与跨库合流工作台。
+// 主权库 (vchat) 原生读写回退；外部 MCP / 挂载账本 100% 物理只读观测，跨库回退安全落入主权守护工程。
+/* global CodeMirror, bpGetViewMode, bpSetViewMode, renderBlueprintDynamic, bpCaptureScroll, bpRestoreScroll */
 'use strict';
 
 const api = window.utilityAPI || window.electronAPI;
 const SIGNATURE_KEY = 'vcp-projectforge-signature';
 const DIFF_WRAP_KEY = 'vcp-projectforge-diff-wrap';
+const LEDGER_NAV_KEY = 'vcp-projectforge-ledger-nav';
 
 const state = {
+    ledgers: [],
+    savedGroups: [],
+    navValue: 'vchat',
+    currentLedgerId: 'vchat',
+    activeProjectLedgerId: 'vchat',
+    subscribedExternalKey: null,
+    ledgerEpoch: 0,
+    projectEpoch: 0,
+    nodeEpoch: 0,
+    groupMode: false,
+    selectedGroupMembers: new Map(), // "ledgerId::projectId" -> { ledgerId, projectId, name }
+    activeGroupPayload: null,
     projects: [],
     currentId: null,
     detail: null,
@@ -49,6 +64,7 @@ async function call(promise) {
 let toastTimer = null;
 function toast(message, type = 'info') {
     const el = $('toast');
+    if (!el) return;
     el.textContent = message;
     el.className = `toast ${type}`;
     el.hidden = false;
@@ -56,13 +72,26 @@ function toast(message, type = 'info') {
     toastTimer = setTimeout(() => { el.hidden = true; }, type === 'error' ? 5000 : 2600);
 }
 
+function isPrimaryProject(project) {
+    const lid = project?.ledgerId || state.currentLedgerId || 'vchat';
+    return lid === 'vchat';
+}
+
 function statusBadge(project, interactive = false) {
     if (project.deleted_at) return '<span class="badge deleted">已删除</span>';
     const s = project.status || 'active';
-    if (interactive && s === 'review') {
+    if (interactive && s === 'review' && isPrimaryProject(project) && !state.groupMode) {
         return `<button type="button" class="badge review project-accept" data-id="${escapeHtml(project.id)}" title="点击后再次确认，手动验收工程">待验收</button>`;
     }
     return `<span class="badge ${escapeHtml(s)}">${escapeHtml(STATUS_LABEL[s] || s)}</span>`;
+}
+
+function ledgerTagHtml(project, { forceShow = false } = {}) {
+    const lid = project?.ledgerId || state.currentLedgerId || 'vchat';
+    if (!forceShow && state.currentLedgerId !== 'all' && lid === 'vchat') return '';
+    const badge = project?.ledgerBadge || (lid === 'vchat' ? 'VChat' : lid);
+    const cls = lid === 'vchat' ? 'ledger-tag' : 'ledger-tag external';
+    return `<span class="${cls}" title="账本：${escapeHtml(project?.ledgerLabel || lid)}">${escapeHtml(badge)}</span>`;
 }
 
 function opBadge(op) {
@@ -109,7 +138,6 @@ function isLightTheme() {
     return document.body.classList.contains('light-theme');
 }
 
-/** CodeMirror 按 \n 分行并丢弃 \r；diff 必须在同样的文本上计算，否则 CRLF 文件字级标记错位、甚至整篇标红。 */
 function normalizeEol(text) {
     return String(text || '').replace(/\r\n?/g, '\n');
 }
@@ -120,15 +148,11 @@ function countLines(text) {
     return n;
 }
 
-// 不超过该行数时一次性渲染全部行（相同段落已折叠，实际 DOM 量通常很小）
 const DIFF_FULL_RENDER_MAX_LINES = 1500;
 
-/** 施工图节点与 Git 侧栏共用的只读 MergeView。left = 改动前，right = 改动后。 */
 function createDiffMergeView(container, { left, right, filePath }) {
     const lines = Math.max(countLines(left), countLines(right));
     return CodeMirror.MergeView(container, {
-        // origLeft = 改动前（删除标红），value = 改动后（新增标绿）。
-        // value=前 / orig=后 会让 MergeView 把增删方向完全颠倒。
         origLeft: left,
         value: right,
         connect: 'align',
@@ -140,13 +164,22 @@ function createDiffMergeView(container, { left, right, filePath }) {
         highlightDifferences: true,
         collapseIdentical: 4,
         lineWrapping: state.diffWrap,
-        // 中小文件全量渲染：滚动时两侧编辑器不再重绘，行高也不再变化，
-        // 避免 align 模式在滚动中反复清空并重建所有对齐占位（换行模式下最明显）
         viewportMargin: lines <= DIFF_FULL_RENDER_MAX_LINES ? Infinity : 30,
-        // 语法高亮后台任务切成短片，避免默认 100ms 的长任务卡帧
         workTime: 16,
         workDelay: 50,
     });
+}
+
+function parseNodeRef(ref) {
+    const m = /^([^/]+)\/([^/]+)\/n(\d+)$/.exec(String(ref || '').trim());
+    if (!m) return null;
+    return { ledgerId: m[1], projectId: m[2], nodeId: Number(m[3]) };
+}
+
+function parseBatchRef(ref) {
+    const m = /^([^/]+)\/([^/]+)\/b(\d+)$/.exec(String(ref || '').trim());
+    if (!m) return null;
+    return { ledgerId: m[1], projectId: m[2], batchId: Number(m[3]) };
 }
 
 // ============================ 署名 ============================
@@ -175,43 +208,245 @@ async function initSignature() {
     });
 }
 
+// ============================ 多账本切换与带键订阅 ============================
+
+let abortInlineConfirmRef = () => {};
+
+function abortTransientModals() {
+    abortInlineConfirmRef();
+    if ($('confirm-modal') && !$('confirm-modal').hidden) {
+        $('confirm-cancel')?.click?.();
+        $('confirm-modal').hidden = true;
+    }
+    if ($('node-modal') && !$('node-modal').hidden) {
+        closeNodeModal();
+    }
+}
+
+function syncLedgerSubscription(ledgerId) {
+    const targetKey = (!ledgerId || ledgerId === 'vchat') ? null : ledgerId;
+    if (state.subscribedExternalKey === targetKey) return;
+    if (state.subscribedExternalKey) {
+        Promise.resolve(api?.unsubscribeMainState?.('project-forge.ledger', state.subscribedExternalKey)).catch(() => {});
+        state.subscribedExternalKey = null;
+    }
+    if (targetKey) {
+        Promise.resolve(api?.subscribeMainState?.('project-forge.ledger', targetKey)).catch(() => {});
+        state.subscribedExternalKey = targetKey;
+    }
+}
+
+async function refreshLedgerCatalog() {
+    if (typeof api?.projectForgeListLedgers !== 'function') return;
+    try {
+        const [ledgers, groupOverlays] = await Promise.all([
+            call(api.projectForgeListLedgers({ probe: true })),
+            typeof api.projectForgeListOverlays === 'function'
+                ? call(api.projectForgeListOverlays('project_group')).catch(() => [])
+                : [],
+        ]);
+        state.ledgers = Array.isArray(ledgers) ? ledgers : [];
+        state.savedGroups = (Array.isArray(groupOverlays) ? groupOverlays : [])
+            .filter(item => item?.item_key && Array.isArray(item?.payload?.members) && item.payload.members.length);
+        renderLedgerSelect();
+        renderLedgerTierLine();
+    } catch {
+        // 兼容未升级后端
+    }
+}
+
+function renderLedgerSelect() {
+    const sel = $('ledger-select');
+    if (!sel) return;
+    const primary = state.ledgers.find(l => l.id === 'vchat');
+    const externals = state.ledgers.filter(l => l.id !== 'vchat');
+    const priCount = primary?.watermark?.activeProjectCount;
+    const totalCount = state.ledgers.reduce((acc, l) => acc + (Number(l.watermark?.activeProjectCount) || 0), 0);
+
+    let html = `<optgroup label="主权与全景">`;
+    html += `<option value="vchat">🔵 VChat 主施工库${priCount != null ? ` (${priCount})` : ''}</option>`;
+    if (externals.length) {
+        html += `<option value="all">🌐 全景联邦 · 全部账本 (${totalCount})</option>`;
+    }
+    html += `</optgroup>`;
+
+    if (externals.length) {
+        html += `<optgroup label="外部 MCP / 挂载账本 (只读观测)">`;
+        for (const l of externals) {
+            const dot = !l.valid ? '⚠️' : (l.liveWriter ? '🟢' : '🟡');
+            const cnt = l.watermark?.activeProjectCount;
+            html += `<option value="${escapeHtml(l.id)}">${dot} ${escapeHtml(l.label)}${cnt != null ? ` (${cnt})` : ''}</option>`;
+        }
+        html += `</optgroup>`;
+    }
+
+    if (state.savedGroups.length) {
+        html += `<optgroup label="已保存跨库联合编组">`;
+        for (const g of state.savedGroups) {
+            const name = g.payload?.name || g.item_key;
+            html += `<option value="group:${escapeHtml(g.item_key)}">🧬 ${escapeHtml(name)} (${g.payload.members.length})</option>`;
+        }
+        html += `</optgroup>`;
+    }
+
+    sel.innerHTML = html;
+    if ([...sel.options].some(o => o.value === state.navValue)) {
+        sel.value = state.navValue;
+    } else {
+        state.navValue = 'vchat';
+        state.currentLedgerId = 'vchat';
+        sel.value = 'vchat';
+    }
+}
+
+function renderLedgerTierLine() {
+    const line = $('ledger-tier-line');
+    const unmountBtn = $('ledger-unmount-btn');
+    if (!line) return;
+
+    if (state.navValue.startsWith('group:')) {
+        if (unmountBtn) {
+            unmountBtn.hidden = false;
+            unmountBtn.title = '删除当前已保存的联合工程编组';
+        }
+        line.innerHTML = '<span class="tier-dot group"></span><span>跨库联合工程编组画布 · 按文件因果链合流</span>';
+        return;
+    }
+
+    if (state.currentLedgerId === 'all') {
+        if (unmountBtn) unmountBtn.hidden = true;
+        const liveCount = state.ledgers.filter(l => l.id !== 'vchat' && l.liveWriter).length;
+        line.innerHTML = `<span class="tier-dot ${liveCount ? 'live' : 'primary'}"></span><span>跨 ${state.ledgers.length || 1} 个账本聚合 · ${liveCount ? `${liveCount} 个外部 MCP 热写中` : '点击任意工程自动定位源库'}</span>`;
+        return;
+    }
+
+    const ledger = state.ledgers.find(l => l.id === state.currentLedgerId);
+    if (unmountBtn) {
+        unmountBtn.hidden = !ledger?.removable;
+        unmountBtn.title = '卸载当前收藏的外部账本（不删除磁盘文件）';
+    }
+    if (!ledger || ledger.id === 'vchat') {
+        line.innerHTML = '<span class="tier-dot primary"></span><span>主权读写态 · 原生快照与回退</span>';
+        return;
+    }
+    if (!ledger.valid) {
+        line.innerHTML = `<span class="tier-dot"></span><span style="color:var(--pf-danger)">账本不可读：${escapeHtml(ledger.error || '')}</span>`;
+        return;
+    }
+    if (ledger.liveWriter) {
+        line.innerHTML = '<span class="tier-dot live"></span><span>MCP 热连接施工中 · 物理只读观测 · 守护回退可用</span>';
+    } else {
+        line.innerHTML = '<span class="tier-dot dormant"></span><span>外部休眠账本 · 无锁只读观测 · 守护回退可用</span>';
+    }
+}
+
+async function switchNavigation(nextValue, { persist = true } = {}) {
+    const val = String(nextValue || 'vchat');
+    state.navValue = val;
+    state.ledgerEpoch += 1;
+    state.projectEpoch += 1;
+    state.nodeEpoch += 1;
+    abortTransientModals();
+    if (persist) {
+        try { localStorage.setItem(LEDGER_NAV_KEY, val); } catch { /* ignore */ }
+    }
+
+    if (val.startsWith('group:')) {
+        const key = val.slice('group:'.length);
+        const saved = state.savedGroups.find(g => g.item_key === key);
+        state.currentLedgerId = 'all';
+        syncLedgerSubscription('all');
+        renderLedgerTierLine();
+        await loadProjects();
+        if (saved?.payload?.members) {
+            await openCompositeGroup(saved.payload.members, saved.payload.name || key);
+        }
+        return;
+    }
+
+    state.activeGroupPayload = null;
+    state.currentLedgerId = val;
+    syncLedgerSubscription(val);
+    renderLedgerTierLine();
+    state.currentId = null;
+    state.detail = null;
+    showProjectView(false);
+    await loadProjects();
+}
+
 // ============================ 工程列表 ============================
 
 async function loadProjects() {
+    const myEpoch = state.ledgerEpoch;
+    const ledgerId = state.currentLedgerId || 'vchat';
     try {
-        state.projects = await call(api.projectForgeListProjects({
-            includeDeleted: $('include-deleted').checked,
-        }));
+        const opts = {
+            includeDeleted: Boolean($('include-deleted')?.checked),
+            ...(ledgerId !== 'vchat' ? { ledgerId } : {}),
+        };
+        const projects = await call(api.projectForgeListProjects(opts));
+        if (state.ledgerEpoch !== myEpoch) return;
+        state.projects = projects;
         renderProjectList();
-        if (state.currentId && !state.projects.some(p => p.id === state.currentId)) {
-            state.currentId = null;
-            showProjectView(false);
+        if (state.currentId && !state.detail?.isCompositeGroup) {
+            const exists = state.projects.some(p => p.id === state.currentId && (!p.ledgerId || p.ledgerId === state.activeProjectLedgerId));
+            if (!exists) {
+                state.currentId = null;
+                showProjectView(false);
+            }
         }
     } catch (error) {
+        if (state.ledgerEpoch !== myEpoch) return;
         $('project-list').innerHTML = `<li class="muted" style="padding:12px">加载失败：${escapeHtml(error.message)}</li>`;
     }
 }
 
+function updateGroupBuilderUi() {
+    const bar = $('group-builder-bar');
+    const modeBtn = $('group-mode-btn');
+    if (modeBtn) {
+        modeBtn.classList.toggle('active', state.groupMode);
+        modeBtn.setAttribute('aria-pressed', String(state.groupMode));
+    }
+    if (!bar) return;
+    bar.hidden = !state.groupMode;
+    const count = state.selectedGroupMembers.size;
+    if ($('group-selected-count')) $('group-selected-count').textContent = String(count);
+    if ($('group-launch-btn')) $('group-launch-btn').disabled = count < 1;
+    if ($('group-save-btn')) $('group-save-btn').disabled = count < 1;
+}
+
 function renderProjectList() {
-    const term = $('project-search').value.trim().toLowerCase();
+    const term = ($('project-search')?.value || '').trim().toLowerCase();
     const list = state.projects.filter(p => !term
         || p.name.toLowerCase().includes(term)
         || p.id.toLowerCase().includes(term)
+        || (p.ledgerLabel && p.ledgerLabel.toLowerCase().includes(term))
         || (p.maids || []).some(m => m && m.toLowerCase().includes(term)));
     const ul = $('project-list');
     if (!list.length) {
-        ul.innerHTML = '<li class="muted" style="padding:12px">没有工程。Agent 通过 ProjectForge CreateProject 创建后会出现在这里。</li>';
+        ul.innerHTML = '<li class="muted" style="padding:12px">当前账本没有匹配的工程。</li>';
         return;
     }
-    // 整表重绘（验收、删除、changed 推送的自动刷新）保留用户当前的滚动位置
     const scrollTop = ul.scrollTop;
-    ul.innerHTML = list.map(p => `
-        <li class="project-item${p.id === state.currentId ? ' active' : ''}${p.deleted_at ? ' deleted' : ''}" data-id="${escapeHtml(p.id)}">
-            <div class="row"><span class="name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>${statusBadge(p, true)}</div>
-            <div class="sub"><code>${escapeHtml(p.id)}</code> · ${escapeHtml(p.workspace_alias || '-')} · Todo ${escapeHtml(p.progress?.text || '无')}</div>
+    ul.innerHTML = list.map(p => {
+        const lid = p.ledgerId || state.currentLedgerId || 'vchat';
+        const memberKey = `${lid}::${p.id}`;
+        const isActive = !state.detail?.isCompositeGroup
+            && p.id === state.currentId
+            && lid === state.activeProjectLedgerId;
+        const canDelete = lid === 'vchat' && !state.groupMode && p.status === 'accepted' && !p.deleted_at;
+        const checked = state.selectedGroupMembers.has(memberKey) ? ' checked' : '';
+        const checkHtml = state.groupMode
+            ? `<input type="checkbox" class="project-check" data-member-key="${escapeHtml(memberKey)}" data-ledger="${escapeHtml(lid)}" data-id="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name)}"${checked} aria-label="加入联合编组">`
+            : '';
+        return `
+        <li class="project-item${isActive ? ' active' : ''}${p.deleted_at ? ' deleted' : ''}" data-id="${escapeHtml(p.id)}" data-ledger="${escapeHtml(lid)}">
+            <div class="row">${checkHtml}${ledgerTagHtml(p)}<span class="name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>${statusBadge(p, true)}</div>
+            <div class="sub"><code>${escapeHtml(p.id)}</code> · ${escapeHtml(p.rootInfo?.workspaceAlias || p.workspace_alias || '-')} · Todo ${escapeHtml(p.progress?.text || '无')}</div>
             <div class="sub meta-line">
                 <span>${p.stats?.nodeCount || 0} 次变动 · 最近 ${escapeHtml(fmtTime(p.stats?.lastAt || p.updated_at))}</span>
-                ${p.status === 'accepted' && !p.deleted_at ? `
+                ${canDelete ? `
                 <div class="project-delete-wrap" data-id="${escapeHtml(p.id)}">
                     <button class="project-delete-trigger" type="button" title="删除工程" aria-label="删除工程">
                         <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
@@ -223,26 +458,53 @@ function renderProjectList() {
                 </div>` : ''}
             </div>
             ${progressBar(p.progress)}
-        </li>`).join('');
-    ul.scrollTop = scrollTop; // 同步回写，避免下一帧才恢复导致闪回顶部
+        </li>`;
+    }).join('');
+    ul.scrollTop = scrollTop;
 }
 
-// ============================ 工程详情 ============================
+// ============================ 工程详情与联合编组详情 ============================
 
 function showProjectView(show) {
     $('project-view').hidden = !show;
     $('empty-state').hidden = show;
 }
 
-async function selectProject(projectId, { keepTab = false } = {}) {
+function syncSideWorkspaceDropdowns(vchatWorkspaceId) {
+    if (!vchatWorkspaceId) return;
+    for (const selId of ['git-workspace-select', 'source-workspace-select']) {
+        const sel = $(selId);
+        if (sel && [...sel.options].some(o => o.value === vchatWorkspaceId) && sel.value !== vchatWorkspaceId) {
+            sel.value = vchatWorkspaceId;
+            sel.dispatchEvent(new Event('change'));
+        }
+    }
+}
+
+async function selectProject(projectId, { keepTab = false, ledgerId = null } = {}) {
+    const targetLedger = ledgerId
+        || (state.currentLedgerId !== 'all' ? state.currentLedgerId : null)
+        || state.projects.find(p => p.id === projectId)?.ledgerId
+        || 'vchat';
+    state.activeGroupPayload = null;
     state.currentId = projectId;
+    state.activeProjectLedgerId = targetLedger;
+    const myLedgerEpoch = state.ledgerEpoch;
+    const myProjectEpoch = ++state.projectEpoch;
     renderProjectList();
     try {
-        state.detail = await call(api.projectForgeGetProject(projectId));
+        const detail = targetLedger && targetLedger !== 'vchat'
+            ? await call(api.projectForgeGetProject(projectId, { ledgerId: targetLedger }))
+            : await call(api.projectForgeGetProject(projectId));
+        if (state.ledgerEpoch !== myLedgerEpoch || state.projectEpoch !== myProjectEpoch) return;
+        state.detail = detail;
     } catch (error) {
-        toast(`读取工程失败：${error.message}`, 'error');
+        if (state.ledgerEpoch === myLedgerEpoch && state.projectEpoch === myProjectEpoch) {
+            toast(`读取工程失败：${error.message}`, 'error');
+        }
         return;
     }
+    syncSideWorkspaceDropdowns(state.detail?.project?.rootInfo?.vchatWorkspaceId);
     showProjectView(true);
     renderHeader();
     renderOverview();
@@ -254,35 +516,100 @@ async function selectProject(projectId, { keepTab = false } = {}) {
     $('history-results').innerHTML = '<p class="muted">输入条件后搜索本工程的变动历史。</p>';
 }
 
+async function openCompositeGroup(members, name = '跨库联合工程编组', { switchBlueprint = true } = {}) {
+    if (typeof api?.projectForgeGetCompositeGroup !== 'function') {
+        toast('当前环境不支持跨库联合编组。', 'error');
+        return;
+    }
+    const myLedgerEpoch = state.ledgerEpoch;
+    const myProjectEpoch = ++state.projectEpoch;
+    state.activeGroupPayload = { members, name };
+    try {
+        const detail = await call(api.projectForgeGetCompositeGroup({ members, name }));
+        if (state.ledgerEpoch !== myLedgerEpoch || state.projectEpoch !== myProjectEpoch) return;
+        state.detail = detail;
+        state.currentId = detail.project.id;
+        renderProjectList();
+    } catch (error) {
+        if (state.ledgerEpoch === myLedgerEpoch && state.projectEpoch === myProjectEpoch) {
+            toast(`构建联合编组视图失败：${error.message}`, 'error');
+        }
+        return;
+    }
+    showProjectView(true);
+    renderHeader();
+    renderOverview();
+    renderTimeline();
+    renderFiles();
+    renderReport();
+    if (switchBlueprint) switchTab('blueprint');
+    else if (document.querySelector('.tab.active')?.dataset.tab === 'blueprint') renderBlueprint({ force: true });
+    $('history-results').innerHTML = '<p class="muted">联合编组模式下将在全部挂载账本范围内搜索历史记录。</p>';
+}
+
 function renderHeader() {
     const { project } = state.detail;
     const ri = project.rootInfo || {};
+    const isGroup = Boolean(state.detail.isCompositeGroup);
+    const lid = project.ledgerId || state.activeProjectLedgerId || 'vchat';
+    const isExternal = !isGroup && lid !== 'vchat';
+    const canAdoptWs = !isGroup
+        && ri.registeredInVchat === false
+        && ri.rootExistsOnDisk === true
+        && typeof api?.projectForgeAdoptWorkspace === 'function';
+    const adoptBtnHtml = canAdoptWs
+        ? `<button type="button" class="btn small adopt-ws-btn" data-adopt-path="${escapeHtml(ri.root || project.root)}" data-adopt-alias="${escapeHtml(project.workspace_alias || '')}">＋ 顺手纳管至 VChat 工作区</button>`
+        : '';
+
+    const crossReverts = Array.isArray(state.detail.crossLedgerReverts) ? state.detail.crossLedgerReverts : [];
+    let crossLineHtml = '';
+    if (!isGroup && crossReverts.length) {
+        if (isExternal) {
+            const first = crossReverts[0];
+            crossLineHtml = `<div class="warn-line">⟲ 本工程已有 ${crossReverts.length} 次跨账本守护回退记录 · <button type="button" class="revert-cross-pill" data-jump-ledger="vchat" data-jump-project="${escapeHtml(first.guardian_project_id)}">查看主库守护工程 ${escapeHtml(first.guardian_project_id)}</button></div>`;
+        } else {
+            const first = crossReverts[0];
+            crossLineHtml = `<div class="warn-line">🛡 跨端回退守护工程 · 源自账本 <code>${escapeHtml(first.source_ledger)}</code> 工程 <code>${escapeHtml(first.source_project_id)}</code> · <button type="button" class="revert-cross-pill" data-jump-ledger="${escapeHtml(first.source_ledger)}" data-jump-project="${escapeHtml(first.source_project_id)}">跳回源工程脉络</button></div>`;
+        }
+    }
+
     $('project-header').innerHTML = `
-        <h2>${escapeHtml(project.name)} ${statusBadge(project)}</h2>
+        <h2>${isGroup ? '<span class="ledger-tag group">🧬 联合编组</span> ' : ledgerTagHtml(project, { forceShow: isExternal })} ${escapeHtml(project.name)} ${statusBadge(project)}</h2>
         <div class="header-meta">
-            <span>ID <code>${escapeHtml(project.id)}</code></span>
+            ${isGroup
+                ? `<span>成员工程 <strong>${state.detail.members?.length || 0}</strong> 个</span>`
+                : `<span>ID <code>${escapeHtml(project.id)}</code></span>`}
             <span>工作区 ${escapeHtml(ri.workspaceAlias || project.workspace_alias || '-')}</span>
-            <span title="${escapeHtml(ri.root)}">根目录 <code>${escapeHtml(ri.root || project.root)}</code></span>
-            <span>创建者 ${maidHtml(project.created_by)}</span>
-            <span>创建于 ${escapeHtml(fmtTime(project.created_at))}</span>
+            <span title="${escapeHtml(ri.root || project.root || '')}">根目录 <code>${escapeHtml(ri.root || project.root || '-')}</code>${adoptBtnHtml}</span>
+            ${!isGroup ? `<span>创建者 ${maidHtml(project.created_by)}</span>` : ''}
+            <span>${isGroup ? '时间跨度' : '创建于'} ${escapeHtml(fmtTime(project.created_at))}</span>
         </div>
-        ${ri.writable === false ? `<div class="warn-line">⚠ ${escapeHtml(ri.blockedReason || '工程只读')}（无法回退）</div>` : ''}
+        ${isExternal ? `<div class="warn-line">🛡 外部账本只读保护（${escapeHtml(project.ledgerLabel || lid)}）：原数据库零写入；如需人工回退某节点文件，将在 VChat 主权守护工程内安全落盘记账。</div>` : ''}
+        ${ri.writable === false ? `<div class="warn-line">⚠ ${escapeHtml(ri.blockedReason || '工程只读')}${isGroup ? '' : '（无法回退）'}</div>` : ''}
+        ${crossLineHtml}
         ${project.deleted_at ? `<div class="warn-line">⚠ 工程已被 ${escapeHtml(project.deleted_by ? '@' + project.deleted_by : '')} 删除（仅数据库记录）</div>` : ''}`;
 }
 
 function renderOverview() {
-    const { project, todos, contributors } = state.detail;
+    const { project, todos, contributors, isCompositeGroup, members } = state.detail;
     const st = project.stats || {};
+    const memberHtml = isCompositeGroup && Array.isArray(members) ? `
+        <div class="section-title">编组成员工程 (${members.length})</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">
+            ${members.map(m => `<button type="button" class="btn small" data-jump-ledger="${escapeHtml(m.ledgerId)}" data-jump-project="${escapeHtml(m.id)}">${escapeHtml(m.ledgerBadge || m.ledgerId)}:${escapeHtml(m.id)} · ${escapeHtml(m.name)}</button>`).join('')}
+        </div>` : '';
+
     const todoHtml = todos.length ? `<ul class="todo-list">${todos.map(t => `
         <li>
             <span class="todo-state ${escapeHtml(t.status)}">${escapeHtml(TODO_LABEL[t.status] || t.status)}</span>
+            ${t.ledgerBadge ? `<span class="bp-src-tag">${escapeHtml(t.ledgerBadge)}:${escapeHtml(t.projectId)}</span>` : ''}
             <span>#${t.seq} ${escapeHtml(t.title)}${t.note ? `<div class="note">${escapeHtml(t.note)}</div>` : ''}</span>
             <span class="muted" style="margin-left:auto;font-size:12px;white-space:nowrap">${t.updated_by ? maidHtml(t.updated_by) : ''} ${escapeHtml(fmtTime(t.updated_at))}</span>
         </li>`).join('')}</ul>` : '<p class="muted">暂无 todo</p>';
 
     const roleHtml = contributors.length ? `<table class="grid"><thead><tr><th>施工角色</th><th>批次</th><th>增删</th><th>最近活动</th><th></th></tr></thead><tbody>${contributors.map(c => `
         <tr>
-            <td>${maidHtml(c.maid, c.maid ? null : 'external')}</td>
+            <td>${maidHtml(c.maid, c.maid ? null : 'external')}${Array.isArray(c.ledgers) ? ` <span class="muted" style="font-size:11px">[${escapeHtml(c.ledgers.join(', '))}]</span>` : ''}</td>
             <td>${c.batches}</td>
             <td><span class="plus">+${c.added}</span> / <span class="minus">-${c.removed}</span></td>
             <td class="muted">${escapeHtml(fmtTime(c.last_at))}</td>
@@ -290,6 +617,7 @@ function renderOverview() {
         </tr>`).join('')}</tbody></table>` : '<p class="muted">暂无</p>';
 
     $('pane-overview').innerHTML = `
+        ${memberHtml}
         <div class="section-title">进度</div>
         <div class="stat-grid">
             <div class="stat"><div class="v">${escapeHtml(project.progress?.text || '无')}</div><div class="k">Todo 完成</div>${progressBar(project.progress)}</div>
@@ -323,12 +651,14 @@ async function loadMoreTimeline(button) {
     if (button.disabled) return;
     const detail = state.detail;
     const projectId = state.currentId;
+    const activeLedger = detail?.project?.ledgerId || state.activeProjectLedgerId;
+    const opts = activeLedger && activeLedger !== 'vchat'
+        ? { beforeBatch: detail.timelineBeforeBatch, limit: 100, ledgerId: activeLedger }
+        : { beforeBatch: detail.timelineBeforeBatch, limit: 100 };
     button.disabled = true;
     button.textContent = '加载中…';
     try {
-        const page = await call(api.projectForgeGetTimeline(projectId, {
-            beforeBatch: detail.timelineBeforeBatch, limit: 100,
-        }));
+        const page = await call(api.projectForgeGetTimeline(projectId, opts));
         if (state.detail !== detail || state.currentId !== projectId) return;
         const known = new Set(detail.timeline.map(b => b.id));
         const added = page.timeline.filter(b => !known.has(b.id));
@@ -346,56 +676,81 @@ async function loadMoreTimeline(button) {
 }
 
 function timelineCards(timeline) {
-    return timeline.map(b => `
-        <div class="tl-item kind-${escapeHtml(b.kind)}" data-batch="${b.id}">
+    const isGroup = Boolean(state.detail?.isCompositeGroup);
+    const defaultLid = state.detail?.project?.ledgerId || state.activeProjectLedgerId || 'vchat';
+    return timeline.map(b => {
+        const lid = b.ledgerId || defaultLid;
+        const pid = b.projectId || state.currentId;
+        const batchRef = b.batchRef || `${lid}/${pid}/b${b.id}`;
+        const preloadedNodes = isGroup && Array.isArray(b.nodes);
+        const srcTag = isGroup ? `<span class="bp-src-tag">${escapeHtml(b.ledgerBadge || lid)}:${escapeHtml(pid)}</span>` : '';
+        return `
+        <div class="tl-item kind-${escapeHtml(b.kind)}" data-batch="${b.id}" data-batch-ref="${escapeHtml(batchRef)}">
             <div class="tl-card">
                 <div class="tl-head">
+                    ${srcTag}
                     <code>b${b.id}</code>
                     <span class="badge">${escapeHtml(KIND_LABEL[b.kind] || b.kind)}</span>
                     ${maidHtml(b.maid, b.kind)}
                     <span class="muted">${escapeHtml(fmtTime(b.created_at))}</span>
-                    <span class="muted">${b.node_count} 个节点 · <span class="plus">+${b.added}</span>/<span class="minus">-${b.removed}</span></span>
+                    <span class="muted">${b.node_count ?? (b.nodes?.length || 0)} 个节点 · <span class="plus">+${b.added || 0}</span>/<span class="minus">-${b.removed || 0}</span></span>
                 </div>
                 <div class="tl-reason">${escapeHtml(b.reason || '（未记录原因）')}</div>
-                <div class="muted" style="font-size:12px;margin-top:4px">${b.files.slice(0, 6).map(f => `<code>${escapeHtml(f)}</code>`).join('、')}${b.files.length > 6 ? ` 等 ${b.files.length} 个` : ''}</div>
-                <div class="tl-nodes"></div>
+                <div class="muted" style="font-size:12px;margin-top:4px">${(b.files || []).slice(0, 6).map(f => `<code>${escapeHtml(f)}</code>`).join('、')}${(b.files || []).length > 6 ? ` 等 ${b.files.length} 个` : ''}</div>
+                <div class="tl-nodes"${preloadedNodes ? ' data-loaded="1"' : ''}>${preloadedNodes ? (b.nodes.map(n => nodeRowHtml(n, { ledgerId: lid, projectId: pid })).join('') || '<p class="muted">无节点</p>') : ''}</div>
             </div>
-        </div>`).join('');
+        </div>`;
+    }).join('');
 }
 
-function nodeRowHtml(n) {
+function nodeRowHtml(n, { ledgerId = null, projectId = null } = {}) {
+    const lid = n.ledgerId || ledgerId || state.detail?.project?.ledgerId || state.activeProjectLedgerId || 'vchat';
+    const pid = n.projectId || projectId || state.currentId;
+    const nodeRef = n.nodeRef || `${lid}/${pid}/n${n.id}`;
     return `
-        <div class="node-row" data-node="${n.id}">
+        <div class="node-row" data-node="${n.id}" data-node-ref="${escapeHtml(nodeRef)}">
             <code>n${n.id}</code>
             ${opBadge(n.op)}
-            <span class="path mono" title="${escapeHtml(n.file_path)}">${escapeHtml(n.file_path)}</span>
+            <span class="path mono" title="${escapeHtml(n.canonicalPath || n.file_path)}">${escapeHtml(n.canonicalPath || n.file_path)}</span>
             <span class="muted">${escapeHtml(n.reason || n.summary || '')}</span>
             <span><span class="plus">+${n.added}</span>/<span class="minus">-${n.removed}</span></span>
         </div>`;
 }
 
 async function toggleBatch(item) {
+    if (!item) return;
     const open = item.classList.toggle('open');
     const box = item.querySelector('.tl-nodes');
     if (!open || box.dataset.loaded) return;
+    const parsed = parseBatchRef(item.dataset.batchRef);
+    const lid = parsed?.ledgerId || state.detail?.project?.ledgerId || state.activeProjectLedgerId || 'vchat';
+    const pid = parsed?.projectId || state.currentId;
+    const bid = parsed?.batchId || Number(item.dataset.batch);
+    const myEpoch = state.projectEpoch;
     box.innerHTML = '<p class="muted">加载中...</p>';
     try {
-        const { nodes } = await call(api.projectForgeGetBatch(state.currentId, Number(item.dataset.batch)));
-        box.innerHTML = nodes.map(nodeRowHtml).join('') || '<p class="muted">无节点</p>';
+        const { nodes } = lid && lid !== 'vchat'
+            ? await call(api.projectForgeGetBatch(pid, bid, { ledgerId: lid }))
+            : await call(api.projectForgeGetBatch(pid, bid));
+        if (state.projectEpoch !== myEpoch) return;
+        box.innerHTML = nodes.map(n => nodeRowHtml(n, { ledgerId: lid, projectId: pid })).join('') || '<p class="muted">无节点</p>';
         box.dataset.loaded = '1';
     } catch (error) {
-        box.innerHTML = `<p class="muted">加载失败：${escapeHtml(error.message)}</p>`;
+        if (state.projectEpoch === myEpoch) {
+            box.innerHTML = `<p class="muted">加载失败：${escapeHtml(error.message)}</p>`;
+        }
     }
 }
 
 function renderFiles() {
-    const { files } = state.detail;
+    const { files, isCompositeGroup } = state.detail;
     $('pane-files').innerHTML = files.length ? `
-        <table class="grid"><thead><tr><th>文件</th><th>改动次数</th><th>增删</th><th>最近节点</th></tr></thead><tbody>
+        <table class="grid"><thead><tr><th>文件</th><th>改动次数</th>${isCompositeGroup ? '<th>涉及账本</th>' : ''}<th>增删</th><th>最近节点</th></tr></thead><tbody>
         ${files.map(f => `
             <tr class="clickable" data-file="${escapeHtml(f.file_path)}" title="查看该文件的全部变动">
                 <td class="mono">${escapeHtml(f.file_path)}</td>
                 <td>${f.edits}</td>
+                ${isCompositeGroup ? `<td>${(f.ledgers || []).map(l => `<span class="bp-src-tag">${escapeHtml(l)}</span>`).join(' ')}</td>` : ''}
                 <td><span class="plus">+${f.added || 0}</span> / <span class="minus">-${f.removed || 0}</span></td>
                 <td><code>n${f.last_node}</code></td>
             </tr>`).join('')}
@@ -403,7 +758,18 @@ function renderFiles() {
 }
 
 function renderReport() {
-    const { project } = state.detail;
+    const { project, isCompositeGroup, members } = state.detail;
+    if (isCompositeGroup) {
+        const reports = (members || []).filter(m => m.report);
+        $('pane-report').innerHTML = reports.length
+            ? reports.map(m => `
+                <div style="margin-bottom:18px;padding-bottom:14px;border-bottom:1px solid var(--pf-border)">
+                    <div class="muted" style="margin-bottom:8px"><span class="bp-src-tag">${escapeHtml(m.ledgerBadge || m.ledgerId)}:${escapeHtml(m.id)}</span> <strong>${escapeHtml(m.name)}</strong> · ${statusBadge(m)}</div>
+                    <div class="markdown">${renderMarkdownSafe(m.report)}</div>
+                </div>`).join('')
+            : '<p class="muted">编组成员工程均尚未提交验收报告。</p>';
+        return;
+    }
     $('pane-report').innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px">
             <div class="muted">${project.report ? `提交者 ${maidHtml(project.report_by)} · ` : ''}状态 ${statusBadge(project)}</div>
@@ -416,9 +782,19 @@ function renderReport() {
 
 async function runHistorySearch(filters = {}) {
     const box = $('history-results');
+    const myEpoch = state.projectEpoch;
+    const isGroup = Boolean(state.detail?.isCompositeGroup);
+    const lid = isGroup ? 'all' : (state.detail?.project?.ledgerId || state.activeProjectLedgerId || 'vchat');
     box.innerHTML = '<p class="muted">搜索中...</p>';
     try {
-        const rows = await call(api.projectForgeSearchHistory({ projectId: state.currentId, limit: 300, ...filters }));
+        const queryPayload = {
+            ...(isGroup ? {} : { projectId: state.currentId }),
+            ...(lid !== 'vchat' ? { ledgerId: lid } : {}),
+            limit: 300,
+            ...filters,
+        };
+        const rows = await call(api.projectForgeSearchHistory(queryPayload));
+        if (state.projectEpoch !== myEpoch) return;
         if (!rows.length) {
             box.innerHTML = '<p class="muted">没有匹配的记录。</p>';
             return;
@@ -426,19 +802,26 @@ async function runHistorySearch(filters = {}) {
         box.innerHTML = `
             <div class="muted" style="margin-bottom:8px">共 ${rows.length} 条</div>
             <table class="grid"><thead><tr><th>节点</th><th>操作</th><th>文件</th><th>操作者</th><th>原因</th><th>增删</th><th>时间</th></tr></thead><tbody>
-            ${rows.map(r => `
-                <tr class="clickable" data-node="${r.id}">
-                    <td><code>n${r.id}</code><div class="muted"><code>b${r.batch_id}</code></div></td>
+            ${rows.map(r => {
+                const rowLid = r.ledgerId || lid;
+                const rowPid = r.project_id || state.currentId;
+                const ref = r.nodeRef || `${rowLid}/${rowPid}/n${r.id}`;
+                return `
+                <tr class="clickable" data-node="${r.id}" data-node-ref="${escapeHtml(ref)}">
+                    <td>${isGroup || rowLid !== 'vchat' ? `<span class="bp-src-tag">${escapeHtml(r.ledgerBadge || rowLid)}</span> ` : ''}<code>n${r.id}</code><div class="muted"><code>b${r.batch_id}</code></div></td>
                     <td>${opBadge(r.op)}</td>
                     <td class="mono">${escapeHtml(r.file_path)}</td>
                     <td>${maidHtml(r.maid, r.batch_kind)}</td>
                     <td>${escapeHtml(r.effective_reason || r.summary || '（未记录原因）')}</td>
                     <td><span class="plus">+${r.added}</span>/<span class="minus">-${r.removed}</span></td>
                     <td class="muted">${escapeHtml(fmtTime(r.created_at))}</td>
-                </tr>`).join('')}
+                </tr>`;
+            }).join('')}
             </tbody></table>`;
     } catch (error) {
-        box.innerHTML = `<p class="muted">搜索失败：${escapeHtml(error.message)}</p>`;
+        if (state.projectEpoch === myEpoch) {
+            box.innerHTML = `<p class="muted">搜索失败：${escapeHtml(error.message)}</p>`;
+        }
     }
 }
 
@@ -451,7 +834,7 @@ function historyByFilters(filters) {
     runHistorySearch(filters);
 }
 
-// ============================ 节点 Diff ============================
+// ============================ 节点 Diff 与跨库守护回退 ============================
 
 function destroyDiffView() {
     $('diff-view').innerHTML = '';
@@ -464,7 +847,6 @@ function syncDiffWrapButton() {
     btn.setAttribute('aria-pressed', String(state.diffWrap));
 }
 
-/** 按当前节点与换行设置（重新）创建 MergeView；topLine 用于重建后恢复阅读位置。 */
 function buildDiffView({ topLine = null } = {}) {
     const detail = state.currentNode;
     if (!detail) return;
@@ -476,7 +858,6 @@ function buildDiffView({ topLine = null } = {}) {
         right: after.exists ? normalizeEol(after.text) + note(after, '改动后') : '',
         filePath: node.file_path,
     });
-    // 容器在创建前已可见，尺寸测量正确，无需 refresh（refresh 会让两侧编辑器整体重测重绘一遍）
     if (topLine != null) {
         const editor = state.diffView.editor();
         editor.scrollTo(null, editor.heightAtLine(topLine, 'local'));
@@ -488,23 +869,57 @@ function toggleDiffWrap() {
     localStorage.setItem(DIFF_WRAP_KEY, state.diffWrap ? '1' : '0');
     syncDiffWrapButton();
     if (!state.diffView) return;
-    // 换行会改变行高，按"顶部所在行"而非像素恢复位置；重建以保证 align 对齐正确
     const editor = state.diffView.editor();
     const topLine = editor.lineAtHeight(editor.getScrollInfo().top, 'local');
     buildDiffView({ topLine });
 }
 
-async function openNode(nodeId) {
+async function openNodeByRef(nodeRef) {
+    const parsed = parseNodeRef(nodeRef);
+    if (!parsed) return;
+    return openNode(parsed.nodeId, { ledgerId: parsed.ledgerId, projectId: parsed.projectId });
+}
+
+async function openNode(nodeId, { ledgerId = null, projectId = null } = {}) {
+    const targetLid = ledgerId || state.detail?.project?.ledgerId || state.activeProjectLedgerId || 'vchat';
+    const targetPid = projectId || state.currentId;
+    const myNodeEpoch = ++state.nodeEpoch;
     let detail;
     try {
-        detail = await call(api.projectForgeGetNode(state.currentId, Number(nodeId)));
+        detail = targetLid && targetLid !== 'vchat'
+            ? await call(api.projectForgeGetNode(targetPid, Number(nodeId), { ledgerId: targetLid }))
+            : await call(api.projectForgeGetNode(targetPid, Number(nodeId)));
     } catch (error) {
-        toast(`读取节点失败：${error.message}`, 'error');
+        if (state.nodeEpoch === myNodeEpoch) toast(`读取节点失败：${error.message}`, 'error');
         return;
     }
+    if (state.nodeEpoch !== myNodeEpoch) return;
+
+    let targetProjectMeta = state.detail?.project;
+    if (state.detail?.isCompositeGroup && Array.isArray(state.detail.members)) {
+        targetProjectMeta = state.detail.members.find(m => m.id === targetPid && m.ledgerId === targetLid) || null;
+    }
+    detail._contextLedgerId = targetLid;
+    detail._contextProjectId = targetPid;
+    detail._contextProjectMeta = targetProjectMeta;
     state.currentNode = detail;
-    const { node, batch, todo, before, after, laterChanges } = detail;
-    $('node-title').innerHTML = `<code>n${node.id}</code> ${opBadge(node.op)} <span class="mono">${escapeHtml(node.file_path)}</span>`;
+
+    const { node, batch, todo, before, after, laterChanges, crossLedgerReverts } = detail;
+    const srcTag = targetLid !== 'vchat' || state.detail?.isCompositeGroup
+        ? `<span class="bp-src-tag">${escapeHtml(detail.ledgerBadge || targetLid)}:${escapeHtml(targetPid)}</span> `
+        : '';
+    $('node-title').innerHTML = `${srcTag}<code>n${node.id}</code> ${opBadge(node.op)} <span class="mono">${escapeHtml(node.file_path)}</span>`;
+
+    let crossBadgeHtml = '';
+    if (Array.isArray(crossLedgerReverts) && crossLedgerReverts.length) {
+        const rev = crossLedgerReverts[0];
+        if (targetLid !== 'vchat') {
+            crossBadgeHtml = `<button type="button" class="revert-cross-pill" data-jump-ledger="vchat" data-jump-project="${escapeHtml(rev.guardian_project_id)}" data-jump-node="${Number(rev.revert_node_id)}">⟲ 已由 @${escapeHtml(rev.maid || '用户')} 在主库守护工程 ${escapeHtml(rev.guardian_project_id)} (b${rev.revert_batch_id}) 回退</button>`;
+        } else {
+            crossBadgeHtml = `<button type="button" class="revert-cross-pill" data-jump-ledger="${escapeHtml(rev.source_ledger)}" data-jump-project="${escapeHtml(rev.source_project_id)}" data-jump-node="${Number(rev.source_node_id)}">🛡 源自外部账本 ${escapeHtml(rev.source_ledger)}:${escapeHtml(rev.source_project_id)} n${Number(rev.source_node_id)}</button>`;
+        }
+    }
+
     $('node-meta').innerHTML = `
         <span>批次 <code>b${node.batch_id ?? '-'}</code></span>
         <span>操作者 ${maidHtml(batch?.maid, batch?.kind)}</span>
@@ -512,10 +927,12 @@ async function openNode(nodeId) {
         <span><span class="plus">+${node.added}</span>/<span class="minus">-${node.removed}</span></span>
         ${todo ? `<span>关联 Todo #${todo.seq} ${escapeHtml(todo.title)}</span>` : ''}
         ${laterChanges ? `<span style="color:var(--pf-warn)">此后该文件还有 ${laterChanges} 次改动</span>` : ''}
+        ${crossBadgeHtml}
         <span class="reason">${escapeHtml(node.reason || batch?.reason || node.summary || '（未记录原因）')}</span>`;
     $('revert-reason').value = '';
 
-    const writable = state.detail?.project?.rootInfo?.writable !== false && !state.detail?.project?.deleted_at;
+    const projMeta = targetProjectMeta || state.detail?.project;
+    const writable = projMeta?.rootInfo?.writable !== false && !projMeta?.deleted_at;
     $('revert-before-btn').disabled = !writable;
     $('revert-after-btn').disabled = !writable;
 
@@ -569,8 +986,12 @@ async function revertCurrent(mode) {
         $('signature-input').focus();
         return;
     }
+    const targetLid = detail._contextLedgerId || 'vchat';
+    const targetPid = detail._contextProjectId || state.currentId;
+    const isExternal = targetLid !== 'vchat';
     const base = {
-        projectId: state.currentId,
+        ...(isExternal ? { ledgerId: targetLid } : {}),
+        projectId: targetPid,
         nodeId: detail.node.id,
         mode,
         signature,
@@ -587,6 +1008,9 @@ async function revertCurrent(mode) {
         toast('磁盘内容已是目标状态，无需回退。');
         return;
     }
+    const guardianNote = isExternal
+        ? `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:color-mix(in srgb,var(--pf-accent) 14%,transparent);font-size:12px">🛡 <strong>外部账本零写入保护</strong>：原库 <code>${escapeHtml(targetLid)}</code> 保持物理只读；本次文件恢复前快照与回退批次将安全记入 VChat 主权守护工程 <code>${escapeHtml(plan.guardianProjectId || 'px_*')}</code>（仍可随时再撤销）。</div>`
+        : '';
     const conflictHtml = plan.conflicts.length
         ? `<div class="conflict">⚠ 存在冲突，继续将强制覆盖（当前磁盘内容会先存快照，仍可再回退）：<ul>${plan.conflicts.map(c => `<li>${escapeHtml(c)}</li>`).join('')}</ul></div>`
         : '';
@@ -596,10 +1020,15 @@ async function revertCurrent(mode) {
         <div>动作：<strong>${escapeHtml(plan.action)}</strong></div>
         <div>署名：<span class="maid">@${escapeHtml(signature)}</span></div>
         ${base.reason ? `<div>原因：${escapeHtml(base.reason)}</div>` : ''}
+        ${guardianNote}
         ${conflictHtml}`, plan.conflicts.length ? '强制回退' : '确认回退');
     if (!ok) return;
     try {
-        const result = await call(api.projectForgeRevertFile({ ...base, force: plan.conflicts.length > 0 }));
+        const result = await call(api.projectForgeRevertFile({
+            ...base,
+            force: plan.conflicts.length > 0,
+            ...(Object.prototype.hasOwnProperty.call(plan, 'expectedHash') ? { expectedHash: plan.expectedHash } : {}),
+        }));
         if (result.status === 'conflict') {
             toast('文件在确认期间发生变化，请重新操作。', 'error');
             return;
@@ -608,9 +1037,16 @@ async function revertCurrent(mode) {
             toast('无需回退。');
             return;
         }
-        toast(`已回退：批次 b${result.batchId}（@${result.maid}）`, 'success');
+        toast(isExternal
+            ? `已跨端回退：守护工程 ${result.guardianProjectId} 批次 b${result.batchId}（@${result.maid}）`
+            : `已回退：批次 b${result.batchId}（@${result.maid}）`, 'success');
         closeNodeModal();
-        await Promise.all([loadProjects(), selectProject(state.currentId, { keepTab: true })]);
+        await loadProjects();
+        if (state.activeGroupPayload) {
+            await openCompositeGroup(state.activeGroupPayload.members, state.activeGroupPayload.name, { switchBlueprint: false });
+        } else if (state.currentId) {
+            await selectProject(state.currentId, { keepTab: true, ledgerId: state.activeProjectLedgerId });
+        }
     } catch (error) {
         toast(`回退失败：${error.message}`, 'error');
     }
@@ -624,25 +1060,27 @@ function switchTab(name) {
     if (name === 'blueprint') renderBlueprint();
 }
 
-/** 工程图纸：动态画布（v 工程数据库实时投影，随施工自动生长）+ 手工精绘图（blueprints/{id}.html 存在时可切换）。
- *  实时生长时：旧画布在 IPC 期间保持可见 → 离屏渲染 → 一次性替换 → 按阅读锚点还原滚动；并发调用只采纳最新一次。 */
 let bpRenderSeq = 0;
 async function renderBlueprint({ force = false } = {}) {
     const pane = $('pane-blueprint');
     const projectId = state.currentId;
-    if (!projectId) {
+    if (!projectId || !state.detail) {
         pane.innerHTML = '<p class="muted">未选择工程。</p>';
         delete pane.dataset.loadedFor;
         return;
     }
-    if (!force && pane.dataset.loadedFor === projectId) return;
-    pane.dataset.loadedFor = projectId;
+    const isGroup = Boolean(state.detail.isCompositeGroup);
+    const lid = isGroup ? 'group' : (state.detail.project?.ledgerId || state.activeProjectLedgerId || 'vchat');
+    const loadedToken = `${lid}::${projectId}`;
+    if (!force && pane.dataset.loadedFor === loadedToken) return;
+    pane.dataset.loadedFor = loadedToken;
     const seq = ++bpRenderSeq;
     let manual = null;
-    try { manual = await call(api.projectForgeGetBlueprint(projectId)); } catch (_e) { manual = null; }
-    if (seq !== bpRenderSeq) return; // 已有更新的渲染请求，丢弃过期结果
+    if (!isGroup && lid === 'vchat') {
+        try { manual = await call(api.projectForgeGetBlueprint(projectId)); } catch { manual = null; }
+    }
+    if (seq !== bpRenderSeq) return;
     const hasManual = !!(manual && manual.exists);
-    // bpGetViewMode / bpSetViewMode / renderBlueprintDynamic / bpCaptureScroll / bpRestoreScroll 来自 projectforge-blueprint.js（跨模块全局，与本文件其余兄弟模块同架构）
     const mode = bpGetViewMode(projectId, hasManual);
     const toggleHtml = hasManual ? `
         <div class="bp-mode-bar">
@@ -654,12 +1092,11 @@ async function renderBlueprint({ force = false } = {}) {
     } else {
         const host = document.createElement('div');
         host.className = 'bp-host';
-        host.dataset.project = projectId;
+        host.dataset.project = loadedToken;
         await renderBlueprintDynamic(host, projectId);
         if (seq !== bpRenderSeq) return;
-        // 替换前一刻才取锚点：IPC 期间旧画布仍可滚动；仅旧画布属于同一工程时还原，换工程从顶部开始
         const oldHost = pane.querySelector('.bp-host');
-        const anchor = oldHost && oldHost.dataset.project === projectId ? bpCaptureScroll(oldHost) : null;
+        const anchor = oldHost && oldHost.dataset.project === loadedToken ? bpCaptureScroll(oldHost) : null;
         pane.innerHTML = toggleHtml;
         pane.appendChild(host);
         bpRestoreScroll(host, anchor);
@@ -683,8 +1120,13 @@ function bindEvents() {
     $('close-btn').addEventListener('click', () => (api?.closeWindow ? api.closeWindow() : window.close()));
 
     $('refresh-btn').addEventListener('click', async () => {
+        if (typeof refreshLedgerCatalog === 'function') await refreshLedgerCatalog();
         await loadProjects();
-        if (state.currentId) await selectProject(state.currentId, { keepTab: true });
+        if (state.activeGroupPayload && typeof openCompositeGroup === 'function') {
+            await openCompositeGroup(state.activeGroupPayload.members, state.activeGroupPayload.name, { switchBlueprint: false });
+        } else if (state.currentId) {
+            await selectProject(state.currentId, { keepTab: true, ledgerId: state.activeProjectLedgerId });
+        }
     });
     $('project-search').addEventListener('input', debounce(renderProjectList, 120));
     $('include-deleted').addEventListener('change', loadProjects);
@@ -694,11 +1136,14 @@ function bindEvents() {
         const button = e.target.closest('[data-export-report]');
         if (!button || exportingReport) return;
         const projectId = button.dataset.exportReport;
+        const lid = state.detail?.project?.ledgerId || state.activeProjectLedgerId || 'vchat';
         exportingReport = true;
         button.disabled = true;
         button.textContent = '导出中…';
         try {
-            const result = await call(api.projectForgeExportReport(projectId));
+            const result = lid && lid !== 'vchat'
+                ? await call(api.projectForgeExportReport(projectId, { ledgerId: lid }))
+                : await call(api.projectForgeExportReport(projectId));
             if (!result.canceled) toast(`报告已导出：${result.filePath}`, 'success');
         } catch (error) {
             toast(`导出失败：${error.message}`, 'error');
@@ -748,6 +1193,22 @@ function bindEvents() {
     });
 
     $('project-list').addEventListener('click', async e => {
+        const check = e.target.closest?.('.project-check');
+        if (check) {
+            e.stopPropagation();
+            const key = check.dataset.memberKey;
+            if (check.checked) {
+                state.selectedGroupMembers.set(key, {
+                    ledgerId: check.dataset.ledger || 'vchat',
+                    projectId: check.dataset.id,
+                    name: check.dataset.name || check.dataset.id,
+                });
+            } else {
+                state.selectedGroupMembers.delete(key);
+            }
+            if (typeof updateGroupBuilderUi === 'function') updateGroupBuilderUi();
+            return;
+        }
         const acceptBtn = e.target.closest('.project-accept');
         if (acceptBtn) {
             e.stopPropagation();
@@ -823,7 +1284,7 @@ function bindEvents() {
         }
 
         const item = e.target.closest('.project-item');
-        if (item) selectProject(item.dataset.id);
+        if (item) selectProject(item.dataset.id, { ledgerId: item.dataset.ledger || null });
     });
 
     document.querySelector('.tabs').addEventListener('click', e => {
@@ -831,11 +1292,20 @@ function bindEvents() {
         if (tab) switchTab(tab.dataset.tab);
     });
 
+    abortInlineConfirmRef = () => {
+        collapseAccept();
+        collapseActiveDelete();
+    };
+
     $('pane-timeline').addEventListener('click', e => {
         const more = e.target.closest('[data-timeline-more]');
         if (more) { loadMoreTimeline(more); return; }
         const row = e.target.closest('.node-row');
-        if (row) { openNode(row.dataset.node); return; }
+        if (row) {
+            if (row.dataset.nodeRef) openNodeByRef(row.dataset.nodeRef);
+            else openNode(row.dataset.node);
+            return;
+        }
         const head = e.target.closest('.tl-head, .tl-reason');
         if (head) toggleBatch(head.closest('.tl-item'));
     });
@@ -846,6 +1316,11 @@ function bindEvents() {
     });
 
     $('pane-overview').addEventListener('click', e => {
+        const jump = e.target.closest('[data-jump-project]');
+        if (jump) {
+            jumpToLedgerProject(jump.dataset.jumpLedger || 'vchat', jump.dataset.jumpProject);
+            return;
+        }
         const btn = e.target.closest('[data-history-maid]');
         if (btn) historyByFilters({ byMaid: btn.dataset.historyMaid });
     });
@@ -858,10 +1333,20 @@ function bindEvents() {
 
     $('history-results').addEventListener('click', e => {
         const row = e.target.closest('tr[data-node]');
-        if (row) openNode(row.dataset.node);
+        if (row) {
+            if (row.dataset.nodeRef) openNodeByRef(row.dataset.nodeRef);
+            else openNode(row.dataset.node);
+        }
     });
 
     $('node-modal').addEventListener('click', e => {
+        const jump = e.target.closest('[data-jump-project]');
+        if (jump) {
+            const targetNode = Number(jump.dataset.jumpNode) || null;
+            closeNodeModal();
+            jumpToLedgerProject(jump.dataset.jumpLedger || 'vchat', jump.dataset.jumpProject, targetNode);
+            return;
+        }
         if (e.target === $('node-modal') || e.target.closest('[data-close-modal]')) closeNodeModal();
     });
     $('diff-wrap-btn').addEventListener('click', toggleDiffWrap);
@@ -874,25 +1359,44 @@ function bindEvents() {
         else if (!$('node-modal').hidden) closeNodeModal();
     });
 
-    // 回到窗口或内嵌标签切换恢复可见时轻量刷新，便于观察 Agent 或 CLI 正在进行的施工
     let lastFocusRefresh = 0;
     const refreshOnReturn = () => {
         if (Date.now() - lastFocusRefresh < 1500 || !$('node-modal').hidden) return;
         lastFocusRefresh = Date.now();
+        refreshLedgerCatalog();
         loadProjects();
     };
     window.addEventListener('focus', refreshOnReturn);
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') refreshOnReturn();
+        if (document.visibilityState === 'visible') {
+            syncLedgerSubscription(state.currentLedgerId);
+            refreshOnReturn();
+        } else if (state.subscribedExternalKey) {
+            // 窗口隐藏时暂停外部 WAL 心跳并释放句柄，切回前台自动续订
+            Promise.resolve(api?.unsubscribeMainState?.('project-forge.ledger', state.subscribedExternalKey)).catch(() => {});
+            state.subscribedExternalKey = null;
+        }
     });
-    // 监听主进程推送的工程变动（防抖 160ms）。主进程只推给订阅了 project-forge 的窗口，窗口关闭时订阅自动清掉
+
     const scheduleAutoRefresh = debounce(async payload => {
         if (!$('node-modal').hidden) return;
+        const evtLedger = payload?.ledgerId || 'vchat';
+        if (state.currentLedgerId !== 'all'
+            && state.currentLedgerId !== evtLedger
+            && state.activeProjectLedgerId !== evtLedger
+            && !state.activeGroupPayload) {
+            return;
+        }
         await loadProjects();
+        if (state.activeGroupPayload) {
+            await openCompositeGroup(state.activeGroupPayload.members, state.activeGroupPayload.name, { switchBlueprint: false });
+            return;
+        }
         if (state.currentId) {
             const hitList = Array.isArray(payload?.projectIds) && payload.projectIds.includes(state.currentId);
-            if (!payload?.projectId || payload.projectId === state.currentId || hitList) {
-                await selectProject(state.currentId, { keepTab: true });
+            const hitGuardian = payload?.guardianProjectId && payload.guardianProjectId === state.currentId;
+            if (!payload?.projectId || payload.projectId === state.currentId || hitList || hitGuardian) {
+                await selectProject(state.currentId, { keepTab: true, ledgerId: state.activeProjectLedgerId });
             }
         }
     }, 160);
@@ -905,7 +1409,152 @@ function bindEvents() {
     }
 }
 
-// 聊天窗口侧栏「完整记录与回退」：打开前写下要看的工程，这里读一次就删掉
+async function jumpToLedgerProject(ledgerId, projectId, nodeId = null) {
+    const targetLid = String(ledgerId || 'vchat');
+    const targetPid = String(projectId || '');
+    if (!targetPid) return;
+    if (state.currentLedgerId !== 'all' && state.currentLedgerId !== targetLid) {
+        await switchNavigation(targetLid);
+    }
+    await selectProject(targetPid, { ledgerId: targetLid });
+    document.querySelector(`.project-item[data-id="${CSS.escape(targetPid)}"][data-ledger="${CSS.escape(targetLid)}"]`)
+        ?.scrollIntoView({ block: 'nearest' });
+    if (nodeId) {
+        await openNode(nodeId, { ledgerId: targetLid, projectId: targetPid });
+    }
+}
+
+function bindFederationEvents() {
+    $('ledger-select')?.addEventListener('change', e => {
+        switchNavigation(e.target.value);
+    });
+
+    $('ledger-mount-btn')?.addEventListener('click', async () => {
+        if (typeof api?.projectForgeMountLedger !== 'function') return;
+        try {
+            const res = await call(api.projectForgeMountLedger({ pickDialog: true }));
+            if (res?.canceled || !res?.mounted) return;
+            toast(`已挂载外部只读账本：${res.mounted.label}`, 'success');
+            await refreshLedgerCatalog();
+            await switchNavigation(res.mounted.id);
+        } catch (error) {
+            toast(`挂载账本失败：${error.message}`, 'error');
+        }
+    });
+
+    $('ledger-unmount-btn')?.addEventListener('click', async () => {
+        if (state.navValue.startsWith('group:')) {
+            const key = state.navValue.slice('group:'.length);
+            try {
+                await call(api.projectForgeDeleteOverlay('project_group', key));
+                toast('已删除保存的联合工程编组', 'info');
+                await refreshLedgerCatalog();
+                await switchNavigation('all');
+            } catch (error) {
+                toast(`删除编组失败：${error.message}`, 'error');
+            }
+            return;
+        }
+        const lid = state.currentLedgerId;
+        if (!lid || lid === 'vchat' || lid === 'all') return;
+        try {
+            await call(api.projectForgeUnmountLedger(lid));
+            toast('已卸载收藏的外部账本', 'info');
+            await refreshLedgerCatalog();
+            await switchNavigation('vchat');
+        } catch (error) {
+            toast(`卸载失败：${error.message}`, 'error');
+        }
+    });
+
+    $('group-mode-btn')?.addEventListener('click', async () => {
+        state.groupMode = !state.groupMode;
+        if (state.groupMode && state.currentLedgerId === 'vchat' && state.ledgers.length > 1) {
+            // 开启编组时若外部有账本，自动切至全景列表方便跨库勾选
+            await switchNavigation('all', { persist: false });
+        }
+        updateGroupBuilderUi();
+        renderProjectList();
+    });
+
+    $('group-auto-24h-btn')?.addEventListener('click', async () => {
+        if (state.currentLedgerId !== 'all') {
+            await switchNavigation('all', { persist: false });
+        }
+        const cutoff = Date.now() - 24 * 3600 * 1000;
+        const recent = state.projects
+            .filter(p => !p.deleted_at && (Date.parse(p.stats?.lastAt || p.updated_at || '') || 0) >= cutoff)
+            .slice(0, 8);
+        const picked = recent.length ? recent : state.projects.filter(p => !p.deleted_at).slice(0, 5);
+        if (!picked.length) {
+            toast('没有可用于合流的工程。', 'error');
+            return;
+        }
+        state.selectedGroupMembers.clear();
+        for (const p of picked) {
+            const lid = p.ledgerId || 'vchat';
+            state.selectedGroupMembers.set(`${lid}::${p.id}`, { ledgerId: lid, projectId: p.id, name: p.name });
+        }
+        updateGroupBuilderUi();
+        renderProjectList();
+        await openCompositeGroup([...state.selectedGroupMembers.values()], '近期活跃跨端联合脉络');
+    });
+
+    $('group-launch-btn')?.addEventListener('click', async () => {
+        const members = [...state.selectedGroupMembers.values()];
+        if (!members.length) return;
+        await openCompositeGroup(members, `联合编组 (${members.length} 工程)`);
+    });
+
+    $('group-save-btn')?.addEventListener('click', async () => {
+        const members = [...state.selectedGroupMembers.values()];
+        if (!members.length || typeof api?.projectForgeSetOverlay !== 'function') return;
+        const defaultName = members.slice(0, 2).map(m => m.name).join(' + ') + (members.length > 2 ? ` 等${members.length}项` : '');
+        const groupKey = `grp-${Date.now().toString(36)}`;
+        try {
+            await call(api.projectForgeSetOverlay('project_group', groupKey, {
+                name: defaultName.slice(0, 60),
+                members: members.map(({ ledgerId, projectId }) => ({ ledgerId, projectId })),
+            }));
+            toast(`已保存联合编组：${defaultName}`, 'success');
+            state.groupMode = false;
+            updateGroupBuilderUi();
+            await refreshLedgerCatalog();
+            await switchNavigation(`group:${groupKey}`);
+        } catch (error) {
+            toast(`保存编组失败：${error.message}`, 'error');
+        }
+    });
+
+    $('project-header')?.addEventListener('click', async e => {
+        const adoptBtn = e.target.closest('[data-adopt-path]');
+        if (adoptBtn) {
+            adoptBtn.disabled = true;
+            adoptBtn.textContent = '纳管中…';
+            try {
+                await call(api.projectForgeAdoptWorkspace({
+                    path: adoptBtn.dataset.adoptPath,
+                    alias: adoptBtn.dataset.adoptAlias || '',
+                }));
+                toast('已顺手纳管至 VChat 全局工作区！', 'success');
+                if (state.currentId && !state.detail?.isCompositeGroup) {
+                    await selectProject(state.currentId, { keepTab: true, ledgerId: state.activeProjectLedgerId });
+                }
+            } catch (error) {
+                toast(`纳管工作区失败：${error.message}`, 'error');
+                adoptBtn.disabled = false;
+                adoptBtn.textContent = '＋ 顺手纳管至 VChat 工作区';
+            }
+            return;
+        }
+        const jump = e.target.closest('[data-jump-project]');
+        if (jump) {
+            await jumpToLedgerProject(jump.dataset.jumpLedger || 'vchat', jump.dataset.jumpProject);
+        }
+    });
+}
+
+// 聊天窗口侧栏「完整记录与回退」：打开前写下要看的工程，这里读一次就删掉（支持跨库自动寻址）
 const FOCUS_KEY = 'vcp-projectforge-focus';
 const FOCUS_MAX_AGE_MS = 60 * 1000;
 
@@ -914,25 +1563,46 @@ function takeFocusRequest() {
     try {
         request = JSON.parse(localStorage.getItem(FOCUS_KEY) || 'null');
         localStorage.removeItem(FOCUS_KEY);
-    } catch (_e) { return null; }
+    } catch { return null; }
     if (!request?.id || !(Date.now() - Number(request.at) < FOCUS_MAX_AGE_MS)) return null;
-    return String(request.id);
+    return {
+        id: String(request.id),
+        ledgerId: typeof request.ledgerId === 'string' && request.ledgerId ? request.ledgerId : null,
+        nodeId: Number.isInteger(Number(request.nodeId)) && Number(request.nodeId) > 0 ? Number(request.nodeId) : null,
+    };
 }
 
 async function applyFocusRequest() {
-    const projectId = takeFocusRequest();
-    if (!projectId) return;
-    if (!state.projects.some(p => p.id === projectId) && !$('include-deleted').checked) {
-        // 已删除的工程默认不在列表里
+    const req = takeFocusRequest();
+    if (!req) return;
+    if (req.ledgerId && req.ledgerId !== state.currentLedgerId && state.currentLedgerId !== 'all') {
+        await switchNavigation(req.ledgerId, { persist: false });
+    }
+    let matchedLedger = req.ledgerId || state.projects.find(p => p.id === req.id)?.ledgerId || null;
+    if (!state.projects.some(p => p.id === req.id) && !$('include-deleted').checked) {
         $('include-deleted').checked = true;
         await loadProjects();
+        matchedLedger = matchedLedger || state.projects.find(p => p.id === req.id)?.ledgerId || null;
     }
-    if (!state.projects.some(p => p.id === projectId)) {
-        toast(`没有找到工程 ${projectId}`, 'error');
+    if (!state.projects.some(p => p.id === req.id) && typeof api?.projectForgeResolveProject === 'function') {
+        try {
+            const resolved = await call(api.projectForgeResolveProject(req.id, { includeDeleted: true }));
+            if (resolved?.ledgerId) {
+                await switchNavigation(resolved.ledgerId, { persist: false });
+                matchedLedger = resolved.ledgerId;
+            }
+        } catch { /* not found across ledgers */ }
+    }
+    if (!state.projects.some(p => p.id === req.id)) {
+        toast(`没有在任何已挂载账本中找到工程 ${req.id}`, 'error');
         return;
     }
-    await selectProject(projectId);
-    document.querySelector(`.project-item[data-id="${CSS.escape(projectId)}"]`)?.scrollIntoView({ block: 'nearest' });
+    const finalLedger = matchedLedger || 'vchat';
+    await selectProject(req.id, { ledgerId: finalLedger });
+    document.querySelector(`.project-item[data-id="${CSS.escape(req.id)}"]`)?.scrollIntoView({ block: 'nearest' });
+    if (req.nodeId) {
+        await openNode(req.nodeId, { ledgerId: finalLedger, projectId: req.id });
+    }
 }
 
 function applyTheme(theme) {
@@ -948,12 +1618,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         const settings = await api.loadSettings?.();
         if (settings?.currentThemeMode) applyTheme(settings.currentThemeMode);
         api.onThemeUpdated?.(applyTheme);
-    } catch (_e) { /* ignore */ }
+    } catch { /* ignore */ }
     bindEvents();
+    bindFederationEvents();
     await initSignature();
-    await loadProjects();
+    await refreshLedgerCatalog();
+    const savedNav = (() => { try { return localStorage.getItem(LEDGER_NAV_KEY) || 'vchat'; } catch { return 'vchat'; } })();
+    if (savedNav && savedNav !== 'vchat' && [...($('ledger-select')?.options || [])].some(o => o.value === savedNav)) {
+        await switchNavigation(savedNav, { persist: false });
+    } else {
+        await loadProjects();
+    }
     await applyFocusRequest();
-    // 窗口已经开着时，聊天窗口写入的定位请求通过 storage 事件送到
     window.addEventListener('storage', (event) => {
         if (event.key === FOCUS_KEY && event.newValue) applyFocusRequest();
     });

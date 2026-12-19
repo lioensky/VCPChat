@@ -1801,7 +1801,7 @@ if (!gotTheLock) {
         const sidePaneGuard = domain => createSidePaneSenderGuard(domain, () => mainWindow);
         workspaceHandlers.initialize({ settingsManager: appSettingsManager, logger: console, ipcMain: guardIpcMain(ipcMain, sidePaneGuard('workspaces')) });
         stateSubscriptions.registerIpc(ipcMain, sidePaneGuard('state'));
-        projectForgeHandlers.initialize({ workspaceService: workspaceHandlers.workspaceService, subscriptions: stateSubscriptions, ipcMain: guardIpcMain(ipcMain, sidePaneGuard('projectForge')) });
+        projectForgeHandlers.initialize({ workspaceService: workspaceHandlers.workspaceService, adoptWorkspace: workspaceHandlers.adoptDirectory, subscriptions: stateSubscriptions, ipcMain: guardIpcMain(ipcMain, sidePaneGuard('projectForge')) });
         // Git 也进领域表，但登记时就激活：模块只有 execFile 调用，没什么可省的，
         // 而状态面板首帧就会读工作区列表；仓库监听仍然等到第一个窗口订阅才开始
         domainActivator.register('git', {

@@ -1119,3 +1119,181 @@ body.light-theme .bp-dyn { --bp-op-mix: 45%; }
     margin: 4px 6px;
     background: var(--pf-border, rgb(128 128 128 / 25%));
 }
+
+/* ---------- 多账本联邦切换器与联合工程编组 ---------- */
+.ledger-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.ledger-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+#ledger-select {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--pf-border);
+    background: var(--pf-code-bg);
+    font-size: 12.5px;
+    font-weight: 600;
+    outline: none;
+}
+
+#ledger-select:focus {
+    border-color: var(--pf-accent);
+}
+
+.icon-btn.small {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    border: 1px solid var(--pf-border);
+    font-size: 12px;
+    flex: none;
+}
+
+.ledger-tier-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--pf-sub);
+    min-height: 16px;
+}
+
+.tier-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--pf-sub);
+}
+
+.tier-dot.primary { background: var(--pf-accent); }
+
+.tier-dot.live {
+    background: var(--pf-ok);
+    animation: bpPulse 1.6s ease-in-out infinite;
+}
+
+.tier-dot.dormant { background: var(--pf-warn); }
+.tier-dot.group { background: #a875ff; }
+
+.group-builder-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    border: 1px dashed var(--pf-accent);
+    background: color-mix(in srgb, var(--pf-accent) 10%, transparent);
+    font-size: 12px;
+}
+
+.group-builder-info {
+    color: var(--pf-sub);
+}
+
+.group-builder-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.ledger-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    background: color-mix(in srgb, var(--pf-accent) 18%, transparent);
+    color: var(--pf-text);
+    border: 1px solid color-mix(in srgb, var(--pf-accent) 35%, var(--pf-border));
+    flex: none;
+}
+
+.ledger-tag.external {
+    background: color-mix(in srgb, var(--pf-ok) 16%, transparent);
+    border-color: color-mix(in srgb, var(--pf-ok) 35%, var(--pf-border));
+}
+
+.ledger-tag.group {
+    background: color-mix(in srgb, #a875ff 18%, transparent);
+    border-color: color-mix(in srgb, #a875ff 40%, var(--pf-border));
+}
+
+.project-check {
+    margin: 0 4px 0 0;
+    accent-color: var(--pf-accent);
+    cursor: pointer;
+    flex: none;
+}
+
+.revert-cross-pill,
+.bp-revert-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--pf-warn);
+    background: color-mix(in srgb, var(--pf-warn) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--pf-warn) 38%, var(--pf-border));
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.revert-cross-pill:hover,
+.bp-revert-pill:hover {
+    background: color-mix(in srgb, var(--pf-warn) 24%, transparent);
+}
+
+.bp-src-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-family: var(--bp-mono);
+    color: var(--pf-text);
+    background: rgb(128 128 128 / 16%);
+    border: 1px solid var(--pf-border);
+    flex: none;
+}
+
+.bp-gap-bridge {
+    margin-top: 4px;
+    font-size: 10.5px;
+    color: var(--pf-warn);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.bp-causal-bridge {
+    margin-top: 4px;
+    font-size: 10.5px;
+    color: var(--pf-ok);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.adopt-ws-btn {
+    margin-left: 8px;
+    padding: 2px 8px;
+    font-size: 11.5px;
+}

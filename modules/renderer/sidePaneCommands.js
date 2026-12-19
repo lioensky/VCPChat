@@ -19,9 +19,15 @@ export function registerSidePaneCommands({ win, chatAPI, controller, openModelTr
     if (!commands || !LifecycleScope) return { dispose() {} };
     const owner = new LifecycleScope('side-pane-commands');
 
-    const openProjectForge = ({ projectId = null } = {}) => {
+    const openProjectForge = ({ projectId = null, ledgerId = null, nodeId = null } = {}) => {
         if (typeof projectId === 'string' && projectId) {
-            try { win.localStorage.setItem(PROJECT_FORGE_FOCUS_KEY, JSON.stringify({ id: projectId, at: Date.now() })); } catch (_e) { /* 打开窗口不受影响 */ }
+            const focusPayload = {
+                id: projectId,
+                ...(typeof ledgerId === 'string' && ledgerId ? { ledgerId } : {}),
+                ...(Number.isInteger(Number(nodeId)) && Number(nodeId) > 0 ? { nodeId: Number(nodeId) } : {}),
+                at: Date.now(),
+            };
+            try { win.localStorage.setItem(PROJECT_FORGE_FOCUS_KEY, JSON.stringify(focusPayload)); } catch { /* 打开窗口不受影响 */ }
         }
         // 和新标签页里的应用入口走同一条路：能嵌入就开成标签页，否则开独立窗口
         const app = win.trayManager?.getApps?.().find(candidate => candidate.action === PROJECT_FORGE_ACTION);

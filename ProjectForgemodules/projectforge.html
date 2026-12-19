@@ -45,7 +45,26 @@
                 <div class="side-track">
                     <section id="side-page-projects" class="side-page" data-side-page="projects" role="tabpanel" aria-labelledby="side-tab-projects">
                         <div class="sidebar-head">
-                            <input id="project-search" type="search" placeholder="搜索工程名称 / ID..." autocomplete="off">
+                            <div class="ledger-bar">
+                                <div class="ledger-row">
+                                    <select id="ledger-select" aria-label="切换施工账本数据源" title="切换主权施工库、全景联邦流、外部 MCP 账本或已保存联合编组">
+                                        <option value="vchat">VChat 主施工库</option>
+                                    </select>
+                                    <button id="ledger-mount-btn" class="icon-btn small" type="button" title="挂载外部施工数据库 (.db) 只读观测" aria-label="挂载外部施工数据库">＋</button>
+                                    <button id="ledger-unmount-btn" class="icon-btn small danger" type="button" title="卸载当前收藏账本或删除已保存编组" aria-label="移除当前收藏项" hidden>✕</button>
+                                    <button id="group-mode-btn" class="btn small toggle-btn" type="button" aria-pressed="false" title="开启跨库联合工程编组模式，勾选多个工程合流至同一泳道画布">🧬 编组</button>
+                                </div>
+                                <div id="ledger-tier-line" class="ledger-tier-line"></div>
+                                <div id="group-builder-bar" class="group-builder-bar" hidden>
+                                    <div class="group-builder-info">已选 <strong id="group-selected-count">0</strong> 个工程</div>
+                                    <div class="group-builder-actions">
+                                        <button id="group-auto-24h-btn" class="btn small" type="button" title="自动聚拢最近 24 小时活跃的跨端工程">⚡ 近期活跃</button>
+                                        <button id="group-save-btn" class="btn small" type="button" disabled title="保存为常驻联合编组">★ 存组</button>
+                                        <button id="group-launch-btn" class="btn small primary" type="button" disabled>合并脉络</button>
+                                    </div>
+                                </div>
+                            </div>
+                            <input id="project-search" type="search" placeholder="搜索工程名称 / ID / @角色..." autocomplete="off">
                             <label class="toggle"><input id="include-deleted" type="checkbox"> 含已删除</label>
                         </div>
                         <ul id="project-list" aria-label="工程列表"></ul>

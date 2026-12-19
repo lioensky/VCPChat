@@ -242,13 +242,26 @@ export function createConversationStatusPanel({
         try {
             const res = await api.projectForgeListProjects({});
             const byId = new Map((res?.success ? res.data || [] : []).filter(p => !p.deleted_at).map(p => [p.id, p]));
+            const missingIds = nextScope.projectIds.filter(id => !byId.has(id));
+            if (missingIds.length && typeof api.projectForgeResolveProject === 'function') {
+                const resolved = await Promise.all(missingIds.map(async id => {
+                    try {
+                        const r = await api.projectForgeResolveProject(id, { includeDeleted: false });
+                        return r?.success && r.data?.detail?.project ? r.data.detail.project : null;
+                    } catch { return null; }
+                }));
+                for (const proj of resolved) {
+                    if (proj && !proj.deleted_at) byId.set(proj.id, proj);
+                }
+            }
             return nextScope.projectIds.map(id => byId.get(id)).filter(Boolean);
         } catch { return []; }
     }
 
     function workspaceOfProject(project, list) {
         if (!project) return null;
-        return list.find(w => w.id === project.workspace_id || (w.alias && w.alias === project.workspace_alias)) || null;
+        const vchatWsId = project.rootInfo?.vchatWorkspaceId;
+        return list.find(w => (vchatWsId && w.id === vchatWsId) || w.id === project.workspace_id || (w.alias && w.alias === project.workspace_alias)) || null;
     }
 
     async function pickWorkspace(projects) {
@@ -273,14 +286,20 @@ export function createConversationStatusPanel({
             // 和侧栏计划同一条规则选工程，两边永远显示同一个
             const project = pickTopicProject(candidates);
             if (!project) return null;
-            const detail = await api.projectForgeGetProject?.(project.id);
+            const isExternal = Boolean(project.ledgerId && project.ledgerId !== 'vchat');
+            const detail = isExternal
+                ? await api.projectForgeGetProject?.(project.id, { ledgerId: project.ledgerId })
+                : await api.projectForgeGetProject?.(project.id);
             const items = mapTodoItems(detail?.success ? detail.data?.todos : []);
             if (!items.length) return null;
             let activity = null;
             if (scoped) {
                 let topicKey = '';
-                try { topicKey = getTopicKey?.() || ''; } catch (_e) { /* 没有侧栏就只看聊天记录 */ }
-                activity = summarizeTopicBatches(detail.data?.timeline, [...(batchIds || []), ...readRevertBatches(storage, topicKey)]);
+                try { topicKey = getTopicKey?.() || ''; } catch { /* 没有侧栏就只看聊天记录 */ }
+                const scopedBatches = isExternal
+                    ? [...(batchIds || [])]
+                    : [...(batchIds || []), ...readRevertBatches(storage, topicKey)];
+                activity = summarizeTopicBatches(detail.data?.timeline, scopedBatches);
             }
             return { items, project, activity };
         } catch { /* 进程信息缺失不影响 Git 部分 */ }

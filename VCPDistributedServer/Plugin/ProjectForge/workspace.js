@@ -3,11 +3,29 @@
 // 每次调用实时计算，设置页增删/停用工作区后立即生效。
 // 工程根目录按 workspace_id + subpath 定位，工作区整体搬家后仍可找到。
 
+const fs = require('fs');
 const path = require('path');
 const { isPathInside, toPosixRelative } = require('../../shared/fileKit/paths');
 
 function normalizeAlias(value) {
     return String(value || '').trim().toLowerCase();
+}
+
+function safeRealpath(targetPath) {
+    const resolved = path.resolve(String(targetPath || ''));
+    try {
+        return fs.realpathSync(resolved);
+    } catch {
+        return resolved;
+    }
+}
+
+function safeDirExists(targetPath) {
+    try {
+        return fs.statSync(targetPath).isDirectory();
+    } catch {
+        return false;
+    }
 }
 
 class WorkspaceResolver {
@@ -102,29 +120,90 @@ class WorkspaceResolver {
         return { root, workspace: ws, subpath: toPosixRelative(ws.path, root) };
     }
 
+    /** 按规范化物理路径反查所属 VChat 工作区（取最深匹配根目录），用于外部 MCP 账本工程自动对齐。 */
+    findByPath(absPath, { includeDisabled = true } = {}) {
+        if (!absPath) return null;
+        const target = safeRealpath(absPath);
+        const pool = includeDisabled ? this.list() : this.enabled();
+        const matches = pool.filter(ws => ws?.path && isPathInside(target, safeRealpath(ws.path)));
+        matches.sort((a, b) => String(b.path).length - String(a.path).length);
+        return matches[0] || null;
+    }
+
     /**
      * 解析工程当前的根目录与可写状态。
-     * @returns {{ root: string, writable: boolean, blockedReason: string|null, workspaceAlias: string|null }}
+     * @returns {{ root: string, writable: boolean, blockedReason: string|null, workspaceAlias: string|null, vchatWorkspaceId: string|null, registeredInVchat: boolean, rootExistsOnDisk: boolean }}
      */
     projectRoot(project) {
         if (project.workspace_id) {
             const ws = this.find(project.workspace_id, { includeDisabled: true });
             if (ws) {
-                const root = path.resolve(ws.path, ...String(project.subpath || '').split('/').filter(Boolean));
-                if (!ws.enabled) {
-                    return { root, writable: false, blockedReason: `工作区“${ws.alias}”已停用，工程只读。`, workspaceAlias: ws.alias };
+                const candidateRoot = path.resolve(ws.path, ...String(project.subpath || '').split('/').filter(Boolean));
+                // 若记录的原始 root 在磁盘上真实存在且不在该同名 ID 工作区内（多见于外部 MCP 手写 workspace_id 撞名），优先按真实物理路径归属
+                const recordedRoot = project.root ? path.resolve(project.root) : null;
+                const mismatchedExistingRoot = recordedRoot
+                    && safeDirExists(recordedRoot)
+                    && !isPathInside(safeRealpath(recordedRoot), safeRealpath(ws.path));
+                if (!mismatchedExistingRoot) {
+                    const existsOnDisk = safeDirExists(candidateRoot);
+                    if (!ws.enabled) {
+                        return {
+                            root: candidateRoot,
+                            writable: false,
+                            blockedReason: `工作区“${ws.alias}”已停用，工程只读。`,
+                            workspaceAlias: ws.alias,
+                            vchatWorkspaceId: ws.id,
+                            registeredInVchat: true,
+                            rootExistsOnDisk: existsOnDisk,
+                        };
+                    }
+                    return {
+                        root: candidateRoot,
+                        writable: true,
+                        blockedReason: null,
+                        workspaceAlias: ws.alias,
+                        vchatWorkspaceId: ws.id,
+                        registeredInVchat: true,
+                        rootExistsOnDisk: existsOnDisk,
+                    };
                 }
-                return { root, writable: true, blockedReason: null, workspaceAlias: ws.alias };
             }
-            // 工作区服务不可用或已被移除：回退到记录的根目录，但仍需通过白名单
+            // 工作区服务不可用或已被移除：回退到记录的根目录，优先尝试按规范化物理路径自动认亲
         }
         const root = path.resolve(project.root);
+        const existsOnDisk = safeDirExists(root);
+        const byPath = this.findByPath(root, { includeDisabled: true });
+        if (byPath) {
+            if (!byPath.enabled) {
+                return {
+                    root,
+                    writable: false,
+                    blockedReason: `工作区“${byPath.alias}”已停用，工程只读。`,
+                    workspaceAlias: byPath.alias || project.workspace_alias || null,
+                    vchatWorkspaceId: byPath.id,
+                    registeredInVchat: true,
+                    rootExistsOnDisk: existsOnDisk,
+                };
+            }
+            return {
+                root,
+                writable: true,
+                blockedReason: null,
+                workspaceAlias: byPath.alias || project.workspace_alias || null,
+                vchatWorkspaceId: byPath.id,
+                registeredInVchat: true,
+                rootExistsOnDisk: existsOnDisk,
+            };
+        }
         const writable = this.isWritable(root);
         return {
             root,
             writable,
             blockedReason: writable ? null : `工程所属工作区已被移除或不可用，工程只读（根目录：${root}）。`,
             workspaceAlias: project.workspace_alias || null,
+            vchatWorkspaceId: null,
+            registeredInVchat: false,
+            rootExistsOnDisk: existsOnDisk,
         };
     }
 

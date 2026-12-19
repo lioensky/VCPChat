@@ -244,6 +244,42 @@ function initialize({ settingsManager, logger = console, ipcMain: injectedIpcMai
     });
 }
 
+async function adoptDirectory(rawPath, alias = '') {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new Error('请提供工作区目录路径。');
+    }
+    const resolved = path.resolve(rawPath.trim());
+    const stat = await fs.stat(resolved).catch(() => null);
+    if (!stat?.isDirectory()) throw new Error(`目录不存在: ${resolved}`);
+    if (path.parse(resolved).root === resolved) {
+        throw new Error('不能把整个磁盘根目录登记为工作区。');
+    }
+    const normTarget = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    const existing = (workspaceIndex?.list() || []).find(item => {
+        const p = path.resolve(String(item.path || ''));
+        return (process.platform === 'win32' ? p.toLowerCase() : p) === normTarget;
+    });
+    if (existing) {
+        if (!existing.enabled) {
+            const workspaces = await mutateWorkspaces(list => list.map(
+                item => item.id === existing.id ? { ...item, enabled: true } : item,
+            ));
+            return { adopted: true, reenabled: true, workspaceId: existing.id, workspaces };
+        }
+        return { adopted: false, alreadyExists: true, workspaceId: existing.id, workspaces: workspaceIndex.list() };
+    }
+    const cleanAlias = sanitizeAlias(alias) || undefined;
+    const workspaces = await mutateWorkspaces(list => [
+        ...list,
+        { path: resolved, alias: cleanAlias },
+    ]);
+    const added = workspaces.find(item => {
+        const p = path.resolve(String(item.path || ''));
+        return (process.platform === 'win32' ? p.toLowerCase() : p) === normTarget;
+    });
+    return { adopted: true, workspaceId: added?.id || null, workspaces };
+}
+
 function dispose() {
     if (settingsManagerRef) {
         if (settingsListener) settingsManagerRef.off?.('settings-updated', settingsListener);
@@ -285,6 +321,7 @@ const workspaceService = Object.freeze({
 module.exports = {
     initialize,
     dispose,
+    adoptDirectory,
     getWorkspaceIndex,
     getActiveWorkspaceId,
     resolveWorkspaceFile,
