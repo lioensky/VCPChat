@@ -25,6 +25,7 @@ const CHANNELS = [
     'project-forge:get-batch-bulk',
     'project-forge:get-node',
     'project-forge:get-composite-group',
+    'project-forge:stitch-provenance',
     'project-forge:list-overlays',
     'project-forge:set-overlay',
     'project-forge:delete-overlay',
@@ -250,6 +251,10 @@ function initialize({ workspaceService = null, adoptWorkspace = null, subscripti
 
     ipcMain.handle('project-forge:get-composite-group', wrap((payload = {}) => (
         registry().getCompositeGroupView(payload || {})
+    )));
+
+    ipcMain.handle('project-forge:stitch-provenance', wrap((payload = {}) => (
+        registry().stitchProjectProvenance(payload || {})
     )));
 
     ipcMain.handle('project-forge:list-overlays', wrap(scope => forge().listOverlays(scope || null)));

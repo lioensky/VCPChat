@@ -1297,3 +1297,136 @@ body.light-theme .bp-dyn { --bp-op-mix: 45%; }
     padding: 2px 8px;
     font-size: 11.5px;
 }
+
+/* ---------- 阶段三：跨账本 SHA-256 因果缝合实证条与跳点胶囊 ---------- */
+.bp-ok-chip {
+    border-color: color-mix(in srgb, var(--pf-ok) 45%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-ok) 12%, transparent);
+}
+
+.bp-warn-chip {
+    border-color: color-mix(in srgb, var(--pf-warn) 45%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-warn) 12%, transparent);
+}
+
+.bp-prov-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    font-size: 11px;
+    line-height: 1.45;
+    border: 1px dashed var(--pf-border);
+}
+
+.bp-prov-row.bp-prov-complete {
+    border-color: color-mix(in srgb, var(--pf-ok) 45%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-ok) 10%, transparent);
+}
+
+.bp-prov-row.bp-prov-partial {
+    border-color: color-mix(in srgb, var(--pf-warn) 45%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-warn) 10%, transparent);
+}
+
+.bp-prov-row.bp-prov-unattributed {
+    border-color: color-mix(in srgb, var(--pf-warn) 38%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-warn) 8%, transparent);
+    color: var(--pf-warn);
+}
+
+.bp-ext.bp-ext-stitched {
+    border-color: color-mix(in srgb, var(--pf-ok) 45%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-ok) 11%, transparent);
+    color: var(--pf-text);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.bp-prov-title {
+    font-weight: 600;
+    color: var(--pf-text);
+}
+
+.bp-prov-row.bp-prov-unattributed .bp-prov-title {
+    font-weight: 500;
+    color: var(--pf-warn);
+}
+
+.bp-prov-prefix-warn {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--pf-warn);
+}
+
+.bp-prov-cousin {
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 10px;
+    color: var(--pf-sub);
+    border: 1px solid var(--pf-border);
+    background: rgb(128 128 128 / 14%);
+}
+
+.bp-prov-hops {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.bp-prov-hop {
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-family: var(--bp-mono);
+    color: var(--pf-text);
+    background: color-mix(in srgb, var(--pf-accent) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--pf-accent) 40%, var(--pf-border));
+    cursor: pointer;
+}
+
+.bp-prov-hop:hover {
+    background: color-mix(in srgb, var(--pf-accent) 28%, transparent);
+}
+
+.bp-prov-ellipsis {
+    font-size: 10.5px;
+    color: var(--pf-sub);
+}
+
+.bp-prov-reason {
+    color: var(--pf-sub);
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bp-ext-local-ids {
+    margin-left: auto;
+    display: inline-flex;
+    gap: 4px;
+}
+
+.bp-prov-inline-pill,
+.prov-jump-pill {
+    color: var(--pf-ok);
+    border-color: color-mix(in srgb, var(--pf-ok) 42%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-ok) 13%, transparent);
+}
+
+.bp-prov-inline-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    border: 1px solid color-mix(in srgb, var(--pf-ok) 42%, var(--pf-border));
+    flex: none;
+}

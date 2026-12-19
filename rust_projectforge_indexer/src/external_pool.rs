@@ -46,6 +46,7 @@ const ALLOWED_EXTERNAL_READ_METHODS: &[&str] = &[
     "store.fileHashAt",
     "store.getTodoBySeq",
     "store.searchNodes",
+    "store.findNodesByAfterHash",
     "store.exportSnapshot",
     "store.getBlob",
     "store.diffBlobs",

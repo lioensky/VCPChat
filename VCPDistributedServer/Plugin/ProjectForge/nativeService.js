@@ -1594,6 +1594,10 @@ function createNativeService(options = {}) {
             getBatchNodesBulk: (projectId, batchIds = []) => q('store.getBatchNodesBulk', { projectId, batchIds }),
             getNode: (projectId, nodeId) => q('store.getNode', { projectId, nodeId }),
             nodesAfter: (projectId, nodeId, filePath = null) => q('store.nodesAfter', { projectId, nodeId, filePath }),
+            findNodesByAfterHash: (afterHashes = [], { limit = 250 } = {}) => q('store.findNodesByAfterHash', {
+                afterHashes: Array.isArray(afterHashes) ? afterHashes : [],
+                limit,
+            }),
             async getBlob(hash) {
                 if (!hash) return null;
                 const row = await q('store.getBlob', { hash });
@@ -1898,6 +1902,9 @@ function createNativeService(options = {}) {
         },
         listCrossLedgerReverts(filters = {}) {
             return store().listCrossLedgerReverts(filters);
+        },
+        findNodesByAfterHash(afterHashes = [], { limit = 250, dbPath = null } = {}) {
+            return readerFor(dbPath).findNodesByAfterHash(afterHashes, { limit });
         },
         async acceptProject(projectId, signature = '') {
             const id = String(projectId || '').trim();

@@ -673,6 +673,49 @@ impl Conn<'_> {
                      ORDER BY id DESC LIMIT 500",
                     &[&source_ledger, &source_ledger, &source_project, &source_project, &guardian_project, &guardian_project])?))
             }
+            "store.findNodesByAfterHash" => {
+                const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+                let raw_list = p.get("afterHashes").and_then(Value::as_array).ok_or("afterHashes array required")?;
+                let row_limit = limit(p, 250, 500)?;
+                let mut hashes: Vec<String> = Vec::new();
+                for item in raw_list {
+                    let Some(s) = item.as_str() else { continue; };
+                    let clean = s.trim().to_ascii_lowercase();
+                    if clean.len() != 64 || clean == EMPTY_SHA256 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        continue;
+                    }
+                    if !hashes.contains(&clean) {
+                        hashes.push(clean);
+                        if hashes.len() >= 128 {
+                            break;
+                        }
+                    }
+                }
+                if hashes.is_empty() {
+                    return Ok(json!([]));
+                }
+                let placeholders = std::iter::repeat("?").take(hashes.len()).collect::<Vec<_>>().join(",");
+                let mut args: Vec<SqlValue> = Vec::with_capacity(hashes.len() + 1);
+                for h in hashes {
+                    args.push(SqlValue::Text(h));
+                }
+                args.push(SqlValue::Integer(row_limit));
+                let sql = format!(
+                    "SELECT n.id, n.project_id, p.name AS project_name, p.root, p.subpath, p.workspace_alias,
+                            n.batch_id, b.kind AS batch_kind, b.maid, b.reason AS batch_reason,
+                            n.file_path, n.op, n.before_hash, n.after_hash,
+                            n.reason, n.summary,
+                            COALESCE(NULLIF(n.reason, ''), NULLIF(b.reason, ''), n.summary) AS effective_reason,
+                            n.added, n.removed, n.created_at
+                     FROM nodes n
+                     JOIN projects p ON p.id = n.project_id
+                     LEFT JOIN batches b ON b.id = n.batch_id
+                     WHERE n.after_hash IN ({placeholders})
+                     ORDER BY n.created_at DESC, n.id DESC
+                     LIMIT ?"
+                );
+                Ok(json!(rows_values(&self.db, &sql, &args)?))
+            }
             "store.exportSnapshot" => {
                 // One SQLite read snapshot, not a sequence of potentially interleaved RPC reads.
                 let tx=self.db.unchecked_transaction()?;

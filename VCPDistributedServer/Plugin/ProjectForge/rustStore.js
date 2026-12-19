@@ -336,6 +336,13 @@ class RustProjectStore {
         });
     }
 
+    findNodesByAfterHash(afterHashes = [], { limit = 250 } = {}) {
+        return this._request('store.findNodesByAfterHash', {
+            afterHashes: Array.isArray(afterHashes) ? afterHashes : [],
+            limit,
+        });
+    }
+
     externalInspect(dbPath) {
         return this._request('external.inspect', { dbPath });
     }

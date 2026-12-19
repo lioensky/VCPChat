@@ -16,6 +16,134 @@ const ALL_LEDGERS_ID = 'all';
 const LEDGER_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const WAL_PULSE_INTERVAL_MS = 2000;
 const FS_DEBOUNCE_MS = 180;
+const EMPTY_FILE_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const MAX_PROVENANCE_HOPS = 32;
+
+function isNonEmptySha256(hash) {
+    if (typeof hash !== 'string') return false;
+    const clean = hash.trim().toLowerCase();
+    return /^[a-f0-9]{64}$/.test(clean) && clean !== EMPTY_FILE_SHA256;
+}
+
+function repoBaseRootOf(physicalRoot, subpath = '') {
+    if (!physicalRoot) return '';
+    const depth = String(subpath || '').replace(/\\/g, '/').split('/').filter(Boolean).length;
+    let base = physicalRoot;
+    for (let d = 0; d < depth && base; d++) {
+        base = path.dirname(base);
+    }
+    return base;
+}
+
+function evaluateCandidateAffinity(probe, cand) {
+    if (!cand || cand.op === 'external') return null;
+    if (!isNonEmptySha256(cand.after_hash)) return null;
+    const candProjKey = `${cand.ledgerId}::${cand.project_id}`;
+    if (probe.excludeProjects && probe.excludeProjects.has(candProjKey)) return null;
+    if (cand.ledgerId === probe.ledgerId
+        && cand.project_id === probe.projectId
+        && Number(cand.id) === Number(probe.nodeId)) {
+        return null;
+    }
+
+    const candSubpath = String(cand.subpath || '').trim();
+    const candCanonicalPath = posixJoin(candSubpath, cand.file_path) || String(cand.file_path || '').replace(/\\/g, '/');
+    const candPhysicalRoot = String(cand.root || '').trim();
+    const candPhysicalFileAbs = candPhysicalRoot
+        ? path.resolve(candPhysicalRoot, ...String(cand.file_path || '').split(/[/\\]+/).filter(Boolean))
+        : '';
+
+    if (probe.physicalFileAbs && candPhysicalFileAbs
+        && normalizePathKey(candPhysicalFileAbs) === normalizePathKey(probe.physicalFileAbs)) {
+        return { affinity: 'same-file', score: 2 };
+    }
+
+    if (probe.canonicalPath && candCanonicalPath
+        && candCanonicalPath.toLowerCase() === probe.canonicalPath.toLowerCase()) {
+        const candRepoBase = repoBaseRootOf(candPhysicalRoot, candSubpath);
+        const sameAlias = Boolean(
+            probe.workspaceAlias && cand.workspace_alias
+            && String(probe.workspaceAlias).toLowerCase() === String(cand.workspace_alias).toLowerCase(),
+        );
+        const sameRepoDir = Boolean(
+            probe.repoBaseRoot && candRepoBase
+            && path.basename(probe.repoBaseRoot).toLowerCase() === path.basename(candRepoBase).toLowerCase(),
+        );
+        if (sameAlias || sameRepoDir) {
+            return { affinity: 'worktree-cousin', score: 1 };
+        }
+    }
+    return null;
+}
+
+function extractProvenanceProbesFromLane(orderedNodes, { excludeProjects = null } = {}) {
+    const probes = [];
+    if (!Array.isArray(orderedNodes) || !orderedNodes.length) return probes;
+    for (let idx = 0; idx < orderedNodes.length; idx++) {
+        const node = orderedNodes[idx];
+        const base = {
+            probeKey: node.nodeRef,
+            nodeId: Number(node.id),
+            nodeRef: node.nodeRef,
+            ledgerId: node.ledgerId,
+            projectId: node.projectId,
+            createdAt: node.created_at || null,
+            canonicalPath: node.canonicalPath || node.file_path || '',
+            physicalFileAbs: node.physicalFileAbs || '',
+            repoBaseRoot: node.repoBaseRoot || '',
+            workspaceAlias: node.workspaceAlias || '',
+            excludeProjects,
+        };
+        if (node.op === 'external') {
+            if (isNonEmptySha256(node.after_hash)) {
+                probes.push({
+                    ...base,
+                    kind: 'external_node',
+                    startHash: node.before_hash ? String(node.before_hash).toLowerCase() : null,
+                    targetHash: String(node.after_hash).toLowerCase(),
+                });
+            } else {
+                probes.push({
+                    ...base,
+                    kind: 'external_node',
+                    startHash: node.before_hash ? String(node.before_hash).toLowerCase() : null,
+                    targetHash: null,
+                    unqueryableEmptyHash: true,
+                });
+            }
+            continue;
+        }
+        if (idx > 0 && node.hashGap) {
+            const prev = orderedNodes[idx - 1];
+            if (isNonEmptySha256(node.before_hash)) {
+                probes.push({
+                    ...base,
+                    kind: 'hash_gap',
+                    startHash: prev?.after_hash ? String(prev.after_hash).toLowerCase() : null,
+                    targetHash: String(node.before_hash).toLowerCase(),
+                });
+            } else {
+                probes.push({
+                    ...base,
+                    kind: 'hash_gap',
+                    startHash: prev?.after_hash ? String(prev.after_hash).toLowerCase() : null,
+                    targetHash: null,
+                    unqueryableEmptyHash: true,
+                });
+            }
+            continue;
+        }
+        if (idx === 0 && node.op !== 'create' && isNonEmptySha256(node.before_hash)) {
+            probes.push({
+                ...base,
+                kind: 'initial_base',
+                startHash: null,
+                targetHash: String(node.before_hash).toLowerCase(),
+            });
+        }
+    }
+    return probes;
+}
 
 function normalizePathKey(filePath) {
     const resolved = path.resolve(String(filePath || ''));
@@ -88,7 +216,36 @@ function orderSwimlaneNodes(nodes) {
     if (!Array.isArray(nodes) || nodes.length <= 1) {
         return (nodes || []).map(n => ({ ...n, causalPrevRef: null, hashGap: false }));
     }
-    const byTime = [...nodes].sort((a, b) => {
+    // 跨账本联合编组合流时：若某成员工程在落刀前自动记下的 op='external' 观测快照（after_hash=H），
+    // 已由同泳道另一成员工程的真实署名节点（op!='external', after_hash=H）实证产出，则折叠该冗余观测行，
+    // 让真实产出节点与后续消费节点直接闭合因果链。
+    const authoredByAfter = new Map();
+    for (const n of nodes) {
+        if (n.op !== 'external' && n.after_hash) {
+            const key = String(n.after_hash).toLowerCase();
+            if (!authoredByAfter.has(key)) authoredByAfter.set(key, []);
+            authoredByAfter.get(key).push(n);
+        }
+    }
+    const filtered = nodes.filter(n => {
+        if (n.op !== 'external' || !n.after_hash) return true;
+        const hits = authoredByAfter.get(String(n.after_hash).toLowerCase());
+        if (!hits || !hits.length) return true;
+        const extFileKey = normalizePathKey(n.physicalFileAbs || n.physicalRoot || '');
+        const extTs = Date.parse(n.created_at || '') || 0;
+        const absorbed = hits.some(cand => {
+            if (cand.ledgerId === n.ledgerId && cand.projectId === n.projectId) return false;
+            const candFileKey = normalizePathKey(cand.physicalFileAbs || cand.physicalRoot || '');
+            if (!extFileKey || extFileKey !== candFileKey) return false;
+            const candTs = Date.parse(cand.created_at || '') || 0;
+            return !extTs || !candTs || candTs <= extTs + 10_000;
+        });
+        return !absorbed;
+    });
+    if (filtered.length <= 1) {
+        return filtered.map(n => ({ ...n, causalPrevRef: null, hashGap: false }));
+    }
+    const byTime = [...filtered].sort((a, b) => {
         const ta = Date.parse(a.created_at || '') || 0;
         const tb = Date.parse(b.created_at || '') || 0;
         if (ta !== tb) return ta - tb;
@@ -752,6 +909,7 @@ class LedgerRegistry {
                         projectId,
                         projectName: proj.name,
                         physicalRoot,
+                        repoBaseRoot,
                         workspaceAlias: wsAlias,
                         _batchReason: b.reason || '',
                         _batchMaid: b.maid || null,
@@ -815,9 +973,12 @@ class LedgerRegistry {
         mergedTimeline.sort((a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0));
 
         const multiWorktree = distinctRoots.size > 1;
+        const excludeGroupMembers = new Set(uniqueMembers.map(m => `${m.ledgerId}::${m.projectId}`));
         const lanes = [];
+        const compositeProbes = [];
         for (const [file, laneNodes] of swimlanesMap.entries()) {
             const ordered = orderSwimlaneNodes(laneNodes);
+            compositeProbes.push(...extractProvenanceProbesFromLane(ordered, { excludeProjects: excludeGroupMembers }));
             const ledgersTouched = [...new Set(ordered.map(n => n.ledgerBadge || n.ledgerId))];
             lanes.push({
                 file,
@@ -825,6 +986,15 @@ class LedgerRegistry {
                 ledgers: ledgersTouched,
                 nodes: ordered,
             });
+        }
+        if (compositeProbes.length) {
+            const stitchedMap = await this._resolveProvenanceProbes(compositeProbes);
+            for (const lane of lanes) {
+                lane.nodes = lane.nodes.map(n => {
+                    const prov = stitchedMap.get(n.nodeRef);
+                    return prov ? { ...n, provenance: prov } : n;
+                });
+            }
         }
 
         const files = [...fileStatsMap.values()]
@@ -878,6 +1048,277 @@ class LedgerRegistry {
             timeline: mergedTimeline,
             timelineHasMore: false,
             lanes,
+        };
+    }
+
+    // ---------- 阶段三：跨账本 SHA-256 32 跳因果溯源缝合器 ----------
+
+    async _resolveProvenanceProbes(probes = []) {
+        const out = new Map();
+        if (!Array.isArray(probes) || !probes.length) return out;
+        const cappedProbes = probes.slice(0, 96);
+        const states = [];
+        for (const probe of cappedProbes) {
+            if (probe.unqueryableEmptyHash || !isNonEmptySha256(probe.targetHash)) {
+                if (probe.kind !== 'initial_base') {
+                    out.set(probe.probeKey, {
+                        kind: probe.kind,
+                        status: 'unattributed',
+                        startHash: probe.startHash,
+                        targetHash: probe.targetHash,
+                        earliestReachedHash: probe.targetHash,
+                        unattributedPrefixGap: false,
+                        truncatedAtMaxHops: false,
+                        hopCount: 0,
+                        ledgers: [],
+                        maids: [],
+                        affinity: null,
+                        hops: [],
+                    });
+                }
+                continue;
+            }
+            states.push({
+                probe,
+                cursorHash: probe.targetHash,
+                visited: new Set([probe.targetHash]),
+                hops: [],
+                done: false,
+                status: 'unattributed',
+                truncatedAtMaxHops: false,
+            });
+        }
+        if (!states.length) return out;
+
+        const forge = this.getForge();
+        const ledgers = (await this.listLedgers({ probe: true })).filter(item => item.valid);
+        if (!ledgers.length) return out;
+
+        const queriedHashes = new Set();
+        const byAfterHash = new Map();
+
+        const fetchHashWave = async (rawHashes) => {
+            const batch = [];
+            for (const h of rawHashes) {
+                if (!isNonEmptySha256(h) || queriedHashes.has(h)) continue;
+                queriedHashes.add(h);
+                batch.push(h);
+                if (batch.length >= 128) break;
+            }
+            if (!batch.length) return;
+            const limit = Math.min(500, Math.max(120, batch.length * 4));
+            const settled = await Promise.allSettled(ledgers.map(async (ledger) => {
+                const rows = await forge.findNodesByAfterHash(batch, {
+                    limit,
+                    dbPath: ledger.dbPath,
+                });
+                return { ledger, rows: Array.isArray(rows) ? rows : [] };
+            }));
+            for (const item of settled) {
+                if (item.status !== 'fulfilled') continue;
+                const { ledger, rows } = item.value;
+                for (const row of rows) {
+                    const key = typeof row.after_hash === 'string' ? row.after_hash.trim().toLowerCase() : '';
+                    if (!isNonEmptySha256(key)) continue;
+                    if (!byAfterHash.has(key)) byAfterHash.set(key, []);
+                    byAfterHash.get(key).push({
+                        ...row,
+                        ledgerId: ledger.id,
+                        ledgerLabel: ledger.label,
+                        ledgerBadge: ledger.shortBadge || shortBadgeOf(ledger.id, ledger.label),
+                    });
+                }
+            }
+        };
+
+        for (let depth = 0; depth < MAX_PROVENANCE_HOPS; depth++) {
+            const active = states.filter(s => !s.done);
+            if (!active.length) break;
+            const wave = [...new Set(active.map(s => s.cursorHash).filter(h => isNonEmptySha256(h) && !queriedHashes.has(h)))];
+            if (wave.length) await fetchHashWave(wave);
+
+            for (const s of active) {
+                const rawCandidates = byAfterHash.get(s.cursorHash) || [];
+                const probeTs = Date.parse(s.probe.createdAt || '') || 0;
+                const scored = [];
+                for (const cand of rawCandidates) {
+                    const evalRes = evaluateCandidateAffinity(s.probe, cand);
+                    if (!evalRes) continue;
+                    const candBefore = cand.before_hash ? String(cand.before_hash).trim().toLowerCase() : null;
+                    const closesBridge = Boolean(s.probe.startHash && candBefore === s.probe.startHash);
+                    const crossLedger = cand.ledgerId !== s.probe.ledgerId;
+                    const candTs = Date.parse(cand.created_at || '') || 0;
+                    const notFuture = !probeTs || !candTs || candTs <= probeTs + 10_000;
+                    scored.push({
+                        cand,
+                        affinity: evalRes.affinity,
+                        score: evalRes.score,
+                        closesBridge,
+                        crossLedger,
+                        notFuture,
+                        candTs,
+                    });
+                }
+                if (!scored.length) {
+                    s.done = true;
+                    s.status = s.hops.length > 0 ? 'partial' : 'unattributed';
+                    continue;
+                }
+                scored.sort((a, b) => {
+                    if (a.score !== b.score) return b.score - a.score;
+                    if (a.closesBridge !== b.closesBridge) return a.closesBridge ? -1 : 1;
+                    if (a.notFuture !== b.notFuture) return a.notFuture ? -1 : 1;
+                    if (a.crossLedger !== b.crossLedger) return a.crossLedger ? -1 : 1;
+                    return b.candTs - a.candTs;
+                });
+                const winner = scored[0];
+                const cand = winner.cand;
+                const hopBefore = cand.before_hash ? String(cand.before_hash).trim().toLowerCase() : null;
+                const hopAfter = String(cand.after_hash).trim().toLowerCase();
+                const hop = {
+                    ledgerId: cand.ledgerId,
+                    ledgerLabel: cand.ledgerLabel,
+                    ledgerBadge: cand.ledgerBadge,
+                    projectId: cand.project_id,
+                    projectName: cand.project_name || cand.project_id,
+                    batchId: cand.batch_id != null ? Number(cand.batch_id) : null,
+                    nodeId: Number(cand.id),
+                    nodeRef: `${cand.ledgerId}/${cand.project_id}/n${cand.id}`,
+                    maid: cand.maid || null,
+                    op: cand.op,
+                    filePath: cand.file_path,
+                    beforeHash: hopBefore,
+                    afterHash: hopAfter,
+                    reason: String(cand.effective_reason || cand.reason || cand.batch_reason || cand.summary || '').trim(),
+                    added: Number(cand.added) || 0,
+                    removed: Number(cand.removed) || 0,
+                    createdAt: cand.created_at || null,
+                    affinity: winner.affinity,
+                };
+                s.hops.unshift(hop);
+
+                if (s.probe.startHash !== null && hopBefore === s.probe.startHash) {
+                    s.status = 'complete';
+                    s.done = true;
+                    continue;
+                }
+                if (s.probe.kind === 'initial_base' && (!hopBefore || hop.op === 'create')) {
+                    s.status = 'complete';
+                    s.done = true;
+                    continue;
+                }
+                if (hopBefore && isNonEmptySha256(hopBefore) && !s.visited.has(hopBefore)) {
+                    s.visited.add(hopBefore);
+                    s.cursorHash = hopBefore;
+                } else {
+                    s.status = s.probe.kind === 'initial_base' ? 'complete' : 'partial';
+                    s.done = true;
+                }
+            }
+        }
+
+        for (const s of states) {
+            if (!s.done) {
+                s.done = true;
+                s.truncatedAtMaxHops = true;
+                s.status = s.probe.kind === 'initial_base' ? 'complete' : 'partial';
+            }
+            if (s.probe.kind === 'initial_base' && s.status === 'unattributed') {
+                continue;
+            }
+            out.set(s.probe.probeKey, {
+                kind: s.probe.kind,
+                status: s.status,
+                startHash: s.probe.startHash,
+                targetHash: s.probe.targetHash,
+                earliestReachedHash: s.hops.length ? s.hops[0].beforeHash : s.probe.targetHash,
+                unattributedPrefixGap: s.status === 'partial' && s.hops.length > 0 && s.probe.kind !== 'initial_base',
+                truncatedAtMaxHops: Boolean(s.truncatedAtMaxHops),
+                hopCount: s.hops.length,
+                ledgers: [...new Set(s.hops.map(h => h.ledgerBadge || h.ledgerId))],
+                maids: [...new Set(s.hops.map(h => h.maid).filter(Boolean))],
+                affinity: s.hops.some(h => h.affinity === 'worktree-cousin')
+                    ? 'worktree-cousin'
+                    : (s.hops[0]?.affinity || null),
+                hops: s.hops,
+            });
+        }
+        return out;
+    }
+
+    /**
+     * 对单个工程（主权库或外部账本）内的 external 漂移节点与同文件快照断档（hashGap）执行最多 32 跳跨账本因果缝合。
+     * @param {object} payload
+     * @param {string} [payload.ledgerId='vchat']
+     * @param {string} payload.projectId
+     * @param {Array<object>} [payload.nodes] 前端已拉取的扁平节点快照（省略时由后端自行批量加载）
+     */
+    async stitchProjectProvenance({ ledgerId = PRIMARY_LEDGER_ID, projectId, nodes = null } = {}) {
+        const lid = String(ledgerId || PRIMARY_LEDGER_ID).trim() || PRIMARY_LEDGER_ID;
+        const pid = String(projectId || '').trim();
+        if (!pid) throw new Error('stitchProjectProvenance 需要 projectId。');
+        const detail = await this.getProject(pid, { ledgerId: lid, timelineLimit: 100 });
+        const proj = detail.project;
+        const physicalRoot = proj.rootInfo?.root || proj.root || '';
+        const subpath = String(proj.subpath || '').trim();
+        const repoBaseRoot = repoBaseRootOf(physicalRoot, subpath);
+        const wsAlias = proj.rootInfo?.workspaceAlias || proj.workspace_alias || path.basename(repoBaseRoot || physicalRoot);
+
+        let rawList = Array.isArray(nodes) ? nodes : null;
+        if (!rawList) {
+            const batchesChrono = [...(detail.timeline || [])].reverse();
+            const batchIds = batchesChrono.map(b => Number(b.id)).filter(n => Number.isSafeInteger(n) && n > 0);
+            const bulk = batchIds.length
+                ? await this.getBatchNodesBulk(pid, batchIds, { ledgerId: lid })
+                : { byBatch: {} };
+            rawList = [];
+            for (const b of batchesChrono) {
+                for (const n of (bulk.byBatch?.[String(b.id)] || [])) {
+                    rawList.push(n);
+                }
+            }
+        }
+
+        const byFile = new Map();
+        for (const n of rawList) {
+            const filePath = String(n.file_path || '');
+            const canonicalPath = posixJoin(subpath, filePath) || filePath;
+            const physicalFileAbs = physicalRoot
+                ? path.resolve(physicalRoot, ...filePath.split(/[/\\]+/).filter(Boolean))
+                : '';
+            const nodeRef = n.nodeRef || `${lid}/${pid}/n${n.id}`;
+            const decorated = {
+                ...n,
+                ledgerId: lid,
+                projectId: pid,
+                nodeRef,
+                canonicalPath,
+                physicalRoot,
+                physicalFileAbs,
+                repoBaseRoot,
+                workspaceAlias: wsAlias,
+            };
+            if (!byFile.has(filePath)) byFile.set(filePath, []);
+            byFile.get(filePath).push(decorated);
+        }
+
+        const excludeSelf = new Set([`${lid}::${pid}`]);
+        const allProbes = [];
+        const hashGapRefs = [];
+        for (const fileNodes of byFile.values()) {
+            const ordered = orderSwimlaneNodes(fileNodes);
+            for (const item of ordered) {
+                if (item.hashGap) hashGapRefs.push(item.nodeRef);
+            }
+            allProbes.push(...extractProvenanceProbesFromLane(ordered, { excludeProjects: excludeSelf }));
+        }
+
+        const stitchedMap = await this._resolveProvenanceProbes(allProbes);
+        return {
+            ledgerId: lid,
+            projectId: pid,
+            hashGapNodeRefs: hashGapRefs,
+            byNodeRef: Object.fromEntries(stitchedMap.entries()),
         };
     }
 
@@ -989,6 +1430,8 @@ class LedgerRegistry {
 module.exports = {
     PRIMARY_LEDGER_ID,
     ALL_LEDGERS_ID,
+    EMPTY_FILE_SHA256,
+    MAX_PROVENANCE_HOPS,
     LedgerRegistry,
     orderSwimlaneNodes,
     posixJoin,

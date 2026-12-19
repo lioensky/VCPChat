@@ -318,7 +318,7 @@ const gui = Object.fromEntries([
     'listProjects', 'exportReport', 'getProject', 'getTimeline', 'searchHistory',
     'getBatchNodes', 'getBatchNodesBulk', 'getNodeDetail', 'revertFileChange', 'revertExternalFileChange',
     'acceptProject', 'deleteProject', 'watermark', 'externalInspect', 'externalEvict',
-    'listOverlays', 'setOverlay', 'deleteOverlay', 'listCrossLedgerReverts',
+    'listOverlays', 'setOverlay', 'deleteOverlay', 'listCrossLedgerReverts', 'findNodesByAfterHash',
 ].map(name => [name, (...args) => {
     const state = ensureRuntime();
     if (!MUTATING_GUI.has(name) && state.facade && state.rootsKey === currentRootsKey(state)) {

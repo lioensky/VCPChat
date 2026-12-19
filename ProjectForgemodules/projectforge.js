@@ -707,11 +707,16 @@ function nodeRowHtml(n, { ledgerId = null, projectId = null } = {}) {
     const lid = n.ledgerId || ledgerId || state.detail?.project?.ledgerId || state.activeProjectLedgerId || 'vchat';
     const pid = n.projectId || projectId || state.currentId;
     const nodeRef = n.nodeRef || `${lid}/${pid}/n${n.id}`;
+    const prov = n.provenance || state.detail?.provenanceByNodeRef?.[nodeRef] || null;
+    const provPill = prov && prov.hopCount > 0
+        ? `<span class="bp-prov-inline-pill" title="已由跨账本 SHA-256 因果链穿透实证：${escapeHtml((prov.ledgers || []).join('+'))} (${prov.hopCount}步)">🔗 跨端实证 ${escapeHtml((prov.ledgers || []).join('+'))}</span>`
+        : '';
     return `
         <div class="node-row" data-node="${n.id}" data-node-ref="${escapeHtml(nodeRef)}">
             <code>n${n.id}</code>
             ${opBadge(n.op)}
             <span class="path mono" title="${escapeHtml(n.canonicalPath || n.file_path)}">${escapeHtml(n.canonicalPath || n.file_path)}</span>
+            ${provPill}
             <span class="muted">${escapeHtml(n.reason || n.summary || '')}</span>
             <span><span class="plus">+${n.added}</span>/<span class="minus">-${n.removed}</span></span>
         </div>`;
@@ -920,6 +925,16 @@ async function openNode(nodeId, { ledgerId = null, projectId = null } = {}) {
         }
     }
 
+    const currentNodeRef = `${targetLid}/${targetPid}/n${node.id}`;
+    const cachedProv = state.detail?.provenanceByNodeRef?.[currentNodeRef] || null;
+    const renderProvMetaHtml = prov => {
+        if (!prov || !prov.hopCount) return '';
+        const hops = prov.hops || [];
+        const lastHop = hops[hops.length - 1];
+        const maidsTxt = prov.maids?.length ? prov.maids.map(m => '@' + escapeHtml(m)).join(', ') : '跨端工具';
+        return `<button type="button" class="revert-cross-pill prov-jump-pill" data-jump-ledger="${escapeHtml(lastHop.ledgerId)}" data-jump-project="${escapeHtml(lastHop.projectId)}" data-jump-node="${Number(lastHop.nodeId)}">🔗 跨端实证 · ${maidsTxt} 于 ${escapeHtml(lastHop.ledgerBadge || lastHop.ledgerId)}:${escapeHtml(lastHop.projectId)} n${Number(lastHop.nodeId)}${prov.hopCount > 1 ? ` (共${prov.hopCount}步)` : ''}</button>`;
+    };
+
     $('node-meta').innerHTML = `
         <span>批次 <code>b${node.batch_id ?? '-'}</code></span>
         <span>操作者 ${maidHtml(batch?.maid, batch?.kind)}</span>
@@ -928,8 +943,32 @@ async function openNode(nodeId, { ledgerId = null, projectId = null } = {}) {
         ${todo ? `<span>关联 Todo #${todo.seq} ${escapeHtml(todo.title)}</span>` : ''}
         ${laterChanges ? `<span style="color:var(--pf-warn)">此后该文件还有 ${laterChanges} 次改动</span>` : ''}
         ${crossBadgeHtml}
+        <span id="node-prov-slot">${renderProvMetaHtml(cachedProv)}</span>
         <span class="reason">${escapeHtml(node.reason || batch?.reason || node.summary || '（未记录原因）')}</span>`;
     $('revert-reason').value = '';
+
+    if (!cachedProv && node.op === 'external' && typeof api?.projectForgeStitchProvenance === 'function') {
+        call(api.projectForgeStitchProvenance({
+            ledgerId: targetLid,
+            projectId: targetPid,
+            nodes: [{
+                id: node.id,
+                nodeRef: currentNodeRef,
+                file_path: node.file_path,
+                op: node.op,
+                before_hash: node.before_hash || null,
+                after_hash: node.after_hash || null,
+                created_at: node.created_at || null,
+            }],
+        })).then(res => {
+            if (state.nodeEpoch !== myNodeEpoch) return;
+            const prov = res?.byNodeRef?.[currentNodeRef];
+            const slot = $('node-prov-slot');
+            if (slot && prov && prov.hopCount > 0) {
+                slot.innerHTML = renderProvMetaHtml(prov);
+            }
+        }).catch(() => {});
+    }
 
     const projMeta = targetProjectMeta || state.detail?.project;
     const writable = projMeta?.rootInfo?.writable !== false && !projMeta?.deleted_at;

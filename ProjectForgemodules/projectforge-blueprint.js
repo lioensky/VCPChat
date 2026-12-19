@@ -79,6 +79,70 @@ function bpDeltaHtml(added, removed) {
     return '<span class="bp-delta"><span class="plus">+' + (Number(added) || 0) + '</span> <span class="minus">−' + (Number(removed) || 0) + '</span></span>';
 }
 
+function bpRenderHopButtons(hops = []) {
+    if (!Array.isArray(hops) || !hops.length) return '';
+    const display = hops.length <= 4
+        ? hops.map(h => ({ type: 'hop', hop: h }))
+        : [
+            { type: 'hop', hop: hops[0] },
+            { type: 'ellipsis', count: hops.length - 3 },
+            { type: 'hop', hop: hops[hops.length - 2] },
+            { type: 'hop', hop: hops[hops.length - 1] },
+        ];
+    return display.map(item => {
+        if (item.type === 'ellipsis') {
+            return `<span class="bp-prov-ellipsis">…+${item.count}步…</span>`;
+        }
+        const h = item.hop;
+        const tip = `${h.ledgerLabel || h.ledgerId} · ${h.projectName || h.projectId} · @${h.maid || '未署名'} · ${h.op}${h.reason ? '\n' + h.reason : ''}`;
+        return `<button type="button" class="bp-prov-hop" data-node="${Number(h.nodeId)}" data-node-ref="${escapeHtml(h.nodeRef)}" title="${escapeHtml(tip)}">${escapeHtml(h.ledgerBadge || h.ledgerId)}:${escapeHtml(h.projectId)}·n${Number(h.nodeId)}</button>`;
+    }).join('');
+}
+
+function bpProvenanceRowHtml(prov, { isHashGap = false } = {}) {
+    if (!prov || !prov.hopCount) {
+        if (!isHashGap) return '';
+        return '<div class="bp-prov-row bp-prov-unattributed" title="与上一节点快照哈希不连续，且已挂载账本中均无同源快照（编辑器手动保存、脚本落盘或分支切换）">' +
+            '<span class="bp-prov-title">⚡ 未纳管磁盘写入（编辑器手动保存 / 脚本落盘）</span>' +
+        '</div>';
+    }
+    const maidsTxt = prov.maids?.length ? prov.maids.map(m => '@' + escapeHtml(m)).join(', ') : '未署名工具';
+    const lastReason = prov.hops?.[prov.hops.length - 1]?.reason || '';
+    const prefixWarn = prov.unattributedPrefixGap
+        ? '<span class="bp-prov-prefix-warn" title="前序存在未纳管手动保存，随后由外部账本接力写入">⚡ 前序含未纳管落盘 →</span>'
+        : '';
+    const cousinTag = prov.affinity === 'worktree-cousin'
+        ? '<span class="bp-prov-cousin" title="跨工作树同源快照命中">跨工作树同源</span>'
+        : '';
+    const stepSummary = prov.hopCount > 1 ? ` · ${prov.hopCount}步因果链` : '';
+    const truncNote = prov.truncatedAtMaxHops ? ' (达32跳上限)' : '';
+    const reasonHtml = lastReason ? `<span class="bp-prov-reason" title="${escapeHtml(lastReason)}">：${escapeHtml(lastReason)}</span>` : '';
+    const cls = prov.status === 'complete' ? 'bp-prov-complete' : 'bp-prov-partial';
+    return `<div class="bp-prov-row ${cls}">` +
+        prefixWarn +
+        `<span class="bp-prov-title">🔗 跨端实证 · ${maidsTxt}${stepSummary}${truncNote}</span>` +
+        cousinTag +
+        `<span class="bp-prov-hops">${bpRenderHopButtons(prov.hops)}</span>` +
+        reasonHtml +
+    '</div>';
+}
+
+function bpOrderSingleLaneNodes(nodes) {
+    if (!Array.isArray(nodes) || nodes.length <= 1) {
+        return (nodes || []).map(n => ({ ...n, hashGap: false }));
+    }
+    return nodes.map((node, idx) => {
+        if (idx === 0) return { ...node, hashGap: false };
+        const prev = nodes[idx - 1];
+        const prevAfter = prev.after_hash || null;
+        const currBefore = node.before_hash || null;
+        return {
+            ...node,
+            hashGap: prevAfter !== currBefore,
+        };
+    });
+}
+
 /** 卡片：op 字（色）+ 可选跨库来源签 + todo（灰）+ 跨库回退徽章 + 元数据（等宽灰，靠右）/ 正文「为什么」+ 因果桥提示。 */
 function bpCardHtml(n, fresh, todoMap, { isGroup = false, multiWorktree = false, revertMap = null } = {}) {
     const id = Number(n.id);
@@ -99,12 +163,8 @@ function bpCardHtml(n, fresh, todoMap, { isGroup = false, multiWorktree = false,
         : '';
     const whyHtml = reason ? '<div class="bp-why">' + escapeHtml(reason) + '</div>' : '';
     let bridgeHtml = '';
-    if (isGroup) {
-        if (n.hashGap) {
-            bridgeHtml = '<div class="bp-gap-bridge" title="与上一节点快照哈希不连续，中间存在编辑器手动保存、脚本写入或分支切换">⚡ 未纳管间隙</div>';
-        } else if (n.causalPrevRef && n.causalPrevRef.split('/')[0] !== (n.ledgerId || '')) {
-            bridgeHtml = '<div class="bp-causal-bridge" title="快照哈希与上一前端节点严丝合缝承接">🔗 跨前端因果承接</div>';
-        }
+    if (isGroup && !n.hashGap && n.causalPrevRef && n.causalPrevRef.split('/')[0] !== (n.ledgerId || '')) {
+        bridgeHtml = '<div class="bp-causal-bridge" title="快照哈希与上一前端节点严丝合缝承接">🔗 跨前端因果承接</div>';
     }
     return '<div class="bp-card ' + bpOpClass(n.op) + (fresh ? ' bp-pop' : '') + '" data-node="' + id + '" data-node-ref="' + escapeHtml(nodeRef) + '" tabindex="0" role="button" title="查看节点 n' + id + ' 的 Diff">' +
         '<div class="bp-card-head">' +
@@ -117,32 +177,74 @@ function bpCardHtml(n, fresh, todoMap, { isGroup = false, multiWorktree = false,
         '</div>' + whyHtml + bridgeHtml + '</div>';
 }
 
-/** 连续外部节点合并为一条细行：同一句警告只说一次，nid 逐个可点。 */
-function bpExtRowHtml(run, freshKeys, defaultPrefix) {
+/** 连续外部节点合并为一条细行；若已由跨账本 SHA-256 因果缝合命中实证，则升级为可点击跨端实证卡。 */
+function bpExtRowHtml(run, freshKeys, defaultPrefix, provenanceMap = null) {
     const keyOf = n => n.nodeRef || `${defaultPrefix}/n${Number(n.id)}`;
     const fresh = run.some(n => freshKeys.has(keyOf(n)));
-    const label = run.length > 1 ? '外部 ×' + run.length + ' · 无快照保护' : '外部 · 无快照保护';
     const ids = run.map(n => {
         const ref = keyOf(n);
         const prefix = n.ledgerBadge ? `${escapeHtml(n.ledgerBadge)}:` : '';
         return '<button type="button" class="bp-ext-node" data-node="' + Number(n.id) + '" data-node-ref="' + escapeHtml(ref) + '">' + prefix + 'n' + Number(n.id) + '</button>';
     }).join('');
-    return '<div class="bp-ext' + (fresh ? ' bp-pop' : '') + '" title="工程外改动（直接写文件 / CLI 等），未经本账本 ProjectForge">' +
+
+    const matchedProvs = run
+        .map(n => n.provenance || (provenanceMap ? provenanceMap.get(keyOf(n)) : null))
+        .filter(p => p && p.hopCount > 0);
+    if (matchedProvs.length) {
+        const mergedHops = [];
+        const seenRef = new Set();
+        const maids = new Set();
+        let hasPrefixGap = false;
+        let hasCousin = false;
+        for (const p of matchedProvs) {
+            if (p.unattributedPrefixGap) hasPrefixGap = true;
+            if (p.affinity === 'worktree-cousin') hasCousin = true;
+            for (const m of (p.maids || [])) maids.add(m);
+            for (const h of (p.hops || [])) {
+                if (!seenRef.has(h.nodeRef)) {
+                    seenRef.add(h.nodeRef);
+                    mergedHops.push(h);
+                }
+            }
+        }
+        const maidsTxt = maids.size ? [...maids].map(m => '@' + escapeHtml(m)).join(', ') : '跨端工具';
+        const lastReason = mergedHops[mergedHops.length - 1]?.reason || '';
+        return '<div class="bp-ext bp-ext-stitched' + (fresh ? ' bp-pop' : '') + '" title="已通过 SHA-256 跨账本因果链穿透实证归因，点击外部节点胶囊直达源账本 Diff">' +
+            (hasPrefixGap ? '<span class="bp-prov-prefix-warn">⚡ 前序含未纳管落盘 →</span>' : '') +
+            '<span class="bp-ext-label">🔗 跨端实证 · ' + maidsTxt + (mergedHops.length > 1 ? ' (' + mergedHops.length + '步)' : '') + '</span>' +
+            (hasCousin ? '<span class="bp-prov-cousin">跨工作树同源</span>' : '') +
+            '<span class="bp-prov-hops">' + bpRenderHopButtons(mergedHops) + '</span>' +
+            (lastReason ? '<span class="bp-prov-reason">：' + escapeHtml(lastReason) + '</span>' : '') +
+            '<span class="bp-ext-local-ids">' + ids + '</span>' +
+        '</div>';
+    }
+
+    const label = run.length > 1
+        ? '外部 ×' + run.length + ' · 未纳管磁盘写入'
+        : '外部 · 未纳管磁盘写入';
+    return '<div class="bp-ext' + (fresh ? ' bp-pop' : '') + '" title="工程外改动（编辑器手动保存 / 脚本落盘），已挂载账本中无匹配快照">' +
         '<span class="bp-ext-label">' + label + '</span>' + ids + '</div>';
 }
 
 function bpLaneBodyHtml(nodes, freshKeys, todoMap, opts = {}) {
     const defaultPrefix = opts.defaultPrefix || 'vchat/unknown';
+    const provenanceMap = opts.provenanceMap || null;
     const keyOf = n => n.nodeRef || `${defaultPrefix}/n${Number(n.id)}`;
     let html = '';
     let run = [];
     const flush = () => {
-        if (run.length) { html += bpExtRowHtml(run, freshKeys, defaultPrefix); run = []; }
+        if (run.length) { html += bpExtRowHtml(run, freshKeys, defaultPrefix, provenanceMap); run = []; }
     };
-    for (const n of nodes) {
+    for (let idx = 0; idx < nodes.length; idx++) {
+        const n = nodes[idx];
         if (n.op === 'external') { run.push(n); continue; }
         flush();
-        html += bpCardHtml(n, freshKeys.has(keyOf(n)), todoMap, opts);
+        const ref = keyOf(n);
+        const prov = n.provenance || (provenanceMap ? provenanceMap.get(ref) : null);
+        if (n.hashGap || (prov && prov.hopCount > 0)) {
+            html += bpProvenanceRowHtml(prov, { isHashGap: Boolean(n.hashGap) });
+        }
+        html += bpCardHtml(n, freshKeys.has(ref), todoMap, opts);
     }
     flush();
     return html;
@@ -206,7 +308,15 @@ async function renderBlueprintDynamic(host, projectId) {
 
     const ledgerId = detail.project?.ledgerId || state.currentLedgerId || 'vchat';
     const cKey = detail.isCompositeGroup ? `group::${detail.project?.id || projectId}` : bpCacheKey(projectId, ledgerId);
-    const cache = BP_CACHE.get(cKey) || { byBatch: new Map(), rendered: new Set(), booted: false };
+    const cache = BP_CACHE.get(cKey) || {
+        byBatch: new Map(),
+        rendered: new Set(),
+        provenanceByRef: new Map(),
+        stitchSignature: '',
+        stitching: false,
+        booted: false,
+    };
+    if (!cache.provenanceByRef) cache.provenanceByRef = new Map();
     BP_CACHE.set(cKey, cache);
     const firstRender = !cache.booted;
 
@@ -360,6 +470,22 @@ async function renderBlueprintDynamic(host, projectId) {
         lanes.get(key).push(n);
     });
 
+    let hasStitchCandidates = false;
+    let stitchedHitCount = 0;
+    let unattributedGapCount = 0;
+    for (const [file, laneNodes] of lanes.entries()) {
+        const ordered = bpOrderSingleLaneNodes(laneNodes);
+        lanes.set(file, ordered);
+        ordered.forEach((n, idx) => {
+            if (n.op === 'external' || n.hashGap || (idx === 0 && n.op !== 'create' && n.before_hash)) {
+                hasStitchCandidates = true;
+            }
+            const prov = cache.provenanceByRef.get(n.nodeRef);
+            if (prov && prov.hopCount > 0) stitchedHitCount += 1;
+            else if (n.hashGap) unattributedGapCount += 1;
+        });
+    }
+
     const st = detail.project?.stats || {};
     const rollbackCount = flat.filter(n => n.op === 'rollback').length;
     const externalCount = flat.filter(n => n.op === 'external').length;
@@ -381,6 +507,7 @@ async function renderBlueprintDynamic(host, projectId) {
             '<div class="bp-lane-body">' + bpLaneBodyHtml(nodes, freshKeys, todoMap, {
                 isGroup: false,
                 revertMap,
+                provenanceMap: cache.provenanceByRef,
                 defaultPrefix,
             }) + '</div>' +
         '</div>';
@@ -394,13 +521,15 @@ async function renderBlueprintDynamic(host, projectId) {
                 '<span class="bp-chip">文件<b>' + lanes.size + '</b></span>' +
                 '<span class="bp-chip">' + bpDeltaHtml(st.added, st.removed) + '</span>' +
                 '<span class="bp-chip">返工<b>' + rollbackCount + '</b></span>' +
+                (stitchedHitCount ? '<span class="bp-chip bp-ok-chip">跨端实证<b>' + stitchedHitCount + '</b></span>' : '') +
                 (externalCount ? '<span class="bp-chip bp-warn-chip">外部动刀<b>' + externalCount + '</b></span>' : '') +
+                (unattributedGapCount ? '<span class="bp-chip bp-warn-chip">未纳管间隙<b>' + unattributedGapCount + '</b></span>' : '') +
                 '<span class="bp-chip">耗时<b>' + escapeHtml(durationTxt) + '</b></span>' +
                 '<span class="bp-live"><span class="bp-live-dot"></span>实时投影 · 施工变动自动生长</span>' +
             '</div>' +
             '<div class="bp-canvas">' + lanesHtml + '</div>' +
             '<div class="bp-foot">' +
-                '<span>数据源：' + escapeHtml(sourceLabel) + ' 实时投影（GetProject + GetBatchNodesBulk），零编造。</span>' +
+                '<span>数据源：' + escapeHtml(sourceLabel) + ' 实时投影（GetProject + GetBatchNodesBulk + SHA-256 跨端因果缝合），零编造。</span>' +
                 '<span>验收状态：' + escapeHtml(statusTxt) + '</span>' +
             '</div>' +
         '</div>';
@@ -408,4 +537,45 @@ async function renderBlueprintDynamic(host, projectId) {
     flat.forEach(n => cache.rendered.add(n.nodeRef));
     cache.booted = true;
     bpBindCardEvents(host);
+
+    const stitchSig = `${flat.length}:${flat[flat.length - 1]?.nodeRef || ''}`;
+    if (hasStitchCandidates
+        && cache.stitchSignature !== stitchSig
+        && !cache.stitching
+        && typeof api?.projectForgeStitchProvenance === 'function') {
+        cache.stitching = true;
+        const lightNodes = flat.map(n => ({
+            id: n.id,
+            nodeRef: n.nodeRef,
+            file_path: n.file_path,
+            op: n.op,
+            before_hash: n.before_hash || null,
+            after_hash: n.after_hash || null,
+            created_at: n.created_at || null,
+        }));
+        call(api.projectForgeStitchProvenance({
+            ledgerId,
+            projectId,
+            nodes: lightNodes,
+        })).then(res => {
+            cache.stitchSignature = stitchSig;
+            const byRef = res?.byNodeRef || {};
+            let changed = false;
+            for (const [ref, prov] of Object.entries(byRef)) {
+                if (!cache.provenanceByRef.has(ref) || cache.provenanceByRef.get(ref)?.hopCount !== prov?.hopCount) {
+                    changed = true;
+                }
+                cache.provenanceByRef.set(ref, prov);
+            }
+            if (state.detail === detail) {
+                detail.provenanceByNodeRef = Object.fromEntries(cache.provenanceByRef.entries());
+            }
+            if (changed && state.detail === detail && state.currentId === projectId && host.isConnected) {
+                const anchor = bpCaptureScroll(host);
+                renderBlueprintDynamic(host, projectId).then(() => bpRestoreScroll(host, anchor)).catch(() => {});
+            }
+        }).catch(() => {}).finally(() => {
+            cache.stitching = false;
+        });
+    }
 }

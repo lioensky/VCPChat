@@ -23,6 +23,7 @@ module.exports = {
         projectForgeGetBatchBulk: invoke('project-forge:get-batch-bulk', 'projectId', 'batchIds', 'options'),
         projectForgeGetNode: invoke('project-forge:get-node', 'projectId', 'nodeId', 'options'),
         projectForgeGetCompositeGroup: invoke('project-forge:get-composite-group', 'payload'),
+        projectForgeStitchProvenance: invoke('project-forge:stitch-provenance', 'payload'),
         projectForgeListOverlays: invoke('project-forge:list-overlays', 'scope'),
         projectForgeSetOverlay: invoke('project-forge:set-overlay', 'scope', 'key', 'payload'),
         projectForgeDeleteOverlay: invoke('project-forge:delete-overlay', 'scope', 'key'),
