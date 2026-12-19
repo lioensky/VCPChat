@@ -23,6 +23,7 @@ const { createSleepStreamIdle, getChatStreamDispatcher } = require('../chat/slee
 const { createSleepStreamRequests } = require('../chat/sleepStreamRequests');
 const { applyHostedNativeFc } = require('../chat/hostedNativeFc');
 const { createTopicMarkerStore, normalizeTopicMarker } = require('../services/topicMarkerStore');
+const { isUntitled: isUntitledTopicTitle } = require('../shared/topicTitleInput');
 
 /**
  * 若 filePath 属于已登记工作区且是文本/代码文件，创建真实路径实时引用；否则返回 null，
@@ -807,30 +808,42 @@ function initialize(mainWindow, context) {
         }
     });
 
-    ipcMain.handle('save-agent-topic-title', async (event, agentId, topicId, newTitle) => {
-        if (!topicId || !newTitle) return { error: "保存话题标题失败: topicId 或 newTitle 未提供。" };
+    ipcMain.handle('save-agent-topic-title', async (event, agentId, topicId, newTitle, options = {}) => {
+        const trimmedTitle = typeof newTitle === 'string' ? newTitle.trim() : '';
+        if (!agentId || !topicId || !trimmedTitle) {
+            return { success: false, error: "保存话题标题失败: agentId、topicId 或 newTitle 未提供。" };
+        }
+        const onlyIfDefault = Boolean(options?.onlyIfDefault);
         try {
             if (agentConfigManager) {
-                await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
+                return await agentConfigManager.runAgentOperation(agentId, async () => {
+                    const { configPath } = agentConfigManager.getAgentPaths(agentId);
+                    if (!await fs.pathExists(configPath)) {
+                        throw new Error('AGENT_DELETED');
+                    }
+                    const existingConfig = await agentConfigManager.readAgentConfig(agentId);
                     if (!existingConfig.topics || !Array.isArray(existingConfig.topics)) {
-                        return existingConfig;
+                        return { success: false, skipped: true, error: '话题不存在或已被删除。', topics: [] };
+                    }
+                    const topicIndex = existingConfig.topics.findIndex(t => t.id === topicId);
+                    if (topicIndex === -1) {
+                        return { success: false, skipped: true, error: '话题不存在或已被删除。', topics: existingConfig.topics };
+                    }
+                    if (onlyIfDefault && !isUntitledTopicTitle(existingConfig.topics[topicIndex].name, 'agent')) {
+                        return { success: false, skipped: true, topics: existingConfig.topics };
                     }
                     const updatedConfig = { ...existingConfig, topics: [...existingConfig.topics] };
-                    const topicIndex = updatedConfig.topics.findIndex(t => t.id === topicId);
-                    if (topicIndex !== -1) {
-                        updatedConfig.topics[topicIndex] = { ...updatedConfig.topics[topicIndex], name: newTitle };
-                    }
-                    return updatedConfig;
+                    updatedConfig.topics[topicIndex] = { ...updatedConfig.topics[topicIndex], name: trimmedTitle };
+                    await agentConfigManager.writeAgentConfig(agentId, updatedConfig, { requireExisting: true });
+                    return { success: true, topics: updatedConfig.topics };
                 });
-                const updatedConfig = await agentConfigManager.readAgentConfig(agentId);
-                return { success: true, topics: updatedConfig.topics };
             } else {
                 console.error(`AgentConfigManager not available, cannot safely save topic title for agent ${agentId}`);
-                return { error: 'AgentConfigManager 未初始化，无法安全保存话题标题。' };
+                return { success: false, error: 'AgentConfigManager 未初始化，无法安全保存话题标题。' };
             }
         } catch (error) {
-            console.error(`保存Agent ${agentId} 话题 ${topicId} 标题为 "${newTitle}" 失败:`, error);
-            return { error: error.message };
+            console.error(`保存Agent ${agentId} 话题 ${topicId} 标题为 "${trimmedTitle}" 失败:`, error);
+            return { success: false, error: error.message };
         }
     });
 
