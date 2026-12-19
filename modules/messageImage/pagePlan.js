@@ -19,6 +19,7 @@ function measureBreaks(item) {
     const CARDS = [
         '.vcp-tool-run-line', '.vcp-tool-use-bubble', '.vcp-tool-result-bubble', '.vcp-tool-call-summary-bubble',
         '.vcp-tool-run-calls', '[data-vcp-tool-run]', '[data-vcp-block-type="tool-batch"]',
+        '.vcp-tool-process', '[data-vcp-block-type="tool-process"]',
         '.vcp-thought-chain-bubble', '.name-time-block',
     ].join(',');
     const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
@@ -54,12 +55,20 @@ function measureBreaks(item) {
         const bottom = after && after.height ? after.top + Math.min(after.height, 60) : rect.bottom;
         add('atom', { top, bottom });
     }
-    // 空盒子也可能画了背景或边框（例如纯样式分割条）。
-    for (const node of item.querySelectorAll(`${ATOMS}, :empty`)) {
+    const doc = item.ownerDocument;
+    const view = doc.defaultView;
+    // 空盒子也可能画了背景或边框（例如纯样式分割条）；跳过绝对/固定定位的空装饰遮罩，超高流内空条归入 block 以免锁死内部断点。
+    for (const node of item.querySelectorAll(ATOMS)) {
         if (node.parentElement?.closest('svg')) continue;
         add('atom', node.getBoundingClientRect(), node);
     }
-    const doc = item.ownerDocument;
+    for (const node of item.querySelectorAll(':empty')) {
+        if (node.matches(ATOMS) || node.parentElement?.closest('svg')) continue;
+        const css = view?.getComputedStyle(node);
+        if (css && (css.position === 'absolute' || css.position === 'fixed')) continue;
+        const rect = node.getBoundingClientRect();
+        add(rect.height > 120 ? 'block' : 'atom', rect, node);
+    }
     const walker = doc.createTreeWalker(item, 4 /* NodeFilter.SHOW_TEXT */);
     const range = doc.createRange();
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {

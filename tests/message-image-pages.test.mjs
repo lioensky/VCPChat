@@ -235,6 +235,20 @@ test('只有一个超高盒子、无自然断点时，硬切也不能只剩气�
     assert.equal(plan[0].height + plan[1].height, 1160);
 });
 
+test('绝对定位的空装饰遮罩与超高流内空侧栏条不锁死卡片断点，流内高空色块仍不跳过', (t) => {
+    const cards = [0, 462, 924].map((y) => `<div class="card" data-y="${y} ${y + 450}"><p data-y="${y} ${y + 225}"></p><p data-y="${y + 225} ${y + 450}"></p></div>`);
+    const overlay = measured(t, 1374, `<div id="vcp-root" data-y="0 1374"><div style="position:absolute;inset:0" data-y="0 1374"></div>${cards.join('')}</div>`);
+    assert.deepEqual(overlay.breaks.filter(([, level]) => !level), [[450, 0, 462], [912, 0, 924]]);
+    assert.deepEqual(planPages([overlay], 800).map((p) => p.height), [912, 450]);
+
+    const stripe = measured(t, 1320, '<div data-y="0 1320"><div data-y="0 1320"></div><div><p data-y="0 650"></p><p data-y="670 1320"></p></div></div>');
+    assert.ok(stripe.breaks.some(([y]) => y >= 650 && y <= 670), JSON.stringify(stripe.breaks));
+
+    const swatch = measured(t, 1520, '<p data-y="0 650"></p><div style="background:red" data-y="660 860"></div><p data-y="870 1520"></p>');
+    const swatchPages = planPages([swatch], 800);
+    assert.ok(swatchPages.some(({ pieces: [p] }) => p.top <= 660 && p.bottom >= 860), JSON.stringify(swatch.breaks));
+});
+
 test('placeBitmaps 按位置贴到底板上，空处为底色，超出底板的部分裁掉', () => {
     const red = { width: 2, height: 2, x: 1, y: 0, data: Buffer.from(Array(4).fill([0, 0, 255, 255]).flat()) };
     const green = { width: 3, height: 2, x: 2, y: 2, data: Buffer.from(Array(6).fill([0, 255, 0, 255]).flat()) };
