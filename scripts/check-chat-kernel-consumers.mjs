@@ -17,17 +17,25 @@ const ignoredProductionDirectoryNames = new Set([
     'tests',
     'vendor',
 ]);
-const ignoredProductionDirectoryPaths = new Set(['audio_engine/AppData']);
+const ignoredProductionDirectoryPaths = new Set(['AppData', 'audio_engine/AppData']);
+const trackedAppDataSubtrees = ['AppData/LoomApps/example-mobile'];
+const isWithinIgnoredPath = rel => [...ignoredProductionDirectoryPaths].some(
+    ignored => rel === ignored || rel.startsWith(`${ignored}/`)
+);
+const canReachTrackedAppData = rel => trackedAppDataSubtrees.some(
+    tracked => rel === tracked || rel.startsWith(`${tracked}/`) || tracked.startsWith(`${rel}/`)
+);
 const productionFiles = [];
 const collectProductionFiles = (directory, relative = '') => {
     if (!fs.existsSync(directory)) return;
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         const rel = path.join(relative, entry.name).replaceAll(path.sep, '/');
         if (entry.isDirectory()) {
-            if (!ignoredProductionDirectoryNames.has(entry.name) && !ignoredProductionDirectoryPaths.has(rel)) {
-                collectProductionFiles(path.join(directory, entry.name), rel);
-            }
+            if (ignoredProductionDirectoryNames.has(entry.name)) continue;
+            if (isWithinIgnoredPath(rel) && !canReachTrackedAppData(rel)) continue;
+            collectProductionFiles(path.join(directory, entry.name), rel);
         } else if (/\.(?:js|mjs|html)$/.test(entry.name)) {
+            if (isWithinIgnoredPath(rel) && !trackedAppDataSubtrees.some(tracked => rel.startsWith(`${tracked}/`))) continue;
             productionFiles.push(rel);
         }
     }
