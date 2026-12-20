@@ -1,16 +1,50 @@
 'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-module.exports = function mount(app, manager, workspaces, key = process.env.PROJECTFORGE_MCP_TOKEN) {
-    if (!key || key.length < 32) return;
+const dotenv = require('dotenv');
+
+function createPluginEnvReader(manager) {
+    let cachedPath = '', cachedMtime = -1, cachedSize = -1, cachedEnv = null;
+    return () => {
+        const plugin = manager?.getPlugin?.('ProjectForge');
+        if (!plugin) return {};
+        if (plugin.basePath) {
+            const envFile = path.join(plugin.basePath, 'config.env');
+            try {
+                const stat = fs.statSync(envFile);
+                if (envFile !== cachedPath || stat.mtimeMs !== cachedMtime || stat.size !== cachedSize || !cachedEnv) {
+                    cachedEnv = dotenv.parse(fs.readFileSync(envFile, 'utf8'));
+                    cachedPath = envFile;
+                    cachedMtime = stat.mtimeMs;
+                    cachedSize = stat.size;
+                }
+                return cachedEnv;
+            } catch {
+                cachedEnv = null;
+            }
+        }
+        return plugin.pluginSpecificEnvConfig || {};
+    };
+}
+
+module.exports = function mount(app, manager, workspaces, key) {
+    const readPluginEnv = createPluginEnvReader(manager);
+    const resolveValue = flag => {
+        const raw = readPluginEnv()[flag];
+        return (raw !== undefined && String(raw).trim() !== '') ? String(raw).trim() : process.env[flag];
+    };
     app.post('/projectforge/mcp', async (req, res) => {
-        if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) || req.headers.authorization !== `Bearer ${key}`) return res.sendStatus(403);
+        const activeKey = typeof key === 'string' ? key.trim() : String(resolveValue('PROJECTFORGE_MCP_TOKEN') ?? '').trim();
+        if (!activeKey || activeKey.length < 32) return res.sendStatus(404);
+        if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) || req.headers.authorization !== `Bearer ${activeKey}`) return res.sendStatus(403);
         try {
-            const { name, args } = req.body;
+            const { name, args } = req.body || {};
             const { tools, validateArguments } = require('./Plugin/ProjectForge/mcpbridge/tools.cjs');
             const { searchTool, createSearcher } = require('./Plugin/ProjectForge/mcpbridge/search.cjs');
             const tool = [...tools, searchTool].find(t => t.name === name);
-            if (!tool || ['Bash','EvalSymbol','PurgeProjects'].includes(tool.command) && process.env[`PROJECTFORGE_MCP_${tool.command.toUpperCase()}`] !== 'true') throw new Error('Unknown or disabled MCP command');
-            const { maid, valet, agent, ...params } = args;
+            if (!tool || ['Bash','EvalSymbol','PurgeProjects'].includes(tool.command) && String(resolveValue(`PROJECTFORGE_MCP_${tool.command.toUpperCase()}`) ?? '').toLowerCase() !== 'true') throw new Error('Unknown or disabled MCP command');
+            const { maid, valet, agent, ...params } = args || {};
             const names = [maid,valet,agent].filter(v => typeof v === 'string' && v.trim()).map(v => v.trim());
             if (new Set(names).size !== 1) throw new Error('需要唯一署名 maid / valet / agent');
             validateArguments(tool, params);

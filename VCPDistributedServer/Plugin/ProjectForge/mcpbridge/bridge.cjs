@@ -14,9 +14,11 @@ function loadConfig(filename) {
     const raw = JSON.parse(fs.readFileSync(filename,'utf8').replace(/^\uFEFF/,''));
     const flags = ['enableEval','enableBash','enablePurge','enableTopic'];
     for (const k of Object.keys(raw)) {
-        if (flags.includes(k) ? typeof raw[k] !== 'boolean' : !['port','vcpUrl','vcpToolKey'].includes(k)) throw new Error(`Unknown or invalid config field: ${k}`);
+        if (flags.includes(k) ? typeof raw[k] !== 'boolean' : !['port','vcpUrl','vcpToolKey','token'].includes(k)) throw new Error(`Unknown or invalid config field: ${k}`);
     }
-    const token = process.env.PROJECTFORGE_MCP_TOKEN;
+    if (raw.token !== undefined && typeof raw.token !== 'string') throw new Error('Unknown or invalid config field: token');
+    const cfgToken = typeof raw.token === 'string' ? raw.token.trim() : '';
+    const token = cfgToken || process.env.PROJECTFORGE_MCP_TOKEN;
     if (!Number.isInteger(raw.port) || raw.port < 1 || raw.port > 65535 || !token || token.length < 32) throw new Error('Configure port and PROJECTFORGE_MCP_TOKEN (32+ chars)');
     return { ...raw, token, topicReadMode: 'http', vcpUrl: normalizeVcpUrl(raw.vcpUrl || DEFAULT_VCP_URL), vcpToolKey: raw.vcpToolKey || process.env.VCP_TOOL_KEY };
 }
