@@ -251,6 +251,8 @@ export async function mountSideChatSurface(container, {
         onDeletingChange: (pending) => { isDeletingMessage = pending; updateComposerState(); },
         onComposerFilled: () => scheduleInputSave(),
         editMessage: (messageItem, message) => messageEditor.start(messageItem, message),
+        inspectContextVisibility: (message) => liveRenderer?.inspectMessageContextVisibility?.(message) || null,
+        setContextItemsVisibility: (messageItem, targetHidden) => liveRenderer?.setMessageContextItemsVisibility?.(messageItem, targetHidden),
         regenerate: liveRegenerateProxy,
         updateEmptyState: (...args) => updateEmptyState(...args),
         pinToBottomIfSticky

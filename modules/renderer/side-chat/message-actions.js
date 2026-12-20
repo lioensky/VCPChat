@@ -23,6 +23,8 @@ export function createSideChatMessageActions({
     onDeletingChange,
     onComposerFilled,
     editMessage,
+    inspectContextVisibility,
+    setContextItemsVisibility,
     regenerate,
     updateEmptyState,
     pinToBottomIfSticky
@@ -208,11 +210,31 @@ export function createSideChatMessageActions({
         const selected = selectionIn(messageItem);
         const busy = Boolean(isBusy?.());
         const items = [];
-        const add = (action, icon, label, run, className) => items.push({ action, icon, label, run, className });
+        const add = (action, icon, label, run, className, title = '') => items.push({ action, icon, label, run, className, title });
 
         // 生成中不改历史：流结束时会把整段历史写回，改动会被覆盖
         if (message.id && typeof editMessage === 'function' && !unfinished && !busy) {
             add('edit', 'fa-edit', '编辑消息', () => editMessage(messageItem, message));
+        }
+
+        const isEditingInSideChat = messageItem.classList.contains('side-chat-editing')
+            || messageItem.classList.contains('message-item-editing')
+            || messageItem.dataset?.vcpAttachmentSorting === 'true';
+        if (message.id && !unfinished && !busy && !isEditingInSideChat
+            && typeof inspectContextVisibility === 'function'
+            && typeof setContextItemsVisibility === 'function') {
+            const visibilityInspection = inspectContextVisibility(message);
+            if (visibilityInspection?.action) {
+                const { targetHidden, label, icon, title } = visibilityInspection.action;
+                add(
+                    targetHidden ? 'batch-hide-context-items' : 'batch-show-context-items',
+                    icon,
+                    label,
+                    () => setContextItemsVisibility(messageItem, targetHidden),
+                    '',
+                    title
+                );
+            }
         }
 
         if (selected) add('copy-selection', 'fa-i-cursor', '复制选中', () => copyText(selected, '已复制选中的文字。'));
@@ -311,7 +333,7 @@ export function createSideChatMessageActions({
 
         const menu = doc.createElement('div');
         menu.id = MENU_ID;
-        menu.className = 'context-menu';
+        menu.className = items.length > 8 ? 'context-menu context-menu--two-columns' : 'context-menu';
         menu.dataset.sideChatMenu = 'true';
         menu.setAttribute('role', 'menu');
         menu.setAttribute('aria-label', '消息操作');
@@ -320,6 +342,7 @@ export function createSideChatMessageActions({
             const el = doc.createElement('div');
             el.className = item.className ? `context-menu-item ${item.className}` : 'context-menu-item';
             el.dataset.sideChatAction = item.action;
+            if (item.title) el.title = item.title;
             el.setAttribute('role', 'menuitem');
             el.tabIndex = -1;
             el.innerHTML = `<i class="fas ${item.icon}" aria-hidden="true"></i> `;

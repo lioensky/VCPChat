@@ -50,6 +50,9 @@ import {
     collectClosedToolResultRanges,
     isToolResultHidden,
     setToolResultHidden,
+    setAllToolResultsHidden,
+    applyTextReplacementsToAssistantSegments,
+    inspectMessageContextVisibility as inspectRawMessageContextVisibility,
 } from './renderer/toolResultRegions.js';
 import { createToolPresentation } from './renderer/toolPresentation.js';
 import {
@@ -2088,6 +2091,30 @@ function handleToolResultDeleteClick(button) {
  * 隐藏后其效果与原先垃圾桶删除一致（在发给 AI 的上下文中完全剔除，节省 Token 且不干扰对话），
  * 且具备完全无损性，用户随时可以再次点击恢复注入。
  */
+function collectRenderedToolResultBubbles(messageItem) {
+    const contentRoot = messageItem?.querySelector?.('.md-content') || messageItem;
+    if (!contentRoot?.querySelectorAll) return [];
+    return [...contentRoot.querySelectorAll('.vcp-tool-result-bubble')].filter(bubble =>
+        !bubble.parentElement?.closest?.('.vcp-tool-result-bubble'));
+}
+
+function refreshKnownMessageSignature(messageId, updatedMessage) {
+    if (!messageId || !updatedMessage || !knownMessageHeights.has(messageId)) return;
+    const prev = knownMessageHeights.get(messageId);
+    if (prev) {
+        knownMessageHeights.set(messageId, {
+            ...prev,
+            signature: computeMessageSourceSignature(updatedMessage),
+        });
+    }
+}
+
+function inspectMessageContextVisibility(message) {
+    return inspectRawMessageContextVisibility(message, {
+        isCheckpoint: isContextCheckpoint(message),
+    });
+}
+
 function toggleToolResultVisibilityInMessage(messageItem, ordinal, hash, targetHidden, bubbleElement = null, buttonElement = null) {
     const notify = (text, type = 'info') => mainRendererReferences.uiHelper?.showToastNotification?.(text, type);
     const messageId = messageItem?.dataset?.messageId;
@@ -2096,9 +2123,12 @@ function toggleToolResultVisibilityInMessage(messageItem, ordinal, hash, targetH
     if (
         messageItem.classList.contains('streaming')
         || messageItem.classList.contains('thinking')
+        || messageItem.classList.contains('editing')
+        || messageItem.classList.contains('message-item-editing')
+        || messageItem.classList.contains('side-chat-editing')
         || streamManager.isMessageActive?.(messageId)
     ) {
-        notify('消息仍在生成中，暂时无法修改工具结果状态', 'warning');
+        notify('消息仍在生成或编辑中，暂时无法修改工具结果状态', 'warning');
         return false;
     }
 
@@ -2117,6 +2147,12 @@ function toggleToolResultVisibilityInMessage(messageItem, ordinal, hash, targetH
         return false;
     }
 
+    const renderedBubbles = collectRenderedToolResultBubbles(messageItem);
+    const domOrdinal = (bubbleElement && messageItem.contains(bubbleElement))
+        ? renderedBubbles.indexOf(bubbleElement)
+        : -1;
+    const effectiveOrdinal = domOrdinal >= 0 ? domOrdinal : ordinal;
+
     const matches = collectClosedToolResultRanges(content).map((range, index) => {
         const raw = content.slice(range.start, range.end);
         return {
@@ -2132,9 +2168,9 @@ function toggleToolResultVisibilityInMessage(messageItem, ordinal, hash, targetH
     const hashMatches = hash ? matches.filter(item => item.hash === hash) : [];
     if (hashMatches.length > 0) {
         target = hashMatches.reduce((best, cur) =>
-            Math.abs(cur.ordinal - ordinal) < Math.abs(best.ordinal - ordinal) ? cur : best);
-    } else if (ordinal >= 0 && ordinal < matches.length) {
-        target = matches[ordinal];
+            Math.abs(cur.ordinal - effectiveOrdinal) < Math.abs(best.ordinal - effectiveOrdinal) ? cur : best);
+    } else if (effectiveOrdinal >= 0 && effectiveOrdinal < matches.length) {
+        target = matches[effectiveOrdinal];
     }
 
     if (!target) {
@@ -2145,15 +2181,22 @@ function toggleToolResultVisibilityInMessage(messageItem, ordinal, hash, targetH
     const originalContentSnapshot = JSON.stringify(message.content);
     const updatedRawBlock = setToolResultHidden(target.raw, targetHidden);
     const newText = content.slice(0, target.start) + updatedRawBlock + content.slice(target.end);
+    const nextSegments = Array.isArray(message.assistantSegments)
+        ? applyTextReplacementsToAssistantSegments(message.assistantSegments, content, [
+            { start: target.start, end: target.end, raw: updatedRawBlock }
+        ])
+        : undefined;
 
     const updatedMessage = {
         ...message,
-        content: isTextObject ? { ...message.content, text: newText } : newText
+        content: isTextObject ? { ...message.content, text: newText } : newText,
+        ...(nextSegments !== undefined ? { assistantSegments: nextSegments } : {}),
     };
     const updatedContentSnapshot = JSON.stringify(updatedMessage.content);
     history[messageIndex] = updatedMessage;
     mainRendererReferences.currentChatHistoryRef.set(history);
     messageItem._vcpMessageModel = updatedMessage;
+    refreshKnownMessageSignature(messageId, updatedMessage);
 
     const selectedItem = mainRendererReferences.currentSelectedItemRef.get();
     const topicId = mainRendererReferences.currentTopicIdRef.get();
@@ -2170,7 +2213,11 @@ function toggleToolResultVisibilityInMessage(messageItem, ordinal, hash, targetH
             if (latestSnapshot !== originalContentSnapshot && latestSnapshot !== updatedContentSnapshot) {
                 throw new Error('消息内容已变化，请刷新后重试');
             }
-            latest[index] = { ...latest[index], content: updatedMessage.content };
+            latest[index] = {
+                ...latest[index],
+                content: updatedMessage.content,
+                ...(nextSegments !== undefined ? { assistantSegments: updatedMessage.assistantSegments } : {}),
+            };
             return latest;
         }).catch(error => {
             console.error('[MessageRenderer] Failed to persist tool result visibility state:', error);
@@ -2179,7 +2226,9 @@ function toggleToolResultVisibilityInMessage(messageItem, ordinal, hash, targetH
     }
     const resolvedBubble = (bubbleElement && messageItem.contains(bubbleElement))
         ? bubbleElement
-        : messageItem.querySelector(`.vcp-tool-result-bubble[data-vcp-tool-result-index="${target.ordinal}"]`);
+        : (renderedBubbles.length === matches.length
+            ? renderedBubbles[target.ordinal]
+            : messageItem.querySelector(`.vcp-tool-result-bubble[data-vcp-tool-result-index="${target.ordinal}"]`));
     if (!syncToolResultBubbleVisibilityDom(resolvedBubble, buttonElement, updatedRawBlock, targetHidden)) {
         updateMessageContent(messageId, updatedMessage.content);
     }
@@ -2189,6 +2238,186 @@ function toggleToolResultVisibilityInMessage(messageItem, ordinal, hash, targetH
         notify('已恢复此工具结果，后续对话将重新包含此上下文', 'success');
     }
     return true;
+}
+
+/**
+ * 单次原子事务批量切换本消息块全部已闭合工具结果与附件的上下文显隐状态，
+ * 并原地无损同步 DOM（零整楼闪烁、保留工具折叠态、同步 FC assistantSegments）。
+ */
+async function setMessageContextItemsVisibility(messageItem, explicitTargetHidden = null) {
+    const notify = (text, type = 'info') => mainRendererReferences.uiHelper?.showToastNotification?.(text, type);
+    const messageId = messageItem?.dataset?.messageId;
+    if (!messageId) return { success: false, reason: 'missing-message-id' };
+
+    if (
+        messageItem.classList.contains('streaming')
+        || messageItem.classList.contains('thinking')
+        || messageItem.classList.contains('editing')
+        || messageItem.classList.contains('message-item-editing')
+        || messageItem.classList.contains('side-chat-editing')
+        || messageItem.dataset.vcpAttachmentSorting === 'true'
+        || streamManager.isMessageActive?.(messageId)
+    ) {
+        notify('消息正在生成或编辑中，暂时无法修改上下文显隐状态', 'warning');
+        return { success: false, reason: 'message-busy' };
+    }
+
+    const history = [...mainRendererReferences.currentChatHistoryRef.get()];
+    const messageIndex = history.findIndex(m => m?.id === messageId);
+    if (messageIndex === -1) {
+        notify('未在历史记录中找到该消息', 'error');
+        return { success: false, reason: 'message-not-found' };
+    }
+
+    const previousMessage = history[messageIndex];
+    const inspection = inspectMessageContextVisibility(previousMessage);
+    if (!inspection.action) {
+        return { success: false, reason: 'no-controllable-items' };
+    }
+
+    const targetHidden = typeof explicitTargetHidden === 'boolean'
+        ? explicitTargetHidden
+        : inspection.action.targetHidden;
+
+    const isTextObject = Boolean(previousMessage.content && typeof previousMessage.content === 'object' && typeof previousMessage.content.text === 'string');
+    const sourceText = typeof previousMessage.content === 'string'
+        ? previousMessage.content
+        : (isTextObject ? previousMessage.content.text : null);
+    const batchTools = typeof sourceText === 'string'
+        ? setAllToolResultsHidden(sourceText, targetHidden)
+        : { text: '', total: 0, changedCount: 0, blocks: [] };
+
+    const nextContent = batchTools.changedCount > 0
+        ? (isTextObject ? { ...previousMessage.content, text: batchTools.text } : batchTools.text)
+        : previousMessage.content;
+    const nextSegments = (batchTools.changedCount > 0 && Array.isArray(previousMessage.assistantSegments))
+        ? applyTextReplacementsToAssistantSegments(previousMessage.assistantSegments, sourceText, batchTools.blocks)
+        : previousMessage.assistantSegments;
+
+    let attachmentsChangedCount = 0;
+    const nextAttachments = Array.isArray(previousMessage.attachments)
+        ? previousMessage.attachments.map(att => {
+            if (!att || typeof att !== 'object') return att;
+            const currentlyHidden = att.hiddenInContext === true;
+            if (currentlyHidden === targetHidden) return att;
+            attachmentsChangedCount += 1;
+            const patched = { ...att };
+            if (targetHidden) patched.hiddenInContext = true;
+            else delete patched.hiddenInContext;
+            return patched;
+        })
+        : previousMessage.attachments;
+
+    const totalChanged = batchTools.changedCount + attachmentsChangedCount;
+    if (totalChanged === 0) {
+        return { success: true, targetHidden, changedCount: 0 };
+    }
+
+    const originalContentSnapshot = JSON.stringify(previousMessage.content);
+    const originalAttachmentsSnapshot = JSON.stringify(previousMessage.attachments || []);
+    const updatedMessage = {
+        ...previousMessage,
+        ...(batchTools.changedCount > 0 ? { content: nextContent } : {}),
+        ...(Array.isArray(previousMessage.assistantSegments) && nextSegments !== previousMessage.assistantSegments
+            ? { assistantSegments: nextSegments }
+            : {}),
+        ...(attachmentsChangedCount > 0 ? { attachments: nextAttachments } : {}),
+    };
+    const updatedContentSnapshot = JSON.stringify(updatedMessage.content);
+    const updatedAttachmentsSnapshot = JSON.stringify(updatedMessage.attachments || []);
+
+    history[messageIndex] = updatedMessage;
+    mainRendererReferences.currentChatHistoryRef.set(history);
+    messageItem._vcpMessageModel = updatedMessage;
+    refreshKnownMessageSignature(messageId, updatedMessage);
+
+    if (messageItem.dataset.vcpDomEvicted !== 'true') {
+        if (batchTools.changedCount > 0) {
+            const renderedBubbles = collectRenderedToolResultBubbles(messageItem);
+            let syncedAllToolBubbles = renderedBubbles.length === batchTools.blocks.length;
+            if (syncedAllToolBubbles) {
+                for (let i = 0; i < batchTools.blocks.length; i++) {
+                    if (!syncToolResultBubbleVisibilityDom(renderedBubbles[i], null, batchTools.blocks[i].raw, targetHidden)) {
+                        syncedAllToolBubbles = false;
+                        break;
+                    }
+                }
+            }
+            if (!syncedAllToolBubbles) {
+                updateMessageContent(messageId, updatedMessage.content);
+            }
+        }
+        if (attachmentsChangedCount > 0) {
+            const wrappers = messageItem.querySelectorAll('.message-attachments > .message-attachment-wrapper');
+            wrappers.forEach(wrapper => {
+                const eyeBtn = wrapper.querySelector(':scope > .message-attachment-eye-btn');
+                syncAttachmentVisibilityDom(wrapper, eyeBtn, targetHidden);
+            });
+        }
+    }
+
+    const selectedItem = mainRendererReferences.currentSelectedItemRef.get();
+    const topicId = mainRendererReferences.currentTopicIdRef.get();
+    if (selectedItem?.id && topicId && mainRendererReferences.historyMutationAuthority?.mutate) {
+        try {
+            await mainRendererReferences.historyMutationAuthority.mutate({
+                itemId: selectedItem.id,
+                itemType: selectedItem.type,
+                topicId,
+                category: targetHidden ? 'message-context-batch-hide' : 'message-context-batch-show',
+            }, latest => {
+                const index = latest.findIndex(item => item?.id === messageId);
+                if (index < 0) throw new Error('消息已删除，请刷新');
+                const currentEntry = latest[index];
+                if (batchTools.changedCount > 0) {
+                    const latestContentSnap = JSON.stringify(currentEntry.content);
+                    if (latestContentSnap !== originalContentSnapshot && latestContentSnap !== updatedContentSnapshot) {
+                        throw new Error('消息内容已变化，请重新操作');
+                    }
+                }
+                if (attachmentsChangedCount > 0) {
+                    const latestAttSnap = JSON.stringify(currentEntry.attachments || []);
+                    if (latestAttSnap !== originalAttachmentsSnapshot && latestAttSnap !== updatedAttachmentsSnapshot) {
+                        throw new Error('消息附件已变化，请重新操作');
+                    }
+                }
+                const nextList = latest.slice();
+                nextList[index] = {
+                    ...currentEntry,
+                    ...(batchTools.changedCount > 0 ? { content: updatedMessage.content } : {}),
+                    ...(Array.isArray(currentEntry.assistantSegments) && updatedMessage.assistantSegments
+                        ? { assistantSegments: updatedMessage.assistantSegments }
+                        : {}),
+                    ...(attachmentsChangedCount > 0 ? { attachments: updatedMessage.attachments } : {}),
+                };
+                return nextList;
+            });
+        } catch (error) {
+            console.error('[MessageRenderer] Failed to persist batch context visibility:', error);
+            const rollbackHistory = mainRendererReferences.currentChatHistoryRef.get().map(entry =>
+                entry?.id === messageId ? previousMessage : entry);
+            mainRendererReferences.currentChatHistoryRef.set(rollbackHistory);
+            if (messageItem.isConnected) {
+                messageItem._vcpMessageModel = previousMessage;
+                refreshKnownMessageSignature(messageId, previousMessage);
+                await messageRenderer.updateMessageUI?.(messageId, previousMessage);
+            }
+            notify(`保存显隐状态失败：${error.message}`, 'error');
+            return { success: false, error: error.message };
+        }
+    }
+
+    const toastMessage = targetHidden
+        ? `已在上下文中隐藏本消息全部 ${inspection.action.summary}`
+        : `已恢复开启本消息全部 ${inspection.action.summary}`;
+    notify(toastMessage, 'success');
+    return {
+        success: true,
+        targetHidden,
+        changedCount: totalChanged,
+        toolChangedCount: batchTools.changedCount,
+        attachmentChangedCount: attachmentsChangedCount,
+    };
 }
 
 // 保留旧函数名作为兼容别名
@@ -3030,6 +3259,8 @@ function initializeMessageRenderer(refs) {
         updateMessageContent,
         hashToolCard: hashStringFNV1a,
         isMessageActive: messageId => streamManager.isMessageActive?.(messageId),
+        inspectMessageContextVisibility,
+        setMessageContextItemsVisibility,
         extractSpeakableTextFromContentElement: extractSpeakableTextFromContentElement,
     });
 
@@ -3767,8 +3998,7 @@ async function renderAttachments(message, contentDiv) {
                 eyeBtn.appendChild(eyeIconSpan);
                 eyeBtn.insertAdjacentHTML('beforeend', ATTACHMENT_HOLD_RING_SVG);
 
-                let isHidden = att.hiddenInContext === true;
-                syncAttachmentVisibilityDom(wrapper, eyeBtn, isHidden);
+                syncAttachmentVisibilityDom(wrapper, eyeBtn, att.hiddenInContext === true);
 
                 let visualTimer = null;
                 let deleteTimer = null;
@@ -3845,12 +4075,12 @@ async function renderAttachments(message, contentDiv) {
                         return;
                     }
                     toggleBusy = true;
-                    const nextHidden = !isHidden;
+                    const currentlyHidden = eyeBtn.dataset.vcpHidden === 'true';
+                    const nextHidden = !currentlyHidden;
                     try {
                         const result = await toggleCmd(message.id, getLiveIndex(), nextHidden, editUid);
                         if (result?.success) {
-                            isHidden = result.hiddenInContext === true;
-                            syncAttachmentVisibilityDom(wrapper, eyeBtn, isHidden);
+                            syncAttachmentVisibilityDom(wrapper, eyeBtn, result.hiddenInContext === true);
                         }
                     } finally {
                         toggleBusy = false;
@@ -5426,6 +5656,8 @@ const messageRenderer = {
     clearChat,
     removeMessageById,
     updateMessageContent, // Expose the new function
+    inspectMessageContextVisibility,
+    setMessageContextItemsVisibility,
     refreshLayoutDependentState,
     extractSpeakableTextFromContentElement,
     clearRenderHtmlCache,
