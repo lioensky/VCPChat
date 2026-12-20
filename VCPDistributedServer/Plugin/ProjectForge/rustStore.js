@@ -263,6 +263,10 @@ class RustProjectStore {
         return this._request('store.getBatchNodes', { projectId, batchId });
     }
 
+    getBatchNodesBulk(projectId, batchIds = []) {
+        return this._request('store.getBatchNodesBulk', { projectId, batchIds });
+    }
+
     nodesAfter(projectId, nodeId, filePath = null) {
         return this._request('store.nodesAfter', { projectId, nodeId, filePath });
     }
@@ -300,8 +304,22 @@ class RustProjectStore {
             batchId: filters.batchId || null,
             maid: filters.maid || null,
             keyword: filters.keyword || null,
+            contentKeyword: filters.contentKeyword || null,
             limit: filters.limit === undefined || filters.limit === null ? 50 : filters.limit,
             offset: Number.isSafeInteger(filters.offset) && filters.offset > 0 ? filters.offset : 0,
+        });
+    }
+
+    nodeDiffSymbols(items = []) {
+        return this._request('store.nodeDiffSymbols', {
+            items: Array.isArray(items) ? items : [],
+        });
+    }
+
+    snapshotExports(projectId, filePaths = []) {
+        return this._request('store.snapshotExports', {
+            projectId,
+            filePaths: Array.isArray(filePaths) ? filePaths : [],
         });
     }
 

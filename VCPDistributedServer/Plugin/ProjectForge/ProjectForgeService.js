@@ -324,7 +324,8 @@ function currentRootsKey(state) {
 
 const gui = Object.fromEntries([
     'listProjects', 'exportReport', 'getProject', 'getTimeline', 'searchHistory',
-    'getBatchNodes', 'getNodeDetail', 'revertFileChange', 'acceptProject', 'deleteProject',
+    'getBatchNodes', 'getBatchNodesBulk', 'getNodeDetail', 'revertFileChange',
+    'acceptProject', 'deleteProject', 'getNodeDiffSymbols', 'scanWriteImpact',
 ].map(name => [name, (...args) => {
     const state = ensureRuntime();
     if (!MUTATING_GUI.has(name) && state.facade && state.rootsKey === currentRootsKey(state)) {

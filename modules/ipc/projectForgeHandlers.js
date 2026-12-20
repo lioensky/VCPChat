@@ -18,7 +18,10 @@ const CHANNELS = [
     'project-forge:export-report',
     'project-forge:search-history',
     'project-forge:get-batch',
+    'project-forge:get-batch-bulk',
     'project-forge:get-node',
+    'project-forge:get-node-diff-symbols',
+    'project-forge:scan-write-impact',
     'project-forge:revert-file',
     'project-forge:delete-project',
     'project-forge:accept-project',
@@ -114,7 +117,10 @@ function initialize({ workspaceService = null, subscriptions = null, ipcMain: in
     });
     ipcMain.handle('project-forge:search-history', wrap((filters = {}) => forge().searchHistory(filters || {})));
     ipcMain.handle('project-forge:get-batch', wrap((projectId, batchId) => forge().getBatchNodes(String(projectId || ''), batchId)));
+    ipcMain.handle('project-forge:get-batch-bulk', wrap((projectId, batchIds = []) => forge().getBatchNodesBulk(String(projectId || ''), Array.isArray(batchIds) ? batchIds : [])));
     ipcMain.handle('project-forge:get-node', wrap((projectId, nodeId) => forge().getNodeDetail(String(projectId || ''), nodeId)));
+    ipcMain.handle('project-forge:get-node-diff-symbols', wrap((items = []) => forge().getNodeDiffSymbols(Array.isArray(items) ? items : [])));
+    ipcMain.handle('project-forge:scan-write-impact', wrap(projectId => forge().scanWriteImpact(String(projectId || ''))));
     ipcMain.handle('project-forge:revert-file', wrap((payload = {}) => {
         const p = payload && typeof payload === 'object' ? payload : {};
         return forge().revertFileChange({
