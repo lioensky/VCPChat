@@ -17,8 +17,13 @@
   "configSchema": {
     "ALLOWED_DIRECTORIES": {
       "type": "string",
-      "description": "逗号分隔的允许进行文件操作的目录绝对路径列表。留空表示允许所有。",
+      "description": "逗号分隔的静态授权目录绝对路径。留空不添加静态目录，Canvas 仍可用。",
       "default": ""
+    },
+    "INHERIT_WORKSPACE_DIRECTORIES": {
+      "type": "boolean",
+      "description": "动态授权所有已启用的宿主工作区（含 ProjectForge 登记的工作区），允许写入、移动和删除。关闭不影响静态白名单和 Canvas。",
+      "default": true
     },
     "DEFAULT_DOWNLOAD_DIR": {
       "type": "string",

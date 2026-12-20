@@ -148,8 +148,49 @@ const pathGuard = fileKit.paths.createPathGuard(ALLOWED_DIRECTORIES, {
   readOnlyBypassOps: ['ReadFile', 'FileInfo'],
 });
 
-function isPathAllowed(targetPath, operationType = 'generic') {
-  const allowed = pathGuard.isAllowed(targetPath, operationType);
+let workspaceService = null;
+
+function enabledWorkspaces() {
+  try {
+    const entries = workspaceService?.list() || [];
+    return entries.filter(ws => ws?.enabled === true && typeof ws.path === 'string' &&
+      path.isAbsolute(ws.path) && path.resolve(ws.path) !== path.parse(ws.path).root);
+  } catch (error) {
+    debugLog('Workspace service unavailable', { error: error.message });
+    return [];
+  }
+}
+
+// 登记时宿主保存真实路径。根被替换或子路径包含链接时不继承授权；允许新建尚不存在的后缀。
+async function withinWorkspace(target, root) {
+  if (!fileKit.paths.isPathInside(target, root)) return false;
+  try {
+    if (path.relative(root, await fs.realpath(root)) !== '' || !(await fs.lstat(root)).isDirectory()) return false;
+    let current = root;
+    for (const part of path.relative(root, target).split(path.sep).filter(Boolean)) {
+      current = path.join(current, part);
+      try {
+        if ((await fs.lstat(current)).isSymbolicLink()) return false;
+      } catch (error) {
+        return error.code === 'ENOENT';
+      }
+    }
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+async function isPathAllowed(targetPath, operationType = 'generic') {
+  let allowed = pathGuard.isAllowed(targetPath, operationType);
+  if (!allowed) {
+    for (const ws of enabledWorkspaces()) {
+      if (await withinWorkspace(targetPath, ws.path)) {
+        allowed = true;
+        break;
+      }
+    }
+  }
   debugLog(allowed ? 'Access granted.' : 'Access denied.', { targetPath, operationType });
   return allowed;
 }
@@ -238,7 +279,7 @@ function applyLineRangeToContent(content, linesSpec) {
   };
 }
 
-function getUniqueFilePath(filePath) {
+async function getUniqueFilePath(filePath) {
   if (!fsSync.existsSync(filePath)) {
     return { newPath: filePath, renamed: false };
   }
@@ -252,6 +293,7 @@ function getUniqueFilePath(filePath) {
   while (true) {
     newPath = path.join(dir, `${baseName}(${counter})${ext}`);
     if (!fsSync.existsSync(newPath)) {
+      if (!await isPathAllowed(newPath)) throw new Error('Access denied: generated destination outside allowed directories');
       return { newPath: newPath, renamed: true };
     }
     counter++;
@@ -545,7 +587,7 @@ async function readFile(filePath, encoding = 'utf8', lines) {
     filePath = resolveAndNormalizePath(filePath);
     debugLog('Reading file', { filePath, encoding, lines });
 
-    if (!isPathAllowed(filePath, 'ReadFile')) {
+    if (!await isPathAllowed(filePath, 'ReadFile')) {
       throw new Error(`Access denied: Path '${filePath}' is not in allowed directories`);
     }
 
@@ -685,7 +727,7 @@ async function writeFile(filePath, content, encoding = 'utf8') {
     filePath = resolveAndNormalizePath(filePath);
     debugLog('Writing file', { filePath, contentLength: content.length, encoding });
 
-    if (!isPathAllowed(filePath, 'WriteFile')) {
+    if (!await isPathAllowed(filePath, 'WriteFile')) {
       throw new Error(`Access denied: Path '${filePath}' is not in allowed directories`);
     }
 
@@ -693,7 +735,7 @@ async function writeFile(filePath, content, encoding = 'utf8') {
       throw new Error(`Content too large: exceeds limit of ${formatFileSize(MAX_FILE_SIZE)}`);
     }
 
-    const { newPath, renamed } = getUniqueFilePath(filePath);
+    const { newPath, renamed } = await getUniqueFilePath(filePath);
 
     await fs.writeFile(newPath, content, encoding);
     const stats = await fs.stat(newPath);
@@ -730,7 +772,7 @@ async function appendFile(filePath, content, encoding = 'utf8') {
     filePath = resolveAndNormalizePath(filePath);
     debugLog('Appending to file', { filePath, contentLength: content.length, encoding });
 
-    if (!isPathAllowed(filePath, 'AppendFile')) {
+    if (!await isPathAllowed(filePath, 'AppendFile')) {
       throw new Error(`Access denied: Path '${filePath}' is not in allowed directories`);
     }
 
@@ -778,7 +820,7 @@ async function editFile(filePath, content, encoding = 'utf8') {
     filePath = resolveAndNormalizePath(filePath);
     debugLog('Editing file', { filePath, contentLength: content.length, encoding });
 
-    if (!isPathAllowed(filePath, 'EditFile')) {
+    if (!await isPathAllowed(filePath, 'EditFile')) {
       throw new Error(`Access denied: Path '${filePath}' is not in allowed directories`);
     }
 
@@ -838,7 +880,7 @@ async function listDirectory(dirPath, showHidden = ENABLE_HIDDEN_FILES) {
     dirPath = resolveAndNormalizePath(dirPath);
     debugLog('Listing directory', { dirPath, showHidden });
 
-    if (!isPathAllowed(dirPath, 'ListDirectory')) {
+    if (!await isPathAllowed(dirPath, 'ListDirectory')) {
       throw new Error(`Access denied: Path '${dirPath}' is not in allowed directories`);
     }
 
@@ -852,7 +894,8 @@ async function listDirectory(dirPath, showHidden = ENABLE_HIDDEN_FILES) {
 
       const itemPath = path.join(dirPath, item);
       try {
-        const stats = await fs.stat(itemPath);
+        const stats = await fs.lstat(itemPath);
+        if (stats.isSymbolicLink()) continue;
         result.push({
           name: item,
           path: itemPath,
@@ -903,7 +946,7 @@ async function getFileInfo(filePath) {
     filePath = resolveAndNormalizePath(filePath);
     debugLog('Getting file info', { filePath });
 
-    if (!isPathAllowed(filePath, 'FileInfo')) {
+    if (!await isPathAllowed(filePath, 'FileInfo')) {
       throw new Error(`Access denied: Path '${filePath}' is not in allowed directories`);
     }
 
@@ -963,7 +1006,7 @@ async function copyFile(sourcePath, destinationPath) {
     destinationPath = resolveAndNormalizePath(destinationPath);
     debugLog('Copying file', { sourcePath, destinationPath });
 
-    if (!isPathAllowed(sourcePath, 'CopyFile') || !isPathAllowed(destinationPath, 'CopyFile')) {
+    if (!await isPathAllowed(sourcePath, 'CopyFile') || !await isPathAllowed(destinationPath, 'CopyFile')) {
       throw new Error('Access denied: One or both paths are not in allowed directories');
     }
 
@@ -974,7 +1017,7 @@ async function copyFile(sourcePath, destinationPath) {
       );
     }
 
-    const { newPath, renamed } = getUniqueFilePath(destinationPath);
+    const { newPath, renamed } = await getUniqueFilePath(destinationPath);
 
     await fs.copyFile(sourcePath, newPath);
     const destStats = await fs.stat(newPath);
@@ -1010,11 +1053,11 @@ async function moveFile(sourcePath, destinationPath) {
     destinationPath = resolveAndNormalizePath(destinationPath);
     debugLog('Moving file', { sourcePath, destinationPath });
 
-    if (!isPathAllowed(sourcePath, 'MoveFile') || !isPathAllowed(destinationPath, 'MoveFile')) {
+    if (!await isPathAllowed(sourcePath, 'MoveFile') || !await isPathAllowed(destinationPath, 'MoveFile')) {
       throw new Error('Access denied: One or both paths are not in allowed directories');
     }
 
-    const { newPath, renamed } = getUniqueFilePath(destinationPath);
+    const { newPath, renamed } = await getUniqueFilePath(destinationPath);
 
     await fs.rename(sourcePath, newPath);
     const stats = await fs.stat(newPath);
@@ -1050,7 +1093,7 @@ async function renameFile(sourcePath, destinationPath) {
     destinationPath = resolveAndNormalizePath(destinationPath);
     debugLog('Renaming file', { sourcePath, destinationPath });
 
-    if (!isPathAllowed(sourcePath, 'RenameFile') || !isPathAllowed(destinationPath, 'RenameFile')) {
+    if (!await isPathAllowed(sourcePath, 'RenameFile') || !await isPathAllowed(destinationPath, 'RenameFile')) {
       throw new Error('Access denied: One or both paths are not in allowed directories');
     }
 
@@ -1096,7 +1139,7 @@ async function deleteFile(filePath) {
     filePath = resolveAndNormalizePath(filePath);
     debugLog('Deleting file', { filePath });
 
-    if (!isPathAllowed(filePath, 'DeleteFile')) {
+    if (!await isPathAllowed(filePath, 'DeleteFile')) {
       throw new Error(`Access denied: Path '${filePath}' is not in allowed directories`);
     }
 
@@ -1133,7 +1176,7 @@ async function createDirectory(dirPath) {
     dirPath = resolveAndNormalizePath(dirPath);
     debugLog('Creating directory', { dirPath });
 
-    if (!isPathAllowed(dirPath, 'CreateDirectory')) {
+    if (!await isPathAllowed(dirPath, 'CreateDirectory')) {
       throw new Error(`Access denied: Path '${dirPath}' is not in allowed directories`);
     }
 
@@ -1162,7 +1205,7 @@ async function searchFiles(searchPath, pattern, options = {}) {
     searchPath = resolveAndNormalizePath(searchPath);
     debugLog('Searching files', { searchPath, pattern, options });
 
-    if (!isPathAllowed(searchPath, 'SearchFiles')) {
+    if (!await isPathAllowed(searchPath, 'SearchFiles')) {
       throw new Error(`Access denied: Path '${searchPath}' is not in allowed directories`);
     }
 
@@ -1172,8 +1215,11 @@ async function searchFiles(searchPath, pattern, options = {}) {
       fileType = 'all', // 'file', 'directory', 'all'
     } = options;
 
-    const globPattern = path.join(searchPath, '**', pattern);
+    const globPattern = '**/' + pattern;
     const globOptions = {
+      cwd: searchPath,
+      absolute: true,
+      ignore: { childrenIgnored: entry => entry.isSymbolicLink() },
       dot: includeHidden,
       nocase: !caseSensitive,
       maxDepth: ENABLE_RECURSIVE_OPERATIONS ? undefined : 1,
@@ -1184,7 +1230,9 @@ async function searchFiles(searchPath, pattern, options = {}) {
 
     for (const file of files) {
       try {
-        const stats = await fs.stat(file);
+        if (!fileKit.paths.isPathInside(file, searchPath)) continue;
+        const stats = await fs.lstat(file);
+        if (stats.isSymbolicLink()) continue;
         const isDirectory = stats.isDirectory();
 
         if (fileType === 'file' && isDirectory) continue;
@@ -1261,7 +1309,7 @@ async function downloadFile(url, downloadDir, customFileName) {
 
     debugLog('Initiating asynchronous file download', { url, destinationPath, downloadDir, customFileName });
 
-    if (!isPathAllowed(destinationPath, 'WriteFile')) {
+    if (!await isPathAllowed(destinationPath, 'WriteFile')) {
       throw new Error(`Access denied: Path '${destinationPath}' is not in allowed directories`);
     }
 
@@ -1270,7 +1318,7 @@ async function downloadFile(url, downloadDir, customFileName) {
     fsSync.mkdirSync(destDir, { recursive: true });
 
     // Determine the final, non-conflicting path before starting the download
-    const { newPath, renamed } = getUniqueFilePath(destinationPath);
+    const { newPath, renamed } = await getUniqueFilePath(destinationPath);
 
     // Fire-and-forget the download process. Do not await.
     axios({
@@ -1319,22 +1367,34 @@ async function downloadFile(url, downloadDir, customFileName) {
 
 async function listAllowedDirectories() {
   debugLog('Listing allowed directories content');
-  if (ALLOWED_DIRECTORIES.length === 0) {
-    return {
-      success: false,
-      error: 'No allowed directories configured. Cannot list projects.',
-    };
-  }
-
   try {
     const allProjects = {};
-    for (const dir of ALLOWED_DIRECTORIES) {
-      const items = await fs.readdir(dir);
+    const roots = new Map();
+    function addRoot(dir, source, alias) {
+      const resolved = path.resolve(dir);
+      const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      if (!roots.has(key)) roots.set(key, { path: dir, source, alias });
+    }
+    for (const dir of ALLOWED_DIRECTORIES) addRoot(dir, dir === CANVAS_DIRECTORY ? 'canvas' : 'env');
+    for (const ws of enabledWorkspaces()) {
+      if (await withinWorkspace(ws.path, ws.path)) addRoot(ws.path, 'workspace', ws.alias);
+    }
+    let mdStr = `### 允许访问的目录白名单\n\n`;
+    for (const { path: dir, source, alias } of roots.values()) {
+      mdStr += `#### \`${dir}\` (${source}${alias ? ': ' + alias : ''})\n`;
+      let items;
+      try {
+        items = await fs.readdir(dir);
+      } catch (error) {
+        mdStr += `*(不可用：${error.code})*\n\n`;
+        continue;
+      }
       const subItems = [];
       for (const item of items.slice(0, MAX_DIRECTORY_ITEMS)) {
         try {
           const itemPath = path.join(dir, item);
-          const stats = await fs.stat(itemPath);
+          const stats = await fs.lstat(itemPath);
+          if (stats.isSymbolicLink()) continue;
           subItems.push({
             name: item,
             type: stats.isDirectory() ? 'directory' : 'file',
@@ -1344,15 +1404,11 @@ async function listAllowedDirectories() {
         }
       }
       allProjects[dir] = subItems;
-    }
-    let mdStr = `### 允许访问的目录白名单\n\n`;
-    for (const [dir, items] of Object.entries(allProjects)) {
-      mdStr += `#### \`${dir}\`\n`;
-      if (items.length === 0) {
+      if (subItems.length === 0) {
         mdStr += `*(空目录)*\n\n`;
       } else {
         mdStr += `---\n| 名称 | 类型 |\n|---|---|\n`;
-        for (const item of items) {
+        for (const item of subItems) {
           mdStr += `| ${item.name} | ${item.type === 'directory' ? '📁 目录' : '📄 文件'} |\n`;
         }
         mdStr += `---\n\n`;
@@ -1363,6 +1419,7 @@ async function listAllowedDirectories() {
       success: true,
       data: {
         allowedRoots: allProjects,
+        roots: Array.from(roots.values()),
         message: '获取允许访问的目录列表成功',
         content: [
           { type: 'text', text: mdStr }
@@ -1454,7 +1511,7 @@ async function updateHistory(filePath, searchString, replaceString, encoding = '
     filePath = resolveAndNormalizePath(filePath);
     debugLog('Updating history file', { filePath, searchString, replaceString });
 
-    if (!isPathAllowed(filePath, 'UpdateHistory')) {
+    if (!await isPathAllowed(filePath, 'UpdateHistory')) {
       throw new Error(`Access denied: Path '${filePath}' is not in allowed directories`);
     }
 
@@ -1528,7 +1585,7 @@ async function applyDiff(parameters) {
     // Matching against those wrappers can make otherwise-valid diffs fail.
     const resolvedPath = resolveAndNormalizePath(filePath);
 
-    if (!isPathAllowed(resolvedPath, 'ApplyDiff')) {
+    if (!await isPathAllowed(resolvedPath, 'ApplyDiff')) {
       throw new Error(`Access denied: Path '${resolvedPath}' is not in allowed directories`);
     }
 
@@ -1921,6 +1978,8 @@ function convertToVCPFormat(response) {
  * hybridservice direct 协议接口：服务初始化
  */
 async function initialize(context = {}) {
+  const inherit = getConfigValue('INHERIT_WORKSPACE_DIRECTORIES') ?? context.config?.INHERIT_WORKSPACE_DIRECTORIES ?? true;
+  workspaceService = String(inherit).trim().toLowerCase() === 'true' ? context.services?.workspaceService : null;
   debugLog('FileOperator hybridservice initialized', {
     hasServices: Boolean(context.services),
     projectBasePath: context.projectBasePath
