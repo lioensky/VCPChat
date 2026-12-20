@@ -289,7 +289,10 @@ class JevClient {
             return Math.ceil(cost);
         };
         if (config.decision) {
-            if (count(body) > 240000) {
+            // JPEG bytes are not text tokens. Reserve image headroom and bound transport separately.
+            const visual = Array.isArray(body.input) && body.input[1]?.type === 'image';
+            const over = visual ? body.input[1].data.length > 4194304 || count({...body, input: body.input[0]}) > 230000 : count(body) > 240000;
+            if (over) {
                 throw new JevClientError('Decision 上下文估算超过 240000 tokens，已取消请求。', {
                     code: 'JEV_CONTEXT_TOO_LARGE',
                     provider: config.provider
@@ -392,8 +395,12 @@ class JevClient {
             );
         }
 
+        if (options.screenImage && !config.decision) throw new Error('ScreenPilot requires a Decision model');
         const body = config.decision
-            ? { model: config.model, input: typeof state === 'string' ? state : JSON.stringify(state), questions }
+            ? { model: config.model, input: options.screenImage ? [
+                { type: 'text', text: JSON.stringify(state) },
+                { type: 'image', mime_type: 'image/jpeg', data: options.screenImage }
+            ] : typeof state === 'string' ? state : JSON.stringify(state), questions }
             : { model: config.model, state, questions };
         // 一次 decide（包括其全部重试）固定使用同一个 Key。
         const apiKey = this._selectApiKey(config.apiKeys);

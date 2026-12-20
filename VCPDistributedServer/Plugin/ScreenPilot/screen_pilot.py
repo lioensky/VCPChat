@@ -306,7 +306,7 @@ def _stretch_unscaled_window(hwnd, img):
     return img.crop((0, 0, width, height)).resize(img.size)
 
 
-def _capture_window_gdi(hwnd):
+def _capture_window_gdi(hwnd, *, strict=False):
     """通过 Win32 GDI API 截取指定窗口的图像，返回 PIL Image（原始方法）"""
     import win32gui
     import win32ui
@@ -341,7 +341,7 @@ def _capture_window_gdi(hwnd):
 
     # 回退到 PrintWindow
     import ctypes
-    ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 2)
+    printed = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 2)
 
     # 转换为 PIL Image
     bmp_info = bitmap.GetInfo()
@@ -356,6 +356,8 @@ def _capture_window_gdi(hwnd):
     mfc_dc.DeleteDC()
     win32gui.ReleaseDC(hwnd, hwnd_dc)
 
+    if strict and not printed:
+        raise ValueError('后台窗口捕获失败')
     try:
         return _stretch_unscaled_window(hwnd, img)
     except Exception as error:
@@ -2200,7 +2202,14 @@ def cmd_query_windows(args):
         return {"status": "error", "error": f"调用 sensor.ps1 异常: {e}"}
 
 
+def _navigation_frame(params):
+    from screenpilot_core.navigation import handle
+    data = handle(params, _resolve_capture_target, run_ocr, image_to_base64, _resolve_message_target, _post_click, _capture_window_gdi)
+    return {'status': 'success', 'result': data}
+
+
 COMMAND_MAP = {
+    'navigationframe': _navigation_frame,
     "querywindows": cmd_query_windows,
     "query": cmd_query_windows,
     "getwindows": cmd_query_windows,

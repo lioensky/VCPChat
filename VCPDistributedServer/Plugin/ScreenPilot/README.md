@@ -279,3 +279,24 @@ command3: ScreenCapture, ocr3: true
 - 某一步失败时停止，`skipped` 列出未执行的编号。`continueOnError=true` 时继续执行后续步骤。
 - `command` 与编号指令不能混用，混用时整批不执行。
 - 批次超时或 Worker 中断时可能已有部分步骤生效，服务不会重发，应先查看当前界面。
+
+## NavigateIntent（Windows 实验性）
+
+仅 VChat 主进程内分布式服务。每轮将编号截图、OCR 候选、目标和近四步发给支持 JPEG 的 JEV Decision 网关，勿用于敏感窗口。默认前台物理点击；background=true 全程用窗口 PrintWindow 与子窗口 PostMessage，可失焦和遮挡，不支持最小化，不回退桌面截图或物理点击。应用可能忽略消息。危险操作由模型判断，不是权限隔离。
+
+```json
+{"command":"NavigateIntent","hwnd":12345,"objective":"打开设置","acceptance":"设置面板可见","maxResolution":"720p","maxSteps":12,"waitMs":2000,"timeoutMs":35000,"execute":false}
+```
+
+显式 execute=true 才执行。720p/1080p 是最大 1280×720 / 1920×1080 包围盒，不放大。最后一步只验收；追加等待 1 秒消耗一步。posted 只说明尝试投递，未变化不重按，变化过大时拒绝旧点击。仅 completed=true 表示模型验收通过。超时是操作截止，底层启动和清理可能稍晚返回。
+
+图标可选；缺失退化到 OCR。模型放在 `%LOCALAPPDATA%/VCP/ScreenPilot/icon_detect/model.onnx`。从 microsoft/OmniParser-v2.0 提交 f55d0750e5b94db2125ef0b45b0fa4a85ddc59b4 获取 icon_detect/model.pt，校验 SHA256 dab3d4351ad00b035db829909a4db98354d5a90f6990e4ac00222a9a95d4bf57，独立环境 ultralytics 8.4.250 执行 `YOLO('model.pt').export(format='onnx', imgsz=1280, opset=17, simplify=False, device='cpu')`。权重不随源码分发，遵循上游 icon_detect/LICENSE。运行时用 cv2 与已有 ONNX Runtime，按可用性请求 CUDA、DirectML、CPU；provider 字段为会话首选，不表示所有算子均运行在 GPU。
+
+### Windows GPU（RapidOCR 1.2.3）
+Worker 启动前设置 SCREENPILOT_EP=auto（默认）/cpu/dml/cuda。auto 优先加载独立 DirectML 包；在实际加载的 ORT 内按 CUDA → DML → CPU 选可用项，不跨包叠加。初始化或推理失败按模型单向降级，重启 Worker 重试。cpu 忽略独立包。勿同时安装多个 ORT 到同一目录。
+
+PowerShell（使用 Worker 的 Python，需已有基础 ORT 依赖）：
+```powershell
+$abi = python -c 'import sys;print("%d%d" % sys.version_info[:2])'
+python -m pip install --no-deps --target "$env:LOCALAPPDATA\VCP\ScreenPilot\dml$abi" onnxruntime-directml==1.24.4
+```

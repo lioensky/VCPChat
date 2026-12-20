@@ -166,4 +166,9 @@ test('模型而非端点决定 Jev / Decision 请求格式', async t => {
     assert.deepEqual(decisionBody, { model: 'gemini-decision-2', input: longText, questions: QUESTIONS });
     assert.equal(objectBody.input, JSON.stringify(state));
     assert.deepEqual(decisionRequest.headers, { Authorization: 'Bearer fixture', 'Content-Type': 'application/json' });
+    const screenImage = 'a'.repeat(900000);
+    await client.decide(state, QUESTIONS, {model:'gemini-decision-2', screenImage});
+    const blocks = post.mock.calls[3].arguments[1].input;
+    assert.deepEqual(blocks[0], {type:'text',text:JSON.stringify(state)});
+    assert.deepEqual(blocks[1], {type:'image',mime_type:'image/jpeg',data:screenImage});
 });

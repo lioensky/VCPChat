@@ -1,0 +1,7 @@
+{
+  "thorium.exe": {
+    "method": "gdi",
+    "learned_at": "2026-12-20 13:18:01",
+    "reason": "GDI 截图正常"
+  }
+}

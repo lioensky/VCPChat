@@ -84,6 +84,7 @@ class GlobalJevService {
             timeoutMs: parseInteger(options.timeoutMs, config.timeoutMs, 1, 300000),
             maxRetries: parseInteger(options.maxRetries, config.maxRetries, 0, 10),
             signal: options.signal,
+            ...(options.screenImage ? {screenImage: options.screenImage} : {}),
             headers: options.headers
         });
     }

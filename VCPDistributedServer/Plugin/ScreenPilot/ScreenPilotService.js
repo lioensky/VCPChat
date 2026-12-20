@@ -341,6 +341,9 @@ async function processToolCall(args = {}, executionContext = {}) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
         throw new Error('[ScreenPilot] 工具参数必须是对象。');
     }
+    for (const [key, value] of Object.entries(args)) {
+        if (/^command\d*$/.test(key) && String(value).toLowerCase().replace(/[_-]/g, '') === 'navigationframe') throw new Error('Internal command');
+    }
     const numbered = Object.keys(args).filter((key) => /^command\d+$/.test(key));
     if (numbered.length > 0) {
         return processSerialCall(args, numbered, executionContext);
@@ -350,6 +353,9 @@ async function processToolCall(args = {}, executionContext = {}) {
     }
 
     return enqueue(async () => {
+        if (args.command.toLowerCase() === 'navigateintent') {
+            return require('./navigateIntent')(args, req => sendRequest(req, executionContext), globalThis.vcpJev, executionContext.signal);
+        }
         let restarted = false;
         try {
             return await sendRequest(args, executionContext);
