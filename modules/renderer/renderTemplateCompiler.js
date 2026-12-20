@@ -12,6 +12,7 @@ import { sanitizeToolDataHtml } from './toolDataHtml.js';
 import { parseJevToolUse } from './jevToolUse.js';
 import { findMalformedToolFields, describeToolRequestMarkerProblem } from './toolRequestMarkers.js';
 import { escapeHtml as escapeTopicQuoteHtml } from '../ui-system/text-escape.js';
+import { parseMarkdownWithInlineTagGuard } from './inlineCodeTagGuard.js';
 import { renderDailyNoteCard } from './dailyNoteCard.js';
 import { parseHostedToolSummaryEntry, getHostedToolStatusLabel } from './hostedToolSummary.js';
 
@@ -843,7 +844,7 @@ function renderMarkdownToHtmlUncached(text, options = {}) {
     const { text: processedText, toolResultMap, rawScriptMap, placeholders } = preprocessFullContent(text, globalSettings, messageRole, depth);
     try {
         const { text: protectedText, map: latexMap } = protectLatexBlocks(processedText);
-        let html = markedInstance.parse(protectedText);
+        let html = parseMarkdownWithInlineTagGuard(markedInstance, protectedText);
         html = restoreLatexBlocks(html, latexMap);
         html = restoreRenderedToolResults(html, toolResultMap, options.resultOrdinal || 0, placeholders);
         if (rawScriptMap?.size) {
