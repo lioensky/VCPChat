@@ -395,18 +395,40 @@ class JevClient {
             );
         }
 
-        if (options.screenImage && !config.decision) throw new Error('ScreenPilot requires a Decision model');
+        // Share one image across questions and retries without counting Base64 as text.
+        let assets;
+        if (options.screenImage && !config.decision) {
+            const raw = options.screenImage;
+            if (typeof raw !== 'string' || raw.length > 4194304) throw new Error('Invalid or oversized Jev screenshot');
+            const bytes = Buffer.from(raw.replace(/^data:image\/(?:png|jpe?g);base64,/i, ''), 'base64');
+            const image = require('sharp')(bytes, { limitInputPixels: 32000000 });
+            const meta = await image.metadata();
+            if (!['jpeg', 'png'].includes(meta.format) || (meta.pages || 1) > 1) throw new Error('Jev requires a static PNG or JPEG');
+            let data = bytes;
+            if (Math.max(meta.width, meta.height) > 1568 || meta.orientation || meta.isProgressive || meta.depth !== 'uchar') {
+                image.rotate().resize(1568, 1568, { fit: 'inside', withoutEnlargement: true });
+                data = await (meta.format === 'png' ? image.png() : image.jpeg({ quality: 90, progressive: false })).toBuffer();
+            }
+            if (data.length > 3145728) throw new Error('Oversized Jev screenshot');
+            const key = `img_${require('node:crypto').randomUUID()}`;
+            assets = { [key]: { type: 'image', format: meta.format, data_base64: data.toString('base64') } };
+            const context = typeof state === 'object' && state !== null && !Array.isArray(state) ? state : { context: state };
+            let field = 'photo';
+            while (Object.hasOwn(context, field)) field = '_' + field;
+            state = { ...context, [field]: key };
+        }
         const body = config.decision
             ? { model: config.model, input: options.screenImage ? [
                 { type: 'text', text: JSON.stringify(state) },
                 { type: 'image', mime_type: 'image/jpeg', data: options.screenImage }
             ] : typeof state === 'string' ? state : JSON.stringify(state), questions }
-            : { model: config.model, state, questions };
+            : { model: config.model, state, questions, ...(assets ? { assets } : {}) };
         // 一次 decide（包括其全部重试）固定使用同一个 Key。
         const apiKey = this._selectApiKey(config.apiKeys);
         const headers = this._buildHeaders(config, apiKey, {
             ...options.headers,
-            ...this._contextHeaders(state, questions, config, body)
+            ...this._contextHeaders(state, questions, config, body),
+            ...(assets ? { 'TypeSafe-Danger-Zone-Images': 'true' } : {})
         });
         const proxyAgent = this._getProxyAgent(config.proxyUrl);
         let lastError = null;

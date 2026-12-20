@@ -172,3 +172,27 @@ test('模型而非端点决定 Jev / Decision 请求格式', async t => {
     assert.deepEqual(blocks[0], {type:'text',text:JSON.stringify(state)});
     assert.deepEqual(blocks[1], {type:'image',mime_type:'image/jpeg',data:screenImage});
 });
+
+test('Jev screenshot: one shared asset, scoped headers and bounded dimensions', async t => {
+    const sharp = require('sharp');
+    const screenImage = (await sharp({create:{width:1920,height:1080,channels:3,background:'red'}}).jpeg({progressive:true}).toBuffer()).toString('base64');
+    const post = t.mock.method(axios, 'post', async () => successResponse());
+    const client = new JevClient({provider:'typesafe',url:'https://example.invalid',apiKey:'fixture',maxRetries:0});
+    const state = Object.freeze({text:'字'.repeat(33000)});
+    await client.decide(state, QUESTIONS, {screenImage,model:'jev-latest'});
+    const [,body,{headers}] = post.mock.calls[0].arguments;
+    assert.equal(headers['TypeSafe-Danger-Zone-Images'], 'true');
+    assert.equal(headers['TypeSafe-Danger-Zone-Long-Context'], 'true');
+    assert.deepEqual(Object.keys(body.assets), [body.state.photo]);
+    assert.match(body.state.photo, /^img_/);
+    assert.equal(JSON.stringify([body.state, body.questions]).split(body.state.photo).length, 2);
+    const meta = await sharp(Buffer.from(body.assets[body.state.photo].data_base64,'base64')).metadata();
+    assert.equal(meta.width,1568);
+    assert.equal(meta.isProgressive,false);
+    await client.decide('text', QUESTIONS, {model:'jev-latest'});
+    await client.decide('text', QUESTIONS, {model:'gemini-decision-2',screenImage});
+    for (const {arguments:[,payload,request]} of post.mock.calls.slice(1)) {
+        assert.equal(payload.assets,undefined);
+        assert.equal(request.headers['TypeSafe-Danger-Zone-Images'],undefined);
+    }
+});
