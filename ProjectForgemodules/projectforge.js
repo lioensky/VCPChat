@@ -1724,8 +1724,40 @@ async function applyFocusRequest() {
     }
 }
 
+let requestedThemeMode = 'dark';
+
+function resolveIsLightTheme(mode) {
+    if (mode === 'light') return true;
+    if (mode === 'dark') return false;
+    if (typeof window.matchMedia === 'function') {
+        return !window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return false;
+}
+
 function applyTheme(theme) {
-    document.body.classList.toggle('light-theme', theme === 'light');
+    if (typeof theme === 'string' && theme.trim()) {
+        requestedThemeMode = theme.trim();
+    }
+    const isLight = resolveIsLightTheme(requestedThemeMode);
+    document.body.classList.toggle('light-theme', isLight);
+    document.body.dataset.vcpTheme = isLight ? 'light' : 'dark';
+    document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
+    if (state.diffView) {
+        const cmTheme = isLight ? 'default' : 'material-darker';
+        try {
+            state.diffView.editor()?.setOption('theme', cmTheme);
+            state.diffView.leftOriginal()?.setOption('theme', cmTheme);
+        } catch { /* ignore */ }
+    }
+}
+
+if (typeof window.matchMedia === 'function') {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
+        if (requestedThemeMode === 'system' || requestedThemeMode === 'auto') {
+            applyTheme(requestedThemeMode);
+        }
+    });
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
