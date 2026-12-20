@@ -2012,6 +2012,9 @@ function createNativeService(options = {}) {
     }
 
     async function queryCmd(args, executionContext, signal) {
+        const { parseFormat, renderQuery } = require('./queryReceipt');
+        const format = parseFormat(args.format);
+        let hints, budget;
         const intent = A.parseQueryIntent(args, 'Query');
         const isCommit = intent.kind === 'commit';
         const ctx = await projectOf(args, { write: isCommit });
@@ -2114,6 +2117,7 @@ function createNativeService(options = {}) {
             timeoutMs: args.timeoutms, limits: options.queryLimits, signal,
             onDiagnostics: (diag) => { diagnostics = diag; },
             onStagedPlan: (plan) => { stagedPlan = plan; },
+            onReceipt: (meta, limit) => { hints = meta; budget = limit; },
             warnings,
         });
         let actionNote = '';
@@ -2188,7 +2192,7 @@ function createNativeService(options = {}) {
         const warningNote = warnings.length
             ? `[Query 提示]\n${warnings.map(w => `- ${w}`).join('\n')}`
             : '';
-        const text = [JSON.stringify(value), actionNote, warningNote, note].filter(Boolean).join('\n\n');
+        const text = [renderQuery(value, format, hints, budget), actionNote, warningNote, note].filter(Boolean).join('\n\n');
         const scopeNote = scoped.root === ctx.rootInfo.root
             ? ''
             : `\n\n[Query 范围] ${scoped.label} · 根 ${scoped.root}（返回路径相对该根，而非工程根）`;

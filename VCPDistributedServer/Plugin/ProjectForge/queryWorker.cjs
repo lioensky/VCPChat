@@ -606,6 +606,25 @@ function vmBootstrap() {
         return safeTruncatedFallback(totalBytes, maxBytes).json;
     }
 
+    const receiptKinds = new WeakMap();
+    function tagged(kind, value) {
+        if (value && typeof value === 'object') receiptKinds.set(value, kind);
+        return value;
+    }
+    function describeResult(value) {
+        if (!value || typeof value !== 'object') return '';
+        const root = receiptKinds.get(value);
+        if (root) return JSON.stringify({ root });
+        const parts = [];
+        let count = 0;
+        for (const key in value) {
+            if (++count > 64) break;
+            if (key.length > 128) continue;
+            const kind = receiptKinds.get(Object.getOwnPropertyDescriptor(value, key)?.value);
+            if (kind) parts.push([key, kind]);
+        }
+        return parts.length ? JSON.stringify({ parts }) : '';
+    }
     function invokeHost(op, args) {
         return new Promise((resolve, reject) => {
             let serialized;
@@ -625,8 +644,8 @@ function vmBootstrap() {
                                 const meta = frame.$coverage;
                                 Object.freeze(meta.reasons);
                                 Object.defineProperty(frame.value, 'meta', { value: Object.freeze(meta) });
-                                resolve(frame.value);
-                            } else resolve(frame);
+                                resolve(tagged(op, frame.value));
+                            } else resolve(tagged(op, frame));
                     } catch {
                         reject(new Error('Failed to decode response from q.' + op));
                     }
@@ -689,7 +708,7 @@ function vmBootstrap() {
         };
         Object.defineProperty(handle, 'truncated', { value: truncated, enumerable: true });
         Object.defineProperty(handle, 'stats', { value: Object.freeze(stats), enumerable: true });
-        return Object.freeze(handle);
+        return tagged('graph', Object.freeze(handle));
     }
 
     const stagedEdits = [];
@@ -864,13 +883,13 @@ function vmBootstrap() {
                 if (item.reason) editStep.reason = item.reason;
                 byFile.get(item.path).push(editStep);
             }
-            return {
+            return tagged('stagedEdits', {
                 kind: 'pf.editCapsule.v1',
                 count: stagedEdits.length,
                 files: [...byFile.keys()],
                 edits: stagedEdits.map(e => ({ ...e })),
                 plan: [...byFile.entries()].map(([p, edits]) => ({ path: p, edits })),
-            };
+            });
         },
     });
 
@@ -883,11 +902,11 @@ function vmBootstrap() {
         },
         run(fn, finish) {
             let done = false;
-            const complete = (ok, payload) => {
+            const complete = (ok, payload, hints = '') => {
                 if (done) return;
                 done = true;
                 try {
-                    finish(Boolean(ok), typeof payload === 'string' ? payload : String(payload));
+                    finish(Boolean(ok), typeof payload === 'string' ? payload : String(payload), hints);
                 } catch {
                     // The host may have gone away; the worker exit path reports it.
                 }
@@ -901,7 +920,9 @@ function vmBootstrap() {
                         complete(false, 'QUERY_SERIALIZE_ERROR: ' + String(error && error.message || error));
                         return;
                     }
-                    complete(true, typeof jsonText === 'string' ? jsonText : 'null');
+                    let hints = '';
+                    try { hints = describeResult(rawResult); } catch { /* optional */ }
+                    complete(true, typeof jsonText === 'string' ? jsonText : 'null', hints);
                 },
                 (error) => {
                     const name = String(error && error.name || 'Error');
@@ -954,11 +975,11 @@ function buildVmRunner(callRpc, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
             return new Promise((resolve, reject) => {
                 let done = false;
                 try {
-                    api.run(fn, (ok, payload) => {
+                    api.run(fn, (ok, payload, hints) => {
                         if (done) return;
                         done = true;
                         if (ok) {
-                            resolve(typeof payload === 'string' ? payload : 'null');
+                            resolve({ jsonText: typeof payload === 'string' ? payload : 'null', hints });
                             return;
                         }
                         const text = typeof payload === 'string' ? payload : String(payload);
@@ -1013,6 +1034,7 @@ function settleSessionOk(session, jsonText, stagedCapsuleJson = null) {
         execId: session.execId,
         ok: true,
         json: typeof jsonText === 'string' ? jsonText : 'null',
+        receiptHints: session.receiptHints,
         heapUsedBytes: getHeapUsedBytes(),
         reusable: session.reusable,
     };
@@ -1120,7 +1142,8 @@ async function handleMessage(message) {
     }
 
     try {
-        const jsonText = await runner.run(fn);
+        const { jsonText, hints } = await runner.run(fn);
+        if (typeof hints === 'string' && hints.length <= 16384) session.receiptHints = hints;
         if (session.settled) return;
         const finalJson = Buffer.byteLength(jsonText, 'utf8') <= session.maxOutputBytes
             ? jsonText

@@ -551,6 +551,9 @@ function runQuery(options = {}) {
                         );
                         return;
                     }
+                    if (options.onReceipt && typeof message.receiptHints === 'string' && message.receiptHints) {
+                        try { options.onReceipt(JSON.parse(message.receiptHints), effectiveLimits.maxOutputBytes); } catch { /* optional metadata */ }
+                    }
                     finishOk(message.json, {
                         reusable: message.reusable === true,
                         heapUsedBytes: message.heapUsedBytes,

@@ -35,6 +35,7 @@ async function fixture(t, files) {
         read: name => fs.readFileSync(path.join(root, name), 'utf8'),
         external: (name, source) => fs.writeFileSync(path.join(root, name), source),
         query: (code, extra) => run('Query', { code, ...(extra || {}) }),
+        receipt: (command, args) => forge.processToolCall({ command, projectId, maid: 'test', ...args }),
         commit: capsuleId => run('EditCode', { capsuleId, reason: 'test structural node edits' }),
         revert: batchId => run('Rollback', { batch: `b${batchId}`, reason: 'undo test' }),
     };
@@ -869,4 +870,63 @@ test('IndexerClient: codeUnit 与 codeUnitCallers 透传 RPC 真实错误，其�
     assert.equal(await client.projectContracts(process.cwd(), { path: 'a.js' }), null);
     assert.equal(await client.writeImpact(process.cwd(), { path: 'a.js' }), null);
     assert.equal(await client.checkContracts(process.cwd(), { path: 'a.js', text: '' }), null);
+});
+
+test('Query receipts: identity, mixed values, raw JSON, compact, fence and format guard', async t => {
+    const f = await fixture(t, { 'a.js': 'export function pick(x) { return x; }\n', 'b.js': "import { pick } from './a.js';\npick(2);\n" });
+    const run = (code, format) => f.receipt('Query', { code, format });
+    const text = r => r.content[0].text;
+    const code = "return await q.unitCallers('a.js#pick', { snippet: 1 });";
+    const md = await run(code);
+    assert.match(text(md), /q\.unitCallers/);
+    assert.match(text(md), /b\.js:2/);
+    assert.match(text(md), /pick\(2\)/);
+    const raw = await run(code, 'json');
+    assert.deepEqual(JSON.parse(text(raw).split('\n\n')[0]), raw.details.value);
+    assert.deepEqual(md.details.value.calls, raw.details.value.calls);
+    assert.doesNotMatch(text(await run(code, 'compact')), /pick\(2\)/);
+    assert.match(text(await run("return {u: await q.unit('a.js#pick'), extra: 17};")), /q\.unit[\s\S]*17/);
+    assert.equal(text(await run('return {calls:[],files:[]};')), '{"calls":[],"files":[]}');
+    assert.match(text(await run("return '```';")), /^````/);
+    assert.match(text(await run('return {n:2};', 'md')), /```json/);
+    const bad = await f.receipt('Query', { format:'bad', commit:true, reason:'guard', code:"q.stageEdit('b.js',{target:'pick(2)',replace:'pick(9)'});" }).catch(e => String(e));
+    assert.match(JSON.stringify(bad), /format/);
+    assert.match(f.read('b.js'), /pick\(2\)/);
+});
+
+test('EditCode: numbered and array steps share original line coordinates, rollback and rejection', async t => {
+    const input = 'const a = 1;\nconst b = 2;\n';
+    const f = await fixture(t, { 'a.js': input });
+    for (const numbered of [true, false]) {
+        const edit = end => {
+            const edits = [{op:'insert', after:0, content:'// header'}, { start:end, end, content:'const b = 3;' }];
+            const args = numbered ? Object.fromEntries(edits.flatMap((e,i) => Object.entries(e).map(([k,v]) => [k+(i+1), v]))) : { edits };
+            return f.receipt('EditCode', { path:'a.js', reason:'batch equivalence', ...args });
+        };
+        const ok = await edit(2);
+        assert.equal(f.read('a.js'), '// header\nconst a = 1;\nconst b = 3;\n');
+        await f.revert(ok.details.batchId);
+        assert.equal(f.read('a.js'), input);
+        await edit(999).catch(() => null);
+        assert.equal(f.read('a.js'), input);
+    }
+});
+
+test('Query receipts: slice, file list, preview, diagnostics and bounded fallback', async t => {
+    const f = await fixture(t, { 'app.js': "const item = { label: 'ok' };\nconsole.log(item.label);\n" });
+    const run = code => f.receipt('Query', { code });
+    const text = r => r.content[0].text;
+    const s = await run("return q.slice('app.js:2', {prop:'label'});");
+    assert.match(text(s), /presence=present[\s\S]*app\.js:2[\s\S]*app\.js:1/);
+    assert.equal(s.details.value.source.line, 1);
+    assert.match(text(await run('return q.files();')), /q\.files[\s\S]*app\.js/);
+    const p = await run(`q.stageEdit('app.js', {target:"'ok'",replace:"'new'"}); return q.stagedEdits();`);
+    assert.match(text(p), /暂存计划[\s\S]*capsuleId=/);
+    assert.match(f.read('app.js'), /'ok'/);
+    assert.equal(text(await run('return {field:"label",presence:"absent"};')), '{"field":"label","presence":"absent"}');
+    const { renderQuery } = require('../VCPDistributedServer/Plugin/ProjectForge/queryReceipt');
+    const v = [{ path:'x' }];
+    assert.equal(renderQuery(v, 'auto', {root:'files'}, 15), JSON.stringify(v));
+    const cut = { _truncated:true, shownItems:0 };
+    assert.equal(renderQuery(cut, 'auto', {root:'unit'}), JSON.stringify(cut));
 });
