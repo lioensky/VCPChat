@@ -58,7 +58,11 @@ async function pluginEnvironment() {
     for (const key of ENV_KEYS) env[key] = String(manifest.configSchema[key].default);
     let source;
     try { source = await fs.readFile(path.join(PLUGIN, 'config.env'), 'utf8'); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        try { source = await fs.readFile(path.join(PLUGIN, 'config.env.example'), 'utf8'); }
+        catch (fallbackError) { if (fallbackError.code !== 'ENOENT') throw fallbackError; }
+    }
     for (const line of (source || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
         const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
         if (!match || !ENV_KEYS.includes(match[1])) continue;

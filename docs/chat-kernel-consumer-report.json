@@ -10,17 +10,13 @@
     "vendor"
   ],
   "ignoredProductionDirectoryPaths": [
+    "AppData",
     "audio_engine/AppData"
   ],
   "productionFiles": [
     "Agenttaskmodules/task.html",
     "Agenttaskmodules/task.js",
-    "AppData/DesktopWidgets/fav_1774097780990_zmjekv/widget.html",
-    "AppData/DesktopWidgets/fav_1774100012124_6i7gmw/widget.html",
-    "AppData/DesktopWidgets/fav_1774141828170_n6x2ed/widget.html",
-    "AppData/LoomApps/bing-mobile-native-clean/inject.js",
     "AppData/LoomApps/example-mobile/inject.js",
-    "AppData/LoomApps/taobao-mobile-clean/inject.js",
     "Canvasmodules/canvas.html",
     "Canvasmodules/canvas.js",
     "Chartmodules/chart-runtime.js",
@@ -205,6 +201,8 @@
     "Loommodules/device-menu.html",
     "Loommodules/manager.html",
     "Loommodules/shell.html",
+    "Loommodules/shield.html",
+    "Loommodules/shield.js",
     "Memomodules/memo-graph.js",
     "Memomodules/memo-thread.js",
     "Memomodules/memo-workbench.js",
@@ -354,6 +352,9 @@
     "Musicmodules/music.html",
     "Musicmodules/music.js",
     "Musicmodules/socket.io.min.js",
+    "Newsmodules/news.html",
+    "Newsmodules/panel.js",
+    "Newsmodules/window.js",
     "Notemodules/notemini.html",
     "Notemodules/notemini.js",
     "Notemodules/notes.html",
@@ -382,6 +383,7 @@
     "ScriptoriumModules/scriptorium-board-lineage.js",
     "ScriptoriumModules/scriptorium-board-model.js",
     "ScriptoriumModules/scriptorium-board.js",
+    "ScriptoriumModules/scriptorium-bubble-bridge.js",
     "ScriptoriumModules/scriptorium-deck-adapter.js",
     "ScriptoriumModules/scriptorium-deck-editor.js",
     "ScriptoriumModules/scriptorium-deck-export.js",
@@ -462,6 +464,7 @@
     "VCPDistributedServer/Plugin/DistImageServer/image-server.js",
     "VCPDistributedServer/Plugin/FileOperator/CodeValidator.js",
     "VCPDistributedServer/Plugin/FileOperator/FileOperator.js",
+    "VCPDistributedServer/Plugin/FileOperator/workspace.test.js",
     "VCPDistributedServer/Plugin/ForgeTax/forge-tax-service.js",
     "VCPDistributedServer/Plugin/GameController/GameControllerService.js",
     "VCPDistributedServer/Plugin/LoomController/LoomControllerService.js",
@@ -494,6 +497,7 @@
     "VCPDistributedServer/Plugin/PTYShellExecutor/terminalKeyParser.js",
     "VCPDistributedServer/Plugin/PluginSourceViewer/PluginSourceViewer.js",
     "VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js",
+    "VCPDistributedServer/Plugin/PowerShellExecutor/backgroundTaskStore.js",
     "VCPDistributedServer/Plugin/PowerShellExecutor/command-output-parser.js",
     "VCPDistributedServer/Plugin/PowerShellExecutor/commandCapture.js",
     "VCPDistributedServer/Plugin/PowerShellExecutor/commandRunStore.js",
@@ -504,6 +508,7 @@
     "VCPDistributedServer/Plugin/PowerShellExecutor/nativeHelperPath.js",
     "VCPDistributedServer/Plugin/PowerShellExecutor/secretRedactor.js",
     "VCPDistributedServer/Plugin/PowerShellExecutor/terminalOutputSanitizer.js",
+    "VCPDistributedServer/Plugin/PowerShellExecutor/terminalPool.js",
     "VCPDistributedServer/Plugin/PowerShellExecutor/test_approval_order.js",
     "VCPDistributedServer/Plugin/PowerShellExecutor/test_ast_idle.js",
     "VCPDistributedServer/Plugin/PowerShellExecutor/test_egress_refresh.js",
@@ -535,6 +540,7 @@
     "VCPDistributedServer/Plugin/PromptSponsor/prompt-sponsor.js",
     "VCPDistributedServer/Plugin/ScholarController/ScholarControllerService.js",
     "VCPDistributedServer/Plugin/ScreenPilot/ScreenPilotService.js",
+    "VCPDistributedServer/Plugin/ScreenPilot/navigateIntent.js",
     "VCPDistributedServer/Plugin/ScriptoriumCollaborator/ScriptoriumCollaboratorService.js",
     "VCPDistributedServer/Plugin/TavernSRPG/tavern-srpg-service.js",
     "VCPDistributedServer/Plugin/TopicMemo/TopicMemo.js",
@@ -583,8 +589,10 @@
     "VCPDistributedServer/Plugin/VChatDynamicWallpaper/plugin.js",
     "VCPDistributedServer/Plugin/WindowSensor/sensor-wrapper.js",
     "VCPDistributedServer/VCPDistributedServer.js",
+    "VCPDistributedServer/forgeGateway.js",
     "VCPDistributedServer/frontend-plugin-loader.js",
     "VCPDistributedServer/normalize-plugin-examples.js",
+    "VCPDistributedServer/shared/envBootstrap.js",
     "VCPDistributedServer/shared/fileKit/binaryReader.js",
     "VCPDistributedServer/shared/fileKit/diff.js",
     "VCPDistributedServer/shared/fileKit/index.js",
@@ -839,6 +847,9 @@
     "modules/itemListManager.js",
     "modules/launchMarks.js",
     "modules/loom/VCPLoomManager.js",
+    "modules/loom/shield/index.js",
+    "modules/loom/shield/page.js",
+    "modules/loom/shield/rules.js",
     "modules/loom/sideBrowserService.js",
     "modules/loom/webcore/adapter-contract.js",
     "modules/loom/webcore/chrome-adapter.js",
@@ -864,11 +875,14 @@
     "modules/messageImage/captureEngine.js",
     "modules/messageImage/captureHost.html",
     "modules/messageImage/captureSession.js",
+    "modules/messageImage/cardBlocks.mjs",
     "modules/messageImage/index.js",
+    "modules/messageImage/pagePlan.js",
     "modules/messageImage/preloadApi.js",
     "modules/messageImage/renderer/exportMath.js",
     "modules/messageImage/renderer/index.js",
     "modules/messageImage/renderer/layout.js",
+    "modules/messageImage/renderer/pageFormats.js",
     "modules/messageImage/renderer/preview.js",
     "modules/messageImage/stitch.js",
     "modules/messageRenderer.js",
@@ -889,6 +903,7 @@
     "modules/renderer/animation.js",
     "modules/renderer/animationMountController.js",
     "modules/renderer/appFeatures.js",
+    "modules/renderer/attachmentSortable.js",
     "modules/renderer/chartEmbedHost.js",
     "modules/renderer/chat-header-style.js",
     "modules/renderer/colorUtils.js",
@@ -897,8 +912,10 @@
     "modules/renderer/composerModelSelect.js",
     "modules/renderer/contentPipeline.js",
     "modules/renderer/contentProcessor.js",
+    "modules/renderer/contextPressureReport.js",
     "modules/renderer/dailyNoteCard.js",
     "modules/renderer/desktopPushConsumer.js",
+    "modules/renderer/desktopTaskNotificationNotifier.js",
     "modules/renderer/divIslandTagLiteral.js",
     "modules/renderer/documentAnimationIslands.js",
     "modules/renderer/documentContentSurface.js",
@@ -906,14 +923,17 @@
     "modules/renderer/domListenerOwner.js",
     "modules/renderer/emoticonUrlFixer.js",
     "modules/renderer/enhancedColorUtils.js",
+    "modules/renderer/fcDraft.js",
     "modules/renderer/floatingSelectionButton.js",
     "modules/renderer/forwardMessageOwner.js",
     "modules/renderer/hostedToolCallRendering.js",
+    "modules/renderer/hostedToolSummary.js",
     "modules/renderer/htmlThemeAdapter.js",
     "modules/renderer/imageHandler.js",
     "modules/renderer/inlineDollarMath.js",
     "modules/renderer/inputOptimization.js",
     "modules/renderer/jevToolUse.js",
+    "modules/renderer/liveFcCards.js",
     "modules/renderer/mainChatAttachmentOwner.js",
     "modules/renderer/mainChatAuxiliaryEventOwner.js",
     "modules/renderer/mainChatComposition.js",
@@ -933,6 +953,7 @@
     "modules/renderer/mediaLifecycle.js",
     "modules/renderer/messageContextMenu.js",
     "modules/renderer/messagePreviewText.js",
+    "modules/renderer/messageSummaryViewer.js",
     "modules/renderer/messenger-presentation.js",
     "modules/renderer/middleClickHandler.js",
     "modules/renderer/model-picker-popup.js",
@@ -973,6 +994,7 @@
     "modules/renderer/sidePaneLauncherWiring.js",
     "modules/renderer/sidePaneWiring.js",
     "modules/renderer/sidePaneWorkspaceServices.js",
+    "modules/renderer/streamBudget.js",
     "modules/renderer/streamIslandGate.js",
     "modules/renderer/streamManager.js",
     "modules/renderer/streamProjectionRuntime.js",
@@ -983,8 +1005,10 @@
     "modules/renderer/surfaceTaskOwner.js",
     "modules/renderer/toolBatchDomains.js",
     "modules/renderer/toolBatchRegions.js",
+    "modules/renderer/toolCallSummaryExtractor.js",
     "modules/renderer/toolCardHistoryEdit.js",
     "modules/renderer/toolDataHtml.js",
+    "modules/renderer/toolPayloadViewerCore.js",
     "modules/renderer/toolPresentation.js",
     "modules/renderer/toolRequestMarkers.js",
     "modules/renderer/toolRequestScanner.js",
@@ -1009,6 +1033,7 @@
     "modules/scholar/scholar.mjs",
     "modules/scholar/semanticIndex.js",
     "modules/scholar/sources.js",
+    "modules/scholar/tagKey.js",
     "modules/scholar/taskApi.js",
     "modules/scholar/taskDispatch.js",
     "modules/scholar/tasks.js",
@@ -1016,16 +1041,20 @@
     "modules/scholar/withdraw.js",
     "modules/scriptorium/atomicReplace.js",
     "modules/scriptorium/dropOpen.js",
+    "modules/scriptorium/externalLibrary.js",
     "modules/scriptorium/fileAccess/index.js",
     "modules/scriptorium/fileTypes.js",
     "modules/scriptorium/fileViews.js",
+    "modules/scriptorium/libraryFileOps.js",
     "modules/scriptorium/markdownFiles/index.js",
     "modules/scriptorium/pdfFiles/edit.js",
     "modules/scriptorium/pdfFiles/fonts.js",
     "modules/scriptorium/pdfFiles/index.js",
+    "modules/scriptorium/remotePaths.js",
     "modules/scriptorium/sheetFiles/index.js",
     "modules/scriptorium/textEncoding.js",
     "modules/scriptorium/viewFiles/index.js",
+    "modules/scriptorium/viewerAppearance.js",
     "modules/scriptorium/webPages/index.js",
     "modules/searchManager.js",
     "modules/services/agentPortraitImages.js",
@@ -1045,6 +1074,7 @@
     "modules/services/conversationContext.js",
     "modules/services/conversationOverrides.js",
     "modules/services/deepWikiService.js",
+    "modules/services/desktopTaskNotification.js",
     "modules/services/dotGitPath.js",
     "modules/services/embeddedAppSessionManager.js",
     "modules/services/gameService.js",
@@ -1057,6 +1087,7 @@
     "modules/services/jevClient.js",
     "modules/services/musicGrooveBus.js",
     "modules/services/networkNotesCacheStore.js",
+    "modules/services/newsFeed.js",
     "modules/services/pdfAttachmentService.js",
     "modules/services/pdfRasterizer.js",
     "modules/services/pdfRegionLayout.mjs",
@@ -1091,6 +1122,7 @@
     "modules/services/topicOutlineBatch.js",
     "modules/services/topicRiverQuote.js",
     "modules/services/topicSponsorDelivery.js",
+    "modules/services/virtualTopics.js",
     "modules/services/windowAppIds.js",
     "modules/services/windowPinService.js",
     "modules/services/windowService.js",
@@ -1132,11 +1164,13 @@
     "modules/shared/text-zoom-modal.js",
     "modules/shared/topicOrder.js",
     "modules/shared/topicTitleInput.js",
+    "modules/shared/topicUnread.js",
     "modules/speechRecognizer.js",
     "modules/stabilityLog.js",
     "modules/tavernRulesEngine.js",
     "modules/text-viewer.html",
     "modules/text-viewer.js",
+    "modules/toolRecordCache.js",
     "modules/topTabManager.js",
     "modules/topicListManager.js",
     "modules/topicMarkerModal.js",
@@ -1168,6 +1202,7 @@
     "modules/ui-system/conversation-status-panel/push-dialog.js",
     "modules/ui-system/conversation-status-panel/sections.js",
     "modules/ui-system/conversation-turn-navigator.js",
+    "modules/ui-system/floating-window.js",
     "modules/ui-system/git-file-diff.js",
     "modules/ui-system/git-graph-layout.js",
     "modules/ui-system/interactive-chat-app.js",
@@ -1276,9 +1311,16 @@
     "modules/ui-system/side-pane/tab-types/plan-detail.js",
     "modules/ui-system/side-pane/tab-types/terminal.js",
     "modules/ui-system/side-pane/tab-types/tool-output.js",
+    "modules/ui-system/side-pane/terminalAppearance.js",
     "modules/ui-system/side-pane/terminalDataTransform.js",
     "modules/ui-system/side-pane/terminalLinks.js",
+    "modules/ui-system/side-pane/terminalPanel.js",
+    "modules/ui-system/side-pane/terminalPixelScroll.js",
+    "modules/ui-system/side-pane/terminalPoolEntries.js",
+    "modules/ui-system/side-pane/terminalPromptLine.js",
+    "modules/ui-system/side-pane/terminalSearchHighlights.js",
     "modules/ui-system/side-pane/terminalSideProvider.js",
+    "modules/ui-system/side-pane/terminalTabIds.js",
     "modules/ui-system/side-pane/terminalTheme.js",
     "modules/ui-system/side-pane/toolOutputSideProvider.js",
     "modules/ui-system/sidebar-resizer.js",
@@ -1294,6 +1336,7 @@
     "modules/ui-system/task-handle.js",
     "modules/ui-system/text-escape.js",
     "modules/ui-system/theme-runtime.js",
+    "modules/ui-system/tool-record-viewer-modal.js",
     "modules/ui-system/typed-field-owners.js",
     "modules/ui-system/ui-surface-policy.js",
     "modules/ui-system/vcp-main-ui-runtime.js",
@@ -1365,9 +1408,20 @@
     "modules/voice/wavAudioEncoder.js",
     "modules/warpedFieldAtlas/index.js",
     "modules/warpedFieldAtlas/preloadApi.js",
+    "modules/warpedFieldAtlas/renderer/atlas-3d.mjs",
     "modules/warpedFieldAtlas/renderer/atlas-app.js",
+    "modules/warpedFieldAtlas/renderer/explore-3d.mjs",
+    "modules/warpedFieldAtlas/renderer/flight-3d.mjs",
+    "modules/warpedFieldAtlas/renderer/hud-3d.mjs",
     "modules/warpedFieldAtlas/renderer/index.js",
+    "modules/warpedFieldAtlas/renderer/layout-3d.mjs",
     "modules/warpedFieldAtlas/renderer/metric-slice.mjs",
+    "modules/warpedFieldAtlas/renderer/replay-measures.mjs",
+    "modules/warpedFieldAtlas/renderer/replay-player.mjs",
+    "modules/warpedFieldAtlas/renderer/replay-record.mjs",
+    "modules/warpedFieldAtlas/renderer/replay-show.mjs",
+    "modules/warpedFieldAtlas/renderer/replay-stages.mjs",
+    "modules/warpedFieldAtlas/renderer/window-controller.mjs",
     "modules/warpedFieldAtlas/renderer/window.html",
     "modules/warpedFieldAtlas/renderer/window.js",
     "modules/weatherService.js",
@@ -1423,6 +1477,7 @@
     "preloads/loom-page.js",
     "preloads/loom.js",
     "preloads/scholar.js",
+    "preloads/shield.js",
     "preloads/topic-library.js",
     "preloads/utility.js",
     "preloads/voice-input-capture.js",
@@ -1433,6 +1488,7 @@
     "rust_assistant_engine/ui/assistant.js",
     "rust_audio_engine/build-runtime.js",
     "rust_chat_data_service/build-runtime.js",
+    "rust_loom_shield/build-runtime.js",
     "rust_projectforge_indexer/bench.js",
     "rust_projectforge_indexer/build-runtime.js",
     "rust_voice_input_engine/build-runtime.js",
@@ -1551,6 +1607,7 @@
     "tests/stream-stable-boundaries.test.mjs",
     "tests/stream-stage2-animation-lifecycle.test.mjs",
     "tests/stream-transient-history.test.mjs",
+    "tests/terminal-input-lifecycle.test.js",
     "tests/topic-admission-single-chat.test.cjs",
     "tests/topic-list-mode-lifecycle.test.js",
     "tests/topic-stream-uncertain.test.cjs",
@@ -1636,15 +1693,15 @@
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 352,
+          "line": 361,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "attemptTopicSummarizationIfNeeded",
-          "snippet": "await chatManager.attemptTopicSummarizationIfNeeded();"
+          "snippet": "Promise.resolve(chatManager.attemptTopicSummarizationIfNeeded({"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 452,
+          "line": 467,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -1652,7 +1709,7 @@
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 468,
+          "line": 483,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -1660,7 +1717,7 @@
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 926,
+          "line": 941,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "createNewTopicForItem",
@@ -1668,7 +1725,7 @@
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 1433,
+          "line": 1448,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "createNewTopicForItem",
@@ -1684,7 +1741,7 @@
         },
         {
           "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 109,
+          "line": 110,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "finishStreamAdmissionRelay",
@@ -1724,7 +1781,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 40,
+          "line": 45,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "js",
@@ -1732,7 +1789,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 830,
+          "line": 928,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -1740,7 +1797,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 874,
+          "line": 972,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -1748,7 +1805,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 890,
+          "line": 988,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "displayTopicTimestampBubble",
@@ -1756,7 +1813,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 933,
+          "line": 1031,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "processFilesData",
@@ -1764,7 +1821,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 934,
+          "line": 1032,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "addAttachmentsToMessage",
@@ -1772,7 +1829,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 935,
+          "line": 1033,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "removeAttachmentFromMessage",
@@ -1780,7 +1837,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 936,
+          "line": 1034,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "toggleAttachmentVisibilityInMessage",
@@ -1788,7 +1845,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 937,
+          "line": 1035,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "replaceAttachmentInMessage",
@@ -1796,7 +1853,15 @@
         },
         {
           "file": "renderer.js",
-          "line": 938,
+          "line": 1036,
+          "surface": "main-window",
+          "access": "explicit-provider",
+          "member": "reorderAttachmentsInMessage",
+          "snippet": "reorderAttachmentsInMessage: (...args) => chatManager.reorderAttachmentsInMessage(...args),"
+        },
+        {
+          "file": "renderer.js",
+          "line": 1037,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncNextUiEmptyStateWithMessages",
@@ -1804,7 +1869,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 939,
+          "line": 1038,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -1812,7 +1877,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1291,
+          "line": 1415,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "handleTopicDeletion",
@@ -1820,7 +1885,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1304,
+          "line": 1428,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -1828,7 +1893,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1317,
+          "line": 1441,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "init",
@@ -1836,7 +1901,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1361,
+          "line": 1485,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "compactContext",
@@ -1844,7 +1909,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1362,
+          "line": 1486,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "isContextCompacting",
@@ -1852,7 +1917,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1365,
+          "line": 1489,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionIntent",
@@ -1860,7 +1925,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1366,
+          "line": 1490,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionChange",
@@ -1868,7 +1933,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1380,
+          "line": 1504,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "hasActiveWork",
@@ -1876,7 +1941,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1461,
+          "line": 1585,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "displayNoItemSelected",
@@ -1884,7 +1949,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1486,
+          "line": 1610,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "restoreLastOpenState",
@@ -1892,7 +1957,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1650,
+          "line": 1775,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "displayNoItemSelected",
@@ -1900,7 +1965,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1684,
+          "line": 1809,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -1908,7 +1973,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1734,
+          "line": 1859,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -1916,7 +1981,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1735,
+          "line": 1860,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -1924,7 +1989,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1760,
+          "line": 1885,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -1932,7 +1997,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1785,
+          "line": 1910,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "createRequestTextOptions",
@@ -1940,7 +2005,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1837,
+          "line": 1962,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionChange",
@@ -3298,7 +3363,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1089,
+          "line": 1135,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentSelectedItem",
@@ -3306,7 +3371,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1090,
+          "line": 1136,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3314,7 +3379,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1091,
+          "line": 1137,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentItemAvatar",
@@ -3322,7 +3387,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1092,
+          "line": 1138,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentItemAvatarColor",
@@ -3330,7 +3395,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1157,
+          "line": 1213,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3338,7 +3403,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1166,
+          "line": 1222,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3346,7 +3411,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1177,
+          "line": 1233,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3354,7 +3419,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1184,
+          "line": 1240,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3362,7 +3427,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1188,
+          "line": 1244,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3370,7 +3435,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1199,
+          "line": 1255,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3378,7 +3443,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1203,
+          "line": 1259,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3386,7 +3451,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1211,
+          "line": 1267,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3394,7 +3459,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1302,
+          "line": 1358,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3402,7 +3467,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1304,
+          "line": 1360,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3410,7 +3475,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1355,
+          "line": 1411,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3418,7 +3483,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1408,
+          "line": 1464,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3426,7 +3491,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1409,
+          "line": 1465,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3434,7 +3499,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1410,
+          "line": 1466,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3442,7 +3507,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1438,
+          "line": 1523,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3450,7 +3515,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1449,
+          "line": 1534,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3458,7 +3523,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1455,
+          "line": 1540,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3466,7 +3531,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1461,
+          "line": 1546,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3474,7 +3539,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1477,
+          "line": 1562,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3482,7 +3547,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1492,
+          "line": 1577,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3490,7 +3555,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1510,
+          "line": 1620,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3498,7 +3563,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1514,
+          "line": 1624,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3506,7 +3571,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1555,
+          "line": 1665,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3514,7 +3579,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1585,
+          "line": 1695,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3522,7 +3587,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2063,
+          "line": 2376,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "summarizeTopicFromMessages",
@@ -3530,15 +3595,15 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2064,
+          "line": 2377,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "summarizeTopicFromMessages",
-          "snippet": "const summarizedTitle = await messageRenderer.summarizeTopicFromMessages(currentChatHistory.filter(m => !m.isThinking), currentAgentName);"
+          "snippet": "const summarizedTitle = await messageRenderer.summarizeTopicFromMessages(effectiveMessages, currentAgentName);"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2549,
+          "line": 2922,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "startStreamingMessage",
@@ -3546,7 +3611,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2817,
+          "line": 3222,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3554,7 +3619,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2818,
+          "line": 3223,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3562,7 +3627,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 3121,
+          "line": 3529,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3570,7 +3635,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 3130,
+          "line": 3545,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageUI",
@@ -3578,7 +3643,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 3131,
+          "line": 3546,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageUI",
@@ -3586,7 +3651,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 3133,
+          "line": 3548,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageContent",
@@ -3594,7 +3659,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 3134,
+          "line": 3549,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageContent",
@@ -3602,7 +3667,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 3149,
+          "line": 3564,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3634,7 +3699,7 @@
         },
         {
           "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 164,
+          "line": 211,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3690,7 +3755,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1360,
+          "line": 1484,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "setContextMenuDependencies",
@@ -3698,7 +3763,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1779,
+          "line": 1904,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3706,7 +3771,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1799,
+          "line": 1924,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3840,7 +3905,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 2093,
+          "line": 2099,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -3848,7 +3913,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 2293,
+          "line": 2302,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -3856,7 +3921,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 2961,
+          "line": 3017,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "startStreamingMessage",
@@ -3864,7 +3929,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 2965,
+          "line": 3021,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "discardStreamingMessage",
@@ -3872,7 +3937,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 2976,
+          "line": 3032,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -3880,7 +3945,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 2980,
+          "line": 3036,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "attachStreamProjection",
@@ -3888,7 +3953,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4166,
+          "line": 4327,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -3896,7 +3961,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4167,
+          "line": 4328,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -3904,7 +3969,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4288,
+          "line": 4449,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -3912,7 +3977,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4538,
+          "line": 4699,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "startStreamingMessage",
@@ -3920,7 +3985,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4542,
+          "line": 4703,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "discardStreamingMessage",
@@ -3928,7 +3993,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4547,
+          "line": 4708,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "appendStreamChunk",
@@ -3936,7 +4001,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4551,
+          "line": 4712,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "projectStreamTerminal",
@@ -3944,7 +4009,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4934,
+          "line": 5095,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -3952,7 +4017,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 5156,
+          "line": 5317,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -3960,7 +4025,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 5324,
+          "line": 5485,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageInitialized",
@@ -3968,7 +4033,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 5325,
+          "line": 5486,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageInitialized",
@@ -4000,7 +4065,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 42,
+          "line": 47,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "getDiagnostics",
@@ -4168,63 +4233,63 @@
       "production": [
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 792,
+          "line": 804,
           "surface": "internal-app",
           "member": "subscribeWindowState",
           "snippet": "releaseWindowState = window.MainChatCommands?.subscribeWindowState?.(syncWindowControl) || null;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 825,
+          "line": 837,
           "surface": "internal-app",
           "member": "toggleTheme",
           "snippet": "toggleTheme: () => window.MainChatCommands?.toggleTheme?.(),"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 887,
+          "line": 899,
           "surface": "internal-app",
           "member": "openThemes",
           "snippet": "listen(document.getElementById('nextUiThemeStoreBtn'), 'click', () => window.MainChatCommands?.openThemes?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 888,
+          "line": 900,
           "surface": "internal-app",
           "member": "toggleTheme",
           "snippet": "listen(document.getElementById('nextUiThemeBtn'), 'click', () => window.MainChatCommands?.toggleTheme?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 889,
+          "line": 901,
           "surface": "internal-app",
           "member": "openSettings",
           "snippet": "listen(document.getElementById('nextUiSettingsBtn'), 'click', () => window.MainChatCommands?.openSettings?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 890,
+          "line": 902,
           "surface": "internal-app",
           "member": "minimizeToTray",
           "snippet": "listen(document.getElementById('nextUiMinimizeToTrayBtn'), 'click', () => window.MainChatCommands?.minimizeToTray?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 891,
+          "line": 903,
           "surface": "internal-app",
           "member": "minimize",
           "snippet": "listen(document.getElementById('nextUiMinimizeBtn'), 'click', () => window.MainChatCommands?.minimize?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 892,
+          "line": 904,
           "surface": "internal-app",
           "member": "toggleMaximize",
           "snippet": "listen(document.getElementById('nextUiMaximizeBtn'), 'click', () => window.MainChatCommands?.toggleMaximize?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 893,
+          "line": 905,
           "surface": "internal-app",
           "member": "close",
           "snippet": "listen(document.getElementById('nextUiCloseBtn'), 'click', () => window.MainChatCommands?.close?.());"
@@ -4246,21 +4311,21 @@
       "production": [
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 822,
+          "line": 834,
           "surface": "internal-app",
           "member": "open",
           "snippet": "openAppearance: trigger => window.VCPAppearanceStudio?.open?.({ trigger }),"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 824,
+          "line": 836,
           "surface": "internal-app",
           "member": "setThemeMode",
           "snippet": "setThemeMode: mode => window.VCPAppearanceStudio?.setThemeMode?.(mode, { source: 'account-menu' }),"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 826,
+          "line": 838,
           "surface": "internal-app",
           "member": "syncAccountMenuValue",
           "snippet": "syncAppearance: () => window.VCPAppearanceStudio?.syncAccountMenuValue?.(),"
@@ -4566,7 +4631,7 @@
       "definitions": [
         {
           "file": "modules/messageImage/captureEngine.js",
-          "line": 120,
+          "line": 170,
           "syntax": "dot-assignment",
           "snippet": "window.__vcpHeadSig = data.headSig;"
         }
@@ -4574,7 +4639,7 @@
       "production": [
         {
           "file": "modules/messageImage/captureEngine.js",
-          "line": 93,
+          "line": 143,
           "surface": "shared-renderer",
           "snippet": "if (window.__vcpHeadSig !== data.headSig) {"
         }
@@ -4664,25 +4729,25 @@
       "definitions": [
         {
           "file": "modules/warpedFieldAtlas/renderer/window.js",
-          "line": 20,
+          "line": 32,
           "syntax": "dot-assignment",
-          "snippet": "window.__warpedFieldAtlas = mountAtlas(document.getElementById('app'), source, {"
+          "snippet": "window.__warpedFieldAtlas = mounted.atlas;"
         }
       ],
-      "production": [
+      "production": [],
+      "tests": []
+    },
+    "__warpedFieldAtlasWindow": {
+      "classification": "legacy-or-feature-local-ambient",
+      "definitions": [
         {
           "file": "modules/warpedFieldAtlas/renderer/window.js",
-          "line": 29,
-          "surface": "shared-renderer",
-          "snippet": "window.__warpedFieldAtlas.refreshTheme();"
-        },
-        {
-          "file": "modules/warpedFieldAtlas/renderer/window.js",
-          "line": 35,
-          "surface": "shared-renderer",
-          "snippet": "window.__warpedFieldAtlas.dispose();"
+          "line": 33,
+          "syntax": "dot-assignment",
+          "snippet": "window.__warpedFieldAtlasWindow = mounted;"
         }
       ],
+      "production": [],
       "tests": []
     },
     "__WE_AI_MODELS__": {
@@ -4900,7 +4965,7 @@
       "definitions": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1693,
+          "line": 1701,
           "syntax": "dot-assignment",
           "snippet": "window.closeComfyUISettings = closeComfyUISettings;"
         }
@@ -4933,13 +4998,13 @@
         },
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1597,
+          "line": 1605,
           "surface": "shared-renderer",
           "snippet": "if (window.comfyUI && drawerContent) {"
         },
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1598,
+          "line": 1606,
           "surface": "shared-renderer",
           "snippet": "window.comfyUI.createUI(drawerContent, {"
         }
@@ -5035,13 +5100,13 @@
       "production": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1593,
+          "line": 1601,
           "surface": "shared-renderer",
           "snippet": "if (window.ComfyUILoader) {"
         },
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1594,
+          "line": 1602,
           "surface": "shared-renderer",
           "snippet": "await window.ComfyUILoader.load();"
         }
@@ -5061,13 +5126,13 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 1042,
+          "line": 1141,
           "surface": "main-window",
           "snippet": "if (window.ComposerModelSelect) {"
         },
         {
           "file": "renderer.js",
-          "line": 1043,
+          "line": 1142,
           "surface": "main-window",
           "snippet": "const composerModelSelect = window.ComposerModelSelect.init({"
         }
@@ -5207,7 +5272,7 @@
       "definitions": [
         {
           "file": "ProjectForgemodules/projectforge.html",
-          "line": 251,
+          "line": 253,
           "syntax": "dot-assignment",
           "snippet": "window.DIFF_DELETE = -1; window.DIFF_INSERT = 1; window.DIFF_EQUAL = 0;"
         }
@@ -5220,7 +5285,7 @@
       "definitions": [
         {
           "file": "ProjectForgemodules/projectforge.html",
-          "line": 251,
+          "line": 253,
           "syntax": "dot-assignment",
           "snippet": "window.DIFF_DELETE = -1; window.DIFF_INSERT = 1; window.DIFF_EQUAL = 0;"
         }
@@ -5233,7 +5298,7 @@
       "definitions": [
         {
           "file": "ProjectForgemodules/projectforge.html",
-          "line": 251,
+          "line": 253,
           "syntax": "dot-assignment",
           "snippet": "window.DIFF_DELETE = -1; window.DIFF_INSERT = 1; window.DIFF_EQUAL = 0;"
         }
@@ -5246,13 +5311,13 @@
       "definitions": [
         {
           "file": "Canvasmodules/canvas.html",
-          "line": 262,
+          "line": 293,
           "syntax": "dot-assignment",
           "snippet": "window.diff_match_patch = diff_match_patch;"
         },
         {
           "file": "ProjectForgemodules/projectforge.html",
-          "line": 250,
+          "line": 252,
           "syntax": "dot-assignment",
           "snippet": "window.diff_match_patch = diff_match_patch;"
         }
@@ -5297,25 +5362,25 @@
         },
         {
           "file": "renderer.js",
-          "line": 786,
+          "line": 884,
           "surface": "main-window",
           "snippet": "if (window.emoticonManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 787,
+          "line": 885,
           "surface": "main-window",
           "snippet": "window.emoticonManager.initialize({"
         },
         {
           "file": "renderer.js",
-          "line": 1614,
+          "line": 1739,
           "surface": "main-window",
           "snippet": "if (attachFileBtn && emoticonTriggerBtn && window.emoticonManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1622,
+          "line": 1747,
           "surface": "main-window",
           "snippet": "window.emoticonManager.togglePanel(emoticonTriggerBtn);"
         }
@@ -5372,37 +5437,37 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 836,
+          "line": 848,
           "surface": "internal-app",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 488,
+          "line": 515,
           "surface": "main-window",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 782,
+          "line": 880,
           "surface": "main-window",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1374,
+          "line": 1498,
           "surface": "main-window",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1548,
+          "line": 1673,
           "surface": "main-window",
           "snippet": "if (window.filterManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1549,
+          "line": 1674,
           "surface": "main-window",
           "snippet": "window.filterManager.init({"
         }
@@ -5536,55 +5601,55 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1117,
+          "line": 1163,
           "surface": "shared-renderer",
           "snippet": "window.flowlockManager?.syncCurrentHeaderIndicator?.();"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1141,
+          "line": 1197,
           "surface": "shared-renderer",
           "snippet": "? window.flowlockManager?.getLockedTopicId?.(itemId)"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1260,
+          "line": 1316,
           "surface": "shared-renderer",
           "snippet": "? window.flowlockManager?.getLockedTopicId?.(selectedItemForLock.id)"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1344,
+          "line": 1400,
           "surface": "shared-renderer",
           "snippet": "if (currentSelectedItem.type === 'agent' && window.flowlockManager?.claimPendingTopicForSelection) {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1345,
+          "line": 1401,
           "surface": "shared-renderer",
           "snippet": "Promise.resolve(window.flowlockManager.claimPendingTopicForSelection(currentSelectedItem.id, topicId)).catch(err => {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2772,
+          "line": 3177,
           "surface": "shared-renderer",
           "snippet": "if (itemType === 'agent' && window.flowlockManager?.isAgentLocked?.(itemId)) {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2867,
+          "line": 3272,
           "surface": "shared-renderer",
           "snippet": "if (currentSelectedItem?.type === 'agent' && window.flowlockManager?.isAgentLocked?.(currentSelectedItem.id)) {"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 481,
+          "line": 496,
           "surface": "main-window",
           "snippet": "if (window.flowlockManager?.isAgentLocked?.(currentSelectedItem?.id)) {"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 1403,
+          "line": 1418,
           "surface": "main-window",
           "snippet": "if (window.flowlockManager?.isAgentLocked?.(refs.currentSelectedItem.get()?.id)) {"
         },
@@ -5596,43 +5661,43 @@
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 1769,
+          "line": 1920,
           "surface": "shared-renderer",
           "snippet": "? topicsToDelete.find(topic => window.flowlockManager?.isTopicLocked?.(currentSelectedItem.id, topic.id))"
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2279,
+          "line": 2458,
           "surface": "shared-renderer",
           "snippet": "if (targetItemType === 'agent' && window.flowlockManager?.isTopicLocked?.(targetItemId, targetTopicId)) {"
         },
         {
           "file": "renderer.js",
-          "line": 959,
+          "line": 1058,
           "surface": "main-window",
           "snippet": "flowlockManager: window.flowlockManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1321,
+          "line": 1445,
           "surface": "main-window",
           "snippet": "flowlockManager: window.flowlockManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1810,
+          "line": 1935,
           "surface": "main-window",
           "snippet": "onFinalized: event => window.flowlockManager?.handleFinalizedMessage?.(event),"
         },
         {
           "file": "renderer.js",
-          "line": 1815,
+          "line": 1940,
           "surface": "main-window",
           "snippet": "window.flowlockManager?.adoptRelayMessage?.("
         },
         {
           "file": "renderer.js",
-          "line": 1866,
+          "line": 1991,
           "surface": "main-window",
           "snippet": "flowlockManager: window.flowlockManager,"
         }
@@ -5665,37 +5730,37 @@
       "production": [
         {
           "file": "modules/event-listeners.js",
-          "line": 657,
+          "line": 672,
           "surface": "main-window",
           "snippet": "if (window.getDominantAvatarColor) {"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 658,
+          "line": 673,
           "surface": "main-window",
           "snippet": "window.getDominantAvatarColor(previewUrl).then((avgColor) => {"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 701,
+          "line": 716,
           "surface": "main-window",
           "snippet": "if (window.getDominantAvatarColor) {"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 702,
+          "line": 717,
           "surface": "main-window",
           "snippet": "window.getDominantAvatarColor(userAvatarPreview.src).then((avgColor) => {"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 885,
+          "line": 900,
           "surface": "main-window",
           "snippet": "if (window.getDominantAvatarColor) {"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 886,
+          "line": 901,
           "surface": "main-window",
           "snippet": "window.getDominantAvatarColor(userAvatarPreview.src).then((avgColor) => {"
         },
@@ -5769,31 +5834,31 @@
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 1104,
+          "line": 1109,
           "surface": "shared-renderer",
           "snippet": "else if (cropType === 'group' && window.GroupRenderer) {"
         },
         {
           "file": "renderer.js",
-          "line": 843,
+          "line": 941,
           "surface": "main-window",
           "snippet": "if (window.GroupRenderer) {"
         },
         {
           "file": "renderer.js",
-          "line": 861,
+          "line": 959,
           "surface": "main-window",
           "snippet": "window.GroupRenderer.init({"
         },
         {
           "file": "renderer.js",
-          "line": 900,
+          "line": 998,
           "surface": "main-window",
           "snippet": "console.log('[Renderer POST-INIT GroupRenderer] window.GroupRenderer.init has been called.');"
         },
         {
           "file": "renderer.js",
-          "line": 1330,
+          "line": 1454,
           "surface": "main-window",
           "snippet": "groupRenderer: window.GroupRenderer,"
         }
@@ -5805,7 +5870,7 @@
       "definitions": [
         {
           "file": "modules/event-listeners.js",
-          "line": 401,
+          "line": 416,
           "syntax": "dot-assignment",
           "snippet": "window.handleContinueWriting = handleContinueWriting;"
         }
@@ -5846,13 +5911,13 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 1849,
+          "line": 1974,
           "surface": "main-window",
           "snippet": "if (window.initializeFlowlockIntegration) {"
         },
         {
           "file": "renderer.js",
-          "line": 1850,
+          "line": 1975,
           "surface": "main-window",
           "snippet": "window.initializeFlowlockIntegration({"
         }
@@ -5872,19 +5937,19 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 1021,
+          "line": 1120,
           "surface": "main-window",
           "snippet": "if (window.inputEnhancer) {"
         },
         {
           "file": "renderer.js",
-          "line": 1022,
+          "line": 1121,
           "surface": "main-window",
           "snippet": "window.inputEnhancer.initializeInputEnhancer({"
         },
         {
           "file": "renderer.js",
-          "line": 1037,
+          "line": 1136,
           "surface": "main-window",
           "snippet": "ownedRendererSubscriptions.add({ dispose: () => window.inputEnhancer.dispose?.() });"
         }
@@ -5896,7 +5961,7 @@
       "definitions": [
         {
           "file": "Canvasmodules/canvas.js",
-          "line": 498,
+          "line": 589,
           "syntax": "dot-assignment",
           "snippet": "window.isThemeListenerAttached = true;"
         }
@@ -5904,7 +5969,7 @@
       "production": [
         {
           "file": "Canvasmodules/canvas.js",
-          "line": 496,
+          "line": 587,
           "surface": "shared-renderer",
           "snippet": "if (!window.isThemeListenerAttached) {"
         }
@@ -5936,25 +6001,25 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4059,
+          "line": 4220,
           "surface": "shared-renderer",
           "snippet": ": (typeof window !== 'undefined' && typeof window.itemListManager?.getLoadedItems === 'function'"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4060,
+          "line": 4221,
           "surface": "shared-renderer",
           "snippet": "? window.itemListManager.getLoadedItems()"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4113,
+          "line": 4274,
           "surface": "shared-renderer",
           "snippet": "const loadedItems = typeof window !== 'undefined' && window.itemListManager?.getLoadedItems"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4114,
+          "line": 4275,
           "surface": "shared-renderer",
           "snippet": "? window.itemListManager.getLoadedItems()"
         },
@@ -6020,85 +6085,85 @@
         },
         {
           "file": "renderer.js",
-          "line": 817,
+          "line": 915,
           "surface": "main-window",
           "snippet": "if (window.itemListManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 818,
+          "line": 916,
           "surface": "main-window",
           "snippet": "window.itemListManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 871,
+          "line": 969,
           "surface": "main-window",
           "snippet": "loadItems: () => window.itemListManager ? window.itemListManager.loadItems() : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 871,
+          "line": 969,
           "surface": "main-window",
           "snippet": "loadItems: () => window.itemListManager ? window.itemListManager.loadItems() : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 879,
+          "line": 977,
           "surface": "main-window",
           "snippet": "highlightActiveItem: (itemId, itemType) => window.itemListManager ? window.itemListManager.highlightActiveItem(itemId, itemType) : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 879,
+          "line": 977,
           "surface": "main-window",
           "snippet": "highlightActiveItem: (itemId, itemType) => window.itemListManager ? window.itemListManager.highlightActiveItem(itemId, itemType) : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1259,
+          "line": 1378,
           "surface": "main-window",
           "snippet": "window.itemListManager?.consumeStreamActivityEvent?.(eventData);"
         },
         {
           "file": "renderer.js",
-          "line": 1280,
+          "line": 1404,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1328,
+          "line": 1452,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1373,
+          "line": 1497,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1462,
+          "line": 1586,
           "surface": "main-window",
           "snippet": "await window.itemListManager.loadItems();"
         },
         {
           "file": "renderer.js",
-          "line": 1484,
+          "line": 1608,
           "surface": "main-window",
           "snippet": "await window.itemListManager.loadItems(); // Load both agents and groups"
         },
         {
           "file": "renderer.js",
-          "line": 1498,
+          "line": 1622,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1585,
+          "line": 1710,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         }
@@ -6144,67 +6209,67 @@
       "production": [
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 792,
+          "line": 804,
           "surface": "internal-app",
           "snippet": "releaseWindowState = window.MainChatCommands?.subscribeWindowState?.(syncWindowControl) || null;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 825,
+          "line": 837,
           "surface": "internal-app",
           "snippet": "toggleTheme: () => window.MainChatCommands?.toggleTheme?.(),"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 835,
+          "line": 847,
           "surface": "internal-app",
           "snippet": "commands: () => window.MainChatCommands,"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 864,
+          "line": 876,
           "surface": "internal-app",
           "snippet": "commands: () => window.MainChatCommands,"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 887,
+          "line": 899,
           "surface": "internal-app",
           "snippet": "listen(document.getElementById('nextUiThemeStoreBtn'), 'click', () => window.MainChatCommands?.openThemes?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 888,
+          "line": 900,
           "surface": "internal-app",
           "snippet": "listen(document.getElementById('nextUiThemeBtn'), 'click', () => window.MainChatCommands?.toggleTheme?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 889,
+          "line": 901,
           "surface": "internal-app",
           "snippet": "listen(document.getElementById('nextUiSettingsBtn'), 'click', () => window.MainChatCommands?.openSettings?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 890,
+          "line": 902,
           "surface": "internal-app",
           "snippet": "listen(document.getElementById('nextUiMinimizeToTrayBtn'), 'click', () => window.MainChatCommands?.minimizeToTray?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 891,
+          "line": 903,
           "surface": "internal-app",
           "snippet": "listen(document.getElementById('nextUiMinimizeBtn'), 'click', () => window.MainChatCommands?.minimize?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 892,
+          "line": 904,
           "surface": "internal-app",
           "snippet": "listen(document.getElementById('nextUiMaximizeBtn'), 'click', () => window.MainChatCommands?.toggleMaximize?.());"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 893,
+          "line": 905,
           "surface": "internal-app",
           "snippet": "listen(document.getElementById('nextUiCloseBtn'), 'click', () => window.MainChatCommands?.close?.());"
         }
@@ -6295,7 +6360,7 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 844,
+          "line": 856,
           "surface": "internal-app",
           "snippet": "getInternalApps: () => window.nextUiApps?.list?.() || [],"
         },
@@ -6333,13 +6398,13 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 673,
+          "line": 1162,
           "surface": "shared-renderer",
           "snippet": "window.notificationRenderer?.refreshNotificationCollapse?.();"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 693,
+          "line": 1182,
           "surface": "shared-renderer",
           "snippet": "window.notificationRenderer?.refreshNotificationCollapse?.();"
         },
@@ -6363,43 +6428,43 @@
         },
         {
           "file": "renderer.js",
-          "line": 461,
+          "line": 488,
           "surface": "main-window",
           "snippet": "notificationRenderer: window.notificationRenderer,"
         },
         {
           "file": "renderer.js",
-          "line": 487,
+          "line": 514,
           "surface": "main-window",
           "snippet": "window.notificationRenderer?.configureCapabilities?.({"
         },
         {
           "file": "renderer.js",
-          "line": 781,
+          "line": 879,
           "surface": "main-window",
           "snippet": "window.notificationRenderer?.configureCapabilities?.({"
         },
         {
           "file": "renderer.js",
-          "line": 1195,
+          "line": 1314,
           "surface": "main-window",
           "snippet": "consumeLogStatus: statusUpdate => window.notificationRenderer?.updateVCPLogStatus(statusUpdate, vcpLogConnectionStatusDiv),"
         },
         {
           "file": "renderer.js",
-          "line": 1197,
+          "line": 1316,
           "surface": "main-window",
           "snippet": "if (!window.notificationRenderer) return;"
         },
         {
           "file": "renderer.js",
-          "line": 1208,
+          "line": 1327,
           "surface": "main-window",
           "snippet": "window.notificationRenderer.renderVCPLogNotification(logData, null, notificationsListUl, themeColors);"
         },
         {
           "file": "renderer.js",
-          "line": 1375,
+          "line": 1499,
           "surface": "main-window",
           "snippet": "notificationRenderer: window.notificationRenderer,"
         }
@@ -6463,7 +6528,7 @@
       "definitions": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1692,
+          "line": 1700,
           "syntax": "dot-assignment",
           "snippet": "window.openComfyUISettings = openComfyUISettings;"
         }
@@ -6528,7 +6593,7 @@
       "definitions": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1694,
+          "line": 1702,
           "syntax": "dot-assignment",
           "snippet": "window.openWorkflowEditor = openWorkflowEditor;"
         }
@@ -6877,13 +6942,7 @@
         },
         {
           "file": "modules/text-viewer.js",
-          "line": 78,
-          "surface": "shared-renderer",
-          "snippet": "if (appliedFonts && window.pretextBridge && typeof window.pretextBridge.setChatFonts === 'function') {"
-        },
-        {
-          "file": "modules/text-viewer.js",
-          "line": 78,
+          "line": 79,
           "surface": "shared-renderer",
           "snippet": "if (appliedFonts && window.pretextBridge && typeof window.pretextBridge.setChatFonts === 'function') {"
         },
@@ -6891,65 +6950,71 @@
           "file": "modules/text-viewer.js",
           "line": 79,
           "surface": "shared-renderer",
+          "snippet": "if (appliedFonts && window.pretextBridge && typeof window.pretextBridge.setChatFonts === 'function') {"
+        },
+        {
+          "file": "modules/text-viewer.js",
+          "line": 80,
+          "surface": "shared-renderer",
           "snippet": "window.pretextBridge.setChatFonts(appliedFonts.chatFontFamily, appliedFonts.chatCodeFontFamily);"
         },
         {
           "file": "modules/text-viewer.js",
-          "line": 885,
+          "line": 871,
           "surface": "shared-renderer",
           "snippet": "if (window.pretextBridge && window.pretextBridge.isReady()) {"
         },
         {
           "file": "modules/text-viewer.js",
-          "line": 885,
+          "line": 871,
           "surface": "shared-renderer",
           "snippet": "if (window.pretextBridge && window.pretextBridge.isReady()) {"
         },
         {
           "file": "modules/text-viewer.js",
-          "line": 888,
+          "line": 873,
           "surface": "shared-renderer",
           "snippet": "window.pretextBridge.estimateHeight(scopeId, originalRawContent, 'viewer', containerWidth);"
         },
         {
           "file": "modules/text-viewer.js",
-          "line": 1234,
+          "line": 1389,
           "surface": "shared-renderer",
           "snippet": "if (window.pretextBridge && window.pretextBridge.isReady() && scopeId) {"
         },
         {
           "file": "modules/text-viewer.js",
-          "line": 1234,
+          "line": 1389,
           "surface": "shared-renderer",
           "snippet": "if (window.pretextBridge && window.pretextBridge.isReady() && scopeId) {"
         },
         {
           "file": "modules/text-viewer.js",
-          "line": 1236,
+          "line": 1391,
           "surface": "shared-renderer",
           "snippet": "const updates = window.pretextBridge.recalculateAll(containerWidth);"
         },
         {
           "file": "renderer.js",
-          "line": 466,
+          "line": 493,
           "surface": "main-window",
           "snippet": "getPretextBridge: () => window.pretextBridge,"
         },
         {
           "file": "renderer.js",
-          "line": 506,
+          "line": 533,
           "surface": "main-window",
           "snippet": "pretextBridge: window.pretextBridge,"
         },
         {
           "file": "renderer.js",
-          "line": 565,
+          "line": 592,
           "surface": "main-window",
           "snippet": "const surfacePretextBridge = createSurfacePretextBridge(window.pretextBridge);"
         },
         {
           "file": "renderer.js",
-          "line": 926,
+          "line": 1024,
           "surface": "main-window",
           "snippet": "pretextBridge: window.pretextBridge,"
         },
@@ -6975,13 +7040,13 @@
       "production": [
         {
           "file": "ProjectForgemodules/projectforge-git.js",
-          "line": 815,
+          "line": 841,
           "surface": "shared-renderer",
           "snippet": "window.ProjectForgeSideTabs?.register('git', { onEnter: onEnterGitTab, onLeave: onLeaveGitTab });"
         },
         {
           "file": "ProjectForgemodules/projectforge-git.js",
-          "line": 823,
+          "line": 849,
           "surface": "shared-renderer",
           "snippet": "if (window.ProjectForgeSideTabs?.savedTab !== 'git') loadWorkspaces({ quiet: true });"
         },
@@ -7019,31 +7084,31 @@
       "production": [
         {
           "file": "ProjectForgemodules/projectforge-git.js",
-          "line": 613,
+          "line": 638,
           "surface": "shared-renderer",
           "snippet": "const canSend = sendablePaths.length > 0 && typeof window.ProjectForgeSource?.sendFilesToChat === 'function';"
         },
         {
           "file": "ProjectForgemodules/projectforge-git.js",
-          "line": 627,
+          "line": 652,
           "surface": "shared-renderer",
           "snippet": "['open', '跳转到文件', deleted || !sourcePath || !window.ProjectForgeSource],"
         },
         {
           "file": "ProjectForgemodules/projectforge-git.js",
-          "line": 642,
+          "line": 667,
           "surface": "shared-renderer",
           "snippet": "if (action === 'open') await window.ProjectForgeSource.open(workspaceId, sourcePath);"
         },
         {
           "file": "ProjectForgemodules/projectforge-git.js",
-          "line": 643,
+          "line": 668,
           "surface": "shared-renderer",
           "snippet": "else if (action === 'send-main') await window.ProjectForgeSource.sendFilesToChat(workspaceId, sendablePaths, { target: 'main' });"
         },
         {
           "file": "ProjectForgemodules/projectforge-git.js",
-          "line": 644,
+          "line": 669,
           "surface": "shared-renderer",
           "snippet": "else if (action === 'send-side') await window.ProjectForgeSource.sendFilesToChat(workspaceId, sendablePaths, { target: 'side-chat' });"
         }
@@ -7093,7 +7158,7 @@
       "definitions": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1543,
+          "line": 1551,
           "syntax": "dot-assignment",
           "snippet": "window.refreshToolGrid = async () => {"
         }
@@ -7143,7 +7208,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 971,
+          "line": 976,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumAgent = agentPort;"
         }
@@ -7183,7 +7248,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 945,
+          "line": 950,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumAgentPort.createAgentController({"
         }
@@ -7235,7 +7300,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-board.js",
-          "line": 904,
+          "line": 905,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumBoardView = view;"
         }
@@ -7359,7 +7424,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-document-store.js",
-          "line": 308,
+          "line": 317,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumDocumentStore = Object.freeze({"
         }
@@ -7385,7 +7450,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-dom-selection.js",
-          "line": 308,
+          "line": 320,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumDomSelection = Object.freeze({"
         }
@@ -7425,7 +7490,7 @@
       "production": [
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 821,
+          "line": 824,
           "surface": "shared-renderer",
           "snippet": "dropdownsPort = window.ScriptoriumDropdowns?.createDropdownManager?.({"
         }
@@ -7477,7 +7542,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 770,
+          "line": 772,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumExport.createExportController({"
         }
@@ -7497,7 +7562,7 @@
       "production": [
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 774,
+          "line": 776,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumExportResources,"
         }
@@ -7517,7 +7582,7 @@
       "production": [
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 1079,
+          "line": 1084,
           "surface": "shared-renderer",
           "snippet": "const fileAnswer = await window.ScriptoriumFileAgent?.answer(request);"
         }
@@ -7555,7 +7620,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium-markdown-file.js",
-          "line": 14,
+          "line": 15,
           "surface": "shared-renderer",
           "snippet": "const session = () => window.ScriptoriumFileSession;"
         },
@@ -7591,7 +7656,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-file-views.js",
-          "line": 186,
+          "line": 187,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumFileViews = UI;"
         }
@@ -7617,7 +7682,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium-markdown-file.js",
-          "line": 10,
+          "line": 11,
           "surface": "shared-renderer",
           "snippet": "const UI = window.ScriptoriumFileViews;"
         },
@@ -7626,6 +7691,24 @@
           "line": 16,
           "surface": "shared-renderer",
           "snippet": "const UI = window.ScriptoriumFileViews;"
+        },
+        {
+          "file": "ScriptoriumModules/scriptorium-session.js",
+          "line": 196,
+          "surface": "shared-renderer",
+          "snippet": "&& window.ScriptoriumFileViews?.overlay?.()) {"
+        },
+        {
+          "file": "ScriptoriumModules/scriptorium-session.js",
+          "line": 240,
+          "surface": "shared-renderer",
+          "snippet": "&& window.ScriptoriumFileViews?.overlay?.()) {"
+        },
+        {
+          "file": "ScriptoriumModules/scriptorium-shell.js",
+          "line": 1077,
+          "surface": "shared-renderer",
+          "snippet": "sidebarFileViewDisposer = window.ScriptoriumFileViews?.on?.('document', (doc) => {"
         },
         {
           "file": "ScriptoriumModules/scriptorium-table-view.js",
@@ -7679,7 +7762,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 794,
+          "line": 796,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumFind.createFindController({"
         }
@@ -7717,7 +7800,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-flow-editor.js",
-          "line": 3699,
+          "line": 4239,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumFlowEditor = Object.freeze({"
         }
@@ -7809,7 +7892,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 842,
+          "line": 845,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumFormatting.createFormattingController({"
         }
@@ -7821,7 +7904,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-image-view.js",
-          "line": 167,
+          "line": 185,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumImageView = view;"
         }
@@ -7874,7 +7957,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 918,
+          "line": 923,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumLineageUi.createLineageUiController({"
         }
@@ -7886,7 +7969,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-markdown-file.js",
-          "line": 146,
+          "line": 147,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumMarkdownFile = Object.freeze({"
         }
@@ -7920,7 +8003,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 784,
+          "line": 786,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumMedia.createMediaController({"
         }
@@ -7932,12 +8015,18 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-navigation.js",
-          "line": 334,
+          "line": 352,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumNavigation = Object.freeze({"
         }
       ],
       "production": [
+        {
+          "file": "ScriptoriumModules/scriptorium-markdown-file.js",
+          "line": 352,
+          "surface": "shared-renderer",
+          "snippet": "window.ScriptoriumNavigation?.registerNavigateInterceptor?.((item, _adapter, renderedItems = []) => {"
+        },
         {
           "file": "ScriptoriumModules/scriptorium.js",
           "line": 39,
@@ -7946,21 +8035,27 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 801,
+          "line": 803,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumNavigation"
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 804,
+          "line": 806,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumNavigation"
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 811,
+          "line": 813,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumNavigation.createNavigationController({"
+        },
+        {
+          "file": "ScriptoriumModules/scriptorium.js",
+          "line": 822,
+          "surface": "shared-renderer",
+          "snippet": "window.ScriptoriumNavigation.setActiveController?.(navigationPort);"
         }
       ],
       "tests": []
@@ -7984,7 +8079,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 720,
+          "line": 722,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumNetworkFonts.createNetworkFontController({"
         }
@@ -8016,13 +8111,13 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 974,
+          "line": 979,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumObjects.createObjectController({"
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 994,
+          "line": 999,
           "surface": "shared-renderer",
           "snippet": "objects: window.ScriptoriumObjects,"
         },
@@ -8067,13 +8162,13 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 909,
+          "line": 914,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumPrDiff.createPrDiffController({"
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 954,
+          "line": 959,
           "surface": "shared-renderer",
           "snippet": "prDiff: window.ScriptoriumPrDiff,"
         }
@@ -8124,7 +8219,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 953,
+          "line": 958,
           "surface": "shared-renderer",
           "snippet": "programmableContent: window.ScriptoriumProgrammableContent,"
         }
@@ -8150,7 +8245,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 704,
+          "line": 706,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumRenderCoordinator.createRenderCoordinator({"
         }
@@ -8188,7 +8283,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-render-primitives.js",
-          "line": 569,
+          "line": 572,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumRenderPrimitives = Object.freeze({"
         }
@@ -8246,7 +8341,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-session.js",
-          "line": 462,
+          "line": 478,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumSession = Object.freeze({"
         }
@@ -8260,7 +8355,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 886,
+          "line": 891,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumSession.createSessionController({"
         }
@@ -8280,7 +8375,7 @@
       "production": [
         {
           "file": "ScriptoriumModules/scriptorium-shell.js",
-          "line": 745,
+          "line": 818,
           "surface": "shared-renderer",
           "snippet": "if (event.key === window.ScriptoriumSettings?.STORAGE_KEY) {"
         },
@@ -8312,7 +8407,7 @@
       "production": [
         {
           "file": "ScriptoriumModules/scriptorium-shell.js",
-          "line": 726,
+          "line": 799,
           "surface": "shared-renderer",
           "snippet": "settingsDialogPort = window.ScriptoriumSettingsDialog?.create?.({"
         }
@@ -8324,7 +8419,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-shell.js",
-          "line": 1051,
+          "line": 1174,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumShell = Object.freeze({"
         }
@@ -8338,7 +8433,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 656,
+          "line": 658,
           "surface": "shared-renderer",
           "snippet": "shell = window.ScriptoriumShell.createShell({"
         }
@@ -8364,13 +8459,13 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 729,
+          "line": 731,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumSourceEditor.createSourceEditorController({"
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 756,
+          "line": 758,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumSourceEditor.createSourceEditorController({"
         }
@@ -8396,7 +8491,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 851,
+          "line": 854,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumStyleUi.createStyleUiController({"
         }
@@ -8422,7 +8517,7 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 991,
+          "line": 996,
           "surface": "shared-renderer",
           "snippet": "window.ScriptoriumSvgAssets.createSvgAssetController({"
         }
@@ -8447,7 +8542,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-text-view.js",
-          "line": 291,
+          "line": 719,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumTextView = view;"
         }
@@ -8534,7 +8629,7 @@
       "definitions": [
         {
           "file": "ScriptoriumModules/scriptorium-web-page.js",
-          "line": 374,
+          "line": 392,
           "syntax": "dot-assignment",
           "snippet": "window.ScriptoriumWebPage = view;"
         }
@@ -8542,7 +8637,13 @@
       "production": [
         {
           "file": "ScriptoriumModules/scriptorium-markdown-file.js",
-          "line": 278,
+          "line": 546,
+          "surface": "shared-renderer",
+          "snippet": "const page = window.ScriptoriumWebPage;"
+        },
+        {
+          "file": "ScriptoriumModules/scriptorium-text-view.js",
+          "line": 110,
           "surface": "shared-renderer",
           "snippet": "const page = window.ScriptoriumWebPage;"
         }
@@ -8680,85 +8781,85 @@
         },
         {
           "file": "renderer.js",
-          "line": 464,
+          "line": 491,
           "surface": "main-window",
           "snippet": "getSettingsManager: () => window.settingsManager,"
         },
         {
           "file": "renderer.js",
-          "line": 491,
+          "line": 518,
           "surface": "main-window",
           "snippet": "window.settingsManager?.configureCapabilities?.({ settings: mainChatSettingsOwner });"
         },
         {
           "file": "renderer.js",
-          "line": 880,
+          "line": 978,
           "surface": "main-window",
           "snippet": "displaySettingsForItem: () => window.settingsManager ? window.settingsManager.displaySettingsForItem() : console.error('[GroupRenderer] settingsManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 880,
+          "line": 978,
           "surface": "main-window",
           "snippet": "displaySettingsForItem: () => window.settingsManager ? window.settingsManager.displaySettingsForItem() : console.error('[GroupRenderer] settingsManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1351,
+          "line": 1475,
           "surface": "main-window",
           "snippet": "displaySettingsForItem: () => window.settingsManager.displaySettingsForItem(),"
         },
         {
           "file": "renderer.js",
-          "line": 1410,
+          "line": 1534,
           "surface": "main-window",
           "snippet": "if (window.settingsManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1411,
+          "line": 1535,
           "surface": "main-window",
           "snippet": "window.settingsManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1468,
+          "line": 1592,
           "surface": "main-window",
           "snippet": "if (window.settingsManager.prewarmPromptManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1469,
+          "line": 1593,
           "surface": "main-window",
           "snippet": "window.settingsManager.prewarmPromptManager();"
         },
         {
           "file": "renderer.js",
-          "line": 1497,
+          "line": 1621,
           "surface": "main-window",
           "snippet": "settingsManager: window.settingsManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1586,
+          "line": 1711,
           "surface": "main-window",
           "snippet": "settingsManager: window.settingsManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1707,
+          "line": 1832,
           "surface": "main-window",
           "snippet": "if (window.settingsManager && typeof window.settingsManager.reloadAgentSettings === 'function') {"
         },
         {
           "file": "renderer.js",
-          "line": 1707,
+          "line": 1832,
           "surface": "main-window",
           "snippet": "if (window.settingsManager && typeof window.settingsManager.reloadAgentSettings === 'function') {"
         },
         {
           "file": "renderer.js",
-          "line": 1708,
+          "line": 1833,
           "surface": "main-window",
           "snippet": "const result = await window.settingsManager.reloadAgentSettings(agentId);"
         }
@@ -8925,7 +9026,7 @@
       "definitions": [
         {
           "file": "modules/topicSummarizer.js",
-          "line": 115,
+          "line": 144,
           "syntax": "dot-assignment",
           "snippet": "window.summarizeTopicFromMessages = summarizeTopicFromMessages;"
         }
@@ -8951,13 +9052,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 943,
+          "line": 1042,
           "surface": "main-window",
           "snippet": "if (typeof window.summarizeTopicFromMessages === 'function') return window.summarizeTopicFromMessages(messages, agentName);"
         },
         {
           "file": "renderer.js",
-          "line": 943,
+          "line": 1042,
           "surface": "main-window",
           "snippet": "if (typeof window.summarizeTopicFromMessages === 'function') return window.summarizeTopicFromMessages(messages, agentName);"
         },
@@ -9008,19 +9109,19 @@
       "production": [
         {
           "file": "modules/event-listeners.js",
-          "line": 458,
+          "line": 473,
           "surface": "main-window",
           "snippet": "if (window.TavernManager && typeof window.TavernManager.togglePopover === 'function') {"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 458,
+          "line": 473,
           "surface": "main-window",
           "snippet": "if (window.TavernManager && typeof window.TavernManager.togglePopover === 'function') {"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 459,
+          "line": 474,
           "surface": "main-window",
           "snippet": "window.TavernManager.togglePopover(sendMessageBtn);"
         },
@@ -9032,13 +9133,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 1642,
+          "line": 1767,
           "surface": "main-window",
           "snippet": "if (window.TavernManager?.togglePopover) {"
         },
         {
           "file": "renderer.js",
-          "line": 1643,
+          "line": 1768,
           "surface": "main-window",
           "snippet": "window.TavernManager.togglePopover(quickNewTopicBtn);"
         }
@@ -9128,7 +9229,7 @@
       "definitions": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1538,
+          "line": 1546,
           "syntax": "dot-assignment",
           "snippet": "window.toolManager = new ToolManager();"
         }
@@ -9136,7 +9237,7 @@
       "production": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1539,
+          "line": 1547,
           "surface": "shared-renderer",
           "snippet": "window.toolManagerUI = new ToolManagerUI(window.toolManager);"
         }
@@ -9148,7 +9249,7 @@
       "definitions": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1539,
+          "line": 1547,
           "syntax": "dot-assignment",
           "snippet": "window.toolManagerUI = new ToolManagerUI(window.toolManager);"
         }
@@ -9156,7 +9257,7 @@
       "production": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1531,
+          "line": 1539,
           "surface": "shared-renderer",
           "snippet": "await window.toolManagerUI.init('manage-panel');"
         }
@@ -9168,13 +9269,13 @@
       "definitions": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1532,
+          "line": 1540,
           "syntax": "dot-assignment",
           "snippet": "window.toolManagerUIInitialized = true;"
         },
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1540,
+          "line": 1548,
           "syntax": "dot-assignment",
           "snippet": "window.toolManagerUIInitialized = false;"
         }
@@ -9182,7 +9283,7 @@
       "production": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1530,
+          "line": 1538,
           "surface": "shared-renderer",
           "snippet": "if (!window.toolManagerUIInitialized) {"
         }
@@ -9208,43 +9309,49 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 466,
+          "line": 512,
           "surface": "shared-renderer",
           "snippet": "const manager = topicListManager || window.topicListManager;"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1497,
+          "line": 1582,
+          "surface": "shared-renderer",
+          "snippet": "const manager = topicListManager || window.topicListManager;"
+        },
+        {
+          "file": "modules/chatManager.js",
+          "line": 2660,
           "surface": "shared-renderer",
           "snippet": "const manager = topicListManager || window.topicListManager;"
         },
         {
           "file": "modules/trayManager.js",
-          "line": 204,
+          "line": 206,
           "surface": "shared-renderer",
           "snippet": "if (window.topicListManager?.openLibrary) window.topicListManager.openLibrary();"
         },
         {
           "file": "modules/trayManager.js",
-          "line": 204,
+          "line": 206,
           "surface": "shared-renderer",
           "snippet": "if (window.topicListManager?.openLibrary) window.topicListManager.openLibrary();"
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 957,
+          "line": 962,
           "surface": "shared-renderer",
           "snippet": "if (window.topicListManager && window.topicListManager.showTopicContextMenu) {"
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 957,
+          "line": 962,
           "surface": "shared-renderer",
           "snippet": "if (window.topicListManager && window.topicListManager.showTopicContextMenu) {"
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 958,
+          "line": 963,
           "surface": "shared-renderer",
           "snippet": "window.topicListManager.showTopicContextMenu(event, topicItemElement, itemFullConfig, topic, itemType);"
         },
@@ -9310,55 +9417,55 @@
         },
         {
           "file": "renderer.js",
-          "line": 881,
+          "line": 979,
           "surface": "main-window",
           "snippet": "loadTopicList: () => window.topicListManager ? window.topicListManager.loadTopicList() : console.error('[GroupRenderer] topicListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 881,
+          "line": 979,
           "surface": "main-window",
           "snippet": "loadTopicList: () => window.topicListManager ? window.topicListManager.loadTopicList() : console.error('[GroupRenderer] topicListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1246,
+          "line": 1365,
           "surface": "main-window",
           "snippet": "await window.topicListManager?.loadTopicList?.();"
         },
         {
           "file": "renderer.js",
-          "line": 1266,
+          "line": 1390,
           "surface": "main-window",
           "snippet": "if (window.topicListManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1267,
+          "line": 1391,
           "surface": "main-window",
           "snippet": "window.topicListManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1329,
+          "line": 1453,
           "surface": "main-window",
           "snippet": "topicListManager: window.topicListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1367,
+          "line": 1491,
           "surface": "main-window",
           "snippet": "ownedRendererSubscriptions.add({ dispose: () => window.topicListManager.dispose?.() });"
         },
         {
           "file": "renderer.js",
-          "line": 1588,
+          "line": 1713,
           "surface": "main-window",
           "snippet": "topicListManager: window.topicListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1637,
+          "line": 1762,
           "surface": "main-window",
           "snippet": "window.topicListManager.setupTopicSearch(); // Ensure this is called after DOM for topic search input is ready"
         }
@@ -9439,19 +9546,19 @@
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2126,
+          "line": 2284,
           "surface": "shared-renderer",
           "snippet": "if (!window.topicMarkerModal?.open) {"
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2130,
+          "line": 2288,
           "surface": "shared-renderer",
           "snippet": "window.topicMarkerModal.open({"
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2691,
+          "line": 2870,
           "surface": "shared-renderer",
           "snippet": "window.topicMarkerModal?.close?.();"
         }
@@ -9477,19 +9584,19 @@
         },
         {
           "file": "modules/trayManager.js",
-          "line": 428,
+          "line": 430,
           "surface": "shared-renderer",
           "snippet": "if (overlayAcquired) window.topTabManager?.releaseOverlay?.(overlayOwner);"
         },
         {
           "file": "modules/trayManager.js",
-          "line": 431,
+          "line": 433,
           "surface": "shared-renderer",
           "snippet": "Promise.resolve(window.topTabManager?.acquireOverlay?.(overlayOwner)).then(() => {"
         },
         {
           "file": "modules/trayManager.js",
-          "line": 434,
+          "line": 436,
           "surface": "shared-renderer",
           "snippet": "window.topTabManager?.releaseOverlay?.(overlayOwner);"
         },
@@ -9543,19 +9650,19 @@
         },
         {
           "file": "renderer.js",
-          "line": 806,
+          "line": 904,
           "surface": "main-window",
           "snippet": "if (window.topTabManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 807,
+          "line": 905,
           "surface": "main-window",
           "snippet": "window.topTabManager.init();"
         },
         {
           "file": "renderer.js",
-          "line": 1377,
+          "line": 1501,
           "surface": "main-window",
           "snippet": "topTabManager: window.topTabManager,"
         }
@@ -9567,7 +9674,7 @@
       "definitions": [
         {
           "file": "modules/trayManager.js",
-          "line": 513,
+          "line": 515,
           "syntax": "dot-assignment",
           "snippet": "window.trayManager = trayManager;"
         }
@@ -9599,31 +9706,31 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 843,
+          "line": 855,
           "surface": "internal-app",
           "snippet": "getExternalApps: () => window.trayManager?.getApps?.() || [],"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 845,
+          "line": 857,
           "surface": "internal-app",
           "snippet": "getIcon: icon => window.trayManager?.getIcon?.(icon) || '',"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 846,
+          "line": 858,
           "surface": "internal-app",
           "snippet": "openExternal: app => window.trayManager?.launchApp?.(app),"
         },
         {
           "file": "renderer.js",
-          "line": 796,
+          "line": 894,
           "surface": "main-window",
           "snippet": "if (window.trayManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 797,
+          "line": 895,
           "surface": "main-window",
           "snippet": "window.trayManager.init();"
         }
@@ -9648,7 +9755,7 @@
       "definitions": [
         {
           "file": "modules/ui-helpers.js",
-          "line": 1623,
+          "line": 1654,
           "syntax": "dot-assignment",
           "snippet": "window.uiHelperFunctions = uiHelperFunctions;"
         }
@@ -9920,25 +10027,25 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 683,
+          "line": 729,
           "surface": "shared-renderer",
           "snippet": "if (window.uiHelperFunctions?.getCompiledRegex) {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 684,
+          "line": 730,
           "surface": "shared-renderer",
           "snippet": "const compiled = window.uiHelperFunctions.getCompiledRegex(rule.findPattern);"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 688,
+          "line": 734,
           "surface": "shared-renderer",
           "snippet": "if (window.uiHelperFunctions?.regexFromString) {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 689,
+          "line": 735,
           "surface": "shared-renderer",
           "snippet": "return window.uiHelperFunctions.regexFromString(rule.findPattern);"
         },
@@ -9986,37 +10093,37 @@
         },
         {
           "file": "modules/trayManager.js",
-          "line": 457,
+          "line": 459,
           "surface": "shared-renderer",
           "snippet": "if (window.uiHelperFunctions?.showToastNotification) {"
         },
         {
           "file": "modules/trayManager.js",
-          "line": 458,
+          "line": 460,
           "surface": "shared-renderer",
           "snippet": "window.uiHelperFunctions.showToastNotification('最多只能选择 4 个常用应用', 'warning');"
         },
         {
           "file": "modules/trayManager.js",
-          "line": 469,
+          "line": 471,
           "surface": "shared-renderer",
           "snippet": "if (window.uiHelperFunctions?.showToastNotification) {"
         },
         {
           "file": "modules/trayManager.js",
-          "line": 470,
+          "line": 472,
           "surface": "shared-renderer",
           "snippet": "window.uiHelperFunctions.showToastNotification('请至少选择一个应用', 'warning');"
         },
         {
           "file": "modules/trayManager.js",
-          "line": 486,
+          "line": 488,
           "surface": "shared-renderer",
           "snippet": "if (window.uiHelperFunctions?.showToastNotification) {"
         },
         {
           "file": "modules/trayManager.js",
-          "line": 487,
+          "line": 489,
           "surface": "shared-renderer",
           "snippet": "window.uiHelperFunctions.showToastNotification('常用应用设置已保存', 'success');"
         },
@@ -10058,61 +10165,61 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 786,
+          "line": 798,
           "surface": "internal-app",
           "snippet": "if (typeof window.uiHelperFunctions?.closeModal !== 'function') return false;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 787,
+          "line": 799,
           "surface": "internal-app",
           "snippet": "window.uiHelperFunctions.closeModal('globalSettingsModal');"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 804,
+          "line": 816,
           "surface": "internal-app",
           "snippet": "if (messageInput) window.uiHelperFunctions?.autoResizeTextarea?.(messageInput);"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 813,
+          "line": 825,
           "surface": "internal-app",
           "snippet": "filter: value => window.uiHelperFunctions?.filterAgentList?.(value),"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 821,
+          "line": 833,
           "surface": "internal-app",
           "snippet": "openSettings: () => window.uiHelperFunctions?.openModal?.('globalSettingsModal'),"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 837,
+          "line": 849,
           "surface": "internal-app",
           "snippet": "showToast: (message, variant) => window.uiHelperFunctions?.showToastNotification?.(message, variant),"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 868,
+          "line": 880,
           "surface": "internal-app",
           "snippet": "showUnavailable: message => window.uiHelperFunctions?.showToastNotification?.("
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 324,
+          "line": 329,
           "surface": "internal-app",
           "snippet": "mountIdentityColorPairs(form, api(), scope(), (message, kind) => window.uiHelperFunctions?.showToastNotification?.(message, kind));"
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 681,
+          "line": 706,
           "surface": "internal-app",
           "snippet": "window.uiHelperFunctions?.closeModal?.('globalSettingsModal');"
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1019,
+          "line": 1044,
           "surface": "internal-app",
           "snippet": "|| window.uiHelperFunctions?.addNetworkPathInput?.(path)"
         },
@@ -10172,13 +10279,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 186,
+          "line": 192,
           "surface": "main-window",
           "snippet": "const uiHelperFunctions = window.uiHelperFunctions;"
         },
         {
           "file": "renderer.js",
-          "line": 1869,
+          "line": 1994,
           "surface": "main-window",
           "snippet": "uiHelperFunctions: window.uiHelperFunctions,"
         },
@@ -10337,7 +10444,7 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 828,
+          "line": 840,
           "surface": "internal-app",
           "snippet": "subscribeTheme: (listener, options) => window.uiManager?.subscribeTheme?.(listener, options),"
         },
@@ -10349,61 +10456,61 @@
         },
         {
           "file": "renderer.js",
-          "line": 496,
+          "line": 523,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 503,
+          "line": 530,
           "surface": "main-window",
           "snippet": "getUiManager: () => window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 895,
+          "line": 993,
           "surface": "main-window",
           "snippet": "switchToTab: (tab) => window.uiManager ? window.uiManager.switchToTab(tab) : console.error('[GroupRenderer] uiManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 895,
+          "line": 993,
           "surface": "main-window",
           "snippet": "switchToTab: (tab) => window.uiManager ? window.uiManager.switchToTab(tab) : console.error('[GroupRenderer] uiManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1279,
+          "line": 1403,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1372,
+          "line": 1496,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1489,
+          "line": 1613,
           "surface": "main-window",
           "snippet": "if (window.uiManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1490,
+          "line": 1614,
           "surface": "main-window",
           "snippet": "ownedRendererSubscriptions.add({ dispose: () => window.uiManager.dispose?.() });"
         },
         {
           "file": "renderer.js",
-          "line": 1491,
+          "line": 1615,
           "surface": "main-window",
           "snippet": "await window.uiManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1587,
+          "line": 1712,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         }
@@ -10520,7 +10627,7 @@
         },
         {
           "file": "modules/text-viewer.js",
-          "line": 76,
+          "line": 77,
           "surface": "shared-renderer",
           "snippet": "window.VCPAppearance?.apply?.(profile, { uiMode: 'next', source: 'viewer-settings' });"
         },
@@ -10538,19 +10645,19 @@
         },
         {
           "file": "renderer.js",
-          "line": 465,
+          "line": 492,
           "surface": "main-window",
           "snippet": "getAppearance: () => window.VCPAppearance,"
         },
         {
           "file": "renderer.js",
-          "line": 495,
+          "line": 522,
           "surface": "main-window",
           "snippet": "appearance: window.VCPAppearance,"
         },
         {
           "file": "renderer.js",
-          "line": 1600,
+          "line": 1725,
           "surface": "main-window",
           "snippet": "getAppearance: () => window.VCPAppearance,"
         }
@@ -10576,19 +10683,19 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 822,
+          "line": 834,
           "surface": "internal-app",
           "snippet": "openAppearance: trigger => window.VCPAppearanceStudio?.open?.({ trigger }),"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 824,
+          "line": 836,
           "surface": "internal-app",
           "snippet": "setThemeMode: mode => window.VCPAppearanceStudio?.setThemeMode?.(mode, { source: 'account-menu' }),"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 826,
+          "line": 838,
           "surface": "internal-app",
           "snippet": "syncAppearance: () => window.VCPAppearanceStudio?.syncAccountMenuValue?.(),"
         },
@@ -10600,7 +10707,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1376,
+          "line": 1500,
           "surface": "main-window",
           "snippet": "appearanceStudio: window.VCPAppearanceStudio,"
         }
@@ -10682,31 +10789,31 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 996,
+          "line": 1042,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.clear('选择一个 Agent 或群组开始聊天');"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 996,
+          "line": 1042,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.clear('选择一个 Agent 或群组开始聊天');"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1110,
+          "line": 1156,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.setTitle({ classic: classicTitle, capsule: `${itemName}${itemTypeLabel}` });"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1110,
+          "line": 1156,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.setTitle({ classic: classicTitle, capsule: `${itemName}${itemTypeLabel}` });"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 934,
+          "line": 949,
           "surface": "main-window",
           "snippet": "if (!window.vcpChatHeader?.isCapsule?.()) return;"
         },
@@ -10730,13 +10837,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 1456,
+          "line": 1580,
           "surface": "main-window",
           "snippet": "if (window.vcpChatHeader && typeof text === 'string') window.vcpChatHeader.setTitle({ classic: text });"
         },
         {
           "file": "renderer.js",
-          "line": 1456,
+          "line": 1580,
           "surface": "main-window",
           "snippet": "if (window.vcpChatHeader && typeof text === 'string') window.vcpChatHeader.setTitle({ classic: text });"
         }
@@ -13090,13 +13197,13 @@
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 1043,
+          "line": 1187,
           "surface": "shared-renderer",
           "snippet": "const lockIcon = window.VCPIcons?.create"
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 1044,
+          "line": 1188,
           "surface": "shared-renderer",
           "snippet": "? window.VCPIcons.create('lock', { size: 12 })"
         },
@@ -13126,31 +13233,31 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 827,
+          "line": 839,
           "surface": "internal-app",
           "snippet": "setIcon: (element, icon) => window.VCPIcons?.set?.(element, icon),"
         },
         {
           "file": "modules/ui-system/next-shell/topbar-weather.js",
-          "line": 56,
+          "line": 59,
           "surface": "internal-app",
           "snippet": "const icon = item => window.VCPIcons?.create?.(weatherIcon(item.icon, item.text)) || el('span');"
         },
         {
           "file": "modules/ui-system/next-shell/topbar-weather.js",
-          "line": 175,
+          "line": 163,
           "surface": "internal-app",
-          "snippet": "window.VCPIcons?.set(element.querySelector('.vcp-ui-icon'), weatherIcon(current.icon, text));"
+          "snippet": "const icon = window.VCPIcons?.create?.(kind) || part('span');"
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 525,
+          "line": 550,
           "surface": "internal-app",
           "snippet": "if (window.VCPIcons?.create) return window.VCPIcons.create(name, { className });"
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 525,
+          "line": 550,
           "surface": "internal-app",
           "snippet": "if (window.VCPIcons?.create) return window.VCPIcons.create(name, { className });"
         },
@@ -13180,7 +13287,7 @@
       "definitions": [
         {
           "file": "renderer.js",
-          "line": 130,
+          "line": 136,
           "syntax": "define-property",
           "snippet": "Object.defineProperty(window, 'VCPMainChatState', {"
         }
@@ -13242,7 +13349,7 @@
       "definitions": [
         {
           "file": "modules/ui-system/next-shell/topbar-weather.js",
-          "line": 245,
+          "line": 481,
           "syntax": "dot-assignment",
           "snippet": "window.VCPNextShell = Object.freeze({ ...window.VCPNextShell, mountTopbarWeather });"
         }
@@ -13256,61 +13363,61 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 753,
+          "line": 754,
           "surface": "internal-app",
           "snippet": "const OverlayCoordinator = window.VCPNextShell?.OverlayCoordinator;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 754,
+          "line": 755,
           "surface": "internal-app",
           "snippet": "const EscapeDispatcher = window.VCPNextShell?.EscapeDispatcher;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 755,
+          "line": 756,
           "surface": "internal-app",
           "snippet": "const EmbeddedAppController = window.VCPNextShell?.EmbeddedAppController;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 756,
+          "line": 757,
           "surface": "internal-app",
           "snippet": "const AppTabHost = window.VCPNextShell?.AppTabHost;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 757,
+          "line": 758,
           "surface": "internal-app",
           "snippet": "const AssistantSearchController = window.VCPNextShell?.AssistantSearchController;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 758,
+          "line": 759,
           "surface": "internal-app",
           "snippet": "const AccountMenuController = window.VCPNextShell?.AccountMenuController;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 759,
+          "line": 760,
           "surface": "internal-app",
           "snippet": "const NotificationMenuController = window.VCPNextShell?.NotificationMenuController;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 760,
+          "line": 761,
           "surface": "internal-app",
           "snippet": "const LaunchpadController = window.VCPNextShell?.LaunchpadController;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 761,
+          "line": 762,
           "surface": "internal-app",
           "snippet": "const CreationController = window.VCPNextShell?.CreationController;"
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 874,
+          "line": 886,
           "surface": "internal-app",
           "snippet": "const stopWeather = window.VCPNextShell?.mountTopbarWeather?.(document.getElementById('nextUiWeather'), getDesktopApi());"
         }
@@ -13322,7 +13429,7 @@
       "definitions": [
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 1000,
+          "line": 1012,
           "syntax": "dot-assignment",
           "snippet": "window.VCPNextShellController = Object.freeze({"
         }
@@ -13336,13 +13443,13 @@
         },
         {
           "file": "modules/trayManager.js",
-          "line": 176,
+          "line": 178,
           "surface": "shared-renderer",
           "snippet": "const shell = window.VCPNextShellController;"
         },
         {
           "file": "renderer.js",
-          "line": 972,
+          "line": 1071,
           "surface": "main-window",
           "snippet": "provideCapabilities: window.VCPNextShellController?.provideChatCapabilities,"
         }
@@ -13369,13 +13476,13 @@
       "production": [
         {
           "file": "modules/ui-helpers.js",
-          "line": 873,
+          "line": 878,
           "surface": "shared-renderer",
           "snippet": "if (window.VCPUI?.feedback?.toast) {"
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 875,
+          "line": 880,
           "surface": "shared-renderer",
           "snippet": "return window.VCPUI.feedback.toast(String(message), { variant, duration });"
         },
@@ -13447,7 +13554,7 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 862,
+          "line": 874,
           "surface": "internal-app",
           "snippet": "getUi: () => window.VCPUI,"
         },
@@ -13477,7 +13584,7 @@
       "definitions": [
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1002,
+          "line": 1027,
           "syntax": "dot-assignment",
           "snippet": "window.VCPUISettingsBridge = Object.freeze({"
         }
@@ -13485,19 +13592,19 @@
       "production": [
         {
           "file": "modules/event-listeners.js",
-          "line": 580,
+          "line": 595,
           "surface": "main-window",
           "snippet": "if (window.VCPUISettingsBridge?.addNetworkPathInput?.()) return;"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 753,
+          "line": 768,
           "surface": "main-window",
           "snippet": "if (window.VCPUISettingsBridge?.getRustAssistantService?.()) return;"
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 782,
+          "line": 797,
           "surface": "main-window",
           "snippet": "if (window.VCPUISettingsBridge?.getRustAssistantService?.()) return;"
         },
@@ -13521,7 +13628,7 @@
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 857,
+          "line": 862,
           "surface": "shared-renderer",
           "snippet": "const coordinator = window.VCPUISettingsBridge?.flush;"
         },
@@ -13805,19 +13912,19 @@
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 952,
+          "line": 957,
           "surface": "shared-renderer",
           "snippet": "svgAssetLibrary: window.VDocSvgAssetLibrary,"
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 968,
+          "line": 973,
           "surface": "shared-renderer",
           "snippet": "window.VDocSvgAssetLibrary.exportUserPacks()"
         },
         {
           "file": "ScriptoriumModules/scriptorium.js",
-          "line": 993,
+          "line": 998,
           "surface": "shared-renderer",
           "snippet": "library: window.VDocSvgAssetLibrary,"
         }
@@ -13980,7 +14087,7 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 492,
+          "line": 519,
           "surface": "main-window",
           "snippet": "window.weatherService?.configureCapabilities?.({ settings: mainChatSettingsOwner });"
         }
@@ -14072,25 +14179,25 @@
         },
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1657,
+          "line": 1665,
           "surface": "shared-renderer",
           "snippet": "if (window.workflowEditor) {"
         },
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1658,
+          "line": 1666,
           "surface": "shared-renderer",
           "snippet": "window.workflowEditor.show();"
         },
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1681,
+          "line": 1689,
           "surface": "shared-renderer",
           "snippet": "if (window.workflowEditor) {"
         },
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1682,
+          "line": 1690,
           "surface": "shared-renderer",
           "snippet": "await window.workflowEditor.init();"
         }
@@ -15122,13 +15229,13 @@
       "production": [
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1678,
+          "line": 1686,
           "surface": "shared-renderer",
           "snippet": "if (window.WorkflowEditorLoader) {"
         },
         {
           "file": "VCPHumanToolBox/renderer.js",
-          "line": 1679,
+          "line": 1687,
           "surface": "shared-renderer",
           "snippet": "await window.WorkflowEditorLoader.load();"
         }
@@ -15208,38 +15315,6 @@
       "listeners": 18,
       "mutableMaps": 1
     },
-    "AppData/DesktopWidgets/fav_1774097780990_zmjekv/widget.html": {
-      "windowReferences": 0,
-      "documentReferences": 4,
-      "electronReferences": 0,
-      "timers": 1,
-      "listeners": 0,
-      "mutableMaps": 0
-    },
-    "AppData/DesktopWidgets/fav_1774100012124_6i7gmw/widget.html": {
-      "windowReferences": 0,
-      "documentReferences": 2,
-      "electronReferences": 0,
-      "timers": 1,
-      "listeners": 0,
-      "mutableMaps": 0
-    },
-    "AppData/DesktopWidgets/fav_1774141828170_n6x2ed/widget.html": {
-      "windowReferences": 0,
-      "documentReferences": 10,
-      "electronReferences": 0,
-      "timers": 5,
-      "listeners": 4,
-      "mutableMaps": 0
-    },
-    "AppData/LoomApps/bing-mobile-native-clean/inject.js": {
-      "windowReferences": 3,
-      "documentReferences": 14,
-      "electronReferences": 0,
-      "timers": 5,
-      "listeners": 1,
-      "mutableMaps": 0
-    },
     "AppData/LoomApps/example-mobile/inject.js": {
       "windowReferences": 0,
       "documentReferences": 37,
@@ -15248,16 +15323,8 @@
       "listeners": 1,
       "mutableMaps": 0
     },
-    "AppData/LoomApps/taobao-mobile-clean/inject.js": {
-      "windowReferences": 0,
-      "documentReferences": 0,
-      "electronReferences": 0,
-      "timers": 0,
-      "listeners": 0,
-      "mutableMaps": 0
-    },
     "Canvasmodules/canvas.html": {
-      "windowReferences": 6,
+      "windowReferences": 7,
       "documentReferences": 2,
       "electronReferences": 0,
       "timers": 0,
@@ -15265,12 +15332,12 @@
       "mutableMaps": 0
     },
     "Canvasmodules/canvas.js": {
-      "windowReferences": 14,
-      "documentReferences": 91,
+      "windowReferences": 15,
+      "documentReferences": 96,
       "electronReferences": 1,
       "timers": 7,
-      "listeners": 53,
-      "mutableMaps": 0
+      "listeners": 58,
+      "mutableMaps": 2
     },
     "Chartmodules/chart-runtime.js": {
       "windowReferences": 7,
@@ -16725,7 +16792,23 @@
       "documentReferences": 4,
       "electronReferences": 0,
       "timers": 1,
-      "listeners": 13,
+      "listeners": 14,
+      "mutableMaps": 0
+    },
+    "Loommodules/shield.html": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "Loommodules/shield.js": {
+      "windowReferences": 2,
+      "documentReferences": 7,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 4,
       "mutableMaps": 0
     },
     "Memomodules/memo-graph.js": {
@@ -17920,6 +18003,30 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "Newsmodules/news.html": {
+      "windowReferences": 2,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "Newsmodules/panel.js": {
+      "windowReferences": 1,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 6,
+      "mutableMaps": 1
+    },
+    "Newsmodules/window.js": {
+      "windowReferences": 3,
+      "documentReferences": 6,
+      "electronReferences": 1,
+      "timers": 0,
+      "listeners": 4,
+      "mutableMaps": 0
+    },
     "Notemodules/notemini.html": {
       "windowReferences": 3,
       "documentReferences": 0,
@@ -17974,14 +18081,14 @@
       "electronReferences": 0,
       "timers": 0,
       "listeners": 2,
-      "mutableMaps": 4
+      "mutableMaps": 8
     },
     "ProjectForgemodules/projectforge-git.js": {
       "windowReferences": 17,
       "documentReferences": 13,
       "electronReferences": 0,
       "timers": 1,
-      "listeners": 21,
+      "listeners": 22,
       "mutableMaps": 1
     },
     "ProjectForgemodules/projectforge-layout.js": {
@@ -18017,11 +18124,11 @@
       "mutableMaps": 0
     },
     "ProjectForgemodules/projectforge.js": {
-      "windowReferences": 7,
-      "documentReferences": 17,
+      "windowReferences": 10,
+      "documentReferences": 18,
       "electronReferences": 1,
       "timers": 4,
-      "listeners": 28,
+      "listeners": 30,
       "mutableMaps": 0
     },
     "Promptmodules/modular-prompt-module.js": {
@@ -18138,11 +18245,19 @@
     },
     "ScriptoriumModules/scriptorium-board.js": {
       "windowReferences": 11,
-      "documentReferences": 26,
+      "documentReferences": 27,
       "electronReferences": 0,
       "timers": 6,
       "listeners": 5,
       "mutableMaps": 14
+    },
+    "ScriptoriumModules/scriptorium-bubble-bridge.js": {
+      "windowReferences": 12,
+      "documentReferences": 4,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 2,
+      "mutableMaps": 0
     },
     "ScriptoriumModules/scriptorium-deck-adapter.js": {
       "windowReferences": 1,
@@ -18233,7 +18348,7 @@
       "mutableMaps": 0
     },
     "ScriptoriumModules/scriptorium-file-views.js": {
-      "windowReferences": 8,
+      "windowReferences": 9,
       "documentReferences": 29,
       "electronReferences": 0,
       "timers": 3,
@@ -18258,7 +18373,7 @@
     },
     "ScriptoriumModules/scriptorium-flow-editor.js": {
       "windowReferences": 24,
-      "documentReferences": 21,
+      "documentReferences": 26,
       "electronReferences": 0,
       "timers": 9,
       "listeners": 15,
@@ -18292,8 +18407,8 @@
       "windowReferences": 7,
       "documentReferences": 6,
       "electronReferences": 0,
-      "timers": 0,
-      "listeners": 3,
+      "timers": 1,
+      "listeners": 4,
       "mutableMaps": 0
     },
     "ScriptoriumModules/scriptorium-input-sync.js": {
@@ -18305,12 +18420,12 @@
       "mutableMaps": 1
     },
     "ScriptoriumModules/scriptorium-library.js": {
-      "windowReferences": 2,
-      "documentReferences": 5,
+      "windowReferences": 4,
+      "documentReferences": 9,
       "electronReferences": 0,
       "timers": 0,
-      "listeners": 2,
-      "mutableMaps": 0
+      "listeners": 19,
+      "mutableMaps": 5
     },
     "ScriptoriumModules/scriptorium-lineage-store.js": {
       "windowReferences": 1,
@@ -18329,11 +18444,11 @@
       "mutableMaps": 2
     },
     "ScriptoriumModules/scriptorium-markdown-file.js": {
-      "windowReferences": 5,
-      "documentReferences": 12,
+      "windowReferences": 12,
+      "documentReferences": 33,
       "electronReferences": 0,
-      "timers": 3,
-      "listeners": 2,
+      "timers": 8,
+      "listeners": 12,
       "mutableMaps": 0
     },
     "ScriptoriumModules/scriptorium-media.js": {
@@ -18449,7 +18564,7 @@
       "mutableMaps": 1
     },
     "ScriptoriumModules/scriptorium-session.js": {
-      "windowReferences": 2,
+      "windowReferences": 6,
       "documentReferences": 28,
       "electronReferences": 0,
       "timers": 1,
@@ -18473,11 +18588,11 @@
       "mutableMaps": 1
     },
     "ScriptoriumModules/scriptorium-shell.js": {
-      "windowReferences": 21,
-      "documentReferences": 28,
+      "windowReferences": 25,
+      "documentReferences": 47,
       "electronReferences": 0,
-      "timers": 8,
-      "listeners": 13,
+      "timers": 9,
+      "listeners": 15,
       "mutableMaps": 1
     },
     "ScriptoriumModules/scriptorium-source-editor.js": {
@@ -18521,11 +18636,11 @@
       "mutableMaps": 1
     },
     "ScriptoriumModules/scriptorium-text-view.js": {
-      "windowReferences": 11,
-      "documentReferences": 9,
+      "windowReferences": 14,
+      "documentReferences": 14,
       "electronReferences": 0,
-      "timers": 3,
-      "listeners": 3,
+      "timers": 5,
+      "listeners": 6,
       "mutableMaps": 1
     },
     "ScriptoriumModules/scriptorium-theme-boot.js": {
@@ -18546,10 +18661,10 @@
     },
     "ScriptoriumModules/scriptorium-web-page.js": {
       "windowReferences": 9,
-      "documentReferences": 8,
+      "documentReferences": 9,
       "electronReferences": 0,
-      "timers": 3,
-      "listeners": 8,
+      "timers": 4,
+      "listeners": 9,
       "mutableMaps": 0
     },
     "ScriptoriumModules/scriptorium.html": {
@@ -18561,7 +18676,7 @@
       "mutableMaps": 0
     },
     "ScriptoriumModules/scriptorium.js": {
-      "windowReferences": 100,
+      "windowReferences": 101,
       "documentReferences": 16,
       "electronReferences": 0,
       "timers": 0,
@@ -18782,7 +18897,15 @@
       "electronReferences": 0,
       "timers": 0,
       "listeners": 0,
-      "mutableMaps": 1
+      "mutableMaps": 2
+    },
+    "VCPDistributedServer/Plugin/FileOperator/workspace.test.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
     },
     "VCPDistributedServer/Plugin/ForgeTax/forge-tax-service.js": {
       "windowReferences": 0,
@@ -19033,12 +19156,20 @@
       "mutableMaps": 0
     },
     "VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js": {
-      "windowReferences": 13,
+      "windowReferences": 14,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 9,
+      "timers": 11,
       "listeners": 0,
-      "mutableMaps": 2
+      "mutableMaps": 3
+    },
+    "VCPDistributedServer/Plugin/PowerShellExecutor/backgroundTaskStore.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 1,
+      "listeners": 0,
+      "mutableMaps": 1
     },
     "VCPDistributedServer/Plugin/PowerShellExecutor/command-output-parser.js": {
       "windowReferences": 0,
@@ -19081,12 +19212,12 @@
       "mutableMaps": 0
     },
     "VCPDistributedServer/Plugin/PowerShellExecutor/gui/PowerShellViewer.js": {
-      "windowReferences": 33,
-      "documentReferences": 11,
-      "electronReferences": 29,
-      "timers": 2,
+      "windowReferences": 35,
+      "documentReferences": 13,
+      "electronReferences": 30,
+      "timers": 3,
       "listeners": 13,
-      "mutableMaps": 0
+      "mutableMaps": 1
     },
     "VCPDistributedServer/Plugin/PowerShellExecutor/gui/preload.js": {
       "windowReferences": 4,
@@ -19119,6 +19250,14 @@
       "timers": 0,
       "listeners": 0,
       "mutableMaps": 0
+    },
+    "VCPDistributedServer/Plugin/PowerShellExecutor/terminalPool.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 8,
+      "listeners": 0,
+      "mutableMaps": 1
     },
     "VCPDistributedServer/Plugin/PowerShellExecutor/test_approval_order.js": {
       "windowReferences": 0,
@@ -19165,7 +19304,7 @@
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 0,
-      "listeners": 0,
+      "listeners": 2,
       "mutableMaps": 1
     },
     "VCPDistributedServer/Plugin/ProjectForge/args.js": {
@@ -19367,6 +19506,14 @@
       "timers": 2,
       "listeners": 0,
       "mutableMaps": 1
+    },
+    "VCPDistributedServer/Plugin/ScreenPilot/navigateIntent.js": {
+      "windowReferences": 2,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 1,
+      "listeners": 0,
+      "mutableMaps": 0
     },
     "VCPDistributedServer/Plugin/ScriptoriumCollaborator/ScriptoriumCollaboratorService.js": {
       "windowReferences": 0,
@@ -19752,6 +19899,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "VCPDistributedServer/forgeGateway.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "VCPDistributedServer/frontend-plugin-loader.js": {
       "windowReferences": 3,
       "documentReferences": 9,
@@ -19761,6 +19916,14 @@
       "mutableMaps": 1
     },
     "VCPDistributedServer/normalize-plugin-examples.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "VCPDistributedServer/shared/envBootstrap.js": {
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
@@ -20739,10 +20902,10 @@
     "modules/chatManager.js": {
       "windowReferences": 21,
       "documentReferences": 17,
-      "electronReferences": 60,
+      "electronReferences": 66,
       "timers": 4,
       "listeners": 0,
-      "mutableMaps": 9
+      "mutableMaps": 12
     },
     "modules/chatRequestError.js": {
       "windowReferences": 0,
@@ -21209,11 +21372,11 @@
       "mutableMaps": 0
     },
     "modules/filterManager.js": {
-      "windowReferences": 5,
-      "documentReferences": 74,
+      "windowReferences": 36,
+      "documentReferences": 84,
       "electronReferences": 4,
-      "timers": 0,
-      "listeners": 12,
+      "timers": 2,
+      "listeners": 25,
       "mutableMaps": 0
     },
     "modules/game/doudizhu/cards.js": {
@@ -21369,15 +21532,15 @@
       "mutableMaps": 0
     },
     "modules/ipc/browserHandlers.js": {
-      "windowReferences": 2,
+      "windowReferences": 6,
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 0,
       "listeners": 0,
-      "mutableMaps": 2
+      "mutableMaps": 3
     },
     "modules/ipc/canvasHandlers.js": {
-      "windowReferences": 6,
+      "windowReferences": 7,
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 1,
@@ -21409,7 +21572,7 @@
       "mutableMaps": 1
     },
     "modules/ipc/desktopHandlers.js": {
-      "windowReferences": 28,
+      "windowReferences": 29,
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 8,
@@ -21649,7 +21812,7 @@
       "mutableMaps": 0
     },
     "modules/ipc/scholarHandlers.js": {
-      "windowReferences": 21,
+      "windowReferences": 24,
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 0,
@@ -21724,9 +21887,9 @@
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 4,
+      "timers": 5,
       "listeners": 0,
-      "mutableMaps": 4
+      "mutableMaps": 5
     },
     "modules/ipc/themeHandlers.js": {
       "windowReferences": 2,
@@ -21793,18 +21956,42 @@
       "mutableMaps": 1
     },
     "modules/loom/VCPLoomManager.js": {
-      "windowReferences": 71,
-      "documentReferences": 12,
+      "windowReferences": 72,
+      "documentReferences": 13,
       "electronReferences": 0,
       "timers": 1,
       "listeners": 0,
       "mutableMaps": 8
     },
+    "modules/loom/shield/index.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 3,
+      "listeners": 0,
+      "mutableMaps": 1
+    },
+    "modules/loom/shield/page.js": {
+      "windowReferences": 1,
+      "documentReferences": 8,
+      "electronReferences": 0,
+      "timers": 1,
+      "listeners": 1,
+      "mutableMaps": 0
+    },
+    "modules/loom/shield/rules.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/loom/sideBrowserService.js": {
       "windowReferences": 1,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 1,
+      "timers": 2,
       "listeners": 0,
       "mutableMaps": 2
     },
@@ -21828,7 +22015,7 @@
       "windowReferences": 1,
       "documentReferences": 16,
       "electronReferences": 0,
-      "timers": 1,
+      "timers": 2,
       "listeners": 3,
       "mutableMaps": 0
     },
@@ -21844,9 +22031,9 @@
       "windowReferences": 3,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 1,
+      "timers": 2,
       "listeners": 0,
-      "mutableMaps": 1
+      "mutableMaps": 3
     },
     "modules/loom/webcore/index.js": {
       "windowReferences": 0,
@@ -22000,7 +22187,23 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/messageImage/cardBlocks.mjs": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/messageImage/index.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "modules/messageImage/pagePlan.js": {
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
@@ -22040,13 +22243,21 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/messageImage/renderer/pageFormats.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/messageImage/renderer/preview.js": {
       "windowReferences": 5,
-      "documentReferences": 8,
+      "documentReferences": 9,
       "electronReferences": 0,
       "timers": 4,
       "listeners": 6,
-      "mutableMaps": 0
+      "mutableMaps": 1
     },
     "modules/messageImage/stitch.js": {
       "windowReferences": 0,
@@ -22059,7 +22270,7 @@
     "modules/messageRenderer.js": {
       "windowReferences": 19,
       "documentReferences": 22,
-      "electronReferences": 20,
+      "electronReferences": 21,
       "timers": 15,
       "listeners": 13,
       "mutableMaps": 15
@@ -22068,7 +22279,7 @@
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 0,
+      "timers": 1,
       "listeners": 0,
       "mutableMaps": 5
     },
@@ -22200,6 +22411,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/renderer/attachmentSortable.js": {
+      "windowReferences": 1,
+      "documentReferences": 1,
+      "electronReferences": 9,
+      "timers": 2,
+      "listeners": 5,
+      "mutableMaps": 1
+    },
     "modules/renderer/chartEmbedHost.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -22264,6 +22483,14 @@
       "listeners": 5,
       "mutableMaps": 1
     },
+    "modules/renderer/contextPressureReport.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 2
+    },
     "modules/renderer/dailyNoteCard.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -22279,6 +22506,14 @@
       "timers": 1,
       "listeners": 0,
       "mutableMaps": 1
+    },
+    "modules/renderer/desktopTaskNotificationNotifier.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
     },
     "modules/renderer/divIslandTagLiteral.js": {
       "windowReferences": 0,
@@ -22336,6 +22571,14 @@
       "listeners": 0,
       "mutableMaps": 1
     },
+    "modules/renderer/fcDraft.js": {
+      "windowReferences": 0,
+      "documentReferences": 8,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 1
+    },
     "modules/renderer/floatingSelectionButton.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -22354,11 +22597,19 @@
     },
     "modules/renderer/hostedToolCallRendering.js": {
       "windowReferences": 0,
-      "documentReferences": 16,
+      "documentReferences": 17,
       "electronReferences": 0,
       "timers": 0,
       "listeners": 0,
       "mutableMaps": 0
+    },
+    "modules/renderer/hostedToolSummary.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 3
     },
     "modules/renderer/htmlThemeAdapter.js": {
       "windowReferences": 0,
@@ -22399,6 +22650,14 @@
       "timers": 0,
       "listeners": 0,
       "mutableMaps": 0
+    },
+    "modules/renderer/liveFcCards.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 2,
+      "mutableMaps": 1
     },
     "modules/renderer/mainChatAttachmentOwner.js": {
       "windowReferences": 1,
@@ -22486,12 +22745,12 @@
       "electronReferences": 0,
       "timers": 1,
       "listeners": 0,
-      "mutableMaps": 0
+      "mutableMaps": 1
     },
     "modules/renderer/mainChatSurfaceAdapter.js": {
       "windowReferences": 1,
       "documentReferences": 0,
-      "electronReferences": 4,
+      "electronReferences": 6,
       "timers": 0,
       "listeners": 0,
       "mutableMaps": 0
@@ -22552,6 +22811,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/renderer/messageSummaryViewer.js": {
+      "windowReferences": 1,
+      "documentReferences": 2,
+      "electronReferences": 2,
+      "timers": 0,
+      "listeners": 18,
+      "mutableMaps": 4
+    },
     "modules/renderer/messenger-presentation.js": {
       "windowReferences": 3,
       "documentReferences": 9,
@@ -22588,7 +22855,7 @@
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 2,
+      "timers": 3,
       "listeners": 2,
       "mutableMaps": 3
     },
@@ -22699,7 +22966,7 @@
     "modules/renderer/side-chat/attachments.js": {
       "windowReferences": 0,
       "documentReferences": 2,
-      "electronReferences": 3,
+      "electronReferences": 4,
       "timers": 0,
       "listeners": 6,
       "mutableMaps": 0
@@ -22849,12 +23116,12 @@
       "mutableMaps": 0
     },
     "modules/renderer/sidePaneLauncherWiring.js": {
-      "windowReferences": 2,
+      "windowReferences": 3,
       "documentReferences": 1,
-      "electronReferences": 5,
+      "electronReferences": 6,
       "timers": 0,
       "listeners": 0,
-      "mutableMaps": 2
+      "mutableMaps": 3
     },
     "modules/renderer/sidePaneWiring.js": {
       "windowReferences": 3,
@@ -22872,6 +23139,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/renderer/streamBudget.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 1
+    },
     "modules/renderer/streamIslandGate.js": {
       "windowReferences": 0,
       "documentReferences": 1,
@@ -22886,7 +23161,7 @@
       "electronReferences": 3,
       "timers": 7,
       "listeners": 2,
-      "mutableMaps": 3
+      "mutableMaps": 4
     },
     "modules/renderer/streamProjectionRuntime.js": {
       "windowReferences": 0,
@@ -22952,6 +23227,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/renderer/toolCallSummaryExtractor.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/renderer/toolCardHistoryEdit.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -22967,6 +23250,14 @@
       "timers": 0,
       "listeners": 0,
       "mutableMaps": 0
+    },
+    "modules/renderer/toolPayloadViewerCore.js": {
+      "windowReferences": 1,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 1,
+      "listeners": 0,
+      "mutableMaps": 1
     },
     "modules/renderer/toolPresentation.js": {
       "windowReferences": 0,
@@ -23102,7 +23393,7 @@
       "electronReferences": 0,
       "timers": 0,
       "listeners": 0,
-      "mutableMaps": 7
+      "mutableMaps": 10
     },
     "modules/scholar/mineru.js": {
       "windowReferences": 0,
@@ -23138,11 +23429,11 @@
     },
     "modules/scholar/scholar.mjs": {
       "windowReferences": 6,
-      "documentReferences": 22,
+      "documentReferences": 24,
       "electronReferences": 0,
       "timers": 7,
       "listeners": 54,
-      "mutableMaps": 9
+      "mutableMaps": 12
     },
     "modules/scholar/semanticIndex.js": {
       "windowReferences": 0,
@@ -23157,6 +23448,14 @@
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 1,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "modules/scholar/tagKey.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
       "listeners": 0,
       "mutableMaps": 0
     },
@@ -23216,6 +23515,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/scriptorium/externalLibrary.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 1
+    },
     "modules/scriptorium/fileAccess/index.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -23233,6 +23540,14 @@
       "mutableMaps": 0
     },
     "modules/scriptorium/fileViews.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "modules/scriptorium/libraryFileOps.js": {
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
@@ -23272,6 +23587,14 @@
       "listeners": 0,
       "mutableMaps": 2
     },
+    "modules/scriptorium/remotePaths.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/scriptorium/sheetFiles/index.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -23295,6 +23618,14 @@
       "timers": 2,
       "listeners": 0,
       "mutableMaps": 1
+    },
+    "modules/scriptorium/viewerAppearance.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
     },
     "modules/scriptorium/webPages/index.js": {
       "windowReferences": 0,
@@ -23448,6 +23779,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/services/desktopTaskNotification.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 1,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/services/dotGitPath.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -23543,6 +23882,14 @@
       "timers": 0,
       "listeners": 0,
       "mutableMaps": 3
+    },
+    "modules/services/newsFeed.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
     },
     "modules/services/pdfAttachmentService.js": {
       "windowReferences": 0,
@@ -23816,6 +24163,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/services/virtualTopics.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 1
+    },
     "modules/services/windowAppIds.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -23917,7 +24272,7 @@
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 0,
-      "listeners": 0,
+      "listeners": 2,
       "mutableMaps": 0
     },
     "modules/settings/schema/appearance-settings.js": {
@@ -24144,6 +24499,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/shared/topicUnread.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/speechRecognizer.js": {
       "windowReferences": 2,
       "documentReferences": 0,
@@ -24177,12 +24540,20 @@
       "mutableMaps": 0
     },
     "modules/text-viewer.js": {
-      "windowReferences": 38,
-      "documentReferences": 72,
+      "windowReferences": 49,
+      "documentReferences": 78,
       "electronReferences": 2,
       "timers": 6,
-      "listeners": 35,
+      "listeners": 40,
       "mutableMaps": 0
+    },
+    "modules/toolRecordCache.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 2,
+      "listeners": 0,
+      "mutableMaps": 10
     },
     "modules/topTabManager.js": {
       "windowReferences": 2,
@@ -24197,8 +24568,8 @@
       "documentReferences": 102,
       "electronReferences": 43,
       "timers": 5,
-      "listeners": 11,
-      "mutableMaps": 7
+      "listeners": 12,
+      "mutableMaps": 8
     },
     "modules/topicMarkerModal.js": {
       "windowReferences": 3,
@@ -24212,12 +24583,12 @@
       "windowReferences": 3,
       "documentReferences": 0,
       "electronReferences": 1,
-      "timers": 0,
+      "timers": 1,
       "listeners": 0,
       "mutableMaps": 0
     },
     "modules/trayManager.js": {
-      "windowReferences": 44,
+      "windowReferences": 45,
       "documentReferences": 26,
       "electronReferences": 4,
       "timers": 4,
@@ -24226,7 +24597,7 @@
     },
     "modules/ui-helpers.js": {
       "windowReferences": 13,
-      "documentReferences": 66,
+      "documentReferences": 60,
       "electronReferences": 0,
       "timers": 14,
       "listeners": 22,
@@ -24432,6 +24803,14 @@
       "listeners": 6,
       "mutableMaps": 13
     },
+    "modules/ui-system/floating-window.js": {
+      "windowReferences": 7,
+      "documentReferences": 6,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 8,
+      "mutableMaps": 0
+    },
     "modules/ui-system/git-file-diff.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -24585,8 +24964,8 @@
       "mutableMaps": 0
     },
     "modules/ui-system/next-shell/next-shell-controller.js": {
-      "windowReferences": 77,
-      "documentReferences": 49,
+      "windowReferences": 80,
+      "documentReferences": 50,
       "electronReferences": 2,
       "timers": 8,
       "listeners": 3,
@@ -24609,11 +24988,11 @@
       "mutableMaps": 1
     },
     "modules/ui-system/next-shell/topbar-weather.js": {
-      "windowReferences": 7,
-      "documentReferences": 0,
+      "windowReferences": 9,
+      "documentReferences": 6,
       "electronReferences": 0,
-      "timers": 1,
-      "listeners": 4,
+      "timers": 2,
+      "listeners": 12,
       "mutableMaps": 0
     },
     "modules/ui-system/next-ui-apps.js": {
@@ -24641,7 +25020,7 @@
       "mutableMaps": 0
     },
     "modules/ui-system/settings-bridge.js": {
-      "windowReferences": 13,
+      "windowReferences": 15,
       "documentReferences": 56,
       "electronReferences": 0,
       "timers": 2,
@@ -24974,15 +25353,15 @@
       "electronReferences": 0,
       "timers": 0,
       "listeners": 0,
-      "mutableMaps": 0
+      "mutableMaps": 1
     },
     "modules/ui-system/side-pane/modelTrajectorySideProvider.js": {
       "windowReferences": 4,
       "documentReferences": 2,
       "electronReferences": 1,
-      "timers": 5,
-      "listeners": 5,
-      "mutableMaps": 9
+      "timers": 7,
+      "listeners": 11,
+      "mutableMaps": 24
     },
     "modules/ui-system/side-pane/plan-detail/node-view.js": {
       "windowReferences": 0,
@@ -25062,7 +25441,7 @@
       "electronReferences": 4,
       "timers": 1,
       "listeners": 4,
-      "mutableMaps": 8
+      "mutableMaps": 9
     },
     "modules/ui-system/side-pane/side-pane-dormancy.js": {
       "windowReferences": 0,
@@ -25077,8 +25456,8 @@
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 0,
-      "listeners": 0,
-      "mutableMaps": 1
+      "listeners": 1,
+      "mutableMaps": 3
     },
     "modules/ui-system/side-pane/side-pane-focus.js": {
       "windowReferences": 0,
@@ -25118,7 +25497,7 @@
       "electronReferences": 0,
       "timers": 1,
       "listeners": 0,
-      "mutableMaps": 4
+      "mutableMaps": 6
     },
     "modules/ui-system/side-pane/side-pane-resizer-owner.js": {
       "windowReferences": 5,
@@ -25189,7 +25568,7 @@
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 3,
-      "listeners": 10,
+      "listeners": 9,
       "mutableMaps": 1
     },
     "modules/ui-system/side-pane/side-pane-tab-utils.js": {
@@ -25296,6 +25675,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/ui-system/side-pane/terminalAppearance.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/ui-system/side-pane/terminalDataTransform.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -25312,12 +25699,60 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/ui-system/side-pane/terminalPanel.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 12,
+      "mutableMaps": 2
+    },
+    "modules/ui-system/side-pane/terminalPixelScroll.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 2,
+      "listeners": 2,
+      "mutableMaps": 0
+    },
+    "modules/ui-system/side-pane/terminalPoolEntries.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 2
+    },
+    "modules/ui-system/side-pane/terminalPromptLine.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 1,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "modules/ui-system/side-pane/terminalSearchHighlights.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 1,
+      "listeners": 0,
+      "mutableMaps": 2
+    },
     "modules/ui-system/side-pane/terminalSideProvider.js": {
       "windowReferences": 5,
       "documentReferences": 2,
       "electronReferences": 1,
-      "timers": 1,
+      "timers": 2,
       "listeners": 3,
+      "mutableMaps": 0
+    },
+    "modules/ui-system/side-pane/terminalTabIds.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
       "mutableMaps": 0
     },
     "modules/ui-system/side-pane/terminalTheme.js": {
@@ -25439,6 +25874,14 @@
       "timers": 0,
       "listeners": 0,
       "mutableMaps": 0
+    },
+    "modules/ui-system/tool-record-viewer-modal.js": {
+      "windowReferences": 2,
+      "documentReferences": 1,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 14,
+      "mutableMaps": 3
     },
     "modules/ui-system/typed-field-owners.js": {
       "windowReferences": 38,
@@ -25846,7 +26289,7 @@
       "electronReferences": 0,
       "timers": 4,
       "listeners": 0,
-      "mutableMaps": 5
+      "mutableMaps": 6
     },
     "modules/utils/appSettingsManager.js": {
       "windowReferences": 0,
@@ -25993,7 +26436,7 @@
       "mutableMaps": 0
     },
     "modules/warpedFieldAtlas/index.js": {
-      "windowReferences": 1,
+      "windowReferences": 2,
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 0,
@@ -26008,13 +26451,45 @@
       "listeners": 0,
       "mutableMaps": 0
     },
-    "modules/warpedFieldAtlas/renderer/atlas-app.js": {
-      "windowReferences": 9,
+    "modules/warpedFieldAtlas/renderer/atlas-3d.mjs": {
+      "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 2,
-      "listeners": 29,
-      "mutableMaps": 3
+      "timers": 0,
+      "listeners": 1,
+      "mutableMaps": 1
+    },
+    "modules/warpedFieldAtlas/renderer/atlas-app.js": {
+      "windowReferences": 12,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 6,
+      "listeners": 62,
+      "mutableMaps": 6
+    },
+    "modules/warpedFieldAtlas/renderer/explore-3d.mjs": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 4
+    },
+    "modules/warpedFieldAtlas/renderer/flight-3d.mjs": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "modules/warpedFieldAtlas/renderer/hud-3d.mjs": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 4
     },
     "modules/warpedFieldAtlas/renderer/index.js": {
       "windowReferences": 6,
@@ -26022,6 +26497,14 @@
       "electronReferences": 0,
       "timers": 1,
       "listeners": 1,
+      "mutableMaps": 0
+    },
+    "modules/warpedFieldAtlas/renderer/layout-3d.mjs": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
       "mutableMaps": 0
     },
     "modules/warpedFieldAtlas/renderer/metric-slice.mjs": {
@@ -26032,8 +26515,56 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/warpedFieldAtlas/renderer/replay-measures.mjs": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "modules/warpedFieldAtlas/renderer/replay-player.mjs": {
+      "windowReferences": 0,
+      "documentReferences": 13,
+      "electronReferences": 0,
+      "timers": 3,
+      "listeners": 2,
+      "mutableMaps": 5
+    },
+    "modules/warpedFieldAtlas/renderer/replay-record.mjs": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 10
+    },
+    "modules/warpedFieldAtlas/renderer/replay-show.mjs": {
+      "windowReferences": 2,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 3
+    },
+    "modules/warpedFieldAtlas/renderer/replay-stages.mjs": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 3
+    },
+    "modules/warpedFieldAtlas/renderer/window-controller.mjs": {
+      "windowReferences": 1,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 2,
+      "mutableMaps": 0
+    },
     "modules/warpedFieldAtlas/renderer/window.html": {
-      "windowReferences": 3,
+      "windowReferences": 5,
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 0,
@@ -26441,11 +26972,11 @@
       "mutableMaps": 0
     },
     "preloads/docx.js": {
-      "windowReferences": 10,
-      "documentReferences": 5,
+      "windowReferences": 12,
+      "documentReferences": 7,
       "electronReferences": 0,
-      "timers": 1,
-      "listeners": 2,
+      "timers": 2,
+      "listeners": 3,
       "mutableMaps": 0
     },
     "preloads/loom-page.js": {
@@ -26465,6 +26996,14 @@
       "mutableMaps": 0
     },
     "preloads/scholar.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "preloads/shield.js": {
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
@@ -26497,9 +27036,9 @@
       "mutableMaps": 0
     },
     "renderer.js": {
-      "windowReferences": 146,
+      "windowReferences": 147,
       "documentReferences": 58,
-      "electronReferences": 18,
+      "electronReferences": 19,
       "timers": 1,
       "listeners": 4,
       "mutableMaps": 0
@@ -26545,6 +27084,14 @@
       "mutableMaps": 0
     },
     "rust_chat_data_service/build-runtime.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "rust_loom_shield/build-runtime.js": {
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
