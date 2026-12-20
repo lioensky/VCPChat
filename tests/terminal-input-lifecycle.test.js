@@ -887,3 +887,52 @@ test('Linux restart discards output already queued inside the real headless xter
         assert.equal(await c.queryVisibleLines(), 'fresh', JSON.stringify(unfinished));
     }
 });
+
+test('an agent terminal whose startup readiness probe times out kills the hung PTY and self-heals on the next call', async t => {
+    const { c, pool, terminal } = await fixture(t, 1);
+    terminal.pty = null;
+    terminal.size = { cols: 24, rows: 6 };
+    c.requestSidebar = async () => ({});
+    c.executeSingleCommandInPty = async (_term, cmd) => `[execution=completed]\n${cmd}`;
+    c.setTimeout = (fn, ms, ...rest) => setTimeout(fn, ms === 15000 ? 25 : ms, ...rest);
+
+    const spawned = [];
+    let attempt = 0;
+    c.resolveShell = () => ({ shell: 'bash', args: [] });
+    c.loadPty = () => ({
+        spawn: (_shell, _args, opts) => {
+            const currentAttempt = ++attempt;
+            const instance = {
+                opts,
+                killed: false,
+                resizes: [],
+                kill() { this.killed = true; },
+                resize(cols, rows) { this.resizes.push([cols, rows]); },
+                onData(fn) { this.data = fn; },
+                onExit(fn) { this.exit = fn; },
+                write(text) {
+                    if (currentAttempt === 1) return;
+                    const marker = text.match(/'(__VCP_PTY_[^']*)''([^']+)'/);
+                    if (marker) this.data(marker[1] + marker[2]);
+                },
+            };
+            spawned.push(instance);
+            return instance;
+        },
+    });
+
+    await assert.rejects(
+        c.processToolCallInternal({ command: 'ExecutePowerShell', powershell: 'echo first' }),
+        /\[终端 t1\] PowerShell did not complete its startup readiness probe within 15 seconds\./
+    );
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].killed, true, 'the uninitialized PTY is terminated on probe timeout');
+    assert.equal(terminal.pty, null, 'the failed PTY reference is cleared so the slot is not poisoned');
+    assert.equal(pool.isFree(terminal), true, 'the cleaned terminal slot returns to the pool');
+
+    const recovered = await c.processToolCallInternal({ command: 'ExecutePowerShell', powershell: 'echo recovered' });
+    assert.equal(spawned.length, 2, 'the next call spawns a fresh PTY on the same t1 slot');
+    assert.deepEqual([spawned[1].opts.cols, spawned[1].opts.rows], [40, 10], 'handshake uses >=40x10 safe geometry');
+    assert.deepEqual(spawned[1].resizes, [[24, 6]], 'narrow view size is applied after startup handshake finishes');
+    assert.match(recovered.content[0].text, /终端 t1[\s\S]*echo recovered/);
+});

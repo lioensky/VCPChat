@@ -108,6 +108,7 @@ test('the startup handshake is held back from the side-pane mirror until PowerSh
         pick('sendToWindow'),
         pick('releaseMirrorStartup'),
         pick('dispatchPtyData'),
+        pick('isTerminalReport'),
         pick('writeTerminalInput'),
         'this.release = text => releaseMirrorStartup(terminal, text); this.getReplay = () => readReplay(terminal);',
         'this.write = data => writeTerminalInput(terminal, data); this.written = written;',
@@ -190,6 +191,10 @@ test('a PTY resize tells the mirror views the new size, once per change', () => 
     context.applyPtyResize(45, 20, terminal);
     context.applyPtyResize(45, 20, terminal);
     context.applyPtyResize('bad', 0, terminal);
-    assert.deepEqual(resized, [[45, 20]], 'unchanged and invalid requests must not resize the native PTY');
+    context.applyPtyResize(2, 37, terminal);
+    context.applyPtyResize(19, 24, terminal);
+    context.applyPtyResize(80, 1, terminal);
+    assert.deepEqual(resized, [[45, 20]], 'unchanged, invalid and collapsed 2-column requests must not resize the native PTY');
     assert.deepEqual(notices, [['onResize', 45, 20]]);
+    assert.deepEqual({ ...context.defaultSize }, { cols: 45, rows: 20 }, 'collapsed dimensions must not pollute defaultSize');
 });

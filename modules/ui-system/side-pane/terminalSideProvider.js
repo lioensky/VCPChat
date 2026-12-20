@@ -32,6 +32,9 @@ const PENDING_INPUT_LIMIT = 4096;
 // 主进程一次最多收这么多字符（terminalHandlers MAX_WRITE_CHARS），再大的粘贴整段被拒；提示停留多久
 const WRITE_LIMIT_CHARS = 1024 * 1024;
 const WRITE_REJECTED_NOTICE_MS = 4000;
+// 侧栏收起（width:0 + 内边距残余）或展开过渡首帧会算出 2 列极窄尺寸，低于安全下限的测量结果不下发给 PTY
+const MIN_FIT_COLS = 20;
+const MIN_FIT_ROWS = 2;
 
 function loadScript(doc, src) {
     return new Promise((resolve, reject) => {
@@ -263,18 +266,31 @@ export function createTerminalSideProvider({
         };
         session.setStatus = setStatus;
 
+        const isScreenVisible = () => session.view?.isDisplayed?.() !== false
+            && !screen.closest?.('#vcpSidePane:not(.active)');
+
         session.fit = () => {
-            if (session.awaitingReplay) return; // 回放画完之前不改尺寸，见 session.attach
-            if (session.disposed || !session.fitAddon || !screen.offsetWidth || !screen.offsetHeight) return;
+            if (session.awaitingReplay) return false; // 回放画完之前不改尺寸，见 session.attach
+            if (session.disposed || !session.fitAddon || !screen.offsetWidth || !screen.offsetHeight || !isScreenVisible()) return false;
             // 不持有尺寸的视图跟着 PTY 的真实尺寸画，不按自己的容器排
             if (session.ptySize && !hasFocus()) {
                 followPtySize();
-                return;
+                return false;
             }
             try {
+                if (typeof session.fitAddon.proposeDimensions === 'function') {
+                    const dims = session.fitAddon.proposeDimensions();
+                    if (!dims || !Number.isInteger(dims.cols) || !Number.isInteger(dims.rows)
+                        || dims.cols < MIN_FIT_COLS || dims.rows < MIN_FIT_ROWS) {
+                        return false;
+                    }
+                }
                 session.fitAddon.fit();
+                return Number.isInteger(term.cols) && Number.isInteger(term.rows)
+                    && term.cols >= MIN_FIT_COLS && term.rows >= MIN_FIT_ROWS;
             } catch (_error) {
                 // hidden or zero-size container
+                return false;
             }
         };
 
@@ -347,7 +363,9 @@ export function createTerminalSideProvider({
         }
         session.claimSize = () => {
             if (!session.sessionId || session.disposed || session.awaitingReplay) return;
-            if (!session.view || session.view.isDisplayed?.() === false) return;
+            if (!session.view || !isScreenVisible()) return;
+            if (!Number.isInteger(term.cols) || !Number.isInteger(term.rows)
+                || term.cols < MIN_FIT_COLS || term.rows < MIN_FIT_ROWS) return;
             const size = session.ptySize;
             if (size && size.cols === term.cols && size.rows === term.rows) return;
             session.ptySize = { cols: term.cols, rows: term.rows };
@@ -429,11 +447,11 @@ export function createTerminalSideProvider({
         // 挂到这个标签对应的终端，必要时启动会话。
         session.attach = () => runConnection(async () => {
             const myGeneration = ++session.generation;
-            session.fit();
+            const fitted = session.fit();
             setStatus('连接中');
-            // 在屏上打开时带上自己的尺寸，让新会话一开始就按这个宽度排版
+            // 在屏上打开且实测出有效展开尺寸时才带上自身尺寸，防止折叠态或过渡首帧内边距残余污染主进程默认尺寸
             const target = session.agent ? { terminalId: session.terminalId } : {};
-            const res = await api.terminalCreate(screen.offsetWidth ? { cols: term.cols, rows: term.rows, ...target } : target);
+            const res = await api.terminalCreate(fitted ? { cols: term.cols, rows: term.rows, ...target } : target);
             if (session.disposed || myGeneration !== session.generation) {
                 if (res?.success) api.terminalKill?.(res.data.id);
                 return;
