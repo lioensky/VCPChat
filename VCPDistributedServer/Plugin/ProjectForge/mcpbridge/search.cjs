@@ -54,6 +54,7 @@ async function pluginEnvironment() {
     for (const [key, value] of Object.entries(process.env)) {
         if (['systemroot', 'windir', 'path', 'pathext', 'temp', 'tmp', 'tmpdir', 'home', 'userprofile', 'lang', 'lc_all'].includes(key.toLowerCase())) env[key] = value;
     }
+    if (process.versions && process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
     for (const key of ENV_KEYS) env[key] = String(manifest.configSchema[key].default);
     let source;
     try { source = await fs.readFile(path.join(PLUGIN, 'config.env'), 'utf8'); }

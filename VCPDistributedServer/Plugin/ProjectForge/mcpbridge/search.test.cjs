@@ -182,6 +182,16 @@ test('single JSON stdin, fixed wrapper, snake_case mapping and sanitized environ
     assert.equal(invocation.options.env[secretKey], undefined);
     const input = JSON.parse(calls.children[0].input);
     assert.deepEqual(input, { query: 'x', search_path: await fs.realpath(config.workspaces[0].path), include: '*.js', is_regex: false, case_sensitive: true, whole_word: true, context_lines: 0, max_results: 7 });
+
+    const prevElectron = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+    Object.defineProperty(process.versions, 'electron', { value: '35.0.0', configurable: true });
+    try {
+        assert.equal(success(await searcher.search({ query: 'x' })), 'ok');
+        assert.equal(calls.invocations.at(-1).options.env.ELECTRON_RUN_AS_NODE, '1');
+    } finally {
+        if (prevElectron) Object.defineProperty(process.versions, 'electron', prevElectron);
+        else delete process.versions.electron;
+    }
 });
 
 test('stdout/stderr limits terminate children and never return stderr', async t => {
