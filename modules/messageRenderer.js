@@ -2862,6 +2862,11 @@ function initializeMessageRenderer(refs) {
                 const details = bubble.querySelector(':scope > .vcp-tool-details');
                 const template = bubble.querySelector(':scope > .vcp-tool-details-template');
                 const willExpand = !bubble.classList.contains('expanded');
+                if (bubble.dataset.fcPhase === 'streaming') {
+                    bubble.dataset.vcpToolTouched = 'true';
+                    bubble.classList.toggle('expanded', willExpand);
+                    return;
+                }
 
                 if (willExpand) {
                     // 真正的懒挂载：折叠态不让完整工具载荷进入活动布局树。

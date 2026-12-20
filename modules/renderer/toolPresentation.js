@@ -197,7 +197,10 @@ export function createToolPresentation({ root, getProfile, getLocalConfig }) {
         const summary = kind === 'tool-call-summary';
         const header = block.querySelector(result ? '.vcp-tool-result-header' : summary ? '.vcp-tool-call-summary-header' : '.vcp-tool-summary');
         if (!header) return null;
-        if (!originalHeaders.has(block)) originalHeaders.set(block, { nodes: [...header.childNodes], header, expanded: block.classList.contains('expanded') });
+        if (originalHeaders.get(block)?.header !== header) {
+            models.delete(block);
+            originalHeaders.set(block, { nodes: [...header.childNodes], header, expanded: block.classList.contains('expanded') });
+        }
         const original = originalHeaders.get(block);
         const extraActions = [...header.children].filter(node=>!node.matches('.vcp-tool-row-toggle, .vcp-tool-result-label, .vcp-tool-result-name, .vcp-tool-result-status, .vcp-tool-result-hidden-badge, .vcp-result-toggle-icon, .vcp-tool-label, .vcp-tool-name-highlight, .vcp-tool-call-summary-icon, .vcp-tool-call-summary-title'));
         // File-change badges may be installed after the first render. Keep
@@ -228,7 +231,7 @@ export function createToolPresentation({ root, getProfile, getLocalConfig }) {
         resource.className = 'vcp-tool-row-resource';
         resource.textContent = summary ? summaryText(block) : request?.resource?.slice(0, 180) || '';
         btn.append(chevronIcon(), title, resource);
-        if (!summary) btn.append(el('span', 'vcp-tool-row-state', LABELS[status]));
+        if (!summary) btn.append(el('span', 'vcp-tool-row-state', block.dataset.fcPhase === 'streaming' ? '生成中' : LABELS[status]));
         header.replaceChildren(btn);
         // Keep the real delete button, outside the disclosure button.
         original.extraActions.forEach(n => header.append(n));
@@ -246,7 +249,12 @@ export function createToolPresentation({ root, getProfile, getLocalConfig }) {
         const hasRichContent = block._vcpLazyMeta?.rich || !!block.querySelector('.vcp-tool-result-image, img, audio, video, iframe, .message-attachments');
         model.rich = hasRichContent;
         let expanded = state.items.has(key) ? state.items.get(key) : p.expansion === 'all' || p.expansion === 'attention' && ['failed', 'waiting'].includes(status);
-        if (hasRichContent && p.expansion !== 'none' && !state.items.has(key)) expanded = true;
+        if ((hasRichContent || block.dataset.fcPhase === 'streaming') && p.expansion !== 'none' && !state.items.has(key)) expanded = true;
+        if (block.dataset.fcCarry) {
+            expanded = block.dataset.fcCarry === 'open';
+            state.items.set(key, expanded);
+            delete block.dataset.fcCarry;
+        }
         setItem(block, expanded);
         if (state.items.has(key)) block.dataset.vcpToolTouched = 'true';
         return model;
@@ -323,6 +331,7 @@ export function createToolPresentation({ root, getProfile, getLocalConfig }) {
             if (diff) parts.push(diff);
             if (PROBLEM_LABELS[status] && !error) parts.push(el('span', 'vcp-tool-row-state', PROBLEM_LABELS[status]));
         }
+        if (owner.block.dataset.fcPhase === 'streaming') parts.push(el('span', 'vcp-tool-row-state', '生成中'));
         btn.replaceChildren(...parts);
         btn.title = [info?.action, info?.action?.includes(target) ? '' : target, error].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join('\n');
     }
@@ -460,9 +469,13 @@ export function createToolPresentation({ root, getProfile, getLocalConfig }) {
         body.className = 'vcp-tool-process-body';
         body.id = `${prefix}-${++controlSequence}`;
         toggle.setAttribute('aria-controls', body.id);
-        const expanded = state.groups.has(key) ? state.groups.get(key) : options && 'expanded' in options ? options.expanded : p.expansion === 'all' || p.expansion === 'attention' && items.some(m=>['failed','waiting','running'].includes(m.status)||m.rich);
-        toggle.setAttribute('aria-expanded', String(expanded));
-        body.hidden = !expanded;
+        const expanded = state.groups.has(key) ? state.groups.get(key) : options && 'expanded' in options ? options.expanded : p.expansion === 'all' || p.expansion === 'attention' && items.some(m=>['failed','waiting','running'].includes(m.status)||m.rich||m.block.dataset.fcPhase === 'streaming');
+        const carried = items.find(m => m.block.dataset.fcGroup)?.block.dataset.fcGroup;
+        for (const m of items) delete m.block.dataset.fcGroup;
+        if (carried) state.groups.set(key, carried === 'true');
+        const visible = carried ? carried === 'true' : expanded;
+        toggle.setAttribute('aria-expanded', String(visible));
+        body.hidden = !visible;
         group.append(toggle, body);
         parent.insertBefore(group, members[0]);
         members.forEach(node=>body.append(node));
@@ -492,7 +505,13 @@ export function createToolPresentation({ root, getProfile, getLocalConfig }) {
         content.querySelectorAll('[data-vcp-tool-wrapper]').forEach(node => delete node.dataset.vcpToolWrapper);
         const p = profile(incomingProfile);
         content.dataset.vcpToolPresentation = p.style;
-        const blocks = [...content.querySelectorAll(BLOCKS)];
+        // Live FC keeps its root when a generic request becomes a diary.
+        // Its old presentation model must not participate in receipt grouping.
+        const blocks = [];
+        for (const node of content.querySelectorAll('[data-vcp-block-type]')) {
+            if (node.matches(BLOCKS)) blocks.push(node);
+            else if (models.delete(node)) originalHeaders.delete(node);
+        }
         if (p.style === 'legacy') { blocks.forEach(restore); finishApply(content); return; }
         markResultWrappers(content);
         const occurrences = new Map();

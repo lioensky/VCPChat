@@ -1,4 +1,5 @@
-import { createDraftView } from './fcDraft.js';
+import { createLiveCalls } from './liveFcCards.js';
+import { frameBudget, createPreviewQueue } from './streamBudget.js';
 import { createHostedToolCallCard, renderHostedAssistantSegments } from './hostedToolCallRendering.js';
 import { appendAssistantSegmentText } from '../chat/hostedToolHistory.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
@@ -1122,6 +1123,11 @@ function renderStreamFrame(messageId) {
             segmentState.hostedSealedChars += segment.content?.length || 0;
             if (segment.tool_calls) {
                 const batch = createHostedToolCallCard(contentDiv.ownerDocument, segment.tool_calls);
+                const live = segmentState.liveBatches?.get(segment.tool_calls);
+                if (live) {
+                    live.commit(batch, segment.tool_calls);
+                    segmentState.liveBatches.delete(segment.tool_calls);
+                }
                 node.replaceWith(...batch.childNodes);
                 toolsChanged = true;
             } else {
@@ -1146,11 +1152,15 @@ function renderStreamFrame(messageId) {
         }
         messageItem.classList.add('streaming');
         messageItem.classList.remove('thinking');
-        if (segmentState.previewQueue?.length) {
-            const view = segmentState.previewView ??= createDraftView(contentDiv.ownerDocument);
-            for (const packet of segmentState.previewQueue) view.append(packet);
-            segmentState.previewQueue.length = 0;
+        const previews = segmentState.previewQueue;
+        if (previews?.chars) {
+            const view = segmentState.previewView ??= createLiveCalls(contentDiv.ownerDocument);
             if (messageRoot.lastChild !== view.root) messageRoot.append(view.root);
+            const immediate = !shouldEnableSmoothStreaming() || shouldDrainWholeBacklog();
+            const budget = frameBudget(previews.chars, settings?.minChunkBufferSize, messageIsFinalized(messageId), immediate);
+            const animate = !immediate && settings?.streamAnimationPreset !== 'none';
+            if (view.append(previews.take(budget), animate)) toolsChanged = true;
+            if (previews.chars) pendingDirectRenderMessages.add(messageId);
         }
         if (toolsChanged) refs.presentStreamTools?.(messageRoot);
         if (!activeTail) return true;
@@ -1544,15 +1554,8 @@ function processAndRenderSmoothChunk(messageId) {
     let shouldRender = false;
 
     if (queue && queue.length > 0) {
-        const globalSettings = refs.globalSettingsRef.get();
-        const minChunkSize = globalSettings.minChunkBufferSize !== undefined && globalSettings.minChunkBufferSize >= 1 ? globalSettings.minChunkBufferSize : 1;
-        const queuedChars = Math.max(0, segmentState.queuedChars);
-        const isFinalized = messageIsFinalized(messageId);
-        const adaptiveTarget = Math.ceil(queuedChars / (isFinalized ? 8 : 15));
-        // 页面隐藏时没有人看逐字动画，而且帧被节流到 ≥1 Hz：一次排空；刚切回前台的第一批帧也整段追平。
-        const drainTarget = shouldDrainWholeBacklog()
-            ? Number.POSITIVE_INFINITY
-            : Math.max(minChunkSize, adaptiveTarget, isFinalized ? 80 : 0);
+        const drainTarget = frameBudget(segmentState.queuedChars, refs.globalSettingsRef.get()?.minChunkBufferSize,
+            messageIsFinalized(messageId), shouldDrainWholeBacklog());
 
         // 自适应排空：队列越深，每帧消费越多；finalize 后加速追平，避免剩余文本瞬移。
         // 使用 head 批量 splice，避免逐项 shift 导致数组反复搬移。
@@ -2044,11 +2047,15 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
         if (preview) {
             const text = accumulatedStreamText.get(messageId);
             state.hostedSegments ??= text ? [{ content: text }] : [];
-            (state.previewQueue ??= []).push(preview);
-            renderChunkDirectlyToDOM(messageId);
+            (state.previewQueue ??= createPreviewQueue()).push(preview);
+            pendingDirectRenderMessages.add(messageId);
+            wakeStreamFrames(messageId);
             return;
         }
-        state.previewView?.root.remove();
+        if (preview === null) state.previewView?.root.remove();
+        else if (state.previewView) {
+            (state.liveBatches ??= new Map()).set(hostedCalls, state.previewView);
+        }
         state.previewView = null;
         state.previewQueue = null;
         if (preview === null) return;
