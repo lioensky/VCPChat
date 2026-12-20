@@ -28,7 +28,7 @@ function createHostedDailyNoteCard(document, call, args) {
     }, text => {
         try {
             const { text: latexProtectedText, map: latexMap } = protectLatexBlocks(text);
-            const html = marked?.parse?.(latexProtectedText, { mangle: false, headerIds: false });
+            const html = marked?.parse?.(latexProtectedText, { mangle: false, headerIds: false, gfm: true, breaks: true });
             if (typeof html === 'string') return restoreLatexBlocks(sanitizeToolDataHtml(html, document), latexMap);
         } catch { /* Fall back to plain text if Markdown cannot be parsed. */ }
         return escapeHtml(text).replace(/\r\n?|\n/g, '<br>');

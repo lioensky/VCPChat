@@ -63,9 +63,9 @@ test('native DailyNote uses the shared card in live and reopened mixed batches',
     const { document } = window;
     window.marked = marked;
     const calls = [
-        diary('note', { command: 'create', valet: 'Kerr', Date: '2026-11-26', fileName: '<b>今晚</b>', folder: 'Kerr的知识', Content: '**第一段**\n\n第二段\\n保留\n\n<script>throw 0</script>', Tag: 'FC, 日记' }),
+        diary('note', { command: 'create', valet: 'Kerr', Date: '2026-11-26', fileName: '<b>今晚</b>', folder: 'Kerr的知识', Content: '**第一段**\n同段下一行\n\n第二段\\n保留\n\n<script>throw 0</script>', Tag: 'FC, 日记' }),
         call('lookup'),
-        diary('edit', { command: 'update', maid: 'Nova', target: '旧 **内容**', replace: '新内容' }),
+        diary('edit', { command: 'update', maid: 'Nova', target: '旧 **内容**\r\n旧下一行', replace: '新内容\n新下一行' }),
     ];
     const original = JSON.stringify(calls);
     const live = createHostedToolCallCard(document, calls);
@@ -79,13 +79,16 @@ test('native DailyNote uses the shared card in live and reopened mixed batches',
     assert.equal(note.querySelector('.diary-date').textContent, '2026-11-26');
     assert.equal(note.querySelector('.diary-folder-name').textContent, 'Kerr的知识');
     assert.equal(note.querySelector('.diary-content strong').textContent, '第一段');
+    assert.equal(note.querySelector('.diary-content > p').innerHTML, '<strong>第一段</strong><br>同段下一行');
+    assert.equal(note.querySelectorAll('.diary-content br').length, 1);
     assert.ok(note.querySelector('.diary-content').textContent.includes('第二段\\n保留'));
     assert.match(note.querySelector('.diary-content').textContent, /Tag:FC, 日记/);
     assert.equal(note.querySelector('script'), null);
     assert.ok(lookup.matches('.vcp-tool-use-bubble'));
     assert.ok(edit.matches('[data-vcp-block-type="maid-diary-update"]'));
     assert.equal(edit.querySelector('.diary-update-before strong').textContent, '内容');
-    assert.equal(edit.querySelector('.diary-update-after .diary-update-content').textContent.trim(), '新内容');
+    assert.equal(edit.querySelector('.diary-update-before p').innerHTML, '旧 <strong>内容</strong><br>旧下一行');
+    assert.equal(edit.querySelector('.diary-update-after p').innerHTML, '新内容<br>新下一行');
     assert.equal(JSON.stringify(calls), original);
 });
 
