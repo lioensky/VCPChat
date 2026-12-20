@@ -176,7 +176,19 @@ test('Central Workbench Omnitrace: >32 batches bulk fetch, disk-independent AST 
         reason: 'drop removedApi export',
     });
 
+    // Exercise the full 40-file scan window against the real 32-slot storage RPC.
+    for (let i = 0; i < 39; i++) {
+        const createdFile = await callTool({
+            command: 'CreateFile',
+            projectId: impactProj2,
+            path: `fixtures/file-${i}.js`,
+            content: `module.exports = ${i};\n`,
+            reason: 'seed wide freshness scan',
+        });
+        assert.equal(createdFile.details.status, 'ok');
+    }
     const freshScan = await ProjectForgeService.gui.scanWriteImpact(impactProj2);
+    assert.equal(freshScan.checkedFiles, 40);
     assert.equal(freshScan.fresh, true);
     assert.equal(freshScan.status, 'ok');
     assert.ok(

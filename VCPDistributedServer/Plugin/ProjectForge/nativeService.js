@@ -1788,7 +1788,7 @@ function createNativeService(options = {}) {
             }
             const divergedFiles = [];
             const activeChangedPaths = [];
-            await Promise.all(changed.map(async (entry) => {
+            const checkFileState = async (entry) => {
                 const rel = String(entry.file_path || '').trim();
                 if (!rel) return;
                 let resolved;
@@ -1809,7 +1809,12 @@ function createNativeService(options = {}) {
                 } else if (disk.exists) {
                     activeChangedPaths.push(rel);
                 }
-            }));
+            };
+            // Leave room in the shared 32-slot storage RPC for other workbench requests.
+            const freshnessBatchSize = 8;
+            for (let offset = 0; offset < changed.length; offset += freshnessBatchSize) {
+                await Promise.all(changed.slice(offset, offset + freshnessBatchSize).map(checkFileState));
+            }
 
             if (divergedFiles.length > 0) {
                 divergedFiles.sort((a, b) => a.filePath.localeCompare(b.filePath));
