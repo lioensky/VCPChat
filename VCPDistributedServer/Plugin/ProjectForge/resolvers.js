@@ -10,8 +10,8 @@
 
 const path = require('path');
 
-// 语言扩展名亲和定义
-const JS_EXT = ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx'];
+// 语言扩展名亲和定义（JS-first 探测序，含 .mts/.cts，与 Rust lang::JS_EXTS 对齐）
+const JS_CODE_EXTS = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'];
 const C_CPP_EXT = ['.h', '.hpp', '.c', '.cpp', '.cc', '.cxx', '.inl', '.cppm'];
 // 基础扩展名定义已按驱动就地内聚维护
 
@@ -55,14 +55,14 @@ class NodeLanguageResolver extends BaseLanguageResolver {
             // 相对路径导入
             const norm = path.posix.normalize(path.posix.join(fromDir, spec));
             candidates.push(norm);
-            for (const ext of JS_EXT) {
+            for (const ext of JS_CODE_EXTS) {
                 candidates.push(norm + ext);
                 candidates.push(path.posix.join(norm, `index${ext}`));
             }
         } else {
             // 根级绝对或别名导入
             candidates.push(spec);
-            for (const ext of JS_EXT) {
+            for (const ext of JS_CODE_EXTS) {
                 candidates.push(spec + ext);
                 candidates.push(path.posix.join(spec, `index${ext}`));
             }
@@ -404,6 +404,7 @@ class LanguageResolverRegistry {
 const defaultRegistry = new LanguageResolverRegistry();
 
 module.exports = {
+    JS_CODE_EXTS,
     BaseLanguageResolver,
     NodeLanguageResolver,
     CppLanguageResolver,

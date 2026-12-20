@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::path_util::normalize_root_key;
 use crate::scan::DEFAULT_IGNORED_DIRS;
 
 #[cfg(windows)]
@@ -19,25 +20,12 @@ pub struct WatchDelta {
     pub needs_full_rescan: bool,
 }
 
-/// 规范化 root 键：剥离 Windows `\\?\` 前缀以便与调用方路径一致。
-pub fn normalize_root_key(root: &Path) -> String {
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let raw = canonical.to_string_lossy();
-    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    let trimmed = stripped.trim_end_matches(['\\', '/']);
-    if cfg!(windows) {
-        trimmed.to_ascii_lowercase()
-    } else {
-        trimmed.to_string()
-    }
-}
-
 fn is_default_ignored_path(rel: &Path) -> bool {
     for comp in rel.components() {
         if let Component::Normal(os) = comp {
             let lower = os.to_string_lossy().to_ascii_lowercase();
             if lower.ends_with(".egg-info")
-                || DEFAULT_IGNORED_DIRS.contains(&lower.as_str())
+                || DEFAULT_IGNORED_DIRS.iter().any(|&d| d == lower.as_str())
             {
                 return true;
             }

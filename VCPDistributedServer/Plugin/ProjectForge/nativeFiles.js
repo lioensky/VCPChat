@@ -109,6 +109,33 @@ function common(command, context) {
     return { key, params };
 }
 
+const CREATE_KNOWN_FIELDS = new Set([
+    'command', 'action', 'projectid', 'project', 'path', 'file', 'filepath',
+    'content', 'overwrite', 'revertonsyntaxerror', 'reason', 'todo', 'maid', 'valet',
+    'operationid', 'capsuleid', 'capsule', 'acceptfix', 'rename', 'edits',
+    'ink', 'river', 'archery', 'timely_contact', 'tool_password', 'jev',
+]);
+
+function findCreateFileMisnamedContent(rawArgs, lowerArgs) {
+    const source = rawArgs && typeof rawArgs === 'object' ? rawArgs : lowerArgs;
+    for (const rawKey of Object.keys(source)) {
+        const low = rawKey.toLowerCase();
+        if (CREATE_KNOWN_FIELDS.has(low)) continue;
+        const val = source[rawKey];
+        if (val === undefined || val === null) continue;
+        if (/^(replacement|replace|new[_-]?(?:content|text|code|string)|text|code|body|data|source|contents?)$/i.test(low)) {
+            return rawKey;
+        }
+        if (A.damerauLevenshtein(low, 'content') <= 2) {
+            return rawKey;
+        }
+        if (typeof val === 'string' && (val.length >= 24 || val.includes('\n'))) {
+            return rawKey;
+        }
+    }
+    return null;
+}
+
 /** 旧 CreateFile/RemoveFile/MoveFile/MoveCode/CopyCode/Rollback 参数 → file.execute 请求。 */
 function buildFileRequest(command, context, rawArgs) {
     const args = A.lowerKeys(rawArgs || {});
@@ -116,9 +143,20 @@ function buildFileRequest(command, context, rawArgs) {
 
     if (key === 'createfile') {
         params.filePath = requiredText(A.str(args, 'path', 'file', 'filePath'), 'filePath');
-        params.content = textValue(A.pick(args, 'content'));
+        const hasContentKey = Object.hasOwn(args, 'content') && args.content !== undefined && args.content !== null;
+        if (!hasContentKey) {
+            const badKey = findCreateFileMisnamedContent(rawArgs, args);
+            if (badKey) {
+                throw new Error(`CreateFile 不认识正文参数 ${badKey}，文件正文请写 content。为防止生成空文件，这次没有执行。`);
+            }
+            if (Object.hasOwn(args, 'content') && args.content === null) {
+                throw new Error('CreateFile 的 content 不能为 null（若确实要创建空文件，请显式传 content:""）。这次没有执行。');
+            }
+            throw new Error('CreateFile 缺少 content（若确实要创建空文件，请显式传 content:""）。这次没有执行。');
+        }
+        params.content = textValue(args.content);
         params.overwrite = A.bool(A.pick(args, 'overwrite'), false);
-        params.rejectNewSyntax = A.bool(A.pick(args, 'revertOnSyntaxError'), false);
+        params.rejectNewSyntax = A.bool(A.pick(args, 'revertOnSyntaxError'), true);
         return { method: 'file.execute', params };
     }
 
@@ -152,7 +190,7 @@ function buildFileRequest(command, context, rawArgs) {
         if (before !== undefined) params.before = before;
         if (A.pick(args, 'indent') !== undefined) params.indent = A.pick(args, 'indent');
         params.create = A.bool(A.pick(args, 'create'), true);
-        params.rejectNewSyntax = A.bool(A.pick(args, 'revertOnSyntaxError'), false);
+        params.rejectNewSyntax = A.bool(A.pick(args, 'revertOnSyntaxError'), true);
         return { method: 'file.execute', params };
     }
 

@@ -72,7 +72,7 @@ function languageOf(file) {
     return null;
 }
 
-async function evaluate({ root, file, symbol, sourceHash, args }) {
+async function evaluate({ root, file, symbol, sourceHash, args, signal }) {
     const language = languageOf(file);
     if (!language) return { status: 'unsupported', error: { message: 'Supported: JS/CJS/ESM, Python, Rust existing tests. TS requires a future explicit loader.' } };
     let options;
@@ -84,8 +84,11 @@ async function evaluate({ root, file, symbol, sourceHash, args }) {
         return { status: 'invalid_arguments', error: { message: error.message } };
     }
     const base = { language, symbol, sourceHash, timeoutMs: options.timeoutMs };
+    if (signal?.aborted) {
+        return { ...base, durationMs: 0, status: 'cancelled', aborted: true, error: { message: 'Evaluation cancelled before start' } };
+    }
     if (language === 'rust') {
-        return { ...base, ...await require('./evalRust').evaluate({ root, file, symbol, sourceHash, args, options, config }) };
+        return { ...base, ...await require('./evalRust').evaluate({ root, file, symbol, sourceHash, args, options, config, signal }) };
     }
     let temp;
     try {
@@ -105,6 +108,7 @@ async function evaluate({ root, file, symbol, sourceHash, args }) {
         const processResult = await runner.runProcess(runtime.executable, argv, {
             cwd: root, env: runtime.env, input: JSON.stringify(request),
             timeoutMs: options.timeoutMs, resultChannel: language === 'javascript',
+            signal,
         });
         const evidence = {
             durationMs: processResult.durationMs,

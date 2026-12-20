@@ -1326,3 +1326,73 @@ body.light-theme .bp-dyn { --bp-op-mix: 45%; }
     margin: 2px 0;
     opacity: 0.9;
 }
+
+/* ---------- 蓝图施工胶囊视图（V5） ---------- */
+.bp-capsules {
+    margin: 0 0 10px;
+    border: 1px solid var(--pf-border);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--pf-accent) 5%, transparent);
+    overflow: hidden;
+}
+
+.bp-capsules > summary {
+    padding: 7px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--pf-text);
+    cursor: pointer;
+    user-select: none;
+    list-style-position: inside;
+    transition: background 0.15s ease;
+}
+
+.bp-capsules > summary:hover {
+    background: var(--pf-hover);
+}
+
+.bp-capsules[open] > summary {
+    border-bottom: 1px solid var(--pf-border);
+}
+
+.bp-capsule-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+}
+
+.bp-capsule-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--pf-border) 70%, transparent);
+    background: color-mix(in srgb, var(--pf-hover) 45%, transparent);
+    font-size: 12px;
+}
+
+.bp-capsule-seq {
+    flex: none;
+    font-family: Consolas, Monaco, monospace;
+    font-weight: 700;
+    color: var(--pf-accent);
+}
+
+.bp-capsule-title {
+    flex: 1;
+    min-width: 0;
+    color: var(--pf-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bp-capsule-meta {
+    flex: none;
+    font-family: Consolas, Monaco, monospace;
+    font-size: 11px;
+    color: var(--pf-sub);
+    white-space: nowrap;
+}

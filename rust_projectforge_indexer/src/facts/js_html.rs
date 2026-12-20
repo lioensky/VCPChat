@@ -654,19 +654,33 @@ fn facts_from_tree(source: &str, root: Node, symbols: &[Symbol], bridge: &[Strin
 }
 
 /// JS / TS / TSX 文件事实。调用方需保证 lang 属于 JS 族。
+#[allow(dead_code)]
 pub fn js_facts(lang: Lang, raw: &str, parser: &mut Parser, bridge: &[String]) -> Result<FileFacts, String> {
-    let normalized = normalize_source(raw);
+    js_facts_with_outline(lang, raw, parser, bridge).map(|(facts, _)| facts)
+}
+
+/// 单次 Tree-sitter 解析同时产出 JS/TS/TSX/Vue 的 `FileFacts` 与 `Outline`（零拷贝兼容 LF/CRLF）。
+pub fn js_facts_with_outline(
+    lang: Lang,
+    raw: &str,
+    parser: &mut Parser,
+    bridge: &[String],
+) -> Result<(FileFacts, crate::symbols::Outline), String> {
+    let prepared_raw = crate::symbols::prepare_source(raw);
     // .vue 先经 SFC 剥壳：script 块按原始字节位置保留，行列即原文件行列（见 sfc.rs）。
-    let (prepared, lang_eff) = crate::sfc::prepare(lang, &normalized);
+    let (prepared, lang_eff) = crate::sfc::prepare(lang, &prepared_raw);
     let source = prepared.as_ref();
     let tree = parse(lang_eff, source, parser)?;
     let root = tree.root_node();
-    let outline = outline_from_tree(lang_eff, source, root);
+    let mut outline = outline_from_tree(lang_eff, source, root);
     // offset 恒为 0：原位填充已让行列对齐，不需要按块起始行做补偿。
     let mut facts = facts_from_tree(source, root, &outline.symbols, bridge, 0);
+    facts.contracts = crate::contract_check::extract_js_contracts(source.as_bytes(), root, 0);
+    facts.boundary_edges = crate::federated_graph::extract_js_boundary_edges(source.as_bytes(), root, 0);
     // kind 保留外层语言名：.vue 报 "vue"，便于下游区分 SFC 与普通 TS 文件。
     facts.kind = lang.name();
-    Ok(facts)
+    outline.lang = lang.name();
+    Ok((facts, outline))
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {

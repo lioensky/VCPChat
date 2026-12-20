@@ -158,7 +158,7 @@ test('createPrimitives exposes nine methods and only canonical host budgets', as
         },
     });
 
-    assert.deepEqual(Object.keys(q).sort(), ['diff', 'files', 'graph', 'history', 'outline', 'read', 'refs', 'search', 'symbols']);
+    assert.deepEqual(Object.keys(q).sort(), ['diff', 'files', 'graph', 'history', 'outline', 'read', 'refs', 'search', 'slice', 'symbols', 'unit', 'unitCallers']);
     assert.equal(Object.prototype.propertyIsEnumerable.call(q, 'limits'), false);
     assert.equal(q.limits.maxPrimitiveSteps, 3);
     assert.equal(q.limits.maxFiles, 7);

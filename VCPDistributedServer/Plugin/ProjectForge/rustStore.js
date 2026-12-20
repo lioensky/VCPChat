@@ -136,6 +136,18 @@ class RustProjectStore {
         return this._request('store.listWorkTopics', { projectId });
     }
 
+    addMount(projectId, { alias, workspaceAlias = null, root } = {}) {
+        return this._mutate('store.addMount', { projectId, alias, workspaceAlias, root });
+    }
+
+    removeMount(projectId, alias) {
+        return this._mutate('store.removeMount', { projectId, alias });
+    }
+
+    listMounts(projectId) {
+        return this._request('store.listMounts', { projectId });
+    }
+
     async listProjects({ workspaceId = null, workspaceAlias = null, includeDeleted = false, query = null, limit = null, offset = 0 } = {}) {
         const base = { workspaceId, workspaceAlias, includeDeleted, query };
         const cursor = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;

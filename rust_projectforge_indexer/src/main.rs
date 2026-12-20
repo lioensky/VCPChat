@@ -18,11 +18,17 @@
 mod facts;
 mod binary;
 mod lang;
+mod path_util;
+mod ast_util;
 mod persist_index;
 mod scan;
 mod native_search;
 mod native_refs;
 mod native_graph;
+mod contract_check;
+mod federated_graph;
+mod field_slice;
+mod code_unit;
 mod watcher;
 mod sfc;
 mod symbols;
@@ -83,6 +89,8 @@ fn fail(code: &'static str, message: impl Into<String>) -> Failure {
 pub(crate) struct State {
     pub(crate) parser: Parser,
     pub(crate) cache: Cache,
+    pub(crate) slice_cache: field_slice::SliceDocCache,
+    pub(crate) unit_cache: code_unit::CodeUnitCache,
 }
 
 fn str_param<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
@@ -114,6 +122,8 @@ pub(crate) fn handle_index_rpc(state: &mut State, method: &str, params: &Value) 
         })),
         "stats" | "index.stats" => Ok(json!({
             "cached": state.cache.len(),
+            "sliceTrees": state.slice_cache.len(),
+            "codeUnitCache": state.unit_cache.stats_json(),
             "watchedRoots": state.cache.watched_roots(),
             "dirtyEvents": state.cache.dirty_events(),
             "persisted": state.cache.persisted_count()
@@ -191,6 +201,8 @@ pub(crate) fn handle_index_rpc(state: &mut State, method: &str, params: &Value) 
         }
         "clearCache" | "index.clearCache" => {
             state.cache.clear();
+            state.slice_cache.clear();
+            state.unit_cache.clear();
             Ok(json!({ "cleared": true }))
         }
         "listFiles" | "index.listFiles" => {
@@ -293,6 +305,161 @@ pub(crate) fn handle_index_rpc(state: &mut State, method: &str, params: &Value) 
             .map_err(|e| fail("SEARCH_FAILED", e))?;
             serde_json::to_value(r).map_err(|e| fail("INTERNAL", e.to_string()))
         }
+        "contracts" | "index.contracts" => {
+            let root = str_param(params, "root").ok_or_else(|| fail("INVALID_PARAMS", "contracts 需要 root"))?;
+            let path = str_param(params, "path").ok_or_else(|| fail("INVALID_PARAMS", "contracts 需要 path"))?;
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(8).clamp(1, 64) as usize;
+            let contracts = contract_check::project_file_contracts(
+                &mut state.cache,
+                &PathBuf::from(root),
+                path,
+                &str_list(params, "ignoreDirs"),
+                limit,
+            )
+            .map_err(|e| fail("SEARCH_FAILED", e))?;
+            Ok(json!({ "contracts": contracts }))
+        }
+        "codeUnit" | "index.codeUnit" => {
+            let text = params.get("text").and_then(Value::as_str)
+                .ok_or_else(|| fail("INVALID_PARAMS", "codeUnit requires text"))?;
+            let path_param = str_param(params, "path");
+            let lang_param = str_param(params, "lang");
+            let lang = code_unit::detect_lang(lang_param, path_param)
+                .map_err(|e| fail("CODE_UNIT_FAILED", e))?;
+            let include_nested = params
+                .get("deep")
+                .or_else(|| params.get("includeNested"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let root_buf = str_param(params, "root").map(PathBuf::from);
+            state
+                .unit_cache
+                .extract_unit_cached(
+                    &mut state.parser,
+                    Some(&mut state.cache),
+                    root_buf.as_deref(),
+                    path_param,
+                    lang,
+                    text,
+                    str_param(params, "symbol"),
+                    include_nested,
+                )
+                .map_err(|e| fail("CODE_UNIT_FAILED", e))
+        }
+        "codeUnitCallers" | "index.codeUnitCallers" => {
+            let root = str_param(params, "root")
+                .ok_or_else(|| fail("INVALID_PARAMS", "codeUnitCallers requires root"))?;
+            let path = str_param(params, "path")
+                .ok_or_else(|| fail("INVALID_PARAMS", "codeUnitCallers requires path"))?;
+            let symbol = str_param(params, "symbol")
+                .ok_or_else(|| fail("INVALID_PARAMS", "codeUnitCallers requires symbol"))?;
+            let ignore_dirs = str_list(params, "ignoreDirs");
+            let max_files = params
+                .get("maxFiles")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let max_calls = params
+                .get("maxCalls")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let include_tests = params
+                .get("includeTests")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            code_unit::callers::find_callers_with_cache(
+                &mut state.parser,
+                &mut state.unit_cache,
+                Some(&mut state.cache),
+                &code_unit::callers::CallersRequest {
+                    root: &PathBuf::from(root),
+                    target_file: path,
+                    symbol,
+                    ignore_dirs: &ignore_dirs,
+                    max_files,
+                    max_calls,
+                    include_tests,
+                },
+            )
+            .map_err(|e| fail("CODE_UNIT_FAILED", e))
+        }
+        "fieldSlice" | "index.fieldSlice" => {
+            let entry = str_param(params, "entry")
+                .or_else(|| str_param(params, "path"))
+                .ok_or_else(|| fail("INVALID_PARAMS", "fieldSlice 需要 entry 或 path"))?;
+            let root = str_param(params, "root").map(PathBuf::from);
+            let files: std::collections::BTreeMap<String, String> = params
+                .get("files")
+                .and_then(Value::as_object)
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if root.is_none() && files.is_empty() {
+                return Err(fail("INVALID_PARAMS", "fieldSlice 需要 root 或 files"));
+            }
+            let req = field_slice::SliceRequest {
+                root,
+                files,
+                entry: entry.to_string(),
+                offset: params.get("offset").and_then(Value::as_u64).map(|n| n as usize),
+                line: params.get("line").and_then(Value::as_u64).map(|n| n as usize),
+                col: params.get("col").and_then(Value::as_u64).map(|n| n as usize),
+                prop: str_param(params, "prop").map(str::to_string),
+                budget: params.get("budget").and_then(Value::as_u64).map(|n| n as usize),
+                ignore_dirs: str_list(params, "ignoreDirs"),
+            };
+            Ok(field_slice::analyze_request(
+                req,
+                Some(&mut state.slice_cache),
+                Some(&mut state.cache),
+            ))
+        }
+        "contractCheck" | "index.contractCheck" => {
+            let root = str_param(params, "root").ok_or_else(|| fail("INVALID_PARAMS", "contractCheck 需要 root"))?;
+            let path = str_param(params, "path").ok_or_else(|| fail("INVALID_PARAMS", "contractCheck 需要 path"))?;
+            let text = params.get("text").and_then(Value::as_str).ok_or_else(|| fail("INVALID_PARAMS", "contractCheck 需要 text"))?;
+            let mismatches = contract_check::check_file_contracts(
+                &mut state.cache,
+                Some(&mut state.slice_cache),
+                &mut state.parser,
+                &PathBuf::from(root),
+                path,
+                text,
+                &str_list(params, "ignoreDirs"),
+            )
+            .map_err(|e| fail("SEARCH_FAILED", e))?;
+            Ok(json!({ "mismatches": mismatches }))
+        }
+        "federatedImpact" | "index.federatedImpact" => {
+            let raw_mounts = params
+                .get("mounts")
+                .and_then(Value::as_array)
+                .ok_or_else(|| fail("INVALID_PARAMS", "federatedImpact 需要 mounts 数组"))?;
+            let mut mounts = Vec::new();
+            for item in raw_mounts {
+                let alias = item.get("alias").and_then(Value::as_str).unwrap_or("").trim();
+                let root = item.get("root").and_then(Value::as_str).unwrap_or("").trim();
+                if !alias.is_empty() && !root.is_empty() {
+                    mounts.push((alias.to_string(), PathBuf::from(root)));
+                }
+            }
+            if mounts.is_empty() {
+                return Err(fail("INVALID_PARAMS", "federatedImpact 的 mounts 不能为空"));
+            }
+            let changed_paths = str_list(params, "changedPaths");
+            let max_hits = params.get("maxHits").and_then(Value::as_u64).unwrap_or(16).clamp(1, 200) as usize;
+            let res = federated_graph::analyze_federated_impact(
+                &mut state.cache,
+                &mounts,
+                &changed_paths,
+                &str_list(params, "ignoreDirs"),
+                max_hits,
+            )
+            .map_err(|e| fail("SEARCH_FAILED", e))?;
+            serde_json::to_value(res).map_err(|e| fail("INTERNAL", e.to_string()))
+        }
         _ => Err(fail("UNKNOWN_METHOD", format!("未知方法：{method}"))),
     }
 }
@@ -329,7 +496,12 @@ fn main() {
         return;
     }
 
-    let mut state = State { parser: Parser::new(), cache: Cache::default() };
+    let mut state = State {
+        parser: Parser::new(),
+        cache: Cache::default(),
+        slice_cache: field_slice::SliceDocCache::default(),
+        unit_cache: code_unit::CodeUnitCache::default(),
+    };
 
     // 独立线程读 stdin；缓存始终只由主线程持有，空闲补齐无需加锁。
     // stdin 关闭 → 读线程结束 → 发送端释放 → 主线程收到 Disconnected 退出，不遗留孤儿进程。

@@ -19,9 +19,10 @@ use rayon::prelude::*;
 use serde::Serialize;
 use tree_sitter::Parser;
 
-use crate::facts::{extract_facts, html_facts};
+use crate::facts::{extract_facts_with_outline, html_facts};
 use crate::lang::{Lang, SrcLang};
-use crate::persist_index::{extract_trigrams, normalize_root_key, PersistIndex, PersistUpsert, PersistedFactsSlot};
+use crate::path_util::normalize_root_key;
+use crate::persist_index::{extract_trigrams, PersistIndex, PersistUpsert, PersistedFactsSlot};
 use crate::symbols::{Outline, Symbol};
 use crate::watcher::RootWatcher;
 
@@ -42,6 +43,7 @@ pub const DEFAULT_IGNORED_DIRS: &[&str] = &[
 ];
 
 pub const MAX_SCAN_FILES: usize = 20_000;
+pub const MAX_ALL_INVENTORY_FILES: usize = 200_000;
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: usize = 50_000;
 /// 脏文件超过该数量才启用文本预筛（少量脏文件直接全解析，行为与旧版一致）。
@@ -188,8 +190,16 @@ struct FactsEntry {
     facts: Arc<serde_json::Value>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InventoryKind {
+    Src,
+    Facts,
+    All,
+}
+
 #[derive(Default)]
 struct RootInventory {
+    root_path: Option<PathBuf>,
     ignore_key: Vec<String>,
     src_ready: bool,
     src_files: BTreeMap<PathBuf, SrcLang>,
@@ -199,8 +209,27 @@ struct RootInventory {
     fact_files: BTreeMap<PathBuf, FactKind>,
     fact_truncated: bool,
     fact_skipped: SkippedStats,
+    all_ready: bool,
+    all_files: BTreeMap<String, (PathBuf, u64)>,
+    all_truncated: bool,
     /// 由写后 `invalidate_paths` 注入的显式脏路径，保障 OS 通知尚未抵达时仍立即可见
     manual_dirty: HashSet<PathBuf>,
+    /// 面向 `CodeUnitCache` 的独立脏路径缓冲，防止 `search`/`listFiles` 消费 watcher delta 后遗漏变更
+    unit_dirty: HashSet<PathBuf>,
+    unit_needs_rescan: bool,
+}
+
+impl RootInventory {
+    fn clear_views(&mut self) {
+        self.src_ready = false;
+        self.src_files.clear();
+        self.facts_ready = false;
+        self.fact_files.clear();
+        self.all_ready = false;
+        self.all_files.clear();
+        self.unit_dirty.clear();
+        self.unit_needs_rescan = true;
+    }
 }
 
 #[derive(Default)]
@@ -215,6 +244,7 @@ pub struct Cache {
     pending: HashMap<PathBuf, (SrcLang, u64, u8)>,
     /// 独立 SQLite 持久化索引 + 按 root 分片 Trigram 倒排（可选开启）
     persist: Option<PersistIndex>,
+    mem_trigrams: crate::persist_index::TrigramIndex,
     /// OS 文件监听管理器
     watcher: RootWatcher,
     /// 每个 root 的已扫描文件清单（用于 watcher 活跃且无脏变更时零 WalkBuilder 快速命中）
@@ -408,7 +438,7 @@ fn join_rel_posix(root: &Path, rel_posix: &str) -> PathBuf {
     out
 }
 
-fn normalized_ignore_key(ignore_dirs: &[String]) -> Vec<String> {
+pub(crate) fn normalized_ignore_key(ignore_dirs: &[String]) -> Vec<String> {
     let mut v: Vec<String> = ignored_set(ignore_dirs).into_iter().collect();
     v.sort();
     v
@@ -580,14 +610,147 @@ impl Cache {
 
     /// 按 root 与 needle 执行 Trigram 倒排候选预筛（供 L2 `searchText` / `references` 复用）。
     pub fn trigram_candidates(&self, root: &Path, needle: &str) -> Option<Vec<String>> {
-        self.persist.as_ref()?.trigram_candidates(root, needle)
+        if needle.len() < 3 {
+            return None;
+        }
+        let p_cands = self
+            .persist
+            .as_ref()
+            .and_then(|p| p.trigram_candidates(root, needle));
+        let root_key = normalize_root_key(root);
+        let m_cands = self.mem_trigrams.trigram_candidates(&root_key, needle);
+        match (p_cands, m_cands) {
+            (None, None) => None,
+            (Some(p), None) => Some(p),
+            (None, Some(m)) => Some(m),
+            (Some(mut p), Some(m)) => {
+                p.extend(m);
+                p.sort_unstable();
+                p.dedup();
+                Some(p)
+            }
+        }
     }
 
     /// 检查某相对路径是否已在指定 root 的 Trigram 索引中建档（未建档或刚失效的文件会保留扫描以杜绝假阴性）。
     pub(crate) fn has_trigram_indexed(&self, root: &Path, rel_path: &str) -> bool {
-        self.persist
+        if self
+            .persist
             .as_ref()
             .is_some_and(|p| p.has_indexed_path(root, rel_path))
+        {
+            return true;
+        }
+        let root_key = normalize_root_key(root);
+        self.mem_trigrams.contains_path(&root_key, rel_path)
+    }
+
+    /// 记录非持久化（如 Markdown/JSON/配置或无 DB 模式）文件的内存 Trigram 倒排，受容量保护。
+    pub(crate) fn record_mem_trigrams(
+        &mut self,
+        root: &Path,
+        items: &[(String, Option<Vec<[u8; 3]>>)],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let root_key = normalize_root_key(root);
+        for (rel, tris) in items {
+            self.mem_trigrams.upsert(&root_key, rel, tris.as_deref());
+        }
+    }
+
+    /// 热态复用 RootInventory 全文件清单（OS 监听活跃且未截断时零目录遍历）。
+    pub(crate) fn try_get_all_inventory(
+        &mut self,
+        root: &Path,
+        ignore_dirs: &[String],
+    ) -> Option<Vec<(String, u64)>> {
+        let (can_skip, _) = self.sync_watch_delta(root, ignore_dirs, InventoryKind::All);
+        if !can_skip {
+            return None;
+        }
+        let root_key = normalize_root_key(root);
+        let inv = self.inventories.get(&root_key)?;
+        if inv.all_truncated {
+            return None;
+        }
+        Some(
+            inv.all_files
+                .iter()
+                .map(|(rel, (_, sz))| (rel.clone(), *sz))
+                .collect(),
+        )
+    }
+
+    /// 挂载 OS 监听并缓存全量文件清单（按 POSIX 相对路径有序存储）。
+    pub(crate) fn store_all_inventory(
+        &mut self,
+        root: &Path,
+        ignore_dirs: &[String],
+        entries: Vec<(String, PathBuf, u64)>,
+        truncated: bool,
+    ) {
+        let _ = self.watcher.watch(root);
+        let root_key = normalize_root_key(root);
+        let ignore_key = normalized_ignore_key(ignore_dirs);
+        let inv = self.inventories.entry(root_key).or_default();
+        if inv.ignore_key != ignore_key {
+            inv.ignore_key = ignore_key;
+            inv.clear_views();
+        }
+        inv.root_path = Some(root.to_path_buf());
+        inv.all_files = entries
+            .into_iter()
+            .map(|(rel, abs, sz)| (rel, (abs, sz)))
+            .collect();
+        inv.all_truncated = truncated;
+        inv.all_ready = true;
+        inv.unit_dirty.clear();
+        inv.unit_needs_rescan = false;
+    }
+
+    /// 为 `CodeUnitCache` 同步 OS 监听增量（返回可选全文件清单、本轮脏路径列表与监听连续性标志）。
+    pub(crate) fn poll_unit_inventory(
+        &mut self,
+        root: &Path,
+        ignore_dirs: &[String],
+    ) -> (Option<Vec<(String, u64)>>, Vec<PathBuf>, bool) {
+        let (can_skip, _) = self.sync_watch_delta(root, ignore_dirs, InventoryKind::All);
+        let is_watching = self.watcher.is_watching(root);
+        let root_key = normalize_root_key(root);
+        let Some(inv) = self.inventories.get_mut(&root_key) else {
+            return (None, Vec::new(), false);
+        };
+        let dirty: Vec<PathBuf> = inv.unit_dirty.drain().collect();
+        let needs_rescan = std::mem::replace(&mut inv.unit_needs_rescan, false);
+        let watch_intact = is_watching && !needs_rescan;
+        let all = if can_skip && !inv.all_truncated {
+            Some(
+                inv.all_files
+                    .iter()
+                    .map(|(rel, (_, sz))| (rel.clone(), *sz))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        (all, dirty, watch_intact)
+    }
+
+    /// 当 `codeUnit` 或子 crate 扫描未填充顶层 `all_files` 时，挂载 OS 监听以持续捕获 `unit_dirty`。
+    pub(crate) fn arm_unit_watch(&mut self, root: &Path, ignore_dirs: &[String]) {
+        let _ = self.watcher.watch(root);
+        let root_key = normalize_root_key(root);
+        let ignore_key = normalized_ignore_key(ignore_dirs);
+        let inv = self.inventories.entry(root_key).or_default();
+        if inv.ignore_key != ignore_key {
+            inv.ignore_key = ignore_key;
+            inv.clear_views();
+        }
+        inv.root_path = Some(root.to_path_buf());
+        inv.unit_dirty.clear();
+        inv.unit_needs_rescan = false;
     }
 
     /// 触发指定 root 的持久化索引水合（若已水合则 O(1) 返回）。
@@ -636,17 +799,38 @@ impl Cache {
                 self.facts.remove(c);
                 self.pending.remove(c);
             }
+            let raw_target = canon.as_deref().unwrap_or(p.as_path());
+            let clean_str = raw_target.to_string_lossy().replace('\\', "/");
+            let keep_case = clean_str
+                .strip_prefix("//?/")
+                .unwrap_or(&clean_str)
+                .trim_end_matches('/');
             let p_norm = normalize_root_key(p);
             let mut trigram_evictions: Vec<(String, String)> = Vec::new();
             for (root_key, inv) in &mut self.inventories {
+                let fast_rel = inv
+                    .root_path
+                    .as_deref()
+                    .and_then(|rp| p.strip_prefix(rp).ok())
+                    .map(|sub| sub.to_string_lossy().replace('\\', "/"))
+                    .filter(|s| !s.is_empty());
                 let prefix = format!("{root_key}/");
-                if p_norm.starts_with(&prefix) {
+                if let Some(rel) = fast_rel {
                     inv.manual_dirty.insert(p.clone());
-                    let rel = p_norm[prefix.len()..].to_string();
+                    inv.unit_dirty.insert(p.clone());
+                    trigram_evictions.push((root_key.clone(), rel));
+                } else if p_norm.starts_with(&prefix) && keep_case.len() > prefix.len() {
+                    inv.manual_dirty.insert(p.clone());
+                    inv.unit_dirty.insert(p.clone());
+                    let rel = keep_case[prefix.len()..].to_string();
                     trigram_evictions.push((root_key.clone(), rel));
                 } else if p_norm == *root_key {
                     inv.manual_dirty.insert(p.clone());
+                    inv.unit_needs_rescan = true;
                 }
+            }
+            for (root_key, rel) in &trigram_evictions {
+                self.mem_trigrams.remove(root_key, rel);
             }
             if let Some(ref mut persist) = self.persist {
                 for (root_key, rel) in trigram_evictions {
@@ -660,8 +844,11 @@ impl Cache {
         self.files.clear();
         self.facts.clear();
         self.active_facts_root = None;
-        for path in self.touched_snapshots.drain() { let _ = fs::remove_file(path); }
+        for path in self.touched_snapshots.drain() {
+            let _ = fs::remove_file(path);
+        }
         self.pending.clear();
+        self.mem_trigrams.clear();
         self.inventories.clear();
         self.watcher.clear();
         if let Some(ref mut persist) = self.persist {
@@ -719,105 +906,181 @@ impl Cache {
         &mut self,
         root: &Path,
         ignore_dirs: &[String],
-        for_facts: bool,
+        kind: InventoryKind,
     ) -> (bool, HashSet<PathBuf>) {
         let root_key = normalize_root_key(root);
         let ignore_key = normalized_ignore_key(ignore_dirs);
         let is_watching = self.watcher.is_watching(root);
-        let delta = if is_watching { self.watcher.take_delta(root) } else { None };
 
-        let (ready, ignore_matches, manual_dirty) = match self.inventories.get_mut(&root_key) {
+        let (mut view_ready, ignore_matches, manual_dirty) = match self.inventories.get_mut(&root_key) {
             Some(inv) => {
-                let ready = if for_facts { inv.facts_ready } else { inv.src_ready };
+                inv.root_path = Some(root.to_path_buf());
+                let ready = match kind {
+                    InventoryKind::Src => inv.src_ready,
+                    InventoryKind::Facts => inv.facts_ready,
+                    InventoryKind::All => inv.all_ready,
+                };
                 let matches = inv.ignore_key == ignore_key;
-                let manual = std::mem::take(&mut inv.manual_dirty);
-                (ready, matches, manual)
+                if !matches {
+                    inv.clear_views();
+                    (false, false, HashSet::new())
+                } else if !is_watching {
+                    (false, true, HashSet::new())
+                } else {
+                    let manual = std::mem::take(&mut inv.manual_dirty);
+                    (ready, true, manual)
+                }
             }
-            None => (false, false, HashSet::new()),
+            None => return (false, HashSet::new()),
         };
 
-        if !is_watching || !ready || !ignore_matches {
+        if !is_watching || !ignore_matches {
             return (false, HashSet::new());
         }
-        let Some(delta) = delta else {
+        let Some(delta) = self.watcher.take_delta(root) else {
+            if let Some(inv) = self.inventories.get_mut(&root_key) {
+                inv.clear_views();
+            }
             return (false, HashSet::new());
         };
         if delta.needs_full_rescan {
+            if let Some(inv) = self.inventories.get_mut(&root_key) {
+                inv.clear_views();
+            }
             return (false, HashSet::new());
         }
 
         let mut combined_dirty = delta.dirty_paths;
         combined_dirty.extend(manual_dirty);
         if combined_dirty.is_empty() {
-            return (true, HashSet::new());
+            return (view_ready, HashSet::new());
         }
 
-        // 若出现 .gitignore 变更或目录级事件，保守回退为全量重扫
+        // 若出现 .gitignore 变更或目录级事件，清空所有已缓存视图并回退为全量重扫
         for p in &combined_dirty {
             if p.file_name().and_then(|n| n.to_str()) == Some(".gitignore") || p.is_dir() {
+                if let Some(inv) = self.inventories.get_mut(&root_key) {
+                    inv.clear_views();
+                }
                 return (false, HashSet::new());
             }
         }
 
         let ignored = ignored_set(ignore_dirs);
+        let has_root_gitignore = root.join(".gitignore").is_file();
         let mut removed_rels: Vec<String> = Vec::new();
+        let mut touched_rels: Vec<String> = Vec::new();
         let mut effective_dirty: HashSet<PathBuf> = HashSet::new();
 
         if let Some(inv) = self.inventories.get_mut(&root_key) {
             for p in combined_dirty {
-                if path_has_ignored_dir(root, &p, &ignored) {
+                let rel = to_posix(root, &p);
+                let abs = if p.starts_with(root) {
+                    p.clone()
+                } else {
+                    join_rel_posix(root, &rel)
+                };
+                if path_has_ignored_dir(root, &abs, &ignored) {
                     continue;
                 }
-                // 主动清除旧缓存，避免同秒/同大小快速修改漏刷
-                self.files.remove(&p);
-                self.facts.remove(&p);
-                self.pending.remove(&p);
-                if p.is_file() {
-                    if let Some(lang) = SrcLang::from_path(&p) {
-                        inv.src_files.insert(p.clone(), lang);
-                    } else {
-                        inv.src_files.remove(&p);
+                inv.unit_dirty.insert(abs.clone());
+                self.files.remove(&abs);
+                self.facts.remove(&abs);
+                self.pending.remove(&abs);
+                if abs != p {
+                    self.files.remove(&p);
+                    self.facts.remove(&p);
+                    self.pending.remove(&p);
+                }
+                if !rel.is_empty() {
+                    touched_rels.push(rel.clone());
+                }
+                if let Ok(meta) = fs::metadata(&abs) {
+                    if meta.is_file() {
+                        if inv.src_ready {
+                            if let Some(lang) = SrcLang::from_path(&abs) {
+                                inv.src_files.insert(abs.clone(), lang);
+                            } else {
+                                inv.src_files.remove(&abs);
+                            }
+                        }
+                        if inv.facts_ready {
+                            if let Some(fk) = fact_kind(&abs) {
+                                inv.fact_files.insert(abs.clone(), fk);
+                            } else {
+                                inv.fact_files.remove(&abs);
+                            }
+                        }
+                        if inv.all_ready && !rel.is_empty() {
+                            if !inv.all_files.contains_key(&rel) && has_root_gitignore {
+                                inv.all_ready = false;
+                                inv.all_files.clear();
+                                if kind == InventoryKind::All {
+                                    view_ready = false;
+                                }
+                            } else {
+                                inv.all_files.insert(rel, (abs.clone(), meta.len()));
+                            }
+                        }
+                        effective_dirty.insert(abs);
+                        continue;
                     }
-                    if let Some(kind) = fact_kind(&p) {
-                        inv.fact_files.insert(p.clone(), kind);
-                    } else {
-                        inv.fact_files.remove(&p);
-                    }
-                    effective_dirty.insert(p);
-                } else {
-                    // 文件删除或目录被移走：清理本身及可能存在的子路径
-                    let removed_direct = inv.src_files.remove(&p).is_some() | inv.fact_files.remove(&p).is_some();
-                    if removed_direct {
-                        removed_rels.push(to_posix(root, &p));
-                    }
-                    let prefix_children: Vec<PathBuf> = inv
-                        .src_files
-                        .keys()
-                        .chain(inv.fact_files.keys())
-                        .filter(|k| k.starts_with(&p))
-                        .cloned()
-                        .collect();
-                    for child in prefix_children {
-                        inv.src_files.remove(&child);
-                        inv.fact_files.remove(&child);
-                        self.files.remove(&child);
-                        self.facts.remove(&child);
-                        self.pending.remove(&child);
-                        removed_rels.push(to_posix(root, &child));
+                }
+                // 文件删除或目录被移走：同步清理三套视图与前缀子路径
+                let mut removed_direct = false;
+                if inv.src_ready {
+                    removed_direct |= inv.src_files.remove(&abs).is_some();
+                }
+                if inv.facts_ready {
+                    removed_direct |= inv.fact_files.remove(&abs).is_some();
+                }
+                if inv.all_ready && !rel.is_empty() {
+                    removed_direct |= inv.all_files.remove(&rel).is_some();
+                }
+                if removed_direct && !rel.is_empty() {
+                    removed_rels.push(rel.clone());
+                }
+                let prefix_children: Vec<PathBuf> = inv
+                    .src_files
+                    .keys()
+                    .chain(inv.fact_files.keys())
+                    .chain(inv.all_files.values().map(|(ap, _)| ap))
+                    .filter(|k| k.starts_with(&abs))
+                    .cloned()
+                    .collect();
+                for child in prefix_children {
+                    let c_rel = to_posix(root, &child);
+                    inv.src_files.remove(&child);
+                    inv.fact_files.remove(&child);
+                    inv.all_files.remove(&c_rel);
+                    self.files.remove(&child);
+                    self.facts.remove(&child);
+                    self.pending.remove(&child);
+                    if !c_rel.is_empty() {
+                        removed_rels.push(c_rel);
                     }
                 }
             }
         }
 
+        for r in &touched_rels {
+            self.mem_trigrams.remove(&root_key, r);
+            if let Some(ref mut persist) = self.persist {
+                persist.invalidate_trigram_mem(&root_key, r);
+            }
+        }
         if !removed_rels.is_empty() {
             removed_rels.sort();
             removed_rels.dedup();
+            for r in &removed_rels {
+                self.mem_trigrams.remove(&root_key, r);
+            }
             if let Some(ref mut persist) = self.persist {
                 let _ = persist.remove_paths(root, &removed_rels);
             }
         }
 
-        (true, effective_dirty)
+        (view_ready, effective_dirty)
     }
 
     /// 空闲补齐：按字节预算取出一批待解析文件（至少 1 个），按大小降序并行解析写入缓存，返回本批完成数。
@@ -840,7 +1103,7 @@ impl Cache {
             bytes += size;
             chosen.push((p.clone(), *size));
         }
-        chosen.sort_by_key(|b| std::cmp::Reverse(b.1));
+        chosen.sort_by(|a, b| b.1.cmp(&a.1));
         let max_size = chosen.first().map(|c| c.1).unwrap_or(0);
         let work: Vec<(PathBuf, SrcLang, u64, u8)> = chosen
             .into_iter()
@@ -933,7 +1196,7 @@ impl Cache {
         }
 
         let (can_skip_walk, dirty_set) = if globs.is_empty() {
-            self.sync_watch_delta(root, ignore_dirs, true)
+            self.sync_watch_delta(root, ignore_dirs, InventoryKind::Facts)
         } else {
             (false, HashSet::new())
         };
@@ -959,7 +1222,7 @@ impl Cache {
                 if inv.ignore_key != ignore_key {
                     inv.ignore_key = ignore_key;
                     inv.src_ready = false;
-                    inv.src_files.clear();
+                    inv.src_files.clear(); inv.all_ready = false; inv.all_files.clear();
                 }
                 inv.fact_files = listed.iter().map(|(p, k)| (p.clone(), *k)).collect();
                 inv.fact_truncated = truncated;
@@ -1010,19 +1273,22 @@ impl Cache {
             dirty_source.push((path, kind, m, s));
         }
 
-        let parsed: Vec<_> = dirty_source
+        let parsed: Vec<(PathBuf, FactsEntry, &'static str, Option<Outline>, Option<Vec<[u8; 3]>>)> = dirty_source
             .into_par_iter()
             .map_init(Parser::new, |parser, (path, kind, m, s)| {
                 let bytes = fs::read(&path).ok()?;
                 let text = String::from_utf8_lossy(&bytes);
-                let (facts, lang_name) = match kind {
-                    FactKind::Source(lang) => (extract_facts(lang, &text, parser, bridge, Some(&path)).ok()?, lang.name()),
-                    FactKind::Html => (html_facts(&text, parser, bridge), "html"),
+                let (facts, lang_name, outline_opt) = match kind {
+                    FactKind::Source(lang) => {
+                        let (f, o) = extract_facts_with_outline(lang, &text, parser, bridge, Some(&path)).ok()?;
+                        (f, lang.name(), Some(o))
+                    }
+                    FactKind::Html => (html_facts(&text, parser, bridge), "html", None),
                     FactKind::Binary => return None,
                 };
                 let trigrams = if use_persist { extract_trigrams(&text) } else { None };
                 let facts = serde_json::to_value(facts).expect("AST facts are JSON serializable");
-                Some((path, FactsEntry { mtime_ns: m, size: s, bridge_key: bridge_key.clone(), facts: Arc::new(facts) }, lang_name, trigrams))
+                Some((path, FactsEntry { mtime_ns: m, size: s, bridge_key: bridge_key.clone(), facts: Arc::new(facts) }, lang_name, outline_opt, trigrams))
             })
             .flatten()
             .collect();
@@ -1030,9 +1296,23 @@ impl Cache {
         if self.facts.len() + parsed_count > MAX_CACHE_ENTRIES {
             self.facts.clear();
         }
+        if self.files.len() + parsed_count > MAX_CACHE_ENTRIES {
+            self.files.clear();
+        }
         let mut to_persist: Vec<PersistUpsert> = Vec::with_capacity(if use_persist { parsed_count } else { 0 });
-        for (path, entry, lang_name, trigrams) in parsed {
+        for (path, entry, lang_name, outline_opt, trigrams) in parsed {
             let (m, s) = (entry.mtime_ns, entry.size);
+            if let Some(ref o) = outline_opt {
+                self.pending.remove(&path);
+                self.files.insert(
+                    path.clone(),
+                    Entry {
+                        mtime_ns: m,
+                        size: s,
+                        outline: Arc::new(IndexedOutline::new(o.clone())),
+                    },
+                );
+            }
             fresh.push((path.clone(), entry.facts.clone()));
             let entries = self.facts.entry(path.clone()).or_default();
             if entries.len() >= FACTS_BRIDGE_SLOTS {
@@ -1052,7 +1332,7 @@ impl Cache {
                     mtime_ns: m,
                     size: s,
                     lang: lang_name.to_string(),
-                    outline: None,
+                    outline: outline_opt,
                     facts_slots: Some(slots),
                     trigrams: Some(trigrams),
                 });
@@ -1101,7 +1381,7 @@ impl Cache {
         let use_persist = self.persist.is_some();
 
         let (can_skip_walk, dirty_set) = if q.glob.is_empty() {
-            self.sync_watch_delta(root, &q.ignore_dirs, false)
+            self.sync_watch_delta(root, &q.ignore_dirs, InventoryKind::Src)
         } else {
             (false, HashSet::new())
         };
@@ -1127,7 +1407,7 @@ impl Cache {
                 if inv.ignore_key != ignore_key {
                     inv.ignore_key = ignore_key;
                     inv.facts_ready = false;
-                    inv.fact_files.clear();
+                    inv.fact_files.clear(); inv.all_ready = false; inv.all_files.clear();
                 }
                 inv.src_files = listed.iter().map(|(p, l)| (p.clone(), *l)).collect();
                 inv.src_truncated = truncated;
@@ -1164,7 +1444,7 @@ impl Cache {
         //    （VCP 全库 77k 符号实测无例外），不含末段的文件不可能命中 → 推迟到空闲补齐，召回不变。
         let needle = prefilter_needle(&q.name).filter(|_| dirty.len() > PREFILTER_MIN_DIRTY);
         let needle_ref = needle.as_deref();
-        let outcomes: Vec<_> = dirty
+        let outcomes: Vec<(PathBuf, DirtyOutcome, Option<Option<Vec<[u8; 3]>>>)> = dirty
             .into_par_iter()
             .map_init(Parser::new, |parser, (path, lang, m, s)| {
                 let bytes = fs::read(&path).ok()?;
@@ -1180,7 +1460,7 @@ impl Cache {
             })
             .flatten()
             .collect();
-        let mut parsed = Vec::with_capacity(outcomes.len());
+        let mut parsed: Vec<(PathBuf, Entry, Option<Option<Vec<[u8; 3]>>>)> = Vec::with_capacity(outcomes.len());
         let mut deferred_lines = 0usize;
         for (path, oc, tris) in outcomes {
             match oc {
@@ -1452,7 +1732,7 @@ mod srclang_tests {
 
         // 修改 a.js 并显式通知失效，b.js 不变
         fs::write(&a, "function newAlpha() {}\n").unwrap();
-        cache.invalidate_paths(std::slice::from_ref(&a));
+        cache.invalidate_paths(&[a.clone()]);
 
         let r = cache.search(&repo, &q("newAlpha")).unwrap();
         assert_eq!(r.total, 1);
@@ -1497,5 +1777,42 @@ mod srclang_tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(refreshed, "OS 监听应在 2 秒内驱动 Cache 增量刷新");
+    }
+
+    #[test]
+    fn facts_populates_outline_and_persists_zero_reparse_on_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("dual.index.db");
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            repo.join("mod_a.js"),
+            "// header\r\nexport function dualTrackAlpha() { return 1; }\r\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("lib.rs"),
+            "pub fn dual_track_rust() -> i32 {\r\n    42\r\n}\r\n",
+        )
+        .unwrap();
+
+        let mut cache = Cache::with_persist_path(&db).unwrap();
+        let fr = cache.facts(&repo, &[], &[], &[]).unwrap();
+        assert_eq!(fr.parsed, 2);
+
+        // 紧接着查符号：应当 100% 命中刚由 facts 同步写入的 Outline 缓存（parsed == 0）
+        let sr1 = cache.search(&repo, &q("dualTrackAlpha")).unwrap();
+        assert_eq!(sr1.total, 1);
+        assert_eq!(sr1.parsed, 0, "facts 已单次解析回填 Outline，search 不应二次重解析");
+        let sr2 = cache.search(&repo, &q("dual_track_rust")).unwrap();
+        assert_eq!(sr2.total, 1);
+        assert_eq!(sr2.parsed, 0);
+        drop(cache);
+
+        // 冷重启水合：PersistUpsert 已同时落盘 symbols_json，新实例同样零重解析
+        let mut cold_cache = Cache::with_persist_path(&db).unwrap();
+        let sr_cold = cold_cache.search(&repo, &q("dualTrackAlpha")).unwrap();
+        assert_eq!(sr_cold.total, 1);
+        assert_eq!(sr_cold.parsed, 0, "持久化双轨合流后冷启动水合亦应零重解析");
     }
 }

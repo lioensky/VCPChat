@@ -25,6 +25,7 @@ function spawn(maxHeapMiB, env) {
     });
     child.stdout?.resume();
     workerMeta.set(child, { maxHeapMiB, uses: 0 });
+    child.once('exit', () => inFlightWorkers.delete(child));
     stats.spawned++;
     return child;
 }
@@ -94,7 +95,6 @@ function disposeWarmWorker() {
 function trackInFlight(child) {
     if (!child || inFlightWorkers.has(child)) return;
     inFlightWorkers.add(child);
-    child.once('exit', () => inFlightWorkers.delete(child));
 }
 
 function replenishWarmWorker({ maxHeapMiB, env, targetSlots = DEFAULT_WARM_SLOTS }) {

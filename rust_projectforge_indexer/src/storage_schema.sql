@@ -11,6 +11,15 @@ CREATE TABLE IF NOT EXISTS project_work_topics (
     maid TEXT NOT NULL, topic_id TEXT NOT NULL, registered_at TEXT NOT NULL,
     PRIMARY KEY (project_id, maid, topic_id)
 );
+CREATE TABLE IF NOT EXISTS project_mounts (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    alias TEXT NOT NULL,
+    workspace_alias TEXT,
+    root TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, alias)
+);
+CREATE INDEX IF NOT EXISTS idx_project_mounts_project ON project_mounts(project_id);
 CREATE TABLE IF NOT EXISTS todos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

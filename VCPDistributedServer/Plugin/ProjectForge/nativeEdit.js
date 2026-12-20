@@ -268,10 +268,11 @@ function buildEditRequest(context, args) {
         reason,
         steps: steps.map(step => nativeStep(step, drift)),
         bestEffort: mode === 'besteffort',
-        rejectNewSyntax: A.bool(A.pick(lower, 'revertOnSyntaxError'), false),
+        rejectNewSyntax: A.bool(A.pick(lower, 'revertOnSyntaxError'), true),
     };
-    // expectedHash 仅保留为可选内部透传字段；外层 EditCode 不要求调用方提供。
+    // expectedHash / dryRun 仅保留为可选内部透传字段；外层 EditCode 不要求调用方提供。
     if (expectedHash !== undefined) params.expectedHash = expectedHash;
+    if (A.bool(A.pick(lower, 'dryRun'), false) || ctx.dryRun === true) params.dryRun = true;
     if (ctx.maid !== undefined && ctx.maid !== null && String(ctx.maid).trim() !== '') {
         params.maid = String(ctx.maid).trim();
     }
@@ -341,8 +342,10 @@ function buildBatchEditRequest(meta, rawArgs) {
                 : defaultRejectSyntax,
             ...(params.expectedHash ? { expectedHash: params.expectedHash } : {}) };
     });
+    const dryRun = A.bool(A.pick(args, 'dryRun'), false) || meta.dryRun === true;
     return { method: 'edit.execute', params: { operationId, projectId, reason,
-        ...(meta.maid ? { maid: meta.maid } : {}), ...(meta.todo !== undefined ? { todo: meta.todo } : {}), files } };
+        ...(meta.maid ? { maid: meta.maid } : {}), ...(meta.todo !== undefined ? { todo: meta.todo } : {}),
+        ...(dryRun ? { dryRun: true } : {}), files } };
 }
 
 function buildResolveRequest(args, operationId) {

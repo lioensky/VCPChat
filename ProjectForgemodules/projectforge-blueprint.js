@@ -189,6 +189,35 @@ function bpLaneBodyHtml(nodes, freshIds, todoMap, options = {}) {
     return html;
 }
 
+/** 按 Todo 聚合的施工胶囊摘要条（V5 路线 3）：有 todo 关联节点时渲染紧凑折叠条，否则返回空串。 */
+function bpCapsuleSummaryHtml(flat, todoMap) {
+    if (!Array.isArray(flat) || !flat.length || !todoMap || !todoMap.size) return '';
+    const groups = new Map();
+    for (const n of flat) {
+        if (!n.todo_id || !todoMap.has(n.todo_id)) continue;
+        let g = groups.get(n.todo_id);
+        if (!g) {
+            g = { todo: todoMap.get(n.todo_id), nodes: 0, files: new Set(), added: 0, removed: 0, rollbacks: 0 };
+            groups.set(n.todo_id, g);
+        }
+        g.nodes += 1;
+        if (n.file_path) g.files.add(n.file_path);
+        g.added += Number(n.added) || 0;
+        g.removed += Number(n.removed) || 0;
+        if (n.op === 'rollback') g.rollbacks += 1;
+    }
+    if (!groups.size) return '';
+    const items = [...groups.values()].sort((a, b) => (a.todo.seq || 0) - (b.todo.seq || 0)).map(g => {
+        const st = escapeHtml(g.todo.status || 'pending');
+        return '<div class="bp-capsule-item" data-todo-seq="' + Number(g.todo.seq || 0) + '">' +
+            '<span class="bp-capsule-seq">#' + Number(g.todo.seq || 0) + '</span>' +
+            '<span class="bp-capsule-title">' + escapeHtml(g.todo.title || '') + '</span>' +
+            '<span class="bp-capsule-meta">' + st + ' · ' + g.files.size + ' 文件 · ' + g.nodes + ' 节点 ' + bpDeltaHtml(g.added, g.removed) +
+            (g.rollbacks ? ' · ⟲' + g.rollbacks : '') + '</span></div>';
+    }).join('');
+    return '<details class="bp-capsules"><summary>施工胶囊视图（' + groups.size + ' 个 Todo 胶囊）</summary><div class="bp-capsule-list">' + items + '</div></details>';
+}
+
 /** 记录阅读锚点：视口顶端第一条泳道标识 + 相对偏移。 */
 function bpCaptureScroll(root) {
     const canvas = root && root.querySelector('.bp-canvas');
@@ -413,6 +442,7 @@ async function renderBlueprintDynamic(host, projectId) {
                     '<button type="button" class="bp-group-btn' + (groupMode === 'stack' ? ' active' : '') + '" data-bp-group="stack">按架构栈分层</button>' +
                 '</div>' +
             '</div>' +
+            bpCapsuleSummaryHtml(flat, todoMap) +
             '<div class="bp-canvas">' + lanesHtml + '</div>' +
             '<div class="bp-foot">' +
                 '<span>数据源：中央工程数据库实时投影（GetProject + GetBatchNodesBulk + 快照 AST 符号），零编造。</span>' +

@@ -42,8 +42,73 @@ function detectSourceType(ext, content) {
     return /^\s*(import\s[\s\S]*?from\s|import\s*['"{*]|export\s)/m.test(content) ? 'module' : 'commonjs';
 }
 
+function validateJsNativeFallback(filePath, content, sourceType) {
+    const vm = require('node:vm');
+    if (sourceType !== 'module') {
+        try {
+            new vm.Script(content, { filename: filePath || 'input.js' });
+            return Promise.resolve([]);
+        } catch (err) {
+            const stackLine = String(err?.stack || '').match(/:(\d+)(?::(\d+))?/);
+            return Promise.resolve([{
+                line: stackLine ? Number(stackLine[1]) : 1,
+                column: stackLine && stackLine[2] ? Number(stackLine[2]) : 1,
+                severity: 'error',
+                message: err?.message || String(err),
+                ruleId: 'syntax',
+                fatal: true,
+            }]);
+        }
+    }
+    const { spawn } = require('node:child_process');
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (items) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(items);
+        };
+        const child = spawn(process.execPath, ['--input-type=module', '--check'], {
+            stdio: ['pipe', 'ignore', 'pipe'],
+            windowsHide: true,
+        });
+        let stderr = '';
+        const timer = setTimeout(() => {
+            try { child.kill('SIGKILL'); } catch {}
+            finish([]);
+        }, 15000);
+        child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+        child.on('error', () => finish([]));
+        child.on('close', (code) => {
+            if (code === 0) return finish([]);
+            const lineMatch = stderr.match(/:(\d+)\s*\n/);
+            const msgMatch = stderr.match(/SyntaxError:\s*(.+)/);
+            finish([{
+                line: lineMatch ? Number(lineMatch[1]) : 1,
+                column: 1,
+                severity: 'error',
+                message: msgMatch ? msgMatch[1].trim() : (stderr.trim().split(/\r?\n/).pop() || 'JS syntax error'),
+                ruleId: 'syntax',
+                fatal: true,
+            }]);
+        });
+        child.stdin.on('error', () => {});
+        child.stdin.end(content, 'utf8');
+    });
+}
+
 async function validateJavaScript(filePath, content, ext) {
-    const eslint = getEslint(detectSourceType(ext, content));
+    const sourceType = detectSourceType(ext, content);
+    let eslint;
+    try {
+        eslint = getEslint(sourceType);
+    } catch (err) {
+        if (err && err.code === 'MODULE_NOT_FOUND') {
+            return validateJsNativeFallback(filePath, content, sourceType);
+        }
+        throw err;
+    }
     const [result] = await eslint.lintText(content, { filePath });
     return (result?.messages || []).map(msg => ({
         line: msg.line || 1,
@@ -56,7 +121,14 @@ async function validateJavaScript(filePath, content, ext) {
 }
 
 async function validateCss(content) {
-    if (!stylelintModule) stylelintModule = require('stylelint');
+    if (!stylelintModule) {
+        try {
+            stylelintModule = require('stylelint');
+        } catch (err) {
+            if (err && err.code === 'MODULE_NOT_FOUND') return [];
+            throw err;
+        }
+    }
     const lintResult = await stylelintModule.lint({
         code: content,
         config: { extends: 'stylelint-config-standard', rules: {} },
@@ -213,5 +285,5 @@ module.exports = {
     validateCode,
     diffDiagnostics,
     isValidatable,
-    _test: { detectSourceType, validateJson },
+    _test: { detectSourceType, validateJson, validateJsNativeFallback },
 };

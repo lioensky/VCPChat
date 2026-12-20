@@ -7,6 +7,12 @@ use tree_sitter::{Language, Parser};
 use crate::geo::{self, GeoProfile};
 use crate::symbols::{self, Outline};
 
+/// Canonical JS/TS family code extensions (JS-first probe order).
+pub const JS_EXTS: &[&str] = &[".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"];
+
+/// Canonical JS/TS family code extensions (TS-first probe order to prefer source over build output).
+pub const JS_EXTS_TS_FIRST: &[&str] = &[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
     JavaScript,

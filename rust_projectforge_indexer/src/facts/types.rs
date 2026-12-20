@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tree_sitter::Node;
 
 pub const DEFAULT_BRIDGE_GLOBALS: &[&str] = &["chatAPI", "utilityAPI", "desktopAPI", "electronAPI"];
@@ -90,6 +90,34 @@ pub struct FfiExport {
     pub lang: &'static str,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContractDigest {
+    pub name: String,
+    pub line: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_object_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_rest: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub return_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoundaryEdge {
+    /// http | ws | vcp-tool
+    pub protocol: String,
+    /// register | call
+    pub side: String,
+    pub endpoint: String,
+    pub line: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptTag {
@@ -126,6 +154,10 @@ pub struct FileFacts {
     pub ffi_exports: Vec<FfiExport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<ScriptTag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<ContractDigest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boundary_edges: Vec<BoundaryEdge>,
 }
 
 impl FileFacts {
@@ -147,6 +179,8 @@ impl FileFacts {
             && self.exposes.is_empty()
             && self.ffi_exports.is_empty()
             && self.scripts.is_empty()
+            && self.contracts.is_empty()
+            && self.boundary_edges.is_empty()
     }
 
     pub fn merge(&mut self, o: FileFacts) {
@@ -163,6 +197,8 @@ impl FileFacts {
         self.exposes.extend(o.exposes);
         self.ffi_exports.extend(o.ffi_exports);
         self.scripts.extend(o.scripts);
+        self.contracts.extend(o.contracts);
+        self.boundary_edges.extend(o.boundary_edges);
     }
 }
 

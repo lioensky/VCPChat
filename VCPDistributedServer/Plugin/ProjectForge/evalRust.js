@@ -4,7 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { runProcess } = require('./evalProcess');
 
-async function evaluate({ root, file, symbol, sourceHash, args, options, config }) {
+async function evaluate({ root, file, symbol, sourceHash, args, options, config, signal }) {
     if (args.args !== undefined || args.kwargs !== undefined || options.setup !== undefined) {
         return { status: 'unsupported', error: { message: 'Rust v1 runs existing #[test] symbols only; args/setup harness is not implemented.' } };
     }
@@ -12,8 +12,9 @@ async function evaluate({ root, file, symbol, sourceHash, args, options, config 
     let last;
     const remaining = () => Math.max(1, Math.floor(options.timeoutMs - (performance.now() - started)));
     const run = async (exe, argv, cwd) => {
+        if (signal?.aborted) return { status: 'cancelled', aborted: true, error: { message: 'Evaluation cancelled' } };
         if (performance.now() - started >= options.timeoutMs) return { status: 'timeout' };
-        last = await runProcess(exe, argv, { cwd, timeoutMs: remaining(), env: { ...process.env, CARGO_TERM_COLOR: 'never' } });
+        last = await runProcess(exe, argv, { cwd, timeoutMs: remaining(), signal, env: { ...process.env, CARGO_TERM_COLOR: 'never' } });
         return last;
     };
     const evidence = () => ({

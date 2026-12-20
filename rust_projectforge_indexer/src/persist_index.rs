@@ -18,6 +18,11 @@ use crate::symbols::{Outline, Symbol};
 /// 单文件 Trigram 上限；超过则标记为 always_match，避免压缩/巨型文件占用过多内存且不产生假阴性。
 const MAX_TRIGRAMS_PER_FILE: usize = 131_072;
 
+/// 持久化索引 Schema 版本号（存入 SQLite `PRAGMA user_version`）。
+/// 每当 `FileFacts`（如 V5 的 `contracts` / `boundaryEdges`）或 `Outline` 新增字段时递增，
+/// 打开旧库时自动清空 `idx_files` 重水合，避免新二进制命中缺字段的旧缓存。
+pub const FACTS_SCHEMA_VERSION: i64 = 3;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredSymbol {
@@ -155,21 +160,7 @@ fn decode_outline(json_str: &str) -> Option<Outline> {
     })
 }
 
-/// 规范化 root 键，确保 SQLite 与内存分片键一致。
-pub fn normalize_root_key(root: &Path) -> String {
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let s = canonical.to_string_lossy().replace('\\', "/");
-    let s = s.strip_prefix("//?/").unwrap_or(&s);
-    let s = s.trim_end_matches('/');
-    #[cfg(windows)]
-    {
-        s.to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        s.to_string()
-    }
-}
+use crate::path_util::normalize_root_key;
 
 /// 从 `--storage-service --db <path>` 自动派生独立索引库路径 `<db_dir>/<db_stem>.index.db`。
 pub fn derive_index_db_path(storage_db: &Path) -> PathBuf {
@@ -428,6 +419,16 @@ impl PersistIndex {
              );",
         )
         .map_err(|e| format!("初始化索引表失败: {e}"))?;
+
+        let current_version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
+        if current_version != FACTS_SCHEMA_VERSION {
+            conn.execute_batch(&format!(
+                "DELETE FROM idx_files; PRAGMA user_version = {FACTS_SCHEMA_VERSION};"
+            ))
+            .map_err(|e| format!("升级索引 Schema 版本失败: {e}"))?;
+        }
 
         let persisted_rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM idx_files", [], |r| r.get(0))
@@ -766,5 +767,60 @@ mod tests {
             idx2.trigram_candidates(&root, "betaworker"),
             Some(Vec::new())
         );
+    }
+
+    #[test]
+    fn schema_version_mismatch_invalidates_stale_idx_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("stale.index.db");
+        let root = dir.path().join("repo");
+
+        // 模拟旧版 v0 索引库（无 user_version 且存有缺新字段的旧 facts_json）
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE idx_files (
+                     root TEXT NOT NULL,
+                     rel_path TEXT NOT NULL,
+                     mtime_ns INTEGER NOT NULL,
+                     size INTEGER NOT NULL,
+                     lang TEXT NOT NULL,
+                     symbols_json TEXT NOT NULL,
+                     facts_json TEXT NOT NULL,
+                     trigrams BLOB NOT NULL,
+                     PRIMARY KEY(root, rel_path)
+                 );
+                 INSERT INTO idx_files VALUES ('r', 'a.js', 1, 10, 'javascript', '', '[]', x'');
+                 PRAGMA user_version = 0;",
+            )
+            .unwrap();
+        }
+
+        let mut idx = PersistIndex::open(&db).unwrap();
+        assert_eq!(idx.persisted_count(), 0, "旧版本索引表应在打开时自动清空以触发重水合");
+        let ver: i64 = idx
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, FACTS_SCHEMA_VERSION);
+
+        // 写入新版本数据后再次打开应保留
+        idx.upsert_batch(
+            &root,
+            &[PersistUpsert {
+                rel_path: "fresh.js".into(),
+                mtime_ns: 200,
+                size: 20,
+                lang: "javascript".into(),
+                outline: Some(sample_outline("FreshFn")),
+                facts_slots: None,
+                trigrams: Some(Some(extract_trigrams("function FreshFn() {}").unwrap())),
+            }],
+        )
+        .unwrap();
+        drop(idx);
+
+        let idx_reopen = PersistIndex::open(&db).unwrap();
+        assert_eq!(idx_reopen.persisted_count(), 1, "同版本重开应保留已水合索引");
     }
 }
