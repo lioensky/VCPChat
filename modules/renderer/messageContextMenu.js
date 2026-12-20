@@ -266,6 +266,28 @@ function showContextMenu(event, messageItem, message) {
                 closeContextMenu();
             };
             menu.appendChild(editOption);
+
+            const liveMessage = (message.id && Array.isArray(currentChatHistoryArray)
+                ? currentChatHistoryArray.find(entry => entry?.id === message.id)
+                : null) || messageItem._vcpMessageModel || message;
+            const isMutatingLocked = messageItem.dataset?.vcpAttachmentSorting === 'true'
+                || Boolean(contextMenuDependencies.isMessageActive?.(message.id));
+            const visibilityInspection = (!isMutatingLocked && message.id && typeof contextMenuDependencies.inspectMessageContextVisibility === 'function')
+                ? contextMenuDependencies.inspectMessageContextVisibility(liveMessage)
+                : null;
+            if (visibilityInspection?.action && typeof contextMenuDependencies.setMessageContextItemsVisibility === 'function') {
+                const { targetHidden, label, icon, title } = visibilityInspection.action;
+                const batchVisibilityOption = ownerDocument.createElement('div');
+                batchVisibilityOption.classList.add('context-menu-item');
+                batchVisibilityOption.dataset.contextAction = targetHidden ? 'batch-hide-context-items' : 'batch-show-context-items';
+                batchVisibilityOption.title = title;
+                batchVisibilityOption.innerHTML = `<i class="fas ${icon}" aria-hidden="true"></i> ${label}`;
+                batchVisibilityOption.onclick = async () => {
+                    closeContextMenu();
+                    await contextMenuDependencies.setMessageContextItemsVisibility(messageItem, targetHidden);
+                };
+                menu.appendChild(batchVisibilityOption);
+            }
         }
 
         if (currentSelectedItemVal.type === 'agent' && contextMenuDependencies.compactContext) {

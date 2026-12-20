@@ -300,3 +300,211 @@ export function stripHiddenToolResults(text) {
     // 收拢因剔除块可能留下的连续3个及以上换行
     return result.replace(/\n{3,}/g, '\n\n');
 }
+
+/**
+ * 统计文本中所有已闭合最外层工具结果块的显隐分布。
+ * @param {string} text
+ * @returns {{ total: number, hidden: number, visible: number, items: Array<{ ordinal: number, start: number, end: number, hidden: boolean, raw: string }> }}
+ */
+export function inspectToolResultsVisibility(text) {
+    if (typeof text !== 'string' || !text.includes(TOOL_RESULT_START_MARKER)) {
+        return { total: 0, hidden: 0, visible: 0, items: [] };
+    }
+    const ranges = collectClosedToolResultRanges(text);
+    if (ranges.length === 0) {
+        return { total: 0, hidden: 0, visible: 0, items: [] };
+    }
+    let hiddenCount = 0;
+    const items = ranges.map((range, ordinal) => {
+        const raw = text.slice(range.start, range.end);
+        const hidden = isToolResultHidden(raw);
+        if (hidden) hiddenCount += 1;
+        return { ordinal, start: range.start, end: range.end, hidden, raw };
+    });
+    return {
+        total: items.length,
+        hidden: hiddenCount,
+        visible: items.length - hiddenCount,
+        items,
+    };
+}
+
+/**
+ * 单趟批量设置文本中所有已闭合最外层工具结果块的隐藏状态。
+ * @param {string} text
+ * @param {boolean} [hidden=true]
+ * @returns {{ text: string, total: number, changedCount: number, blocks: Array<{ ordinal: number, start: number, end: number, previousRaw: string, raw: string, changed: boolean }> }}
+ */
+export function setAllToolResultsHidden(text, hidden = true) {
+    if (typeof text !== 'string' || !text.includes(TOOL_RESULT_START_MARKER)) {
+        return { text: typeof text === 'string' ? text : '', total: 0, changedCount: 0, blocks: [] };
+    }
+    const ranges = collectClosedToolResultRanges(text);
+    if (ranges.length === 0) {
+        return { text, total: 0, changedCount: 0, blocks: [] };
+    }
+    const targetHidden = Boolean(hidden);
+    let result = '';
+    let cursor = 0;
+    let changedCount = 0;
+    const blocks = ranges.map((range, ordinal) => {
+        const previousRaw = text.slice(range.start, range.end);
+        const updatedRaw = setToolResultHidden(previousRaw, targetHidden);
+        const changed = updatedRaw !== previousRaw;
+        if (changed) changedCount += 1;
+        result += text.slice(cursor, range.start) + updatedRaw;
+        cursor = range.end;
+        return {
+            ordinal,
+            start: range.start,
+            end: range.end,
+            previousRaw,
+            raw: updatedRaw,
+            changed,
+        };
+    });
+    result += text.slice(cursor);
+    return {
+        text: changedCount > 0 ? result : text,
+        total: blocks.length,
+        changedCount,
+        blocks,
+    };
+}
+
+/**
+ * 将基于完整平面文本坐标系的有序不重叠区间替换精确同步至 FC 分段数组 assistantSegments，
+ * 保持 segments.map(s => s?.content ?? '').join('') === newText 不变量，且不破坏多轮 tool_calls 与 receipt 元数据。
+ * @param {Array<object>} segments
+ * @param {string} sourceText
+ * @param {Array<{ start: number, end: number, raw: string }>} replacements
+ * @returns {Array<object>}
+ */
+export function applyTextReplacementsToAssistantSegments(segments, sourceText, replacements) {
+    if (!Array.isArray(segments) || typeof sourceText !== 'string' || !Array.isArray(replacements) || replacements.length === 0) {
+        return segments;
+    }
+    const flat = segments.map(seg => (typeof seg?.content === 'string' ? seg.content : '')).join('');
+    if (flat !== sourceText) return segments;
+
+    const effective = replacements
+        .filter(r => r && Number.isInteger(r.start) && Number.isInteger(r.end) && r.start < r.end && typeof r.raw === 'string' && sourceText.slice(r.start, r.end) !== r.raw)
+        .sort((a, b) => a.start - b.start);
+    if (effective.length === 0) return segments;
+
+    let offset = 0;
+    let mutated = false;
+    const nextSegments = segments.map(segment => {
+        if (typeof segment?.content !== 'string') return segment;
+        const segContent = segment.content;
+        const segStart = offset;
+        const segEnd = segStart + segContent.length;
+        offset = segEnd;
+        if (segStart === segEnd) return segment;
+
+        const overlapping = effective.filter(r => r.start < segEnd && r.end > segStart);
+        if (overlapping.length === 0) return segment;
+
+        let localCursor = 0;
+        let nextContent = '';
+        for (const r of overlapping) {
+            const localFrom = Math.max(0, r.start - segStart);
+            const localTo = Math.min(segContent.length, r.end - segStart);
+            nextContent += segContent.slice(localCursor, localFrom);
+            if (r.start >= segStart) {
+                nextContent += r.raw;
+            }
+            localCursor = localTo;
+        }
+        nextContent += segContent.slice(localCursor);
+        if (nextContent === segContent) return segment;
+        mutated = true;
+        return { ...segment, content: nextContent };
+    });
+
+    return mutated ? nextSegments : segments;
+}
+
+/**
+ * 综合探查单条消息块中所有已闭合工具结果与附件的上下文显隐状态，
+ * 并按楼层实际包含的目标类型生成右键菜单动态文案、图标、提示与汇总通知。
+ * 规则：只要至少有 1 项未被隐藏，动作即为全隐藏；全部均已隐藏，动作即为全开启。
+ * @param {object} message
+ * @param {{ isCheckpoint?: boolean }} [options]
+ */
+export function inspectMessageContextVisibility(message, { isCheckpoint = false } = {}) {
+    const empty = {
+        total: 0,
+        hidden: 0,
+        visible: 0,
+        toolTotal: 0,
+        toolHidden: 0,
+        toolVisible: 0,
+        attachmentTotal: 0,
+        attachmentHidden: 0,
+        attachmentVisible: 0,
+        action: null,
+    };
+    if (!message || typeof message !== 'object' || isCheckpoint || message.__vcpContextCheckpoint === true) {
+        return empty;
+    }
+
+    const rawText = typeof message.content === 'string'
+        ? message.content
+        : (typeof message.content?.text === 'string' ? message.content.text : '');
+    const toolStats = inspectToolResultsVisibility(rawText);
+    const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+    const attachmentTotal = attachments.length;
+    let attachmentHidden = 0;
+    for (const att of attachments) {
+        if (att?.hiddenInContext === true) attachmentHidden += 1;
+    }
+    const attachmentVisible = attachmentTotal - attachmentHidden;
+
+    const total = toolStats.total + attachmentTotal;
+    if (total === 0) return empty;
+
+    const hidden = toolStats.hidden + attachmentHidden;
+    const visible = toolStats.visible + attachmentVisible;
+    const targetHidden = visible > 0;
+    const hasTools = toolStats.total > 0;
+    const hasAttachments = attachmentTotal > 0;
+
+    let label;
+    if (hasTools && hasAttachments) {
+        label = targetHidden ? '一键全隐藏' : '一键全开启';
+    } else if (hasTools) {
+        label = targetHidden ? '全隐藏结果' : '全开启结果';
+    } else {
+        label = targetHidden ? '全隐藏附件' : '全开启附件';
+    }
+
+    const summaryParts = [];
+    if (hasTools) summaryParts.push(`${toolStats.total} 个工具结果`);
+    if (hasAttachments) summaryParts.push(`${attachmentTotal} 个附件`);
+    const summary = summaryParts.join('与 ');
+
+    return {
+        total,
+        hidden,
+        visible,
+        toolTotal: toolStats.total,
+        toolHidden: toolStats.hidden,
+        toolVisible: toolStats.visible,
+        attachmentTotal,
+        attachmentHidden,
+        attachmentVisible,
+        action: {
+            targetHidden,
+            label,
+            icon: targetHidden ? 'fa-eye-slash' : 'fa-eye',
+            summary,
+            title: targetHidden
+                ? `在上下文中隐藏本消息全部 ${summary}（不发送给 AI）`
+                : `恢复开启本消息全部 ${summary}（重新发送给 AI）`,
+            toast: targetHidden
+                ? `已在上下文中隐藏本消息全部 ${summary}`
+                : `已恢复开启本消息全部 ${summary}`,
+        },
+    };
+}
