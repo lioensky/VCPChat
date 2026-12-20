@@ -926,6 +926,9 @@ class PluginAgentOperationService {
         if (command === 'ListUnlockedTopics' || command === 'ReadUnlockedTopics') {
             throw new Error('手动话题锁已退役；请使用 TopicMemo.ListTopics 发现话题，并按 ID 点读所需正文');
         }
+        if (['RegisterVirtualTopic','ListVirtualTopics','ReadInbox','AckInbox','UnregisterVirtualTopic'].includes(command)) {
+            return require('./virtualTopics').control({ ...args, command });
+        }
         this.assertCommand('topic', command);
         if (command === 'ReplyToTopic' && args.mode === 'new_topic') {
             if (!this.topicDelivery) throw new Error('当前宿主未接通新话题派工');

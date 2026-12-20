@@ -75,6 +75,7 @@ function initialize(options = {}) {
         || process.env.PF_SERVICE_BINARY || resolveDefaultBinaryPath();
     const state = {
         initialized: true,
+        allowWorkspace: A.bool(config.PROJECTFORGE_MCP_ALLOW_CREATE_WORKSPACE ?? process.env.PROJECTFORGE_MCP_ALLOW_CREATE_WORKSPACE, false),
         bashEnabled: A.bool(config.BASH_ENABLED, false),
         bashExecutable: config.BASH_EXECUTABLE,
         lanes: new Map(),
@@ -254,6 +255,16 @@ function processToolCall(args = {}, executionContext = {}) {
     if (externalSignal?.aborted) {
         return Promise.reject(makeAbortError(externalSignal.reason));
     }
+    const names = ['maid','valet','agent'].map(k => fields[k]).filter(v => typeof v === 'string' && v.trim()).map(v => v.trim());
+    const signedCall = executionContext.mcp || executionContext.vcpContext || command === 'createworkspace';
+    if (new Set(names).size > 1 || (signedCall && !names.length)) return Promise.reject(new Error('ProjectForge 需要唯一署名 maid / valet / agent'));
+    if (names.length) args = { ...args, maid: names[0] };
+    if (command === 'createworkspace') return enqueue(async () => {
+        if (!state.allowWorkspace && (executionContext.mcp || !executionContext.vcpContext?.topicId)) throw new Error('外部工作区登记未授权');
+        const { workspace, created } = await require('../../../modules/ipc/workspaceHandlers').createWorkspace({ path: fields.path, alias: fields.alias, createDir: A.bool(fields.createdir, false) });
+        const details = { command: 'CreateWorkspace', workspace, created, maid: names[0] };
+        return { content: [{ type: 'text', text: JSON.stringify(details) }], details };
+    });
     const id = A.str(fields, 'projectId', 'project', 'id');
     const admit = async () => {
         if (externalSignal?.aborted) throw makeAbortError(externalSignal.reason);

@@ -3,7 +3,8 @@
 ## 调用与工程边界
 
 - ProjectForge 是本地 MCP 工具集。直接调用 `pf_*` 工具并传入 JSON 参数，不需要外层命令封装或另传 `command`。工具名是原命令的 snake_case 加 `pf_` 前缀；参数保留原 camelCase 字段名，不转换为 snake_case。
-- 工作区和操作者来自桥的本地配置；`maid` 由配置默认注入，通常无需在调用中填写。不要猜测配置中的路径或身份。
+- VChat 必须在线，每次 pf_* 必传 maid、valet、agent 之一（下方速查省略署名）。工作区由 VChat 管理。pf_create_workspace(path,alias?,createDir?) 需授权。pf_register_work_topic(projectId,topicId) 登记施工方。
+- ts_register_virtual_topic(actor) 返回临时 topic_id，可作 ts_reply_to_topic 的 sourceTopicId，senderName 填 actor；ts_list_virtual_topics() 发现地址，ts_read_inbox(topic_id) 读取，ts_ack_inbox(topic_id,message_id) 确认，ts_unregister_virtual_topic(topic_id) 注销。
 - 首先用 `pf_list_workspaces` 确认工作区，用 `pf_list_projects` / `pf_search_projects` 查找已有工程。创建工程后使用返回的真实 `projectId`，不要编造 ID。
 - 文件路径以工程根为基准；`workspace` 是登记的别名或 ID，`dir` 是工作区内的工程子目录。不得绕过工程和工作区写入边界；`scope=workspace` 找到的工程外结果只读。
 - 工程源码的定位、读取、创建、编辑、移动、删除及回退主用 `pf_*`，以保留快照、原因和施工历史。已知路径直接读取，按需搜索，不强制走完全部工具。

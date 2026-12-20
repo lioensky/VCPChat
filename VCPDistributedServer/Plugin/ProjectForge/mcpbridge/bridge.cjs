@@ -3,66 +3,22 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { tools, validateArguments } = require('./tools.cjs');
-const { searchTool, createSearcher } = require('./search.cjs');
+const { searchTool } = require('./search.cjs');
 const { DEFAULT_VCP_URL, topicTools, normalizeVcpUrl, createTopicClient } = require('./topic.cjs');
 
-const INSTRUCTIONS = 'Use ProjectForge tools for source investigation and edits instead of raw file writes. First reuse an existing projectId in the configured workspace; paths are relative to its root. Use pf_search for workspace content search via native CodeSearcher (no project required), Outline/FindSymbol for definitions and bounded ReadCode; batch same-file changes in EditCode.edits against one original snapshot. Supply reason for changes. Resolve ambiguous edits using returned tickets; never guess candidates or blindly retry uncertain writes. When topic tools are enabled, read topics progressively via tm_list_topics -> tm_outline_topic / tm_search_topic -> bounded tm_get_topic_content, and pass structured contextItems or riverLast on ts_reply_to_topic. Read projectforge_development prompt (or projectforge://instructions) for full workflow. Keep terminal, Git and LSP diagnostics for builds, tests and validation. No VCPToolCall, ink or valet fields are used.';
+const INSTRUCTIONS = 'VChat must be online. Every pf_* call requires maid, valet or agent. Reuse central workspaces and projectId. Use relative paths, supply reason, never retry uncertain writes blindly. Read projectforge_development.';
 const PROMPT_URI = 'projectforge://instructions';
 
 function loadConfig(filename) {
-    if (!filename || !path.isAbsolute(filename)) throw new Error('--config requires an absolute JSON file path');
-    const raw = JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
-    const allowed = new Set([
-        'workspaces', 'activeWorkspaceId', 'dbPath', 'binaryPath', 'maid',
-        'enableEval', 'enablePurge', 'enableBash', 'enableTopic', 'vcpUrl', 'vcpToolKey',
-        'vcpAppDataPath', 'topicReadMode',
-    ]);
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Config must be an object');
-    for (const key of Object.keys(raw)) if (!allowed.has(key)) throw new Error(`Unknown config field: ${key}`);
-    if (!Array.isArray(raw.workspaces) || !raw.workspaces.length) throw new Error('Configure at least one explicit workspace');
-    const ids = new Set();
-    const aliases = new Set();
-    const workspaces = raw.workspaces.map(ws => {
-        if (!ws || typeof ws !== 'object' || Array.isArray(ws)) throw new Error('Invalid workspace');
-        for (const key of Object.keys(ws)) if (!['id', 'alias', 'path', 'enabled'].includes(key)) throw new Error(`Unknown workspace field: ${key}`);
-        if (typeof ws.id !== 'string' || !ws.id.trim() || typeof ws.alias !== 'string' || !ws.alias.trim()) throw new Error('Workspace needs id and alias');
-        if (ids.has(ws.id.toLowerCase()) || aliases.has(ws.alias.toLowerCase())) throw new Error('Duplicate workspace id/alias');
-        if (typeof ws.path !== 'string' || !path.isAbsolute(ws.path)) throw new Error('Workspace path must be absolute');
-        if (ws.enabled !== undefined && typeof ws.enabled !== 'boolean') throw new Error('Workspace enabled must be boolean');
-        const root = fs.realpathSync(ws.path);
-        if (!fs.statSync(root).isDirectory()) throw new Error('Workspace must be a directory');
-        ids.add(ws.id.toLowerCase()); aliases.add(ws.alias.toLowerCase());
-        return { ...ws, path: root, enabled: ws.enabled !== false };
-    });
-    if (!workspaces.some(ws => ws.enabled)) throw new Error('At least one workspace must be enabled');
-    if (raw.activeWorkspaceId !== undefined && !workspaces.some(ws => ws.id === raw.activeWorkspaceId && ws.enabled)) throw new Error('activeWorkspaceId must name an enabled workspace');
-    for (const key of ['dbPath', 'binaryPath', 'vcpAppDataPath']) {
-        if (raw[key] !== undefined && (typeof raw[key] !== 'string' || !path.isAbsolute(raw[key]))) throw new Error(`${key} must be absolute`);
+    if (!path.isAbsolute(filename)) throw new Error('Absolute config path required');
+    const raw = JSON.parse(fs.readFileSync(filename,'utf8').replace(/^\uFEFF/,''));
+    const flags = ['enableEval','enableBash','enablePurge','enableTopic'];
+    for (const k of Object.keys(raw)) {
+        if (flags.includes(k) ? typeof raw[k] !== 'boolean' : !['port','vcpUrl','vcpToolKey'].includes(k)) throw new Error(`Unknown or invalid config field: ${k}`);
     }
-    if (raw.topicReadMode !== undefined && !['auto', 'local', 'http'].includes(raw.topicReadMode)) {
-        throw new Error('topicReadMode must be auto, local or http');
-    }
-    for (const key of ['enableEval', 'enablePurge', 'enableBash', 'enableTopic']) {
-        if (raw[key] !== undefined && typeof raw[key] !== 'boolean') throw new Error(`${key} must be boolean`);
-    }
-    if (raw.maid !== undefined && (typeof raw.maid !== 'string' || !raw.maid.trim() || raw.maid.length > 100)) throw new Error('maid must be 1–100 characters');
-    const vcpUrl = raw.vcpUrl !== undefined ? normalizeVcpUrl(raw.vcpUrl) : DEFAULT_VCP_URL;
-    if (raw.vcpToolKey !== undefined && (typeof raw.vcpToolKey !== 'string' || !raw.vcpToolKey.trim() || /[\r\n\0]/.test(raw.vcpToolKey))) {
-        throw new Error('vcpToolKey must be a single-line non-empty string');
-    }
-    const envKey = typeof process.env.VCP_TOOL_KEY === 'string' ? process.env.VCP_TOOL_KEY.trim() : '';
-    if (envKey && /[\r\n\0]/.test(envKey)) throw new Error('VCP_TOOL_KEY must not contain newlines or NUL');
-    const enableTopic = raw.enableTopic === true;
-    const vcpToolKey = raw.vcpToolKey !== undefined ? raw.vcpToolKey.trim() : envKey;
-    if (enableTopic && !vcpToolKey) throw new Error('enableTopic requires vcpToolKey or VCP_TOOL_KEY');
-    return {
-        ...raw, workspaces,
-        activeWorkspaceId: raw.activeWorkspaceId || workspaces.find(ws => ws.enabled).id,
-        dbPath: raw.dbPath || path.resolve(__dirname, '../../../../AppData/ProjectForge/mcp-projectforge.db'),
-        maid: raw.maid || 'MCP',
-        enableEval: raw.enableEval === true, enablePurge: raw.enablePurge === true, enableBash: raw.enableBash === true,
-        enableTopic, vcpUrl, ...(vcpToolKey ? { vcpToolKey } : {}),
-    };
+    const token = process.env.PROJECTFORGE_MCP_TOKEN;
+    if (!Number.isInteger(raw.port) || raw.port < 1 || raw.port > 65535 || !token || token.length < 32) throw new Error('Configure port and PROJECTFORGE_MCP_TOKEN (32+ chars)');
+    return { ...raw, token, topicReadMode: 'http', vcpUrl: normalizeVcpUrl(raw.vcpUrl || DEFAULT_VCP_URL), vcpToolKey: raw.vcpToolKey || process.env.VCP_TOOL_KEY };
 }
 
 // OpenAI-style data URLs become native MCP blocks. Never fetch remote media URLs.
@@ -96,59 +52,36 @@ function convertResult(result) {
     };
 }
 
-function createBridge(config, service) {
-    const searcher = createSearcher(config);
-    const topicClient = config.enableTopic === true ? createTopicClient(config) : null;
-    const available = [
-        ...tools,
-        searchTool,
-        ...(topicClient ? topicTools : []),
-    ].filter(tool =>
-        (tool.command !== 'EvalSymbol' || config.enableEval) &&
-        (tool.command !== 'PurgeProjects' || config.enablePurge) &&
-        (tool.command !== 'Bash' || config.enableBash === true));
-    const byName = new Map(available.map(tool => [tool.name, tool]));
-    let pending = 0;
-    let closing = false;
-    const promptFile = ['myMCPPrompt.md', 'MCPPrompt.md'].map(f => path.join(__dirname, f)).find(p => fs.existsSync(p));
-    const prompt = () => fs.readFileSync(promptFile, 'utf8');
-    service.initialize({
-        config: { PROJECTFORGE_DB_PATH: config.dbPath, BASH_ENABLED: config.enableBash === true },
-        ...(config.binaryPath ? { serviceBinaryPath: config.binaryPath, indexerBinaryPath: config.binaryPath } : {}),
-        workspaceService: {
-            list: () => config.workspaces.map(ws => ({ ...ws })),
-            getActiveWorkspaceId: () => config.activeWorkspaceId,
-        },
-        logger: console,
-    });
+function createBridge(config) {
+    const topics = config.enableTopic ? createTopicClient(config) : null;
+    const flags = { EvalSymbol: 'enableEval', Bash: 'enableBash', PurgeProjects: 'enablePurge' };
+    const properties = { ...searchTool.inputSchema.properties };
+    for (const k of ['maid','agent','valet']) properties[k] = { type: 'string' };
+    const catalog = [...tools, { ...searchTool, inputSchema: { ...searchTool.inputSchema, properties } }, ...(topics ? topicTools : [])].filter(t => !flags[t.command] || config[flags[t.command]] === true);
+    const pending = new Set();
+    let closed = false;
+    async function invoke(name,args) {
+        const tool = catalog.find(t => t.name === name);
+        if (!tool) throw new Error('Unknown or disabled tool');
+        validateArguments(tool,args);
+        if (tool.plugin) return topics.call(tool,args);
+        const names = [args.maid,args.valet,args.agent].filter(v => v?.trim()).map(v => v.trim());
+        if (new Set(names).size !== 1) throw new Error('Provide one signature: maid / valet / agent');
+        const response = await fetch(`http://127.0.0.1:${config.port}/projectforge/mcp`, { method:'POST', redirect:'error', signal:AbortSignal.timeout(125000), headers:{'Content-Type':'application/json',Authorization:`Bearer ${config.token}`}, body:JSON.stringify({name,args}) });
+        if (!response.ok) throw new Error(`VChat ${response.status}: ${(await response.text()).slice(0,500)}`);
+        const result = await response.json();
+        return name === searchTool.name ? result : convertResult(result);
+    }
     return {
-        listTools: () => available.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })),
-        prompt,
-        async call(name, args = {}) {
-            const tool = byName.get(name);
-            if (!tool) return { isError: true, content: [{ type: 'text', text: `Unknown or disabled tool: ${name}` }] };
-            if (closing || pending >= 32) return { isError: true, content: [{ type: 'text', text: 'ProjectForge bridge is closing or busy; no operation admitted.' }] };
-            pending++;
-            try {
-                validateArguments(tool, args);
-                if (name === searchTool.name) return await searcher.search(args);
-                if (tool.plugin) return await topicClient.call(tool, args);
-                const result = await service.processToolCall({ ...args, command: tool.command, maid: args.maid || config.maid });
-                return convertResult(result);
-            } catch (error) {
-                return { isError: true, content: [{ type: 'text', text: `${error.code ? `[${error.code}] ` : ''}${error.message}${error.operationId ? `\noperationId: ${error.operationId}` : ''}\nIf a write was admitted, do not blindly retry after a connection/timeout error. Inspect project/history and disk state first.` }] };
-            } finally { pending--; }
+        listTools: () => catalog.map(({name,description,inputSchema,annotations}) => ({name,description,inputSchema,annotations})),
+        prompt: () => fs.readFileSync(path.join(__dirname, fs.existsSync(path.join(__dirname,'myMCPPrompt.md')) ? 'myMCPPrompt.md' : 'MCPPrompt.md'),'utf8'),
+        async call(name,args = {}) {
+            if (closed || pending.size >= 32) return {isError:true,content:[{type:'text',text:'Bridge closed or busy'}]};
+            const task = invoke(name,args);
+            pending.add(task);
+            try { return await task; } catch (e) { return {isError:true, content:[{type:'text',text:`${e.message}. Check VChat and history before retrying writes.`}]}; } finally { pending.delete(task); }
         },
-        async close() {
-            closing = true;
-            const results = await Promise.allSettled([
-                searcher.close(),
-                ...(topicClient ? [topicClient.close()] : []),
-                service.cleanup(),
-            ]);
-            const failed = results.find(result => result.status === 'rejected');
-            if (failed) throw failed.reason;
-        },
+        async close() { closed = true; await Promise.allSettled([...pending]); await topics?.close(); },
     };
 }
 

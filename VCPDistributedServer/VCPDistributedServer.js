@@ -182,6 +182,7 @@ class DistributedServer {
 
             // 注入端口到插件管理器，用于构造回调 URL
             pluginManager.setServerPort(this.port);
+            require('./forgeGateway')(this.app, pluginManager, this.workspaceService);
 
             // 注册异步插件回调接口
             this.app.post('/plugin/callback', (req, res) => {

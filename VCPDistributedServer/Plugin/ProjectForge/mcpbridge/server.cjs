@@ -17,8 +17,7 @@ async function main() {
     const argv = process.argv.slice(2);
     if (argv.length !== 2 || argv[0] !== '--config') throw new Error('Usage: node server.cjs --config <absolute config.json>');
     const config = loadConfig(argv[1]);
-    const service = require('../ProjectForgeService');
-    const bridge = createBridge(config, service);
+    const bridge = createBridge(config);
     const server = new Server({ name: 'projectforge', version: '1.0.0' }, {
         capabilities: { tools: {}, prompts: {}, resources: {} }, instructions: INSTRUCTIONS,
     });

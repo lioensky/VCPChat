@@ -81,6 +81,13 @@ function defineTopicTool(name, plugin, command, description, inputSchema, readOn
 }
 
 const topicTools = [
+    ...[
+        ['register_virtual_topic','RegisterVirtualTopic',['actor']],
+        ['list_virtual_topics','ListVirtualTopics',[]],
+        ['read_inbox','ReadInbox',['topic_id']],
+        ['ack_inbox','AckInbox',['topic_id','message_id']],
+        ['unregister_virtual_topic','UnregisterVirtualTopic',['topic_id']],
+    ].map(([name,command,keys]) => defineTopicTool(`ts_${name}`, 'TopicSponsor', command, `${command}: 临时虚拟上下文，读取后显式 AckInbox。`, schema(Object.fromEntries(keys.map(k => [k,identifier])),keys), ['ListVirtualTopics','ReadInbox'].includes(command))),
     defineTopicTool(
         'ts_list_agents',
         'TopicSponsor',

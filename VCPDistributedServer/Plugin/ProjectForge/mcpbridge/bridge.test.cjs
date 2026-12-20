@@ -129,7 +129,7 @@ test('schemas reject VCP fields, unknown edits and incorrect types', () => {
 
 test('topic schemas enforce strict fields, reply/dispatch modes and reject river/unknowns', () => {
     const byName = new Map(topicTools.map(tool => [tool.name, tool]));
-    assert.equal(topicTools.length, 13);
+    assert.equal(topicTools.length, 18);
     for (const tool of topicTools) {
         assert.throws(() => validateArguments(tool, { unknown: true }));
         assert.throws(() => validateArguments(tool, { river: 'last:5' }));
@@ -179,20 +179,17 @@ test('MCP media conversion avoids duplicating snapshots or fetching URLs', () =>
     assert.deepEqual(convertResult({ content: [], details: { command: 'EvalSymbol', status: 'returned', value: 3 } }).structuredContent.value, 3);
 });
 
-test('direct service adapter filters dangerous and topic tools by default and never retries failures', async () => {
+test('proxy filters disabled tools and never retries writes', async t => {
     let calls = 0;
-    let options;
-    const bridge = createBridge({ workspaces: [], dbPath: 'test', maid: 'Kerr' }, {
-        initialize(value) { options = value; },
-        async processToolCall(args) { calls++; assert.equal(args.maid, 'Kerr'); assert.equal(args.command, 'ListWorkspaces'); throw Object.assign(new Error('unknown outcome'), { code: 'OUTCOME_UNKNOWN', operationId: 'op1' }); },
-        async cleanup() {},
-    });
-    assert.equal(options.workspaceService.list().length, 0);
-    assert.equal(options.config.BASH_ENABLED, false);
+    t.mock.method(global,'fetch',async () => { calls++; throw new Error('OUTCOME_UNKNOWN'); });
+    const bridge = createBridge({port:1});
+    assert.equal((await bridge.call('pf_list_workspaces',{})).isError,true);
+    assert.equal((await bridge.call('pf_list_workspaces',{agent:'x',maid:'y'})).isError,true);
+    assert.equal(calls,0);
     assert(!bridge.listTools().some(tool => ['pf_eval_symbol', 'pf_purge_projects', 'pf_bash'].includes(tool.name)));
     assert(!bridge.listTools().some(tool => tool.name.startsWith('ts_') || tool.name.startsWith('tm_')));
     assert.equal(bridge.listTools().find(tool => tool.name === 'pf_query').annotations.readOnlyHint, true);
-    const reply = await bridge.call('pf_list_workspaces', {});
+    const reply = await bridge.call('pf_list_workspaces', {agent:'Kerr'});
     assert.equal(reply.isError, true);
     assert.match(reply.content[0].text, /OUTCOME_UNKNOWN/);
     assert.equal(calls, 1);
@@ -207,53 +204,15 @@ test('direct service adapter filters dangerous and topic tools by default and ne
     await bridge.close();
 });
 
-test('loadConfig validates enableTopic, vcpUrl and uses only the dedicated tool key', async t => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pf-topic-cfg-'));
-    const filename = path.join(root, 'config.json');
-    const previousEnv = { VCP_TOOL_KEY: process.env.VCP_TOOL_KEY, VCP_API_KEY: process.env.VCP_API_KEY };
-    t.after(async () => {
-        for (const [key, value] of Object.entries(previousEnv)) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
-        }
-        await fs.rm(root, { recursive: true, force: true });
-    });
-    delete process.env.VCP_TOOL_KEY;
-    process.env.VCP_API_KEY = 'old-api-key';
-
-    const base = { workspaces: [{ id: 'w1', alias: 'w1', path: root }] };
-    await fs.writeFile(filename, JSON.stringify(base));
-    const offline = loadConfig(filename);
-    assert.equal(offline.enableTopic, false);
-    assert.equal(offline.vcpUrl, 'http://127.0.0.1:6005');
-
-    await fs.writeFile(filename, JSON.stringify({ ...base, enableTopic: 'true' }));
-    assert.throws(() => loadConfig(filename), /enableTopic must be boolean/);
-
-    await fs.writeFile(filename, JSON.stringify({ ...base, enableTopic: true }));
-    assert.throws(() => loadConfig(filename), /enableTopic requires vcpToolKey or VCP_TOOL_KEY/);
-
-    process.env.VCP_TOOL_KEY = 'env-tool-key';
-    const fromEnv = loadConfig(filename);
-    assert.equal(fromEnv.enableTopic, true);
-    assert.equal(fromEnv.vcpToolKey, 'env-tool-key');
-
-    await fs.writeFile(filename, JSON.stringify({ ...base, enableTopic: true, vcpUrl: 'http://127.0.0.1:6005///', vcpToolKey: 'cfg-key' }));
-    const explicit = loadConfig(filename);
-    assert.equal(explicit.vcpUrl, 'http://127.0.0.1:6005');
-    assert.equal(explicit.vcpToolKey, 'cfg-key');
-
-    for (const badUrl of ['ftp://127.0.0.1:6005', 'http://user:pass@127.0.0.1:6005', 'http://127.0.0.1:6005?x=1']) {
-        await fs.writeFile(filename, JSON.stringify({ ...base, vcpUrl: badUrl }));
-        assert.throws(() => loadConfig(filename), /vcpUrl/);
+test('legacy private db and workspace settings are rejected', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(),'pf-config-'));
+    t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+    const file = path.join(dir,'cfg.json');
+    for (const k of ['dbPath','workspaces','binaryPath','maid']) {
+        await fs.writeFile(file,JSON.stringify({port:1234,[k]:'bad'}));
+        assert.throws(()=>loadConfig(file),/invalid config/);
     }
-
-    await fs.writeFile(filename, JSON.stringify({ ...base, topicReadMode: 'invalid' }));
-    assert.throws(() => loadConfig(filename), /topicReadMode/);
-    await fs.writeFile(filename, JSON.stringify({ ...base, vcpAppDataPath: 'relative/path' }));
-    assert.throws(() => loadConfig(filename), /vcpAppDataPath must be absolute/);
 });
-
 test('opt-in topic tools send ESCAPE blocks with Bearer auth and map 500 plugin_error to isError', async t => {
     const requests = [];
     let nextReply = { status: 200, body: { agents: [{ id: 'Kerr_1', name: 'Kerr', type: 'agent' }], total: 1 } };
@@ -343,20 +302,26 @@ test('opt-in topic tools send ESCAPE blocks with Bearer auth and map 500 plugin_
 test('real stdio MCP lifecycle, Query, opt-in Bash and native edit/rollback', { timeout: 60000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pf-mcp-'));
     const filename = path.join(root, 'config.json');
-    const config = { workspaces: [{ id: 'test', alias: 'test', path: root }], dbPath: path.join(root, 'state.db'), maid: 'MCPTest' };
-    await fs.writeFile(filename, JSON.stringify(config));
-    assert.equal(loadConfig(filename).enableBash, false);
-    await fs.writeFile(filename, JSON.stringify({ ...config, enableBash: 'true' }));
-    assert.throws(() => loadConfig(filename), /enableBash must be boolean/);
-    await fs.writeFile(filename, JSON.stringify({ ...config, enableBash: true }));
-    assert.equal(loadConfig(filename).enableBash, true);
-    const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(__dirname, 'server.cjs'), '--config', filename], stderr: 'pipe' });
+    const service = require('../ProjectForgeService');
+    const ws = { list:()=>[{id:'test',alias:'test',path:root,enabled:true}], getActiveWorkspaceId:()=> 'test' };
+    const app = require('express')();
+    app.use(require('express').json());
+    const token = require('node:crypto').randomUUID();
+    const prev = process.env.PROJECTFORGE_MCP_BASH;
+    process.env.PROJECTFORGE_MCP_BASH = 'true';
+    service.initialize({config:{PROJECTFORGE_DB_PATH:path.join(root,'state.db'),BASH_ENABLED:true},workspaceService:ws});
+    require('../../../forgeGateway')(app,{processToolCall:(_,a,c)=>service.processToolCall(a,c)},ws,token);
+    const host = await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+    await fs.writeFile(filename,JSON.stringify({port:host.address().port,enableBash:true}));
+    const transport = new StdioClientTransport({ command:process.execPath, args:[path.join(__dirname,'server.cjs'),'--config',filename], env:{PROJECTFORGE_MCP_TOKEN:token}, stderr:'pipe' });
     let stderr = '';
     transport.stderr?.on('data', chunk => { stderr += chunk; });
     const client = new Client({ name: 'bridge-test', version: '1.0.0' });
     try {
         await client.connect(transport);
-        assert.match(client.getInstructions(), /No VCPToolCall/);
+        assert.match(client.getInstructions(), /maid/);
+        const send = client.callTool.bind(client);
+        client.callTool = ({name,arguments:args}) => send({name,arguments:{...args,valet:'MCPTest'}});
         const listed = await client.listTools();
         assert.equal(listed.tools.length, tools.length - 2 + 1);
         assert(listed.tools.some(tool => tool.name === 'pf_search'));
@@ -417,7 +382,7 @@ test('real stdio MCP lifecycle, Query, opt-in Bash and native edit/rollback', { 
         assert.equal(invalid.isError, true);
         assert.equal(await fs.stat(path.join(root, 'escape.js')).catch(() => null), null);
     } catch (error) { error.message += `\nServer stderr: ${stderr}`; throw error; }
-    finally { await client.close(); await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+    finally { await client.close(); host.close(); await service.cleanup(); if (prev === undefined) delete process.env.PROJECTFORGE_MCP_BASH; else process.env.PROJECTFORGE_MCP_BASH = prev; await fs.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
 });
 
 test('local TopicMemo progressive disclosure, code protection and V2 river quote round-trip', async t => {

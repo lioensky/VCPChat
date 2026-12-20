@@ -178,3 +178,19 @@ for (const itemType of ['agent', 'group']) {
         }
     }
 }
+
+test('virtual address: external reply, inbox, explicit acknowledgement and expiry on unregister', async () => {
+    const { control } = require('../modules/services/virtualTopics');
+    const { deliver, calls } = fixture();
+    const { topic_id } = control({command:'RegisterVirtualTopic',actor:'Coder'});
+    await deliver({source_topic_id:topic_id,topic_id:'topic_target',sender_name:'Coder',message:'hello'});
+    assert.equal(calls.length,1);
+    const receipt = await deliver({topic_id,source_topic_id:'source',sender_name:'Kerr',message:'reply'});
+    const read = () => control({command:'ReadInbox',topic_id}).messages;
+    assert.equal(read()[0].message,'reply');
+    assert.equal(read()[0].message_id,receipt.message_id);
+    control({command:'AckInbox',topic_id,message_id:receipt.message_id});
+    assert.deepEqual(read(),[]);
+    control({command:'UnregisterVirtualTopic',topic_id});
+    assert.throws(read);
+});

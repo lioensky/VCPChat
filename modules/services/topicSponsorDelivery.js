@@ -73,7 +73,10 @@ function createTopicSponsorDelivery({ admission, resolver, findAgent, prepareDis
         }
 
         // Unknown or ambiguous names must not silently impersonate the host.
-        const speaker = await resolveRegisteredAgent(senderQuery, Boolean(args.sender_id));
+        const virtual = require('./virtualTopics');
+        const external = typeof sourceId === 'string' && sourceId.startsWith('vtopic_');
+        if (external && isDispatch) throw new Error('虚拟来源仅支持回复已有话题');
+        const speaker = external ? { id:sourceId, name:`外部/${virtual.get(sourceId).actor}` } : await resolveRegisteredAgent(senderQuery, Boolean(args.sender_id));
         let target;
         if (isDispatch) {
             await resolver.resolve({ topicId: sourceId });
@@ -83,11 +86,15 @@ function createTopicSponsorDelivery({ admission, resolver, findAgent, prepareDis
             });
         } else {
             // Legacy owner/type fields and tracing signatures never constrain the destination lookup.
+            if (typeof args.topic_id === 'string' && args.topic_id.startsWith('vtopic_')) {
+                if (sourceId && !external) await resolver.resolve({ topicId:sourceId });
+                return virtual.deliver(args.topic_id,speaker,sourceId,body);
+            }
             target = await resolver.resolve({ topicId: args.topic_id });
             if (sourceId !== undefined && (typeof sourceId !== 'string' || !sourceId.trim())) {
                 throw new TypeError('source_topic_id 无效');
             }
-            if (sourceId) await resolver.resolve({ topicId: sourceId });
+            if (sourceId && !external) await resolver.resolve({ topicId: sourceId });
         }
         const prefix = `[${speaker.name}的发言]`;
         let content = body.startsWith(prefix) ? body : `${prefix}:\n${body}`;

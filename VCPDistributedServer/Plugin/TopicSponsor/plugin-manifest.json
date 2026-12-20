@@ -19,6 +19,11 @@
   },
   "capabilities": {
     "invocationCommands": [
+      {"command":"RegisterVirtualTopic","commandIdentifier":"RegisterVirtualTopic","description":"actor 创建临时话题，返回 topic_id。"},
+      {"command":"ListVirtualTopics","commandIdentifier":"ListVirtualTopics","description":"列出虚拟地址"},
+      {"command":"ReadInbox","commandIdentifier":"ReadInbox","description":"topic_id 读取未确认消息"},
+      {"command":"AckInbox","commandIdentifier":"AckInbox","description":"topic_id 与 message_id 确认消费"},
+      {"command":"UnregisterVirtualTopic","commandIdentifier":"UnregisterVirtualTopic","description":"topic_id 注销临时话题并清空消息"},
       {
         "command": "ListAgents",
         "commandIdentifier": "ListAgents",

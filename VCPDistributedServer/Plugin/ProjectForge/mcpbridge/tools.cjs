@@ -16,7 +16,7 @@ const evalScalar = { anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'bo
 const range = enumeration('full', 'body');
 const scope = enumeration('project', 'workspace');
 const project = { projectId: nonempty };
-const signature = { maid: { type: 'string', description: '默认由桥配置注入。' } };
+const signature = { maid: nonempty, valet: nonempty, agent: nonempty };
 const operation = { operationId: { ...nonempty, maxLength: 128 } };
 const sequence = { type: 'string', pattern: '^\\s*#?[1-9][0-9]*(?:\\s*[,\\n]\\s*#?[1-9][0-9]*)*\\s*$' };
 const sequences = { anyOf: [sequence, { type: 'array', minItems: 1, items: { anyOf: [positive, { type: 'string', pattern: '^#?[1-9][0-9]*$' }] } }] };
@@ -70,6 +70,8 @@ function tool(command, description, properties = {}, required = [], readOnly = f
 
 // Capability filtering belongs to the server, not this complete command catalog.
 const tools = [
+    tool('CreateWorkspace', '登记中央工作区，需宿主授权。', { path: nonempty, alias: nonempty, createDir: boolean }, ['path']),
+    tool('RegisterWorkTopic', '登记真实或虚拟施工话题。', { projectId: nonempty, topicId: nonempty }, ['projectId','topicId']),
     tool('ListWorkspaces', '列出工作区。', {}, [], true),
     tool('CreateProject', '创建工程；路径相对工程根。', {
         name: nonempty, workspace: nonempty, dir: text, todos: list,

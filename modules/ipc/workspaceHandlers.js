@@ -91,6 +91,30 @@ async function mutateWorkspaces(mutator) {
     return workspaceIndex.list();
 }
 
+async function createWorkspace({ path: raw, alias = '', createDir = false }) {
+    if (typeof raw !== 'string' || !path.isAbsolute(raw.trim())) throw new Error('工作区需要绝对路径');
+    const dir = path.resolve(raw.trim());
+    if (path.parse(dir).root === dir) throw new Error('不能把整个磁盘根目录登记为工作区。');
+    if (createDir === true) await fs.mkdir(dir, { recursive: true });
+    const real = await fs.realpath(dir);
+    if (path.parse(real).root === real || !(await fs.stat(real)).isDirectory()) throw new Error('工作区必须是非磁盘根目录');
+    const key = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+    const name = sanitizeAlias(alias);
+    const paths = new Set([key(real), key(dir)]);
+    await Promise.all((workspaceIndex?.list() || []).map(async ws => {
+        if (key(await fs.realpath(ws.path).catch(() => ws.path)) === key(real)) paths.add(key(ws.path));
+    }));
+    let created = false;
+    const workspaces = await mutateWorkspaces(list => {
+        created = !list.some(ws => paths.has(key(ws.path)));
+        if (!created) return list;
+        if (name && list.some(ws => ws.alias === name)) throw new Error('工作区别名已被使用');
+        return [...list, { path: real, alias: name || undefined }];
+    });
+    const workspace = workspaces.find(ws => paths.has(key(ws.path)));
+    if (!workspace) throw new Error('工作区登记未确认');
+    return { success: true, created, workspace, workspaces };
+}
 function initialize({ settingsManager, logger = console, ipcMain: injectedIpcMain = null } = {}) {
     // 增删改只认主窗口，读取对带同一 preload 的语音、助手窗口开放：由 main.js 传入的包装 ipcMain 按 sidePaneIpcPolicy 执行
     ipcMain = injectedIpcMain || defaultIpcMain;
@@ -151,20 +175,7 @@ function initialize({ settingsManager, logger = console, ipcMain: injectedIpcMai
 
     ipcMain.handle('workspaces:add', async (event, rawPath, alias = '') => {
         try {
-            if (typeof rawPath !== 'string' || !rawPath.trim()) {
-                return { success: false, error: '请提供工作区目录路径。' };
-            }
-            const resolved = path.resolve(rawPath.trim());
-            const stat = await fs.stat(resolved).catch(() => null);
-            if (!stat?.isDirectory()) return { success: false, error: `目录不存在: ${resolved}` };
-            if (path.parse(resolved).root === resolved) {
-                return { success: false, error: '不能把整个磁盘根目录登记为工作区。' };
-            }
-            const workspaces = await mutateWorkspaces(list => [
-                ...list,
-                { path: resolved, alias: sanitizeAlias(alias) || undefined },
-            ]);
-            return { success: true, workspaces };
+            return await createWorkspace({ path: rawPath, alias });
         } catch (error) {
             return { success: false, error: error.message };
         }
@@ -283,6 +294,7 @@ const workspaceService = Object.freeze({
 });
 
 module.exports = {
+    createWorkspace,
     initialize,
     dispose,
     getWorkspaceIndex,
