@@ -1,6 +1,6 @@
 # VCPChat 项目文件目录结构
 
-> 自动生成于：2026-12-18 22:39:28  
+> 自动生成于：2026-12-20 18:09:16  
 
 > 项目根目录：`H:\VCP\VCPMain\VCPChat`  
 
@@ -11,20 +11,20 @@
 ## 文件统计
 
 - **总目录数**：269
-- **总文件数**：2186
+- **总文件数**：2209
 - **文件类型数**：23
 
 | 类型 | 扩展名 | 数量 |
 | :--- | :--- | ---: |
-| JavaScript | `.js` | 1390 |
+| JavaScript | `.js` | 1402 |
 | CSS | `.css` | 211 |
-| JSON | `.json` | 162 |
-| Rust | `.rs` | 148 |
+| JSON | `.json` | 163 |
+| Rust | `.rs` | 149 |
 | Markdown | `.md` | 79 |
 | HTML | `.html` | 59 |
-| Python | `.py` | 34 |
+| Python | `.py` | 37 |
 | JavaScript (CommonJS) | `.cjs` | 24 |
-| JavaScript (ESM) | `.mjs` | 12 |
+| JavaScript (ESM) | `.mjs` | 18 |
 | Batch Script | `.bat` | 10 |
 | .example | `.example` | 10 |
 | TOML | `.toml` | 9 |
@@ -39,7 +39,7 @@
 | C# | `.cs` | 1 |
 | SQL | `.sql` | 1 |
 | .lock | `.lock` | 1 |
-| **合计** | - | **2186** |
+| **合计** | - | **2209** |
 
 ## 目录结构树
 
@@ -732,14 +732,17 @@ VCPChat/
 │   │   │   ├── exportMath.js
 │   │   │   ├── index.js
 │   │   │   ├── layout.js
+│   │   │   ├── pageFormats.js
 │   │   │   ├── preview.css
 │   │   │   ├── preview.js
 │   │   │   └── shareImage.css
 │   │   ├── captureEngine.js
 │   │   ├── captureHost.html
 │   │   ├── captureSession.js
+│   │   ├── cardBlocks.mjs
 │   │   ├── feature.json
 │   │   ├── index.js
+│   │   ├── pagePlan.js
 │   │   ├── preloadApi.js
 │   │   └── stitch.js
 │   ├── renderer/
@@ -763,6 +766,7 @@ VCPChat/
 │   │   ├── animation.js
 │   │   ├── animationMountController.js
 │   │   ├── appFeatures.js
+│   │   ├── attachmentSortable.js
 │   │   ├── chartEmbedHost.js
 │   │   ├── chat-header-style.js
 │   │   ├── colorUtils.js
@@ -782,6 +786,7 @@ VCPChat/
 │   │   ├── domListenerOwner.js
 │   │   ├── emoticonUrlFixer.js
 │   │   ├── enhancedColorUtils.js
+│   │   ├── fcDraft.js
 │   │   ├── floatingSelectionButton.js
 │   │   ├── forwardMessageOwner.js
 │   │   ├── hostedToolCallRendering.js
@@ -791,6 +796,7 @@ VCPChat/
 │   │   ├── inlineDollarMath.js
 │   │   ├── inputOptimization.js
 │   │   ├── jevToolUse.js
+│   │   ├── liveFcCards.js
 │   │   ├── mainChatAttachmentOwner.js
 │   │   ├── mainChatAuxiliaryEventOwner.js
 │   │   ├── mainChatComposition.js
@@ -836,6 +842,7 @@ VCPChat/
 │   │   ├── sidePaneLauncherWiring.js
 │   │   ├── sidePaneWiring.js
 │   │   ├── sidePaneWorkspaceServices.js
+│   │   ├── streamBudget.js
 │   │   ├── streamIslandGate.js
 │   │   ├── streamManager.js
 │   │   ├── streamProjectionRuntime.js
@@ -973,6 +980,7 @@ VCPChat/
 │   │   ├── topicOutlineBatch.js
 │   │   ├── topicRiverQuote.js
 │   │   ├── topicSponsorDelivery.js
+│   │   ├── virtualTopics.js
 │   │   ├── windowAppIds.js
 │   │   ├── windowPinService.js
 │   │   ├── windowService.js
@@ -1016,7 +1024,8 @@ VCPChat/
 │   │   ├── source-link-helper.js
 │   │   ├── text-zoom-modal.js
 │   │   ├── topicOrder.js
-│   │   └── topicTitleInput.js
+│   │   ├── topicTitleInput.js
+│   │   └── topicUnread.js
 │   ├── ui-system/
 │   │   ├── conversation-status-panel/
 │   │   │   ├── branch-dialogs.js
@@ -1130,6 +1139,7 @@ VCPChat/
 │   │   │   ├── terminalAppearance.js
 │   │   │   ├── terminalDataTransform.js
 │   │   │   ├── terminalLinks.js
+│   │   │   ├── terminalPanel.js
 │   │   │   ├── terminalPixelScroll.js
 │   │   │   ├── terminalPoolEntries.js
 │   │   │   ├── terminalPromptLine.js
@@ -1268,9 +1278,14 @@ VCPChat/
 │   │   └── wavAudioEncoder.js
 │   ├── warpedFieldAtlas/
 │   │   ├── renderer/
+│   │   │   ├── atlas-3d.mjs
 │   │   │   ├── atlas-app.js
 │   │   │   ├── atlas.css
+│   │   │   ├── explore-3d.mjs
+│   │   │   ├── flight-3d.mjs
+│   │   │   ├── hud-3d.mjs
 │   │   │   ├── index.js
+│   │   │   ├── layout-3d.mjs
 │   │   │   ├── metric-slice.mjs
 │   │   │   ├── replay-measures.mjs
 │   │   │   ├── replay-player.mjs
@@ -1806,6 +1821,7 @@ VCPChat/
 │   │   ├── commit_coordinator.rs
 │   │   ├── commit_journal.rs
 │   │   ├── component.rs
+│   │   ├── diff_symbols.rs
 │   │   ├── edit.rs
 │   │   ├── edit_pipeline.rs
 │   │   ├── edit_service.rs
@@ -2113,7 +2129,8 @@ VCPChat/
 │   │   │   ├── CodeValidator.js
 │   │   │   ├── config.env.example
 │   │   │   ├── FileOperator.js
-│   │   │   └── plugin-manifest.json
+│   │   │   ├── plugin-manifest.json
+│   │   │   └── workspace.test.js
 │   │   ├── ForgeTax/
 │   │   │   ├── AI_GUIDE.md
 │   │   │   ├── forge-tax-service.js
@@ -2257,14 +2274,19 @@ VCPChat/
 │   │   │   │   ├── diff.py
 │   │   │   │   ├── errors.py
 │   │   │   │   ├── geometry.py
+│   │   │   │   ├── icons.py
 │   │   │   │   ├── image_edit.py
 │   │   │   │   ├── interaction.py
 │   │   │   │   ├── native.py
+│   │   │   │   ├── navigation.py
 │   │   │   │   ├── ocr.py
 │   │   │   │   ├── uia.py
 │   │   │   │   ├── uia_tree.py
 │   │   │   │   ├── views.py
+│   │   │   │   ├── vision_runtime.py
 │   │   │   │   └── windows.py
+│   │   │   ├── capture_strategy.json
+│   │   │   ├── navigateIntent.js
 │   │   │   ├── plugin-manifest.json
 │   │   │   ├── README.md
 │   │   │   ├── requirements.txt
@@ -2406,6 +2428,7 @@ VCPChat/
 │   │   │   ├── text.js
 │   │   │   └── validator.js
 │   │   └── memoryProtocolProjection.js
+│   ├── forgeGateway.js
 │   ├── frontend-plugin-loader.js
 │   ├── normalize-plugin-examples.js
 │   ├── Plugin.js
