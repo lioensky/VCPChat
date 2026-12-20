@@ -11,6 +11,7 @@ import '../../shared/modal-shell.js';
 import '../../shared/attachment-edit-modal.js';
 import '../../shared/source-link-helper.js';
 import '../../shared/code-context-format.js';
+import { mountAttachmentSortable, reconcileAttachmentsOrder } from '../attachmentSortable.js';
 
 let sideComposerUidSeq = 0;
 
@@ -74,11 +75,39 @@ export function createSideChatAttachments({
         });
     }
 
+    function reorder(fromIndex, toIndex, { orderedUids = null, skipDomRebuild = false } = {}) {
+        if (disposed || files.length < 2) return false;
+        const next = reconcileAttachmentsOrder(files, orderedUids, { fromIndex, toIndex });
+        const changed = next.length === files.length && next.some((item, idx) => item !== files[idx]);
+        if (!changed) return false;
+        files = next;
+        if (skipDomRebuild) {
+            previewArea.hidden = files.length === 0;
+            onChange?.();
+        } else {
+            render();
+        }
+        return true;
+    }
+
     function render() {
         if (disposed || !previewArea) return;
         if (typeof uiHelper?.updateAttachmentPreview === 'function') {
             uiHelper.updateAttachmentPreview(files, previewArea, removeAt, {
                 onOpenAttachment: openPendingAttachment,
+                getFiles: () => files,
+                mountSortable: (area) => mountAttachmentSortable({
+                    container: area,
+                    itemSelector: '.attachment-preview-item',
+                    ignoreSelector: '.file-preview-remove-btn',
+                    isLocked: () => Boolean(disposed || attachBtn?.disabled),
+                    electronAPI: chatAPI,
+                    onReorder: ({ fromIndex, toIndex, orderedUids }) => reorder(
+                        fromIndex,
+                        toIndex,
+                        { orderedUids, skipDomRebuild: true }
+                    ),
+                }),
             });
         }
         previewArea.hidden = files.length === 0;
@@ -318,6 +347,7 @@ export function createSideChatAttachments({
     return Object.freeze({
         get count() { return files.length; },
         getFiles() { return [...files]; },
+        reorder,
         replaceByTarget,
         replaceByHash,
         acceptStored(stored, options) {
@@ -345,6 +375,10 @@ export function createSideChatAttachments({
         },
         dispose() {
             disposed = true;
+            if (previewArea?._vcpAttachmentSortable) {
+                try { previewArea._vcpAttachmentSortable.destroy(); } catch { /* ignore */ }
+                delete previewArea._vcpAttachmentSortable;
+            }
             attachBtn?.removeEventListener('click', onAttachClick);
             attachBtn?.removeEventListener('contextmenu', onAttachContextMenu);
             emoticonBtn?.removeEventListener('click', toggleEmoticons);

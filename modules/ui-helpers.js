@@ -1152,7 +1152,13 @@
             console.error('[UI Helper] updateAttachmentPreview: attachmentPreviewArea is null or undefined!');
             return;
         }
-    
+
+        if (attachmentPreviewArea._vcpAttachmentSortable) {
+            try { attachmentPreviewArea._vcpAttachmentSortable.destroy(); } catch { /* ignore */ }
+            delete attachmentPreviewArea._vcpAttachmentSortable;
+        }
+
+        const ownerDoc = attachmentPreviewArea.ownerDocument || document;
         attachmentPreviewArea.innerHTML = ''; // Clear previous previews
         if (attachedFiles.length === 0) {
             attachmentPreviewArea.style.display = 'none';
@@ -1161,8 +1167,20 @@
         attachmentPreviewArea.style.display = 'flex'; // Show the area
     
         attachedFiles.forEach((af, index) => {
-            const prevDiv = document.createElement('div');
+            const prevDiv = ownerDoc.createElement('div');
             prevDiv.className = 'attachment-preview-item';
+            prevDiv.dataset.attachmentIndex = String(index);
+            const editUid = af?._clientEditUid || af?._fileManagerData?._clientEditUid || '';
+            if (editUid) prevDiv.dataset.clientEditUid = String(editUid);
+
+            const getLiveIndex = () => {
+                const parsed = Number.parseInt(prevDiv.dataset.attachmentIndex, 10);
+                return Number.isInteger(parsed) && parsed >= 0 ? parsed : index;
+            };
+            const getLiveAttachment = (liveIdx) => {
+                const list = typeof options?.getFiles === 'function' ? options.getFiles() : attachedFiles;
+                return (Array.isArray(list) && list[liveIdx]) ? list[liveIdx] : af;
+            };
     
             const fileType = af.file.type;
             const fileName = af.originalName || af.file.name || '';
@@ -1193,19 +1211,21 @@
                 if (event?.target?.closest?.('.file-preview-remove-btn')) return;
                 event?.preventDefault?.();
                 event?.stopPropagation?.();
+                const liveIdx = getLiveIndex();
+                const liveAf = getLiveAttachment(liveIdx);
                 if (typeof options?.onOpenAttachment === 'function') {
-                    options.onOpenAttachment(af, index);
+                    options.onOpenAttachment(liveAf, liveIdx);
                     return;
                 }
                 const editHelper = globalThis.VCPAttachmentEditHelper;
-                const ownerDoc = attachmentPreviewArea.ownerDocument || document;
                 const currentTheme = ownerDoc?.body?.classList?.contains('light-theme') ? 'light' : 'dark';
-                if (fileType.startsWith('image/')) {
+                const liveType = liveAf?.file?.type || fileType;
+                if (liveType.startsWith('image/')) {
                     if (editHelper?.openImageAttachment) {
                         editHelper.openImageAttachment({
-                            attachment: af,
+                            attachment: liveAf,
                             targetKind: 'composer',
-                            attachmentIndex: index,
+                            attachmentIndex: liveIdx,
                             theme: currentTheme,
                             uiHelper: uiHelperFunctions,
                         });
@@ -1213,9 +1233,9 @@
                     }
                 } else if (editHelper?.openFileAttachment) {
                     editHelper.openFileAttachment({
-                        attachment: af,
+                        attachment: liveAf,
                         targetKind: 'composer',
-                        attachmentIndex: index,
+                        attachmentIndex: liveIdx,
                         uiHelper: uiHelperFunctions,
                         doc: ownerDoc,
                     });
@@ -1229,26 +1249,27 @@
             });
     
             if (fileType.startsWith('image/')) {
-                const thumbnailImg = document.createElement('img');
+                const thumbnailImg = ownerDoc.createElement('img');
                 thumbnailImg.className = 'attachment-thumbnail-image';
+                thumbnailImg.draggable = false;
                 thumbnailImg.src = af.localPath; // Assumes localPath is a usable URL (e.g., file://)
                 thumbnailImg.alt = af.originalName || af.file.name;
                 thumbnailImg.onerror = () => { // Fallback to icon if image fails to load
                     thumbnailImg.remove(); // Remove broken image
-                    const iconSpanFallback = document.createElement('span');
+                    const iconSpanFallback = ownerDoc.createElement('span');
                     iconSpanFallback.className = 'file-preview-icon';
                     iconSpanFallback.innerHTML = filePreviewIconMarkup;
                     prevDiv.prepend(iconSpanFallback); // Add fallback icon at the beginning
                 };
                 prevDiv.appendChild(thumbnailImg);
             } else {
-                const iconSpan = document.createElement('span');
+                const iconSpan = ownerDoc.createElement('span');
                 iconSpan.className = 'file-preview-icon';
                 iconSpan.innerHTML = fileVisual.iconMarkup;
                 prevDiv.appendChild(iconSpan);
             }
     
-            const nameSpan = document.createElement('span');
+            const nameSpan = ownerDoc.createElement('span');
             nameSpan.className = 'file-preview-name';
             let displayName = af.originalName || af.file.name;
             if (isScannedPdf) {
@@ -1260,7 +1281,7 @@
             nameSpan.textContent = displayName;
             prevDiv.appendChild(nameSpan);
     
-            const removeBtn = document.createElement('button');
+            const removeBtn = ownerDoc.createElement('button');
             removeBtn.type = 'button';
             removeBtn.className = 'file-preview-remove-btn';
             removeBtn.innerHTML = '×';
@@ -1268,17 +1289,22 @@
             removeBtn.onclick = (event) => {
                 event.preventDefault();
                 event.stopPropagation();
+                const liveIdx = getLiveIndex();
                 if (typeof removeAttachmentAt === 'function') {
-                    removeAttachmentAt(index);
+                    removeAttachmentAt(liveIdx);
                     return;
                 }
-                attachedFiles.splice(index, 1);
-                uiHelperFunctions.updateAttachmentPreview(attachedFiles, attachmentPreviewArea);
+                attachedFiles.splice(liveIdx, 1);
+                uiHelperFunctions.updateAttachmentPreview(attachedFiles, attachmentPreviewArea, null, options);
             };
             prevDiv.appendChild(removeBtn);
     
             attachmentPreviewArea.appendChild(prevDiv);
         });
+
+        if (typeof options?.mountSortable === 'function' && attachedFiles.length >= 2) {
+            attachmentPreviewArea._vcpAttachmentSortable = options.mountSortable(attachmentPreviewArea);
+        }
     };
 
     /**

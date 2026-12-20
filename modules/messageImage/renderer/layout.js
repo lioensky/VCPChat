@@ -194,7 +194,12 @@ function cloneFilteredNode(doc, sourceNode, settings, rootItem) {
     if (OMIT_TAGS.has(tag)) return { node: null, removedTool: false };
 
     if (isHtml) {
-        if (sourceNode.classList?.contains('message-image-pick-box')) return { node: null, removedTool: false };
+        if (sourceNode.classList?.contains('message-image-pick-box')
+            || sourceNode.classList?.contains('message-attachment-drag-handle')
+            || sourceNode.classList?.contains('message-attachment-eye-btn')
+            || sourceNode.classList?.contains('message-attachment-remove-btn')) {
+            return { node: null, removedTool: false };
+        }
         if (settings.excluded?.has(sourceNode)) return { node: null, removedTool: false };
         if (!settings.tools && matchesAny(sourceNode, TOOL_BLOCKS)) return { node: null, removedTool: true };
         if (!settings.thoughts && matchesAny(sourceNode, THOUGHT_BLOCKS)) return { node: null, removedTool: false };

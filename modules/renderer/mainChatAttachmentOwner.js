@@ -1,15 +1,20 @@
 /** Owns the main window's pending attachment state and preview projection. */
+import { reconcileAttachmentsOrder } from './attachmentSortable.js';
+
 let composerAttachmentUidSeq = 0;
 const itemUidMap = new WeakMap();
 
 export function getOrAssignAttachmentEditUid(item) {
     if (!item || typeof item !== 'object') return null;
-    if (item._clientEditUid) return item._clientEditUid;
-    if (item._fileManagerData?._clientEditUid) return item._fileManagerData._clientEditUid;
-    let uid = itemUidMap.get(item);
-    if (!uid) {
-        uid = `att_uid_${Date.now().toString(36)}_${++composerAttachmentUidSeq}`;
-        itemUidMap.set(item, uid);
+    const existing = item._clientEditUid || item._fileManagerData?._clientEditUid || itemUidMap.get(item);
+    const uid = existing || `att_uid_${Date.now().toString(36)}_${++composerAttachmentUidSeq}`;
+    itemUidMap.set(item, uid);
+    if (!item._clientEditUid && !Object.isFrozen(item)) {
+        item._clientEditUid = uid;
+    }
+    if (item._fileManagerData && typeof item._fileManagerData === 'object'
+        && !item._fileManagerData._clientEditUid && !Object.isFrozen(item._fileManagerData)) {
+        item._fileManagerData._clientEditUid = uid;
     }
     return uid;
 }
@@ -61,11 +66,22 @@ export function createMainChatAttachmentOwner({ renderPreview = null } = {}) {
         },
     });
 
-    const syncPreview = () => {
+    const syncPreview = (previewOptions = null) => {
         if (disposed) return false;
-        renderPreview?.(files, removeAt);
+        renderPreview?.(files, removeAt, previewOptions);
         return true;
     };
+
+    function reorder(fromIndex, toIndex, { orderedUids = null, skipDomRebuild = false } = {}) {
+        assertActive();
+        if (files.length < 2) return false;
+        const next = reconcileAttachmentsOrder(files, orderedUids, { fromIndex, toIndex });
+        const changed = next.length === files.length && next.some((item, idx) => item !== files[idx]);
+        if (!changed) return false;
+        files = Object.freeze(next);
+        syncPreview(skipDomRebuild ? { skipDomRebuild: true } : null);
+        return true;
+    }
 
     function removeAt(index) {
         assertActive();
@@ -129,6 +145,7 @@ export function createMainChatAttachmentOwner({ renderPreview = null } = {}) {
             return files;
         },
         removeAt,
+        reorder,
         replaceAt,
         replaceByTarget,
         replaceByHash,

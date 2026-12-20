@@ -57,8 +57,6 @@ export function createSideChatMessageEditor({
         const content = old.content && typeof old.content === 'object'
             ? { ...old.content, text: newText }
             : newText;
-        const next = history.slice();
-        next[index] = { ...old, content };
 
         const editing = active;
         editing.saving = true;
@@ -68,6 +66,12 @@ export function createSideChatMessageEditor({
         editing.editor.setAttribute('aria-busy', 'true');
         onSavingChange?.(true);
         try {
+            const latestBeforeSave = getHistory() || history;
+            const liveIndex = latestBeforeSave.findIndex(m => m?.id === messageId);
+            const targetIndex = liveIndex >= 0 ? liveIndex : index;
+            const baseMsg = latestBeforeSave[targetIndex] || old;
+            const next = latestBeforeSave.slice();
+            next[targetIndex] = { ...baseMsg, content };
             const result = await saveHistory(next);
             if (active !== editing) return;
             if (result && (result.success === false || result.error)) {
