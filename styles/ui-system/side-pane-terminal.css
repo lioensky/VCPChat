@@ -1,9 +1,12 @@
 /* --- Terminal tab (terminalSideProvider.js) --- */
 /* 切换入口宽度不随会话数量增加。列表沿用侧栏右键菜单的明暗主题。 */
 html .side-terminal-switcher:where(.vcp-ui-scope, .vcp-ui-scope *):not([hidden]) {
-    flex: none;
+    display: flex;
+    align-items: center;
+    flex: 0 1 auto;
+    max-width: 46%;
     min-width: 0;
-    padding: 6px 8px 0;
+    height: 100%;
 }
 
 html .side-terminal-switch-trigger:where(.vcp-ui-scope, .vcp-ui-scope *) {
@@ -12,10 +15,10 @@ html .side-terminal-switch-trigger:where(.vcp-ui-scope, .vcp-ui-scope *) {
     gap: 5px;
     box-sizing: border-box;
     max-width: 100%;
-    min-height: 28px;
-    padding: 4px 9px;
+    height: 100%;
+    padding: 0 7px 0 25px;
     border: 0;
-    border-radius: 6px;
+    border-radius: 999px 0 0 999px;
     background: transparent;
     color: var(--vcp-ui-text-primary, inherit);
     font: inherit;
@@ -49,7 +52,7 @@ html .side-terminal-switch-trigger:focus-visible:where(.vcp-ui-scope, .vcp-ui-sc
     outline: 1px solid currentColor;
     outline-offset: -1px;
 }
-html :is(.side-terminal-switch-trigger, .side-terminal-switch-menu button)[data-running="true"]:where(.vcp-ui-scope, .vcp-ui-scope *)::before {
+html .side-terminal-switch-menu button[data-running="true"]:where(.vcp-ui-scope, .vcp-ui-scope *)::before {
     content: "";
     flex: none;
     width: 6px;
@@ -61,9 +64,7 @@ html :is(.side-terminal-switch-trigger, .side-terminal-switch-menu button) > spa
     min-width: 0;
     white-space: nowrap;
     overflow: hidden;
-    padding-inline-end: 0.5em;
-    margin-inline-end: -0.5em;
-    mask-image: linear-gradient(to right, currentColor calc(100% - 0.5em), transparent);
+    text-overflow: ellipsis;
 }
 html .side-terminal-panes:where(.vcp-ui-scope, .vcp-ui-scope *) {
     flex: 1;
@@ -119,6 +120,7 @@ html .side-terminal-select-pill:where(.vcp-ui-scope, .vcp-ui-scope *) {
     max-width: 55%;
 }
 
+html .side-terminal-select-pill:has(> .side-terminal-switcher:not([hidden])):where(.vcp-ui-scope, .vcp-ui-scope *),
 html .side-terminal-ws-select:where(.vcp-ui-scope, .vcp-ui-scope *),
 html .side-terminal-actions:where(.vcp-ui-scope, .vcp-ui-scope *) {
     height: var(--side-terminal-pill-h);
@@ -143,10 +145,39 @@ html .side-terminal-ws-select:where(.vcp-ui-scope, .vcp-ui-scope *) {
     outline: none;
     cursor: default;
 }
-html .side-terminal-ws-select:hover:not(:disabled):where(.vcp-ui-scope, .vcp-ui-scope *) { background: var(--side-terminal-pill-hover); }
 html .side-terminal-ws-select:focus-visible:where(.vcp-ui-scope, .vcp-ui-scope *) { border-color: var(--side-terminal-pill-border-strong); }
+
 html .side-terminal-ws-select:disabled:where(.vcp-ui-scope, .vcp-ui-scope *) { cursor: default; opacity: 0.6; }
 html .side-terminal-ws-select option:where(.vcp-ui-scope, .vcp-ui-scope *) { background: var(--vcp-ui-color-background, var(--vcp-ui-port-color-18181b)); color: var(--vcp-ui-text-primary, inherit); }
+
+html .side-terminal-select-pill:has(> .side-terminal-switcher:not([hidden])):where(.vcp-ui-scope, .vcp-ui-scope *) {
+    max-width: none;
+}
+
+html .side-terminal-switcher:not([hidden]):where(.vcp-ui-scope, .vcp-ui-scope *)::after {
+    content: '';
+    flex: none;
+    width: 1px;
+    height: 16px;
+    background: var(--side-terminal-pill-border-strong);
+}
+
+html .side-terminal-switcher:where(:not([hidden])) ~ .side-terminal-ws-select:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    flex: 1 1 0;
+    height: 100%;
+    padding-left: 10px;
+    border: 0;
+    border-radius: 0 999px 999px 0;
+    box-shadow: none;
+    background: transparent;
+}
+
+html .side-terminal-ws-select:hover:not(:disabled):where(.vcp-ui-scope, .vcp-ui-scope *) { background: var(--side-terminal-pill-hover); }
+
+html .side-terminal-switcher:not([hidden]) ~ .side-terminal-ws-select:focus-visible:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    outline: 1px solid currentColor;
+    outline-offset: -1px;
+}
 
 /* 连接状态点：已连接绿、过渡中琥珀、已退出灰、出错红 */
 html .side-terminal-status-dot:where(.vcp-ui-scope, .vcp-ui-scope *) {

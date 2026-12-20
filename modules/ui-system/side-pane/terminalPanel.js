@@ -75,12 +75,19 @@ export function createTerminalPanel({ doc, controller, pool, mountSession, query
                 if (slot.host === host) drop(id);
                 throw error;
             });
+            if (id === selected) dockSwitcher(host);
             return slot.pending;
+        }
+
+        function dockSwitcher(host) {
+            const pill = host?.querySelector('.side-terminal-select-pill');
+            if (pill && view && view.bar.parentNode !== pill) pill.prepend(view.bar);
         }
 
         function paint() {
             if (!view) return;
             for (const [id, slot] of slots) if (slot.host) slot.host.hidden = selected !== id;
+            dockSwitcher(slots.get(selected)?.host);
             const item = items.find(entry => entry.id === selected);
             view.name.textContent = item ? nameOf(item) : '终端';
             view.trigger.setAttribute('aria-label', '切换终端，当前为' + view.name.textContent);
@@ -103,14 +110,16 @@ export function createTerminalPanel({ doc, controller, pool, mountSession, query
 
         async function select(id, manual = false) {
             if (!id || closed) return;
-            const origin = doc.activeElement;
             if (manual) {
                 lastInput = -Infinity;
                 composing = false;
             }
             selected = id;
             paint();
-            const handle = await ensure(id);
+            const pending = ensure(id);
+            if (manual) view?.trigger.focus({ preventScroll: true });
+            const origin = doc.activeElement;
+            const handle = await pending;
             if (selected === id && view && handle) {
                 handle.fit?.();
                 if (manual && origin === doc.activeElement && view.body.isConnected
@@ -151,7 +160,6 @@ export function createTerminalPanel({ doc, controller, pool, mountSession, query
                     option.append(doc.createElement('span'));
                     option.addEventListener('click', () => {
                         openMenu(false);
-                        view.trigger.focus({ preventScroll: true });
                         void select(id, true).catch(report);
                     });
                 }
@@ -265,7 +273,7 @@ export function createTerminalPanel({ doc, controller, pool, mountSession, query
             const body = doc.createElement('div');
             body.className = 'side-terminal-panes';
             element.classList.add('side-terminal-panel');
-            element.replaceChildren(bar, body);
+            element.replaceChildren(body);
             const mounted = { body, bar, trigger, name, menu, scope, disposeMenu };
             view = mounted;
             if (requested) selected = requested;
