@@ -63,17 +63,41 @@ function buildAndDeploy() {
 
     fs.mkdirSync(destinationDirectory, { recursive: true });
     try {
+        for (const entry of fs.readdirSync(destinationDirectory)) {
+            if (entry.startsWith(`${target.executableName}.running-old-`)) {
+                try { fs.rmSync(path.join(destinationDirectory, entry), { force: true }); } catch (_e) { /* still running */ }
+            }
+        }
+    } catch (_e) { /* ignore sweep error */ }
+
+    let displacedPath = null;
+    try {
         fs.copyFileSync(sourcePath, temporaryPath);
         if (target.platform !== 'win32') fs.chmodSync(temporaryPath, 0o755);
-        // 运行中的 sidecar 在 Windows 上会锁住 exe：先尝试删除，失败时给出可操作提示。
+        // Windows locks running executables against deletion, but permits renaming a live image in
+        // the same directory so hot rebuilds succeed while VChat holds the previous sidecar.
         if (fs.existsSync(destinationPath)) {
             try {
                 fs.rmSync(destinationPath, { force: true });
             } catch (error) {
-                fail(`无法替换 ${destinationPath}（${error.code || error.message}）。请先停止 VCPDistributedServer / VChat 后重试。`);
+                if (target.platform === 'win32' && (error.code === 'EPERM' || error.code === 'EBUSY' || error.code === 'EACCES')) {
+                    displacedPath = `${destinationPath}.running-old-${process.pid}-${Date.now()}`;
+                    try {
+                        fs.renameSync(destinationPath, displacedPath);
+                    } catch (renameErr) {
+                        fail(`无法替换或旁路重命名 ${destinationPath}（${renameErr.code || renameErr.message}）。`);
+                    }
+                } else {
+                    fail(`无法替换 ${destinationPath}（${error.code || error.message}）。请先停止 VCPDistributedServer / VChat 后重试。`);
+                }
             }
         }
         fs.renameSync(temporaryPath, destinationPath);
+    } catch (deployErr) {
+        if (displacedPath && !fs.existsSync(destinationPath) && fs.existsSync(displacedPath)) {
+            try { fs.renameSync(displacedPath, destinationPath); } catch (_e) { /* best effort */ }
+        }
+        throw deployErr;
     } finally {
         fs.rmSync(temporaryPath, { force: true });
     }

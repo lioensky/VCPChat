@@ -59,8 +59,11 @@ function registrySignature(root) {
     return { reg, key: parts.join('|') };
 }
 
-/** @returns {Promise<{status:'ok'|'absent'|'failed', apis:Array, roleGlobals:object|null, error?:string}>} */
-function loadPreloadDecls(root, { timeoutMs = 5000 } = {}) {
+/** @returns {Promise<{status:'ok'|'absent'|'disabled'|'failed', apis:Array, roleGlobals:object|null, error?:string}>} */
+function loadPreloadDecls(root, { timeoutMs = 5000, allowExec = true } = {}) {
+    if (allowExec === false) {
+        return Promise.resolve({ status: 'disabled', apis: [], roleGlobals: null });
+    }
     const sig = registrySignature(root);
     if (!sig) return Promise.resolve({ status: 'absent', apis: [], roleGlobals: null });
     const hit = declCache.get(root);
@@ -881,12 +884,12 @@ function createGraphCache({ maxRoots = 12 } = {}) {
     const withBridge = (globals, facts) => [...new Set([...globals, ...aliasNames(facts)])].sort();
     const dirsKey = dirs => Array.isArray(dirs) && dirs.length ? [...new Set(dirs)].sort() : null;
     const result = (graph, cacheHit, builtAt) => ({ graph, cacheHit, decls: graph.decls, builtAt });
-    async function getGraph(root, { indexer, glob, ignoreDirs, maxAgeMs = 0, traceMode = 'static' } = {}) {
+    async function getGraph(root, { indexer, glob, ignoreDirs, maxAgeMs = 0, traceMode = 'static', allowPreloadExec = true } = {}) {
         root = path.resolve(root);
         if (typeof indexer?.facts !== 'function') throw new TypeError('Graph cache requires indexer.facts');
         if (!indexerKeys.has(indexer)) indexerKeys.set(indexer, ++nextIndexer);
         const dirs = dirsKey(ignoreDirs);
-        const mode = traceMode === 'registry-assisted' ? traceMode : 'static';
+        const mode = (allowPreloadExec !== false && traceMode === 'registry-assisted') ? traceMode : 'static';
         const signature = mode === 'static' ? null : registrySignature(root)?.key ?? null;
         const fullKey = JSON.stringify([root, indexerKeys.get(indexer), null, dirs, mode]);
         const key = glob ? JSON.stringify([root, indexerKeys.get(indexer), glob, dirs, mode]) : fullKey;

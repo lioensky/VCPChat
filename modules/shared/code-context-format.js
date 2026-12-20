@@ -90,6 +90,7 @@
         if (bufferState === 'dirty') stateNote = ' (编辑器未保存草稿)';
         else if (bufferState === 'diff-before') stateNote = ' (改动前旧版)';
         else if (bufferState === 'diff-after') stateNote = ' (改动后新版)';
+        else if (bufferState === 'diff-hunk') stateNote = ' (施工节点快照 Diff)';
         return `${prefix}${cleanRel}${lineTag}${stateNote}`.trim();
     }
 
@@ -185,6 +186,50 @@
             : cleaned;
     }
 
+    /**
+     * 将施工台节点的改动前后快照压缩为有界、带上下文的统一 Diff 片段（供「引用到对话」投递）。
+     */
+    function formatUnifiedNodeDiffSnippet({ beforeText = '', afterText = '', op = 'edit', maxLines = 160 } = {}) {
+        const norm = s => String(s ?? '').replace(/\r\n?/g, '\n');
+        const aRaw = norm(beforeText);
+        const bRaw = norm(afterText);
+        const a = aRaw ? aRaw.replace(/\n$/, '').split('\n') : [];
+        const b = bRaw ? bRaw.replace(/\n$/, '').split('\n') : [];
+
+        if (!a.length && !b.length) return `@@ (${op}: 空内容快照) @@`;
+        let prefix = 0;
+        while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
+            prefix += 1;
+        }
+        let ae = a.length;
+        let be = b.length;
+        while (ae > prefix && be > prefix && a[ae - 1] === b[be - 1]) {
+            ae -= 1;
+            be -= 1;
+        }
+        if (prefix === ae && prefix === be) {
+            return '@@ 快照文本无行级差异 @@';
+        }
+        const ctx = 3;
+        const ctxStart = Math.max(0, prefix - ctx);
+        const aCtxEnd = Math.min(a.length, ae + ctx);
+        const bCtxEnd = Math.min(b.length, be + ctx);
+
+        const out = [
+            `@@ -${ctxStart + 1},${Math.max(0, aCtxEnd - ctxStart)} +${ctxStart + 1},${Math.max(0, bCtxEnd - ctxStart)} @@`,
+        ];
+        for (let i = ctxStart; i < prefix; i++) out.push(` ${a[i]}`);
+        for (let i = prefix; i < ae; i++) out.push(`-${a[i]}`);
+        for (let i = prefix; i < be; i++) out.push(`+${b[i]}`);
+        for (let i = be; i < bCtxEnd; i++) out.push(` ${b[i]}`);
+
+        if (out.length > maxLines) {
+            const omitted = out.length - maxLines;
+            return `${out.slice(0, maxLines).join('\n')}\n... (已折叠其余 ${omitted} 行快照差异)`;
+        }
+        return out.join('\n');
+    }
+
     return Object.freeze({
         LARGE_SELECTION_LINES,
         LARGE_SELECTION_CHARS,
@@ -193,6 +238,7 @@
         formatLocationAnchor,
         formatCodeSnippetBlock,
         formatDiagnosticPrompt,
+        formatUnifiedNodeDiffSnippet,
         extractLineRangeFromText,
         inspectSelectionScale,
         normalizePathKey,

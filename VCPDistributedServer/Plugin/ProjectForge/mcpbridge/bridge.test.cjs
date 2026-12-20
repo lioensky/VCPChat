@@ -213,6 +213,79 @@ test('legacy private db and workspace settings are rejected', async t => {
         assert.throws(()=>loadConfig(file),/invalid config/);
     }
 });
+
+test('bridge config token field and forgeGateway plugin config.env hot fallback work without OS env', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(),'pf-native-cfg-'));
+    t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+    const cfgFile = path.join(dir,'cfg.json');
+    const prevEnvToken = process.env.PROJECTFORGE_MCP_TOKEN;
+    const prevEnvEval = process.env.PROJECTFORGE_MCP_EVALSYMBOL;
+    delete process.env.PROJECTFORGE_MCP_TOKEN;
+    delete process.env.PROJECTFORGE_MCP_EVALSYMBOL;
+    t.after(() => {
+        if (prevEnvToken === undefined) delete process.env.PROJECTFORGE_MCP_TOKEN; else process.env.PROJECTFORGE_MCP_TOKEN = prevEnvToken;
+        if (prevEnvEval === undefined) delete process.env.PROJECTFORGE_MCP_EVALSYMBOL; else process.env.PROJECTFORGE_MCP_EVALSYMBOL = prevEnvEval;
+    });
+
+    const strongToken = 'f'.repeat(64);
+    await fs.writeFile(cfgFile, JSON.stringify({ port: 5974, token: strongToken, enableEval: true }));
+    assert.equal(loadConfig(cfgFile).token, strongToken);
+    await fs.writeFile(cfgFile, JSON.stringify({ port: 5974, token: 12345 }));
+    assert.throws(() => loadConfig(cfgFile), /invalid config/);
+    await fs.writeFile(cfgFile, JSON.stringify({ port: 5974, token: 'too-short' }));
+    assert.throws(() => loadConfig(cfgFile), /32\+ chars/);
+
+    const calls = [];
+    const manager = {
+        getPlugin: name => name === 'ProjectForge' ? { basePath: dir } : undefined,
+        async processToolCall(plugin, args, ctx) {
+            calls.push({ plugin, args, ctx });
+            return { content: [{ type: 'text', text: 'eval-ok' }], details: { command: args.command, status: 'returned' } };
+        },
+    };
+    const app = require('express')();
+    app.use(require('express').json());
+    require('../../../forgeGateway')(app, manager, { list: () => [], getActiveWorkspaceId: () => '' });
+    const host = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+    t.after(() => new Promise(resolve => host.close(resolve)));
+    const url = `http://127.0.0.1:${host.address().port}/projectforge/mcp`;
+
+    // 1. Before config.env defines token -> 404
+    const res404 = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${strongToken}` },
+        body: JSON.stringify({ name: 'pf_list_workspaces', args: { maid: 'TestMaid' } }),
+    });
+    assert.equal(res404.status, 404);
+
+    // 2. Write config.env on disk -> hot-activates token (200/403) without restarting host
+    await fs.writeFile(path.join(dir, 'config.env'), `PROJECTFORGE_MCP_TOKEN=${strongToken}\nPROJECTFORGE_MCP_EVALSYMBOL=false\n`);
+    const res403 = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer wrong' },
+        body: JSON.stringify({ name: 'pf_list_workspaces', args: { maid: 'TestMaid' } }),
+    });
+    assert.equal(res403.status, 403);
+
+    const resEvalDisabled = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${strongToken}` },
+        body: JSON.stringify({ name: 'pf_eval_symbol', args: { maid: 'TestMaid', projectId: 'p1', path: 'a.js#fn' } }),
+    });
+    assert.equal(resEvalDisabled.status, 400);
+
+    // 3. Toggle PROJECTFORGE_MCP_EVALSYMBOL=true in config.env -> hot-enables command immediately
+    await fs.writeFile(path.join(dir, 'config.env'), `PROJECTFORGE_MCP_TOKEN=${strongToken}\nPROJECTFORGE_MCP_EVALSYMBOL=true\n`);
+    const resEvalOk = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${strongToken}` },
+        body: JSON.stringify({ name: 'pf_eval_symbol', args: { maid: 'TestMaid', projectId: 'p1', path: 'a.js#fn' } }),
+    });
+    assert.equal(resEvalOk.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].args.maid, 'TestMaid');
+    assert.equal(calls[0].args.command, 'EvalSymbol');
+});
 test('opt-in topic tools send ESCAPE blocks with Bearer auth and map 500 plugin_error to isError', async t => {
     const requests = [];
     let nextReply = { status: 200, body: { agents: [{ id: 'Kerr_1', name: 'Kerr', type: 'agent' }], total: 1 } };

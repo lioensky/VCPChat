@@ -47,6 +47,31 @@
       "type": "boolean",
       "description": "启用 AST 符号索引（Outline / FindSymbol / symbol= 寻址）。索引器进程在首次需要符号时才启动；关闭或二进制缺失时自动退回正则定位，不影响其他施工命令。",
       "default": true
+    },
+    "PROJECTFORGE_MCP_TOKEN": {
+      "type": "string",
+      "description": "本机 MCP 中央代理 Bearer 鉴权令牌（至少 32 字符启用 /projectforge/mcp 环回网关，留空回退同名环境变量）。",
+      "default": ""
+    },
+    "PROJECTFORGE_MCP_ALLOW_CREATE_WORKSPACE": {
+      "type": "boolean",
+      "description": "允许外部 MCP 客户端登记新中央工作区（pf_create_workspace）。",
+      "default": false
+    },
+    "PROJECTFORGE_MCP_EVALSYMBOL": {
+      "type": "boolean",
+      "description": "允许外部 MCP 客户端通过中央网关调用 EvalSymbol（需桥端同时开启 enableEval）。",
+      "default": false
+    },
+    "PROJECTFORGE_MCP_BASH": {
+      "type": "boolean",
+      "description": "允许外部 MCP 客户端通过中央网关调用 Bash（需同时开启 BASH_ENABLED 与桥端 enableBash）。",
+      "default": false
+    },
+    "PROJECTFORGE_MCP_PURGEPROJECTS": {
+      "type": "boolean",
+      "description": "允许外部 MCP 客户端通过中央网关调用 PurgeProjects（需桥端同时开启 enablePurge）。",
+      "default": false
     }
   },
   "capabilities": {

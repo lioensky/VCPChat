@@ -257,8 +257,22 @@ async function selectProject(projectId, { keepTab = false } = {}) {
 function renderHeader() {
     const { project } = state.detail;
     const ri = project.rootInfo || {};
+    const topics = Array.isArray(state.detail.workTopics)
+        ? state.detail.workTopics
+        : (Array.isArray(project.work_topics) ? project.work_topics : []);
+    const topicsHtml = topics.length ? `<div class="pf-topic-strip">${topics.map(wt => {
+        const tid = String(wt.topic_id || '').trim();
+        const isVirtual = tid.startsWith('vtopic_');
+        const shortId = tid.length > 22 ? `${tid.slice(0, 12)}…${tid.slice(-6)}` : tid;
+        return `<button type="button" class="pf-topic-pill${isVirtual ? ' virtual' : ''}" data-copy-topic="${escapeHtml(tid)}" title="点击复制施工话题 ID：${escapeHtml(tid)}（登记于 ${escapeHtml(fmtTime(wt.registered_at))}）">${isVirtual ? '📡 外部会话' : '💬 施工话题'} ${maidHtml(wt.maid)} <code>${escapeHtml(shortId)}</code></button>`;
+    }).join('')}</div>` : '';
     $('project-header').innerHTML = `
-        <h2>${escapeHtml(project.name)} ${statusBadge(project)}</h2>
+        <div class="pf-header-bar">
+            <h2>${escapeHtml(project.name)} ${statusBadge(project)}</h2>
+            <div class="pf-header-actions">
+                <button id="scan-impact-btn" class="btn small" type="button" data-scan-impact title="比对工作树与工程末态快照，检查移除的导出符号是否在仓内仍被下游引用">🩺 实况断链体检</button>
+            </div>
+        </div>
         <div class="header-meta">
             <span>ID <code>${escapeHtml(project.id)}</code></span>
             <span>工作区 ${escapeHtml(ri.workspaceAlias || project.workspace_alias || '-')}</span>
@@ -266,8 +280,66 @@ function renderHeader() {
             <span>创建者 ${maidHtml(project.created_by)}</span>
             <span>创建于 ${escapeHtml(fmtTime(project.created_at))}</span>
         </div>
+        ${topicsHtml}
+        <div id="write-impact-drawer" class="pf-impact-drawer" hidden></div>
         ${ri.writable === false ? `<div class="warn-line">⚠ ${escapeHtml(ri.blockedReason || '工程只读')}（无法回退）</div>` : ''}
         ${project.deleted_at ? `<div class="warn-line">⚠ 工程已被 ${escapeHtml(project.deleted_by ? '@' + project.deleted_by : '')} 删除（仅数据库记录）</div>` : ''}`;
+}
+
+async function runWriteImpactScan() {
+    const projectId = state.currentId;
+    const drawer = $('write-impact-drawer');
+    const btn = $('scan-impact-btn');
+    if (!projectId || !drawer || typeof api.projectForgeScanWriteImpact !== 'function') return;
+    if (btn) { btn.disabled = true; btn.textContent = '🩺 体检中…'; }
+    drawer.hidden = false;
+    drawer.className = 'pf-impact-drawer';
+    drawer.textContent = '正在核对磁盘工作树新鲜度并扫描跨文件导出引用…';
+    try {
+        const res = await call(api.projectForgeScanWriteImpact(projectId));
+        if (state.currentId !== projectId || !$('write-impact-drawer')) return;
+        const target = $('write-impact-drawer');
+        const closeBtn = '<button type="button" class="git-icon-btn" data-close-impact title="收起体检抽屉">✕</button>';
+        if (!res.fresh) {
+            target.className = 'pf-impact-drawer status-gated';
+            const divList = Array.isArray(res.divergedFiles) && res.divergedFiles.length
+                ? `<ul class="pf-impact-list">${res.divergedFiles.map(d => `<li><code>${escapeHtml(d.filePath)}</code></li>`).join('')}</ul>`
+                : '';
+            target.innerHTML = `<div class="pf-impact-head"><span>⏸ 已启用新鲜度安全门控（零假阳性保护）</span>${closeBtn}</div><div>${escapeHtml(res.reason || '当前磁盘状态不满足实况断链扫描前置条件。')}</div>${divList}`;
+            return;
+        }
+        const broken = Array.isArray(res.brokenExports) ? res.brokenExports : [];
+        const tests = Array.isArray(res.affectedTests) ? res.affectedTests : [];
+        if (broken.length > 0) {
+            target.className = 'pf-impact-drawer status-broken';
+            const brokenHtml = `<ul class="pf-impact-list">${broken.map(item => {
+                const callers = Array.isArray(item.callers) && item.callers.length
+                    ? ` → 仍被引用：${item.callers.map(c => `<code>${escapeHtml(`${c.file || c.path}:${c.line || 1}`)}</code>`).join('、')}`
+                    : '';
+                return `<li>移除导出 <code>${escapeHtml(`${item.file || item.path}#${item.symbol || item.name}`)}</code>${callers}</li>`;
+            }).join('')}</ul>`;
+            const testNote = tests.length
+                ? `<div class="muted" style="margin-top:6px">建议回归单测：${tests.slice(0, 6).map(t => `<code>${escapeHtml(typeof t === 'string' ? t : (t.file || t.path || ''))}</code>`).join('、')}</div>`
+                : '';
+            target.innerHTML = `<div class="pf-impact-head"><span style="color:var(--pf-danger)">⚠ 检出 ${broken.length} 处疑似存活导出断链（已核验 ${res.checkedFiles || 0} 个改动文件）</span>${closeBtn}</div>${brokenHtml}${testNote}`;
+            return;
+        }
+        target.className = 'pf-impact-drawer status-clean';
+        const testNote = tests.length
+            ? `<div class="muted" style="margin-top:4px">关联回归测试：${tests.slice(0, 6).map(t => `<code>${escapeHtml(typeof t === 'string' ? t : (t.file || t.path || ''))}</code>`).join('、')}</div>`
+            : '';
+        target.innerHTML = `<div class="pf-impact-head"><span style="color:var(--pf-ok)">✓ 实况体检通过（${res.checkedFiles || 0} 个改动文件与末态快照一致，0 处导出断链）</span>${closeBtn}</div>${res.reason ? `<div>${escapeHtml(res.reason)}</div>` : ''}${testNote}`;
+    } catch (error) {
+        if ($('write-impact-drawer')) {
+            $('write-impact-drawer').className = 'pf-impact-drawer status-broken';
+            $('write-impact-drawer').textContent = `断链体检失败：${error.message}`;
+        }
+    } finally {
+        if ($('scan-impact-btn')) {
+            $('scan-impact-btn').disabled = false;
+            $('scan-impact-btn').textContent = '🩺 实况断链体检';
+        }
+    }
 }
 
 function renderOverview() {
@@ -370,8 +442,46 @@ function nodeRowHtml(n) {
             ${opBadge(n.op)}
             <span class="path mono" title="${escapeHtml(n.file_path)}">${escapeHtml(n.file_path)}</span>
             <span class="muted">${escapeHtml(n.reason || n.summary || '')}</span>
+            <span class="pf-symbol-chips" data-tl-sym="${n.id}" hidden></span>
             <span><span class="plus">+${n.added}</span>/<span class="minus">-${n.removed}</span></span>
         </div>`;
+}
+
+function formatSymbolPillsInline(entry, maxCount = 5) {
+    if (!entry || !Array.isArray(entry.symbols) || !entry.symbols.length) return '';
+    const prefixOf = c => (c === 'added' ? '+' : c === 'removed' ? '−' : '~');
+    const pills = entry.symbols.slice(0, maxCount).map(sym => {
+        const cls = sym.change === 'added' ? 'sym-added' : (sym.change === 'removed' ? 'sym-removed' : 'sym-modified');
+        const label = sym.qualified || sym.name || '';
+        return `<span class="pf-sym-chip ${cls}" title="${escapeHtml(`${sym.kind || 'symbol'} ${label}`)}">${prefixOf(sym.change)}${escapeHtml(label)}</span>`;
+    }).join('');
+    const rest = Math.max(0, (Number(entry.totalChanged) || entry.symbols.length) - maxCount);
+    return pills + (rest > 0 ? `<span class="pf-sym-more">+${rest}</span>` : '');
+}
+
+async function hydrateTimelineSymbols(box, nodes) {
+    if (typeof api.projectForgeGetNodeDiffSymbols !== 'function' || !Array.isArray(nodes) || !nodes.length) return;
+    const items = nodes
+        .filter(n => n.op !== 'external' && (n.before_hash || n.after_hash))
+        .slice(0, 32)
+        .map(n => ({
+            key: String(n.id),
+            filePath: n.file_path || '',
+            beforeHash: n.before_hash || null,
+            afterHash: n.after_hash || null,
+        }));
+    if (!items.length) return;
+    try {
+        const res = await call(api.projectForgeGetNodeDiffSymbols(items));
+        if (!box.isConnected) return;
+        const byKey = res?.byKey || {};
+        for (const item of items) {
+            const html = formatSymbolPillsInline(byKey[item.key], 3);
+            if (!html) continue;
+            const slot = box.querySelector(`[data-tl-sym="${CSS.escape(item.key)}"]`);
+            if (slot) { slot.innerHTML = html; slot.hidden = false; }
+        }
+    } catch (_e) { /* ignore progressive enhancement failure */ }
 }
 
 async function toggleBatch(item) {
@@ -383,6 +493,7 @@ async function toggleBatch(item) {
         const { nodes } = await call(api.projectForgeGetBatch(state.currentId, Number(item.dataset.batch)));
         box.innerHTML = nodes.map(nodeRowHtml).join('') || '<p class="muted">无节点</p>';
         box.dataset.loaded = '1';
+        void hydrateTimelineSymbols(box, nodes);
     } catch (error) {
         box.innerHTML = `<p class="muted">加载失败：${escapeHtml(error.message)}</p>`;
     }
@@ -512,7 +623,8 @@ async function openNode(nodeId) {
         <span><span class="plus">+${node.added}</span>/<span class="minus">-${node.removed}</span></span>
         ${todo ? `<span>关联 Todo #${todo.seq} ${escapeHtml(todo.title)}</span>` : ''}
         ${laterChanges ? `<span style="color:var(--pf-warn)">此后该文件还有 ${laterChanges} 次改动</span>` : ''}
-        <span class="reason">${escapeHtml(node.reason || batch?.reason || node.summary || '（未记录原因）')}</span>`;
+        <span class="reason">${escapeHtml(node.reason || batch?.reason || node.summary || '（未记录原因）')}</span>
+        <div id="node-ast-symbols" class="pf-symbol-chips" hidden></div>`;
     $('revert-reason').value = '';
 
     const writable = state.detail?.project?.rootInfo?.writable !== false && !state.detail?.project?.deleted_at;
@@ -525,6 +637,9 @@ async function openNode(nodeId) {
     const fallback = $('diff-fallback');
     const binary = before.binary || after.binary;
     $('diff-wrap-btn').disabled = binary;
+    if ($('node-quote-chat-btn')) {
+        $('node-quote-chat-btn').disabled = binary || typeof api.sourceSendToChat !== 'function';
+    }
     if (binary) {
         fallback.hidden = false;
         fallback.textContent = `二进制文件，无法显示差异（改动前 ${before.size} B → 改动后 ${after.size} B）。`;
@@ -534,6 +649,64 @@ async function openNode(nodeId) {
     fallback.hidden = true;
     $('diff-view').hidden = false;
     buildDiffView();
+
+    if (typeof api.projectForgeGetNodeDiffSymbols === 'function' && (node.before_hash || node.after_hash)) {
+        call(api.projectForgeGetNodeDiffSymbols([{
+            key: String(node.id),
+            filePath: node.file_path || '',
+            beforeHash: node.before_hash || null,
+            afterHash: node.after_hash || null,
+        }])).then(res => {
+            if (state.currentNode !== detail) return;
+            const slot = $('node-ast-symbols');
+            const html = formatSymbolPillsInline(res?.byKey?.[String(node.id)], 8);
+            if (slot && html) { slot.innerHTML = html; slot.hidden = false; }
+        }).catch(() => {});
+    }
+}
+
+async function quoteCurrentNodeToChat(event) {
+    const detail = state.currentNode;
+    const project = state.detail?.project;
+    if (!detail || !project || typeof api.sourceSendToChat !== 'function') return;
+    const { node, batch, before, after } = detail;
+    if (before.binary || after.binary) {
+        toast('二进制节点快照不支持作为文本片段引用。', 'error');
+        return;
+    }
+    const fmt = window.VCPCodeContextFormat;
+    const diffBody = fmt?.formatUnifiedNodeDiffSnippet
+        ? fmt.formatUnifiedNodeDiffSnippet({
+            beforeText: before.exists ? before.text : '',
+            afterText: after.exists ? after.text : '',
+            op: node.op,
+            maxLines: 160,
+        })
+        : `@@ ${node.op} ${node.file_path} @@`;
+    const headerMeta = `[ProjectForge ${project.id} · b${node.batch_id ?? '-'} · n${node.id} · @${batch?.maid || '未署名'} · ${node.reason || batch?.reason || node.op}]`;
+    const ri = project.rootInfo || {};
+    try {
+        const res = await call(api.sourceSendToChat({
+            kind: 'diff-hunk',
+            target: 'main',
+            focusComposer: Boolean(event?.shiftKey),
+            workspaceId: ri.vchatWorkspaceId || '',
+            workspaceAlias: ri.workspaceAlias || project.workspace_alias || project.name || 'ProjectForge',
+            items: [{
+                relPath: node.file_path,
+                language: 'diff',
+                bufferState: 'diff-hunk',
+                snippetText: `${headerMeta}\n${diffBody}`,
+            }],
+        }));
+        if (res?.ok === false) {
+            toast(`引用投递未完成：${res.error || '目标窗口未响应'}`, 'error');
+            return;
+        }
+        toast('已将节点快照 Diff 引用至主聊天输入框', 'success');
+    } catch (error) {
+        toast(`引用到对话失败：${error.message}`, 'error');
+    }
 }
 
 function closeNodeModal() {
@@ -861,9 +1034,25 @@ function bindEvents() {
         if (row) openNode(row.dataset.node);
     });
 
+    $('project-header').addEventListener('click', async e => {
+        const scanBtn = e.target.closest('[data-scan-impact]');
+        if (scanBtn) { void runWriteImpactScan(); return; }
+        const closeBtn = e.target.closest('[data-close-impact]');
+        if (closeBtn && $('write-impact-drawer')) { $('write-impact-drawer').hidden = true; return; }
+        const topicPill = e.target.closest('[data-copy-topic]');
+        if (topicPill) {
+            const tid = topicPill.dataset.copyTopic || '';
+            if (tid) {
+                try { await navigator.clipboard.writeText(tid); toast(`已复制施工话题 ID：${tid}`, 'info'); }
+                catch (_e) { toast(`施工话题 ID：${tid}`, 'info'); }
+            }
+        }
+    });
+
     $('node-modal').addEventListener('click', e => {
         if (e.target === $('node-modal') || e.target.closest('[data-close-modal]')) closeNodeModal();
     });
+    $('node-quote-chat-btn')?.addEventListener('click', e => { void quoteCurrentNodeToChat(e); });
     $('diff-wrap-btn').addEventListener('click', toggleDiffWrap);
     $('revert-before-btn').addEventListener('click', () => revertCurrent('before'));
     $('revert-after-btn').addEventListener('click', () => revertCurrent('after'));
@@ -916,12 +1105,14 @@ function takeFocusRequest() {
         localStorage.removeItem(FOCUS_KEY);
     } catch (_e) { return null; }
     if (!request?.id || !(Date.now() - Number(request.at) < FOCUS_MAX_AGE_MS)) return null;
-    return String(request.id);
+    const nodeId = Number.isInteger(Number(request.nodeId)) && Number(request.nodeId) > 0 ? Number(request.nodeId) : null;
+    return { projectId: String(request.id), nodeId };
 }
 
 async function applyFocusRequest() {
-    const projectId = takeFocusRequest();
-    if (!projectId) return;
+    const focus = takeFocusRequest();
+    if (!focus) return;
+    const { projectId, nodeId } = focus;
     if (!state.projects.some(p => p.id === projectId) && !$('include-deleted').checked) {
         // 已删除的工程默认不在列表里
         $('include-deleted').checked = true;
@@ -933,10 +1124,21 @@ async function applyFocusRequest() {
     }
     await selectProject(projectId);
     document.querySelector(`.project-item[data-id="${CSS.escape(projectId)}"]`)?.scrollIntoView({ block: 'nearest' });
+    if (nodeId) await openNode(nodeId);
+}
+
+let currentThemeSetting = 'dark';
+function resolveIsLightTheme(theme) {
+    if (theme === 'light') return true;
+    if (theme === 'system') return Boolean(window.matchMedia?.('(prefers-color-scheme: light)')?.matches);
+    return false;
 }
 
 function applyTheme(theme) {
-    document.body.classList.toggle('light-theme', theme === 'light');
+    if (typeof theme === 'string' && theme) currentThemeSetting = theme;
+    const light = resolveIsLightTheme(currentThemeSetting);
+    document.body.classList.toggle('light-theme', light);
+    document.documentElement.style.colorScheme = light ? 'light' : 'dark';
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -947,7 +1149,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
         const settings = await api.loadSettings?.();
         if (settings?.currentThemeMode) applyTheme(settings.currentThemeMode);
+        else applyTheme('dark');
         api.onThemeUpdated?.(applyTheme);
+        window.matchMedia?.('(prefers-color-scheme: light)')?.addEventListener?.('change', () => {
+            if (currentThemeSetting === 'system') applyTheme('system');
+        });
     } catch (_e) { /* ignore */ }
     bindEvents();
     await initSignature();

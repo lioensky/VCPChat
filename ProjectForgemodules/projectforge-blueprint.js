@@ -1,14 +1,46 @@
 // ProjectForgemodules/projectforge-blueprint.js
-// 工程画布动态渲染器（二期）：把 v 工程数据库实时投影成泳道画布。
-// 数据源：state.detail（get-project 全量，selectProject/changed 回调负责刷新）+ getBatchNodes 节点级补拉（带缓存）。
+// 工程画布动态渲染器：把中央工程数据库实时投影成文件泳道或六层架构栈画布，并异步水合快照级 AST 变更符号胶囊。
+// 数据源：state.detail + getBatchNodesBulk 批量补拉（避免 >32 批次触发 MAX_PENDING 截断）+ getNodeDiffSymbols 快照符号分析。
 // 实时生长：onProjectForgeChanged → scheduleAutoRefresh → renderBlueprint(force) → diff 出新节点加 pop 动画。
 // 重建不丢阅读位置：renderBlueprint 先 bpCaptureScroll 记录视口顶端泳道锚点，离屏渲染替换后 bpRestoreScroll 对齐。
 // 依赖 projectforge.js 的全局符号：state / escapeHtml / call / api / openNode / STATUS_LABEL（加载顺序在本文件之前）。
 'use strict';
 
 // per-project 节点缓存与已渲染节点集合（供生长动画 diff）
-const BP_CACHE = new Map(); // projectId -> { byBatch: Map(batchId -> nodes[]), rendered: Set(nodeId), booted: bool }
+const BP_CACHE = new Map(); // projectId -> { byBatch: Map(batchId -> nodes[]), symbolsByKey: Map(key -> symbols[]), rendered: Set(nodeId), booted: bool }
 const BP_VIEW_MODES = {}; // projectId -> 'dynamic' | 'manual'
+const BP_GROUP_MODE_KEY = 'vcp-projectforge-bp-group-mode';
+const BULK_BATCH_CHUNK = 250;
+
+const ARCH_STACKS = [
+    { id: 'ui', order: 1, label: '前端视图与交互层 (UI / Renderer)', match: p => /(?:^|\/)(?:ProjectForgemodules|Canvasmodules|VCPHumanToolBox|styles|renderer\.js|main\.html)(?:\/|$)|\.(?:html|css|vue|svelte|jsx|tsx)$/i.test(p) },
+    { id: 'ipc', order: 2, label: '进程桥接与预加载契约层 (IPC / Preload)', match: p => /(?:^|\/)(?:preloads|modules\/ipc|main\.js)(?:\/|$)/i.test(p) },
+    { id: 'service', order: 3, label: '核心业务与领域服务层 (Core Services)', match: p => /(?:^|\/)modules\/(?:services|renderer|ui-system|shared|utils|loom|messageImage|scriptorium|deskpet|settings)(?:\/|$)/i.test(p) },
+    { id: 'plugin', order: 4, label: '插件与协议网关层 (Plugin / MCP / Server)', match: p => /(?:^|\/)VCPDistributedServer(?:\/|$)/i.test(p) },
+    { id: 'rust', order: 5, label: '原生引擎与系统层 (Rust / Native)', match: p => /(?:^|\/)rust_[^/]+\/|\.(?:rs|toml|c|cc|cpp|h|hpp|go)$/i.test(p) },
+    { id: 'test', order: 6, label: '自动化测试与文档层 (Tests / Docs)', match: p => /(?:^|\/)(?:tests?|__tests__|docs|scripts)(?:\/|$)|\.(?:test|spec)\.[a-z0-9]+$|\.md$/i.test(p) },
+];
+const FALLBACK_STACK = { id: 'other', order: 7, label: '工程通用与配置模块 (General / Config)' };
+
+function bpClassifyArchStack(filePath) {
+    const norm = String(filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (/(?:^|\/)(?:tests?|__tests__)(?:\/|$)|\.(?:test|spec)\.[a-z0-9]+$/i.test(norm)) {
+        return ARCH_STACKS[5];
+    }
+    for (const layer of ARCH_STACKS) {
+        if (layer.match(norm)) return layer;
+    }
+    return FALLBACK_STACK;
+}
+
+function bpGetGroupMode() {
+    const saved = localStorage.getItem(BP_GROUP_MODE_KEY);
+    return saved === 'stack' ? 'stack' : 'file';
+}
+
+function bpSetGroupMode(mode) {
+    localStorage.setItem(BP_GROUP_MODE_KEY, mode === 'stack' ? 'stack' : 'file');
+}
 
 function bpGetViewMode(projectId, hasManual) {
     if (!hasManual) return 'dynamic';
@@ -45,7 +77,8 @@ function bpOpClass(op) {
     switch (op) {
         case 'create': return 'bp-create';
         case 'edit': return 'bp-edit';
-        case 'remove': return 'bp-remove';
+        case 'remove':
+        case 'delete': return 'bp-remove';
         case 'move': return 'bp-move';
         case 'rollback': return 'bp-rollback';
         case 'external': return 'bp-external';
@@ -54,7 +87,7 @@ function bpOpClass(op) {
 }
 
 function bpOpLabel(op) {
-    const m = { create: '新建', edit: '修复', remove: '删除', move: '移动', rollback: '回退', external: '外部' };
+    const m = { create: '新建', edit: '修复', remove: '删除', delete: '删除', move: '移动', rollback: '回退', external: '外部' };
     return m[op] || String(op || '');
 }
 
@@ -73,8 +106,25 @@ function bpDeltaHtml(added, removed) {
     return '<span class="bp-delta"><span class="plus">+' + (Number(added) || 0) + '</span> <span class="minus">−' + (Number(removed) || 0) + '</span></span>';
 }
 
-/** 卡片：op 字（色）+ todo（灰）+ 元数据（等宽灰，靠右）/ 正文「为什么」。 */
-function bpCardHtml(n, fresh, todoMap) {
+function bpSymbolCacheKey(n) {
+    return `${n.file_path || ''}|${n.before_hash || ''}|${n.after_hash || ''}`;
+}
+
+function bpRenderSymbolChipsHtml(entry) {
+    if (!entry || !Array.isArray(entry.symbols) || !entry.symbols.length) return '';
+    const prefixOf = c => (c === 'added' ? '+' : c === 'removed' ? '−' : '~');
+    const shown = entry.symbols.slice(0, 4).map(sym => {
+        const cls = sym.change === 'added' ? 'sym-added' : (sym.change === 'removed' ? 'sym-removed' : 'sym-modified');
+        const label = sym.qualified || sym.name || '';
+        return '<span class="pf-sym-chip ' + cls + '" title="' + escapeHtml(`${sym.kind || 'symbol'} ${label} (${sym.change})`) + '">' +
+            prefixOf(sym.change) + escapeHtml(label) + '</span>';
+    }).join('');
+    const rest = Math.max(0, (Number(entry.totalChanged) || entry.symbols.length) - 4);
+    return shown + (rest > 0 ? '<span class="pf-sym-more">+' + rest + '</span>' : '');
+}
+
+/** 卡片：op 字（色）+ 可选文件名/操作者 + todo（灰）+ 元数据（等宽灰，靠右）/ 正文「为什么」+ AST 符号胶囊槽。 */
+function bpCardHtml(n, fresh, todoMap, { showFileTag = false, symbolsByKey = null } = {}) {
     const id = Number(n.id);
     const reason = String(n.reason || n._batchReason || n.summary || '').trim();
     const todo = (n.todo_id && todoMap) ? todoMap.get(n.todo_id) : null;
@@ -83,14 +133,25 @@ function bpCardHtml(n, fresh, todoMap) {
         const tTitle = String(todo.title || '').trim();
         todoBadge = '<span class="bp-todo" title="todo #' + todo.seq + ' ' + escapeHtml(tTitle) + '">#' + todo.seq + ' ' + escapeHtml(tTitle) + '</span>';
     }
+    const fileTag = showFileTag && n.file_path
+        ? '<span class="bp-card-file-tag" title="' + escapeHtml(n.file_path) + '">' + escapeHtml(bpSplitPath(n.file_path).name) + '</span>'
+        : '';
+    const maidTag = n._batchMaid
+        ? '<span class="bp-card-maid" title="署名 @' + escapeHtml(n._batchMaid) + '">@' + escapeHtml(n._batchMaid) + '</span>'
+        : '';
     const whyHtml = reason ? '<div class="bp-why">' + escapeHtml(reason) + '</div>' : '';
+    const cachedSym = symbolsByKey ? symbolsByKey.get(bpSymbolCacheKey(n)) : null;
+    const symInner = cachedSym ? bpRenderSymbolChipsHtml(cachedSym) : '';
+    const symSlot = '<div class="pf-symbol-chips" data-sym-node="' + id + '"' + (symInner ? '' : ' hidden') + '>' + symInner + '</div>';
     return '<div class="bp-card ' + bpOpClass(n.op) + (fresh ? ' bp-pop' : '') + '" data-node="' + id + '" tabindex="0" role="button" title="查看节点 n' + id + ' 的 Diff">' +
         '<div class="bp-card-head">' +
             '<span class="bp-op">' + escapeHtml(bpOpLabel(n.op)) + '</span>' +
-            (n.op === 'rollback' ? '<span class="bp-rollback-badge" title="此节点后被回退">⟲</span>' : '') +
+            (n.op === 'rollback' ? '<span class="bp-rollback-badge" title="此节点为快照回退">⟲</span>' : '') +
+            fileTag +
+            maidTag +
             todoBadge +
             '<span class="bp-meta"><span class="bp-nid">n' + id + '</span>' + bpDeltaHtml(n.added, n.removed) + '</span>' +
-        '</div>' + whyHtml + '</div>';
+        '</div>' + whyHtml + symSlot + '</div>';
 }
 
 /** 连续外部节点合并为一条细行：同一句警告只说一次，nid 逐个可点。 */
@@ -98,33 +159,44 @@ function bpExtRowHtml(run, freshIds) {
     const fresh = run.some(n => freshIds.has(n.id));
     const label = run.length > 1 ? '外部 ×' + run.length + ' · 无快照保护' : '外部 · 无快照保护';
     const ids = run.map(n => '<button type="button" class="bp-ext-node" data-node="' + Number(n.id) + '">n' + Number(n.id) + '</button>').join('');
-    return '<div class="bp-ext' + (fresh ? ' bp-pop' : '') + '" title="工程外改动（直接写文件 / CLI 等），未经 ProjectForge，没有快照可回退">' +
+    return '<div class="bp-ext' + (fresh ? ' bp-pop' : '') + '" title="工程外改动（直接写文件 / CLI 等），未经 ProjectForge，随后写前已补拍快照">' +
         '<span class="bp-ext-label">' + label + '</span>' + ids + '</div>';
 }
 
-function bpLaneBodyHtml(nodes, freshIds, todoMap) {
+function bpLaneBodyHtml(nodes, freshIds, todoMap, options = {}) {
     let html = '';
     let run = [];
+    const lastAfterByFile = new Map();
     const flush = () => {
         if (run.length) { html += bpExtRowHtml(run, freshIds); run = []; }
     };
     for (const n of nodes) {
-        if (n.op === 'external') { run.push(n); continue; }
+        const fp = n.file_path || '';
+        const prevAfter = fp ? lastAfterByFile.get(fp) : undefined;
+        if (n.op === 'external') {
+            run.push(n);
+            if (fp) lastAfterByFile.set(fp, n.after_hash || null);
+            continue;
+        }
         flush();
-        html += bpCardHtml(n, freshIds.has(n.id), todoMap);
+        if (fp && prevAfter && n.before_hash && prevAfter !== n.before_hash) {
+            html += '<div class="bp-hash-gap" title="上一节点 after_hash 与本节点 before_hash 不连续，期间存在未记录的外部改写">⚡ 期间存在未留痕外部改写</div>';
+        }
+        html += bpCardHtml(n, freshIds.has(n.id), todoMap, options);
+        if (fp) lastAfterByFile.set(fp, n.after_hash || null);
     }
     flush();
     return html;
 }
 
-/** 记录阅读锚点：视口顶端第一条泳道的文件 + 相对偏移（content-visibility 下按像素还原会落错位）。 */
+/** 记录阅读锚点：视口顶端第一条泳道标识 + 相对偏移。 */
 function bpCaptureScroll(root) {
     const canvas = root && root.querySelector('.bp-canvas');
     if (!canvas || canvas.scrollTop <= 0) return null;
     const top = canvas.getBoundingClientRect().top;
     for (const lane of canvas.querySelectorAll('.bp-lane')) {
         const r = lane.getBoundingClientRect();
-        if (r.bottom > top) return { file: lane.dataset.file, offset: r.top - top };
+        if (r.bottom > top) return { laneKey: lane.dataset.laneKey || lane.dataset.file, offset: r.top - top };
     }
     return { scrollTop: canvas.scrollTop };
 }
@@ -134,8 +206,8 @@ function bpRestoreScroll(root, anchor) {
     if (!anchor) return;
     const canvas = root && root.querySelector('.bp-canvas');
     if (!canvas) return;
-    const lane = anchor.file != null
-        ? [...canvas.querySelectorAll('.bp-lane')].find(l => l.dataset.file === anchor.file)
+    const lane = anchor.laneKey != null
+        ? [...canvas.querySelectorAll('.bp-lane')].find(l => (l.dataset.laneKey || l.dataset.file) === anchor.laneKey)
         : null;
     if (!lane) {
         if (anchor.scrollTop) canvas.scrollTop = anchor.scrollTop;
@@ -144,35 +216,117 @@ function bpRestoreScroll(root, anchor) {
     canvas.scrollTop += lane.getBoundingClientRect().top - canvas.getBoundingClientRect().top - anchor.offset;
 }
 
-/** 动态画布主渲染：读 state.detail + 补拉节点 → 泳道分组 → 卡片墙。新节点（相对上次渲染）带 pop 动画。
- *  host 可以是未挂载的离屏元素；挂载与滚动还原由 renderBlueprint 负责。 */
+async function bpFetchMissingBatches(projectId, missingBatches, cache) {
+    let fetchFail = 0;
+    if (!missingBatches.length) return 0;
+
+    if (typeof api.projectForgeGetBatchBulk === 'function') {
+        for (let i = 0; i < missingBatches.length; i += BULK_BATCH_CHUNK) {
+            const slice = missingBatches.slice(i, i + BULK_BATCH_CHUNK);
+            const ids = slice.map(b => Number(b.id));
+            try {
+                const bulk = await call(api.projectForgeGetBatchBulk(projectId, ids));
+                const byBatch = bulk?.byBatch || {};
+                for (const b of slice) {
+                    cache.byBatch.set(b.id, Array.isArray(byBatch[String(b.id)]) ? byBatch[String(b.id)] : []);
+                }
+                continue;
+            } catch (_bulkErr) {
+                // 回退逐批获取
+            }
+            const results = await Promise.all(slice.map(async b => {
+                try {
+                    const { nodes } = await call(api.projectForgeGetBatch(projectId, Number(b.id)));
+                    return [b.id, nodes || []];
+                } catch (_e) {
+                    fetchFail += 1;
+                    return [b.id, []];
+                }
+            }));
+            results.forEach(([id, nodes]) => cache.byBatch.set(id, nodes));
+        }
+        return fetchFail;
+    }
+
+    const results = await Promise.all(missingBatches.map(async b => {
+        try {
+            const { nodes } = await call(api.projectForgeGetBatch(projectId, Number(b.id)));
+            return [b.id, nodes || []];
+        } catch (_e) {
+            fetchFail += 1;
+            return [b.id, []];
+        }
+    }));
+    results.forEach(([id, nodes]) => cache.byBatch.set(id, nodes));
+    return fetchFail;
+}
+
+async function bpHydrateSymbolsAsync(host, projectId, flatNodes, cache) {
+    if (typeof api.projectForgeGetNodeDiffSymbols !== 'function') return;
+    const pendingItems = [];
+    const nodesByCacheKey = new Map();
+    for (const n of flatNodes) {
+        if (n.op === 'external' || (!n.before_hash && !n.after_hash)) continue;
+        const cKey = bpSymbolCacheKey(n);
+        if (cache.symbolsByKey.has(cKey)) continue;
+        if (!nodesByCacheKey.has(cKey)) {
+            nodesByCacheKey.set(cKey, []);
+            pendingItems.push({
+                key: cKey,
+                filePath: n.file_path || '',
+                beforeHash: n.before_hash || null,
+                afterHash: n.after_hash || null,
+            });
+        }
+        nodesByCacheKey.get(cKey).push(Number(n.id));
+    }
+    if (!pendingItems.length) return;
+
+    // 优先水合最新变动节点（最多 64 个唯一快照对，零阻塞首屏）
+    const batchItems = pendingItems.slice(-64);
+    try {
+        const data = await call(api.projectForgeGetNodeDiffSymbols(batchItems));
+        const byKey = data?.byKey || {};
+        for (const item of batchItems) {
+            const entry = byKey[item.key] || { supported: false, symbols: [] };
+            cache.symbolsByKey.set(item.key, entry);
+            if (!host.isConnected || state.currentId !== projectId) continue;
+            const html = bpRenderSymbolChipsHtml(entry);
+            if (!html) continue;
+            for (const nid of (nodesByCacheKey.get(item.key) || [])) {
+                const slot = host.querySelector(`.pf-symbol-chips[data-sym-node="${nid}"]`);
+                if (slot) {
+                    slot.innerHTML = html;
+                    slot.hidden = false;
+                }
+            }
+        }
+    } catch (_e) {
+        // 符号胶囊属于渐进增强，失败静默不打断画布浏览
+    }
+}
+
+/** 动态画布主渲染：读 state.detail + 批量补拉节点 → 文件泳道或六层架构栈分组 → 卡片墙。 */
 async function renderBlueprintDynamic(host, projectId) {
     const detail = state.detail;
     if (!detail) return;
     const timeline = (detail.timeline || []).slice().reverse(); // 正序：旧 → 新
-    const cache = BP_CACHE.get(projectId) || { byBatch: new Map(), rendered: new Set(), booted: false };
-    BP_CACHE.set(projectId, cache);
+    let cache = BP_CACHE.get(projectId);
+    if (!cache) {
+        cache = { byBatch: new Map(), symbolsByKey: new Map(), rendered: new Set(), booted: false };
+        BP_CACHE.set(projectId, cache);
+    }
     const firstRender = !cache.booted;
 
-    // 补拉缺失 batch 的节点（并发，只拉缓存没有的）
     const missing = timeline.filter(b => !cache.byBatch.has(b.id));
-    let fetchFail = 0;
-    if (missing.length) {
-        const results = await Promise.all(missing.map(async b => {
-            try {
-                const { nodes } = await call(api.projectForgeGetBatch(projectId, Number(b.id)));
-                return [b.id, nodes || []];
-            } catch (_e) {
-                fetchFail += 1;
-                return [b.id, []];
-            }
-        }));
-        results.forEach(([id, nodes]) => cache.byBatch.set(id, nodes));
-    }
+    const fetchFail = await bpFetchMissingBatches(projectId, missing, cache);
 
-    // 展平节点（正序）；注入批次 reason 兜底——顶层 reason 落在批次上，节点只存单步 reasonN，缺省时卡片显示批次原因
     const flat = [];
-    timeline.forEach(b => (cache.byBatch.get(b.id) || []).forEach(n => flat.push({ ...n, _batchReason: b.reason || '' })));
+    timeline.forEach(b => (cache.byBatch.get(b.id) || []).forEach(n => flat.push({
+        ...n,
+        _batchReason: b.reason || '',
+        _batchMaid: b.maid || '',
+    })));
 
     if (!flat.length) {
         if (timeline.length && fetchFail === missing.length && missing.length) {
@@ -184,22 +338,59 @@ async function renderBlueprintDynamic(host, projectId) {
         return;
     }
 
-    // 生长动画 diff：本次渲染前不在 rendered 集合里的节点视为"新长出来的"
     const freshIds = new Set();
     if (!firstRender) flat.forEach(n => { if (!cache.rendered.has(n.id)) freshIds.add(n.id); });
 
-    // todoId → todo 映射（卡片挂 #seq 步骤）
     const todoMap = new Map((detail.todos || []).map(t => [t.id, t]));
+    const groupMode = bpGetGroupMode();
 
-    // 泳道：按文件分组，保持首次出现顺序（时间序，避免重渲染时泳道跳动）
-    const lanes = new Map();
-    flat.forEach(n => {
-        const key = n.file_path || '(未知文件)';
-        if (!lanes.has(key)) lanes.set(key, []);
-        lanes.get(key).push(n);
-    });
+    const fileSet = new Set();
+    flat.forEach(n => { if (n.file_path) fileSet.add(n.file_path); });
 
-    // 统计
+    let lanesHtml = '';
+    if (groupMode === 'stack') {
+        const stackMap = new Map();
+        for (const n of flat) {
+            const layer = bpClassifyArchStack(n.file_path);
+            if (!stackMap.has(layer.id)) stackMap.set(layer.id, { layer, nodes: [], files: new Set() });
+            const bucket = stackMap.get(layer.id);
+            bucket.nodes.push(n);
+            if (n.file_path) bucket.files.add(n.file_path);
+        }
+        const sortedBuckets = [...stackMap.values()].sort((a, b) => a.layer.order - b.layer.order);
+        lanesHtml = sortedBuckets.map(({ layer, nodes, files }) => {
+            const laneAdded = nodes.reduce((s, n) => s + (Number(n.added) || 0), 0);
+            const laneRemoved = nodes.reduce((s, n) => s + (Number(n.removed) || 0), 0);
+            return '<div class="bp-lane" data-lane-key="stack:' + escapeHtml(layer.id) + '">' +
+                '<div class="bp-lane-head" title="' + escapeHtml(layer.label) + '">' +
+                    '<span class="bp-lane-file">' + escapeHtml(layer.label) + '</span>' +
+                    '<span class="bp-lane-meta"><span>' + files.size + ' 文件 · ' + nodes.length + ' 操作</span>' + bpDeltaHtml(laneAdded, laneRemoved) + '</span>' +
+                '</div>' +
+                '<div class="bp-lane-body">' + bpLaneBodyHtml(nodes, freshIds, todoMap, { showFileTag: true, symbolsByKey: cache.symbolsByKey }) + '</div>' +
+            '</div>';
+        }).join('');
+    } else {
+        const lanes = new Map();
+        flat.forEach(n => {
+            const key = n.file_path || '(未知文件)';
+            if (!lanes.has(key)) lanes.set(key, []);
+            lanes.get(key).push(n);
+        });
+        lanesHtml = [...lanes.entries()].map(([file, nodes]) => {
+            const laneAdded = nodes.reduce((s, n) => s + (Number(n.added) || 0), 0);
+            const laneRemoved = nodes.reduce((s, n) => s + (Number(n.removed) || 0), 0);
+            const { dir, name } = bpSplitPath(file);
+            return '<div class="bp-lane" data-file="' + escapeHtml(file) + '" data-lane-key="file:' + escapeHtml(file) + '">' +
+                '<div class="bp-lane-head" title="' + escapeHtml(file) + '">' +
+                    (dir ? '<span class="bp-lane-dir">' + escapeHtml(bpShortPath(dir, 46)) + '/</span>' : '') +
+                    '<span class="bp-lane-file">' + escapeHtml(name) + '</span>' +
+                    '<span class="bp-lane-meta"><span>' + nodes.length + ' 操作</span>' + bpDeltaHtml(laneAdded, laneRemoved) + '</span>' +
+                '</div>' +
+                '<div class="bp-lane-body">' + bpLaneBodyHtml(nodes, freshIds, todoMap, { showFileTag: false, symbolsByKey: cache.symbolsByKey }) + '</div>' +
+            '</div>';
+        }).join('');
+    }
+
     const st = detail.project?.stats || {};
     const rollbackCount = flat.filter(n => n.op === 'rollback').length;
     const externalCount = flat.filter(n => n.op === 'external').length;
@@ -207,34 +398,24 @@ async function renderBlueprintDynamic(host, projectId) {
     const durationTxt = created && st.lastAt ? bpDuration(new Date(st.lastAt) - new Date(created)) : '-';
     const statusTxt = STATUS_LABEL[detail.project?.status] || detail.project?.status || '-';
 
-    const lanesHtml = [...lanes.entries()].map(([file, nodes]) => {
-        const laneAdded = nodes.reduce((s, n) => s + (Number(n.added) || 0), 0);
-        const laneRemoved = nodes.reduce((s, n) => s + (Number(n.removed) || 0), 0);
-        const { dir, name } = bpSplitPath(file);
-        return '<div class="bp-lane" data-file="' + escapeHtml(file) + '">' +
-            '<div class="bp-lane-head" title="' + escapeHtml(file) + '">' +
-                (dir ? '<span class="bp-lane-dir">' + escapeHtml(bpShortPath(dir, 46)) + '/</span>' : '') +
-                '<span class="bp-lane-file">' + escapeHtml(name) + '</span>' +
-                '<span class="bp-lane-meta"><span>' + nodes.length + ' 操作</span>' + bpDeltaHtml(laneAdded, laneRemoved) + '</span>' +
-            '</div>' +
-            '<div class="bp-lane-body">' + bpLaneBodyHtml(nodes, freshIds, todoMap) + '</div>' +
-        '</div>';
-    }).join('');
-
     host.innerHTML =
         '<div class="bp-dyn">' +
             '<div class="bp-stats">' +
                 '<span class="bp-chip">节点<b>' + flat.length + '</b></span>' +
-                '<span class="bp-chip">文件<b>' + lanes.size + '</b></span>' +
+                '<span class="bp-chip">文件<b>' + fileSet.size + '</b></span>' +
                 '<span class="bp-chip">' + bpDeltaHtml(st.added, st.removed) + '</span>' +
                 '<span class="bp-chip">返工<b>' + rollbackCount + '</b></span>' +
                 (externalCount ? '<span class="bp-chip bp-warn-chip">外部动刀<b>' + externalCount + '</b></span>' : '') +
                 '<span class="bp-chip">耗时<b>' + escapeHtml(durationTxt) + '</b></span>' +
                 '<span class="bp-live"><span class="bp-live-dot"></span>实时投影 · 施工变动自动生长</span>' +
+                '<div class="bp-group-switch" role="group" aria-label="画布泳道分组维度">' +
+                    '<button type="button" class="bp-group-btn' + (groupMode === 'file' ? ' active' : '') + '" data-bp-group="file">按文件泳道</button>' +
+                    '<button type="button" class="bp-group-btn' + (groupMode === 'stack' ? ' active' : '') + '" data-bp-group="stack">按架构栈分层</button>' +
+                '</div>' +
             '</div>' +
             '<div class="bp-canvas">' + lanesHtml + '</div>' +
             '<div class="bp-foot">' +
-                '<span>数据源：v 工程数据库实时投影（GetProject + GetBatchNodes），零编造。</span>' +
+                '<span>数据源：中央工程数据库实时投影（GetProject + GetBatchNodesBulk + 快照 AST 符号），零编造。</span>' +
                 '<span>验收状态：' + escapeHtml(statusTxt) + '</span>' +
             '</div>' +
         '</div>';
@@ -242,10 +423,15 @@ async function renderBlueprintDynamic(host, projectId) {
     flat.forEach(n => cache.rendered.add(n.id));
     cache.booted = true;
 
-    // 事件委托：卡片与外部细行 nid 共用 data-node → 复用节点详情弹窗（openNode 为 projectforge.js 全局）
     if (!host.dataset.bpBound) {
         host.dataset.bpBound = '1';
         host.addEventListener('click', e => {
+            const grpBtn = e.target.closest('[data-bp-group]');
+            if (grpBtn && host.contains(grpBtn)) {
+                bpSetGroupMode(grpBtn.dataset.bpGroup);
+                if (typeof renderBlueprint === 'function') renderBlueprint({ force: true });
+                return;
+            }
             const t = e.target.closest('[data-node]');
             if (t && host.contains(t)) openNode(Number(t.dataset.node));
         });
@@ -257,4 +443,6 @@ async function renderBlueprintDynamic(host, projectId) {
             openNode(Number(card.dataset.node));
         });
     }
+
+    queueMicrotask(() => { bpHydrateSymbolsAsync(host, projectId, flat, cache); });
 }

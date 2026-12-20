@@ -1,6 +1,7 @@
 /* ProjectForge 施工图 GUI：继承 themes.css 变量，只读数据展示器 */
 
 body:not(.light-theme) {
+    color-scheme: dark;
     --pf-bg: var(--primary-bg, #10161c);
     --pf-panel: var(--panel-bg, rgba(20, 30, 40, 0.82));
     --pf-border: var(--border-color, rgba(255, 255, 255, 0.1));
@@ -9,9 +10,14 @@ body:not(.light-theme) {
     --pf-accent: var(--button-bg, #4a90e2);
     --pf-hover: rgba(255, 255, 255, 0.06);
     --pf-code-bg: rgba(0, 0, 0, 0.25);
+    --pf-select-bg: #18222c;
+    --pf-select-opt-bg: #18222c;
+    --pf-select-group-bg: #111921;
+    --pf-select-text: #e6edf3;
 }
 
 body.light-theme {
+    color-scheme: light;
     --pf-bg: var(--primary-bg, #f4f6f8);
     --pf-panel: var(--panel-bg, rgba(255, 255, 255, 0.9));
     --pf-border: var(--border-color, rgba(0, 0, 0, 0.1));
@@ -20,6 +26,10 @@ body.light-theme {
     --pf-accent: var(--button-bg, #4a90e2);
     --pf-hover: rgba(0, 0, 0, 0.05);
     --pf-code-bg: rgba(0, 0, 0, 0.05);
+    --pf-select-bg: #ffffff;
+    --pf-select-opt-bg: #ffffff;
+    --pf-select-group-bg: #eef2f6;
+    --pf-select-text: #1f2d3d;
 }
 
 :root {
@@ -41,6 +51,19 @@ html, body {
 }
 
 button, input, select { font: inherit; color: inherit; }
+select {
+    background-color: var(--pf-select-bg);
+    color: var(--pf-select-text);
+}
+select option {
+    background-color: var(--pf-select-opt-bg);
+    color: var(--pf-select-text);
+}
+select optgroup {
+    background-color: var(--pf-select-group-bg);
+    color: var(--pf-sub);
+    font-weight: 600;
+}
 
 .panel {
     background: var(--pf-panel);
@@ -121,12 +144,21 @@ button, input, select { font: inherit; color: inherit; }
 }
 .sidebar-head { padding: 10px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--pf-border); }
 .sidebar-head input[type=search],
-.filter-bar input, .filter-bar select, .revert-bar input {
+.filter-bar input, .revert-bar input {
     width: 100%;
     padding: 7px 10px;
     border-radius: 8px;
     border: 1px solid var(--pf-border);
     background: var(--pf-code-bg);
+    outline: none;
+}
+.filter-bar select {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--pf-border);
+    background-color: var(--pf-select-bg);
+    color: var(--pf-select-text);
     outline: none;
 }
 .sidebar-head input:focus, .filter-bar input:focus, .revert-bar input:focus { border-color: var(--pf-accent); }
@@ -494,11 +526,12 @@ html[data-vcp-embedded-app="true"] #title-bar .divider { display: none; }
     padding: 6px 8px;
     border-radius: 8px;
     border: 1px solid var(--pf-border);
-    background: var(--pf-code-bg);
+    background-color: var(--pf-select-bg);
+    color: var(--pf-select-text);
     outline: none;
 }
-.git-head select:focus { border-color: var(--pf-accent); }
-.git-head select option { background: var(--pf-bg); color: var(--pf-text); }
+.git-head select:focus, .filter-bar select:focus { border-color: var(--pf-accent); }
+.git-head select option { background-color: var(--pf-select-opt-bg); color: var(--pf-select-text); }
 .icon-btn.spinning { animation: pf-spin 0.9s linear infinite; }
 @keyframes pf-spin { to { transform: rotate(360deg); } }
 
@@ -1118,4 +1151,178 @@ body.light-theme .bp-dyn { --bp-op-mix: 45%; }
     height: 1px;
     margin: 4px 6px;
     background: var(--pf-border, rgb(128 128 128 / 25%));
+}
+
+/* ---------- 施工话题胶囊、实况断链体检、AST 变更符号胶囊与架构栈分层 ---------- */
+.pf-header-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.pf-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.pf-topic-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+}
+.pf-topic-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--pf-accent) 42%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-accent) 12%, transparent);
+    color: var(--pf-text);
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+.pf-topic-pill:hover {
+    background: color-mix(in srgb, var(--pf-accent) 22%, transparent);
+    border-color: var(--pf-accent);
+}
+.pf-topic-pill.virtual {
+    border-color: color-mix(in srgb, var(--pf-ok) 45%, var(--pf-border));
+    background: color-mix(in srgb, var(--pf-ok) 12%, transparent);
+}
+.pf-topic-pill code {
+    font-size: 10.5px;
+    opacity: 0.85;
+}
+
+.pf-impact-drawer {
+    margin-top: 8px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--pf-border);
+    background: var(--pf-code-bg);
+    font-size: 12px;
+    line-height: 1.5;
+}
+.pf-impact-drawer.status-clean {
+    border-color: color-mix(in srgb, var(--pf-ok) 50%, var(--pf-border));
+}
+.pf-impact-drawer.status-broken {
+    border-color: color-mix(in srgb, var(--pf-danger) 60%, var(--pf-border));
+}
+.pf-impact-drawer.status-gated {
+    border-style: dashed;
+    color: var(--pf-sub);
+}
+.pf-impact-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 600;
+}
+.pf-impact-list {
+    margin: 6px 0 0;
+    padding-left: 18px;
+}
+.pf-impact-list li {
+    margin: 2px 0;
+}
+
+.pf-symbol-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 5px;
+}
+.pf-sym-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 220px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-family: Consolas, 'Cascadia Code', monospace;
+    font-size: 10.5px;
+    line-height: 1.35;
+    border: 1px solid var(--pf-border);
+    background: var(--pf-hover);
+    color: var(--pf-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pf-sym-chip.sym-added {
+    border-color: color-mix(in srgb, var(--pf-ok) 48%, transparent);
+    color: var(--pf-ok);
+}
+.pf-sym-chip.sym-modified {
+    border-color: color-mix(in srgb, var(--pf-accent) 48%, transparent);
+    color: var(--pf-accent);
+}
+.pf-sym-chip.sym-removed {
+    border-color: color-mix(in srgb, var(--pf-danger) 48%, transparent);
+    color: var(--pf-danger);
+}
+.pf-sym-more {
+    font-size: 10.5px;
+    color: var(--pf-sub);
+    padding: 1px 4px;
+}
+
+.bp-group-switch {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--pf-border);
+    border-radius: 7px;
+    overflow: hidden;
+    margin-left: auto;
+}
+.bp-group-btn {
+    border: none;
+    background: transparent;
+    color: var(--pf-sub);
+    font-size: 11px;
+    padding: 3px 9px;
+    cursor: pointer;
+}
+.bp-group-btn:hover {
+    color: var(--pf-text);
+    background: var(--pf-hover);
+}
+.bp-group-btn.active {
+    background: var(--pf-accent);
+    color: var(--text-on-accent, #fff);
+    font-weight: 600;
+}
+.bp-card-file-tag {
+    display: inline-block;
+    font-family: Consolas, 'Cascadia Code', monospace;
+    font-size: 10.5px;
+    color: var(--pf-sub);
+    background: var(--pf-code-bg);
+    border-radius: 4px;
+    padding: 0 5px;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.bp-card-maid {
+    font-size: 10.5px;
+    color: var(--pf-accent);
+    opacity: 0.9;
+}
+.bp-hash-gap {
+    font-size: 10.5px;
+    color: var(--pf-warn);
+    padding: 2px 8px;
+    border-left: 2px dashed var(--pf-warn);
+    margin: 2px 0;
+    opacity: 0.9;
 }

@@ -165,6 +165,11 @@ impl Store {
         tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_batches_maid ON batches(maid);
             CREATE TABLE IF NOT EXISTS service_operations (
                 id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS blob_diff_symbols (
+                cache_key TEXT PRIMARY KEY,
+                symbols_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
             );")?;
         tx.execute_batch(crate::commit_journal::SCHEMA)?;
         tx.execute_batch(crate::file_commit::SCHEMA)?;
@@ -408,6 +413,46 @@ impl Conn<'_> {
                 &[&required(p,"projectId")?, &p.get("batchId").and_then(Value::as_i64).ok_or("batchId required")?]),
             "store.getBatchNodes" => Ok(json!(rows(&self.db, "SELECT * FROM nodes WHERE project_id=? AND batch_id=? ORDER BY id",
                 &[&required(p,"projectId")?, &p.get("batchId").and_then(Value::as_i64).ok_or("batchId required")?])?)),
+            "store.getBatchNodesBulk" => {
+                let project_id = required(p, "projectId")?;
+                let raw_ids = p.get("batchIds").and_then(Value::as_array).ok_or("batchIds array required")?;
+                if raw_ids.len() > 500 {
+                    return Err("batchIds count exceeds maximum budget of 500".into());
+                }
+                let mut batch_ids: Vec<i64> = Vec::with_capacity(raw_ids.len());
+                for item in raw_ids {
+                    let bid = item.as_i64().filter(|v| *v > 0).ok_or("batchIds must contain positive integers")?;
+                    if !batch_ids.contains(&bid) {
+                        batch_ids.push(bid);
+                    }
+                }
+                let mut by_batch = Map::new();
+                for bid in &batch_ids {
+                    by_batch.insert(bid.to_string(), json!([]));
+                }
+                if batch_ids.is_empty() {
+                    return Ok(json!({ "byBatch": by_batch, "totalNodes": 0 }));
+                }
+                let placeholders = std::iter::repeat("?").take(batch_ids.len()).collect::<Vec<_>>().join(",");
+                let mut args = Vec::with_capacity(batch_ids.len() + 1);
+                args.push(SqlValue::Text(project_id.to_string()));
+                for bid in &batch_ids {
+                    args.push(SqlValue::Integer(*bid));
+                }
+                let sql = format!(
+                    "SELECT * FROM nodes WHERE project_id=? AND batch_id IN ({placeholders}) ORDER BY batch_id, id"
+                );
+                let all_rows = rows_values(&self.db, &sql, &args)?;
+                let total_nodes = all_rows.len();
+                for row in all_rows {
+                    if let Some(bid) = row["batch_id"].as_i64() {
+                        if let Some(Value::Array(arr)) = by_batch.get_mut(&bid.to_string()) {
+                            arr.push(row);
+                        }
+                    }
+                }
+                Ok(json!({ "byBatch": by_batch, "totalNodes": total_nodes }))
+            }
             "store.timeline" => {
                 let n = limit(p, 20, 200)?;
                 let cursor = match p.get("beforeBatch") {
@@ -466,6 +511,7 @@ impl Conn<'_> {
                 let op=nullable(p,"op")?;
                 let maid=nullable(p,"maid")?;
                 let keyword=nullable(p,"keyword")?;
+                let content_kw=nullable(p,"contentKeyword")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                 let kw=keyword.as_ref().map(|s|format!("%{s}%"));
                 let optional_id=|key:&str|->Result<Option<i64>> {
                     match p.get(key) {
@@ -475,7 +521,8 @@ impl Conn<'_> {
                 };
                 let batch=optional_id("batchId")?;
                 let todo=optional_id("todoId")?;
-                Ok(json!(rows(&self.db,"SELECT n.*,COALESCE(n.reason,b.reason) AS effective_reason,b.kind AS batch_kind,
+                let sql_limit: i64 = if content_kw.is_some() { (n * 4).clamp(500, 2000) } else { n };
+                let candidates = rows(&self.db,"SELECT n.*,COALESCE(n.reason,b.reason) AS effective_reason,b.kind AS batch_kind,
                     b.maid AS maid,p.name AS project_name FROM nodes n JOIN projects p ON p.id=n.project_id
                     LEFT JOIN batches b ON b.id=n.batch_id WHERE p.deleted_at IS NULL
                     AND (? IS NULL OR n.project_id=?) AND (? IS NULL OR n.file_path LIKE ?)
@@ -485,7 +532,47 @@ impl Conn<'_> {
                     AND (? IS NULL OR n.reason LIKE ? OR b.reason LIKE ? OR n.summary LIKE ? OR n.file_path LIKE ?)
                     ORDER BY n.id DESC LIMIT ? OFFSET ?",
                     &[&project,&project,&file,&file,&since,&since,&until,&until,&op,&op,&maid,&maid,
-                    &batch,&batch,&todo,&todo,&keyword,&kw,&kw,&kw,&kw,&n,&off])?))
+                    &batch,&batch,&todo,&todo,&keyword,&kw,&kw,&kw,&kw,&sql_limit,&off])?;
+                let Some(needle) = content_kw else {
+                    return Ok(json!(candidates));
+                };
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let byte_budget: usize = 64 * 1024 * 1024;
+                let mut decompressed_bytes: usize = 0;
+                let mut memo: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+                let mut matched = Vec::new();
+                for row in candidates {
+                    if matched.len() >= n as usize || Instant::now() >= deadline || decompressed_bytes >= byte_budget {
+                        break;
+                    }
+                    let Some(after_hash) = row["after_hash"].as_str().filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let hit = if let Some(&cached) = memo.get(after_hash) {
+                        cached
+                    } else {
+                        let found = match Store::text_blob(self.db, after_hash) {
+                            Ok(Some(text)) => {
+                                decompressed_bytes = decompressed_bytes.saturating_add(text.len());
+                                text.contains(&needle)
+                            }
+                            _ => false,
+                        };
+                        memo.insert(after_hash.to_string(), found);
+                        found
+                    };
+                    if hit {
+                        matched.push(row);
+                    }
+                }
+                Ok(json!(matched))
+            }
+            "store.nodeDiffSymbols" => {
+                let (res, _) = crate::diff_symbols::query_node_diff_symbols(self.db, p)?;
+                Ok(res)
+            }
+            "store.snapshotExports" => {
+                crate::diff_symbols::query_project_snapshot_exports(self.db, p)
             }
             "store.exportSnapshot" => {
                 // One SQLite read snapshot, not a sequence of potentially interleaved RPC reads.
@@ -562,7 +649,7 @@ impl Store {
         Ok(bytes)
     }
 
-    fn text_blob(db: &Connection, h: &str) -> Result<Option<String>> {
+    pub(crate) fn text_blob(db: &Connection, h: &str) -> Result<Option<String>> {
         let bytes = Self::blob(db, h)?;
         if bytes.iter().take(8000).any(|&b| b == 0) {
             return Ok(None);
@@ -878,6 +965,24 @@ impl Store {
         tx.commit()?;
         let _ = self.maybe_wal_checkpoint();
         Ok(result)
+    }
+
+    pub(crate) fn persist_diff_symbol_cache(&mut self, entries: &[(String, String)]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        let ts: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| r.get(0))?;
+        for (cache_key, symbols_json) in entries {
+            tx.execute(
+                "INSERT INTO blob_diff_symbols(cache_key, symbols_json, created_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(cache_key) DO UPDATE SET symbols_json=excluded.symbols_json",
+                params![cache_key, symbols_json, ts],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 }
 
