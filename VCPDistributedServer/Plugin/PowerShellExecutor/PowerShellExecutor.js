@@ -227,7 +227,8 @@ function applyPtyResize(cols, rows, terminal = windowTerminal()) {
     const normalizedCols = Number(cols);
     const normalizedRows = Number(rows);
 
-    if (!Number.isInteger(normalizedCols) || !Number.isInteger(normalizedRows) || normalizedCols <= 0 || normalizedRows <= 0) return;
+    // 拦截侧栏收起或过渡态由内边距残余算出的极窄尺寸（如 2x37），避免污染全局 defaultSize 及撕裂 ConPTY 滚屏
+    if (!Number.isInteger(normalizedCols) || !Number.isInteger(normalizedRows) || normalizedCols < 20 || normalizedRows < 2) return;
     defaultSize = { cols: normalizedCols, rows: normalizedRows };
     if (!terminal) return;
     const previous = terminal.size;
@@ -236,7 +237,8 @@ function applyPtyResize(cols, rows, terminal = windowTerminal()) {
     // 镜像视图（侧栏终端）里不持有尺寸的那些要跟着新尺寸画
     notifyMirrors(terminal, 'onResize', terminal.size.cols, terminal.size.rows);
 
-    if (terminal.pty) {
+    // 握手期间若收到窄于 40x10 的尺寸，留待就绪放行后再下发给原生 PTY，防止折行截断 34 字符就绪边界
+    if (terminal.pty && (!terminal.startupPending || (normalizedCols >= 40 && normalizedRows >= 10))) {
         try {
             terminal.pty.resize(terminal.size.cols, terminal.size.rows);
         } catch (e) {
@@ -245,8 +247,12 @@ function applyPtyResize(cols, rows, terminal = windowTerminal()) {
     }
 }
 
-ipcMain.on('powershell-resize', (event, { cols, rows }) => {
-    guiSize = { cols, rows };
+ipcMain.on('powershell-resize', (event, { cols, rows } = {}) => {
+    const normalizedCols = Number(cols);
+    const normalizedRows = Number(rows);
+    if (Number.isInteger(normalizedCols) && Number.isInteger(normalizedRows) && normalizedCols >= 20 && normalizedRows >= 2) {
+        guiSize = { cols: normalizedCols, rows: normalizedRows };
+    }
     applyPtyResize(cols, rows, windowTerminal());
 });
 
@@ -769,6 +775,7 @@ function getBackgroundStore() {
 function initTerminalState(terminal) {
     terminal.pty = null;
     terminal.readyPromise = Promise.resolve();
+    terminal.startupFailed = false;
     terminal.projection = null;
     terminal.dataListener = null;
     terminal.replay = { chunks: [], head: 0, length: 0 };
@@ -776,7 +783,10 @@ function initTerminalState(terminal) {
     terminal.startupHeld = '';
     terminal.startupInput = '';
     terminal.sinks = new Set();
-    terminal.size = { ...defaultSize };
+    terminal.size = {
+        cols: Math.max(20, Number(defaultSize && defaultSize.cols) || 80),
+        rows: Math.max(2, Number(defaultSize && defaultSize.rows) || 24),
+    };
     terminal.activeAbort = null;
     terminal.pendingCleanup = null;
     terminal.currentJob = null;
@@ -1091,10 +1101,17 @@ function createNewPtySession(terminal) {
     notifyMirrors(terminal, 'onClear');
 
     const { shell, args } = resolveShell();
+    const targetCols = Math.max(20, Number(terminal.size && terminal.size.cols) || 80);
+    const targetRows = Math.max(2, Number(terminal.size && terminal.size.rows) || 24);
+    terminal.size = { cols: targetCols, rows: targetRows };
+    // ConPTY 在 < 40 列或过矮视口下触底滚屏会向 34 字符就绪边界内插入光标定位序列与重绘叠字；
+    // 先按不低于 40x10 的安全视口完成启动握手，放行后再按窄栏真实尺寸对齐。
+    const spawnCols = Math.max(40, targetCols);
+    const spawnRows = Math.max(10, targetRows);
     terminal.pty = loadPty().spawn(shell, args, {
         name: 'xterm-color',
-        cols: terminal.size.cols,
-        rows: terminal.size.rows,
+        cols: spawnCols,
+        rows: spawnRows,
         cwd: process.env.USERPROFILE || process.env.HOME,
         env: {
             ...process.env,
@@ -1127,9 +1144,11 @@ function createNewPtySession(terminal) {
     // 边界保持短：ConPTY 折行与回显体积都会随长度放大，16 位随机 hex 已足够避免误命中。
     const readyBoundary = `__VCP_PTY_READY_${crypto.randomBytes(8).toString('hex')}__`;
     const encodedReadyBoundary = Buffer.from(readyBoundary, 'utf8').toString('base64');
+    terminal.startupFailed = false;
     terminal.startupPending = true;
     terminal.startupHeld = '';
     terminal.startupInput = '';
+    let abortStartupProbe = null;
 
     terminal.readyPromise = new Promise((resolve, reject) => {
         let startupOutput = '';
@@ -1159,9 +1178,32 @@ function createNewPtySession(terminal) {
         let afterMarker = null;
         const finishStartup = (released) => {
             settled = true;
+            abortStartupProbe = null;
             cleanupReadyProbe();
-            if (terminal.pty === currentPtyProcess) releaseMirrorStartup(terminal, released);
+            if (terminal.pty === currentPtyProcess) {
+                releaseMirrorStartup(terminal, released);
+                if (terminal.size.cols >= 20 && terminal.size.rows >= 2
+                    && (terminal.size.cols !== spawnCols || terminal.size.rows !== spawnRows)) {
+                    try {
+                        currentPtyProcess.resize(terminal.size.cols, terminal.size.rows);
+                    } catch (e) {
+                        console.error('[PowerShellExecutor] Failed to apply post-startup pty resize:', e);
+                    }
+                }
+            }
             resolve();
+        };
+
+        abortStartupProbe = (error) => {
+            if (settled) return;
+            settled = true;
+            abortStartupProbe = null;
+            cleanupReadyProbe();
+            if (terminal.pty === currentPtyProcess) {
+                terminal.startupFailed = true;
+                releaseMirrorStartup(terminal);
+            }
+            reject(error);
         };
 
         readyListener = currentPtyProcess.onData((data) => {
@@ -1220,8 +1262,29 @@ function createNewPtySession(terminal) {
                 return;
             }
             settled = true;
+            abortStartupProbe = null;
             cleanupReadyProbe();
-            if (terminal.pty === currentPtyProcess) releaseMirrorStartup(terminal);
+            if (terminal.pty === currentPtyProcess) {
+                terminal.startupFailed = true;
+                releaseMirrorStartup(terminal);
+                // Agent 终端探针超时后立即销毁半残 PTY 并置空槽位，避免释放租约后留下已 reject 的 readyPromise 导致后续调用 0ms 瞬败死循环
+                if (terminal.kind === 'agent') {
+                    childProcesses.delete(currentPtyProcess);
+                    terminal.pty = null;
+                    terminal.readyPromise = Promise.resolve();
+                    terminal.manualInputPending = false;
+                    terminal.unsafeHandoff = false;
+                    terminal.dataListener = null;
+                    terminal.activeAbort = null;
+                    if (terminal.id === windowTerminalId) windowViewVersion++;
+                    try {
+                        currentPtyProcess.kill();
+                    } catch {
+                        // 进程已经退出
+                    }
+                    notifyMirrors(terminal, 'onExit', null);
+                }
+            }
             reject(new Error('PowerShell did not complete its startup readiness probe within 15 seconds.'));
         }, 15000);
 
@@ -1260,7 +1323,7 @@ function createNewPtySession(terminal) {
         // 自行结束的 shell 仍占着 ConPTY 的管道句柄，显式 kill 才会释放
         try {
             currentPtyProcess.kill();
-        } catch (e) {
+        } catch {
             // 进程已经退出
         }
 
@@ -1268,8 +1331,13 @@ function createNewPtySession(terminal) {
             return;
         }
 
+        if (abortStartupProbe) {
+            abortStartupProbe(new Error(`PowerShell exited before completing its startup readiness probe (code ${exitInfo && exitInfo.exitCode !== undefined ? exitInfo.exitCode : 'unknown'}).`));
+        }
         if (terminal.pendingCleanup) terminal.pendingCleanup();
         terminal.pty = null;
+        terminal.readyPromise = Promise.resolve();
+        terminal.startupFailed = false;
         // 保留末屏，立即作废在途输入。下次创建时再通知窗口复位。
         if (terminal.id === windowTerminalId) windowViewVersion++;
         terminal.manualInputPending = false;
@@ -1908,7 +1976,7 @@ async function ensureInteractiveTerminal(terminal, newSession = false, target = 
         if (terminal.interaction !== interaction || !terminal.interactive || terminal.removed || terminal.lease) {
             throw new Error(`终端 ${terminal.id} 的交互已结束或被替换。`);
         }
-        if (newSession === true || !terminal.pty) {
+        if (newSession === true || !terminal.pty || terminal.startupFailed) {
             createNewPtySession(terminal);
             if (terminal.held) releaseTerminalHold(terminal.id);
         }
@@ -2612,7 +2680,7 @@ async function processToolCallInternal(args, executionContext = {}) {
             if (!newSession) throw new Error(`终端 ${terminal.id} 正被交互式程序占用。`);
             pool.setInteractive(terminal, false);
         }
-        if (!terminal.pty || newSession) {
+        if (!terminal.pty || terminal.startupFailed || newSession) {
             createNewPtySession(terminal);
             if (terminal.held) releaseTerminalHold(terminal.id);
         }

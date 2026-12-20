@@ -50,8 +50,8 @@ const COMMAND_RUN_STORE_PATH = process.platform !== "win32" && fs.existsSync(PTY
 
 const MAX_VIEWS = 8;
 const MAX_WRITE_CHARS = 1024 * 1024;
-const MIN_COLS = 2;
-const MIN_ROWS = 1;
+const MIN_COLS = 20;
+const MIN_ROWS = 2;
 const MAX_COLS = 500;
 const MAX_ROWS = 200;
 const RUN_NOTIFY_INTERVAL_MS = 120;
@@ -233,11 +233,16 @@ function createView(event, options = {}) {
         throw new Error(`终端视图数量已达上限（${MAX_VIEWS}），请先关闭不用的终端。`);
     }
     if (!current.running && (opts.cols !== undefined || opts.rows !== undefined)) {
-        executor.resizeSession(
-            clampInt(opts.cols, MIN_COLS, MAX_COLS, current.cols),
-            clampInt(opts.rows, MIN_ROWS, MAX_ROWS, current.rows),
-            terminalId,
-        );
+        const nextCols = Number(opts.cols);
+        const nextRows = Number(opts.rows);
+        if ((opts.cols === undefined || (Number.isFinite(nextCols) && nextCols >= MIN_COLS))
+            && (opts.rows === undefined || (Number.isFinite(nextRows) && nextRows >= MIN_ROWS))) {
+            executor.resizeSession(
+                clampInt(opts.cols, MIN_COLS, MAX_COLS, current.cols),
+                clampInt(opts.rows, MIN_ROWS, MAX_ROWS, current.rows),
+                terminalId,
+            );
+        }
     }
     const state = executor.ensureMirrorSession(terminalId);
 
@@ -401,8 +406,12 @@ function initialize({ workspaceService = null, executorLoader = null, commandRun
         if (!isAllowedSender(event)) return denied;
         if (!getOwnedView(event, id)) return missing;
         try {
-            loadExecutor().resizeSession(clampInt(cols, MIN_COLS, MAX_COLS, 80), clampInt(rows, MIN_ROWS, MAX_ROWS, 24),
-                getOwnedView(event, id).terminalId);
+            const nextCols = Number(cols);
+            const nextRows = Number(rows);
+            if (Number.isFinite(nextCols) && Number.isFinite(nextRows) && nextCols >= MIN_COLS && nextRows >= MIN_ROWS) {
+                loadExecutor().resizeSession(clampInt(nextCols, MIN_COLS, MAX_COLS, 80), clampInt(nextRows, MIN_ROWS, MAX_ROWS, 24),
+                    getOwnedView(event, id).terminalId);
+            }
             return { success: true };
         } catch (error) {
             return failure(error);

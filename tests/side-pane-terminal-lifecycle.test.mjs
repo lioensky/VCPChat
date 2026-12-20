@@ -470,3 +470,68 @@ test('workspace shortcut retains accepted selection, restores on rejection and c
         assert.equal(select.value, '');
     } finally { await h.cleanup(); }
 });
+
+test('collapsed side-pane padding width and 2-column FitAddon proposals do not send 2-column geometry to terminalCreate', async () => {
+    const dom = new JSDOM('<input id="mainInput"><aside id="vcpSidePane"><div class="side-pane-tabs"></div><div class="side-pane-content-container"></div></aside>');
+    const doc = dom.window.document, root = doc.getElementById('vcpSidePane');
+    const controller = createSidePaneController({
+        root,
+        tabListElement: root.querySelector('.side-pane-tabs'),
+        contentContainer: root.querySelector('.side-pane-content-container'),
+    });
+    const creates = [], resizes = [], terminals = [];
+    class Terminal {
+        constructor() { this.cols = 80; this.rows = 24; terminals.push(this); }
+        open(screen) {
+            Object.defineProperty(screen, 'offsetWidth', { configurable: true, get: () => 12 });
+            Object.defineProperty(screen, 'offsetHeight', { configurable: true, get: () => 740 });
+            this.input = doc.createElement('textarea');
+            screen.append(this.input);
+        }
+        onData() {}
+        onResize(fn) { this._onResize = fn; }
+        resize(cols, rows) { this.cols = cols; this.rows = rows; this._onResize?.({ cols, rows }); }
+        loadAddon(addon) { addon.activate(this); }
+        attachCustomKeyEventHandler() {}
+        focus() {}
+        write(_d, cb) { cb?.(); }
+        clear() {}
+        reset() {}
+        dispose() {}
+    }
+    class NarrowFitAddon {
+        activate(term) { this.term = term; }
+        proposeDimensions() { return { cols: 2, rows: 37 }; }
+        fit() {
+            const dims = this.proposeDimensions();
+            this.term.resize(dims.cols, dims.rows);
+        }
+    }
+    const api = {
+        gitListWorkspaces: async () => ({ success: true, data: { workspaces: [] } }),
+        terminalCreate: async (opts) => { creates.push(opts); return { success: true, data: { id: 'view:narrow', pid: 99, cols: 80, rows: 24 } }; },
+        terminalResize: async (id, cols, rows) => { resizes.push([id, cols, rows]); return { success: true }; },
+        terminalKill: async () => ({ success: true }),
+        onTerminalData: () => () => {},
+        onTerminalClear: () => () => {},
+        onTerminalExit: () => () => {},
+    };
+    const provider = createTerminalSideProvider({
+        document: doc,
+        api,
+        sidePaneController: controller,
+        xtermLoader: async () => ({ Terminal, FitAddon: NarrowFitAddon }),
+    });
+    controller.registerProvider('terminal', provider);
+    try {
+        root.classList.add('active');
+        await provider.openTerminalTab();
+        assert.equal(terminals[0].cols, 80, 'FitAddon 2-column proposal is rejected before shrinking xterm');
+        assert.equal(creates.length, 1);
+        assert.equal(creates[0].cols, undefined, 'collapsed/narrow geometry is omitted from terminalCreate');
+        assert.deepEqual(resizes, []);
+    } finally {
+        await controller.dispose();
+        dom.window.close();
+    }
+});
