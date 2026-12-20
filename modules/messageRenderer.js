@@ -25,6 +25,7 @@ import {
     repairMermaidDiagram,
 } from './renderer/peleRepair.js';
 import { applyMarkdownPolicy, hasOnlyMarkdownPolicyTokenizer, markdownWorkerOptions } from './renderer/markdownPolicy.js';
+import { parseMarkdownWithInlineTagGuard } from './renderer/inlineCodeTagGuard.js';
 import { createContentPipeline, PIPELINE_MODES } from './renderer/contentPipeline.js';
 import { createContentRuntime } from './chat/contentRuntime.js';
 import { createMermaidPlaceholderTransform } from './chat/contentTransforms.js';
@@ -1916,7 +1917,7 @@ function parseStreamTailMarkdown(text, options = {}) {
 
     if (sealedBlock) {
         const prefixHtml = sealedBlock.prefix
-            ? restoreToolResultHtml(markedInstance.parse(sealedBlock.prefix))
+            ? restoreToolResultHtml(parseMarkdownWithInlineTagGuard(markedInstance, sealedBlock.prefix))
             : '';
         const isThoughtChain = sealedBlock === unclosedThoughtChain;
         const sealedText = restoreToolResultSource(isThoughtChain ? sealedBlock.thought : sealedBlock.content);
@@ -1934,11 +1935,11 @@ function parseStreamTailMarkdown(text, options = {}) {
     const unclosedFence = findUnclosedStreamCodeFence(processedText);
 
     if (!unclosedFence) {
-        return restoreToolResultHtml(markedInstance.parse(processedText));
+        return restoreToolResultHtml(parseMarkdownWithInlineTagGuard(markedInstance, processedText));
     }
 
     const prefixHtml = unclosedFence.prefix
-        ? restoreToolResultHtml(markedInstance.parse(unclosedFence.prefix))
+        ? restoreToolResultHtml(parseMarkdownWithInlineTagGuard(markedInstance, unclosedFence.prefix))
         : '';
     const languageClass = unclosedFence.language
         ? ` language-${escapeHtml(unclosedFence.language)}`

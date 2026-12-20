@@ -67,7 +67,9 @@ test('static mounts invalidate pending math and reuse an unchanged clean templat
     try {
         let parses = 0;
         const parse = window.marked.parse.bind(window.marked);
+        const lexer = window.marked.lexer.bind(window.marked);
         window.marked.parse = (...args) => { parses++; return parse(...args); };
+        window.marked.lexer = (...args) => { parses++; return lexer(...args); };
         const old = surface.mount('旧 $x$');
         const current = surface.mount('旧 $x$');
         assert.equal(parses, 1);
