@@ -1,0 +1,6 @@
+{
+ "manifestVersion":"1.0.0", "name":"RattleLab", "version":"0.3.1", "displayName":"Rattle 实验室", "author":"Hinanawi / ATRI",
+ "description":"单文件 Rattle 编程入口，插件自动判断宿主。Linux 可信实验机可选本机 SDK；Windows 动态源码未接通。",
+ "pluginType":"synchronous", "entryPoint":{"type":"nodejs","command":"node plugin-main.cjs"}, "communication":{"protocol":"stdio","timeout":55000},
+ "capabilities":{"invocationCommands":[{"commandIdentifier":"RattleLab","description":"编程只提交 source 字段（UTF-8 Rattle 单文件，最多32768字节），可显式指定 command=CompileRun。不要传平台、路径或命令行。Linux 可在源码顶部每行写 // @rattle-dep labstats 或 // @rattle-dep labmath，内置 1.0.0：labstats::smooth(u8,u8,u8)->u8，labmath::twice(u8)->u16；插件自动加载依赖。Windows x64 计划由 Linux 交叉构建 DLL 后在 Windows 本机运行，Linux x64 候选本地隔离器；未绑定返回 NODE_NOT_CONFIGURED。command=Platform 仅查看宿主和配置，不必预调。编译失败看 state 和 stderr。未做形式证明。独立 Windows Win04：Status 查文件、Verify 回归、Run 指定 fn 和 values（十进制字符串数组或其 JSON 文本），pack 两个 u8，wide/pick 两个 u64，five 五个 u64。"}]}
+}
