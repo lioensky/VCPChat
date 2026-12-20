@@ -243,7 +243,7 @@ async fn execute_batch(store: &mut Store, params: &Value, allowed_roots: &[PathB
     let mut ready = Vec::with_capacity(prepared_items.len());
     let mut syntax_checked = serde_json::Map::new();
     let mut unsupported = Vec::new();
-    for (item, review_opt) in prepared_items.into_iter().zip(reviews) {
+    for (item, review_opt) in prepared_items.into_iter().zip(reviews.into_iter()) {
         let review = review_opt.ok_or("missing batch validation review")?;
         let applicable = edit_pipeline::syntax_gate_applicable(&item.edit.path.absolute);
         syntax_checked.insert(item.edit.path.relative.clone(), json!(item.reject_new_syntax && (applicable || review.supported)));
@@ -633,7 +633,7 @@ mod tests {
         assert_eq!(res["files"].as_array().unwrap().len(), 6);
         assert!(res["files"][0]["diff"]["text"].as_str().unwrap().contains("+val = 10"));
         let observed_peak = peak.load(Ordering::SeqCst);
-        assert!((2..=BATCH_VALIDATION_CONCURRENCY).contains(&observed_peak), "peak={observed_peak}");
+        assert!(observed_peak >= 2 && observed_peak <= BATCH_VALIDATION_CONCURRENCY, "peak={observed_peak}");
         for i in 0..6 {
             assert_eq!(std::fs::read_to_string(root.join(format!("f{i}.txt"))).unwrap(), format!("val = {i}\n"));
         }

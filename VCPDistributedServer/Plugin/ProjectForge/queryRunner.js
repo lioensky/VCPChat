@@ -46,7 +46,7 @@ const IPC_ERROR_BYTES = 8 * 1024;
 const OOM_RE = /JavaScript heap out of memory|Allocation failed|Fatal error in|Reached heap limit|OOM/i;
 
 const ALLOWED_RPC_OPS = Object.freeze([
-    'files', 'outline', 'symbols', 'refs', 'graph', 'read', 'search', 'history', 'diff',
+    'files', 'outline', 'symbols', 'refs', 'graph', 'read', 'search', 'history', 'diff', 'slice', 'unit', 'unitCallers',
 ]);
 
 /**
@@ -338,6 +338,8 @@ function runQuery(options = {}) {
     let signal;
     let onDiagnostics;
     let effectiveLimits;
+    let onStagedPlan = null;
+    let onStagedCapsule = null;
 
     try {
         if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -361,6 +363,8 @@ function runQuery(options = {}) {
         indexer = options.indexer;
         signal = options.signal;
         onDiagnostics = typeof options.onDiagnostics === 'function' ? options.onDiagnostics : null;
+        onStagedPlan = typeof options.onStagedPlan === 'function' ? options.onStagedPlan : null;
+        onStagedCapsule = typeof options.onStagedCapsule === 'function' ? options.onStagedCapsule : null;
         effectiveLimits = normalizeLimits(options.limits, options.timeoutMs);
     } catch (error) {
         return Promise.reject(normalizeQueryError(error, 'QUERY_INVALID_ARGUMENTS'));
@@ -468,9 +472,16 @@ function runQuery(options = {}) {
 
         function finishOk(jsonText, meta) {
             if (settled) return;
-            let value;
+            let value, staged;
             try {
                 value = JSON.parse(jsonText);
+                if (meta?.stagedCapsuleJson) {
+                    const rawPlan = JSON.parse(meta.stagedCapsuleJson);
+                    if ((rawPlan?.kind === 'pf.editPlan.v1' || rawPlan?.kind === 'pf.editCapsule.v1') && rawPlan.count > 0) {
+                        const compileFn = primitives.compileEditPlan || primitives.compileUnitCapsule;
+                        staged = typeof compileFn === 'function' ? compileFn(rawPlan) : rawPlan;
+                    }
+                }
             } catch (error) {
                 finishError(
                     makeQueryError('QUERY_SERIALIZE_ERROR', error && error.message || String(error), error),
@@ -486,6 +497,15 @@ function runQuery(options = {}) {
             void disposeOnce(primitives);
             if (Array.isArray(options.warnings) && warnings.length) {
                 options.warnings.push(...warnings);
+            }
+            if (staged) {
+                try {
+                    if (onStagedPlan) onStagedPlan(staged);
+                    if (onStagedCapsule && onStagedCapsule !== onStagedPlan) onStagedCapsule(staged);
+                } catch (error) {
+                    reject(error);
+                    return;
+                }
             }
             resolve(value);
         }
@@ -534,6 +554,7 @@ function runQuery(options = {}) {
                     finishOk(message.json, {
                         reusable: message.reusable === true,
                         heapUsedBytes: message.heapUsedBytes,
+                        stagedCapsuleJson: typeof message.stagedCapsuleJson === 'string' ? message.stagedCapsuleJson : null,
                     });
                     return;
                 }
@@ -582,6 +603,9 @@ function runQuery(options = {}) {
                 );
                 if (settled) return;
                 if (op === 'graph') result = normalizeGraphSnapshot(result);
+                if (['search', 'files', 'refs', 'unitCallers'].includes(op) && result?.meta) {
+                    result = { $coverage: result.meta, value: result };
+                }
 
                 let jsonText;
                 try {

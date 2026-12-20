@@ -9,7 +9,7 @@ const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 const MAX_PENDING = 32;
 const MAX_PENDING_BYTES = 64 * 1024 * 1024;
 const MUTATIONS = new Set([
-    'store.createProject', 'store.registerWorkTopic', 'store.recordBatch', 'store.updateProject', 'store.addTodos',
+    'store.createProject', 'store.registerWorkTopic', 'store.addMount', 'store.removeMount', 'store.recordBatch', 'store.updateProject', 'store.addTodos',
     'store.updateTodo', 'store.removeTodo', 'store.softDeleteProjects',
     'store.restoreProjects', 'store.purgeProjects', 'edit.execute', 'edit.resolve', 'file.execute',
 ]);
@@ -45,6 +45,7 @@ class ProjectServiceClient {
         this.admittedBytes = 0;
         this.nextId = 1;
         this.blocked = false;
+        this._drainWaiters = [];
         this.closed = false;
         this.ready = false;
         this.capabilities = [];
@@ -75,6 +76,7 @@ class ProjectServiceClient {
                     waiter.reject(this._lost(waiter, error.message));
                 }
                 this.pending.clear();
+                this._wakeDrainWaiters(new ServiceError(error.message || 'Service unavailable', 'CLOSED'));
                 chunks = [];
                 bytes = 0;
                 child.kill();
@@ -132,7 +134,7 @@ class ProjectServiceClient {
                 }
             });
             child.stderr.on('data', data => { stderr = (stderr + data.toString()).slice(-4096); });
-            child.stdin.on('drain', () => { this.blocked = false; });
+            child.stdin.on('drain', () => { this.blocked = false; this._wakeDrainWaiters(); });
             child.stdin.on('error', error => fail(new ServiceError(error.message, 'PIPE_ERROR')));
             child.once('error', error => fail(new ServiceError(error.message, 'SPAWN_ERROR')));
             child.once('exit', (code, signal) => {
@@ -147,6 +149,32 @@ class ProjectServiceClient {
         return new ServiceError(reason, waiter.operationId ? 'OUTCOME_UNKNOWN' : 'CONNECTION_LOST', waiter.operationId);
     }
 
+    _wakeDrainWaiters(error = null) {
+        if (!this._drainWaiters.length) return;
+        const waiters = this._drainWaiters.splice(0, this._drainWaiters.length);
+        for (const w of waiters) {
+            clearTimeout(w.timer);
+            if (error) w.reject(error);
+            else w.resolve();
+        }
+    }
+
+    _waitForDrain(deadline) {
+        if (!this.blocked) return Promise.resolve();
+        if (this.closed || !this.ready) return Promise.reject(new ServiceError('Service unavailable', 'CLOSED'));
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return Promise.reject(new ServiceError('Storage pipe busy', 'BUSY'));
+        return new Promise((resolve, reject) => {
+            const waiter = { resolve, reject, timer: null };
+            waiter.timer = setTimeout(() => {
+                const idx = this._drainWaiters.indexOf(waiter);
+                if (idx >= 0) this._drainWaiters.splice(idx, 1);
+                reject(new ServiceError('Storage pipe busy', 'BUSY'));
+            }, remaining);
+            this._drainWaiters.push(waiter);
+        });
+    }
+
     async request(method, params = {}, { timeoutMs = this.timeoutMs } = {}) {
         if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new ServiceError('Invalid timeout', 'INVALID_TIMEOUT');
         const mutation = MUTATIONS.has(method);
@@ -154,8 +182,9 @@ class ProjectServiceClient {
         if (mutation && (typeof operationId !== 'string' || !operationId || Buffer.byteLength(operationId) > 128)) {
             throw new ServiceError('Mutation requires a bounded operationId', 'INVALID_OPERATION_ID');
         }
+        const deadline = Date.now() + timeoutMs;
         // Reserve before async startup, not only after the child is ready.
-        if (this.blocked || this.admitted >= MAX_PENDING) throw new ServiceError('Storage RPC busy', 'BUSY');
+        if (this.admitted >= MAX_PENDING) throw new ServiceError('Storage RPC busy', 'BUSY');
         this.admitted++;
         let frameBytes = 0;
         try {
@@ -169,14 +198,18 @@ class ProjectServiceClient {
             this.admittedBytes += size;
             await this.start();
             if (this.closed || !this.ready) throw new ServiceError('Service unavailable', 'CLOSED');
-            if (this.blocked) throw new ServiceError('Storage pipe busy', 'BUSY');
+            while (this.blocked) {
+                await this._waitForDrain(deadline);
+            }
+            if (this.closed || !this.ready) throw new ServiceError('Service unavailable', 'CLOSED');
+            const remainingMs = Math.max(1, deadline - Date.now());
             return await new Promise((resolve, reject) => {
                 const waiter = { resolve, reject, operationId, timer: null };
                 waiter.timer = setTimeout(() => {
                     this.pending.delete(id);
                     reject(new ServiceError(`${method} timed out; service was not killed`,
                         mutation ? 'OUTCOME_UNKNOWN' : 'TIMEOUT', operationId));
-                }, timeoutMs);
+                }, remainingMs);
                 this.pending.set(id, waiter);
                 try {
                     this.blocked = !this.child.stdin.write(frame, error => {

@@ -401,6 +401,10 @@ impl Conn<'_> {
                 "SELECT maid,registered_at,topic_id FROM project_work_topics
                 WHERE project_id=? ORDER BY registered_at DESC,maid,topic_id",
                 &[&required(p,"projectId")?])?)),
+            "store.listMounts" => Ok(json!(rows(&self.db,
+                "SELECT alias,workspace_alias,root,created_at FROM project_mounts
+                WHERE project_id=? ORDER BY alias",
+                &[&required(p,"projectId")?])?)),
             "store.listTodos" => Ok(json!(rows(&self.db, "SELECT * FROM todos WHERE project_id=? ORDER BY seq,id", &[&required(p,"projectId")?])?)),
             "store.getFileState" => {
                 let row = first(&self.db, "SELECT hash FROM file_state WHERE project_id=? AND file_path=?",
@@ -676,7 +680,8 @@ impl Store {
 
     pub fn mutate_authorized(&mut self, method: &str, p: &Value, allowed_roots: Option<&[std::path::PathBuf]>) -> Result<Value> {
         if !matches!(method,
-            "store.createProject"|"store.registerWorkTopic"|"store.recordBatch"|"store.updateProject"|"store.addTodos"|
+            "store.createProject"|"store.registerWorkTopic"|"store.addMount"|"store.removeMount"|
+            "store.recordBatch"|"store.updateProject"|"store.addTodos"|
             "store.updateTodo"|"store.removeTodo"|"store.softDeleteProjects"|
             "store.restoreProjects"|"store.purgeProjects") {
             return Err("unknown mutation".into());
@@ -736,6 +741,36 @@ impl Store {
                     params![maid,topic,ts,id])?;
                 if changed == 0 { return Err("project missing or deleted".into()); }
                 json!({"maid":maid,"registered_at":ts,"topic_id":topic})
+            }
+            "store.addMount" => {
+                let id = required(p,"projectId")?;
+                let raw_alias = required(p,"alias")?.trim().trim_start_matches('@');
+                if raw_alias.is_empty() || raw_alias.len() > 64
+                    || raw_alias.eq_ignore_ascii_case("self")
+                    || !raw_alias.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                    return Err("invalid mount alias".into());
+                }
+                let root = required(p,"root")?.trim();
+                if root.is_empty() || root.chars().any(char::is_control) {
+                    return Err("invalid mount root".into());
+                }
+                if let Some(roots) = allowed_roots {
+                    let _authorized = crate::project_path::resolve_new_root(Path::new(root), roots)?;
+                }
+                let ws_alias = nullable(p,"workspaceAlias")?;
+                let changed = tx.execute("INSERT INTO project_mounts(project_id,alias,workspace_alias,root,created_at)
+                    SELECT id,?,?,?,? FROM projects WHERE id=? AND deleted_at IS NULL
+                    ON CONFLICT(project_id,alias) DO UPDATE SET workspace_alias=excluded.workspace_alias,root=excluded.root,created_at=excluded.created_at",
+                    params![raw_alias,ws_alias,root,ts,id])?;
+                if changed == 0 { return Err("project missing or deleted".into()); }
+                json!({"alias":raw_alias,"workspace_alias":ws_alias,"root":root,"created_at":ts})
+            }
+            "store.removeMount" => {
+                let id = required(p,"projectId")?;
+                let raw_alias = required(p,"alias")?.trim().trim_start_matches('@');
+                if raw_alias.is_empty() { return Err("invalid mount alias".into()); }
+                let changed = tx.execute("DELETE FROM project_mounts WHERE project_id=? AND alias=?", params![id,raw_alias])?;
+                json!({"alias":raw_alias,"removed":changed > 0})
             }
             "store.updateProject" => {
                 let id = required(p,"projectId")?;
@@ -1250,5 +1285,29 @@ mod tests {
         let (busy_t, log_t, chk_t) = store.wal_checkpoint_truncate().unwrap();
         assert_eq!(busy_t, 0);
         assert_eq!(log_t, chk_t);
+    }
+
+    #[test]
+    fn add_mount_enforces_reserved_alias_and_allowed_roots() {
+        let (dir, mut store) = open();
+        project(&mut store);
+        let allowed = dir.path().join("allowed");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&allowed).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let roots = vec![allowed.canonicalize().unwrap()];
+
+        assert!(store.mutate_authorized("store.addMount", &json!({
+            "operationId": "m-self", "projectId": "ptest", "alias": "self", "root": allowed.to_str().unwrap()
+        }), Some(&roots)).is_err(), "保留别名 self 必须拒绝");
+
+        assert!(store.mutate_authorized("store.addMount", &json!({
+            "operationId": "m-out", "projectId": "ptest", "alias": "tb", "root": outside.to_str().unwrap()
+        }), Some(&roots)).is_err(), "越界挂载目录必须拒绝");
+
+        let ok = store.mutate_authorized("store.addMount", &json!({
+            "operationId": "m-ok", "projectId": "ptest", "alias": "@tb", "root": allowed.to_str().unwrap()
+        }), Some(&roots)).unwrap();
+        assert_eq!(ok["alias"], "tb");
     }
 }

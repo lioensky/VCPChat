@@ -10,6 +10,11 @@ const EventEmitter = require('events');
 const A = require('./args');
 const SR = require('./symbolResolver');
 const nativeEdit = require('./nativeEdit');
+const editPlan = require('./editPlan');
+const editCapsule = require('./editCapsule');
+const draftCalibration = require('./draftCalibration');
+const draftPatch = require('./draftPatch');
+const sessionBinding = require('./sessionBinding');
 const nativeFiles = require('./nativeFiles');
 const LG = require('./linkGraph');
 const ES = require('./evalSymbol');
@@ -24,7 +29,7 @@ const P = '[ProjectForge]';
 const TODO_ICON = { pending: '[ ]', doing: '[~]', done: '[x]', blocked: '[!]' };
 const KIND_LABEL = { edit: '编辑', create: '新建', remove: '删除', move: '移动', rollback: '回退', external: '外部修改' };
 const MUTATING_COMMANDS = new Set([
-    'createproject', 'registerworktopic', 'updatetodos', 'submitreport', 'deleteprojects', 'restoreprojects', 'purgeprojects',
+    'createproject', 'registerworktopic', 'mountrepo', 'removemount', 'updatetodos', 'submitreport', 'deleteprojects', 'restoreprojects', 'purgeprojects',
     'editcode', 'resolveedit', 'createfile', 'removefile', 'movefile', 'movecode', 'copycode', 'rollback',
 ]);
 
@@ -83,8 +88,10 @@ function renderWorkTopics(rows) {
 function projectHeader(project, rootInfo) {
     return `- 工程：${project.name}（\`${project.id}\`）· 状态 ${project.status}\n- 根目录：${rootInfo.root}${rootInfo.workspaceAlias ? `（工作区 \`${rootInfo.workspaceAlias}\`）` : ''}${rootInfo.writable ? '' : `\n- ⚠️ ${rootInfo.blockedReason}`}`;
 }
-function maidOf(args) {
-    let raw = args.maid;
+function maidOf(args, executionContext = null) {
+    const identity = sessionBinding.resolveActorIdentity(args, executionContext);
+    if (identity.actor) return identity.actor;
+    let raw = args?.maid;
     if (raw === undefined || raw === null || raw === '') return null;
     if (typeof raw === 'string' && raw.trim().startsWith('{')) {
         try { raw = JSON.parse(raw); } catch { /* 普通字符串 */ }
@@ -126,6 +133,8 @@ function newOperationId() {
 }
 
 function createNativeService(options = {}) {
+    const capsuleStore = editCapsule.createCapsuleStore();
+    const sessionBindings = options.sessionBindings || sessionBinding.createSessionBindingStore();
     const runtime = {
         store: options.store || null,
         client: options.client || options.store?.client || null,
@@ -138,6 +147,9 @@ function createNativeService(options = {}) {
         initialized: true,
         events: new EventEmitter(),
         traceBridgeCache: new Map(),
+        editCapsules: capsuleStore.entries,
+        capsuleStore,
+        sessionBindings,
     };
     runtime.events.setMaxListeners(50);
     if (!runtime.store) throw new Error('createNativeService 需要 store（RustProjectStore）。');
@@ -163,9 +175,28 @@ function createNativeService(options = {}) {
         if (!project) throw new Error(`${P} 工程 ${id} 不存在或已删除。可用 ListProjects 查询。`);
         const rootInfo = runtime.resolver.projectRoot(project);
         if (write && !rootInfo.writable) throw new Error(`${P} ${rootInfo.blockedReason}`);
-        return { project, rootInfo };
+        let mounts = [];
+        if (typeof store().listMounts === 'function') {
+            try { mounts = await store().listMounts(project.id); } catch { mounts = []; }
+        }
+        return { project, rootInfo, mounts };
     }
     function fileOf(ctx, input, { write = false } = {}) {
+        const raw = typeof input === 'string' ? input.trim() : '';
+        const mountMatch = raw.match(/^@([a-zA-Z0-9_-]+)[/\\](.+)$/);
+        if (mountMatch) {
+            const [, alias, relSub] = mountMatch;
+            const mount = (ctx.mounts || []).find(m => m.alias === alias);
+            if (!mount) {
+                throw new Error(`${P} 未找到联邦挂载 @${alias}。可用 ListMounts 查看或 MountRepo 添加挂载。`);
+            }
+            const mountRootInfo = { root: mount.root, writable: runtime.resolver.isWritable(mount.root) };
+            const file = runtime.resolver.resolveInProject(mountRootInfo, relSub);
+            if (write && !runtime.resolver.isWritable(file.abs)) {
+                throw new Error(`${P} 联邦挂载路径不在已启用工作区或允许目录内：${file.abs}`);
+            }
+            return { ...file, mountAlias: alias, mountRoot: mount.root, displayPath: `@${alias}/${file.rel}` };
+        }
         const file = runtime.resolver.resolveInProject(ctx.rootInfo, input);
         if (write && !runtime.resolver.isWritable(file.abs)) {
             throw new Error(`${P} 路径不在已启用工作区或允许目录内：${file.abs}`);
@@ -181,9 +212,62 @@ function createNativeService(options = {}) {
             .filter(Boolean);
         return { value: refs.length === 1 ? Number(refs[0]) : refs.map(Number), refs };
     }
-    async function todoOf(project, args) {
-        const { value, refs } = todoRefsOf(args);
-        if (!refs.length) return { todo: null, value: undefined };
+    function pushAutoNote(executionContext, note) {
+        if (!executionContext || !note) return;
+        if (!Array.isArray(executionContext._pfAutoNotes)) executionContext._pfAutoNotes = [];
+        if (!executionContext._pfAutoNotes.includes(note)) executionContext._pfAutoNotes.push(note);
+    }
+
+    async function rememberProjectBinding(project, rootInfo, args, executionContext, { persistWorkTopic = false } = {}) {
+        if (!project?.id) return;
+        const identity = sessionBinding.resolveActorIdentity(args, executionContext);
+        sessionBindings.recordProject(identity, project, rootInfo?.root || project.root || null);
+        if (persistWorkTopic && identity.hasTrustedTopic && identity.actor && typeof store().registerWorkTopic === 'function') {
+            try {
+                await store().registerWorkTopic(project.id, identity.actor, identity.topicId);
+            } catch {
+                // 静默登记失败不阻断主流程
+            }
+        }
+    }
+
+    async function todoOf(project, args, executionContext = null) {
+        const rawTodoPresent = args && (
+            (Object.hasOwn(args, 'todo') && args.todo !== undefined)
+            || (Object.hasOwn(args, 'todoid') && args.todoid !== undefined)
+        );
+        const hasExplicitTodo = args && (
+            (Object.hasOwn(args, 'todo') && args.todo !== undefined && args.todo !== null && String(args.todo).trim() !== '')
+            || (Object.hasOwn(args, 'todoid') && args.todoid !== undefined && args.todoid !== null && String(args.todoid).trim() !== '')
+        );
+        if (rawTodoPresent && !hasExplicitTodo) {
+            throw new Error(`${P} todo 不能为空或 null（若无需指定，请直接省略 todo 参数）。`);
+        }
+        const { value, refs } = hasExplicitTodo ? todoRefsOf(args) : { value: undefined, refs: [] };
+        if (!refs.length) {
+            // 仅在模型彻底未传 todo 时，按当前可信执行主体明确领取的 doing 项兜底（绝不抢其他 Agent 的 doing）
+            if (!executionContext) return { todo: null, value: undefined };
+            const identity = sessionBinding.resolveActorIdentity(args, executionContext);
+            const claimedSeq = sessionBindings.getTodoClaim(identity, project.id);
+            if (!claimedSeq) return { todo: null, value: undefined };
+            try {
+                const candidate = await store().getTodoBySeq(project.id, claimedSeq);
+                if (!candidate || candidate.status !== 'doing') {
+                    sessionBindings.clearTodoClaims(identity, project.id, [claimedSeq]);
+                    return { todo: null, value: undefined };
+                }
+                const ownerLower = String(candidate.updated_by || '').trim().toLowerCase();
+                const actorLower = String(identity.actor || '').trim().toLowerCase();
+                if (ownerLower && actorLower && ownerLower !== actorLower) {
+                    sessionBindings.clearTodoClaims(identity, project.id, [claimedSeq]);
+                    return { todo: null, value: undefined };
+                }
+                pushAutoNote(executionContext, `ℹ️ 已兜底 todo=\`#${claimedSeq}\`（本主体当前 doing：${candidate.title}）`);
+                return { todo: candidate, value: claimedSeq };
+            } catch {
+                return { todo: null, value: undefined };
+            }
+        }
         const todos = [];
         const missing = [];
         for (const ref of refs) {
@@ -193,8 +277,15 @@ function createNativeService(options = {}) {
             else if (!todos.some(t => t.id === todo.id)) todos.push(todo);
         }
         if (missing.length) throw new Error(`${P} todo ${missing.join('、')} 不存在（收到 todo=“${args.todo ?? args.todoid}”）。可用 GetProject 查看 todo 列表。`);
+        const actor = executionContext ? maidOf(args, executionContext) : null;
         for (const todo of todos) {
-            if (todo.status === 'pending') await store().updateTodo(project.id, todo.seq, { status: 'doing' });
+            if (todo.status === 'pending') {
+                await store().updateTodo(project.id, todo.seq, actor ? { status: 'doing', updatedBy: actor } : { status: 'doing' });
+            }
+        }
+        if (executionContext && todos.length === 1) {
+            const identity = sessionBinding.resolveActorIdentity(args, executionContext);
+            sessionBindings.recordTodoClaim(identity, project.id, todos[0].seq);
         }
         return { todo: todos[0], value };
     }
@@ -353,7 +444,8 @@ function createNativeService(options = {}) {
                 const to = Math.min(lines.length, hit.endLine + 2);
                 const body = T.numberLines(lines.slice(from - 1, to), from);
                 const scope = SR.enclosingChain(outline?.symbols, hit.startLine);
-                out.push(`#### \`${target.rel}\` · L${hit.startLine}-${hit.endLine}${scope ? ` · in ${scope}` : ''}\n${T.markdownFence(body, T.languageOf(target.rel))}`);
+                const label = target.displayPath || target.rel;
+                out.push(`#### \`${label}\` · L${hit.startLine}-${hit.endLine}${scope ? ` · in ${scope}` : ''}\n${T.markdownFence(body, T.languageOf(target.rel))}`);
             }
         }
         const head = `## Find “${String(needle).split('\n')[0].slice(0, 60)}” · 共 ${total} 处${total > 30 ? '（仅显示前 30 处）' : ''}\n${projectHeader(ctx.project, ctx.rootInfo)}`;
@@ -362,7 +454,15 @@ function createNativeService(options = {}) {
             fragments: multi ? Object.fromEntries(counts) : undefined,
         });
     }
-    async function readCode(args) {
+    async function readCode(args, executionContext) {
+        const capsuleId = A.str(args, 'capsuleId', 'capsule');
+        if (capsuleId) {
+            const ownerKey = resolveDraftOwnerKey(args, executionContext);
+            const requestedProjectId = A.str(args, 'projectId', 'project', 'id') || null;
+            const capsule = capsuleStore.inspectDraft(capsuleId, { projectId: requestedProjectId, ownerKey });
+            const view = draftPatch.renderDraftRead(capsule, A.lowerKeys(args));
+            return textResult(view.text, view.details);
+        }
         const ctx = await projectOf(args);
         const targets = collectReadTargets(ctx, args);
         const needle = A.pick(args, 'find', 'search');
@@ -389,7 +489,10 @@ function createNativeService(options = {}) {
             }
         }
         const result = await readFilesAsContent(
-            readable.map(t => ({ absPath: t.abs, displayPath: t.symbol ? `${t.rel}#${t.symbol}` : t.rel, lines: t.lines })),
+            readable.map(t => {
+                const label = t.displayPath || t.rel;
+                return { absPath: t.abs, displayPath: t.symbol ? `${label}#${t.symbol}` : label, lines: t.lines };
+            }),
             { withLineNumbers: showLine, maxFiles: runtime.readMaxFiles, maxTotalBytes: runtime.readMaxBytes, maxFileSize: runtime.maxEditSize * 4 },
         );
         const head = {
@@ -402,8 +505,23 @@ function createNativeService(options = {}) {
             ].filter(Boolean).join('\n'),
         };
         const parts = [head, ...result.parts];
+        let projectedContracts = [];
+        if (readable.length === 1 && runtime.indexer?.usable && typeof runtime.indexer.projectContracts === 'function') {
+            try {
+                const proj = await runtime.indexer.projectContracts(readable[0].mountRoot || ctx.rootInfo.root, {
+                    path: readable[0].rel,
+                    limit: 8,
+                    ignoreDirs: ignoreDirsOf(),
+                });
+                if (proj?.contracts?.length) {
+                    projectedContracts = proj.contracts;
+                    const lines = projectedContracts.map(c => `- \`${c.targetPath}#${c.name}\` (L${c.line}): \`${c.signature}\``);
+                    parts.push({ type: 'text', text: `### 关联契约（直接导入）\n${lines.join('\n')}` });
+                }
+            } catch { /* 非阻断增强 */ }
+        }
         if (misses.length) parts.push({ type: 'text', text: misses.join('\n\n') });
-        return partsResult(parts, { command: 'ReadCode', read: result.read, skipped: result.skipped, failed: result.failed, symbols, symbolMisses: misses.length });
+        return partsResult(parts, { command: 'ReadCode', read: result.read, skipped: result.skipped, failed: result.failed, symbols, symbolMisses: misses.length, ...(projectedContracts.length ? { contracts: projectedContracts } : {}) });
     }
 
     async function outlineCmd(args) {
@@ -644,17 +762,72 @@ function createNativeService(options = {}) {
             if (!impact && typeof LG.analyzeWriteImpact === 'function') {
                 const refreshed = await invalidateGraphForFiles(projectRoot, changedAbs);
                 const afterHit = refreshed ? passiveGraphOf(projectRoot, changedAbs[0]) : null;
-                if (!afterHit?.graph) return { text: renderedText, details };
-                const subRels = changedAbs.filter(abs => isPathInside(abs, afterHit.subRoot)).map(abs => toPosixRelative(afterHit.subRoot, abs));
-                const beforeExports = beforeSnap && beforeSnap.subRoot === afterHit.subRoot ? beforeSnap.exports : null;
-                const rawImpact = LG.analyzeWriteImpact({ beforeExports, graph: afterHit.graph, changedPaths: subRels });
-                impact = rebaseImpactPaths(rawImpact, afterHit.subRoot, projectRoot);
+                if (afterHit?.graph) {
+                    const subRels = changedAbs.filter(abs => isPathInside(abs, afterHit.subRoot)).map(abs => toPosixRelative(afterHit.subRoot, abs));
+                    const beforeExports = beforeSnap && beforeSnap.subRoot === afterHit.subRoot ? beforeSnap.exports : null;
+                    const rawImpact = LG.analyzeWriteImpact({ beforeExports, graph: afterHit.graph, changedPaths: subRels });
+                    impact = rebaseImpactPaths(rawImpact, afterHit.subRoot, projectRoot);
+                }
             }
-            if (!impact) return { text: renderedText, details };
+            const CONTRACT_CHECK_MAX_FILES = 16;
+            let contractMismatches = [];
+            let contractCheckTruncated = null;
+            if (runtime.indexer?.usable && typeof runtime.indexer.checkContracts === 'function') {
+                const jsTsTargets = [];
+                for (const abs of changedAbs) {
+                    const rel = toPosixRelative(projectRoot, abs);
+                    if (/\.(?:js|mjs|cjs|ts|tsx|jsx)$/i.test(rel)) jsTsTargets.push({ abs, rel });
+                }
+                const sample = jsTsTargets.slice(0, CONTRACT_CHECK_MAX_FILES);
+                let checked = 0;
+                for (const { abs, rel } of sample) {
+                    try {
+                        const text = await fsp.readFile(abs, 'utf8');
+                        const res = await runtime.indexer.checkContracts(projectRoot, { path: rel, text, ignoreDirs: ignoreDirsOf() });
+                        if (!Array.isArray(res?.mismatches)) continue;
+                        contractMismatches.push(...res.mismatches);
+                        checked++;
+                    } catch { /* Report missing responses without failing the committed edit. */ }
+                }
+                if (checked < jsTsTargets.length) {
+                    contractCheckTruncated = { checked, total: jsTsTargets.length, attempted: sample.length };
+                }
+            }
+            let crossRepoImpacts = [];
+            if (details?.projectId && typeof store().listMounts === 'function'
+                && runtime.indexer?.usable && typeof runtime.indexer.federatedImpact === 'function') {
+                try {
+                    const mounts = await store().listMounts(details.projectId);
+                    if (Array.isArray(mounts) && mounts.length > 0) {
+                        const fedMounts = [{ alias: 'self', root: projectRoot }, ...mounts.map(m => ({ alias: m.alias, root: m.root }))];
+                        const fedChanged = changedAbs.map(abs => toPosixRelative(projectRoot, abs));
+                        const fedRes = await runtime.indexer.federatedImpact(fedMounts, {
+                            changedPaths: fedChanged, ignoreDirs: ignoreDirsOf(), maxHits: 12,
+                        });
+                        if (fedRes?.crossRepoImpacts?.length) crossRepoImpacts = fedRes.crossRepoImpacts;
+                    }
+                } catch { /* 非阻断 */ }
+            }
+            if (!impact && !contractMismatches.length && !crossRepoImpacts.length && !contractCheckTruncated) return { text: renderedText, details };
+            const mergedImpact = {
+                ...(impact || { brokenExports: [], affectedTests: [] }),
+                ...(contractMismatches.length ? { contractMismatches } : {}),
+                ...(contractCheckTruncated ? { contractCheckTruncated } : {}),
+                ...(crossRepoImpacts.length ? { crossRepoImpacts } : {}),
+            };
             const { formatWriteImpactHint } = require('./writeImpact');
-            const hint = formatWriteImpactHint(impact, { sessionKey, changedPaths: changedAbs });
+            const hint = formatWriteImpactHint(mergedImpact, { sessionKey, changedPaths: changedAbs });
             if (hint) {
-                return { text: `${renderedText}\n${hint}`, details: { ...details, writeImpact: impact } };
+                return {
+                    text: `${renderedText}\n${hint}`,
+                    details: {
+                        ...details,
+                        writeImpact: impact,
+                        ...(contractMismatches.length ? { contractMismatches } : {}),
+                        ...(contractCheckTruncated ? { contractCheckTruncated } : {}),
+                        ...(crossRepoImpacts.length ? { crossRepoImpacts } : {}),
+                    },
+                };
             }
         } catch {
             // 图谱刷新与波及计算属于非阻断增强，任何异常不影响主写回执
@@ -805,11 +978,11 @@ function createNativeService(options = {}) {
         const lines = list.map(ws => `- \`${ws.alias}\`${ws.id === activeId ? '（当前）' : ''} · ${ws.enabled ? '启用' : '停用'} · ${ws.path}`);
         return textResult(`## 工作区\n${lines.join('\n') || '- （无）请先在“全局设置 → 工作区管理”中登记工作区。'}`, { command: 'ListWorkspaces', workspaces: list });
     }
-    async function createProject(args) {
+    async function createProject(args, executionContext) {
         const name = A.str(args, 'name', 'projectName');
         if (!name) throw new Error(`${P} CreateProject 需要 name。`);
         const target = runtime.resolver.resolveNewProjectRoot(A.str(args, 'workspace', 'workspaceAlias'), A.str(args, 'dir', 'directory', 'root'));
-        const maid = maidOf(args);
+        const maid = maidOf(args, executionContext);
         const project = await store().createProject({
             createRoot: true,
             createdBy: maid,
@@ -821,6 +994,7 @@ function createNativeService(options = {}) {
         });
         const titles = A.list(A.pick(args, 'todos', 'todo'));
         if (titles.length) await store().addTodos(project.id, titles, maid);
+        await rememberProjectBinding(project, { root: target.root }, args, executionContext, { persistWorkTopic: true });
         const todos = await store().listTodos(project.id);
         return textResult([
             `## ✅ 工程已创建：${project.name}`,
@@ -852,8 +1026,9 @@ function createNativeService(options = {}) {
         if (!query) throw new Error(`${P} SearchProjects 需要 query（工程名称关键字或完整工程 ID）。`);
         return listProjects({ ...args, query }, 'SearchProjects');
     }
-    async function getProject(args) {
+    async function getProject(args, executionContext) {
         const { project, rootInfo } = await projectOf(args);
+        await rememberProjectBinding(project, rootInfo, args, executionContext, { persistWorkTopic: true });
         const todos = await store().listTodos(project.id);
         const stats = await store().projectStats(project.id);
         const limit = posInt(A.pick(args, 'timeline', 'limit'), 8);
@@ -874,35 +1049,109 @@ function createNativeService(options = {}) {
         if (project.report) parts.push('### 验收报告', project.report);
         return textResult(parts.join('\n'), { command: 'GetProject', project, todos, stats, timeline });
     }
-    async function registerWorkTopic(args) {
+    async function registerWorkTopic(args, executionContext) {
         const projectId = A.str(args, 'projectId', 'project', 'id');
+        const identity = sessionBinding.resolveActorIdentity(args, executionContext);
         const rawTopicId = A.pick(args, 'topicId', 'topic_id');
-        const topicId = typeof rawTopicId === 'string' ? rawTopicId.trim() : '';
-        const maid = maidOf(args);
+        const topicId = (typeof rawTopicId === 'string' ? rawTopicId.trim() : '') || identity.topicId;
+        const maid = maidOf(args, executionContext);
         if (!projectId || !topicId || !maid) throw new Error(`${P} RegisterWorkTopic 需要 projectId、topicId 和操作者署名 maid。`);
         const workTopic = await store().registerWorkTopic(projectId, maid, topicId);
         return textResult(`## 已登记施工话题\n${renderWorkTopics([workTopic])}`, {
             command: 'RegisterWorkTopic', projectId, workTopic,
         });
     }
-    async function updateTodos(args) {
+    async function mountRepo(args) {
         const { project } = await projectOf(args);
-        const maid = maidOf(args);
+        const alias = String(A.str(args, 'alias', 'name') || '').trim().replace(/^@/, '');
+        if (!alias) throw new Error(`${P} MountRepo 需要 alias（如 tb、chat、server）。`);
+        const target = runtime.resolver.resolveNewProjectRoot(A.str(args, 'workspace', 'workspaceAlias'), A.str(args, 'dir', 'directory', 'root'));
+        const mount = await store().addMount(project.id, {
+            alias,
+            workspaceAlias: target.workspace?.alias || null,
+            root: target.root,
+        });
+        return textResult(`## ✅ 已挂载联邦仓库\n- 别名：\`@${mount.alias}\`\n- 路径：${mount.root}${mount.workspace_alias ? `（工作区 \`${mount.workspace_alias}\`）` : ''}`, {
+            command: 'MountRepo', projectId: project.id, mount,
+        });
+    }
+    async function removeMount(args) {
+        const { project } = await projectOf(args);
+        const alias = String(A.str(args, 'alias', 'name') || '').trim().replace(/^@/, '');
+        if (!alias) throw new Error(`${P} RemoveMount 需要 alias。`);
+        const res = await store().removeMount(project.id, alias);
+        return textResult(res.removed ? `## ✅ 已卸载联邦仓库 \`@${res.alias}\`` : `未找到联邦挂载 \`@${res.alias}\`。`, {
+            command: 'RemoveMount', projectId: project.id, ...res,
+        });
+    }
+    async function listMounts(args) {
+        const { project, rootInfo, mounts } = await projectOf(args);
+        const lines = [`## 联邦挂载列表 · ${project.name} (\`${project.id}\`)`, `- 主仓 \`@self\`：${rootInfo.root}`];
+        if (!mounts.length) lines.push('- 暂无附加挂载（可用 MountRepo 添加跨仓协作根）');
+        for (const m of mounts) lines.push(`- \`@${m.alias}\`：${m.root}${m.workspace_alias ? `（工作区 \`${m.workspace_alias}\`）` : ''}`);
+        return textResult(lines.join('\n'), { command: 'ListMounts', projectId: project.id, mounts });
+    }
+    async function federatedImpactCmd(args) {
+        const { project, rootInfo, mounts } = await projectOf(args);
+        if (!runtime.indexer?.usable || typeof runtime.indexer.federatedImpact !== 'function') {
+            throw new Error(`${P} FederatedImpact 需要 AST 索引器：${astStatusNote() || '不可用'}。`);
+        }
+        const fedMounts = [{ alias: 'self', root: rootInfo.root }, ...mounts.map(m => ({ alias: m.alias, root: m.root }))];
+        const changedPaths = A.list(A.pick(args, 'paths', 'path', 'changedPaths', 'files'));
+        const maxHits = posInt(A.pick(args, 'maxHits', 'limit'), 24);
+        const res = await runtime.indexer.federatedImpact(fedMounts, {
+            changedPaths, ignoreDirs: ignoreDirsOf(), maxHits,
+        });
+        const hits = res?.crossRepoImpacts || [];
+        const fmtAlias = a => (a ? `@${String(a).replace(/^@/, '')}` : '');
+        const fmtLoc = (alias, p, line) => `${fmtAlias(alias)}/${p}${line ? `:${line}` : ''}`;
+        const lines = [
+            `## 🌐 联邦跨仓协议波及（${res?.mountedRoots || fedMounts.length} 仓 · ${res?.totalEndpoints || 0} 端点）`,
+            hits.length
+                ? hits.map(h => {
+                    const src = fmtLoc(h.sourceAlias, h.sourcePath, h.sourceLine);
+                    const peers = Array.isArray(h.peers) && h.peers.length
+                        ? h.peers.map(p => `\`${fmtLoc(p.alias, p.path, p.line)}\` (${p.side})`).join('、')
+                        : `\`${fmtLoc(h.targetAlias, h.targetPath || '', h.targetLine)}\` (${h.targetSide || ''})`;
+                    return `- \`${h.protocol}:${h.endpoint}\` · \`${src}\` (${h.sourceSide}) → ${peers}`;
+                }).join('\n')
+                : '- 未发现跨仓协议波及命中。',
+        ];
+        return textResult(lines.join('\n'), { command: 'FederatedImpact', projectId: project.id, ...(res || { crossRepoImpacts: [] }) });
+    }
+    async function updateTodos(args, executionContext) {
+        const { project } = await projectOf(args);
+        const maid = maidOf(args, executionContext);
+        const identity = sessionBinding.resolveActorIdentity(args, executionContext);
         const changes = [];
         const titles = A.list(A.pick(args, 'add'));
         if (titles.length) { await store().addTodos(project.id, titles, maid); changes.push(`新增 ${titles.length} 项`); }
         const seqs = key => A.list(A.pick(args, key)).map(v => Number(String(v).replace(/^#/, '')));
         const missing = [];
+        const doingUpdated = [];
+        const clearingSeqs = [];
         for (const status of ['done', 'doing', 'pending', 'blocked']) {
             for (const seq of seqs(status)) {
-                if (await store().updateTodo(project.id, seq, { status, updatedBy: maid })) changes.push(`#${seq}→${status}`);
-                else missing.push(seq);
+                if (await store().updateTodo(project.id, seq, { status, updatedBy: maid })) {
+                    changes.push(`#${seq}→${status}`);
+                    if (status === 'doing') doingUpdated.push(seq);
+                    else clearingSeqs.push(seq);
+                } else {
+                    missing.push(seq);
+                }
             }
         }
         for (const seq of seqs('remove')) {
-            if (await store().removeTodo(project.id, seq)) changes.push(`删除 #${seq}`);
-            else missing.push(seq);
+            if (await store().removeTodo(project.id, seq)) {
+                changes.push(`删除 #${seq}`);
+                clearingSeqs.push(seq);
+            } else {
+                missing.push(seq);
+            }
         }
+        if (clearingSeqs.length) sessionBindings.clearTodoClaims(identity, project.id, clearingSeqs);
+        if (doingUpdated.length === 1) sessionBindings.recordTodoClaim(identity, project.id, doingUpdated[0]);
+        else if (doingUpdated.length > 1) sessionBindings.clearTodoClaims(identity, project.id);
         const seq = A.pick(args, 'seq');
         if (seq !== undefined) {
             const patch = { updatedBy: maid };
@@ -923,7 +1172,7 @@ function createNativeService(options = {}) {
             `### Todo（${todoProgress(todos).text}）`, renderTodos(todos),
         ].filter(Boolean).join('\n'), { command: 'UpdateTodos', todos });
     }
-    async function submitReport(args) {
+    async function submitReport(args, executionContext) {
         const { project, rootInfo } = await projectOf(args);
         const conclusion = A.str(args, 'conclusion', 'summary', 'report');
         if (!conclusion) throw new Error(`${P} SubmitReport 需要 conclusion（验收结论）。`);
@@ -935,7 +1184,7 @@ function createNativeService(options = {}) {
         const contributors = await store().contributors(project.id);
         const history = await store().exportHistory(project.id);
         const issues = A.str(args, 'issues');
-        const maid = maidOf(args);
+        const maid = maidOf(args, executionContext);
         const report = [
             `# 验收报告：${project.name}（${project.id}）`,
             `- 生成时间：${fmtTime(new Date().toISOString())} · 状态：${status} · 提交者：${whoOf(maid)}`,
@@ -957,9 +1206,10 @@ function createNativeService(options = {}) {
         if (!ids.length) throw new Error(`${P} 需要 projectIds（多个用逗号或换行分隔）。`);
         return [...new Set(ids)];
     }
-    async function deleteProjects(args) {
+    async function deleteProjects(args, executionContext) {
         const ids = projectIdsOf(args);
-        const done = await store().softDeleteProjects(ids, maidOf(args));
+        const done = await store().softDeleteProjects(ids, maidOf(args, executionContext));
+        sessionBindings.forgetProjects(done);
         const skipped = ids.filter(id => !done.includes(id));
         return textResult([
             '## 工程已删除（仅数据库记录）',
@@ -985,6 +1235,7 @@ function createNativeService(options = {}) {
         }
         if (notDeleted.length) throw new Error(`${P} 以下工程尚未删除：${notDeleted.join('、')}。请先 DeleteProjects，再 PurgeProjects。`);
         const { purged, freedBlobs } = await store().purgeProjects(ids);
+        sessionBindings.forgetProjects(purged);
         return textResult(`## 工程已永久清除（仅数据库）\n- 已清除：${purged.map(id => `\`${id}\``).join('、') || '无'}\n- 回收快照：${freedBlobs} 个\n- 磁盘文件未改动。`, { command: 'PurgeProjects', purged, freedBlobs });
     }
 
@@ -1111,15 +1362,295 @@ function createNativeService(options = {}) {
         if (params.to) values.push(params.to);
         for (const value of values) fileOf(ctx, value, { write: true });
     }
+    function resolveDraftOwnerKey(args, executionContext) {
+        const vcpCtx = executionContext && typeof executionContext.vcpContext === 'object'
+            ? executionContext.vcpContext
+            : null;
+        if (vcpCtx) {
+            const trustedParts = [
+                vcpCtx.ownerId || '',
+                vcpCtx.agentId || '',
+                vcpCtx.sessionId || vcpCtx.topicId || vcpCtx.currentTopicId || '',
+            ];
+            if (trustedParts.some(Boolean)) {
+                return `vcp:${trustedParts.join('|')}`;
+            }
+        }
+        if (executionContext?.sessionId) {
+            return `sess:${String(executionContext.sessionId).trim()}`;
+        }
+        const maid = maidOf(args);
+        return maid ? `maid:${maid}` : null;
+    }
+
+    function isNonRetryableDraftError(err) {
+        const msg = String(err?.message || err || '');
+        if (!msg) return false;
+        return /不在已启用工作区|只读|权限|越界|writable|已有变更|正在提交中|已消费|不存在、已过期|属于工程|绑定于其他调用身份|expectedHash|hashMismatch|file changed|already exists in operation|operation already exists/i.test(msg)
+            && !/already exists; pass overwrite=true/i.test(msg);
+    }
+
+    function safeReadProjectDiskText(projectRoot, relPath) {
+        if (!projectRoot || !relPath) return null;
+        try {
+            const abs = path.resolve(projectRoot, String(relPath));
+            if (!isPathInside(abs, projectRoot)) return null;
+            return fs.readFileSync(abs, 'utf8');
+        } catch {
+            return null;
+        }
+    }
+
+    function buildDraftExtraFeedback({ command, rawArgs, draftView, projectRoot, result }) {
+        const slots = draftPatch.extractDraftSlots(command, rawArgs);
+        const isSyntaxRejected = Boolean(result && (result.state === 'syntaxRejected' || result.status === 'rejected'));
+        if (isSyntaxRejected) {
+            const fb = draftPatch.buildSyntaxDraftFeedback({
+                command,
+                rawArgs,
+                capsuleId: draftView.capsuleId,
+                revision: draftView.revision || 1,
+                projectId: draftView.projectId,
+                result,
+                readDiskText: rel => safeReadProjectDiskText(projectRoot, rel),
+            });
+            if (fb) {
+                return {
+                    slots,
+                    feedbackText: fb.text,
+                    suppressDefaultCommand: true,
+                    sourceMap: { mapped: fb.mapped, slot: fb.slot, draftLine: fb.draftLine, candidateLine: fb.candidateLine },
+                };
+            }
+        }
+        const rawJsonFb = draftPatch.buildRawJsonDraftFeedback({
+            command,
+            rawArgs,
+            capsuleId: draftView.capsuleId,
+            revision: draftView.revision || 1,
+            projectId: draftView.projectId,
+        });
+        if (rawJsonFb) {
+            return {
+                slots,
+                feedbackText: rawJsonFb.text,
+                suppressDefaultCommand: true,
+                rawJsonSlot: rawJsonFb.slot,
+            };
+        }
+        return { slots };
+    }
+
+    function maybeCaptureDraft({ command, rawArgs, projectId = null, projectRoot = null, ownerKey = null, error = null, result = null, existingDraftId = null, forceCapture = false }) {
+        if (error && isNonRetryableDraftError(error)) return null;
+        if (result?.ticketId) return null;
+        const lower = A.lowerKeys(rawArgs || {});
+        if (!existingDraftId && !draftCalibration.shouldCaptureDraft(command, rawArgs, { forceCapture })) return null;
+        const analysis = draftCalibration.analyzeDraftDiagnostics({ command, rawArgs, error, result });
+        const summary = draftCalibration.summarizePayload(command, rawArgs, 0);
+        if (existingDraftId) {
+            const updated = capsuleStore.updateDraft(existingDraftId, {
+                rawArgs,
+                projectId,
+                projectRoot,
+                payloadSummary: summary,
+                diagnostics: analysis.diagnostics,
+            });
+            if (!updated) return null;
+            const draftView = {
+                capsuleId: updated.id,
+                kind: 'draft',
+                revision: updated.revision || 1,
+                expiresAt: updated.expiresAt,
+                bytes: updated.bytes,
+                command: updated.command,
+                projectId: updated.projectId,
+                payloadSummary: { ...summary, bytes: updated.bytes },
+                diagnostics: updated.diagnostics,
+            };
+            const extra = buildDraftExtraFeedback({ command: updated.command, rawArgs: updated.rawArgs, draftView, projectRoot: updated.projectRoot || projectRoot, result });
+            return {
+                draft: draftView,
+                analysis,
+                extra,
+                hint: draftCalibration.formatDraftHint(draftView, analysis, lower, extra),
+            };
+        }
+        const issued = capsuleStore.issueDraft({
+            command,
+            rawArgs,
+            projectId,
+            projectRoot,
+            ownerKey,
+            payloadSummary: summary,
+            diagnostics: analysis.diagnostics,
+        });
+        if (!issued) return null;
+        issued.payloadSummary = { ...summary, bytes: issued.bytes };
+        const extra = buildDraftExtraFeedback({ command: issued.command, rawArgs, draftView: issued, projectRoot, result });
+        return {
+            draft: issued,
+            analysis,
+            extra,
+            hint: draftCalibration.formatDraftHint(issued, analysis, lower, extra),
+        };
+    }
+
+    function applyDraftCalibrationAndEdits(capsule, incomingArgs) {
+        const rawDraftEdits = A.pick(incomingArgs, 'draftEdits', 'draft_edits');
+        let effectiveCapsule = capsule;
+        if (rawDraftEdits !== undefined && rawDraftEdits !== null && String(rawDraftEdits).trim() !== '') {
+            const patched = draftPatch.applyDraftEdits(
+                capsule.command,
+                capsule.rawArgs,
+                rawDraftEdits,
+                A.pick(incomingArgs, 'slot'),
+            );
+            effectiveCapsule = { ...capsule, rawArgs: patched.rawArgs };
+        }
+        return A.lowerKeys(draftCalibration.applyDraftCalibration(effectiveCapsule, incomingArgs));
+    }
+
+    function parseExpectedDraftRevision(args) {
+        const raw = A.pick(args, 'draftRevision', 'draft_revision');
+        if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+        const num = Number(raw);
+        if (!Number.isInteger(num) || num < 1) {
+            throw new Error(`${P} draftRevision 必须是正整数。`);
+        }
+        return num;
+    }
+
+    function appendDraftHintToError(err, captured) {
+        if (!captured?.hint) return err;
+        const baseMsg = String(err?.message || err || '写入失败');
+        const nextErr = new Error(`${baseMsg}\n\n${captured.hint}`);
+        nextErr.capsuleId = captured.draft.capsuleId;
+        nextErr.draftRevision = captured.draft.revision || 1;
+        return nextErr;
+    }
+
+    function appendDraftHintToResult(rendered, captured) {
+        if (!captured?.hint || !rendered) return rendered;
+        return {
+            ...rendered,
+            text: `${rendered.text}\n\n${captured.hint}`,
+            details: {
+                ...(rendered.details || {}),
+                draftCapsuleId: captured.draft.capsuleId,
+                draftRevision: captured.draft.revision || 1,
+                draftDiagnostics: captured.analysis?.diagnostics || [],
+                ...(captured.extra?.sourceMap ? { draftSourceMap: captured.extra.sourceMap } : {}),
+            },
+        };
+    }
+
+    async function executeCreateFileCore(args, executionContext, existingDraftId = null) {
+        const rawArgs = args;
+        const ownerKey = resolveDraftOwnerKey(args, executionContext);
+        let ctx = null;
+        let committedOrCalled = false;
+        try {
+            const reason = A.requireReason(args, 'CreateFile');
+            ctx = await projectOf(args, { write: true });
+            const maid = maidOf(args, executionContext);
+            const todo = await todoOf(ctx.project, args, executionContext);
+            const operationId = A.str(args, 'operationId') || newOperationId();
+            const request = nativeFiles.buildFileRequest('CreateFile', {
+                operationId, projectId: ctx.project.id, reason, maid, todo: todo.value,
+            }, args);
+            assertWritableRequest(ctx, request);
+            const candidatePaths = request.params.filePath ? [request.params.filePath] : [];
+            const beforeSnap = captureBeforeWrite(ctx.rootInfo.root, candidatePaths);
+            committedOrCalled = true;
+            const result = await clientRequest(request.method, request.params);
+            const rendered = nativeFiles.renderFileResult('CreateFile', result, {
+                projectId: ctx.project.id, operationId, reason, maid, params: request.params,
+            });
+            const isCommitted = result && (result.status === 'ok' || result.status === 'unchanged');
+            if (!isCommitted && (result?.status === 'rejected' || result?.state === 'syntaxRejected' || result?.state === 'planningRejected')) {
+                const captured = maybeCaptureDraft({
+                    command: 'CreateFile',
+                    rawArgs,
+                    projectId: ctx.project.id,
+                    projectRoot: ctx.rootInfo.root,
+                    ownerKey,
+                    result,
+                    existingDraftId,
+                });
+                const withDraft = appendDraftHintToResult(rendered, captured);
+                return { result, committed: false, text: withDraft.text, details: withDraft.details };
+            }
+            const changedPaths = [
+                ...candidatePaths,
+                ...(Array.isArray(rendered.details?.files) ? rendered.details.files.map(f => f?.filePath || f?.path).filter(Boolean) : []),
+                ...(rendered.details?.filePath ? [rendered.details.filePath] : []),
+            ];
+            const final = await appendWriteImpact(rendered.text, rendered.details, {
+                projectRoot: ctx.rootInfo.root,
+                beforeSnap,
+                changedPaths,
+                sessionKey: executionContext?.sessionId || maid || null,
+            });
+            return { result, committed: Boolean(isCommitted), text: final.text, details: final.details };
+        } catch (err) {
+            const isOverwriteReject = /already exists; pass overwrite=true/i.test(String(err?.message || err));
+            if (!committedOrCalled || isOverwriteReject) {
+                const captured = maybeCaptureDraft({
+                    command: 'CreateFile',
+                    rawArgs,
+                    projectId: ctx?.project?.id || null,
+                    projectRoot: ctx?.rootInfo?.root || null,
+                    ownerKey,
+                    error: err,
+                    existingDraftId,
+                });
+                throw appendDraftHintToError(err, captured);
+            }
+            if (existingDraftId) {
+                capsuleStore.freezeDraft(existingDraftId, `CreateFile 原生请求已发出但返回异常：${err?.message || err}`);
+            }
+            throw err;
+        }
+    }
+
     async function runFileCommand(command, args, executionContext) {
+        if (String(command).toLowerCase() === 'createfile') {
+            const capsuleId = A.str(args, 'capsuleId', 'capsule');
+            if (capsuleId) {
+                const ownerKey = resolveDraftOwnerKey(args, executionContext);
+                const requestedProjectId = A.str(args, 'projectId', 'project', 'id') || null;
+                const expectedRevision = parseExpectedDraftRevision(args);
+                const calibrated = await capsuleStore.consume(capsuleId, {
+                    projectId: requestedProjectId,
+                    ownerKey,
+                    expectedRevision,
+                    execute: async (capsule, hooks) => {
+                        if (capsule.kind !== 'draft') {
+                            throw new Error(`${P} 施工胶囊 ${capsuleId} 为已预检修改计划，仅支持通过 EditCode 提交。`);
+                        }
+                        if (String(capsule.command).toLowerCase() !== 'createfile') {
+                            throw new Error(`${P} 草稿胶囊 ${capsuleId} 来自 ${capsule.command}，请使用 ${capsule.command} 进行校准提交。`);
+                        }
+                        const mergedArgs = applyDraftCalibrationAndEdits(capsule, args);
+                        const outcome = await executeCreateFileCore(mergedArgs, executionContext, capsuleId);
+                        if (outcome.committed) hooks.markConsumed();
+                        return outcome;
+                    },
+                });
+                return textResult(calibrated.text, { ...calibrated.details, capsuleId });
+            }
+            const outcome = await executeCreateFileCore(args, executionContext, null);
+            return textResult(outcome.text, outcome.details);
+        }
         const isRollback = String(command).toLowerCase() === 'rollback';
         const reason = isRollback
             ? (A.str(args, 'reason') || '回退到历史快照')
             : A.requireReason(args, command);
         const ctx = await projectOf(args, { write: true });
-        const maid = maidOf(args);
+        const maid = maidOf(args, executionContext);
         let todo = { value: undefined, todo: null };
-        if (!isRollback) todo = await todoOf(ctx.project, args);
+        if (!isRollback) todo = await todoOf(ctx.project, args, executionContext);
         const operationId = A.str(args, 'operationId') || newOperationId();
         const request = nativeFiles.buildFileRequest(command, {
             operationId, projectId: ctx.project.id, reason, maid, todo: todo.value,
@@ -1206,61 +1737,180 @@ function createNativeService(options = {}) {
             },
         };
     }
-    async function editCode(args, executionContext) {
-        const reason = A.requireReason(args, 'EditCode');
-        const ctx = await projectOf(args, { write: true });
-        const maid = maidOf(args);
-        const todo = await todoOf(ctx.project, args);
-        const operationId = A.str(args, 'operationId') || newOperationId();
-        if (A.pick(args, 'files') !== undefined) {
-            const request = nativeEdit.buildBatchEditRequest({
-                projectId: ctx.project.id, reason, maid, todo: todo.value, operationId,
-                checkWritable: rel => fileOf(ctx, rel, { write: true }).rel,
-            }, args);
-            const batchPaths = request.params.files.map(entry => {
-                const file = fileOf(ctx, entry.filePath, { write: true });
-                return file.rel;
+    const planDeps = {
+        nativeEdit,
+        clientRequest,
+        fileOf,
+        newOperationId,
+        captureBeforeWrite,
+        committedDiff,
+        mergeDiffDetails,
+        appendWriteImpact,
+    };
+
+    async function executeEditCodeCore(args, executionContext, existingDraftId = null) {
+        const ownerKey = resolveDraftOwnerKey(args, executionContext);
+        let ctx = null;
+        let nativeDispatched = false;
+        const trackedPlanDeps = {
+            ...planDeps,
+            clientRequest(method, params) {
+                nativeDispatched = true;
+                return clientRequest(method, params);
+            },
+        };
+        try {
+            const reason = A.requireReason(args, 'EditCode');
+            ctx = await projectOf(args, { write: true });
+            const maid = maidOf(args, executionContext);
+            const todo = await todoOf(ctx.project, args, executionContext);
+            const operationId = A.str(args, 'operationId') || newOperationId();
+            if (A.pick(args, 'files') !== undefined) {
+                const request = nativeEdit.buildBatchEditRequest({
+                    projectId: ctx.project.id, reason, maid, todo: todo.value, operationId,
+                    checkWritable: rel => fileOf(ctx, rel, { write: true }).rel,
+                }, args);
+                const committed = await editPlan.commitBatchFiles(trackedPlanDeps, {
+                    ctx,
+                    files: request.params.files,
+                    reason,
+                    maid,
+                    todo: todo.value,
+                    operationId,
+                    executionContext,
+                    command: 'EditCode',
+                    includeDiff: true,
+                    renderMode: 'full',
+                });
+                if (!committed.committed && committed.result && !committed.result.ticketId
+                    && ['planningRejected', 'syntaxRejected'].includes(committed.result.state)) {
+                    const captured = maybeCaptureDraft({
+                        command: 'EditCode',
+                        rawArgs: args,
+                        projectId: ctx.project.id,
+                        projectRoot: ctx.rootInfo.root,
+                        ownerKey,
+                        result: committed.result,
+                        existingDraftId,
+                    });
+                    const withDraft = appendDraftHintToResult(committed, captured);
+                    return { ...committed, text: withDraft.text, details: withDraft.details };
+                }
+                return committed;
+            }
+            const rawPath = A.str(args, 'path', 'file', 'filePath');
+            const parsed = SR.splitPathSymbol(rawPath);
+            if (!parsed.path) throw new Error(`${P} EditCode 需要 path。`);
+            const modeStr = A.str(args, 'mode').toLowerCase();
+            const isBestEffort = modeStr === 'besteffort';
+            const committed = await editPlan.commitSingleFile(trackedPlanDeps, {
+                ctx,
+                rawPath,
+                parsedPath: parsed.path,
+                args,
+                reason,
+                maid,
+                todo: todo.value,
+                operationId,
+                executionContext,
             });
-            const beforeSnap = captureBeforeWrite(ctx.rootInfo.root, batchPaths);
-            const result = await clientRequest(request.method, request.params);
-            const diff = await committedDiff(result, ctx.project.id);
-            const rendered = nativeEdit.renderEditResult(result, {
-                command: 'EditCode', projectId: ctx.project.id, filePath: result.filePath || '',
-                reason, maid, operationId, diff,
-            });
-            const final = await appendWriteImpact(rendered.result, mergeDiffDetails(rendered.details, diff), {
-                projectRoot: ctx.rootInfo.root,
-                beforeSnap,
-                changedPaths: batchPaths,
-                sessionKey: executionContext?.sessionId || maid || null,
-            });
-            return textResult(final.text, final.details);
+            if (!committed.committed && !isBestEffort && committed.result && !committed.result.ticketId
+                && ['planningRejected', 'syntaxRejected'].includes(committed.result.state)) {
+                const captured = maybeCaptureDraft({
+                    command: 'EditCode',
+                    rawArgs: args,
+                    projectId: ctx.project.id,
+                    projectRoot: ctx.rootInfo.root,
+                    ownerKey,
+                    result: committed.result,
+                    existingDraftId,
+                });
+                const withDraft = appendDraftHintToResult(committed, captured);
+                return { ...committed, text: withDraft.text, details: withDraft.details };
+            }
+            return committed;
+        } catch (err) {
+            if (!nativeDispatched) {
+                const captured = maybeCaptureDraft({
+                    command: 'EditCode',
+                    rawArgs: args,
+                    projectId: ctx?.project?.id || null,
+                    projectRoot: ctx?.rootInfo?.root || null,
+                    ownerKey,
+                    error: err,
+                    existingDraftId,
+                });
+                throw appendDraftHintToError(err, captured);
+            }
+            if (existingDraftId) {
+                capsuleStore.freezeDraft(existingDraftId, `EditCode 原生请求已发出但返回异常：${err?.message || err}`);
+            }
+            throw err;
         }
-        const rawPath = A.str(args, 'path', 'file', 'filePath');
-        const parsed = SR.splitPathSymbol(rawPath);
-        if (!parsed.path) throw new Error(`${P} EditCode 需要 path。`);
-        const file = fileOf(ctx, parsed.path, { write: true });
-        const beforeSnap = captureBeforeWrite(ctx.rootInfo.root, [file.rel]);
-        const request = nativeEdit.buildEditRequest({
-            projectId: ctx.project.id, filePath: rawPath, reason, maid, todo: todo.value, operationId,
-        }, args);
-        const result = await clientRequest(request.method, request.params);
-        const diff = await committedDiff(result, ctx.project.id);
-        const rendered = nativeEdit.renderEditResult(result, {
-            command: 'EditCode', projectId: ctx.project.id, filePath: result.filePath || file.rel,
-            reason, maid, operationId, steps: request.params.steps,
-            diff,
-        });
-        const final = await appendWriteImpact(rendered.result, mergeDiffDetails(rendered.details, diff), {
-            projectRoot: ctx.rootInfo.root,
-            beforeSnap,
-            changedPaths: [result.filePath || file.rel],
-            sessionKey: executionContext?.sessionId || maid || null,
-        });
-        return textResult(final.text, final.details);
+    }
+
+    async function editCode(args, executionContext) {
+        const capsuleId = A.str(args, 'capsuleId', 'capsule');
+        if (capsuleId) {
+            const existing = capsuleStore.get(capsuleId);
+            if (!existing || existing.kind === 'draft') {
+                const ownerKey = resolveDraftOwnerKey(args, executionContext);
+                const requestedProjectId = A.str(args, 'projectId', 'project', 'id') || null;
+                const expectedRevision = parseExpectedDraftRevision(args);
+                const calibrated = await capsuleStore.consume(capsuleId, {
+                    projectId: requestedProjectId,
+                    ownerKey,
+                    expectedRevision,
+                    execute: async (capsule, hooks) => {
+                        if (String(capsule.command).toLowerCase() !== 'editcode') {
+                            throw new Error(`${P} 草稿胶囊 ${capsuleId} 来自 ${capsule.command}，请使用 ${capsule.command} 进行校准提交。`);
+                        }
+                        const mergedArgs = applyDraftCalibrationAndEdits(capsule, args);
+                        const outcome = await executeEditCodeCore(mergedArgs, executionContext, capsuleId);
+                        hooks.onResult(outcome.result);
+                        return outcome;
+                    },
+                });
+                return textResult(calibrated.text, { ...calibrated.details, capsuleId });
+            }
+            const reason = A.requireReason(args, 'EditCode');
+            const ctx = await projectOf(args, { write: true });
+            const maid = maidOf(args, executionContext);
+            const todo = await todoOf(ctx.project, args, executionContext);
+            const operationId = A.str(args, 'operationId') || newOperationId();
+            const lowerArgs = A.lowerKeys(args);
+            const conflictFields = Object.keys(lowerArgs).filter(field =>
+                ['files', 'path', 'file', 'filepath', 'edits', 'steps', 'expectedhash', 'sourcehash'].includes(field)
+                || A.isFlatStepField(field)
+                || A.isNumberedStepField(field)
+            );
+            if (conflictFields.length) {
+                throw new Error(`${P} EditCode capsuleId 不能与文件/编辑步骤参数（${conflictFields.join(', ')}）混用，本次未执行写入；只需传 projectId、capsuleId、reason（可选 todo、maid）。`);
+            }
+            const committed = await capsuleStore.consume(capsuleId, {
+                projectId: ctx.project.id,
+                execute: (capsule, hooks) => editPlan.commitBatchFiles(planDeps, {
+                    ctx,
+                    files: capsule.files,
+                    reason,
+                    maid,
+                    todo: todo.value,
+                    operationId,
+                    executionContext,
+                    command: 'EditCode',
+                    includeDiff: true,
+                    renderMode: 'full',
+                    onResult: hooks.onResult,
+                    onError: hooks.onError,
+                }),
+            });
+            return textResult(committed.text, { ...committed.details, capsuleId });
+        }
+        const committed = await executeEditCodeCore(args, executionContext, null);
+        return textResult(committed.text, committed.details);
     }
     async function resolveEdit(args, executionContext) {
-        const maid = maidOf(args);
+        const maid = maidOf(args, executionContext);
         const operationId = A.str(args, 'operationId') || newOperationId();
         const request = nativeEdit.buildResolveRequest(args, operationId);
         if (maid) request.params.maid = maid;
@@ -1336,16 +1986,41 @@ function createNativeService(options = {}) {
         if (value && typeof value === 'object' && value._truncated === true) {
             notes.push(`返回 JSON 超过输出软上限（原始 ${formatBytesHuman(value.totalBytes)}，已展示 ${formatBytesHuman(value.shownBytes)}），可在脚本内先聚合或分页。`);
         }
+        const covGaps = Array.isArray(diag?.coverage?.gaps) ? diag.coverage.gaps : [];
+        if (covGaps.length > 0) {
+            const seen = new Set();
+            const gapParts = [];
+            for (const g of covGaps) {
+                const reasons = Array.isArray(g.reasons) && g.reasons.length ? g.reasons.join(',') : 'incomplete';
+                const countHint = Number.isInteger(g.scannedFiles) && Number.isInteger(g.candidateFiles)
+                    ? ` ${g.scannedFiles}/${g.candidateFiles}`
+                    : (Number.isInteger(g.scannedFiles) ? ` scanned=${g.scannedFiles}` : '');
+                const label = `q.${g.op}(${g.coverage}: ${reasons}${countHint})`;
+                if (!seen.has(label)) {
+                    seen.add(label);
+                    gapParts.push(label);
+                }
+                if (gapParts.length >= 6) break;
+            }
+            const more = covGaps.length > gapParts.length ? ` 等 ${covGaps.length} 处` : '';
+            notes.push(`证据完整性缺口：${gapParts.join('、')}${more}（基于不完整扫描请勿直接假设全量覆盖）。`);
+        }
         if (recommendCodeSearcher) {
             notes.push('若需全仓或超大文件高速文本检索，请使用 CodeSearcher 系列插件。');
         }
         return notes.length ? `[Query 机制摘要] ${notes.join(' ')}` : '';
     }
 
-    async function queryCmd(args, _context, signal) {
-        const ctx = await projectOf(args);
+    async function queryCmd(args, executionContext, signal) {
+        const intent = A.parseQueryIntent(args, 'Query');
+        const isCommit = intent.kind === 'commit';
+        const ctx = await projectOf(args, { write: isCommit });
         const { project } = ctx;
         const scoped = scanRootOf(ctx, args);
+        if (isCommit && scoped.root !== ctx.rootInfo.root) {
+            throw new Error(`${P} Query(commit=true) 直写仅支持默认 scope="project"，不能与只读范围 ${scoped.label} 联用，本次未执行写入。`);
+        }
+        const todo = isCommit ? await todoOf(ctx.project, args, executionContext) : { value: undefined, todo: null };
         let diagnostics = null;
         const warnings = [];
         const ledgerProvider = {
@@ -1431,24 +2106,103 @@ function createNativeService(options = {}) {
                 return { entries };
             },
         };
+        let stagedPlan = null;
         const value = await require('./queryRunner').runQuery({
             root: scoped.root, code: args.code, indexer: runtime.indexer,
             graphCache: LG.defaultGraphCache,
             ledgerProvider,
             timeoutMs: args.timeoutms, limits: options.queryLimits, signal,
             onDiagnostics: (diag) => { diagnostics = diag; },
+            onStagedPlan: (plan) => { stagedPlan = plan; },
             warnings,
         });
+        let actionNote = '';
+        let capsuleDetails = null;
+        let capsuleError = null;
+        let commitDetails = null;
+        let commitError = null;
+        let committed = false;
+        const stagedCount = stagedPlan && stagedPlan.count > 0 && Array.isArray(stagedPlan.plan) && stagedPlan.plan.length > 0
+            ? stagedPlan.count
+            : 0;
+
+        if (isCommit) {
+            if (stagedCount === 0) {
+                actionNote = '[Query 直写跳过] 本次未调用 q.stageEdit（staged=0），未产生写入批次。';
+            } else {
+                const operationId = A.str(args, 'operationId') || newOperationId();
+                const directRes = await editPlan.executeStagedPlanDirect(planDeps, {
+                    ctx,
+                    plan: stagedPlan,
+                    reason: intent.reason,
+                    maid: maidOf(args, executionContext),
+                    todo: todo.value,
+                    operationId,
+                    executionContext,
+                });
+                actionNote = directRes.text;
+                commitDetails = directRes.details;
+                committed = Boolean(directRes.committed);
+                if (!committed && directRes.details?.status !== 'unchanged' && directRes.details?.error) {
+                    commitError = directRes.details.error;
+                }
+            }
+        } else {
+            if (intent.legacyReasonOnly) {
+                warnings.push(
+                    stagedCount > 0
+                        ? 'Query 仅传 reason 不再隐式写盘（已安全降级为只读预演并签发施工胶囊）；若需一步原子直写，请显式同时传入 commit=true 与 reason。'
+                        : 'Query 的 reason 现仅用于说明原因，不再触发写入；若需一步直写，请显式同时传入 commit=true 与 reason。',
+                );
+            }
+            if (stagedCount > 0) {
+                if (scoped.root !== ctx.rootInfo.root) {
+                    capsuleError = `q.stageEdit 仅支持默认 scope="project" 签发施工胶囊，当前为 ${scoped.label}，未签发 capsuleId。`;
+                    warnings.push(capsuleError);
+                } else {
+                    try {
+                        const prep = await editPlan.prepareEditPlan(planDeps, {
+                            ctx,
+                            plan: stagedPlan,
+                            maid: maidOf(args, executionContext),
+                            reason: intent.reason || 'Query q.stageEdit dryRun preflight',
+                        });
+                        if (prep.ok) {
+                            capsuleDetails = capsuleStore.issue({
+                                ...prep.prepared,
+                                ...(intent.reason ? { proposedReason: intent.reason } : {}),
+                            });
+                            actionNote = editCapsule.formatCapsuleIssuedNote(capsuleDetails, project.id);
+                        } else {
+                            capsuleError = prep.error;
+                            actionNote = `[施工胶囊预检未通过] 未签发 capsuleId — ${capsuleError}`;
+                        }
+                    } catch (err) {
+                        capsuleError = err && err.message ? err.message : String(err);
+                        actionNote = `[施工胶囊预检未通过] 未签发 capsuleId — ${capsuleError}`;
+                    }
+                }
+            }
+        }
         const note = formatQueryDiagnosticsNote(diagnostics, value);
         const warningNote = warnings.length
             ? `[Query 提示]\n${warnings.map(w => `- ${w}`).join('\n')}`
             : '';
-        const text = [JSON.stringify(value), warningNote, note].filter(Boolean).join('\n\n');
+        const text = [JSON.stringify(value), actionNote, warningNote, note].filter(Boolean).join('\n\n');
         const scopeNote = scoped.root === ctx.rootInfo.root
             ? ''
             : `\n\n[Query 范围] ${scoped.label} · 根 ${scoped.root}（返回路径相对该根，而非工程根）`;
         return textResult(text + scopeNote, {
             command: 'Query', projectId: project.id, scope: scoped.label, root: scoped.root, value,
+            intent: intent.kind,
+            ...(intent.reason ? { proposedReason: intent.reason } : {}),
+            ...(intent.legacyReasonOnly ? { legacyReasonOnly: true } : {}),
+            ...(isCommit ? { committed, stagedCount } : (stagedCount > 0 ? { stagedCount } : {})),
+            ...(commitDetails ? { commit: commitDetails } : {}),
+            ...(committed && commitDetails?.batchId != null ? { batchId: commitDetails.batchId, nodeIds: commitDetails.nodeIds || [] } : {}),
+            ...(commitError ? { commitError } : {}),
+            ...(capsuleDetails ? { capsule: capsuleDetails } : {}),
+            ...(capsuleError ? { capsuleError } : {}),
             ...(diagnostics ? { diagnostics } : {}),
             ...(warnings.length ? { warnings } : {}),
         });
@@ -1466,7 +2220,33 @@ function createNativeService(options = {}) {
             if (stream?.text) lines.push(`[${key}]`, stream.text);
             if (stream?.truncated) lines.push(`[${key} truncated: ${stream.spillPath || 'full output unavailable'}]`);
         }
-        return textResult(lines.join('\n'), { command: 'Bash', projectId: project.id, ...value });
+        let truthReceipt = null;
+        let binaryDrift = null;
+        try {
+            const { parseTruthReceipt, probeLiveBinaryDrift, formatTruthReceiptHint } = require('./truthReceipt');
+            const cmdText = String(args.script ?? args.cmd ?? '');
+            truthReceipt = parseTruthReceipt({
+                cmd: cmdText,
+                exitCode: value.exitCode,
+                stdout: value.stdout?.text || '',
+                stderr: value.stderr?.text || '',
+                truncated: Boolean(value.stdout?.truncated || value.stderr?.truncated),
+            });
+            if (truthReceipt || /\b(?:cargo|node\s+--test|pytest)\b/i.test(cmdText)) {
+                const binPath = runtime.indexer?.binaryPath
+                    || path.join(__dirname, 'bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'projectforge_indexer.exe' : 'projectforge_indexer');
+                binaryDrift = probeLiveBinaryDrift({ root: rootInfo.root, binaryPath: binPath });
+            }
+            const receiptHint = formatTruthReceiptHint(truthReceipt, binaryDrift);
+            if (receiptHint) lines.push(receiptHint);
+        } catch { /* 非阻断 */ }
+        return textResult(lines.join('\n'), {
+            command: 'Bash',
+            projectId: project.id,
+            ...value,
+            ...(truthReceipt ? { truthReceipt } : {}),
+            ...(binaryDrift?.drifted ? { binaryDrift } : {}),
+        });
     }
 
     const COMMANDS = {
@@ -1478,6 +2258,10 @@ function createNativeService(options = {}) {
         searchprojects: searchProjects,
         getproject: getProject,
         registerworktopic: registerWorkTopic,
+        mountrepo: mountRepo,
+        removemount: removeMount,
+        listmounts: listMounts,
+        federatedimpact: federatedImpactCmd,
         updatetodos: updateTodos,
         submitreport: submitReport,
         deleteprojects: deleteProjects,
@@ -1500,16 +2284,52 @@ function createNativeService(options = {}) {
         trace: traceCmd,
         evalsymbol: evalSymbolCmd,
     };
-    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、RegisterWorkTopic、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、References、Trace、EvalSymbol、Query、Bash';
+    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、RegisterWorkTopic、MountRepo、RemoveMount、ListMounts、FederatedImpact、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、References、Trace、EvalSymbol、Query、Bash';
+
+    function inferWriteCommandFromArgs(args) {
+        if (!args || typeof args !== 'object') return null;
+        if (args.files !== undefined || args.edits !== undefined || args.target !== undefined
+            || args.replace !== undefined || args.start !== undefined || args.symbol !== undefined
+            || args.after !== undefined || args.before !== undefined || A.hasNumberedSteps(args)) {
+            return 'EditCode';
+        }
+        if (args.path !== undefined || args.file !== undefined || args.filepath !== undefined
+            || args.content !== undefined || args.overwrite !== undefined) {
+            return 'CreateFile';
+        }
+        return null;
+    }
 
     async function processToolCall(rawArgs = {}, executionContext = {}, signal) {
         if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw new Error(`${P} 无效的工具参数。`);
         const args = A.lowerKeys(rawArgs);
-        const command = A.str(args, 'command', 'action').toLowerCase();
-        const handler = COMMANDS[command];
-        if (!handler) throw new Error(`${P} 不支持的 command“${command || '(空)'}”。可用：${COMMAND_NAMES}。`);
+        let command = A.str(args, 'command', 'action').toLowerCase();
+        let handler = COMMANDS[command];
+        if (!handler) {
+            const capsuleId = A.str(args, 'capsuleId', 'capsule');
+            const cap = capsuleId ? capsuleStore.get(capsuleId) : null;
+            if (!command && cap && cap.kind === 'draft' && cap.command) {
+                command = String(cap.command).toLowerCase();
+                handler = COMMANDS[command];
+            }
+            if (!handler) {
+                const baseErr = new Error(`${P} 不支持的 command“${command || '(空)'}”。可用：${COMMAND_NAMES}。`);
+                const inferred = inferWriteCommandFromArgs(args);
+                if (inferred) {
+                    const captured = maybeCaptureDraft({
+                        command: inferred,
+                        rawArgs: args,
+                        projectId: A.str(args, 'projectId', 'project', 'id') || null,
+                        ownerKey: resolveDraftOwnerKey(args, executionContext),
+                        error: baseErr,
+                    });
+                    if (captured) throw appendDraftHintToError(baseErr, captured);
+                }
+                throw baseErr;
+            }
+        }
         const result = await handler(args, executionContext, signal);
-        if (MUTATING_COMMANDS.has(command)) {
+        if (MUTATING_COMMANDS.has(command) || result?.details?.committed === true) {
             const affectedIds = result?.details?.deleted || result?.details?.restored || result?.details?.purged || null;
             emitProjectChanged({
                 action: command,
@@ -1885,7 +2705,26 @@ function createNativeService(options = {}) {
         },
     };
 
-    return { processToolCall, gui, runtime };
+    async function handleMissingProjectId({ command, rawArgs, executionContext, fallback }) {
+        const baseErr = new Error(`${P} ${fallback?.message || '缺少 projectId。可用 ListProjects 查询已有工程。'}`);
+        const canonicalCmd = String(command || '').toLowerCase() === 'editcode'
+            ? 'EditCode'
+            : (String(command || '').toLowerCase() === 'createfile' ? 'CreateFile' : null);
+        if (canonicalCmd) {
+            const captured = maybeCaptureDraft({
+                command: canonicalCmd,
+                rawArgs,
+                projectId: null,
+                ownerKey: resolveDraftOwnerKey(rawArgs, executionContext),
+                error: baseErr,
+                forceCapture: true,
+            });
+            if (captured) throw appendDraftHintToError(baseErr, captured);
+        }
+        throw baseErr;
+    }
+
+    return { processToolCall, handleMissingProjectId, gui, runtime };
 }
 
 module.exports = { createNativeService };

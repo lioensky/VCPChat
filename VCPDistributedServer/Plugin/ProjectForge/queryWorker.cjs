@@ -61,6 +61,10 @@ function vmBootstrap() {
     'use strict';
     const bridge = globalThis.__bridge;
     delete globalThis.__bridge;
+    const outputBudgetBytes = Number.isSafeInteger(globalThis.__maxOutputBytes) && globalThis.__maxOutputBytes > 0
+        ? globalThis.__maxOutputBytes
+        : 16384;
+    delete globalThis.__maxOutputBytes;
 
     const noop = () => {};
     globalThis.console = Object.freeze({
@@ -173,6 +177,435 @@ function vmBootstrap() {
         return target.path;
     }
 
+    // Default pre-serialization budgeted projector:
+    // Fits within outputBudgetBytes -> native JSON.stringify (zero shape change).
+    // Exceeds outputBudgetBytes -> value-tiered Max-Min Water-Filling directly on live JS values
+    // (Tier 0 scalars & short strings -> Tier 1 compact records/arrays -> Tier 2 oversized collections
+    // packed incrementally stopping as soon as budget fills, never serializing or touching tail items).
+    const MAX_PROJECT_DEPTH = 4;
+    const SHORT_STRING_TIER_BYTES = 128;
+    const META_KEYS = new Set(['_truncated', 'totalBytes', 'shownBytes', 'shownItems', 'hint']);
+    const TRUNCATION_HINT_TEXT = '结果已软截断，请在脚本内用 .slice()/.map()/计数聚合';
+
+    function utf8Bytes(str) {
+        let bytes = 0;
+        for (let i = 0; i < str.length; i++) {
+            const c = str.charCodeAt(i);
+            if (c < 0x80) bytes += 1;
+            else if (c < 0x800) bytes += 2;
+            else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+                const next = str.charCodeAt(i + 1);
+                if (next >= 0xdc00 && next <= 0xdfff) {
+                    bytes += 4;
+                    i += 1;
+                } else {
+                    bytes += 3;
+                }
+            } else bytes += 3;
+        }
+        return bytes;
+    }
+
+    function stringJsonBytesBounded(str, limit) {
+        let bytes = 2; // quotes
+        if (bytes > limit) return limit + 1;
+        for (let i = 0; i < str.length; i++) {
+            const c = str.charCodeAt(i);
+            if (c === 0x22 || c === 0x5c || c === 0x08 || c === 0x0c || c === 0x0a || c === 0x0d || c === 0x09) {
+                bytes += 2;
+            } else if (c < 0x20) {
+                bytes += 6;
+            } else if (c < 0x80) {
+                bytes += 1;
+            } else if (c < 0x800) {
+                bytes += 2;
+            } else if (c >= 0xd800 && c <= 0xdbff) {
+                if (i + 1 < str.length) {
+                    const next = str.charCodeAt(i + 1);
+                    if (next >= 0xdc00 && next <= 0xdfff) {
+                        bytes += 4;
+                        i += 1;
+                    } else {
+                        bytes += 6;
+                    }
+                } else {
+                    bytes += 6;
+                }
+            } else if (c >= 0xdc00 && c <= 0xdfff) {
+                bytes += 6;
+            } else {
+                bytes += 3;
+            }
+            if (bytes > limit) return limit + 1;
+        }
+        return bytes;
+    }
+
+    function unwrapJson(val, key) {
+        if (val !== null && (typeof val === 'object' || typeof val === 'function') && typeof val.toJSON === 'function') {
+            return val.toJSON(key);
+        }
+        return val;
+    }
+
+    function isOmittedProp(v) {
+        return v === undefined || typeof v === 'function' || typeof v === 'symbol';
+    }
+
+    function isPlainRecord(v) {
+        return v !== null && typeof v === 'object' && !Array.isArray(v);
+    }
+
+    function sliceSafeUtf16(str, len) {
+        const end = Math.max(0, Math.min(str.length, Math.trunc(len) || 0));
+        if (end <= 0) return '';
+        const hi = str.charCodeAt(end - 1);
+        const lo = str.charCodeAt(end);
+        return str.slice(0, hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff ? end - 1 : end);
+    }
+
+    function maxPrefix(length, fits) {
+        let lo = 0;
+        let hi = length;
+        while (lo < hi) {
+            const mid = Math.floor((lo + hi + 1) / 2);
+            if (fits(mid)) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo;
+    }
+
+    function measureJsonBytesBounded(raw, limit, active, key = '') {
+        if (limit < 0) return 1;
+        const v = unwrapJson(raw, key);
+        if (v === null || v === undefined || typeof v === 'function' || typeof v === 'symbol') return 4;
+        const t = typeof v;
+        if (t === 'boolean') return v ? 4 : 5;
+        if (t === 'number') return Number.isFinite(v) ? String(v).length : 4;
+        if (t === 'bigint') throw new TypeError('Do not know how to serialize a BigInt');
+        if (t === 'string') return stringJsonBytesBounded(v, limit);
+        if (active.has(v)) throw new TypeError('Converting circular structure to JSON');
+        active.add(v);
+        try {
+            if (Array.isArray(v)) {
+                let bytes = 2;
+                if (bytes > limit) return limit + 1;
+                for (let i = 0; i < v.length; i++) {
+                    if (i > 0) bytes += 1;
+                    if (bytes > limit) return limit + 1;
+                    const itemBytes = measureJsonBytesBounded(v[i], limit - bytes, active, String(i));
+                    bytes += itemBytes;
+                    if (bytes > limit) return limit + 1;
+                }
+                return bytes;
+            }
+            let bytes = 2;
+            if (bytes > limit) return limit + 1;
+            const keys = Object.keys(v);
+            let emitted = 0;
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                const child = unwrapJson(v[k], k);
+                if (isOmittedProp(child)) continue;
+                if (emitted > 0) bytes += 1;
+                const keyBytes = stringJsonBytesBounded(k, limit - bytes);
+                bytes += keyBytes + 1;
+                if (bytes > limit) return limit + 1;
+                const valBytes = measureJsonBytesBounded(child, limit - bytes, active, k);
+                bytes += valBytes;
+                if (bytes > limit) return limit + 1;
+                emitted += 1;
+            }
+            return bytes;
+        } finally {
+            active.delete(v);
+        }
+    }
+
+    // O(budget) total-byte estimator: never touches array tails beyond a small prefix sample.
+    function estimateTotalBytes(raw, active, depth = 0, key = '') {
+        const v = unwrapJson(raw, key);
+        if (v === null || v === undefined || typeof v === 'function' || typeof v === 'symbol') return 4;
+        const t = typeof v;
+        if (t === 'boolean') return v ? 4 : 5;
+        if (t === 'number') return Number.isFinite(v) ? String(v).length : 4;
+        if (t === 'bigint') throw new TypeError('Do not know how to serialize a BigInt');
+        if (t === 'string') {
+            if (v.length <= 2048) return stringJsonBytesBounded(v, 1024 * 1024);
+            const sampleLen = 1024;
+            const sampleBytes = stringJsonBytesBounded(v.slice(0, sampleLen), sampleLen * 6 + 2) - 2;
+            return Math.max(v.length + 2, Math.ceil((sampleBytes / sampleLen) * v.length) + 2);
+        }
+        if (depth >= 6) return 64;
+        if (active.has(v)) throw new TypeError('Converting circular structure to JSON');
+        active.add(v);
+        try {
+            if (Array.isArray(v)) {
+                if (v.length === 0) return 2;
+                const sampleCount = Math.min(v.length, 16);
+                let sampleSum = 0;
+                for (let i = 0; i < sampleCount; i++) {
+                    sampleSum += estimateTotalBytes(v[i], active, depth + 1, String(i));
+                }
+                const avg = sampleSum / sampleCount;
+                return Math.ceil(avg * v.length) + Math.max(0, v.length - 1) + 2;
+            }
+            const keys = Object.keys(v);
+            let bytes = 2;
+            let emitted = 0;
+            const keySample = Math.min(keys.length, 64);
+            for (let i = 0; i < keySample; i++) {
+                const k = keys[i];
+                const child = unwrapJson(v[k], k);
+                if (isOmittedProp(child)) continue;
+                if (emitted > 0) bytes += 1;
+                bytes += stringJsonBytesBounded(k, 16384) + 1 + estimateTotalBytes(child, active, depth + 1, k);
+                emitted += 1;
+            }
+            if (keys.length > keySample && emitted > 0) {
+                bytes = Math.ceil((bytes / keySample) * keys.length);
+            }
+            return bytes;
+        } finally {
+            active.delete(v);
+        }
+    }
+
+    function emptyShape(val) {
+        if (Array.isArray(val)) return [];
+        if (isPlainRecord(val)) return {};
+        if (typeof val === 'string') return '';
+        if (val === undefined || typeof val === 'function' || typeof val === 'symbol') return null;
+        if (typeof val === 'number' && !Number.isFinite(val)) return null;
+        return val;
+    }
+
+    function sealTruncatedPayload(payload) {
+        const value = { ...payload, shownBytes: 0 };
+        let json;
+        let bytes;
+        for (let i = 0; i < 8; i++) {
+            json = JSON.stringify(value);
+            bytes = utf8Bytes(json);
+            if (value.shownBytes === bytes) return { value, json, bytes };
+            if (i < 7) value.shownBytes = bytes;
+        }
+        return { value, json, bytes };
+    }
+
+    function makeTruncatedPayload(payload, totalBytes, shownItems, maxBytes) {
+        const sealed = sealTruncatedPayload({ ...payload, _truncated: true, totalBytes, shownItems, hint: TRUNCATION_HINT_TEXT });
+        return sealed.bytes <= maxBytes ? sealed : null;
+    }
+
+    function safeTruncatedFallback(totalBytes, maxBytes) {
+        for (const extra of [
+            { totalBytes, shownItems: 0, hint: TRUNCATION_HINT_TEXT },
+            { totalBytes, shownItems: 0, hint: '结果已软截断' },
+            { totalBytes, shownItems: 0 },
+            { totalBytes },
+            {},
+        ]) {
+            const sealed = sealTruncatedPayload({ _truncated: true, ...extra });
+            if (sealed.bytes <= maxBytes) return sealed;
+        }
+        const minimalJson = '{"_truncated":true}';
+        return { value: { _truncated: true }, json: minimalJson, bytes: utf8Bytes(minimalJson) };
+    }
+
+    function shownItemCount(value) {
+        let count = 0;
+        const pending = [value];
+        while (pending.length) {
+            const node = pending.pop();
+            if (Array.isArray(node)) count += node.length;
+            else if (isPlainRecord(node)) {
+                for (const child of Object.values(node)) pending.push(child);
+            } else if (node !== null && node !== '') count++;
+        }
+        return count;
+    }
+
+    function projectValueToBudget(raw, budget, depth, active, key = '') {
+        const v = unwrapJson(raw, key);
+        if (measureJsonBytesBounded(v, budget, active) <= budget) return v;
+        if (budget < 2) return undefined;
+        if (depth >= MAX_PROJECT_DEPTH) {
+            if (Array.isArray(v)) {
+                const skeleton = v.length ? [emptyShape(unwrapJson(v[0], '0'))] : [];
+                return measureJsonBytesBounded(skeleton, budget, active) <= budget ? skeleton : [];
+            }
+            if (isPlainRecord(v)) {
+                const skeleton = {};
+                let remaining = budget - 2;
+                for (const k of Object.keys(v)) {
+                    const child = unwrapJson(v[k], k);
+                    if (isOmittedProp(child)) continue;
+                    const minimum = emptyShape(child);
+                    const bytes = stringJsonBytesBounded(k, remaining + 1) + 1 + measureJsonBytesBounded(minimum, remaining + 1, active);
+                    if (bytes > remaining) continue;
+                    skeleton[k] = minimum;
+                    remaining -= bytes + 1;
+                }
+                return skeleton;
+            }
+        }
+        if (typeof v === 'string') {
+            const len = maxPrefix(Math.min(v.length, budget + 1), n => stringJsonBytesBounded(sliceSafeUtf16(v, n), budget) <= budget);
+            return sliceSafeUtf16(v, len);
+        }
+        if (Array.isArray(v)) {
+            if (active.has(v)) throw new TypeError('Converting circular structure to JSON');
+            active.add(v);
+            try {
+                const kept = [];
+                let remaining = budget - 2;
+                for (let i = 0; i < v.length; i++) {
+                    const sep = i > 0 ? 1 : 0;
+                    if (remaining <= sep) break;
+                    const itemBytes = measureJsonBytesBounded(v[i], remaining - sep, active, String(i));
+                    if (itemBytes + sep > remaining) break;
+                    kept.push(v[i]);
+                    remaining -= itemBytes + sep;
+                }
+                if (kept.length > 0) return kept;
+                if (depth < MAX_PROJECT_DEPTH && budget >= 64 && v.length > 0) {
+                    const first = projectValueToBudget(v[0], budget - 2, depth + 1, active, '0');
+                    if (first !== undefined && measureJsonBytesBounded([first], budget, active) <= budget) return [first];
+                }
+                return [];
+            } finally {
+                active.delete(v);
+            }
+        }
+        if (isPlainRecord(v)) {
+            return depth < MAX_PROJECT_DEPTH ? projectObjectToBudget(v, budget, depth, active) : {};
+        }
+        return undefined;
+    }
+
+    function projectObjectToBudget(obj, budget, depth, active) {
+        if (active.has(obj)) throw new TypeError('Converting circular structure to JSON');
+        active.add(obj);
+        try {
+            const entries = [];
+            for (const key of Object.keys(obj)) {
+                if (depth === 0 && META_KEYS.has(key)) continue;
+                const val = unwrapJson(obj[key], key);
+                if (isOmittedProp(val)) continue;
+                const overhead = stringJsonBytesBounded(key, budget + 1) + 2;
+                const minimum = emptyShape(val);
+                const minBytes = overhead + measureJsonBytesBounded(minimum, budget + 1, active);
+                const boundedValBytes = measureJsonBytesBounded(val, budget + 1, active);
+                const boundedBytes = overhead + boundedValBytes;
+                const tier = (val === null || typeof val !== 'object') && boundedValBytes <= SHORT_STRING_TIER_BYTES
+                    ? 0
+                    : (boundedBytes <= budget ? 1 : 2);
+                entries.push({ key, original: val, minimum, overhead, minBytes, boundedBytes, tier });
+            }
+            let remaining = budget - 1;
+            const chosen = new Map();
+            for (const entry of [...entries].sort((a, b) => a.minBytes - b.minBytes)) {
+                if (entry.minBytes > remaining) break;
+                chosen.set(entry.key, entry);
+                remaining -= entry.minBytes;
+            }
+            const admitted = [...chosen.values()].sort((a, b) => (a.tier - b.tier) || (a.boundedBytes - b.boundedBytes));
+            const totalMin = admitted.reduce((sum, entry) => sum + entry.minBytes, 0);
+            remaining += totalMin;
+            let reserved = totalMin;
+            const output = new Map();
+            for (let i = 0; i < admitted.length; i++) {
+                const entry = admitted[i];
+                const count = admitted.length - i;
+                const share = Math.max(Math.floor(remaining / count), entry.minBytes);
+                reserved -= entry.minBytes;
+                const cap = Math.min(entry.boundedBytes, share, remaining - reserved);
+                const next = cap >= entry.boundedBytes
+                    ? entry.original
+                    : projectValueToBudget(entry.original, cap - entry.overhead, depth + 1, active, entry.key);
+                const retained = next === undefined ? entry.minimum : next;
+                output.set(entry.key, retained);
+                remaining -= entry.overhead + measureJsonBytesBounded(retained, remaining + 1, active);
+            }
+            const result = {};
+            for (const entry of entries) {
+                if (output.has(entry.key)) result[entry.key] = output.get(entry.key);
+            }
+            return result;
+        } finally {
+            active.delete(obj);
+        }
+    }
+
+    function projectValueToJson(rawResult, maxBytes) {
+        const root = unwrapJson(rawResult === undefined ? null : rawResult, '');
+        if (root === undefined || typeof root === 'function' || typeof root === 'symbol') return 'null';
+        const active = new Set();
+        if (measureJsonBytesBounded(root, maxBytes, active) <= maxBytes) {
+            const direct = JSON.stringify(root);
+            if (typeof direct === 'string' && utf8Bytes(direct) <= maxBytes) return direct;
+        }
+        const totalBytes = Math.max(maxBytes + 1, estimateTotalBytes(root, new Set(), 0));
+        if (typeof root === 'string') {
+            const fit = n => {
+                const preview = sliceSafeUtf16(root, n);
+                return makeTruncatedPayload({ preview }, totalBytes, preview.length ? 1 : 0, maxBytes);
+            };
+            const len = maxPrefix(Math.min(root.length, maxBytes + 1), n => fit(n) !== null);
+            return (fit(len) || safeTruncatedFallback(totalBytes, maxBytes)).json;
+        }
+        if (Array.isArray(root)) {
+            const fit = items => makeTruncatedPayload({ items }, totalBytes, items.length, maxBytes);
+            const shell = fit([]);
+            if (!shell) return safeTruncatedFallback(totalBytes, maxBytes).json;
+            const items = [];
+            let remaining = maxBytes - shell.bytes;
+            for (let i = 0; i < root.length; i++) {
+                const sep = i > 0 ? 1 : 0;
+                if (remaining <= sep) break;
+                const itemBytes = measureJsonBytesBounded(root[i], remaining - sep, active, String(i));
+                if (itemBytes + sep > remaining) break;
+                items.push(root[i]);
+                remaining -= itemBytes + sep;
+            }
+            while (items.length > 0) {
+                const sealed = fit(items);
+                if (sealed) return sealed.json;
+                items.pop();
+            }
+            if (maxBytes >= 512 && root.length > 0) {
+                for (let slack = 0; slack <= 4; slack++) {
+                    const first = projectValueToBudget(root[0], maxBytes - shell.bytes - slack, 0, active, '0');
+                    if (first === undefined) break;
+                    const retained = fit([first]);
+                    if (retained) return retained.json;
+                }
+            }
+            return shell.json;
+        }
+        if (isPlainRecord(root)) {
+            const envelope = utf8Bytes(JSON.stringify({
+                _truncated: true,
+                totalBytes,
+                shownItems: maxBytes,
+                hint: TRUNCATION_HINT_TEXT,
+                shownBytes: maxBytes,
+            }));
+            if (envelope > maxBytes) return safeTruncatedFallback(totalBytes, maxBytes).json;
+            for (const slack of [0, 8, 24]) {
+                const bodyBudget = maxBytes - envelope + 2 - slack;
+                if (bodyBudget < 2) break;
+                const retained = projectObjectToBudget(root, bodyBudget, 0, active);
+                const arrays = Object.values(retained).filter(Array.isArray).reduce((n, list) => n + list.length, 0);
+                const sealed = makeTruncatedPayload(retained, totalBytes, arrays || shownItemCount(retained), maxBytes);
+                if (sealed) return sealed.json;
+            }
+            return safeTruncatedFallback(totalBytes, maxBytes).json;
+        }
+        return safeTruncatedFallback(totalBytes, maxBytes).json;
+    }
+
     function invokeHost(op, args) {
         return new Promise((resolve, reject) => {
             let serialized;
@@ -187,7 +620,13 @@ function vmBootstrap() {
                 serialized,
                 (jsonText) => {
                     try {
-                        resolve(JSON.parse(typeof jsonText === 'string' ? jsonText : 'null'));
+                        const frame = JSON.parse(typeof jsonText === 'string' ? jsonText : 'null');
+                            if (frame && Object.hasOwn(frame, '$coverage') && ['search', 'files', 'refs', 'unitCallers'].includes(op)) {
+                                const meta = frame.$coverage;
+                                Object.freeze(meta.reasons);
+                                Object.defineProperty(frame.value, 'meta', { value: Object.freeze(meta) });
+                                resolve(frame.value);
+                            } else resolve(frame);
                     } catch {
                         reject(new Error('Failed to decode response from q.' + op));
                     }
@@ -253,6 +692,41 @@ function vmBootstrap() {
         return Object.freeze(handle);
     }
 
+    const stagedEdits = [];
+    const nodeHandles = new WeakMap();
+    function normalizeStagedStep(step) {
+        if (!step || typeof step !== 'object' || Array.isArray(step)) {
+            throw new Error('q.stageEdit: step must be an object');
+        }
+        const out = {};
+        const hasTarget = typeof step.target === 'string' && step.target.length > 0;
+        const hasSymbol = typeof step.symbol === 'string' && step.symbol.trim().length > 0;
+        const hasLines = Number.isInteger(step.start) && Number.isInteger(step.end);
+        if (hasTarget) {
+            out.op = hasSymbol ? 'symbol_target' : 'target';
+            if (hasSymbol) out.symbol = step.symbol.trim();
+            out.target = step.target;
+            const replacement = step.replace !== undefined ? step.replace : step.content;
+            out.replace = String(replacement == null ? '' : replacement);
+        } else if (hasSymbol) {
+            out.op = 'symbol';
+            out.symbol = step.symbol.trim();
+            out.content = String(step.content == null ? '' : step.content);
+        } else if (hasLines) {
+            if (step.start < 1 || step.end < step.start) {
+                throw new Error('q.stageEdit: integer start/end must satisfy start >= 1 && end >= start');
+            }
+            out.op = 'lines';
+            out.start = step.start;
+            out.end = step.end;
+            out.content = String(step.content == null ? '' : step.content);
+        } else {
+            throw new Error('q.stageEdit: step requires non-empty target/replace, symbol/content, or integer start/end/content');
+        }
+        if (typeof step.reason === 'string' && step.reason.trim()) out.reason = step.reason.trim();
+        return out;
+    }
+
     const q = Object.freeze({
         async refs(name, opts) {
             const result = await invokeHost('refs', opts === undefined ? [name] : [name, opts]);
@@ -300,11 +774,112 @@ function vmBootstrap() {
         async search(query, opts) {
             return asPathRecords(await invokeHost('search', opts === undefined ? [query] : [query, opts]));
         },
+        async unit(target, opts) {
+            const u = await invokeHost('unit', opts === undefined ? [toPathTarget(target)] : [toPathTarget(target), opts]);
+            const bind = row => {
+                nodeHandles.set(row, { handle: row.handle, path: u.path });
+                delete row.handle;
+                Object.freeze(row);
+            };
+            if (u.def) {
+                for (const p of u.def.params || []) bind(p);
+                if (Array.isArray(u.def.params)) Object.freeze(u.def.params);
+                bind(u.def);
+            }
+            for (const c of u.calls || []) {
+                for (const a of c.args || []) bind(a);
+                Object.freeze(c.args);
+                bind(c);
+            }
+            for (const b of u.bindings || []) for (const w of b.writes || []) if (w.value) bind(w.value);
+            for (const r of u.returns || []) bind(r);
+            return u;
+        },
+        async unitCallers(target, opts) {
+            const payloadTarget = (target && typeof target === 'object' && !Array.isArray(target) && typeof target.path === 'string')
+                ? target
+                : toPathTarget(target);
+            const res = await invokeHost('unitCallers', opts === undefined ? [payloadTarget] : [payloadTarget, opts]);
+            const bind = (row, filePath) => {
+                nodeHandles.set(row, { handle: row.handle, path: filePath });
+                delete row.handle;
+                Object.freeze(row);
+            };
+            const flatCalls = [];
+            for (const fileEntry of res.files || []) {
+                for (const c of fileEntry.calls || []) {
+                    for (const a of c.args || []) bind(a, fileEntry.path);
+                    Object.freeze(c.args);
+                    if (Array.isArray(c.evidence)) Object.freeze(c.evidence);
+                    bind(c, fileEntry.path);
+                    flatCalls.push(c);
+                }
+                Object.freeze(fileEntry.calls);
+                Object.freeze(fileEntry);
+            }
+            res.calls = Object.freeze(flatCalls);
+            return res;
+        },
+        async slice(target, opts) {
+            const payloadTarget = (target && typeof target === 'object' && !Array.isArray(target) && typeof target.entry === 'string')
+                ? target
+                : toPathTarget(target, { lines: true });
+            return await invokeHost('slice', opts === undefined ? [payloadTarget] : [payloadTarget, opts]);
+        },
+        stageEdit(targetPath, step) {
+            const ref = nodeHandles.get(targetPath);
+            if (ref) {
+                if (stagedEdits.length >= 256) throw new Error('q.stageEdit: exceeded max 256 staged edits per query');
+                const keys = Object.keys(step || {}).filter(k => k !== 'reason');
+                const action = keys[0];
+                if (keys.length !== 1 || !['wrap','replace','appendArg','appendParam','insertBefore','insertAfter'].includes(action)) {
+                    throw new Error('q.stageEdit(node): choose wrap, replace, appendArg, appendParam, insertBefore or insertAfter');
+                }
+                const value = step[action];
+                if (action === 'wrap' ? !(Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && typeof value[1] === 'string') : typeof value !== 'string') throw new Error('q.stageEdit(node): invalid text');
+                const entry = { index: stagedEdits.length, ...ref, op: 'node', action, value: action === 'wrap' ? [value[0], value[1]] : value };
+                stagedEdits.push(entry);
+                return { index: entry.index, path: entry.path, op: entry.op };
+            }
+            if (targetPath && typeof targetPath === 'object' && 'start' in targetPath && 'end' in targetPath) throw new Error('q.stageEdit: expected original q.unit node');
+            const rel = toPosixRel(toPathTarget(targetPath));
+            if (!rel) throw new Error('q.stageEdit: targetPath must be a non-empty relative path');
+            if (stagedEdits.length >= 256) throw new Error('q.stageEdit: exceeded max 256 staged edits per query');
+            const normalized = normalizeStagedStep(step);
+            const entry = { index: stagedEdits.length, path: rel, ...normalized };
+            stagedEdits.push(entry);
+            return { index: entry.index, path: entry.path, op: entry.op };
+        },
+        stagedEdits() {
+            const byFile = new Map();
+            for (const item of stagedEdits) {
+                if (!byFile.has(item.path)) byFile.set(item.path, []);
+                const editStep = item.op === 'node' ? { handle: item.handle, action: item.action, value: item.value } : item.op === 'lines'
+                    ? { lines: `${item.start}-${item.end}`, content: item.content }
+                    : item.op === 'symbol'
+                        ? { symbol: item.symbol, content: item.content }
+                        : item.op === 'symbol_target'
+                            ? { symbol: item.symbol, target: item.target, replace: item.replace }
+                            : { target: item.target, replace: item.replace };
+                if (item.reason) editStep.reason = item.reason;
+                byFile.get(item.path).push(editStep);
+            }
+            return {
+                kind: 'pf.editCapsule.v1',
+                count: stagedEdits.length,
+                files: [...byFile.keys()],
+                edits: stagedEdits.map(e => ({ ...e })),
+                plan: [...byFile.entries()].map(([p, edits]) => ({ path: p, edits })),
+            };
+        },
     });
 
     return {
         compile(userCode) {
             return new AsyncFunction('q', String(userCode));
+        },
+        getStagedCapsuleJson() {
+            return stagedEdits.length ? JSON.stringify(q.stagedEdits()) : null;
         },
         run(fn, finish) {
             let done = false;
@@ -321,7 +896,7 @@ function vmBootstrap() {
                 (rawResult) => {
                     let jsonText;
                     try {
-                        jsonText = JSON.stringify(rawResult === undefined ? null : rawResult);
+                        jsonText = projectValueToJson(rawResult, outputBudgetBytes);
                     } catch (error) {
                         complete(false, 'QUERY_SERIALIZE_ERROR: ' + String(error && error.message || error));
                         return;
@@ -341,13 +916,14 @@ function vmBootstrap() {
     };
 }
 
-function buildVmRunner(callRpc) {
+function buildVmRunner(callRpc, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
     const sandbox = Object.create(null);
     const context = vm.createContext(sandbox, {
         name: 'projectforge-query-worker',
         codeGeneration: { strings: true, wasm: false },
     });
 
+    sandbox.__maxOutputBytes = positiveInt(maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, 1);
     sandbox.__bridge = (op, argsJson, onResolve, onReject) => {
         if (typeof op !== 'string') {
             try { onReject('QUERY_RPC_FORBIDDEN: invalid primitive op'); } catch { /* disposed */ }
@@ -370,6 +946,9 @@ function buildVmRunner(callRpc) {
     return {
         compile(userCode) {
             return api.compile(userCode);
+        },
+        getStagedCapsuleJson() {
+            return typeof api.getStagedCapsuleJson === 'function' ? api.getStagedCapsuleJson() : null;
         },
         run(fn) {
             return new Promise((resolve, reject) => {
@@ -424,19 +1003,23 @@ function getHeapUsedBytes() {
     }
 }
 
-function settleSessionOk(session, jsonText) {
+function settleSessionOk(session, jsonText, stagedCapsuleJson = null) {
     if (session.settled) return;
     session.settled = true;
     if (activeSession === session) activeSession = null;
     rejectPendingRpcs(session, 'QUERY_ABORTED: worker settled');
-    safeSend({
+    const payload = {
         type: 'result',
         execId: session.execId,
         ok: true,
         json: typeof jsonText === 'string' ? jsonText : 'null',
         heapUsedBytes: getHeapUsedBytes(),
         reusable: session.reusable,
-    });
+    };
+    if (typeof stagedCapsuleJson === 'string' && stagedCapsuleJson) {
+        payload.stagedCapsuleJson = stagedCapsuleJson;
+    }
+    safeSend(payload);
     if (!session.reusable) setImmediate(() => process.exit(0));
 }
 
@@ -522,7 +1105,7 @@ async function handleMessage(message) {
 
     let runner;
     try {
-        runner = buildVmRunner((op, argsJson) => callHostRpc(session, op, argsJson));
+        runner = buildVmRunner((op, argsJson) => callHostRpc(session, op, argsJson), session.maxOutputBytes);
     } catch (error) {
         settleSessionError(session, 'QUERY_BOOTSTRAP_ERROR', formatError(error), { fatal: true });
         return;
@@ -539,8 +1122,16 @@ async function handleMessage(message) {
     try {
         const jsonText = await runner.run(fn);
         if (session.settled) return;
-        const soft = softTruncateJson(jsonText, session.maxOutputBytes);
-        settleSessionOk(session, soft.json);
+        const finalJson = Buffer.byteLength(jsonText, 'utf8') <= session.maxOutputBytes
+            ? jsonText
+            : softTruncateJson(jsonText, session.maxOutputBytes).json;
+        let stagedCapsuleJson = null;
+        try {
+            stagedCapsuleJson = runner.getStagedCapsuleJson();
+        } catch {
+            stagedCapsuleJson = null;
+        }
+        settleSessionOk(session, finalJson, stagedCapsuleJson);
     } catch (error) {
         if (session.settled) return;
         const rawMessage = formatError(error);

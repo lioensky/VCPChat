@@ -348,7 +348,7 @@ class IndexerClient {
         clearTimeout(timer);
     }
 
-    async _request(method, params, timeoutMs) {
+    async _request(method, params, timeoutMs, options = {}) {
         const delegate = this.delegate;
         if (delegate) {
             if (!this.usable) return null;
@@ -356,6 +356,7 @@ class IndexerClient {
                 const result = await delegate(`index.${method}`, params, timeoutMs);
                 return result === undefined ? null : result;
             } catch (error) {
+                if (options?.throwOnError) throw error;
                 this.logger.warn?.(`[ProjectForge] AST index.${method} 失败：${error?.message || error}`);
                 return null;
             }
@@ -376,6 +377,7 @@ class IndexerClient {
                 child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
             });
         } catch (error) {
+            if (options?.throwOnError) throw error;
             this.logger.warn?.(`[ProjectForge] AST ${method} 失败：${error.message}`);
             return null;
         }
@@ -427,7 +429,7 @@ class IndexerClient {
         return this._request('facts', { root, ...query }, SEARCH_TIMEOUT_MS);
     }
 
-    async _requestL2(method, params, timeoutMs) {
+    async _requestL2(method, params, timeoutMs, options = {}) {
         if (!this.usable) return null;
         const delegate = this.delegate;
         if (delegate) {
@@ -446,6 +448,7 @@ class IndexerClient {
                     this._nativeL2Unsupported = true;
                     this._capabilitiesKnown = true;
                 }
+                if (options?.throwOnError) throw error;
                 this.logger.warn?.(`[ProjectForge] AST index.${method} 失败：${error?.message || error}`);
                 return null;
             }
@@ -453,7 +456,7 @@ class IndexerClient {
         await this._reloadIfBinaryChanged();
         if (!(await this._ensure())) return null;
         if (!this.hasCapability('nativeL2')) return null;
-        return this._request(method, params, timeoutMs);
+        return this._request(method, params, timeoutMs, options);
     }
 
     /**
@@ -496,6 +499,51 @@ class IndexerClient {
         return result && typeof result === 'object' && Array.isArray(result.brokenExports) && Array.isArray(result.affectedTests)
             ? result
             : null;
+    }
+
+    /**
+     * 投影指定文件直接导入的外部符号契约（V5 路线 1）。opts: { path, limit?, ignoreDirs? }
+     * @returns {Promise<null | { contracts: Array<{ targetPath, name, line, signature }> }>}
+     */
+    async projectContracts(root, opts = {}) {
+        const result = await this._requestL2('contracts', { root, ...(opts || {}) }, OUTLINE_TIMEOUT_MS);
+        return result && typeof result === 'object' && Array.isArray(result.contracts) ? result : null;
+    }
+
+    /**
+     * 对指定 JS/TS 文件源码执行高确定性跨文件契约对账（V5 路线 1）。opts: { path, text, ignoreDirs? }
+     * @returns {Promise<null | { mismatches: Array }>}
+     */
+    async checkContracts(root, opts = {}) {
+        const result = await this._requestL2('contractCheck', { root, ...(opts || {}) }, OUTLINE_TIMEOUT_MS);
+        return result && typeof result === 'object' && Array.isArray(result.mismatches) ? result : null;
+    }
+
+    async codeUnit(text, opts) {
+        const payload = typeof opts === 'string'
+            ? { text, symbol: opts }
+            : { text, ...(opts && typeof opts === 'object' ? opts : {}) };
+        return this._requestL2('codeUnit', payload, OUTLINE_TIMEOUT_MS, { throwOnError: true });
+    }
+    async codeUnitCallers(root, opts = {}) {
+        return this._requestL2('codeUnitCallers', { root, ...(opts && typeof opts === 'object' ? opts : {}) }, SEARCH_TIMEOUT_MS, { throwOnError: true });
+    }
+    /**
+     * 消费端字段逆向切片（AST V2）。opts: { entry|path, line?, col?, offset?, prop?, budget?, files?, ignoreDirs? }
+     * @returns {Promise<null | { model, presence, field, consumer, source, stop, trace, versions, stats }>}
+     */
+    async fieldSlice(root, opts = {}) {
+        const result = await this._requestL2('fieldSlice', { root, ...(opts || {}) }, OUTLINE_TIMEOUT_MS);
+        return result && typeof result === 'object' && typeof result.presence === 'string' ? result : null;
+    }
+
+    /**
+     * 联邦多仓跨界协议波及分析（V5 路线 2）。mounts: Array<{ alias, root }>, opts: { changedPaths, ignoreDirs?, maxHits? }
+     * @returns {Promise<null | { crossRepoImpacts: Array, mountedRoots: number, totalEndpoints: number }>}
+     */
+    async federatedImpact(mounts, opts = {}) {
+        const result = await this._requestL2('federatedImpact', { mounts, ...(opts || {}) }, SEARCH_TIMEOUT_MS);
+        return result && typeof result === 'object' && Array.isArray(result.crossRepoImpacts) ? result : null;
     }
 
     async ping() {

@@ -2,7 +2,7 @@
   "name": "ProjectForge",
   "displayName": "工程施工台",
   "version": "1.0.0",
-  "description": "面向 Agent 的工程化代码施工插件。创建工程获得 projectId，在工作区内做行级编辑（串语法、原始快照行号、歧义票据）、自动代码审查、每次改动自动存快照并记录 reason，可按批次/节点回退，支持 todo 进度与验收报告。写入白名单自动取自已启用的工作区。删除文件移到系统回收站；删除工程只动数据库。支持全域 AST 符号寻址（Outline / FindSymbol / symbol=，覆盖 C/C++、Go、Java、Rust、Python、C#、Lua、JS/TS 等 11 门主流语言，支持跨头文件宏展开、Java 同包隐式级联与 FFI 符号穿透），按“文件#限定名”读改函数无需行号；索引器不可用时自动退回 lines / target。",
+  "description": "面向 Agent 的工程化代码施工插件。创建工程获得 projectId，在工作区内做行级编辑（串语法、原始快照行号、歧义票据）、自动代码审查、每次改动自动存快照并记录 reason，可按批次/节点回退，支持 todo 进度与验收报告。写入白名单自动取自已启用的工作区。删除文件移到系统回收站；删除工程只动数据库。支持全域 AST 符号寻址（Outline / FindSymbol / symbol=，覆盖 C/C++、Go、Java、Rust、Python、C#、Lua、JS/TS 等 12 门主流语言（含 .vue），支持跨头文件宏展开、Java 同包隐式级联与 FFI 符号穿透），按“文件#限定名”读改函数无需行号；索引器不可用时自动退回 lines / target。 Query 可在本地组合源码、引用、历史与 AST 证据，支持 JS/TS/TSX、Python、Rust 结构查询与跨文件调用反查；配合 q.stageEdit 显式传入 commit=true 与非空 reason 可经公共修改计划内核一步原子直写；省略 commit 或传 commit=false（即使填写 reason）则只读预检签发一次性施工胶囊（capsuleId）交由 EditCode 延迟提交。",
   "author": "VCPToolBox",
   "license": "CC BY-NC-SA 4.0",
   "pluginType": "hybridservice",
@@ -15,9 +15,21 @@
     "script": "ProjectForgeService.js"
   },
   "configSchema": {
-    "BASH_ENABLED": { "type": "boolean", "default": false, "description": "允许受信任的可写工程运行 Bash；不是文件沙箱。" },
-    "BASH_EXECUTABLE": { "type": "string", "default": "", "description": "Bash 可执行文件路径，空值使用平台探测。" },
-    "QUERY_MAX_CONCURRENCY": { "type": "integer", "default": 2, "description": "同时运行的 Query 数量，正整数。" },
+    "BASH_ENABLED": {
+      "type": "boolean",
+      "default": false,
+      "description": "允许受信任的可写工程运行 Bash；不是文件沙箱。"
+    },
+    "BASH_EXECUTABLE": {
+      "type": "string",
+      "default": "",
+      "description": "Bash 可执行文件路径，空值使用平台探测。"
+    },
+    "QUERY_MAX_CONCURRENCY": {
+      "type": "integer",
+      "default": 2,
+      "description": "同时运行的 Query 数量，正整数。"
+    },
     "ALLOWED_DIRECTORIES": {
       "type": "string",
       "description": "除已启用工作区外，额外允许写入的目录（绝对路径，逗号分隔）。通常留空即可。",
@@ -76,9 +88,20 @@
   },
   "capabilities": {
     "invocationCommands": [
-      { "command":"CreateWorkspace", "description":"登记中央工作区 path(绝对路径), alias?, createDir?(默认false)。所有工程命令必须署名 maid/valet/agent。" },
-{ "command": "Query", "description": "可信工程的只读组合查询（9 原语 + 单槽预热沙箱池）。projectId、code 必填；code 是可 await 的多行 JS 函数体，return JSON 值。支持 q.files / q.search / q.read / q.outline / q.symbols / q.refs / q.graph / q.history / q.diff 九原语组合；返回条目挂 PathRecord 原型（可直接调 .endsWith/.includes 等字符串方法，或直喂 q.read / q.diff 自动拆包）。q.read('src/a.js:10-20' | ':head:50' | ':tail:50' | '#render') 行起点超总行数返回\"\"并附非致命提示，整文件或切片超字节按行安全截断；缺失路径提示同名候选路径。q.refs('fn', {path?, glob?, includeTests?, limit?, budgetMs?, maxPerFile?}) 查跨文件声明与引用分层。q.history({path?, glob?, query?, content?, actor?, op?, batch?, todo?, since?, until?, limit?}) 与 q.diff('bN' | 'nN' | 'path' | {node?, batch?, path?, staged?, contextLines?}) 查施工账本历史/补丁或工作区 git diff。q.graph('src/**') 与 q.graph({glob}) 复用持久化增量图筛图；glob 采用无回溯动态规划匹配器支持嵌套花括号 {a,b}。q.search 触及扫描预算只软停止并保留已得命中。scope 可选 project（默认）或 workspace。默认输出上限 16 KiB（注水法等比软截断保留多层结构骨架），timeoutMs 默认10000，最大30000。", "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Query「末」,\nprojectId:「始」p123「末」,\ncode:「始」const refs = await q.refs('render', { glob: 'src/**/*.js' });\nconst hs = await q.history({ limit: 5 });\nreturn { counts: refs.counts, recent: hs, dirty: (await q.diff()).files };「末」\n<<<[END_TOOL_REQUEST]>>>" },
-      { "command": "Bash", "description": "在可写工程运行一次非交互 Bash。projectId、script 必填，可选 workdir、timeoutMs、maxBytes。宿主 BASH_ENABLED 或可信 executionContext.allowBash 必须开启；工具参数不能授权。workdir 是起点不是沙箱，写盘不生成 Forge 回滚快照。Windows 临时脚本路径为 $0。分别报告 stdout、stderr、退出码、超时和截断。", "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Bash「末」,\nprojectId:「始」p123「末」,\nscript:「始」git status --short「末」\n<<<[END_TOOL_REQUEST]>>>" },
+      {
+        "command": "CreateWorkspace",
+        "description": "登记中央工作区 path(绝对路径), alias?, createDir?(默认false)。所有工程命令必须署名 maid/valet/agent。"
+      },
+      {
+        "command": "Query",
+        "description": "可信工程组合查询。projectId、code 必填；code 是可 await 的 JS 函数体，return 可序列化值。一次完成定位→关联→筛选；优先返回计数、路径、行号和样本。scope=project（默认）或 workspace，timeoutMs 默认 10000，最大 30000；默认输出 16 KiB（序列化前按标量/紧凑证据优先增量投影，缺口自动上浮回执诊断；q.files/q.search/q.refs/q.unitCallers 可读 .meta 覆盖率三态）。12 个查询方法先 await 再取字段，2 个暂存方法同步。\n  - q.files(glob?)、q.outline(path)、q.symbols({name?, kind?, glob?, exact?, limit?})\n  - q.refs(name, {path?, glob?, includeTests?, limit?, budgetMs?, maxPerFile?})：跨文件声明与引用置信度分层\n  - q.graph(glob? | {glob?})：持久化增量图（强制 static 纯静态模式），返回句柄含 .files()、.depsOf(p)、.rdepsOf(p)、.ipc()、.stats、.truncated\n  - q.read('file' | 'file:M-N' | 'file:head:N' | 'file:tail:N' | 'file#sym')：起始行超总行数返回空串 \"\" 并附非致命提示，整文件或切片超 512KB 按行安全截断，缺失路径自动提示同名候选\n  - q.search(query, {glob?, is_regex?, case_sensitive?, context_lines?, max_results?})：触及扫描预算只软停止并保留已得命中；glob 采用无回溯动态规划匹配器，支持嵌套花括号 {a,b}\n  - q.history({path?, glob?, query?, content?, actor?, op?, batch?, todo?, since?, until?, limit?}) 与 q.diff('bN' | 'nN' | 'path' | {node?, batch?, path?, staged?, contextLines?})：查询施工账本历史/补丁或工作区 Git diff\n`q.slice('file:line', {prop?, col?, budget?})` 或 `q.slice({entry, line|offset, prop?, files?})`：从 JS/TS 消费点倒查字段，读 presence/source/stop；unknown 不等于缺失。\n`q.unit('file#函数' | 'file', {deep?:true, snippet?:boolean|0..5})`：JS/TS/TSX、Python、Rust 的纯静态结构定位（def/params、bindings、calls、returns、imports、exports，不绑定施工胶囊）。默认不深入嵌套函数；writes 是静态写入点，不是执行次数或最终值；传 snippet:true（±1行）或 0..5 可零额外读盘为 def/calls/writes/returns 附带带行号局部源码（压缩长行居中截断），免二次 q.read。\n`q.unitCallers('file#符号' | {path,symbol}, {includeTests?,maxFiles?,maxCalls?,snippet?:boolean|0..5})`：跨文件静态调用候选，按 files 分组或用 calls 平铺；每条调用附带真实匹配依据 `resolution`（`same-file-binding`、`import-direct`、`import-alias`、`import-default`、`namespace-member`、`inline-require`、`scoped-path`、`use-scoped-path`）与结构化证据链 `evidence`（含语法来源、`lexical-binding`/`alias`/`member-access`/`scoped-path`、`reexport-chain`/`reexport-alias`/`wildcard-reexport`、`qualified-target` 及 `def-verified`/`def-unverified`，不含拍脑袋置信分），传 snippet 可同步带出调用现场局部源码直接定夺或 stageEdit。动态分派可能漏报；truncated=false 也不保证找全。\n`q.stageEdit(path, step)` 暂存文本（如 {target,replace}）；或 `q.stageEdit(node, step)` 用同次查询原节点（def、参数、调用、实参、写入值、返回），勿复制或与文本模式混用。每步选一：replace、wrap:[前,后]、insertBefore、insertAfter、appendArg（调用）、appendParam（带括号的 def）。同步 `q.stagedEdits()` 查 count/files，最多 256 步。双路径提交（共享公共 EditPlan 内核，commit 与 reason 正交）：`commit` 控制是否执行写盘（严格布尔，默认 false，绝不把字符串 \"false\" 误判为 true），`reason` 仅作审计原因。明确规则一步直写需同时显式传入 `commit=true` 与非空字符串 `reason`（可选 `todo`），不绕胶囊直通公共修改计划内核完成预检、语法校验与原子落盘，成功返查询值、精简变更摘要、批次号 bN、告警与波及测试（完整 diff 入账本，按需用 GetNodeDiff/q.diff 查；仅限 scope=project，commit=true 缺/空 reason 报参数错，staged=0 时跳过写入不生成空批次，脚本异常、漂移、歧义或语法失败整批零写盘）；省略 `commit` 或传 `commit=false` 始终只读预演（即使同时传了 `reason` 亦绝不写盘，而是安全降级为预演并保留拟议原因、在 scope=project 下签发 15 分钟一次性薄壳 capsuleId 与差分预览），核对后另调 `EditCode(projectId,capsuleId,reason)` 原子提交；无票、漂移、截断、歧义先复查，不盲写。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Query「末」,\nprojectId:「始」p123「末」,\ncode:「始」const r = await q.unitCallers('src/api.ts#send');\nreturn { total: r.totalCalls, truncated: r.truncated, sites: r.calls.slice(0, 12).map(c => [c.path, c.line, c.callee]) };「末」\n<<<[END_TOOL_REQUEST]>>>\n\n明确规则一步直写（显式传入 commit=true 与 reason 及可选 todo 直通公共修改计划内核，不绕胶囊）:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Query「末」,\nprojectId:「始」p123「末」,\ncommit:「始」true「末」,\nreason:「始」为 send 定义与单处确认调用补齐 priority 参数「末」,\ntodo:「始」2「末」,\ncode:「始」const u = await q.unit('src/api.ts#send');\nconst r = await q.unitCallers('src/api.ts#send', { includeTests: true });\nif (r.truncated || r.calls.length !== 1 || u.def?.params.length !== 1) return { stop: '与预期不符', total: r.totalCalls };\nq.stageEdit(u.def, { appendParam: 'priority = 1' });\nq.stageEdit(r.calls[0], { appendArg: '1' });\nreturn q.stagedEdits();「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "command": "Bash",
+        "description": "在可写工程运行一次非交互 Bash。projectId、script 必填，可选 workdir、timeoutMs、maxBytes。宿主 BASH_ENABLED 或可信 executionContext.allowBash 必须开启；工具参数不能授权。workdir 是起点不是沙箱，写盘不生成 Forge 回滚快照。Windows 临时脚本路径为 $0。分别报告 stdout、stderr、退出码、超时和截断；运行 node --test / cargo test / pytest 时自动附带真值收据（识别 0 passed / skipped>0 的 FAKE_GREEN）及活体二进制漂移提示。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Bash「末」,\nprojectId:「始」p123「末」,\nscript:「始」git status --short「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
       {
         "command": "EvalSymbol",
         "description": "可信工程的函数试跑器（不是安全沙箱）。必需 projectId、path=文件#符号；复用 AST 定位，可用 symbol、pick、line 消歧。JS/CJS/ESM 调用真实模块的可访问导出函数/对象方法，Python 按包导入调用函数，Rust 仅运行已有标准 #[test]，不支持临时 harness。args 为 JSON 参数数组；kwargs 为 Python JSON 关键字参数对象；setup 为对应语言异步准备函数体，返回参数数组，与 args 互斥，不能修改目标模块词法作用域。timeoutMs 为总截止时间：JS/Py 默认5000、Rust100000，上限110000。Rust 可选 package、features；运行目标歧义用 testPick（不要与 AST pick 混用）。工程根 .projectforge-eval.json 可配置 node/python/cargo 可执行文件；Python 优先配置、工程 .venv、PATH，失败不换环境。Rust 使用离线 Cargo 编译再精确匹配测试，零/ignored 测试绝不报通过。返回 returned 仅代表函数返回，passed 仅代表实际测试通过；typed-v1 返回值和有界日志在 details 中，默认简报。模块加载/setup 都可能写盘联网；只允许可写工程，默认不生成施工快照，不保证被测代码无副作用或结果可重复。",
@@ -121,12 +144,12 @@
       },
       {
         "command": "ReadCode",
-        "description": "读取工程文件，默认带行号（showLine=false 关闭）。path：单个文件，可写成 src/a.js:40-80 指定行范围；lines：行范围（head:N、tail:N、M-N、N）；paths：多个文件（换行或逗号分隔，每项都可带 :M-N）；glob：通配批量读取（如 shots/*.png）。图片/音视频以多模态 image_url 返回，PDF/Word/Excel 自动提取文本。find：在所选文件中查找文本（多个关键词写 a|b，各自按字面量匹配后取并集；\\| 匹配字面竖线，|| 始终按字面量；多行查询不拆分），返回每处命中的行号、所在函数和上下文（用于同名代码消歧）。\n按符号读取（覆盖 C/C++、Go、Java、Rust、Python、C#、Lua、JS/TS/Vue 等 12 门主流语言）：path=src/a.js#Store.putBlob，或 path + symbol=Store.putBlob（Rust 可写 Store::put_blob）；paths 中每项也可写 文件#符号。默认读取含紧邻前置注释 / JSDoc / 装饰器的完整定义；range=body 从签名行起；context=N 前后各多读 N 行。同名多处时列出候选，加 pick=序号 或 line=近似行号 消歧。",
+        "description": "读取工程文件，默认带行号（showLine=false 关闭）。path：单个文件，可写成 src/a.js:40-80 指定行范围；lines：行范围（head:N、tail:N、M-N、N）；paths：多个文件（换行或逗号分隔，每项都可带 :M-N）；glob：通配批量读取（如 shots/*.png）。图片/音视频以多模态 image_url 返回，PDF/Word/Excel 自动提取文本。find：在所选文件中查找文本（多个关键词写 a|b，各自按字面量匹配后取并集；\\| 匹配字面竖线，|| 始终按字面量；多行查询不拆分），返回每处命中的行号、所在函数和上下文（用于同名代码消歧）。\n按符号读取（覆盖 C/C++、Go、Java、Rust、Python、C#、Lua、JS/TS/Vue 等 12 门主流语言）：path=src/a.js#Store.putBlob，或 path + symbol=Store.putBlob（Rust 可写 Store::put_blob）；paths 中每项也可写 文件#符号。默认读取含紧邻前置注释 / JSDoc / 装饰器的完整定义；range=body 从签名行起；context=N 前后各多读 N 行。同名多处时列出候选，加 pick=序号 或 line=近似行号 消歧。支持联邦挂载子仓 @alias/rel/path 跨仓只读；单文件读取底部自动投影直接导入契约；亦可传 capsuleId（可选 slot/lines/find）按需查阅未落盘的草稿胶囊正文。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ReadCode「末」,\nprojectId:「始」p1a2b「末」,\npaths:「始」src/login.js:1-60\nsrc/validate.js「末」\n<<<[END_TOOL_REQUEST]>>>\n\n批量读截图:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ReadCode「末」,\nprojectId:「始」p1a2b「末」,\nglob:「始」artifacts/shots/*.png「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "command": "Outline",
-        "description": "列出文件的符号大纲（函数 / 类 / 方法 / 对象 / 接口 / 类型…，按层级缩进）。每项给出签名行到结束行 L起-止，以及含前置注释的起点（注释自 L），比读全文省大量 token。projectId 必需；path 或 paths（多个，换行或逗号分隔）。可选 depth=N（只显示前 N 层）、kind（按类别过滤，如 function,method）。支持全量 12 门主流语言（含 .vue SFC 零偏移原位解析、C/C++ 类内纯方法原型声明与 Go 包变量/接口方法），其他文件请用 ReadCode + lines / find。结果中的 `文件#限定名` 可直接回填 ReadCode / EditCode / MoveCode / CopyCode。",
+        "description": "列出文件的符号大纲（函数 / 类 / 方法 / 对象 / 接口 / 类型…，按层级缩进）。每项给出签名行到结束行 L起-止，以及含前置注释的起点（注释自 L），比读全文省大量 token。projectId 必需；path 或 paths（多个，换行或逗号分隔；支持 @alias/rel/path 联邦跨仓只读）。可选 depth=N（只显示前 N 层）、kind（按类别过滤，如 function,method）。支持全量 12 门主流语言（含 .vue SFC 零偏移原位解析、C/C++ 类内纯方法原型声明与 Go 包变量/接口方法），其他文件请用 ReadCode + lines / find。结果中的 `文件#限定名` 可直接回填 ReadCode / EditCode / MoveCode / CopyCode。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Outline「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/store.js「末」,\ndepth:「始」2「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
@@ -146,7 +169,7 @@
       },
       {
         "command": "EditCode",
-        "description": "原子代码编辑（支持单文件多步 edits 与跨文件同批事务 files），写入前后自动做语法/代码审查（只报告本次新增问题）、附带导出断链与波及测试提示并返回 diff。projectId、reason 必需；单文件传 path（path=文件#限定名可作为 edits 各 target 步的默认符号窗口），跨文件传 files=[{path, edits|单步字段}]（支持顶层或项内设置 revertOnSyntaxError 与 drift；全部文件预检与语法校验通过才同批次 bX 落盘，任一失败整批零写入拒绝）。\n单步：start/end/content 替换行（或 lines=M-N）；op=insert + after=N（0 为文件开头，end 为末尾）或 before=N + content；op=delete + start/end；target/replace（或 content）精确文本替换。\n符号窗口局部替换：path=文件#限定名 + target + content（或 edits 项内 {symbol, target, content}），将 target 匹配严格约束在该函数/类的 AST 行区间内，不误伤外部同名片段。\n批量数组：edits=[{target, content}, {symbol, target, content}, ...]（推荐）或串语法 op1/start1/end1/content1…，同一原始快照定位、区间重叠自动报错。\n首尾锚定：target 只写首行、一行 `...`、尾行，即替换首行到尾行之间的整段（非跳过占位符！同文件不相邻多处改动请用 edits 数组）。\n容错：expect=该行原文，行号偏差 ±drift 行（默认 20，支持顶层/文件/步骤级设定）自动校正；带 `N | ` 前缀自动剥除；多处命中返回候选与 ticketId 供 ResolveEdit 选择。\n按符号（覆盖 12 门主流语言含 .vue）：path=文件#限定名 或 symbol=限定名 + content 替换整个定义（range=body 保留前置注释）；op=delete + symbol 删除；op=insert + after/before=symbol:名称 插入。\n可选：mode=bestEffort（单文件跳过失败步骤，默认 atomic）、todo=序号、revertOnSyntaxError=true。",
+        "description": "原子代码编辑（支持单文件多步 edits 与跨文件同批事务 files），写入前后自动做语法/代码审查（只报告本次新增问题）、附带契约错位、跨仓协议波及、导出断链与波及测试提示并返回 diff。projectId、reason 必需；单文件传 path（path=文件#限定名可作为 edits 各 target 步的默认符号窗口），跨文件传 files=[{path, edits|单步字段}]（支持顶层或项内设置 revertOnSyntaxError 与 drift；全部文件预检与语法校验通过才同批次 bX 落盘，任一失败整批零写入拒绝）；或传 capsuleId（由省略 commit 或 commit=false 的 Query(q.stageEdit) 只读预检签发的可选薄壳延迟提交票据；规则明确时优先直接走 Query(commit=true, reason) 一步原子直写，仅需先审 diff 或跨代理交接时再使用 capsuleId，提交只需 projectId、capsuleId、reason 及可选 todo/maid，零正文搬运原子落盘并校验 expectedHash，不可与 path/files/edits 混用；若为 EditCode/CreateFile 零写入失败自动签发的草稿胶囊 cap_d_*，则按回执指引只传 projectId/capsuleId/reason 与差量修正参数如 acceptFix=true、rename、fix1、target 、overwrite=true 或 draftEdits（可选 draftRevision）局部修补草稿正文即可重试提交）。\n单步：start/end/content 替换行（或 lines=M-N）；op=insert + after=N（0 为文件开头，end 为末尾）或 before=N + content；op=delete + start/end；target/replace（或 content）精确文本替换。\n符号窗口局部替换：path=文件#限定名 + target + content（或 edits 项内 {symbol, target, content}），将 target 匹配严格约束在该函数/类的 AST 行区间内，不误伤外部同名片段。\n批量数组：edits=[{target, content}, {symbol, target, content}, ...]（推荐）或串语法 op1/start1/end1/content1…，同一原始快照定位、区间重叠自动报错。\n首尾锚定：target 只写首行、一行 `...`、尾行，即替换首行到尾行之间的整段（非跳过占位符！同文件不相邻多处改动请用 edits 数组）。\n容错：expect=该行原文，行号偏差 ±drift 行（默认 20，支持顶层/文件/步骤级设定）自动校正；带 `N | ` 前缀自动剥除；多处命中返回候选与 ticketId 供 ResolveEdit 选择。\n按符号（覆盖 12 门主流语言含 .vue）：path=文件#限定名 或 symbol=限定名 + content 替换整个定义（range=body 保留前置注释）；op=delete + symbol 删除；op=insert + after/before=symbol:名称 插入。\n可选：mode=bestEffort（单文件跳过失败步骤，默认 atomic）、todo=序号、revertOnSyntaxError（默认 true，阻止引入语法错误，确需豁免传 false）。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」EditCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/login.js「末」,\nreason:「始」提交前校验邮箱格式，并修正按钮文案「末」,\ntodo:「始」2「末」,\nop1:「始」replace「末」,\nstart1:「始」12「末」,\nend1:「始」14「末」,\nexpect1:「始」function submit(form) {「末」,\ncontent1:「始ESCAPE」function submit(form) {\n  if (!isEmail(form.email)) return showError('邮箱格式不正确');\n  return api.login(form);「末ESCAPE」,\nop2:「始」target「末」,\ntarget2:「始」'登陆'「末」,\nreplace2:「始」'登录'「末」\n<<<[END_TOOL_REQUEST]>>>\n\n首尾锚定替换整个函数:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」EditCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/login.js「末」,\nreason:「始」重写 render，改用模板渲染「末」,\ntarget:「始ESCAPE」40 | function render(state) {\n...\n88 | }「末ESCAPE」,\nreplace:「始ESCAPE」function render(state) {\n  return template(state);\n}「末ESCAPE」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
@@ -156,7 +179,7 @@
       },
       {
         "command": "CreateFile",
-        "description": "新建文件（自动创建父目录），写入后做代码审查。projectId、path、content、reason 必需。文件已存在时拒绝写入，确需整体覆盖请加 overwrite=true（旧内容会存快照）。可选 todo、revertOnSyntaxError。",
+        "description": "新建文件（自动创建父目录），写入后做代码审查。projectId、path、content、reason 必需。文件已存在时拒绝写入，确需整体覆盖请加 overwrite=true（旧内容会存快照）。失败未落盘时自动暂存草稿胶囊 cap_d_*，可传 capsuleId + overwrite=true 或 draftEdits 局部修补重试。可选 todo、revertOnSyntaxError（默认 true，可显式传 false 豁免）。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」CreateFile「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/validate.js「末」,\nreason:「始」抽出通用校验函数，供登录与注册复用「末」,\ncontent:「始ESCAPE」export function isEmail(value) {\n  return /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(value);\n}\n「末ESCAPE」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
@@ -171,12 +194,12 @@
       },
       {
         "command": "MoveCode",
-        "description": "剪切一段整行代码，粘贴到同一文件或另一文件的目标行（相当于剪切 + 粘贴）。projectId、from、reason 必需。\n源块：from=src/a.js:40-60，或 from=src/a.js 配合 lines=M-N / start+end（可带 expect 做漂移校正）/ target（支持首尾锚定“首行 … 尾行”，多处命中时返回候选，加 pick 或 line 重发）。\n按符号：from=src/a.js#calc，或 from=src/a.js + symbol=calc，默认连同前置注释一起搬（range=body 只搬签名行起）；目标位置可写 after=symbol:名称 / before=symbol:名称。\n目标：to=目标文件（省略则为同一文件；不存在会新建）+ after=N（0 为开头、end 为末尾）或 before=N。所有行号都以本次调用前的原文为准，同文件移动不必计算偏移。\nindent 可选：auto（默认，对齐目标位置的缩进）、keep、N（绝对空格数）、+N / -N。\n跨文件时两个文件的改动记为同一批次，Rollback batch=bX 可整体撤销。可选 todo、revertOnSyntaxError。",
+        "description": "剪切一段整行代码，粘贴到同一文件或另一文件的目标行（相当于剪切 + 粘贴）。projectId、from、reason 必需。\n源块：from=src/a.js:40-60，或 from=src/a.js 配合 lines=M-N / start+end（可带 expect 做漂移校正）/ target（支持首尾锚定“首行 … 尾行”，多处命中时返回候选，加 pick 或 line 重发）。\n按符号：from=src/a.js#calc，或 from=src/a.js + symbol=calc，默认连同前置注释一起搬（range=body 只搬签名行起）；目标位置可写 after=symbol:名称 / before=symbol:名称。\n目标：to=目标文件（省略则为同一文件；不存在会新建）+ after=N（0 为开头、end 为末尾）或 before=N。所有行号都以本次调用前的原文为准，同文件移动不必计算偏移。\nindent 可选：auto（默认，对齐目标位置的缩进）、keep、N（绝对空格数）、+N / -N。\n跨文件时两个文件的改动记为同一批次，Rollback batch=bX 可整体撤销。可选 todo、revertOnSyntaxError（默认 true，传 false 可豁免）。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MoveCode「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/login.js:40-58「末」,\nto:「始」src/validate.js「末」,\nafter:「始」end「末」,\nreason:「始」校验函数移到 validate.js 统一维护「末」\n<<<[END_TOOL_REQUEST]>>>\n\n首尾锚定选源块:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MoveCode「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/login.js「末」,\ntarget:「始ESCAPE」40 | function isEmail(value) {\n...\n58 | }「末ESCAPE」,\nbefore:「始」12「末」,\nreason:「始」工具函数放到文件前部「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "command": "CopyCode",
-        "description": "复制一段整行代码到同一文件或另一文件的目标行，源文件不变。参数与 MoveCode 相同：from（可带 :M-N 或 #符号）/ lines / start+end / target / symbol、to、after / before（均可写 symbol:名称）、indent、reason。",
+        "description": "复制一段整行代码到同一文件或另一文件的目标行，源文件不变。参数与 MoveCode 相同：from（可带 :M-N 或 #符号）/ lines / start+end / target / symbol、to、after / before（均可写 symbol:名称）、indent、reason、todo、revertOnSyntaxError（默认 true，传 false 可豁免）。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」CopyCode「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/login.js:20-35「末」,\nto:「始」src/register.js「末」,\nafter:「始」8「末」,\nreason:「始」注册页复用同一段表单校验「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
@@ -213,6 +236,26 @@
         "command": "PurgeProjects",
         "description": "永久清除已删除工程的记录、todo、报告和全部历史快照，之后无法回退。只针对已 DeleteProjects 的工程，需要 confirm=true。磁盘文件不受影响。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」PurgeProjects「末」,\nprojectIds:「始」p9x8y「末」,\nconfirm:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "command": "MountRepo",
+        "description": "为当前工程挂载联邦子仓别名（V5 联邦多仓）。projectId、alias 必需，配合 workspace（已登记工作区别名）或 root（绝对路径，须在白名单内）指定子仓目录。挂载后可在 ReadCode / Outline 中使用 @alias/rel/path 跨仓直读。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MountRepo「末」,\nprojectId:「始」p1a2b「末」,\nalias:「始」tb「末」,\nworkspace:「始」vcptoolbox「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "command": "ListMounts",
+        "description": "列出当前工程的主仓 @self 与所有已挂载联邦子仓（alias、root、workspace）。projectId 必需。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListMounts「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "command": "RemoveMount",
+        "description": "解除当前工程的指定联邦子仓别名挂载（仅删数据库挂载记录，不动磁盘文件）。projectId、alias 必需。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RemoveMount「末」,\nprojectId:「始」p1a2b「末」,\nalias:「始」tb「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "command": "FederatedImpact",
+        "description": "扫描主仓及已挂载联邦子仓间的跨界协议边（http / ws / vcp-tool），返回端点清单与跨仓匹配关系。projectId 必需，可选 changedPaths（逗号或换行分隔）聚焦特定改动文件的跨仓波及。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」FederatedImpact「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>"
       }
     ]
   }

@@ -147,11 +147,13 @@ fn expand_braces(pattern: &str, max_out: usize) -> Vec<String> {
                 ',' if depth == 1 => {
                     splits.push(i);
                 }
-                '}' if depth > 0 => {
-                    depth -= 1;
-                    if depth == 0 && open.is_some() {
-                        close = Some(i);
-                        break;
+                '}' => {
+                    if depth > 0 {
+                        depth -= 1;
+                        if depth == 0 && open.is_some() {
+                            close = Some(i);
+                            break;
+                        }
                     }
                 }
                 _ => {}
@@ -202,7 +204,9 @@ fn glob_match_single(pattern: &str, text: &str) -> bool {
                 if dp[i][j] {
                     dp[next_i][j] = true;
                     if !with_slash {
-                        dp[next_i][j..=n].fill(true);
+                        for k in j..=n {
+                            dp[next_i][k] = true;
+                        }
                     } else {
                         // 消耗任意长度直至下一个 `/` 之后
                         for k in j..n {
@@ -289,7 +293,7 @@ pub(crate) fn matches_glob_list(globs: &[String], rel: &str) -> bool {
 
 /// 原生并行文件清单，打破 JS 侧 5,000 文件上限，返回按 POSIX 相对路径字典序排列的结果。
 pub fn list_files_native(
-    _cache: &mut Cache,
+    cache: &mut Cache,
     root: &Path,
     globs: &[String],
     ignore_dirs: &[String],
@@ -299,8 +303,36 @@ pub fn list_files_native(
         return Err(format!("目录不存在：{}", root.display()));
     }
     let limit = max_files.max(1);
-    let ignored = ignored_set(ignore_dirs);
     let norm_globs = normalize_globs(globs);
+
+    if let Some(cached_all) = cache.try_get_all_inventory(root, ignore_dirs) {
+        let mut files = Vec::new();
+        let mut is_truncated = false;
+        for (rel, size) in cached_all {
+            if !norm_globs.is_empty() && !matches_glob_list(&norm_globs, &rel) {
+                continue;
+            }
+            if files.len() >= limit {
+                is_truncated = true;
+                break;
+            }
+            files.push(ListedFile { path: rel, size });
+        }
+        let total_files = files.len();
+        return Ok(ListFilesResult {
+            files,
+            total_files,
+            truncated: is_truncated,
+        });
+    }
+
+    let ignored = ignored_set(ignore_dirs);
+    let can_populate_inventory = norm_globs.is_empty();
+    let walk_cap = if can_populate_inventory {
+        limit.max(crate::scan::MAX_ALL_INVENTORY_FILES)
+    } else {
+        limit
+    };
 
     let mut builder = WalkBuilder::new(root);
     let threads = std::thread::available_parallelism()
@@ -322,17 +354,17 @@ pub fn list_files_native(
                 || e.path().join("pyvenv.cfg").is_file())
         });
 
-    let shared: Mutex<Vec<ListedFile>> = Mutex::new(Vec::new());
+    let shared: Mutex<Vec<(String, PathBuf, u64)>> = Mutex::new(Vec::new());
     let matched = AtomicUsize::new(0);
-    let truncated = AtomicBool::new(false);
+    let walk_truncated = AtomicBool::new(false);
     let shared_ref = &shared;
     let matched_ref = &matched;
-    let truncated_ref = &truncated;
+    let truncated_ref = &walk_truncated;
     let globs_ref = &norm_globs;
 
     struct ThreadAcc<'a> {
-        shared: &'a Mutex<Vec<ListedFile>>,
-        out: Vec<ListedFile>,
+        shared: &'a Mutex<Vec<(String, PathBuf, u64)>>,
+        out: Vec<(String, PathBuf, u64)>,
     }
     impl Drop for ThreadAcc<'_> {
         fn drop(&mut self) {
@@ -347,6 +379,7 @@ pub fn list_files_native(
         let mut acc = ThreadAcc { shared: shared_ref, out: Vec::new() };
         Box::new(move |entry| {
             let Ok(entry) = entry else {
+                truncated_ref.store(true, Ordering::Relaxed);
                 return WalkState::Continue;
             };
             if !entry.file_type().is_some_and(|t| t.is_file()) {
@@ -356,23 +389,41 @@ pub fn list_files_native(
             if !globs_ref.is_empty() && !matches_glob_list(globs_ref, &rel) {
                 return WalkState::Continue;
             }
-            if matched_ref.fetch_add(1, Ordering::Relaxed) >= limit {
+            if matched_ref.fetch_add(1, Ordering::Relaxed) >= walk_cap {
                 truncated_ref.store(true, Ordering::Relaxed);
                 return WalkState::Quit;
             }
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            acc.out.push(ListedFile { path: rel, size });
+            acc.out.push((rel, entry.into_path(), size));
             WalkState::Continue
         })
     });
 
-    let mut files = shared.into_inner().unwrap_or_else(|e| e.into_inner());
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut is_truncated = truncated.load(Ordering::Relaxed);
-    if files.len() > limit {
-        files.truncate(limit);
-        is_truncated = true;
+    let mut entries = shared.into_inner().unwrap_or_else(|e| e.into_inner());
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut inv_truncated = walk_truncated.load(Ordering::Relaxed);
+    if entries.len() > walk_cap {
+        entries.truncate(walk_cap);
+        inv_truncated = true;
     }
+
+    let mut is_truncated = inv_truncated;
+    let mut files: Vec<ListedFile> = Vec::with_capacity(entries.len().min(limit));
+    for (rel, _, size) in &entries {
+        if files.len() >= limit {
+            is_truncated = true;
+            break;
+        }
+        files.push(ListedFile {
+            path: rel.clone(),
+            size: *size,
+        });
+    }
+
+    if can_populate_inventory {
+        cache.store_all_inventory(root, ignore_dirs, entries, inv_truncated);
+    }
+
     let total_files = files.len();
     Ok(ListFilesResult {
         files,
@@ -582,6 +633,13 @@ pub fn search_text_native(cache: &mut Cache, req: &SearchTextRequest) -> Result<
     };
     let candidates = apply_trigram_filter(cache, &req.root, listed.files, &raw_needles);
     let candidate_files = candidates.len();
+    let tagged_candidates: Vec<(ListedFile, bool)> = candidates
+        .into_iter()
+        .map(|f| {
+            let need_tri = !cache.has_trigram_indexed(&req.root, &f.path);
+            (f, need_tri)
+        })
+        .collect();
 
     let match_needles: Vec<String> = if req.case_sensitive {
         raw_needles.iter().map(|s| (*s).to_string()).collect()
@@ -597,9 +655,9 @@ pub fn search_text_native(cache: &mut Cache, req: &SearchTextRequest) -> Result<
     let skipped_binary_counter = AtomicUsize::new(0);
     let skipped_large_samples: Mutex<Vec<ListedFile>> = Mutex::new(Vec::new());
 
-    let mut all_hits: Vec<SearchHit> = candidates
+    let outcomes: Vec<(Vec<SearchHit>, Option<(String, Option<Vec<[u8; 3]>>)>)> = tagged_candidates
         .par_iter()
-        .flat_map(|file| {
+        .map(|(file, need_tri)| {
             if file.size > max_file_bytes {
                 skipped_large_counter.fetch_add(1, Ordering::Relaxed);
                 if let Ok(mut guard) = skipped_large_samples.lock() {
@@ -607,7 +665,7 @@ pub fn search_text_native(cache: &mut Cache, req: &SearchTextRequest) -> Result<
                         guard.push(ListedFile { path: file.path.clone(), size: file.size });
                     }
                 }
-                return Vec::new();
+                return (Vec::new(), None);
             }
             let mut abs = root_ref.clone();
             for seg in file.path.split('/') {
@@ -616,7 +674,7 @@ pub fn search_text_native(cache: &mut Cache, req: &SearchTextRequest) -> Result<
                 }
             }
             let Ok(bytes) = fs::read(&abs) else {
-                return Vec::new();
+                return (Vec::new(), None);
             };
             if bytes.len() as u64 > max_file_bytes {
                 skipped_large_counter.fetch_add(1, Ordering::Relaxed);
@@ -625,14 +683,19 @@ pub fn search_text_native(cache: &mut Cache, req: &SearchTextRequest) -> Result<
                         guard.push(ListedFile { path: file.path.clone(), size: bytes.len() as u64 });
                     }
                 }
-                return Vec::new();
+                return (Vec::new(), None);
             }
             if is_binary_bytes(&bytes) {
                 skipped_binary_counter.fetch_add(1, Ordering::Relaxed);
-                return Vec::new();
+                return (Vec::new(), None);
             }
             scanned_counter.fetch_add(1, Ordering::Relaxed);
             let text = String::from_utf8_lossy(&bytes);
+            let tri_entry = if *need_tri {
+                Some((file.path.clone(), crate::persist_index::extract_trigrams(&text)))
+            } else {
+                None
+            };
             let lines: Vec<&str> = text
                 .split('\n')
                 .map(|l| l.strip_suffix('\r').unwrap_or(l))
@@ -666,9 +729,21 @@ pub fn search_text_native(cache: &mut Cache, req: &SearchTextRequest) -> Result<
                     });
                 }
             }
-            local_hits
+            (local_hits, tri_entry)
         })
         .collect();
+
+    let mut all_hits: Vec<SearchHit> = Vec::new();
+    let mut new_trigrams: Vec<(String, Option<Vec<[u8; 3]>>)> = Vec::new();
+    for (mut hits, tri_opt) in outcomes {
+        all_hits.append(&mut hits);
+        if let Some(t) = tri_opt {
+            new_trigrams.push(t);
+        }
+    }
+    if !new_trigrams.is_empty() {
+        cache.record_mem_trigrams(&req.root, &new_trigrams);
+    }
 
     all_hits.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line.cmp(&b.line)));
     let max_results = req.max_results.max(1);
@@ -820,6 +895,96 @@ mod tests {
                 assert_eq!(candidate_files, vec!["src/alpha.js".to_string()]);
             }
             _ => panic!("expected regex fallback"),
+        }
+    }
+
+    #[test]
+    fn shared_all_inventory_and_mem_trigrams_prune_warm_reads_and_respect_invalidation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        let md = root.join("docs/Notes.MD");
+        fs::write(&md, "initialMemoToken in markdown\n").unwrap();
+        fs::write(root.join("docs/other.txt"), "unrelated plain text\n").unwrap();
+        fs::write(root.join("app.js"), "const appOnlyToken = 42;\n").unwrap();
+
+        let mut cache = Cache::default();
+        // 首轮全文搜索：建立全文件清单并为非代码文件回填内存 Trigram
+        let r1 = search_text_native(
+            &mut cache,
+            &SearchTextRequest {
+                root: root.to_path_buf(),
+                query: "initialMemoToken".into(),
+                glob: vec![],
+                ignore_dirs: vec![],
+                is_regex: false,
+                case_sensitive: true,
+                context_lines: 0,
+                max_results: 20,
+                max_files: 50_000,
+                max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            },
+        )
+        .unwrap();
+        match r1 {
+            SearchTextResult::Native { hits, scanned_files, .. } => {
+                assert_eq!(hits.len(), 1);
+                assert_eq!(scanned_files, 3);
+            }
+            _ => panic!("expected native result"),
+        }
+
+        // 次轮热搜：3 个文本文件均已建内存 Trigram，应精准剪枝至 1 个候选文件
+        let r2 = search_text_native(
+            &mut cache,
+            &SearchTextRequest {
+                root: root.to_path_buf(),
+                query: "appOnlyToken".into(),
+                glob: vec![],
+                ignore_dirs: vec![],
+                is_regex: false,
+                case_sensitive: true,
+                context_lines: 0,
+                max_results: 20,
+                max_files: 50_000,
+                max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            },
+        )
+        .unwrap();
+        match r2 {
+            SearchTextResult::Native { hits, candidate_files, scanned_files, .. } => {
+                assert_eq!(hits.len(), 1);
+                assert_eq!(candidate_files, 1, "内存 Trigram 应剪枝未命中的 Markdown/TXT 文件");
+                assert_eq!(scanned_files, 1);
+            }
+            _ => panic!("expected native result"),
+        }
+
+        // 修改带大写扩展名的 Notes.MD 并主动失效：验证大小写保留摘除与零假阴性重召回
+        fs::write(&md, "updatedFreshToken after edit\n").unwrap();
+        cache.invalidate_paths(std::slice::from_ref(&md));
+        let r3 = search_text_native(
+            &mut cache,
+            &SearchTextRequest {
+                root: root.to_path_buf(),
+                query: "updatedFreshToken".into(),
+                glob: vec!["docs/*.MD".into()],
+                ignore_dirs: vec![],
+                is_regex: false,
+                case_sensitive: true,
+                context_lines: 0,
+                max_results: 20,
+                max_files: 50_000,
+                max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            },
+        )
+        .unwrap();
+        match r3 {
+            SearchTextResult::Native { hits, .. } => {
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].path, "docs/Notes.MD");
+            }
+            _ => panic!("expected native result"),
         }
     }
 }

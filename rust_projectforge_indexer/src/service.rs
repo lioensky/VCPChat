@@ -109,9 +109,10 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
                     continue;
                 }
                 let result = match method.as_str() {
-                    "store.createProject" => store.mutate_authorized(&method, &params,
+                    "store.createProject" | "store.addMount" => store.mutate_authorized(&method, &params,
                         config.as_ref().map(|config| config.allowed_roots.as_slice())),
-                    "store.registerWorkTopic" | "store.recordBatch" | "store.updateProject"
+                    "store.registerWorkTopic" | "store.removeMount"
+                        | "store.recordBatch" | "store.updateProject"
                         | "store.addTodos" | "store.updateTodo" | "store.removeTodo"
                         | "store.softDeleteProjects" | "store.restoreProjects" | "store.purgeProjects"
                         => store.mutate(&method, &params),
@@ -153,7 +154,12 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
         });
 
         let index_worker = scope.spawn(move || -> io::Result<()> {
-            let mut state = crate::State { parser: Parser::new(), cache: index_cache };
+            let mut state = crate::State {
+                parser: Parser::new(),
+                cache: index_cache,
+                slice_cache: crate::field_slice::SliceDocCache::default(),
+                unit_cache: crate::code_unit::CodeUnitCache::default(),
+            };
             let should_stop = {
                 let q = Arc::clone(&index_worker_queued);
                 move || q.load(Ordering::SeqCst) > 0
@@ -163,7 +169,7 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
                     match index_rx.try_recv() {
                         Ok(task) => task,
                         Err(TryRecvError::Empty) => {
-                            drain_invalidations(&index_invalidations, &mut state.cache);
+                            drain_invalidations(&index_invalidations, &mut state.cache, &mut state.slice_cache, &mut state.unit_cache);
                             if catch_unwind(AssertUnwindSafe(|| {
                                 state.cache.step_pending(crate::PENDING_BATCH_BYTES, &should_stop)
                             }))
@@ -183,7 +189,7 @@ pub(crate) fn run_with_io<R: io::BufRead, W: io::Write + Send>(
                 };
                 index_worker_queued.fetch_sub(1, Ordering::SeqCst);
                 let (id, method, params) = task;
-                drain_invalidations(&index_invalidations, &mut state.cache);
+                drain_invalidations(&index_invalidations, &mut state.cache, &mut state.slice_cache, &mut state.unit_cache);
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
                     crate::handle_index_rpc(&mut state, &method, &params)
                 }));
@@ -302,7 +308,11 @@ fn send_frame<W: io::Write>(output: &Mutex<W>, value: &Value) -> io::Result<()> 
     transport::write_frame(&mut *guard, value)
 }
 
-fn drain_invalidations(queue: &Mutex<Vec<PathBuf>>, cache: &mut Cache) {
+fn drain_invalidations(
+    queue: &Mutex<Vec<PathBuf>>,
+    cache: &mut Cache,
+    slice_cache: &mut crate::field_slice::SliceDocCache,
+unit_cache: &mut crate::code_unit::CodeUnitCache) {
     let paths = {
         let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_empty() {
@@ -311,6 +321,8 @@ fn drain_invalidations(queue: &Mutex<Vec<PathBuf>>, cache: &mut Cache) {
         std::mem::take(&mut *guard)
     };
     cache.invalidate_paths(&paths);
+    slice_cache.invalidate_paths(&paths);
+    unit_cache.invalidate_paths(&paths);
 }
 
 fn collect_written_paths(store: &Store, params: &Value, result: &Value) -> Vec<PathBuf> {
@@ -388,7 +400,7 @@ fn collect_written_paths(store: &Store, params: &Value, result: &Value) -> Vec<P
 /// `store.` is a pure read and may use the bounded read-only pool.
 fn is_mutation(method: &str) -> bool {
     matches!(method,
-        "store.createProject" | "store.registerWorkTopic" | "store.recordBatch" | "store.updateProject"
+        "store.createProject" | "store.registerWorkTopic" | "store.addMount" | "store.removeMount" | "store.recordBatch" | "store.updateProject"
         | "store.addTodos" | "store.updateTodo" | "store.removeTodo"
         | "store.softDeleteProjects" | "store.restoreProjects" | "store.purgeProjects"
         | "edit.execute" | "edit.resolve" | "file.execute")

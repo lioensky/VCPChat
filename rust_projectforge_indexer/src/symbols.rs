@@ -13,6 +13,7 @@
 use serde::Serialize;
 use tree_sitter::{Node, Parser};
 
+use crate::ast_util::{unwrap_node, UnwrapFlags};
 use crate::lang::{Family, Lang};
 
 /// 语法树递归深度上限：防止压缩代码等极端嵌套耗尽线程栈。
@@ -47,13 +48,40 @@ pub struct Outline {
     pub symbols: Vec<Symbol>,
 }
 
+/// 零拷贝剥离 UTF-8 BOM，返回 `(去 BOM 切片, 原始字节偏移)`。
+pub(crate) fn strip_bom_with_offset(raw: &str) -> (&str, usize) {
+    match raw.strip_prefix('\u{feff}') {
+        Some(s) => (s, '\u{feff}'.len_utf8()),
+        None => (raw, 0),
+    }
+}
+
+/// 检测是否存在不跟 `\n` 的孤立 `\r`（旧式 CR 换行）。
+pub(crate) fn has_lone_cr(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+}
+
 /// 去 BOM，CRLF / CR 统一为 LF。
 pub fn normalize_source(raw: &str) -> String {
-    let s = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let (s, _) = strip_bom_with_offset(raw);
     if !s.contains('\r') {
         return s.to_string();
     }
     s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// 零拷贝源码准备：剥离 UTF-8 BOM；LF 与标准 CRLF 原样借用（保留原始字节偏移），仅孤立 CR 回退归一化。
+pub fn prepare_source(raw: &str) -> std::borrow::Cow<'_, str> {
+    let (s, _) = strip_bom_with_offset(raw);
+    if !has_lone_cr(s) {
+        std::borrow::Cow::Borrowed(s)
+    } else {
+        std::borrow::Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
+    }
 }
 
 /// 与 Node 端 splitLines 口径一致：末尾换行不计为额外一行。
@@ -70,7 +98,7 @@ fn line_count(source: &str) -> usize {
 }
 
 pub fn outline(lang: Lang, raw: &str, parser: &mut Parser) -> Result<Outline, String> {
-    let normalized = normalize_source(raw);
+    let normalized = prepare_source(raw);
     // .vue 先经 SFC 剥壳：script 块按原始字节位置保留，行列即原文件行列（见 sfc.rs）。
     let (prepared, lang_eff) = crate::sfc::prepare(lang, &normalized);
     let source = prepared.as_ref();
@@ -97,7 +125,7 @@ pub fn outline_cancellable(
     parser: &mut Parser,
     should_stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<Outline>, String> {
-    let source = normalize_source(raw);
+    let source = prepare_source(raw);
     parser
         .set_language(&lang.ts_language())
         .map_err(|e| format!("加载 {} grammar 失败：{e}", lang.name()))?;
@@ -222,20 +250,6 @@ fn first_named<'t>(node: Node<'t>) -> Option<Node<'t>> {
     first
 }
 
-/// 剥掉括号、`as` / `satisfies` / 非空断言，取真正的值节点。
-fn unwrap_value<'t>(mut node: Node<'t>) -> Node<'t> {
-    while matches!(
-        node.kind(),
-        "parenthesized_expression" | "as_expression" | "satisfies_expression" | "non_null_expression"
-    ) {
-        match first_named(node) {
-            Some(inner) => node = inner,
-            None => break,
-        }
-    }
-    node
-}
-
 /// 对象字面量是否含方法 / 函数值（向下探测 depth 层嵌套对象）。
 fn has_callable(object: Node, depth: usize) -> bool {
     let mut cursor = object.walk();
@@ -244,7 +258,7 @@ fn has_callable(object: Node, depth: usize) -> bool {
         "method_definition" => true,
         "pair" => child
             .child_by_field_name("value")
-            .map(unwrap_value)
+            .map(|n| unwrap_node(n, UnwrapFlags::TS_VALUE))
             .is_some_and(|v| {
                 is_function_kind(v.kind())
                     || (depth > 0 && v.kind() == "object" && has_callable(v, depth - 1))
@@ -468,7 +482,7 @@ impl Extractor<'_> {
                 }
                 let value = node.child_by_field_name("value")?;
                 let name = self
-                    .field_text(unwrap_value(value), "name")
+                    .field_text(unwrap_node(value, UnwrapFlags::TS_VALUE), "name")
                     .unwrap_or_else(|| "default".to_string());
                 self.valued(name, value, node, Ctx::Assign, scope_fn)
             }
@@ -532,7 +546,7 @@ impl Extractor<'_> {
         if name.is_empty() {
             return None;
         }
-        let value = unwrap_value(value);
+        let value = unwrap_node(value, UnwrapFlags::TS_VALUE);
         let kind = value.kind();
         if is_function_kind(kind) {
             let k = if ctx == Ctx::Member { "method" } else { "function" };
@@ -1310,5 +1324,26 @@ end
         let f = get(&o, "globalHelper");
         assert_eq!(f.kind, "function");
         assert_eq!(f.start, 9);
+    }
+
+    #[test]
+    fn prepare_source_borrows_lf_and_crlf_and_preserves_vue_crlf() {
+        let crlf = "\u{feff}// doc\r\nexport function run(x) {\r\n  return x + 1;\r\n}\r\n";
+        let prep = prepare_source(crlf);
+        assert!(matches!(prep, std::borrow::Cow::Borrowed(_)), "standard CRLF after BOM must be zero-copy borrowed");
+        let o = run(Lang::JavaScript, crlf);
+        assert_eq!(o.line_count, 4);
+        assert_eq!(span(get(&o, "run")), (1, 2, 4));
+
+        let vue_crlf = "<template>\r\n  <div>hi</div>\r\n</template>\r\n<script setup lang=\"ts\">\r\nexport function greet() {\r\n  return 'ok';\r\n}\r\n</script>\r\n";
+        let vo = run(Lang::Vue, vue_crlf);
+        assert_eq!(vo.lang, "vue");
+        assert_eq!(vo.line_count, 8);
+        assert_eq!(span(get(&vo, "greet")), (5, 5, 7));
+
+        let lone_cr = "function mac() {\r  return 1;\r}\r";
+        let mac_prep = prepare_source(lone_cr);
+        assert!(matches!(mac_prep, std::borrow::Cow::Owned(_)));
+        assert_eq!(run(Lang::JavaScript, lone_cr).line_count, 3);
     }
 }

@@ -4,16 +4,9 @@ use crate::facts::types::{dfs, FfiExport, FileFacts, GlobalDef, ModuleRef};
 use crate::lang::Lang;
 
 pub fn unquote(s: &str) -> String {
-    let s = s.trim();
-    if (s.starts_with('"') && s.ends_with('"'))
-        || (s.starts_with('\'') && s.ends_with('\''))
-        || (s.starts_with('`') && s.ends_with('`'))
-    {
-        if s.len() >= 2 {
-            return s[1..s.len() - 1].to_string();
-        }
-    }
-    s.to_string()
+    crate::ast_util::strip_quotes_any(s)
+        .unwrap_or_else(|| s.trim())
+        .to_string()
 }
 
 pub fn declarator_name<'a>(src: &'a [u8], mut decl: Node) -> Option<String> {

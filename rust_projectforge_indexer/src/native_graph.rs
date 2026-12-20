@@ -10,9 +10,13 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::facts::DEFAULT_BRIDGE_GLOBALS;
+use crate::lang::JS_EXTS;
+use crate::path_util::{
+    normalize_rel_preserving_parents as normalize_rel, posix_dirname,
+    posix_join_preserving as posix_join,
+};
 use crate::scan::Cache;
 
-const JS_EXTS: &[&str] = &[".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"];
 const CPP_EXTS: &[&str] = &[".h", ".hpp", ".c", ".cpp", ".cc", ".cxx", ".inl", ".cppm"];
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,41 +59,6 @@ pub struct FileGraph {
     rdeps: HashMap<String, Vec<ReverseEdge>>,
 }
 
-fn normalize_rel(raw: &str) -> String {
-    let s = raw.trim().replace('\\', "/");
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in s.split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        if seg == ".." {
-            if parts.last().is_some_and(|&p| p != "..") {
-                parts.pop();
-            } else {
-                parts.push("..");
-            }
-        } else {
-            parts.push(seg);
-        }
-    }
-    parts.join("/")
-}
-
-fn posix_dirname(rel: &str) -> &str {
-    match rel.rfind('/') {
-        Some(idx) => &rel[..idx],
-        None => "",
-    }
-}
-
-fn posix_join(dir: &str, spec: &str) -> String {
-    if dir.is_empty() {
-        normalize_rel(spec)
-    } else {
-        normalize_rel(&format!("{dir}/{spec}"))
-    }
-}
-
 fn is_test_file(rel: &str) -> bool {
     let lower = rel.to_ascii_lowercase();
     for seg in lower.split('/') {
@@ -98,7 +67,7 @@ fn is_test_file(rel: &str) -> bool {
         }
     }
     if let Some(base) = lower.rsplit('/').next() {
-        for ext in [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"] {
+        for ext in JS_EXTS {
             if let Some(stem) = base.strip_suffix(ext) {
                 if stem.ends_with(".test") || stem.ends_with(".spec") {
                     return true;

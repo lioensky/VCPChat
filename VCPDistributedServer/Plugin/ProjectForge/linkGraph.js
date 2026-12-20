@@ -11,9 +11,9 @@ const fs = require('fs');
 const { isPathInside } = require('../../shared/fileKit/paths');
 const path = require('path');
 const { execFile } = require('child_process');
-const { defaultRegistry: resolverRegistry } = require('./resolvers');
+const { defaultRegistry: resolverRegistry, JS_CODE_EXTS } = require('./resolvers');
 
-const JS_EXT = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.vue'];
+const JS_EXT = [...JS_CODE_EXTS, '.vue'];
 const CPP_MODULE_EXT = ['.cppm', '.ixx', '.mxx', '.cxxm'];
 const MULTI_EXT = [
     ...JS_EXT,

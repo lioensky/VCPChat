@@ -125,8 +125,8 @@ pub fn flatten_vue(raw: &str) -> (String, Lang) {
     // 骨架：等长空白，换行留在原位——行列对齐的全部秘密就在这两行。
     let mut out = vec![b' '; bytes.len()];
     for (i, &b) in bytes.iter().enumerate() {
-        if b == b'\n' {
-            out[i] = b'\n';
+        if b == b'\n' || b == b'\r' {
+            out[i] = b;
         }
     }
 

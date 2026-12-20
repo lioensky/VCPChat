@@ -727,7 +727,7 @@ fn looks_like_importer(
                 }
                 if let Some(ext) = d.extension().and_then(|e| e.to_str()) {
                     let without_ext_len = d_k.len().saturating_sub(ext.len() + 1);
-                    if d_k[..without_ext_len] == *base_k {
+                    if &d_k[..without_ext_len] == base_k {
                         return true;
                     }
                     if d.file_stem().and_then(|s| s.to_str()) == Some("index") {

@@ -763,6 +763,25 @@ async function workingTreeDiff(root, target, { signal, deadlineAt, maxBytes }) {
     return { ...result, isGitRepo: true, patch: patch.text, truncated: names.truncated || patch.truncated };
 }
 
+// Coverage is per result, not a snapshot of shared (possibly concurrent) telemetry.
+function covered(value, stats, known, flags) {
+    const reasons = Object.keys(flags).filter(key => flags[key]);
+    const coverage = reasons.length ? 'partial' : known ? 'complete' : 'unknown';
+    if (coverage === 'unknown') reasons.push('missing_stats');
+    Object.defineProperty(value, 'meta', { value: Object.freeze({ ...stats, coverage, reasons: Object.freeze(reasons) }) });
+    return value;
+}
+
+function searchCoverage(hits, diag, filesTruncated, known, truncated = false) {
+    const { candidateFiles, scannedFiles, skippedLargeFiles, skippedBinaryFiles, budgetExceeded, hitLimitReached } = diag;
+    return covered(hits, { candidateFiles, scannedFiles, skippedLargeFiles, skippedBinaryFiles, budgetExceeded, hitLimitReached }, known, {
+        file_limit: filesTruncated, hit_limit: hitLimitReached, scan_budget: budgetExceeded,
+        large_files: skippedLargeFiles > 0, binary_files: skippedBinaryFiles > 0,
+        truncated: truncated && !filesTruncated && !hitLimitReached,
+        unscanned: known && scannedFiles < candidateFiles && !hitLimitReached && !budgetExceeded && !skippedLargeFiles && !skippedBinaryFiles,
+    });
+}
+
 async function createPrimitives(options = {}) {
     const { root, indexer, signal, limits: rawLimits, cacheScan = false, onWarning, deadlineAt } = options || {};
     const emitWarning = (msg) => {
@@ -799,7 +818,29 @@ async function createPrimitives(options = {}) {
         filesCalls: 0,
         readCalls: 0,
         searches: [],
+        coverageCounts: { complete: 0, partial: 0, unknown: 0 },
+        coverageGaps: [],
     };
+    function recordCoverage(op, value) {
+        const meta = value && value.meta;
+        if (!meta || typeof meta !== 'object') return value;
+        const cov = meta.coverage;
+        if (cov === 'complete' || cov === 'partial' || cov === 'unknown') {
+            telemetry.coverageCounts[cov] += 1;
+        }
+        if ((cov === 'partial' || cov === 'unknown') && telemetry.coverageGaps.length < 32) {
+            const entry = {
+                op,
+                coverage: cov,
+                reasons: Array.isArray(meta.reasons) ? [...meta.reasons] : [],
+            };
+            if (Number.isInteger(meta.scannedFiles)) entry.scannedFiles = meta.scannedFiles;
+            if (Number.isInteger(meta.candidateFiles)) entry.candidateFiles = meta.candidateFiles;
+            if (Number.isInteger(meta.skippedFiles) && meta.skippedFiles > 0) entry.skippedFiles = meta.skippedFiles;
+            telemetry.coverageGaps.push(entry);
+        }
+        return value;
+    }
 
     function getCachedSearchText(rel) {
         if (!searchTextCache.has(rel)) return undefined;
@@ -1013,11 +1054,11 @@ async function createPrimitives(options = {}) {
                     results.push(decorateFileEntry({ path: rel, size }));
                 }
                 results.sort((a, b) => a.path.localeCompare(b.path));
-                return results;
+                return recordCoverage('files', covered(results, { candidateFiles: native.files.length, scannedFiles: results.length },
+                    typeof native.truncated === 'boolean', { file_limit: native.truncated, filtered: results.length !== native.files.length }));
             }
         }
-        const { paths } = await scanProjectFiles('files', glob);
-        if (!paths.length) return [];
+        const { paths, truncated } = await scanProjectFiles('files', glob);
         const ordered = new Array(paths.length);
         let nextIndex = 0;
         const workerCount = Math.min(WALK_STAT_CONCURRENCY, paths.length);
@@ -1054,7 +1095,8 @@ async function createPrimitives(options = {}) {
         for (let i = 0; i < ordered.length; i += 1) {
             if (ordered[i] !== undefined) results.push(ordered[i]);
         }
-        return results;
+        return recordCoverage('files', covered(results, { candidateFiles: paths.length, scannedFiles: results.length }, true,
+            { file_limit: truncated, unscanned: results.length < paths.length }));
     }
 
     function normalizeSearchOptions(opts) {
@@ -1213,7 +1255,7 @@ async function createPrimitives(options = {}) {
                             skippedLargeSamples.push(largeMatches[idx]);
                         }
                     }
-                    telemetry.searches.push({
+                    const diag = {
                         glob: options.glob || '',
                         candidateFiles: candidateCount,
                         scannedFiles: scannedCount,
@@ -1228,7 +1270,12 @@ async function createPrimitives(options = {}) {
                         readBytes: 0,
                         budgetExceeded: false,
                         native: true,
-                    });
+                    };
+                    telemetry.searches.push(diag);
+                    const known = typeof native.truncated === 'boolean' && Number.isInteger(native.scannedFiles)
+                        && Number.isInteger(native.candidateFiles) && Number.isInteger(native.skippedLargeFiles)
+                        && Number.isInteger(native.skippedBinaryFiles);
+                    recordCoverage('search', searchCoverage(hits, diag, filesTruncated, known, native.truncated || native.hits.length !== hits.length));
                     return { hits, limited };
                 }
                 if (native.fallbackRegex === true && Array.isArray(native.candidateFiles)) {
@@ -1470,6 +1517,9 @@ async function createPrimitives(options = {}) {
             }
         }
         searchDiag.hitsCount = hits.length;
+        searchDiag.hitLimitReached = hits.length >= options.maxResults;
+        searchDiag.budgetExceeded = limited.length > Number(scanTruncated);
+        recordCoverage('search', searchCoverage(hits, searchDiag, scanTruncated, true));
         return { hits, limited };
     }
 
@@ -1493,7 +1543,161 @@ async function createPrimitives(options = {}) {
         removed: entry.removed,
         createdAt: entry.createdAt ?? entry.created_at,
     });
+    const queryUnitMod = require('./queryUnit');
+    const unitStore = queryUnitMod.createUnitStore();
     const q = {
+        async unit(target, opts = {}) {
+            return runPrimitive('unit', async () => {
+                requireIndexer('unit', 'codeUnit');
+                const snippetContext = queryUnitMod.parseSnippetOption(
+                    opts && typeof opts === 'object' ? opts.snippet : undefined,
+                    'q.unit'
+                );
+                const name = unwrapPathArg(target);
+                if (typeof name !== 'string') throw new Error('q.unit: expected file or file#function');
+                const [file, symbol, extra] = name.trim().split('#');
+                if (extra !== undefined || (symbol !== undefined && !symbol.trim())) throw new Error('q.unit: invalid selector');
+                const { abs, rel } = await assertInside('unit', file);
+                if (!/\.(?:mjs|cjs|js|jsx|mts|cts|ts|tsx|py|pyi|rs)$/i.test(rel)) {
+                    throw new Error('q.unit: supported languages are JS/TS/TSX/Python/Rust');
+                }
+                const limit = Math.min(512 * 1024, limits.maxFileBytes, limits.maxAstFileBytes);
+                const stat = await fs.stat(abs);
+                if (!stat.isFile() || stat.size > limit) throw new Error('q.unit: not a regular file within size limit');
+                reserveBytes('unit', stat.size);
+                const raw = await fs.readFile(abs);
+                if (raw.length !== stat.size || raw.includes(0) || !require('node:buffer').isUtf8(raw)) throw new Error('q.unit: file changed size or not UTF-8');
+                const deep = Boolean(opts && typeof opts === 'object' && opts.deep === true);
+                let table;
+                try {
+                    table = await indexer.codeUnit(raw.toString('utf8'), {
+                        symbol: symbol?.trim(),
+                        path: rel,
+                        root: realRoot,
+                        deep,
+                    });
+                } catch (err) {
+                    throwIfAborted('unit');
+                    throw new Error(`q.unit: ${err?.message || String(err)}`);
+                }
+                if (!table || !Array.isArray(table.calls)) throw new Error('q.unit: snapshot unavailable; check selector, syntax and indexer version');
+                throwIfAborted('unit');
+                const result = unitStore.register(rel, raw, table, { snippetContext });
+                reserveBytes('unit', Buffer.byteLength(JSON.stringify(result)));
+                return result;
+            });
+        },
+        async unitCallers(target, opts = {}) {
+            return runPrimitive('unitCallers', async () => {
+                requireIndexer('unitCallers', 'codeUnitCallers');
+                let file = '';
+                let symbol = '';
+                let mergedOpts = (opts && typeof opts === 'object' && !Array.isArray(opts)) ? { ...opts } : {};
+                if (target && typeof target === 'object' && !Array.isArray(target) && typeof target.path === 'string') {
+                    file = target.path;
+                    symbol = typeof target.symbol === 'string' ? target.symbol : '';
+                    mergedOpts = { ...target, ...mergedOpts };
+                } else {
+                    const name = unwrapPathArg(target);
+                    if (typeof name !== 'string' || !name.trim()) {
+                        throw new Error('q.unitCallers: expected file#symbol or { path, symbol }');
+                    }
+                    const parts = name.trim().split('#');
+                    if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) {
+                        throw new Error('q.unitCallers: expected file#symbol');
+                    }
+                    file = parts[0].trim();
+                    symbol = parts[1].trim();
+                }
+                if (!symbol.trim()) throw new Error('q.unitCallers: symbol is required');
+                const snippetContext = queryUnitMod.parseSnippetOption(mergedOpts.snippet, 'q.unitCallers');
+                const { rel } = await assertInside('unitCallers', file);
+                if (!/\.(?:mjs|cjs|js|jsx|mts|cts|ts|tsx|py|pyi|rs)$/i.test(rel)) {
+                    throw new Error('q.unitCallers: supported languages are JS/TS/TSX/Python/Rust');
+                }
+                const payload = {
+                    path: rel,
+                    symbol: symbol.trim(),
+                    ignoreDirs: Array.isArray(DEFAULT_IGNORED_DIRS) || DEFAULT_IGNORED_DIRS instanceof Set
+                        ? [...DEFAULT_IGNORED_DIRS]
+                        : undefined,
+                };
+                if (mergedOpts.maxFiles !== undefined) payload.maxFiles = Number(mergedOpts.maxFiles);
+                if (mergedOpts.maxCalls !== undefined) payload.maxCalls = Number(mergedOpts.maxCalls);
+                if (mergedOpts.includeTests !== undefined) payload.includeTests = Boolean(mergedOpts.includeTests);
+                if (/\.rs$/i.test(rel)) payload.symbol = payload.symbol.replaceAll('.', '::');
+                let rawRes;
+                try {
+                    rawRes = await indexer.codeUnitCallers(realRoot, payload);
+                } catch (err) {
+                    throwIfAborted('unitCallers');
+                    throw new Error(`q.unitCallers: ${err?.message || String(err)}`);
+                }
+                if (!rawRes || !Array.isArray(rawRes.files)) {
+                    throw new Error('q.unitCallers: unavailable; check target and indexer version');
+                }
+                throwIfAborted('unitCallers');
+                const limit = Math.min(512 * 1024, limits.maxFileBytes, limits.maxAstFileBytes);
+                const { createHash } = require('node:crypto');
+                const isUtf8 = require('node:buffer').isUtf8;
+                const registeredFiles = [];
+                for (const entry of rawRes.files) {
+                    const { abs, rel: fileRel } = await assertInside('unitCallers', entry.path);
+                    const stat = await fs.stat(abs);
+                    if (!stat.isFile() || stat.size > limit) {
+                        throw new Error('q.unitCallers: matched file exceeds size limit: ' + fileRel);
+                    }
+                    reserveBytes('unitCallers', stat.size);
+                    const raw = await fs.readFile(abs);
+                    if (raw.length !== stat.size || raw.includes(0) || !isUtf8(raw)) {
+                        throw new Error('q.unitCallers: file changed or not UTF-8: ' + fileRel);
+                    }
+                    const digest = createHash('sha256').update(raw).digest('hex');
+                    if (typeof entry.sha256 === 'string' && entry.sha256 !== digest) {
+                        throw new Error('q.unitCallers: stale snapshot: ' + fileRel);
+                    }
+                    const reg = unitStore.registerCalls(fileRel, raw, entry.calls.map(call => {
+                        // A legacy sidecar can return short-name hits for a qualified selector.
+                        const name = payload.symbol;
+                        const qualified = /::|\./.test(name);
+                        const actual = call.target?.symbol;
+                        if (call.target?.file !== rel || (actual !== name && (qualified || actual !== 'default'))) {
+                            throw new Error('q.unitCallers: target mismatch, refusing editable handles for ' + name);
+                        }
+                        const normalized = {
+                            ...call,
+                            matchKind: actual !== name ? 'default_export' : qualified ? 'qualified' : 'exact',
+                        };
+                        if (typeof call.resolution === 'string' && call.resolution) {
+                            normalized.resolution = call.resolution;
+                        }
+                        if (Array.isArray(call.evidence)) {
+                            normalized.evidence = call.evidence.filter(tag => typeof tag === 'string' && tag.length > 0);
+                        }
+                        return normalized;
+                    }), { snippetContext });
+                    for (const c of reg.calls) c.path = fileRel;
+                    registeredFiles.push({
+                        path: fileRel,
+                        lang: entry.lang,
+                        version: reg.version,
+                        calls: reg.calls,
+                    });
+                }
+                const result = {
+                    target: rawRes.target,
+                    scannedFiles: rawRes.scannedFiles,
+                    matchedFiles: rawRes.matchedFiles,
+                    totalCalls: rawRes.totalCalls,
+                    truncated: Boolean(rawRes.truncated),
+                    files: registeredFiles,
+                };
+                reserveBytes('unitCallers', Buffer.byteLength(JSON.stringify(result)));
+                return recordCoverage('unitCallers', covered(result, { scannedFiles: rawRes.scannedFiles, skippedFiles: rawRes.skippedFiles },
+                    typeof rawRes.truncated === 'boolean' && Number.isInteger(rawRes.scannedFiles) && rawRes.skippedFiles === 0,
+                    { truncated: rawRes.truncated, skipped_files: rawRes.skippedFiles > 0 }));
+            });
+        },
         async refs(name, opts = {}) {
             return runPrimitive('refs', async () => {
                 const raw = await (refsProvider
@@ -1505,12 +1709,18 @@ async function createPrimitives(options = {}) {
                         ? { ...item, path: toPosixRel(item.file) }
                         : item))
                     : list;
-                return {
+                const result = {
                     ...raw,
                     declarations: withPath(raw.declarations),
                     usages: withPath(raw.usages),
                     folded: withPath(raw.folded),
                 };
+                const { filesScanned: scannedFiles, totalFiles: candidateFiles } = raw;
+                return recordCoverage('refs', covered(result, { scannedFiles, candidateFiles }, Number.isInteger(scannedFiles)
+                    && Number.isInteger(candidateFiles) && typeof raw.truncated === 'boolean' && typeof raw.degraded === 'boolean', {
+                    hit_limit: raw.truncated, scan_budget: raw.degraded || raw.filesSkippedByBudget > 0,
+                    folded: raw.folded?.length > 0, unscanned: scannedFiles < candidateFiles,
+                }));
             });
         },
         async history(opts = {}) {
@@ -1842,8 +2052,80 @@ async function createPrimitives(options = {}) {
                 };
             });
         },
+        async slice(target, opts) {
+            return runPrimitive('slice', async () => {
+                requireIndexer('slice', 'fieldSlice');
+                let entry = '';
+                let line;
+                let col;
+                let offset;
+                let prop;
+                let budget;
+                let files;
+
+                if (target && typeof target === 'object' && !Array.isArray(target) && typeof target.entry === 'string') {
+                    entry = target.entry;
+                    line = target.line;
+                    col = target.col;
+                    offset = target.offset;
+                    prop = target.prop;
+                    budget = target.budget;
+                    files = target.files;
+                } else {
+                    const raw = unwrapPathArg(target);
+                    if (typeof raw !== 'string' || !raw.trim()) {
+                        throw primitiveError('slice', 'QUERY_ARGUMENT', 'q.slice 需要目标文件路径（如 "src/a.js:42"）或 { entry, line|offset, prop? }');
+                    }
+                    const trimmed = raw.trim();
+                    const lineMatch = trimmed.match(/^(.*):(\d+)$/);
+                    if (lineMatch && lineMatch[1]) {
+                        entry = lineMatch[1];
+                        line = Number(lineMatch[2]);
+                    } else {
+                        entry = trimmed;
+                    }
+                }
+
+                if (typeof opts === 'string' && opts.trim()) {
+                    prop = opts.trim();
+                } else if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
+                    if (opts.line !== undefined) line = opts.line;
+                    if (opts.col !== undefined) col = opts.col;
+                    if (opts.offset !== undefined) offset = opts.offset;
+                    if (opts.prop !== undefined) prop = opts.prop;
+                    if (opts.budget !== undefined) budget = opts.budget;
+                    if (opts.files !== undefined) files = opts.files;
+                }
+
+                const relEntry = toPosixRel(entry);
+                if (!relEntry || relEntry.includes('..')) {
+                    throw primitiveError('slice', 'QUERY_ARGUMENT', 'q.slice 路径必须是工程内合法相对路径');
+                }
+                const payload = {
+                    entry: relEntry,
+                    ...(line !== undefined ? { line: Number(line) } : {}),
+                    ...(col !== undefined ? { col: Number(col) } : {}),
+                    ...(offset !== undefined ? { offset: Number(offset) } : {}),
+                    ...(typeof prop === 'string' && prop.trim() ? { prop: prop.trim() } : {}),
+                    ...(budget !== undefined ? { budget: Number(budget) } : {}),
+                    ...(files && typeof files === 'object' ? { files } : {}),
+                    ignoreDirs: Array.isArray(DEFAULT_IGNORED_DIRS) || DEFAULT_IGNORED_DIRS instanceof Set
+                        ? [...DEFAULT_IGNORED_DIRS]
+                        : undefined,
+                };
+                const result = await indexer.fieldSlice(realRoot, payload);
+                if (!result || typeof result !== 'object') {
+                    throw primitiveError('slice', 'SLICE_UNAVAILABLE', 'q.slice: AST indexer fieldSlice unavailable or returned null');
+                }
+                return result;
+            });
+        },
     };
 
+    const { compileStagedPlan } = require('./editPlan');
+    const compileEditPlan = staged => compileStagedPlan(staged, { resolveNode: unitStore.get });
+    Object.defineProperty(q, 'compileEditPlan', { value: compileEditPlan });
+    Object.defineProperty(q, 'compileUnitCapsule', { value: compileEditPlan });
     Object.defineProperty(q, 'limits', {
         value: limits,
         enumerable: false,
@@ -1871,6 +2153,13 @@ async function createPrimitives(options = {}) {
                 ...item,
                 skippedLargeSamples: item.skippedLargeSamples.map((s) => ({ ...s })),
             })),
+            coverage: {
+                status: telemetry.coverageCounts.partial > 0
+                    ? 'partial'
+                    : (telemetry.coverageCounts.unknown > 0 ? 'unknown' : 'complete'),
+                counts: { ...telemetry.coverageCounts },
+                gaps: telemetry.coverageGaps.map((g) => ({ ...g, reasons: [...g.reasons] })),
+            },
         }),
         enumerable: false,
         configurable: false,
@@ -1879,6 +2168,7 @@ async function createPrimitives(options = {}) {
     Object.defineProperty(q, 'dispose', {
         value: () => {
             cachedScan = null;
+            unitStore.clear();
             seenSearchBytes.clear();
             searchMetaCache.clear();
             searchTextCache.clear();

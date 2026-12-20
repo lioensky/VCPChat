@@ -9,13 +9,15 @@ pub mod types;
 
 use tree_sitter::Parser;
 
-pub use js_html::{html_facts, js_facts};
+#[allow(unused_imports)]
+pub use js_html::{html_facts, js_facts, js_facts_with_outline};
 pub use types::{FileFacts, DEFAULT_BRIDGE_GLOBALS};
 
 use crate::lang::{Family, Lang};
-use crate::symbols::{normalize_source, parse};
+use crate::symbols::{outline_from_tree, parse, prepare_source, Outline};
 
 /// 全语言链路事实提取总入口（微内核正交调度）
+#[allow(dead_code)]
 pub fn extract_facts(
     lang: Lang,
     raw: &str,
@@ -23,12 +25,24 @@ pub fn extract_facts(
     bridge: &[String],
     file_path: Option<&std::path::Path>,
 ) -> Result<FileFacts, String> {
+    extract_facts_with_outline(lang, raw, parser, bridge, file_path).map(|(facts, _)| facts)
+}
+
+/// 单次 Tree-sitter 解析同时产出全语言 `FileFacts` 与 `Outline`，供 `Cache::facts` 双轨合流免二次解析。
+pub fn extract_facts_with_outline(
+    lang: Lang,
+    raw: &str,
+    parser: &mut Parser,
+    bridge: &[String],
+    file_path: Option<&std::path::Path>,
+) -> Result<(FileFacts, Outline), String> {
     if lang.family() == Family::Js {
-        return js_facts(lang, raw, parser, bridge);
+        return js_facts_with_outline(lang, raw, parser, bridge);
     }
-    let source = normalize_source(raw);
+    let source = prepare_source(raw);
     let tree = parse(lang, &source, parser)?;
     let root = tree.root_node();
+    let outline = outline_from_tree(lang, &source, root);
     let mut facts = FileFacts {
         kind: lang.name(),
         has_error: root.has_error(),
@@ -61,7 +75,7 @@ pub fn extract_facts(
         Family::Js => unreachable!(),
     }
 
-    Ok(facts)
+    Ok((facts, outline))
 }
 
 fn rust_public_exports(source: &str, root: tree_sitter::Node, facts: &mut FileFacts) {

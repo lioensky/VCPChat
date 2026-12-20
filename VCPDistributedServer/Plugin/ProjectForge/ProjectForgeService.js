@@ -8,6 +8,7 @@ const { WorkspaceResolver } = require('./workspace');
 const { IndexerClient, resolveDefaultBinaryPath, resolveNativePath } = require('./indexerClient');
 const { RustProjectStore } = require('./rustStore');
 const { createNativeService } = require('./nativeService');
+const sessionBinding = require('./sessionBinding');
 const ES = require('./evalSymbol');
 const A = require('./args');
 
@@ -111,6 +112,7 @@ function initialize(options = {}) {
         facade: null,
         configPath: null,
         rootsKey: null,
+        sessionBindings: sessionBinding.createSessionBindingStore(),
     };
     // No database is opened here. Startup happens on the first awaited call,
     // after all requests and shutdown of the previous instance have settled.
@@ -167,7 +169,7 @@ async function ready(state) {
     } else {
         state.indexer.clearDelegate();
     }
-    state.facade = createNativeService(state);
+    state.facade = createNativeService({ ...state, sessionBindings: state.sessionBindings });
     state.facade.runtime.events.on('changed', payload => events.emit('changed', payload));
     state.rootsKey = rootsKey;
     return state.facade;
@@ -250,14 +252,18 @@ const cancellableLaneCommands = new Set(['bash', 'evalsymbol']);
 function processToolCall(args = {}, executionContext = {}) {
     const state = ensureRuntime();
     const fields = A.lowerKeys(args);
-    const command = A.str(fields, 'command', 'action').toLowerCase();
+    let command = A.str(fields, 'command', 'action').toLowerCase();
     const externalSignal = isAbortSignalLike(executionContext?.signal) ? executionContext.signal : null;
     if (externalSignal?.aborted) {
         return Promise.reject(makeAbortError(externalSignal.reason));
     }
-    const names = ['maid','valet','agent'].map(k => fields[k]).filter(v => typeof v === 'string' && v.trim()).map(v => v.trim());
+    const names = ['maid', 'valet', 'agent'].map(k => fields[k]).filter(v => typeof v === 'string' && v.trim()).map(v => v.trim());
+    if (new Set(names).size > 1) return Promise.reject(new Error('ProjectForge 需要唯一署名 maid / valet / agent'));
+    const identity = sessionBinding.resolveActorIdentity(args, executionContext);
     const signedCall = executionContext.mcp || executionContext.vcpContext || command === 'createworkspace';
-    if (new Set(names).size > 1 || (signedCall && !names.length)) return Promise.reject(new Error('ProjectForge 需要唯一署名 maid / valet / agent'));
+    if (!names.length && signedCall && (executionContext.mcp || command === 'createworkspace' || identity.actorSource !== 'vcpContext')) {
+        return Promise.reject(new Error('ProjectForge 需要唯一署名 maid / valet / agent'));
+    }
     if (names.length) args = { ...args, maid: names[0] };
     if (command === 'createworkspace') return enqueue(async () => {
         if (!state.allowWorkspace && (executionContext.mcp || !executionContext.vcpContext?.topicId)) throw new Error('外部工作区登记未授权');
@@ -265,7 +271,8 @@ function processToolCall(args = {}, executionContext = {}) {
         const details = { command: 'CreateWorkspace', workspace, created, maid: names[0] };
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details };
     });
-    const id = A.str(fields, 'projectId', 'project', 'id');
+    const rawId = A.str(fields, 'projectId', 'project', 'id');
+    const capsuleId = A.str(fields, 'capsuleId', 'capsule');
     const admit = async () => {
         if (externalSignal?.aborted) throw makeAbortError(externalSignal.reason);
         if (runtime !== state) throw new Error('ProjectForge service closed');
@@ -274,45 +281,108 @@ function processToolCall(args = {}, executionContext = {}) {
         if (runtime !== state) throw new Error('ProjectForge service closed');
         return facade;
     };
-    if (!detachedReads.has(command) && !cancellableLaneCommands.has(command)) {
-        const run = () => enqueue(async () => (await admit()).processToolCall(args, executionContext, externalSignal || undefined));
-        return id ? projectLane(state, id, run) : run();
-    }
-    const run = async () => {
-        if (command === 'query') {
-            while (state.queries.size >= state.queryConcurrency) {
-                await waitForQuerySlot(state, externalSignal);
-            }
+
+    const dispatchResolved = (effectiveArgs, effectiveCommand, effectiveId, autoNotes = []) => {
+        const collectedNotes = [...autoNotes];
+        const execArgs = effectiveArgs;
+        const execCtx = { ...executionContext, _pfAutoNotes: collectedNotes };
+        const wrapNotice = res => (collectedNotes.length ? sessionBinding.prependNotice(res, collectedNotes) : res);
+        if (!detachedReads.has(effectiveCommand) && !cancellableLaneCommands.has(effectiveCommand)) {
+            const run = () => enqueue(async () => wrapNotice(await (await admit()).processToolCall(execArgs, execCtx, externalSignal || undefined)));
+            return effectiveId ? projectLane(state, effectiveId, run) : run();
         }
-        const result = enqueue(async () => {
-            const facade = await admit();
-            const { controller, unlink } = linkAbortSignal(externalSignal);
-            state.controllers.add(controller);
-            let task;
-            try {
-                task = Promise.resolve().then(() => facade.processToolCall(args, executionContext, controller.signal));
-            } catch (syncErr) {
-                state.controllers.delete(controller);
-                unlink();
-                throw syncErr;
+        const run = async () => {
+            if (effectiveCommand === 'query') {
+                while (state.queries.size >= state.queryConcurrency) {
+                    await waitForQuerySlot(state, externalSignal);
+                }
             }
-            const done = task.then(() => {}, () => {});
-            state.inFlightReads.add(done);
-            done.then(() => {
-                state.controllers.delete(controller);
-                state.inFlightReads.delete(done);
-                unlink();
-            });
-            return { task };
-        }).then(({task}) => task);
-        if (command === 'query') {
-            const done = result.then(() => {}, () => {});
-            state.queries.add(done);
-            done.then(() => state.queries.delete(done));
-        }
-        return result;
+            const result = enqueue(async () => {
+                const facade = await admit();
+                const { controller, unlink } = linkAbortSignal(externalSignal);
+                state.controllers.add(controller);
+                let task;
+                try {
+                    task = Promise.resolve().then(() => facade.processToolCall(execArgs, execCtx, controller.signal));
+                } catch (syncErr) {
+                    state.controllers.delete(controller);
+                    unlink();
+                    throw syncErr;
+                }
+                const done = task.then(() => {}, () => {});
+                state.inFlightReads.add(done);
+                done.then(() => {
+                    state.controllers.delete(controller);
+                    state.inFlightReads.delete(done);
+                    unlink();
+                });
+                return { task };
+            }).then(({ task }) => task);
+            if (effectiveCommand === 'query') {
+                const done = result.then(() => {}, () => {});
+                state.queries.add(done);
+                done.then(() => state.queries.delete(done));
+            }
+            return wrapNotice(await result);
+        };
+        const isMutatingQuery = effectiveCommand === 'query' && A.isQueryCommitRequested(effectiveArgs);
+        const useProjectLane = cancellableLaneCommands.has(effectiveCommand) || isMutatingQuery;
+        return useProjectLane && effectiveId ? projectLane(state, effectiveId, run) : run();
     };
-    return cancellableLaneCommands.has(command) ? projectLane(state, id, run) : run();
+
+    // 已同时拥有 command 和 projectId（或无需预先兜底的命令）时零额外开销直通
+    const needsCommandInfer = !command;
+    const needsProjectInfer = !rawId && (!command || !sessionBinding.NO_PROJECT_COMMANDS.has(command));
+    if (!needsCommandInfer && !needsProjectInfer) {
+        return dispatchResolved(args, command, rawId, []);
+    }
+
+    // 准入层前置解析：务必在进入 projectLane 之前拿到真实 projectId，避免并发直写脱锁竞态！
+    return (async () => {
+        const facade = await admit();
+        const autoNotes = [];
+        let effectiveArgs = args;
+        let effectiveCommand = command;
+        let effectiveId = rawId;
+        const capsuleEntry = capsuleId ? facade.runtime?.capsuleStore?.get?.(capsuleId) || null : null;
+
+        if (!effectiveCommand) {
+            const inferred = sessionBinding.inferSafeCommand(fields, { capsuleEntry });
+            if (inferred) {
+                effectiveCommand = inferred.command.toLowerCase();
+                effectiveArgs = { ...effectiveArgs, command: inferred.command };
+                autoNotes.push(`ℹ️ 已自动推断 command=\`${inferred.command}\`（来源：${inferred.source}）`);
+            }
+        }
+
+        if (!effectiveId && effectiveCommand && !sessionBinding.NO_PROJECT_COMMANDS.has(effectiveCommand)) {
+            const identity = sessionBinding.resolveActorIdentity(effectiveArgs, executionContext);
+            const fallback = await state.sessionBindings.resolveMissingProjectId({
+                command: effectiveCommand,
+                lowerArgs: A.lowerKeys(effectiveArgs),
+                identity,
+                capsuleEntry,
+                store: facade.runtime?.store || null,
+                resolver: facade.runtime?.resolver || null,
+            });
+            if (fallback.resolved && fallback.projectId) {
+                effectiveId = fallback.projectId;
+                effectiveArgs = { ...effectiveArgs, projectId: fallback.projectId };
+                if (fallback.note) autoNotes.push(fallback.note);
+            } else if (!fallback.resolved) {
+                // 漏 projectId 且无法确定性兜底：直接转交 facade 强制保留草稿并列候选
+                const draftResult = await facade.handleMissingProjectId?.({
+                    command: effectiveCommand,
+                    rawArgs: effectiveArgs,
+                    executionContext,
+                    fallback,
+                });
+                if (draftResult) return draftResult;
+            }
+        }
+
+        return dispatchResolved(effectiveArgs, effectiveCommand, effectiveId, autoNotes);
+    })();
 }
 
 const MUTATING_GUI = new Set(['revertFileChange', 'acceptProject', 'deleteProject']);
@@ -351,6 +421,7 @@ function cleanup() {
         try { require('./queryRunner').disposeWarmWorker?.(); } catch { /* optional */ }
         try { require('./linkGraph').defaultGraphCache?.clear?.(); } catch { /* optional */ }
         try { require('./writeImpact').clearWriteImpactCooldowns?.(); } catch { /* optional */ }
+        state?.sessionBindings?.clear?.();
         await dispose(state);
         await ES.cleanup();
     });

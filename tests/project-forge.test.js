@@ -478,7 +478,7 @@ test('MoveCode / CopyCode：同文件剪切、跨文件剪切 + 整批回退、�
 
     // 复制：源不变，缩进自动对齐到目标位置
     await call({ command: 'CreateFile', projectId: pid, path: 'cls.js', content: 'class A {\n  m() {}\n}\n', reason: 'fixture' });
-    const copy = await call({ command: 'CopyCode', projectId: pid, from: 'lib.js', lines: '2-7', to: 'cls.js', after: '2', reason: '复制' });
+    const copy = await call({ command: 'CopyCode', projectId: pid, from: 'lib.js', lines: '2-7', to: 'cls.js', after: '2', revertOnSyntaxError: false, reason: '复制' });
     assert.equal(copy.details.status, 'ok', textOf(copy));
     assert.equal(read('lib.js'), lib);
     assert.equal(read('cls.js'), 'class A {\n  m() {}\n  function helper(v) {\n    if (v) {\n      return v;\n    }\n    return k;\n  }\n}\n');
