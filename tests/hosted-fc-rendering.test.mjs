@@ -171,3 +171,18 @@ test('textarea tail edit preserves FC order and sealed replay across mixed line 
     }
     assert.equal(flat(edit([{ content: 'x\r' }, { content: '\ny' }], 'x\ny')), 'x\ny');
 });
+
+test('FC preview renders split escapes as inert text; history retains the unfinished raw suffix', async () => {
+    const { createDraftView } = await import('../modules/renderer/fcDraft.js');
+    const { window } = new JSDOM('');
+    const view = createDraftView(window.document);
+    const raw = '{"code":"<img src=x>\\nhi\\u00';
+    for (const c of raw) view.append({ parts: [{ index: 0, arguments: c }] });
+    assert.equal(view.root.querySelector('img'), null);
+    assert.match(view.root.textContent, /x>\nhi/);
+    const segment = { tool_call_draft: [{ index: 0, arguments: raw }] };
+    window.document.body.innerHTML = renderHostedAssistantSegments([segment], String, window.document);
+    assert.equal(window.document.querySelector('img'), null);
+    assert.equal(window.document.querySelector('details pre').textContent, raw);
+    window.close();
+});

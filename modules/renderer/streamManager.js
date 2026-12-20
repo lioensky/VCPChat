@@ -1,3 +1,4 @@
+import { createDraftView } from './fcDraft.js';
 import { createHostedToolCallCard, renderHostedAssistantSegments } from './hostedToolCallRendering.js';
 import { appendAssistantSegmentText } from '../chat/hostedToolHistory.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
@@ -1145,6 +1146,12 @@ function renderStreamFrame(messageId) {
         }
         messageItem.classList.add('streaming');
         messageItem.classList.remove('thinking');
+        if (segmentState.previewQueue?.length) {
+            const view = segmentState.previewView ??= createDraftView(contentDiv.ownerDocument);
+            for (const packet of segmentState.previewQueue) view.append(packet);
+            segmentState.previewQueue.length = 0;
+            if (messageRoot.lastChild !== view.root) messageRoot.append(view.root);
+        }
         if (toolsChanged) refs.presentStreamTools?.(messageRoot);
         if (!activeTail) return true;
         contentDiv = activeTail;
@@ -2031,8 +2038,20 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
     const activeContext = messageContextMap.get(messageId);
     if (streamOperationId && activeContext?.streamOperationId && activeContext.streamOperationId !== streamOperationId) return false;
     const hostedCalls = chunkData?.vcpHostedToolCalls;
-    if (Array.isArray(hostedCalls) && hostedCalls.length) {
+    const preview = chunkData?.vcpFcPreview;
+    if (preview !== undefined || (Array.isArray(hostedCalls) && hostedCalls.length)) {
         const state = getOrCreateStreamSegmentState(messageId);
+        if (preview) {
+            const text = accumulatedStreamText.get(messageId);
+            state.hostedSegments ??= text ? [{ content: text }] : [];
+            (state.previewQueue ??= []).push(preview);
+            renderChunkDirectlyToDOM(messageId);
+            return;
+        }
+        state.previewView?.root.remove();
+        state.previewView = null;
+        state.previewQueue = null;
+        if (preview === null) return;
         const text = accumulatedStreamText.get(messageId);
         state.hostedSegments ??= text ? [{ content: text }] : [];
         state.hostedSegments.push({ tool_calls: hostedCalls });

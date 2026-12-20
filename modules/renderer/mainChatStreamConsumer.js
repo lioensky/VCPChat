@@ -34,6 +34,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
     const projection = capabilities.resolveProjection?.(messageId) || null;
     let accumulatedText = '';
     const nativeCalls = createNativeToolCallStream();
+    const drafts = new Map();
     let tool_calls = [];
     let pendingHostedOffset = null;
     let lastHostedReceiptEnd = 0;
@@ -108,6 +109,22 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
     return Object.freeze({
         surfaceGeneration: capabilities.getSurfaceGeneration?.(),
         normalizeChunks(chunk) {
+            if (Object.hasOwn(chunk ?? {}, 'vcp_fc_preview')) {
+                const preview = chunk.vcp_fc_preview;
+                if (preview === null) drafts.clear();
+                else if (!Array.isArray(preview?.parts)) return [];
+                for (const part of preview?.parts ?? []) {
+                    const i = part?.index;
+                    if (!Number.isSafeInteger(i) || i < 0 || i >= 1024) continue;
+                    const draft = drafts.get(i) ?? { index: i, name: '', arguments: '' };
+                    for (const key of ['name', 'arguments']) if (typeof part[key] === 'string') {
+                        draft[key] = preview.replace ? part[key] : draft[key] + part[key];
+                    }
+                    drafts.set(i, draft);
+                }
+                if (!projection?.suppressed) (projection?.append || capabilities.append)(messageId, { vcpFcPreview: preview }, context, operationId);
+                return [];
+            }
             const normalized = nativeCalls.push(chunk);
             if (nativeCalls.hasPending()) {
                 demandVersion += 1;
@@ -131,6 +148,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
                 return;
             }
             if (event.type === 'hosted_tool_calls') {
+                drafts.clear();
                 tool_calls = [...tool_calls, ...event.tool_calls];
                 pendingHostedOffset = accumulatedText.length;
                 (projection?.append || capabilities.append)(messageId, { vcpHostedToolCalls: event.tool_calls }, context, operationId);
@@ -175,6 +193,12 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
                 throw terminal.error || new Error(`Stream projection failed: ${messageId}`);
             }
             let assistantSegments = value.snapshot?.assistantSegments;
+            if (drafts.size) {
+                const text = value.snapshot?.text || '';
+                assistantSegments = [...(assistantSegments ?? (text ? [{ content: text }] : [])),
+                    { tool_call_draft: [...drafts.values()].sort((a, b) => a.index - b.index), status: 'interrupted' }];
+                drafts.clear();
+            }
             let fullResponse = assistantSegments ? value.snapshot.text : (terminal.fullResponse || value.snapshot?.text || '');
             if (terminal.kind === 'cancelled' && terminal.reason === 'user-stop' && !fullResponse.trim() && !assistantSegments) {
                 fullResponse = '用户已中止消息';

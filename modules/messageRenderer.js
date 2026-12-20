@@ -1561,6 +1561,7 @@ function computeMessageSourceSignature(message) {
         const parts = [String(message.assistantSegments.length)];
         for (let i = 0; i < message.assistantSegments.length; i++) {
             const seg = message.assistantSegments[i];
+            if (seg?.tool_call_draft) parts.push(`d:${buildRenderSourceFingerprint(JSON.stringify(seg.tool_call_draft))}`);
             if (typeof seg?.content === 'string') {
                 parts.push(`c:${buildRenderSourceFingerprint(seg.content)}`);
             } else if (Array.isArray(seg?.tool_calls)) {
@@ -2423,11 +2424,11 @@ let templateCompiler = null;
 
 function renderHostedHistoryTemplate(segments, prepare, document, renderOptions, root, session, message, isValid) {
     const prepared = segments.map(segment => {
-        if (Array.isArray(segment?.tool_calls)) return segment;
+        if (segment?.tool_call_draft || Array.isArray(segment?.tool_calls)) return segment;
         return { content: typeof segment?.content === 'string' && segment.content ? prepare(segment.content) : '' };
     });
     const sync = () => renderHostedAssistantSegments(prepared, text => renderMarkdownToHtml(text, renderOptions), document);
-    if (!prepared.some(segment => segment.content && !Array.isArray(segment.tool_calls))) return sync();
+    if (prepared.some(s => s.tool_call_draft) || !prepared.some(segment => segment.content && !Array.isArray(segment.tool_calls))) return sync();
     const text = JSON.stringify(prepared.map(segment => Array.isArray(segment.tool_calls) ? null : segment.content));
     return renderHistoryTemplate(text, renderOptions, root, session, message, isValid, { prepared, document, sync });
 }

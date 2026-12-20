@@ -1,3 +1,4 @@
+import { createDraftView } from './fcDraft.js';
 import { composeToolBatchHtml } from './toolBatchDomains.js';
 import { renderDailyNoteCard } from './dailyNoteCard.js';
 import { sanitizeToolDataHtml } from './toolDataHtml.js';
@@ -85,6 +86,11 @@ export function createHostedToolCallCard(document, calls) {
 
 export function renderHostedAssistantSegments(segments, renderText, document) {
     return composeToolBatchHtml(segments, segment => {
+        if (Array.isArray(segment?.tool_call_draft)) {
+            const view = createDraftView(document, true);
+            view.append({ parts: segment.tool_call_draft });
+            return view.root.outerHTML;
+        }
         if (Array.isArray(segment?.tool_calls)) return [...createHostedToolCallCard(document, segment.tool_calls).children].map(card => card.outerHTML).join('');
         return typeof segment?.content === 'string' && segment.content ? renderText(segment.content) : '';
     }, document);

@@ -5,13 +5,20 @@ export function createNativeToolCallStream() {
     const pending = new Map();
     let invalid = false;
 
+    function validArguments(raw) {
+        try {
+            const value = JSON.parse(raw);
+            return value !== null && typeof value === 'object' && !Array.isArray(value);
+        } catch { return false; }
+    }
+
     function flush() {
         const calls = [...pending].sort(([a], [b]) => a - b).map(([, call]) => call);
         pending.clear();
         const valid = !invalid && calls.length > 0
             && new Set(calls.map(call => call.id)).size === calls.length
             && calls.every(call => call.id && call.type === 'function' && call.function.name
-                && call.function.arguments);
+                && call.function.arguments && validArguments(call.function.arguments));
         invalid = false;
         return valid ? [{ vcpHostedToolCalls: calls }] : [];
     }
@@ -55,7 +62,7 @@ export function createNativeToolCallStream() {
             if (text && !calls?.length) output.push(...flush());
             if (text) output.push(text);
             append(calls, Boolean(choice?.message));
-            if (choice?.message?.tool_calls || choice?.finish_reason === 'tool_calls' || choice?.finish_reason === 'stop') {
+            if (choice?.delta?.vcp_tool_calls_complete === true || choice?.message?.tool_calls || choice?.finish_reason === 'tool_calls' || choice?.finish_reason === 'stop') {
                 output.push(...flush());
             }
             return output;

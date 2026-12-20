@@ -164,3 +164,36 @@ test('compaction retains receipt and extracts sealed diary locally without repla
     assert.equal(diaries.length, 1);
     assert.equal(diaries[0].content, '正文');
 });
+
+const preview = (...parts) => ({ choices: [], vcp_fc_preview: { parts } });
+test('preview cancellation preserves raw prefixes, not native calls', async () => {
+    const raw = '{"content":"<script>\\u00';
+    const { saved } = await runStream([preview({ index: 1, arguments: '{}' }, { index: 0, name: 'abc', arguments: raw })], { cancel: true });
+    const [seg] = saved.assistantSegments;
+    assert.equal(seg.tool_call_draft[0].arguments, raw);
+    assert.equal(seg.tool_call_draft[1].arguments, '{}');
+    assert.equal(seg.tool_calls, undefined);
+    const { splitHostedAssistantTurns } = await import('../modules/chat/hostedToolHistory.js');
+    assert.deepEqual(splitHostedAssistantTurns([seg]), []);
+});
+test('commit immediately replaces preview without duplicate arguments', async () => {
+    const packet = complete([call('demo')]);
+    packet.choices[0].delta.vcp_tool_calls_complete = true;
+    const { saved, appendOrder } = await runStream([preview({ index: 0, arguments: '{' }), packet], { cancel: true });
+    assert.deepEqual(saved.assistantSegments, [{ tool_calls: [call('demo')] }]);
+    assert.equal(appendOrder.length, 2);
+    const { createNativeToolCallStream } = await import('../modules/chat/nativeToolCallStream.js');
+    const stream = createNativeToolCallStream();
+    assert.equal(stream.push(packet).length, 1);
+    assert.deepEqual(stream.flush(), []);
+});
+test('draft decoder accepts every split and resets on rejection', async () => {
+    const { createDraftDecoder } = await import('../modules/renderer/fcDraft.js');
+    const raw = String.raw`"a\n\u4e2d\\\""`;
+    for (let i = 0; i <= raw.length; i++) {
+        const decode = createDraftDecoder();
+        assert.equal(decode(raw.slice(0,i)) + decode(raw.slice(i)), '"' + JSON.parse(raw) + '"');
+    }
+    const { saved } = await runStream([preview({ index: 0, arguments: '{' }), { vcp_fc_preview: null }, 'ok']);
+    assert.equal(saved.assistantSegments, undefined);
+});
