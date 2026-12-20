@@ -41,7 +41,12 @@ function defaultSecretTargets() {
             if (item.trim()) targets.push(item.trim());
         }
     }
-    for (const t of targets) { if (!fs.existsSync(t)) console.warn(`[secretRedactor] target missing: ${t}`); }
+    const optionalDefaults = new Set(configFiles);
+    for (const t of targets) {
+        if (!fs.existsSync(t) && !optionalDefaults.has(t)) {
+            console.warn(`[secretRedactor] target missing: ${t}`);
+        }
+    }
     return targets;
 }
 

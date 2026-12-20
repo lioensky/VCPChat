@@ -21,6 +21,11 @@ node_modules/
 
 .env
 !audio_engine/.env
+# 分布式服务器与各插件本地环境配置（仓库仅追踪 *.example 模板，运行时首启自动物化）
+VCPDistributedServer/config.env
+VCPDistributedServer/Plugin/*/config.env
+VCPDistributedServer/Plugin/*/.env
+!VCPDistributedServer/**/*.example
 
 /public/assets
 

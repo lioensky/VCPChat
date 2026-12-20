@@ -10,7 +10,9 @@ function createPluginEnvReader(manager) {
         const plugin = manager?.getPlugin?.('ProjectForge');
         if (!plugin) return {};
         if (plugin.basePath) {
-            const envFile = path.join(plugin.basePath, 'config.env');
+            const primaryEnv = path.join(plugin.basePath, 'config.env');
+            const fallbackEnv = path.join(plugin.basePath, 'config.env.example');
+            const envFile = fs.existsSync(primaryEnv) ? primaryEnv : fallbackEnv;
             try {
                 const stat = fs.statSync(envFile);
                 if (envFile !== cachedPath || stat.mtimeMs !== cachedMtime || stat.size !== cachedSize || !cachedEnv) {

@@ -592,6 +592,7 @@
     "VCPDistributedServer/forgeGateway.js",
     "VCPDistributedServer/frontend-plugin-loader.js",
     "VCPDistributedServer/normalize-plugin-examples.js",
+    "VCPDistributedServer/shared/envBootstrap.js",
     "VCPDistributedServer/shared/fileKit/binaryReader.js",
     "VCPDistributedServer/shared/fileKit/diff.js",
     "VCPDistributedServer/shared/fileKit/index.js",
@@ -19915,6 +19916,14 @@
       "mutableMaps": 1
     },
     "VCPDistributedServer/normalize-plugin-examples.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "VCPDistributedServer/shared/envBootstrap.js": {
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,

@@ -13,6 +13,7 @@ const desktopMetrics = require('./desktopMetrics');
 const windowService = require('../services/windowService');
 const WINDOW_APP_IDS = require('../services/windowAppIds');
 const { PRELOAD_ROLES, resolveAppPreload } = require('../services/preloadPaths');
+const { resolvePreferredEnvTargetNameSync } = require('../../VCPDistributedServer/shared/envBootstrap');
 
 // --- 模块状态 ---
 let desktopWindow = null;
@@ -174,7 +175,7 @@ async function readVcpPluginEntry(entry, pluginsRoot) {
     const pluginDir = path.join(pluginsRoot, entry.name);
     const enabledManifestPath = path.join(pluginDir, 'plugin-manifest.json');
     const disabledManifestPath = path.join(pluginDir, 'plugin-manifest.json.block');
-    const envPath = path.join(pluginDir, 'config.env');
+    const envCandidates = ['config.env', 'config.env.example', '.env', '.env.example'];
 
     const enabledExists = await fs.pathExists(enabledManifestPath);
     const disabledExists = await fs.pathExists(disabledManifestPath);
@@ -182,7 +183,15 @@ async function readVcpPluginEntry(entry, pluginsRoot) {
 
     const manifestPath = enabledExists ? enabledManifestPath : disabledManifestPath;
     const enabled = enabledExists;
-    const envExists = await fs.pathExists(envPath);
+    let resolvedEnvPath = null;
+    for (const candidateName of envCandidates) {
+        const candidatePath = path.join(pluginDir, candidateName);
+        if (await fs.pathExists(candidatePath)) {
+            resolvedEnvPath = candidatePath;
+            break;
+        }
+    }
+    const envExists = resolvedEnvPath !== null;
 
     let manifest = {};
     let parseError = null;
@@ -197,9 +206,9 @@ async function readVcpPluginEntry(entry, pluginsRoot) {
     }
 
     let configEnvContent = '';
-    if (envExists) {
+    if (resolvedEnvPath) {
         try {
-            configEnvContent = await fs.readFile(envPath, 'utf-8');
+            configEnvContent = await fs.readFile(resolvedEnvPath, 'utf-8');
         } catch (error) {
             configEnvContent = '';
         }
@@ -2599,7 +2608,8 @@ function initialize(params) {
             if (getFeatureName(data.folderName)) return { success: false, error: '应用功能模块没有 config.env' };
             const pluginDir = getPluginManagerPluginDir(data.folderName);
             await fs.ensureDir(pluginDir);
-            const envPath = path.join(pluginDir, 'config.env');
+            const targetEnvName = resolvePreferredEnvTargetNameSync(pluginDir);
+            const envPath = path.join(pluginDir, targetEnvName);
             await fs.writeFile(envPath, String(data.content ?? ''), 'utf-8');
             return { success: true, path: envPath };
         } catch (err) {

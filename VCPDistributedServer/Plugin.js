@@ -134,11 +134,36 @@ class PluginManager {
                         }
                         manifest.basePath = pluginPath;
                         
-                        // Load plugin-specific config.env
+                        // Load plugin-specific config.env (bootstrap from *.example on first run when writable)
                         manifest.pluginSpecificEnvConfig = {};
-                         try {
-                            const pluginEnvContent = await fs.readFile(path.join(pluginPath, 'config.env'), 'utf-8');
-                            manifest.pluginSpecificEnvConfig = dotenv.parse(pluginEnvContent);
+                        try {
+                            let pluginEnvContent = null;
+                            try {
+                                pluginEnvContent = await fs.readFile(path.join(pluginPath, 'config.env'), 'utf-8');
+                            } catch (envError) {
+                                if (typeof fs.copyFile === 'function') {
+                                    for (const [targetName, exampleName] of [['config.env', 'config.env.example'], ['.env', '.env.example']]) {
+                                        const targetFile = path.join(pluginPath, targetName);
+                                        const exampleFile = path.join(pluginPath, exampleName);
+                                        try {
+                                            await fs.copyFile(exampleFile, targetFile, 1);
+                                        } catch (copyError) {
+                                            if (!copyError || copyError.code === 'ENOENT') continue;
+                                        }
+                                        if (targetName === 'config.env') {
+                                            try {
+                                                pluginEnvContent = await fs.readFile(targetFile, 'utf-8');
+                                            } catch {
+                                                pluginEnvContent = await fs.readFile(exampleFile, 'utf-8').catch(() => null);
+                                            }
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if (pluginEnvContent !== null) {
+                                manifest.pluginSpecificEnvConfig = dotenv.parse(pluginEnvContent);
+                            }
                         } catch (envError) {
                             // Ignore if config.env doesn't exist
                         }

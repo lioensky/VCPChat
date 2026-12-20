@@ -49,9 +49,12 @@ function setupEventListener() {
 
 function readPluginConfig() {
     try {
-        const envPath = path.join(PLUGIN_DIR, 'config.env');
-        if (!fs.existsSync(envPath)) return {};
-        return require('dotenv').parse(fs.readFileSync(envPath));
+        const { ensureEnvFileSync } = require('../../VCPDistributedServer/shared/envBootstrap.js');
+        const { activePath } = ensureEnvFileSync(PLUGIN_DIR, {
+            pairs: [['config.env', 'config.env.example']],
+        });
+        if (!activePath || !fs.existsSync(activePath)) return {};
+        return require('dotenv').parse(fs.readFileSync(activePath));
     } catch (error) {
         console.warn('[ProjectForgeGUI] Failed to read plugin config.env:', error.message);
         return {};
