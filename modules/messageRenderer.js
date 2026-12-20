@@ -32,6 +32,10 @@ import { transformChartReferences } from './chat/chartEmbedTransform.js';
 import { createChartEmbedHost } from './renderer/chartEmbedHost.js';
 import { createChatDomRenderer } from './chat/chatDomRenderer.js';
 import { createRenderDependencies } from './renderer/renderDependencies.js';
+import {
+    mountAttachmentSortable,
+    ensureAttachmentClientEditUid,
+} from './renderer/attachmentSortable.js';
 import { createRenderSessionAuthority } from './renderer/renderSessionAuthority.js';
 import { createSurfaceTaskOwner } from './renderer/surfaceTaskOwner.js';
 import {
@@ -2287,6 +2291,9 @@ function canEvictMessage(item, evictContext = null) {
     if (item.classList.contains('streaming')
         || item.classList.contains('thinking')
         || item.classList.contains('editing')
+        || item.classList.contains('message-item-editing')
+        || item.classList.contains('side-chat-editing')
+        || item.dataset.vcpAttachmentSorting === 'true'
         || item.dataset.vcpHeavyActivating === 'true') return false;
     if (item.hasAttribute('contenteditable') && item.getAttribute('contenteditable') !== 'false') return false;
     const history = mainRendererReferences.currentChatHistoryRef.get();
@@ -3519,6 +3526,8 @@ function syncAttachmentVisibilityDom(wrapper, eyeBtn, targetHidden) {
     }
 }
 
+const ATTACHMENT_DRAG_HANDLE_SVG = `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="5.5" cy="3.5" r="1.3"/><circle cx="10.5" cy="3.5" r="1.3"/><circle cx="5.5" cy="8" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/><circle cx="5.5" cy="12.5" r="1.3"/><circle cx="10.5" cy="12.5" r="1.3"/></svg>`;
+
 async function renderAttachments(message, contentDiv) {
     const { electronAPI } = mainRendererReferences;
     if (message.attachments && message.attachments.length > 0) {
@@ -3526,11 +3535,45 @@ async function renderAttachments(message, contentDiv) {
         if (!ownerDocument) throw new TypeError('MessageRenderer attachment projection requires an owning document');
         const attachmentsContainer = ownerDocument.createElement('div');
         attachmentsContainer.classList.add('message-attachments');
+        attachmentsContainer.dataset.vcpAttachmentCleanup = 'true';
+
+        const resolveLiveMessage = () => mainRendererReferences.currentChatHistoryRef?.get?.()?.find?.(m => m.id === message.id)
+            || contentDiv?.closest?.('.message-item')?._vcpMessageModel
+            || message;
+
+        const isContainerSortingLocked = () => {
+            const msgEl = attachmentsContainer.closest?.('.message-item');
+            return Boolean(
+                msgEl?.classList?.contains('streaming')
+                || msgEl?.classList?.contains('thinking')
+                || msgEl?.classList?.contains('editing')
+                || msgEl?.classList?.contains('message-item-editing')
+                || msgEl?.classList?.contains('side-chat-editing')
+                || isContextCheckpoint(resolveLiveMessage())
+                || streamManager?.isMessageActive?.(message.id)
+            );
+        };
+
         message.attachments.forEach((att, index) => {
+            const editUid = ensureAttachmentClientEditUid(att);
             const wrapper = ownerDocument.createElement('div');
             wrapper.classList.add('message-attachment-wrapper');
             wrapper.dataset.attachmentIndex = String(index);
-            if (att._clientEditUid) wrapper.dataset.clientEditUid = String(att._clientEditUid);
+            if (editUid) wrapper.dataset.clientEditUid = String(editUid);
+
+            const getLiveIndex = () => {
+                const parsed = Number.parseInt(wrapper.dataset.attachmentIndex, 10);
+                return Number.isInteger(parsed) && parsed >= 0 ? parsed : index;
+            };
+            const getLiveAttachment = () => {
+                const liveMsg = resolveLiveMessage();
+                const list = Array.isArray(liveMsg?.attachments) ? liveMsg.attachments : [];
+                if (editUid) {
+                    const matched = list.find(item => (item?._clientEditUid || item?._fileManagerData?._clientEditUid) === editUid);
+                    if (matched) return matched;
+                }
+                return list[getLiveIndex()] || att;
+            };
 
             const isLiveRef = att.isLiveReference === true || att._fileManagerData?.isLiveReference === true;
             const liveSourcePath = att.sourcePath || att._fileManagerData?.sourcePath || '';
@@ -3539,18 +3582,13 @@ async function renderAttachments(message, contentDiv) {
                 itemId: mainRendererReferences.currentSelectedItemRef?.get?.()?.id || null,
                 topicId: mainRendererReferences.currentTopicIdRef?.get?.() || null,
             });
-            const isMessageMutatingLocked = () => {
-                const msgEl = wrapper.closest?.('.message-item');
-                return Boolean(
-                    msgEl?.classList?.contains('streaming')
-                    || msgEl?.classList?.contains('thinking')
-                    || streamManager?.isMessageActive?.(message.id)
-                );
-            };
+            const isMessageMutatingLocked = () => isContainerSortingLocked();
 
             let attachmentElement;
+            let videoDragHandleBtn = null;
             if (att.type.startsWith('image/')) {
                 attachmentElement = ownerDocument.createElement('img');
+                attachmentElement.draggable = false;
                 attachmentElement.src = att.src;
                 attachmentElement.alt = `附件图片: ${att.name}`;
                 attachmentElement.title = `点击预览或标注编辑: ${att.name}`;
@@ -3558,14 +3596,16 @@ async function renderAttachments(message, contentDiv) {
                 const releaseImageDims = imageHandler.prepareAttachmentImage?.(attachmentElement, att.src);
                 const onImageClick = (e) => {
                     e.stopPropagation();
+                    const liveAtt = getLiveAttachment();
+                    const liveIdx = getLiveIndex();
                     const currentTheme = ownerDocument.body?.classList.contains('light-theme') ? 'light' : 'dark';
                     const editHelper = globalThis.VCPAttachmentEditHelper;
                     if (editHelper?.openImageAttachment) {
                         editHelper.openImageAttachment({
-                            attachment: att,
+                            attachment: liveAtt,
                             targetKind: 'message',
                             messageId: message.id,
-                            attachmentIndex: index,
+                            attachmentIndex: liveIdx,
                             scope: getCurrentScope(),
                             theme: currentTheme,
                             electronAPI,
@@ -3574,11 +3614,12 @@ async function renderAttachments(message, contentDiv) {
                         });
                         return;
                     }
-                    electronAPI.openImageViewer({ src: att.src, title: att.name, theme: currentTheme });
+                    electronAPI.openImageViewer({ src: liveAtt.src || att.src, title: liveAtt.name || att.name, theme: currentTheme });
                 };
                 const onImageContextMenu = (e) => {
                     e.preventDefault(); e.stopPropagation();
-                    electronAPI.showImageContextMenu(att.src);
+                    const liveAtt = getLiveAttachment();
+                    electronAPI.showImageContextMenu(liveAtt.src || att.src);
                 };
                 attachmentElement.addEventListener('click', onImageClick);
                 attachmentElement.addEventListener('contextmenu', onImageContextMenu);
@@ -3593,12 +3634,20 @@ async function renderAttachments(message, contentDiv) {
                 attachmentElement.controls = true;
                 attachmentElement.dataset.audioTitle = att.name || '音频附件';
             } else if (att.type.startsWith('video/')) {
+                wrapper.classList.add('message-attachment-wrapper--video');
                 attachmentElement = ownerDocument.createElement('video');
                 attachmentElement.src = att.src;
                 attachmentElement.controls = true;
                 attachmentElement.style.maxWidth = '300px';
+                videoDragHandleBtn = ownerDocument.createElement('button');
+                videoDragHandleBtn.type = 'button';
+                videoDragHandleBtn.className = 'message-attachment-drag-handle';
+                videoDragHandleBtn.title = '按住拖动调整附件顺序';
+                videoDragHandleBtn.setAttribute('aria-label', '拖动调整视频附件顺序');
+                videoDragHandleBtn.innerHTML = ATTACHMENT_DRAG_HANDLE_SVG;
             } else {
                 attachmentElement = ownerDocument.createElement('a');
+                attachmentElement.draggable = false;
                 attachmentElement.href = att.src;
                 const fileVisual = getAttachmentFileVisualDescriptor(att.name, att.type);
                 const isPythonAttachment = /\.py$/i.test((att.name || '').trim())
@@ -3621,13 +3670,17 @@ async function renderAttachments(message, contentDiv) {
                     // 对 .py/.bat/.ps1/.js 等可执行脚本而言，二次打开可能触发脚本执行。
                     e.stopPropagation();
 
+                    const liveAtt = getLiveAttachment();
+                    const liveIdx = getLiveIndex();
+                    const liveSrc = liveAtt.src || att.src;
+
                     const editHelper = globalThis.VCPAttachmentEditHelper;
                     if (editHelper?.openFileAttachment) {
                         await editHelper.openFileAttachment({
-                            attachment: att,
+                            attachment: liveAtt,
                             targetKind: 'message',
                             messageId: message.id,
-                            attachmentIndex: index,
+                            attachmentIndex: liveIdx,
                             scope: getCurrentScope(),
                             electronAPI,
                             uiHelper: mainRendererReferences.uiHelper,
@@ -3636,10 +3689,10 @@ async function renderAttachments(message, contentDiv) {
                                 await mainRendererReferences.messageCommands.replaceAttachmentInMessage?.(
                                     message.id,
                                     {
-                                        clientEditUid: att._clientEditUid || att._fileManagerData?._clientEditUid,
-                                        attachmentId: att.id || att._fileManagerData?.id,
-                                        src: att.src,
-                                        attachmentIndex: index,
+                                        clientEditUid: editUid || liveAtt._clientEditUid || liveAtt._fileManagerData?._clientEditUid,
+                                        attachmentId: liveAtt.id || liveAtt._fileManagerData?.id,
+                                        src: liveSrc,
+                                        attachmentIndex: getLiveIndex(),
                                     },
                                     updatedFileData
                                 );
@@ -3648,14 +3701,14 @@ async function renderAttachments(message, contentDiv) {
                         return;
                     }
 
-                    if (!att.src.startsWith('file://')) {
-                        console.warn("Cannot open local file attachment", att.src);
+                    if (!liveSrc.startsWith('file://')) {
+                        console.warn("Cannot open local file attachment", liveSrc);
                         return;
                     }
 
                     if (isPythonAttachment) {
                         try {
-                            const result = await electronAPI.openPythonAttachmentInTextEditor?.(att.src);
+                            const result = await electronAPI.openPythonAttachmentInTextEditor?.(liveSrc);
                             if (!result?.success) {
                                 const errorMessage = result?.error || '安全文本编辑器接口不可用';
                                 console.error('[MessageRenderer] Failed to open Python attachment safely:', errorMessage);
@@ -3666,7 +3719,7 @@ async function renderAttachments(message, contentDiv) {
                             mainRendererReferences.uiHelper?.showToastNotification?.(`无法用记事本打开 Python 附件: ${error.message}`, 'error');
                         }
                     } else if (electronAPI.sendOpenExternalLink) {
-                        electronAPI.sendOpenExternalLink(att.src);
+                        electronAPI.sendOpenExternalLink(liveSrc);
                     }
                 };
                 attachmentElement.addEventListener('click', onFileClick);
@@ -3696,6 +3749,9 @@ async function renderAttachments(message, contentDiv) {
             }
             if (attachmentElement) {
                 wrapper.appendChild(attachmentElement);
+                if (videoDragHandleBtn && message.attachments.length >= 2) {
+                    wrapper.appendChild(videoDragHandleBtn);
+                }
                 // 添加小眼睛显隐按钮（左键切换上下文显隐，右键直删，左键长按 2 秒蓄力删除）
                 const eyeBtn = ownerDocument.createElement('button');
                 eyeBtn.type = 'button';
@@ -3728,10 +3784,10 @@ async function renderAttachments(message, contentDiv) {
 
                 const triggerDelete = () => {
                     if (isMessageMutatingLocked()) {
-                        mainRendererReferences.uiHelper?.showToastNotification?.('消息正在生成中，暂时无法移除附件', 'warning');
+                        mainRendererReferences.uiHelper?.showToastNotification?.('消息正在生成或编辑中，暂时无法移除附件', 'warning');
                         return;
                     }
-                    mainRendererReferences.messageCommands.removeAttachmentFromMessage?.(message.id, index);
+                    mainRendererReferences.messageCommands.removeAttachmentFromMessage?.(message.id, getLiveIndex(), editUid);
                 };
 
                 const onPointerDown = (e) => {
@@ -3785,7 +3841,7 @@ async function renderAttachments(message, contentDiv) {
                     toggleBusy = true;
                     const nextHidden = !isHidden;
                     try {
-                        const result = await toggleCmd(message.id, index, nextHidden);
+                        const result = await toggleCmd(message.id, getLiveIndex(), nextHidden, editUid);
                         if (result?.success) {
                             isHidden = result.hiddenInContext === true;
                             syncAttachmentVisibilityDom(wrapper, eyeBtn, isHidden);
@@ -3823,6 +3879,60 @@ async function renderAttachments(message, contentDiv) {
                 attachmentsContainer.appendChild(wrapper);
             }
         });
+
+        const reorderCmd = mainRendererReferences.messageCommands?.reorderAttachmentsInMessage;
+        if (message.attachments.length >= 2 && typeof reorderCmd === 'function') {
+            const sortableHandle = mountAttachmentSortable({
+                container: attachmentsContainer,
+                itemSelector: '.message-attachment-wrapper',
+                ignoreSelector: '.message-attachment-eye-btn, .message-attachment-remove-btn, .vcp-audio-button, .vcp-audio-range, .vcp-audio-download',
+                shouldFilter: (_event, itemEl, rawTarget) => {
+                    if (itemEl?.classList?.contains('message-attachment-wrapper--video')) {
+                        return !rawTarget?.closest?.('.message-attachment-drag-handle');
+                    }
+                    return false;
+                },
+                isLocked: isContainerSortingLocked,
+                electronAPI,
+                onDragStateChange: (isSorting) => {
+                    const msgEl = attachmentsContainer.closest?.('.message-item');
+                    if (!msgEl) return;
+                    if (isSorting) {
+                        msgEl.dataset.vcpAttachmentSorting = 'true';
+                    } else {
+                        delete msgEl.dataset.vcpAttachmentSorting;
+                    }
+                },
+                onReorder: async ({ fromIndex, toIndex, orderedUids }) => {
+                    const result = await reorderCmd(message.id, { fromIndex, toIndex, orderedUids });
+                    if (!result || result.success === false) {
+                        if (result?.error) {
+                            mainRendererReferences.uiHelper?.showToastNotification?.(`调整附件顺序失败: ${result.error}`, 'error');
+                        }
+                        return false;
+                    }
+                    const msgEl = attachmentsContainer.closest?.('.message-item');
+                    const updatedMsg = result.message || resolveLiveMessage();
+                    if (msgEl && updatedMsg) {
+                        msgEl._vcpMessageModel = updatedMsg;
+                        const shellHeight = msgEl.offsetHeight;
+                        const contentHeight = contentDiv.offsetHeight;
+                        if (shellHeight > 0) {
+                            msgEl.dataset.vcpMeasuredHeight = String(shellHeight);
+                            recordKnownMessageHeight(msgEl, {
+                                shellHeight,
+                                contentHeight: contentHeight > 0 ? contentHeight : null,
+                                signature: computeMessageSourceSignature(updatedMsg),
+                            });
+                            applyKnownMessageHeight(msgEl, updatedMsg, mainRendererReferences.chatMessagesDiv);
+                        }
+                    }
+                    return true;
+                },
+            });
+            attachmentsContainer._vcpAttachmentCleanup = () => sortableHandle.destroy();
+        }
+
         contentDiv.appendChild(attachmentsContainer);
     }
 }
@@ -3923,6 +4033,8 @@ async function renderPostProcessedHtml(contentDiv, rawHtml, options = {}) {
         const existingAttachments = contentDiv.querySelector('.message-attachments');
         if (existingAttachments) {
             cleanupChatMedia(existingAttachments);
+            existingAttachments._vcpAttachmentCleanup?.();
+            delete existingAttachments._vcpAttachmentCleanup;
             existingAttachments.querySelectorAll('*').forEach(node => {
                 node._vcpAttachmentCleanup?.();
                 delete node._vcpAttachmentCleanup;

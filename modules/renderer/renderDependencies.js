@@ -51,6 +51,7 @@ export function createRenderDependencies(input = {}) {
         removeAttachmentFromMessage: providedMessageCommands.removeAttachmentFromMessage || null,
         toggleAttachmentVisibilityInMessage: providedMessageCommands.toggleAttachmentVisibilityInMessage || null,
         replaceAttachmentInMessage: providedMessageCommands.replaceAttachmentInMessage || null,
+        reorderAttachmentsInMessage: providedMessageCommands.reorderAttachmentsInMessage || null,
         syncNextUiEmptyStateWithMessages: providedMessageCommands.syncNextUiEmptyStateWithMessages || null,
         handleSendMessage: providedMessageCommands.handleSendMessage || null,
         updateSendButtonState: providedMessageCommands.updateSendButtonState || null,

@@ -12,6 +12,7 @@
      - 存储与引用正交：保存字节始终先经 `storeFile` 安全落盘；若原楼层或暂存项已被删除，如实返回 `orphanedTarget: true` 弹出温和提示而不丢用户修改。
   5. **多模态编辑合龙**：内置 `image-viewer` 携带 `editTarget` 时显示「将标注结果写回附件」按钮并复用同一单点/级联写回链路；PDF/Office 外部编辑过滤 `~$*` / `.swp` 等锁文件并以 `EBUSY` 退避重跑 `storeFile` 重抽文本/页图。
   6. **三端对称与主进程单一写盘权威**：补齐副屏隔离渲染器的附件 `messageCommands`；已发消息单点/级联写回统一在主进程经 `HistoryMutationQueue.mutate` 与 `TopicMessageAdmission.mutateQueuedMessageAttachments` 串行落盘，前端复用 `chatManager.syncHistoryFromFile`（已补强附件变化 UI 刷新）零冲突热更新。
+  7. **三端暂存区与已落盘消息块附件拖拽/键盘调序**：复用 `SortableJS`（`forceFallback: true`）构建纯 ESM 适配器 `modules/renderer/attachmentSortable.js`，覆盖主聊、群聊、副屏暂存胶囊区（实时联动 `mainChatDraftOwner` 话题草稿顺序持久化）与已落盘 User 消息块（原地移动 DOM 保活 `<audio>/<video>` 播放流、动态 `dataset.attachmentIndex` + `_clientEditUid` 双锚寻址、视频卡左上角对称握把保护原生底部进度条、`EscapeDispatcher` 无损取消、拖拽期暂挂 Rust 划词钩子、离屏冷壳驱逐锁与高度缓存同步、3 秒停止撤回 `sentDrafts` 顺序同步）。
 
 - **Out of Scope**
   - 不自研内嵌代码/富文本编辑器；不自动清理 `attachments/` 物理历史文件；不修改只读归档目录 `archived-topics/`。

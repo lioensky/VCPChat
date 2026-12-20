@@ -693,13 +693,13 @@ body.light-theme .message-item.system.welcome-bubble {
 }
 
 /* User 块附件无损小眼睛显隐与长按 2s 蓄力删除 */
-.message-attachment-wrapper.is-hidden > :not(.message-attachment-eye-btn, .message-attachment-hidden-badge) {
+.message-attachment-wrapper.is-hidden > :not(.message-attachment-eye-btn, .message-attachment-hidden-badge, .message-attachment-drag-handle) {
     opacity: 0.48;
     filter: grayscale(0.45);
     transition: opacity 0.18s ease, filter 0.18s ease;
 }
 
-.message-attachment-wrapper.is-hidden:hover > :not(.message-attachment-eye-btn, .message-attachment-hidden-badge) {
+.message-attachment-wrapper.is-hidden:hover > :not(.message-attachment-eye-btn, .message-attachment-hidden-badge, .message-attachment-drag-handle) {
     opacity: 0.72;
 }
 
@@ -1268,6 +1268,115 @@ body.light-theme .message-edit-controls button {
 .message-attachment-image-thumbnail:hover {
     transform: scale(1.05);
     box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+}
+
+/* 附件卡片拖拽调序（暂存区胶囊 & 已落盘消息块通用） */
+.attachment-preview-area.is-attachment-sorting,
+.message-attachments.is-attachment-sorting {
+    user-select: none;
+}
+
+.attachment-preview-area.is-attachment-sorting .attachment-preview-item,
+.message-attachments.is-attachment-sorting .message-attachment-wrapper {
+    cursor: grabbing;
+}
+
+.message-attachments.is-attachment-sorting .message-attachment-image-thumbnail:hover,
+.message-attachments.is-attachment-sorting .message-attachment-file:hover {
+    transform: none;
+}
+
+.vcp-att-sortable-ghost {
+    opacity: 0.34 !important;
+    outline: 1.5px dashed color-mix(in srgb, var(--highlight-text, #4a90e2) 68%, transparent);
+    outline-offset: -1.5px;
+    border-radius: 10px;
+}
+
+.attachment-preview-item.vcp-att-sortable-ghost {
+    border-radius: 12px;
+}
+
+.vcp-att-sortable-fallback {
+    opacity: 0.94 !important;
+    cursor: grabbing !important;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.26), 0 2px 6px rgba(0, 0, 0, 0.14) !important;
+    z-index: 100000 !important;
+    pointer-events: none !important;
+}
+
+.vcp-att-sortable-fallback .message-attachment-eye-btn,
+.vcp-att-sortable-fallback .file-preview-remove-btn,
+.vcp-att-sortable-fallback .message-attachment-drag-handle {
+    opacity: 0 !important;
+}
+
+body.light-theme .vcp-att-sortable-fallback {
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08) !important;
+}
+
+/* 视频等原生 Shadow DOM 控件卡片的左上角悬浮拖拽握把 */
+.message-attachment-drag-handle {
+    position: absolute;
+    top: -7px;
+    left: -7px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background-color: color-mix(in srgb, var(--panel-bg-dark, #22242c) 92%, var(--accent-bg, #2e3240));
+    color: var(--primary-text);
+    border: 1.5px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    opacity: 0;
+    transition: opacity 0.18s ease, transform 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+    z-index: 12;
+    box-shadow: 0 2px 6px rgb(0 0 0 / 28%);
+    padding: 0;
+    line-height: 1;
+    user-select: none;
+}
+
+body.light-theme .message-attachment-drag-handle {
+    background-color: color-mix(in srgb, var(--panel-bg-light, #fff) 94%, var(--accent-bg, #eef1f6));
+}
+
+.message-attachment-wrapper:hover .message-attachment-drag-handle,
+.message-attachment-wrapper:focus-within .message-attachment-drag-handle,
+.message-attachment-drag-handle:focus-visible {
+    opacity: 1;
+}
+
+.message-attachment-drag-handle:hover {
+    color: var(--highlight-text);
+    border-color: var(--highlight-text);
+    transform: scale(1.08);
+}
+
+.message-attachment-drag-handle:active {
+    cursor: grabbing;
+    transform: scale(0.95);
+}
+
+.message-attachment-drag-handle svg {
+    width: 13px;
+    height: 13px;
+    pointer-events: none;
+}
+
+.attachment-preview-item:focus-visible,
+.side-chat-attachment-pill:focus-visible,
+.message-attachment-wrapper:focus-visible {
+    outline: 2px solid var(--highlight-text, #ff8c38);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .message-attachment-drag-handle {
+        transition: none;
+    }
 }
 
 .message-item .md-content .quoted-text {
