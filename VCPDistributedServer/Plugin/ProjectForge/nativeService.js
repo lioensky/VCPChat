@@ -15,6 +15,7 @@ const editCapsule = require('./editCapsule');
 const draftCalibration = require('./draftCalibration');
 const draftPatch = require('./draftPatch');
 const sessionBinding = require('./sessionBinding');
+const homeStore = require('./projectHomeStore');
 const nativeFiles = require('./nativeFiles');
 const LG = require('./linkGraph');
 const ES = require('./evalSymbol');
@@ -29,7 +30,7 @@ const P = '[ProjectForge]';
 const TODO_ICON = { pending: '[ ]', doing: '[~]', done: '[x]', blocked: '[!]' };
 const KIND_LABEL = { edit: '编辑', create: '新建', remove: '删除', move: '移动', rollback: '回退', external: '外部修改' };
 const MUTATING_COMMANDS = new Set([
-    'createproject', 'registerworktopic', 'mountrepo', 'removemount', 'updatetodos', 'submitreport', 'deleteprojects', 'restoreprojects', 'purgeprojects',
+    'createproject', 'registerworktopic', 'updatehome', 'mountrepo', 'removemount', 'updatetodos', 'submitreport', 'deleteprojects', 'restoreprojects', 'purgeprojects',
     'editcode', 'resolveedit', 'createfile', 'removefile', 'movefile', 'movecode', 'copycode', 'rollback',
 ]);
 
@@ -150,6 +151,9 @@ function createNativeService(options = {}) {
         editCapsules: capsuleStore.entries,
         capsuleStore,
         sessionBindings,
+        // 工程首页存在数据库同目录的 homes/（projectHomeStore.js）。
+        dbPath: options.dbPath || null,
+        homeHint: options.homeHint === true,
     };
     runtime.events.setMaxListeners(50);
     if (!runtime.store) throw new Error('createNativeService 需要 store（RustProjectStore）。');
@@ -998,7 +1002,12 @@ function createNativeService(options = {}) {
         });
         const titles = A.list(A.pick(args, 'todos', 'todo'));
         if (titles.length) await store().addTodos(project.id, titles, maid);
+        // 建工程时可直接写首页；回执提示按「本话题有没有写了首页的工程」给（开关 PROJECTFORGE_HOME_HINT）。
+        const homeText = A.str(args, 'home');
+        if (homeText && runtime.dbPath) homeStore.writeHome(runtime.dbPath, project.id, { content: homeText });
         await rememberProjectBinding(project, { root: target.root }, args, executionContext, { persistWorkTopic: true });
+        const mainState = homeText ? await claimMain(project, args, executionContext) : null;
+        const mainProject = runtime.homeHint && !homeText ? await topicMainProject(args, executionContext) : null;
         const todos = await store().listTodos(project.id);
         return textResult([
             `## ✅ 工程已创建：${project.name}`,
@@ -1007,6 +1016,8 @@ function createNativeService(options = {}) {
             `- 根目录：${target.root}${target.workspace ? `（工作区 \`${target.workspace.alias}\`）` : ''}`,
             '- 文件路径请相对根目录书写，例如 `src/index.js`',
             '- 工程目录由原生服务创建；目录已存在时保留原内容。',
+            ...(homeText ? [`- 已写首页（GetProject 可看，UpdateHome 可改）。${mainLine(mainState, project)}`] : []),
+            ...(runtime.homeHint && !homeText ? [homeStore.createHint({ mainProject })] : []),
             '### Todo', renderTodos(todos),
         ].join('\n'), { command: 'CreateProject', project, todos });
     }
@@ -1045,6 +1056,8 @@ function createNativeService(options = {}) {
             projectHeader(project, rootInfo),
             `- 改动：${stats.nodeCount} 个节点 · ${stats.fileCount} 个文件 · +${stats.added}/-${stats.removed} · 最近 ${fmtTime(stats.lastAt)}`,
             `- 创建者：${whoOf(project.created_by)}${project.report_by ? ` · 报告提交者：@${project.report_by}` : ''}`,
+            // 首页是这件工作的计划，放在最前面。
+            ...(homeOf(project.id).trim() ? ['### 首页', homeOf(project.id).trim()] : []),
             '### 参与者', renderContributors(contributors),
             `### Todo（${todoProgress(todos).text}）`, renderTodos(todos),
             `### 最近开发脉络（${limit} 条）`, renderTimeline(timeline),
@@ -1052,6 +1065,61 @@ function createNativeService(options = {}) {
         if (workTopics.length) parts.push('### 施工话题（已登记）', renderWorkTopics(workTopics));
         if (project.report) parts.push('### 验收报告', project.report);
         return textResult(parts.join('\n'), { command: 'GetProject', project, todos, stats, timeline });
+    }
+    // 工程首页（projectHomeStore.js）。
+    function homeOf(projectId) {
+        return runtime.dbPath ? homeStore.readHome(runtime.dbPath, projectId) : '';
+    }
+    /** 话题主工作（homes/_main 指针）。只有可信话题才有；共用的 default 话题不算。 */
+    function trustedTopic(args, executionContext) {
+        const identity = sessionBinding.resolveActorIdentity(args, executionContext);
+        return identity.hasTrustedTopic && identity.topicId && identity.topicId !== 'default' ? identity : null;
+    }
+    async function liveMain(topicId) {
+        const main = homeStore.readMain(runtime.dbPath, topicId);
+        if (!main) return null;
+        const project = await store().getProject(main.projectId).catch(() => null);
+        return project && !project.deleted_at && homeOf(project.id).trim() ? project : null;
+    }
+    async function topicMainProject(args, executionContext) {
+        if (!runtime.dbPath) return null;
+        const identity = trustedTopic(args, executionContext);
+        return identity ? liveMain(identity.topicId) : null;
+    }
+    /** 写了首页的工程：话题还没有主工作（或原主工作已删、首页已空）就成为主工作；main=true 时改指到它。 */
+    async function claimMain(project, args, executionContext) {
+        if (!runtime.dbPath) return null;
+        const identity = trustedTopic(args, executionContext);
+        if (!identity) return { state: 'no-topic' };
+        const current = await liveMain(identity.topicId);
+        if (current?.id === project.id) return { state: 'main' };
+        if (!current || A.bool(A.pick(args, 'main'), false)) {
+            homeStore.writeMain(runtime.dbPath, identity.topicId, project.id, maidOf(args, executionContext) || '');
+            return { state: current ? 'switched' : 'main', previous: current };
+        }
+        return { state: 'other', current };
+    }
+    function mainLine(mainState, project) {
+        switch (mainState?.state) {
+            case 'main': return '这是本话题的主工作。';
+            case 'switched': return `本话题的主工作已从 \`${mainState.previous.id}\` 改为这个工程。`;
+            case 'other': return `本话题的主工作仍是 \`${mainState.current.id}\`（${mainState.current.name}）。要改主工作，UpdateHome 时带 main=true。`;
+            default: return '';
+        }
+    }
+    async function updateHome(args, executionContext) {
+        if (!runtime.dbPath) throw new Error(`${P} 首页存储不可用。`);
+        const { project } = await projectOf(args);
+        const content = A.str(args, 'content', 'home', 'text');
+        if (!content) throw new Error(`${P} UpdateHome 需要 content（整页，或配合 section 只写一节）。`);
+        const section = A.str(args, 'section', 'title') || '';
+        const doc = homeStore.writeHome(runtime.dbPath, project.id, { section, content, projectName: project.name });
+        const mainState = await claimMain(project, args, executionContext);
+        emitProjectChanged({ action: 'updateHome', projectId: project.id, section });
+        return textResult([
+            `## ✅ 首页已${section ? `更新「${section}」一节` : '整页更新'}：${project.name}（\`${project.id}\`）`,
+            `- 共 ${doc.length} 字；其他节${section ? '原样保留' : '已被整页替换'}。${mainLine(mainState, project)}`,
+        ].join('\n'), { command: 'UpdateHome', projectId: project.id, section, chars: doc.length, main: mainState?.state || null });
     }
     async function registerWorkTopic(args, executionContext) {
         const projectId = A.str(args, 'projectId', 'project', 'id');
@@ -1240,7 +1308,9 @@ function createNativeService(options = {}) {
         if (notDeleted.length) throw new Error(`${P} 以下工程尚未删除：${notDeleted.join('、')}。请先 DeleteProjects，再 PurgeProjects。`);
         const { purged, freedBlobs } = await store().purgeProjects(ids);
         sessionBindings.forgetProjects(purged);
-        return textResult(`## 工程已永久清除（仅数据库）\n- 已清除：${purged.map(id => `\`${id}\``).join('、') || '无'}\n- 回收快照：${freedBlobs} 个\n- 磁盘文件未改动。`, { command: 'PurgeProjects', purged, freedBlobs });
+        // 首页文件跟着清除。
+        const homesRemoved = runtime.dbPath ? purged.filter(id => homeStore.removeHome(runtime.dbPath, id)).length : 0;
+        return textResult(`## 工程已永久清除（数据库${homesRemoved ? `和 ${homesRemoved} 份首页` : ''}）\n- 已清除：${purged.map(id => `\`${id}\``).join('、') || '无'}\n- 回收快照：${freedBlobs} 个\n- 磁盘文件未改动。`, { command: 'PurgeProjects', purged, freedBlobs });
     }
 
     async function searchHistory(args) {
@@ -2273,6 +2343,7 @@ function createNativeService(options = {}) {
         searchprojects: searchProjects,
         getproject: getProject,
         registerworktopic: registerWorkTopic,
+        updatehome: updateHome,
         mountrepo: mountRepo,
         removemount: removeMount,
         listmounts: listMounts,
@@ -2299,7 +2370,7 @@ function createNativeService(options = {}) {
         trace: traceCmd,
         evalsymbol: evalSymbolCmd,
     };
-    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、RegisterWorkTopic、MountRepo、RemoveMount、ListMounts、FederatedImpact、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、References、Trace、EvalSymbol、Query、Bash';
+    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、RegisterWorkTopic、UpdateHome、MountRepo、RemoveMount、ListMounts、FederatedImpact、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、References、Trace、EvalSymbol、Query、Bash';
 
     function inferWriteCommandFromArgs(args) {
         if (!args || typeof args !== 'object') return null;
@@ -2425,13 +2496,93 @@ function createNativeService(options = {}) {
         });
     }
 
+    // 施工台没有聊天窗口的当前话题：逐个核对已登记话题的主工作指针。
+    function mainTopics(project, topics) {
+        if (project.deleted_at || !runtime.dbPath) return [];
+        const ids = new Set(topics.map(topic => topic.topic_id));
+        return [...ids].filter(id => id && id !== 'default'
+            && homeStore.readMain(runtime.dbPath, id)?.projectId === project.id);
+    }
+
+    async function guiHomeProject(projectId) {
+        if (!runtime.dbPath) throw new Error('首页存储不可用。');
+        if (typeof projectId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(projectId)) {
+            throw new Error('projectId 不合法');
+        }
+        return guiProjectOf(projectId);
+    }
+
+    async function guiGetHome(projectId) {
+        const project = await guiHomeProject(projectId);
+        let text;
+        try {
+            text = await fs.promises.readFile(homeStore.homeFile(runtime.dbPath, project.id), 'utf8');
+        } catch (error) {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+        }
+        if (!text.trim()) return null;
+        const topics = await store().listWorkTopics(project.id);
+        return { sections: homeStore.planOf(text), mainTopicIds: mainTopics(project, topics) };
+    }
+
+    async function guiUpdateHome(projectId, section, content) {
+        const project = await guiHomeProject(projectId);
+        if (project.deleted_at) throw new Error('已删除的工程不能修改工作计划。');
+        if (typeof content !== 'string') throw new Error('工作计划正文必须是文字。');
+        const text = homeStore.writeHome(runtime.dbPath, project.id, {
+            section, content, projectName: project.name, fromPlan: true,
+        });
+        emitProjectChanged({ action: 'gui:updateHome', projectId: project.id, section });
+        return { sections: homeStore.planOf(text) };
+    }
+
+    // 只给施工台列表补一句当前工作。先列目录，没有首页的工程不发起读取。
+    async function addPlanSummaries(projects) {
+        if (!runtime.dbPath) return;
+        const files = new Set(await fs.promises.readdir(homeStore.homeDir(runtime.dbPath)).catch(() => []));
+        await Promise.all(projects.map(async project => {
+            if (!files.has(project.id + '.md')) return;
+            const text = await fs.promises.readFile(homeStore.homeFile(runtime.dbPath, project.id), 'utf8').catch(() => '');
+            if (!text.trim()) return;
+            const current = homeStore.planOf(text)['当前工作'] || '';
+            const line = current.replace(/^(?:[-*+]\s+|\d+[.)、]\s*)/, '');
+            const first = line.split(/\n|(?<=[。！？])|(?<=\.)\s/)[0];
+            project.home = {
+                current: first.trim(),
+                mainTopicIds: mainTopics(project, project.work_topics || []),
+            };
+        }));
+    }
+
+    /** 话题主工作的首页和未完成待办，随对话请求带给后端（方向卡、压缩存档）。没有就返回 null。 */
+    async function guiTopicHome(topicId) {
+        if (!runtime.dbPath || typeof topicId !== 'string' || !topicId || topicId === 'default') return null;
+        const project = await liveMain(topicId);
+        if (!project) return null;
+        const todos = await store().listTodos(project.id).catch(() => []);
+        return {
+            projectId: project.id,
+            name: project.name,
+            content: homeOf(project.id),
+            todos: todos.filter(todo => todo.status !== 'done')
+                .map(todo => ({ seq: todo.seq, title: todo.title, status: todo.status, ...(todo.note ? { note: todo.note } : {}) })),
+        };
+    }
+
     const gui = {
-        async listProjects({ includeDeleted = false, query = '' } = {}) {
+        getHome: guiGetHome,
+        topicHome: guiTopicHome,
+        updateHome: guiUpdateHome,
+        async listProjects({ includeDeleted = false, query = '', includeHome = false } = {}) {
             const page = await store().listAllProjectSummaries({
                 includeDeleted: Boolean(includeDeleted),
                 query: String(query || '').trim() || null,
             });
-            return page.items.map(project => guiProjectSummary(project, runtime.resolver.projectRoot(project)));
+            // 列表只带摘要，不把完整首页发给施工台。
+            const projects = page.items.map(project => guiProjectSummary(project, runtime.resolver.projectRoot(project)));
+            if (includeHome) await addPlanSummaries(projects);
+            return projects;
         },
         async exportReport(projectId) {
             const id = String(projectId || '').trim();

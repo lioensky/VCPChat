@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="../node_modules/codemirror/addon/merge/merge.css">
     <link rel="stylesheet" href="../node_modules/codemirror/addon/lint/lint.css">
     <link rel="stylesheet" href="projectforge.css">
+    <link rel="stylesheet" href="projectforge-plan.css">
     <link rel="stylesheet" href="../styles/components/text-zoom-modal.css">
     <script src="../vendor/marked.min.js"></script>
 </head>
@@ -113,7 +114,11 @@
                     <button class="tab" data-tab="blueprint" role="tab">改动脉络</button>
                 </nav>
                 <div class="tab-body">
-                    <div class="tab-pane active" data-pane="overview" id="pane-overview"></div>
+                    <div class="tab-pane active" data-pane="overview" id="pane-overview">
+                        <!-- 工作计划单独刷新，刷新统计时不打断正在编辑的输入框。 -->
+                        <div id="pf-plan" hidden></div>
+                        <div id="pf-overview-stats"></div>
+                    </div>
                     <div class="tab-pane" data-pane="timeline" id="pane-timeline"></div>
                     <div class="tab-pane" data-pane="files" id="pane-files"></div>
                     <div class="tab-pane" data-pane="history">
@@ -253,6 +258,7 @@
         window.DIFF_DELETE = -1; window.DIFF_INSERT = 1; window.DIFF_EQUAL = 0;
     </script>
     <script src="../node_modules/codemirror/addon/merge/merge.js"></script>
+    <script src="projectforge-plan.js"></script>
     <script src="projectforge.js"></script>
     <script src="../modules/shared/text-zoom-modal.js"></script>
     <script src="../modules/shared/code-context-format.js"></script>

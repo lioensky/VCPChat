@@ -84,6 +84,11 @@
       "type": "boolean",
       "description": "允许外部 MCP 客户端通过中央网关调用 PurgeProjects（需桥端同时开启 enablePurge）。",
       "default": false
+    },
+    "PROJECTFORGE_HOME_HINT": {
+      "type": "boolean",
+      "description": "CreateProject 回执里提醒要跨轮继续的工作给工程写首页（UpdateHome）。",
+      "default": false
     }
   },
   "capabilities": {
@@ -114,7 +119,7 @@
       },
       {
         "command": "CreateProject",
-        "description": "创建工程并获得 projectId。name 必需；workspace 可选（工作区别名，不填则用当前工作区或唯一工作区）；dir 可选（工作区内子目录，作为工程根）；todos 可选（换行或逗号分隔的待办列表）。之后所有文件路径都相对工程根书写。",
+        "description": "创建工程并获得 projectId。name 必需；workspace 可选（工作区别名，不填则用当前工作区或唯一工作区）；dir 可选（工作区内子目录，作为工程根）；todos 可选（换行或逗号分隔的待办列表）。之后所有文件路径都相对工程根书写。home 可选：工程首页，即这件工作的计划（见 UpdateHome）。短活一句目标就够，不必写；要跨很多轮、中途会被插话的工作，用二级标题写 目标、已定要求（用户明确作出的决定；偏好、你自己的承诺、还在比较的备选分开标）、当前工作（在解决什么，做到什么程度就往下走）、尚未处理（还欠着的事）、待用户回应（问过用户、还没得到明确回答的事），路线、暂缓（谁定的、为什么）、已否定用得上再加。话题里第一份写了首页的工程就是本话题的主工作；当轮的小活另建工程不影响主工作。用户中途的话：先想清楚它改了什么、没改什么，没提到的要求仍然有效；放弃、暂缓、缩小范围要在回复里明说；有实质变化时更新首页，不必每轮重写。上一轮问用户的事这轮还没答，就接着问。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」CreateProject「末」,\nname:「始」登录页重构「末」,\nworkspace:「始」vcpchat「末」,\ntodos:「始」拆分表单组件\n补充输入校验\n编写单元测试「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
@@ -129,13 +134,18 @@
       },
       {
         "command": "GetProject",
-        "description": "轻量读取工程：名称、根目录、todo 进度、改动统计、最近开发脉络（按批次列出 reason 与涉及文件）、验收报告（如有）。projectId 必需；timeline 可选（显示条数，默认 8）。有施工话题登记时，附署名、登记时间、话题 ID。",
+        "description": "轻量读取工程：首页（如有，放在最前）、名称、根目录、todo 进度、改动统计、最近开发脉络（按批次列出 reason 与涉及文件）、验收报告（如有）。projectId 必需；timeline 可选（显示条数，默认 8）。有施工话题登记时，附署名、登记时间、话题 ID。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」GetProject「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "command": "RegisterWorkTopic",
         "description": "可选：主动在工程中登记本次施工所在的单聊或群聊话题，供其他 Agent 将问题发回原话题。不绑定编辑，也不记录聊天内容。必需：projectId、topicId 和现有操作者署名 maid；时间由系统生成。同一工程同一署名同一话题再次登记只刷新时间，不新增记录。工程的三种查询均会附上已登记列表。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RegisterWorkTopic「末」,\nprojectId:「始」p1a2b「末」,\ntopicId:「始」topic_1234567890「末」,\nmaid:「始」小克「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "command": "UpdateHome",
+        "description": "写或改工程首页（这件工作的计划：目标、已定要求、当前工作、尚未处理、待用户回应，路线、暂缓、已否定按需）。projectId、content 必需；section 可选：写了就只替换标题包含它的那一节（没有就加一节），其他节原样保留；不写就整页替换。main 可选：true 表示把这个工程设为本话题的主工作（用户换了整件工作时用；平时第一份写了首页的工程自动是主工作，只看别的工程不会换）。首页上限 2 万字，已完成的细节不必留在首页（开发脉络里有）。首页存在 Forge 数据目录，不写进工程目录。",
+        "example": "<<<[TOOL_REQUEST]>>>\n\ntool_name:「始」ProjectForge「末」,\n\ncommand:「始」UpdateHome「末」,\n\nprojectId:「始」p1a2b「末」,\n\nsection:「始」已定要求「末」,\n\ncontent:「始」- 表单校验沿用现有规则（用户明确）\n- 暂不改登录接口（用户偏好，可再讨论）「末」\n\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "command": "UpdateTodos",

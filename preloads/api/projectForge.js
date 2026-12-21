@@ -12,6 +12,8 @@ module.exports = {
     api: {
         projectForgeListProjects: invoke('project-forge:list-projects', 'options'),
         projectForgeGetProject: invoke('project-forge:get-project', 'projectId'),
+        projectForgeGetHome: invoke('project-forge:get-home', 'projectId'),
+        projectForgeUpdateHome: invoke('project-forge:update-home', 'projectId', 'section', 'content'),
         projectForgeGetTimeline: invoke('project-forge:get-timeline', 'projectId', 'options'),
         projectForgeExportReport: invoke('project-forge:export-report', 'projectId'),
         projectForgeSearchHistory: invoke('project-forge:search-history', 'filters'),

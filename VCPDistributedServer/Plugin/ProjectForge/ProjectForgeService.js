@@ -86,6 +86,8 @@ function initialize(options = {}) {
         queryConcurrency: Number(config.QUERY_MAX_CONCURRENCY ?? 4),
         logger,
         dbPath: path.resolve(config.PROJECTFORGE_DB_PATH || options.dbPath || defaultDatabasePath()),
+        // CreateProject 回执里提醒要跨轮继续的工作写首页（projectHomeStore.createHint），默认关。
+        homeHint: A.bool(config.PROJECTFORGE_HOME_HINT, false),
         binaryPath,
         nodeExecutable: options.nodeExecutable || config.PROJECTFORGE_NODE_EXECUTABLE || process.execPath,
         resolver: new WorkspaceResolver({
@@ -385,7 +387,8 @@ function processToolCall(args = {}, executionContext = {}) {
     })();
 }
 
-const MUTATING_GUI = new Set(['revertFileChange', 'acceptProject', 'deleteProject']);
+// 工作计划和同工程的其他写操作排在同一队列。
+const MUTATING_GUI = new Set(['revertFileChange', 'acceptProject', 'deleteProject', 'updateHome']);
 
 function currentRootsKey(state) {
     const roots = [...new Set(state.resolver.allowedRoots().map(root => path.resolve(root)))].sort();
@@ -393,6 +396,7 @@ function currentRootsKey(state) {
 }
 
 const gui = Object.fromEntries([
+    'getHome', 'updateHome',
     'listProjects', 'exportReport', 'getProject', 'getTimeline', 'searchHistory',
     'getBatchNodes', 'getBatchNodesBulk', 'getNodeDetail', 'revertFileChange',
     'acceptProject', 'deleteProject', 'getNodeDiffSymbols', 'scanWriteImpact',
@@ -432,7 +436,25 @@ function astIgnoreDirs() {
     return [...DEFAULT_IGNORED_DIRS];
 }
 
+/**
+ * 对话请求用：话题主工作的首页。只在 Forge 已经启动时读，不为普通对话启动 Forge；出错返回 null，不影响请求。
+ */
+async function topicHome(topicId) {
+    const state = runtime;
+    if (!state || typeof topicId !== 'string' || !topicId || topicId === 'default') return null;
+    try {
+        // 原生服务已在运行时连同未完成待办一起读；否则只读首页文件，不为此启动服务。
+        if (state.facade) return await state.facade.gui.topicHome(topicId);
+        const homes = require('./projectHomeStore');
+        const main = homes.readMain(state.dbPath, topicId);
+        const content = main ? homes.readHome(state.dbPath, main.projectId) : '';
+        return content.trim() ? { projectId: main.projectId, name: '', content, todos: [] } : null;
+    } catch {
+        return null;
+    }
+}
+
 module.exports = {
-    initialize, ensureRuntime, processToolCall, cleanup, gui, events,
+    initialize, ensureRuntime, processToolCall, cleanup, gui, events, topicHome,
     _test: { resetForTests: cleanup, getRuntime: () => runtime, astIgnoreDirs },
 };

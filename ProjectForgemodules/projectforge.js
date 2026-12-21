@@ -181,6 +181,7 @@ async function loadProjects() {
     try {
         state.projects = await call(api.projectForgeListProjects({
             includeDeleted: $('include-deleted').checked,
+            includeHome: true, // 列表只带当前工作一句和主工作标记
         }));
         renderProjectList();
         if (state.currentId && !state.projects.some(p => p.id === state.currentId)) {
@@ -208,6 +209,7 @@ function renderProjectList() {
     ul.innerHTML = list.map(p => `
         <li class="project-item${p.id === state.currentId ? ' active' : ''}${p.deleted_at ? ' deleted' : ''}" data-id="${escapeHtml(p.id)}">
             <div class="row"><span class="name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>${statusBadge(p, true)}</div>
+            ${window.forgePlan?.summary(p) || ''}
             <div class="sub"><code>${escapeHtml(p.id)}</code> · ${escapeHtml(p.workspace_alias || '-')} · Todo ${escapeHtml(p.progress?.text || '无')}</div>
             <div class="sub meta-line">
                 <span>${p.stats?.nodeCount || 0} 次变动 · 最近 ${escapeHtml(fmtTime(p.stats?.lastAt || p.updated_at))}</span>
@@ -238,7 +240,12 @@ async function selectProject(projectId, { keepTab = false } = {}) {
     state.currentId = projectId;
     renderProjectList();
     try {
-        state.detail = await call(api.projectForgeGetProject(projectId));
+        // 读工作计划失败不影响施工记录。
+        const [detail, home] = await Promise.all([
+            call(api.projectForgeGetProject(projectId)),
+            window.forgePlan?.read(projectId),
+        ]);
+        state.detail = { ...detail, home };
     } catch (error) {
         toast(`读取工程失败：${error.message}`, 'error');
         return;
@@ -264,7 +271,7 @@ function renderHeader() {
         const tid = String(wt.topic_id || '').trim();
         const isVirtual = tid.startsWith('vtopic_');
         const shortId = tid.length > 22 ? `${tid.slice(0, 12)}…${tid.slice(-6)}` : tid;
-        return `<button type="button" class="pf-topic-pill${isVirtual ? ' virtual' : ''}" data-copy-topic="${escapeHtml(tid)}" title="点击复制施工话题 ID：${escapeHtml(tid)}（登记于 ${escapeHtml(fmtTime(wt.registered_at))}）">${isVirtual ? '📡 外部会话' : '💬 施工话题'} ${maidHtml(wt.maid)} <code>${escapeHtml(shortId)}</code></button>`;
+        return `<button type="button" class="pf-topic-pill${isVirtual ? ' virtual' : ''}" data-copy-topic="${escapeHtml(tid)}" title="点击复制施工话题 ID：${escapeHtml(tid)}（登记于 ${escapeHtml(fmtTime(wt.registered_at))}）">${state.detail.home?.mainTopicIds?.includes(tid) ? '主工作 · ' : ''}${isVirtual ? '📡 外部会话' : '💬 施工话题'} ${maidHtml(wt.maid)} <code>${escapeHtml(shortId)}</code></button>`;
     }).join('')}</div>` : '';
     $('project-header').innerHTML = `
         <div class="pf-header-bar">
@@ -361,7 +368,8 @@ function renderOverview() {
             <td>${c.maid ? `<button class="btn" data-history-maid="${escapeHtml(c.maid)}">查看其改动</button>` : ''}</td>
         </tr>`).join('')}</tbody></table>` : '<p class="muted">暂无</p>';
 
-    $('pane-overview').innerHTML = `
+    window.forgePlan?.render(state.detail);
+    $('pf-overview-stats').innerHTML = `
         <div class="section-title">进度</div>
         <div class="stat-grid">
             <div class="stat"><div class="v">${escapeHtml(project.progress?.text || '无')}</div><div class="k">Todo 完成</div>${progressBar(project.progress)}</div>

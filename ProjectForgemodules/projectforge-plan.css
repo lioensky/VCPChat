@@ -1,0 +1,134 @@
+/* 施工台工作计划（工程首页）：沿用 projectforge.css 的 --pf-* 变量；编辑时输入框留在原行的位置。 */
+.pf-plan-summary,
+#pf-plan {
+    color: var(--pf-text);
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+}
+
+.pf-plan-summary {
+    margin-top: 5px;
+    font-size: 13px;
+}
+
+.pf-plan-summary strong,
+.pf-plan-result {
+    color: color-mix(in srgb, var(--pf-accent) 70%, var(--pf-text));
+}
+
+.pf-plan-summary strong {
+    margin-right: 6px;
+}
+
+#pf-plan {
+    container: plan / inline-size;
+    margin-bottom: 18px;
+}
+
+.pf-plan-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 0 24px;
+    align-items: start;
+    border-bottom: 1px solid var(--pf-border);
+}
+
+.pf-plan-layout > * { grid-column: 1 / -1; }
+
+.pf-plan-layout > [data-key='目标'] {
+    grid-area: 1 / 1 / 2 / -1;
+    padding-right: 7em;
+}
+
+.pf-plan-layout > [data-key='当前工作'] { grid-area: 2 / 1; }
+.pf-plan-layout > [data-key='待用户回应'] {
+    grid-area: 2 / 2;
+    background: var(--pf-code-bg);
+    border-inline-start: 2px solid var(--pf-accent);
+    padding: 12px 16px;
+    margin-bottom: 16px;
+}
+
+.pf-plan-row { padding-bottom: 16px; }
+
+.pf-plan-row h3 {
+    margin: 0 0 6px;
+    font-size: 13px;
+}
+
+.pf-plan-layout details h3 { display: none; }
+.pf-plan-layout details { border-top: 1px solid var(--pf-border); }
+
+.pf-plan-layout summary {
+    padding: 9px 4px;
+    color: var(--pf-sub);
+}
+
+.pf-plan-layout summary:hover { color: var(--pf-text); }
+
+.pf-plan-content {
+    white-space: pre-wrap;
+    max-width: 72em;
+    line-height: 1.75;
+}
+
+.pf-plan-content div + div { margin-top: 6px; }
+
+.pf-plan-point {
+    display: list-item;
+    margin-left: 1.2em;
+}
+
+.pf-plan-point::marker { color: var(--pf-accent); }
+
+.pf-plan-content code {
+    font: 12px Consolas, 'Cascadia Code', monospace;
+    color: var(--pf-sub);
+}
+
+
+.pf-plan-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.pf-plan-actions:empty, #pf-plan:not([data-manage='true']) .pf-plan-actions { display: none; }
+.pf-plan-layout button {
+    border: 1px solid var(--pf-border);
+    border-radius: 8px;
+    background: transparent;
+    font: inherit;
+    padding: 3px 9px;
+    color: var(--pf-sub);
+}
+.pf-plan-actions button:last-child { color: var(--pf-accent); }
+.pf-plan-layout button:hover { background: var(--pf-hover); }
+.pf-plan-layout button:disabled { opacity: .5; }
+
+.pf-plan-layout .pf-plan-mode {
+    grid-area: 1 / 2;
+    justify-self: end;
+    z-index: 1;
+    color: var(--pf-accent);
+}
+
+.pf-plan-row textarea {
+    width: 100%;
+    box-sizing: border-box;
+    display: block;
+    resize: vertical;
+    background: var(--pf-panel);
+    color: var(--pf-text);
+    border: 1px solid var(--pf-border);
+    padding: 6px 10px;
+    font: inherit;
+}
+.pf-plan-row textarea:focus { outline: 1px solid var(--pf-accent); }
+
+@container plan (width < 740px) {
+    .pf-plan-layout { grid-template-columns: minmax(0, 1fr); }
+    .pf-plan-layout .pf-plan-mode { grid-area: 1 / 1; }
+    .pf-plan-layout > [data-key='待用户回应'] { grid-area: 2 / 1; }
+    .pf-plan-layout > [data-key='当前工作'] { grid-area: 3 / 1; }
+}
