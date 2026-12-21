@@ -2,10 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const axios = require('axios');
 
 const deepMemo = require('../VCPDistributedServer/Plugin/DeepMemo/DeepMemoService');
-const originalAxiosPost = axios.post;
+const originalJev = globalThis.vcpJev;
 
 function createFacade(searchImpl) {
     return {
@@ -19,11 +18,12 @@ function createFacade(searchImpl) {
 
 test.beforeEach(() => {
     deepMemo._test.resetForTests();
-    axios.post = originalAxiosPost;
+    globalThis.vcpJev = {};
 });
 
 test.afterEach(() => {
-    axios.post = originalAxiosPost;
+    if (originalJev === undefined) delete globalThis.vcpJev;
+    else globalThis.vcpJev = originalJev;
 });
 
 function memoryWindow(index, content = `第${index}条回忆`) {
@@ -270,7 +270,6 @@ test('纯文本回忆不会被 HTML 清理流程破坏', () => {
 test('Rerank 配置限制为每批最多 25 文档和 64000 token', () => {
     const config = deepMemo._test.normalizeConfig({
         RerankSearch: 'True',
-        RerankUrl: 'http://localhost:8000/',
         RerankMaxDocumentsPerBatch: 99,
         RerankMaxTokensPerBatch: 999999
     });
@@ -294,16 +293,10 @@ test('启用 Rerank 时请求三倍 CDS 窗口并按跨批分数全局排序', a
         memoryWindow(1, '最高相关'),
         memoryWindow(2, '中相关')
     ];
-    axios.post = async (url, data, options) => {
-        rerankRequests.push({ url, data, options });
-        return {
-            data: {
-                results: data.documents.map((_, index) => ({
-                    index,
-                    relevance_score: [0.1, 0.9, 0.5][index]
-                }))
-            }
-        };
+    globalThis.vcpJev.decide = async (state, questions, options) => {
+        rerankRequests.push({ state, questions, options });
+        return { answers: Object.fromEntries(Object.keys(questions).map(id =>
+            [id, { noul: [0.1, 0.9, 0.5][Number(id.slice(1))] }])) };
     };
     deepMemo.initialize({
         services: {
@@ -319,11 +312,8 @@ test('启用 Rerank 时请求三倍 CDS 窗口并按跨批分数全局排序', a
             DeepMemoResultLimit: 1,
             MaxMemoTokens: 1000,
             RerankSearch: true,
-            RerankUrl: 'http://localhost:8000/',
-            RerankApi: 'secret',
-            RerankModel: 'test-reranker',
             RerankCandidateMultiplier: 3,
-            RerankMaxDocumentsPerBatch: 25,
+            RerankMaxDocumentsPerBatch: 2,
             RerankMaxTokensPerBatch: 60000
         }
     });
@@ -335,11 +325,10 @@ test('启用 Rerank 时请求三倍 CDS 窗口并按跨批分数全局排序', a
 
     assert.equal(capturedRequest.resultLimit, 3);
     assert.equal(capturedRequest.maxChars, 3000);
-    assert.equal(rerankRequests.length, 1);
-    assert.equal(rerankRequests[0].url, 'http://localhost:8000/v1/rerank');
-    assert.equal(rerankRequests[0].data.top_n, 3);
-    assert.equal(rerankRequests[0].data.documents.length, 3);
-    assert.equal(rerankRequests[0].options.headers.Authorization, 'Bearer secret');
+    assert.equal(rerankRequests.length, 2);
+    assert.deepEqual(Object.keys(rerankRequests[0].state.candidates), ['w0', 'w1']);
+    assert.equal(rerankRequests[1].questions.w2.type, 'noul');
+    assert.equal(rerankRequests[0].state.query, '相关回忆');
     assert.match(result, /最高相关/);
     assert.doesNotMatch(result, /低相关|中相关|不应直接使用/);
 });
@@ -347,16 +336,9 @@ test('启用 Rerank 时请求三倍 CDS 窗口并按跨批分数全局排序', a
 test('调用参数 rerank=true 可在全局默认关闭时请求精排', async () => {
     let capturedRequest;
     let rerankCalls = 0;
-    axios.post = async (_url, data) => {
+    globalThis.vcpJev.decide = async () => {
         rerankCalls++;
-        return {
-            data: {
-                results: data.documents.map((_, index) => ({
-                    index,
-                    relevance_score: index
-                }))
-            }
-        };
+        return { answers: { w0: { noul: 0 }, w1: { noul: 0.5 }, w2: { noul: 1 } } };
     };
     deepMemo.initialize({
         services: {
@@ -371,7 +353,6 @@ test('调用参数 rerank=true 可在全局默认关闭时请求精排', async (
         config: {
             DeepMemoResultLimit: 1,
             RerankSearch: false,
-            RerankUrl: 'http://localhost:8000'
         }
     });
 
@@ -389,7 +370,7 @@ test('调用参数 rerank=true 可在全局默认关闭时请求精排', async (
 test('调用参数 rerank=false 可在全局默认开启时强制跳过精排', async () => {
     let capturedRequest;
     let rerankCalls = 0;
-    axios.post = async () => {
+    globalThis.vcpJev.decide = async () => {
         rerankCalls++;
         throw new Error('不应调用 Rerank');
     };
@@ -406,7 +387,6 @@ test('调用参数 rerank=false 可在全局默认开启时强制跳过精排', 
         config: {
             DeepMemoResultLimit: 1,
             RerankSearch: true,
-            RerankUrl: 'http://localhost:8000'
         }
     });
 
@@ -424,7 +404,7 @@ test('调用参数 rerank=false 可在全局默认开启时强制跳过精排', 
 
 test('任一 Rerank 批次失败时按最终限制回退 CDS 原始排名', async () => {
     const warnings = [];
-    axios.post = async () => {
+    globalThis.vcpJev.decide = async () => {
         throw new Error('rerank unavailable');
     };
     deepMemo.initialize({
@@ -442,7 +422,6 @@ test('任一 Rerank 批次失败时按最终限制回退 CDS 原始排名', asyn
             DeepMemoResultLimit: 1,
             MaxMemoTokens: 1000,
             RerankSearch: true,
-            RerankUrl: 'http://localhost:8000'
         },
         logger: {
             warn(message) {
