@@ -44,8 +44,10 @@
         popoverEl: null,
         popoverAnchorEl: null,
         modalEl: null,
+        floatingHandle: null,
         selectedRuleId: null,
         _outsideClickHandler: null,
+        _modalVisibilityHandler: null,
 
         async init() {
             await this.loadStore();
@@ -550,13 +552,15 @@
         },
 
         _buildManagerModal() {
-            // 移除旧的
+            // 回收旧实例与监听，避免重复打开残留悬浮窗事件
+            this.closeManagerModal({ emitVisibilityEvent: false });
             const existing = document.getElementById('tavernManagerModal');
             if (existing) existing.remove();
 
             const modal = document.createElement('div');
-            modal.className = 'modal active';
+            modal.className = 'modal modal-floating-nonmodal vcp-ui-scope active';
             modal.id = 'tavernManagerModal';
+            modal.setAttribute('aria-modal', 'false');
             modal.innerHTML = `
                 <div class="modal-content tavern-modal-content">
                     <span class="close-button" data-action="close">×</span>
@@ -582,27 +586,58 @@
             this.modalEl = modal;
 
             modal.querySelector('[data-action="close"]').addEventListener('click', () => this.closeManagerModal());
-            modal.addEventListener('click', (e) => {
-                if (e.target === modal) this.closeManagerModal();
-            });
             modal.querySelector('[data-action="add"]').addEventListener('click', () => {
                 const select = modal.querySelector('[data-role="new-type"]');
                 this._addNewRule(select.value);
             });
 
+            // 兼容 ui-helpers capture 拦截 .close-button 后仅派发 modal-visibility-changed 的关闭路径
+            this._modalVisibilityHandler = (event) => {
+                const detail = event.detail || {};
+                if (detail.modalId !== 'tavernManagerModal' || detail.active !== false) return;
+                if (detail.root && detail.root !== modal) return;
+                this.closeManagerModal({ emitVisibilityEvent: false });
+            };
+            document.addEventListener('modal-visibility-changed', this._modalVisibilityHandler);
+
+            this.floatingHandle = window.VCPFloatingWindow?.attach?.(modal, {
+                storageKey: 'vcp_floating_modal_tavernManagerModal',
+                minWidth: 640,
+                minHeight: 380,
+            }) || null;
+
+            document.dispatchEvent(new CustomEvent('modal-visibility-changed', {
+                detail: { modalId: 'tavernManagerModal', active: true, root: modal },
+            }));
+
             this._renderManagerList();
             this._renderManagerEditPanel();
         },
 
-        closeManagerModal() {
+        closeManagerModal({ emitVisibilityEvent = true } = {}) {
+            if (this._modalVisibilityHandler) {
+                document.removeEventListener('modal-visibility-changed', this._modalVisibilityHandler);
+                this._modalVisibilityHandler = null;
+            }
             window.VCPTextZoom?.closeAll?.();
             if (this.sortableInstance) {
                 this.sortableInstance.destroy();
                 this.sortableInstance = null;
             }
-            if (this.modalEl) {
-                this.modalEl.remove();
+            if (this.floatingHandle) {
+                this.floatingHandle.destroy?.();
+                this.floatingHandle = null;
+            }
+            const closingModal = this.modalEl;
+            if (closingModal) {
+                closingModal.classList.remove('active');
+                closingModal.remove();
                 this.modalEl = null;
+                if (emitVisibilityEvent) {
+                    document.dispatchEvent(new CustomEvent('modal-visibility-changed', {
+                        detail: { modalId: 'tavernManagerModal', active: false, root: closingModal },
+                    }));
+                }
             }
         },
 

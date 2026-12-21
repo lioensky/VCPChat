@@ -464,3 +464,9 @@ export function attachFloatingWindow(modal, options = {}) {
     sync({ bringFront: modal.classList.contains('active') });
     return state.api;
 }
+
+if (typeof globalThis !== 'undefined') {
+    globalThis.VCPFloatingWindow = Object.freeze({
+        attach: attachFloatingWindow,
+    });
+}
