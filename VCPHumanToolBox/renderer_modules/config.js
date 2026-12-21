@@ -960,7 +960,7 @@ export const tools = {
                     { name: 'folder', type: 'text', required: false, advanced: false, placeholder: '日记文件夹，例如：VCP开发', description: '作用域：必须提供 folder/maid，或显式开启全库搜索；可与 maid 同时使用' },
                     { name: 'maid', type: 'text', required: false, advanced: false, placeholder: '按署名限定作用域', description: '作用域：必须提供 maid/folder，或显式开启全库搜索；可与 folder 同时使用' },
                     { name: 'search_all_knowledge_bases', type: 'checkbox', required: false, advanced: false, default: false, description: '显式开启全库对比；启用后可不填 folder/maid' },
-                    { name: 'k', type: 'number', required: false, default: 5, min: 1, max: 100, step: 1, description: '每条轨道展示的 Top-K 数量，默认 5，最大 100' },
+                    { name: 'k', type: 'number', required: false, default: 10, min: 1, max: 100, step: 1, description: '每条轨道展示的 Top-K 数量，默认 10，最大 100' },
                     { name: 'candidate_k', type: 'number', required: false, default: 30, min: 1, max: 100, step: 1, placeholder: '默认 30，必须不小于 k', description: '过滤后的共同候选池大小，默认 30，最大 100，且不得小于 k；外部 Rerank 和 Jev 使用完整共同候选池，Jev 仍受 JevRerankMaxChoices 限制' },
                     { name: 'tag_boost', type: 'number', required: false, default: 0.6, min: 0, max: 1, step: 0.05, description: 'RiverMemo 共享感知强度，仅支持数值；+ 后缀已退休' },
                     { name: 'core_tags', type: 'textarea', required: false, placeholder: 'JSON 数组或逗号、空格分隔的核心 Tag', description: 'RiverMemo 共享感知的核心标签' },
