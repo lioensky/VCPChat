@@ -2331,6 +2331,22 @@ export const chatManager = (() => {
 
         let observedEffectiveCount = 0;
         try {
+            // 流式收尾不传 history：先用话题列表排除已起名的话题，避免每轮都跨进程复制整份历史。
+            // 前台副本只用于省略预检；需要起名时仍在读完历史后按最新配置复核。
+            if (!Array.isArray(target?.history) && !retryMap?.has(summaryKey)
+                && typeof electronAPI.getAgentTopics === 'function') {
+                const localTopics = currentSelectedItem?.id === targetAgentId
+                    ? currentSelectedItem.config?.topics ?? currentSelectedItem.topics : null;
+                const localTopic = localTopics?.find?.(topic => topic?.id === targetTopicId);
+                if (!localTopic || !globalThis.topicTitleInput.isUntitled(localTopic.name, 'agent')) {
+                    let list;
+                    try {
+                        list = await electronAPI.getAgentTopics(targetAgentId);
+                    } catch { /* 预检失败时沿用原有读取流程 */ }
+                    const topic = Array.isArray(list) && list.find(t => t?.id === targetTopicId);
+                    if (topic && !globalThis.topicTitleInput.isUntitled(topic.name, 'agent')) return;
+                }
+            }
             // afterPersist 已完成落盘；未显式传入 history 时统一从权威历史存储读取，避免前台内存引用滞后漏判
             const targetHistory = Array.isArray(target?.history)
                 ? target.history
