@@ -126,12 +126,21 @@ function paint(doc, card, animate) {
         badge.className = 'vcp-tool-label';
         box.querySelector('.diary-header,.diary-update-header,.vcp-tool-summary').append(badge);
     }
-    for (const row of parser.rows) {
+    // Rows are appended in order and only the last one can still grow, so an
+    // unchanged card resumes from the previous frame's last row.
+    const start = changed ? 0 : card.lastRow;
+    card.lastRow = Math.max(0, parser.rows.length - 1);
+    for (let i = start; i < parser.rows.length; i++) {
+        const row = parser.rows[i];
+        // Diary cards do not display metadata rows; skip them before any DOM lookup.
+        if (diary && !['Content','content','target','replace','Tag','tag'].includes(row.key)) {
+            row.node = null;
+            continue;
+        }
         if (changed || !row.node) {
             if (row.sealed) { row.value = row.sealed.join('') + row.value; row.sealed = null; }
             row.offset = 0;
             const target = diary ? box.querySelector(update ? (row.key === 'target' ? '.diary-update-before .diary-update-content' : '.diary-update-after .diary-update-content') : '.diary-content') : box.querySelector('.vcp-tool-details');
-            if (diary && !['Content','content','target','replace','Tag','tag'].includes(row.key)) continue;
             row.node = doc.createElement(diary ? 'div' : 'pre');
             row.node.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;margin:0';
             if (!diary) row.node.append(row.key + ': ');
