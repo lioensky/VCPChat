@@ -184,8 +184,37 @@
         }
         draw();
     }
+    const filter = $('.ml-filter'), needle = $('.ml-filter input');
+    const toggle = $('.ml-toggle');
+    function syncToggle() {
+        const selected = [...folders.querySelectorAll(':checked')].map(x=>x.value);
+        toggle.textContent = `${folders.hidden?'展开':'收起'} · 已选 ${selected.length}`;
+        toggle.title = selected.join('、') || '选择检索索引';
+        toggle.setAttribute('aria-expanded',String(!folders.hidden));
+    }
+    function expand(open) {
+        toggle.hidden = scope.value==='all';
+        filter.hidden = folders.hidden = toggle.hidden || !open;
+        syncToggle();
+    }
+    toggle.addEventListener('click',()=>expand(folders.hidden));
+    function filterFolders() {
+        const q = needle.value.trim().toLowerCase();
+        let visible = 0;
+        for (const label of folders.querySelectorAll('label')) {
+            label.hidden = !label.textContent.toLowerCase().includes(q);
+            if (!label.hidden) visible++;
+        }
+        $('.ml-filter small').textContent = `匹配 ${visible}`;
+        syncToggle();
+        folders.scrollTop = 0;
+    }
+    needle.addEventListener('input',filterFolders);
+    folders.addEventListener('change',()=>{
+        const top=folders.scrollTop; filterFolders(); folders.scrollTop=top;
+    });
     function refreshFolders() {
-        folders.hidden=scope.value==='all';
+        expand(true);
         if (folders.hidden) return;
         const selected=new Set([...folders.querySelectorAll(':checked')].map(x=>x.value));
         folders.replaceChildren();
@@ -196,6 +225,7 @@
             label.append(input,name); folders.append(label);
         }
         if (!folders.childElementCount) folders.append('索引列表尚不可用，请刷新文件夹后重试。');
+        filterFolders();
     }
     scope.addEventListener('change',refreshFolders);
     document.querySelector('#lab-open').addEventListener('click',()=>{
@@ -215,8 +245,10 @@
             k:fields.k.valueAsNumber,candidateK:fields.candidateK.valueAsNumber,compareJev:fields.jev.checked,searchAll:scope.value==='all',
             folders:scope.value==='all'?[]:[...folders.querySelectorAll(':checked')].map(x=>x.value)};
         if (!args.query || args.k>args.candidateK || (!args.searchAll && !args.folders.length)) {
+            if (!args.searchAll && !args.folders.length) expand(true);
             status.textContent='请输入查询、选择索引并确保 K 不超过候选数';return;
         }
+        expand(false);
         const controller=new AbortController(); pending=controller;
         const timer=setTimeout(()=>controller.abort(),150000);
         $('.ml-run').textContent='停止等待'; status.textContent='检索中…';body.replaceChildren();

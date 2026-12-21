@@ -1,0 +1,62 @@
+.folder-item.rf-folder {
+    color:var(--accent-color);
+    border-inline-start:3px solid var(--accent-color);
+}
+
+.rf-folder::after {
+    content:'LINK';
+    font:600 10px system-ui;
+    letter-spacing:1px;
+    margin-left:auto;
+    color:var(--accent-color);
+}
+
+#rf-editor {
+    width:min(780px,90vw);
+    padding:22px;
+    border:1px solid var(--memo-border-strong);
+    border-radius:18px;
+    margin:auto;
+    background:var(--memo-surface-strong);
+    color:var(--text-primary);
+    box-shadow:var(--memo-shadow-lg);
+    -webkit-app-region:no-drag;
+}
+
+#rf-editor::backdrop {
+    background:var(--memo-backdrop);
+}
+
+#rf-editor[open] {
+    display:grid;
+    gap:14px;
+}
+
+#rf-editor :is(header,footer) {
+    display:flex;
+    gap:12px;
+    align-items:center;
+    justify-content:space-between;
+    flex-wrap:wrap;
+}
+
+#rf-editor textarea {
+    height:42vh;
+    resize:vertical;
+    font:15px/1.8 Consolas,monospace;
+}
+
+#rf-editor [hidden],#memo-lab .ml-filter[hidden],#memo-lab .ml-folders label[hidden] {
+    display:none;
+}
+
+#rf-editor :is(input,textarea) {
+    width:100%;
+    box-sizing:border-box;
+    padding:12px;
+}
+
+#rf-editor :is(b,span) {
+    color:var(--accent-color);
+    overflow-wrap:anywhere;
+}

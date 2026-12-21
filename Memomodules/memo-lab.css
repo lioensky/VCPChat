@@ -28,6 +28,34 @@
     background:var(--memo-backdrop);
 }
 
+#memo-lab .ml-bar:has(.ml-maid) {
+    flex-wrap:nowrap;
+}
+
+#memo-lab .ml-maid {
+    width:clamp(85px,15vw,175px);
+}
+
+#memo-lab .ml-filter:not([hidden]) {
+    display:flex;
+    align-items:center;
+    gap:6px;
+    flex:0 1 220px;
+    min-width:125px;
+    white-space:nowrap;
+}
+
+#memo-lab .ml-toggle,#memo-lab select {
+    flex:none;
+}
+
+#memo-lab [role="status"] {
+    min-width:0;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+}
+
 #memo-lab .ml-folders[hidden] {
     display:none;
 }

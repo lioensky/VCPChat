@@ -1,4 +1,4 @@
-/* global dismissAssociationConfig */
+/* global dismissAssociationConfig, memoLinks */
 /**
  * Memomodules/memo.js
  * VCP Agent 记忆管理中心逻辑
@@ -291,6 +291,7 @@ function setupEventListeners() {
 
     // 新建日记弹窗
     document.getElementById('create-memo-btn').onclick = () => {
+        if (memoLinks.isLink(currentFolder)) return memoLinks.open();
         const now = new Date();
         newMemoDateInput.value = now.toISOString().split('T')[0];
         newMemoMaidInput.value = memoUserName || '用户';
@@ -555,7 +556,7 @@ async function loadFolders() {
     try {
         const data = await apiFetch('/folders');
         globalThis.memoFolderCatalog = Object.freeze([...new Set(data.folders)]);
-        renderFolders(data.folders);
+        renderFolders(data.folders.some(memoLinks.isLink) ? data.folders : [...data.folders,'RiverFix']);
         if (!currentFolder) {
             if (folderOrder.length > 0) {
                 selectFolder(folderOrder[0]);
@@ -622,6 +623,11 @@ function renderFolders(folders) {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                 <span>${escapeHtml(folder)}</span>
             `;
+            if (memoLinks.isLink(folder)) {
+                item.classList.add('rf-folder');
+                item.title = '语义链接声明 · 保存不发布';
+                item.querySelector('path').setAttribute('d','M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2');
+            }
             item.onclick = () => selectFolder(folder);
 
             item.ondragstart = (e) => {
@@ -662,6 +668,7 @@ function renderFolders(folders) {
             };
 
             item.oncontextmenu = (e) => {
+                if (memoLinks.isLink(folder)) return e.preventDefault();
                 showContextMenu(e, [
                     {
                         label: '删除文件夹',
@@ -679,7 +686,7 @@ function renderFolders(folders) {
 
             content.appendChild(item);
 
-            if (folder !== currentFolder) {
+            if (folder !== currentFolder && !memoLinks.isLink(folder)) {
                 const opt = document.createElement('option');
                 opt.value = folder;
                 opt.textContent = folder;
@@ -706,10 +713,21 @@ async function toggleCategory(catId) {
     await saveMemoConfig();
 }
 
+function setLinkMode(folder) {
+    const link = memoLinks.isLink(folder);
+    if (link && isBatchMode) document.getElementById('cancel-batch-btn').click();
+    const create = document.getElementById('create-memo-btn');
+    create.lastChild.textContent = link ? ' 新建链接' : ' 新建日记';
+    if (!isBatchMode) document.getElementById('batch-edit-btn').style.display = link ? 'none' : 'inline-flex';
+}
+let listEpoch = 0;
 async function selectFolder(folderName) {
     if (memoStartupBlocked) return;
+    searchAbortController?.abort();
+    searchAbortController = null;
     currentFolder = folderName;
-    currentFolderNameEl.textContent = folderName;
+    setLinkMode(folderName);
+    currentFolderNameEl.textContent = memoLinks.isLink(folderName) ? 'RiverFix · 链接声明（保存不发布）' : folderName;
 
     document.querySelectorAll('.folder-item').forEach(el => {
         el.classList.toggle('active', el.querySelector('span').textContent === folderName);
@@ -719,21 +737,24 @@ async function selectFolder(folderName) {
 }
 
 async function loadMemos(folderName) {
+    const epoch = ++listEpoch;
     try {
         memoGridEl.innerHTML = '<div style="padding: 20px; color: var(--text-secondary);">加载中...</div>';
-        const data = await apiFetch(`/folder/${encodeURIComponent(folderName)}`);
-        const memos = data.memos || data.notes || [];
+        const link = memoLinks.isLink(folderName);
+        const data = await apiFetch(link ? '/riverfix' : `/folder/${encodeURIComponent(folderName)}`);
+        if (epoch !== listEpoch || currentFolder !== folderName) return;
+        const memos = link ? data.files.map(f => ({name:f.path,folderName,preview:f.preview})) : data.memos || data.notes || [];
         allMemos = memos;
         renderMemos(memos);
     } catch (error) {
-        memoGridEl.innerHTML = `<div style="padding: 20px; color: var(--danger-color);">加载失败: ${escapeHtml(error.message)}</div>`;
+        if (epoch === listEpoch && currentFolder === folderName) memoGridEl.textContent = '加载失败：' + error.message;
     }
 }
 
 function renderMemos(memos) {
     memoGridEl.innerHTML = '';
     if (memos.length === 0) {
-        memoGridEl.innerHTML = '<div style="padding: 20px; color: var(--text-secondary);">该文件夹下暂无日记</div>';
+        memoGridEl.textContent = memoLinks.isLink(currentFolder) ? '暂无链接，点击右上角「新建链接」' : '该文件夹下暂无日记';
         return;
     }
 
@@ -748,7 +769,8 @@ function renderMemos(memos) {
         const isSelected = selectedMemos.has(memoId);
         card.className = `memo-card glass glass-hover ${isBatchMode ? 'selectable' : ''} ${isSelected ? 'selected' : ''}`;
 
-        const dateStr = new Date(memo.lastModified).toLocaleString();
+        const link = memoLinks.isLink(memoFolder);
+        const dateStr = link ? '◇ RiverFix · 编辑链接' : new Date(memo.lastModified).toLocaleString();
         const previewText = memo.preview || '无预览内容';
 
         card.dataset.memoId = memoId;
@@ -782,7 +804,9 @@ function renderMemos(memos) {
             </div>
         `;
 
+        if (link) card.querySelector('.association-btn').remove();
         card.onclick = (e) => {
+            if (link) return memoLinks.open(memo.name);
             if (e.target.closest('.association-btn')) {
                 e.stopPropagation();
                 openAssociationConfig(memo);
@@ -876,8 +900,10 @@ async function openMemo(memo) {
     try {
         const memoFolder = memo.folderName || currentFolder;
 
+        if (memoLinks.isLink(memoFolder)) return memoLinks.open(memo.name);
         if (memoFolder !== currentFolder) {
             currentFolder = memoFolder;
+            setLinkMode(memoFolder);
             document.querySelectorAll('.folder-item').forEach(el => {
                 const span = el.querySelector('span');
                 if (span && span.textContent === memoFolder) {
@@ -1251,6 +1277,7 @@ async function handleCreateMemo() {
 }
 
 async function searchMemos(term) {
+    ++listEpoch;
     if (searchAbortController) {
         searchAbortController.abort();
     }

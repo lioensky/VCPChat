@@ -48,3 +48,41 @@ test('Memo lab ignores cancelled results and reports denied transport',async t=>
     release({ok:true,json:async()=>data});await tick();
     assert.match($('#memo-lab [role=status]').textContent,/未授权/);assert.equal($('.ml-copy'),null);
 });
+
+test('index search retains invisible checked folders',t=>{
+    const {$,w}=setup(t,()=>{});
+    const scope=$('#memo-lab select');scope.value='pick';scope.dispatchEvent(new w.Event('change'));
+    const a=$('.ml-folders input');a.click();
+    const q=$('.ml-filter input');q.value='b';q.dispatchEvent(new w.Event('input'));
+    assert.equal(a.parentElement.hidden,true);assert.equal(a.checked,true);
+    assert.equal($('.ml-folders label:not([hidden])').textContent,'B');
+});
+test('link editor keeps hashes and never posts to diary routes',async t=>{
+    const {$,w}=setup(t,()=>{});
+    const d=$('#rf-editor');d.showModal=()=>{d.open=true;};d.close=()=>{d.open=false;};
+    w.confirm=()=>true;w.currentFolder='RiverFix';w.loadMemos=()=>{};
+    const calls=[];
+    w.apiFetch=async (url,o)=>{const body=JSON.parse(o?.body||'{}');calls.push([url,body.expectedHash]);return {path:'x.md',text:'Title: X',hash:String(calls.length),staged:true};};
+    w.eval(file('-riverfix.js'));
+    await w.memoLinks.open();$('#rf-editor input').value='x';
+    const save=$('[data-rf=save]');save.click();await tick();save.click();await tick();
+    $('[data-rf=close]').click();await w.memoLinks.open('x.md');
+    $('[data-rf=delete]').click();await tick();
+    assert.deepEqual(calls,[['/riverfix/create',null],['/riverfix/save','1'],['/riverfix/read?path=x.md',undefined],['/riverfix/delete','3']]);
+});
+
+test('valid submit collapses indices without changing subsequent scope',async t=>{
+    const calls=[];
+    const {$,w}=setup(t,async (_,name,args)=>{calls.push(args);return {ok:true,json:async()=>data};});
+    const scope=$('#memo-lab select');scope.value='pick';scope.dispatchEvent(new w.Event('change'));
+    const panel=$('.ml-folders'), filter=$('.ml-filter input');
+    assert.equal(filter.closest('.ml-bar'),$('.ml-maid').parentElement);
+    $('.ml-run').click();assert.equal(panel.hidden,false);
+    $('.ml-folders input').click();filter.value='b';filter.dispatchEvent(new w.Event('input'));
+    for(let i=0;i<2;i++){
+        $('.ml-run').click();await tick();assert.equal(panel.hidden,true);
+        assert.equal(calls[i].folders.join(),'A');assert.equal(calls[i].searchAll,false);
+    }
+    $('.ml-toggle').click();assert.equal(panel.hidden,false);assert.equal(filter.value,'b');
+    assert.equal($('.ml-folders input').checked,true);
+});

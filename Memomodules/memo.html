@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="memo.css">
     <link rel="stylesheet" href="memo-thread.css">
     <link rel="stylesheet" href="memo-lab.css">
+    <link rel="stylesheet" href="memo-riverfix.css">
     <link rel="stylesheet" href="../styles/components/text-zoom-modal.css">
     <!-- KaTeX for LaTeX rendering -->
     <link rel="stylesheet" href="../vendor/katex.min.css">
@@ -723,11 +724,21 @@
         <div class="ml-bar">
             <select aria-label="索引范围"><option value="all">全库</option><option value="pick">勾选索引</option></select>
             <input class="ml-maid" maxlength="256" placeholder="首行署名（可选）" aria-label="首行署名">
+            <button type="button" class="ml-toggle" aria-controls="ml-indices" aria-expanded="false" hidden>展开索引</button>
+            <div class="ml-filter" hidden><input type="search" placeholder="过滤索引名称…" aria-label="过滤索引名称"> <small></small></div>
             <span role="status"></span>
         </div>
-        <div class="ml-folders" hidden></div>
+        <div id="ml-indices" class="ml-folders" hidden></div>
         <div class="ml-body"></div>
     </dialog>
     <script src="memo-lab.js"></script>
+    <dialog id="rf-editor" aria-label="RiverFix 链接编辑器">
+        <header><b>◇ RiverFix · 链接文件</b><button type="button" class="glass-btn" data-rf="close">关闭</button></header>
+        <input class="glass-input" placeholder="链接文件名（默认 .md）" aria-label="链接文件名">
+        <small>Title: 标题　·　每行一条 Link: 源 → 目标 [权重]　·　↔ 双向，权重 0–2，0 禁用</small>
+        <textarea class="glass-input" spellcheck="false" aria-label="链接声明" placeholder="Title: 示例&#10;Link: 特异标签 → 父概念 [1.0]"></textarea>
+        <footer><button class="glass-btn danger" data-rf="delete">删除链接</button><span role="status"></span><button class="glass-btn primary" data-rf="save">保存链接</button></footer>
+    </dialog>
+    <script src="memo-riverfix.js"></script>
 </body>
 </html>
