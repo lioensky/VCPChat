@@ -217,3 +217,62 @@ test('late hydration does not overwrite a changed draft or resurrect a deleted i
         assert.deepEqual(attachmentOwner.get(), []);
     } finally { owner.dispose(); }
 });
+
+test('getDefaultEmptyText treats ambient {{VCPChatCanvas}} placeholder as empty draft on send/switch and projects it to empty topics while active', async () => {
+    const input = { value: '' };
+    const attachmentOwner = createMainChatAttachmentOwner();
+    const selectedItemRef = ref({ id: 'nova', type: 'agent' });
+    const topicIdRef = ref('topic_a');
+    let canvasAutoFill = true;
+    const patches = [];
+
+    const owner = createMainChatDraftOwner({
+        inputElement: input,
+        attachmentOwner,
+        selectedItemRef,
+        topicIdRef,
+        getDefaultEmptyText: () => (canvasAutoFill ? '{{VCPChatCanvas}}' : ''),
+        syncDebounceMs: 5,
+        windowRef: null,
+        chatAPI: {
+            patchComposerDrafts: patch => patches.push(patch),
+        },
+    });
+    try {
+        // 1) 用户在话题 A 打字后暂存了草稿，随后发送成功并自动补位为纯 {{VCPChatCanvas}}：必须删除旧草稿，不持久化环境占位符
+        input.value = '待发送正文 {{VCPChatCanvas}}';
+        owner.onInput();
+        owner.flushChanges();
+        assert.equal(owner.getDraft({ id: 'nova', type: 'agent' }, 'topic_a')?.text, '待发送正文 {{VCPChatCanvas}}');
+
+        input.value = '{{VCPChatCanvas}}';
+        owner.onInput();
+        owner.flushChanges();
+        assert.equal(owner.getDraft({ id: 'nova', type: 'agent' }, 'topic_a'), null);
+        assert.deepEqual(patches.at(-1), { 'agent:nova:topic_a': null });
+
+        // 2) Canvas 开启期间切换到无草稿的新话题 B，输入框自动投影 {{VCPChatCanvas}}；在话题 B 写下真实草稿则正常保存
+        topicIdRef.set('topic_b');
+        owner.syncScope();
+        assert.equal(input.value, '{{VCPChatCanvas}}');
+
+        input.value = '话题 B 手写草稿';
+        owner.onInput();
+
+        // 3) 切回空话题 A 仍投影 {{VCPChatCanvas}}；关闭 Canvas 后切到空话题 C 则为空字符串，切回话题 B 原样恢复手写草稿
+        topicIdRef.set('topic_a');
+        owner.syncScope();
+        assert.equal(input.value, '{{VCPChatCanvas}}');
+
+        canvasAutoFill = false;
+        topicIdRef.set('topic_c');
+        owner.syncScope();
+        assert.equal(input.value, '');
+
+        topicIdRef.set('topic_b');
+        owner.syncScope();
+        assert.equal(input.value, '话题 B 手写草稿');
+    } finally {
+        owner.dispose();
+    }
+});

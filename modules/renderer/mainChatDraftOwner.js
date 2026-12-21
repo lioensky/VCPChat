@@ -69,6 +69,7 @@ export function createMainChatDraftOwner({
     attachmentOwner,
     selectedItemRef,
     topicIdRef,
+    getDefaultEmptyText = null,
     autoResize = null,
     notifySendStateChanged = null,
     syncInputOptimization = null,
@@ -141,7 +142,13 @@ export function createMainChatDraftOwner({
             if (next.length || attachments.length) attachments = next;
             attachmentSource = source;
         }
-        if (!text.trim() && attachments.length === 0) {
+        const resolveDefaultEmptyText = () => {
+            const raw = typeof getDefaultEmptyText === 'function' ? getDefaultEmptyText() : '';
+            return typeof raw === 'string' ? raw : '';
+        };
+        const defaultEmptyText = resolveDefaultEmptyText();
+        const isDefaultPlaceholderOnly = Boolean(defaultEmptyText && text.trim() === defaultEmptyText.trim());
+        if ((!text.trim() || isDefaultPlaceholderOnly) && attachments.length === 0) {
             deleteDraft(key);
             return;
         }
@@ -160,7 +167,12 @@ export function createMainChatDraftOwner({
     const projectEntryToDom = (entry) => {
         projecting = true;
         try {
-            const nextText = typeof entry?.text === 'string' ? entry.text : '';
+            const fallbackText = typeof getDefaultEmptyText === 'function'
+                ? (getDefaultEmptyText() || '')
+                : '';
+            const nextText = typeof entry?.text === 'string'
+                ? entry.text
+                : (typeof fallbackText === 'string' ? fallbackText : '');
             const nextAttachments = Array.isArray(entry?.attachments)
                 ? entry.attachments.map(serializeAttachment).filter(Boolean)
                 : [];
@@ -301,7 +313,11 @@ export function createMainChatDraftOwner({
             }
             const currentKey = toDraftScopeKey(selectedItemRef?.get?.(), topicIdRef?.get?.());
             if (currentKey && drafts.has(currentKey)) {
-                const domEmpty = !(inputElement?.value || '').trim()
+                const fallbackText = typeof getDefaultEmptyText === 'function'
+                    ? (getDefaultEmptyText() || '')
+                    : '';
+                const domTrimmed = (inputElement?.value || '').trim();
+                const domEmpty = (!domTrimmed || (typeof fallbackText === 'string' && fallbackText && domTrimmed === fallbackText.trim()))
                     && (attachmentOwner?.get?.() || []).length === 0;
                 if (domEmpty) {
                     activeKey = currentKey;

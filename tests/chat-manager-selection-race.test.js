@@ -1802,3 +1802,105 @@ test('ordinary send preflight counts expanded text before compaction or admissio
         }
     }
 });
+
+test('admission send re-populates {{VCPChatCanvas}} placeholder, dispatches input event, and deduplicates stop-retract drafts while Canvas is open', async () => {
+    const requests = [];
+    const fixture = createFixture({
+        topicAdmissionSubmit: async request => {
+            requests.push(structuredClone(request));
+            return { success: true, queued: true, entryId: `entry-${requests.length}` };
+        },
+    });
+    try {
+        await selectAdmissionFixture(fixture);
+        const input = fixture.window.document.getElementById('messageInput');
+        let inputEvents = 0;
+        input.addEventListener('input', () => { inputEvents += 1; });
+
+        // 1) Canvas 独立视窗存在且开启自动填入：带占位符发送后自动补位并触发 input 事件
+        fixture.canvas.emitContent({ path: 'canvas.md', autoFillPlaceholder: true });
+        assert.equal(fixture.chatManager.isCanvasAutoFillActive(), true);
+        assert.equal(input.value, '{{VCPChatCanvas}}');
+        inputEvents = 0;
+
+        input.value = '帮我重构这个函数 {{VCPChatCanvas}}';
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].message.content, '帮我重构这个函数 {{VCPChatCanvas}}');
+        assert.equal(input.value, '{{VCPChatCanvas}}');
+        assert.equal(inputEvents, 1);
+
+        // 2) 发出后 3 秒内按停止撤回：若当前框内仅是自动补位的 {{VCPChatCanvas}} 且原稿已含占位符，不重复叠出两份占位符
+        fixture.chatManager.restoreSentDrafts([requests[0].message]);
+        assert.equal(input.value, '帮我重构这个函数 {{VCPChatCanvas}}');
+
+        // 3) 用户手动删掉占位符只发纯文本：发送后依然在新一轮空对话框自动补位 {{VCPChatCanvas}}
+        input.value = '这轮不带画布正文';
+        inputEvents = 0;
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(requests.length, 2);
+        assert.equal(requests[1].message.content, '这轮不带画布正文');
+        assert.equal(input.value, '{{VCPChatCanvas}}');
+        assert.equal(inputEvents, 1);
+
+        // 4) Canvas 关闭自动填入或关闭窗口后，发送不再补位
+        fixture.canvas.emitContent({ path: 'canvas.md', autoFillPlaceholder: false });
+        assert.equal(fixture.chatManager.isCanvasAutoFillActive(), false);
+        assert.equal(input.value, '');
+        input.value = '关闭自动填入后的消息';
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(input.value, '');
+
+        fixture.canvas.emitContent({ path: 'canvas.md', autoFillPlaceholder: true });
+        fixture.canvas.emitClosed();
+        assert.equal(fixture.chatManager.isCanvasAutoFillActive(), false);
+        input.value = '关窗后的消息';
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(input.value, '');
+    } finally {
+        fixture.dom.window.close();
+    }
+});
+
+test('group send awaits groupRenderer admission outcome before re-populating {{VCPChatCanvas}} and preserves draft on failure', async () => {
+    let shouldSucceed = false;
+    let fixture;
+    fixture = createFixture({
+        groupRenderer: {
+            isPendingUserMessage: () => false,
+            acknowledgePendingUserMessage: () => {},
+            loadGroupChatHistory: async () => {},
+            handleSendGroupMessage: async () => {
+                if (!shouldSucceed) return { success: false, error: 'queue rejected' };
+                const input = fixture.window.document.getElementById('messageInput');
+                input.value = '';
+                fixture.attachmentRef.set([]);
+                return { success: true, queued: true };
+            },
+        },
+    });
+    try {
+        const selecting = fixture.chatManager.selectItem('group-jev', 'group', 'JEV Group', null, fixture.configs['group-jev']);
+        await new Promise(resolve => setImmediate(resolve));
+        fixture.topicRequests.get('group-jev').resolve(fixture.configs['group-jev'].topics);
+        await selecting;
+
+        const input = fixture.window.document.getElementById('messageInput');
+        fixture.canvas.emitContent({ path: 'group-canvas.md', autoFillPlaceholder: true });
+
+        // 群聊入队失败：保留原草稿，不被提前清空或覆盖为裸占位符
+        input.value = '群聊失败保留草稿 {{VCPChatCanvas}}';
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(input.value, '群聊失败保留草稿 {{VCPChatCanvas}}');
+
+        // 群聊入队成功：清空后自动补位 {{VCPChatCanvas}} 并触发冒泡 input 事件
+        shouldSucceed = true;
+        let inputEvents = 0;
+        input.addEventListener('input', () => { inputEvents += 1; });
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(input.value, '{{VCPChatCanvas}}');
+        assert.equal(inputEvents, 1);
+    } finally {
+        fixture.dom.window.close();
+    }
+});

@@ -315,6 +315,7 @@ const mainChatDraftOwner = createMainChatDraftOwner({
     attachmentOwner: mainChatAttachmentOwner,
     selectedItemRef: currentSelectedItemRef,
     topicIdRef: currentTopicIdRef,
+    getDefaultEmptyText: () => (chatManager?.isCanvasAutoFillActive?.() ? '{{VCPChatCanvas}}' : ''),
     autoResize: () => uiHelperFunctions?.autoResizeTextarea?.(messageInput),
     notifySendStateChanged: () => mainChatSendOwner?.update?.(),
     syncInputOptimization: () => {
@@ -448,9 +449,15 @@ if (window.VCPAttachmentEditHelper) {
         },
     });
 }
+const hasSubstantiveComposerText = () => {
+    const trimmed = messageInput.value.trim();
+    if (!trimmed) return false;
+    if (chatManager?.isCanvasAutoFillActive?.() && trimmed === '{{VCPChatCanvas}}') return false;
+    return true;
+};
 const mainChatSendOwner = createMainChatSendOwner({
     hasDraft: () => ['agent', 'group'].includes(currentSelectedItemRef.get()?.type)
-        && Boolean(messageInput.value.trim() || mainChatAttachmentOwner.ref.get().length),
+        && Boolean(hasSubstantiveComposerText() || mainChatAttachmentOwner.ref.get().length),
     button: sendMessageBtn,
     inputElement: messageInput,
     messagesRoot: chatMessagesDiv,
