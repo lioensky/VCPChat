@@ -14,6 +14,8 @@ const PLUGIN_DIR = path.join(__dirname, '..', '..', 'VCPDistributedServer', 'Plu
 const CHANNELS = [
     'project-forge:list-projects',
     'project-forge:get-project',
+    'project-forge:get-home',
+    'project-forge:update-home',
     'project-forge:get-timeline',
     'project-forge:export-report',
     'project-forge:search-history',
@@ -98,6 +100,10 @@ function initialize({ workspaceService = null, subscriptions = null, ipcMain: in
 
     ipcMain.handle('project-forge:list-projects', wrap((options = {}) => forge().listProjects(options)));
     ipcMain.handle('project-forge:get-project', wrap(projectId => forge().getProject(String(projectId || ''))));
+    // 工作计划：只转交工程编号、分节和正文。
+    ipcMain.handle('project-forge:get-home', wrap(projectId => forge().getHome(projectId)));
+    ipcMain.handle('project-forge:update-home', wrap((projectId, section, content) =>
+        forge().updateHome(projectId, section, content)));
     ipcMain.handle('project-forge:get-timeline', wrap((projectId, options = {}) => forge().getTimeline(projectId, options || {})));
     ipcMain.handle('project-forge:export-report', async (event, projectId) => {
         try {

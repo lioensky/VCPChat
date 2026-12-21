@@ -387,7 +387,8 @@ function processToolCall(args = {}, executionContext = {}) {
     })();
 }
 
-const MUTATING_GUI = new Set(['revertFileChange', 'acceptProject', 'deleteProject']);
+// 工作计划和同工程的其他写操作排在同一队列。
+const MUTATING_GUI = new Set(['revertFileChange', 'acceptProject', 'deleteProject', 'updateHome']);
 
 function currentRootsKey(state) {
     const roots = [...new Set(state.resolver.allowedRoots().map(root => path.resolve(root)))].sort();
@@ -395,6 +396,7 @@ function currentRootsKey(state) {
 }
 
 const gui = Object.fromEntries([
+    'getHome', 'updateHome',
     'listProjects', 'exportReport', 'getProject', 'getTimeline', 'searchHistory',
     'getBatchNodes', 'getBatchNodesBulk', 'getNodeDetail', 'revertFileChange',
     'acceptProject', 'deleteProject', 'getNodeDiffSymbols', 'scanWriteImpact',

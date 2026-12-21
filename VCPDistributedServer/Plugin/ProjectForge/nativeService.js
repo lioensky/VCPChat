@@ -2496,13 +2496,77 @@ function createNativeService(options = {}) {
         });
     }
 
+    // 施工台没有聊天窗口的当前话题：逐个核对已登记话题的主工作指针。
+    function mainTopics(project, topics) {
+        if (project.deleted_at || !runtime.dbPath) return [];
+        const ids = new Set(topics.map(topic => topic.topic_id));
+        return [...ids].filter(id => id && id !== 'default'
+            && homeStore.readMain(runtime.dbPath, id)?.projectId === project.id);
+    }
+
+    async function guiHomeProject(projectId) {
+        if (!runtime.dbPath) throw new Error('首页存储不可用。');
+        if (typeof projectId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(projectId)) {
+            throw new Error('projectId 不合法');
+        }
+        return guiProjectOf(projectId);
+    }
+
+    async function guiGetHome(projectId) {
+        const project = await guiHomeProject(projectId);
+        let text;
+        try {
+            text = await fs.promises.readFile(homeStore.homeFile(runtime.dbPath, project.id), 'utf8');
+        } catch (error) {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+        }
+        if (!text.trim()) return null;
+        const topics = await store().listWorkTopics(project.id);
+        return { sections: homeStore.planOf(text), mainTopicIds: mainTopics(project, topics) };
+    }
+
+    async function guiUpdateHome(projectId, section, content) {
+        const project = await guiHomeProject(projectId);
+        if (project.deleted_at) throw new Error('已删除的工程不能修改工作计划。');
+        if (typeof content !== 'string') throw new Error('工作计划正文必须是文字。');
+        const text = homeStore.writeHome(runtime.dbPath, project.id, {
+            section, content, projectName: project.name, fromPlan: true,
+        });
+        emitProjectChanged({ action: 'gui:updateHome', projectId: project.id, section });
+        return { sections: homeStore.planOf(text) };
+    }
+
+    // 只给施工台列表补一句当前工作。先列目录，没有首页的工程不发起读取。
+    async function addPlanSummaries(projects) {
+        if (!runtime.dbPath) return;
+        const files = new Set(await fs.promises.readdir(homeStore.homeDir(runtime.dbPath)).catch(() => []));
+        await Promise.all(projects.map(async project => {
+            if (!files.has(project.id + '.md')) return;
+            const text = await fs.promises.readFile(homeStore.homeFile(runtime.dbPath, project.id), 'utf8').catch(() => '');
+            if (!text.trim()) return;
+            const current = homeStore.planOf(text)['当前工作'] || '';
+            const line = current.replace(/^(?:[-*+]\s+|\d+[.)、]\s*)/, '');
+            const first = line.split(/\n|(?<=[。！？])|(?<=\.)\s/)[0];
+            project.home = {
+                current: first.trim(),
+                mainTopicIds: mainTopics(project, project.work_topics || []),
+            };
+        }));
+    }
+
     const gui = {
-        async listProjects({ includeDeleted = false, query = '' } = {}) {
+        getHome: guiGetHome,
+        updateHome: guiUpdateHome,
+        async listProjects({ includeDeleted = false, query = '', includeHome = false } = {}) {
             const page = await store().listAllProjectSummaries({
                 includeDeleted: Boolean(includeDeleted),
                 query: String(query || '').trim() || null,
             });
-            return page.items.map(project => guiProjectSummary(project, runtime.resolver.projectRoot(project)));
+            // 列表只带摘要，不把完整首页发给施工台。
+            const projects = page.items.map(project => guiProjectSummary(project, runtime.resolver.projectRoot(project)));
+            if (includeHome) await addPlanSummaries(projects);
+            return projects;
         },
         async exportReport(projectId) {
             const id = String(projectId || '').trim();
