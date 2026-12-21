@@ -8,6 +8,8 @@ const { DEFAULT_VCP_URL, topicTools, normalizeVcpUrl, createTopicClient } = requ
 
 const INSTRUCTIONS = 'VChat must be online. Every pf_* call requires maid, valet or agent. Reuse central workspaces and projectId. Use relative paths, supply reason, never retry uncertain writes blindly. Read projectforge_development.';
 const PROMPT_URI = 'projectforge://instructions';
+const FAILURE_STATUSES = ['error', 'failed', 'conflict', 'rejected', 'unknown', 'planningRejected', 'syntaxRejected'];
+const deterministicError = message => Object.assign(new Error(message), { deterministic: true });
 
 function loadConfig(filename) {
     if (!path.isAbsolute(filename)) throw new Error('Absolute config path required');
@@ -42,11 +44,16 @@ function convertResult(result) {
     // Keep structured query results and execution evidence, not whole source/edit snapshots.
     const details = result.details || {};
     const { command, status } = details;
+    const queryCommitFailed = command === 'Query'
+        && details.intent === 'commit'
+        && (Boolean(details.commitError) || FAILURE_STATUSES.includes(details.commit?.status));
     const failed = command === 'EvalSymbol'
         ? !['returned', 'passed', 'ambiguous'].includes(status)
         : command === 'Bash'
             ? details.ok !== true
-            : ['error', 'failed', 'conflict', 'rejected', 'unknown', 'planningRejected', 'syntaxRejected'].includes(status);
+            : command === 'Query'
+                ? (FAILURE_STATUSES.includes(status) || queryCommitFailed)
+                : FAILURE_STATUSES.includes(status);
     return {
         content,
         ...(['EvalSymbol', 'Query', 'Bash'].includes(command) ? { structuredContent: details } : {}),
@@ -64,13 +71,23 @@ function createBridge(config) {
     let closed = false;
     async function invoke(name,args) {
         const tool = catalog.find(t => t.name === name);
-        if (!tool) throw new Error('Unknown or disabled tool');
-        validateArguments(tool,args);
+        if (!tool) throw deterministicError('Unknown or disabled tool');
+        try { validateArguments(tool,args); } catch (err) { throw deterministicError(err.message); }
         if (tool.plugin) return topics.call(tool,args);
         const names = [args.maid,args.valet,args.agent].filter(v => v?.trim()).map(v => v.trim());
-        if (new Set(names).size !== 1) throw new Error('Provide one signature: maid / valet / agent');
+        if (new Set(names).size !== 1) throw deterministicError('Provide one signature: maid / valet / agent');
         const response = await fetch(`http://127.0.0.1:${config.port}/projectforge/mcp`, { method:'POST', redirect:'error', signal:AbortSignal.timeout(125000), headers:{'Content-Type':'application/json',Authorization:`Bearer ${config.token}`}, body:JSON.stringify({name,args}) });
-        if (!response.ok) throw new Error(`VChat ${response.status}: ${(await response.text()).slice(0,500)}`);
+        if (!response.ok) {
+            const rawText = await response.text();
+            let parsed = null;
+            try { parsed = JSON.parse(rawText); } catch { parsed = null; }
+            if (parsed && typeof parsed === 'object' && typeof parsed.error === 'string') {
+                const err = new Error(parsed.error.slice(0, 16384));
+                if (parsed.deterministic === true) err.deterministic = true;
+                throw err;
+            }
+            throw new Error(`VChat ${response.status}: ${rawText.slice(0,500)}`);
+        }
         const result = await response.json();
         return name === searchTool.name ? result : convertResult(result);
     }
@@ -81,7 +98,10 @@ function createBridge(config) {
             if (closed || pending.size >= 32) return {isError:true,content:[{type:'text',text:'Bridge closed or busy'}]};
             const task = invoke(name,args);
             pending.add(task);
-            try { return await task; } catch (e) { return {isError:true, content:[{type:'text',text:`${e.message}. Check VChat and history before retrying writes.`}]}; } finally { pending.delete(task); }
+            try { return await task; } catch (e) {
+                const suffix = e?.deterministic === true ? '' : '. Check VChat and history before retrying writes.';
+                return {isError:true, content:[{type:'text',text:`${e.message}${suffix}`}]};
+            } finally { pending.delete(task); }
         },
         async close() { closed = true; await Promise.allSettled([...pending]); await topics?.close(); },
     };
