@@ -2331,6 +2331,22 @@ export const chatManager = (() => {
 
         let observedEffectiveCount = 0;
         try {
+            // 流式收尾不传 history：先用话题列表排除已起名的话题，避免每轮都跨进程复制整份历史。
+            // 前台副本只用于省略预检；需要起名时仍在读完历史后按最新配置复核。
+            if (!Array.isArray(target?.history) && !retryMap?.has(summaryKey)
+                && typeof electronAPI.getAgentTopics === 'function') {
+                const localTopics = currentSelectedItem?.id === targetAgentId
+                    ? currentSelectedItem.config?.topics ?? currentSelectedItem.topics : null;
+                const localTopic = localTopics?.find?.(topic => topic?.id === targetTopicId);
+                if (!localTopic || !globalThis.topicTitleInput.isUntitled(localTopic.name, 'agent')) {
+                    let list;
+                    try {
+                        list = await electronAPI.getAgentTopics(targetAgentId);
+                    } catch { /* 预检失败时沿用原有读取流程 */ }
+                    const topic = Array.isArray(list) && list.find(t => t?.id === targetTopicId);
+                    if (topic && !globalThis.topicTitleInput.isUntitled(topic.name, 'agent')) return;
+                }
+            }
             // afterPersist 已完成落盘；未显式传入 history 时统一从权威历史存储读取，避免前台内存引用滞后漏判
             const targetHistory = Array.isArray(target?.history)
                 ? target.history
@@ -3505,6 +3521,21 @@ export const chatManager = (() => {
 
         // --- Perform UI and Memory updates ---
 
+        // Only the tail of a long history is mounted. Index mounted bubbles once
+        // instead of querying the whole message list for every history entry.
+        let mountedBubbles = null;
+        const isAttachmentSorting = (id) => {
+            if (!mountedBubbles) {
+                mountedBubbles = new Map();
+                const nodes = elements?.chatMessagesDiv?.querySelectorAll?.('.message-item[data-message-id]');
+                for (const node of nodes || []) {
+                    const key = node.dataset.messageId;
+                    if (!mountedBubbles.has(key)) mountedBubbles.set(key, node);
+                }
+            }
+            return mountedBubbles.get(String(id))?.dataset.vcpAttachmentSorting === 'true';
+        };
+
         // 2. Handle DELETED and MODIFIED messages
         for (let index = 0; index < oldHistory.length; index++) {
             const oldMsg = oldHistory[index];
@@ -3527,15 +3558,15 @@ export const chatManager = (() => {
             if (!newMsgData) {
                 // Message was DELETED from the file
                 messageRenderer.removeMessageById(oldMsg.id, false); // Update UI
+                mountedBubbles = null;
                 historyInMem[index] = null;
             } else {
                 if (isPendingGroupUserMessage) {
                     groupRenderer?.acknowledgePendingUserMessage?.(oldMsg.id);
                 }
                 // Message exists, check for MODIFICATION
-                const mountedBubble = elements?.chatMessagesDiv?.querySelector?.(`.message-item[data-message-id="${oldMsg.id}"]`);
                 const attachmentSortingBusy = (inFlightAttachmentMutationsByMessage.get(oldMsg.id) || 0) > 0
-                    || mountedBubble?.dataset?.vcpAttachmentSorting === 'true';
+                    || isAttachmentSorting(oldMsg.id);
                 if (attachmentSortingBusy) {
                     historyInMem[index] = { ...newMsgData, attachments: oldMsg.attachments };
                     continue;
@@ -3545,8 +3576,11 @@ export const chatManager = (() => {
                 if (attachmentsChanged && typeof messageRenderer.updateMessageUI === 'function') {
                     await messageRenderer.updateMessageUI(oldMsg.id, newMsgData);
                     if (!isSyncCurrent()) return;
+                    // The bubble may have been replaced, or a drag may have started, while awaiting.
+                    mountedBubbles = null;
                 } else if (contentChanged && typeof messageRenderer.updateMessageContent === 'function') {
                     messageRenderer.updateMessageContent(oldMsg.id, newMsgData.content); // Update UI
+                    mountedBubbles = null;
                 }
                 // Durable metadata can change without changing rendered text.
                 historyInMem[index] = newMsgData;

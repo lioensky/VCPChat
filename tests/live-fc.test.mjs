@@ -30,6 +30,40 @@ for (const style of ['compact','grouped','inline','process','legacy']) test(`str
  if(style==='grouped') assert.equal(box.closest('.vcp-tool-process-body').hidden,true);
  if(style!=='legacy') assert.equal(box.classList.contains('expanded'),false);
 });
+test('diary drafts skip hidden metadata rows without DOM lookups on later frames', t => {
+    const dom = new JSDOM('');
+    t.after(() => dom.window.close());
+    const view = createLiveCalls(dom.window.document);
+    const append = args => view.append([{ parts: [{ index: 0, arguments: args }] }]);
+    append('{"tool_name":"DailyNote","maid":"Nova","Date":"2025-01-01","Content":"');
+    const box = view.root.firstElementChild;
+    let lookups = 0;
+    for (const key of ['querySelector', 'querySelectorAll']) {
+        const query = box[key];
+        box[key] = function (...args) { lookups++; return query.apply(this, args); };
+    }
+    for (const piece of 'body text that keeps streaming') append(piece);
+    assert.equal(lookups, 0);
+    assert.equal(view.root.querySelector('.diary-content').textContent, 'body text that keeps streaming');
+});
+
+test('an unchanged diary heading survives later fields until the card type changes', t => {
+    const dom = new JSDOM('');
+    t.after(() => dom.window.close());
+    const view = createLiveCalls(dom.window.document);
+    const append = args => view.append([{ parts: [{ index: 0, arguments: args }] }]);
+    append('{"tool_name":"DailyNote","maid":"Nova","Content":"# Done","Tag":"ne');
+    const heading = view.root.querySelector('.diary-content strong');
+    assert.equal(heading.textContent, 'Done');
+    append('w tag');
+    assert.equal(view.root.querySelector('.diary-content strong') === heading, true);
+    append('","tool_name":"Demo","a":1}');
+    const rows = [...view.root.querySelectorAll('pre')].map(node => node.textContent);
+    assert.deepEqual(rows, [
+        'tool_name: DailyNote', 'maid: Nova', 'Content: # Done', 'Tag: new tag', 'tool_name: Demo', 'a: 1',
+    ]);
+});
+
 test('late diary identity, incremental safe Markdown and escaped data', t=>{
  const dom=new JSDOM('');t.after(()=>dom.window.close());const doc=dom.window.document;
  const v=createLiveCalls(doc); const raw=JSON.stringify({Content:'**你好**\n<img src=x>',tool_name:'DailyNote',valet:'Kerr'});

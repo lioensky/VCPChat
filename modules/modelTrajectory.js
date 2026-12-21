@@ -748,6 +748,8 @@ function createModelTrajectoryRecorder({
                 call.activeToolCalls.set(index, entry);
             };
 
+            // 跨分片的标记只需检查一小段尾部；单独保留它，避免每片都对整条长正文取尾部
+            let markerTail = '';
             const handle = {
                 id: call.id,
                 /** 一个已解析的 SSE 数据块（OpenAI chat.completion.chunk）。 */
@@ -777,7 +779,6 @@ function createModelTrajectoryRecorder({
                         let frameTs = 0;
                         const frameNow = () => (frameTs || (frameTs = now()));
                         let textUpdated = false;
-                        const prevTextLen = call.text.length;
                         const prevBatchCount = call.hostedBatchCount;
                         if (delta) {
                             if (typeof delta.content === 'string' && delta.content.length > 0) {
@@ -785,9 +786,13 @@ function createModelTrajectoryRecorder({
                                 textUpdated = true;
                                 changed = true;
                             }
-                            const markerWindowStart = Math.max(0, prevTextLen - HOSTED_BATCH_START_MARKER.length);
+                            const markerWindow = textUpdated ? markerTail + delta.content : '';
+                            if (textUpdated) markerTail = markerWindow.slice(-HOSTED_BATCH_START_MARKER.length);
                             let rescannedBatches = false;
-                            if (textUpdated && (call.inHostedBatch || call.text.slice(markerWindowStart).includes(HOSTED_BATCH_START_MARKER))) {
+                            // 批次未闭合时，扫描结果只会在批次头或尾的 ]>>> 到达时改变
+                            if (textUpdated && (call.inHostedBatch
+                                ? markerWindow.slice(-delta.content.length - 3).includes(']>>>')
+                                : markerWindow.includes(HOSTED_BATCH_START_MARKER))) {
                                 rescannedBatches = true;
                                 const batchScan = scanLineStartHostedBatches(call.text);
                                 call.hostedBatchCount = batchScan.count;
@@ -812,7 +817,7 @@ function createModelTrajectoryRecorder({
                                     call.proseStarts[call.hostedBatchCount] = frameNow();
                                 }
                             }
-                            if (textUpdated && call.text.slice(Math.max(0, prevTextLen - 20)).includes('[本轮工具调用摘要结束]')) {
+                            if (textUpdated && markerWindow.slice(-delta.content.length - 20).includes('[本轮工具调用摘要结束]')) {
                                 try { resolveToolRecordCache()?.scheduleCaptureFromText?.(call.sessionKey, call.text); } catch (_err) { /* ignore */ }
                             }
                             if (typeof reasoning === 'string' && reasoning.length > 0) {

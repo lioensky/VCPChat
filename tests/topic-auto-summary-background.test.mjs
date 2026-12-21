@@ -510,6 +510,67 @@ test('chatManager filters system notices, blocks sidechat topics, and circuit-br
     assert.equal(summarizeCalls, 3);
 });
 
+test('stream-end title checks skip named topics before reading history and recheck before summarizing', async () => {
+    const source = fs.readFileSync(path.join(rootDir, 'modules/chatManager.js'), 'utf8');
+    const start = source.indexOf('    async function attemptTopicSummarizationIfNeeded(');
+    const end = source.indexOf('    function createRequestTextOptions(', start);
+    assert.ok(start >= 0 && end > start);
+    const target = { agentId: 'bg', topicId: 't' };
+    const history = [{ role: 'user' }, { role: 'assistant' }, { role: 'user' }, { role: 'assistant' }];
+    const calls = [];
+    let listed = 'Named topic';
+    let saved = 'Renamed by hand';
+    const attempt = vm.runInNewContext(source.slice(start, end) + '; attemptTopicSummarizationIfNeeded', {
+        globalThis: { topicTitleInput },
+        currentSelectedItemRef: { get: () => ({ id: 'front', type: 'agent' }) },
+        currentTopicIdRef: { get: () => 'front-topic' },
+        inFlightTopicSummaries: new Set(),
+        topicSummaryRetryState: new Map(),
+        async getHistory() {
+            calls.push('history');
+            return history;
+        },
+        electronAPI: {
+            async getAgentTopics(id) {
+                calls.push('topics/' + id);
+                if (listed == null) throw Error('list unavailable');
+                return [{ id: 't', name: listed }];
+            },
+            async getAgentConfig(id) {
+                calls.push('config/' + id);
+                return { topics: [{ id: 't', name: saved }] };
+            },
+            async saveAgentTopicTitle(id, topic, name, options) {
+                calls.push([id, topic, name, options.onlyIfDefault]);
+                return { success: true };
+            },
+        },
+        messageRenderer: {
+            async summarizeTopicFromMessages() {
+                calls.push('summary');
+                return 'Generated title';
+            },
+        },
+        console: { error(...args) { throw Error(args.join(' ')); } },
+    });
+    // Already named: one topic-list read, no history copy.
+    await attempt(target);
+    assert.deepEqual(calls.splice(0), ['topics/bg']);
+    // Listed as untitled but renamed meanwhile: the fresh config still wins.
+    listed = '新话题 1';
+    await attempt(target);
+    assert.deepEqual(calls.splice(0), ['topics/bg', 'history', 'config/bg']);
+    // The list read fails: fall back to the original path.
+    listed = null;
+    saved = '新话题 2';
+    await attempt(target);
+    const write = ['bg', 't', 'Generated title', true];
+    assert.deepEqual(calls.splice(0), ['topics/bg', 'history', 'config/bg', 'summary', write]);
+    // An explicit history skips the pre-check.
+    await attempt({ ...target, history });
+    assert.deepEqual(calls, ['config/bg', 'summary', write]);
+});
+
 test('Windows uppercase _Agent_* directory emits canonical casing and refreshes topicListManager', async () => {
     const os = require('node:os');
     const fsp = require('node:fs/promises');
