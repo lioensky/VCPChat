@@ -740,6 +740,56 @@ test('records per-round and per-tool timings without counting batch wrapper text
     } finally { cleanup(); }
 });
 
+test('hosted batch fragments preserve the summary capture and wait for the matching end', async () => {
+    const snapshots = [];
+    let time = 100;
+    const { recorder, cleanup } = tempRecorder({
+        now: () => ++time,
+        toolRecordCache: { scheduleCaptureFromText: (_key, text) => snapshots.push(text) }
+    });
+    try {
+        const id = 'abcd'.repeat(35);
+        const call = recorder.begin({ sessionKey: 'a__fragments' });
+        const send = text => { for (const content of text) call.chunk(chunk({ content })); };
+        const header = `<<<[VCP_TOOL_BATCH_START:${id}]>>>\n`;
+        send(header);
+        const receivedAt = time;
+        const body = '结果\n<<<[VCP_TOOL_BATCH_END:other]>>>\n[本轮工具调用摘要结束]';
+        send(body);
+        assert.equal(snapshots[0], header + body);
+        send(`\n<<<[VCP_TOOL_BATCH_END:${id}]>>>\n`);
+        send('答');
+        const startedAt = time;
+        call.finish();
+        const { records } = await recorder.list('a__fragments');
+        assert.deepEqual(records[0].response.timings.batchReceived, [receivedAt]);
+        assert.deepEqual(records[0].response.timings.proseStarts, [null, startedAt]);
+    } finally {
+        cleanup();
+    }
+});
+
+test('chunks inside an open hosted batch do not rescan the whole reply', () => {
+    const { recorder, cleanup } = tempRecorder();
+    const includes = String.prototype.includes;
+    let fullScans = 0;
+    try {
+        const call = recorder.begin({ sessionKey: 'a__open-batch' });
+        call.chunk(chunk({ content: '<<<[VCP_TOOL_BATCH_START:b0]>>>\n' }));
+        String.prototype.includes = function (search, ...rest) {
+            if (search === '<<<[VCP_TOOL_BATCH_START:' && this.length > 64) fullScans++;
+            return includes.call(this, search, ...rest);
+        };
+        for (let i = 0; i < 200; i++) call.chunk(chunk({ content: 'tool output line ' + i + '\n' }));
+        String.prototype.includes = includes;
+        assert.equal(fullScans, 0);
+        call.finish();
+    } finally {
+        String.prototype.includes = includes;
+        cleanup();
+    }
+});
+
 test('split END marker across ] and >>>, split wrapper tags, and trailing whitespace chunks preserve proseStarts and trailingRoundUsage', async () => {
     let clock = 5000;
     const { recorder, cleanup } = tempRecorder({ now: () => { clock += 20; return clock; } });
