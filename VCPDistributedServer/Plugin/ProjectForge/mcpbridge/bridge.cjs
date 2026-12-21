@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { tools, validateArguments } = require('./tools.cjs');
+const { communication: { timeout: pluginTimeoutMs } } = require('../plugin-manifest.json');
 const { searchTool } = require('./search.cjs');
 const { DEFAULT_VCP_URL, topicTools, normalizeVcpUrl, createTopicClient } = require('./topic.cjs');
 
@@ -76,7 +77,8 @@ function createBridge(config) {
         if (tool.plugin) return topics.call(tool,args);
         const names = [args.maid,args.valet,args.agent].filter(v => v?.trim()).map(v => v.trim());
         if (new Set(names).size !== 1) throw deterministicError('Provide one signature: maid / valet / agent');
-        const response = await fetch(`http://127.0.0.1:${config.port}/projectforge/mcp`, { method:'POST', redirect:'error', signal:AbortSignal.timeout(125000), headers:{'Content-Type':'application/json',Authorization:`Bearer ${config.token}`}, body:JSON.stringify({name,args}) });
+        const requestTimeoutMs = name === 'pf_bash' ? pluginTimeoutMs + 5000 : 125000;
+        const response = await fetch(`http://127.0.0.1:${config.port}/projectforge/mcp`, { method:'POST', redirect:'error', signal:AbortSignal.timeout(requestTimeoutMs), headers:{'Content-Type':'application/json',Authorization:`Bearer ${config.token}`}, body:JSON.stringify({name,args}) });
         if (!response.ok) {
             const rawText = await response.text();
             let parsed = null;

@@ -8,7 +8,7 @@
   "pluginType": "hybridservice",
   "communication": {
     "protocol": "direct",
-    "timeout": 120000
+    "timeout": 180000
   },
   "entryPoint": {
     "type": "nodejs",
@@ -99,7 +99,7 @@
       },
       {
         "command": "Bash",
-        "description": "在可写工程运行一次非交互 Bash。projectId、script 必填，可选 workdir、timeoutMs、maxBytes。宿主 BASH_ENABLED 或可信 executionContext.allowBash 必须开启；工具参数不能授权。workdir 是起点不是沙箱，写盘不生成 Forge 回滚快照。Windows 临时脚本路径为 $0。分别报告 stdout、stderr、退出码、超时和截断；运行 node --test / cargo test / pytest 时自动附带真值收据（识别 0 passed / skipped>0 的 FAKE_GREEN）及活体二进制漂移提示。",
+        "description": "在可写工程运行一次非交互 Bash。projectId、script 必填，可选 workdir、timeoutMs、maxBytes。timeoutMs 默认 30000，范围 1..175000。宿主 BASH_ENABLED 或可信 executionContext.allowBash 必须开启；工具参数不能授权。workdir 是起点不是沙箱，写盘不生成 Forge 回滚快照。Windows 临时脚本路径为 $0。分别报告 stdout、stderr、退出码、超时和截断；运行 node --test / cargo test / pytest 时自动附带真值收据（识别 0 passed / skipped>0 的 FAKE_GREEN）及活体二进制漂移提示。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Bash「末」,\nprojectId:「始」p123「末」,\nscript:「始」git status --short「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {

@@ -134,7 +134,8 @@ test('schemas reject VCP fields, unknown edits and incorrect types', () => {
     validateArguments('pf_update_todos', { projectId: 'p1', done: [1, 2] });
     validateArguments('pf_eval_symbol', { projectId: 'p1', path: 'a.rs#test', target: 'lib' });
     validateArguments('pf_query', { projectId: 'p1', code: 'return 42;', timeoutMs: 30000 });
-    validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', workdir: '.', timeoutMs: 110000, maxBytes: 1024 });
+    validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', workdir: '.', timeoutMs: 175000, maxBytes: 1024 });
+    assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', timeoutMs: 175001 }), /timeoutMs/);
     assert.throws(() => validateArguments('pf_query', { projectId: 'p1', code: ' ', timeoutMs: 30001 }));
     assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', allowBash: true }));
     assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', maxBytes: 1024 * 1024 + 1 }));
@@ -448,7 +449,7 @@ test('real stdio MCP lifecycle, Query, opt-in Bash and native edit/rollback', { 
         const badQuery = await client.callTool({ name: 'pf_query', arguments: { projectId, code: 'throw new Error("query fixture");' } });
         assert.equal(badQuery.isError, true);
         await t.test('Bash returns exit code and streams over stdio', async t => {
-            const run = script => client.callTool({ name: 'pf_bash', arguments: { projectId, script } });
+            const run = script => client.callTool({ name: 'pf_bash', arguments: { projectId, script, timeoutMs: 175000 } });
             const bash = await run('printf "%s" "bash fixture"; printf "%s" "diagnostic" >&2');
             if (bash.structuredContent?.error?.code === 'BASH_NOT_FOUND') {
                 assert.equal(bash.isError, true);

@@ -282,10 +282,10 @@ function waitFor(promise, ms) {
 function runProcess(executable, argv, {
     cwd, env = process.env, input, timeoutMs = 5000, resultChannel = false,
     maxBytes = OUTPUT_LIMIT, tail = false, spill = false, spillName = 'output',
-    stdin = 'pipe', signal, treeKillShell,
+    stdin = 'pipe', signal, treeKillShell, maxTimeoutMs = 110000,
 } = {}) {
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 110000) {
-        throw new Error('timeoutMs must be an integer in 1..110000');
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
+        throw new Error(`timeoutMs must be an integer in 1..${maxTimeoutMs}`);
     }
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
         throw new Error('maxBytes must be a positive integer');

@@ -12,7 +12,7 @@ const runner = require('./evalProcess');
 const { isPathInside, toPosixRelative } = require('../../shared/fileKit/paths');
 
 const DEFAULT_TIMEOUT_MS = 30_000;
-const MAX_TIMEOUT_MS = 110_000; // approved tool transport deadline
+const MAX_TIMEOUT_MS = 175_000; // Leave 5 seconds for cleanup and the response.
 const DEFAULT_MAX_BYTES = runner.OUTPUT_LIMIT;
 
 const GIT_BASH_CANDIDATES = Object.freeze([
@@ -443,7 +443,7 @@ function validateSignal(signal) {
  * @param {string} options.root absolute project root; workdir must resolve inside it
  * @param {string} options.script bash script text, executed from a private temp script file
  * @param {string} [options.workdir] relative to root or an absolute path inside root
- * @param {number} [options.timeoutMs=30000] 1..110000; timeout kills the whole process tree
+ * @param {number} [options.timeoutMs=30000] 1..175000; timeout kills the whole process tree
  * @param {number} [options.maxBytes=65536] per-stream inline tail budget, positive integer only
  * @param {string} [options.executable] absolute bash override; otherwise auto-detected Git Bash
  * @param {AbortSignal} [options.signal] cancellation; kills the tree and rejects with BASH_ABORTED
@@ -535,6 +535,7 @@ async function runBash(options = {}) {
                 cwd: cwd.abs,
                 env: buildEnv(bashPath),
                 timeoutMs,
+                maxTimeoutMs: MAX_TIMEOUT_MS,
                 maxBytes,
                 tail: true,
                 spill: true,
