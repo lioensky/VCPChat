@@ -99,3 +99,21 @@ test('白天主题下弹窗自适应携带 light-theme 与 data-vcp-theme="light
     dom.window.close();
 });
 
+
+test('全局捕获委托开启时，通知放大窗所有关闭入口都卸载 no-drag 遮罩', () => {
+    const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+    const { window } = dom;
+    try {
+        window.eval(fs.readFileSync(path.join(root, 'modules/ui-helpers.js'), 'utf8'));
+        window.eval(notificationRendererSource);
+        for (const exit of ['.notification-zoom-close', '.notification-zoom-close-btn', 'backdrop', 'Escape']) {
+            const modal = window.openNotificationZoomModal({ content: 'probe' });
+            if (exit === 'Escape') window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: exit }));
+            else if (exit === 'backdrop') modal.click();
+            else modal.querySelector(exit).click();
+            assert.equal(modal.isConnected, false, exit);
+        }
+    } finally {
+        window.close();
+    }
+});

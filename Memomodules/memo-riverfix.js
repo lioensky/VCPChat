@@ -12,11 +12,12 @@ globalThis.memoLinks = (() => {
         name.readOnly = value || hash !== null;
         remove.hidden = hash === null;
     }
-    async function open(path = '') {
+    async function open(path = '', draft = '') {
         if (dialog.open || busy) return;
         hash = null;
         name.value = path;
-        original = text.value = path ? '' : 'Title: \nLink:  →  [1.0]\n';
+        original = path ? '' : 'Title: \nLink:  →  [1.0]\n';
+        text.value = path ? '' : draft || original;
         lock(!!path);
         status.textContent = path ? '读取中…' : '保存只更新声明，不发布';
         dialog.showModal();

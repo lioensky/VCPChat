@@ -723,6 +723,7 @@
             <label>返回 K <input name="k" type="number" min="1" max="100" value="10" required></label>
             <label>候选 <input name="candidateK" type="number" min="1" max="100" value="100" required></label>
             <label title="使用 Jev 服务评估候选正文，可能产生费用"><input name="jev" type="checkbox" checked> Jev</label>
+            <label title="测量文件独有 Tag 与 V5 零跳种子的双曲距离"><input name="linkLab" type="checkbox" checked> Link</label>
             <button class="ml-run">检索</button><button type="button" class="ml-close" aria-label="关闭实验室">关闭</button>
         </form>
         <div class="ml-bar">
@@ -735,6 +736,7 @@
         <div id="ml-indices" class="ml-folders" hidden></div>
         <div class="ml-body"></div>
     </dialog>
+    <script src="memo-link-lab.js"></script>
     <script src="memo-lab.js"></script>
     <dialog id="rf-editor" aria-label="RiverFix 链接编辑器">
         <header><b>◇ RiverFix · 链接文件</b><button type="button" class="glass-btn" data-rf="close">关闭</button></header>

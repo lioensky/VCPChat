@@ -4,6 +4,7 @@ var notificationRendererApi = window.chatAPI || window.electronAPI;
 let filterManagerCapability = null;
 let notificationLifecycleOwner = null;
 let notificationCollapseMenu = null;
+let closeActiveNotificationZoom = null;
 
 function closeNotificationCollapseMenu() {
     notificationCollapseMenu?.remove();
@@ -60,8 +61,7 @@ function checkMessageFilter(messageTitle) {
 function openNotificationZoomModal({ title, content, raw, timestamp, tone }) {
     if (typeof document === 'undefined') return null;
 
-    const existing = document.getElementById('notificationZoomModal');
-    if (existing) existing.remove();
+    closeActiveNotificationZoom?.();
 
     const isLightTheme = Boolean(
         document.body?.classList?.contains('light-theme')
@@ -173,8 +173,17 @@ function openNotificationZoomModal({ title, content, raw, timestamp, tone }) {
 
     const closeModal = () => {
         document.removeEventListener('keydown', onKeyDown);
+        document.removeEventListener('modal-visibility-changed', onVisibilityChanged);
         modal.remove();
+        if (closeActiveNotificationZoom === closeModal) closeActiveNotificationZoom = null;
     };
+    // ui-helpers captures .close-button before onclick. An invisible full-screen
+    // no-drag region still blocks Electron's title bar until its root is removed.
+    const onVisibilityChanged = ({ detail }) => {
+        if (detail?.root === modal && detail.active === false) closeModal();
+    };
+    closeActiveNotificationZoom = closeModal;
+    document.addEventListener('modal-visibility-changed', onVisibilityChanged);
 
     const onKeyDown = (e) => {
         if (e.key === 'Escape') {

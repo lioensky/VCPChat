@@ -78,10 +78,12 @@
             if (!el.childElementCount) el.append(node('small','无文件标签'));
             return el;
         }
+        const links = globalThis.memoLinkLab?.({data,args,left,right,node,button,fmt,meter});
         function draw() {
             const toolbar = node('div',null,'ml-bar');
             toolbar.append(button('排名',()=>{chains=false;draw();},!chains),button('Tag 河道',()=>{chains=true;draw();},chains),
                 button(all ? '全部候选' : 'Top-K 并集',()=>{all=!all;draw();},all));
+            if (links) toolbar.append(button(`Link 实验室 · ${links.count}`,()=>links.show(active,draw)));
             if (focus != null) toolbar.append(button(`${tagName(focus)} · ${owners.get(focus)?.size || 0} 文件 ×`,()=>{focus=null;draw();},true));
             const list = chunks.filter(c => (all || top.has(c.id)) && (focus == null || tags(c).some(t=>t.id===focus)));
             if (sort) list.sort((a,b)=>(sort.hits.get(a.id)?.rank ?? Infinity)-(sort.hits.get(b.id)?.rank ?? Infinity));
@@ -242,7 +244,7 @@
         e.preventDefault();
         if (pending) {stop();status.textContent='已停止等待，服务端可能仍在处理';return;}
         const args={command:'memory_ab',output:'data',maid:'Memo',signature:$('.ml-maid').value.trim(),query:fields.query.value.trim(),
-            k:fields.k.valueAsNumber,candidateK:fields.candidateK.valueAsNumber,compareJev:fields.jev.checked,searchAll:scope.value==='all',
+            k:fields.k.valueAsNumber,candidateK:fields.candidateK.valueAsNumber,compareJev:fields.jev.checked,linkLab:fields.linkLab.checked,searchAll:scope.value==='all',
             folders:scope.value==='all'?[]:[...folders.querySelectorAll(':checked')].map(x=>x.value)};
         if (!args.query || args.k>args.candidateK || (!args.searchAll && !args.folders.length)) {
             if (!args.searchAll && !args.folders.length) expand(true);

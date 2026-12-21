@@ -112,3 +112,30 @@ test('maintenance separates preview, confirmed repairs and confirmed training',a
     w.confirm=()=>true;await click(first);assert.deepEqual(calls.at(-1),['/rag-active-full-training',{}]);
     assert.equal($(first).textContent,'刷新状态');dialog.close();
 });
+
+test('Link lab samples full product by file, excludes zero and covered, previews without writes',async t=>{
+    const out=structuredClone(data);
+    out.chunks.push({id:3,fileId:8,text:'positive'},{id:4,fileId:8,text:'other'},{id:5,fileId:9,text:'zero'});
+    out.fileTags[8]=[7,8].map(id=>({id,name:'S'+id,globalFileUnique:true}));
+    out.recallPools.warped=[1,3,4,5];out.ranks.Jev=[2,3,4,5].map(id=>({id,score:id===5?0:.1}));
+    out.v5.candidates.push({chunkId:3,rank:14,topologyV3:{linkTagIds:[7,8],linkAxes:[[9,.4,.61]],genusGate:.5,differentiaScore:.6}});
+    out.v5.parameters={queryCalibration:{supersededIds:[9],differentiaConfidence:1,differentiaMixingCap:.5}};
+    out.linkLab={targets:[{id:10,name:'T1',distances:{7:.2,8:.8},cos:{9:.5}},{id:11,name:'T2',distances:{7:.9,8:.3},cos:{9:.8}}]};
+    let sent;
+    const {$,w}=setup(t,async (_,name,args)=>{sent=args;return {ok:true,json:async()=>out};});
+    w.eval(file('-link-lab.js'));w.eval(file('-riverfix.js'));
+    $('#rf-editor').showModal=()=>{};w.apiFetch=()=>assert.fail('unexpected write');
+    $('#memo-lab [name=k]').value='1';out.ranks.Jev=[{id:3,score:.1}];
+    $('.ml-run').click();await tick();assert.equal(sent.linkLab,true);
+    const press=s=>[...w.document.querySelectorAll('.ml-body button')].find(x=>x.textContent.startsWith(s)).click();
+    press('Link 实验室 · 1');press('折中');assert.match($('.ml-body').textContent,/S8 → T2/);
+    press('最远');assert.match($('.ml-body').textContent,/S7 → T2/);
+    press('0.80000');assert.match($('.ml-body').textContent,/Δ 查询混合项 0.00000/);
+    press('0.90000');assert.match($('.ml-body').textContent,/Δ 查询混合项 0.15000/);
+    const slider=$('.ml-body [type=range]');slider.value='.5';slider.dispatchEvent(new w.Event('input'));
+    assert.match($('.ml-body').textContent,/Δ 查询混合项 0.00000/);
+    press('选用此 Link');press('生成初稿');assert.equal($('#rf-editor textarea').value,'Title: test\nLink: S7 → T2 [0.50]\n');
+    out.recallPools.warped=[1,6,7,8,3,4,5];out.ranks.Jev=[2,3,4,5].map(id=>({id,score:id===5?0:.1}));
+    $('#memo-lab [name=k]').value='4';$('.ml-run').click();await tick();press('Link 实验室 · 1');
+    assert.equal(w.document.querySelectorAll('.ml-link-row').length,1);
+});

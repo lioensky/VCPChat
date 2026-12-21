@@ -269,3 +269,42 @@
     margin-bottom:8px;
 }
 }
+
+#memo-lab .ml-link-row {
+    padding:10px 0;
+    border-bottom:1px solid var(--line);
+    overflow-wrap:anywhere;
+}
+
+#memo-lab .ml-link-row div {
+    margin:4px 0 0 20px;
+    color:var(--ink);
+}
+
+#memo-lab .ml-link-grid {
+    max-height:32vh;
+    overflow:auto;
+    margin:10px 0;
+}
+
+#memo-lab .ml-link-grid :is(td,th) {
+    min-width:94px;
+    max-width:180px;
+    overflow-wrap:anywhere;
+    white-space:normal;
+}
+
+#memo-lab .ml-link-grid th:first-child {
+    position:sticky;
+    left:0;
+    background:var(--memo-surface-strong);
+}
+
+#memo-lab .ml-link-grid button[aria-pressed="true"] {
+    outline:2px solid var(--ink);
+}
+
+#memo-lab input[type="range"] {
+    width:100%;
+    padding:0;
+}
