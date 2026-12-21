@@ -179,6 +179,20 @@ function transformContent(content, transform) {
     return content;
 }
 
+// Rendering attachment cards can seed edit IDs on both objects without
+// changing the file. Omit only those IDs from the compression snapshot.
+function compactionAttachment(attachment) {
+    if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)) return attachment;
+    const copy = { ...attachment };
+    delete copy._clientEditUid;
+    const data = copy._fileManagerData;
+    if (data && Object.hasOwn(data, '_clientEditUid')) {
+        copy._fileManagerData = { ...data };
+        delete copy._fileManagerData._clientEditUid;
+    }
+    return copy;
+}
+
 /** No mutation of the source history or the previous checkpoint's diary state. */
 export function prepareCompactionState(history = []) {
     const effective = effectiveContextHistory(history);
@@ -215,6 +229,7 @@ export function prepareCompactionState(history = []) {
             for (const key of ['name', 'tool_calls', 'tool_call_id', 'attachments']) {
                 if (entry[key] !== undefined) copy[key] = entry[key];
             }
+            if (Array.isArray(copy.attachments)) copy.attachments = copy.attachments.map(compactionAttachment);
             return copy;
         });
     });
