@@ -853,7 +853,7 @@
                     </div>
                     <div class="tavern-edit-actions"><button type="button" class="save-button" data-action="save">保存</button></div>`;
                 const description = panel.querySelector('[data-field="description"]');
-                window.VCPTextZoom?.attach(description, { button: panel.querySelector('[data-action="zoom-content"]'), title: '工具描述' });
+                window.VCPTextZoom?.attach(description, { button: panel.querySelector('[data-action="zoom-content"]'), title: '工具描述', floating: true });
                 const save = panel.querySelector('[data-action="save"]');
                 save.addEventListener('click', async () => {
                     const modal = this.modalEl;
@@ -1049,7 +1049,8 @@
                         const nameInput = panel.querySelector('input[data-field="name"]');
                         return nameInput ? nameInput.value : (rule.name || '');
                     },
-                    placeholder: '在此编辑注入内容...'
+                    placeholder: '在此编辑注入内容...',
+                    floating: true
                 });
             } else if (zoomBtn && contentTextarea) {
                 const triggerZoom = () => {
@@ -1067,7 +1068,8 @@
             return window.VCPTextZoom.open(textarea, {
                 title: '注入内容',
                 badge: ruleName,
-                placeholder: '在此编辑注入内容...'
+                placeholder: '在此编辑注入内容...',
+                floating: true
             });
         },
 

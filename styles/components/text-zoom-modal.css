@@ -500,3 +500,83 @@ button.vcp-text-zoom-trigger.is-corner.offset-right-md:is(#tool-form *, .modal-c
         animation: none;
     }
 }
+
+/* ===== 悬浮非模态变体（按 options.floating 显式启用） ===== */
+.vcp-text-zoom-modal.modal-floating-nonmodal {
+    z-index: 1410;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    padding: 0;
+    overflow: visible;
+    pointer-events: none;
+    animation: none;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-dialog,
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-dialog:hover {
+    position: fixed;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
+    max-width: none;
+    max-height: none;
+    border-radius: var(--vcp-ui-radius-card, 8px);
+    pointer-events: auto;
+    animation: none;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-dialog:not(.has-floating-position) {
+    inset: 0;
+    margin: auto;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-dialog:not(.has-floating-custom-size) {
+    width: min(920px, 88vw);
+    height: min(620px, 82vh);
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-header {
+    padding: 14px 20px 12px;
+    cursor: grab;
+    user-select: none;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-title-group {
+    flex-wrap: nowrap;
+    overflow: hidden;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-title,
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-stats,
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-status {
+    flex: 0 0 auto;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-badge {
+    min-width: 0;
+    flex: 0 1 auto;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-dialog.is-floating-dragging .vcp-text-zoom-header {
+    cursor: grabbing;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-header :is(button, a, input, select) {
+    cursor: pointer;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 12px 20px;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal textarea.vcp-text-zoom-editor {
+    min-height: 120px;
+}
+
+.vcp-text-zoom-modal.modal-floating-nonmodal .vcp-text-zoom-footer {
+    padding: 10px 26px 18px 20px;
+}

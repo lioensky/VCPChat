@@ -177,9 +177,10 @@
         const win = doc?.defaultView || globalRoot;
         if (!doc || !win) return null;
 
-        closeAll(doc);
+        closeAll(doc, { restoreFocus: false });
 
         const isLight = detectLightTheme(doc);
+        const isFloating = Boolean(options.floating && typeof win.VCPFloatingWindow?.attach === 'function');
         const mode = options.mode || textarea.dataset?.vcpZoomMode || 'prose';
         const isCodeLike = mode === 'code' || mode === 'json';
         const initialWrap = typeof options.wrap === 'boolean' ? options.wrap : true;
@@ -195,8 +196,8 @@
 
         const modal = doc.createElement('div');
         modal.id = options.modalId || MODAL_ID;
-        modal.className = `modal vcp-text-zoom-modal active${isLight ? ' light-theme' : ''}`;
-        if (doc.querySelector('.vcp-ui-scope')) {
+        modal.className = `modal vcp-text-zoom-modal active${isFloating ? ' modal-floating-nonmodal vcp-ui-scope' : ''}${isLight ? ' light-theme' : ''}`;
+        if (!isFloating && doc.querySelector('.vcp-ui-scope')) {
             modal.classList.add('vcp-ui-scope');
         }
         if (isLight) {
@@ -210,7 +211,7 @@
             : `${titleText} · ${isReadOnly ? '放大查看' : '放大编辑'}`;
 
         modal.innerHTML = `
-            <div class="modal-content vcp-text-zoom-dialog" role="dialog" aria-modal="true" aria-labelledby="${escapeHtml(titleId)}">
+            <div class="modal-content vcp-text-zoom-dialog" role="dialog" aria-modal="${isFloating ? 'false' : 'true'}" aria-labelledby="${escapeHtml(titleId)}">
                 <div class="vcp-text-zoom-header">
                     <div class="vcp-text-zoom-title-group">
                         <span class="vcp-text-zoom-title" id="${escapeHtml(titleId)}">${escapeHtml(displayTitle)}</span>
@@ -348,11 +349,48 @@
             disconnectObserver = () => observer.disconnect();
         }
 
+        let floatingHandle = null;
+        let disconnectThemeObserver = null;
+        let focusTimer = null;
+        if (isFloating) {
+            floatingHandle = win.VCPFloatingWindow.attach(modal, {
+                storageKey: options.storageKey || `vcp_floating_modal_${modal.id}`,
+                dragHandleSelector: '.vcp-text-zoom-header',
+                minWidth: options.minWidth ?? (isCodeLike ? 760 : 540),
+                minHeight: options.minHeight ?? 320,
+            }) || null;
+            if (typeof win.MutationObserver === 'function') {
+                const syncThemeState = () => {
+                    const lightNow = detectLightTheme(doc);
+                    modal.classList.toggle('light-theme', lightNow);
+                    if (lightNow) {
+                        modal.dataset.vcpTheme = 'light';
+                    } else {
+                        delete modal.dataset.vcpTheme;
+                    }
+                };
+                const themeObserver = new win.MutationObserver(syncThemeState);
+                const obsOpts = { attributes: true, attributeFilter: ['class', 'data-vcp-theme'] };
+                if (doc.documentElement) themeObserver.observe(doc.documentElement, obsOpts);
+                if (doc.body) themeObserver.observe(doc.body, obsOpts);
+                disconnectThemeObserver = () => themeObserver.disconnect();
+            }
+            doc.dispatchEvent(new win.CustomEvent('modal-visibility-changed', {
+                detail: { modalId: modal.id, active: true, root: modal },
+            }));
+        }
+
         let isClosed = false;
         function closeModal(closeOpts = {}) {
             if (isClosed) return;
             isClosed = true;
 
+            const hadFocus = modal.contains(doc.activeElement);
+
+            if (focusTimer) {
+                win.clearTimeout(focusTimer);
+                focusTimer = null;
+            }
             if (copyResetTimer) {
                 win.clearTimeout(copyResetTimer);
                 copyResetTimer = null;
@@ -360,6 +398,10 @@
             if (disconnectObserver) {
                 disconnectObserver();
                 disconnectObserver = null;
+            }
+            if (disconnectThemeObserver) {
+                disconnectThemeObserver();
+                disconnectThemeObserver = null;
             }
             textarea.removeEventListener('input', onExternalSourceInput);
             win.removeEventListener('keydown', onCaptureKeyDown, true);
@@ -376,10 +418,22 @@
             const finalStart = editor.selectionStart ?? editor.value.length;
             const finalEnd = editor.selectionEnd ?? editor.value.length;
 
+            if (floatingHandle) {
+                floatingHandle.destroy?.();
+                floatingHandle = null;
+            }
+
             modal._closeModal = null;
+            modal.classList.remove('active');
             modal.remove();
 
-            if (closeOpts.restoreFocus !== false && textarea.isConnected && !textarea.disabled) {
+            if (isFloating) {
+                doc.dispatchEvent(new win.CustomEvent('modal-visibility-changed', {
+                    detail: { modalId: modal.id, active: false, root: modal },
+                }));
+            }
+
+            if (closeOpts.restoreFocus !== false && (!isFloating || hadFocus) && textarea.isConnected && !textarea.disabled) {
                 try {
                     textarea.focus({ preventScroll: true });
                     textarea.setSelectionRange(finalStart, finalEnd);
@@ -396,6 +450,7 @@
 
         const onCaptureKeyDown = (e) => {
             if (e.isComposing || e.keyCode === 229) return;
+            if (isFloating && !modal.contains(doc.activeElement) && !modal.contains(e.target)) return;
 
             // 代码模式 Tab / Shift+Tab 缩进支持
             if (e.key === 'Tab' && modal.contains(e.target)) {
@@ -425,14 +480,17 @@
 
         closeBtn.addEventListener('click', () => closeModal());
         confirmBtn.addEventListener('click', () => closeModal());
-        modal.addEventListener('mousedown', (e) => {
-            // 使用 mousedown 判定遮罩点击，防止在编辑器内拖拽选区松手到遮罩外时误关弹窗
-            if (e.target === modal) {
-                closeModal();
-            }
-        });
+        if (!isFloating) {
+            modal.addEventListener('mousedown', (e) => {
+                // 使用 mousedown 判定遮罩点击，防止在编辑器内拖拽选区松手到遮罩外时误关弹窗
+                if (e.target === modal) {
+                    closeModal();
+                }
+            });
+        }
 
-        win.setTimeout(() => {
+        focusTimer = win.setTimeout(() => {
+            focusTimer = null;
             if (isClosed) return;
             try {
                 editor.focus({ preventScroll: true });
@@ -445,12 +503,12 @@
         return modal;
     }
 
-    function closeAll(targetDoc) {
+    function closeAll(targetDoc, closeOpts) {
         const doc = targetDoc || globalRoot?.document;
         if (!doc) return;
         doc.querySelectorAll('.vcp-text-zoom-modal').forEach((existing) => {
             if (typeof existing._closeModal === 'function') {
-                existing._closeModal();
+                existing._closeModal(closeOpts);
             } else {
                 existing.remove();
             }
