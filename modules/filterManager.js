@@ -7,8 +7,8 @@ window.filterManager = (() => {
     const FLOATING_POS_STORAGE_PREFIX = 'vcp_floating_modal_pos_';
     const FLOATING_SIZE_STORAGE_PREFIX = 'vcp_floating_modal_size_';
     const FLOATING_Z_BASE = 1410;
-    const FLOATING_Z_MAX = 1990;
-    let nextFloatingZ = 1420;
+    const FLOATING_Z_MIN = 1405;
+    const FLOATING_Z_MAX = 1489;
     let floatingGlobalListenersBound = false;
 
     function getFloatingModalIdsSet() {
@@ -133,20 +133,51 @@ window.filterManager = (() => {
         };
     }
 
+    function getEffectiveFloatingZIndex(modal) {
+        const inlineZ = Number.parseInt(modal?.style?.zIndex || '', 10);
+        if (Number.isFinite(inlineZ) && inlineZ > 0) return inlineZ;
+        const computedZ = Number.parseInt(window.getComputedStyle?.(modal)?.zIndex || '', 10);
+        return Number.isFinite(computedZ) && computedZ > 0 ? computedZ : FLOATING_Z_BASE;
+    }
+
+    function getOtherActiveFloatingModals(modal) {
+        return Array.from(document.querySelectorAll('.modal.modal-floating-nonmodal.active'))
+            .filter(node => node && node !== modal);
+    }
+
     function bringFloatingModalToFront(modal) {
         if (!modal || !modal.classList?.contains('modal-floating-nonmodal')) return;
-        if (nextFloatingZ >= FLOATING_Z_MAX) {
-            const modals = FLOATING_MODAL_IDS
-                .map(id => document.getElementById(id))
-                .filter(Boolean)
-                .sort((a, b) => (parseInt(a.style.zIndex || '0', 10) || FLOATING_Z_BASE) - (parseInt(b.style.zIndex || '0', 10) || FLOATING_Z_BASE));
-            modals.forEach((item, index) => {
-                item.style.zIndex = String(FLOATING_Z_BASE + index);
-            });
-            nextFloatingZ = FLOATING_Z_BASE + modals.length;
+        const currentZ = getEffectiveFloatingZIndex(modal);
+        const others = getOtherActiveFloatingModals(modal);
+        if (others.length === 0) {
+            if (currentZ !== FLOATING_Z_BASE) {
+                modal.style.zIndex = String(FLOATING_Z_BASE);
+            }
+            return;
         }
-        nextFloatingZ += 1;
-        modal.style.zIndex = String(nextFloatingZ);
+        const maxOther = others.reduce((highest, node) => Math.max(highest, getEffectiveFloatingZIndex(node)), 0);
+        if (currentZ >= FLOATING_Z_BASE && currentZ > maxOther && currentZ <= FLOATING_Z_MAX) return;
+        modal.style.zIndex = String(Math.min(FLOATING_Z_MAX, Math.max(FLOATING_Z_BASE, maxOther) + 1));
+    }
+
+    function yieldFloatingModalBelow(modal, otherModal) {
+        if (!modal || !otherModal || modal === otherModal) return;
+        if (!modal.classList?.contains('active') || !modal.classList?.contains('modal-floating-nonmodal')) return;
+        const otherZ = getEffectiveFloatingZIndex(otherModal);
+        const currentZ = getEffectiveFloatingZIndex(modal);
+        if (otherZ > 0 && currentZ >= otherZ) {
+            modal.style.zIndex = String(Math.max(FLOATING_Z_MIN, otherZ - 1));
+        }
+    }
+
+    function yieldManagedFloatingModalsBelow(otherModal) {
+        if (!otherModal) return;
+        FLOATING_MODAL_IDS.forEach((modalId) => {
+            const modal = document.getElementById(modalId);
+            if (modal && modal !== otherModal) {
+                yieldFloatingModalBelow(modal, otherModal);
+            }
+        });
     }
 
     function positionFloatingModal(modalId) {
@@ -299,7 +330,6 @@ window.filterManager = (() => {
             if (event.button !== undefined && event.button !== 0) return;
 
             event.preventDefault();
-            event.stopPropagation();
             bringFloatingModalToFront(modal);
 
             const rect = content.getBoundingClientRect?.() || {};
@@ -476,9 +506,23 @@ window.filterManager = (() => {
 
         document.addEventListener('modal-visibility-changed', (event) => {
             const { modalId, active } = event.detail || {};
-            if (active && getFloatingModalIdsSet().has(modalId)) {
+            if (!modalId || !active) return;
+            if (getFloatingModalIdsSet().has(modalId)) {
                 activateFloatingModal(modalId);
+                return;
             }
+            queueMicrotask(() => {
+                const other = document.getElementById(modalId);
+                if (other?.classList?.contains('modal-floating-nonmodal') && other.classList.contains('active')) {
+                    yieldManagedFloatingModalsBelow(other);
+                }
+            });
+        });
+
+        document.addEventListener('pointerdown', (event) => {
+            const other = event.target?.closest?.('.modal.modal-floating-nonmodal.active');
+            if (!other) return;
+            yieldManagedFloatingModalsBelow(other);
         });
 
         window.addEventListener('resize', () => {

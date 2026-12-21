@@ -471,6 +471,10 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
 }
 
 /* ===== 规则管理模态窗 ===== */
+:where(#tavernManagerModal.modal-floating-nonmodal) {
+    z-index: 1410;
+}
+
 .tavern-modal-content {
     max-width: 920px;
     width: 90vw;
@@ -479,17 +483,36 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
     flex-direction: column;
 }
 
+#tavernManagerModal.modal-floating-nonmodal .tavern-modal-content,
+#tavernManagerModal.modal-floating-nonmodal .tavern-modal-content:hover {
+    overflow: hidden;
+    padding: 0;
+    max-width: none;
+    max-height: none;
+}
+
+#tavernManagerModal.modal-floating-nonmodal .tavern-modal-content:not(.has-floating-position) {
+    inset: 0;
+    margin: auto;
+}
+
+#tavernManagerModal.modal-floating-nonmodal .tavern-modal-content:not(.has-floating-custom-size) {
+    width: min(90vw, 920px);
+    height: min(82vh, 640px);
+}
+
 .tavern-manager-layout {
     display: flex;
     flex: 1 1 auto;
-    min-height: 420px;
+    min-height: 0;
     gap: 0;
     border-top: 1px solid var(--border-color, rgba(255,255,255,0.1));
     overflow: hidden;
 }
 
 .tavern-manager-list-panel {
-    flex: 0 0 290px;
+    flex: 0 0 clamp(210px, 31%, 290px);
+    min-width: 0;
     border-right: 1px solid var(--border-color, rgba(255,255,255,0.1));
     display: flex;
     flex-direction: column;
@@ -582,9 +605,14 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
 
 .tavern-manager-edit-panel {
     flex: 1 1 auto;
+    min-width: 0;
     padding: 16px;
     overflow-y: auto;
     min-height: 0;
+}
+
+#tavernManagerModal.modal-floating-nonmodal .tavern-manager-edit-panel {
+    padding-bottom: 28px;
 }
 
 .tavern-manager-edit-empty {
