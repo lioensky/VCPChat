@@ -86,6 +86,8 @@ function initialize(options = {}) {
         queryConcurrency: Number(config.QUERY_MAX_CONCURRENCY ?? 4),
         logger,
         dbPath: path.resolve(config.PROJECTFORGE_DB_PATH || options.dbPath || defaultDatabasePath()),
+        // CreateProject 回执里提醒要跨轮继续的工作写首页（projectHomeStore.createHint），默认关。
+        homeHint: A.bool(config.PROJECTFORGE_HOME_HINT, false),
         binaryPath,
         nodeExecutable: options.nodeExecutable || config.PROJECTFORGE_NODE_EXECUTABLE || process.execPath,
         resolver: new WorkspaceResolver({
