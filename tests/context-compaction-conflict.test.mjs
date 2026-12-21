@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createContextCompactionService } from '../modules/chat/contextCompactionService.js';
+import { prepareCompactionState } from '../modules/chat/contextCompactionState.js';
 import { createChatHistoryMutationAuthority } from '../modules/chat/chatHistoryMutationAuthority.js';
 import { createCheckpointMessage } from '../modules/chat/contextCompactionPrompts.js';
+import { ensureAttachmentClientEditUid } from '../modules/renderer/attachmentSortable.js';
 
 const scope = { itemId: 'agent', itemType: 'agent', topicId: 'topic' };
 const settings = { enableContextCompaction: true, contextCompactionModel: 'compressor' };
@@ -43,6 +45,41 @@ test('render-generated legacy IDs and terminal presentation metadata do not inva
     assert.equal(saves, 1);
     assert.deepEqual(durable[0], stored[0], 'commit preserves durable metadata instead of copying the UI snapshot');
     assert.equal(durable[1].contextCompaction.checkpoint, '压缩报告');
+});
+
+function renderedAttachments() {
+    const stored = [{ role: 'user', content: '图片', attachments: [
+        { name: 'a.png', _fileManagerData: { path: 'a.png' } },
+        { name: 'b.png', path: 'b.png' },
+    ] }];
+    const visible = structuredClone(stored);
+    for (const attachment of visible[0].attachments) ensureAttachmentClientEditUid(attachment);
+    return { stored, visible };
+}
+
+test('rendering legacy attachment cards does not invalidate compression or persist edit IDs', async () => {
+    const { stored, visible } = renderedAttachments();
+    const rendered = structuredClone(visible);
+    assert.ok(rendered[0].attachments[0]._fileManagerData._clientEditUid);
+    assert.ok(rendered[0].attachments[1]._clientEditUid);
+
+    const { durable, saves } = await run({ stored, visible });
+    assert.equal(saves, 1);
+    assert.deepEqual(durable[0], stored[0]);
+    assert.deepEqual(prepareCompactionState(visible), prepareCompactionState(stored));
+    assert.deepEqual(visible, rendered);
+});
+
+test('attachment edit IDs do not mask changes to files, visibility or order', async () => {
+    const { stored, visible } = renderedAttachments();
+    for (const edit of [
+        list => { list[0]._fileManagerData.path = 'replacement.png'; },
+        list => { list[0].hiddenInContext = true; },
+        list => list.pop(),
+        list => list.reverse(),
+    ]) {
+        await assert.rejects(run({ stored, visible, change: history => edit(history[0].attachments) }), /历史已变化/);
+    }
 });
 
 test('object key order and metadata-only changes during the request do not invalidate compression', async () => {
