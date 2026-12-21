@@ -27,7 +27,7 @@ const SENSITIVE_DRAFT_KEYS = new Set([
     'operationid', 'tool_password', 'expectedhash', 'sourcehash',
     'capsuleid', 'capsule', 'acceptfix', 'rename',
     'overwrite', 'force', 'revertonsyntaxerror',
-    'draftedits', 'draftrevision', 'slot',
+    'draftedits', 'draft_edits', 'draftrevision', 'draft_revision', 'slot', 'fixes',
 ]);
 
 function stripSensitiveDraftKeys(rawArgs) {
@@ -151,6 +151,9 @@ function createCapsuleStore(options = {}) {
             createdAt: ts,
             expiresAt,
             files: prepared.files,
+            previews: prepared.previews || [],
+            totalAdded: prepared.totalAdded || 0,
+            totalRemoved: prepared.totalRemoved || 0,
             changedPaths: prepared.changedPaths || prepared.files.map(f => f.filePath),
             stepCount: prepared.stepCount ?? prepared.files.length,
             proposedReason,
@@ -278,6 +281,22 @@ function createCapsuleStore(options = {}) {
         return capsule;
     }
 
+    function inspectCapsule(capsuleId, { projectId = null, ownerKey = null } = {}) {
+        prune();
+        const capsule = entries.get(capsuleId);
+        if (!capsule || capsule.consumed) {
+            throw new Error(`${P} 施工胶囊 ${capsuleId} 不存在、已过期或已消费。`);
+        }
+        if (capsule.kind === 'draft') {
+            assertDraftAccessible(capsule, { projectId, ownerKey, readOnly: true });
+            return capsule;
+        }
+        if (capsule.projectId && projectId && capsule.projectId !== projectId) {
+            throw new Error(`${P} 施工胶囊 ${capsule.id} 属于工程 ${capsule.projectId}，不能在工程 ${projectId} 中查阅。`);
+        }
+        return capsule;
+    }
+
     /**
      * 校验胶囊状态并交给公共提交执行器落盘，负责一次性消费与并发锁。
      */
@@ -344,6 +363,7 @@ function createCapsuleStore(options = {}) {
         updateDraft,
         freezeDraft,
         inspectDraft,
+        inspectCapsule,
         consume,
         totalDraftBytes,
         get(capsuleId) { return entries.get(capsuleId); },
@@ -360,6 +380,38 @@ function formatCapsuleIssuedNote(details, projectId) {
     return `[施工胶囊已预检签发] capsuleId=${details.capsuleId}（${details.fileCount} 个文件 / ${details.stepCount} 步 / +${details.totalAdded}/-${details.totalRemoved}，已锁定 expectedHash，15 分钟内一次性有效）\n${fileLines}\n落盘命令：EditCode(projectId="${projectId}", capsuleId="${details.capsuleId}", reason=${reasonLiteral})`;
 }
 
+function renderPreparedRead(capsule) {
+    const previews = Array.isArray(capsule.previews) ? capsule.previews : [];
+    const fileLines = previews.length
+        ? previews.map(f => `- \`${f.filePath}\` (${f.unchanged ? '无净变更' : `+${f.added}/-${f.removed}`}${f.beforeHash ? ` · expectedHash=${String(f.beforeHash).slice(0, 12)}…` : ''})`)
+        : (capsule.changedPaths || []).map(p => `- \`${p}\``);
+    const reasonLiteral = capsule.proposedReason ? JSON.stringify(capsule.proposedReason) : '"..."';
+    const text = [
+        `## ReadCode · 预检施工胶囊 \`${capsule.id}\`（已通过语法与锚点预检）`,
+        `- 关联工程：\`${capsule.projectId}\` · 规模：${(capsule.files || []).length} 个文件 / ${capsule.stepCount || 0} 步 / +${capsule.totalAdded || 0}/-${capsule.totalRemoved || 0}`,
+        ...(capsule.proposedReason ? [`- 拟议原因：${capsule.proposedReason}`] : []),
+        '### 变更文件清单',
+        ...(fileLines.length ? fileLines : ['- （无变更条目）']),
+        '',
+        `落盘命令：EditCode(projectId="${capsule.projectId}", capsuleId="${capsule.id}", reason=${reasonLiteral})`,
+    ].join('\n');
+    return {
+        text,
+        details: {
+            command: 'ReadCode',
+            mode: 'prepared',
+            capsuleId: capsule.id,
+            projectId: capsule.projectId,
+            fileCount: (capsule.files || []).length,
+            stepCount: capsule.stepCount || 0,
+            totalAdded: capsule.totalAdded || 0,
+            totalRemoved: capsule.totalRemoved || 0,
+            ...(capsule.proposedReason ? { proposedReason: capsule.proposedReason } : {}),
+            files: previews,
+        },
+    };
+}
+
 module.exports = {
     DEFAULT_CAPSULE_TTL_MS,
     DEFAULT_MAX_CAPSULES,
@@ -369,4 +421,5 @@ module.exports = {
     isTerminalCommitResult,
     createCapsuleStore,
     formatCapsuleIssuedNote,
+    renderPreparedRead,
 };

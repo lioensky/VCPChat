@@ -56,6 +56,16 @@ module.exports = function mount(app, manager, workspaces, key) {
             }
             const result = await manager.processToolCall('ProjectForge', { ...params, maid: names[0], command: tool.command }, { mcp: true, requestId: randomUUID() });
             res.json(result);
-        } catch (err) { if (!res.headersSent) res.status(400).json({ error: err.message }); }
+        } catch (err) {
+            if (!res.headersSent) {
+                const message = String(err?.message ?? err);
+                const uncertain = /OUTCOME_UNKNOWN|CONNECTION_LOST|service closed|timed out|原生请求已发出/i.test(message);
+                res.status(400).json({
+                    error: message,
+                    deterministic: Boolean(err?.capsuleId) || !uncertain,
+                    ...(err?.capsuleId ? { capsuleId: err.capsuleId, draftRevision: err.draftRevision || 1 } : {}),
+                });
+            }
+        }
     });
 };

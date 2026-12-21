@@ -16,10 +16,10 @@ const DEFAULT_MIN_ALIAS_CHARS = 40;
 
 const META_ONLY_KEYS = new Set([
     'command', 'action', 'tool_name', 'projectid', 'project', 'id',
-    'reason', 'todo', 'todoid', 'maid', 'valet', 'operationid',
+    'reason', 'todo', 'todoid', 'maid', 'valet', 'agent', 'operationid',
     'capsuleid', 'capsule', 'acceptfix', 'rename', 'mode', 'drift',
     'revertonsyntaxerror', 'expectedhash', 'sourcehash', 'dryrun',
-    'draftedits', 'draft_edits', 'draftrevision', 'draft_revision', 'slot',
+    'draftedits', 'draft_edits', 'draftrevision', 'draft_revision', 'slot', 'fixes',
     'ink', 'river', 'archery', 'timely_contact', 'tool_password', 'jev',
 ]);
 
@@ -229,6 +229,24 @@ function findBestTargetFieldForStep(stepObj, suffix = '', isTopLevel = false) {
     return null;
 }
 
+function extractRejectedStepEntries(result) {
+    const outcome = result?.outcome || result || {};
+    const errs = Array.isArray(outcome.errors) ? outcome.errors : [];
+    const seen = new Set();
+    const out = [];
+    for (const err of errs) {
+        if (err && Number.isInteger(err.step) && err.step >= 1 && !seen.has(err.step)) {
+            seen.add(err.step);
+            out.push({ stepIndex: err.step - 1, reason: err.message || '' });
+        }
+    }
+    if (out.length) return out;
+    const singleStep = Number.isInteger(outcome.step) && outcome.step >= 1
+        ? outcome.step - 1
+        : (Number.isInteger(result?.step) && result.step >= 1 ? result.step - 1 : 0);
+    return [{ stepIndex: singleStep, reason: result?.message || outcome.reason || '' }];
+}
+
 /**
  * 分析失败原因并生成结构化校准诊断列表（供自动生成最短重试指引与 fixN 映射）。
  */
@@ -386,7 +404,7 @@ function analyzeDraftDiagnostics({ command, rawArgs, error = null, result = null
             }
         });
 
-        // 如果静态没有发现误名错误，再检查 Rust 返回的拒绝文件定位
+        // 如果静态没有发现误名错误，再检查 Rust 返回的拒绝文件与真实失败步骤定位（outcome.errors[].step）
         if (result && (result.state === 'planningRejected' || result.state === 'syntaxRejected' || result.status === 'error')) {
             const rejectedPath = result.filePath || '';
             const matchedIdx = rejectedPath
@@ -396,20 +414,32 @@ function analyzeDraftDiagnostics({ command, rawArgs, error = null, result = null
                 })
                 : -1;
             const fileIndex = matchedIdx >= 0 ? matchedIdx : 0;
-            const stepIndex = Number.isInteger(result.outcome?.step) ? Math.max(0, result.outcome.step - 1) : 0;
             const entry = filesArr[fileIndex] || {};
             const hasEdits = entry && (Array.isArray(entry.edits) || typeof entry.edits === 'string');
-            diagnostics.push({
-                index: diagnostics.length + 1,
-                kind: result.state === 'syntaxRejected' ? 'syntax' : 'target_mismatch',
-                scope: hasEdits ? 'file_edit' : 'file',
-                fileIndex,
-                ...(hasEdits ? { stepIndex } : {}),
-                filePath: rejectedPath || A.str(A.lowerKeys(entry), 'path', 'file', 'filePath') || `files[${fileIndex}]`,
-                label: result.state === 'syntaxRejected'
-                    ? `${rejectedPath || `files[${fileIndex}]`} 语法校验未通过`
-                    : `${rejectedPath || `files[${fileIndex}]`} · 步骤${stepIndex + 1} 定位/预检未通过（${result.message || result.outcome?.reason || '未匹配'}）`,
-            });
+            const filePathLabel = rejectedPath || A.str(A.lowerKeys(entry), 'path', 'file', 'filePath') || `files[${fileIndex}]`;
+            if (result.state === 'syntaxRejected') {
+                diagnostics.push({
+                    index: diagnostics.length + 1,
+                    kind: 'syntax',
+                    scope: hasEdits ? 'file_edit' : 'file',
+                    fileIndex,
+                    ...(hasEdits ? { stepIndex: 0 } : {}),
+                    filePath: filePathLabel,
+                    label: `${filePathLabel} 语法校验未通过`,
+                });
+            } else {
+                for (const { stepIndex, reason } of extractRejectedStepEntries(result)) {
+                    diagnostics.push({
+                        index: diagnostics.length + 1,
+                        kind: 'target_mismatch',
+                        scope: hasEdits ? 'file_edit' : 'file',
+                        fileIndex,
+                        ...(hasEdits ? { stepIndex } : {}),
+                        filePath: filePathLabel,
+                        label: `${filePathLabel} · 步骤${stepIndex + 1} 定位/预检未通过（${reason || '未匹配'}）`,
+                    });
+                }
+            }
         }
         return { missingTop, diagnostics };
     }
@@ -482,17 +512,28 @@ function analyzeDraftDiagnostics({ command, rawArgs, error = null, result = null
     }
 
     if (!diagnostics.length && result && (result.state === 'planningRejected' || result.state === 'syntaxRejected')) {
-        const stepIdx = Number.isInteger(result.outcome?.step) ? Math.max(0, result.outcome.step - 1) : 0;
         const hasEdits = lower.edits !== undefined;
-        diagnostics.push({
-            index: 1,
-            kind: result.state === 'syntaxRejected' ? 'syntax' : 'target_mismatch',
-            scope: hasEdits ? 'edit' : 'top',
-            ...(hasEdits ? { stepIndex: stepIdx } : {}),
-            label: result.state === 'syntaxRejected'
-                ? '语法校验未通过'
-                : `步骤${stepIdx + 1} 定位/预检未通过`,
-        });
+        const hasNumbered = !hasEdits && A.hasNumberedSteps(lower);
+        if (result.state === 'syntaxRejected') {
+            diagnostics.push({
+                index: 1,
+                kind: 'syntax',
+                scope: hasEdits ? 'edit' : 'top',
+                ...(hasEdits ? { stepIndex: 0 } : {}),
+                label: '语法校验未通过',
+            });
+        } else {
+            for (const { stepIndex, reason } of extractRejectedStepEntries(result)) {
+                diagnostics.push({
+                    index: diagnostics.length + 1,
+                    kind: 'target_mismatch',
+                    scope: hasEdits ? 'edit' : 'top',
+                    ...(hasEdits ? { stepIndex } : {}),
+                    ...(hasNumbered ? { to: `target${stepIndex + 1}` } : {}),
+                    label: `步骤${stepIndex + 1} 定位/预检未通过${reason ? `（${reason}）` : ''}`,
+                });
+            }
+        }
     }
 
     return { missingTop, diagnostics };
@@ -680,10 +721,67 @@ function applyDraftCalibration(draft, incomingRawArgs) {
         }
     }
 
+    // 3b. 结构化 fixes=[{ index, accept?, value?, target?, replace?, content?, path?, ... }]（严守 Strict Schema 免动态键名）
+    if (lowerIn.fixes !== undefined && lowerIn.fixes !== null && lowerIn.fixes !== '') {
+        const fixesList = typeof lowerIn.fixes === 'string' ? A.json(lowerIn.fixes, 'fixes') : lowerIn.fixes;
+        if (!Array.isArray(fixesList) || !fixesList.length) {
+            throw new Error('[ProjectForge] fixes 必须是非空数组（如 [{"index":1,"target":"..."}]）。');
+        }
+        const PATCH_FIELDS = ['op', 'target', 'replace', 'content', 'path', 'symbol', 'range', 'start', 'end', 'lines', 'after', 'before', 'expect', 'line', 'pick', 'drift'];
+        fixesList.forEach((rawItem, itemPos) => {
+            if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+                throw new Error(`[ProjectForge] fixes[${itemPos}] 必须是对象。`);
+            }
+            const itemLow = A.lowerKeys(rawItem);
+            const idx = Number(itemLow.index);
+            if (!Number.isInteger(idx) || idx < 1) {
+                throw new Error(`[ProjectForge] fixes[${itemPos}].index 必须是正整数。`);
+            }
+            const diag = diagnostics.find(d => d.index === idx) || diagnostics[idx - 1];
+            if (!diag) {
+                throw new Error(`[ProjectForge] 草稿 ${draft.id} 不存在校准项 #${idx}（当前共有 ${diagnostics.length} 项）。`);
+            }
+            const targetObj = resolveContainerStep(merged, diag);
+            if (!targetObj) {
+                throw new Error(`[ProjectForge] 无法定位草稿 ${draft.id} 的校准项 #${idx}（${diag.label}）。`);
+            }
+            const wantsAccept = (itemLow.accept !== undefined && A.bool(itemLow.accept, false))
+                || (typeof itemLow.value === 'string' && itemLow.value.trim().toLowerCase() === 'accept');
+            if (wantsAccept) {
+                if (diag.kind === 'rename') {
+                    renameFieldInObject(targetObj, diag.from, diag.to);
+                    if (diag.extraRename) renameFieldInObject(targetObj, diag.extraRename.from, diag.extraRename.to);
+                } else if (diag.kind === 'flag' && diag.field) {
+                    targetObj[diag.field] = diag.suggestedValue;
+                } else {
+                    throw new Error(`[ProjectForge] 校准项 #${idx}（${diag.label}）不是可自动接受的改名/标志项，请直接传入修正值。`);
+                }
+                return;
+            }
+            const patchObj = {};
+            let hasPatchField = false;
+            for (const field of PATCH_FIELDS) {
+                if (itemLow[field] !== undefined) {
+                    patchObj[field] = itemLow[field];
+                    hasPatchField = true;
+                }
+            }
+            if (hasPatchField) {
+                applyStepFixValue(targetObj, patchObj, diag);
+                return;
+            }
+            if (itemLow.value !== undefined) {
+                applyStepFixValue(targetObj, itemLow.value, diag);
+                return;
+            }
+            throw new Error(`[ProjectForge] fixes[${itemPos}] (index=${idx}) 缺少修正内容，请提供 target/replace/content/path/value 或 accept=true。`);
+        });
+    }
+
     // 4. 其余正常校准参数浅覆盖到顶层（删除同小写旧键，确保 A.lowerKeys 命中新值）
     const CONTROL_KEYS = new Set([
         'command', 'action', 'capsuleid', 'capsule', 'acceptfix', 'rename', 'operationid',
-        'draftedits', 'draft_edits', 'draftrevision', 'draft_revision', 'slot',
+        'draftedits', 'draft_edits', 'draftrevision', 'draft_revision', 'slot', 'fixes',
     ]);
     for (const [key, val] of Object.entries(incoming)) {
         const low = key.toLowerCase();
@@ -742,19 +840,24 @@ function formatDraftHint(draftResult, analysis = {}, incomingLower = {}, extra =
     if (allAutoRename) {
         nextParams.push('acceptFix=true');
     } else {
+        const mcpFixes = [];
         for (const d of diagnostics.slice(0, 4)) {
             if (d.kind === 'rename') {
                 if (diagnostics.length === 1 && d.scope === 'top') nextParams.push(`rename="${d.from}:${d.to}"`);
+                else if (extra.mcp) mcpFixes.push({ index: d.index, accept: true });
                 else nextParams.push(`fix${d.index}="accept"`);
             } else if (d.kind === 'flag' && d.field) {
                 nextParams.push(`${d.field}=${JSON.stringify(d.suggestedValue)}`);
             } else if (d.kind === 'target_mismatch') {
-                if (diagnostics.length === 1 && d.scope === 'top') nextParams.push('target="..."');
+                if (diagnostics.length === 1 && d.scope === 'top' && (!d.to || d.to === 'target')) nextParams.push('target="..."');
+                else if (extra.mcp) mcpFixes.push({ index: d.index, target: '正确的target' });
                 else nextParams.push(`fix${d.index}="正确的target"`);
             } else if (d.kind === 'missing_field' && d.field) {
-                nextParams.push(`fix${d.index}="..."`);
+                if (extra.mcp) mcpFixes.push({ index: d.index, [d.field]: '...' });
+                else nextParams.push(`fix${d.index}="..."`);
             }
         }
+        if (mcpFixes.length) nextParams.push(`fixes=${JSON.stringify(mcpFixes)}`);
     }
     const effectiveReason = A.str(incomingLower, 'reason');
     nextParams.push(effectiveReason ? `reason="${effectiveReason}"` : 'reason="..."');

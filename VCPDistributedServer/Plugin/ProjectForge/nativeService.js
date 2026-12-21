@@ -190,11 +190,12 @@ function createNativeService(options = {}) {
             if (!mount) {
                 throw new Error(`${P} 未找到联邦挂载 @${alias}。可用 ListMounts 查看或 MountRepo 添加挂载。`);
             }
+            if (write) {
+                const wsHint = mount.workspace_alias ? `（所属工作区 \`${mount.workspace_alias}\`）` : '';
+                throw new Error(`${P} 联邦挂载 @${alias}${wsHint} 专司 ReadCode / Outline 跨仓只读瞭望；如需修改该仓源码，请切换到该仓对应的 projectId 施工。`);
+            }
             const mountRootInfo = { root: mount.root, writable: runtime.resolver.isWritable(mount.root) };
             const file = runtime.resolver.resolveInProject(mountRootInfo, relSub);
-            if (write && !runtime.resolver.isWritable(file.abs)) {
-                throw new Error(`${P} 联邦挂载路径不在已启用工作区或允许目录内：${file.abs}`);
-            }
             return { ...file, mountAlias: alias, mountRoot: mount.root, displayPath: `@${alias}/${file.rel}` };
         }
         const file = runtime.resolver.resolveInProject(ctx.rootInfo, input);
@@ -459,8 +460,11 @@ function createNativeService(options = {}) {
         if (capsuleId) {
             const ownerKey = resolveDraftOwnerKey(args, executionContext);
             const requestedProjectId = A.str(args, 'projectId', 'project', 'id') || null;
-            const capsule = capsuleStore.inspectDraft(capsuleId, { projectId: requestedProjectId, ownerKey });
-            const view = draftPatch.renderDraftRead(capsule, A.lowerKeys(args));
+            const inspect = capsuleStore.inspectCapsule || capsuleStore.inspectDraft;
+            const capsule = inspect(capsuleId, { projectId: requestedProjectId, ownerKey });
+            const view = capsule.kind === 'prepared'
+                ? editCapsule.renderPreparedRead(capsule)
+                : draftPatch.renderDraftRead(capsule, A.lowerKeys(args));
             return textResult(view.text, view.details);
         }
         const ctx = await projectOf(args);
@@ -1441,7 +1445,7 @@ function createNativeService(options = {}) {
         return { slots };
     }
 
-    function maybeCaptureDraft({ command, rawArgs, projectId = null, projectRoot = null, ownerKey = null, error = null, result = null, existingDraftId = null, forceCapture = false }) {
+    function maybeCaptureDraft({ command, rawArgs, projectId = null, projectRoot = null, ownerKey = null, error = null, result = null, existingDraftId = null, forceCapture = false, mcp = false }) {
         if (error && isNonRetryableDraftError(error)) return null;
         if (result?.ticketId) return null;
         const lower = A.lowerKeys(rawArgs || {});
@@ -1469,6 +1473,7 @@ function createNativeService(options = {}) {
                 diagnostics: updated.diagnostics,
             };
             const extra = buildDraftExtraFeedback({ command: updated.command, rawArgs: updated.rawArgs, draftView, projectRoot: updated.projectRoot || projectRoot, result });
+            if (mcp) extra.mcp = true;
             return {
                 draft: draftView,
                 analysis,
@@ -1488,6 +1493,7 @@ function createNativeService(options = {}) {
         if (!issued) return null;
         issued.payloadSummary = { ...summary, bytes: issued.bytes };
         const extra = buildDraftExtraFeedback({ command: issued.command, rawArgs, draftView: issued, projectRoot, result });
+        if (mcp) extra.mcp = true;
         return {
             draft: issued,
             analysis,
@@ -1577,6 +1583,7 @@ function createNativeService(options = {}) {
                     ownerKey,
                     result,
                     existingDraftId,
+                    mcp: Boolean(executionContext?.mcp),
                 });
                 const withDraft = appendDraftHintToResult(rendered, captured);
                 return { result, committed: false, text: withDraft.text, details: withDraft.details };
@@ -1604,6 +1611,7 @@ function createNativeService(options = {}) {
                     ownerKey,
                     error: err,
                     existingDraftId,
+                    mcp: Boolean(executionContext?.mcp),
                 });
                 throw appendDraftHintToError(err, captured);
             }
@@ -1792,6 +1800,7 @@ function createNativeService(options = {}) {
                         ownerKey,
                         result: committed.result,
                         existingDraftId,
+                        mcp: Boolean(executionContext?.mcp),
                     });
                     const withDraft = appendDraftHintToResult(committed, captured);
                     return { ...committed, text: withDraft.text, details: withDraft.details };
@@ -1824,6 +1833,7 @@ function createNativeService(options = {}) {
                     ownerKey,
                     result: committed.result,
                     existingDraftId,
+                    mcp: Boolean(executionContext?.mcp),
                 });
                 const withDraft = appendDraftHintToResult(committed, captured);
                 return { ...committed, text: withDraft.text, details: withDraft.details };
@@ -1839,6 +1849,7 @@ function createNativeService(options = {}) {
                     ownerKey,
                     error: err,
                     existingDraftId,
+                    mcp: Boolean(executionContext?.mcp),
                 });
                 throw appendDraftHintToError(err, captured);
             }
@@ -2326,6 +2337,7 @@ function createNativeService(options = {}) {
                         projectId: A.str(args, 'projectId', 'project', 'id') || null,
                         ownerKey: resolveDraftOwnerKey(args, executionContext),
                         error: baseErr,
+                        mcp: Boolean(executionContext?.mcp),
                     });
                     if (captured) throw appendDraftHintToError(baseErr, captured);
                 }
@@ -2722,6 +2734,7 @@ function createNativeService(options = {}) {
                 ownerKey: resolveDraftOwnerKey(rawArgs, executionContext),
                 error: baseErr,
                 forceCapture: true,
+                mcp: Boolean(executionContext?.mcp),
             });
             if (captured) throw appendDraftHintToError(baseErr, captured);
         }

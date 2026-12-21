@@ -369,8 +369,8 @@ function processToolCall(args = {}, executionContext = {}) {
                 effectiveId = fallback.projectId;
                 effectiveArgs = { ...effectiveArgs, projectId: fallback.projectId };
                 if (fallback.note) autoNotes.push(fallback.note);
-            } else if (!fallback.resolved) {
-                // 漏 projectId 且无法确定性兜底：直接转交 facade 强制保留草稿并列候选
+            } else if (!fallback.resolved && !(capsuleId && !capsuleEntry)) {
+                // 漏 projectId 且无法确定性兜底（排除已显式传 capsuleId 但胶囊过期/已消费的情形，交下游报精确胶囊状态）：直接转交 facade 强制保留草稿并列候选
                 const draftResult = await facade.handleMissingProjectId?.({
                     command: effectiveCommand,
                     rawArgs: effectiveArgs,

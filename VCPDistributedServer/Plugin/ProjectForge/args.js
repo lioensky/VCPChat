@@ -189,7 +189,8 @@ const TARGET_TYPO_RE = /^(old[_-]?(?:code|string|text|content)|search|find|origi
 const KNOWN_TOP_FIELDS = new Set([
     'command', 'action', 'tool_name', 'projectid', 'project', 'path', 'file', 'filepath', 'files', 'edits', 'steps',
     'mode', 'drift', 'revertonsyntaxerror', 'expectedhash', 'sourcehash', 'dryrun', 'operationid',
-    'maid', 'valet', 'reason', 'todo', 'capsuleid', 'capsule', 'acceptfix', 'rename',
+    'maid', 'valet', 'agent', 'reason', 'todo', 'capsuleid', 'capsule', 'acceptfix', 'rename',
+    'draftedits', 'draft_edits', 'draftrevision', 'draft_revision', 'slot', 'fixes',
     'ink', 'river', 'archery', 'timely_contact', 'tool_password', 'jev',
 ]);
 

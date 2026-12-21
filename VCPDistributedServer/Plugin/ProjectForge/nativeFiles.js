@@ -111,8 +111,9 @@ function common(command, context) {
 
 const CREATE_KNOWN_FIELDS = new Set([
     'command', 'action', 'projectid', 'project', 'path', 'file', 'filepath',
-    'content', 'overwrite', 'revertonsyntaxerror', 'reason', 'todo', 'maid', 'valet',
+    'content', 'overwrite', 'revertonsyntaxerror', 'reason', 'todo', 'maid', 'valet', 'agent',
     'operationid', 'capsuleid', 'capsule', 'acceptfix', 'rename', 'edits',
+    'draftedits', 'draft_edits', 'draftrevision', 'draft_revision', 'slot', 'fixes',
     'ink', 'river', 'archery', 'timely_contact', 'tool_password', 'jev',
 ]);
 

@@ -51,6 +51,35 @@ const relocation = {
     indent: { anyOf: [natural, nonempty] }, create: boolean,
 };
 const projectFilter = { workspace: nonempty, query: nonempty, limit: positive, includeDeleted: boolean };
+const mountAlias = { type: 'string', minLength: 1, maxLength: 64, pattern: '^@?[A-Za-z0-9_-]+$' };
+const draftStep = object({
+    slot: positive,
+    op: enumeration('replace', 'delete', 'insert', 'target'),
+    start: positive, end: positive, lines: nonempty,
+    after: edge, before: edge,
+    target: nonempty, replace: text, content: text,
+    expect: text, drift: natural,
+});
+const draftFixItem = object({
+    index: positive,
+    accept: boolean,
+    value: text,
+    op: enumeration('replace', 'delete', 'symbol', 'insert', 'target'),
+    target: nonempty, replace: text, content: text,
+    path: nonempty, symbol: nonempty, range,
+    start: positive, end: positive, lines: nonempty,
+    after: edge, before: edge,
+    expect: text, line: positive, drift: natural,
+}, ['index']);
+const draftCalibrationFields = {
+    capsuleId: nonempty,
+    draftRevision: positive,
+    slot: positive,
+    draftEdits: { type: 'array', minItems: 1, maxItems: 200, items: draftStep },
+    acceptFix: boolean,
+    rename: list,
+    fixes: { type: 'array', minItems: 1, maxItems: 64, items: draftFixItem },
+};
 
 function tool(command, description, properties = {}, required = [], readOnly = false, constraints = {}) {
     const name = `pf_${command.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}`;
@@ -95,12 +124,13 @@ const tools = [
     tool('PurgeProjects', '永久清除已软删工程及快照，不改磁盘。', {
         projectIds: list, confirm: { type: 'boolean', enum: [true] },
     }, ['projectIds', 'confirm']),
-    tool('ReadCode', '读文件/多模态；path支持:M-N或#符号；find搜索；lines支持head:N/tail:N/M-N；至少传 path/paths/glob 其一。', {
+    tool('ReadCode', '读文件/多模态或查阅未落盘施工胶囊；单文件读取自动投影本地导入契约，支持 @alias/path 联邦跨仓只读。path 支持 :M-N 或 #符号；lines 支持 head:N/tail:N/M-N；find 搜索；或传 capsuleId（配可选 slot/lines/find）查阅草稿/预检胶囊。', {
         ...project, path: nonempty, paths: list, glob: nonempty, lines: nonempty,
         find: nonempty, showLine: boolean, symbol: nonempty, range,
         context: natural, pick: positive, line: positive,
-    }, ['projectId'], true),
-    tool('Outline', '列文件符号大纲；至少传 path/paths 其一。', {
+        capsuleId: nonempty, slot: positive,
+    }, [], true),
+    tool('Outline', '列文件符号大纲（12语言AST与二进制节区，支持 @alias/path 联邦跨仓只读）；至少传 path/paths 其一。', {
         ...project, path: nonempty, paths: list, depth: positive, kind: list,
     }, ['projectId'], true),
     tool('FindSymbol', '按名称定位符号；工作区外结果只读。', {
@@ -112,17 +142,20 @@ const tools = [
         limit: { ...positive, maximum: 500 }, budgetMs: { ...positive, maximum: 30000 },
         maxPerFile: { ...positive, maximum: 50 }, scope,
     }, ['projectId', 'name'], true),
-    tool('Query', '在可信工程内组合只读查询（9原语：q.files/search/read/outline/symbols/refs/graph/history/diff）。q.read支持:M-N、:head:N、:tail:N、#symbol，越界返回空串、超字节按行安全截断。q.refs查跨文件引用分层；q.history与q.diff查账本历史/补丁或工作区git diff；q.graph复用增量缓存接受"glob"或{glob}；返回条目支持PathRecord字符串方法直调。scope=workspace在工作区根求值。', {
+    tool('Query', '在可信工程内组合查询与结构重构（12查询原语：q.files/search/read/outline/symbols/refs/graph/history/diff + q.unit/unitCallers/slice 及 .meta 覆盖率三态；暂存原语：q.stageEdit/stagedEdits）。format 支持 auto(默认)/md/json/compact；默认或 commit=false 只读预演（若调用 q.stageEdit 则预检签发 capsuleId 供 pf_edit_code 提交）；显式传 commit=true 与非空 reason 可一步原子直写。', {
         ...project, code: nonempty, timeoutMs: { ...positive, maximum: 30000 }, scope,
+        format: enumeration('auto', 'md', 'json', 'compact'),
+        commit: boolean, reason: nonempty, todo, ...operation,
     }, ['projectId', 'code'], true),
-    tool('Bash', '在可信可写工程中运行非交互 Bash，用于构建、测试和诊断。workdir 是起点，不是沙箱；脚本可写盘或联网，不生成 Forge 回滚快照。', {
+    tool('Bash', '在可信可写工程中运行非交互 Bash，用于构建、测试和诊断（测试运行自动附带 PASS/FAIL/FAKE_GREEN 真值收据）。workdir 是起点，不是沙箱；脚本可写盘或联网，不生成 Forge 回滚快照。', {
         ...project, script: nonempty, workdir: nonempty,
         timeoutMs: { ...positive, maximum: 110000 }, maxBytes: { ...positive, maximum: 1024 * 1024 },
     }, ['projectId', 'script']),
-    tool('Trace', '链路地图；target为ipc:/api:/global:/page:/file:。', {
+    tool('Trace', 'JS/Electron 增量链路地图；target 为 ipc:/api:/global:/page:/file:；traceMode 支持 registry-assisted(默认) 或 static(纯静态AST)。', {
         ...project, target: nonempty, scope, glob: nonempty,
+        traceMode: enumeration('registry-assisted', 'static'),
     }, ['projectId', 'target'], true),
-    tool('EditCode', '支持单文件edits数组、单步平铺与跨文件files原子事务（全文件预检与语法校验通过才同批次落盘，任一失败零写入）；支持path=file#symbol+target（或edits项内{symbol,target,content}）符号窗口局部替换；range=body保留前注释；歧义用ResolveEdit。', {
+    tool('EditCode', '原子代码编辑与施工胶囊提交（写后自动语法审查、导入/导出契约对账与波及提示）。支持单文件 edits 数组、path=file#symbol+target 符号窗口局部替换、跨文件 files 同批次原子事务；或传 capsuleId 提交预检胶囊，亦可用 capsuleId 配 draftEdits/fixes/acceptFix/顶层差量字段零搬运修补 cap_d_* 草稿胶囊。', {
         ...write, ...syntax,
         path: nonempty,
         edits: { type: 'array', minItems: 1, items: step },
@@ -131,13 +164,17 @@ const tools = [
         mode: enumeration('atomic', 'bestEffort'),
         expectedHash: { type: 'string', pattern: '^[a-fA-F0-9]{64}$' },
         drift: natural,
-    }, ['projectId', 'reason']),
+        ...draftCalibrationFields,
+    }, ['reason']),
     tool('ResolveEdit', '选择歧义票据；pick如2、1,3、all或2:1;5:3。', {
         ticketId: nonempty, pick: reference,
     }, ['ticketId', 'pick']),
-    tool('CreateFile', '创建文件；覆盖须overwrite=true，旧内容存快照。', {
+    tool('CreateFile', '创建文件（覆盖须 overwrite=true，旧内容存快照）；或传 capsuleId 配 overwrite=true / draftEdits 零搬运续接 cap_d_* 草稿胶囊。', {
         ...write, ...syntax, path: nonempty, content: text, overwrite: boolean,
-    }, ['projectId', 'path', 'content', 'reason']),
+        capsuleId: nonempty, draftRevision: positive, slot: positive,
+        draftEdits: { type: 'array', minItems: 1, maxItems: 200, items: draftStep },
+        acceptFix: boolean, rename: list,
+    }, ['reason']),
     tool('RemoveFile', '删除文件并保留快照，可回退；须传 path 或 paths。', {
         ...write, path: nonempty, paths: list,
     }, ['projectId', 'reason']),
@@ -167,6 +204,18 @@ const tools = [
         setup: text, timeoutMs: { ...positive, maximum: 110000 },
         package: nonempty, features: list, target: nonempty, testPick: positive,
     }, ['projectId', 'path']),
+    tool('MountRepo', '为当前工程挂载联邦子仓别名（如 tb），供 ReadCode/Outline 用 @alias/path 跨仓只读及 FederatedImpact 扫跨仓协议。可传 workspace（配可选子目录 dir）或白名单内绝对路径 root。', {
+        ...project, alias: mountAlias, workspace: nonempty, dir: text, root: nonempty,
+    }, ['projectId', 'alias']),
+    tool('ListMounts', '列出当前工程的主仓 @self 与所有已挂载联邦子仓（alias、root、workspace）。', {
+        ...project,
+    }, ['projectId'], true),
+    tool('RemoveMount', '解除当前工程的指定联邦子仓别名挂载（仅删挂载记录，不改磁盘文件）。', {
+        ...project, alias: mountAlias,
+    }, ['projectId', 'alias']),
+    tool('FederatedImpact', '扫描主仓及已挂载联邦子仓间的跨界协议边（http / ws / vcp-tool），可选 changedPaths 聚焦特定改动文件的跨仓波及。', {
+        ...project, changedPaths: list, maxHits: { ...positive, maximum: 200 },
+    }, ['projectId'], true),
 ];
 
 const fieldDependencies = {
@@ -179,7 +228,19 @@ const hasOwnArg = (args, key) => Object.prototype.hasOwnProperty.call(args, key)
 
 const hasAnyArg = (args, fields) => fields.some(field => hasOwnArg(args, field));
 const stepLocatorFields = ['target', 'start', 'symbol', 'lines', 'after', 'before'];
+const draftStepLocatorFields = ['target', 'start', 'lines', 'after', 'before'];
+const draftOnlyEditKeys = ['draftRevision', 'slot', 'draftEdits', 'acceptFix', 'rename', 'fixes'];
+const draftOnlyCreateKeys = ['draftRevision', 'slot', 'draftEdits', 'acceptFix', 'rename'];
 const topLevelStepKeys = Object.keys(stepFields).filter(key => key !== 'drift');
+
+function validateDraftEditsArray(toolName, draftEdits) {
+    if (!Array.isArray(draftEdits)) return;
+    draftEdits.forEach((item, index) => {
+        if (!item || typeof item !== 'object' || !hasAnyArg(item, draftStepLocatorFields)) {
+            throw new Error(`Invalid arguments for ${toolName}: /draftEdits/${index} must specify one of ${draftStepLocatorFields.join(', ')}`);
+        }
+    });
+}
 
 const customValidators = {
     pf_search_projects(args) {
@@ -195,8 +256,37 @@ const customValidators = {
         }
     },
     pf_read_code(args) {
+        if (hasOwnArg(args, 'capsuleId')) {
+            const forbidden = ['path', 'paths', 'glob', 'symbol', 'range', 'pick', 'line'].filter(key => hasOwnArg(args, key));
+            if (forbidden.length) {
+                throw new Error(`Invalid arguments for pf_read_code: cannot mix capsuleId with file locator fields (${forbidden.join(', ')})`);
+            }
+            return;
+        }
+        if (hasOwnArg(args, 'slot')) {
+            throw new Error('Invalid arguments for pf_read_code: /slot requires capsuleId');
+        }
+        if (!hasOwnArg(args, 'projectId')) {
+            throw new Error('Invalid arguments for pf_read_code: /projectId is required unless capsuleId is provided');
+        }
         if (!hasAnyArg(args, ['path', 'paths', 'glob'])) {
             throw new Error('Invalid arguments for pf_read_code: must specify path, paths, or glob');
+        }
+    },
+    pf_query(args) {
+        if (args.commit === true) {
+            if (!hasOwnArg(args, 'reason')) {
+                throw new Error('Invalid arguments for pf_query: commit=true requires reason');
+            }
+            if (args.scope === 'workspace') {
+                throw new Error('Invalid arguments for pf_query: commit=true only supports scope="project"');
+            }
+        }
+    },
+    pf_mount_repo(args) {
+        const clean = String(args.alias || '').trim().replace(/^@/, '').toLowerCase();
+        if (!clean || clean === 'self') {
+            throw new Error('Invalid arguments for pf_mount_repo: /alias cannot be reserved alias "self"');
         }
     },
     pf_outline(args) {
@@ -205,6 +295,17 @@ const customValidators = {
         }
     },
     pf_edit_code(args) {
+        if (hasOwnArg(args, 'capsuleId')) {
+            validateDraftEditsArray('pf_edit_code', args.draftEdits);
+            return;
+        }
+        const strayDraft = draftOnlyEditKeys.filter(key => hasOwnArg(args, key));
+        if (strayDraft.length) {
+            throw new Error(`Invalid arguments for pf_edit_code: /${strayDraft[0]} requires capsuleId`);
+        }
+        if (!hasOwnArg(args, 'projectId')) {
+            throw new Error('Invalid arguments for pf_edit_code: /projectId is required unless capsuleId is provided');
+        }
         if (Array.isArray(args.files)) {
             const forbidden = ['path', 'edits', 'expectedHash', ...topLevelStepKeys].filter(key => hasOwnArg(args, key));
             if (forbidden.length) {
@@ -260,6 +361,20 @@ const customValidators = {
             || (hasPathSymbol && (hasOwnArg(args, 'content') || args.op === 'delete'));
         if (!hasTopStep) {
             throw new Error('Invalid arguments for pf_edit_code: must specify edits or a valid single-step locator');
+        }
+    },
+    pf_create_file(args) {
+        if (hasOwnArg(args, 'capsuleId')) {
+            validateDraftEditsArray('pf_create_file', args.draftEdits);
+            return;
+        }
+        const strayDraft = draftOnlyCreateKeys.filter(key => hasOwnArg(args, key));
+        if (strayDraft.length) {
+            throw new Error(`Invalid arguments for pf_create_file: /${strayDraft[0]} requires capsuleId`);
+        }
+        const missing = ['projectId', 'path', 'content'].filter(key => !hasOwnArg(args, key));
+        if (missing.length) {
+            throw new Error(`Invalid arguments for pf_create_file: must specify ${missing.join(', ')}`);
         }
     },
     pf_remove_file(args) {
