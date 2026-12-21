@@ -530,9 +530,13 @@ function showContextMenu(e, items) {
 
 // ========== API 调用 ==========
 async function apiFetch(endpoint, options = {}) {
+    return memoAdminFetch('/dailynotes' + endpoint, options);
+}
+
+async function memoAdminFetch(endpoint, options = {}) {
     if (!apiAuthHeader) throw new Error('未认证');
 
-    const response = await fetch(`${serverBaseUrl}admin_api/dailynotes${endpoint}`, {
+    const response = await fetch(`${serverBaseUrl}admin_api${endpoint}`, {
         ...options,
         headers: {
             'Authorization': apiAuthHeader,
@@ -715,6 +719,7 @@ async function toggleCategory(catId) {
 
 function setLinkMode(folder) {
     const link = memoLinks.isLink(folder);
+    document.getElementById('rf-maint').hidden = !link;
     if (link && isBatchMode) document.getElementById('cancel-batch-btn').click();
     const create = document.getElementById('create-memo-btn');
     create.lastChild.textContent = link ? ' 新建链接' : ' 新建日记';

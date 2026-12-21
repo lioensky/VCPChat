@@ -88,6 +88,10 @@
             <div class="content-header">
                 <div id="current-folder-name" class="folder-title">所有日记</div>
                 <div class="header-actions">
+                    <div id="rf-maint" hidden role="group" aria-label="记忆维护">
+                        <button type="button" data-mode="check" aria-haspopup="dialog">◎ Tag 联检</button>
+                        <button type="button" data-mode="train" aria-haspopup="dialog">↻ 代际训练</button>
+                    </div>
                     <button id="batch-edit-btn" class="glass-btn">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                         批量管理
@@ -740,5 +744,10 @@
         <footer><button class="glass-btn danger" data-rf="delete">删除链接</button><span role="status"></span><button class="glass-btn primary" data-rf="save">保存链接</button></footer>
     </dialog>
     <script src="memo-riverfix.js"></script>
+    <dialog id="rf-review" aria-labelledby="rf-heading">
+        <header><strong id="rf-heading"></strong><button class="glass-btn" type="button">关闭</button></header>
+        <p role="status"></p><section></section><footer></footer>
+    </dialog>
+    <script src="memo-maintenance.js"></script>
 </body>
 </html>

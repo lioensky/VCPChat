@@ -86,3 +86,29 @@ test('valid submit collapses indices without changing subsequent scope',async t=
     $('.ml-toggle').click();assert.equal(panel.hidden,false);assert.equal(filter.value,'b');
     assert.equal($('.ml-folders input').checked,true);
 });
+
+test('maintenance separates preview, confirmed repairs and confirmed training',async t=>{
+    const {$,w}=setup(t,()=>{});
+    const dialog=$('#rf-review'), calls=[];
+    dialog.showModal=()=>{dialog.open=true;};dialog.close=()=>{dialog.open=false;dialog.dispatchEvent(new w.Event('close'));};
+    w.AbortSignal.timeout=()=>undefined;
+    const preview={token:'t',expiresAt:Date.now()+60000,createdAt:Date.now(),requiresConfirmation:true,summary:{affectedFiles:1},riverFix:{generation:2,stamp:'s',missing:1}};
+    w.memoAdminFetch=async (path,o)=>{
+        calls.push([path,o.body && JSON.parse(o.body)]);
+        if(path.endsWith('/preview')) return {success:true,task:{status:'completed',preview}};
+        if(path.endsWith('/apply')) return {success:true,result:{applied:true}};
+        if(path.endsWith('/status')) return {success:true,task:{status:'idle'}};
+        return {success:true,result:{queued:true,task:{taskId:'x',status:'running',phase:'build'}}};
+    };
+    w.eval(file('-maintenance.js'));
+    const click=async s=>{$(s).click();await tick();};
+    const first='#rf-review footer button';
+    await click('[data-mode=check]');assert.match(dialog.textContent,/G2/);
+    w.confirm=()=>false; await click(first);assert.equal(calls.length,1);
+    w.confirm=()=>true; await click(first+' + button');assert.deepEqual(calls.at(-1),['/rag-tag-consistency/apply',{token:'t',target:'riverFix',stamp:'s'}]);
+    await click(first);await click(first);assert.deepEqual(calls.at(-1)[1],{token:'t'});
+    dialog.close();await click('[data-mode=train]');assert.match(dialog.textContent,/空链接目录/);
+    w.confirm=()=>false;await click(first);assert.equal(calls.at(-1)[0],'/rag-active-full-training/status');
+    w.confirm=()=>true;await click(first);assert.deepEqual(calls.at(-1),['/rag-active-full-training',{}]);
+    assert.equal($(first).textContent,'刷新状态');dialog.close();
+});
