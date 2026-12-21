@@ -1,0 +1,243 @@
+#memo-lab {
+    width:97vw;
+    height:92vh;
+    max-width:97vw;
+    max-height:92vh;
+    margin:auto;
+    padding:16px;
+    box-sizing:border-box;
+    border:1px solid var(--memo-border-strong);
+    border-radius:var(--memo-radius-lg);
+    background:var(--memo-surface-strong);
+    color:var(--text-primary,inherit);
+    box-shadow:var(--memo-shadow-lg);
+    backdrop-filter:blur(28px);
+    font:13px/1.55 system-ui;
+    --ink:var(--accent-color,#62b8ec);
+    --line:var(--memo-border-subtle);
+    -webkit-app-region:no-drag;
+}
+
+#memo-lab[open] {
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+}
+
+#memo-lab::backdrop {
+    background:var(--memo-backdrop);
+}
+
+#memo-lab .ml-folders[hidden] {
+    display:none;
+}
+
+#memo-lab :is(button,input,select) {
+    font:inherit;
+    color:inherit;
+    border:1px solid var(--line);
+    background:var(--memo-surface);
+    border-radius:8px;
+    padding:6px 10px;
+    accent-color:var(--ink);
+    min-width:0;
+}
+
+#memo-lab option {
+    background:var(--memo-surface-strong);
+}
+
+#memo-lab button {
+    cursor:pointer;
+    white-space:normal;
+    overflow-wrap:anywhere;
+}
+
+#memo-lab .ml-bar,#memo-lab .ml-folders,#memo-lab .ml-chain {
+    display:flex;
+    align-items:center;
+    gap:7px;
+    flex-wrap:wrap;
+}
+
+#memo-lab strong {
+    color:var(--ink);
+    font-size:17px;
+    letter-spacing:2px;
+}
+
+#memo-lab [type="search"] {
+    flex:1 1 180px;
+}
+
+#memo-lab [type="number"] {
+    width:72px;
+}
+
+#memo-lab label {
+    cursor:pointer;
+    white-space:nowrap;
+}
+
+#memo-lab .ml-folders {
+    max-height:15vh;
+    overflow:auto;
+    padding:7px;
+    border:1px solid var(--line);
+}
+
+#memo-lab .ml-body {
+    flex:1;
+    min-height:0;
+    display:grid;
+    grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr);
+    gap:12px;
+    overflow:auto;
+}
+
+#memo-lab .ml-pane {
+    overflow:auto;
+    min-height:0;
+    border:1px solid var(--line);
+    background:var(--memo-surface-subtle);
+    border-radius:12px;
+    padding:12px;
+    scrollbar-gutter:stable;
+}
+
+#memo-lab h3 {
+    margin:15px 0 7px;
+    font-size:14px;
+}
+
+#memo-lab small {
+    opacity:.77;
+    font-size:12px;
+    overflow-wrap:anywhere;
+}
+
+#memo-lab table {
+    width:100%;
+    border-collapse:collapse;
+    text-align:left;
+    font-size:12px;
+    font-variant-numeric:tabular-nums;
+}
+
+#memo-lab :is(td,th) {
+    padding:6px 4px;
+    border-bottom:1px solid var(--line);
+    vertical-align:top;
+}
+
+#memo-lab th {
+    position:sticky;
+    top:-12px;
+    background:var(--memo-surface-strong);
+    z-index:1;
+    white-space:nowrap;
+}
+
+#memo-lab td button {
+    padding:4px 6px;
+}
+
+#memo-lab .ml-selected {
+    background:var(--memo-accent-soft);
+}
+
+#memo-lab button:is(:hover,[aria-pressed="true"]),#memo-lab .ml-run {
+    background:var(--memo-accent-soft);
+    border-color:var(--ink);
+    color:var(--ink);
+}
+
+#memo-lab .ml-chain {
+    margin:8px 0 13px;
+    gap:4px;
+}
+
+#memo-lab .ml-tag {
+    padding:3px 7px;
+    font-size:12px;
+    border-radius:12px;
+}
+
+#memo-lab .ml-exclusive {
+    border-color:var(--memo-warning);
+    background:var(--memo-warning-soft);
+    font-weight:600;
+}
+
+#memo-lab .ml-copy,#memo-lab pre {
+    white-space:pre-wrap;
+    overflow-wrap:anywhere;
+    user-select:text;
+    padding:12px;
+    background:var(--memo-surface);
+    border-radius:9px;
+    max-height:42vh;
+    overflow:auto;
+    line-height:1.75;
+}
+
+#memo-lab .ml-meter {
+    display:grid;
+    grid-template-columns:110px 1fr 78px;
+    align-items:center;
+    gap:8px;
+    font-variant-numeric:tabular-nums;
+    margin:5px 0;
+}
+
+#memo-lab .ml-meter span {
+    background:var(--memo-surface-hover);
+    height:7px;
+    border-radius:8px;
+    overflow:hidden;
+}
+
+#memo-lab .ml-meter i {
+    display:block;
+    background:linear-gradient(90deg,var(--ink),var(--memo-success));
+    height:100%;
+}
+
+#memo-lab details {
+    border-top:1px solid var(--line);
+    padding:9px 0;
+}
+
+#memo-lab summary {
+    cursor:pointer;
+}
+
+#memo-lab .ml-empty {
+    grid-column:1/-1;
+    align-self:center;
+    text-align:center;
+    color:var(--text-secondary);
+    padding:36px;
+}
+
+#memo-lab .ml-flow {
+    margin:7px 0;
+    padding:5px 8px;
+    border-left:3px solid var(--ink);
+    background:var(--memo-surface);
+}
+
+#memo-lab .ml-hole {
+    border-color:var(--memo-warning);
+}
+
+
+@media (width <= 850px) {
+#memo-lab .ml-body {
+    display:block;
+}
+#memo-lab .ml-pane {
+    max-height:52vh;
+    margin-bottom:8px;
+}
+}

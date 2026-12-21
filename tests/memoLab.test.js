@@ -1,0 +1,50 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {JSDOM} = require('jsdom');
+const file = ext => fs.readFileSync(require.resolve('../Memomodules/memo'+ext),'utf8');
+const tick = () => new Promise(resolve=>setImmediate(resolve));
+function setup(t, call) {
+    const {window:w}=new JSDOM(file('.html'),{runScripts:'outside-only'});
+    t.after(()=>w.close());
+    const $=s=>w.document.querySelector(s);
+    w.api={loadSettings:async()=>({})};
+    w.memoFolderCatalog=['A','B','RiverFix'];
+    w.vcpServerRoutes={postHumanTool:call};
+    $('#memo-lab').showModal=()=>{};
+    w.eval(file('-lab.js'));
+    $('#lab-open').click();
+    $('#memo-lab [name=query]').value='test';
+    return {$,w};
+}
+const data={schema:'memo-lab-v1',ranks:{'TDB 向量基线':[],Jev:[],'双曲 RiverMemo V5':[{id:1,score:0.4}]},
+    chunks:[{id:1,fileId:7,text:'<b>raw</b>',dbName:'A'},{id:2,fileId:7,text:'second',dbName:'A'}],
+    fileTags:{7:[{id:4,name:'独有',globalFileUnique:true,position:1}]},recallPools:{tdb:[],warped:[1,2],overlap:0},
+    v5:{omega:{omega:.9},candidates:[{chunkId:1,rank:1,score:.4,topologyV3:{genusGate:0,fixWitnesses:[[8,{sourceId:4,targetId:9,weight:1,original:.2,affinity:.8}]]}}],
+        queryRiverGraph:{nodes:[{id:9,name:'目标'}],edges:[{sourceId:4,targetId:9,flow:.8}]}}};
+test('Memo lab renders file chains once, filters indices, links witnesses and observed flows',async t=>{
+    let sent;
+    const {$,w}=setup(t,async (_,name,args)=>{sent={name,...args};return {ok:true,json:async()=>data};});
+    const scope=$('#memo-lab select');scope.value='pick';scope.dispatchEvent(new w.Event('change'));
+    $('.ml-run').click(); assert.equal(sent,undefined);
+    $('.ml-folders input').click();$('.ml-maid').value='Alice';$('#memo-lab [name=jev]').click();
+    $('.ml-run').click();await tick();
+    assert.equal(sent.name,'LightMemo');assert.equal(sent.command,'memory_ab');assert.equal(sent.output,'data');
+    assert.equal(sent.signature,'Alice');assert.equal(sent.folders.join(),'A');assert.equal(sent.searchAll,false);
+    assert.equal(sent.candidateK,100);assert.equal(sent.compareJev,false);
+    assert.equal($('.ml-copy').textContent,'<b>raw</b>');assert.equal($('.ml-copy b'),null);
+    assert.match($('.ml-flow').textContent,/目标/);assert.match($('.ml-exclusive').textContent,/✦/);
+    const click=text=>[...w.document.querySelectorAll('.ml-body button')].find(b=>b.textContent===text).click();
+    click('Top-K 并集');click('Tag 河道');
+    assert.equal($('.ml-pane').querySelectorAll('.ml-chain').length,1);
+    click('#2');assert.equal($('.ml-copy').textContent,'second');click('传播河网');
+    assert.match($('.ml-flow').textContent,/0.80000/);
+    $('.ml-exclusive').click();assert.match($('.ml-pane').textContent,/1 文件/);
+});
+test('Memo lab ignores cancelled results and reports denied transport',async t=>{
+    let release, count=0;
+    const {$}=setup(t,()=>++count===1?new Promise(resolve=>{release=resolve;}):Promise.resolve({ok:false,status:403}));
+    $('.ml-run').click();await tick();$('.ml-run').click();$('.ml-run').click();await tick();
+    release({ok:true,json:async()=>data});await tick();
+    assert.match($('#memo-lab [role=status]').textContent,/未授权/);assert.equal($('.ml-copy'),null);
+});
