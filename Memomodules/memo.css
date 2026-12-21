@@ -118,12 +118,9 @@ body {
 }
 
 .nav-create-btn {
-    width: auto !important;
-    padding: 8px 18px !important;
-    font-size: 0.88rem !important;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+    background: var(--accent-color);
+    border-color: var(--accent-color);
+    color: var(--text-on-accent, #fff);
 }
 
 .nav-close-btn {
