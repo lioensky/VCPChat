@@ -10,6 +10,7 @@ test.before(async () => {
         ...await import('../modules/chat/contextCompactionState.js'),
         ...await import('../modules/chat/chatHistoryMutationAuthority.js'),
         ...await import('../modules/chat/historyJsonEquality.js'),
+        ...await import('../modules/renderer/attachmentSortable.js'),
     };
 });
 
@@ -49,6 +50,7 @@ function createFixture(options = {}) {
         .replace(/import\s*\{\s*equalHistoryJson\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/import\s*\{[^}]*\}\s*from\s*['"]\.\/chat\/contextCompaction(?:Service|State)\.js['"];\s*/g, '')
         .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/chat\/singleChatRequestOrchestrator\.js['"];\s*/, '')
+        .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/renderer\/attachmentSortable\.js['"];\s*/, '')
         .replace(/import\s*\{\s*publishConversationSelection\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/\bexport\s+(?=const\s+chatManager\b)/, '');
     // 切换完成时发出去的会话，记下来给断言用
@@ -843,6 +845,81 @@ test('ChatManager dispose retracts Canvas subscriptions and ignores late Canvas 
     assert.equal(input.value, 'stable');
     assert.equal(fixture.chatManager.isReady(), false);
     fixture.dom.window.close();
+});
+
+async function selectAgentB(fixture) {
+    const selected = fixture.chatManager.selectItem('agent-b', 'agent', 'Agent B', null, fixture.configs['agent-b']);
+    await new Promise(resolve => setImmediate(resolve));
+    fixture.topicRequests.get('agent-b').resolve(fixture.configs['agent-b'].topics);
+    await selected;
+}
+
+test('history sync looks up mounted bubbles once instead of once per history entry', async t => {
+    const fixture = createFixture();
+    t.after(() => fixture.dom.window.close());
+    await selectAgentB(fixture);
+
+    const rows = Array.from({ length: 200 }, (_, index) => ({
+        id: 'row-' + index, role: 'user', content: 'text', timestamp: index + 1,
+        attachments: [{ name: 'a.txt' }, { name: 'b.txt' }],
+    }));
+    fixture.setPersistedHistory('agent-b', 'topic-b', rows);
+    fixture.setCurrentHistory(rows);
+    fixture.messageRenderer.clearChat();
+    await fixture.messageRenderer.renderHistory(rows.slice(-4));
+    const root = fixture.window.document.getElementById('chatMessages');
+    root.querySelector('[data-message-id="row-199"]').dataset.vcpAttachmentSorting = 'true';
+    let lookups = 0;
+    for (const key of ['querySelector', 'querySelectorAll']) {
+        const query = root[key];
+        root[key] = function (selector, ...args) {
+            if (selector.includes('data-message-id')) lookups++;
+            return query.call(this, selector, ...args);
+        };
+    }
+    await fixture.chatManager.syncHistoryFromFile('agent-b', 'agent', 'topic-b');
+    assert.ok(lookups <= 2, 'attachment-sorting check and final ordering used ' + lookups + ' queries');
+    const state = fixture.state();
+    assert.equal(state.history.length, 200);
+    assert.equal(state.history.at(-1).attachments, rows.at(-1).attachments);
+    assert.deepEqual(state.visibleMessageIds, rows.slice(-4).map(row => row.id));
+});
+
+test('history sync rechecks attachment drags after an awaited bubble update', async t => {
+    const fixture = createFixture();
+    t.after(() => fixture.dom.window.close());
+    await selectAgentB(fixture);
+
+    const rows = ['active', 'replace', 'started', 'ended'].map((id, index) => ({
+        id, role: 'user', content: 'text', timestamp: index + 1,
+        attachments: [{ name: 'a.txt' }, { name: 'b.txt' }],
+    }));
+    fixture.setCurrentHistory(rows);
+    fixture.setPersistedHistory('agent-b', 'topic-b', rows.map(row => ({
+        ...row, attachments: [...row.attachments].reverse(), revision: 2,
+    })));
+    fixture.messageRenderer.clearChat();
+    await fixture.messageRenderer.renderHistory(rows);
+    const root = fixture.window.document.getElementById('chatMessages');
+    const [active, , started, ended] = root.querySelectorAll('.message-item[data-message-id]');
+    active.dataset.vcpAttachmentSorting = 'true';
+    ended.dataset.vcpAttachmentSorting = 'true';
+    const updated = [];
+    fixture.messageRenderer.updateMessageUI = async id => {
+        updated.push(id);
+        if (id !== 'replace') return;
+        await new Promise(resolve => setImmediate(resolve));
+        const replacement = started.cloneNode(true);
+        replacement.dataset.vcpAttachmentSorting = 'true';
+        started.replaceWith(replacement);
+        delete ended.dataset.vcpAttachmentSorting;
+    };
+
+    await fixture.chatManager.syncHistoryFromFile('agent-b', 'agent', 'topic-b');
+    assert.deepEqual(updated, ['replace', 'ended']);
+    const { history } = fixture.state();
+    assert.deepEqual(history.map(row => row.attachments[0].name), ['a.txt', 'b.txt', 'a.txt', 'b.txt']);
+    assert.ok(history.every(row => row.revision === 2));
 });
 
 test('a history-file sync resolving after selection changes cannot mutate the new conversation', async () => {
