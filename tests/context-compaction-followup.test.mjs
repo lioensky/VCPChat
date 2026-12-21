@@ -66,7 +66,7 @@ test('latest diaries are Markdown with verbatim bodies while replay metadata rem
     assert.deepEqual(message.contextCompaction.diaries, diaries);
 });
 
-test('manual compaction menu includes a matching icon and remains absent from groups', async () => {
+test('manual compaction shortcut includes a matching icon and remains absent from groups', async () => {
     const dom = new JSDOM('<div id="chat"><article class="message-item"></article></div>');
     let type = 'agent';
     let calls = 0;
@@ -85,7 +85,9 @@ test('manual compaction menu includes a matching icon and remains absent from gr
     show();
     const option = [...dom.window.document.querySelectorAll('.context-menu-item')]
         .find(node => node.textContent.includes('压缩前文'));
-    assert.ok(option.querySelector('i.fas.fa-compress-alt[aria-hidden="true"]'));
+    const actions = () => menu.createQuickActions(dom.window.document.querySelector('article'), message);
+    assert.equal(option.querySelector('i'), null);
+    assert.ok(actions().querySelector('[data-action="compact"] i.fas.fa-compress-alt[aria-hidden="true"]'));
     await option.onclick();
     assert.equal(calls, 1);
     assert.deepEqual(receivedOptions, {
@@ -94,6 +96,7 @@ test('manual compaction menu includes a matching icon and remains absent from gr
     });
     assert.match(option.title, /含本条/);
     type = 'group';
+    assert.equal(actions().querySelector('[data-action="compact"]'), null);
     show();
     assert.ok(!dom.window.document.querySelector('#chatContextMenu').textContent.includes('压缩前文'));
     menu.dispose();

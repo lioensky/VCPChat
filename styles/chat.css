@@ -247,6 +247,55 @@ body.light-theme #moon-icon {
     margin-left: -5px;
 }
 
+.message-quick-actions {
+    display: flex;
+    flex-wrap: wrap;
+    max-width: 100%;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease-out;
+}
+
+:where(.message-item.user) .message-quick-actions { justify-content: flex-end; }
+
+:where(.message-item:hover) .message-quick-actions,
+.message-quick-actions:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.chat-presentation-messenger .message-quick-actions,
+.message-item:is(.streaming, .thinking, .message-item-editing) .message-quick-actions { display: none; }
+.message-quick-actions button {
+    display: grid;
+    place-items: center;
+    width: 27px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--primary-text);
+    opacity: 0.56;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.message-quick-actions button:where(:hover, :focus-visible) {
+    opacity: 1;
+    background: transparent;
+}
+
+@media (hover: none) {
+    .message-quick-actions {
+        opacity: 1;
+        pointer-events: auto;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .message-quick-actions { transition: none; }
+}
+
 .message-item .sender-name {
     /* font-weight: 500; */ /* Replaced by more specific bold below */
     font-weight: bold; /* Make all sender names bold */

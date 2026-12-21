@@ -4402,6 +4402,9 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
         currentSelectedItem,
         { document: mainRendererReferences.document, window: mainRendererReferences.window }
     );
+    if (features.contextMenu && (message.role === 'user' || message.role === 'assistant')) {
+        contentDiv.after(contextMenu.createQuickActions(messageItem, message));
+    }
     applyKnownMessageHeight(messageItem, message, renderRoot, renderContext.expectedShellWidth);
     renderContext.batchOwned?.add(messageItem);
     // DOM 气泡拥有只用于交互解析的消息快照。JEV 的历史同步可能在右键事件

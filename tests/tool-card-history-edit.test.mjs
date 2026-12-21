@@ -109,17 +109,29 @@ test('tool-card menu appends delete-card after 删除消息 in full action menu 
     assert.equal(findMenuItem('仅删工具'), undefined);
     assert.equal(findMenuItem('仅删结果'), undefined);
 
-    // 2. 工具结果卡上右键：保留常规操作栏、触发双列布局，且“仅删结果”紧跟在“删除消息”下一项
+    assert.ok(plainLabels.includes('创建分支'));
+    const bar = menu.createQuickActions(item, original);
+    item.append(bar);
+    Object.defineProperty(bar, 'offsetWidth', { value: 300 });
+    assert.equal(bar.querySelector('[data-action="delete"]'), null);
+    let opened = false;
+    document.defaultView.openSideChatWithSelection = async () => { opened = true; };
+    bar.querySelector('[data-action="ask"]').click();
+    assert.equal(opened, true);
+    assert.equal(document.querySelector('#chatContextMenu'), null);
+
+    // 工具卡保留单独删除，普通操作不再铺成双列。
     const resultTarget = root.querySelector('.vcp-tool-result-name');
     openMenuAt(resultTarget);
     const resultLabels = menuLabels();
     const deleteIdx = resultLabels.indexOf('删除消息');
     assert.ok(deleteIdx >= 0);
     assert.equal(resultLabels[deleteIdx + 1], '仅删结果');
-    assert.equal(resultLabels.length > 8, true);
-    assert.equal(document.querySelector('#chatContextMenu').classList.contains('context-menu--two-columns'), true);
+    assert.ok(resultLabels.includes('复制文本'));
+    assert.ok(!resultLabels.includes('创建分支'));
+    assert.equal(document.querySelector('#chatContextMenu').classList.contains('context-menu--two-columns'), false);
     const deleteResultOption = findMenuItem('仅删结果');
-    assert.ok(deleteResultOption.querySelector('i.fas.fa-eraser'));
+    assert.equal(document.querySelector('#chatContextMenu i, #chatContextMenu svg'), null);
     assert.ok(deleteResultOption.classList.contains('danger-item'));
     assert.match(deleteResultOption.title, /仅删除此工具结果/);
 
@@ -137,14 +149,14 @@ test('tool-card menu appends delete-card after 删除消息 in full action menu 
     assert.equal(refreshed, 1);
     assert.equal(history[0].content, original.content.replace(result('first'), ''));
 
-    // 3. 结构化工具调用（fc）上右键：同样并入双列操作栏并支持单删
+    // 3. 结构化工具调用（fc）上右键：同样并入单列菜单并支持单删
     const currentModel = history[0];
     item._vcpMessageModel = currentModel;
     menu.showContextMenu({ target: root.querySelector('[data-vcp-tool-call-id="fc-1"] .vcp-tool-summary'), clientX: 0, clientY: 0 }, item, currentModel);
     const fcLabels = menuLabels();
     assert.equal(fcLabels[fcLabels.indexOf('删除消息') + 1], '仅删工具');
     const deleteCallOption = findMenuItem('仅删工具');
-    assert.ok(deleteCallOption.querySelector('i.fas.fa-eraser'));
+    assert.equal(deleteCallOption.querySelector('i, svg'), null);
     assert.match(deleteCallOption.title, /仅删除此工具调用/);
     deleteCallOption.click();
     await flush();

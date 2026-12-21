@@ -61,7 +61,58 @@ function closeContextMenuOnClickOutside(event) {
     }
 }
 
-function showContextMenu(event, messageItem, message) {
+const quickBars = new WeakMap();
+const imageCommand = 'message-menu.message-image-copy-image';
+const pickCommand = 'message-menu.message-image-pick';
+
+function createQuickActions(item, message) {
+    const bar = item.ownerDocument.createElement('div');
+    bar.className = 'message-quick-actions';
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', '消息操作');
+    const add = (key, icon, label) => {
+        const button = item.ownerDocument.createElement('button');
+        button.type = 'button';
+        button.dataset.action = key;
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        const glyph = item.ownerDocument.createElement('i');
+        glyph.className = `fas fa-${icon}`;
+        glyph.setAttribute('aria-hidden', 'true');
+        button.append(glyph);
+        bar.append(button);
+    };
+    const commands = ownerWindow?.VCPContributions?.commands;
+    const type = mainRefs.currentSelectedItemRef.get()?.type;
+    const agent = type === 'agent';
+    add('copy', 'copy', '复制文本');
+    if (commands?.get?.(imageCommand)) add(imageCommand, 'image', '复制为图片');
+    add('edit', 'edit', '编辑消息');
+    if (agent && typeof ownerWindow?.openSideChatWithSelection === 'function') add('ask', 'columns', '侧栏提问');
+    if (agent || type === 'group') add('branch', 'code-branch', '创建分支');
+    add('forward', 'share', '转发消息');
+    add('read', 'book-reader', '阅读模式');
+    if (message.role === 'assistant') {
+        add('speak', 'volume-up', '朗读气泡');
+        if (commands?.get?.('sidepane.open-trajectory')) add('trace', 'route', '调用轨迹');
+        if (message.isGroupMessage || agent) add('redo', 'sync-alt', '重新回复');
+    }
+    if (agent && contextMenuDependencies.compactContext) add('compact', 'compress-alt', '压缩前文');
+    if (commands?.get?.(pickCommand)) add(pickCommand, 'check-double', '多选');
+    // 保留选区，点击时再取当前消息，避免使用流式占位内容。
+    bar.addEventListener('mousedown', e => { if (e.button === 0) e.preventDefault(); });
+    bar.addEventListener('click', e => {
+        const button = e.target.closest('button');
+        if (!button || !mainRefs?.chatMessagesDiv?.contains(item) || item.matches('.streaming,.thinking,.message-item-editing')) return;
+        e.stopPropagation();
+        const current = mainRefs.currentChatHistoryRef.get().find(m => m.id === item.dataset.messageId) || item._vcpMessageModel;
+        if (current && !current.isThinking) showContextMenu(e, item, current, button.dataset.action);
+    });
+    quickBars.set(item, bar);
+    return bar;
+}
+
+function showContextMenu(event, messageItem, message, quick = null) {
     closeContextMenu();
     closeTopicContextMenu();
 
@@ -73,6 +124,14 @@ function showContextMenu(event, messageItem, message) {
     const menu = ownerDocument.createElement('div');
     menu.id = 'chatContextMenu';
     menu.classList.add('context-menu');
+    // 信使模式使用独立工具条；隐藏、编辑或未挂载时不移除原入口。
+    const bar = !quick && quickBars.get(messageItem);
+    const available = new Set(bar?.offsetWidth ? Array.from(bar.children, b => b.dataset.action) : []);
+    let runQuick;
+    const append = (key, option, common = false) => {
+        if (quick === key) runQuick = option.onclick;
+        else if (!quick && (common || !available.has(key))) menu.appendChild(option);
+    };
 
     const activeSel = ownerWindow?.getSelection ? ownerWindow.getSelection() : null;
     let selectedTextSnapshot = '';
@@ -265,7 +324,7 @@ function showContextMenu(event, messageItem, message) {
                 toggleEditMode(messageItem, message);
                 closeContextMenu();
             };
-            menu.appendChild(editOption);
+            append('edit', editOption, true);
 
             const liveMessage = (message.id && Array.isArray(currentChatHistoryArray)
                 ? currentChatHistoryArray.find(entry => entry?.id === message.id)
@@ -319,7 +378,7 @@ function showContextMenu(event, messageItem, message) {
                     }
                 }
             };
-            menu.appendChild(compactOption);
+            append('compact', compactOption);
         }
         const copyOption = ownerDocument.createElement('div');
         copyOption.classList.add('context-menu-item');
@@ -353,16 +412,14 @@ function showContextMenu(event, messageItem, message) {
             uiHelper.showToastNotification("已复制渲染后的文本。", "success");
             closeContextMenu();
         };
-        menu.appendChild(copyOption);
+        append('copy', copyOption, true);
         const ownerCommands = ownerWindow?.VCPContributions?.commands;
         for (const command of ownerCommands?.list(entry => entry.id.startsWith('message-menu.') && entry.label) || []) {
             const option = ownerDocument.createElement('div');
             option.classList.add('context-menu-item');
-            const icon = ownerDocument.createElement('i');
-            icon.className = /^[\w -]+$/.test(command.icon || '') ? command.icon : 'fas fa-puzzle-piece';
-            option.append(icon, ` ${command.label}`);
+            option.textContent = command.label;
             option.onclick = () => { closeContextMenu(); command.handler({ message, messageItem }); };
-            menu.appendChild(option);
+            append(command.id, option, command.id === pickCommand);
         }
 
         if (isEditing && textarea) {
@@ -403,7 +460,7 @@ function showContextMenu(event, messageItem, message) {
                 }
                 closeContextMenu();
             };
-            menu.appendChild(createBranchOption);
+            append('branch', createBranchOption);
         }
 
         if (currentSelectedItemVal.type === 'agent' && typeof ownerWindow?.openSideChatWithSelection === 'function') {
@@ -420,7 +477,7 @@ function showContextMenu(event, messageItem, message) {
                     });
                 }
             };
-            menu.appendChild(sideChatOption);
+            append('ask', sideChatOption, true);
         }
 
         const forwardOption = ownerDocument.createElement('div');
@@ -432,7 +489,7 @@ function showContextMenu(event, messageItem, message) {
             }
             closeContextMenu();
         };
-        menu.appendChild(forwardOption);
+        append('forward', forwardOption);
 
         // Add "Read Aloud" option for assistant messages
         if (message.role === 'assistant') {
@@ -494,7 +551,7 @@ function showContextMenu(event, messageItem, message) {
                 }
                 closeContextMenu();
             };
-            menu.appendChild(readAloudOption);
+            append('speak', readAloudOption);
         }
 
         const readModeOption = ownerDocument.createElement('div');
@@ -543,7 +600,7 @@ function showContextMenu(event, messageItem, message) {
 
             closeContextMenu();
         };
-        menu.appendChild(readModeOption);
+        append('read', readModeOption);
 
         const deleteOption = ownerDocument.createElement('div');
         deleteOption.classList.add('context-menu-item', 'danger-item');
@@ -573,7 +630,7 @@ function showContextMenu(event, messageItem, message) {
                 closeContextMenu();
                 handleRegenerateResponse(message);
             };
-            menu.appendChild(regenerateOption);
+            append('redo', regenerateOption);
         }
 
         // 新增：群聊中的“重新回复”功能
@@ -620,7 +677,7 @@ function showContextMenu(event, messageItem, message) {
                     uiHelper.showToastNotification("无法重新回复：缺少群聊上下文信息。", "error");
                 }
             };
-            menu.appendChild(redoGroupOption);
+            append('redo', redoGroupOption);
         }
 
         // 这条回复对应的模型调用：在侧栏「调用轨迹」里定位到发出它的那次请求
@@ -632,7 +689,7 @@ function showContextMenu(event, messageItem, message) {
                 closeContextMenu();
                 ownerCommands.execute('sidepane.open-trajectory', { requestId: message.id });
             };
-            menu.appendChild(trajectoryOption);
+            append('trace', trajectoryOption);
         }
 
         const interruptGroupQueueOption = createInterruptGroupQueueOption();
@@ -651,10 +708,8 @@ function showContextMenu(event, messageItem, message) {
         }
     }
 
-    // 超过 8 个选项时使用双列布局，先应用布局再测量，确保边缘避让尺寸正确。
-    if (menu.querySelectorAll('.context-menu-item').length > 8) {
-        menu.classList.add('context-menu--two-columns');
-    }
+    if (quick) return runQuick?.();
+    menu.querySelectorAll('.context-menu-item > i').forEach(icon => icon.remove());
 
     menu.style.visibility = 'hidden';
     menu.style.position = 'absolute';
@@ -1703,6 +1758,7 @@ function dispose() {
 
 return Object.freeze({
     initializeContextMenu,
+    createQuickActions,
     showContextMenu,
     closeContextMenu,
     toggleEditMode,
