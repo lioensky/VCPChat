@@ -117,11 +117,14 @@ export const chatManager = (() => {
         }
         if (!texts.length && !files.length) return false;
         const current = messageInput.value;
-        messageInput.value = [...texts, ...(current ? [current] : [])].join('\n\n');
+        const keepTrailingCurrent = Boolean(
+            current
+            && !(current.trim() === CANVAS_PLACEHOLDER && texts.some(text => text.includes(CANVAS_PLACEHOLDER)))
+        );
+        messageInput.value = [...texts, ...(keepTrailingCurrent ? [current] : [])].join('\n\n');
         if (files.length) attachedFilesRef.set([...files, ...(attachedFilesRef.get() || [])]);
         mainRendererFunctions.updateAttachmentPreview?.();
-        uiHelper.autoResizeTextarea(messageInput);
-        messageInput.dispatchEvent?.(new Event('input', { bubbles: true }));
+        notifyMessageInputChanged(messageInput);
         messageInput.focus?.();
         return true;
     }
@@ -828,6 +831,7 @@ export const chatManager = (() => {
     function init(config) {
         if (disposed) throw new Error('ChatManager has been disposed');
         initialized = false;
+        shouldAutoFillCanvasPlaceholder = false;
         chatContext = config.chatContext || null;
         chatRepository = config.chatRepository || null;
         historyMutationAuthority = config.historyMutationAuthority || null;
@@ -2530,8 +2534,9 @@ export const chatManager = (() => {
                 if (request.propagateError) throw error;
                 return;
             }
+            let groupResult;
             if (groupRenderer && typeof groupRenderer.handleSendGroupMessage === 'function') {
-                groupRenderer.handleSendGroupMessage(
+                groupResult = await groupRenderer.handleSendGroupMessage(
                     currentSelectedItem.id,
                     currentTopicId,
                     { text: content, attachments: attachedFiles.map(af => ({ type: af.file.type, src: af.localPath, name: af.originalName, size: af.file.size })) },
@@ -2539,15 +2544,23 @@ export const chatManager = (() => {
                 );
             } else {
                 uiHelper.showToastNotification("群聊功能模块未加载，无法发送消息。", 'error');
+                return;
             }
-            if (!request) {
-                messageInput.value = '';
-                attachedFilesRef.set([]);
-                if(mainRendererFunctions.updateAttachmentPreview) mainRendererFunctions.updateAttachmentPreview();
-                uiHelper.autoResizeTextarea(messageInput);
+            if (!request && groupResult?.success !== false && isSendContextCurrent()) {
+                const clearedByGroupRenderer = messageInput.value === '' && attachedFilesRef.get().length === 0;
+                const untouchedLegacyDraft = groupResult === undefined
+                    && messageInput.value === rawInputSnapshot
+                    && attachedFilesRef.get() === attachedFiles;
+                if (clearedByGroupRenderer || untouchedLegacyDraft) {
+                    if (untouchedLegacyDraft) {
+                        attachedFilesRef.set([]);
+                        if (mainRendererFunctions.updateAttachmentPreview) mainRendererFunctions.updateAttachmentPreview();
+                    }
+                    resetComposerInputValue(messageInput);
+                }
             }
             // messageInput.focus();
-            return;
+            return groupResult;
         }
 
         // --- Standard Agent Message Sending ---
@@ -2707,10 +2720,9 @@ export const chatManager = (() => {
                 if (isSendContextCurrent() && input.value === rawInputSnapshot
                     && (request || attachedFilesRef.get() === attachedFiles)) {
                     if (!request) {
-                        input.value = '';
                         attachedFilesRef.set([]);
                         mainRendererFunctions.updateAttachmentPreview?.();
-                        uiHelper.autoResizeTextarea(input);
+                        resetComposerInputValue(input);
                     }
                 }
                 await clearTopicUnreadOnUserSend(sendContext.agentId, sendContext.topicId);
@@ -2772,11 +2784,9 @@ export const chatManager = (() => {
             && (request || attachedFilesRef.get() === attachedFiles)
         ) {
             if (!request) {
-                messageInput.value = '';
                 attachedFilesRef.set([]);
                 if (mainRendererFunctions.updateAttachmentPreview) mainRendererFunctions.updateAttachmentPreview();
-                if (shouldAutoFillCanvasPlaceholder) messageInput.value = CANVAS_PLACEHOLDER;
-                uiHelper.autoResizeTextarea(messageInput);
+                resetComposerInputValue(messageInput);
             }
         }
 
@@ -3425,6 +3435,12 @@ export const chatManager = (() => {
         }
     }
 
+    function resetComposerInputValue(targetInput = elements?.messageInput) {
+        if (!targetInput) return;
+        targetInput.value = shouldAutoFillCanvasPlaceholder ? CANVAS_PLACEHOLDER : '';
+        notifyMessageInputChanged(targetInput);
+    }
+
     function handleCanvasContentUpdate(data) {
         if (disposed) return;
         if (data?.autoFillPlaceholder === false) {
@@ -3650,6 +3666,7 @@ export const chatManager = (() => {
         canvasClosedDisposer?.();
         canvasContentDisposer = null;
         canvasClosedDisposer = null;
+        shouldAutoFillCanvasPlaceholder = false;
         selectionListeners.clear();
         selectionIntentListeners.clear();
         await Promise.allSettled([
@@ -3687,6 +3704,7 @@ export const chatManager = (() => {
         cancelStreamAdmissionRelay,
         getSentDraft,
         restoreSentDrafts,
+        isCanvasAutoFillActive: () => shouldAutoFillCanvasPlaceholder,
         finishStreamAdmissionRelay,
         finishStreamContextCompaction,
         abandonStreamContextCompaction,
