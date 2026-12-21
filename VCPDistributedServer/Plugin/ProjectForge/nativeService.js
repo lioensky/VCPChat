@@ -2555,8 +2555,24 @@ function createNativeService(options = {}) {
         }));
     }
 
+    /** 话题主工作的首页和未完成待办，随对话请求带给后端（方向卡、压缩存档）。没有就返回 null。 */
+    async function guiTopicHome(topicId) {
+        if (!runtime.dbPath || typeof topicId !== 'string' || !topicId || topicId === 'default') return null;
+        const project = await liveMain(topicId);
+        if (!project) return null;
+        const todos = await store().listTodos(project.id).catch(() => []);
+        return {
+            projectId: project.id,
+            name: project.name,
+            content: homeOf(project.id),
+            todos: todos.filter(todo => todo.status !== 'done')
+                .map(todo => ({ seq: todo.seq, title: todo.title, status: todo.status, ...(todo.note ? { note: todo.note } : {}) })),
+        };
+    }
+
     const gui = {
         getHome: guiGetHome,
+        topicHome: guiTopicHome,
         updateHome: guiUpdateHome,
         async listProjects({ includeDeleted = false, query = '', includeHome = false } = {}) {
             const page = await store().listAllProjectSummaries({

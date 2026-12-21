@@ -436,7 +436,25 @@ function astIgnoreDirs() {
     return [...DEFAULT_IGNORED_DIRS];
 }
 
+/**
+ * 对话请求用：话题主工作的首页。只在 Forge 已经启动时读，不为普通对话启动 Forge；出错返回 null，不影响请求。
+ */
+async function topicHome(topicId) {
+    const state = runtime;
+    if (!state || typeof topicId !== 'string' || !topicId || topicId === 'default') return null;
+    try {
+        // 原生服务已在运行时连同未完成待办一起读；否则只读首页文件，不为此启动服务。
+        if (state.facade) return await state.facade.gui.topicHome(topicId);
+        const homes = require('./projectHomeStore');
+        const main = homes.readMain(state.dbPath, topicId);
+        const content = main ? homes.readHome(state.dbPath, main.projectId) : '';
+        return content.trim() ? { projectId: main.projectId, name: '', content, todos: [] } : null;
+    } catch {
+        return null;
+    }
+}
+
 module.exports = {
-    initialize, ensureRuntime, processToolCall, cleanup, gui, events,
+    initialize, ensureRuntime, processToolCall, cleanup, gui, events, topicHome,
     _test: { resetForTests: cleanup, getRuntime: () => runtime, astIgnoreDirs },
 };

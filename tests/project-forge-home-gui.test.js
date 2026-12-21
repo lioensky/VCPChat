@@ -32,6 +32,7 @@ test('施工台读写首页，沿用工程写队列，按节更新成功后才�
                     case 'store.getProject': return args.projectId === project.id ? project : null;
                     case 'store.listWorkTopics': return topics;
                     case 'store.listProjectSummaries': return { items: [project], total: 1 };
+                    case 'store.listTodos': return [{ seq: 1, title: '画图', status: 'done' }, { seq: 2, title: '核对', status: 'doing', note: '明天' }];
                     default: throw new Error(method);
                 }
             },
@@ -65,6 +66,30 @@ test('施工台读写首页，沿用工程写队列，按节更新成功后才�
     await gui.updateHome('work', '目标', '新目标');
     assert.doesNotMatch(homes.readHome(dbPath, 'work'), /原目标/);
     assert.equal(homes.readMain(dbPath, 'two').projectId, 'other');
+    // 对话请求带给后端的首页：只给话题的主工作，待办只带未完成的。
+    assert.deepEqual(await forge.topicHome('one'), {
+        projectId: 'work', name: '对照', content: homes.readHome(dbPath, 'work'),
+        todos: [{ seq: 2, title: '核对', status: 'doing', note: '明天' }],
+    });
+    assert.equal(await forge.topicHome('two'), null, '主工作不在库里时不带');
+    assert.equal(await forge.topicHome('default'), null);
+    assert.equal(await forge.topicHome('none'), null);
+});
+
+test('对话请求读首页时不为此启动原生服务', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-topic-home-'));
+    const dbPath = path.join(dir, 'pf.db');
+    let started = 0;
+    t.after(async () => {
+        await forge._test.resetForTests();
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    });
+    assert.equal(await forge.topicHome('one'), null, 'Forge 未初始化时不带');
+    forge.initialize({ dbPath, serviceClientFactory: () => { started++; return { async request() { return {}; } }; } });
+    homes.writeHome(dbPath, 'work', { content: '目标' });
+    homes.writeMain(dbPath, 'one', 'work');
+    assert.deepEqual(await forge.topicHome('one'), { projectId: 'work', name: '', content: homes.readHome(dbPath, 'work'), todos: [] });
+    assert.equal(started, 0);
 });
 
 function mountPlan(t, { home, update }) {

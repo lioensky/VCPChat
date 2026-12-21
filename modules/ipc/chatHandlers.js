@@ -315,6 +315,22 @@ function buildVcpChatExtensionsFromMessages(messages, context = null, requestId 
     };
 }
 
+const PROJECT_FORGE_SERVICE = path.join(__dirname, '..', '..', 'VCPDistributedServer', 'Plugin', 'ProjectForge', 'ProjectForgeService.js');
+
+/**
+ * 话题主工作的首页（ProjectForge UpdateHome 写的），随请求带给后端做方向卡和压缩存档附页。
+ * 只在 ProjectForge 已加载时读，读不到就不带，不影响请求。
+ */
+async function readTopicProjectHome(context) {
+    const topicId = typeof context?.topicId === 'string' ? context.topicId.trim() : '';
+    if (!topicId || !require.cache[PROJECT_FORGE_SERVICE]) return null;
+    try {
+        return await require(PROJECT_FORGE_SERVICE).topicHome(topicId);
+    } catch {
+        return null;
+    }
+}
+
 function buildRequestContext(context, requestId) {
     if (!context || typeof context !== 'object') return null;
     const agentId = typeof context.agentId === 'string' ? context.agentId.trim() : '';
@@ -1790,6 +1806,10 @@ function initialize(mainWindow, context) {
             };
             if (vcpchatExtensions) {
                 requestBody.vcpchatExtensions = vcpchatExtensions;
+            }
+            const projectHome = isGroupCall ? null : await readTopicProjectHome(context);
+            if (projectHome) {
+                requestBody.vcpchatExtensions = { schemaVersion: 1, ...requestBody.vcpchatExtensions, projectHome };
             }
             if (!isGroupCall && context?.agentId && (context.hostedNativeFc === true || typeof context.hostedNativeFc === 'string')) {
                 applyHostedNativeFc(requestBody, context.hostedNativeFc);
