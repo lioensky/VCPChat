@@ -1,5 +1,11 @@
 # LoomController
 
+## 1.12.0：可选文本回执预算
+
+顶层 `tokenBudget` 接受 ≥128 的整数或整数字符串。例如 `{"command":"OpenVCPChatBrowser","url":"https://example.com/","tokenBudget":2048}`。省略或文本未超限时返回原回执；编号串行共用一次预算，不支持分步预算。预算只影响返回内容，不限制页面采集或动作执行。
+
+超限时保留精简状态、失败提示，优先最近的页面正文，再取其他步骤结果、来源和指南。仅在页面本身放不下时将纯控件行排到正文之后。图片原样返回，details 缩为摘要；需要完整结构化结果时请省略预算。裁剪片段不是完整 JSON 或源码。仅针对 content 文本估算（ASCII 每 4 字符约 1 token，其他 BMP 字符按 1，补充平面字符按 2），不计图片、details 和协议包装，不保证与特定模型分词一致。
+
 ## 1.9.0：Agent 手绘 LoomAPP 图标
 
 [`CreateApp`](plugin-manifest.json:53) 与 [`EditAppSources`](plugin-manifest.json:163) 的 `manifest` 现支持结构化 `iconSource`。Agent 可以使用 SVG、CSS 或声明式 Canvas 指令手绘应用图标；Loom 在主进程中校验源码并统一编译为 SVG Data URL，现有管理器、Dock、应用抽屉和桌面图标无需执行 Agent 脚本。

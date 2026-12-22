@@ -183,7 +183,7 @@ function buildSerialActionArgs(command, stepArgs) {
         'appId', 'app_id', 'id',
         'actionId', 'action_id', 'webAction',
         'params', 'actionParams', 'options', 'actionOptions',
-        'waitMs', 'durationMs', 'seconds',
+        'waitMs', 'durationMs', 'seconds', 'tokenBudget',
     ]);
     const optionNames = new Set([
         'strict', 'verification', 'backend', 'actionBackend', 'allowFallback',
@@ -428,7 +428,7 @@ function summarizeSerialStep(index, command, result) {
     ].filter(Boolean).join('\n');
 }
 
-async function processSerialToolCall(rawArgs) {
+async function processSerialToolCall(rawArgs, budget) {
     const entries = getSerialCommandEntries(rawArgs);
     if (!entries.length) {
         throw new Error('[LoomController] 串行请求未包含有效的 command1、command2 等字段。');
@@ -508,7 +508,7 @@ async function processSerialToolCall(rawArgs) {
         content.push(...step.output.content);
     }
 
-    return {
+    const result = {
         content,
         details: {
             command: 'SerialExecute',
@@ -530,6 +530,7 @@ async function processSerialToolCall(rawArgs) {
             })),
         },
     };
+    return budget ? compactReceipt(result, budget, completedSteps) : result;
 }
 
 function optionalBoolean(value, fallback) {
@@ -925,6 +926,7 @@ function browserOperationGuide(appId, targetId) {
     return [
         '# 浏览器操作指南',
         '## 调用与安全规则',
+        '可选顶层 tokenBudget（整数 ≥128），限制整轮文本回执估算量，串行共享，超限优先正文；不含图片。',
         `工具为 LoomController；页面调用携带 appId=${appId}、targetId=${targetId}。targetId 是标签，target 是页面元素，两者不可混用。`,
         '打开或新建浏览器标签（OpenVCPChatBrowser / open_url）支持直接传入完整 url，亦可按需指定 engine（bing/google/baidu/duckduckgo）与 query 搜索词，省略时自动承接用户侧栏当前选定的默认搜索引擎。',
         '参数直接平铺；ExecuteAction 使用 actionId、params JSON、options JSON，标签 targetId 必须放入 params。不要放在 options。',
@@ -992,16 +994,25 @@ async function openVCPChatBrowser(args) {
     return result;
 }
 
+const { parseBudget, compactReceipt } = require('./receiptBudget');
+
 async function processToolCall(rawArgs = {}) {
     if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
         throw new Error('[LoomController] 无效的工具参数。');
     }
 
-    const command = normalizeCommand(rawArgs);
+    const budget = parseBudget(rawArgs.tokenBudget);
+    const { tokenBudget, ...args } = rawArgs;
+    const command = normalizeCommand(args);
     // Skill 创建/编辑携带的 command1... 是待编译内容，不能进入普通串行执行。
     if (getSerialCommandEntries(rawArgs).length && !['createskill', 'editskill'].includes(command)) {
-        return processSerialToolCall(rawArgs);
+        return processSerialToolCall(args, budget);
     }
+    const result = await dispatchCommand(command, args);
+    return budget ? compactReceipt(result, budget) : result;
+}
+
+async function dispatchCommand(command, rawArgs) {
     switch (command) {
         case 'openvcpchatbrowser':
             return openVCPChatBrowser(rawArgs);

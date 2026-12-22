@@ -264,6 +264,24 @@ async function run() {
     assert(snapshotFailed.content[0].text.includes('不要重复'));
     assert(snapshotFailed.content[1].text.includes('浏览器操作指南'));
     manager.getWebAgentPageInfo = originalPageInfo;
+    await assert.rejects(loomController.processToolCall({ command: 'OpenVCPChatBrowser', tokenBudget: 12 }), /tokenBudget/);
+    manager.getWebAgentPageInfo = async () => ({ snapshotId: 42, markdown:
+        '【导航 A1｜vcp-link｜vcp-h-abc】\n'.repeat(150) + '这是藏在导航后面的新闻文章正文。'.repeat(80) });
+    const small = await loomController.processToolCall({ command: 'OpenVCPChatBrowser', url: 'https://example.com/', tokenBudget: '256' });
+    assert(small.content[0].text.includes('targetId=browser:1'));
+    assert(small.content[0].text.includes('新闻文章正文'));
+    assert(!JSON.stringify(small).includes('vcp-link'));
+    assert(small.details.estimatedTokens <= 256);
+    const shared = await loomController.processToolCall({ appId: 'test-app', command1: 'GetPageInfo', command2: 'GetPageInfo', tokenBudget: 180 });
+    assert(shared.content[0].text.includes('步骤 2'));
+    assert(shared.content[0].text.includes('新闻文章正文'));
+    assert(shared.content.length === 1 && shared.content[0].text.length <= 210);
+    const partial = await loomController.processToolCall({ appId: 'test-app', command1: 'GetPageInfo', command2: 'wait', waitMs2: '-1', tokenBudget: 256 });
+    assert.strictEqual(partial.details.status, 'partial_failure');
+    assert.strictEqual(partial.details.failedStep.index, 2);
+    assert.match(partial.content[0].text, /步骤 2 失败.*wait 时长必须是非负数/);
+    assert(partial.content[0].text.includes('新闻文章正文'));
+    manager.getWebAgentPageInfo = originalPageInfo;
     const inheritedContext = loomController._test.extractSerialStepArgs({
         appId: 'vcpchat-browser', targetId: 'browser:1', command1: 'click',
         target1: 'element-handle', targetId2: 'browser:2',
