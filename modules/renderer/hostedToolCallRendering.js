@@ -1,6 +1,7 @@
 import { createDraftView } from './fcDraft.js';
 import { composeToolBatchHtml } from './toolBatchDomains.js';
 import { renderDailyNoteCard } from './dailyNoteCard.js';
+import { applyMarkdownPolicy } from './markdownPolicy.js';
 import { sanitizeToolDataHtml } from './toolDataHtml.js';
 import { protectLatexBlocks, restoreLatexBlocks } from './renderTemplateCompiler.js';
 import { escapeHtml } from '../ui-system/text-escape.js';
@@ -18,6 +19,8 @@ function createHostedDailyNoteCard(document, call, args) {
 
     const template = document.createElement('template');
     const marked = document.defaultView?.marked;
+    const markedOptions = { mangle: false, headerIds: false, gfm: true, breaks: true };
+    let parser;
     template.innerHTML = renderDailyNoteCard({
         command: update ? 'update' : 'create',
         maid: textField(args.maid, args.maidName),
@@ -28,8 +31,13 @@ function createHostedDailyNoteCard(document, call, args) {
         content, tag: textField(args.Tag, args.tag), target, replace,
     }, text => {
         try {
+            if (!parser) {
+                parser = typeof marked?.Marked === 'function'
+                    ? applyMarkdownPolicy(new marked.Marked(markedOptions))
+                    : marked;
+            }
             const { text: latexProtectedText, map: latexMap } = protectLatexBlocks(text);
-            const html = marked?.parse?.(latexProtectedText, { mangle: false, headerIds: false, gfm: true, breaks: true });
+            const html = parser?.parse?.(latexProtectedText, markedOptions);
             if (typeof html === 'string') return restoreLatexBlocks(sanitizeToolDataHtml(html, document), latexMap);
         } catch { /* Fall back to plain text if Markdown cannot be parsed. */ }
         return escapeHtml(text).replace(/\r\n?|\n/g, '<br>');
