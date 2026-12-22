@@ -45,12 +45,21 @@ function attachTimestampMetadata(vcpMessage, historyMessage) {
         return vcpMessage;
     }
 
+    const isPluginIntent = historyMessage.role === 'assistant'
+        && historyMessage._metadata?.isPluginIntent === true;
+    const rawSpeakerName = historyMessage._metadata?.speaker_name;
+    const speakerName = typeof rawSpeakerName === 'string' && rawSpeakerName.trim()
+        ? rawSpeakerName
+        : null;
+
     return {
         ...vcpMessage,
         __vcpchatTimestampMeta: {
             messageId: historyMessage.id,
             role: historyMessage.role,
             timestamp: historyMessage.timestamp,
+            // 条件展开，保持普通消息 __vcpchatTimestampMeta 仅含 3 个基础键。
+            ...(isPluginIntent ? { isPluginIntent: true, ...(speakerName ? { speakerName } : {}) } : {}),
         },
     };
 }

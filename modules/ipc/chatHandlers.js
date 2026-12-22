@@ -284,21 +284,29 @@ function hashSentMessage(message) {
     return `sha256:${crypto.createHash('sha256').update(extractTextForHash(message.content), 'utf8').digest('hex')}`;
 }
 
-function buildVcpChatExtensionsFromMessages(messages, context = null, requestId = null) {
+function buildVcpChatExtensionsFromMessages(messages, context = null, requestId = null, options = {}) {
+    const allowPluginIntent = options.allowPluginIntent !== false && context?.isGroupMessage !== true;
     const messageTimestampBindings = [];
     messages.forEach((message, index) => {
         const meta = message && message.__vcpchatTimestampMeta;
         if (!meta || !meta.messageId || typeof meta.timestamp !== 'number') {
             return;
         }
+        const role = message.role || meta.role;
+        const isPluginIntent = allowPluginIntent && meta.isPluginIntent === true && role === 'assistant';
+        const speakerName = typeof meta.speakerName === 'string' && meta.speakerName.trim()
+            ? meta.speakerName
+            : null;
         messageTimestampBindings.push({
             messageId: meta.messageId,
-            role: message.role || meta.role,
+            role,
             timestamp: meta.timestamp,
             timestampIso: new Date(meta.timestamp).toISOString(),
             source: 'client_history',
             sentMessageHash: hashSentMessage(message),
-            sentMessageIndex: index
+            sentMessageIndex: index,
+            // 仅对单聊且经派工/心流创建标记的 assistant 消息透传可选意图字段；非 VChat 客户端缺省时后端安全退回原行为。
+            ...(isPluginIntent ? { isPluginIntent: true, ...(speakerName ? { speakerName } : {}) } : {})
         });
     });
 
@@ -1773,11 +1781,21 @@ function initialize(mainWindow, context) {
                     );
 
                     // 重新组合消息数组（保持系统消息在最前面）
-                    messages = [...systemMessages, ...sanitizedNonSystemMessages.map((message, index) =>
-                        nonSystemMessages[index]?.__vcpContextCheckpoint === true
-                            ? nonSystemMessages[index]
-                            : message
-                    )];
+                    messages = [...systemMessages, ...sanitizedNonSystemMessages.map((message, index) => {
+                        const original = nonSystemMessages[index];
+                        if (original?.__vcpContextCheckpoint === true) {
+                            return original;
+                        }
+                        if (
+                            original?.__vcpchatTimestampMeta
+                            && message
+                            && typeof message === 'object'
+                            && !message.__vcpchatTimestampMeta
+                        ) {
+                            return { ...message, __vcpchatTimestampMeta: original.__vcpchatTimestampMeta };
+                        }
+                        return message;
+                    })];
 
                     console.log(`[Context Sanitizer] Messages processed successfully`);
                 }
@@ -1794,7 +1812,9 @@ function initialize(mainWindow, context) {
             console.log('模型配置:', modelConfig);
             if (context) console.log('上下文:', context);
 
-            const vcpchatExtensions = buildVcpChatExtensionsFromMessages(messages, context, messageId);
+            const vcpchatExtensions = buildVcpChatExtensionsFromMessages(messages, context, messageId, {
+                allowPluginIntent: !isGroupCall
+            });
             messages = stripInternalMessageMetadata(messages);
 
             // 🔧 在发送前验证请求体

@@ -194,3 +194,62 @@ test('virtual address: external reply, inbox, explicit acknowledgement and expir
     control({command:'UnregisterVirtualTopic',topic_id});
     assert.throws(read);
 });
+
+test('isPluginIntent marks only single-chat reply-triggering deliveries', async () => {
+    const captured = [];
+    const run = async (scope, { dispatch = null, policyEnabled = true, sourceId = 'topic_src' } = {}) => {
+        const deliver = createTopicSponsorDelivery({
+            findAgent: async () => ({ id: 'nova', name: 'Nova' }),
+            resolver: { resolve: async () => ({ scope, topic: {} }) },
+            prepareDispatchTopic: dispatch ? async () => dispatch : undefined,
+            getPolicy: () => ({ enabled: policyEnabled }),
+            admission: {
+                getDispatchReceipt: () => null,
+                submit: async request => {
+                    captured.push(request);
+                    return { success: true };
+                },
+            },
+        });
+        await deliver({
+            maid: 'Nova',
+            sender_name: 'Nova',
+            ...(dispatch ? {} : { topic_id: scope.topicId }),
+            source_topic_id: sourceId,
+            mode: dispatch ? 'new_topic' : undefined,
+            target_agent: dispatch ? 'kerr' : undefined,
+            message: 'task body',
+        }, dispatch ? { requestId: 'dispatch-req-1' } : {});
+        return captured.at(-1);
+    };
+
+    const agentReply = await run({ itemType: 'agent', itemId: 'kerr', topicId: 'topic_kerr' });
+    assert.equal(agentReply.triggerPolicy, 'reply');
+    assert.equal(agentReply.message._metadata.isPluginIntent, true);
+
+    const agentSilent = await run({ itemType: 'agent', itemId: 'kerr', topicId: 'topic_kerr' }, { policyEnabled: false });
+    assert.equal(agentSilent.triggerPolicy, 'none');
+    assert.equal('isPluginIntent' in agentSilent.message._metadata, false);
+
+    const selfPost = await run({ itemType: 'agent', itemId: 'nova', topicId: 'topic_src' }, { sourceId: 'topic_src' });
+    assert.equal(selfPost.triggerPolicy, 'none');
+    assert.equal('isPluginIntent' in selfPost.message._metadata, false);
+
+    const groupReply = await run({ itemType: 'group', itemId: 'grp_1', topicId: 'topic_grp' });
+    assert.equal(groupReply.triggerPolicy, 'reply');
+    assert.equal('isPluginIntent' in groupReply.message._metadata, false);
+
+    const dispatchReply = await run(
+        { itemType: 'agent', itemId: 'kerr', topicId: 'topic_new' },
+        {
+            policyEnabled: false,
+            dispatch: {
+                scope: { itemType: 'agent', itemId: 'kerr', topicId: 'topic_new' },
+                topic: { id: 'topic_new', name: '派工测试' },
+                created: true,
+            },
+        }
+    );
+    assert.equal(dispatchReply.triggerPolicy, 'reply');
+    assert.equal(dispatchReply.message._metadata.isPluginIntent, true);
+});

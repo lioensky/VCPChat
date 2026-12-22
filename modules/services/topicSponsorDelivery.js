@@ -103,6 +103,7 @@ function createTopicSponsorDelivery({ admission, resolver, findAgent, prepareDis
         // A self-post in its own source topic may persist but never self-wake.
         const selfPost = sourceId === target.scope.topicId && target.scope.itemType === 'agent'
             && target.scope.itemId === speaker.id;
+        const triggersReply = isDispatch || (policy.enabled === true && !selfPost);
         const message = {
             id: `msg_${dispatch ? dispatch.key.slice(0, 32) : randomUUID()}`, role: 'assistant', name: speaker.name, agentId: speaker.id,
             avatarUrl: speaker.avatarUrl || null,
@@ -110,13 +111,18 @@ function createTopicSponsorDelivery({ admission, resolver, findAgent, prepareDis
             content, timestamp: Date.now(), isThinking: false, finishReason: 'completed',
             isGroupMessage: target.scope.itemType === 'group',
             ...(target.scope.itemType === 'group' ? { groupId: target.scope.itemId, topicId: target.scope.topicId } : {}),
-            _metadata: { createdBy: 'plugin', isPluginReply: true,
-                speaker_agent_id: speaker.id, speaker_name: speaker.name },
+            _metadata: {
+                createdBy: 'plugin',
+                isPluginReply: true,
+                speaker_agent_id: speaker.id,
+                speaker_name: speaker.name,
+                ...(target.scope.itemType !== 'group' && triggersReply ? { isPluginIntent: true } : {}),
+            },
         };
         const accepted = await admission.submit({
             scope: target.scope, message,
             requestId,
-            triggerPolicy: isDispatch || (policy.enabled === true && !selfPost) ? 'reply' : 'none',
+            triggerPolicy: triggersReply ? 'reply' : 'none',
             invitePrompt: isDispatch
                 ? '[系统提示:] 这是从另一个话题派来的独立任务。请按首条留言推进；需要回报时，使用 TopicSponsor 回复来源话题。'
                 : policy.prompt || DEFAULT_INVITE,

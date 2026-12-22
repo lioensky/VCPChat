@@ -983,6 +983,8 @@ class PluginAgentOperationService {
             const initialMessage = pluginMessage(agent, args.initial_message, agent.name, {
                 topicCreator: agent.name,
                 creatorAgentId: agent.id,
+                // CreateFlowlockTopic 创建后会立即以 [系统提示:] 心流唤醒，首条留言即为本轮真实意图。
+                ...(flowlockRequest ? { isPluginIntent: true } : {}),
             });
             await this.historyMutationQueue.replace(
                 { itemId: agent.id, itemType: 'agent', topicId },
