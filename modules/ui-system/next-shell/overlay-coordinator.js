@@ -38,16 +38,24 @@
         pruneStaleModalOwners() {
             if (!this.modalOwners.size) return false;
             let pruned = false;
+            const view = this.document?.defaultView;
             for (const [modalId, record] of [...this.modalOwners.entries()]) {
                 const root = record.root || this.document?.getElementById?.(modalId) || null;
                 if (!root) continue;
                 const activeClass = root.classList ? root.classList.contains('active') : true;
+                if (activeClass) record.hadActiveClass = true;
+                const pendingActivation = !activeClass && record.hadActiveClass === false;
                 const hiddenAttr = root.hidden === true || root.getAttribute?.('aria-hidden') === 'true';
                 const innerOverlay = modalId === 'globalSearchModal'
                     ? (root.querySelector?.('#global-search-modal') || this.document?.getElementById?.('global-search-modal'))
                     : null;
-                const hiddenStyle = root.style?.display === 'none' || innerOverlay?.style?.display === 'none';
-                if (!root.isConnected || !activeClass || hiddenAttr || hiddenStyle) {
+                const computed = root.isConnected && typeof view?.getComputedStyle === 'function'
+                    ? view.getComputedStyle(root)
+                    : null;
+                const hiddenStyle = root.style?.display === 'none'
+                    || innerOverlay?.style?.display === 'none'
+                    || (!pendingActivation && (computed?.display === 'none' || computed?.visibility === 'hidden'));
+                if (!root.isConnected || (!activeClass && !pendingActivation) || hiddenAttr || hiddenStyle) {
                     this.modalOwners.delete(modalId);
                     if (this.owners.delete(record.owner)) pruned = true;
                 }
@@ -109,18 +117,22 @@
             if (typeof modalId !== 'string' || !modalId) return;
             if (event.detail?.active === true) {
                 const existing = this.modalOwners.get(modalId);
+                const nextRoot = event.detail?.root || this.document.getElementById(modalId) || null;
+                const hasActiveClass = nextRoot?.classList ? nextRoot.classList.contains('active') : true;
                 if (existing) {
                     // Reopening retains its lease, but closes belong to the
                     // latest root/generation emitted by uiHelper.openModal().
-                    existing.root = event.detail?.root || this.document.getElementById(modalId) || existing.root;
+                    existing.root = nextRoot || existing.root;
                     existing.generation = event.detail?.generation ?? existing.generation;
+                    existing.hadActiveClass = Boolean(existing.root?.classList ? existing.root.classList.contains('active') : true);
                     return;
                 }
                 const owner = Symbol(`modal-overlay:${modalId}`);
                 this.modalOwners.set(modalId, {
                     owner,
-                    root: event.detail?.root || this.document.getElementById(modalId) || null,
+                    root: nextRoot,
                     generation: event.detail?.generation ?? null,
+                    hadActiveClass: hasActiveClass,
                 });
                 void this.acquire(owner).catch(error => {
                     if (this.modalOwners.get(modalId)?.owner === owner) this.modalOwners.delete(modalId);

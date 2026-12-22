@@ -273,8 +273,14 @@ function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMo
         const wasActive = activeAction === appAction;
         if (mainWindow && !mainWindow.isDestroyed() && !wasActive) {
             try {
-                mainWindow.contentView.removeChildView(session.view);
-                mainWindow.contentView.addChildView(session.view);
+                const children = mainWindow.contentView.children;
+                const needsTopOrder = !Array.isArray(children)
+                    || children.length === 0
+                    || children[children.length - 1] !== session.view;
+                if (needsTopOrder) {
+                    mainWindow.contentView.removeChildView(session.view);
+                    mainWindow.contentView.addChildView(session.view);
+                }
             } catch { /* ignored */ }
         }
         const normalized = normalizeBounds(session.bounds, parentBounds);
@@ -285,6 +291,17 @@ function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMo
             session.view.webContents?.focus?.();
             session.view.webContents?.invalidate?.();
         } catch { /* ignored */ }
+        if (!wasActive) {
+            setTimeout(() => {
+                if (activeAction !== appAction || !mainWindow || mainWindow.isDestroyed()) return;
+                if (sessions.get(appAction) !== session || session.view.webContents?.isDestroyed?.()) return;
+                try {
+                    const latestBounds = normalizeBounds(session.bounds, mainWindow.getContentBounds());
+                    session.view.setBounds(latestBounds);
+                    session.view.webContents?.invalidate?.();
+                } catch { /* ignored */ }
+            }, 16).unref?.();
+        }
         return { success: true };
     }
 

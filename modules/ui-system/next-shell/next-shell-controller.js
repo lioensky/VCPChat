@@ -165,6 +165,27 @@
         });
     }
 
+    function dismissNonModalFloatingOverlays() {
+        const floatingModals = [...document.querySelectorAll('.modal-floating-nonmodal.active')];
+        if (!floatingModals.length) return;
+        for (const modal of floatingModals) {
+            if (!modal.isConnected || !modal.classList.contains('active')) continue;
+            if (typeof modal._closeModal === 'function') {
+                modal._closeModal({ restoreFocus: false });
+                continue;
+            }
+            if (modal.id === 'tavernManagerModal' && typeof window.TavernManager?.closeManagerModal === 'function') {
+                window.TavernManager.closeManagerModal();
+                continue;
+            }
+            if (modal.id && typeof window.uiHelperFunctions?.closeModal === 'function') {
+                window.uiHelperFunctions.closeModal(modal.id);
+                continue;
+            }
+            modal.querySelector?.('.close-button, [data-action="close"], [data-tcr-action="close"]')?.click?.();
+        }
+    }
+
     function syncEmbeddedActivation() {
         const activeViewId = appTabHost.activeViewId;
         const activeView = appTabHost.views.get(activeViewId);
@@ -398,8 +419,7 @@
             const statusNode = container.querySelector('.next-ui-embedded-app-status');
             if (statusNode) statusNode.remove();
             if (appTabHost.activeViewId === viewId && !restoringTabs) {
-                syncEmbeddedBounds(view);
-                await embeddedAppController.activate(app.action);
+                syncEmbeddedActivation();
             }
         } catch (error) {
             console.error(`[NextUI] Failed to open embedded app ${app.id}:`, error);
@@ -808,8 +828,11 @@
             storage: sessionStorage,
             sessionKey: TAB_SESSION_KEY,
             canPersist: () => !restoringTabs,
-            onActivate: viewId => {
+            onActivate: (viewId, activeView) => {
                 launchpadController?.setActive(mounted && viewId === 'launchpad');
+                if (mounted && !restoringTabs && activeView?.kind === 'embedded') {
+                    dismissNonModalFloatingOverlays();
+                }
                 syncEmbeddedActivation();
                 if (mounted && viewId === 'home') {
                     const messageInput = document.getElementById('messageInput');
