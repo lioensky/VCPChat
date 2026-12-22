@@ -468,6 +468,7 @@ const mainChatSendOwner = createMainChatSendOwner({
     chatAPI,
     interruptHandler,
     getAdapter: () => mainChatAdapter,
+    onLocalStreamStop: (id, agentId, topicId) => window.itemListManager?.stopStreamActivity?.(id, agentId, topicId),
     getChatManager: () => chatManager,
     messageRenderer,
     notify: (message, type) => uiHelperFunctions?.showToastNotification?.(message, type),

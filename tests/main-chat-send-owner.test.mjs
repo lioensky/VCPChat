@@ -36,6 +36,7 @@ function harness({ history = [], item = { id: 'agent-a', type: 'agent' }, elemen
         chatAPI: { interruptGroupRequest: async id => (calls.push(['group-interrupt', id]), { success: true }) },
         interruptHandler: { interrupt: async id => (calls.push(['agent-interrupt', id]), { success: true }) },
         getAdapter: () => ({ cancelStream: async (id, reason) => (calls.push(['cancel', id, reason]), null) }),
+        onLocalStreamStop: (...args) => calls.push(['sidebar-stop', ...args]),
         getChatManager: () => ({ handleSendMessage: async () => calls.push(['send']) }),
         messageRenderer: { removeMessageById: (id, persist) => calls.push(['remove', id, persist]) },
         notify: (message, type) => calls.push(['notify', message, type]),
@@ -69,6 +70,7 @@ test('send owner projects interrupt mode and dispatches the matching agent reque
     // 先在本地收尾，再通知后台、不等它；还没开始流的占位直接撤掉，不弹“已发送中止信号”
     assert.deepEqual(calls, [
         ['cancel', 'message-a', 'user-stop'],
+        ['sidebar-stop', 'message-a', 'agent-a', 'topic-a'],
         ['agent-interrupt', 'message-a'],
         ['discard', 'message-a'],
         ['remove', 'message-a', false],

@@ -23,6 +23,7 @@ export function createMainChatSendOwner({
     chatAPI,
     interruptHandler,
     getAdapter,
+    onLocalStreamStop,
     getChatManager,
     messageRenderer,
     notify,
@@ -269,6 +270,8 @@ export function createMainChatSendOwner({
             } : null;
             const local = Promise.resolve(getAdapter?.()?.cancelStream?.(id, 'user-stop', pendingContext))
                 .catch(error => { console.warn('[MainChatSendOwner] local stop failed:', error); return null; });
+            // closeLocal suppresses the IPC terminal. Retire this sidebar stream synchronously.
+            onLocalStreamStop?.(id, scope.itemId, scope.topicId);
             Promise.resolve(interruptHandler?.interrupt?.(id, { closeLocal: true }))
                 .then(result => { if (!result?.success) console.warn('[MainChatSendOwner] 后台未确认中止（连接已断开）:', result?.error); })
                 .catch(error => console.warn('[MainChatSendOwner] interrupt notice failed:', error));
