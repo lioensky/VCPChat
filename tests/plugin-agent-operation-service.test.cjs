@@ -184,6 +184,39 @@ test('MobileSync 与后台 TopicSponsor 并发时通过中央配置桥保留双�
     assert.equal(topicIds.has('must-not-replace'), false);
 });
 
+test('CreateFlowlockTopic 标记 isPluginIntent，CreateTopic 不标记', async t => {
+    const { service, agentId, historyMutationQueue } = await fixture(t);
+
+    const flowlockCreated = await service.processTopicCommand({
+        command: 'CreateFlowlockTopic',
+        maid: '小娜',
+        topic_name: '心流任务',
+        initial_message: '排查代码图谱',
+        flowlock_heartbeat: 5,
+    }, { requestId: 'create-flowlock-intent' });
+    const flowlockHistory = await historyMutationQueue.read({
+        itemId: agentId,
+        itemType: 'agent',
+        topicId: flowlockCreated.topic_id,
+    });
+    assert.equal(flowlockHistory[0].role, 'assistant');
+    assert.equal(flowlockHistory[0]._metadata.isPluginIntent, true);
+
+    const plainCreated = await service.processTopicCommand({
+        command: 'CreateTopic',
+        maid: '小娜',
+        topic_name: '普通汇报',
+        initial_message: '等你来聊',
+    }, { requestId: 'create-topic-plain' });
+    const plainHistory = await historyMutationQueue.read({
+        itemId: agentId,
+        itemType: 'agent',
+        topicId: plainCreated.topic_id,
+    });
+    assert.equal(plainHistory[0].role, 'assistant');
+    assert.equal('isPluginIntent' in plainHistory[0]._metadata, false);
+});
+
 test('未知命令和非法目标在写入前被拒绝', async t => {
     const { service, agentConfigManager } = await fixture(t);
 
