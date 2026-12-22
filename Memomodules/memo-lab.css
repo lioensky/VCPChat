@@ -270,6 +270,9 @@
 }
 }
 
+#memo-lab .ml-link-search {
+    flex:1 1 100px;
+}
 #memo-lab .ml-link-row {
     padding:10px 0;
     border-bottom:1px solid var(--line);

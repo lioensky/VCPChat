@@ -135,6 +135,13 @@ test('Link lab samples full product by file, excludes zero and covered, previews
     const slider=$('.ml-body [type=range]');slider.value='.5';slider.dispatchEvent(new w.Event('input'));
     assert.match($('.ml-body').textContent,/Δ 查询混合项 0.00000/);
     press('选用此 Link');press('生成初稿');assert.equal($('#rf-editor textarea').value,'Title: test\nLink: S7 → T2 [0.50]\n');
+    press('手动');
+    const search=$('.ml-link-search'), visible=()=>w.document.querySelectorAll('.ml-link-row:not([hidden])');
+    const filter=value=>{search.value=value;search.dispatchEvent(new w.Event('input'));};
+    search.focus();filter('s7 t2');assert.equal(visible().length,1);assert.equal(w.document.activeElement,search);
+    filter('不存在');assert.equal(visible().length,0);
+    press('Jev 补集');assert.equal(visible().length,0);
+    filter('');assert.equal(visible().length,1);assert.ok(visible()[0].querySelector('input').checked);
     out.recallPools.warped=[1,6,7,8,3,4,5];out.ranks.Jev=[2,3,4,5].map(id=>({id,score:id===5?0:.1}));
     $('#memo-lab [name=k]').value='4';$('.ml-run').click();await tick();press('Link 实验室 · 1');
     assert.equal(w.document.querySelectorAll('.ml-link-row').length,1);

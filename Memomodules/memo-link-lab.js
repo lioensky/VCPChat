@@ -71,9 +71,16 @@ globalThis.memoLinkLab = ({data,args,left,right,node,button,fmt,meter}) => {
         const title=args.query.replace(/[\p{Cc}\u2028\u2029]+/gu,' ').slice(0,160).trim() || '观澜实验';
         globalThis.memoLinks.open('',[`Title: ${title}`,...Array.from(checked,line),''].join('\n'));
     }
+    const search=node('input',null,'ml-link-search');
+    search.type='search';search.placeholder='筛选 Link…';
+    search.setAttribute('aria-label','筛选 Link');
+    search.title='按当前源 Tag、目标 Tag、索引名或编号筛选，空格分隔多个词';
     function list() {
         const bar=node('div',null,'ml-bar');
         bar.append(button('← 返回排名与河道',back),button(`Jev 补集 ${misses.size}`,()=>switchList(false),!manual),button(`手动 · 全池 ${groups.size}`,()=>switchList(true),manual));
+        const rows=[], count=node('small');
+        count.setAttribute('aria-live','polite');
+        bar.append(search,count);
         left.replaceChildren(bar,node('p','双曲 ANN / V5 前 K 已覆盖的文件不自动建议。每文件勾选一条，默认不选。'));
         if (!available || !args.compareJev || !ranks.Jev?.some(x=>x.score>0)) left.append(node('p','无有效 Jev 或 V5 对照，可手动选文件。'));
         const make=button(`生成初稿 (${checked.size})`,draft);make.disabled=!checked.size;
@@ -89,8 +96,21 @@ globalThis.memoLinkLab = ({data,args,left,right,node,button,fmt,meter}) => {
             const cause=!ann?.includes(c.id)?'未入双曲池':!read.has(c.id)?'未见读出':`V5 #${read.get(c.id).rank}`;
             row.append(label,button(`${c.dbName||'候选'} · #${c.id} · ${cause}`+(hit?` · Jev #${hit.rank} / ${fmt(hit.score)}`:''),()=>{file=f;chunk=c.id;detail();list();},file===f));
             if (edge) row.append(node('div',line(f)+(edge.live!=null?' · 已发布':'')));
+            rows.push({row,text:row.textContent.toLowerCase()});
             left.append(row);
         }
+        function filter() {
+            const terms=search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+            let hits=0;
+            for (const {row,text} of rows) {
+                row.hidden=!terms.every(term=>text.includes(term));
+                if (!row.hidden) hits++;
+            }
+            count.hidden=!terms.length;
+            count.textContent=hits?`${hits}/${rows.length}`:'无匹配';
+        }
+        search.oninput=filter;
+        filter();
     }
     function switchList(value) {
         manual=value;file=(manual?groups:misses).keys().next().value;chunk=misses.get(file)?.id??groups.get(file)?.[0].id;
