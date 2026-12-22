@@ -236,3 +236,30 @@ test('JevDecisionMode 调用服务并透传中止信号', async () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].options.signal, controller.signal);
 });
+
+test('buildDecisionRequest 对群聊历史执行纯文本投影：剥离 HTML/工具批、转换表情 alt 并保护代码泛型', () => {
+    const history = [
+        {
+            id: 'a-rich',
+            role: 'assistant',
+            name: 'Nova',
+            agentId: 'nova',
+            content: [
+                '<<<[ROLE_DIVIDE_USER]>>>',
+                '<<<[VCP_TOOL_BATCH_START:2026-12-22T19:53:42.723+08:00]>>>',
+                '[本轮工具调用摘要:]FileOperator 调用成功。[本轮工具调用摘要结束]',
+                '[[VCP调用结果信息汇总:- 工具名称: FileOperator\n- 返回内容: 超长二进制载荷VCP调用结果结束]]',
+                '<<<[VCP_TOOL_BATCH_END:2026-12-22T19:53:42.723+08:00]>>>',
+                '<<<[END_ROLE_DIVIDE_USER]>>>',
+                '<div id="vcp-root" style="background:#111"><style>.card{color:red}</style>',
+                '<p>架构评审结论配 Promise<string> 泛型校验 <img src="http://127.0.0.1:6005/images/demo/check.png" alt="状态确认" /></p>',
+                '</div>'
+            ].join('\n')
+        }
+    ];
+
+    const request = buildDecisionRequest(members, history, createGroupConfig(), { autonomousRound: 1 });
+    const projected = request.state.recentMessages[0].text;
+    assert.doesNotMatch(projected, /VCP_TOOL_BATCH|ROLE_DIVIDE|超长二进制载荷|<div|<style|127\.0\.0\.1:6005/);
+    assert.match(projected, /架构评审结论配 Promise<string> 泛型校验 \[图片: 状态确认\]/);
+});

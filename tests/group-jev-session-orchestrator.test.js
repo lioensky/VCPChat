@@ -564,3 +564,104 @@ test('无等待者查询期间下一成员必须等待交接裁决', { timeout: 
     await started.promise;
     assert.deepEqual(tokens, [null, 'batch']);
 });
+
+test('达到 maxAutonomousRounds 触发 safety_limit 后，人类新发言与 continue 均重置预算并恢复裁决', async () => {
+    const order = [];
+    const logs = [];
+    const fixture = createFixture({
+        decisions: [
+            routing({ agent_0: 0.7, agent_1: 0, agent_2: 0, end_conversation: 0.1 }, 0.9),
+            routing({ agent_0: 0, agent_1: 0.7, agent_2: 0, end_conversation: 0.1 }, 0.9),
+            routing({ agent_0: 0, agent_1: 0, agent_2: 0.8, end_conversation: 0.05 }, 0.9),
+            routing({ agent_0: 0, agent_1: 0, agent_2: 0, end_conversation: 0.95 }, 0.1),
+            routing({ agent_0: 0.75, agent_1: 0, agent_2: 0, end_conversation: 0.05 }, 0.9),
+            routing({ agent_0: 0, agent_1: 0, agent_2: 0, end_conversation: 0.95 }, 0.1)
+        ],
+        runAgent: async ({ agent }) => {
+            order.push(agent.id);
+            fixture.history.push({
+                id: `reply-${order.length}`,
+                role: 'assistant',
+                agentId: agent.id,
+                name: agent.name,
+                content: `${agent.name} 发言`
+            });
+        }
+    });
+    fixture.groupConfig.modeSettings.jev.maxAutonomousRounds = 2;
+    fixture.groupConfig.modeSettings.jev.continueDebounceMs = 0;
+    fixture.orchestrator.logger = {
+        log() {},
+        warn(msg) { logs.push(msg); },
+        error() {}
+    };
+
+    await fixture.orchestrator.start('g1', 'recover-topic', { trigger: 'user_message' }).promise;
+    assert.deepEqual(order, ['nova', 'alice']);
+    assert.equal(fixture.orchestrator.getState('g1', 'recover-topic').stopReason, 'safety_limit');
+    assert.equal(logs.some(line => String(line).includes('[JEV 自治上限]')), true);
+    assert.equal(
+        fixture.events.some(e => e.type === 'group_queue_stopped' && e.reason === 'safety_limit' && e.safetyLimit?.occurred === true),
+        true
+    );
+
+    // 外部 Agent 投递不得重置已耗尽的自治预算，仍受 safety_limit 保护
+    fixture.history.push({ id: 'ext-1', role: 'assistant', content: '外部插话' });
+    fixture.orchestrator.notifyExternalMessage('g1', 'recover-topic');
+    await fixture.orchestrator.start('g1', 'recover-topic', { trigger: 'external_message' }).promise;
+    assert.deepEqual(order, ['nova', 'alice']);
+    assert.equal(fixture.decisionCalls.length, 2);
+
+    // 人类发送普通消息（无 @），预算归零并成功触发新一轮 JEV 裁决
+    fixture.history.push({ id: 'u-revive', role: 'user', content: '大家继续聊聊？' });
+    fixture.orchestrator.notifyHumanMessage('g1', 'recover-topic', { id: 'u-revive' }, []);
+    assert.equal(fixture.orchestrator.getState('g1', 'recover-topic').autonomousRound, 0);
+    await fixture.orchestrator.start('g1', 'recover-topic', { trigger: 'user_message' }).promise;
+    assert.deepEqual(order, ['nova', 'alice', 'bob']);
+    assert.equal(fixture.decisionCalls[2].state.runtime.autonomousRound, 1);
+
+    // 触顶状态下调用 continue()，同样正常归零复活
+    fixture.orchestrator._getOrCreate('g1', 'recover-topic').autonomousRound = 2;
+    const cont = await fixture.orchestrator.continue('g1', 'recover-topic');
+    await cont.promise;
+    assert.deepEqual(order, ['nova', 'alice', 'bob', 'nova']);
+});
+
+test('stale_arbitration_discarded 抢跑废票不扣减有效自治配额且与人类插话并发零下溢', async () => {
+    const gate1 = deferred();
+    const gate2 = deferred();
+    const order = [];
+    const fixture = createFixture({
+        decisions: [
+            async () => {
+                await gate1.promise;
+                return routing({ agent_0: 0.8, agent_1: 0, agent_2: 0, end_conversation: 0.1 }, 0.9);
+            },
+            async () => {
+                await gate2.promise;
+                return routing({ agent_0: 0.8, agent_1: 0, agent_2: 0, end_conversation: 0.1 }, 0.9);
+            },
+            routing({ agent_0: 0, agent_1: 0.8, agent_2: 0, end_conversation: 0.05 }, 0.9),
+            routing({ agent_0: 0, agent_1: 0, agent_2: 0, end_conversation: 0.95 }, 0.1)
+        ],
+        runAgent: async ({ agent }) => {
+            order.push(agent.id);
+        }
+    });
+    fixture.groupConfig.modeSettings.jev.maxAutonomousRounds = 2;
+
+    const started = fixture.orchestrator.start('g1', 'stale-budget', { trigger: 'user_message' });
+    while (fixture.orchestrator.getState('g1', 'stale-budget').status !== 'arbitrating') await tick();
+
+    fixture.orchestrator.notifyExternalMessage('g1', 'stale-budget');
+    gate1.resolve();
+    while (fixture.decisionCalls.length < 2) await tick();
+    assert.equal(fixture.orchestrator.getState('g1', 'stale-budget').autonomousRound, 0);
+
+    fixture.orchestrator.notifyHumanMessage('g1', 'stale-budget', { id: 'u-mid' }, []);
+    gate2.resolve();
+    await started.promise;
+
+    assert.deepEqual(order, ['alice']);
+    assert.equal(fixture.orchestrator.getState('g1', 'stale-budget').autonomousRound, 2);
+});

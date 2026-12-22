@@ -4,6 +4,7 @@ import { identifyToolCard, removeToolCard, toolCardRevision } from './toolCardHi
 import { effectiveContextHistory, isContextCheckpoint } from '../chat/contextCompactionState.js';
 import { assertContextWithinLimit } from '../chat/contextCompactionService.js';
 import { assembleRequestMessages, joinAgentTopicHistoryPath } from '../chat/chatContextPipeline.js';
+import { extractCopyableMessageText } from '../shared/messagePlainText.mjs';
 
 /** Creates one context-menu state owner for one MessageRenderer instance. */
 export function createMessageContextMenu() {
@@ -327,27 +328,10 @@ function showContextMenu(event, messageItem, message) {
         copyOption.onclick = () => {
             const { uiHelper } = mainRefs;
             const contentDiv = messageItem.querySelector('.md-content');
-            let textToCopy = '';
-
-            if (contentDiv) {
-                // 克隆节点以避免修改实时显示的DOM
-                const contentClone = contentDiv.cloneNode(true);
-                // 移除不应参与复制的渲染辅助节点，避免把附件删除按钮的 × 一起复制进去
-                contentClone.querySelectorAll(
-                    '.vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-tool-call-summary-bubble, .vcp-flowlock-bubble, .vcp-role-divider, .vcp-thought-chain-bubble, .message-attachments, .message-attachment-remove-btn, .message-attachment-eye-btn, .message-attachment-drag-handle, .message-attachment-hidden-badge, style, script'
-                ).forEach(el => el.remove());
-                // 修复：清理多余的空行，确保最多只有一个空行
-                textToCopy = contentClone.innerText.replace(/\n{3,}/g, '\n\n').trim();
-            } else {
-                // 如果找不到 .md-content，则回退到旧方法
-                let contentToProcess = message.content;
-                if (typeof message.content === 'object' && message.content !== null && typeof message.content.text === 'string') {
-                    contentToProcess = message.content.text;
-                } else if (typeof message.content !== 'string') {
-                    contentToProcess = '';
-                }
-                textToCopy = contentToProcess.replace(/<img[^>]*>/g, '').trim();
-            }
+            const textToCopy = extractCopyableMessageText({
+                contentElement: contentDiv,
+                rawContent: message.content
+            });
 
             navigator.clipboard.writeText(textToCopy);
             uiHelper.showToastNotification("已复制渲染后的文本。", "success");

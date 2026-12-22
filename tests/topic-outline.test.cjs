@@ -76,3 +76,22 @@ test('outline strips rich DOM islands, style/script/think/tool blocks, preserves
  const updated = await readOutline(history);
  assert.equal(updated.rows[0].text, doc.rows[0].text);
 });
+
+test('outline strips modern VCP_TOOL_BATCH and ROLE_DIVIDE envelopes and extracts real prose', async t => {
+ const root = await fs.mkdtemp(path.join(os.tmpdir(), 'outline-batch-envelope-'));
+ t.after(() => fs.rm(root, { recursive: true, force: true }));
+ const history = path.join(root, 'history.json');
+ const msgWithBatch = [
+  '<<<[ROLE_DIVIDE_USER]>>>',
+  '<<<[VCP_TOOL_BATCH_START:2026-12-22T19:53:42.723+08:00]>>>',
+  '[本轮工具调用摘要:]\nFileOperator 调用成功 (记录ID: tcr-1)。\n[本轮工具调用摘要结束]',
+  '<<<[VCP_TOOL_BATCH_END:2026-12-22T19:53:42.723+08:00]>>>',
+  '<<<[END_ROLE_DIVIDE_USER]>>>',
+  '<div id="vcp-root"><style>.x{color:#fff}</style><p>阶段验收摘要正文 Vec<u8></p></div>'
+ ].join('\n');
+ await fs.writeFile(history, JSON.stringify([{ role: 'assistant', id: 'm1', name: 'Nova', content: msgWithBatch }]));
+ const doc = await readOutline(history);
+ assert.doesNotMatch(doc.rows[0].text, /ROLE_DIVIDE|VCP_TOOL_BATCH|<div|<style/);
+ assert.match(doc.rows[0].text, /工具调用：FileOperator/);
+ assert.match(doc.rows[0].text, /阶段验收摘要正文 Vec<u8>/);
+});
