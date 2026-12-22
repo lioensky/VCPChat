@@ -84,6 +84,16 @@ export function createNonStreamingEventConsumer({
                         'color: #d97706; font-weight: bold; background: #fef3c7; padding: 2px 6px; border-radius: 4px; border: 1px solid #fde68a;',
                         'color: #b45309; font-weight: normal;'
                     );
+                } else if (event?.safetyLimit?.occurred || event?.reason === 'safety_limit') {
+                    const meta = event.safetyLimit || {};
+                    const roundInfo = meta.autonomousRound != null && meta.maxAutonomousRounds != null
+                        ? `${meta.autonomousRound}/${meta.maxAutonomousRounds}`
+                        : 'max';
+                    console.log(
+                        `%c[JEV 自治上限]%c 连续自治裁决已达上限 (${roundInfo})，本轮自动收拢${meta.topicName ? ` (话题: ${meta.topicName})` : ''}`,
+                        'color: #b45309; font-weight: bold; background: #fde68a; padding: 2px 6px; border-radius: 4px; border: 1px solid #f59e0b;',
+                        'color: #92400e; font-weight: normal;'
+                    );
                 }
                 return true;
             }

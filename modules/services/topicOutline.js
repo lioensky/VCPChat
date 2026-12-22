@@ -2,26 +2,16 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const VERSION = 1;
+const { projectMessagePlainText } = require('../shared/messagePlainText');
+const VERSION = 2;
 const stamp = s => [s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
 const stat = async p => stamp(await fs.stat(p, { bigint: true }));
-const HTML_TAG_RE = /<\/?(?:div|span|p|h[1-6]|section|article|header|footer|aside|nav|main|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|th|td|caption|colgroup|col|form|fieldset|legend|label|input|button|select|option|textarea|details|summary|dialog|pre|code|blockquote|hr|br|a|em|strong|b|i|u|s|small|sub|sup|mark|del|ins|kbd|samp|var|cite|q|abbr|time|figure|figcaption|picture|source|audio|video|track|canvas|iframe)\b[^>]*>/gi;
-const TOOL_BLOCK_RE = /<{3}\[TOOL_REQUEST\]>{3}([\s\S]*?)<{3}\[END_TOOL_REQUEST\]>{3}/g;
-const TOOL_NAME_RE = /tool_name:\s*\u300c\u59cb\u300d([^\u300c\u300d]+)\u300c\u672b\u300d/;
 function stripRichMarkup(raw) {
     if (typeof raw !== 'string' || !raw) return '';
-    if (!raw.includes('<') && !raw.includes('TOOL_REQUEST')) return raw;
-    return raw
-        .replace(/<!--[\s\S]*?-->/g, ' ')
-        .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ' ')
-        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
-        .replace(TOOL_BLOCK_RE, (_all, body) => {
-            const m = body.match(TOOL_NAME_RE);
-            return m ? `工具调用：${m[1]}` : '工具调用';
-        })
-        .replace(HTML_TAG_RE, ' ');
+    return projectMessagePlainText(raw, {
+        toolMode: 'summary',
+        imageMode: 'preserve-tag'
+    });
 }
 function attachmentPreview(attachments) {
     if (!Array.isArray(attachments) || !attachments.length) return '';

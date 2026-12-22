@@ -7,6 +7,17 @@ function sessionKey(groupId, topicId) {
     return `${String(groupId)}\u0000${String(topicId)}`;
 }
 
+const HUMAN_BUDGET_RESET_TRIGGERS = new Set([
+    'user_message',
+    'continue',
+    'random_opening',
+    'manual_agent'
+]);
+
+function shouldResetAutonomousBudget(trigger) {
+    return HUMAN_BUDGET_RESET_TRIGGERS.has(trigger);
+}
+
 function createAbortError(message = 'JEV 群聊会话已中止。') {
     const error = new Error(message);
     error.name = 'AbortError';
@@ -133,6 +144,8 @@ class JevGroupSessionOrchestrator {
         const session = this._getOrCreate(groupId, topicId);
         session.historyRevision += 1;
         session.latestUserMessageId = message?.id || session.latestUserMessageId;
+        session.autonomousRound = 0;
+        session.speechCounts = {};
         session.dirty = true;
 
         const promoted = [];
@@ -160,6 +173,8 @@ class JevGroupSessionOrchestrator {
         const session = this._getOrCreate(groupId, topicId);
         if (!agentId || agentId === session.currentAgentId) return this._snapshot(session);
 
+        session.autonomousRound = 0;
+        session.speechCounts = {};
         session.queue = session.queue.filter(id => id !== agentId);
         session.manualQueue = session.manualQueue.filter(id => id !== agentId);
         if (session.runPromise) {
@@ -279,6 +294,10 @@ class JevGroupSessionOrchestrator {
 
     _startRun(session, options) {
         session.trigger = options.trigger;
+        if (shouldResetAutonomousBudget(options.trigger)) {
+            session.autonomousRound = 0;
+            session.speechCounts = {};
+        }
         session.forceContinue = options.forceContinue === true;
         session.stopReason = null;
         session.stopRequested = false;
@@ -438,19 +457,33 @@ class JevGroupSessionOrchestrator {
 
             if (session.autonomousRound >= settings.maxAutonomousRounds) {
                 session.stopReason = 'safety_limit';
-                this._emit(session, 'group_queue_stopped', { reason: session.stopReason });
+                const topicName = groupConfig?.topics?.find(t => t?.id === session.topicId)?.name || session.topicId;
+                const safetyLimitMeta = {
+                    occurred: true,
+                    topicName,
+                    autonomousRound: session.autonomousRound,
+                    maxAutonomousRounds: settings.maxAutonomousRounds,
+                    trigger: session.trigger || 'automatic'
+                };
+                const logPrefix = '\x1b[33m[JEV 自治上限]\x1b[0m';
+                const logMsg = `${logPrefix} 连续自治裁决已达上限 (${session.autonomousRound}/${settings.maxAutonomousRounds})，本轮自动收拢 (触发源: ${safetyLimitMeta.trigger}, 话题: ${topicName})`;
+                (this.logger?.warn || this.logger?.info || this.logger?.log || console.warn).call(this.logger || console, logMsg);
+                this._emit(session, 'group_queue_stopped', {
+                    reason: session.stopReason,
+                    safetyLimit: safetyLimitMeta
+                });
                 return;
             }
 
             session.status = 'arbitrating';
-            session.autonomousRound += 1;
+            const candidateRound = session.autonomousRound + 1;
             const arbitrationRevision = session.historyRevision;
             session.arbitrationRevision = arbitrationRevision;
             session.dirty = false;
             const history = await this.readHistory(session.groupId, session.topicId);
             this._assertActive(session);
             this._emit(session, 'jev_arbitration_started', {
-                autonomousRound: session.autonomousRound
+                autonomousRound: candidateRound
             });
 
             const decision = await this.decisionMode.decide(
@@ -459,7 +492,7 @@ class JevGroupSessionOrchestrator {
                 groupConfig,
                 {
                     trigger: session.trigger,
-                    autonomousRound: session.autonomousRound,
+                    autonomousRound: candidateRound,
                     forceContinue: session.forceContinue,
                     latestUserMessageId: session.latestUserMessageId,
                     speechCounts: session.speechCounts,
@@ -468,7 +501,6 @@ class JevGroupSessionOrchestrator {
                 { signal: session.abortController.signal }
             );
             this._assertActive(session);
-            session.forceContinue = false;
 
             if (session.historyRevision !== arbitrationRevision) {
                 session.dirty = true;
@@ -477,6 +509,9 @@ class JevGroupSessionOrchestrator {
                 });
                 continue;
             }
+
+            session.autonomousRound = candidateRound;
+            session.forceContinue = false;
 
             this._emit(session, 'jev_arbitration_result', { decision });
             if (decision.shouldStop) {

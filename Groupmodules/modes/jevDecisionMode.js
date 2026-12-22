@@ -1,5 +1,7 @@
 'use strict';
 
+const { projectMessagePlainText } = require('../../modules/shared/messagePlainText');
+
 const DEFAULT_NAVIGATOR_PROMPT = [
     '你是智能群聊的发言导航员。请根据当前群聊的最新内容、成员身份与成员各自的发言触发风格，判断谁最有必要继续发言。',
     '优先考虑：被直接询问或点名、具备相关知识、能够补充新信息、需要回应误解或冲突、能够自然承接当前话题的成员。',
@@ -111,14 +113,28 @@ function buildDecisionRequest(activeMembers, history, groupConfig, runtime = {})
     });
     criteria.end_conversation = '当前话题已经自然结束、问题已解决，或继续发言只会重复已有内容。';
 
-    const recentHistory = history.slice(-settings.historyWindow).map(message => ({
-        id: message.id || null,
-        role: message.role || 'unknown',
-        speakerName: message.name || (message.role === 'user' ? '用户' : 'AI'),
-        agentId: message.agentId || null,
-        text: contentToText(message.content),
-        timestamp: typeof message.timestamp === 'number' ? message.timestamp : null
-    }));
+    const memberById = new Map(activeMembers.map(member => [member.id, member]));
+    const windowSlice = history.slice(-settings.historyWindow);
+    const recentHistory = windowSlice.map((message, index) => {
+        const author = message?.agentId ? memberById.get(message.agentId) : null;
+        const depth = windowSlice.length - 1 - index;
+        return {
+            id: message.id || null,
+            role: message.role || 'unknown',
+            speakerName: message.name || (message.role === 'user' ? '用户' : 'AI'),
+            agentId: message.agentId || null,
+            text: projectMessagePlainText(message.content, {
+                toolMode: 'strip',
+                imageMode: 'alt',
+                stripRegexes: Array.isArray(author?.stripRegexes) ? author.stripRegexes : null,
+                role: message.role || 'assistant',
+                depth,
+                regexScope: 'context',
+                maxChars: 2400
+            }),
+            timestamp: typeof message.timestamp === 'number' ? message.timestamp : null
+        };
+    });
 
     return {
         settings,

@@ -1,5 +1,7 @@
 'use strict';
 
+const { projectMessagePlainText } = require('../shared/messagePlainText');
+
 const NONE = 'none_of_the_above';
 const MAX_FLOORS = 10;
 
@@ -9,8 +11,13 @@ function buildTopicClassification(rows, categories) {
     }
     const selected = [];
     for (const row of rows) {
-        if (!['user', 'assistant'].includes(row?.role) || typeof row.text !== 'string' || !row.text.trim()) continue;
-        const text = Array.from(row.text.trim()).slice(0, 220).join('').replace(/\r\n?/g, '\n');
+        if (!['user', 'assistant'].includes(row?.role) || typeof row.text !== 'string') continue;
+        const cleanedText = projectMessagePlainText(row.text, {
+            toolMode: 'summary',
+            imageMode: 'alt'
+        });
+        if (!cleanedText) continue;
+        const text = Array.from(cleanedText).slice(0, 220).join('').replace(/\r\n?/g, '\n');
         const role = row.role === 'user' ? '用户' : 'AI';
         selected.push(`### ${role}\n${text.split('\n').map(line => `> ${line}`).join('\n')}`);
         if (selected.length === MAX_FLOORS) break;

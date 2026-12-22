@@ -1,4 +1,5 @@
 // modules/renderer/middleClickHandler.js
+import { extractCopyableMessageText } from '../shared/messagePlainText.mjs';
 
 /** Creates one middle-click interaction owner for one MessageRenderer instance. */
 export function createMiddleClickHandler() {
@@ -599,24 +600,13 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
             }
             break;
 
-        case 'copy':
+        case 'copy': {
             // 复制文本
             const contentDiv = messageItem.querySelector('.md-content');
-            let textToCopy = '';
-
-            if (contentDiv) {
-                const contentClone = contentDiv.cloneNode(true);
-                contentClone.querySelectorAll('.vcp-tool-use-bubble, .vcp-tool-result-bubble').forEach(el => el.remove());
-                textToCopy = contentClone.innerText.trim();
-            } else {
-                let contentToProcess = message.content;
-                if (typeof message.content === 'object' && message.content !== null && typeof message.content.text === 'string') {
-                    contentToProcess = message.content.text;
-                } else if (typeof message.content !== 'string') {
-                    contentToProcess = '';
-                }
-                textToCopy = contentToProcess.replace(/<img[^>]*>/g, '').trim();
-            }
+            const textToCopy = extractCopyableMessageText({
+                contentElement: contentDiv,
+                rawContent: message.content
+            });
 
             navigator.clipboard.writeText(textToCopy).then(() => {
                 uiHelper.showToastNotification("已复制渲染后的文本。", "success");
@@ -625,6 +615,7 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
                 uiHelper.showToastNotification("复制失败", "error");
             });
             break;
+        }
 
         case 'createBranch':
             // 创建分支
