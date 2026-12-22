@@ -1,6 +1,6 @@
 # VCPChat 项目文件目录结构
 
-> 自动生成于：2026-12-21 08:52:13  
+> 自动生成于：2026-12-22 12:47:21  
 
 > 项目根目录：`H:\VCP\VCPMain\VCPChat`  
 
@@ -11,13 +11,13 @@
 ## 文件统计
 
 - **总目录数**：271
-- **总文件数**：2244
+- **总文件数**：2254
 - **文件类型数**：23
 
 | 类型 | 扩展名 | 数量 |
 | :--- | :--- | ---: |
-| JavaScript | `.js` | 1412 |
-| CSS | `.css` | 211 |
+| JavaScript | `.js` | 1419 |
+| CSS | `.css` | 214 |
 | Rust | `.rs` | 165 |
 | JSON | `.json` | 162 |
 | Markdown | `.md` | 79 |
@@ -39,7 +39,7 @@
 | C# | `.cs` | 1 |
 | SQL | `.sql` | 1 |
 | .lock | `.lock` | 1 |
-| **合计** | - | **2244** |
+| **合计** | - | **2254** |
 
 ## 目录结构树
 
@@ -490,6 +490,12 @@ VCPChat/
 │   └── shield.js
 ├── Memomodules/
 │   ├── memo-graph.js
+│   ├── memo-lab.css
+│   ├── memo-lab.js
+│   ├── memo-link-lab.js
+│   ├── memo-maintenance.js
+│   ├── memo-riverfix.css
+│   ├── memo-riverfix.js
 │   ├── memo-thread.css
 │   ├── memo-thread.js
 │   ├── memo-workbench.js
@@ -1641,6 +1647,8 @@ VCPChat/
 │   ├── projectforge-blueprint.js
 │   ├── projectforge-git.js
 │   ├── projectforge-layout.js
+│   ├── projectforge-plan.css
+│   ├── projectforge-plan.js
 │   ├── projectforge-sidetabs.js
 │   ├── projectforge-source.js
 │   ├── projectforge.css
@@ -2164,7 +2172,8 @@ VCPChat/
 │   │   │   ├── LoomControllerService.js
 │   │   │   ├── LoomSkillService.js
 │   │   │   ├── plugin-manifest.json
-│   │   │   └── README.md
+│   │   │   ├── README.md
+│   │   │   └── receiptBudget.js
 │   │   ├── MacPowerShell/
 │   │   │   ├── gui/
 │   │   │   │   ├── PowerShellViewer.css
@@ -2255,6 +2264,7 @@ VCPChat/
 │   │   │   ├── nativeService.js
 │   │   │   ├── plugin-manifest.json
 │   │   │   ├── ProjectForgeService.js
+│   │   │   ├── projectHomeStore.js
 │   │   │   ├── queryPool.cjs
 │   │   │   ├── queryPrimitives.js
 │   │   │   ├── queryReceipt.js
