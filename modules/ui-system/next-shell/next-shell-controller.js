@@ -578,7 +578,7 @@
 
     function closeCreateDialog() { creationController?.close(); }
 
-    function openCreateDialog() { return creationController?.open(); }
+    function openCreateDialog(preset = null) { return creationController?.open(preset); }
 
     function setupEmbeddedAppState() {
         embeddedAppController?.mount(mountScope, payload => {

@@ -165,8 +165,19 @@
         }
     }
 
-    async function createGroup({ name, model = '', signal = null }) {
-        const initialConfig = model ? { useUnifiedModel: true, unifiedModel: model } : undefined;
+    async function createGroup({ name, model = '', signal = null, initialMembers = null }) {
+        const members = Array.isArray(initialMembers)
+            ? [...new Set(initialMembers.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim()))]
+            : [];
+        const configPatch = {};
+        if (model) {
+            configPatch.useUnifiedModel = true;
+            configPatch.unifiedModel = model;
+        }
+        if (members.length > 0) {
+            configPatch.members = members;
+        }
+        const initialConfig = Object.keys(configPatch).length > 0 ? configPatch : undefined;
         const result = await api()?.createAgentGroup?.(name, initialConfig);
         if (!result?.success) return result || { success: false, error: '创建功能不可用' };
         const group = result.agentGroup;

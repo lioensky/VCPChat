@@ -5,7 +5,17 @@ window.itemListManager = (() => {
     let itemListUl;
     let electronAPI;
     let currentSelectedItemRef;
+    let currentTopicIdRef = null;
+    let globalSettingsRef = null;
     let mainRendererFunctions; // To call back into renderer.js for actions like selectItem
+
+    const RIGHT_DRAG_SWAP_THRESHOLD_PX = 5;
+    const MERGE_OVERLAP_THRESHOLD = 0.35;
+    const MERGE_VERTICAL_EDGE_BAND_RATIO = 0.28;
+    let rightDragState = null;
+    let leftMergeState = null;
+    let suppressNextContextMenu = false;
+    let suppressContextMenuTimer = null;
     let wasSelectionListenerActive = false; // To store the state of the selection listener before dragging
     let uiHelper;
     let activeLoadItemsToken = 0;
@@ -107,9 +117,13 @@ window.itemListManager = (() => {
         itemListUl = config.elements.itemListUl;
         electronAPI = config.electronAPI;
         currentSelectedItemRef = config.refs.currentSelectedItemRef;
+        currentTopicIdRef = config.refs?.currentTopicIdRef || null;
+        globalSettingsRef = config.refs?.globalSettingsRef || null;
         mainRendererFunctions = config.mainRendererFunctions;
         uiHelper = config.uiHelper; // Store uiHelper
+        cancelRightDragSwap();
         bindItemListKeyboard();
+        bindItemListRightDragSwap();
 
         ensureOpenHerPersonaAutoRefresh();
         console.log('[ItemListManager] Initialized successfully.');
@@ -188,10 +202,14 @@ window.itemListManager = (() => {
         }
         itemListUl.sortableInstance = new Sortable(itemListUl, {
             animation: 150,
+            direction: 'vertical',
+            invertSwap: true,
+            invertedSwapThreshold: MERGE_VERTICAL_EDGE_BAND_RATIO * 2,
             ghostClass: 'sortable-ghost-main',
             chosenClass: 'sortable-chosen-main',
             dragClass: 'sortable-drag-main',
             onStart: async function(evt) {
+                startLeftMergeTracking(evt?.item);
                 // Check original state, store it, and then disable if it was active.
                 if (window.electronAPI && window.electronAPI.getSelectionListenerStatus) {
                     wasSelectionListenerActive = await window.electronAPI.getSelectionListenerStatus();
@@ -200,13 +218,29 @@ window.itemListManager = (() => {
                     }
                 }
             },
+            onMove: function(evt, originalEvent) {
+                if (leftMergeState?.updateHover && originalEvent) {
+                    leftMergeState.updateHover(originalEvent.clientX, originalEvent.clientY);
+                }
+                if (leftMergeState?.locked) {
+                    return false;
+                }
+                return true;
+            },
             onEnd: async function (evt) {
+                const mergeOutcome = finishLeftMergeTracking();
                 // Re-enable selection hook only if it was active before the drag.
                 if (window.electronAPI && window.electronAPI.toggleSelectionListener) {
                     if (wasSelectionListenerActive) {
                         window.electronAPI.toggleSelectionListener(true);
                     }
                     wasSelectionListenerActive = false; // Reset state
+                }
+
+                if (mergeOutcome?.locked && mergeOutcome.target && mergeOutcome.src) {
+                    restoreItemListOrder(mergeOutcome.initialOrder);
+                    await handleMergeDrop(mergeOutcome.src, mergeOutcome.target);
+                    return;
                 }
 
                 // Dropped back in place: nothing changed, so settings.json is not rewritten.
@@ -244,6 +278,516 @@ window.itemListManager = (() => {
 
     // To hold the loaded items in memory for quick access
     let loadedItemsCache = [];
+
+    function readGlobalSettings() {
+        return typeof globalSettingsRef?.get === 'function' ? globalSettingsRef.get() : null;
+    }
+
+    function isRightDragSwapEnabled() {
+        return readGlobalSettings()?.enableAssistantRightDragSwap !== false;
+    }
+
+    function isMergeToGroupEnabled() {
+        return readGlobalSettings()?.enableAssistantMergeToGroup !== false;
+    }
+
+    function getAssistantMiddleClickMode() {
+        const mode = readGlobalSettings()?.assistantMiddleClickMode;
+        return (mode === 'topics-tab' || mode === 'disabled' || mode === 'topic-popover') ? mode : 'topic-popover';
+    }
+
+    function getAssistantTopicWheelZone() {
+        const zone = readGlobalSettings()?.assistantTopicWheelZone;
+        return (zone === 'anchor' || zone === 'header' || zone === 'alt' || zone === 'off') ? zone : 'anchor';
+    }
+
+    function snapshotItemListOrder() {
+        if (!itemListUl) return [];
+        return Array.from(itemListUl.querySelectorAll('li[data-item-id][data-item-type]'));
+    }
+
+    function restoreItemListOrder(orderSnapshot) {
+        if (!itemListUl || !Array.isArray(orderSnapshot) || orderSnapshot.length === 0) return;
+        orderSnapshot.forEach(node => {
+            if (node && node.parentElement === itemListUl) {
+                itemListUl.appendChild(node);
+            }
+        });
+    }
+
+    function clearLeftMergeVisuals() {
+        if (!itemListUl) return;
+        itemListUl.querySelectorAll('.is-merge-source, .is-merge-target').forEach(el => {
+            el.classList.remove('is-merge-source', 'is-merge-target');
+        });
+    }
+
+    function cancelLeftMergeDrag() {
+        if (!leftMergeState) {
+            clearLeftMergeVisuals();
+            return;
+        }
+        const state = leftMergeState;
+        leftMergeState = null;
+        clearLeftMergeVisuals();
+        if (state.cleanup) {
+            state.cleanup();
+        }
+    }
+
+    function getMergeCandidateLayoutRect(el) {
+        if (el?.animated && el.toRect && el.toRect.width > 0 && el.toRect.height > 0) {
+            return el.toRect;
+        }
+        return el.getBoundingClientRect();
+    }
+
+    function isPointerInMergeVerticalCore(clientY, rect) {
+        if (!rect || rect.height <= 0) return false;
+        const relY = (clientY - rect.top) / rect.height;
+        return relY >= MERGE_VERTICAL_EDGE_BAND_RATIO && relY <= (1 - MERGE_VERTICAL_EDGE_BAND_RATIO);
+    }
+
+    function findMergeTargetByPointer(clientX, clientY, src, srcRect) {
+        const candidates = getVisibleItemRows().filter(el => el !== src);
+        const width = Math.max(1, srcRect?.width || 180);
+        const height = Math.max(1, srcRect?.height || 36);
+        const dragRect = {
+            left: clientX - width / 2,
+            right: clientX + width / 2,
+            top: clientY - height / 2,
+            bottom: clientY + height / 2,
+            width,
+            height,
+        };
+        let best = null;
+        let bestRatio = 0;
+        for (const el of candidates) {
+            const rect = getMergeCandidateLayoutRect(el);
+            if (rect.width <= 0 || rect.height <= 0) continue;
+            if (clientX < rect.left || clientX > rect.right) continue;
+            if (!isPointerInMergeVerticalCore(clientY, rect)) continue;
+            const ratio = calcRectOverlapRatio(dragRect, rect);
+            if (ratio > bestRatio) {
+                bestRatio = ratio;
+                best = el;
+            }
+        }
+        if (best && bestRatio >= MERGE_OVERLAP_THRESHOLD) {
+            return { target: best, ratio: bestRatio };
+        }
+        return { target: null, ratio: bestRatio };
+    }
+
+    function startLeftMergeTracking(src) {
+        cancelLeftMergeDrag();
+        if (!itemListUl || !src || src.dataset?.itemType !== 'agent' || !isMergeToGroupEnabled()) {
+            return;
+        }
+        const doc = itemListUl.ownerDocument || document;
+        const win = doc.defaultView || window;
+        const srcRect = src.getBoundingClientRect();
+        const initialOrder = snapshotItemListOrder();
+
+        const updateMergeHover = (clientX, clientY) => {
+            if (!leftMergeState || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
+            if (clientX === 0 && clientY === 0) return;
+            const { target, ratio } = findMergeTargetByPointer(clientX, clientY, src, srcRect);
+            if (target && ratio >= MERGE_OVERLAP_THRESHOLD) {
+                if (leftMergeState.target && leftMergeState.target !== target) {
+                    leftMergeState.target.classList.remove('is-merge-target');
+                }
+                leftMergeState.target = target;
+                leftMergeState.locked = true;
+                src.classList.add('is-merge-source');
+                target.classList.add('is-merge-target');
+            } else if (leftMergeState.locked) {
+                leftMergeState.target?.classList.remove('is-merge-target');
+                leftMergeState.target = null;
+                leftMergeState.locked = false;
+                src.classList.remove('is-merge-source');
+            }
+        };
+
+        const onDragOver = (evt) => updateMergeHover(evt.clientX, evt.clientY);
+        const onPointerMove = (evt) => updateMergeHover(evt.clientX, evt.clientY);
+        const onKeyDown = (evt) => {
+            if (evt.key === 'Escape') {
+                cancelLeftMergeDrag();
+            }
+        };
+        const onWindowBlur = () => cancelLeftMergeDrag();
+
+        doc.addEventListener('dragover', onDragOver, true);
+        doc.addEventListener('pointermove', onPointerMove, true);
+        doc.addEventListener('keydown', onKeyDown, true);
+        win.addEventListener('blur', onWindowBlur);
+
+        leftMergeState = {
+            src,
+            initialOrder,
+            target: null,
+            locked: false,
+            updateHover: updateMergeHover,
+            cleanup: () => {
+                doc.removeEventListener('dragover', onDragOver, true);
+                doc.removeEventListener('pointermove', onPointerMove, true);
+                doc.removeEventListener('keydown', onKeyDown, true);
+                win.removeEventListener('blur', onWindowBlur);
+            },
+        };
+    }
+
+    function finishLeftMergeTracking() {
+        if (!leftMergeState) return null;
+        const outcome = {
+            src: leftMergeState.src,
+            target: leftMergeState.target,
+            locked: leftMergeState.locked,
+            initialOrder: leftMergeState.initialOrder,
+        };
+        cancelLeftMergeDrag();
+        return outcome;
+    }
+
+    async function confirmAddAgentToGroup(srcName, groupName) {
+        if (typeof window.VCPUI?.feedback?.confirm === 'function') {
+            return Boolean(await window.VCPUI.feedback.confirm({
+                title: '添加到群组',
+                message: `确定将“${srcName}”添加到群组“${groupName}”吗？`,
+                confirmLabel: '添加',
+                cancelLabel: '取消',
+            }));
+        }
+        if (typeof window.confirm === 'function') {
+            return Boolean(window.confirm(`确定将“${srcName}”添加到群组“${groupName}”吗？`));
+        }
+        return true;
+    }
+
+    async function handleMergeDrop(srcEl, targetEl) {
+        if (!srcEl || !targetEl || srcEl === targetEl) return false;
+        const srcId = srcEl.dataset?.itemId;
+        const srcType = srcEl.dataset?.itemType;
+        const targetId = targetEl.dataset?.itemId;
+        const targetType = targetEl.dataset?.itemType;
+        if (!srcId || srcType !== 'agent' || !targetId || !targetType) return false;
+
+        const srcItem = srcEl._itemData || findItemById(srcId, 'agent');
+        const targetItem = targetEl._itemData || findItemById(targetId, targetType);
+        const srcName = srcItem?.name || srcEl.querySelector('.agent-name')?.textContent?.trim() || srcId;
+        const targetRawName = targetItem?.name || targetEl.querySelector('.agent-name')?.textContent?.trim() || targetId;
+        const targetName = targetType === 'group' ? targetRawName.replace(/\s*\(群\)\s*$/, '') : targetRawName;
+
+        if (targetType === 'agent') {
+            if (srcId === targetId) return false;
+            const preset = {
+                type: 'group',
+                name: `${srcName}、${targetName} 的讨论组`,
+                members: [
+                    { id: srcId, name: srcName },
+                    { id: targetId, name: targetName },
+                ],
+            };
+            const openDialog = window.topTabManager?.openCreateDialog || window.VCPNextShellController?.openCreateDialog;
+            if (typeof openDialog === 'function') {
+                await openDialog(preset);
+                return true;
+            }
+            uiHelper?.showToastNotification?.('创建群组窗口当前不可用', 'warning');
+            return false;
+        }
+
+        if (targetType === 'group') {
+            const groupConfig = targetItem?.config || targetItem || {};
+            const existingMembers = Array.isArray(groupConfig.members) ? groupConfig.members : [];
+            if (existingMembers.includes(srcId)) {
+                uiHelper?.showToastNotification?.(`“${srcName}”已在群组“${targetName}”中`, 'info');
+                return false;
+            }
+            const confirmed = await confirmAddAgentToGroup(srcName, targetName);
+            if (!confirmed) return false;
+            if (typeof electronAPI?.saveAgentGroupConfig !== 'function') {
+                uiHelper?.showToastNotification?.('群组配置保存接口不可用', 'error');
+                return false;
+            }
+            const nextMembers = [...new Set([...existingMembers, srcId])];
+            try {
+                const result = await electronAPI.saveAgentGroupConfig(targetId, {
+                    members: nextMembers,
+                });
+                if (result && result.success) {
+                    uiHelper?.showToastNotification?.(`已将“${srcName}”添加到群组“${targetName}”`, 'success');
+                    await loadItems();
+                    return true;
+                }
+                uiHelper?.showToastNotification?.(`添加到群组失败: ${result?.error || '未知错误'}`, 'error');
+                return false;
+            } catch (error) {
+                console.error('[ItemListManager] Failed to add agent to group:', error);
+                uiHelper?.showToastNotification?.(`添加到群组出错: ${error.message}`, 'error');
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    function clearSuppressedContextMenu() {
+        suppressNextContextMenu = false;
+        if (suppressContextMenuTimer !== null) {
+            clearTimeout(suppressContextMenuTimer);
+            suppressContextMenuTimer = null;
+        }
+    }
+
+    function scheduleClearSuppressedContextMenu() {
+        if (suppressContextMenuTimer !== null) {
+            clearTimeout(suppressContextMenuTimer);
+        }
+        suppressContextMenuTimer = setTimeout(() => {
+            suppressNextContextMenu = false;
+            suppressContextMenuTimer = null;
+        }, 250);
+    }
+
+    function getVisibleItemRows() {
+        if (!itemListUl) return [];
+        return Array.from(itemListUl.querySelectorAll('li[data-item-id][data-item-type]'))
+            .filter(el => el.style.display !== 'none' && !el.hidden);
+    }
+
+    function calcRectOverlapRatio(a, b) {
+        const xOverlap = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+        const yOverlap = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+        const area = xOverlap * yOverlap;
+        const base = Math.max(1, b.width * b.height);
+        return Math.min(1, area / base);
+    }
+
+    function clearRightDragVisuals(proxyEl = rightDragState?.proxyEl) {
+        if (itemListUl) {
+            itemListUl.querySelectorAll('.is-right-drag-source, .is-swap-target').forEach(el => {
+                el.classList.remove('is-right-drag-source', 'is-swap-target');
+                el.style.removeProperty('--vcp-item-overlap');
+            });
+        }
+        if (proxyEl) {
+            proxyEl.remove();
+        }
+        if (rightDragState) {
+            rightDragState.proxyEl = null;
+        }
+    }
+
+    function cancelRightDragSwap() {
+        if (!rightDragState) return;
+        const state = rightDragState;
+        rightDragState = null;
+        if (state.src && typeof state.src.releasePointerCapture === 'function' && state.pointerId !== undefined) {
+            try { state.src.releasePointerCapture(state.pointerId); } catch (_) { /* already released */ }
+        }
+        clearRightDragVisuals(state.proxyEl);
+        state.cleanup?.();
+    }
+
+    function findSwapTargetByPointer(clientX, clientY, src, boxRect) {
+        const candidates = getVisibleItemRows().filter(el => el !== src);
+        let best = null;
+        let bestRatio = 0;
+        let pointHit = null;
+        for (const el of candidates) {
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) continue;
+            const ratio = calcRectOverlapRatio(boxRect, rect);
+            if (ratio > bestRatio) {
+                bestRatio = ratio;
+                best = el;
+            }
+            if (!pointHit && clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+                pointHit = el;
+            }
+        }
+        if (best && bestRatio >= 0.08) {
+            return { target: best, ratio: bestRatio };
+        }
+        return pointHit ? { target: pointHit, ratio: 0.5 } : { target: null, ratio: 0 };
+    }
+
+    function swapItemElementsInPlace(src, dst) {
+        if (!itemListUl || !src || !dst || src === dst) return false;
+        if (src.parentElement !== itemListUl || dst.parentElement !== itemListUl) return false;
+
+        const srcNext = src.nextSibling;
+        const dstNext = dst.nextSibling;
+        if (srcNext === dst) {
+            itemListUl.insertBefore(dst, src);
+        } else if (dstNext === src) {
+            itemListUl.insertBefore(src, dst);
+        } else {
+            itemListUl.insertBefore(src, dstNext);
+            itemListUl.insertBefore(dst, srcNext);
+        }
+
+        const orderedDomRows = Array.from(itemListUl.querySelectorAll('li[data-item-id][data-item-type]'));
+        const orderedItems = orderedDomRows.map(el => ({
+            id: el.dataset.itemId,
+            type: el.dataset.itemType,
+        }));
+        if (loadedItemsCache.length > 0) {
+            const cacheMap = new Map(loadedItemsCache.map(item => [`${item.type}_${item.id}`, item]));
+            const nextCache = [];
+            orderedItems.forEach(entry => {
+                const key = `${entry.type}_${entry.id}`;
+                if (cacheMap.has(key)) {
+                    nextCache.push(cacheMap.get(key));
+                    cacheMap.delete(key);
+                }
+            });
+            nextCache.push(...cacheMap.values());
+            loadedItemsCache = nextCache;
+        }
+        void saveItemOrder(orderedItems);
+        return true;
+    }
+
+    function createRightDragProxy(src, rect) {
+        const proxy = document.createElement('div');
+        proxy.className = 'vcp-agent-drag-proxy vcp-ui-scope';
+        proxy.setAttribute('aria-hidden', 'true');
+        const name = src._itemData?.name || src.querySelector('.agent-name')?.textContent || '';
+        proxy.textContent = `⇄ ${name}`;
+        if (rect.width > 0) proxy.style.width = `${rect.width}px`;
+        if (rect.height > 0) proxy.style.height = `${rect.height}px`;
+        document.body.appendChild(proxy);
+        return proxy;
+    }
+
+    function bindItemListRightDragSwap() {
+        if (!itemListUl || itemListUl.dataset.rightDragSwapBound === 'true') return;
+        itemListUl.dataset.rightDragSwapBound = 'true';
+
+        const onPointerDown = (e) => {
+            if (e.button !== 2) return;
+            if (!isRightDragSwapEnabled()) return;
+            const li = e.target?.closest?.('li[data-item-id][data-item-type]');
+            if (!li || li.parentElement !== itemListUl) return;
+
+            cancelRightDragSwap();
+            clearSuppressedContextMenu();
+
+            const rect = li.getBoundingClientRect();
+            const doc = itemListUl.ownerDocument || document;
+            const win = doc.defaultView || window;
+
+            const onPointerMove = (moveEvt) => {
+                if (!rightDragState || rightDragState.src !== li) return;
+                if (rightDragState.pointerId !== undefined && moveEvt.pointerId !== undefined && moveEvt.pointerId !== rightDragState.pointerId) return;
+
+                const dx = moveEvt.clientX - rightDragState.startX;
+                const dy = moveEvt.clientY - rightDragState.startY;
+                if (!rightDragState.dragging) {
+                    if (Math.hypot(dx, dy) < RIGHT_DRAG_SWAP_THRESHOLD_PX) return;
+                    rightDragState.dragging = true;
+                    suppressNextContextMenu = true;
+                    li.classList.add('is-right-drag-source');
+                    rightDragState.proxyEl = createRightDragProxy(li, rightDragState.rect);
+                }
+
+                const pLeft = moveEvt.clientX - rightDragState.offsetX;
+                const pTop = moveEvt.clientY - rightDragState.offsetY;
+                if (rightDragState.proxyEl) {
+                    rightDragState.proxyEl.style.left = `${pLeft}px`;
+                    rightDragState.proxyEl.style.top = `${pTop}px`;
+                }
+
+                const boxRect = {
+                    left: pLeft,
+                    top: pTop,
+                    right: pLeft + rightDragState.rect.width,
+                    bottom: pTop + rightDragState.rect.height,
+                };
+                const { target, ratio } = findSwapTargetByPointer(moveEvt.clientX, moveEvt.clientY, li, boxRect);
+                itemListUl.querySelectorAll('.is-swap-target').forEach(el => {
+                    if (el !== target) {
+                        el.classList.remove('is-swap-target');
+                        el.style.removeProperty('--vcp-item-overlap');
+                    }
+                });
+                if (target) {
+                    target.classList.add('is-swap-target');
+                    target.style.setProperty('--vcp-item-overlap', ratio.toFixed(2));
+                }
+                rightDragState.target = target;
+            };
+
+            const finish = (upEvt, shouldCommit) => {
+                if (!rightDragState || rightDragState.src !== li) return;
+                if (rightDragState.pointerId !== undefined && upEvt?.pointerId !== undefined && upEvt.pointerId !== rightDragState.pointerId) return;
+
+                const wasDragging = rightDragState.dragging;
+                const target = rightDragState.target;
+                cancelRightDragSwap();
+                if (wasDragging) {
+                    suppressNextContextMenu = true;
+                    scheduleClearSuppressedContextMenu();
+                    if (shouldCommit && target && target !== li) {
+                        swapItemElementsInPlace(li, target);
+                    }
+                }
+            };
+
+            const onPointerUp = (upEvt) => finish(upEvt, true);
+            const onPointerCancel = (cancelEvt) => finish(cancelEvt, false);
+            const onWindowBlur = () => cancelRightDragSwap();
+            const onKeyDown = (keyEvt) => {
+                if (keyEvt.key === 'Escape') {
+                    cancelRightDragSwap();
+                }
+            };
+
+            const cleanup = () => {
+                doc.removeEventListener('pointermove', onPointerMove, true);
+                doc.removeEventListener('pointerup', onPointerUp, true);
+                doc.removeEventListener('pointercancel', onPointerCancel, true);
+                doc.removeEventListener('keydown', onKeyDown, true);
+                win.removeEventListener('blur', onWindowBlur);
+            };
+
+            rightDragState = {
+                src: li,
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                offsetX: e.clientX - rect.left,
+                offsetY: e.clientY - rect.top,
+                rect: { width: rect.width, height: rect.height },
+                dragging: false,
+                target: null,
+                proxyEl: null,
+                cleanup,
+            };
+
+            if (typeof li.setPointerCapture === 'function' && e.pointerId !== undefined) {
+                try { li.setPointerCapture(e.pointerId); } catch (_) { /* ignore synthetic events */ }
+            }
+            doc.addEventListener('pointermove', onPointerMove, true);
+            doc.addEventListener('pointerup', onPointerUp, true);
+            doc.addEventListener('pointercancel', onPointerCancel, true);
+            doc.addEventListener('keydown', onKeyDown, true);
+            win.addEventListener('blur', onWindowBlur);
+        };
+
+        const onContextMenuCapture = (e) => {
+            if (!suppressNextContextMenu) return;
+            clearSuppressedContextMenu();
+            e.preventDefault();
+            e.stopPropagation();
+        };
+
+        itemListUl.addEventListener('pointerdown', onPointerDown);
+        itemListUl.addEventListener('contextmenu', onContextMenuCapture, true);
+    }
     function escapeHtml(str) {
         return (str || '')
             .replace(/&/g, '&amp;')
@@ -1004,14 +1548,23 @@ window.itemListManager = (() => {
         li._middleClickHandled = false;
 
         // 添加鼠标事件监听器
+        // 中键按下即阻止默认滚动/拖拽，绕过 SortableJS 防止误拖动
+        const preventMiddleDrag = (e) => {
+            if (e.button === 1) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        };
+        li.addEventListener('pointerdown', preventMiddleDrag);
+        li.addEventListener('mousedown', preventMiddleDrag);
+
         // 专门处理中键点击的辅助事件
         li.addEventListener('auxclick', (e) => {
-            if (e.button === 1) { // 中键
-                console.log('[ItemListManager] 检测到中键auxclick事件');
+            if (e.button === 1) {
                 e.preventDefault();
                 e.stopPropagation();
                 li._middleClickHandled = true;
-                handleMiddleClick(item);
+                handleMiddleClick(item, li);
             }
         });
 
@@ -1072,6 +1625,9 @@ window.itemListManager = (() => {
     }
 
     function renderItems(items, fallbackHtml = null) {
+        cancelRightDragSwap();
+        cancelLeftMergeDrag();
+        window.assistantTopicPopover?.close?.();
         itemListUl.innerHTML = '';
         itemElements.clear();
 
@@ -1317,18 +1873,41 @@ window.itemListManager = (() => {
     }
 
     /**
-     * 处理中键点击事件 - 打开话题页面
+     * 处理中键点击事件 - 根据设置分流至话题小视窗或旧版话题栏
      * @param {object} item - 项目对象
+     * @param {HTMLElement|null} anchorEl - 触发视窗的列表项节点
      */
-    function handleMiddleClick(item) {
-        console.log('[ItemListManager] 中键点击项目:', item.name, '类型:', item.type);
-
-        // 选择项目
-        if (mainRendererFunctions && typeof mainRendererFunctions.selectItem === 'function') {
-            mainRendererFunctions.selectItem(item.id, item.type, item.name, item.avatarUrl, item.config || item);
+    function handleMiddleClick(item, anchorEl = null) {
+        const mode = getAssistantMiddleClickMode();
+        if (mode === 'disabled') {
+            return;
         }
 
-        // 切换到话题页面 - 使用延时确保项目选择完成
+        // 选择项目（与左键选中等价）
+        let selectionReadyPromise = null;
+        if (mainRendererFunctions && typeof mainRendererFunctions.selectItem === 'function') {
+            selectionReadyPromise = Promise.resolve(
+                mainRendererFunctions.selectItem(item.id, item.type, item.name, item.avatarUrl, item.config || item)
+            );
+        }
+
+        if (mode === 'topic-popover' && window.assistantTopicPopover && anchorEl) {
+            void window.assistantTopicPopover.open({
+                anchorEl,
+                item,
+                electronAPI,
+                selectItem: mainRendererFunctions?.selectItem,
+                selectTopic: mainRendererFunctions?.selectTopic,
+                createNewTopicForItem: mainRendererFunctions?.createNewTopicForItem,
+                currentSelectedItemRef,
+                currentTopicIdRef,
+                selectionReadyPromise,
+                getWheelZone: getAssistantTopicWheelZone,
+            });
+            return;
+        }
+
+        // 旧版模式：切换到话题页面 - 使用延时确保项目选择完成
         setTimeout(() => {
             try {
                 // 方法1：尝试使用uiManager.switchToTab
@@ -1378,6 +1957,10 @@ window.itemListManager = (() => {
      * 重置鼠标事件状态，用于页面切换时清理状态
      */
     function resetMouseEventStates() {
+        cancelRightDragSwap();
+        cancelLeftMergeDrag();
+        clearSuppressedContextMenu();
+        window.assistantTopicPopover?.close?.();
         // 重置所有Agent项目的鼠标事件状态
         const agentItems = document.querySelectorAll('#agentList li');
         agentItems.forEach(item => {

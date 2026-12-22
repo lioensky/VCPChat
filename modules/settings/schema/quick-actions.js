@@ -2,7 +2,10 @@
 // 文案、默认值与依赖子句逐字对齐原静态标记（main.html），控件锚点
 // （id/name/容器 id）不变，保存链（handleSaveGlobalSettings）与
 // typed-field-owners 的恢复/可见性直写路径按 id 命中原控件。
-import { section, textarea, number, switchField, select } from './kernel.js';
+import { section, textarea, number, switchField, select, disclosure } from './kernel.js';
+
+const ASSISTANT_MIDDLE_CLICK_MODES = ['topic-popover', 'topics-tab', 'disabled'];
+const ASSISTANT_TOPIC_WHEEL_ZONES = ['anchor', 'header', 'alt', 'off'];
 
 export const quickActionsSection = section('quick-actions', '快捷操作', [
     textarea('continueWritingPrompt', {
@@ -67,5 +70,57 @@ export const quickActionsSection = section('quick-actions', '快捷操作', [
         defaultValue: 1000,
         when: ['enableMiddleClickQuickAction', 'enableMiddleClickAdvanced'],
         save: { parse: 'int', fallback: 1000, min: 1000 },
+    }),
+    disclosure('assistantListGestureSettings', {
+        title: '助手列表快捷手势',
+        description: '配置侧栏助手与群组列表的鼠标操作方式。',
+        fields: [
+            switchField('enableAssistantMergeToGroup', {
+                label: '左键叠合建群 / 入群',
+                hint: '拖动助手叠合到其他助手或群组上，松开后弹出建群或入群确认。',
+                hintInsideWrapper: true,
+                checked: true,
+                save: { present: true },
+            }),
+            switchField('enableAssistantRightDragSwap', {
+                label: '右键拖拽对调位置',
+                hint: '按住右键拖动可互换两项位置；轻点保留原有右键菜单。',
+                hintInsideWrapper: true,
+                checked: true,
+                save: { present: true },
+            }),
+            select('assistantMiddleClickMode', {
+                rowId: 'assistantMiddleClickModeRow',
+                groupRowClass: 'vcp-settings-row',
+                languageRow: {
+                    title: '中键动作模式',
+                    description: '选中对应助手并弹出极简话题视窗，或切换至话题栏（中键禁拖动）',
+                },
+                hintStyle: null,
+                options: [
+                    { value: 'topic-popover', label: '极简话题小视窗' },
+                    { value: 'topics-tab', label: '旧版切话题栏' },
+                    { value: 'disabled', label: '禁用' },
+                ],
+                save: { allowed: ASSISTANT_MIDDLE_CLICK_MODES, fallback: 'topic-popover' },
+            }),
+            select('assistantTopicWheelZone', {
+                rowId: 'assistantTopicWheelZoneRow',
+                groupRowClass: 'vcp-settings-row',
+                when: ['assistantMiddleClickMode=topic-popover'],
+                languageRow: {
+                    title: '中键滚轮速切对话触发区',
+                    description: '选择滚轮在哪个区域直接切换对话，其余区域仅浏览列表',
+                },
+                hintStyle: null,
+                options: [
+                    { value: 'anchor', label: '原助手卡片' },
+                    { value: 'header', label: '视窗顶栏' },
+                    { value: 'alt', label: 'Alt + 滚轮' },
+                    { value: 'off', label: '仅点击切换' },
+                ],
+                save: { allowed: ASSISTANT_TOPIC_WHEEL_ZONES, fallback: 'anchor' },
+            }),
+        ],
     }),
 ]);

@@ -54,17 +54,17 @@
 
         close() { this.activeModal?.close(null); }
 
-        async open() {
+        async open(preset = null) {
             if (this.opening) return;
             this.opening = true;
             try {
-                return await this.openInternal();
+                return await this.openInternal(preset);
             } finally {
                 this.opening = false;
             }
         }
 
-        async openInternal() {
+        async openInternal(preset = null) {
             if (!this.mounted) return;
             if (this.activeModal?.element?.isConnected) return void this.activeModal.focus();
             const ui = this.getUi();
@@ -99,6 +99,20 @@
             }
             if (!this.mounted || generation !== this.generation) return;
 
+            const presetType = preset?.type === 'group' ? 'group' : 'agent';
+            const presetName = typeof preset?.name === 'string' ? preset.name.trim() : '';
+            const seenMemberIds = new Set();
+            const presetMembers = Array.isArray(preset?.members)
+                ? preset.members.reduce((list, member) => {
+                    const id = typeof member?.id === 'string' ? member.id.trim() : '';
+                    if (!id || seenMemberIds.has(id)) return list;
+                    seenMemberIds.add(id);
+                    list.push({ id, name: typeof member.name === 'string' && member.name.trim() ? member.name.trim() : id });
+                    return list;
+                }, [])
+                : [];
+            const presetMemberIds = presetMembers.map(member => member.id);
+
             const host = this.document.createElement('div');
             host.className = 'next-ui-create-dialog-host vcp-ui-scope';
             host.dataset.density = this.getDensity();
@@ -108,6 +122,7 @@
             let nameControl;
             let nameField;
             let nameInput;
+            let membersPreview = null;
             let modelControl;
             let modelField;
             let error;
@@ -117,24 +132,48 @@
                 form = this.document.createElement('form');
                 form.className = 'next-ui-create-dialog-form';
                 typeControl = create('SegmentedControl', {
-                    label: '创建类型', value: 'agent',
+                    label: '创建类型', value: presetType,
                     items: [{ value: 'agent', label: '助手', icon: 'person' }, { value: 'group', label: '群组', icon: 'group' }]
                 });
                 typeField = create('Field', { label: '类型', required: true, helper: '创建一个可以独立对话的助手。', control: typeControl });
                 typeField.element.classList.add('next-ui-create-dialog-type');
-                nameControl = create('Input', { placeholder: '例如：旅行助手', leadingIcon: 'edit', required: true });
+                const inputOptions = { placeholder: '例如：旅行助手', leadingIcon: 'edit', required: true };
+                if (presetName) inputOptions.value = presetName;
+                nameControl = create('Input', inputOptions);
                 // One explicit initial-focus owner prevents showModal(), WA and
                 // this controller from moving focus across successive frames.
                 nameControl.element.setAttribute('autofocus', '');
                 nameField = create('Field', { label: '名称', required: true, helper: '创建后仍可在设置中修改名称和详细配置。', control: nameControl });
                 nameInput = nameControl.control;
+                if (presetName && !nameInput.value) {
+                    nameInput.value = presetName;
+                }
+                if (presetMembers.length > 0) {
+                    membersPreview = this.document.createElement('div');
+                    membersPreview.className = 'next-ui-create-dialog-members';
+                    membersPreview.hidden = presetType !== 'group';
+                    const previewLabel = this.document.createElement('div');
+                    previewLabel.className = 'next-ui-create-dialog-members-label';
+                    previewLabel.textContent = '初始成员';
+                    const chips = this.document.createElement('div');
+                    chips.className = 'next-ui-create-dialog-members-list';
+                    presetMembers.forEach(member => {
+                        const chip = this.document.createElement('span');
+                        chip.className = 'next-ui-create-dialog-member-chip';
+                        chip.textContent = member.name || member.id;
+                        chips.appendChild(chip);
+                    });
+                    membersPreview.append(previewLabel, chips);
+                }
                 modelControl = create('Select', { value: '', disabled: true, options: [{ value: '', label: '使用默认模型' }] });
                 modelField = create('Field', { label: '模型', helper: '正在读取可用模型…', control: modelControl });
                 error = this.document.createElement('div');
                 error.className = 'next-ui-create-dialog-error';
                 error.setAttribute('role', 'alert');
                 error.setAttribute('aria-live', 'polite');
-                form.append(typeField.element, nameField.element, modelField.element, error);
+                form.append(typeField.element, nameField.element);
+                if (membersPreview) form.append(membersPreview);
+                form.append(modelField.element, error);
                 cancelButton = create('Button', { label: '取消', variant: 'ghost' });
                 createButton = create('Button', { label: '创建', variant: 'primary', type: 'submit' });
             };
@@ -161,7 +200,7 @@
             }
             const dialogScope = surface.scope;
             const disposeDialog = reason => surface.dispose(reason);
-            let kind = 'agent';
+            let kind = presetType;
             let submitting = false;
             let cleaned = false;
             let modal;
@@ -200,11 +239,19 @@
 
             const syncType = () => {
                 const checked = typeControl.element.querySelector('[role="radio"][aria-checked="true"]');
-                kind = checked?.dataset.value === 'group' ? 'group' : 'agent';
+                if (checked?.dataset?.value) {
+                    kind = checked.dataset.value === 'group' ? 'group' : 'agent';
+                } else {
+                    kind = typeControl.options?.value === 'group' ? 'group' : presetType;
+                }
+                if (membersPreview) {
+                    membersPreview.hidden = kind !== 'group';
+                }
                 typeField.update({ helper: kind === 'group' ? '创建一个由多个助手参与的群组会话。' : '创建一个可以独立对话的助手。' });
                 nameInput.placeholder = kind === 'group' ? '例如：项目讨论组' : '例如：旅行助手';
                 modelField.update({ helper: kind === 'group' ? '选中的模型将作为群组统一模型；也可以沿用默认设置。' : '选择助手的初始模型；也可以使用系统默认模型。' });
             };
+            syncType();
             const submit = async () => {
                 if (submitting) return;
                 const name = nameInput.value.trim();
@@ -220,17 +267,20 @@
                 cancelButton.update({ disabled: true });
                 modal.update({ dismissible: false, closeOnBackdrop: false });
                 const model = modelControl.getValue();
+                const groupPayload = presetMemberIds.length > 0
+                    ? { name, model, initialMembers: presetMemberIds }
+                    : { name, model };
                 try {
                     const tasks = this.getTasks();
                     const taskId = tasks?.createTaskId?.(`create-${kind}`) || `create-${kind}:${Date.now()}`;
                     const task = tasks?.createTask?.({
                         id: taskId,
                         start: (_id, signal) => kind === 'group'
-                            ? commands.createGroup({ name, model, signal })
+                            ? commands.createGroup({ ...groupPayload, signal })
                             : commands.createAgent({ name, model, signal }),
                     });
                     const request = task?.promise || (kind === 'group'
-                        ? commands.createGroup({ name, model })
+                        ? commands.createGroup(groupPayload)
                         : commands.createAgent({ name, model }));
                     const result = task && dialogScope
                         ? await task.own(dialogScope, `create-${kind}`)

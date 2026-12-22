@@ -78,6 +78,10 @@ const mainChatSettingsOwner = createMainChatSettingsOwner({ initial: {
     flowlockContinueDelay: 5, // 心流锁续写延迟（秒）
     enableThoughtChainInjection: false, // 元思考注入上下文开关
     enableDesktopTaskNotification: false, // 后台完成单聊回复时发送系统桌面通知
+    enableAssistantMergeToGroup: true, // 左键拖动助手叠合建群或入群
+    enableAssistantRightDragSwap: true, // 右键拖动助手对调位置
+    assistantMiddleClickMode: 'topic-popover', // 中键助手动作模式
+    assistantTopicWheelZone: 'anchor', // 中键话题视窗滚轮速切对话触发区
     fileKey: '',
     enableWideChatLayout: false,
     chatHeaderStyle: 'classic',
@@ -927,16 +931,19 @@ mainChatSettingsPresentationOwner.configureStartup({
             electronAPI: chatAPI,
             refs: {
                 currentSelectedItemRef,
+                currentTopicIdRef,
+                globalSettingsRef: mainChatSettingsOwner.ref,
             },
             mainRendererFunctions: {
-                selectItem: (itemId, itemType, itemName, itemAvatarUrl, itemFullConfig) => {
-                    // Delayed binding - chatManager will be available when this is called
-                    if (chatManager) {
-                        return chatManager.selectItem(itemId, itemType, itemName, itemAvatarUrl, itemFullConfig);
-                    } else {
-                        console.error('[ItemListManager] chatManager not available for selectItem');
-                    }
-                },
+                selectItem: (...args) => chatManager
+                    ? chatManager.selectItem(...args)
+                    : console.error('[ItemListManager] chatManager not available for selectItem'),
+                selectTopic: (topicId) => chatManager
+                    ? chatManager.selectTopic(topicId)
+                    : console.error('[ItemListManager] chatManager not available for selectTopic'),
+                createNewTopicForItem: (itemId, itemType) => chatManager
+                    ? chatManager.createNewTopicForItem(itemId, itemType)
+                    : console.error('[ItemListManager] chatManager not available for createNewTopicForItem'),
             },
             uiHelper: uiHelperFunctions // Pass the entire uiHelper object
         });

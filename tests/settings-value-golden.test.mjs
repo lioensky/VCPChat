@@ -326,7 +326,7 @@ function historicalPayload(payload) {
     delete historical.gpuPreference;
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
-    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt', 'enableDesktopTaskNotification']) {
+    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt', 'enableDesktopTaskNotification', 'enableAssistantMergeToGroup', 'enableAssistantRightDragSwap', 'assistantMiddleClickMode', 'assistantTopicWheelZone']) {
         delete historical[key];
     }
     return historical;
@@ -608,5 +608,46 @@ test('后台单聊桌面通知开关默认为 false 并按开关值保存', () =
     applySettings(sections, freshForm, { enableDesktopTaskNotification: false });
     assert.equal(freshControl.checked, false);
     assert.equal(collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) }).enableDesktopTaskNotification, false);
+    freshDom.window.close();
+});
+
+test('助手列表快捷手势配置默认值、回填、显隐依赖与白名单兜底', () => {
+    const sections = schemaSurfaceSections().filter(section => section.key === 'quick-actions');
+    const freshDom = new JSDOM('<!doctype html><html><body></body></html>');
+    const freshForm = freshDom.window.document.createElement('form');
+    freshForm.replaceChildren(...renderSchemaSection(sections[0], freshDom.window.document));
+    const mergeToggle = freshForm.querySelector('#enableAssistantMergeToGroup');
+    const swapToggle = freshForm.querySelector('#enableAssistantRightDragSwap');
+    const modeSelect = freshForm.querySelector('#assistantMiddleClickMode');
+    const wheelSelect = freshForm.querySelector('#assistantTopicWheelZone');
+    const wheelRow = freshForm.querySelector('#assistantTopicWheelZoneRow');
+    assert.ok(mergeToggle && swapToggle && modeSelect && wheelSelect && wheelRow);
+    assert.equal(wheelRow.getAttribute('data-visible-when'), 'assistantMiddleClickMode=topic-popover');
+    assert.equal(mergeToggle.checked, true);
+    assert.equal(swapToggle.checked, true);
+    assert.equal(modeSelect.value, 'topic-popover');
+    assert.equal(wheelSelect.value, 'anchor');
+    const collect = () => collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) });
+    const defaults = collect();
+    assert.equal(defaults.enableAssistantMergeToGroup, true);
+    assert.equal(defaults.enableAssistantRightDragSwap, true);
+    assert.equal(defaults.assistantMiddleClickMode, 'topic-popover');
+    assert.equal(defaults.assistantTopicWheelZone, 'anchor');
+    applySettings(sections, freshForm, {
+        enableAssistantMergeToGroup: false,
+        enableAssistantRightDragSwap: false,
+        assistantMiddleClickMode: 'topics-tab',
+        assistantTopicWheelZone: 'alt',
+    });
+    const updated = collect();
+    assert.equal(updated.enableAssistantMergeToGroup, false);
+    assert.equal(updated.enableAssistantRightDragSwap, false);
+    assert.equal(updated.assistantMiddleClickMode, 'topics-tab');
+    assert.equal(updated.assistantTopicWheelZone, 'alt');
+    modeSelect.value = 'invalid-mode';
+    wheelSelect.value = 'invalid-zone';
+    const sanitized = collect();
+    assert.equal(sanitized.assistantMiddleClickMode, 'topic-popover');
+    assert.equal(sanitized.assistantTopicWheelZone, 'anchor');
     freshDom.window.close();
 });

@@ -8,6 +8,9 @@ const { normalizePromptSettings } = require('../services/workspacePromptPlacehol
 const { replaceFile } = require('./atomicReplace');
 const { normalizeVcpServerUrl } = require('./vcpServerRoutes');
 
+const ASSISTANT_MIDDLE_CLICK_MODES = new Set(['topic-popover', 'topics-tab', 'disabled']);
+const ASSISTANT_TOPIC_WHEEL_ZONES = new Set(['anchor', 'header', 'alt', 'off']);
+
 class SettingsValidator {
     static validate(settings, defaultSettings) {
         const validated = { ...settings };
@@ -116,6 +119,15 @@ class SettingsValidator {
         const allowedGpuPreferences = new Set(['auto', 'high-performance', 'low-power']);
         if (!allowedGpuPreferences.has(validated.gpuPreference)) {
             validated.gpuPreference = 'auto';
+            hasIssues = true;
+        }
+
+        if (!ASSISTANT_MIDDLE_CLICK_MODES.has(validated.assistantMiddleClickMode)) {
+            validated.assistantMiddleClickMode = 'topic-popover';
+            hasIssues = true;
+        }
+        if (!ASSISTANT_TOPIC_WHEEL_ZONES.has(validated.assistantTopicWheelZone)) {
+            validated.assistantTopicWheelZone = 'anchor';
             hasIssues = true;
         }
 
@@ -406,6 +418,10 @@ class SettingsManager extends EventEmitter {
             enableVcpToolInjection: false,
             enableThoughtChainInjection: false,
             enableDesktopTaskNotification: false,
+            enableAssistantMergeToGroup: true,
+            enableAssistantRightDragSwap: true,
+            assistantMiddleClickMode: 'topic-popover',
+            assistantTopicWheelZone: 'anchor',
             ragOverlaySettings: {
                 enabled: true,
                 passThrough: true,
@@ -490,6 +506,12 @@ class SettingsManager extends EventEmitter {
         }
         if (!['auto', 'high-performance', 'low-power'].includes(settings.gpuPreference)) {
             settings.gpuPreference = this.defaultSettings.gpuPreference;
+        }
+        if (!ASSISTANT_MIDDLE_CLICK_MODES.has(settings.assistantMiddleClickMode)) {
+            settings.assistantMiddleClickMode = this.defaultSettings.assistantMiddleClickMode;
+        }
+        if (!ASSISTANT_TOPIC_WHEEL_ZONES.has(settings.assistantTopicWheelZone)) {
+            settings.assistantTopicWheelZone = this.defaultSettings.assistantTopicWheelZone;
         }
         delete settings.__vcpSettingsRevision;
         return settings;
