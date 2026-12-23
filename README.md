@@ -336,12 +336,17 @@ git clone https://github.com/lioensky/VCPChat.git
 cd VCPChat
 ```
 
-#### 2. 安装 Node.js 依赖与原生模块重编译 (针对 Electron 44)
-VCPChat 的 SQLite、终端与图像处理底层依赖原生模块：
+#### 2. 安装 Node.js 依赖 (针对 Electron 44)
+VCPChat 的 SQLite、终端与图像处理底层依赖原生模块，Windows 与 macOS 直接使用各依赖包自带的预编译文件，无需安装 C++ 编译工具；Linux 的 `node-pty` 未提供预编译文件，仍需编译工具：
 ```bash
 npm install
-npx electron-rebuild -f --only better-sqlite3,node-pty,sharp
 npm run doctor -- --deep
+```
+> 请使用 npm 11（11.19 或更高版本，`npm install -g npm@11`）。npm 10 不识别 `package.json` 中的 `allowScripts`，仍会尝试编译 `better-sqlite3`。
+
+仅在诊断提示原生模块无法加载时执行重编译（需要 C++ 编译工具）：
+```bash
+npx electron-rebuild -f --only better-sqlite3,node-pty,sharp
 ```
 > 💡 **版本与 ABI 说明**：Electron 44 使用 `NODE_MODULE_VERSION 149`。本项目锁定 `better-sqlite3 13.x` 与专用 `node-abi`。遇到任何 ABI 不匹配或 `Error invoking remote method 'get-agents'` 报错时，请执行带 `-f` 参数的完整 rebuild 并进行 deep 诊断。
 
