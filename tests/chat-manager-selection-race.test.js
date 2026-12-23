@@ -2149,3 +2149,30 @@ test('group send awaits groupRenderer admission outcome before re-populating {{V
         fixture.dom.window.close();
     }
 });
+
+test('switching topics reads history while the selection is still being saved', async () => {
+    const fixture = createFixture();
+    const { chatManager } = fixture;
+    const opening = chatManager.selectItem('agent-b', 'agent', 'Agent B', null, fixture.configs['agent-b']);
+    await new Promise(resolve => setImmediate(resolve));
+    fixture.topicRequests.get('agent-b').resolve(fixture.configs['agent-b'].topics);
+    await opening;
+    try {
+        const saving = fixture.holdNextSettingsSave();
+        const reading = fixture.holdNextHistoryRead();
+        const selecting = chatManager.selectTopic('topic-b-2');
+        await saving.started.promise;
+        await Promise.race([
+            reading.started.promise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('history read waited for the settings save')), 200)),
+        ]);
+        reading.release.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(fixture.window.document.querySelector('[data-message-id="b2-message"]'), null, '保存完成前不画');
+        saving.release.resolve();
+        await selecting;
+        assert.ok(fixture.window.document.querySelector('[data-message-id="b2-message"]'));
+    } finally {
+        fixture.dom.window.close();
+    }
+});

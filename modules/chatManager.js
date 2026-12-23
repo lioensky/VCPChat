@@ -1416,6 +1416,9 @@ export const chatManager = (() => {
             // Persist the selection intent before watcher/history work. A
             // renderer reload or crash during that work must restore the
             // topic the user actually selected, not the previous durable one.
+            // 历史只读，与上面两步并行；监听启动后仍会补读一次，不会漏掉其间的改动。
+            const historyReady = Promise.resolve(getHistory(selectedItemId, selectedItemType, topicId));
+            historyReady.catch(() => {}); // 中途切走就没有人等它了
             const [, lease] = await Promise.all([
                 _saveLastOpenState(),
                 beginHistoryWatcherOperation(),
@@ -1439,7 +1442,8 @@ export const chatManager = (() => {
                 currentSelectedItem.type,
                 topicId,
                 isTopicSelectionCurrent,
-                watcherLeaseToken
+                watcherLeaseToken,
+                historyReady
             );
             if (!isTopicSelectionCurrent()) return;
             if (currentSelectedItem.type === 'group') {
@@ -1555,7 +1559,7 @@ export const chatManager = (() => {
         return nextTopics;
     }
 
-    async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, watcherLeaseToken = null) {
+    async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, watcherLeaseToken = null, historyReady = null) {
         const loadToken = ++activeHistoryLoadToken;
         setNextUiEmptyStateActive(false);
         projectingHistoryLoads.add(loadToken);
@@ -1618,7 +1622,7 @@ export const chatManager = (() => {
 
         let historyResult;
         try {
-            historyResult = await getHistory(itemId, itemType, topicId);
+            historyResult = await (historyReady ?? getHistory(itemId, itemType, topicId));
         } finally {
             if (loadingBubbleTimer) {
                 clearTimeout(loadingBubbleTimer);
