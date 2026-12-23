@@ -17,11 +17,21 @@ import { createVcpParseContext } from './vcpParseContext.js';
 import { normalizeDivIslandTagLiterals } from './streamStableBoundary.js';
 import { PIPELINE_MODES } from '../chat/contentModes.js';
 import { stripEmotionTags } from '../emotion/emotionTags.js';
+import { findInterruptedRequestStarts } from './toolRequestScanner.js';
 import {
     collectClosedToolResultRanges,
     maskToolResults,
     transformOutsideToolResults,
 } from './toolResultRegions.js';
+
+/** 断流提示由宿主加在整条回复的末尾；返回它的起点（含前面的换行），没有则为 -1。 */
+export function findInterruptNotice(text) {
+    const start = text.lastIndexOf('> [!WARNING]');
+    const notice = /> \[!WARNING\]\r?\n> \*\*流式响应中断[^\n]*(?:\n>[^\n]*)*(?:\n\s*)?$/y;
+    notice.lastIndex = Math.max(0, start);
+    if (start < 1 || text[start - 1] !== '\n' || !notice.test(text)) return -1;
+    return start - (text[start - 2] === '\r' ? 2 : 1);
+}
 
 // OpenHerPersona 回填注释（persona_delta / persona_expression）需要从渲染中剥离。
 // 不能简单"从开标记删到文末"——VCP 工具循环会把工具调用等后续内容追加在同一条
@@ -376,6 +386,11 @@ function createContentPipeline(deps = {}) {
     function protectToolResults(text, ctx) {
         // 未注入工具结果能力的流水线不做保护（保持原有依赖注入契约）。
         if (typeof getToolResultRegex !== 'function') return text;
+        const open = toolRanges(text, ctx).find(range => !range.closed);
+        // 代码示例里提到的开始标记不是真的工具结果。
+        if (open && !ctx.parse.index(text).codes('markdown').some(code => open.start >= code.start && open.start < code.end)) {
+            text = sealInterruptedTool(text, ctx, [open.start], 'tool-result');
+        }
 
         // 嵌套感知配对：工具结果内部成对出现的字面量起止标记（例如读取渲染器源码）
         // 被整体包含在最外层工具结果中，不会在第一个内层结束标记处截断。
@@ -394,6 +409,33 @@ function createContentPipeline(deps = {}) {
             const placeholder = ctx.state.placeholders.register('result', text.slice(range.start, range.end));
             result += text.slice(cursor, range.start) + placeholder;
             cursor = range.end;
+        }
+        return result + text.slice(cursor);
+    }
+
+    // 没写完的工具请求或工具结果仍是工具数据：整段转义后封存到 Markdown 之后，其中的 HTML/CSS 不进入页面。
+    // 只封到下一条工具结果（只认登记过的占位符，不认原文里的同形文字）或末尾的断流提示为止，不改动历史原文。
+    function sealInterruptedTool(text, ctx, starts, type) {
+        if (!starts.length) return text;
+        const { placeholders } = ctx.state;
+        const stops = placeholders.references(text, 'result').map(ref => ref.start);
+        const notice = findInterruptNotice(text);
+        if (notice !== -1) stops.push(notice);
+        stops.push(text.length);
+        placeholders.map('script');
+        let result = '';
+        let cursor = 0;
+        let stopIndex = 0;
+        for (const start of starts) {
+            if (start < cursor) continue;
+            while (stops[stopIndex] <= start) stopIndex++;
+            const end = stops[stopIndex];
+            // 思维链此时已是占位符，先换回原文再转义。
+            const payload = placeholders.replace(text.slice(start, end), 'thought').trimEnd()
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const sealed = placeholders.register('script', `<pre class="vcp-stream-${type}-sealed"><code>${payload}</code></pre>`);
+            result += `${text.slice(cursor, start)}\n\n${sealed}\n\n`;
+            cursor = end;
         }
         return result + text.slice(cursor);
     }
@@ -423,10 +465,11 @@ function createContentPipeline(deps = {}) {
         };
 
         if (typeof replaceToolRequestBlocks === 'function') {
-            return replaceToolRequestBlocks(text, protectMatch, {
+            const replaced = replaceToolRequestBlocks(text, protectMatch, {
                 toolResultRanges: ctx.state.toolResultsProtected ? [] : toolRanges(text, ctx),
                 sourceIndex: ctx.parse.index(text),
             });
+            return sealInterruptedTool(replaced, ctx, findInterruptedRequestStarts(replaced), 'tool-request');
         }
 
         toolRequestRegex.lastIndex = 0;
@@ -592,7 +635,7 @@ function createContentPipeline(deps = {}) {
             step(ctx, 'deindent-misinterpreted-code-blocks', text => deIndentMisinterpretedCodeBlocks(text, { codeDomainsProtected: true }));
             step(ctx, 'deindent-html', text => deIndentHtml(text, { codeDomainsProtected: true }));
         }
-        // Closed requests are opaque placeholders here; unclosed requests stay literal.
+        // Closed requests are opaque placeholders here; interrupted ones are sealed as escaped text.
 
         // 7. 再做结构转换
         step(ctx, 'transform-desktop-push', transformDesktopPush);

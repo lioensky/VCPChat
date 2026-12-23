@@ -1904,3 +1904,41 @@ test('group send awaits groupRenderer admission outcome before re-populating {{V
         fixture.dom.window.close();
     }
 });
+
+for (const [tail, stopped] of [
+    ['\n', true],
+    ['\n\n<<<[END_ROLE', true],
+    ['\n\n<<<[END_ROLE_DIVIDE_USER]>>>\n\n', true],
+    ['\n<div><style>', false],
+    ['\n\n<<<[END_ROLE_DIVIDE_USER]>>>\n<div><style>', false],
+]) {
+    test(`a queued message ${stopped ? 'takes over at the tool return' : 'never cuts text the model already resumed'}: ${JSON.stringify(tail)}`, async () => {
+        const { createMainChatStreamConsumer } = await import('../modules/renderer/mainChatStreamConsumer.js');
+        const lookup = deferred();
+        const interrupts = [];
+        const fixture = createFixture({
+            interruptHandler: { interrupt: async id => { interrupts.push(id); return { success: false }; } },
+        });
+        const context = { agentId: 'agent-a', topicId: 'topic-a', admissionToken: 'token' };
+        let checking;
+        const consumer = createMainChatStreamConsumer({ messageId: 'live', context }, {
+            start() {}, append() {},
+            onToolReturnBoundary: value => (checking = fixture.chatManager.checkStreamContextBudget(value)),
+        });
+        try {
+            fixture.electronAPI.topicAdmissionRelay = async () => ({ success: true });
+            fixture.electronAPI.topicAdmissionList = async () => {
+                await lookup.promise;
+                return { success: true, entries: [{
+                    scope: { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' }, state: 'queued',
+                }] };
+            };
+            consumer.consume({ type: 'chunk', text: '[[VCP调用结果信息汇总:ok\nVCP调用结果结束]]' });
+            await new Promise(resolve => setImmediate(resolve));
+            consumer.consume({ type: 'chunk', text: tail });
+            lookup.resolve();
+            await checking;
+            assert.deepEqual(interrupts, stopped ? ['live'] : []);
+        } finally { consumer.dispose(); await fixture.chatManager.dispose(); fixture.dom.window.close(); }
+    });
+}

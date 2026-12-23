@@ -167,7 +167,7 @@ export const chatManager = (() => {
         }
     }
 
-    async function checkStreamContextBudget({ messageId, context, text, tool_calls, cancelStream, isActive = () => true }) {
+    async function checkStreamContextBudget({ messageId, context, text, tool_calls, cancelStream, isActive = () => true, hasNewText = () => false }) {
         const isStreamActive = () => !disposed && isActive()
             && streamProjection?.isMessageActive?.(messageId) !== false;
         if (!isStreamActive() || context?.isGroupMessage || context?.groupId
@@ -213,6 +213,8 @@ export const chatManager = (() => {
             }
             if (!isStreamActive() || boundaryCheck.cancelled || streamCompactionRequests.has(messageId)
                 || (!hasPending && !needsCompression)) return;
+            // 核对期间模型已经接着写了，插话就留在队列里，等下一次工具返回或回复结束，不在正文中间打断。
+            if (!needsCompression && hasNewText()) return;
             // The adapter installs the durable handover before exposing this capability.
             const relay = canRelay && typeof finishStreamAdmissionRelay === 'function';
             streamCompactionRequests.set(messageId, {
