@@ -1,8 +1,8 @@
-/* 预览生成时保留上一张图片，完成后整张替换。 */
+/* 长图显示实时排版的副本；生成 PNG 的预览保留上一张图片，完成后整张替换。 */
 .message-image-preview {
-    width: min(1040px, calc(100vw - 32px));
+    width: min(1160px, calc(100vw - 32px));
     max-width: none;
-    height: min(760px, calc(100dvh - 40px));
+    height: min(960px, calc(100dvh - 40px));
     max-height: none;
     margin: auto;
     padding: 0;
@@ -89,6 +89,7 @@
 .message-image-preview-bar .message-image-preview-group { margin-left: auto; }
 
 .message-image-preview-stage {
+    position: relative;
     display: flex;
     justify-content: center;
     align-items: flex-start;
@@ -112,6 +113,41 @@
 .message-image-preview-stage[data-zoom="actual"] img { max-width: none; }
 .message-image-preview-stage[data-state="updating"] img,
 .message-image-preview-stage[data-state="stale"] img { opacity: .45; }
+
+/* 实时排版的副本：由 iframe 缩放显示，外层裁到成图范围。 */
+.message-image-preview-live {
+    flex: none;
+    overflow: hidden;
+    box-shadow: 0 0 0 1px var(--border-color);
+}
+
+.message-image-preview-live[data-loading] { position: absolute; visibility: hidden; }
+
+.message-image-preview-live[data-transparent="true"] {
+    background: repeating-conic-gradient(color-mix(in srgb, var(--primary-text) 10%, transparent) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+}
+
+/* 指着的那张卡片：细框标出范围，按钮在图片右侧的空白处。 */
+.message-image-preview-stage.has-cards { padding-right: 124px; }
+
+.message-image-preview-pick {
+    position: absolute;
+    box-shadow: 0 0 0 1px var(--button-bg);
+    pointer-events: none;
+}
+
+.message-image-preview-pick > div {
+    position: sticky;
+    top: 12px;
+    display: grid;
+    justify-items: start;
+    gap: 6px;
+    width: 92px;
+    margin-left: calc(100% + 24px);
+    pointer-events: auto;
+}
+
+.message-image-preview-pick button { background: var(--secondary-bg); }
 
 .message-image-preview-idle {
     display: flex;

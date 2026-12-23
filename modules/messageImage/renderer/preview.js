@@ -1,13 +1,17 @@
-// 消息图片导出前的预览面板（renderer/index.js 打开）。面板里显示的就是将要复制或保存的那张 PNG：
-// 改一项设置就按真实管线重画，画好之前旧图留在原处（变暗），导出按钮停用，画好后整张换上。
-// 输出方式可选长图或模板分页；分页时逐页预览，复制当前页或保存全部页。
-import { formats, pageScale, ratios } from './pageFormats.js';
+// 消息图片导出前的预览面板（renderer/index.js 打开）。
+// 长图直接显示排版副本（live，见 livePreview.js），改设置当场重排，复制或保存时才生成 PNG；
+// 副本不可用时退回生成 PNG 的预览：画好之前旧图留在原处（变暗），导出按钮停用，画好后整张换上。
+// 模板分页逐页预览生成好的 PNG，复制当前页或保存全部页。
+import { FONT, scaleForPixels } from './exportMath.js';
+import { formats, pageScale, ratios, withFont } from './pageFormats.js';
 
 const STYLESHEET = new URL('./preview.css', import.meta.url).href;
 const WIDTH_MIN = 320;
 const WIDTH_MAX = 1920;
 const PAD_MAX = 64;
 const RENDER_DELAY = 160;
+const PIXELS = [1080, 1440]; // 按字号排版时的两档输出像素宽
+const PHONE_VIEW = 600; // 按字号排版时预览放大到的宽度，与手机上的样子相同，只是更大
 const CANCELLED = { canceled: true };
 const PREFERENCE_KEY = 'message-image.exportPreferences.v1';
 const CONTENT_KEYS = ['tools', 'thoughts', 'timestamps'];
@@ -23,12 +27,16 @@ function readPreferences(defaults) {
         const saved = JSON.parse(window.localStorage.getItem(PREFERENCE_KEY));
         if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null;
         const bounded = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
+        const font = Number.isInteger(saved.font) && bounded(saved.font, FONT.min, FONT.max) ? saved.font : 0;
         return {
-            width: bounded(saved.width, WIDTH_MIN, WIDTH_MAX) ? widthInRange(saved.width) : defaults.width,
+            width: !font && bounded(saved.width, WIDTH_MIN, WIDTH_MAX) ? widthInRange(saved.width) : defaults.width,
             pad: bounded(saved.pad, 0, PAD_MAX) ? Math.round(saved.pad) : defaults.pad,
             scale: bounded(saved.scale, 1, 2) ? Math.round(saved.scale * 100) / 100 : defaults.scale,
             ...Object.fromEntries(CONTENT_KEYS.map(key => [key, typeof saved[key] === 'boolean' ? saved[key] : defaults[key]])),
-            ...(saved.fit === true && !bounded(saved.width, WIDTH_MIN, WIDTH_MAX) ? { fit: true } : {}),
+            ...(saved.fit === true && !font && !bounded(saved.width, WIDTH_MIN, WIDTH_MAX) ? { fit: true } : {}),
+            ...(font ? { font } : {}),
+            ...(saved.pixels === PIXELS[1] ? { pixels: PIXELS[1] } : {}),
+            ...(saved.transparent === true ? { transparent: true } : {}),
         };
     } catch {
         return null;
@@ -103,6 +111,12 @@ function buildPanel({ primaryAction, scales, count, available }) {
                             <button type="button" class="message-image-preview-button is-primary" data-action="generate-stage">生成预览</button>
                         </div>
                         <img alt="待导出的消息图片" hidden>
+                        <div class="message-image-preview-pick" hidden>
+                            <div>
+                                <button type="button" class="message-image-preview-button" data-pick="cut">移除</button>
+                                <button type="button" class="message-image-preview-button" data-pick="only">只留这段</button>
+                            </div>
+                        </div>
                         <button type="button" class="message-image-preview-neighbor" data-turn="-1" aria-label="上一页" hidden><img alt=""></button>
                         <button type="button" class="message-image-preview-neighbor" data-turn="1" aria-label="下一页" hidden><img alt=""></button>
                     </div>
@@ -130,19 +144,29 @@ function buildPanel({ primaryAction, scales, count, available }) {
                         </div>
                         <p class="message-image-preview-note">优先在卡片之间分页，其次段落、文字行之间；稍高的内容整页缩小（最低 70%）装进一页，页高按实际内容。</p>
                     </div>
+                    <div class="message-image-preview-setting" data-font hidden>
+                        <span class="message-image-preview-label">字号</span>
+                        <div class="message-image-preview-range">
+                            <input type="range" min="${FONT.min}" max="${FONT.max}" step="1" list="message-image-font-marks" aria-label="字号（像素）" data-setting="font">
+                            <datalist id="message-image-font-marks">${Array.from({ length: FONT.max - FONT.min + 1 }, (_, i) => `<option value="${FONT.min + i}"></option>`).join('')}</datalist>
+                            <output data-value="font"></output>
+                        </div>
+                        <p class="message-image-preview-note">图片铺满手机屏幕时正文的显示大小，排版宽度随字号变化。</p>
+                    </div>
                     <div class="message-image-preview-setting" data-long>
                         <span class="message-image-preview-label">排版宽度</span>
                         <div class="message-image-preview-group" role="group" aria-label="宽度模式">
                             <button type="button" data-mode="original">原宽</button>
                             <button type="button" data-mode="fit">适应内容</button>
                             <button type="button" data-mode="custom">自定义</button>
+                            <button type="button" data-mode="font">按字号</button>
                         </div>
-                        <div class="message-image-preview-range">
+                        <div class="message-image-preview-range" data-width-range>
                             <input type="range" min="${WIDTH_MIN}" max="${WIDTH_MAX}" step="1"
                                    aria-label="排版宽度（像素）" data-setting="width">
                             <output data-value="width"></output>
                         </div>
-                        <p class="message-image-preview-note">文字按此宽度换行，高度随内容变化。</p>
+                        <p class="message-image-preview-note" data-width-range>文字按此宽度换行，高度随内容变化。</p>
                     </div>
                     <div class="message-image-preview-setting">
                         <span class="message-image-preview-label">消息内容</span>
@@ -164,12 +188,23 @@ function buildPanel({ primaryAction, scales, count, available }) {
                     <div class="message-image-preview-setting" data-long>
                         <span class="message-image-preview-label">清晰度</span>
                         <div class="message-image-preview-group" role="group" aria-label="清晰度"></div>
+                        <div class="message-image-preview-group" role="group" aria-label="输出像素宽">${PIXELS.map((pixels) => `
+                            <button type="button" data-pixels="${pixels}">${pixels} px 宽</button>`).join('')}
+                        </div>
+                    </div>
+                    <div class="message-image-preview-setting">
+                        <span class="message-image-preview-label">背景</span>
+                        <div class="message-image-preview-group" role="group" aria-label="背景">
+                            <button type="button" data-transparent="no">主题底色</button>
+                            <button type="button" data-transparent="yes">透明</button>
+                        </div>
                     </div>
                 </fieldset>
             </div>
             <footer class="message-image-preview-footer">
                 <span role="status" class="message-image-preview-status"></span>
                 <div class="message-image-preview-actions">
+                    <button type="button" class="message-image-preview-button" data-action="undo" hidden>撤销</button>
                     <button type="button" class="message-image-preview-button" data-action="retry" hidden>重试预览</button>
                     <button type="button" class="message-image-preview-button" data-action="generate" hidden>生成预览</button>
                     <button type="button" class="message-image-preview-button" data-action="cancel">取消</button>
@@ -197,7 +232,7 @@ function buildPanel({ primaryAction, scales, count, available }) {
     return dialog;
 }
 
-export async function openPreview({ initialWidth, initialScale, primaryAction, count = 1, available = {}, cards = [], loadCards, autoPreview = true, render, output, isCurrent }) {
+export async function openPreview({ initialWidth, initialScale, primaryAction, count = 1, available = {}, cards = [], loadCards, autoPreview = true, live, render, output, isCurrent }) {
     if (!isCurrent()) return CANCELLED;
     const scale = Number.isFinite(initialScale) && initialScale > 0 ? initialScale : 1;
     const originalWidth = Number.isFinite(initialWidth) && initialWidth > 0 ? initialWidth : WIDTH_MIN;
@@ -211,6 +246,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     let customWidth = settings.width ?? widthInRange(originalWidth);
     let zoom = 'fit';
     let paged = false;
+    let pageFont = settings.font ?? FONT.normal;
     let formatIndex = 0;
     let pages = null; // 分页结果：每页一份 PNG 字节
     let page = 0;
@@ -233,6 +269,8 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     const generate = $('[data-action="generate"]');
     const generateStage = $('[data-action="generate-stage"]');
     const cancel = $('[data-action="cancel"]');
+    const undo = $('[data-action="undo"]');
+    const pick = $('.message-image-preview-pick');
     const buttons = [...dialog.querySelectorAll('[data-action="copy"], [data-action="save"]')];
     const width = $('[data-setting="width"]');
     const pad = $('[data-setting="pad"]');
@@ -257,6 +295,19 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     let settle;
     const result = new Promise((resolve) => { settle = resolve; });
     const current = () => Boolean(png) && shown === revision;
+    let liveBroken = false; // 实时预览出过错，这次面板改用生成 PNG 的预览
+    let doc; // 屏幕上的排版副本
+    let docKey; // 副本对应的内容开关
+    let sheet; // 排版后的 CSS 宽高
+    let docZoom = 1;
+    let loading; // 正在准备的副本
+    let undoing; // 上一次在预览里移除之前的勾选
+    let hovered = -1;
+    let mouse = '';
+    let scrolledAt = -Infinity;
+    const direct = () => Boolean(live) && !paged && !liveBroken;
+    const contentKey = () => CONTENT_KEYS.map((key) => settings[key]).join();
+    const omittedCards = () => cardInputs.flatMap((input, index) => (input.checked ? [] : [index]));
     const yieldPaint = () => (typeof requestAnimationFrame === 'function'
         ? new Promise((resolve) => requestAnimationFrame(resolve))
         : Promise.resolve());
@@ -287,6 +338,105 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         }
     }
 
+    function stopLive() {
+        loading?.abort();
+        doc?.stop();
+        loading = doc = docKey = sheet = undefined;
+        hidePick();
+    }
+
+    // 内容开关不变时只重排现有副本；变了才重新收集，新的排好再撤旧的，中间不空白。
+    async function refreshLive() {
+        if (doc && docKey === contentKey()) {
+            loading?.abort();
+            loading = undefined;
+            layoutLive();
+            return;
+        }
+        loading?.abort();
+        const run = loading = new AbortController();
+        const key = contentKey();
+        syncOutput();
+        try {
+            const next = await live(longSettings(), stage, { signal: run.signal });
+            if (loading !== run || closed) {
+                next.stop();
+                return;
+            }
+            loading = undefined;
+            doc?.stop();
+            doc = next;
+            docKey = key;
+            layoutLive();
+            say('');
+        } catch (error) {
+            if (closed || loading !== run) return;
+            console.warn('[MessageImage] 实时预览不可用', error);
+            stopLive();
+            liveBroken = true;
+            markManualStale();
+            say(`实时预览不可用，可点击「生成预览」。${error?.message || ''}`);
+        }
+    }
+
+    function layoutLive() {
+        sheet = doc.layout(longSettings());
+        syncView();
+        syncOutput();
+        hidePick();
+    }
+
+    // 长图交给排版和成图的设置。
+    function longSettings() {
+        const snapshot = { ...settings };
+        const omitted = omittedCards();
+        if (omitted.length) snapshot.omittedCards = omitted;
+        if (snapshot.font) snapshot.scale = sheet ? scaleForPixels(settings.pixels ?? PIXELS[0], sheet.width, sheet.height) : 2;
+        return snapshot;
+    }
+
+    function hidePick() {
+        hovered = -1;
+        pick.hidden = true;
+    }
+
+    // 鼠标移到哪张卡片，图片右侧就出现那张的按钮，不盖住内容。
+    function syncPick(event) {
+        const at = `${event.clientX},${event.clientY}`;
+        const moved = at !== mouse; // 滚动时浏览器会补发坐标没变的 mousemove
+        mouse = at;
+        if (!moved || performance.now() - scrolledAt < 150) return;
+        if (!direct() || !doc || !cardInputs.length || writing) return hidePick();
+        const box = doc.element.getBoundingClientRect();
+        const y = event.clientY - box.top;
+        const place = doc.cards(docZoom).find((card) => y >= card.top && y < card.bottom);
+        if (!place) return hidePick();
+        hovered = place.index;
+        const origin = stage.getBoundingClientRect();
+        Object.assign(pick.style, {
+            top: `${box.top - origin.top + stage.scrollTop + place.top}px`,
+            left: `${box.left - origin.left + stage.scrollLeft + place.left}px`,
+            width: `${place.right - place.left}px`,
+            height: `${place.bottom - place.top}px`,
+        });
+        $('[data-pick="only"]').hidden = cardInputs.length - omittedCards().length < 2;
+        pick.hidden = false;
+    }
+
+    function onScroll() {
+        scrolledAt = performance.now();
+        hidePick();
+    }
+
+    function keepCards(keep, message = '') {
+        const before = cardInputs.map((input) => input.checked);
+        cardInputs.forEach((input, index) => { input.checked = keep(index); });
+        changeSettings();
+        if (message) undoing = before;
+        say(message);
+        syncOutput();
+    }
+
     function clearImage() {
         pendingTurn = null;
         pages = null;
@@ -310,11 +460,13 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         delay = undefined;
         clearInterval(watcher);
         window.removeEventListener('keydown', onKey, true);
+        window.removeEventListener('resize', syncView);
         dialog.removeEventListener('cancel', onCancel);
         dialog.removeEventListener('close', onClose);
         dialog.removeEventListener('click', onClick);
         dialog.removeEventListener('input', onInput);
         dialog.removeEventListener('change', onChange);
+        stopLive();
         clearImage();
         if (dialog.open) dialog.close();
         dialog.remove();
@@ -337,10 +489,22 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         $('[data-value="width"]').textContent = `${Math.round(settings.width ?? originalWidth)} px`;
         pad.value = settings.pad;
         $('[data-value="pad"]').textContent = `${settings.pad} px`;
-        const mode = settings.width !== null ? 'custom' : settings.fit ? 'fit' : 'original';
+        const mode = settings.font ? 'font' : settings.width !== null ? 'custom' : settings.fit ? 'fit' : 'original';
         if (settings.fit && settings.width === null) $('[data-value="width"]').textContent = '按内容';
         for (const element of dialog.querySelectorAll('[data-long]')) element.hidden = paged;
         $('[data-page-options]').hidden = !paged;
+        const font = paged ? pageFont : settings.font;
+        $('[data-font]').hidden = !font;
+        $('[data-setting="font"]').value = font ?? FONT.normal;
+        $('[data-value="font"]').textContent = `${font ?? FONT.normal} px`;
+        for (const element of dialog.querySelectorAll('[data-width-range]')) element.hidden = Boolean(settings.font);
+        $('[aria-label="清晰度"]').hidden = Boolean(settings.font);
+        $('[aria-label="输出像素宽"]').hidden = !settings.font;
+        for (const button of dialog.querySelectorAll('[data-pixels], [data-transparent]')) {
+            button.setAttribute('aria-pressed', String(button.dataset.pixels
+                ? Number(button.dataset.pixels) === (settings.pixels ?? PIXELS[0])
+                : (button.dataset.transparent === 'yes') === Boolean(settings.transparent)));
+        }
         const shape = formats[formatIndex][3];
         for (const button of dialog.querySelectorAll('[data-paged], [data-ratio], [data-format]')) {
             let pressed;
@@ -370,6 +534,18 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     function syncView() {
         stage.dataset.zoom = zoom;
         stage.classList.toggle('is-paged', Boolean(pages));
+        stage.classList.toggle('has-cards', Boolean(direct() && cardInputs.length));
+        if (doc && sheet) {
+            const css = getComputedStyle(stage);
+            const room = Math.max(1, stage.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight));
+            const widest = settings.font ? Math.min(room, PHONE_VIEW) : Math.min(room, sheet.width);
+            docZoom = zoom === 'fit' ? widest / sheet.width : 1;
+            doc.show(docZoom);
+            const scale = longSettings().scale;
+            const pixels = `${Math.round(sheet.width * scale)} × ${Math.round(sheet.height * scale)} 像素`;
+            const lowered = settings.font && sheet.width * scale < (settings.pixels ?? PIXELS[0]) - 1;
+            $('[data-value="size"]').textContent = lowered ? `${pixels} · 内容过长，已降低清晰度` : pixels;
+        }
         if (!image.hidden && image.naturalWidth) image.style.width = `${image.naturalWidth / imageScale}px`;
     }
 
@@ -377,6 +553,23 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
 
     function syncOutput() {
         const active = !closed && (waiting || rendering);
+        undo.hidden = !undoing || writing;
+        if (direct()) {
+            stage.dataset.state = doc ? 'ready' : 'empty';
+            stage.setAttribute('aria-busy', String(Boolean(loading)));
+            idleBox.hidden = generate.hidden = retry.hidden = true;
+            busy.hidden = !(loading || rendering);
+            $('[data-value="busy"]').textContent = rendering ? '正在生成图片' : '正在排版';
+            for (const button of buttons) {
+                button.textContent = ACTION_LABEL[button.dataset.action];
+                button.disabled = !sheet || Boolean(loading) || writing;
+                button.classList.toggle('is-primary', button.dataset.action === defaultAction);
+            }
+            cancel.disabled = writing && !rendering;
+            options.disabled = writing || loadingCards;
+            $('[data-pager]').hidden = true;
+            return;
+        }
         const updating = active && Boolean(png);
         const stale = !active && Boolean(png) && shown !== revision;
         const showIdle = !autoPreview && !active && !png && !failed;
@@ -422,22 +615,37 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
 
     function changeSettings(immediate = true) {
         preferenceHint = '成功导出后记住设置';
-        if (!autoPreview) markManualStale();
+        undoing = undefined;
+        if (direct()) updateLive();
+        else if (!autoPreview) markManualStale();
         else requestRender(immediate);
     }
 
+    function updateLive() {
+        if (!checkCurrent()) return;
+        revision++;
+        clearImage();
+        syncSettings();
+        say('');
+        void refreshLive();
+    }
+
     function resetSettings() {
-        const changed = paged || formatIndex !== 0 || Boolean(settings.fit) || cardInputs.some((input) => !input.checked)
+        const extras = ['fit', 'font', 'pixels', 'transparent'];
+        const changed = paged || formatIndex !== 0 || extras.some((key) => settings[key]) || cardInputs.some((input) => !input.checked)
             || Object.keys(defaults).some(key => settings[key] !== defaults[key]);
         Object.assign(settings, defaults);
-        delete settings.fit;
+        for (const key of extras) delete settings[key];
+        undoing = undefined;
         paged = false;
+        pageFont = FONT.normal;
         formatIndex = 0;
         for (const input of cardInputs) input.checked = true;
         customWidth = widthInRange(originalWidth);
         preferenceHint = '已恢复默认 · 成功导出后记住';
         if (changed) {
-            if (!autoPreview) markManualStale();
+            if (direct()) updateLive();
+            else if (!autoPreview) markManualStale();
             else requestRender(true);
         } else {
             syncSettings();
@@ -479,14 +687,12 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         rendering = true;
         syncOutput();
         const version = revision;
-        const snapshot = { ...settings };
-        const format = paged ? formats[formatIndex] : null;
+        const snapshot = longSettings();
+        const format = paged ? withFont(formats[formatIndex], pageFont) : null;
         if (format) {
-            delete snapshot.fit;
+            for (const key of ['fit', 'font', 'pixels']) delete snapshot[key];
             Object.assign(snapshot, { width: format[4], scale: pageScale(format), pad: 0, page: { width: format[1], height: format[2] } });
         }
-        const omitted = cardInputs.flatMap((input, index) => (input.checked ? [] : [index]));
-        if (omitted.length) snapshot.omittedCards = omitted;
         const controller = new AbortController();
         activeAbort = controller;
         const valid = () => checkCurrent() && version === revision && !controller.signal.aborted;
@@ -590,12 +796,37 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         syncOutput();
     }
 
-    async function write(action) {
-        if (!checkCurrent() || !current() || writing || pendingTurn) return;
-        writing = true;
+    // 实时预览时，点复制或保存才生成 PNG；设置没变时再次导出沿用这一张。
+    async function produce() {
+        const controller = activeAbort = new AbortController();
+        const version = revision;
+        rendering = true;
         syncOutput();
-        say(action === 'save' ? '正在保存图片' : '正在复制图片');
         try {
+            const bytes = await serializeRender(() => (closed ? undefined : render(longSettings(), { signal: controller.signal })));
+            if (closed) return;
+            if (!(bytes instanceof Uint8Array) || !bytes.byteLength) throw new Error('未收到 PNG 图片。');
+            png = bytes;
+            shown = version;
+            $('[data-value="size"]').textContent += ` · ${megabytes(bytes.byteLength)}`;
+        } finally {
+            if (activeAbort === controller) activeAbort = null;
+            rendering = false;
+            if (!closed) syncOutput();
+        }
+    }
+
+    async function write(action) {
+        if (!checkCurrent() || writing || pendingTurn) return;
+        if (direct() ? !sheet || loading : !current()) return;
+        writing = true;
+        undoing = undefined;
+        hidePick();
+        syncOutput();
+        try {
+            if (!current()) await produce();
+            if (!checkCurrent()) return;
+            say(action === 'save' ? '正在保存图片' : '正在复制图片');
             const response = pages && action === 'save' && pages.length > 1 ? await output('pages', pages) : await output(action, png);
             if (!checkCurrent()) return;
             if (response?.canceled) {
@@ -616,7 +847,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
 
     function onClick(event) {
         const button = event.target.closest('button');
-        if (!button || button.disabled || !checkCurrent() || writing) return;
+        if (!button || button.disabled || !checkCurrent() || (writing && button !== cancel)) return;
         const { action, mode, zoom: nextZoom, scale: nextScale } = button.dataset;
         if (button.dataset.turn) {
             void turn(Number(button.dataset.turn));
@@ -624,7 +855,11 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         }
         if (button.dataset.paged || button.dataset.ratio || button.dataset.format !== undefined) {
             if (button.getAttribute('aria-pressed') === 'true') return;
-            if (button.dataset.paged) paged = button.dataset.paged === 'yes';
+            if (button.dataset.paged) {
+                paged = button.dataset.paged === 'yes';
+                stopLive();
+                clearImage();
+            }
             else if (button.dataset.format !== undefined) formatIndex = Number(button.dataset.format);
             else {
                 // 换比例时沿用当前的高低档。
@@ -636,7 +871,24 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
             changeSettings();
             return;
         }
-        if (action === 'cancel') close(CANCELLED);
+        const { pick: picked, pixels, transparent } = button.dataset;
+        if (picked) {
+            const target = hovered;
+            if (target < 0) return;
+            const kept = cardInputs.map((input) => input.checked);
+            if (picked === 'cut') keepCards((index) => kept[index] && index !== target, '已移除一段。');
+            else keepCards((index) => index === target, '已移除其余各段。');
+        } else if (pixels || transparent) {
+            if (button.getAttribute('aria-pressed') === 'true') return;
+            if (pixels) settings.pixels = Number(pixels);
+            else settings.transparent = transparent === 'yes';
+            if (settings.pixels === PIXELS[0]) delete settings.pixels;
+            if (!settings.transparent) delete settings.transparent;
+            changeSettings();
+        } else if (action === 'undo') {
+            const kept = undoing;
+            if (kept) keepCards((index) => kept[index]);
+        } else if (action === 'cancel') close(CANCELLED);
         else if (action === 'retry' || action === 'generate' || action === 'generate-stage') requestRender(true);
         else if (action === 'reset') resetSettings();
         else if (action) void write(action);
@@ -648,6 +900,8 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
             settings.width = mode === 'custom' ? customWidth : null;
             if (mode === 'fit') settings.fit = true;
             else delete settings.fit;
+            if (mode === 'font') settings.font = FONT.normal;
+            else delete settings.font;
             changeSettings();
         } else if (nextScale && Number(nextScale) !== settings.scale) {
             settings.scale = Number(nextScale);
@@ -664,6 +918,13 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
             return;
         }
         const key = input.dataset.setting;
+        if (key === 'font') {
+            const font = Math.min(FONT.max, Math.max(FONT.min, Math.round(Number(input.value))));
+            if (paged) pageFont = font;
+            else settings.font = font;
+            changeSettings(false);
+            return;
+        }
         // 拖宽度滑块就是自定义宽度，不用先点“自定义”。
         if (key === 'width') {
             settings.width = customWidth = widthInRange(Number(input.value));
@@ -681,7 +942,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
 
     function onCancel(event) {
         event.preventDefault();
-        if (!writing) close(CANCELLED);
+        if (!writing || rendering) close(CANCELLED);
     }
 
     function onClose() {
@@ -704,7 +965,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         if (key === 'Escape' && !ctrl) act = 'cancel';
         else if (key === 'Enter' && !ctrl && !event.altKey) {
             if (event.target?.closest?.('button') && dialog.contains(event.target)) return;
-            if (!autoPreview && !current()) act = 'generate';
+            if (!direct() && !autoPreview && !current()) act = 'generate';
             else act = defaultAction;
         } else if (ctrl && !event.altKey && !event.shiftKey && key === 's') act = 'save';
         else if (ctrl && !event.altKey && !event.shiftKey && key === 'c' && !String(window.getSelection?.() || '')) act = 'copy';
@@ -734,6 +995,10 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     dialog.addEventListener('change', onChange);
     dialog.addEventListener('cancel', onCancel);
     dialog.addEventListener('close', onClose);
+    stage.addEventListener('mousemove', syncPick);
+    stage.addEventListener('mouseleave', hidePick);
+    stage.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', syncView);
     window.addEventListener('keydown', onKey, true);
     watcher = setInterval(checkCurrent, 100);
     if (loadCards) {
@@ -764,7 +1029,9 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
         cardGroup.append(row);
     });
     syncOutput();
-    if (autoPreview) {
+    if (direct()) {
+        updateLive();
+    } else if (autoPreview) {
         requestRender(true);
     } else {
         say('调好右侧设置后点击「生成预览」');

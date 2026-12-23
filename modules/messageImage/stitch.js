@@ -6,6 +6,13 @@
 
 const MAX_PIXELS = 80_000_000; // 约 320 MB；与 captureEngine.js 共用同一上限
 
+// 底色 [r, g, b, a]（a 省略时不透明）转成位图里的一个像素：B、G、R、A，颜色预乘不透明度。
+function basePixel([red, green, blue, alpha = 255]) {
+    const byte = (value) => Math.max(0, Math.min(255, Math.round(Number(value) || 0)));
+    const a = byte(alpha);
+    return Buffer.from([blue, green, red].map((value) => Math.round(byte(value) * a / 255)).concat(a));
+}
+
 // gaps：可选，逐个接缝的间隔（长消息分段画时，同一条消息的段与段之间是 0）；不给就都用 gap。
 function stitchBitmaps(parts, { gap = 0, gaps = null, pad = 0, background = [0, 0, 0] } = {}) {
     const list = (Array.isArray(parts) ? parts : []).filter((part) => part && part.width > 0 && part.height > 0);
@@ -19,9 +26,8 @@ function stitchBitmaps(parts, { gap = 0, gaps = null, pad = 0, background = [0, 
     for (let index = 0; index < list.length - 1; index += 1) height += between(index);
     if (width * height > MAX_PIXELS) throw new Error('图太大了，少选几条再试。');
 
-    const [red, green, blue] = background.map((value) => Math.max(0, Math.min(255, Math.round(Number(value) || 0))));
     const data = Buffer.alloc(width * height * 4);
-    data.fill(Buffer.from([blue, green, red, 255]));
+    data.fill(basePixel(background));
     let top = pad;
     for (const [index, part] of list.entries()) {
         const rowBytes = part.width * 4;
@@ -39,9 +45,8 @@ function placeBitmaps(parts, { width, height, background = [0, 0, 0] } = {}) {
     const H = Math.round(Number(height));
     if (!(W > 0 && H > 0)) throw new Error('页面尺寸无效。');
     if (W * H > MAX_PIXELS) throw new Error('图太大了，少选几条再试。');
-    const [red, green, blue] = background.map((value) => Math.max(0, Math.min(255, Math.round(Number(value) || 0))));
     const data = Buffer.alloc(W * H * 4);
-    data.fill(Buffer.from([blue, green, red, 255]));
+    data.fill(basePixel(background));
     for (const part of Array.isArray(parts) ? parts : []) {
         if (!part || !(part.width > 0 && part.height > 0)) continue;
         if (part.data.length < part.width * part.height * 4) throw new Error('位图数据不完整。');
