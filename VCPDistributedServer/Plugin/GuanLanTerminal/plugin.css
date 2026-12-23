@@ -1,0 +1,1259 @@
+/* GuanLan Right-Sidebar Home Live Pulse Card
+ * Zero :has() selectors on body / #vcpSidePane; dark/light theme cohesive;
+ * A-share color discipline (up = coral red, down = emerald) with bold GPU-smooth alert motion.
+ */
+
+html .vcp-gl-side-group[hidden]:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    display: none;
+}
+
+html .vcp-gl-side-group:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    --gl-accent: #14b8a6;
+    --gl-accent-bright: #2dd4bf;
+    --gl-up: #ef4444;
+    --gl-down: #10b981;
+    --gl-gold: #f59e0b;
+    --gl-gold-2: #fde047;
+    --gl-crimson: #f43f5e;
+    --gl-amber: #fb923c;
+    --gl-hairline: color-mix(in srgb, var(--vcp-ui-text-primary, #f1f5f9) 10%, transparent);
+    --gl-surface: color-mix(in srgb, var(--vcp-ui-text-primary, #f1f5f9) 4%, transparent);
+    --gl-muted: var(--vcp-ui-text-3, rgba(226, 232, 240, 0.62));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-side-group:where(.vcp-ui-scope, .vcp-ui-scope *) {
+    --gl-accent-bright: #0d9488;
+    --gl-up: #dc2626;
+    --gl-down: #059669;
+    --gl-gold: #d97706;
+    --gl-gold-2: #f59e0b;
+    --gl-crimson: #e11d48;
+    --gl-amber: #ea580c;
+    --gl-hairline: color-mix(in srgb, #0f172a 11%, transparent);
+    --gl-surface: color-mix(in srgb, #0f172a 3.5%, transparent);
+    --gl-muted: rgba(30, 41, 59, 0.64);
+}
+
+/* Header */
+.vcp-gl-head-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.vcp-gl-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--gl-accent) 34%, transparent);
+    background: color-mix(in srgb, var(--gl-accent) 12%, transparent);
+    color: var(--gl-accent);
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 2.5px);
+    font-weight: 500;
+    line-height: 1.45;
+    white-space: nowrap;
+}
+
+.vcp-gl-status-pill.is-idle {
+    border-color: var(--gl-hairline);
+    background: var(--gl-surface);
+    color: var(--gl-muted);
+}
+
+.vcp-gl-status-pill.is-demo {
+    cursor: pointer;
+    border-color: color-mix(in srgb, #8b5cf6 56%, transparent);
+    background: color-mix(in srgb, #8b5cf6 18%, transparent);
+    color: #c4b5fd;
+    box-shadow: 0 0 10px color-mix(in srgb, #8b5cf6 28%, transparent);
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-status-pill.is-demo {
+    color: #6d28d9;
+}
+
+.vcp-gl-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--gl-accent-bright);
+    box-shadow: 0 0 8px var(--gl-accent-bright);
+    animation: vcpGlLiveBreath 1.8s ease-in-out infinite;
+}
+
+.vcp-gl-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    flex-shrink: 0;
+}
+
+.vcp-gl-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 23px;
+    height: 23px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--gl-muted);
+    cursor: pointer;
+    font-size: 12px;
+    transition: background 0.14s ease, color 0.14s ease;
+}
+
+.vcp-gl-icon-btn:hover,
+.vcp-gl-icon-btn:focus-visible {
+    background: color-mix(in srgb, var(--vcp-ui-text-primary, #f1f5f9) 8%, transparent);
+    color: var(--vcp-ui-text-primary, #f1f5f9);
+    outline: none;
+}
+
+.vcp-gl-icon-btn.is-active {
+    color: #c4b5fd;
+    background: color-mix(in srgb, #8b5cf6 18%, transparent);
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-icon-btn.is-active {
+    color: #6d28d9;
+}
+
+.vcp-gl-icon-btn svg {
+    width: 13.5px;
+    height: 13.5px;
+}
+
+.vcp-gl-icon-btn.is-spinning svg {
+    animation: vcpGlSpin 0.85s linear infinite;
+}
+
+/* Main Card Shell */
+.vcp-gl-card {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--gl-accent) 26%, var(--gl-hairline));
+    background:
+        radial-gradient(circle at 8% 0%, color-mix(in srgb, var(--gl-accent) 13%, transparent) 0%, transparent 52%),
+        var(--side-pane-card-bg);
+    color: var(--vcp-ui-text-primary, #f1f5f9);
+    box-shadow: 0 2px 12px color-mix(in srgb, #000 13%, transparent);
+    transition: border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-card {
+    box-shadow: 0 2px 10px color-mix(in srgb, #0f172a 7%, transparent);
+}
+
+.vcp-gl-card.has-stop-alert {
+    border-color: color-mix(in srgb, var(--gl-crimson) 78%, transparent);
+    animation: vcpGlCardStopHalo 1.25s ease-in-out infinite;
+}
+
+.vcp-gl-card.has-target-hit:not(.has-stop-alert) {
+    border-color: color-mix(in srgb, var(--gl-gold) 68%, transparent);
+    animation: vcpGlCardGoldHalo 1.8s ease-in-out infinite;
+}
+
+/* Row 1: Market & Portfolio Summary Strip */
+.vcp-gl-summary-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 11px;
+    cursor: pointer;
+    user-select: none;
+    background: transparent;
+    border: none;
+    width: 100%;
+    text-align: left;
+    color: inherit;
+    font: inherit;
+}
+
+.vcp-gl-summary-btn:hover {
+    background: var(--gl-surface);
+}
+
+.vcp-gl-mkt-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+
+.vcp-gl-trend-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 2.5px);
+    font-weight: 600;
+    line-height: 1.4;
+    background: color-mix(in srgb, var(--gl-accent) 14%, transparent);
+    color: var(--gl-accent);
+    white-space: nowrap;
+}
+
+.vcp-gl-trend-chip.is-bull {
+    background: color-mix(in srgb, var(--gl-up) 15%, transparent);
+    color: var(--gl-up);
+}
+
+.vcp-gl-trend-chip.is-bear {
+    background: color-mix(in srgb, var(--gl-down) 15%, transparent);
+    color: var(--gl-down);
+}
+
+.vcp-gl-idx-item {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 2px;
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 2px);
+    font-variant-numeric: tabular-nums;
+    color: var(--gl-muted);
+    white-space: nowrap;
+}
+
+.vcp-gl-idx-item b {
+    font-weight: 600;
+}
+
+.vcp-gl-port-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 2px);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.vcp-gl-assets {
+    color: var(--gl-muted);
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 2.5px);
+}
+
+.vcp-gl-chevron {
+    display: inline-flex;
+    color: var(--gl-muted);
+    font-size: 10px;
+    transition: transform 0.2s ease;
+}
+
+.vcp-gl-card.is-expanded .vcp-gl-chevron {
+    transform: rotate(180deg);
+}
+
+/* Color utility */
+.vcp-gl-up {
+    color: var(--gl-up);
+}
+
+.vcp-gl-down {
+    color: var(--gl-down);
+}
+
+.vcp-gl-flat {
+    color: var(--gl-muted);
+}
+
+/* Expandable body */
+.vcp-gl-body {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 0 9px 9px;
+    border-top: 1px solid var(--gl-hairline);
+}
+
+.vcp-gl-card:not(.is-expanded) .vcp-gl-body {
+    display: none;
+}
+
+.vcp-gl-holdings-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+}
+
+.vcp-gl-empty {
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 2px);
+    color: var(--gl-muted);
+    padding: 6px 4px;
+    text-align: center;
+}
+
+/* Individual Holding Row */
+.vcp-gl-pos-row {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    padding: 7px 9px;
+    border-radius: 10px;
+    border: 1px solid var(--gl-hairline);
+    background: var(--gl-surface);
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+}
+
+.vcp-gl-pos-row:hover {
+    border-color: color-mix(in srgb, var(--gl-accent) 58%, transparent);
+    background: color-mix(in srgb, var(--vcp-ui-text-primary, #f1f5f9) 7%, transparent);
+    transform: translateY(-0.5px);
+}
+
+.vcp-gl-pos-top,
+.vcp-gl-pos-bottom,
+.vcp-gl-range-track {
+    position: relative;
+    z-index: 1;
+}
+
+.vcp-gl-pos-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+}
+
+.vcp-gl-pos-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding-left: 1px;
+}
+
+.vcp-gl-pos-icon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 19px;
+    height: 19px;
+    border-radius: 50%;
+    font-size: 11px;
+    font-weight: 800;
+    line-height: 1;
+    flex-shrink: 0;
+    background: color-mix(in srgb, var(--vcp-ui-text-primary, #f1f5f9) 10%, transparent);
+    color: var(--gl-muted);
+}
+
+.vcp-gl-pos-name {
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 1px);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.vcp-gl-pos-right {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.vcp-gl-pos-price {
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 1px);
+    font-weight: 600;
+}
+
+.vcp-gl-pos-pct {
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 2px);
+    font-weight: 700;
+    min-width: 44px;
+    text-align: right;
+}
+
+/* Range Bar (Stop -> Live -> Target)
+ * Co-planar lock: .vcp-gl-range-dot is centered strictly with top/margin geometry,
+ * ZERO transform: translate, so transform: scale() animations never pull it off the axis!
+ */
+.vcp-gl-range-track {
+    display: block;
+    position: relative;
+    height: 6px;
+    margin: 5px 6px;
+    border-radius: 999px;
+    box-sizing: border-box;
+    background: color-mix(in srgb, var(--vcp-ui-text-primary, #f1f5f9) 13%, transparent);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+    overflow: visible;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-range-track {
+    background: rgba(15, 23, 42, 0.12);
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.14);
+}
+
+.vcp-gl-range-fill {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 0;
+    height: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+    box-sizing: border-box;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--gl-down) 65%, transparent), var(--gl-accent));
+    transition: width 0.35s ease;
+}
+
+.vcp-gl-range-spark {
+    display: none;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -45%;
+    width: 44%;
+    min-width: 26px;
+    border-radius: 999px;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(255, 255, 255, 0.92) 55%,
+        rgba(254, 240, 138, 0.96) 80%,
+        transparent 100%
+    );
+    pointer-events: none;
+}
+
+.vcp-gl-range-dot {
+    display: block;
+    position: absolute;
+    top: 50%;
+    width: 10px;
+    height: 10px;
+    margin-top: -5px;
+    margin-left: -5px;
+    border-radius: 50%;
+    box-sizing: border-box;
+    z-index: 2;
+    pointer-events: none;
+    background: #f8fafc;
+    border: 1.5px solid rgba(15, 23, 42, 0.82);
+    box-shadow: 0 0 8px rgba(20, 184, 166, 0.72);
+    transition: left 0.35s ease;
+}
+
+.vcp-gl-range-dot::after {
+    content: '';
+    display: block;
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    opacity: 0;
+    pointer-events: none;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-range-dot {
+    background: #0f172a;
+    border-color: #ffffff;
+    box-shadow: 0 0 7px rgba(13, 148, 136, 0.55);
+}
+
+.vcp-gl-pos-bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+}
+
+.vcp-gl-pos-sub {
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 3px);
+    color: var(--gl-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+}
+
+.vcp-gl-state-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0.5px 7px;
+    border-radius: 999px;
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 3px);
+    font-weight: 700;
+    line-height: 1.48;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: color-mix(in srgb, var(--vcp-ui-text-primary, #f1f5f9) 8%, transparent);
+    color: var(--gl-muted);
+}
+
+/* =========================================================
+ * 1. STOP HIT: Crimson Strobe Alarm + Dual Shockwave Beacon
+ * ========================================================= */
+.vcp-gl-pos-row.is-stop-hit {
+    border-color: color-mix(in srgb, var(--gl-crimson) 82%, transparent);
+    background:
+        radial-gradient(circle at 0% 50%, color-mix(in srgb, var(--gl-crimson) 30%, transparent) 0%, transparent 65%),
+        color-mix(in srgb, var(--gl-crimson) 12%, var(--gl-surface));
+    box-shadow: inset 3.5px 0 0 var(--gl-crimson), 0 0 14px color-mix(in srgb, var(--gl-crimson) 32%, transparent);
+    animation: vcpGlStopRowAlarm 1.15s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-stop-hit::after {
+    content: '';
+    position: absolute;
+    top: -15%;
+    bottom: -15%;
+    left: -58%;
+    width: 48%;
+    background: linear-gradient(108deg, transparent 0%, rgba(244, 63, 94, 0.36) 50%, transparent 100%);
+    transform: skewX(-20deg);
+    animation: vcpGlRowSweep 1.8s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+    pointer-events: none;
+    z-index: 0;
+}
+
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-pos-icon {
+    width: 20px;
+    height: 20px;
+    background: linear-gradient(135deg, #e11d48, #fb7185);
+    color: #fff;
+    box-shadow: 0 0 14px rgba(244, 63, 94, 0.92);
+    animation: vcpGlExclaimAlarm 0.95s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-pos-icon::before,
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-pos-icon::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    border: 2px solid var(--gl-crimson);
+    pointer-events: none;
+    opacity: 0;
+}
+
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-pos-icon::before {
+    animation: vcpGlShockRing 1.3s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-pos-icon::after {
+    animation: vcpGlShockRing 1.3s cubic-bezier(0.16, 1, 0.3, 1) 0.65s infinite;
+}
+
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-range-track {
+    background: color-mix(in srgb, var(--gl-crimson) 24%, rgba(15, 23, 42, 0.25));
+}
+
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-range-fill {
+    background: var(--gl-crimson);
+}
+
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-range-dot {
+    background: #fff1f2;
+    border-color: var(--gl-crimson);
+    box-shadow: 0 0 12px var(--gl-crimson), 0 0 22px rgba(244, 63, 94, 0.72);
+    animation: vcpGlCometPulse 0.95s ease-in-out infinite;
+}
+
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-range-dot::after {
+    border: 2px solid var(--gl-crimson);
+    animation: vcpGlDotWave 1.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.vcp-gl-pos-row.is-stop-hit .vcp-gl-state-badge {
+    background: color-mix(in srgb, var(--gl-crimson) 28%, transparent);
+    color: #fecdd3;
+    border: 1px solid color-mix(in srgb, var(--gl-crimson) 58%, transparent);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--gl-crimson) 42%, transparent);
+    animation: vcpGlBadgePop 1.05s ease-in-out infinite;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-pos-row.is-stop-hit .vcp-gl-state-badge {
+    background: #ffe4e6;
+    color: #be123c;
+    border-color: rgba(225, 29, 72, 0.55);
+}
+
+/* =========================================================
+ * 2. TARGET HIT: Molten Gold Neon + Champagne Beam + Supernova
+ * ========================================================= */
+.vcp-gl-pos-row.is-target-hit {
+    border-color: color-mix(in srgb, var(--gl-gold) 78%, transparent);
+    background:
+        radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--gl-gold) 30%, transparent) 0%, transparent 62%),
+        color-mix(in srgb, var(--gl-gold) 10%, var(--gl-surface));
+    box-shadow: inset 3.5px 0 0 var(--gl-gold), 0 0 14px color-mix(in srgb, var(--gl-gold) 28%, transparent);
+    animation: vcpGlTargetRowGlow 1.55s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-target-hit::after {
+    content: '';
+    position: absolute;
+    top: -15%;
+    bottom: -15%;
+    left: -62%;
+    width: 54%;
+    background: linear-gradient(108deg, transparent 0%, rgba(254, 240, 138, 0.50) 50%, transparent 100%);
+    transform: skewX(-20deg);
+    animation: vcpGlRowSweep 1.9s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+    pointer-events: none;
+    z-index: 0;
+}
+
+.vcp-gl-pos-row.is-target-hit .vcp-gl-pos-icon {
+    width: 20px;
+    height: 20px;
+    background: linear-gradient(135deg, #d97706, #fde047);
+    color: #451a03;
+    box-shadow: 0 0 14px rgba(250, 204, 21, 0.9);
+    animation: vcpGlStarFlare 1.8s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-target-hit .vcp-gl-pos-icon::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    border: 1.5px solid #fde047;
+    animation: vcpGlGoldRing 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    pointer-events: none;
+}
+
+.vcp-gl-pos-row.is-target-hit .vcp-gl-range-fill {
+    background: linear-gradient(90deg, #d97706, #f59e0b, #fef08a, #f59e0b, #d97706);
+    background-size: 220% 100%;
+    box-shadow: 0 0 10px rgba(250, 204, 21, 0.65);
+    animation: vcpGlPlasmaFlow 1.4s linear infinite;
+}
+
+.vcp-gl-pos-row.is-target-hit .vcp-gl-range-spark {
+    display: block;
+    animation: vcpGlTrackSpark 1.25s ease-in-out infinite;
+}
+
+.vcp-gl-pos-row.is-target-hit .vcp-gl-range-dot {
+    background: #fef9c3;
+    border-color: #d97706;
+    box-shadow: 0 0 12px #facc15, 0 0 22px rgba(250, 204, 21, 0.85);
+    animation: vcpGlCometPulse 1.15s ease-in-out infinite;
+}
+
+.vcp-gl-pos-row.is-target-hit .vcp-gl-range-dot::after {
+    border: 2px solid #fde047;
+    animation: vcpGlSupernovaWave 1.25s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.vcp-gl-pos-row.is-target-hit .vcp-gl-state-badge {
+    background: color-mix(in srgb, var(--gl-gold) 28%, transparent);
+    color: #fef08a;
+    border: 1px solid color-mix(in srgb, var(--gl-gold) 56%, transparent);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--gl-gold) 36%, transparent);
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-pos-row.is-target-hit .vcp-gl-state-badge {
+    background: #fef3c7;
+    color: #92400e;
+    border-color: rgba(217, 119, 6, 0.5);
+}
+
+/* =========================================================
+ * 3. NEAR STOP: Amber Heartbeat Radar + Pulsing Track
+ * ========================================================= */
+.vcp-gl-pos-row.is-near-stop {
+    border-color: color-mix(in srgb, var(--gl-amber) 64%, transparent);
+    background:
+        radial-gradient(circle at 0% 50%, color-mix(in srgb, var(--gl-amber) 20%, transparent) 0%, transparent 58%),
+        color-mix(in srgb, var(--gl-amber) 6%, var(--gl-surface));
+    box-shadow: inset 3px 0 0 var(--gl-amber);
+    animation: vcpGlAmberRowPulse 1.45s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-near-stop::after {
+    content: '';
+    position: absolute;
+    top: -15%;
+    bottom: -15%;
+    left: -58%;
+    width: 44%;
+    background: linear-gradient(108deg, transparent 0%, rgba(251, 146, 60, 0.24) 50%, transparent 100%);
+    transform: skewX(-20deg);
+    animation: vcpGlRowSweep 2.6s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+    pointer-events: none;
+    z-index: 0;
+}
+
+.vcp-gl-pos-row.is-near-stop .vcp-gl-pos-icon {
+    background: color-mix(in srgb, var(--gl-amber) 32%, transparent);
+    color: #ffedd5;
+    border: 1px solid color-mix(in srgb, var(--gl-amber) 65%, transparent);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--gl-amber) 55%, transparent);
+    animation: vcpGlHeartbeat 1.35s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-pos-row.is-near-stop .vcp-gl-pos-icon {
+    color: #c2410c;
+}
+
+.vcp-gl-pos-row.is-near-stop .vcp-gl-pos-icon::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    border: 1.5px solid var(--gl-amber);
+    animation: vcpGlAmberRing 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    pointer-events: none;
+}
+
+.vcp-gl-pos-row.is-near-stop .vcp-gl-range-fill {
+    background: linear-gradient(90deg, #ea580c, #fb923c, #facc15, #fb923c, #ea580c);
+    background-size: 220% 100%;
+    animation: vcpGlPlasmaFlow 1.8s linear infinite;
+}
+
+.vcp-gl-pos-row.is-near-stop .vcp-gl-range-spark {
+    display: block;
+    animation: vcpGlTrackSpark 1.65s ease-in-out infinite;
+}
+
+.vcp-gl-pos-row.is-near-stop .vcp-gl-range-dot {
+    background: #ffedd5;
+    border-color: var(--gl-amber);
+    box-shadow: 0 0 10px var(--gl-amber);
+    animation: vcpGlCometPulse 1.35s ease-in-out infinite;
+}
+
+.vcp-gl-pos-row.is-near-stop .vcp-gl-range-dot::after {
+    border: 1.5px solid var(--gl-amber);
+    animation: vcpGlDotWave 1.45s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.vcp-gl-pos-row.is-near-stop .vcp-gl-state-badge {
+    background: color-mix(in srgb, var(--gl-amber) 24%, transparent);
+    color: #fed7aa;
+    border: 1px solid color-mix(in srgb, var(--gl-amber) 48%, transparent);
+    animation: vcpGlBadgePop 1.45s ease-in-out infinite;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-pos-row.is-near-stop .vcp-gl-state-badge {
+    background: #ffedd5;
+    color: #c2410c;
+}
+
+/* =========================================================
+ * 4. NEAR TARGET: Comet Stream Plasma Sprint + Arrow Launch
+ * ========================================================= */
+.vcp-gl-pos-row.is-near-target {
+    border-color: color-mix(in srgb, var(--gl-accent-bright) 58%, transparent);
+    background:
+        radial-gradient(circle at 92% 50%, color-mix(in srgb, var(--gl-gold) 18%, transparent) 0%, transparent 56%),
+        radial-gradient(circle at 0% 50%, color-mix(in srgb, var(--gl-accent) 18%, transparent) 0%, transparent 54%),
+        var(--gl-surface);
+    box-shadow: inset 3px 0 0 var(--gl-accent);
+    animation: vcpGlSprintRowGlow 1.9s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-near-target::after {
+    content: '';
+    position: absolute;
+    top: -15%;
+    bottom: -15%;
+    left: -58%;
+    width: 48%;
+    background: linear-gradient(
+        108deg,
+        transparent 0%,
+        rgba(45, 212, 191, 0.24) 38%,
+        rgba(254, 240, 138, 0.28) 58%,
+        transparent 100%
+    );
+    transform: skewX(-20deg);
+    animation: vcpGlRowSweep 2.4s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+    pointer-events: none;
+    z-index: 0;
+}
+
+.vcp-gl-pos-row.is-near-target .vcp-gl-pos-icon {
+    width: 19px;
+    height: 19px;
+    background: linear-gradient(135deg, rgba(20, 184, 166, 0.28), rgba(250, 204, 21, 0.32));
+    border: 1px solid color-mix(in srgb, var(--gl-accent-bright) 60%, transparent);
+    color: #5eead4;
+    box-shadow: 0 0 10px color-mix(in srgb, var(--gl-accent-bright) 48%, transparent);
+    animation: vcpGlArrowLaunch 1.35s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-pos-row.is-near-target .vcp-gl-pos-icon {
+    color: #0f766e;
+}
+
+.vcp-gl-pos-row.is-near-target .vcp-gl-range-fill {
+    background: linear-gradient(90deg, #0d9488, #2dd4bf, #fbbf24, #fef08a, #2dd4bf);
+    background-size: 220% 100%;
+    box-shadow: 0 0 9px color-mix(in srgb, var(--gl-gold) 48%, transparent);
+    animation: vcpGlPlasmaFlow 1.6s linear infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-near-target .vcp-gl-range-spark {
+    display: block;
+    animation: vcpGlTrackSpark 1.35s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-near-target .vcp-gl-range-dot {
+    background: #fef08a;
+    border-color: #d97706;
+    box-shadow: 0 0 10px #facc15, 0 0 18px rgba(45, 212, 191, 0.72);
+    animation: vcpGlCometPulse 1.35s ease-in-out infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-near-target .vcp-gl-range-dot::after {
+    border: 1.5px solid #fde047;
+    box-shadow: 0 0 8px rgba(45, 212, 191, 0.55);
+    animation: vcpGlDotWave 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    animation-delay: var(--gl-stagger, 0s);
+}
+
+.vcp-gl-pos-row.is-near-target .vcp-gl-state-badge {
+    background: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--gl-accent) 24%, transparent),
+        color-mix(in srgb, var(--gl-gold) 20%, transparent)
+    );
+    border: 1px solid color-mix(in srgb, var(--gl-accent-bright) 52%, transparent);
+    color: #99f6e4;
+    box-shadow: 0 0 8px color-mix(in srgb, var(--gl-accent) 28%, transparent);
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-pos-row.is-near-target .vcp-gl-state-badge {
+    background: #ccfbf1;
+    color: #0f766e;
+    border-color: rgba(13, 148, 136, 0.45);
+}
+
+/* =========================================================
+ * Row 3: Buy Signal Electric Sonar Radar
+ * ========================================================= */
+.vcp-gl-radar-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--gl-hairline);
+}
+
+.vcp-gl-buy-row {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    padding: 7px 9px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, #14b8a6 48%, transparent);
+    background:
+        radial-gradient(circle at 0% 50%, color-mix(in srgb, #14b8a6 22%, transparent) 0%, transparent 58%),
+        color-mix(in srgb, #0ea5e9 8%, var(--gl-surface));
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.16s ease, transform 0.12s ease;
+}
+
+.vcp-gl-buy-row:hover {
+    border-color: color-mix(in srgb, #2dd4bf 82%, transparent);
+    transform: translateY(-0.5px);
+}
+
+.vcp-gl-buy-row > * {
+    position: relative;
+    z-index: 1;
+}
+
+.vcp-gl-buy-row.is-in-zone {
+    border-color: color-mix(in srgb, #2dd4bf 82%, transparent);
+    box-shadow: inset 3px 0 0 #2dd4bf, 0 0 14px color-mix(in srgb, #14b8a6 30%, transparent);
+    animation: vcpGlBuyZoneGlow 1.6s ease-in-out infinite;
+}
+
+.vcp-gl-buy-row.is-in-zone::after {
+    content: '';
+    position: absolute;
+    top: -15%;
+    bottom: -15%;
+    left: -58%;
+    width: 50%;
+    background: linear-gradient(108deg, transparent 0%, rgba(45, 212, 191, 0.36) 50%, transparent 100%);
+    transform: skewX(-20deg);
+    animation: vcpGlRowSweep 2.0s ease-in-out infinite;
+    pointer-events: none;
+    z-index: 0;
+}
+
+.vcp-gl-sonar-icon {
+    position: relative;
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.vcp-gl-sonar-core {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #2dd4bf;
+    box-shadow: 0 0 10px #2dd4bf, 0 0 18px rgba(20, 184, 166, 0.72);
+}
+
+.vcp-gl-buy-row.is-in-zone .vcp-gl-sonar-core {
+    animation: vcpGlCometPulse 1.3s ease-in-out infinite;
+}
+
+.vcp-gl-sonar-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 2px solid #2dd4bf;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.vcp-gl-buy-row.is-in-zone .vcp-gl-sonar-ring.r1 {
+    animation: vcpGlSonarWave 1.9s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.vcp-gl-buy-row.is-in-zone .vcp-gl-sonar-ring.r2 {
+    animation: vcpGlSonarWave 1.9s cubic-bezier(0.16, 1, 0.3, 1) 0.95s infinite;
+}
+
+.vcp-gl-buy-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.vcp-gl-buy-title {
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 1.5px);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.vcp-gl-buy-sub {
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 3px);
+    color: var(--gl-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.vcp-gl-buy-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.vcp-gl-buy-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.5px 7px;
+    border-radius: 999px;
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 3px);
+    font-weight: 700;
+    background: color-mix(in srgb, #14b8a6 26%, transparent);
+    border: 1px solid color-mix(in srgb, #2dd4bf 55%, transparent);
+    color: #99f6e4;
+    white-space: nowrap;
+}
+
+.vcp-gl-buy-row.is-in-zone .vcp-gl-buy-badge {
+    box-shadow: 0 0 10px color-mix(in srgb, #2dd4bf 38%, transparent);
+    animation: vcpGlBadgePop 1.4s ease-in-out infinite;
+}
+
+html body:is(.light-theme, [data-vcp-theme="light"]) .vcp-gl-buy-badge {
+    background: #ccfbf1;
+    color: #0f766e;
+    border-color: rgba(13, 148, 136, 0.5);
+}
+
+.vcp-gl-radar-idle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    padding: 3px 4px 1px;
+    border: none;
+    background: transparent;
+    color: var(--gl-muted);
+    font-size: calc(var(--vcp-ui-font-size, 13px) - 2.5px);
+    cursor: pointer;
+    text-align: left;
+}
+
+.vcp-gl-radar-idle:hover {
+    color: var(--vcp-ui-text-primary, #f1f5f9);
+}
+
+/* =========================================================
+ * Keyframes
+ * ========================================================= */
+@keyframes vcpGlSpin {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes vcpGlLiveBreath {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.42; transform: scale(0.76); }
+}
+
+@keyframes vcpGlCardStopHalo {
+    0%, 100% {
+        box-shadow:
+            0 0 0 1px color-mix(in srgb, var(--gl-crimson) 26%, transparent),
+            0 4px 16px color-mix(in srgb, var(--gl-crimson) 22%, transparent);
+    }
+    50% {
+        box-shadow:
+            0 0 0 1.5px color-mix(in srgb, var(--gl-crimson) 62%, transparent),
+            0 4px 24px color-mix(in srgb, var(--gl-crimson) 42%, transparent);
+    }
+}
+
+@keyframes vcpGlCardGoldHalo {
+    0%, 100% {
+        box-shadow:
+            0 0 0 1px color-mix(in srgb, var(--gl-gold) 24%, transparent),
+            0 4px 16px color-mix(in srgb, var(--gl-gold) 18%, transparent);
+    }
+    50% {
+        box-shadow:
+            0 0 0 1.5px color-mix(in srgb, var(--gl-gold) 56%, transparent),
+            0 4px 22px color-mix(in srgb, var(--gl-gold) 36%, transparent);
+    }
+}
+
+@keyframes vcpGlStopRowAlarm {
+    0%, 100% {
+        box-shadow:
+            inset 3.5px 0 0 var(--gl-crimson),
+            0 0 6px color-mix(in srgb, var(--gl-crimson) 24%, transparent);
+    }
+    50% {
+        box-shadow:
+            inset 4.5px 0 0 #ff2d55,
+            0 0 18px color-mix(in srgb, var(--gl-crimson) 56%, transparent);
+    }
+}
+
+@keyframes vcpGlTargetRowGlow {
+    0%, 100% {
+        box-shadow:
+            inset 3.5px 0 0 var(--gl-gold),
+            0 0 6px color-mix(in srgb, var(--gl-gold) 24%, transparent);
+    }
+    50% {
+        box-shadow:
+            inset 4.5px 0 0 #fde047,
+            0 0 18px color-mix(in srgb, var(--gl-gold) 52%, transparent);
+    }
+}
+
+@keyframes vcpGlAmberRowPulse {
+    0%, 100% {
+        box-shadow:
+            inset 3px 0 0 var(--gl-amber),
+            0 0 0 color-mix(in srgb, var(--gl-amber) 0%, transparent);
+    }
+    50% {
+        box-shadow:
+            inset 4px 0 0 #fdba74,
+            0 0 13px color-mix(in srgb, var(--gl-amber) 36%, transparent);
+    }
+}
+
+@keyframes vcpGlSprintRowGlow {
+    0%, 100% {
+        box-shadow:
+            inset 3px 0 0 var(--gl-accent),
+            0 0 0 color-mix(in srgb, var(--gl-accent) 0%, transparent);
+    }
+    50% {
+        box-shadow:
+            inset 3.5px 0 0 #fde047,
+            0 0 14px color-mix(in srgb, var(--gl-accent-bright) 32%, transparent);
+    }
+}
+
+@keyframes vcpGlBuyZoneGlow {
+    0%, 100% {
+        box-shadow:
+            inset 3px 0 0 #2dd4bf,
+            0 0 6px color-mix(in srgb, #14b8a6 22%, transparent);
+    }
+    50% {
+        box-shadow:
+            inset 4px 0 0 #5eead4,
+            0 0 18px color-mix(in srgb, #2dd4bf 50%, transparent);
+    }
+}
+
+@keyframes vcpGlRowSweep {
+    0% { transform: translateX(0) skewX(-20deg); opacity: 0; }
+    16% { opacity: 1; }
+    58% { transform: translateX(390%) skewX(-20deg); opacity: 0.9; }
+    100% { transform: translateX(390%) skewX(-20deg); opacity: 0; }
+}
+
+@keyframes vcpGlPlasmaFlow {
+    0% { background-position: 200% 0; }
+    100% { background-position: 0% 0; }
+}
+
+@keyframes vcpGlTrackSpark {
+    0% { transform: translateX(0); opacity: 0; }
+    18% { opacity: 1; }
+    82% { opacity: 1; }
+    100% { transform: translateX(360%); opacity: 0; }
+}
+
+@keyframes vcpGlCometPulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.36); }
+}
+
+@keyframes vcpGlDotWave {
+    0% { transform: scale(0.55); opacity: 0.96; }
+    100% { transform: scale(2.35); opacity: 0; }
+}
+
+@keyframes vcpGlSupernovaWave {
+    0% { transform: scale(0.6); opacity: 1; }
+    100% { transform: scale(2.5); opacity: 0; }
+}
+
+@keyframes vcpGlShockRing {
+    0% { transform: scale(0.75); opacity: 0.95; }
+    100% { transform: scale(2.7); opacity: 0; }
+}
+
+@keyframes vcpGlGoldRing {
+    0% { transform: scale(0.75); opacity: 0.92; }
+    100% { transform: scale(2.5); opacity: 0; }
+}
+
+@keyframes vcpGlAmberRing {
+    0% { transform: scale(0.75); opacity: 0.9; }
+    100% { transform: scale(2.4); opacity: 0; }
+}
+
+@keyframes vcpGlExclaimAlarm {
+    0%, 58%, 100% { transform: translateX(0) rotate(0deg) scale(1); }
+    64% { transform: translateX(-3px) rotate(-10deg) scale(1.26); }
+    72% { transform: translateX(3px) rotate(10deg) scale(1.26); }
+    80% { transform: translateX(-2.5px) rotate(-7deg) scale(1.18); }
+    88% { transform: translateX(2.5px) rotate(7deg) scale(1.14); }
+    94% { transform: translateX(0) rotate(0deg) scale(1.04); }
+}
+
+@keyframes vcpGlStarFlare {
+    0%, 100% { transform: scale(1) rotate(0deg); }
+    50% { transform: scale(1.3) rotate(180deg); }
+}
+
+@keyframes vcpGlHeartbeat {
+    0%, 100% { transform: scale(1); }
+    16% { transform: scale(1.22); }
+    30% { transform: scale(1.04); }
+    44% { transform: scale(1.26); }
+    64% { transform: scale(1); }
+}
+
+@keyframes vcpGlArrowLaunch {
+    0%, 100% { transform: translate(-1px, 1px) scale(0.96); }
+    45% { transform: translate(2.5px, -2.5px) scale(1.18); }
+    68% { transform: translate(1px, -1px) scale(1.08); }
+}
+
+@keyframes vcpGlBadgePop {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.07); opacity: 0.88; }
+}
+
+@keyframes vcpGlSonarWave {
+    0% { transform: scale(0.45); opacity: 0.98; }
+    100% { transform: scale(2.6); opacity: 0; }
+}
+
+/* Pause all infinite animations when right sidebar is collapsed, another tab/segment is active, or window is hidden */
+html #vcpSidePane:not(.active) .vcp-gl-side-group *,
+html #vcpSidePane:not(.active) .vcp-gl-side-group *::before,
+html #vcpSidePane:not(.active) .vcp-gl-side-group *::after,
+html #sidePaneViewLauncher:not(.active) .vcp-gl-side-group *,
+html #sidePaneViewLauncher:not(.active) .vcp-gl-side-group *::before,
+html #sidePaneViewLauncher:not(.active) .vcp-gl-side-group *::after,
+html #sidePaneViewLauncher[data-launcher-segment="notifications"] .vcp-gl-side-group *,
+html #sidePaneViewLauncher[data-launcher-segment="notifications"] .vcp-gl-side-group *::before,
+html #sidePaneViewLauncher[data-launcher-segment="notifications"] .vcp-gl-side-group *::after,
+html .vcp-gl-side-group.is-dormant *,
+html .vcp-gl-side-group.is-dormant *::before,
+html .vcp-gl-side-group.is-dormant *::after {
+    animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vcp-gl-side-group *,
+    .vcp-gl-side-group *::before,
+    .vcp-gl-side-group *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+}
