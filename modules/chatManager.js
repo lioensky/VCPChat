@@ -594,6 +594,7 @@ export const chatManager = (() => {
     let itemSelectionGeneration = 0;
     let topicSelectionGeneration = 0;
     let topicCreationGeneration = 0;
+    let pendingTopicCreation = null; // 已清成空白页、新话题还没建好
     let pendingItemSelectionToken = null;
     let emptyStateObserver = null;
     let canvasContentDisposer = null;
@@ -2515,7 +2516,42 @@ export const chatManager = (() => {
             },
         };
     }
+    // 新话题还没建好或附件还在处理时按发送：等好了再发这一条，期间再按不会多发。
+    const heldSends = new Set();
+    function getSendHold() {
+        if (pendingTopicCreation?.isCurrent()) return pendingTopicCreation;
+        const scope = { itemId: currentSelectedItemRef.get()?.id, itemType: currentSelectedItemRef.get()?.type, topicId: currentTopicIdRef.get() };
+        return scope.topicId && attachedFilesRef?.processingIn?.(scope)?.length ? scope : null;
+    }
+    async function waitForSendHold(hold) {
+        const key = hold === pendingTopicCreation ? 'creating' : JSON.stringify(hold);
+        if (heldSends.has(key)) return false;
+        heldSends.add(key);
+        try {
+            if (key === 'creating') return await hold.opened;
+            const text = elements.messageInput.value;
+            const refuse = reason => {
+                uiHelper.showToastNotification(`${reason}，消息未发送，草稿已保留`, 'warning');
+                return false;
+            };
+            let processing;
+            while ((processing = attachedFilesRef.processingIn(hold)).length) {
+                const results = await Promise.all(processing);
+                if (disposed) return false;
+                if (results.includes(false)) return refuse('有附件处理失败');
+            }
+            if (!isScopeVisible(hold)) return refuse('附件处理期间切换了话题');
+            if (elements.messageInput.value !== text) return refuse('附件处理期间草稿有改动');
+            return true;
+        } finally {
+            heldSends.delete(key);
+        }
+    }
+
     async function handleSendMessage(request = null) {
+        // 快捷消息不带输入框里的草稿和附件，不用等
+        const hold = request ? null : getSendHold();
+        if (hold && !await waitForSendHold(hold)) return;
         // 兼容渲染 Surface 的文本发送能力。AI 消息快捷按钮等调用方只提交
         // 一段独立文本；将其规范化为请求对象，避免错误回退到主输入框草稿，
         // 同时禁止把输入框中尚未发送的附件混入快捷消息。
@@ -3299,7 +3335,9 @@ export const chatManager = (() => {
             return;
         }
 
+        if (pendingTopicCreation?.isCurrent()) return; // 上一个还没建好，连点只算一次
         const currentSelectedItem = currentSelectedItemRef.get();
+        const previousTopicId = currentTopicIdRef.get();
         const creationToken = ++topicCreationGeneration;
         const creationItemGeneration = itemSelectionGeneration;
         let creationTopicGeneration = topicSelectionGeneration;
@@ -3313,6 +3351,40 @@ export const chatManager = (() => {
         };
         const itemName = currentSelectedItem.name || (itemType === 'group' ? "当前群组" : "当前助手");
         const newTopicName = `新话题 ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+
+        // 点下先清成空白页，这时没有当前话题，发送会等到新话题建好（见 getSendHold）。
+        const creation = { isCurrent: isCreationCurrent };
+        creation.opened = new Promise(resolve => { creation.finish = resolve; });
+        pendingTopicCreation = creation;
+        const finishCreation = opened => {
+            creation.finish(opened);
+            if (pendingTopicCreation === creation) pendingTopicCreation = null;
+        };
+        // 切换话题会换上那个话题的草稿，空白页上已经打的字接在后面，不丢。
+        const keepTypedText = change => {
+            const { messageInput } = elements;
+            const typed = messageInput.value;
+            const result = change();
+            if (typed && messageInput.value !== typed) {
+                messageInput.value = messageInput.value ? `${messageInput.value}\n\n${typed}` : typed;
+                messageInput.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            return result;
+        };
+        creationTopicGeneration = ++topicSelectionGeneration;
+        ++activeHistoryLoadToken;
+        currentTopicIdRef.set(null);
+        currentChatHistoryRef.set([]);
+        notifySelectionIntent();
+        notifySendStateChanged();
+        if (messageRenderer) {
+            messageRenderer.setCurrentTopicId(null);
+            messageRenderer.clearChat();
+        }
+        setNextUiEmptyStateActive(true, 'empty-topic');
+        document.querySelectorAll('#topicList .topic-item.active').forEach(row => {
+            row.classList.remove('active', 'active-topic-glowing');
+        });
 
         try {
             let result;
@@ -3328,22 +3400,19 @@ export const chatManager = (() => {
                 // the newly selected conversation's UI or watcher.
                 if (!isCreationCurrent()) return;
                 const watcherLease = await beginHistoryWatcherOperation();
-                if (!isCreationCurrent() || watcherLease?.stale || watcherLease?.success === false) return;
+                if (!isCreationCurrent() || watcherLease?.stale) return;
+                if (watcherLease?.success === false) throw new Error(watcherLease.error || '无法打开新话题');
                 creationTopicGeneration = ++topicSelectionGeneration;
                 ++activeHistoryLoadToken;
                 currentTopicIdRef.set(result.topicId);
                 currentChatHistoryRef.set([]);
+                messageRenderer?.setCurrentTopicId(result.topicId);
+                keepTypedText(notifySelectionIntent);
+                finishCreation(true);
                 await _saveLastOpenState();
                 if (!isCreationCurrent()) return;
                 notifySelectionCommitted();
                 notifySendStateChanged();
-
-                if (messageRenderer) {
-                    messageRenderer.setCurrentTopicId(result.topicId);
-                    messageRenderer.clearChat();
-                    // messageRenderer.renderMessage({ role: 'system', content: `新话题 "${result.topicName}" 已开始。`, timestamp: Date.now() });
-                }
-                setNextUiEmptyStateActive(true, 'empty-topic');
                 localStorage.setItem(`lastActiveTopic_${itemId}_${itemType}`, result.topicId);
 
                 // 🔧 关键修复：为新建的话题启动文件监听器
@@ -3369,11 +3438,21 @@ export const chatManager = (() => {
                 await displayTopicTimestampBubble(itemId, itemType, result.topicId);
                 // elements.messageInput.focus();
             } else {
-                uiHelper.showToastNotification(`创建新话题失败: ${result ? result.error : '未知错误'}`, 'error');
+                throw new Error(result?.error || '未知错误');
             }
         } catch (error) {
             console.error(`创建新话题时出错:`, error);
-            uiHelper.showToastNotification(`创建新话题时出错: ${error.message}`, 'error');
+            uiHelper.showToastNotification(`创建新话题失败: ${error.message}`, 'error');
+            // 还停在空白页上就回到原来的话题；已经打开新话题之后的错误只提示。
+            if (isCreationCurrent() && !currentTopicIdRef.get()) {
+                finishCreation(false);
+                await keepTypedText(() => (previousTopicId
+                    ? selectTopic(previousTopicId)
+                    : loadChatHistory(itemId, itemType, null)));
+                await topicListManager?.loadTopicList?.();
+            }
+        } finally {
+            finishCreation(false);
         }
     }
 

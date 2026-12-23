@@ -243,13 +243,21 @@ const topicListDomListenerOwner = createDomListenerOwner();
 let inputOptimizationController = null;
 let composerContextPressureController = null;
 const mainChatAttachmentOwner = createMainChatAttachmentOwner({
-    renderPreview: (files, removeAttachmentAt, previewOptions = null) => {
+    getScope: () => {
+        const selected = currentSelectedItemRef.get();
+        return { itemId: selected?.id, itemType: selected?.type, topicId: currentTopicIdRef.get() };
+    },
+    addToInactiveDraft: (scope, added) => mainChatDraftOwner.updateInactiveDraft(scope, draft => ({
+        ...draft, attachments: [...draft.attachments, ...added],
+    })),
+    renderPreview: (files, removeAttachmentAt, previewOptions = null, pendingFiles = []) => {
         if (!previewOptions?.skipDomRebuild) {
             uiHelperFunctions.updateAttachmentPreview(files, attachmentPreviewArea, removeAttachmentAt, {
                 getFiles: mainChatAttachmentOwner.get,
+                pendingFiles,
                 mountSortable: (area) => mountAttachmentSortable({
                     container: area,
-                    itemSelector: '.attachment-preview-item',
+                    itemSelector: '.attachment-preview-item:not([aria-busy])',
                     ignoreSelector: '.file-preview-remove-btn',
                     isLocked: () => Boolean(attachFileBtn?.disabled),
                     electronAPI: chatAPI,

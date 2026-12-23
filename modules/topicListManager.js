@@ -39,6 +39,18 @@ window.topicListManager = (() => {
     let topicSortMode = 'manual';
     let preferredSortMode = 'created';
     let pinnedPositions = new Map();
+    const deletingTopics = new Set(); // 确认删除后先从列表收起，键是 类型:项目:话题
+    const deletingKey = (itemType, itemId, topicId) => `${itemType}:${itemId}:${topicId}`;
+    const withoutDeleting = (topics, item) => (deletingTopics.size
+        ? topics.filter(topic => !deletingTopics.has(deletingKey(item.type, item.id, topic.id))) : topics);
+    // 用已有的列表数据收起正在删除的行，不重读配置
+    function hideDeletingTopics(itemType, itemId) {
+        const item = currentSelectedItemRef.get();
+        if (item?.id !== itemId || item?.type !== itemType || managedItemKey !== `${itemType}:${itemId}` || snapshotDirty) return;
+        displayedTopics = withoutDeleting(displayedTopics, item);
+        cleanupProgressiveTopicRendering();
+        renderTopicListProgressively(document.getElementById('topicList'), displayedTopics, item, currentTopicIdRef.get(), currentItemConfig, snapshotSearch);
+    }
     let draggingTopic = false;
     let activityDuringDrag = false;
     let stopTopicActivity = null;
@@ -1638,6 +1650,7 @@ window.topicListManager = (() => {
                 topicsToProcess.push(defaultAgentTopic);
             }
 
+            topicsToProcess = withoutDeleting(topicsToProcess, currentSelectedItem);
             availableTopics = [...topicsToProcess];
             currentItemConfig = itemConfigFull;
             syncCategoryFilter(itemConfigFull);
@@ -1848,7 +1861,7 @@ window.topicListManager = (() => {
         syncManageUi();
     }
 
-    function setManageMode(active) {
+    function setManageMode(active, { reload = true } = {}) {
         isManageMode = active;
         if (active) hideTopicMarkerTooltip();
         if (!active) selectedTopicIds.clear();
@@ -1857,7 +1870,7 @@ window.topicListManager = (() => {
         if (active && topicListUl?.sortableInstance) {
             topicListUl.sortableInstance.destroy();
             topicListUl.sortableInstance = null;
-        } else if (!active) {
+        } else if (!active && reload) {
             loadTopicList();
         }
 
@@ -1968,6 +1981,12 @@ window.topicListManager = (() => {
 
         let deletedCount = 0;
         let remainingTopics = availableTopics;
+        // 先收起这些行、退出管理，再逐个删；没删成的重读列表就回来了
+        const { id: deletingItemId, type: deletingItemType } = currentSelectedItem;
+        const deletingKeys = topicsToDelete.map(topic => deletingKey(deletingItemType, deletingItemId, topic.id));
+        deletingKeys.forEach(key => deletingTopics.add(key));
+        setManageMode(false, { reload: false });
+        hideDeletingTopics(deletingItemType, deletingItemId);
         let firstError = '';
         const activeTopicId = currentTopicIdRef.get();
         let activeTopicDeleted = false;
@@ -1991,7 +2010,7 @@ window.topicListManager = (() => {
 
         const deletedTopicIds = topicsToDelete.map(topic => topic.id).filter(id => !remainingTopics.some(item => item.id === id));
         if (deletedTopicIds.length) mainRendererFunctions.onTopicsDeleted?.({ itemId: currentSelectedItem.id, itemType: currentSelectedItem.type, topicIds: deletedTopicIds });
-        if (activeTopicDeleted) {
+        if (activeTopicDeleted && currentTopicIdRef.get() === activeTopicId) {
             mainRendererFunctions.handleTopicDeletion(remainingTopics, {
                 id: currentSelectedItem.id,
                 type: currentSelectedItem.type,
@@ -2000,7 +2019,8 @@ window.topicListManager = (() => {
             });
         }
 
-        setManageMode(false);
+        deletingKeys.forEach(key => deletingTopics.delete(key));
+        loadTopicList();
         if (deletedCount > 0) uiHelper.showToastNotification(`已删除 ${deletedCount} 个话题。`, 'success');
         if (firstError) uiHelper.showToastNotification(`部分话题删除失败：${firstError}`, 'error');
     }
@@ -2497,13 +2517,22 @@ window.topicListManager = (() => {
                     }
                     : null
             );
-            if (confirmed) {
+            const deleting = deletingKey(targetItemType, targetItemId, targetTopicId);
+            if (confirmed && !deletingTopics.has(deleting)) {
+                // 先收起这一行再删，没删成重读列表就回来了
+                deletingTopics.add(deleting);
+                hideDeletingTopics(targetItemType, targetItemId);
                 let result;
-                if (targetItemType === 'agent') {
-                    result = await electronAPI.deleteTopic(targetItemId, targetTopicId);
-                } else if (targetItemType === 'group') {
-                    result = await electronAPI.deleteGroupTopic(targetItemId, targetTopicId);
+                try {
+                    if (targetItemType === 'agent') {
+                        result = await electronAPI.deleteTopic(targetItemId, targetTopicId);
+                    } else if (targetItemType === 'group') {
+                        result = await electronAPI.deleteGroupTopic(targetItemId, targetTopicId);
+                    }
+                } catch (error) {
+                    result = { success: false, error: error.message };
                 }
+                deletingTopics.delete(deleting);
 
                 if (result && result.success) {
                     mainRendererFunctions.onTopicsDeleted?.({ itemId: targetItemId, itemType: targetItemType, topicIds: [targetTopicId] });
@@ -2519,6 +2548,7 @@ window.topicListManager = (() => {
                     }
                     loadTopicList();
                 } else {
+                    loadTopicList();
                     uiHelper.showToastNotification(`删除话题 "${topic.name}" 失败: ${result ? result.error : '未知错误'}`, 'error');
                 }
             }

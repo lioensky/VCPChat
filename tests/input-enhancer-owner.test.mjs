@@ -41,7 +41,7 @@ function fixture(t, { listenerOwner, handleFileDrop = async () => [] } = {}) {
     });
     const initialize = () => window.inputEnhancer.initializeInputEnhancer(refs);
     initialize();
-    return { window, composer, subscriptions, attachments, initialize, get previews() { return previews; } };
+    return { window, refs, composer, subscriptions, attachments, initialize, get previews() { return previews; } };
 }
 
 test('renderer owner removes real DOM listeners and preload subscriptions', async t => {
@@ -93,4 +93,22 @@ test('reinitialization retires the old preload subscription and delivers only to
     await f.window.inputEnhancer.dispose();
     owner.dispose();
     assert.deepEqual(f.subscriptions.map(subscription => subscription.disposals), [1, 1]);
+});
+
+test('拖入文件立即占位，处理完一次放入；失败的标记为失败', async t => {
+    const result = deferred();
+    const f = fixture(t, { handleFileDrop: () => result.promise });
+    const calls = [];
+    f.refs.attachedFiles.begin = files => {
+        calls.push(['begin', [...files].map(file => file.name)]);
+        return (attachments, outcome) => calls.push(['finish', Array.from(attachments, a => a.originalName), outcome?.failed]);
+    };
+    f.window.alert = () => {};
+    const drop = new f.window.Event('drop', { bubbles: true, cancelable: true });
+    drop.dataTransfer = { files: [{ name: 'a.txt', path: 'C:/a.txt' }, { name: 'b.txt', path: 'C:/b.txt' }] };
+    f.composer.dispatchEvent(drop);
+    assert.deepEqual(calls, [['begin', ['a.txt', 'b.txt']]]);
+    result.resolve([{ success: true, attachment: { name: 'a.txt', internalPath: '/a.txt' } }, { name: 'b.txt', error: '读取失败' }]);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(calls.slice(1), [['finish', ['a.txt'], true]]);
 });

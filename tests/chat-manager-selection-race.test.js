@@ -764,25 +764,62 @@ test('a topic created for an old assistant cannot switch the new assistant view'
     fixture.dom.window.close();
 });
 
-test('only the newest concurrent topic creation may select its result', async () => {
-    const fixture = createFixture();
+async function selectAgentA(fixture) {
     const selected = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
     await new Promise(resolve => setImmediate(resolve));
     fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
     await selected;
+}
 
-    const first = fixture.chatManager.createNewTopicForItem('agent-a', 'agent');
-    const second = fixture.chatManager.createNewTopicForItem('agent-a', 'agent');
+test('点新建话题立即清成空白页，连点只建一个；空白页上打的字和按下的发送归新话题', async () => {
+    const requests = [];
+    const fixture = createFixture({
+        topicAdmissionSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
+    });
+    await selectAgentA(fixture);
+    const input = fixture.window.document.getElementById('messageInput');
+    const creating = fixture.chatManager.createNewTopicForItem('agent-a', 'agent');
+    assert.equal(fixture.state().topicId, null);
+    assert.deepEqual(fixture.state().history, []);
+    assert.deepEqual(fixture.state().visibleMessageIds.filter(Boolean), []);
+
+    await fixture.chatManager.createNewTopicForItem('agent-a', 'agent');
+    assert.equal(fixture.createTopicRequests.get('agent-a').length, 1);
+
+    input.value = '新话题的第一句';
+    const sending = fixture.chatManager.handleSendMessage();
+    const pressedAgain = fixture.chatManager.handleSendMessage();
     await new Promise(resolve => setImmediate(resolve));
-    const requests = fixture.createTopicRequests.get('agent-a');
-    requests[1].resolve({ success: true, topicId: 'topic-a-newest', topicName: 'Newest' });
-    await second;
-    requests[0].resolve({ success: true, topicId: 'topic-a-older', topicName: 'Older' });
-    await first;
+    assert.equal(requests.length, 0);
+    fixture.createTopicRequests.get('agent-a')[0].resolve({ success: true, topicId: 'topic-a-new', topicName: 'New' });
+    await Promise.all([creating, sending, pressedAgain]);
+    assert.equal(fixture.state().topicId, 'topic-a-new');
+    assert.equal(requests.length, 1);
+    assert.match(JSON.stringify(requests[0]), /topic-a-new/);
+    assert.deepEqual(fixture.state().history.map(message => message.content), ['新话题的第一句']);
+    fixture.dom.window.close();
+});
 
-    const state = fixture.state();
-    assert.equal(state.topicId, 'topic-a-newest');
-    assert.deepEqual(state.history, []);
+test('新建话题失败时回到原话题，空白页上打的字保留，等着的发送不发出', async () => {
+    const requests = [];
+    const notices = [];
+    const fixture = createFixture({
+        showToastNotification: (...args) => notices.push(args),
+        topicAdmissionSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
+    });
+    await selectAgentA(fixture);
+    const before = fixture.state();
+    const creating = fixture.chatManager.createNewTopicForItem('agent-a', 'agent');
+    const input = fixture.window.document.getElementById('messageInput');
+    input.value = '还没发出的话';
+    const sending = fixture.chatManager.handleSendMessage();
+    fixture.createTopicRequests.get('agent-a')[0].resolve({ success: false, error: '磁盘已满' });
+    await Promise.all([creating, sending]);
+    assert.equal(fixture.state().topicId, before.topicId);
+    assert.deepEqual(fixture.state().history.map(message => message.id), before.history.map(message => message.id));
+    assert.equal(input.value, '还没发出的话');
+    assert.equal(requests.length, 0);
+    assert.ok(notices.some(([message]) => message === '创建新话题失败: 磁盘已满'));
     fixture.dom.window.close();
 });
 
@@ -1539,6 +1576,35 @@ test('发送先等刚才的编辑存完；编辑没存成就不发，草稿放�
             assert.equal(input.value, saved ? '' : '接着问');
             assert.equal(fixture.state().history.length, saved ? 2 : 1);
             if (!saved) assert.match(notices.at(-1)[0], /编辑没有保存成功，消息未发送/);
+        } finally { fixture.dom.window.close(); }
+    }
+});
+
+test('附件还在处理时按发送：处理完再发一次；处理失败、切走话题或草稿有改动就不发', async () => {
+    for (const kind of ['done', 'failed', 'switched', 'edited']) {
+        const processing = deferred();
+        const requests = [];
+        const notices = [];
+        const fixture = createFixture({
+            showToastNotification: (...args) => notices.push(args),
+            topicAdmissionSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
+        });
+        try {
+            await selectAdmissionFixture(fixture);
+            let pending = [processing.promise];
+            fixture.attachmentRef.processingIn = () => pending;
+            const input = fixture.window.document.getElementById('messageInput');
+            input.value = '看看这个文件';
+            const sending = Promise.all([fixture.chatManager.handleSendMessage(), fixture.chatManager.handleSendMessage()]);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(requests.length, 0);
+            if (kind === 'edited') input.value = '看看这个文件，还有';
+            if (kind === 'switched') await fixture.chatManager.selectTopic('topic-b-2');
+            pending = [];
+            processing.resolve(kind !== 'failed');
+            await sending;
+            assert.equal(requests.length, kind === 'done' ? 1 : 0, kind);
+            if (kind !== 'done') assert.match(notices.at(-1)[0], /消息未发送，草稿已保留/);
         } finally { fixture.dom.window.close(); }
     }
 });

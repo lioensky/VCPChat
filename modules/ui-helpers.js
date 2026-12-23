@@ -1160,7 +1160,8 @@
 
         const ownerDoc = attachmentPreviewArea.ownerDocument || document;
         attachmentPreviewArea.innerHTML = ''; // Clear previous previews
-        if (attachedFiles.length === 0) {
+        const pendingFiles = options?.pendingFiles || []; // 还在处理的附件，只显示名称
+        if (attachedFiles.length === 0 && pendingFiles.length === 0) {
             attachmentPreviewArea.style.display = 'none';
             return;
         }
@@ -1300,6 +1301,21 @@
             prevDiv.appendChild(removeBtn);
     
             attachmentPreviewArea.appendChild(prevDiv);
+        });
+
+        pendingFiles.forEach(({ name, type }) => {
+            const pendingDiv = ownerDoc.createElement('div');
+            pendingDiv.className = 'attachment-preview-item';
+            pendingDiv.setAttribute('aria-busy', 'true');
+            pendingDiv.title = `${name} · 正在处理`;
+            const iconSpan = ownerDoc.createElement('span');
+            iconSpan.className = 'file-preview-icon';
+            iconSpan.innerHTML = uiHelperFunctions.resolveAttachmentFileVisual(name, type).iconMarkup;
+            const nameSpan = ownerDoc.createElement('span');
+            nameSpan.className = 'file-preview-name';
+            nameSpan.textContent = name.length > 20 ? name.substring(0, 17) + '...' : name;
+            pendingDiv.append(iconSpan, nameSpan);
+            attachmentPreviewArea.appendChild(pendingDiv);
         });
 
         if (typeof options?.mountSortable === 'function' && attachedFiles.length >= 2) {
