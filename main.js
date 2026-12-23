@@ -940,8 +940,8 @@ function recordMainWindowResponsiveness(responsive, source) {
 
 function createWindow({ deferLoad = false } = {}) {
     mainWindow = new BrowserWindow({
-        width: 1300,
-        height: 800,
+        width: 1370,
+        height: 860,
         minWidth: 900,
         minHeight: 600,
         frame: false, // 移除原生窗口框架
