@@ -464,7 +464,7 @@ test('模板分页逐页预览：翻页不重新生成；复制当前页，保�
     assert.equal(f.$('[data-setting="width"]').closest('[data-long]').hidden, true);
     assert.equal(f.$('[data-page-options]').hidden, false);
     await until(() => renders.length === 2 && !f.action('copy').disabled);
-    assert.deepEqual(renders[1], { ...defaults, width: 450, scale: 2.4, pad: 0, page: { width: 1080, height: 1920 } });
+    assert.deepEqual(renders[1], { ...defaults, width: 427, scale: 2.53, pad: 0, page: { width: 1080, height: 1920 } });
     // 只有三种竖版比例，没有自定义尺寸
     assert.deepEqual([...f.window.document.querySelectorAll('[data-ratio]')].map((button) => button.dataset.ratio), ['9:16', '9:20', '3:4']);
     assert.equal(f.window.document.querySelector('[data-dimension]'), null);

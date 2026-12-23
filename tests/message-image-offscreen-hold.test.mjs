@@ -66,7 +66,7 @@ test('两处同时持有时，放开一处仍保持', async () => {
 });
 
 for (const cold of [true, false]) {
-    test(cold ? '开窗列出冷消息卡片并释放持有' : '预览后回收重建仍按原选择过滤，内容变化时拒绝错删', async (t) => {
+    test(cold ? '开窗列出冷消息卡片并释放持有；重新收集时内容已变化则拒绝错删' : '实时预览按勾选取下卡片，成图沿用同一份快照', async (t) => {
         const html = '<div id="vcp-root"><section>甲</section><section>乙</section></div>';
         const f = fixture(html);
         const { item, owner } = f;
@@ -98,13 +98,14 @@ for (const cold of [true, false]) {
         mod.install({
             messageRenderer: { holdMessagesForCapture: owner.hold },
             chatAPI: {
-                messageImageRender: async ({ items }) => { payloads.push(items[0].html); return Uint8Array.of(1); },
+                messageImageRender: async (payload) => { payloads.push(payload); return Uint8Array.of(1); },
                 messageImageOutput: async () => ({ ok: true }),
             },
         });
         const $ = (selector) => doc.querySelector('dialog ' + selector);
         const wait = async (fn) => {
-            for (let i = 0; i < 100 && !fn(); i++) await pause(10);
+            // jsdom 不载入样式表，实时预览会等满 2.5 秒上限
+            for (let i = 0; i < 500 && !fn(); i++) await pause(10);
             assert.ok(fn(), $('[role="status"]')?.textContent);
         };
         const items = [item];
@@ -121,22 +122,29 @@ for (const cold of [true, false]) {
         void mod._test.exportItems(items, 'copy');
         await wait(() => $('[data-card="1"]'));
         if (cold) assert.match($('[data-card="2"]').parentElement.textContent, /消息 2.*另一条消息/);
-        if (!cold) {
-            $('[data-action="generate-stage"]').click();
-            await wait(() => !$('[data-action="copy"]').disabled);
-        }
+        await wait(() => !$('[data-action="copy"]').disabled);
         await owner.check();
         assert.equal(item.dataset.vcpDomEvicted, 'true');
         $('[data-card="0"]').click();
-        $(cold ? '[data-action="generate-stage"]' : '[data-action="generate"]').click();
-        await wait(() => !$('[data-action="copy"]').disabled);
-        assert.doesNotMatch(payloads.at(-1), /甲/);
-        assert.match(payloads.at(-1), /乙/);
-        item.querySelector('section').textContent = '丙';
-        $('[data-mode="custom"]').click();
-        $('[data-action="generate"]').click();
-        await wait(() => /内容已变化/.test($('[role="status"]').textContent));
-        await owner.check();
-        assert.equal(item.dataset.vcpDomEvicted, 'true');
+        const shown = () => $('iframe').contentDocument.querySelector('[id="vcp-root"]').textContent;
+        assert.equal(shown(), '乙');
+        $('[data-card="0"]').click();
+        assert.equal(shown(), '甲乙');
+        $('[data-card="0"]').click();
+        assert.equal(payloads.length, 0, '调整设置不生成 PNG');
+        if (cold) {
+            await owner.hold([item]).then((release) => {
+                item.querySelector('section').textContent = '丙';
+                release();
+            });
+            $('[data-setting="tools"]').click();
+            await wait(() => /内容已变化/.test($('[role="status"]').textContent));
+        } else {
+            $('[data-action="copy"]').click();
+            await wait(() => !doc.querySelector('dialog'));
+            assert.equal(payloads.length, 1);
+            assert.deepEqual(payloads[0].layout.omitted, [0]);
+            assert.match(payloads[0].items[0].html, /甲.*乙/);
+        }
     });
 }

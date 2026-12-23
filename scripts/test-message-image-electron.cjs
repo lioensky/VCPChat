@@ -196,9 +196,12 @@ async function test() {
     try {
         await win.loadFile(path.join(tmp, 'main.html'));
         await js(fs.readFileSync(path.join(root, 'modules/ui-system/contribution-registry.js'), 'utf8'));
-        const bytes = await js(`(async()=>{const {install}=await import(new URL('modules/messageImage/renderer/index.js',document.baseURI));install();const item=document.querySelector('.message-item');void window.VCPContributions.commands.execute('message-menu.message-image-copy-image',{messageItem:item});const wait=async(fn)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,50));}throw Error(document.querySelector('dialog')?.innerText||'no preview')};const genBtn=()=>document.querySelector('dialog [data-action=generate-stage]:not([hidden])')||document.querySelector('dialog [data-action=generate]:not([hidden])');await wait(genBtn);genBtn().click();const ready=()=>document.querySelector('dialog [data-action=save]:enabled');await wait(ready);document.querySelector('[data-setting=timestamps]').click();await wait(()=>genBtn()&&!genBtn().disabled);genBtn().click();await wait(ready);const image=document.querySelector('dialog img');const data=Array.from(new Uint8Array(await (await fetch(image.src)).arrayBuffer()));ready().click();await wait(()=>!document.querySelector('dialog'));return data})()`);
-        assert.deepEqual(fs.readFileSync(dest), Buffer.from(bytes));
-        console.log(`Preview equals saved PNG (${bytes.length} bytes)`);
+        const size = await js(`(async()=>{const {install}=await import(new URL('modules/messageImage/renderer/index.js',document.baseURI));install();const item=document.querySelector('.message-item');void window.VCPContributions.commands.execute('message-menu.message-image-copy-image',{messageItem:item});const wait=async(fn)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,50));}throw Error(document.querySelector('dialog')?.innerText||'no preview')};const ready=()=>document.querySelector('dialog [data-action=save]:enabled');await wait(ready);document.querySelector('[data-setting=timestamps]').click();await wait(ready);if(!document.querySelector('dialog iframe'))throw Error('no live preview');const size=document.querySelector('dialog [data-value=size]').textContent;ready().click();await wait(()=>!document.querySelector('dialog'));return size})()`);
+        const png = nativeImage.createFromPath(dest).getSize();
+        // 非整数 DPR 下两个窗口各自取整，允许差 1 个 CSS 像素（按最高 2 倍计）
+        const [width, height] = size.match(/\d+/g).map(Number);
+        assert.ok(Math.abs(width - png.width) <= 2 && Math.abs(height - png.height) <= 2, `${size} / ${png.width} × ${png.height}`);
+        console.log(`Live preview size matches saved PNG (${size})`);
         const folder = path.join(tmp, 'pages');
         fs.mkdirSync(folder);
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });

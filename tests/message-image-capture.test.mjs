@@ -660,7 +660,7 @@ test('严格动画岛可选，深层段落或图标不会让外层布局容器�
     assert.equal(cards.at(-1).node.id, 'vcp-root');
 });
 
-test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片与适应内容标记写入负载', () => {
+test('exportCards 列出回复里 HTML 内容的纵向卡片；取下的卡片与适应内容标记写入负载', () => {
     const dom = new JSDOM(`<!DOCTYPE html><body><div id="chatMessages">
         <div class="message-item assistant" data-message-id="1" style="padding:0">
             <div class="details-and-bubble-wrapper"><div class="md-content">
@@ -684,19 +684,23 @@ test('exportCards 列出回复里 HTML 内容的纵向卡片；排除的卡片�
     try {
         const cards = exportCards(items);
         assert.deepEqual(cards.map((card) => card.label), ['消息 1 · 1. 今日天气', '消息 1 · 2. 未来三天', '消息 2 · 3. 单块内容']);
-        const settings = { tools: true, thoughts: true, pad: 0, scale: 1, fit: true, width: null, excluded: new Set([cards[0].node, cards[2].root]) };
+        const settings = { tools: true, thoughts: true, pad: 0, scale: 1, fit: true, width: null, omittedCards: [0, 2] };
         const payload = collectCapturePayload(items, settings, { background: { r: 0, g: 0, b: 0 } });
-        assert.doesNotMatch(payload.items[0].html, /今日天气/);
-        assert.match(payload.items[0].html, /未来三天/);
-        assert.doesNotMatch(payload.items[1].html, /单块内容/);
+        // 快照保留全部卡片并标上序号，取下哪几张由排版时决定
+        assert.match(payload.items[0].html, /data-message-image-cards=""/);
+        assert.match(payload.items[0].html, /data-message-image-card="0"[^>]*>\s*<div class="t"/);
+        assert.match(payload.items[0].html, /data-message-image-card="1"/);
+        assert.match(payload.items[1].html, /id="vcp-root" data-message-image-card="2"/);
+        assert.deepEqual(payload.layout, { fontSize: 0, stretch: false, omitted: [0, 2], transparent: false });
         assert.equal(payload.items[0].fit, true);
         assert.equal(collectCapturePayload([items[1]], settings).items[0].fit, true);
         assert.equal(payload.items[1].fit, true);
         assert.equal(payload.page, undefined);
         const paged = collectCapturePayload(items.slice(0, 1), { ...settings, fit: undefined, width: 360, page: { width: 1080, height: 1920 } },
-            { background: { r: 0, g: 0, b: 0 }, page: { width: 1080, height: 1920 } });
+            { background: { r: 0, g: 0, b: 0 } });
         assert.deepEqual(paged.page, { width: 1080, height: 1920 });
-        assert.match(paged.items[0].html, /class="md-content" style="width: 100%[^"]*max-width: 100%/);
+        assert.equal(paged.items[0].width, 360);
+        assert.equal(paged.layout.stretch, true);
     } finally {
         globalThis.window = prevWindow;
         globalThis.getComputedStyle = prevGetComputedStyle;

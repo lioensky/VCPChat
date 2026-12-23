@@ -4,8 +4,9 @@
 // 选中的整块提亮一档；输入框换成操作条。点“生成预览”时在主窗口静态提取消息 DOM 与生效样式，
 // 交给主进程原生离屏窗口（../captureEngine.js）光栅化并竖着拼成一张 PNG，复制到剪贴板或存成文件。
 
-import { THOUGHT_BLOCKS, TIMESTAMP_SELECTOR, TOOL_BLOCKS, collectCapturePayload, contentWidth, exportCards } from './layout.js';
+import { THOUGHT_BLOCKS, TIMESTAMP_SELECTOR, TOOL_BLOCKS, collectMessages, contentWidth, exportCards, withSettings } from './layout.js';
 import { SLICE, normalizeScale } from './exportMath.js';
+import { mountLive } from './livePreview.js';
 
 const STYLESHEET = new URL('./shareImage.css', import.meta.url).href;
 
@@ -70,18 +71,28 @@ function awaitAbortable(promise, signal) {
 
 let sliceLimit = SLICE; // 测试可调小，验证分段接缝
 
-async function renderPreview(items, settings, { signal } = {}, cardKeys) {
-    throwIfAborted(signal);
-    const background = backgroundOf(document.getElementById('chatMessages'));
-    let payload = null;
-    const release = await holdItems(items, signal);
-    try {
+// 消息快照：只在“消息内容”的开关变化时重新收集，预览和成图用同一份。
+function createSnapshot(items, cardKeys = () => undefined) {
+    let last = null;
+    return async (settings, signal) => {
         throwIfAborted(signal);
-        const selected = pickCards(items, settings, cardKeys);
-        payload = collectCapturePayload(items, selected, { background, gap: GAP, sliceLimit, page: settings.page });
-    } finally {
-        release();
-    }
+        const key = [settings.tools, settings.thoughts, settings.timestamps].join();
+        if (last?.key === key) return last.payload;
+        const background = backgroundOf(document.getElementById('chatMessages'));
+        const release = await holdItems(items, signal);
+        try {
+            throwIfAborted(signal);
+            checkCards(items, cardKeys());
+            last = { key, payload: collectMessages(items, settings, { background, gap: GAP, sliceLimit }) };
+            return last.payload;
+        } finally {
+            release();
+        }
+    };
+}
+
+async function renderPreview(items, settings, { signal } = {}, snapshot = createSnapshot(items)) {
+    const payload = withSettings(await snapshot(settings, signal), settings);
     throwIfAborted(signal);
     const requestId = `msgimg-${++requestSeq}`;
     const onAbort = () => {
@@ -129,16 +140,12 @@ function contentKinds(items) {
 // 回收重建后节点引用会失效。面板只保存顺序和内容，生成时在持有期间重新定位。
 const cardKey = ({ label, node }) => [label, node.localName, node.textContent, node.querySelector('img')?.getAttribute('src')].join('\0');
 
-function pickCards(items, settings, keys) {
-    const omitted = new Set(settings.omittedCards);
-    if (!omitted.size) return settings;
+function checkCards(items, keys) {
+    if (!keys) return;
     const cards = exportCards(items);
     if (cards.length !== keys.length || cards.some((card, i) => cardKey(card) !== keys[i])) {
         throw new Error('消息内容已变化，请关闭并重新打开预览。');
     }
-    const kept = new Set(cards.filter((_, i) => !omitted.has(i)).map((card) => card.root));
-    const excluded = new Set([...omitted].map((i) => (kept.has(cards[i].root) ? cards[i].node : cards[i].root)));
-    return { ...settings, excluded };
 }
 
 let previewActive = false;
@@ -150,6 +157,7 @@ async function exportItems(items, how) {
     try {
         const { openPreview } = await import('./preview.js');
         let cardKeys;
+        const snapshot = createSnapshot(items, () => cardKeys);
         return await openPreview({
             initialWidth: Math.max(...items.map(contentWidth)),
             initialScale: normalizeScale(window.devicePixelRatio || 1),
@@ -168,7 +176,8 @@ async function exportItems(items, how) {
                     release?.();
                 }
             },
-            render: (settings, ctx) => renderPreview(items, settings, ctx, cardKeys),
+            live: async (settings, stage, { signal } = {}) => mountLive(await snapshot(settings, signal), stage, signal),
+            render: (settings, ctx) => renderPreview(items, settings, ctx, snapshot),
             output: (action, bytes) => chatAPI.messageImageOutput(action, bytes),
             isCurrent: () => topic === topicKey() && items.every((node) => node.isConnected),
         });

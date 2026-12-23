@@ -200,7 +200,6 @@ function cloneFilteredNode(doc, sourceNode, settings, rootItem) {
             || sourceNode.classList?.contains('message-attachment-remove-btn')) {
             return { node: null, removedTool: false };
         }
-        if (settings.excluded?.has(sourceNode)) return { node: null, removedTool: false };
         if (!settings.tools && matchesAny(sourceNode, TOOL_BLOCKS)) return { node: null, removedTool: true };
         if (!settings.thoughts && matchesAny(sourceNode, THOUGHT_BLOCKS)) return { node: null, removedTool: false };
         if (settings.timestamps === false && sourceNode.matches?.(TIMESTAMP_SELECTOR)) return { node: null, removedTool: false };
@@ -242,6 +241,8 @@ function cloneFilteredNode(doc, sourceNode, settings, rootItem) {
     }
 
     const clone = doc.importNode(sourceNode, false);
+    const mark = settings.marks?.get(sourceNode);
+    if (mark) clone.setAttribute(...mark);
     for (const attr of [...(clone.attributes || [])]) {
         if (attr.name.toLowerCase().startsWith('on')) clone.removeAttribute(attr.name);
     }
@@ -270,11 +271,7 @@ function cloneFiltered(doc, sourceNode, settings, rootItem) {
 
 function serializeStaticItem(source, settings) {
     const doc = source.ownerDocument || document;
-    const width = settings.width ?? contentWidth(source);
-    const scaledWidth = Math.ceil(Math.ceil(width) * Number(settings.scale || 1));
-    if (!(width > 0) || scaledWidth <= 0) throw new Error('有一条消息没有内容可画。');
-    if (scaledWidth > 32767) throw new Error('图片过宽，请减小排版宽度或降低清晰度。');
-
+    const width = contentWidth(source);
     const clone = cloneFiltered(doc, source, settings, source);
     if (!clone) throw new Error('有一条消息没有内容可画。');
     clone.removeAttribute('data-message-image-picked');
@@ -293,14 +290,7 @@ function serializeStaticItem(source, settings) {
     })) {
         clone.style.setProperty(key, value, 'important');
     }
-    // 模板分页：页面较窄，让助手正文占满页宽，不再按聊天区的气泡比例收窄。
-    if (settings.page) {
-        const body = clone.querySelector(':scope.assistant > .details-and-bubble-wrapper > .md-content');
-        for (const key of ['width', 'max-width']) body?.style.setProperty(key, '100%', 'important');
-    }
-    // 适应内容保留原排版，在离屏窗口按整组消息的可见范围裁切。
-    const fit = Boolean(settings.fit) && settings.width == null && source.matches?.('.assistant, .user');
-    return fit ? { html: clone.outerHTML, width, fit } : { html: clone.outerHTML, width };
+    return { html: clone.outerHTML, width, bubble: Boolean(source.matches?.('.assistant, .user')) };
 }
 
 function collectHeadNodes(doc) {
@@ -335,13 +325,19 @@ function collectAncestors(firstItem, body) {
     return ancestors;
 }
 
-export function collectCapturePayload(items, settings, { background, gap = 8, sliceLimit, page } = {}) {
+// 消息的静态快照：只取决于“消息内容”的几个开关；宽度、字号、留白和取下的卡片由 withSettings 写入，不用重新收集。
+export function collectMessages(items, settings, { background, gap = 8, sliceLimit } = {}) {
     if (!Array.isArray(items) || !items.length || items.length > 500) {
         throw new Error('一次请选择 1 至 500 条消息。');
     }
     const doc = items[0].ownerDocument || document;
     const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
-    const serializedItems = items.map((item) => serializeStaticItem(item, settings));
+    const marks = new Map();
+    exportCards(items).forEach(({ root, node }, index) => {
+        if (root !== node) marks.set(root, ['data-message-image-cards', '']);
+        marks.set(node, ['data-message-image-card', String(index)]);
+    });
+    const serializedItems = items.map((item) => serializeStaticItem(item, { ...settings, marks }));
     return {
         baseHref: doc.baseURI,
         viewportWidth: Math.max(0, Math.ceil(Number(win?.innerWidth) || 0)),
@@ -351,10 +347,36 @@ export function collectCapturePayload(items, settings, { background, gap = 8, sl
         ancestors: collectAncestors(items[0], doc.body),
         items: serializedItems,
         background: background ? [background.r, background.g, background.b] : [20, 17, 14],
-        scale: settings.scale,
-        pad: settings.pad,
         gap,
         sliceLimit,
-        ...(page ? { page } : {}),
     };
+}
+
+export function withSettings(payload, settings) {
+    const items = payload.items.map(({ html, width: original, bubble }) => {
+        const width = settings.width ?? original;
+        const scaledWidth = Math.ceil(Math.ceil(width) * Number(settings.scale || 1));
+        if (!(width > 0) || scaledWidth <= 0) throw new Error('有一条消息没有内容可画。');
+        if (scaledWidth > 32767 && !settings.font) throw new Error('图片过宽，请减小排版宽度或降低清晰度。');
+        // 适应内容保留原排版，按整组消息的可见范围裁切。
+        const fit = Boolean(settings.fit || settings.font) && settings.width == null && bubble;
+        return fit ? { html, width, fit } : { html, width };
+    });
+    return {
+        ...payload,
+        items,
+        scale: settings.scale,
+        pad: settings.pad,
+        layout: {
+            fontSize: settings.font || 0,
+            stretch: Boolean(settings.page || settings.font),
+            omitted: settings.omittedCards || [],
+            transparent: Boolean(settings.transparent),
+        },
+        ...(settings.page ? { page: settings.page } : {}),
+    };
+}
+
+export function collectCapturePayload(items, settings, options) {
+    return withSettings(collectMessages(items, settings, options), settings);
 }

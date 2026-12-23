@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
-import { formats, pageScale, ratios } from '../modules/messageImage/renderer/pageFormats.js';
+import { formats, pageScale, ratios, withFont } from '../modules/messageImage/renderer/pageFormats.js';
 
 const require = createRequire(import.meta.url);
 const { fitMediaToPage, measureBreaks, planPages } = require('../modules/messageImage/pagePlan.js');
@@ -69,14 +69,16 @@ test('超长且没有断点时按页高硬切，每页不超过可缩小的上�
     assert.throws(() => planPages([{ height: 101 * 772, breaks: [] }], 540), /100 页/);
 });
 
-test('只有竖版预设：手机按 450 宽、平板按 768 宽排版，倍率由输出像素决定', () => {
+test('只有竖版预设：手机按 427 宽、平板按 768 宽排版，倍率由输出像素和字号决定', () => {
     assert.deepEqual(ratios.map(([, ratio]) => ratio), ['9:16', '9:20', '3:4']);
     assert.ok(ratios.every(([, , w, h]) => h > w));
     assert.deepEqual(formats.map((format) => [format[1], format[2], format[4], pageScale(format)]), [
-        [1080, 1920, 450, 2.4], [1440, 2560, 450, 3.2],
-        [1080, 2400, 450, 2.4], [1440, 3200, 450, 3.2],
+        [1080, 1920, 427, 2.53], [1440, 2560, 427, 3.38],
+        [1080, 2400, 427, 2.53], [1440, 3200, 427, 3.38],
         [768, 1024, 768, 1], [1536, 2048, 768, 2],
     ]);
+    const large = withFont(formats[0], 20);
+    assert.deepEqual([large[1], large[2], large[4], pageScale(large)], [1080, 1920, 320, 3.38]);
 });
 
 test('captureEngine 分页模式按每页的缩放逐段截取，居中贴到页宽上，返回每页一份 PNG', async () => {
@@ -259,4 +261,30 @@ test('placeBitmaps 按位置贴到底板上，空处为底色，超出底板的�
     assert.deepEqual(at(1, 1), [0, 0, 255]);
     assert.deepEqual(at(3, 2), [0, 255, 0]);
     assert.deepEqual(at(1, 2), [3, 2, 1]);
+});
+
+test('带边框的小块不从中间断开；一行大字按标题处理，不留在页底', (t) => {
+    const item = measured(t, 1200, `<p data-y="0 600"></p>
+        <div style="border:1px solid red" data-y="610 760"><p data-y="620 680"></p><p data-y="690 750"></p></div>
+        <div style="font-size:30px" data-y="800 840">小标题</div><p data-y="850 1190">正文</p>`);
+    assert.ok(!item.breaks.some(([y]) => y > 610 && y < 760), JSON.stringify(item.breaks));
+    assert.ok(!item.breaks.some(([y]) => y > 800 && y < 910), JSON.stringify(item.breaks));
+    assert.ok(item.breaks.some(([y]) => y >= 760 && y <= 800), JSON.stringify(item.breaks));
+});
+
+test('切在卡片内的两段之间时上下各留空隙', (t) => {
+    const item = measured(t, 1000, `<div id="vcp-root" data-y="0 1000"><section data-y="0 1000"><p data-y="20 480"></p><p data-y="520 980"></p></section></div>`);
+    assert.deepEqual(item.breaks.filter(([y]) => y > 400 && y < 600), [[490, 1, 510]]);
+});
+
+test('头像和名字不单独留在页底', (t) => {
+    const item = measured(t, 900, `<div class="name-time-block" data-y="0 20"></div><div class="md-content" data-y="30 900"><p data-y="60 880">正文</p></div>`, [[60, 90], [100, 130]]);
+    assert.ok(!item.breaks.some(([y]) => y < 90), JSON.stringify(item.breaks));
+});
+
+test('placeBitmaps 的底色可以透明，颜色按不透明度预乘', () => {
+    const at = (background) => [...placeBitmaps([], { width: 1, height: 1, background }).data];
+    assert.deepEqual(at([10, 20, 30, 0]), [0, 0, 0, 0]);
+    assert.deepEqual(at([100, 200, 50, 51]), [10, 40, 20, 51]);
+    assert.deepEqual(at([10, 20, 30]), [30, 20, 10, 255]);
 });

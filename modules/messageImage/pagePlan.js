@@ -7,13 +7,14 @@
 // 全部按 CSS 像素计算。
 
 const { cardBlocks, ISLAND } = require('./cardBlocks.mjs');
+const { mainFont } = require('./captureDocument.mjs');
 const MAX_PAGES = 100;
 const MIN_ZOOM = 0.7;
 // 断点级别：0 卡片之间，1 卡片内段落之间，2 段落内的行之间。
 const BREAK_COST = [0, 300, 600];
 const COST = { page: 1000, cut: 5000, shrink: 300 };
 
-// 在捕获窗口里执行（captureEngine 连同 cardBlocks 一起注入）。返回 [[y, 级别, 续页起点], ...]，均为相对消息上沿的整数 CSS 像素：
+// 在捕获窗口里执行（captureEngine 连同 cardBlocks、mainFont 一起注入）。返回 [[y, 级别, 续页起点], ...]，均为相对消息上沿的整数 CSS 像素：
 // 本页可以在 y 处结束，下一页从续页起点开始。卡片之间的空白不放在页首或页尾，此时续页起点为下一张卡的上沿。
 function measureBreaks(item) {
     const CARDS = [
@@ -25,6 +26,8 @@ function measureBreaks(item) {
     const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
     const BLOCKS = `p,li,pre,blockquote,figure,table,${HEADINGS}`;
     const ATOMS = 'img,canvas,svg,video,tr,hr,.frac-line';
+    const WHOLE = 240; // 带边框或底色的小块不超过这个高度时不从中间断开
+    const CLEAR = /^$|^transparent$|^rgba\(.*,\s*0\)$|\/\s*0\)$/;
     const box = item.getBoundingClientRect();
     const origin = box.top;
     const full = Math.ceil(box.height);
@@ -40,14 +43,25 @@ function measureBreaks(item) {
         // 末行到气泡底边不能单独成页。只保护尾部，保留正文内部的卡片级别。
         if (node && end > lastLine && end <= bottom && body?.contains(node)) lastLine = end;
     };
+    const cards = [];
     for (const root of item.querySelectorAll(ISLAND)) {
         if (root.parentElement?.closest(ISLAND) || root.closest('pre,code')) continue;
-        for (const card of cardBlocks(root, true)) add('card', card.getBoundingClientRect());
+        cards.push(...cardBlocks(root, true));
     }
+    const boxes = cards.map((card) => card.getBoundingClientRect());
+    for (const rect of boxes) add('card', rect);
     for (const node of item.querySelectorAll(CARDS)) add('card', node.getBoundingClientRect());
     for (const node of item.querySelectorAll(BLOCKS)) add('block', node.getBoundingClientRect());
+    const doc = item.ownerDocument;
+    const view = doc.defaultView;
     // 标题、紧挨着的上方小标签和下一块的开头算一个整体，不把标题留在页底。
-    for (const heading of item.querySelectorAll(HEADINGS)) {
+    // HTML 内容里不少标题只是一行大字的 div，按字号认。
+    const large = mainFont([item]) * 1.2;
+    const isTitle = (node) => node.matches(HEADINGS) || (node.textContent.length <= 80 && node.textContent.trim()
+        && parseFloat(view.getComputedStyle(node).fontSize) >= large
+        && [...node.children].every((child) => view.getComputedStyle(child).display === 'inline'));
+    for (const heading of item.querySelectorAll(`${HEADINGS},div,p`)) {
+        if (!isTitle(heading)) continue;
         const rect = heading.getBoundingClientRect();
         const before = heading.previousElementSibling?.getBoundingClientRect();
         const after = heading.nextElementSibling?.getBoundingClientRect();
@@ -55,8 +69,19 @@ function measureBreaks(item) {
         const bottom = after && after.height ? after.top + Math.min(after.height, 60) : rect.bottom;
         add('atom', { top, bottom });
     }
-    const doc = item.ownerDocument;
-    const view = doc.defaultView;
+    // 带边框或底色的小块（并排小卡、公式框）看上去是一个整体：矮的不断开，高的尽量不断。
+    for (const node of item.querySelectorAll(':not(:empty)')) {
+        if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || cards.some((card) => node.contains(card))) continue;
+        const css = view.getComputedStyle(node);
+        if (['inline', 'contents'].includes(css.display) || ['absolute', 'fixed'].includes(css.position)) continue;
+        if (node === body || node.matches('.details-and-bubble-wrapper')) continue;
+        const framed = ['Top', 'Right', 'Bottom', 'Left'].some((side) => parseFloat(css[`border${side}Width`]) > 0
+            && css[`border${side}Style`] !== 'none' && !CLEAR.test(css[`border${side}Color`]));
+        if (!framed && CLEAR.test(css.backgroundColor) && (css.backgroundImage || 'none') === 'none') continue;
+        const rect = node.getBoundingClientRect();
+        add(rect.height <= WHOLE ? 'atom' : 'block', rect);
+        if (rect.height > WHOLE) boxes.push(rect);
+    }
     // 空盒子也可能画了背景或边框（例如纯样式分割条）；跳过绝对/固定定位的空装饰遮罩，超高流内空条归入 block 以免锁死内部断点。
     for (const node of item.querySelectorAll(ATOMS)) {
         if (node.parentElement?.closest('svg')) continue;
@@ -71,10 +96,27 @@ function measureBreaks(item) {
     }
     const walker = doc.createTreeWalker(item, 4 /* NodeFilter.SHOW_TEXT */);
     const range = doc.createRange();
+    const lines = [];
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
         if (!text.length || text.parentElement?.closest('style,script,svg')) continue;
         range.selectNodeContents(text);
-        for (const rect of range.getClientRects()) add('atom', rect, text);
+        for (const rect of range.getClientRects()) {
+            add('atom', rect, text);
+            if (text.data.trim()) lines.push(rect);
+        }
+    }
+    // 头像、名字和正文开头算一个整体，不单独留在页底。
+    if (body) {
+        const start = body.getBoundingClientRect().top;
+        const first = lines.filter((line) => line.top >= start && line.top < origin + 200).map((line) => line.bottom);
+        if (first.length) add('atom', { top: origin, bottom: Math.min(...first) });
+    }
+    // 框的上沿跟着第一行字，下沿跟着最后一行字，不把一条空边单独留在另一页。
+    for (const { top, bottom: end } of boxes) {
+        const head = lines.filter((line) => line.top >= top && line.top < top + 80).map((line) => line.bottom);
+        const tail = lines.filter((line) => line.bottom <= end && line.bottom > end - 80).map((line) => line.top);
+        if (head.length) add('atom', { top, bottom: Math.min(...head) });
+        if (tail.length) add('atom', { top: Math.max(...tail), bottom: end });
     }
     // 区间按上沿、下沿各自排序，二分求“上沿 < y < 下沿”的区间数。
     const below = (list, value, strict) => {
@@ -109,7 +151,19 @@ function measureBreaks(item) {
         if (last && !level && !last[1] && empty(last[2], y)) last[2] = y;
         else breaks.push([y, level, y]);
     }
-    return breaks;
+    // 切在卡片里面时上下各留一点空隙，文字不贴着页边。
+    const [starts, ends] = [0, 1].map((side) => Object.values(sorted).flatMap((rows) => rows[side]).sort((a, b) => a - b));
+    const result = [];
+    for (const [y, level, resume] of breaks) {
+        const from = Math.ceil(ends[below(ends, y, false) - 1] ?? y);
+        const to = Math.floor(starts[below(starts, y, true)] ?? y);
+        const room = level ? Math.min(10, Math.floor((to - from) / 2)) : 0;
+        const next = room > 0 ? [from + room, level, to - room] : [y, level, resume];
+        const last = result[result.length - 1];
+        if (last && last[0] === next[0] && last[2] === next[2]) last[1] = Math.min(last[1], level);
+        else result.push(next);
+    }
+    return result;
 }
 
 // 在捕获窗口里执行：比一页还高的图片、视频、画布、SVG 等比缩到一页内（留 16px），分页时整块保留，
