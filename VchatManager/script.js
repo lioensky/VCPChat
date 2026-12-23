@@ -70,7 +70,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     // Check if avatar file exists, otherwise use default
                     const avatarExists = await window.api.readFile(avatarPath);
                     const finalAvatarPath = avatarExists ? avatarPath :
-                        (item.type === 'agent' ? 'assets/default_avatar.png' : 'assets/default_group_avatar.png');
+                        (window.vcpDefaultAvatar?.forItem(item)
+                            || (item.type === 'agent' ? 'assets/default_avatar.png' : 'assets/default_group_avatar.png'));
 
                     if (item.type === 'agent') {
                         agents[item.id] = { ...config, id: item.id, avatar: finalAvatarPath };

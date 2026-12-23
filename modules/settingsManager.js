@@ -378,7 +378,7 @@ const settingsManager = (() => {
                 }
             } else {
                 // 头像为空时显示默认头像，不进行颜色提取
-                agentAvatarPreview.src = 'assets/default_avatar.png';
+                agentAvatarPreview.src = globalThis.vcpDefaultAvatar?.forAgent(agentId) || 'assets/default_avatar.png';
                 agentAvatarPreview.hidden = false;
                 // 无头像时添加 no-avatar 类，确保相机图标始终显示
                 if (avatarWrapper) {
@@ -2537,7 +2537,7 @@ function resolveRegexSlots() {
     function handleResetAvatarColors() {
         const agentAvatarPreview = getAgentControl('agentAvatarPreview');
 
-        if (!agentAvatarPreview || !agentAvatarPreview.src || agentAvatarPreview.src === '#' || agentAvatarPreview.src.includes('default_avatar.png')) {
+        if (!agentAvatarPreview || !agentAvatarPreview.src || agentAvatarPreview.src === '#' || /default_avatar(?:_\d)?\.png/.test(agentAvatarPreview.src)) {
             uiHelper.showToastNotification('请先上传头像后再重置颜色', 'warning');
             return;
         }

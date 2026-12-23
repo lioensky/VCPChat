@@ -4463,7 +4463,7 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
                 || null;
 
             const isMissingOrGroupAvatar = !avatarUrlToUse
-                || avatarUrlToUse === 'assets/default_avatar.png'
+                || /^assets\/default_avatar(?:_\d)?\.png$/.test(avatarUrlToUse)
                 || (currentSelectedItem?.avatarUrl && avatarUrlToUse === currentSelectedItem.avatarUrl);
             if (isMissingOrGroupAvatar && matchedItem?.avatarUrl) {
                 avatarUrlToUse = matchedItem.avatarUrl;

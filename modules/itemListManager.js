@@ -1,6 +1,9 @@
 // modules/itemListManager.js
 
 window.itemListManager = (() => {
+    // 没设头像的 Agent 按 ID 取固定配色。
+    const defaultAvatarFor = item => window.vcpDefaultAvatar?.forItem(item)
+        || (item.type === 'group' ? 'assets/default_group_avatar.png' : 'assets/default_avatar.png');
     // --- Private Variables ---
     let itemListUl;
     let electronAPI;
@@ -965,9 +968,9 @@ window.itemListManager = (() => {
         avatarImg.classList.add('avatar');
         // The main process versions avatar URLs by file mtime, so the URL is
         // stable until the avatar changes and the browser cache can serve it.
-        avatarImg.src = item.avatarUrl || (item.type === 'group' ? 'assets/default_group_avatar.png' : 'assets/default_avatar.png');
+        avatarImg.src = item.avatarUrl || defaultAvatarFor(item);
         avatarImg.alt = `${item.name} 头像`;
-        avatarImg.onerror = () => { avatarImg.src = (item.type === 'group' ? 'assets/default_group_avatar.png' : 'assets/default_avatar.png'); };
+        avatarImg.onerror = () => { avatarImg.src = defaultAvatarFor(item); };
 
         // 将头像和顶层说话频谱添加到包装器中。
         if (item.type === 'group' && item.memberPreview && item.memberPreview.length > 0) {
@@ -1170,7 +1173,7 @@ window.itemListManager = (() => {
         const errors = [];
 
         if (agentsResult && !agentsResult.error) {
-            items.push(...agentsResult.map(a => ({ ...a, type: 'agent', id: a.id, avatarUrl: a.avatarUrl || 'assets/default_avatar.png' })));
+            items.push(...agentsResult.map(a => ({ ...a, type: 'agent', id: a.id, avatarUrl: a.avatarUrl || defaultAvatarFor({ type: 'agent', id: a.id }) })));
         } else if (agentsResult && agentsResult.error) {
             errors.push(`加载Agent失败: ${agentsResult.error}`);
         }
