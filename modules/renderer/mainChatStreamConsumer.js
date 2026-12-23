@@ -1,7 +1,11 @@
 import { createNativeToolCallStream } from '../chat/nativeToolCallStream.js';
 import { findToolReturnBoundary } from './toolReturnBoundary.js';
+import { TOOL_BATCH_END_PREFIX } from './toolBatchRegions.js';
+import { TOOL_RESULT_END_MARKER } from './toolResultRegions.js';
 import { splitLeadingReceipt } from '../chat/hostedToolHistory.js';
 
+// 结束标记可能跨任意多个分片，保留这么多尾部字符即可在下一片拼出完整标记。
+const CLOSE_OVERLAP = Math.max(TOOL_BATCH_END_PREFIX.length, TOOL_RESULT_END_MARKER.length) - 1;
 const terminalTypes = new Set(['completed', 'failed', 'cancelled', 'discarded']);
 
 const buildMessage = event => {
@@ -45,6 +49,8 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
         return boundary >= lastHostedReceiptEnd ? boundary : 0;
     }
     let checkedBoundary = 0;
+    let lastCloseStart = -1;
+    let closeTail = '';
     let checkingBoundary = false;
     let active = true;
     let checkingDemand = false;
@@ -87,6 +93,9 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
 
     function checkToolReturn() {
         if (!active || checkingBoundary || context.isGroupMessage || context.groupId) return;
+        // 新的安全点必然以更晚的结束标记收尾；没有就不必重扫全文。
+        // 有候选但暂不安全时保留候选，后续分片继续复查。
+        if (lastCloseStart < checkedBoundary) return;
         const boundary = currentToolBoundary();
         if (!boundary || boundary <= checkedBoundary) return;
         checkedBoundary = boundary;
@@ -157,8 +166,15 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             }
             if (event.type === 'chunk') {
                 (projection?.append || capabilities.append)(messageId, event.text, context, operationId);
+                // 批次号长度不限，只匹配结束标记的固定前缀。
+                const closeWindow = closeTail + event.text;
+                const closeAt = Math.max(closeWindow.lastIndexOf(TOOL_BATCH_END_PREFIX),
+                    closeWindow.lastIndexOf(TOOL_RESULT_END_MARKER));
+                if (closeAt >= 0) lastCloseStart = accumulatedText.length - closeTail.length + closeAt;
+                closeTail = closeWindow.slice(-CLOSE_OVERLAP);
                 accumulatedText += event.text;
-                if (pendingHostedOffset !== null) {
+                // 回执必须整批闭合才能封存，结束标记出现前不截取、不解析。
+                if (pendingHostedOffset !== null && lastCloseStart >= pendingHostedOffset) {
                     const sealed = splitLeadingReceipt(accumulatedText.slice(pendingHostedOffset));
                     if (sealed) {
                         lastHostedReceiptEnd = pendingHostedOffset + sealed.receipt.length
