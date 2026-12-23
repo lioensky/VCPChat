@@ -1018,6 +1018,66 @@ function evaluateRegenerateTailState(historyArray, targetMessageId) {
     };
 }
 
+function createRegenerationThinkingMessage(item, topicId, admissionToken) {
+    return {
+        role: 'assistant',
+        name: item.name || 'AI',
+        content: '',
+        timestamp: Date.now(),
+        id: `msg_${Date.now()}_assistant_${Math.random().toString(36).substring(2, 9)}`,
+        isThinking: true,
+        avatarUrl: item.avatarUrl,
+        avatarColor: item.config?.avatarCalculatedColor,
+        ...(admissionToken ? {
+            admissionToken,
+            context: {
+                agentId: item.id,
+                topicId,
+                isGroupMessage: false,
+                admissionToken,
+            },
+        } : {}),
+    };
+}
+
+// 点下“重新回复”先收起旧回复、放出“思考中”，占用话题、读历史和截断存盘在后面做。
+// 旧气泡只是隐藏，磁盘和内存历史都不动；没能走到截断就原样放回。
+// 占位使用正式消息 id，截断后 renderMessage 按 id 复用这个气泡。
+function beginRegeneratePreview(originalMessageId, admissionToken) {
+    const history = mainRefs.currentChatHistoryRef.get();
+    const index = history.findIndex(message => message?.id === originalMessageId);
+    const chat = contextMenuDependencies.chatContainer || mainRefs.chatMessagesDiv;
+    const findBubble = id => [...(chat?.children || [])].find(node => node.dataset?.messageId === id);
+    if (index === -1 || !findBubble(originalMessageId)) return null;
+    const message = createRegenerationThinkingMessage(
+        mainRefs.currentSelectedItemRef.get(), mainRefs.currentTopicIdRef.get(), admissionToken);
+    const scrollContainer = chat.closest('.chat-messages-container');
+    const scrollTop = scrollContainer?.scrollTop;
+    const hiddenItems = history.slice(index).map(entry => findBubble(entry?.id)).filter(Boolean);
+    hiddenItems.forEach(node => node.classList.add('regenerate-hidden'));
+    let settled = false;
+    let restored = false;
+    Promise.resolve(contextMenuDependencies.renderMessage(message, false)).then(node => {
+        if (restored) node?.remove();
+    }).catch(error => console.error('[Regenerate] preview failed', error));
+    return {
+        message,
+        commit() {
+            settled = true;
+            // 期间若有文件同步重排过气泡，占位仍要在最后
+            const placeholder = findBubble(message.id);
+            if (placeholder?.nextSibling) chat.appendChild(placeholder);
+        },
+        restore() {
+            if (settled) return;
+            settled = restored = true;
+            findBubble(message.id)?.remove();
+            hiddenItems.forEach(node => node.classList.remove('regenerate-hidden'));
+            if (scrollContainer && hiddenItems.some(node => node.isConnected)) scrollContainer.scrollTop = scrollTop;
+        },
+    };
+}
+
 async function handleRegenerateResponse(originalAssistantMessage) {
     const { electronAPI, uiHelper } = mainRefs;
     const selected = mainRefs.currentSelectedItemRef.get();
@@ -1026,20 +1086,33 @@ async function handleRegenerateResponse(originalAssistantMessage) {
     const scope = { itemType: 'agent', itemId: selected.id, topicId };
     const token = typeof electronAPI.topicAdmissionAcquire === 'function'
         ? `regen_${Date.now()}_${Math.random().toString(36).slice(2)}` : null;
+    const lifecycle = { dispatched: false, streamOwned: false, saved: false, cancelledLocally: false, preview: null };
+    // 后面还有对话、要先弹确认框的，确认后再收起。
+    if (originalAssistantMessage?.role === 'assistant' && !contextMenuDependencies.isContextCompacting?.()
+        && (mainRefs.globalSettingsRef.get()?.enableRegenerateConfirmation === false
+            || evaluateRegenerateTailState(mainRefs.currentChatHistoryRef.get(), originalAssistantMessage.id).isLatestSubstantive)) {
+        lifecycle.preview = beginRegeneratePreview(originalAssistantMessage.id, token);
+    }
     if (token) {
-        const acquired = await electronAPI.topicAdmissionAcquire(scope, token);
+        let acquired;
+        try {
+            acquired = await electronAPI.topicAdmissionAcquire(scope, token);
+        } catch (error) {
+            acquired = { error: error.message };
+        }
         if (!acquired?.success) {
+            lifecycle.preview?.restore();
             uiHelper.showToastNotification(`话题暂不可重新回复：${acquired?.error || acquired?.code || '占用中'}`, 'info');
             return;
         }
     }
-    const lifecycle = { dispatched: false, streamOwned: false, saved: false, cancelledLocally: false };
     try {
         const active = mainRefs.currentSelectedItemRef.get();
         if (active?.id !== scope.itemId || active.type !== scope.itemType
             || mainRefs.currentTopicIdRef.get() !== scope.topicId) return;
         return await handleRegenerateResponseOwned(originalAssistantMessage, token, lifecycle);
     } finally {
+        lifecycle.preview?.restore();
         if (token) {
             if (!lifecycle.dispatched || lifecycle.saved || lifecycle.cancelledLocally) {
                 const result = await electronAPI.topicAdmissionRelease(scope, token, { saved: true });
@@ -1094,6 +1167,9 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
     const tailState = evaluateRegenerateTailState(currentChatHistoryArray, originalAssistantMessage.id);
     const enableConfirmation = globalSettingsVal?.enableRegenerateConfirmation !== false;
     if (enableConfirmation && tailState.found && !tailState.isLatestSubstantive) {
+        // 已存盘的历史比界面多出几条，也要先确认
+        lifecycle.preview?.restore();
+        lifecycle.preview = null;
         const confirmed = await uiHelper.showConfirmDialog(
             `该消息后还有 ${tailState.subsequentCount} 条对话记录，重新回复将一并清除后续内容并重新生成。是否继续？`,
             '重新回复确认',
@@ -1139,6 +1215,7 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
             return;
         }
     }
+    lifecycle.preview ||= beginRegeneratePreview(originalAssistantMessage.id, admissionToken);
     const regenerationBaseline = structuredClone(currentChatHistoryArray);
     const messagesToRemove = currentChatHistoryArray.slice(originalMessageIndex);
 
@@ -1166,25 +1243,9 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
     mainRefs.currentChatHistoryRef.set([...currentChatHistoryArray]);
     messagesToRemove.forEach(msg => contextMenuDependencies.removeMessageById(msg.id, false));
 
-    const regenerationThinkingMessage = {
-        role: 'assistant',
-        name: currentSelectedItemVal.name || 'AI',
-        content: '',
-        timestamp: Date.now(),
-        id: `msg_${Date.now()}_assistant_${Math.random().toString(36).substring(2, 9)}`,
-        isThinking: true,
-        avatarUrl: currentSelectedItemVal.avatarUrl,
-        avatarColor: currentSelectedItemVal.config?.avatarCalculatedColor,
-        ...(admissionToken ? {
-            admissionToken,
-            context: {
-                agentId: currentSelectedItemVal.id,
-                topicId: currentTopicIdVal,
-                isGroupMessage: false,
-                admissionToken,
-            },
-        } : {}),
-    };
+    const regenerationThinkingMessage = lifecycle.preview?.message
+        || createRegenerationThinkingMessage(currentSelectedItemVal, currentTopicIdVal, admissionToken);
+    lifecycle.preview?.commit();
 
     regenerationThinkingItem = await contextMenuDependencies.renderMessage(regenerationThinkingMessage, false);
     currentChatHistoryArray.push(regenerationThinkingMessage);

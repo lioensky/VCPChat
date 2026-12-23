@@ -76,6 +76,7 @@ test(`streaming regeneration expands workspace before transport: ${scenario}`, a
     let startedItem = null;
 
     const refs = {
+        chatMessagesDiv: dom.window.document.getElementById('chat'),
         electronAPI: {
             getChatHistory: async () => structuredClone(durableHistory),
             topicAdmissionAcquire: async () => {
@@ -150,6 +151,9 @@ test(`streaming regeneration expands workspace before transport: ${scenario}`, a
 
     const dependencies = {
         async renderMessage(message) {
+            // 真实渲染按消息 id 复用已挂载的气泡
+            const mounted = dom.window.document.querySelector(`[data-message-id="${message.id}"]`);
+            if (mounted) return mounted;
             const item = dom.window.document.createElement('article');
             item.className = 'message-item thinking assistant';
             item.dataset.messageId = message.id;
@@ -171,9 +175,25 @@ test(`streaming regeneration expands workspace before transport: ${scenario}`, a
     };
 
     dom.window.__messageRegenerationTestApi.initializeContextMenu(refs, dependencies);
-    await dom.window.__messageRegenerationTestApi.handleRegenerateResponse(history[1]);
+    const chat = refs.chatMessagesDiv;
+    for (const message of history) {
+        const item = dom.window.document.createElement('article');
+        item.className = `message-item ${message.role}`;
+        item.dataset.messageId = message.id;
+        chat.appendChild(item);
+    }
+    const [question, oldReply] = chat.children;
+    const regenerating = dom.window.__messageRegenerationTestApi.handleRegenerateResponse(history[1]);
+    // 同一次点击内旧回复收起、思考中出现，历史还没有动
+    assert.equal(oldReply.classList.contains('regenerate-hidden'), true);
+    assert.equal(question.classList.contains('regenerate-hidden'), false);
+    assert.equal(chat.querySelectorAll('.thinking').length, 1);
+    assert.equal(history[1].id, 'assistant-1');
+    await regenerating;
 
     if (scenario === 'busy' || scenario === 'conflict') {
+        assert.equal(oldReply.classList.contains('regenerate-hidden'), false);
+        assert.deepEqual([...chat.children], [question, oldReply]);
         assert.deepEqual(callOrder, scenario === 'busy' ? ['acquire'] : ['acquire', 'release']);
         assert.equal(sentMessages, null, 'busy/conflict must not dispatch');
         assert.equal(history.length, 2, 'conflict must not truncate visible history');
@@ -333,3 +353,78 @@ test(`streaming regeneration recovers lease when bridge rejects late error: ${mo
     dom.window.close();
 });
 }
+
+test('重新回复：后面还有对话时先确认再收起；存盘失败原样放回，不写回任何消息', async () => {
+    const dom = new JSDOM('<!doctype html><div id="chat"></div>', { runScripts: 'outside-only', url: 'https://vcpchat.local/' });
+    for (const match of source.matchAll(/^import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"];?\s*$/gm)) {
+        const imported = await import(pathToFileURL(path.resolve(path.dirname(moduleFile), match[2])).href);
+        for (const spec of match[1].split(',').map(part => part.trim()).filter(Boolean)) {
+            const [exportedName, localName] = spec.split(/\s+as\s+/).map(part => part.trim());
+            dom.window[localName || exportedName] = imported[exportedName];
+        }
+    }
+    dom.window.structuredClone = structuredClone;
+    dom.window.eval(source
+        .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+        .replace('export function createMessageContextMenu()', 'function createMessageContextMenu()')
+        .concat('\nwindow.menuApi = createMessageContextMenu();\n'));
+    const chat = dom.window.document.getElementById('chat');
+    let history = ['question', 'reply', 'later'].map((id, index) => ({ id, role: index === 1 ? 'assistant' : 'user', content: id, timestamp: index }));
+    const bubble = id => {
+        const item = dom.window.document.createElement('article');
+        item.className = 'message-item';
+        item.dataset.messageId = id;
+        return chat.appendChild(item);
+    };
+    history.forEach(message => bubble(message.id));
+    const hidden = () => [...chat.children].filter(node => node.classList.contains('regenerate-hidden')).map(node => node.dataset.messageId);
+    let answer = false;
+    let hiddenAtSave = null;
+    let saves = 0;
+    let topicId = 'topic-1';
+    const notices = [];
+    dom.window.menuApi.initializeContextMenu({
+        chatMessagesDiv: chat,
+        electronAPI: {
+            getChatHistory: async () => structuredClone(history),
+            topicAdmissionAcquire: async () => ({ success: true }),
+            topicAdmissionRelease: async () => ({ success: true }),
+        },
+        uiHelper: {
+            showToastNotification: message => notices.push(message),
+            showConfirmDialog: async () => { assert.deepEqual(hidden(), []); return answer; },
+            scrollToBottom() {},
+        },
+        currentChatHistoryRef: { get: () => history, set: next => { history = next; } },
+        currentSelectedItemRef: { get: () => ({ id: 'agent-1', type: 'agent', name: 'Nova', config: {} }) },
+        currentTopicIdRef: { get: () => topicId },
+        globalSettingsRef: { get: () => ({}) },
+        historyMutationAuthority: {
+            mutate: async () => { saves += 1; hiddenAtSave = hidden(); throw new Error('磁盘已满'); },
+        },
+    }, { renderMessage: async message => bubble(message.id), removeMessageById() { assert.fail('没截断成功不应移除旧回复'); } });
+    const before = [...chat.children];
+
+    await dom.window.menuApi.handleRegenerateResponse(history[1]); // 取消
+    assert.equal(saves, 0);
+    answer = true;
+    await dom.window.menuApi.handleRegenerateResponse(history[1]);
+    assert.deepEqual(hiddenAtSave, ['reply', 'later']);
+    assert.equal(saves, 1, '失败后不能再写一次历史');
+    assert.deepEqual(hidden(), []);
+    assert.deepEqual([...chat.children], before);
+    assert.deepEqual(history.map(message => message.id), ['question', 'reply', 'later']);
+    assert.match(notices.at(-1), /重新生成未启动：磁盘已满/);
+
+    // 点下后立刻切走话题：不启动，也不留下占位
+    history = history.slice(0, 2);
+    before.pop().remove();
+    const regenerating = dom.window.menuApi.handleRegenerateResponse(history[1]);
+    assert.deepEqual(hidden(), ['reply']);
+    topicId = 'topic-2';
+    await regenerating;
+    assert.equal(saves, 1);
+    assert.deepEqual([...chat.children], before);
+    dom.window.menuApi.dispose();
+    dom.window.close();
+});
