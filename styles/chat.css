@@ -1166,6 +1166,16 @@ body.light-theme .message-edit-controls button {
     max-width: min(240px, 100%);
 }
 
+/* 附件还在处理：超过 300 毫秒才变淡，很快处理完的不闪 */
+.attachment-preview-item[aria-busy="true"] {
+    cursor: default;
+    animation: attachment-processing 0.2s ease 0.3s forwards;
+}
+
+@keyframes attachment-processing {
+    to { opacity: 0.6; }
+}
+
 .attachment-preview-item:hover,
 .attachment-preview-item:focus-within {
     background-color: color-mix(in srgb, var(--input-bg) 82%, transparent);

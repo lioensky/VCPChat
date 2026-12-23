@@ -276,3 +276,39 @@ test('getDefaultEmptyText treats ambient {{VCPChatCanvas}} placeholder as empty 
         owner.dispose();
     }
 });
+
+test('发送失败时放回不在前台的话题草稿，正显示在输入框的话题由调用方处理', () => {
+    const dom = new JSDOM('<textarea id="input"></textarea>');
+    try {
+        const input = dom.window.document.getElementById('input');
+        const patches = [];
+        const topicIdRef = ref('topic_a');
+        const draftOwner = createMainChatDraftOwner({
+            inputElement: input,
+            attachmentOwner: createMainChatAttachmentOwner({ renderPreview: () => {} }),
+            selectedItemRef: ref({ id: 'nova', type: 'agent' }),
+            topicIdRef,
+            windowRef: dom.window,
+            chatAPI: { patchComposerDrafts: patch => patches.push(patch) },
+        });
+        const scope = { itemType: 'agent', itemId: 'nova', topicId: 'topic_a' };
+        const attachment = { originalName: 'a.txt', localPath: 'file:///tmp/a.txt', file: { name: 'a.txt', type: 'text/plain', size: 1 } };
+        const prepend = draft => ({ text: ['发出去的', draft.text].filter(Boolean).join('\n\n'), attachments: [attachment, ...draft.attachments] });
+        assert.equal(draftOwner.updateInactiveDraft(scope, prepend), false);
+
+        input.value = '后来写的';
+        draftOwner.onInput();
+        topicIdRef.set('topic_b');
+        draftOwner.syncScope();
+        input.value = 'B 的草稿';
+        assert.equal(draftOwner.updateInactiveDraft(scope, prepend), true);
+        assert.equal(input.value, 'B 的草稿');
+        assert.equal(patches.at(-1)['agent:nova:topic_a'].text, '发出去的\n\n后来写的');
+
+        topicIdRef.set('topic_a');
+        draftOwner.syncScope();
+        assert.equal(input.value, '发出去的\n\n后来写的');
+        assert.equal(draftOwner.getDraft({ id: 'nova', type: 'agent' }, 'topic_a').attachments[0].originalName, 'a.txt');
+        draftOwner.dispose();
+    } finally { dom.window.close(); }
+});

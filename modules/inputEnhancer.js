@@ -130,6 +130,7 @@ function initializeInputEnhancer(refs) {
         const files = event.dataTransfer.files;
         if (files && files.length > 0) {
             console.log(`[InputEnhancer] Dropped ${files.length} files.`);
+            const finishAttachments = beginAttachments(files);
             const filesToProcess = [];
 
             for (let i = 0; i < files.length; i++) {
@@ -185,7 +186,7 @@ function initializeInputEnhancer(refs) {
             }
 
             const droppedFilesData = await Promise.all(filesToProcess);
-            if (!isActive()) return;
+            if (!isActive()) return finishAttachments();
             const successfulFiles = droppedFilesData.filter(f => !f.error);
             const failedFiles = droppedFilesData.filter(f => f.error);
 
@@ -198,24 +199,28 @@ function initializeInputEnhancer(refs) {
 
             if (successfulFiles.length === 0) {
                 console.warn('[InputEnhancer] No processable files found in drop event after reading attempts.');
-                return;
+                return finishAttachments([], { failed: true });
             }
 
+            const received = [];
+            let failed = failedFiles.length > 0;
             try {
                 console.log('[InputEnhancer] Calling localElectronAPI.handleFileDrop with:', agentId, topicId, successfulFiles.map(f => ({ name: f.name, type: f.type, size: f.size, data: f.data ? `[Buffer, length: ${f.data.length}]` : 'N/A' })));
                 // Pass the actual buffers to main process
                 const results = await localElectronAPI.handleFileDrop(agentId, topicId, successfulFiles);
                 if (!isActive()) return;
+                if (!Array.isArray(results)) failed = true;
                 console.log('[InputEnhancer] Results from handleFileDrop:', results);
                 if (results && results.length > 0) {
                     const oversizeCandidates = [];
                     results.forEach(result => {
                         if (result.success && result.attachment) {
-                            appendAttachment(result.attachment);
+                            received.push(result.attachment);
                             console.log(`[InputEnhancer] Successfully attached dropped file: ${result.attachment.name}`);
                         } else if (result.oversizeCandidate) {
                             oversizeCandidates.push(result.oversizeCandidate);
                         } else if (result.error) {
+                            failed = true;
                             console.error(`[InputEnhancer] Error processing dropped file ${result.name || 'unknown'}: ${result.error}`);
                             alert('处理拖拽的文件 ' + (result.name || '未知文件') + ' 失败: ' + result.error);
                         }
@@ -232,14 +237,16 @@ function initializeInputEnhancer(refs) {
                             doc: typeof document !== 'undefined' ? document : null,
                         });
                         if (isActive() && Array.isArray(oversizeRes.attachments)) {
-                            oversizeRes.attachments.forEach(att => appendAttachment(att));
+                            received.push(...oversizeRes.attachments);
                         }
                     }
-                    updateAttachmentPreviewRef();
                 }
             } catch (err) {
+                failed = true;
                 console.error('[InputEnhancer] Error calling localElectronAPI.handleFileDrop IPC:', err);
                 alert('处理拖拽的文件时发生意外错误。');
+            } finally {
+                finishAttachments(isActive() ? received : [], { failed });
             }
         } else {
             console.log('[InputEnhancer] Drop event occurred but no files found in dataTransfer.');
@@ -891,15 +898,30 @@ function initializeInputEnhancer(refs) {
     }
 }
 
+// 处理期间先显示占位块；返回的函数在处理完时调用，把附件放进发起时的话题。
+function beginAttachments(files) {
+    const finish = attachedFilesRef.begin?.(files);
+    return (attachments = [], outcome = {}) => {
+        if (finish) return finish(attachments.map(toAttachmentEntry), outcome);
+        if (!attachments.length) return;
+        attachments.forEach(appendAttachment);
+        updateAttachmentPreviewRef();
+    };
+}
+
 // 渲染进程附件记录统一入口：实时引用标记同时写在顶层，供预览与上下文构建识别。
-function appendAttachment(att) {
-    attachedFilesRef.append({
+function toAttachmentEntry(att) {
+    return {
         file: { name: att.name, type: att.type, size: att.size },
         localPath: att.internalPath,
         originalName: att.name,
         isLiveReference: att.isLiveReference === true,
         _fileManagerData: att
-    });
+    };
+}
+
+function appendAttachment(att) {
+    attachedFilesRef.append(toAttachmentEntry(att));
 }
 
 // Electron 32+ 移除了 File.path，只能经由 preload 的 webUtils.getPathForFile 取真实路径。
@@ -941,6 +963,7 @@ function readFileAsUint8Array(file) {
 }
 
 async function handlePastedFileSafe(file, agentId, topicId, lifecycle, localElectronAPI) {
+    const finishAttachments = beginAttachments([file]);
     try {
         const fileBuffer = await readFileAsUint8Array(file);
         if (!lifecycle.active) return;
@@ -959,14 +982,7 @@ async function handlePastedFileSafe(file, agentId, topicId, lifecycle, localElec
         if (!lifecycle.active) return;
 
         if (results && results.length > 0 && results[0].success && results[0].attachment) {
-            const att = results[0].attachment;
-            attachedFilesRef.append({
-                file: { name: att.name, type: att.type, size: att.size },
-                localPath: att.internalPath,
-                originalName: att.name,
-                _fileManagerData: att
-            });
-            updateAttachmentPreviewRef();
+            finishAttachments([results[0].attachment]);
             return;
         }
 
@@ -976,10 +992,13 @@ async function handlePastedFileSafe(file, agentId, topicId, lifecycle, localElec
         if (!lifecycle.active) return;
         console.error('[InputEnhancer] Failed to handle pasted file:', error);
         alert('粘贴文件 "' + file.name + '" 时发生错误: ' + error.message);
+    } finally {
+        finishAttachments([], { failed: true }); // 已放进去的不受影响
     }
 }
 
 async function handlePastedImageDataSafe(imageData, agentId, topicId, lifecycle, localElectronAPI) {
+    const finishAttachments = beginAttachments([{ name: '剪贴板图片', type: 'image/png' }]);
     try {
         const result = await localElectronAPI.handleFilePaste(agentId, topicId, {
             type: 'base64',
@@ -988,14 +1007,7 @@ async function handlePastedImageDataSafe(imageData, agentId, topicId, lifecycle,
         });
         if (!lifecycle.active) return;
         if (result.success && result.attachment) {
-            const att = result.attachment;
-            attachedFilesRef.append({
-                file: { name: att.name, type: att.type, size: att.size },
-                localPath: att.internalPath,
-                originalName: att.name,
-                _fileManagerData: att
-            });
-            updateAttachmentPreviewRef();
+            finishAttachments([result.attachment]);
         } else {
             alert('无法从剪贴板粘贴图片: ' + (result.error || '截图处理失败'));
         }
@@ -1003,22 +1015,18 @@ async function handlePastedImageDataSafe(imageData, agentId, topicId, lifecycle,
         if (!lifecycle.active) return;
         console.error('[InputEnhancer] Failed to handle pasted image data:', error);
         alert('粘贴截图时发生错误: ' + error.message);
+    } finally {
+        finishAttachments([], { failed: true }); // 已放进去的不受影响
     }
 }
 
 async function handleLongTextPasteSafe(pastedText, agentId, topicId, lifecycle, localElectronAPI) {
+    const finishAttachments = beginAttachments([{ name: '长文本.txt', type: 'text/plain' }]);
     try {
         const result = await localElectronAPI.handleTextPasteAsFile(agentId, topicId, pastedText);
         if (!lifecycle.active) return;
         if (result.success && result.attachment) {
-            const att = result.attachment;
-            attachedFilesRef.append({
-                file: { name: att.name, type: att.type, size: att.size },
-                localPath: att.internalPath,
-                originalName: att.name,
-                _fileManagerData: att
-            });
-            updateAttachmentPreviewRef();
+            finishAttachments([result.attachment]);
         } else {
             alert('长文本转存为 .txt 文件失败: ' + (result.error || '未知错误'));
         }
@@ -1026,6 +1034,8 @@ async function handleLongTextPasteSafe(pastedText, agentId, topicId, lifecycle, 
         if (!lifecycle.active) return;
         console.error('[InputEnhancer] Failed to handle long text paste:', error);
         alert('长文本转存时发生错误: ' + error.message);
+    } finally {
+        finishAttachments([], { failed: true }); // 已放进去的不受影响
     }
 }
 

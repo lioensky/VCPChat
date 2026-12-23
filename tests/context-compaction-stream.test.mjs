@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMainChatStreamConsumer } from '../modules/renderer/mainChatStreamConsumer.js';
+import { findToolReturnBoundary } from '../modules/renderer/toolReturnBoundary.js';
+import { splitLeadingReceipt } from '../modules/chat/hostedToolHistory.js';
 
 const marker = '<<<[END_ROLE_DIVIDE_USER]>>>';
 const result = body => `[[VCP调用结果信息汇总:${body}VCP调用结果结束]]`;
@@ -249,4 +251,66 @@ test('terminal revokes an in-flight compression ready check', async () => {
     assert.equal(value.isActive(), true);
     consumer.consume({ type: 'completed' });
     assert.equal(value.isActive(), false);
+});
+
+test('random chunking matches a full rescan of the accumulated text on every chunk', async () => {
+    let seed = 20261223;
+    const random = limit => {
+        seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+        return seed % limit;
+    };
+    const hosted = Symbol('hosted');
+    const pieces = [
+        '正文。', '\n', ' 同一行后文', request, `\n${request}\n`, result('旧格式'), `\n${result('旧格式')}\n`,
+        `${batchStart('a')}\n${result('一')}\n${result('二')}\n${batchEnd('a')}\n${marker}\n`,
+        `${batchStart('长批次号'.repeat(20))}${result('三')}${batchEnd('长批次号'.repeat(20))}`,
+        `${batchStart('open')}${result('未闭合')}`, batchEnd('open'), batchEnd('orphan'),
+        '\n```\n' + result('代码示例') + '\n```\n', '[[VCP调用结果信息汇总:', 'VCP调用结果结束]]', '<<<[TOOL_REQUEST]>>>',
+        `<<<[TOOL_REQUEST]>>>\ncontent:「始ESCAPE」${result('源码')}「末ESCAPE」\n<<<[END_TOOL_REQUEST]>>>`,
+        hosted,
+    ];
+    let boundaryCount = 0;
+    for (let round = 0; round < 300; round += 1) {
+        const f = fixture();
+        const expected = [];
+        let text = '';
+        let checked = 0;
+        let hostedOffset = null;
+        let receiptEnd = 0;
+        const rescan = () => {
+            if (hostedOffset !== null) return 0;
+            const boundary = findToolReturnBoundary(text);
+            return boundary >= receiptEnd ? boundary : 0;
+        };
+        for (let count = 2 + random(7); count > 0; count -= 1) {
+            const piece = pieces[random(pieces.length)];
+            if (piece === hosted) {
+                f.consumer.consume({ type: 'hosted_tool_calls', tool_calls: [{ id: 'call' }] });
+                hostedOffset = text.length;
+                continue;
+            }
+            for (let at = 0; at < piece.length;) {
+                const chunk = piece.slice(at, at + 1 + random(random(2) ? 4 : 60));
+                at += chunk.length;
+                f.push(chunk);
+                text += chunk;
+                const sealed = hostedOffset === null ? null : splitLeadingReceipt(text.slice(hostedOffset));
+                if (sealed) {
+                    receiptEnd = hostedOffset + sealed.receipt.length + sealed.raw.indexOf(sealed.receipt);
+                    hostedOffset = null;
+                }
+                const boundary = rescan();
+                if (boundary > checked) {
+                    checked = boundary;
+                    expected.push(text);
+                }
+                await tick();
+                assert.deepEqual(f.boundaries.map(value => value.text), expected, `round ${round}: ${JSON.stringify(text)}`);
+                if (expected.length) assert.equal(f.boundaries.at(-1).isActive(), rescan() === checked);
+            }
+        }
+        boundaryCount += expected.length;
+        f.consumer.dispose();
+    }
+    assert.ok(boundaryCount > 100);
 });

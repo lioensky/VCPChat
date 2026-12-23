@@ -38,6 +38,7 @@ async function createTopicMessageAdmissionHost({
             // validate must establish topic existence; never resurrect deleted folders.
             const file = historyQueue.getHistoryPath(scope.itemId, scope.topicId);
             if (!await fs.pathExists(file)) throw new Error('目标话题历史已不存在');
+            let stored = null; // 随通知带回，界面不必为自己发的这条重读历史
             await historyQueue.mutate(scope, history => {
                 if (!history.some(item => item.id === message.id)) {
                     const lastTimestamp = history.reduce((latest, item) => {
@@ -46,10 +47,14 @@ async function createTopicMessageAdmissionHost({
                     }, 0);
                     history.push({ ...message, timestamp: Math.max(Date.now(), lastTimestamp + 1) });
                 }
+                stored = scope.itemType === 'agent' && message.role === 'user' ? history.find(item => item.id === message.id) : null;
                 return history;
             }, { requireExisting: true });
-            try { send('topic-admission:committed', { scope, messageId: message.id }); }
-            catch (error) { logger.warn?.('[Admission] history notification unavailable', error.message); }
+            try {
+                send('topic-admission:committed', {
+                    scope, messageId: message.id, ...(stored ? { message: stored } : {}),
+                });
+            } catch (error) { logger.warn?.('[Admission] history notification unavailable', error.message); }
         },
         advance: request => {
             if (request.scope.itemType === 'group') {

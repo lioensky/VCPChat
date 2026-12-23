@@ -1189,6 +1189,8 @@ test('3 秒停止撤回草稿联动 & 副屏行内编辑共存: 发出后调序�
             },
             modules: {
                 messageRenderer: {
+                    renderMessage: async () => null,
+                    removeMessageById() {},
                     updateMessageUI: async () => {},
                 },
             },

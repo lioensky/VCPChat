@@ -3580,3 +3580,8 @@ body[data-vcp-theme="light"] .vcp-flowlock-bubble.state-prompt .vcp-flowlock-ico
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+
+/* 重新回复点下即收起旧回复，没成功会放回（messageContextMenu.js） */
+.message-item.regenerate-hidden {
+    display: none !important;
+}

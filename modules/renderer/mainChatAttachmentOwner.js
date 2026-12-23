@@ -42,14 +42,46 @@ function toUpdatedComposerEntry(prevItem, updatedFileData) {
     return entry;
 }
 
-export function createMainChatAttachmentOwner({ renderPreview = null } = {}) {
+export function createMainChatAttachmentOwner({
+    renderPreview = null,
+    getScope = () => null,        // 当前话题 { itemId, itemType, topicId }
+    addToInactiveDraft = null,    // (scope, attachments) => 是否已放进不在前台的话题草稿
+} = {}) {
     let files = Object.freeze([]);
+    const processing = new Set(); // 正在存盘或解析的附件，每次拖入、粘贴一项
     let disposed = false;
 
     const assertActive = () => {
         if (disposed) throw new Error('MainChatAttachmentOwner is disposed.');
     };
+    const isShownIn = (batch, scope = getScope()) => batch.scope?.itemId === scope?.itemId
+        && batch.scope?.itemType === scope?.itemType && batch.scope?.topicId === scope?.topicId;
+
+    /**
+     * 附件开始处理时先显示占位块，返回的函数在处理完时调用：占位换成真正的附件。
+     * 期间切走话题的，附件放回发起时那个话题的草稿。
+     */
+    function begin(pendingFiles) {
+        assertActive();
+        const batch = { scope: getScope(), files: [...pendingFiles].map(file => ({ name: file?.name || '附件', type: file?.type || '' })) };
+        batch.done = new Promise(resolve => { batch.resolve = resolve; });
+        processing.add(batch);
+        syncPreview();
+        return (attachments = [], { failed = false } = {}) => {
+            if (!processing.delete(batch)) return;
+            if (!disposed) {
+                const parked = !isShownIn(batch) && addToInactiveDraft?.(batch.scope, attachments);
+                if (!parked) attachments.forEach(ref.append);
+                syncPreview();
+            }
+            batch.resolve(!failed);
+        };
+    }
+
     const ref = Object.freeze({
+        begin,
+        // 该话题里还在处理的附件；每项完成时给出是否成功
+        processingIn: scope => [...processing].filter(batch => isShownIn(batch, scope)).map(batch => batch.done),
         get: () => files,
         set(value) {
             assertActive();
@@ -68,7 +100,8 @@ export function createMainChatAttachmentOwner({ renderPreview = null } = {}) {
 
     const syncPreview = (previewOptions = null) => {
         if (disposed) return false;
-        renderPreview?.(files, removeAt, previewOptions);
+        const pending = [...processing].filter(batch => isShownIn(batch)).flatMap(batch => batch.files);
+        renderPreview?.(files, removeAt, previewOptions, pending);
         return true;
     };
 

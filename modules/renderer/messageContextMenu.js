@@ -598,6 +598,13 @@ function showContextMenu(event, messageItem, message) {
                         }
                     }
 
+                    // 刚编辑的内容先存完，主进程读到的才是新内容
+                    if (await mainRefs.historyMutationAuthority?.settled?.({
+                        itemId: currentSelectedItem.id, itemType: 'group', topicId: currentTopicId,
+                    }) === false) {
+                        uiHelper.showToastNotification('刚才的编辑没有保存成功，未重新回复', 'warning');
+                        return;
+                    }
                     // 调用新的IPC接口
                     electronAPI.redoGroupChatMessage(currentSelectedItem.id, currentTopicId, message.id, message.agentId);
                 } else {
@@ -746,7 +753,17 @@ function toggleEditMode(messageItem, message) {
 
         const saveButton = ownerDocument.createElement('button');
         saveButton.innerHTML = `<i class="fas fa-save"></i> 保存`;
-        saveButton.onclick = async () => {
+        // 点保存先收起编辑框、显示新内容，存盘在后面做；没存成就带着改过的文字重新打开编辑框。
+        saveButton.onclick = () => {
+            const saving = saveEdit();
+            if (currentSelectedItemVal?.id && currentTopicIdVal) {
+                mainRefs.historyMutationAuthority?.track?.({
+                    itemId: currentSelectedItemVal.id, itemType: currentSelectedItemVal.type, topicId: currentTopicIdVal,
+                }, saving);
+            }
+            return saving;
+        };
+        const saveEdit = async () => {
             const newContent = textarea.value;
 
             // 编辑器打开后，删除操作、JEV 投影或文件同步都可能原子替换历史数组。
@@ -786,7 +803,55 @@ function toggleEditMode(messageItem, message) {
                 return;
             }
 
+            const originalMessage = { ...liveMessage };
+            const shownMessage = {
+                ...liveMessage,
+                content: newContent,
+                ...(Array.isArray(liveMessage.assistantSegments) ? {
+                    assistantSegments: reconcileEditedAssistantSegments(liveMessage.assistantSegments, newContent),
+                } : {}),
+            };
+            const isTopicCurrent = () => {
+                const activeItem = mainRefs.currentSelectedItemRef.get();
+                return activeItem?.id === currentSelectedItemVal?.id
+                    && activeItem?.type === currentSelectedItemVal?.type
+                    && mainRefs.currentTopicIdRef.get() === currentTopicIdVal;
+            };
+            const showEntry = entry => {
+                // 存过盘的历史是冻结的，只能换引用
+                if (!Object.isFrozen(message)) message.content = entry.content;
+                messageItem._vcpMessageModel = entry;
+                if (isTopicCurrent()) {
+                    mainRefs.currentChatHistoryRef.set(mainRefs.currentChatHistoryRef.get()
+                        .map(item => (item?.id === message.id ? entry : item)));
+                }
+            };
+            showEntry(shownMessage);
+            toggleEditMode(messageItem, shownMessage);
+            const reopenEditor = () => {
+                // 等存盘时又改过一次的，以后一次为准
+                if (messageItem._vcpMessageModel !== shownMessage) return;
+                showEntry(originalMessage);
+                const item = messageItem.isConnected || !isTopicCurrent() ? messageItem
+                    : [...(mainRefs.chatMessagesDiv?.children || [])].find(node => node.dataset?.messageId === message.id);
+                if (!item?.isConnected) {
+                    // 已经切走，编辑框开不回来：把改过的文字交给剪贴板，不丢
+                    Promise.resolve().then(() => ownerWindow.navigator.clipboard.writeText(newContent))
+                        .then(() => uiHelper.showToastNotification('改过的文字已复制到剪贴板', 'warning'))
+                        .catch(() => electronAPI.openTextInNewWindow?.(newContent, '未保存的编辑内容',
+                            ownerDocument.body.classList.contains('light-theme') ? 'light' : 'dark'));
+                    return;
+                }
+                if (item.querySelector('.message-edit-textarea')) return;
+                toggleEditMode(item, originalMessage);
+                const editor = item.querySelector('.message-edit-textarea');
+                if (!editor) return;
+                editor.value = newContent;
+                uiHelper.autoResizeTextarea?.(editor);
+            };
+
             let watcherLeaseToken = null;
+            let watcherTaken = false;
             let committedHistory = null;
             let committedMessage = null;
 
@@ -797,8 +862,9 @@ function toggleEditMode(messageItem, message) {
                 if (electronAPI.watcherBegin) {
                     console.log('[EditMode] Claiming file watcher lease to prevent race condition');
                     const lease = await electronAPI.watcherBegin();
-                    if (lease?.stale) return;
-                    if (lease?.success === false) {
+                    // 期间切了话题，监听已由后来的一方接管；编辑仍要存进原话题。
+                    watcherTaken = lease?.stale === true;
+                    if (!watcherTaken && lease?.success === false) {
                         console.warn('[EditMode] History watcher unavailable; continuing with edit:', lease.error || lease);
                     } else {
                         watcherLeaseToken = lease?.token || null;
@@ -870,7 +936,7 @@ function toggleEditMode(messageItem, message) {
                 console.error('[EditMode] Save failed:', error);
 
                 // 重新启动文件监控（即使保存失败）
-                if (electronAPI.watcherStart && currentSelectedItemVal.config?.agentDataPath) {
+                if (!watcherTaken && electronAPI.watcherStart && currentSelectedItemVal.config?.agentDataPath) {
                     try {
                         const historyFilePath = joinAgentTopicHistoryPath(currentSelectedItemVal.config.agentDataPath, currentTopicIdVal);
                         await electronAPI.watcherStart(historyFilePath, currentSelectedItemVal.id, currentTopicIdVal, watcherLeaseToken);
@@ -882,35 +948,29 @@ function toggleEditMode(messageItem, message) {
                 if (uiHelper && typeof uiHelper.showToastNotification === 'function') {
                     uiHelper.showToastNotification(`编辑保存失败: ${error.message}`, "error");
                 }
-                return; // 保存错误保留编辑模式，让用户重试
+                reopenEditor(); // 保存错误回到编辑模式，让用户重试
+                return false;
             }
 
-            const activeItem = mainRefs.currentSelectedItemRef.get();
-            if (
-                committedHistory
-                && activeItem?.id === currentSelectedItemVal.id
-                && activeItem?.type === currentSelectedItemVal.type
-                && mainRefs.currentTopicIdRef.get() === currentTopicIdVal
-            ) {
-                mainRefs.currentChatHistoryRef.set(committedHistory);
-            }
-            if (committedMessage) {
-                message.content = committedMessage.content;
-                message.updatedAt = committedMessage.updatedAt;
+            if (committedMessage && messageItem._vcpMessageModel === shownMessage) {
+                if (!Object.isFrozen(message)) message.updatedAt = committedMessage.updatedAt;
                 messageItem._vcpMessageModel = committedMessage;
+                if (isTopicCurrent()) {
+                    // 存盘期间界面可能已多出刚发的消息，只换这一条；界面里没有这条时才整份换
+                    const shownHistory = mainRefs.currentChatHistoryRef.get();
+                    const shownEntry = shownHistory.find(entry => entry?.id === message.id);
+                    const shownText = typeof shownEntry?.content === 'string' ? shownEntry.content : shownEntry?.content?.text;
+                    if (!shownEntry) {
+                        mainRefs.currentChatHistoryRef.set(committedHistory);
+                    } else if (shownText === newContent || shownText === originalTextContent) {
+                        mainRefs.currentChatHistoryRef.set(shownHistory.map(entry => (entry === shownEntry ? committedMessage : entry)));
+                        // 期间重新载入或同步过，显示的还是存盘前的旧内容
+                        if (shownText !== newContent) contextMenuDependencies.updateMessageContent?.(message.id, newContent);
+                    }
+                }
             }
 
-            if (contextMenuDependencies.updateMessageContent) {
-                contextMenuDependencies.updateMessageContent(message.id, newContent);
-            } else {
-                const ppResult2 = contextMenuDependencies.preprocessFullContent(newContent);
-                const rawHtml = markedInstance.parse(ppResult2.text || ppResult2);
-                contextMenuDependencies.setContentAndProcessImages(contentDiv, rawHtml, message.id);
-                contextMenuDependencies.processRenderedContent(contentDiv);
-                contextMenuDependencies.renderAttachments(message, contentDiv);
-            }
-
-            if (electronAPI.watcherStart && currentSelectedItemVal.config?.agentDataPath) {
+            if (!watcherTaken && electronAPI.watcherStart && currentSelectedItemVal.config?.agentDataPath) {
                 try {
                     const historyFilePath = joinAgentTopicHistoryPath(currentSelectedItemVal.config.agentDataPath, currentTopicIdVal);
                     const watcherResult = await electronAPI.watcherStart(
@@ -930,9 +990,7 @@ function toggleEditMode(messageItem, message) {
             if (uiHelper && typeof uiHelper.showToastNotification === 'function') {
                 uiHelper.showToastNotification("消息编辑已保存。", "success");
             }
-
-            // 只有在保存成功后才退出编辑模式，并使用最新提交模型恢复显示。
-            toggleEditMode(messageItem, committedMessage || message);
+            return true;
         };
 
         const cancelButton = ownerDocument.createElement('button');
@@ -1018,6 +1076,66 @@ function evaluateRegenerateTailState(historyArray, targetMessageId) {
     };
 }
 
+function createRegenerationThinkingMessage(item, topicId, admissionToken) {
+    return {
+        role: 'assistant',
+        name: item.name || 'AI',
+        content: '',
+        timestamp: Date.now(),
+        id: `msg_${Date.now()}_assistant_${Math.random().toString(36).substring(2, 9)}`,
+        isThinking: true,
+        avatarUrl: item.avatarUrl,
+        avatarColor: item.config?.avatarCalculatedColor,
+        ...(admissionToken ? {
+            admissionToken,
+            context: {
+                agentId: item.id,
+                topicId,
+                isGroupMessage: false,
+                admissionToken,
+            },
+        } : {}),
+    };
+}
+
+// 点下“重新回复”先收起旧回复、放出“思考中”，占用话题、读历史和截断存盘在后面做。
+// 旧气泡只是隐藏，磁盘和内存历史都不动；没能走到截断就原样放回。
+// 占位使用正式消息 id，截断后 renderMessage 按 id 复用这个气泡。
+function beginRegeneratePreview(originalMessageId, admissionToken) {
+    const history = mainRefs.currentChatHistoryRef.get();
+    const index = history.findIndex(message => message?.id === originalMessageId);
+    const chat = contextMenuDependencies.chatContainer || mainRefs.chatMessagesDiv;
+    const findBubble = id => [...(chat?.children || [])].find(node => node.dataset?.messageId === id);
+    if (index === -1 || !findBubble(originalMessageId)) return null;
+    const message = createRegenerationThinkingMessage(
+        mainRefs.currentSelectedItemRef.get(), mainRefs.currentTopicIdRef.get(), admissionToken);
+    const scrollContainer = chat.closest('.chat-messages-container');
+    const scrollTop = scrollContainer?.scrollTop;
+    const hiddenItems = history.slice(index).map(entry => findBubble(entry?.id)).filter(Boolean);
+    hiddenItems.forEach(node => node.classList.add('regenerate-hidden'));
+    let settled = false;
+    let restored = false;
+    Promise.resolve(contextMenuDependencies.renderMessage(message, false)).then(node => {
+        if (restored) node?.remove();
+    }).catch(error => console.error('[Regenerate] preview failed', error));
+    return {
+        message,
+        commit() {
+            settled = true;
+            // 期间若有文件同步重排过气泡，占位仍要在最后
+            const placeholder = findBubble(message.id);
+            if (placeholder?.nextSibling) chat.appendChild(placeholder);
+        },
+        restore() {
+            if (settled) return;
+            settled = restored = true;
+            findBubble(message.id)?.remove();
+            hiddenItems.forEach(node => node.classList.remove('regenerate-hidden'));
+            if (scrollContainer && hiddenItems.some(node => node.isConnected)) scrollContainer.scrollTop = scrollTop;
+        },
+    };
+}
+
 async function handleRegenerateResponse(originalAssistantMessage) {
     const { electronAPI, uiHelper } = mainRefs;
     const selected = mainRefs.currentSelectedItemRef.get();
@@ -1026,20 +1144,33 @@ async function handleRegenerateResponse(originalAssistantMessage) {
     const scope = { itemType: 'agent', itemId: selected.id, topicId };
     const token = typeof electronAPI.topicAdmissionAcquire === 'function'
         ? `regen_${Date.now()}_${Math.random().toString(36).slice(2)}` : null;
+    const lifecycle = { dispatched: false, streamOwned: false, saved: false, cancelledLocally: false, preview: null };
+    // 后面还有对话、要先弹确认框的，确认后再收起。
+    if (originalAssistantMessage?.role === 'assistant' && !contextMenuDependencies.isContextCompacting?.()
+        && (mainRefs.globalSettingsRef.get()?.enableRegenerateConfirmation === false
+            || evaluateRegenerateTailState(mainRefs.currentChatHistoryRef.get(), originalAssistantMessage.id).isLatestSubstantive)) {
+        lifecycle.preview = beginRegeneratePreview(originalAssistantMessage.id, token);
+    }
     if (token) {
-        const acquired = await electronAPI.topicAdmissionAcquire(scope, token);
+        let acquired;
+        try {
+            acquired = await electronAPI.topicAdmissionAcquire(scope, token);
+        } catch (error) {
+            acquired = { error: error.message };
+        }
         if (!acquired?.success) {
+            lifecycle.preview?.restore();
             uiHelper.showToastNotification(`话题暂不可重新回复：${acquired?.error || acquired?.code || '占用中'}`, 'info');
             return;
         }
     }
-    const lifecycle = { dispatched: false, streamOwned: false, saved: false, cancelledLocally: false };
     try {
         const active = mainRefs.currentSelectedItemRef.get();
         if (active?.id !== scope.itemId || active.type !== scope.itemType
             || mainRefs.currentTopicIdRef.get() !== scope.topicId) return;
         return await handleRegenerateResponseOwned(originalAssistantMessage, token, lifecycle);
     } finally {
+        lifecycle.preview?.restore();
         if (token) {
             if (!lifecycle.dispatched || lifecycle.saved || lifecycle.cancelledLocally) {
                 const result = await electronAPI.topicAdmissionRelease(scope, token, { saved: true });
@@ -1070,6 +1201,14 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
         return;
     }
 
+    // 刚编辑的内容先存完再读历史
+    if (await mainRefs.historyMutationAuthority?.settled?.({
+        itemId: currentSelectedItemVal.id, itemType: currentSelectedItemVal.type, topicId: currentTopicIdVal,
+    }) === false) {
+        uiHelper.showToastNotification('刚才的编辑没有保存成功，未重新回复', 'warning');
+        return;
+    }
+
     // Visible stream projections carry UI-only fields and may omit durable metadata.
     // Start from the authoritative history; only changes AFTER this read are conflicts.
     if (typeof electronAPI.getChatHistory === 'function') {
@@ -1094,6 +1233,9 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
     const tailState = evaluateRegenerateTailState(currentChatHistoryArray, originalAssistantMessage.id);
     const enableConfirmation = globalSettingsVal?.enableRegenerateConfirmation !== false;
     if (enableConfirmation && tailState.found && !tailState.isLatestSubstantive) {
+        // 已存盘的历史比界面多出几条，也要先确认
+        lifecycle.preview?.restore();
+        lifecycle.preview = null;
         const confirmed = await uiHelper.showConfirmDialog(
             `该消息后还有 ${tailState.subsequentCount} 条对话记录，重新回复将一并清除后续内容并重新生成。是否继续？`,
             '重新回复确认',
@@ -1139,6 +1281,7 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
             return;
         }
     }
+    lifecycle.preview ||= beginRegeneratePreview(originalAssistantMessage.id, admissionToken);
     const regenerationBaseline = structuredClone(currentChatHistoryArray);
     const messagesToRemove = currentChatHistoryArray.slice(originalMessageIndex);
 
@@ -1166,25 +1309,9 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
     mainRefs.currentChatHistoryRef.set([...currentChatHistoryArray]);
     messagesToRemove.forEach(msg => contextMenuDependencies.removeMessageById(msg.id, false));
 
-    const regenerationThinkingMessage = {
-        role: 'assistant',
-        name: currentSelectedItemVal.name || 'AI',
-        content: '',
-        timestamp: Date.now(),
-        id: `msg_${Date.now()}_assistant_${Math.random().toString(36).substring(2, 9)}`,
-        isThinking: true,
-        avatarUrl: currentSelectedItemVal.avatarUrl,
-        avatarColor: currentSelectedItemVal.config?.avatarCalculatedColor,
-        ...(admissionToken ? {
-            admissionToken,
-            context: {
-                agentId: currentSelectedItemVal.id,
-                topicId: currentTopicIdVal,
-                isGroupMessage: false,
-                admissionToken,
-            },
-        } : {}),
-    };
+    const regenerationThinkingMessage = lifecycle.preview?.message
+        || createRegenerationThinkingMessage(currentSelectedItemVal, currentTopicIdVal, admissionToken);
+    lifecycle.preview?.commit();
 
     regenerationThinkingItem = await contextMenuDependencies.renderMessage(regenerationThinkingMessage, false);
     currentChatHistoryArray.push(regenerationThinkingMessage);
