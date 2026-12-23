@@ -617,7 +617,8 @@ export const chatManager = (() => {
         return next;
     }
 
-    function persistOutgoingUserMessage(sendContext, userMessage) {
+    // replacedIds：重新回复要换掉的旧问答，与新提问在同一次保存里替换
+    function persistOutgoingUserMessage(sendContext, userMessage, replacedIds = []) {
         const signature = `${sendContext.agentId}:${sendContext.topicId}`;
         const previous = outgoingPersistenceQueues.get(signature) || Promise.resolve();
         const operation = previous.catch(() => {}).then(async () => {
@@ -625,9 +626,10 @@ export const chatManager = (() => {
             if (!Array.isArray(persisted)) {
                 throw new Error(persisted?.error || '读取聊天记录失败');
             }
-            const nextHistory = persisted.some(message => message?.id === userMessage.id)
-                ? persisted
-                : [...persisted, userMessage];
+            const kept = replacedIds.length ? persisted.filter(message => !replacedIds.includes(message?.id)) : persisted;
+            const nextHistory = kept.some(message => message?.id === userMessage.id)
+                ? kept
+                : [...kept, userMessage];
             const saveResult = await saveHistory(
                 sendContext.agentId,
                 sendContext.itemType || 'agent',
@@ -2633,6 +2635,7 @@ export const chatManager = (() => {
         };
 
         const agentConfig = currentSelectedItem.config || currentSelectedItem;
+        const replacedMessageIds = Array.isArray(request?.replacedMessageIds) ? request.replacedMessageIds : [];
         const getExtraContextHistory = () => typeof request?.conversation?.getContextHistory === 'function'
             ? (request.conversation.getContextHistory() || [])
             : (Array.isArray(request?.contextHistory) ? request.contextHistory : []);
@@ -2655,7 +2658,12 @@ export const chatManager = (() => {
                             scope: { itemId: sendContext.agentId, itemType: sendContext.itemType, topicId: sendContext.topicId },
                             historyRef: sendHistoryRef, selectedRef: sendSelectedItemRef, topicRef: sendTopicIdRef,
                             renderTarget, allowPendingSend: true,
+                            // 磁盘上还留着待替换的旧问答：只压缩到它之前，压缩后也不带回画面
+                            ...(replacedMessageIds.length ? { throughMessageId: sendHistoryRef.get().at(-1)?.id } : {}),
                         });
+                        if (replacedMessageIds.length && isSendContextCurrent()) {
+                            sendHistoryRef.set(sendHistoryRef.get().filter(message => !replacedMessageIds.includes(message?.id)));
+                        }
                     } catch (error) {
                         throw new Error(`自动压缩失败：${error.message}`, { cause: error });
                     }
@@ -2757,7 +2765,7 @@ export const chatManager = (() => {
         try {
             sendHistory = existingCheckpoint
                 ? [...sendHistoryRef.get()]
-                : await persistOutgoingUserMessage(sendContext, userMessage);
+                : await persistOutgoingUserMessage(sendContext, userMessage, replacedMessageIds);
         } catch (error) {
             // The draft is consumed only after the durable write succeeds. If
             // persistence fails, retract the optimistic projection and leave

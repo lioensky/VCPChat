@@ -7,18 +7,19 @@ import { createStreamConsumerRegistry } from '../modules/chat/streamConsumerRegi
 import { createVcpStreamBridge } from '../modules/chat/vcpStreamBridge.js';
 import { createMainChatStreamConsumer } from '../modules/renderer/mainChatStreamConsumer.js';
 import { createChatHistoryPersistence } from '../modules/chat/chatHistoryPersistence.js';
+import { createChatHistoryMutationAuthority } from '../modules/chat/chatHistoryMutationAuthority.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => Promise.withResolvers();
 let fixtureId = 0;
 
-async function fixture(t, { stage = null, error = null, stream = false } = {}) {
+async function fixture(t, { stage = null, error = null, stream = false, seed = [], onSave = null, compaction = false } = {}) {
     const dom = new JSDOM('<div id="mount"></div>', { pretendToBeVisual: true });
     const oldWindow = globalThis.window;
     globalThis.window = dom.window;
     const { chatManager } = await import(`../modules/chatManager.js?side-cancel=${++fixtureId}`);
     const doc = dom.window.document;
-    let history = [], gateUsed = false, handle, renderer, conversation, streamedText = '';
+    let history = structuredClone(seed), gateUsed = false, handle, renderer, conversation, streamedText = '';
     const gate = deferred(), entered = deferred();
     const requests = [], statuses = [];
     const waitStage = async name => {
@@ -29,12 +30,14 @@ async function fixture(t, { stage = null, error = null, stream = false } = {}) {
         async saveHistory(_id, _type, _topic, messages) {
             if (messages.some(message => message.finishReason)) await waitStage('terminal-save');
             await waitStage('save');
+            const failure = onSave?.(messages);
+            if (failure) return failure;
             history = structuredClone(messages);
             return { success: true };
         },
     };
     const descriptor = { id: 'side', model: 'fixture', contextMode: stage === 'snapshot' ? 'parent-snapshot' : 'references-only',
-        parent: { itemId: 'agent', topicId: 'parent' }, child: { itemId: 'agent', topicId: 'child', config: { model: 'fixture', streamOutput: stream } } };
+        parent: { itemId: 'agent', topicId: 'parent' }, child: { itemId: 'agent', topicId: 'child', config: { model: 'fixture', streamOutput: stream, ...(compaction ? { contextTokenLimit: 1000 } : {}) } } };
     handle = await mountSideChatSurface(doc.getElementById('mount'), { descriptor, onStatusChange: state => statuses.push(state),
         chatCapabilities: { repository, manager: chatManager,
             async refreshParentSnapshot() { await waitStage('snapshot'); return { ok: true, messages: [] }; },
@@ -67,6 +70,7 @@ async function fixture(t, { stage = null, error = null, stream = false } = {}) {
         resolveProjection: id => routes.claim(id), persistTerminal: projected => persistence.commit(projected),
     }) });
     chatManager.init({ chatRepository: repository,
+        ...(compaction ? { historyMutationAuthority: createChatHistoryMutationAuthority({ repository }) } : {}),
         streamConsumerRegistry: { register(id, route) {
             const release = routes.register(id, route);
             release.cancel = reason => bridge.cancelOperation(id, reason);
@@ -87,7 +91,8 @@ async function fixture(t, { stage = null, error = null, stream = false } = {}) {
         uiHelper: { showToastNotification() {}, autoResizeTextarea() {} },
         modules: { messageRenderer: renderer },
         refs: { currentSelectedItemRef: { get: () => null }, currentTopicIdRef: { get: () => null }, currentChatHistoryRef: { get: () => [], set() {} },
-            attachedFilesRef: { get: () => [] }, globalSettingsRef: { get: () => ({ vcpServerUrl: 'http://fixture.invalid/v1/chat/completions' }) } },
+            attachedFilesRef: { get: () => [] }, globalSettingsRef: { get: () => ({ vcpServerUrl: 'http://fixture.invalid/v1/chat/completions',
+                ...(compaction ? { enableContextCompaction: true, contextCompactionModel: 'compressor' } : {}) }) } },
         elements: {}, mainRendererFunctions: {},
     });
     t.after(async () => { gate.resolve(); await handle.dispose(); await chatManager.dispose(); await bridge.dispose(); routes.dispose(); dom.window.close(); globalThis.window = oldWindow; });
@@ -129,6 +134,88 @@ test('stopping during parent snapshot refresh preserves the unsent auxiliary dra
     assert.equal(f.textarea.value, 'unsent question');
     assert.deepEqual(f.handle.getReferences().map(reference => reference.id), ['reference']);
     assert.equal(f.statuses.at(-1).code, 'cancelled');
+});
+
+// 重新回复在新提问存好之前不能动磁盘：先删再写回同一批消息 ID，会被数据服务当成已删除的消息清掉。
+const answered = [
+    { id: 'u0', role: 'user', content: '更早的提问', timestamp: 1 },
+    { id: 'u1', role: 'user', content: '原来的提问', timestamp: 2 },
+    { id: 'a1', role: 'assistant', content: '原来的回答', timestamp: 3 },
+];
+function regenerate(f) {
+    f.doc.querySelector('[data-message-id="a1"]').dispatchEvent(
+        new f.doc.defaultView.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    f.doc.querySelector('[data-side-chat-action="regenerate"]').click();
+}
+const shown = f => [...f.doc.querySelectorAll('.message-item')].map(node => node.textContent);
+
+test('a regenerate whose question cannot be saved keeps the old turn on disk and on screen', async t => {
+    const attempts = [];
+    const f = await fixture(t, { seed: answered, onSave: messages => {
+        attempts.push(messages.map(message => message.content));
+        return messages.some(message => message.id === 'u1') ? null : { success: false, error: 'disk full' };
+    } });
+    regenerate(f);
+    await f.untilIdle();
+    assert.equal(f.requests.length, 0);
+    assert.deepEqual(attempts, [['更早的提问', '原来的提问']], '只尝试保存新提问，不单独保存截短的历史');
+    assert.deepEqual(f.getHistory(), answered);
+    assert.deepEqual(shown(f), ['更早的提问', '原来的提问', '原来的回答']);
+    assert.equal(f.textarea.value, '');
+    assert.equal(f.statuses.at(-1).type, 'error');
+});
+
+test('stopping a regenerate before its question is sent keeps the old turn', async t => {
+    const seed = answered.slice(1);
+    const f = await fixture(t, { stage: 'snapshot', seed });
+    regenerate(f);
+    await f.entered.promise;
+    f.stop(); f.gate.resolve();
+    await f.untilIdle();
+    assert.equal(f.requests.length, 0);
+    assert.deepEqual(f.getHistory(), seed);
+    assert.deepEqual(shown(f), ['原来的提问', '原来的回答']);
+    assert.equal(f.handle.isBusy(), false);
+});
+
+test('a successful regenerate replaces the old turn in the same save as the new question', async t => {
+    const saves = [];
+    const f = await fixture(t, { seed: answered, onSave: messages => { saves.push(messages.map(message => message.content)); } });
+    regenerate(f);
+    await f.untilIdle();
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(saves[0], ['更早的提问', '原来的提问']);
+    assert.deepEqual(f.getHistory().map(message => message.content), ['更早的提问', '原来的提问', 'answer']);
+    assert.ok(!f.getHistory().some(message => ['u1', 'a1'].includes(message.id)));
+});
+
+test('a regenerate that has to compact first only compacts what precedes the old turn', async t => {
+    const oldFetch = globalThis.fetch;
+    let compacted = 0;
+    globalThis.fetch = async () => {
+        compacted += 1;
+        return { ok: true, json: async () => ({ choices: [{ message: { content: '<context_checkpoint>\n任务状态\n</context_checkpoint>' }, finish_reason: 'stop' }] }) };
+    };
+    t.after(() => { globalThis.fetch = oldFetch; });
+    const seed = [{ ...answered[0], content: '旧'.repeat(1500) }, ...answered.slice(1)];
+    for (const failing of [false, true]) {
+        compacted = 0;
+        const f = await fixture(t, { seed, compaction: true, onSave: messages =>
+            failing && !messages.some(message => message.id === 'u1') ? { success: false, error: 'disk full' } : null });
+        regenerate(f);
+        await f.untilIdle();
+        assert.equal(compacted, 1);
+        const kinds = f.getHistory().map(message => (message.contextCompaction ? 'checkpoint' : message.id));
+        if (failing) {
+            assert.deepEqual(kinds, ['u0', 'checkpoint', 'u1', 'a1']);
+            assert.deepEqual(shown(f).slice(-2), ['原来的提问', '原来的回答']);
+            assert.equal(f.requests.length, 0);
+        } else {
+            assert.deepEqual(kinds.slice(0, 2), ['u0', 'checkpoint']);
+            assert.deepEqual(f.getHistory().slice(2).map(message => message.content), ['原来的提问', 'answer']);
+            assert.ok(!kinds.includes('u1') && !kinds.includes('a1'));
+        }
+    }
 });
 
 test('stopping during request context preparation prevents generation and retains the submitted question', async t => {

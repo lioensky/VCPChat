@@ -4,6 +4,7 @@
  */
 'use strict';
 
+import { isContextCheckpoint } from '../chat/contextCompactionState.js';
 import { escapeHtmlValue as escapeHtml } from '../ui-system/text-escape.js';
 import { createSideChatShell } from './side-chat/shell.js';
 import { createSideChatComposerState } from './side-chat/composer-state.js';
@@ -131,7 +132,7 @@ export async function mountSideChatSurface(container, {
         pending.then(() => pendingHistoryWrites.delete(pending), () => pendingHistoryWrites.delete(pending));
         return pending;
     }
-    // 重新回复先存截短的历史再发送：这段 await 期间还没有 activeSendController，另起的发送会和它撞车
+    // 重新回复收尾时可能要把旧问答放回画面，这段时间不能另起一次发送
     let isRegenerating = false;
     let isComposing = false;
     let activeOperation = null;
@@ -701,7 +702,7 @@ export async function mountSideChatSurface(container, {
         });
     };
 
-    async function runSend(payload, submittedAttachments, restoreDraft) {
+    async function runSend(payload, submittedAttachments, restoreDraft, replacedMessageIds = []) {
         // 停止按钮从准备阶段就可用：父快照、落盘和请求组装也属于这一轮。
         const sendController = new (doc.defaultView?.AbortController || AbortController)();
         activeSendController = sendController;
@@ -739,6 +740,7 @@ export async function mountSideChatSurface(container, {
                 input: textarea,
                 domRenderer: surface.renderer,
                 signal: sendController.signal,
+                replacedMessageIds,
                 propagateError: true
             });
 
@@ -823,35 +825,21 @@ export async function mountSideChatSurface(container, {
                 ...(att._clientEditUid ? { _clientEditUid: att._clientEditUid } : {}),
                 _fileManagerData: att._fileManagerData || {}
             }));
-        const kept = history.slice(0, questionIndex);
-        // 截断落盘期间就算这一轮在忙：否则这时按回车会另起一轮，两轮抢同一个停止按钮和内存里的历史
-        form.setAttribute('aria-busy', 'true');
-        const releaseBusy = () => {
-            if (isDisposed) return;
-            form.removeAttribute('aria-busy');
-            updateComposerState();
-        };
-        let saved;
-        try {
-            saved = await saveOwnedHistory(kept);
-        } catch (error) {
-            saved = { error: error?.message || String(error) };
-        }
-        if (saved && (saved.success === false || saved.error)) {
-            releaseBusy();
-            updateStatus(`重新回复失败：${saved.error || '保存历史出错'}`, 'error');
-            return;
-        }
-        if (isDisposed) return;
-        for (const msg of history.slice(questionIndex)) renderer.removeMessageById(msg.id, false);
-        enhancedConversation.historyRef.set(kept);
+        const removed = history.slice(questionIndex);
+        for (const msg of removed) renderer.removeMessageById(msg.id, false);
+        enhancedConversation.historyRef.set(history.slice(0, questionIndex));
         updateEmptyState();
-        await runSend(text, attachments, () => {
-            if (!textarea.value) textarea.value = text;
-            attachmentsOwner.restore(attachments);
-            updateComposerState();
-            scheduleInputSave();
-        });
+        // 这里不先保存截短的历史：旧问答由新提问落盘时一并换掉，在那之前失败或停止，磁盘保持原样。
+        // 不能先删再写回，数据服务会把刚消失的消息 ID 记为已删除，写回后仍会被清掉。
+        await runSend(text, attachments, () => {}, removed.map(msg => msg.id));
+        if (isDisposed) return;
+        const current = enhancedConversation.historyRef.get() || [];
+        const keptIds = new Set(history.slice(0, questionIndex).map(msg => msg.id));
+        if (current.some(msg => msg?.role === 'user' && !keptIds.has(msg.id) && !isContextCheckpoint(msg))) return;
+        // 新提问没有存下来，把原来的问答放回画面
+        enhancedConversation.historyRef.set([...current, ...removed]);
+        for (const msg of removed) await renderer.renderMessage(msg, true);
+        updateEmptyState();
     }
 
     // 消息里的交互按钮：和主聊一样只发这段文本，不覆盖、也不带上输入框里还没发出去的草稿、引用和附件
