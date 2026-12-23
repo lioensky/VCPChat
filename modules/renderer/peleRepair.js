@@ -70,6 +70,51 @@ function splitSubgraphInlineComment(rawRest) {
     return { title: rawRest, commentSuffix: '' };
 }
 
+function normalizeTimelineSource(normalized) {
+    let inFrontmatter = false;
+    let inAccDescrBlock = false;
+    let seenHeader = false;
+    return normalized
+        .split('\n')
+        .map((line, index) => {
+            const trimmed = line.trim();
+            if (index === 0 && trimmed === '---') {
+                inFrontmatter = true;
+                return line;
+            }
+            if (inFrontmatter) {
+                if (trimmed === '---' || trimmed === '...') inFrontmatter = false;
+                return line;
+            }
+            if (inAccDescrBlock) {
+                if (line.includes('}')) inAccDescrBlock = false;
+                return line;
+            }
+            if (!trimmed || trimmed.startsWith('%%')) return line;
+            if (!seenHeader) {
+                seenHeader = true;
+                return line;
+            }
+            if (/^accDescr\s*\{/i.test(trimmed)) {
+                if (!trimmed.includes('}')) inAccDescrBlock = true;
+                return line;
+            }
+            if (/^(?:title\s+|accTitle\s*:|accDescr\s*:|:\s)/i.test(trimmed)) {
+                return line;
+            }
+            if (/^section\s+/i.test(trimmed)) {
+                return line.replace(/:/g, '：');
+            }
+            if (!line.includes(':')) return line;
+            const sepIdx = line.search(/:\s/);
+            if (sepIdx === -1) return line.replace(/:/g, '：');
+            const left = line.slice(0, sepIdx);
+            if (!left.includes(':')) return line;
+            return left.replace(/:/g, '：') + line.slice(sepIdx);
+        })
+        .join('\n');
+}
+
 /**
  * Layer 1 deterministic normalization for Pele/Mermaid source code.
  * Only intended as a fallback after initial rendering throws, or as a final
@@ -81,6 +126,9 @@ function splitSubgraphInlineComment(rawRest) {
 export function normalizePeleSource(code) {
     let normalized = normalizeSmartDashes(normalizeLineEndings(code));
     const header = findDiagramHeader(normalized);
+    if (/^timeline\b/i.test(header)) {
+        return normalizeTimelineSource(normalized);
+    }
     if (!/^(?:flowchart|graph)\b/i.test(header)) {
         return normalized;
     }
@@ -147,7 +195,7 @@ export function buildMermaidRepairMessages(code, errorMessage) {
                 '',
                 '通用准则（请结合具体报错自主判断修复，不限于固定套路）：',
                 '1. 观察 `^` 所指位置与期望 token（Expecting ...），定位真正导致解析卡住的字符或结构；允许对冲突的节点 ID（如 `end` 改名）、多余字符、非法格式或缺失的 `end` 闭合做必要调整。',
-                '2. `subgraph` 标题或节点 `[]`/`()`/`{}` 内若包含空格、括号 `()（）`、冒号、斜杠或特殊符号，使用双引号 `""` 包裹（内部若原有双引号可改用单引号）。',
+                '2. 流程图 `subgraph` 标题或节点 `[]`/`()`/`{}` 内含空格、括号 `()（）`、冒号、斜杠或特殊符号时用双引号 `""` 包裹（内部双引号改单引号）；`timeline` 不支持双引号包裹，其时间点/`section`（` : ` 左侧）禁用半角 `:`（可改用 `：`），保留半角 ` : ` 作事件分隔符。',
                 '3. 流程图使用标准箭头（`-->`、`-.->`、`==>`），避免单横线 `->` 或中文破折号 `—>`。',
                 '4. 简短思考定位后，只输出修复后的完整源码（放在单个 ```mermaid 代码块内），不要附带解释说明。',
             ].join('\n'),
