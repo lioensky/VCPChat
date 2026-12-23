@@ -118,10 +118,68 @@ test('buildMermaidRepairMessages forbids VCP tool use in the system message', ()
     assert.equal(messages.length, 2);
     assert.equal(messages[0].role, 'system');
     assert.equal(messages[0].content.split('\n')[0], '[[VCPToolUse=Forbidden]]');
+    assert.match(messages[0].content, /timeline.*:/);
     assert.equal(messages[1].role, 'user');
     assert.doesNotMatch(messages[1].content, /\[\[VCPToolUse=Forbidden\]\]/);
     assert.match(messages[1].content, /Parse error on line 2/);
     assert.match(messages[1].content, /A -> B/);
+});
+
+test('normalizePeleSource fixes colons in timeline period/section without touching title, acc metadata, or events', () => {
+    const broken = [
+        '---',
+        'title: frontmatter: kept',
+        '---',
+        '%% comment 12:30 kept',
+        'timeline lr',
+        '    title 小号3 与 :25020 真实时间线',
+        '    accTitle: 12:30 标题',
+        '    accDescr: 12:31 说明',
+        '    accDescr {',
+        '        12:32 多行说明',
+        '    }',
+        '    section 2026-12-21 21:00',
+        '    2026-12-21 21:15 : 换卡探测到 48.44.94.68 (ippool first_seen)',
+        '        : 续行事件 (19:41 不动)',
+        '    2026-12-21 21:16:30: 紧邻冒号事件',
+        '    2026-12-22 03:04',
+    ].join('\n');
+
+    assert.throws(() => pele.render(broken), /Parse error|Lexical error/i);
+
+    const fixed = normalizePeleSource(broken);
+    assert.ok(fixed.includes('title: frontmatter: kept'));
+    assert.ok(fixed.includes('%% comment 12:30 kept'));
+    assert.ok(fixed.includes('title 小号3 与 :25020 真实时间线'));
+    assert.ok(fixed.includes('accTitle: 12:30 标题'));
+    assert.ok(fixed.includes('accDescr: 12:31 说明'));
+    assert.ok(fixed.includes('12:32 多行说明'));
+    assert.ok(fixed.includes('section 2026-12-21 21：00'));
+    assert.ok(fixed.includes('2026-12-21 21：15 : 换卡探测到 48.44.94.68 (ippool first_seen)'));
+    assert.ok(fixed.includes(': 续行事件 (19:41 不动)'));
+    assert.ok(fixed.includes('2026-12-21 21：16：30: 紧邻冒号事件'));
+    assert.ok(fixed.includes('2026-12-22 03：04'));
+
+    // Idempotent & renderable with preserved section/period/event structure
+    assert.equal(normalizePeleSource(fixed), fixed);
+    const parsed = pele.parse(fixed);
+    assert.equal(parsed.sections.length, 1);
+    assert.equal(parsed.sections[0].trim(), '2026-12-21 21：00');
+    assert.equal(parsed.periods.length, 3);
+    assert.equal(parsed.periods.map((p) => p.events.length).join(','), '2,1,0');
+    const rendered = pele.render(fixed);
+    assert.ok(rendered && typeof rendered.svg === 'string' && rendered.svg.includes('<svg'));
+
+    // Single-line accDescr block with braces should also stay untouched
+    const singleLineAcc = [
+        'timeline',
+        '    accDescr { note 08:30 }',
+        '    2026-12-21 21:15 : 事件',
+    ].join('\n');
+    const fixedSingle = normalizePeleSource(singleLineAcc);
+    assert.ok(fixedSingle.includes('accDescr { note 08:30 }'));
+    assert.ok(fixedSingle.includes('2026-12-21 21：15 : 事件'));
+    assert.ok(pele.render(fixedSingle).svg.includes('<svg'));
 });
 
 test('extractMermaidCodeFromReply extracts fenced or raw Mermaid source cleanly', () => {
