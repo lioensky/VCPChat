@@ -158,6 +158,40 @@ assert.equal(
     'a hide IPC that settles after lease release must reconcile back to the active embedded view'
 );
 
+// Non-modal floating windows (e.g. globalSettingsModal) allow clicking topbar
+// tabs while open. Switching back to an embedded tab must dismiss the floating
+// surface and release its overlay lease so the native WebContentsView activates
+// instead of staying hidden behind a blank host background.
+window.topTabManager.setView('home');
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.equal(lifecycleEvents.at(-1), 'activate:none');
+const floatingSettingsModal = window.document.createElement('div');
+floatingSettingsModal.id = 'globalSettingsModal';
+floatingSettingsModal.className = 'modal modal-floating-nonmodal active';
+window.document.body.append(floatingSettingsModal);
+window.uiHelperFunctions = {
+    closeModal(modalId) {
+        const el = window.document.getElementById(modalId);
+        if (!el) return false;
+        el.classList.remove('active');
+        window.document.dispatchEvent(new window.CustomEvent('modal-visibility-changed', {
+            detail: { modalId, active: false, root: el, generation: 1 },
+        }));
+        return true;
+    },
+};
+window.document.dispatchEvent(new window.CustomEvent('modal-visibility-changed', {
+    detail: { modalId: 'globalSettingsModal', active: true, root: floatingSettingsModal, generation: 1 },
+}));
+await new Promise(resolve => setTimeout(resolve, 0));
+window.topTabManager.setView('app:translator');
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.equal(floatingSettingsModal.classList.contains('active'), false,
+    'switching to an embedded app tab must dismiss active non-modal floating overlays');
+assert.equal(lifecycleEvents.at(-1), 'activate:open-translator-window',
+    'switching back to an embedded tab from home with an open floating window must reactivate the native view');
+floatingSettingsModal.remove();
+
 // A native child may disappear before its `closed` notification reaches the
 // renderer. Reopening during that window must consult Main and replace the
 // stale tab instead of merely activating a view with no WebContents.

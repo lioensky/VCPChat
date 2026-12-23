@@ -142,6 +142,11 @@ for (const [reason, hide] of [
         inner.style.display = 'none';
         modal.append(inner);
     }],
+    ['computed style hides root', modal => {
+        const style = modal.ownerDocument.createElement('style');
+        style.textContent = '#globalSearchModal { display: none; }';
+        modal.ownerDocument.head.append(style);
+    }],
 ]) {
     test(`stale modal leases are reclaimed when ${reason}`, async () => {
         const { dom, coordinator, stateEvents } = createFixture();
@@ -160,3 +165,32 @@ for (const [reason, hide] of [
         }
     });
 }
+
+test('rAF-deferred active class modal keeps its lease during pending frame and reclaims once deactivated', async () => {
+    const { dom, coordinator, stateEvents } = createFixture();
+    const doc = dom.window.document;
+    doc.getElementById('settings').classList.remove('active');
+    const style = doc.createElement('style');
+    style.textContent = '.modal { display: none; } .modal.active { display: flex; }';
+    doc.head.append(style);
+    coordinator.mount();
+    try {
+        const deferred = doc.createElement('div');
+        deferred.id = 'topicMarkerModal';
+        deferred.className = 'modal';
+        doc.body.append(deferred);
+        doc.dispatchEvent(new dom.window.CustomEvent('modal-visibility-changed', {
+            detail: { modalId: 'topicMarkerModal', active: true, root: deferred, generation: 1 },
+        }));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(coordinator.active, true, 'pending rAF activation must not be pruned before .active arrives');
+        deferred.classList.add('active');
+        assert.equal(coordinator.active, true);
+        deferred.classList.remove('active');
+        assert.equal(coordinator.active, false, 'removing .active after activation must reclaim stale lease');
+        assert.deepEqual(stateEvents, [true, false]);
+    } finally {
+        coordinator.dispose();
+        dom.window.close();
+    }
+});

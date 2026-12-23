@@ -127,3 +127,81 @@ test('embedded session manager bounds its view pool and preserves the active nat
         delete require.cache[modulePath];
     }
 });
+
+test('reactivating a hidden top-most embedded view skips redundant detach and refreshes composition next frame', async () => {
+    const originalLoad = Module._load;
+    const nativeCalls = [];
+    class FakeWebContents extends EventEmitter {
+        constructor() { super(); this.destroyed = false; this.invalidations = 0; }
+        isDestroyed() { return this.destroyed; }
+        isCrashed() { return false; }
+        setWindowOpenHandler() {}
+        async loadURL() {}
+        send() {}
+        focus() {}
+        invalidate() { this.invalidations += 1; }
+        close() { this.destroyed = true; queueMicrotask(() => this.emit('destroyed')); }
+        stop() {}
+    }
+    class FakeView {
+        static instances = [];
+        constructor() { this.webContents = new FakeWebContents(); this.visible = false; FakeView.instances.push(this); }
+        setBackgroundColor() {}
+        setVisible(value) { this.visible = value; nativeCalls.push(['visible', this, value]); }
+        setBounds(bounds) { this.bounds = { ...bounds }; nativeCalls.push(['bounds', this]); }
+    }
+    Module._load = function loadWithElectronMock(request, parent, isMain) {
+        if (request === 'electron') return {
+            WebContentsView: FakeView,
+            app: { getAppPath: () => process.cwd() },
+            shell: { openExternal: async () => {} },
+            screen: { getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 900 } }) },
+        };
+        return originalLoad.call(this, request, parent, isMain);
+    };
+    const modulePath = require.resolve('../modules/services/embeddedAppSessionManager.js');
+    delete require.cache[modulePath];
+    let manager;
+    let mainWindow;
+    try {
+        const children = [];
+        mainWindow = new EventEmitter();
+        mainWindow.isDestroyed = () => false;
+        mainWindow.getContentBounds = () => ({ width: 1280, height: 800 });
+        mainWindow.webContents = new FakeWebContents();
+        mainWindow.contentView = {
+            children,
+            addChildView(view) { children.push(view); nativeCalls.push(['add', view]); },
+            removeChildView(view) {
+                const idx = children.indexOf(view);
+                if (idx >= 0) children.splice(idx, 1);
+                nativeCalls.push(['remove', view]);
+            },
+        };
+        const { createEmbeddedAppSessionManager } = require(modulePath);
+        manager = createEmbeddedAppSessionManager({
+            mainWindow,
+            launchStandalone: async () => ({ success: true }),
+        });
+        assert.equal((await manager.create('open-task-window')).success, true);
+        const taskView = FakeView.instances[0];
+        assert.equal(manager.activate('open-task-window').success, true);
+        assert.equal(manager.activate(null).success, true);
+        assert.equal(taskView.visible, false);
+
+        nativeCalls.length = 0;
+        const beforeInvalidate = taskView.webContents.invalidations;
+        assert.equal(manager.activate('open-task-window').success, true);
+        assert.equal(taskView.visible, true);
+        assert.equal(nativeCalls.some(([op]) => op === 'remove' || op === 'add'), false,
+            'already top-most child view should not be detached and re-added when returning from home');
+        await new Promise(resolve => setTimeout(resolve, 30));
+        assert.ok(taskView.webContents.invalidations >= beforeInvalidate + 2,
+            'returning from hidden state must trigger immediate and next-frame compositor invalidation');
+    } finally {
+        mainWindow?.emit('closed');
+        await manager?.closeAll();
+        Module._load = originalLoad;
+        delete require.cache[modulePath];
+    }
+});
