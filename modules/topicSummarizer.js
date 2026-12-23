@@ -1,7 +1,7 @@
 // modules/topicSummarizer.js
 
 var topicSummarizerApi = window.chatAPI || window.electronAPI;
-var TOPIC_SUMMARY_TIMEOUT_MS = 30000;
+var TOPIC_SUMMARY_TIMEOUT_MS = 60000;
 
 /**
  * 根据消息列表尝试用AI总结一个话题标题。

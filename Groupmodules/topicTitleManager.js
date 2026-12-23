@@ -133,7 +133,7 @@ async function generateTitleFromAI(summaryContent, globalVcpSettings = {}, trace
 
     // 添加超时控制
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20000); // 20秒超时（总结用时较短）
+    const timeoutId = setTimeout(() => controller.abort(), 60000); // 60秒超时（兼容推理思考模型总结）
 
     const summaryRequest = {
         messages: messagesForAISummary,
@@ -168,7 +168,7 @@ async function generateTitleFromAI(summaryContent, globalVcpSettings = {}, trace
         trajectoryCall.finish({ error: fetchError, aborted: fetchError.name === 'AbortError' });
         clearTimeout(timeoutId);
         if (fetchError.name === 'AbortError') {
-            console.error(`[TopicTitleManager] VCP request timeout after 20 seconds`);
+            console.error(`[TopicTitleManager] VCP request timeout after 60 seconds`);
             return null;
         }
         throw fetchError;
