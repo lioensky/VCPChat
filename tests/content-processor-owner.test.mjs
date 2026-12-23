@@ -159,6 +159,15 @@ test('quote highlighting leaves button labels untouched', () => {
     dom.window.close();
 });
 
+test('@ in emails, git hosts, package versions and links is not a tag', () => {
+    const dom = new JSDOM('<div id="root"><p>a+b@users.noreply.github.com git@github.com marked@12</p><a href="#">看 @链接里</a><p>请 @Nova 和@小克 看，OK@小吉，@!紧急</p></div>');
+    const root = dom.window.document.getElementById('root');
+    createContentProcessor().highlightAllPatternsInMessage(root);
+    assert.deepEqual([...root.querySelectorAll('.highlighted-tag, .highlighted-alert-tag')].map(el => el.textContent),
+        ['@Nova', '@小克', '@小吉', '@!紧急']);
+    dom.window.close();
+});
+
 test('quote and tag highlighting leaves svg, mermaid and math subtrees untouched', () => {
     const dom = new JSDOM(`<body><div id="m">
         <p>正文 "高亮" 与 @Nova 正常保留</p>
