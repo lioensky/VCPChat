@@ -10,7 +10,7 @@ export function createForwardMessageOwner({ chatAPI, chatManager, uiHelperFuncti
         list.innerHTML = '';
         for (const item of items || []) {
             const li = documentRef.createElement('li'); li.className = 'agent-item'; li.dataset.id = item.id; li.dataset.type = item.type; li.dataset.name = item.name;
-            const avatar = documentRef.createElement('img'); avatar.className = 'avatar'; avatar.src = item.avatarUrl || (item.type === 'group' ? 'assets/default_group_avatar.png' : 'assets/default_user_avatar.png');
+            const avatar = documentRef.createElement('img'); avatar.className = 'avatar'; avatar.src = item.avatarUrl || globalThis.vcpDefaultAvatar?.forItem(item) || (item.type === 'group' ? 'assets/default_group_avatar.png' : 'assets/default_avatar.png');
             const name = documentRef.createElement('span'); name.className = 'agent-name'; name.textContent = `${item.name} (${item.type === 'group' ? '群组' : 'Agent'})`;
             li.append(avatar, name); li.onclick = () => { list.querySelector('.selected')?.classList.remove('selected'); li.classList.add('selected'); target = { id: item.id, type: item.type, name: item.name }; if (confirm) confirm.disabled = false; }; list.appendChild(li);
         }

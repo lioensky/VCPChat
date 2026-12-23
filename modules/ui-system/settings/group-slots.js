@@ -2,7 +2,7 @@
 // GroupRenderer owns group state and persistence; this module owns DOM details.
 
 (function installGroupSettingsSlots(global) {
-    const defaultAvatar = 'assets/default_avatar.png';
+    const defaultAvatar = agent => globalThis.vcpDefaultAvatar?.forAgent(agent.id) || 'assets/default_avatar.png';
     const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
     const scopedTextDrafts = new WeakMap();
     const scopedOrderDrafts = new WeakMap();
@@ -132,7 +132,7 @@
             label.className = 'group-member-label';
             label.htmlFor = checkbox.id;
             const avatar = doc.createElement('img');
-            avatar.src = agent.avatarUrl || defaultAvatar;
+            avatar.src = agent.avatarUrl || defaultAvatar(agent);
             avatar.alt = agent.name || agent.id;
             avatar.className = 'avatar-small';
             const name = doc.createElement('span');
@@ -199,7 +199,7 @@
         handle.append(buildGripVerticalIcon(doc));
         const avatar = doc.createElement('img');
         avatar.className = 'avatar-small';
-        avatar.src = agent.avatarUrl || defaultAvatar;
+        avatar.src = agent.avatarUrl || defaultAvatar(agent);
         avatar.alt = '';
         const name = doc.createElement('span');
         name.className = 'sequential-speaker-name';
@@ -449,7 +449,7 @@
             if (topic.id === currentTopicId) item.classList.add('active', 'active-topic-glowing');
             const avatar = container.ownerDocument.createElement('img');
             avatar.className = 'avatar';
-            avatar.src = avatarSrc || 'assets/default_avatar.png';
+            avatar.src = avatarSrc || 'assets/default_group_avatar.png';
             avatar.alt = '群组头像';
             const name = container.ownerDocument.createElement('span');
             name.className = 'topic-name';
@@ -516,7 +516,7 @@
                 ? `将 ${member.name} 插入 JEV 发言队列`
                 : `邀请 ${member.name} 发言`;
             const avatar = doc.createElement('img');
-            avatar.src = member.avatarUrl || defaultAvatar;
+            avatar.src = member.avatarUrl || defaultAvatar(member);
             avatar.alt = member.name || member.id;
             avatar.width = 24;
             avatar.height = 24;

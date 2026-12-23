@@ -298,7 +298,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (nativeStatus?.shortcut?.registered && isLocalSttMode()) {
             renderLocalHoldReady();
         }
-        agentAvatarImg.src = agentConfig.avatarUrl || '../assets/default_avatar.png';
+        agentAvatarImg.src = agentConfig.avatarUrl || `../${window.vcpDefaultAvatar?.forAgent(agentId) || 'assets/default_avatar.png'}`;
         agentNameSpan.textContent = `${agentConfig.name} - ${getVoiceModeLabel(globalSettings)}`;
         messageInput.placeholder = getIdlePlaceholder();
 

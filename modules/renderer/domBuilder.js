@@ -100,13 +100,18 @@ export function createMessageSkeleton(message, globalSettings, currentSelectedIt
         senderNameDiv = null,
         detailsAndBubbleWrapper = null;
     let avatarUrlToUse, senderNameToUse;
+    // 历史里存的默认头像不当作自带头像，按发言的 Agent 重新取。
+    const defaultAvatar = globalThis.vcpDefaultAvatar;
+    const ownAvatar = defaultAvatar?.isDefaultAgent(message.avatarUrl) ? null : message.avatarUrl;
+    const agentDefault = () => defaultAvatar?.forAgent(message.agentId || currentSelectedItem?.id) || 'assets/default_avatar.png';
+    const isHost = !message.agentId || message.agentId === currentSelectedItem?.id;
 
     if (message.role === 'user') {
         avatarUrlToUse = globalSettings.userAvatarUrl || 'assets/default_user_avatar.png';
         senderNameToUse = message.name || globalSettings.userName || '你';
     } else if (message.role === 'assistant') {
         if (message.isGroupMessage) {
-            let resolvedGroupAvatar = message.avatarUrl || null;
+            let resolvedGroupAvatar = ownAvatar || null;
             let resolvedGroupName = message.name || null;
             if ((!resolvedGroupAvatar || !resolvedGroupName) && (message.agentId || resolvedGroupName)) {
                 const loadedItems = typeof ownerWindow?.itemListManager?.getLoadedItems === 'function'
@@ -124,13 +129,13 @@ export function createMessageSkeleton(message, globalSettings, currentSelectedIt
                     resolvedGroupName ||= matchedAgent.name || null;
                 }
             }
-            avatarUrlToUse = resolvedGroupAvatar || 'assets/default_avatar.png';
+            avatarUrlToUse = resolvedGroupAvatar || agentDefault();
             senderNameToUse = resolvedGroupName || message.agentId || '群成员';
         } else if (message.avatarUrl || currentSelectedItem?.avatarUrl) {
-            avatarUrlToUse = message.avatarUrl || currentSelectedItem.avatarUrl;
+            avatarUrlToUse = ownAvatar || (message.avatarUrl && !isHost ? agentDefault() : currentSelectedItem?.avatarUrl || agentDefault());
             senderNameToUse = message.name || currentSelectedItem?.name || 'AI';
         } else {
-            avatarUrlToUse = 'assets/default_avatar.png';
+            avatarUrlToUse = agentDefault();
             senderNameToUse = message.name || 'AI';
         }
     }
@@ -142,7 +147,7 @@ export function createMessageSkeleton(message, globalSettings, currentSelectedIt
         avatarImg.alt = `${senderNameToUse} 头像`;
         avatarImg.onerror = () => {
             avatarImg.onerror = null;
-            avatarImg.src = fixVoiceChatAssetPath(message.role === 'user' ? 'assets/default_user_avatar.png' : 'assets/default_avatar.png', ownerWindow);
+            avatarImg.src = fixVoiceChatAssetPath(message.role === 'user' ? 'assets/default_user_avatar.png' : agentDefault(), ownerWindow);
         };
 
         nameTimeDiv = ownerDocument.createElement('div');

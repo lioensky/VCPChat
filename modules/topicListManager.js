@@ -1,6 +1,9 @@
 // modules/topicListManager.js
 
 window.topicListManager = (() => {
+    // 没设头像的 Agent 按 ID 取固定配色。
+    const defaultAvatarFor = item => window.vcpDefaultAvatar?.forItem(item)
+        || (item.type === 'group' ? 'assets/default_group_avatar.png' : 'assets/default_avatar.png');
     // --- Private Variables ---
     let topicListContainer;
     let electronAPI;
@@ -1143,11 +1146,11 @@ window.topicListManager = (() => {
         avatarImg.classList.add('avatar');
         avatarImg.loading = 'lazy';
         avatarImg.decoding = 'async';
-        avatarImg.src = currentSelectedItem.avatarUrl ? currentSelectedItem.avatarUrl : (currentSelectedItem.type === 'group' ? 'assets/default_group_avatar.png' : 'assets/default_avatar.png');
+        avatarImg.src = currentSelectedItem.avatarUrl ? currentSelectedItem.avatarUrl : defaultAvatarFor(currentSelectedItem);
 
         const displayTopicTitle = normalizeTopicTitle(topic.name || `话题 ${topic.id}`);
         avatarImg.alt = `${currentSelectedItem.name} - ${displayTopicTitle}`;
-        avatarImg.onerror = () => { avatarImg.src = (currentSelectedItem.type === 'group' ? 'assets/default_group_avatar.png' : 'assets/default_avatar.png'); };
+        avatarImg.onerror = () => { avatarImg.src = defaultAvatarFor(currentSelectedItem); };
 
         const topicTitleDisplay = document.createElement('span');
         topicTitleDisplay.classList.add('topic-title-display');

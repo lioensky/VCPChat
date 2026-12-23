@@ -92,7 +92,7 @@ export function createSidePaneLauncher({
             profileName.title = profileRename ? '编辑名称' : '';
         }
         if (profileImage) {
-            const src = current.avatarUrl || 'assets/default_avatar.png';
+            const src = current.avatarUrl || globalThis.vcpDefaultAvatar?.forItem(current) || 'assets/default_avatar.png';
             if (profileImage.getAttribute('src') !== src) profileImage.setAttribute('src', src);
         }
         if (profileAvatar) {
