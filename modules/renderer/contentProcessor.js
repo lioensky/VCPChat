@@ -473,6 +473,9 @@ function highlightAllPatternsInMessage(messageElement) {
             PATTERN_REGEX.lastIndex = 0;
             while ((match = PATTERN_REGEX.exec(text)) !== null) {
                 if (!match[1] && !match[2] && !match[3] && !match[4]) continue;
+                // 链接里的 @，以及 name@host、git@github.com、marked@12 这类前后都是西文字符的 @，不是标签
+                if ((match[1] || match[2]) && (node.parentElement?.closest('a')
+                    || (/[A-Za-z0-9_%+-]/.test(text[match.index - 1] || '') && /[A-Za-z0-9]/.test(match[0][1])))) continue;
                 matches.push({
                     type: match[1] ? 'alert-tag' : match[2] ? 'tag' : 'quote',
                     index: match.index, length: match[0].length, content: match[0],

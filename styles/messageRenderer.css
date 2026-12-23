@@ -1048,15 +1048,15 @@ body[data-vcp-theme="light"] #chatContextMenu .context-menu-item:not(.danger-ite
 }
 
 /* Highlight for @tags */
+/* 标签在首帧之后才套上，不能占用版面：底色左右外扩的 2px 由负外边距抵消，字重、行高跟随正文 */
 .md-content .highlighted-tag {
     color: #00a99d;
     /* A distinct teal color */
-    font-weight: 500;
+    font-weight: inherit;
     background-color: rgba(0, 169, 157, 0.1);
-    padding: 1px 4px;
+    margin: 0 -2px;
+    padding: 1px 2px;
     border-radius: 4px;
-    display: inline-block;
-    line-height: 1.4;
 }
 
 body[data-vcp-theme="light"] .md-content .highlighted-tag {
@@ -1068,20 +1068,20 @@ body[data-vcp-theme="light"] .md-content .highlighted-tag {
 .md-content .highlighted-alert-tag {
     color: #f1c40f;
     /* A soft golden color */
-    font-weight: 600;
+    font-weight: inherit;
     background-color: rgba(241, 196, 15, 0.12);
-    padding: 1px 4px;
+    margin: 0 -2px;
+    padding: 1px 2px;
     border-radius: 4px;
-    display: inline-block;
-    line-height: 1.4;
-    border: 1px solid rgba(241, 196, 15, 0.2);
+    /* 描边用阴影，不占宽度 */
+    box-shadow: 0 0 0 1px rgba(241, 196, 15, 0.2);
 }
 
 body[data-vcp-theme="light"] .md-content .highlighted-alert-tag {
     color: #b8860b;
     /* DarkGoldenRod for better contrast in light theme */
     background-color: rgba(184, 134, 11, 0.1);
-    border-color: rgba(184, 134, 11, 0.15);
+    box-shadow: 0 0 0 1px rgba(184, 134, 11, 0.15);
 }
 
 /* Highlight for quoted text */
@@ -2520,7 +2520,7 @@ body[data-vcp-theme="light"] .message-item .md-content pre .hljs-meta {
 }
 
 .md-content pre.vcp-codeblock-with-copy:hover .vcp-code-copy-button,
-.md-content pre.vcp-codeblock-with-copy:focus-within .vcp-code-copy-button,
+.md-content pre.vcp-codeblock-with-copy:has(:focus-visible) .vcp-code-copy-button,
 .md-content pre.vcp-codeblock-with-copy .vcp-code-copy-button:disabled {
     opacity: 1;
 }

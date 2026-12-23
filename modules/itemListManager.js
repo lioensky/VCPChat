@@ -120,6 +120,11 @@ window.itemListManager = (() => {
         mainRendererFunctions = config.mainRendererFunctions;
         uiHelper = config.uiHelper; // Store uiHelper
         bindItemListKeyboard();
+        badgeEvents?.abort();
+        if (!window.__vcpReadOnlyShimInstalled && typeof electronAPI.clearAgentAutoUnread === 'function') {
+            badgeEvents = new AbortController();
+            itemListUl.addEventListener('pointerdown', startBadgeDrag, { capture: true, signal: badgeEvents.signal });
+        }
 
         ensureOpenHerPersonaAutoRefresh();
         console.log('[ItemListManager] Initialized successfully.');
@@ -183,6 +188,146 @@ window.itemListManager = (() => {
             event.preventDefault();
             next?.focus();
         });
+    }
+
+    let badgeEvents;
+    const pendingReads = new Set();
+
+    async function clearBadgeUnread(agentId, badge) {
+        let needsRefresh = true;
+        pendingReads.add(agentId);
+        try {
+            const result = await electronAPI.clearAgentAutoUnread(agentId);
+            if (!result?.success) throw new Error(result?.error || '无法标记已读');
+            const ids = new Set(result.clearedIds);
+            if (!ids.size) {
+                // An unchanged manual dot needs no catalog-wide recount.
+                needsRefresh = !(result.hasManual && badge.isConnected && badge.classList.contains('unread-badge-dot-only'));
+                return false;
+            }
+            const selected = currentSelectedItemRef.get();
+            const cached = loadedItemsCache.find(item => item.type === 'agent' && item.id === agentId);
+            for (const item of new Set([cached, selected])) {
+                if (item?.type !== 'agent' || item.id !== agentId) continue;
+                const topics = item.config?.topics ?? item.topics;
+                if (!Array.isArray(topics)) continue;
+                for (const topic of topics) {
+                    if (!ids.has(topic?.id)) continue;
+                    topic.unread = false;
+                    delete topic.unreadSource;
+                }
+            }
+            window.topicListManager?.markTopicsReadInMemory?.(agentId, 'agent', result.clearedIds);
+            return true;
+        } catch (error) {
+            console.warn('[ItemListManager] Failed to clear unread badge:', error);
+            uiHelper.showToastNotification?.('清除未读失败', 'error');
+            return false;
+        } finally {
+            pendingReads.delete(agentId);
+            if (needsRefresh) void refreshUnreadCounts();
+        }
+    }
+
+    function startBadgeDrag(down) {
+        if (down.pointerType !== 'mouse' || down.button !== 0 || !down.isPrimary) return;
+        const badge = down.target.closest('.unread-badge');
+        const row = badge?.closest('li[data-item-type="agent"]');
+        if (!row) return;
+        // Exclude the press from Sortable, but let a stationary click reach the row.
+        down.stopPropagation();
+        down.preventDefault();
+        const agentId = row.dataset.itemId;
+        if (pendingReads.has(agentId)) return;
+        const list = itemListUl;
+        const gesture = new AbortController();
+        const { signal } = gesture;
+        const limit = 65;
+        const rect = badge.getBoundingClientRect();
+        const radius = Math.min(rect.width, rect.height) / 2;
+        const label = badge.textContent;
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const valid = () => badge.isConnected && list.contains(row) && row.contains(badge)
+            && row.dataset.itemId === agentId && badge.textContent === label;
+        let svg, bridge, bubble, observer;
+
+        function begin() {
+            // Capture on the list so the post-drag click cannot select a row.
+            list.setPointerCapture(down.pointerId);
+            const ns = 'http://www.w3.org/2000/svg';
+            svg = document.createElementNS(ns, 'svg');
+            svg.setAttribute('aria-hidden', 'true');
+            svg.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:10000;overflow:visible';
+            bridge = document.createElementNS(ns, 'path');
+            bridge.setAttribute('transform', `translate(${rect.left + rect.width / 2} ${rect.top + rect.height / 2})`);
+            bridge.setAttribute('fill', '#ef5066');
+            svg.appendChild(bridge);
+            const style = getComputedStyle(badge);
+            bubble = document.createElement('span');
+            bubble.setAttribute('aria-hidden', 'true');
+            bubble.textContent = label;
+            Object.assign(bubble.style, {
+                position: 'fixed', pointerEvents: 'none', zIndex: '10001', margin: '0',
+                left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`,
+                boxSizing: 'border-box', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                background: style.background, borderRadius: style.borderRadius, color: style.color,
+                font: style.font, letterSpacing: style.letterSpacing, lineHeight: style.lineHeight,
+                whiteSpace: 'nowrap', transition: 'none', animation: 'none'
+            });
+            document.body.append(svg, bubble);
+            badge.style.visibility = 'hidden';
+            observer = new MutationObserver(() => { if (!valid()) cancel(); });
+            observer.observe(list, { childList: true, characterData: true, subtree: true });
+        }
+
+        function move(e) {
+            if (e.pointerId !== down.pointerId) return;
+            const x = e.clientX - down.clientX, y = e.clientY - down.clientY;
+            const d = Math.hypot(x, y);
+            if (!svg && d < 5) return;
+            if (!valid() || !(e.buttons & 1)) return cancel();
+            if (!svg) begin();
+            bubble.style.transform = `translate(${x}px,${y}px)`;
+            if (d >= limit || d < 1 || reduced) {
+                bridge.removeAttribute('d');
+                return;
+            }
+            const r = radius * (1 - 0.8 * d / limit);
+            const a = -y / d, b = x / d;
+            const mid = `${x / 2} ${y / 2}`;
+            bridge.setAttribute('d', `M${a*r} ${b*r} Q${mid} ${x+a*radius} ${y+b*radius} L${x-a*radius} ${y-b*radius} Q${mid} ${-a*r} ${-b*r} A${r} ${r} 0 0 0 ${a*r} ${b*r}Z`);
+        }
+
+        async function finish(commit) {
+            if (signal.aborted) return;
+            gesture.abort();
+            observer?.disconnect();
+            if (!svg) return;
+            svg.remove();
+            try {
+                const ok = commit && await clearBadgeUnread(agentId, badge);
+                if (!reduced) {
+                    const end = ok ? { opacity: 0, scale: 0.2 } : { transform: 'translate(0,0)' };
+                    await bubble.animate([{}, end], { duration: ok ? 130 : 220, easing: 'cubic-bezier(.2,.8,.3,1.25)', fill: 'forwards' }).finished;
+                }
+            } finally {
+                bubble.remove();
+                badge.style.removeProperty('visibility');
+            }
+        }
+        function cancel() { void finish(false); }
+        badgeEvents.signal.addEventListener('abort', cancel, { signal });
+        window.addEventListener('blur', cancel, { signal });
+        window.addEventListener('keydown', e => { if (e.key === 'Escape') cancel(); }, { signal });
+        window.addEventListener('pointermove', move, { signal, capture: true });
+        for (const type of ['pointercancel', 'lostpointercapture']) {
+            window.addEventListener(type, e => { if (e.pointerId === down.pointerId) cancel(); }, { signal, capture: true });
+        }
+        window.addEventListener('pointerup', e => {
+            if (e.pointerId !== down.pointerId) return;
+            const far = Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= limit;
+            void finish(far && valid());
+        }, { signal, capture: true });
     }
 
     /**

@@ -526,8 +526,10 @@ test('side chat edits a message in place and regenerates an answer with the side
     assert.equal(menuAction('.message-item.user', 'regenerate'), null, 'Questions have no regenerate');
     menuAction('.message-item.assistant', 'regenerate').click();
     const sent = await waitFor(() => caps.getSentRequest());
-    assert.deepEqual(saved.at(-1), ['topic-child-edit', []]);
-    assert.deepEqual(removed, [['u1', false], ['a1', false]], 'regenerate saves the trimmed history itself; renderer removal must not save again');
+    // 旧问答由新提问落盘时一并换掉，在那之前不写磁盘
+    assert.equal(saved.length, 1);
+    assert.deepEqual(sent.replacedMessageIds, ['u1', 'a1']);
+    assert.deepEqual(removed, [['u1', false], ['a1', false]], 'renderer removal must not save');
     assert.equal(sent.content, 'first question');
     assert.equal(sent.attachments.length, 1);
     assert.equal(sent.attachments[0].localPath, 'file:///a.txt');

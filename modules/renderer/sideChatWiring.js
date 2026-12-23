@@ -448,20 +448,16 @@ export function createSideChatWiring({
         },
 
         async promptTitle(defaultLabel, hint = '') {
-            if (typeof uiHelper?.prompt === 'function') {
-                const result = await uiHelper.prompt({
-                    title: '为新分支命名',
-                    description: `这个盲点想探究什么？${hint ? ` ${hint}` : '（将作为拓扑轨上的分支名）'}`,
-                    placeholder: defaultLabel || '例如：阻抗匹配的微观机制',
-                    defaultValue: defaultLabel || '',
-                    confirmText: '开分支',
-                    cancelText: '取消',
-                    required: false
-                });
-                if (result?.cancelled || result?.canceled) return null;
-                return String(result?.value ?? result?.text ?? '').trim();
-            }
-            return String(defaultLabel || '').trim();
+            const feedback = win.VCPUI?.feedback;
+            if (typeof feedback?.prompt !== 'function') return String(defaultLabel || '').trim();
+            // 取消返回 null，不建分支；留空返回空串，由 branchLabelFallback 按时间命名
+            const value = await feedback.prompt({
+                title: `为新分支命名${hint}`,
+                placeholder: '这个盲点想探究什么？留空则按时间命名',
+                value: defaultLabel || '',
+                confirmLabel: '开分支'
+            });
+            return value === null ? null : String(value).trim();
         }
     };
 

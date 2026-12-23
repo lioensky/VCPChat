@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, tick } from './helpers/side-chat-surface-fixture.mjs';
 
-// 重新回复先要把截断后的历史落盘；这期间按回车不能另起一轮，否则两轮抢同一个停止按钮，
+// 重新回复的新提问正在落盘；这期间按回车不能另起一轮，否则两轮抢同一个停止按钮，
 // 先结束的那轮会把还在生成的那轮的停止按钮藏掉、把内存里的新提问冲掉
 test('Enter during regenerate\'s history save does not start a second send', async t => {
     const seed = [{ id: 'u1', role: 'user', content: 'q', timestamp: 1 }, { id: 'a1', role: 'assistant', content: 'a', timestamp: 2 }];

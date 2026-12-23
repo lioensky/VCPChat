@@ -29,6 +29,15 @@ const buildMessage = event => {
     };
 };
 
+// 回执后面跟着的角色结束标记（可能只收到一半）不算正文。
+const RECEIPT_ROLE_END = '<<<[END_ROLE_DIVIDE_USER]>>>';
+function hasTextAfterReceipt(tail) {
+    const text = tail.trim();
+    return text.startsWith(RECEIPT_ROLE_END)
+        ? text.length > RECEIPT_ROLE_END.length
+        : !RECEIPT_ROLE_END.startsWith(text);
+}
+
 /** Main-window projection of stream facts. All powers are explicit capabilities. */
 export function createMainChatStreamConsumer(initialEvent, capabilities) {
     const { messageId } = initialEvent;
@@ -106,6 +115,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             return capabilities.onToolReturnBoundary?.({
                 messageId, context, text: accumulatedText, tool_calls,
                 isActive: isCurrentBoundary,
+                hasNewText: () => hasTextAfterReceipt(accumulatedText.slice(boundary)),
             });
         }).catch(error => capabilities.reportError?.('[ContextCompaction] Boundary check failed', error))
             .finally(() => {

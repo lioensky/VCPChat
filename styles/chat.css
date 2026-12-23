@@ -774,7 +774,7 @@ body.light-theme .message-item.system.welcome-bubble {
 .message-attachment-eye-btn.is-charging,
 .message-attachment-eye-btn:focus-visible,
 .message-attachment-wrapper:hover .message-attachment-eye-btn,
-.message-attachment-wrapper:focus-within .message-attachment-eye-btn {
+.message-attachment-wrapper:has(:focus-visible) .message-attachment-eye-btn {
     opacity: 1;
 }
 
@@ -1247,7 +1247,7 @@ body.light-theme .message-edit-controls button {
 }
 
 .attachment-preview-item:hover .file-preview-remove-btn,
-.attachment-preview-item:focus-within .file-preview-remove-btn,
+.attachment-preview-item:has(:focus-visible) .file-preview-remove-btn,
 .file-preview-remove-btn:focus-visible {
     opacity: 1;
     transform: scale(1);
@@ -1354,7 +1354,7 @@ body.light-theme .message-attachment-drag-handle {
 }
 
 .message-attachment-wrapper:hover .message-attachment-drag-handle,
-.message-attachment-wrapper:focus-within .message-attachment-drag-handle,
+.message-attachment-wrapper:has(:focus-visible) .message-attachment-drag-handle,
 .message-attachment-drag-handle:focus-visible {
     opacity: 1;
 }

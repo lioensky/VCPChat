@@ -1955,6 +1955,7 @@ function inputDialogFactory(options = {}) {
     const control = options.multiline
         ? textControlFactory('textarea', { value: options.value, placeholder: options.placeholder, rows: options.rows || 4 })
         : textControlFactory('input', { value: options.value, placeholder: options.placeholder });
+    control.element.setAttribute('autofocus', '');
     const error = document.createElement('div');
     error.className = 'vcp-ui-dialog-error';
     form.append(control.element, error);
@@ -1971,6 +1972,8 @@ function inputDialogFactory(options = {}) {
         return message ? null : value;
     };
     cancel.element.addEventListener('click', () => modal.close(null));
+    // 按钮在对话框页脚里，不属于这个表单，点击不会自动触发提交
+    submit.element.addEventListener('click', () => form.requestSubmit());
     form.addEventListener('submit', event => {
         event.preventDefault();
         const value = validate();
