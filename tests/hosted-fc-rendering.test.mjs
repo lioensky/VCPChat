@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { createRequire } from 'node:module';
 import { createHostedToolCallCard, renderHostedAssistantSegments } from '../modules/renderer/hostedToolCallRendering.js';
 import { createContentProcessor } from '../modules/renderer/contentProcessor.js';
 
-const { marked } = createRequire(import.meta.url)('marked');
+const npmMarked = createRequire(import.meta.url)('marked');
+const { marked } = npmMarked;
+const vendorMarkedSource = readFileSync(new URL('../vendor/marked.min.js', import.meta.url), 'utf8');
 const katexSource = readFileSync(new URL('../vendor/katex.min.js', import.meta.url), 'utf8');
 const autoSource = readFileSync(new URL('../vendor/auto-render.min.js', import.meta.url), 'utf8');
 const args = JSON.stringify({ tool_name: '<em>Lookup</em>', query: '<img src="test">\nnext line\\n', limit: 2 });
@@ -125,6 +128,50 @@ test('native DailyNote protects multiline LaTeX cases and inline formulas throug
     assert.deepEqual(inlineFormulas, ['[0.78, 1.25]', '(a, b)', 'a<b']);
     assert.match(note.textContent, /后文本完整/);
     assert.equal(note.querySelector('script'), null);
+});
+
+test('native DailyNote keeps single tildes literal and preserves breaks without mutating global marked', t => {
+    const vendorRealm = vm.createContext({});
+    vm.runInContext(vendorMarkedSource, vendorRealm);
+    const sample = '把 6,000~8,000 行大文件按职责拆成 300~600 行，~~真删除~~保留\n第二行，见 [链接](https://example.com/a~b?q=~x~)。';
+    for (const [name, markedNamespace] of [['npm', npmMarked], ['vendor', vendorRealm.marked]]) {
+        const dom = new JSDOM();
+        t.after(() => dom.window.close());
+        const { window } = dom;
+        window.marked = markedNamespace;
+        const batch = createHostedToolCallCard(window.document, [
+            diary(`${name}-create`, { command: 'create', maid: 'Nova', Date: '2026-12-22', folder: 'Nova的知识', Content: sample, Tag: '波浪号' }),
+            diary(`${name}-update`, { command: 'update', maid: 'Nova', target: sample, replace: '6,000~8,000 改完' }),
+        ]);
+        const note = batch.querySelector('.maid-diary-bubble .diary-content');
+        assert.ok(note, `${name} create card`);
+        assert.equal(note.querySelector('del')?.textContent, '真删除', `${name} double tilde`);
+        assert.ok(note.querySelector('br'), `${name} breaks preserved`);
+        assert.ok(note.textContent.includes('6,000~8,000 行大文件按职责拆成 300~600 行'), `${name} literal ranges`);
+        assert.equal(note.querySelector('a')?.getAttribute('href'), 'https://example.com/a~b?q=~x~', `${name} link with tildes`);
+        const before = batch.querySelector('.diary-update-before');
+        assert.equal(before.querySelector('del')?.textContent, '真删除', `${name} update double tilde`);
+        assert.ok(before.querySelector('br'), `${name} update breaks preserved`);
+        assert.ok(before.textContent.includes('6,000~8,000 行大文件按职责拆成 300~600 行'), `${name} update literal ranges`);
+        assert.match(markedNamespace.parse('~a~ ~b~'), /<del>/, `${name} global marked stays unmutated`);
+    }
+});
+
+test('native DailyNote falls back cleanly when marked lacks Marked constructor or throws', t => {
+    const dom = new JSDOM();
+    t.after(() => dom.window.close());
+    const { window } = dom;
+    window.marked = { parse: text => `<p>mock:${text}</p>` };
+    const fallbackCard = createHostedToolCallCard(window.document, [
+        diary('no-ctor', { command: 'create', maid: 'Nova', Content: '6,000~8,000' }),
+    ]);
+    assert.ok(fallbackCard.querySelector('.diary-content').textContent.includes('mock:6,000~8,000'));
+
+    window.marked = { Marked: function Broken() { throw new Error('boom'); } };
+    const errorCard = createHostedToolCallCard(window.document, [
+        diary('broken-ctor', { command: 'create', maid: 'Nova', Content: '6,000~8,000\n第二行' }),
+    ]);
+    assert.ok(errorCard.querySelector('.diary-content').innerHTML.includes('6,000~8,000<br>第二行'));
 });
 
 test('unsupported DailyNote operations and malformed or external calls stay generic', t => {

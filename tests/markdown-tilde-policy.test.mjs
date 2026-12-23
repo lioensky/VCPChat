@@ -62,3 +62,18 @@ test('stream-fast and full pipeline preserve tilde-bearing image attributes', ()
         assert.ok(!result.text.includes('耶~ .png'));
     }
 });
+
+test('RAG_Observer marked bootstrap keeps single tildes literal', () => {
+    const observerSrc = fs.readFileSync(new URL('../RAGmodules/RAG_Observer.js', import.meta.url), 'utf8');
+    const marker = '// --- Performance Constants ---';
+    const end = observerSrc.indexOf(marker);
+    assert.ok(end > 0, 'RAG_Observer bootstrap section missing');
+    const observerRealm = vm.createContext({});
+    vm.runInContext(fs.readFileSync(new URL('../vendor/marked.min.js', import.meta.url), 'utf8'), observerRealm);
+    vm.runInContext(observerSrc.slice(0, end), observerRealm);
+    assert.equal(
+        observerRealm.marked.parse('把 6,000~8,000 行大文件按职责拆成 300~600 行').trim(),
+        '<p>把 6,000~8,000 行大文件按职责拆成 300~600 行</p>',
+    );
+    assert.match(observerRealm.marked.parse('~~真删除~~'), /<del>真删除<\/del>/);
+});

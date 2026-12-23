@@ -1,4 +1,13 @@
 marked.setOptions({ gfm: true, breaks: true });
+// Classic script (inline handlers rely on globals), so mirror del() from modules/renderer/markdownPolicy.js.
+marked.use({
+  tokenizer: {
+    del(src) {
+      if (!src.startsWith('~~')) return undefined;
+      return false;
+    },
+  },
+});
 
 // --- Performance Constants ---
       const MAX_CARDS = 150; // DOM中最多保留的卡片数量
