@@ -612,37 +612,45 @@ window.topicListManager = (() => {
     }
 
     function markTopicReadInMemory(itemId, itemType, topicId) {
-        if (!itemId || itemType !== 'agent' || !topicId) return;
-        const key = JSON.stringify([itemType, itemId, String(topicId)]);
-        bumpTopicSummaryEpoch(key);
-        if (managedItemKey === `${itemType}:${itemId}`) {
-            for (const list of [availableTopics, currentItemConfig?.topics]) {
-                const target = Array.isArray(list) ? list.find(t => String(t?.id) === String(topicId)) : null;
-                if (target) {
-                    target.unread = false;
-                    delete target.unreadSource;
-                }
-            }
-            const li = findTopicListItem(topicId);
-            if (li) {
-                if (li.__topicData) {
-                    li.__topicData.unread = false;
-                    delete li.__topicData.unreadSource;
-                }
-                const span = li.querySelector('.message-count');
-                if (span) {
-                    span.classList.remove('has-unread', 'unread-marker-only');
-                }
-                removeTopicUnreadIndicator(li);
-            }
-            if (categoryFilter.has(unreadFilter) && !draggingTopic && !isInlineTitleEditing()) {
-                if (isTopicSurfaceVisible()) void loadTopicList();
-                else snapshotDirty = true;
+        if (topicId) markTopicsReadInMemory(itemId, itemType, [topicId]);
+    }
+
+    function markTopicsReadInMemory(itemId, itemType, topicIds) {
+        if (!itemId || itemType !== 'agent' || !topicIds.length) return;
+        const ids = new Set(topicIds.map(String));
+        for (const id of ids) {
+            const key = JSON.stringify([itemType, itemId, id]);
+            bumpTopicSummaryEpoch(key);
+            const cached = topicSummaryCache.get(key);
+            if (cached && cached.unreadCount !== 0) {
+                topicSummaryCache.set(key, { ...cached, unreadCount: 0, at: Date.now() });
             }
         }
-        const cached = topicSummaryCache.get(key);
-        if (cached && cached.unreadCount !== 0) {
-            topicSummaryCache.set(key, { ...cached, unreadCount: 0, at: Date.now() });
+        if (managedItemKey !== `${itemType}:${itemId}`) return;
+        const clear = topic => {
+            if (!topic) return;
+            topic.unread = false;
+            delete topic.unreadSource;
+        };
+        for (const list of [availableTopics, currentItemConfig?.topics]) {
+            if (!Array.isArray(list)) continue;
+            for (const topic of list) {
+                if (!ids.has(String(topic?.id))) continue;
+                clear(topic);
+                if (ids.size === 1) break;
+            }
+        }
+        const rows = ids.size === 1 ? [findTopicListItem(topicIds[0])]
+            : topicListContainer?.querySelectorAll('.topic-item') ?? [];
+        for (const li of rows) {
+            if (!li || !ids.has(li.dataset.topicId)) continue;
+            clear(li.__topicData);
+            li.querySelector('.message-count')?.classList.remove('has-unread', 'unread-marker-only');
+            removeTopicUnreadIndicator(li);
+        }
+        if (categoryFilter.has(unreadFilter) && !draggingTopic && !isInlineTitleEditing()) {
+            if (isTopicSurfaceVisible()) void loadTopicList();
+            else snapshotDirty = true;
         }
     }
 
@@ -2904,6 +2912,7 @@ window.topicListManager = (() => {
         updateTopicMessageCount,
         getTopicMeta,
         markTopicReadInMemory,
+        markTopicsReadInMemory,
         dispose
     };
 })();
