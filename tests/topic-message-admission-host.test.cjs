@@ -43,6 +43,7 @@ test('host IPC enforces sender, commits in admission order and acknowledges adva
     assert.deepEqual(events.filter(event => event.channel === 'topic-admission:changed').at(-1).payload, [preview]);
     assert.equal(preview.state, 'queued');
     assert.equal(preview.deferred, true);
+    assert.equal(preview.message.id, 'human');
     assert.equal(preview.message.content, `${content.slice(0, 511)}…`);
     assert.equal(Object.hasOwn(preview.message, 'attachments'), false);
     assert.deepEqual(host.service.snapshot(scope)[0].message.attachments, attachments);
@@ -57,6 +58,9 @@ test('host IPC enforces sender, commits in admission order and acknowledges adva
     assert.ok(history[1].timestamp > history[0].timestamp);
     assert.equal(history[1].content, content);
     assert.deepEqual(history[1].attachments, attachments);
+    // 存盘通知带回已存的那条，界面据此核对刚发出的气泡
+    const committed = events.find(event => event.channel === 'topic-admission:committed').payload;
+    assert.deepEqual(committed, { scope, messageId: 'human', message: history[1] });
     assert.equal((await invoke('ack', advance.token)).success, true);
     await tick();
     assert.equal((await invoke('ack', advance.token)).code, 'STALE_REQUEST');

@@ -152,6 +152,7 @@ class TopicMessageAdmission {
             result.push({ entryId, kind, state, committed, commitStarted, deferred,
                 scope: copy(entry.scope), error: clip(entry.error, 1024),
                 message: {
+                    id: message?.id,
                     name: clip(message?.name, 256),
                     avatarUrl: message?.avatarUrl,
                     content: clip(typeof message?.content === 'string' ? message.content : message?.content?.text, 512) || '',

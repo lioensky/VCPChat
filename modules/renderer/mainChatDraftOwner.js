@@ -228,6 +228,19 @@ export function createMainChatDraftOwner({
         syncChanges();
     };
 
+    // 改写不在前台的话题草稿（发送失败时放回原话题）；该话题正显示在输入框时返回 false，由调用方改输入框。
+    const updateInactiveDraft = ({ itemType, itemId, topicId } = {}, update) => {
+        const key = toDraftScopeKey({ id: itemId, type: itemType }, topicId);
+        if (disposed || !key || key === activeKey) return false;
+        const previous = drafts.get(key);
+        const next = update({ text: previous?.text || '', attachments: previous?.attachments || [] });
+        const entry = { text: next.text, attachments: next.attachments.map(serializeAttachment).filter(Boolean) };
+        drafts.set(key, entry);
+        pending.set(key, entry);
+        syncChanges();
+        return true;
+    };
+
     const deleteTopics = ({ itemId, itemType, topicIds = [] } = {}) => {
         if (disposed || !itemId || !itemType || !Array.isArray(topicIds) || topicIds.length === 0) {
             return false;
@@ -344,6 +357,7 @@ export function createMainChatDraftOwner({
         syncScope,
         onInput,
         onAttachmentsChanged,
+        updateInactiveDraft,
         deleteTopics,
         deleteItem,
         flushChanges,

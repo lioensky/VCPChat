@@ -1482,6 +1482,7 @@ mainChatSettingsPresentationOwner.configureStartup({
             mainRendererFunctions: {
                 displaySettingsForItem: () => window.settingsManager.displaySettingsForItem(),
                 updateAttachmentPreview: mainChatAttachmentOwner.syncPreview,
+                updateInactiveDraft: mainChatDraftOwner.updateInactiveDraft,
                 // This is no longer needed as chatManager will call messageRenderer's summarizer
             },
             notifySendStateChanged: (...args) => {
@@ -1893,9 +1894,12 @@ mainChatSettingsPresentationOwner.configureStartup({
             await chatManager.syncHistoryFromFile(scope.itemId, scope.itemType, scope.topicId, syncOptions);
         }
     };
-    const stopAdmissionCommitted = chatAPI.onTopicAdmissionCommitted(({ scope }) => {
+    const stopAdmissionCommitted = chatAPI.onTopicAdmissionCommitted(({ scope, message }) => {
+        // 气泡已经在了，用主进程带回的那条核对即可。
+        if (chatManager.confirmOptimisticSend(scope, message)) return;
         syncAdmissionHistory(scope).catch(error => console.error('[Admission] sync failed', error));
     });
+    const stopAdmissionOptimistic = chatAPI.onTopicAdmissionChanged(chatManager.reconcileOptimisticSends);
     const stopAdmissionAdvance = chatAPI.onTopicAdmissionAdvance(request => {
         void (async () => {
             let acknowledged = false;
@@ -1924,7 +1928,10 @@ mainChatSettingsPresentationOwner.configureStartup({
                     onStarting: async value => {
                         placeholder = value.message;
                         streaming = value.streaming;
-                        await syncAdmissionHistory(request.scope);
+                        // 要回的那条已在界面上时，不为它重读整份历史。
+                        if (!mainHistoryRef.get().some(message => message.id === request.messageId)) {
+                            await syncAdmissionHistory(request.scope);
+                        }
                         if (streaming) {
                             await mainChatAdapter.startStream({ ...placeholder, streamOperationId: placeholder.id });
                         } else if (isVisible()) {
@@ -1972,6 +1979,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         dispose() {
             stopAdmissionSelection();
             stopAdmissionCommitted();
+            stopAdmissionOptimistic?.();
             stopAdmissionAdvance();
             admissionQueueView.dispose();
         },

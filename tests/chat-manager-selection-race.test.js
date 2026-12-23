@@ -292,7 +292,7 @@ function createFixture(options = {}) {
             sendMessageBtn: window.document.getElementById('sendMessageBtn'),
             attachFileBtn: window.document.getElementById('attachFileBtn'),
         },
-        mainRendererFunctions: { displaySettingsForItem() {}, updateAttachmentPreview() {} },
+        mainRendererFunctions: { displaySettingsForItem() {}, updateAttachmentPreview() {}, ...options.mainRendererFunctions },
         });
     } catch (error) {
         initError = error;
@@ -1389,7 +1389,154 @@ test('admission send consumes accepted draft without writing history or starting
         assert.equal(fixture.state().attachedFiles.length, 0);
         assert.equal(fixture.historySaveCount(), before);
         assert.equal(fixture.sentRequests.length, 0);
+        // 气泡先出，存盘仍只由主进程做
+        assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message', requests[0].message.id]);
+    } finally { fixture.dom.window.close(); }
+});
+
+test('发送先出气泡：点下即清空输入框，存盘后同一条原地转正，不重读历史', async () => {
+    const entered = deferred();
+    const gate = deferred();
+    const requests = [];
+    const fixture = createFixture({
+        topicAdmissionSubmit: async request => {
+            requests.push(structuredClone(request));
+            entered.resolve();
+            await gate.promise;
+            return { success: true, queued: true };
+        },
+    });
+    try {
+        await selectAdmissionFixture(fixture);
+        const input = fixture.window.document.getElementById('messageInput');
+        input.value = '第一句';
+        const sending = fixture.chatManager.handleSendMessage();
+        // 同一次点击内就生效，此时还没有任何存盘请求
+        assert.equal(requests.length, 0);
+        assert.equal(input.value, '');
+        const sent = fixture.state().history.at(-1);
+        assert.equal(sent.content, '第一句');
+        assert.equal(fixture.state().visibleMessageIds.at(-1), sent.id);
+        await fixture.chatManager.handleSendMessage(); // 连点第二下：输入框已空
+        await entered.promise;
+        input.value = '接着写的';
+        gate.resolve();
+        await sending;
+        assert.equal(requests.length, 1);
+        assert.equal(input.value, '接着写的');
+
+        // 已受理、还没写进历史时，文件同步不能把气泡当成已删除
+        await fixture.chatManager.syncHistoryFromFile('agent-a', 'agent', 'topic-a');
+        assert.equal(fixture.state().history.at(-1).id, sent.id);
+
+        const scope = { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' };
+        assert.equal(fixture.chatManager.confirmOptimisticSend(scope, { ...sent, timestamp: 42 }), true);
+        assert.equal(fixture.state().history.at(-1).timestamp, 42);
+        assert.equal(fixture.state().visibleMessageIds.filter(id => id === sent.id).length, 1);
+        assert.equal(fixture.chatManager.confirmOptimisticSend(scope, sent), false);
+    } finally { fixture.dom.window.close(); }
+});
+
+test('发送没成功：撤回气泡，草稿和附件放回，期间写的新字也留着', async () => {
+    const outcomes = {
+        rejected: async () => ({ success: false, error: 'journal unavailable' }),
+        thrown: async () => { throw new Error('ipc closed'); },
+        preflight: async () => { throw new Error('预检没过，不应提交'); },
+    };
+    for (const [scenario, submit] of Object.entries(outcomes)) {
+        const notices = [];
+        const fixture = createFixture({
+            showToastNotification: (...args) => notices.push(args),
+            settings: scenario === 'preflight' ? { enableContextCompaction: true } : {},
+            topicAdmissionSubmit: submit,
+        });
+        try {
+            fixture.configs['agent-a'].contextTokenLimit = 500;
+            await selectAdmissionFixture(fixture);
+            const input = fixture.window.document.getElementById('messageInput');
+            const text = scenario === 'preflight' ? '长'.repeat(2000) : '第一句';
+            input.value = text;
+            const attachment = { file: { type: 'text/plain', size: 1 }, originalName: 'a', localPath: '/tmp/a' };
+            fixture.attachmentRef.append(attachment);
+            const sending = fixture.chatManager.handleSendMessage();
+            assert.equal(input.value, '', scenario);
+            assert.equal(fixture.state().attachedFiles.length, 0, scenario);
+            input.value = '第二句';
+            await sending;
+            assert.equal(input.value, `${text}\n\n第二句`, scenario);
+            assert.equal(fixture.state().attachedFiles[0], attachment, scenario);
+            assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message'], scenario);
+            assert.equal(fixture.state().visibleMessageIds.length, 1, scenario);
+            assert.match(notices.at(-1)[0], /发送失败，草稿已保留/, scenario);
+        } finally { fixture.dom.window.close(); }
+    }
+});
+
+test('发出后立刻切走话题：照常发出；没成功时放回原话题的草稿，不动当前输入框', async () => {
+    for (const success of [true, false]) {
+        const requests = [];
+        const restored = [];
+        const fixture = createFixture({
+            settings: { enableContextCompaction: true },
+            topicAdmissionSubmit: async request => {
+                requests.push(structuredClone(request));
+                return success ? { success: true, queued: true } : { success: false, error: 'journal unavailable' };
+            },
+            mainRendererFunctions: {
+                updateInactiveDraft: (scope, update) => {
+                    restored.push({ scope: { ...scope }, ...update({ text: '回来后写的', attachments: [] }) });
+                    return true;
+                },
+            },
+        });
+        try {
+            await selectAdmissionFixture(fixture);
+            const input = fixture.window.document.getElementById('messageInput');
+            input.value = 'for A';
+            const sending = fixture.chatManager.handleSendMessage();
+            // 点下后不等任何检查就切走
+            const switching = selectAdmissionFixture(fixture, 'agent-b');
+            input.value = 'for B';
+            await Promise.all([sending, switching]);
+            assert.equal(requests.length, 1);
+            assert.equal(requests[0].scope.topicId, 'topic-a');
+            assert.equal(requests[0].message.content, 'for A');
+            assert.equal(input.value, 'for B');
+            assert.deepEqual(fixture.state().history.map(message => message.id), ['b-message']);
+            assert.ok(!fixture.state().visibleMessageIds.includes(requests[0].message.id));
+            // 迟到的存盘通知也不能写进别的话题
+            assert.equal(fixture.chatManager.confirmOptimisticSend({ ...requests[0].scope }, requests[0].message), false);
+            assert.deepEqual(JSON.parse(JSON.stringify(restored)), success ? [] : [{
+                scope: { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' },
+                text: 'for A\n\n回来后写的', attachments: [],
+            }]);
+        } finally { fixture.dom.window.close(); }
+    }
+});
+
+test('没能马上入场的消息改由暂挂队列显示；按停止交回时撤掉气泡并放回输入框', async () => {
+    const fixture = createFixture({ topicAdmissionSubmit: async () => ({ success: true, queued: true }) });
+    try {
+        await selectAdmissionFixture(fixture);
+        const input = fixture.window.document.getElementById('messageInput');
+        const send = async text => {
+            input.value = text;
+            await fixture.chatManager.handleSendMessage();
+            return fixture.state().history.at(-1);
+        };
+        const queued = await send('排队');
+        const entry = { message: { id: queued.id }, state: 'queued', deferred: false };
+        fixture.chatManager.reconcileOptimisticSends([entry]);
+        assert.equal(fixture.state().history.at(-1).id, queued.id);
+        fixture.chatManager.reconcileOptimisticSends([{ ...entry, deferred: true }]);
         assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message']);
+        assert.equal(input.value, ''); // 已受理，草稿由队列条目负责
+
+        const stopped = await send('按停止');
+        fixture.chatManager.restoreSentDrafts([stopped]);
+        assert.equal(input.value, '按停止');
+        assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message']);
+        assert.equal(fixture.state().visibleMessageIds.length, 1);
     } finally { fixture.dom.window.close(); }
 });
 
@@ -1781,7 +1928,7 @@ test('ordinary send preflight counts expanded text before compaction or admissio
                 assert.deepEqual(submitted, []);
                 assert.match(notices.at(-1)?.[0], /草稿已保留.*展开附件.*超过上限 500/);
                 assert.equal(input.value, '请阅读');
-                assert.equal(fixture.attachmentRef.get(), originalAttachments);
+                assert.deepEqual([...fixture.attachmentRef.get()], [...originalAttachments]);
                 assert.deepEqual(Array.from(fixture.state().history, message => message.id), ['a-message']);
             } else {
                 assert.deepEqual(compacted, [['a-message']]);
@@ -1789,13 +1936,16 @@ test('ordinary send preflight counts expanded text before compaction or admissio
                     assert.deepEqual(submitted, []);
                     assert.match(notices.at(-1)?.[0], /草稿已保留.*压缩后的请求.*超过上限 500/);
                     assert.equal(input.value, '请阅读');
-                    assert.equal(fixture.attachmentRef.get(), originalAttachments);
+                    assert.deepEqual([...fixture.attachmentRef.get()], [...originalAttachments]);
                     continue;
                 }
                 assert.equal(submitted.length, 1);
                 assert.equal(submitted[0].message.content, '请阅读');
                 assert.equal(submitted[0].message.attachments[0]._fileManagerData.extractedText, extractedText);
                 assert.equal(input.value, '');
+                // 压缩快照补进历史后，刚发的气泡仍在最后
+                assert.deepEqual(Array.from(fixture.state().history, message => message.id), ['a-message', 'checkpoint', submitted[0].message.id]);
+                assert.deepEqual(fixture.state().visibleMessageIds, ['a-message', 'checkpoint', submitted[0].message.id]);
             }
         } finally {
             fixture.dom.window.close();
