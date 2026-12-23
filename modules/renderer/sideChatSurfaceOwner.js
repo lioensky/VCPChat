@@ -723,7 +723,7 @@ export async function mountSideChatSurface(container, {
             .filter(msg => msg?.role === 'user').map(msg => msg.id ?? msg));
         const restoreDraftIfRetracted = () => {
             const history = enhancedConversation?.historyRef?.get?.() || [];
-            if (history.some(msg => msg?.role === 'user' && !userMessagesBefore.has(msg.id ?? msg))) return;
+            if (history.some(msg => msg?.role === 'user' && !isContextCheckpoint(msg) && !userMessagesBefore.has(msg.id ?? msg))) return;
             restoreDraft();
         };
 
@@ -951,26 +951,8 @@ export async function mountSideChatSurface(container, {
                 // 上下文与 descriptor 必须同源（P1#1）：从非当前节点分叉时，按目标分支身份收集
                 // 它的祖先快照与本支历史，而不是拿当前视图的上下文张冠李戴。
                 // 目标分支在其他标签里生成时同样拦截——busy 检查覆盖所有挂载实例，不只当前视图。
+                // 点下直接按时间命名并创建，名称之后在分支行上修改
                 let ctx;
-                if (isCurrentBranch) {
-                    ctx = collectAncestorContext();
-                } else {
-                    const collected = await branchApi.collectBranchContext({ childTopicId: targetBranchId, currentDescriptor });
-                    if (!collected) {
-                        chatCapabilities?.uiHelper?.showToastNotification?.('无法读取目标分支的上下文，请稍后再试', 'error');
-                        return;
-                    }
-                    if (collected.busy) {
-                        chatCapabilities?.uiHelper?.showToastNotification?.('目标分支正在生成回复，请等它完成后再开分支', 'warning');
-                        return;
-                    }
-                    ctx = collected.messages;
-                }
-
-                const hint = targetNode ? `（从「${targetNode.forkLabel || targetNode.branchTitle || targetNode.title}」派生）` : '';
-                const defaultLabel = await branchApi.promptTitle('', hint);
-                if (defaultLabel === null || isDisposed) return;
-                // 命名期间会话可能发生变化，分叉前重新核验并取最新稳定上下文。
                 let finalDescriptor = sourceDescriptor;
                 if (isCurrentBranch) {
                     if (handle.isBusy()) {
@@ -983,7 +965,7 @@ export async function mountSideChatSurface(container, {
                     const latest = await branchApi.collectBranchContext({ childTopicId: targetBranchId, currentDescriptor });
                     if (isDisposed) return;
                     if (!latest || latest.busy) {
-                        chatCapabilities?.uiHelper?.showToastNotification?.('目标分支状态已变化或无法读取，请稍后再开分支', 'warning');
+                        chatCapabilities?.uiHelper?.showToastNotification?.(latest ? '目标分支正在处理消息，请稍后再开分支' : '无法读取目标分支的上下文，请稍后再试', 'warning');
                         return;
                     }
                     ctx = latest.messages;
@@ -993,8 +975,8 @@ export async function mountSideChatSurface(container, {
                     descriptor: finalDescriptor,
                     ancestorMessages: ctx,
                     forkMessageId: null,
-                    forkLabel: defaultLabel,
-                    branchTitle: defaultLabel
+                    forkLabel: '',
+                    branchTitle: ''
                 });
             },
             onExportNote: async () => {

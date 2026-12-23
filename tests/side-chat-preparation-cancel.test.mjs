@@ -218,6 +218,19 @@ test('a regenerate that has to compact first only compacts what precedes the old
     }
 });
 
+test('a send that fails after compacting gives the draft back', async t => {
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: '<context_checkpoint>\n任务状态\n</context_checkpoint>' }, finish_reason: 'stop' }] }) });
+    t.after(() => { globalThis.fetch = oldFetch; });
+    const seed = [{ ...answered[0], content: '旧'.repeat(1500) }];
+    const f = await fixture(t, { seed, compaction: true, onSave: messages =>
+        messages.some(message => message.content === '新的提问') ? { success: false, error: 'disk full' } : null });
+    f.submit('新的提问');
+    await f.untilIdle();
+    assert.ok(f.getHistory().some(message => message.contextCompaction));
+    assert.equal(f.textarea.value, '新的提问');
+});
+
 test('stopping during request context preparation prevents generation and retains the submitted question', async t => {
     const f = await fixture(t, { stage: 'prepare' });
     f.submit('question {{VCPChatCanvas}}');
