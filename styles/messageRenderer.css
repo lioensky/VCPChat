@@ -2520,7 +2520,7 @@ body[data-vcp-theme="light"] .message-item .md-content pre .hljs-meta {
 }
 
 .md-content pre.vcp-codeblock-with-copy:hover .vcp-code-copy-button,
-.md-content pre.vcp-codeblock-with-copy:focus-within .vcp-code-copy-button,
+.md-content pre.vcp-codeblock-with-copy:has(:focus-visible) .vcp-code-copy-button,
 .md-content pre.vcp-codeblock-with-copy .vcp-code-copy-button:disabled {
     opacity: 1;
 }

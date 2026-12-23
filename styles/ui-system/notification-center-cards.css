@@ -216,14 +216,14 @@ html .vcp-ui-scope#notificationsSidebar .notification-card-actions {
 }
 
 html .vcp-ui-scope#notificationsSidebar .notification-item:hover .notification-card-actions,
-html .vcp-ui-scope#notificationsSidebar .notification-card-actions:focus-within {
+html .vcp-ui-scope#notificationsSidebar .notification-card-actions:has(:focus-visible) {
     opacity: 1;
     pointer-events: auto;
 }
 
 /* The actions take over the timestamp's slot while they are visible. */
 html .vcp-ui-scope#notificationsSidebar .notification-item:hover .notification-timestamp,
-html .vcp-ui-scope#notificationsSidebar .notification-item:has(.notification-card-actions:focus-within) .notification-timestamp {
+html .vcp-ui-scope#notificationsSidebar .notification-item:has(.notification-card-actions :focus-visible) .notification-timestamp {
     opacity: 0;
 }
 

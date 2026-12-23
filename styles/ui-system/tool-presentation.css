@@ -111,7 +111,7 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vc
 html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented .vcp-tool-result-delete-btn:hover { border-color: transparent; background: var(--vcp-ui-bg-3, var(--vcp-ui-bg-2)); color: var(--vcp-ui-text-primary); }
 html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented .vcp-tool-result-delete-btn:focus-visible { outline: 2px solid var(--vcp-ui-accent); outline-offset: -2px; }
 html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented .vcp-tool-result-header:hover .vcp-tool-result-delete-btn,
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented .vcp-tool-result-header:focus-within .vcp-tool-result-delete-btn { opacity: 1; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented .vcp-tool-result-header:is(:focus-visible, :has(:focus-visible)) .vcp-tool-result-delete-btn { opacity: 1; }
 /* 已从上下文隐藏：整行变淡，划掉的眼睛常驻，代替旧的虚线框和“已隐藏”徽章（按钮的提示里仍写明状态）。 */
 html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented.vcp-tool-result-bubble--hidden { opacity: .55; transition: opacity .15s; }
 html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented.vcp-tool-result-bubble--hidden:is(:hover, :focus-within) { opacity: .85; }
@@ -349,7 +349,7 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation=
 html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented > .vcp-tool-result-header { position: relative; }
 html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented .vcp-tool-result-delete-btn { position: absolute; top: 50%; right: 3px; width: 28px; height: 28px; margin: 0; transform: translateY(-50%); }
 html[data-ui-mode="next"] :where(.vcp-ui-scope) .vcp-tool-process-body > .vcp-tool-presented .vcp-tool-result-delete-btn { right: 9px; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented > .vcp-tool-result-header:is(:hover, :focus-within) .vcp-tool-row-state,
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented > .vcp-tool-result-header:is(:hover, :focus-visible, :has(:focus-visible)) .vcp-tool-row-state,
 html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented.vcp-tool-result-bubble--hidden .vcp-tool-row-state { visibility: hidden; }
 html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vcp-tool-presented.expanded.has-microcard-open > .vcp-tool-call-summary-content {
     max-height: none;
