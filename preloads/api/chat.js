@@ -28,6 +28,7 @@ module.exports = {
         onTopicMarkerSettingsUpdated: on('topic-marker-settings-updated'),
         deleteTopic: invoke('delete-topic', 'agentId', 'topicId'),
         setTopicUnread: invoke('set-topic-unread', 'agentId', 'topicId', 'unread'),
+        clearAgentAutoUnread: invoke('clear-agent-auto-unread', 'agentId'),
         getUnreadTopicCounts: invoke('get-unread-topic-counts'),
         saveTopicOrder: invoke('save-topic-order', 'agentId', 'orderedTopicIds'),
         searchTopicsByContent: invoke('search-topics-by-content', 'itemId', 'itemType', 'searchTerm'),

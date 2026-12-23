@@ -2203,6 +2203,40 @@ function initialize(mainWindow, context) {
         }
     });
 
+    // Dragging an Agent badge acknowledges automatic unread markers, never manual bookmarks.
+    ipcMain.handle('clear-agent-auto-unread', async (_event, agentId) => {
+        if (typeof agentId !== 'string' || !agentId.trim() || /[\\/:\0]/.test(agentId) || /^\.{1,2}$/.test(agentId)) {
+            return { success: false, error: '无效的 Agent ID' };
+        }
+        try {
+            return await agentConfigManager.runAgentOperation(agentId, async () => {
+                const { configPath } = agentConfigManager.getAgentPaths(agentId);
+                if (!await fs.pathExists(configPath)) throw new Error('AGENT_DELETED');
+                const config = await agentConfigManager.readAgentConfig(agentId);
+                if (!Array.isArray(config.topics)) throw new Error('缺少话题列表');
+                const clearedIds = [];
+                let hasManual = false;
+                const topics = config.topics.map(topic => {
+                    if (topic?.unread !== true) return topic;
+                    if (topic.unreadSource === 'manual') {
+                        hasManual = true;
+                        return topic;
+                    }
+                    clearedIds.push(topic.id);
+                    const next = { ...topic, unread: false };
+                    delete next.unreadSource;
+                    return next;
+                });
+                if (clearedIds.length) {
+                    await agentConfigManager.writeAgentConfig(agentId, { ...config, topics }, { requireExisting: true });
+                }
+                return { success: true, clearedIds, hasManual };
+            });
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+    });
+
     // Part A: 设置话题未读状态
     ipcMain.handle('set-topic-unread', async (event, agentId, topicId, unread, source = 'manual') => {
         try {
