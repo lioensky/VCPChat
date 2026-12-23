@@ -255,6 +255,7 @@ function createFixture(options = {}) {
                 saveHistory: (id, _type, topic, messages) => electronAPI.saveChatHistory(id, topic, messages),
             },
         }),
+        ...options.initOverrides,
         chatRepository: {
             getHistory: (itemId, _itemType, requestedTopicId) => electronAPI.getChatHistory(itemId, requestedTopicId),
             saveHistory: (itemId, _itemType, requestedTopicId, messages) => electronAPI.saveChatHistory(itemId, requestedTopicId, messages),
@@ -1510,6 +1511,34 @@ test('发出后立刻切走话题：照常发出；没成功时放回原话题�
                 scope: { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' },
                 text: 'for A\n\n回来后写的', attachments: [],
             }]);
+        } finally { fixture.dom.window.close(); }
+    }
+});
+
+test('发送先等刚才的编辑存完；编辑没存成就不发，草稿放回', async () => {
+    for (const saved of [true, false]) {
+        const editing = deferred();
+        const requests = [];
+        const notices = [];
+        const fixture = createFixture({
+            showToastNotification: (...args) => notices.push(args),
+            topicAdmissionSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
+            initOverrides: { historyMutationAuthority: { settled: () => editing.promise } },
+        });
+        try {
+            await selectAdmissionFixture(fixture);
+            const input = fixture.window.document.getElementById('messageInput');
+            input.value = '接着问';
+            const sending = fixture.chatManager.handleSendMessage();
+            assert.equal(fixture.state().history.at(-1).content, '接着问');
+            await new Promise(resolve => setTimeout(resolve, 100));
+            assert.equal(requests.length, 0);
+            editing.resolve(saved);
+            await sending;
+            assert.equal(requests.length, saved ? 1 : 0);
+            assert.equal(input.value, saved ? '' : '接着问');
+            assert.equal(fixture.state().history.length, saved ? 2 : 1);
+            if (!saved) assert.match(notices.at(-1)[0], /编辑没有保存成功，消息未发送/);
         } finally { fixture.dom.window.close(); }
     }
 });

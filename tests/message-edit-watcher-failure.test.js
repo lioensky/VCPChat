@@ -274,3 +274,139 @@ test('a visible edited bubble is restored when a concurrent history snapshot tem
     assert.equal(toasts.some(toast => toast.type === 'error' || toast.type === 'warning'), false);
     dom.window.close();
 });
+
+// 用真实的历史事务权威：提交后的历史是冻结的，和正式运行一致
+async function setupDurableEdit(durable, { save = async () => {} } = {}) {
+    const { createChatHistoryMutationAuthority } = await import('../modules/chat/chatHistoryMutationAuthority.js');
+    const dom = await setupContextMenuDom(`<!doctype html><div id="chatMessages">${durable.map(message =>
+        `<div class="message-item" data-message-id="${message.id}"><div class="md-content">${message.content}</div></div>`).join('')}</div>`);
+    const { document } = dom.window;
+    const authority = createChatHistoryMutationAuthority({ repository: {
+        getHistory: async () => structuredClone(durable),
+        saveHistory: async (_itemId, _type, _topicId, next) => {
+            await save();
+            durable = structuredClone(next);
+            return { success: true };
+        },
+    } });
+    let history = structuredClone(durable);
+    let topicId = 'topic-1';
+    let lease = { success: true, token: 'lease' };
+    const toasts = [];
+    const copied = [];
+    Object.defineProperty(dom.window.navigator, 'clipboard', { value: { writeText: async text => { copied.push(text); } } });
+    const api = dom.window.__messageEditTestApi;
+    api.initializeContextMenu({
+        chatMessagesDiv: document.getElementById('chatMessages'),
+        electronAPI: { watcherBegin: async () => lease, watcherStart: async () => ({ success: true }) },
+        markedInstance: { parse: value => value },
+        uiHelper: { autoResizeTextarea() {}, showToastNotification(message, type) { toasts.push({ message, type }); } },
+        historyMutationAuthority: authority,
+        currentChatHistoryRef: { get: () => history, set: next => { history = next; } },
+        currentSelectedItemRef: { get: () => ({ id: 'agent-1', type: 'agent', config: { agentDataPath: 'C:\\dummy' } }) },
+        currentTopicIdRef: { get: () => topicId },
+    }, {
+        updateMessageContent(id, text) {
+            const bubble = document.querySelector(`[data-message-id="${id}"] .md-content`);
+            if (bubble) bubble.textContent = text;
+        },
+    });
+    const item = document.querySelector('.message-item');
+    return {
+        dom, authority, item, toasts, copied,
+        scope: { itemId: 'agent-1', itemType: 'agent', topicId: 'topic-1' },
+        text: () => item.querySelector('.md-content').textContent,
+        editor: () => item.querySelector('.message-edit-textarea'),
+        history: () => history,
+        setHistory: next => { history = next; },
+        durable: () => durable,
+        switchTopic: id => { topicId = id; },
+        setLease: value => { lease = value; },
+        // 和右键菜单一样，每次从当前历史取消息
+        edit(text) {
+            api.toggleEditMode(item, history.find(message => message.id === item.dataset.messageId));
+            this.editor().value = text;
+            return item.querySelector('.message-edit-controls button').onclick();
+        },
+    };
+}
+
+test('编辑保存点下即生效，存盘在后；同一条可以连续编辑，后面的操作能等到全部存完', async () => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const fixture = await setupDurableEdit([{ id: 'm1', role: 'user', content: '原文' }], { save: () => gate });
+    const first = fixture.edit('第一次');
+    assert.equal(fixture.editor(), null);
+    assert.equal(fixture.text(), '第一次');
+    assert.equal(fixture.history()[0].content, '第一次');
+    assert.equal(fixture.durable()[0].content, '原文');
+
+    const second = fixture.edit('第二次');
+    assert.equal(fixture.text(), '第二次');
+    let settled = null;
+    const waiting = fixture.authority.settled(fixture.scope).then(value => { settled = value; });
+    fixture.setHistory([...fixture.history(), { id: 'm2', role: 'user', content: '刚发的' }]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, null);
+    release();
+    await Promise.all([first, second, waiting]);
+    assert.equal(settled, true);
+    assert.equal(fixture.durable()[0].content, '第二次');
+    // 只换这一条，不能把存盘期间新增的消息冲掉
+    assert.deepEqual(fixture.history().map(message => message.content), ['第二次', '刚发的']);
+
+    // 历史已换成冻结的提交结果，再编辑一次也要成功
+    assert.equal(Object.isFrozen(fixture.history()[0]), true);
+    assert.equal(await fixture.edit('第三次'), true);
+    assert.equal(fixture.durable()[0].content, '第三次');
+    assert.equal(fixture.editor(), null);
+    assert.equal(fixture.toasts.some(toast => toast.type === 'error'), false);
+    fixture.dom.window.close();
+});
+
+test('编辑没存成：恢复原内容，带着改过的文字重新打开编辑框；已切走话题时交给剪贴板', async () => {
+    const fixture = await setupDurableEdit([{ id: 'm1', role: 'user', content: '原文' }], {
+        save: async () => { throw new Error('磁盘已满'); },
+    });
+    const saving = fixture.edit('改过的');
+    assert.equal(fixture.text(), '改过的');
+    assert.equal(await fixture.authority.settled(fixture.scope), false);
+    assert.equal(await saving, false);
+    assert.equal(fixture.editor().value, '改过的');
+    assert.equal(fixture.history()[0].content, '原文');
+    assert.match(fixture.toasts.at(-1).message, /编辑保存失败: 磁盘已满/);
+    fixture.item.querySelectorAll('.message-edit-controls button')[1].onclick(); // 取消
+    assert.equal(fixture.text(), '原文');
+
+    const leaving = fixture.edit('切走前改的');
+    fixture.switchTopic('topic-2');
+    fixture.setHistory([{ id: 'other', role: 'user', content: '别的话题' }]);
+    fixture.item.remove();
+    assert.equal(await leaving, false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(fixture.copied, ['切走前改的']);
+    assert.deepEqual(fixture.history().map(message => message.id), ['other']);
+    fixture.dom.window.close();
+});
+
+test('编辑保存后立刻切走话题仍存进原话题；期间重读到旧内容也会换成新的', async () => {
+    const fixture = await setupDurableEdit([{ id: 'm1', role: 'user', content: '原文' }]);
+    fixture.setLease({ success: false, stale: true }); // 监听已被新话题接管
+    const leaving = fixture.edit('切走前改的');
+    fixture.switchTopic('topic-2');
+    const other = [{ id: 'other', role: 'user', content: '别的话题' }];
+    fixture.setHistory(other);
+    assert.equal(await leaving, true);
+    assert.equal(fixture.durable()[0].content, '切走前改的');
+    assert.equal(fixture.history(), other);
+
+    fixture.switchTopic('topic-1');
+    fixture.setHistory(structuredClone(fixture.durable()));
+    const saving = fixture.edit('再改一次');
+    fixture.setHistory(structuredClone(fixture.durable())); // 存盘前的文件同步
+    fixture.item.querySelector('.md-content').textContent = '切走前改的';
+    await saving;
+    assert.equal(fixture.history()[0].content, '再改一次');
+    assert.equal(fixture.text(), '再改一次');
+    fixture.dom.window.close();
+});

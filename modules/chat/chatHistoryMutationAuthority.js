@@ -45,6 +45,7 @@ export function createChatHistoryMutationAuthority({ repository } = {}) {
         throw new TypeError('历史事务权威需要聊天仓储');
     }
     const queues = new Map();
+    const trackedSaves = new Map(); // 界面已先显示、还没存完的改动
     const subscriptions = new Map();
     const authorityId = `history-authority-${++authoritySequence}`;
     let localCommitVersion = 0;
@@ -167,6 +168,25 @@ export function createChatHistoryMutationAuthority({ repository } = {}) {
                 listeners.delete(entry);
                 if (!listeners.size && subscriptions.get(key) === listeners) subscriptions.delete(key);
             };
+        },
+        /**
+         * 界面先显示、存盘在后的改动（如编辑）用 track 登记整个保存过程，含入队之前的步骤；
+         * 结果为 false 或抛错算没存成。要读取历史的操作先等 settled，全部存成才返回 true。
+         */
+        track(scope, saving) {
+            const key = conversationKey(snapshotDescriptor(scope));
+            const saves = trackedSaves.get(key) || new Set();
+            const save = Promise.resolve(saving).then(saved => saved !== false, () => false);
+            saves.add(save);
+            trackedSaves.set(key, saves);
+            save.then(() => {
+                saves.delete(save);
+                if (!saves.size && trackedSaves.get(key) === saves) trackedSaves.delete(key);
+            });
+        },
+        async settled(scope) {
+            const results = await Promise.all([...(trackedSaves.get(conversationKey(snapshotDescriptor(scope))) || [])]);
+            return results.every(Boolean);
         },
         // 读取开始前捕获此水位，可用于识别本实例提交之后迟到的读取；不是磁盘 revision。
         getLocalCommitVersion() {

@@ -2582,6 +2582,11 @@ export const chatManager = (() => {
                 if (request.propagateError) throw error;
                 return;
             }
+            // 刚编辑的内容先存完再发，主进程读到的才是新内容
+            if (await historyMutationAuthority?.settled?.({ itemId: currentSelectedItem.id, itemType: 'group', topicId: currentTopicId }) === false) {
+                uiHelper.showToastNotification('刚才的编辑没有保存成功，消息未发送', 'error');
+                return;
+            }
             let groupResult;
             if (groupRenderer && typeof groupRenderer.handleSendGroupMessage === 'function') {
                 groupResult = await groupRenderer.handleSendGroupMessage(
@@ -2709,6 +2714,12 @@ export const chatManager = (() => {
                 if (!isSendContextCurrent() || !sendHistoryRef.get().some(message => message.id === userMessage.id)) item?.remove?.();
             }).catch(error => console.error('[ChatManager] Failed to render outgoing message:', error));
             await waitForNextPaint();
+        }
+        // 刚编辑的内容先存完再发，请求里不会带旧内容
+        if (!request && await historyMutationAuthority?.settled?.(sendScope) === false) {
+            withdrawOptimisticSend();
+            uiHelper.showToastNotification('刚才的编辑没有保存成功，消息未发送，草稿已保留', 'error');
+            return;
         }
         if (!existingCheckpoint && globalSettings.enableContextCompaction === true) {
             // 估算和压缩只看已有历史，不含刚放出的气泡。
