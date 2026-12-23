@@ -26,7 +26,7 @@ import {
 } from './renderer/peleRepair.js';
 import { applyMarkdownPolicy, hasOnlyMarkdownPolicyTokenizer, markdownWorkerOptions } from './renderer/markdownPolicy.js';
 import { parseMarkdownWithInlineTagGuard } from './renderer/inlineCodeTagGuard.js';
-import { createContentPipeline, PIPELINE_MODES } from './renderer/contentPipeline.js';
+import { createContentPipeline, findInterruptNotice, PIPELINE_MODES } from './renderer/contentPipeline.js';
 import { createContentRuntime } from './chat/contentRuntime.js';
 import { createMermaidPlaceholderTransform } from './chat/contentTransforms.js';
 import { transformChartReferences } from './chat/chartEmbedTransform.js';
@@ -270,7 +270,7 @@ function mountLazyTool(block, expanded) {
         const template = body.ownerDocument.createElement('template');
         template.innerHTML = renderToolResultBlock(entry.raw, entry.ordinal, false);
         const rendered = template.content.querySelector('.vcp-tool-result-collapsible-content');
-        imageHandler.setContentAndProcessImages(body, rendered?.innerHTML || '', block.closest('.message-item')?.dataset.messageId);
+        setContentAndProcessImages(body, rendered?.innerHTML || '', block.closest('.message-item')?.dataset.messageId);
         contentProcessor.processRenderedContent(body, mainRendererReferences.globalSettingsRef.get());
     }
     body.dataset.vcpLazyMounted = 'true';
@@ -1185,7 +1185,7 @@ function processAndInjectScopedCss(content, scopeId, options = {}) {
             }
             // Scope IDs are generated per message, but include the surface namespace
             // in the lookup as a hard boundary when two renderers share a document.
-            const styleSelector = `style[data-vcp-scope-id="${escapeCssAttributeValue(scopeId)}"][data-vcp-surface-id="${escapeCssAttributeValue(surfaceId)}"]`;
+            const styleSelector = `style[data-vcp-scope-id="${escapeCssAttributeValue(scopeId)}"][data-vcp-surface-id="${escapeCssAttributeValue(surfaceId)}"]${options.stray ? '[data-vcp-stray]' : ':not([data-vcp-stray])'}`;
             const ownerDocument = mainRendererReferences?.document || mainRendererReferences?.chatMessagesDiv?.ownerDocument;
             if (!ownerDocument?.head) throw new Error('MessageRenderer has no owning document head');
             let styleElement = [...ownedStyleElements].find((element) => element.matches?.(styleSelector));
@@ -1195,6 +1195,7 @@ function processAndInjectScopedCss(content, scopeId, options = {}) {
                 styleElement.type = 'text/css';
                 styleElement.setAttribute('data-vcp-scope-id', scopeId);
                 styleElement.setAttribute('data-vcp-surface-id', surfaceId);
+                if (options.stray) styleElement.setAttribute('data-vcp-stray', '');
                 ownerDocument.head.appendChild(styleElement);
                 ownedStyleElements.add(styleElement);
             }
@@ -1223,17 +1224,54 @@ function processAndInjectScopedCss(content, scopeId, options = {}) {
 }
 
 
-function removeOwnedMessageScopeStyle(scopeId) {
+function removeOwnedMessageScopeStyle(scopeId, strayOnly = false) {
     if (!scopeId) return;
     for (const styleElement of ownedStyleElements) {
         if (
             styleElement.getAttribute('data-vcp-surface-id') === surfaceId
             && styleElement.getAttribute('data-vcp-scope-id') === scopeId
+            && (!strayOnly || styleElement.hasAttribute('data-vcp-stray'))
         ) {
             styleElement.remove();
             ownedStyleElements.delete(styleElement);
         }
     }
+}
+
+/**
+ * 最后一道兜底：编译后的 HTML 写入页面前，把仍残留的真实 <style> 取出来。
+ * 前面按源码提取，难免和 Markdown 的解析结果有出入；这里直接看解析出的节点。
+ * 整条消息定稿时限定在本条消息内，单独存放，不覆盖前面已提取的规则；流式片段只去掉。
+ */
+function detachStrayStyles(html, contentDiv = null) {
+    if (typeof html !== 'string') return html;
+    const messageItem = contentDiv?.classList.contains('md-content') ? contentDiv.closest('.message-item') : null;
+    const css = [];
+    if (/<style\b/i.test(html)) {
+        const template = (contentDiv || mainRendererReferences.chatMessagesDiv).ownerDocument.createElement('template');
+        template.innerHTML = html;
+        const styles = template.content.querySelectorAll('style');
+        if (styles.length) {
+            for (const style of styles) {
+                if (messageItem?.id) css.push(scopeCssCached(style.textContent, messageItem.id));
+                style.remove();
+            }
+            // 模板里 noscript 会解析出节点，写进页面后却是纯文本，可能重新拼出 style；它本来就不显示。
+            template.content.querySelectorAll('noscript').forEach(node => node.remove());
+            html = template.innerHTML;
+        }
+    }
+    if (messageItem?.id) {
+        const scopedCss = css.filter(Boolean).join('\n');
+        if (scopedCss) processAndInjectScopedCss('', messageItem.id, { stray: true, scopedCssOverride: scopedCss });
+        else if (contentDiv._vcpHasStrayStyle) removeOwnedMessageScopeStyle(messageItem.id, true);
+        contentDiv._vcpHasStrayStyle = Boolean(scopedCss);
+    }
+    return html;
+}
+
+function setContentAndProcessImages(contentDiv, rawHtml, messageId) {
+    imageHandler.setContentAndProcessImages(contentDiv, detachStrayStyles(rawHtml, contentDiv), messageId);
 }
 
 function processAssistantScopedHtmlContent(content, scopeId, messageItem = null, options = {}) {
@@ -1290,12 +1328,28 @@ function processAssistantScopedHtmlContent(content, scopeId, messageItem = null,
     }
 
     const styles = [];
-    const restoredContent = tokenizeVcpDocument(content, { mode: options.mode || 'final' }).map(region => {
-        const raw = content.slice(region.start, region.end);
-        if (region.kind !== 'style' || !region.closed) return raw;
-        styles.push(raw);
-        return '<!-- VCP-SCOPED-STYLE-EXTRACTED -->';
+    const extractStyles = (source, inThought = false) => tokenizeVcpDocument(source, { mode: options.mode || 'final' }).map(region => {
+        const raw = source.slice(region.start, region.end);
+        // 没闭合的思维链定稿时按普通正文显示，其中的 style 同样要限定在本条消息内；流式时整段是纯文本，不用管。
+        if (region.kind === 'thought-chain' && !region.closed && !inThought && options.mode !== 'stream') {
+            const bodyStart = raw.indexOf('\n') + 1;
+            return raw.slice(0, bodyStart) + extractStyles(raw.slice(bodyStart), true);
+        }
+        if (region.kind !== 'style') return raw;
+        // 未闭合的 style（回复被打断）留在正文里会被浏览器自动补全，样式作用到整个窗口。
+        // 流式片段和被工具回执隔开的片段（带 cssChunks）只隐藏；整条定稿时补上闭合标签，照常限定在本条消息内。
+        const extracted = '<!-- VCP-SCOPED-STYLE-EXTRACTED -->';
+        if (region.closed) {
+            styles.push(raw);
+            return extracted;
+        }
+        // 末尾换行要留下，后面的工具结果必须从行首开始才认得出来；断流提示也不属于样式。
+        const notice = findInterruptNotice(raw);
+        const css = (notice === -1 ? raw : raw.slice(0, notice)).trimEnd();
+        if (!options.cssChunks) styles.push(`${css}</style>`);
+        return extracted + raw.slice(css.length);
     }).join('');
+    const restoredContent = extractStyles(content);
     processAndInjectScopedCss(styles.join('\n'), scopeId, { ...options, messageItem });
 
     return restoredContent;
@@ -3249,7 +3303,7 @@ function initializeMessageRenderer(refs) {
         cancelStream: mainRendererReferences.cancelStreamCapability,
         cancelStreamAdmissionRelay: mainRendererReferences.cancelStreamAdmissionRelay,
         discardStreamingMessage: streamManager.discardStreamingMessage,
-        setContentAndProcessImages: imageHandler.setContentAndProcessImages,
+        setContentAndProcessImages,
         processRenderedContent: wrappedProcessRenderedContent,
         runTextHighlights: contentProcessor.highlightAllPatternsInMessage,
         preprocessFullContent: preprocessFullContent,
@@ -3285,7 +3339,7 @@ function initializeMessageRenderer(refs) {
             bindLazyTools(content);
             toolPresentation?.apply(content);
         },
-        parseTail: parseStreamTailMarkdown,
+        parseTail: (text, options) => detachStrayStyles(parseStreamTailMarkdown(text, options)),
         parseFull: parseFullMarkdown,
         prepareFinalTextForRender: prepareFinalTextForRender,
         renderMermaidDiagrams: renderMermaidDiagrams,
@@ -3294,7 +3348,7 @@ function initializeMessageRenderer(refs) {
         morphdom: mainRendererReferences.morphdom,
         renderMessage: renderMessage,
         showContextMenu: contextMenu.showContextMenu,
-        setContentAndProcessImages: imageHandler.setContentAndProcessImages,
+        setContentAndProcessImages,
         processRenderedContent: wrappedProcessRenderedContent,
         runTextHighlights: contentProcessor.highlightAllPatternsInMessage,
         preprocessFullContent: preprocessFullContent,
@@ -4237,7 +4291,7 @@ async function renderPostProcessedHtml(contentDiv, rawHtml, options = {}) {
         cleanupToolResultFullContentForRoot(contentDiv);
         contentProcessor.cleanupPreviewsInContent(contentDiv);
         try {
-            imageHandler.setContentAndProcessImages(contentDiv, rawHtml, messageId);
+            setContentAndProcessImages(contentDiv, rawHtml, messageId);
             for (const record of retained) {
                 const replacement = [...contentDiv.querySelectorAll('[data-vcp-animation-island]')]
                     .find(node => node.dataset.vcpAnimationIsland === record.key);
@@ -4657,7 +4711,7 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
         rawHtml = rawHtml.replace(/viewBox="0 "/g, 'viewBox="0 0 24 24"');
 
         // Synchronously set the base HTML content
-        imageHandler.setContentAndProcessImages(contentDiv, rawHtml, message.id);
+        setContentAndProcessImages(contentDiv, rawHtml, message.id);
         contentDiv._vcpRenderRevision = 1;
         bindLazyTools(contentDiv);
         // 工具卡片的折叠/分组/整轮折叠必须在首帧之前定好。历史加载会先显示基础 DOM

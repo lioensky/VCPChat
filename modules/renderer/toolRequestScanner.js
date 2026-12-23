@@ -292,6 +292,27 @@ function findUnclosedToolRequest(text) {
     return null;
 }
 
+// 开始标记后面直接就是字段声明，才是真的在写请求；正文、引用、代码里只是提到标记的不算。
+const REQUEST_FIELD_AFTER_START_REGEX = /\s*(?:tool_name[ \t]*[:：]|[^\s,:：「」{}<>]+[ \t]*[:：][ \t]*(?:「始|\{始))/iy;
+
+/** 完整请求都已换成占位符后，剩下的没写完的请求从哪里开始（一次扫完，供封存使用）。 */
+function findInterruptedRequestStarts(text) {
+    if (typeof text !== 'string' || !text.includes(TOOL_REQUEST_START_MARKER)) return [];
+    const toolResultRanges = collectToolResultRanges(text);
+    const codeRanges = collectProtocolLiteralCodeRanges(text, toolResultRanges);
+    const starts = [];
+    let codeIndex = 0;
+    for (let index = text.indexOf(TOOL_REQUEST_START_MARKER); index !== -1;
+        index = text.indexOf(TOOL_REQUEST_START_MARKER, index + TOOL_REQUEST_START_MARKER.length)) {
+        while (codeRanges[codeIndex]?.end <= index) codeIndex++;
+        REQUEST_FIELD_AFTER_START_REGEX.lastIndex = index + TOOL_REQUEST_START_MARKER.length;
+        if (REQUEST_FIELD_AFTER_START_REGEX.test(text)
+            && !isLiteralProtocolMarker(text, index, TOOL_REQUEST_START_MARKER,
+                codeRanges.slice(codeIndex, codeIndex + 1), toolResultRanges)) starts.push(index);
+    }
+    return starts;
+}
+
 function findUnclosedToolResult(text) {
     if (typeof text !== 'string' || !text.includes(TOOL_RESULT_START_MARKER)) {
         return null;
@@ -446,6 +467,7 @@ export {
     DESKTOP_PUSH_END_MARKER,
     findToolRequestEnd,
     findUnclosedToolRequest,
+    findInterruptedRequestStarts,
     findUnclosedToolResult,
     findUnclosedDesktopPush,
     findEarliestUnclosedToolBlock,

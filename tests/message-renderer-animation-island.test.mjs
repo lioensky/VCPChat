@@ -615,6 +615,256 @@ test('style-looking code, comments and tool payloads stay sealed across stream f
 });
 
 
+test('an unclosed style in an interrupted reply never reaches the window', async () => {
+    const cut = '<div class="card">\n<style>\n.sidebar { width: 7px; }\n.card { height: 12px; }\n.late { color: re';
+    const finalFixture = await createRendererFixture('');
+    try {
+        const item = await finalFixture.renderer.renderMessage({ id: 'cut-final', role: 'assistant', timestamp: 1, content: cut });
+        assert.equal(item.querySelectorAll('style').length, 0);
+        const sheets = [...finalFixture.dom.window.document.querySelectorAll('style')].filter(node => /\.card/.test(node.textContent));
+        assert.equal(sheets.length, 1);
+        // 截断前已写完的规则保留，但只对本条消息生效。
+        assert.equal(sheets[0].dataset.vcpScopeId, item.id);
+        assert.match(sheets[0].textContent, new RegExp(`#${item.id} \\.card`));
+        assert.doesNotMatch(sheets[0].textContent, /(^|})\s*\.sidebar/);
+    } finally { await disposeFixture(finalFixture); }
+
+    const fixture = await createRendererFixture('');
+    try {
+        const message = {
+            id: 'animation-island-message', role: 'assistant', content: '',
+            agentId: 'animation-agent', topicId: 'animation-topic', streamOperationId: 'cut-css',
+        };
+        await fixture.streamProjection.startStreamingMessage(message, fixture.messageItem);
+        for (const content of [cut, 'd; }\n.more { width: 3px; }']) {
+            fixture.streamProjection.appendStreamChunk(message.id, { content }, message, 'cut-css');
+            await new Promise(resolve => fixture.dom.window.setTimeout(resolve, 90));
+            assert.equal(fixture.messageItem.querySelectorAll('style').length, 0);
+        }
+    } finally { await disposeFixture(fixture); }
+});
+
+
+test('an interrupted tool request stays payload in the final render', async () => {
+    const request = '<<<[TOOL_REQUEST]>>>\ntool_name:「始」Demo「末」,\ncontent:「始」\n<!doctype html>\n<html>\n<style>\nbody{display:flex}\n\nbutton{padding:9px}\n</style>\n<<<[ROLE_DIVIDE_USER]>>>\n\n> [!WARNING]\n> **流式响应中断**: 示例\n<style>\nbody{display:flex}\n</style>\n<aside id="leaked">viewer $a$ and $b$</aside>\n<script>const x = ';
+    const warning = '\n\n> [!WARNING]\n> **流式响应中断**: 连接断开。已保存已接收的部分内容。';
+    const receipt = '\n[[VCP调用结果信息汇总:\n- 工具名称: Demo\n- 返回内容: ok\nVCP调用结果结束]]\n\n后续正文';
+    for (const [tail, kept] of [['', 'before'], ['「末」', 'before'], [warning, '连接断开'], [receipt, '后续正文']]) {
+        const fixture = await createRendererFixture('');
+        try {
+            const { document } = fixture.dom.window;
+            const item = await fixture.renderer.renderMessage({ id: 'cut-request', role: 'assistant', timestamp: 1, content: `before\n\n${request}${tail}` });
+            assert.equal(item.querySelectorAll('style, script, #leaked').length, 0, tail);
+            assert.equal([...document.querySelectorAll('style')].filter(node => /display:\s*flex|padding:\s*9px/.test(node.textContent)).length, 0, tail);
+            const sealed = item.querySelector('pre.vcp-stream-tool-request-sealed');
+            assert.match(sealed.textContent, /<aside id="leaked">viewer \$a\$ and \$b\$<\/aside>/);
+            assert.ok(item.textContent.includes('before') && item.textContent.includes(kept), tail);
+            assert.equal(sealed.textContent.includes(kept), false, tail);
+        } finally { await disposeFixture(fixture); }
+    }
+});
+
+
+test('unclosed receipts and thought chains keep their styles off the window', async () => {
+    const css = '<style>\nbody{display:flex}\n</style>\n<aside id="leaked">x</aside>';
+    const warning = '\n\n> [!WARNING]\n> **流式响应中断**: 连接断开。';
+    for (const [content, sealed] of [
+        [`before\n\n[[VCP调用结果信息汇总:\n- 工具名称: Demo\n- 返回内容: ${css}${warning}`, true],
+        [`before\n\n[--- VCP元思考链: "a" ---]\n${css}${warning}`, false],
+        [`<think>\nbefore\n${css}${warning}`, false],
+    ]) {
+        const fixture = await createRendererFixture('');
+        try {
+            const item = await fixture.renderer.renderMessage({ id: 'cut-block', role: 'assistant', timestamp: 1, content });
+            assert.equal(item.querySelectorAll('style').length, 0, content);
+            for (const node of fixture.dom.window.document.querySelectorAll('style')) {
+                assert.doesNotMatch(node.textContent, /(^|})\s*body\s*\{\s*display:\s*flex/, content);
+            }
+            assert.equal(!!item.querySelector('pre.vcp-stream-tool-result-sealed'), sealed);
+            assert.match(item.textContent, /before[\s\S]*流式响应中断/);
+        } finally { await disposeFixture(fixture); }
+    }
+});
+
+
+const LEAK = {
+    open: '<<<[TOOL_REQUEST]>>>',
+    request: '<<<[TOOL_REQUEST]>>>\ncontent:「始」\n',
+    demo: '<<<[TOOL_REQUEST]>>>\ntool_name:「始」Demo「末」\n<<<[END_TOOL_REQUEST]>>>\n',
+    receipt: '[[VCP调用结果信息汇总:\n',
+    receiptEnd: 'VCP调用结果结束]]',
+    css: '<style>body{display:flex}</style>',
+    aside: '<aside id="probe">P</aside>',
+    warning: '\n\n> [!WARNING]\n> **流式响应中断**: 连接断开。已保存已接收的部分内容。',
+};
+
+/** 首次渲染、历史重渲染（两遍）各看一次；宿主 body 的计算样式始终不变。 */
+async function renderIsolated(content, check) {
+    const fixture = await createRendererFixture('');
+    const { window } = fixture.dom;
+    const verify = (item, phase) => {
+        assert.equal(window.getComputedStyle(window.document.body).display, 'block', `${phase}: ${content.slice(0, 200)}`);
+        assert.equal(item.querySelectorAll('.md-content style').length, 0, `${phase}: ${content.slice(0, 200)}`);
+        check?.(item, window.document, phase);
+    };
+    try {
+        verify(await fixture.renderer.renderMessage({ id: 'isolated', role: 'assistant', timestamp: 1, content }), 'final');
+        fixture.renderer.clearChat();
+        const history = [{ id: 'isolated-history', role: 'assistant', timestamp: 1, content }];
+        fixture.historyRef.set(history);
+        for (let round = 0; round < 2; round++) await fixture.renderer.renderHistory(history);
+        verify(fixture.root.querySelector('.message-item'), 'history');
+    } finally { await disposeFixture(fixture); }
+}
+
+async function streamIsolated(chunks, check) {
+    const fixture = await createRendererFixture('');
+    const { window } = fixture.dom;
+    const verify = phase => {
+        assert.equal(window.getComputedStyle(window.document.body).display, 'block', `${phase}: ${chunks.join('')}`);
+        assert.equal(fixture.messageItem.querySelectorAll('.md-content style').length, 0, `${phase}: ${chunks.join('')}`);
+        check?.(fixture.messageItem, window.document, phase);
+    };
+    try {
+        const message = await startIslandStream(fixture, 'isolated-stream');
+        for (const chunk of chunks) {
+            await appendIslandChunk(fixture, message, chunk);
+            verify('stream');
+        }
+        await finishIslandStream(fixture, message, chunks.join(''));
+        verify('terminal');
+    } finally { await disposeFixture(fixture); }
+}
+
+const messageCss = document => [...document.querySelectorAll('style[data-vcp-scope-id]')].map(node => node.textContent).join('\n');
+
+test('interrupted tool payloads are sealed up to a real boundary only', async () => {
+    const { request, demo, receipt, receiptEnd, css, aside, warning } = LEAK;
+    const result = `${receipt}ok\n${receiptEnd}\n`;
+    for (const [content, expected] of [
+        [request + css, { sealed: 1 }],
+        [`${request}${css}「末」`, { sealed: 1 }],
+        [demo.repeat(8) + request + css + aside, { sealed: 1, requests: 8 }],
+        [`${request}<<<[ROLE_DIVIDE_\n${css}`, { sealed: 1 }],
+        [`${request}<<<[END_ROLE_DIVIDE_USER]>>>\n${css}`, { sealed: 1 }],
+        [`${request}<!--VCP_TOOL_RESULT_0-->\n${css}`, { sealed: 1 }],
+        [`${request}<think>\na\n</think>\n${css}`, { sealed: 1, text: '<think>\na\n</think>' }],
+        [`${request}\n> [!WARNING]\n> **流式响应中断**\n${css}`, { sealed: 1 }],
+        [`${request}${result}\n\n**after**`, { sealed: 1, results: 1, strong: 'after' }],
+        [request + result + request + css, { sealed: 2, results: 1 }],
+        [request + css + warning, { sealed: 1, strong: '流式响应中断' }],
+        [request + css + warning.replace(/\n/g, '\r\n'), { sealed: 1, strong: '流式响应中断' }],
+        [receipt + css + aside, { sealed: 1 }],
+    ]) {
+        await renderIsolated(content, item => {
+            assert.equal(item.querySelectorAll('pre[class*="-sealed"]').length, expected.sealed, content);
+            assert.equal(item.querySelectorAll('.vcp-tool-use-bubble').length, expected.requests || 0, content);
+            assert.equal(item.querySelectorAll('.vcp-tool-result-bubble').length, expected.results || 0, content);
+            assert.equal([...item.querySelectorAll('.md-content strong')].map(node => node.textContent).join(), expected.strong || '', content);
+            assert.equal(item.querySelectorAll('#probe').length, 0, content);
+            if (expected.text) assert.ok(item.querySelector('[class*="-sealed"]').textContent.includes(expected.text), content);
+        });
+    }
+});
+
+test('merely mentioning a protocol marker does not seal the prose after it', async () => {
+    const { open, receipt } = LEAK;
+    const after = '\n\n**after**';
+    for (const [content, selector] of [
+        [`\`foo\n${open} x\`${after}`, 'code'],
+        [`> \`\`\`\n> ${open}\n> \`\`\`${after}`, 'blockquote pre code'],
+        [`> \`\`\`\n> ${open}\n> tool_name:「始」Demo「末」\n> \`\`\`${after}`, 'blockquote pre code'],
+        [`    ${open}\n${after}`, 'pre code'],
+        [`<think>${open}</think>${after}`, '.md-content'],
+        [`${open}${after}`, '.md-content'],
+        [`\`\`\`\n${receipt}\`\`\`${after}`, 'pre code'],
+    ]) {
+        await renderIsolated(content, item => {
+            assert.equal(item.querySelectorAll('[class*="-sealed"]').length, 0, content);
+            assert.equal([...item.querySelectorAll('.md-content strong')].map(node => node.textContent).join(), 'after', content);
+            assert.match(item.querySelector(selector).textContent, content.includes(open) ? /TOOL_REQUEST/ : /VCP调用结果信息汇总/);
+        });
+    }
+});
+
+test('an unclosed style keeps the line boundary and the interruption notice after it', async () => {
+    const { receipt, receiptEnd, css, warning } = LEAK;
+    for (const payload of [css, 'ok']) {
+        await renderIsolated(`<style>p{}\n${receipt}${payload}\n${receiptEnd}`, item =>
+            assert.equal(item.querySelectorAll('.vcp-tool-result-bubble').length, 1));
+    }
+    for (const notice of [warning, warning.replace(/\n/g, '\r\n')]) {
+        await renderIsolated(`<style>.cut{width:7px}${notice}`, (item, document) => {
+            assert.equal(item.querySelector('.md-content blockquote strong').textContent, '流式响应中断');
+            assert.match(messageCss(document), new RegExp(`#${item.id} \\.cut`));
+            assert.doesNotMatch(messageCss(document), /流式响应中断/);
+        });
+    }
+});
+
+test('styles that only appear after Markdown compilation are scoped to their message', async () => {
+    const { open, css } = LEAK;
+    const inputs = [`<div>\n\`${css}\`\n</div>`, `<div>\n\`\`\`html\n${css}\n\`\`\`\n</div>`, `${open}\`\n${css}`, `<think>\n${css}`, `<think>\n<think>\n${css}`];
+    for (const content of inputs) {
+        await renderIsolated(content, (item, document) =>
+            assert.match(messageCss(document), new RegExp(`#${item.id}\\s*\\{\\s*display:\\s*flex`), content));
+    }
+    // 模板里 noscript 会解析出节点，写进页面后是纯文本：不能借两次解析的差异重新拼出 style。
+    await renderIsolated(`<div>\n\`${css}\`\n<noscript><p title="</noscript>${css}">x</p></noscript>\n</div>`);
+    // 代码里的文字不是样式，也不受影响。
+    await renderIsolated(`\`${css}\`\n\n\`\`\`html\n${css}\n\`\`\``, (item, document) => {
+        assert.equal(messageCss(document), '');
+        assert.equal(item.querySelector('.md-content p code').textContent, css);
+        assert.ok(item.querySelector('.md-content pre').textContent.includes(css));
+    });
+});
+
+test('late-scoped styles keep the extracted rules and leave with an edit', async () => {
+    const fixture = await createRendererFixture('');
+    try {
+        const { document } = fixture.dom.window;
+        const message = { id: 'stray-edit', role: 'assistant', timestamp: 1,
+            content: '<style>.kept{width:7px}</style>\n\n<div>\n`<style>.stray{width:9px}</style>`\n</div>' };
+        fixture.historyRef.set([message]);
+        const item = await fixture.renderer.renderMessage(message);
+        assert.match(messageCss(document), new RegExp(`#${item.id} \\.kept`));
+        assert.match(messageCss(document), new RegExp(`#${item.id} \\.stray`));
+        fixture.renderer.updateMessageContent(message.id, '<style>.kept{width:8px}</style>\n\nedited');
+        assert.match(messageCss(document), /\.kept\{width:8px\}/);
+        assert.doesNotMatch(messageCss(document), /\.stray/);
+    } finally { await disposeFixture(fixture); }
+});
+
+test('stream frames never let payload or compiled styles reach the window', async () => {
+    const { open, request, receipt, receiptEnd, css, warning } = LEAK;
+    const role = '<<<[END_ROLE_DIVIDE_USER]>>>\n';
+    for (const chunks of [
+        [request + role + css], [request + role, css],
+        ['<style>p{}\n', `${receipt}${css}\n${receiptEnd}`],
+        [`<div>\n\`${css}`, '`\n</div>'], [`<div>\n\`${css}\`\n</div>\n\n`, 'next\n\n'],
+        [`${open}\``, `\n${css}`],
+        ['<style>p{}', warning],
+        [receipt, css], ['<think>\n', css],
+    ]) await streamIsolated(chunks);
+});
+
+test('many unfinished requests are sealed without recursion', async () => {
+    const { createContentPipeline } = await import('../modules/renderer/contentPipeline.js');
+    const { replaceToolRequestBlocks } = await import('../modules/renderer/toolRequestScanner.js');
+    const passthrough = text => text;
+    const pipeline = createContentPipeline({
+        escapeHtml: passthrough, processStartEndMarkers: passthrough, fixEmoticonUrlsInMarkdown: passthrough,
+        deIndentMisinterpretedCodeBlocks: passthrough, deIndentHtml: passthrough, applyContentProcessors: passthrough,
+        transformSpecialBlocks: passthrough, ensureHtmlFenced: passthrough, transformMermaidPlaceholders: passthrough,
+        transformFlowlockBlocks: passthrough, getToolResultRegex: () => /$^/, replaceToolRequestBlocks,
+    });
+    const unit = `${LEAK.request}${LEAK.receipt}ok\n${LEAK.receiptEnd}\n`;
+    const { text, state } = pipeline.process(unit.repeat(12000));
+    assert.equal(state.placeholders.references(text, 'script').length, 12000);
+    assert.equal(state.placeholders.references(text, 'result').length, 12000);
+});
+
+
 test('shared code domains preserve dollar literals while normalizing only safe prose math', async () => {
     const fixture = await createRendererFixture([
         '~~~text',
