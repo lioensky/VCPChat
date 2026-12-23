@@ -6,14 +6,14 @@ import { createSurfaceConversation } from '../modules/chat/surfaceConversation.j
 
 const settle = async () => { for (let n = 0; n < 20; n++) await new Promise(resolve => setImmediate(resolve)); };
 
-// 真实的接线和侧聊界面，只替换命名框的回答和落盘
-async function fork(t, answer) {
+// 真实的接线和侧聊界面，只替换落盘
+async function fork(t) {
     const dom = new JSDOM('<!doctype html><div id="mount"></div>', { url: 'http://localhost/', pretendToBeVisual: true });
-    const prompts = [], created = [], opened = [];
-    dom.window.VCPUI = { feedback: { prompt: async options => { prompts.push(options); return answer; } } };
+    const prompts = [], opened = [];
+    dom.window.VCPUI = { feedback: { prompt: async options => { prompts.push(options); return null; } } };
     const chatAPI = {
         listSideChatMetadata: async () => ({ success: true, items: [] }),
-        createSideChatChild: async () => { created.push('child'); return { success: true, topicId: 'child-2' }; },
+        createSideChatChild: async () => ({ success: true, topicId: 'child-2' }),
         createSideChatSnapshot: async () => ({ success: true, snapshotId: 'snap', messages: [] }),
         saveSideChatMetadata: async metadata => ({ success: true, metadata }),
     };
@@ -41,22 +41,12 @@ async function fork(t, answer) {
     await settle();
     mount.querySelector('.branch-rail-fork').click();
     await settle();
-    return { prompts, created, opened };
+    return { prompts, opened };
 }
 
-test('forking a branch asks for its name', async t => {
-    const { prompts, opened } = await fork(t, ' 微观机制 ');
-    assert.equal(prompts.length, 1);
-    assert.equal(opened[0].branchTitle, '微观机制');
-});
-
-test('cancelling the name dialog creates no branch', async t => {
-    const { prompts, created, opened } = await fork(t, null);
-    assert.equal(prompts.length, 1);
-    assert.deepEqual([created, opened], [[], []]);
-});
-
-test('an empty name falls back to the default time-based title', async t => {
-    const { opened } = await fork(t, '');
+test('forking a branch creates it at once with a time-based title', async t => {
+    const { prompts, opened } = await fork(t);
+    assert.equal(prompts.length, 0);
+    assert.equal(opened.length, 1);
     assert.match(opened[0].branchTitle, /^分支 /);
 });

@@ -446,19 +446,6 @@ export function createSideChatWiring({
             if (!res?.ok) throw new Error(res.message || '结晶状态更新失败');
             return res.metadata;
         },
-
-        async promptTitle(defaultLabel, hint = '') {
-            const feedback = win.VCPUI?.feedback;
-            if (typeof feedback?.prompt !== 'function') return String(defaultLabel || '').trim();
-            // 取消返回 null，不建分支；留空返回空串，由 branchLabelFallback 按时间命名
-            const value = await feedback.prompt({
-                title: `为新分支命名${hint}`,
-                placeholder: '这个盲点想探究什么？留空则按时间命名',
-                value: defaultLabel || '',
-                confirmLabel: '开分支'
-            });
-            return value === null ? null : String(value).trim();
-        }
     };
 
     function branchLabelFallback(branchTitle, label) {
