@@ -723,7 +723,7 @@ export async function mountSideChatSurface(container, {
             .filter(msg => msg?.role === 'user').map(msg => msg.id ?? msg));
         const restoreDraftIfRetracted = () => {
             const history = enhancedConversation?.historyRef?.get?.() || [];
-            if (history.some(msg => msg?.role === 'user' && !userMessagesBefore.has(msg.id ?? msg))) return;
+            if (history.some(msg => msg?.role === 'user' && !isContextCheckpoint(msg) && !userMessagesBefore.has(msg.id ?? msg))) return;
             restoreDraft();
         };
 
