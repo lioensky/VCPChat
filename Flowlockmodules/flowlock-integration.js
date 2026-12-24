@@ -313,6 +313,11 @@ async function continueWritingForContextOwned(params) {
     }
 }
 
+/** 心流锁只作用于助手的话题；没有选中时不处理，群聊没有对应的助手配置，启动后只会连续失败 */
+function isAgentTopic(item, topicId) {
+    return item?.type === 'agent' && Boolean(item.id && topicId);
+}
+
 /**
  * 设置右键和中键事件监听
  */
@@ -331,7 +336,7 @@ function setupFlowlockInteractions() {
 
         const { selectedItem: currentItem, topicId: currentTopic } = mainChatSnapshot();
 
-        if (!currentItem || !currentItem.id || !currentTopic) {
+        if (!isAgentTopic(currentItem, currentTopic)) {
             if (window.uiHelperFunctions?.showToastNotification) {
                 window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');
             }
@@ -358,17 +363,17 @@ function setupFlowlockInteractions() {
 
         const { selectedItem: currentItem, topicId: currentTopic } = mainChatSnapshot();
 
+        if (!isAgentTopic(currentItem, currentTopic)) {
+            if (window.uiHelperFunctions?.showToastNotification) {
+                window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');
+            }
+            return;
+        }
+
         if (window.flowlockManager.isAgentLocked(currentItem.id)) {
             // 如果已激活，则停止
             await window.flowlockManager.stop(currentItem.id);
         } else {
-            if (!currentItem || !currentItem.id || !currentTopic) {
-                if (window.uiHelperFunctions?.showToastNotification) {
-                    window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');
-                }
-                return;
-            }
-
             // 启动心流锁并立即续写
             await window.flowlockManager.start(currentItem.id, currentTopic, { startImmediately: true });
         }
@@ -390,7 +395,7 @@ function setupFlowlockShortcuts() {
 
             const { selectedItem: currentItem, topicId: currentTopic } = mainChatSnapshot();
 
-            if (!currentItem || !currentItem.id || !currentTopic) {
+            if (!isAgentTopic(currentItem, currentTopic)) {
                 if (window.uiHelperFunctions?.showToastNotification) {
                     window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');
                 }
