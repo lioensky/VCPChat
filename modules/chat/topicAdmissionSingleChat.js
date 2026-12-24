@@ -56,7 +56,7 @@ export async function prepareTopicAdmissionSingleChat({
             const result = await orchestrator.sendPrepared(prepared, settings);
             if (prepared.modelConfig.stream === true) {
                 // 用户按停止、页面已在本地收尾（并放开了话题），首包前断开不算失败
-                if (result?.aborted === true) return;
+                if (result?.aborted === true) { isStopped?.(messageId); return; }
                 if (!result?.streamingStarted || result.streamError) {
                     throw new Error(result?.error || '流式启动失败');
                 }

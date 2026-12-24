@@ -252,13 +252,9 @@ export function createMainChatSendOwner({
         try {
             manager?.cancelStreamAdmissionRelay?.(id);
             if (typeof chatAPI?.topicAdmissionCancelPending === 'function') {
-                // 还在排队、没入场的消息一起取消，交回来的放回输入框
+                // 还在排队、没入场的消息一起取消，由 returnedMessages.js 放回输入框
                 Promise.resolve(chatAPI.topicAdmissionCancelPending(scope)).then(cancellation => {
                     if (!cancellation?.success) throw new Error(cancellation?.error || cancellation?.code || '未知错误');
-                    if (!disposed && cancellation.dropped?.length
-                        && isContextCurrent({ agentId: scope.itemId, topicId: scope.topicId })) {
-                        manager?.restoreSentDrafts?.(cancellation.dropped);
-                    }
                 }).catch(error => {
                     if (!disposed) notify?.(`后续队列取消未确认：${error.message}`, 'error');
                 });
@@ -268,6 +264,11 @@ export function createMainChatSendOwner({
             const pendingContext = !retract && admissionToken ? {
                 ...activeMessage.context, agentId: scope.itemId, topicId: scope.topicId, admissionToken,
             } : null;
+            // 归应用级宿主的回复由宿主删除：它要等在途写入、取消重试，之后才归还占用。先于停止发出，停止才不会顺带存盘。
+            const leaseToken = activeMessage.admissionToken || activeMessage.context?.admissionToken;
+            const hostRetract = retract && leaseToken && typeof chatAPI?.retractStreamReply === 'function'
+                ? Promise.resolve(chatAPI.retractStreamReply(scope, leaseToken, { messageId: id, userMessageId: userMessage.id }))
+                    .catch(error => ({ success: false, error: error.message })) : null;
             const adapter = getAdapter?.();
             const managedStop = adapter?.stopMainLane?.(id, pendingContext);
             const local = Promise.resolve(managedStop ?? adapter?.cancelStream?.(id, 'user-stop', pendingContext))
@@ -275,10 +276,14 @@ export function createMainChatSendOwner({
             // closeLocal suppresses the IPC terminal. Retire this sidebar stream synchronously.
             onLocalStreamStop?.(id, scope.itemId, scope.topicId);
             if (!managedStop) Promise.resolve(interruptHandler?.interrupt?.(id, { closeLocal: true }))
-                .then(result => { if (!result?.success) console.warn('[MainChatSendOwner] 后台未确认中止（连接已断开）:', result?.error); })
+                .then(result => {
+                    if (result?.matched) adapter?.takeStoppedBeforeStart?.(id);
+                    if (!result?.success) console.warn('[MainChatSendOwner] 后台未确认中止（连接已断开）:', result?.error);
+                })
                 .catch(error => console.warn('[MainChatSendOwner] interrupt notice failed:', error));
             const outcome = await local;
-            if (!outcome) releaseStoppedAdmission(scope, admissionToken);
+            const hostRetracted = await hostRetract;
+            if (!outcome && !hostRetracted) releaseStoppedAdmission(scope, admissionToken);
             if (disposed) return false;
             // 还没开始流（占位“思考中”）时没有可收尾的流：直接撤掉占位
             if (!outcome && getInterruptibleMessage()?.id === id) {
@@ -286,12 +291,17 @@ export function createMainChatSendOwner({
                 historyRef.set(historyRef.get().filter(message => message?.id !== id));
                 messageRenderer?.removeMessageById?.(id, false);
             }
+            if (hostRetracted) {
+                // 删完后由 returnedMessages.js 撤掉两个气泡、放回提问；没删完就不动
+                if (!hostRetracted.success) notify?.(`撤回未完成：${hostRetracted.error || '未知错误'}`, 'error');
+                return true;
+            }
             // 等收尾存盘时可能已切到别的话题：删除和放回输入框都只认当前话题，这时不撤回，原话题里的问答照样保留
             if (retract && isContextCurrent({ agentId: scope.itemId, topicId: scope.topicId })) {
-                // 收尾已存盘、话题已放开，再把这一问一答从历史里删掉，原话放回输入框
+                // 收尾已存盘、话题已放开：原话先放回输入框，再从历史里删掉这一问一答，中途刷新也不丢
+                manager?.restoreSentDrafts?.([userMessage]);
                 messageRenderer?.removeMessageById?.(id, true);
                 messageRenderer?.removeMessageById?.(userMessage.id, true);
-                manager?.restoreSentDrafts?.([userMessage]);
             }
             return true;
         } finally {

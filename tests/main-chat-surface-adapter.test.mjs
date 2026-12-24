@@ -180,6 +180,8 @@ test('side chat replies never reach the Flowlock manager; main topic replies sti
     };
     send('side-1', 'sidechat_1791000000000_abc123');
     send('main-1', 'topic-a');
+    // 未保存提示已由重试撤掉后才到的“已存上”，同样算处理过
+    assert.equal(adapter.acceptStreamEvent({ type: 'stream-saved', messageId: 'main-1', context: { agentId: 'agent-a', topicId: 'topic-a' } }), true);
     const deadline = Date.now() + 3000;
     while (!(flowlockTopics.length && settledIds.includes('side-1'))) {
         assert.ok(Date.now() < deadline, 'stream terminals did not settle');

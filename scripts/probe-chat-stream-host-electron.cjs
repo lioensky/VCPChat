@@ -57,10 +57,19 @@ if (!process.versions.electron) {
         api.onTopicAdmissionAdvance(async request => {
             await api.topicAdmissionAck(request.token);
             window.lastId = 'admission_' + request.token;
-            await api.sendToVCP(window.serverUrl, '', [], { stream: true }, 'admission_' + request.token, false,
+            if (window.holdStart) { window.held = true; return; } // 已确认、还没发出
+            await api.sendToVCP(localStorage.serverUrl, '', [], { stream: true }, 'admission_' + request.token, false,
                 { agentId: scope.itemId, topicId: scope.topicId, agentName: '甲', admissionToken: request.token });
         });
-        window.ask = (url, id) => { window.serverUrl = url;
+        // 与 mainChatSendOwner 相同：先告诉宿主撤回，再停止。
+        window.retract = userMessageId => {
+            const token = lastId.slice('admission_'.length);
+            const done = api.retractStreamReply(scope, token, { messageId: lastId, userMessageId });
+            void bridge.cancelOperation(lastId, 'user-stop', null);
+            void api.interruptVcpRequest({ messageId: lastId, closeLocal: true });
+            return done;
+        };
+        window.ask = (url, id) => { localStorage.serverUrl = url;
             return api.topicAdmissionSubmit({ scope, message: { id, role: 'user', content: '问题' }, triggerPolicy: 'reply' }); };
         window.ready = true;
     </script>`;
@@ -115,6 +124,9 @@ if (!process.versions.electron) {
         const admission = await createTopicMessageAdmissionHost({ appDataRoot: root, historyQueue, validate: async () => {},
             getMainWindow: () => (window.isDestroyed() ? null : window), ipcMain });
         ipcMain.on('app-features:inactive-folders', event => { event.returnValue = []; });
+        const hostModule = require('../modules/services/chatStreamHost');
+        const createHost = hostModule.createChatStreamHost;
+        hostModule.createChatStreamHost = options => createHost({ ...options, settleTimeoutMs: 1500 }); // 自动重试原为 60 秒
         const chatHandlers = require('../modules/ipc/chatHandlers');
         chatHandlers.initialize(window, { USER_DATA_DIR: path.join(root, 'UserData'), APP_DATA_ROOT_IN_PROJECT: root,
             historyMutationQueue: historyQueue, topicAdmission: admission.service, agentConfigManager: { readAgentConfig: async () => ({}) },
@@ -242,6 +254,78 @@ if (!process.versions.electron) {
         assert.deepEqual([replies().at(-1).content, assistantWrites - closing], ['一二', 2]);
         assert.equal(new Set(history().map(message => message.id)).size, history().length);
         console.log('rebuild: ok');
+
+        // 7. 没有窗口、有排队：保存先失败后成功，存上就归还；下一条入场后等窗口回来才发出，不丢。
+        await ask();
+        emit('先失败');
+        await waitFor(async () => await text() === '先失败', 'chunk before windowless failure');
+        await run(`ask(${JSON.stringify(url)}, 'q-next')`);
+        window.destroy();
+        failWrites = 1;
+        response.end('data: [DONE]\n\n');
+        response = null;
+        await waitFor(() => admission.service.snapshot(scope).some(entry => entry.state === 'uncertain'), 'windowless uncertain');
+        await waitFor(() => replies().at(-1).content === '先失败', 'windowless retry');
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.deepEqual([admission.service.queuePreview(scope).map(entry => [entry.message.id, entry.state]), response], [[['q-next', 'advancing']], null]);
+        window = openWindow();
+        await openPage();
+        await waitFor(() => response, 'queued request after rebuild');
+        emit('下一条');
+        response.end('data: [DONE]\n\n');
+        await idle();
+        assert.deepEqual(history().slice(-3).map(m => m.content), ['先失败', '问题', '下一条']);
+        console.log('windowless retry with queue: ok');
+
+        // 8. 提问后立即撤回：首包前、首包刚发出、已有正文，都不留问答。
+        for (const mode of ['before', 'racing', 'after']) {
+            const kept = history();
+            await ask();
+            if (mode !== 'before') emit('不该留下');
+            if (mode === 'after') await waitFor(async () => await text() === '不该留下', 'chunk before retract');
+            assert.deepEqual(await run(`retract('u${asked}')`), { success: true });
+            await idle();
+            await waitFor(() => closed, 'upstream closed after retract');
+            await new Promise(resolve => setTimeout(resolve, 100));
+            assert.deepEqual(history(), kept, mode);
+        }
+        console.log('retract: ok');
+
+        // 9. 推进已确认、请求没发出时刷新：新文档接着发出，不留占用。
+        await run('window.holdStart = true');
+        await run(`ask(${JSON.stringify(url)}, 'u${++asked}')`);
+        await waitFor(() => run('window.held === true'), 'acknowledged');
+        response = null;
+        const relaunched = new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+        window.webContents.reload();
+        await relaunched;
+        await waitFor(() => response, 'relaunched request');
+        emit('接着回');
+        response.end('data: [DONE]\n\n');
+        await idle();
+        assert.deepEqual([replies().at(-1).content, history().filter(m => m.id === `u${asked}`).length], ['接着回', 1]);
+        assert.deepEqual(await run('view.errors'), []);
+        console.log('reload after ack: ok');
+
+        // 10. 推进已确认、请求没发出时撤回并立刻刷新：问答不留、不发请求、占用归还，下一条照常。
+        const untouched = history();
+        await run('window.holdStart = true');
+        await run(`ask(${JSON.stringify(url)}, 'u${++asked}')`);
+        await waitFor(() => run('window.held === true'), 'held before retract');
+        response = null;
+        const cleared = new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+        void run(`retract('u${asked}'); location.reload()`).catch(() => {});
+        await cleared;
+        await idle();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        assert.deepEqual([history(), response], [untouched, null]);
+        await waitFor(() => run('window.ready === true'), 'ready after retract');
+        await ask();
+        emit('照常');
+        response.end('data: [DONE]\n\n');
+        await idle();
+        assert.equal(replies().at(-1).content, '照常');
+        console.log('retract before dispatch, then reload: ok');
 
         clearTimeout(watchdog);
         server.closeAllConnections();

@@ -744,6 +744,8 @@ function getCachedMessageDom(messageId) {
 
     cached = { messageItem, contentDiv };
     messageDomCache.set(messageId, cached);
+    const floor = streamSegmentStates.get(messageId)?.floor;
+    if (floor) streamFloors.set(messageItem, floor); // 重建的节点沿用原来的先后
 
     return cached;
 }
@@ -1602,9 +1604,12 @@ function parkPlayback(messageId, state) {
 
 /** 离屏冻结只停画面：文本、工具段和工程观察照常；重新接近视口时一次追平。 */
 function freezePlayback(messageId, state) {
-    if (streamViewport?.tier(messageId) !== 2) return false;
+    if (!streamViewport) return false;
     const messageItem = getCachedMessageDom(messageId)?.messageItem;
     if (!messageItem || messageItem.classList.contains('thinking')) return false;
+    // 等级属于节点而不是消息：气泡重建后先绑定新节点，并至少完整画一次。
+    if (streamViewport.observe(messageId, messageItem)) pendingDirectRenderMessages.add(messageId);
+    if (streamViewport.tier(messageId) !== 2) return false;
     parkPlayback(messageId, state);
     state.frozen = true;
     ensureStreamMessageAtFinalFloor(messageItem);

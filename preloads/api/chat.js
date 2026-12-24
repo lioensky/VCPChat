@@ -5,25 +5,37 @@
 const { invoke, on, send, custom } = require('../core/define');
 
 // 应用级宿主（modules/services/chatStreamHost.js）接管的运行，由主进程提交终稿并收尾一次。
-// 页面照旧调用这几个接口：先问宿主要回执，不归它的（null）才走原通道。开关关闭时直接走原通道。
+// 页面照旧调用这几个接口：先问宿主要回执，不归它的（null）才走原通道；归它但已过期的会得到明确拒绝。开关关闭时直接走原通道。
 const hostStates = new WeakMap(); // ipcRenderer → true/false，询问期间是 Promise
+// 每份文档一个标识，随占用相关的调用带给主进程：换文档后才到的旧调用据此拒绝。
+const documents = new WeakMap();
+const documentOf = ipcRenderer => {
+    if (!documents.has(ipcRenderer)) documents.set(ipcRenderer, `${Date.now()}-${Math.random()}`);
+    return documents.get(ipcRenderer);
+};
+const owned = entry => custom(entry.kind, entry.channel, context => entry.build({ ...context, ipcRenderer: {
+    invoke: (...args) => context.ipcRenderer.invoke(...args, documentOf(context.ipcRenderer)),
+} }));
 const advanceSubscription = custom('subscription', 'topic-admission:advance', ({ ipcRenderer }) => callback => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('topic-admission:advance', listener);
-    // 主窗口此时已能接收流事件和推进请求，宿主从这里把未完的运行接回来。
+    // 主窗口此时已能接收流事件和推进请求：先接着推进旧文档没发出的，再由宿主把未完的运行接回来。
     if (!hostStates.has(ipcRenderer) && ipcRenderer.invoke) {
-        hostStates.set(ipcRenderer, ipcRenderer.invoke('chat-stream-host:attach')
+        void ipcRenderer.invoke('topic-admission:ready', documentOf(ipcRenderer)).catch(() => {});
+        hostStates.set(ipcRenderer, ipcRenderer.invoke('chat-stream-host:attach', documentOf(ipcRenderer))
             .catch(() => false).then(enabled => { hostStates.set(ipcRenderer, enabled); return enabled; }));
     }
     return () => ipcRenderer.removeListener('topic-admission:advance', listener);
 });
-const hostFirst = (channel, action, ...names) => custom('query', channel, ({ ipcRenderer }) => (...args) => {
-    const values = names.map((_name, index) => args[index]);
-    const original = () => ipcRenderer.invoke(channel, ...values);
-    const state = hostStates.get(ipcRenderer);
-    if (!state) return original();
-    return (async () => ((await state)
-        && await ipcRenderer.invoke('chat-stream-host:receipt', action, values[0], values[1])) || original())();
+const hostFirst = (action, entry) => custom(entry.kind, entry.channel, context => {
+    const { ipcRenderer } = context;
+    const original = owned(entry).build(context);
+    return (...args) => {
+        const state = hostStates.get(ipcRenderer);
+        if (!state) return original(...args);
+        return (async () => ((await state)
+            && await ipcRenderer.invoke('chat-stream-host:receipt', action, args[0], args[1], documentOf(ipcRenderer))) || original(...args))();
+    };
 });
 
 module.exports = {
@@ -71,24 +83,29 @@ module.exports = {
         // 中央消息入场与暂挂队列
         topicAdmissionList: invoke('topic-admission:list', 'scope'),
         topicAdmissionSubmit: invoke('topic-admission:submit', 'request'),
-        topicAdmissionPersistAssistant: hostFirst('topic-admission:persist-assistant', 'persist', 'scope', 'message'),
+        topicAdmissionPersistAssistant: hostFirst('persist', invoke('topic-admission:persist-assistant', 'scope', 'message')),
+        // 只对归宿主的回复有效；返回 null 时由调用方按原方式停止后删除
+        retractStreamReply: owned(invoke('chat-stream-host:retract', 'scope', 'token', 'messages')),
         topicAdmissionCancelPending: invoke('topic-admission:cancel-pending', 'scope'),
         topicAdmissionWithdraw: invoke('topic-admission:withdraw', 'scope', 'entryId'),
+        topicAdmissionListReturned: invoke('topic-admission:list-returned'),
+        topicAdmissionConfirmReturned: invoke('topic-admission:confirm-returned', 'entryIds'),
         topicAdmissionResume: invoke('topic-admission:resume', 'scope'),
         topicAdmissionReconcile: invoke('topic-admission:reconcile', 'scope', 'entryId'),
-        topicAdmissionAcquire: invoke('topic-admission:acquire', 'scope', 'token'),
-        topicAdmissionRelease: hostFirst('topic-admission:release', 'release', 'scope', 'token', 'outcome'),
-        topicAdmissionRelay: hostFirst('topic-admission:relay', 'relay', 'scope', 'token', 'outcome'),
+        topicAdmissionAcquire: owned(invoke('topic-admission:acquire', 'scope', 'token')),
+        topicAdmissionRelease: hostFirst('release', invoke('topic-admission:release', 'scope', 'token', 'outcome')),
+        topicAdmissionRelay: hostFirst('relay', invoke('topic-admission:relay', 'scope', 'token', 'outcome')),
         topicAdmissionCancelRelay: invoke('topic-admission:cancel-relay', 'scope', 'token'),
-        topicAdmissionAck: invoke('topic-admission:ack', 'token', 'error'),
-        topicAdmissionFail: invoke('topic-admission:fail', 'scope', 'token', 'error'),
-        topicAdmissionUncertain: hostFirst('topic-admission:uncertain', 'uncertain', 'scope', 'token', 'error'),
+        topicAdmissionAck: owned(invoke('topic-admission:ack', 'token', 'error')),
+        topicAdmissionFail: owned(invoke('topic-admission:fail', 'scope', 'token', 'error')),
+        topicAdmissionUncertain: hostFirst('uncertain', invoke('topic-admission:uncertain', 'scope', 'token', 'error')),
         onTopicAdmissionChanged: on('topic-admission:changed'),
+        onTopicAdmissionReturned: on('topic-admission:returned'),
         onTopicAdmissionCommitted: on('topic-admission:committed'),
         onTopicAdmissionAdvance: advanceSubscription,
 
         // 发送与流式响应
-        sendToVCP: invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context'),
+        sendToVCP: owned(invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context')),
         onVCPStreamEvent: custom('subscription', 'vcp-stream-event', ({ ipcRenderer }) => callback => {
             const listener = (_event, packet) => {
                 if (packet?.type !== 'stream-batch') return callback(packet);
