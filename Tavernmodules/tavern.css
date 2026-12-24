@@ -511,19 +511,92 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
 }
 
 .tavern-manager-list-panel {
-    flex: 0 0 clamp(210px, 31%, 290px);
+    flex: 0 0 var(--tavern-list-width, clamp(210px, 31%, 290px));
     min-width: 0;
-    border-right: 1px solid var(--border-color, rgba(255,255,255,0.1));
     display: flex;
     flex-direction: column;
     min-height: 0;
 }
 
+.tavern-view-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 8px 10px 6px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border-color, rgba(128,128,128,0.28)) 65%, transparent);
+    background: color-mix(in srgb, var(--secondary-bg, transparent) 55%, transparent);
+}
+
+.tavern-view-tab {
+    flex: 1 1 0;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--secondary-text);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.tavern-view-tab:hover:not(.active) {
+    background: color-mix(in srgb, var(--primary-text) 6%, transparent);
+    color: var(--primary-text);
+}
+
+.tavern-view-tab.active {
+    background: color-mix(in srgb, var(--highlight-text, var(--button-bg)) 14%, var(--accent-bg, transparent));
+    border-color: color-mix(in srgb, var(--highlight-text, var(--button-bg)) 42%, transparent);
+    color: var(--primary-text);
+    font-weight: 600;
+}
+
+.tavern-manager-resizer {
+    position: relative;
+    flex: 0 0 6px;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    background: transparent;
+}
+
+.tavern-manager-resizer::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 1px;
+    transform: translateX(-50%);
+    background: var(--border-color, rgba(128,128,128,0.28));
+    transition: width 0.12s ease, background-color 0.12s ease;
+}
+
+.tavern-manager-resizer:hover::before,
+.tavern-manager-resizer.active::before,
+.tavern-manager-resizer:focus-visible::before {
+    width: 2px;
+    background: var(--highlight-text, var(--button-bg));
+}
+
+.tavern-manager-resizer.is-static {
+    flex: 0 0 1px;
+    cursor: default;
+    background: var(--border-color, rgba(128,128,128,0.28));
+}
+
+.tavern-manager-resizer.is-static::before {
+    display: none;
+}
+
 .tavern-manager-list-toolbar {
     display: flex;
     gap: 8px;
-    padding: 10px;
-    border-bottom: 1px solid var(--border-color, rgba(255,255,255,0.08));
+    padding: 8px 10px 10px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border-color, rgba(128,128,128,0.28)) 65%, transparent);
     align-items: stretch;
 }
 
@@ -560,34 +633,161 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
 .tavern-manager-list {
     flex: 1 1 auto;
     overflow-y: auto;
+    overflow-x: auto;
     padding: 4px;
 }
 
+.tavern-manager-list-empty {
+    padding: 14px;
+    color: var(--secondary-text);
+    text-align: center;
+    font-size: 12px;
+}
+
 .tavern-manager-list-item {
-    padding: 8px 10px;
+    position: relative;
+    box-sizing: border-box;
+    padding: 7px 8px;
     border-radius: 8px;
-    cursor: grab;
+    cursor: pointer;
     margin: 2px 0;
     border: 1px solid transparent;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    color: var(--primary-text);
     user-select: none;
     -webkit-user-select: none;
-    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.12s ease;
 }
 
-.tavern-manager-list-item:hover {
-    background: rgba(255,255,255,0.04);
+.tavern-manager-list-item.tavern-tree-item {
+    --tree-indent: 10px;
+    width: 100%;
+    min-width: min-content;
+    gap: 5px;
+    padding: 6px 6px 6px calc(6px + var(--tree-depth, 0) * var(--tree-indent));
+    cursor: grab;
 }
 
-.tavern-manager-list-item:active {
+.tavern-manager-list-item.tavern-tree-item:active {
     cursor: grabbing;
 }
 
+.tavern-manager-list-item.tavern-tree-item.is-dragging {
+    opacity: 0.45;
+}
+
+.tavern-manager-list-item.tavern-tree-item:not([data-depth="0"])::before {
+    content: '';
+    position: absolute;
+    left: calc(var(--tree-depth, 0) * var(--tree-indent) - 1px);
+    top: -2px;
+    bottom: -2px;
+    width: 1px;
+    background: color-mix(in srgb, var(--border-color, rgba(128,128,128,0.28)) 72%, transparent);
+    pointer-events: none;
+}
+
+.tavern-manager-list-item.tavern-official-item {
+    cursor: pointer;
+}
+
+.tavern-manager-list-item .tavern-rule-tag {
+    flex-shrink: 0;
+}
+
+.tavern-manager-list-item:not(.selected):not(.tavern-drop-inside):hover {
+    background: color-mix(in srgb, var(--primary-text) 6%, transparent);
+}
+
 .tavern-manager-list-item.selected {
-    background: rgba(74,144,226,0.16);
-    border-color: rgba(74,144,226,0.45);
+    background: color-mix(in srgb, var(--highlight-text, var(--button-bg)) 14%, transparent);
+    border-color: color-mix(in srgb, var(--highlight-text, var(--button-bg)) 45%, transparent);
+}
+
+.tavern-manager-list-item.tavern-drop-inside {
+    background: color-mix(in srgb, var(--highlight-text, var(--button-bg)) 22%, transparent);
+    border-color: var(--highlight-text, var(--button-bg));
+}
+
+.tavern-manager-list-item.tavern-drop-before::after,
+.tavern-manager-list-item.tavern-drop-after::after {
+    content: '';
+    position: absolute;
+    left: calc(6px + var(--tree-depth, 0) * var(--tree-indent, 10px));
+    right: 6px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--highlight-text, var(--button-bg));
+    pointer-events: none;
+    z-index: 2;
+}
+
+.tavern-manager-list-item.tavern-drop-before::after {
+    top: -2px;
+}
+
+.tavern-manager-list-item.tavern-drop-after::after {
+    bottom: -2px;
+}
+
+.tavern-tree-toggle,
+.tavern-tree-action-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--secondary-text);
+    cursor: pointer;
+}
+
+.tavern-tree-spacer {
+    flex: 0 0 18px;
+    width: 18px;
+    height: 18px;
+}
+
+.tavern-tree-toggle:hover,
+.tavern-tree-action-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--primary-text) 10%, transparent);
+    color: var(--primary-text);
+}
+
+.tavern-tree-actions {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    margin-left: 2px;
+    opacity: 0.4;
+    transition: opacity 0.12s ease;
+}
+
+.tavern-manager-list-item:hover .tavern-tree-actions,
+.tavern-manager-list-item.selected .tavern-tree-actions,
+.tavern-manager-list-item:focus-within .tavern-tree-actions {
+    opacity: 1;
+}
+
+.tavern-tree-action-btn:disabled {
+    opacity: 0.25;
+    cursor: not-allowed;
+}
+
+#tavernManagerModal .tavern-view-tab:focus-visible,
+#tavernManagerModal .tavern-manager-resizer:focus-visible,
+#tavernManagerModal .tavern-manager-list-item:focus-visible,
+#tavernManagerModal .tavern-tree-toggle:focus-visible,
+#tavernManagerModal .tavern-tree-action-btn:focus-visible {
+    outline: 2px solid var(--highlight-text, var(--button-bg));
+    outline-offset: -2px;
 }
 
 .tavern-manager-list-item .item-name {
@@ -596,6 +796,12 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.tavern-manager-list-item.tavern-tree-item .item-name {
+    flex: 1 1 0;
+    width: 0;
+    min-width: 64px;
 }
 
 .tavern-manager-list-item.disabled .item-name {
@@ -820,45 +1026,6 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
     line-height: 1.4;
 }
 
-/* ===== 拖拽排序样式 ===== */
-.tavern-drag-handle {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--secondary-text, rgba(255,255,255,0.35));
-    cursor: grab;
-    padding: 4px;
-    border-radius: 4px;
-    transition: color 0.15s ease, background-color 0.15s ease;
-}
-
-.tavern-drag-handle:hover {
-    color: var(--primary-text, #fff);
-    background: rgba(255,255,255,0.08);
-}
-
-.tavern-drag-handle:active {
-    cursor: grabbing;
-}
-
-/* SortableJS 样式 */
-.tavern-manager-list-item.tavern-sortable-ghost {
-    opacity: 0.4;
-    background: rgba(74, 144, 226, 0.1);
-    border: 1px dashed rgba(74, 144, 226, 0.5);
-}
-
-.tavern-sortable-chosen {
-    background: rgba(255, 255, 255, 0.06);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-}
-
-.tavern-manager-list-item.tavern-sortable-drag {
-    opacity: 0.9;
-    background: var(--secondary-bg, #2a2d3a);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-}
 /* 当前对象三态覆盖：全局 / 开启 / 关闭 */
 .tavern-popover .tavern-override-capsule {
     position: relative;

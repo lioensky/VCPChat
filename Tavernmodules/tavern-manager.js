@@ -19,6 +19,232 @@
         group: '群聊'
     };
 
+    const UI_STATE_KEY = 'vcp_tavern_manager_ui_v1';
+    const MAX_TREE_DEPTH = 8, RESIZER_MIN = 180, RESIZER_MAX = 480, MIN_EDIT_WIDTH = 280, RESIZER_WIDTH = 6, RESIZER_FALLBACK = 260;
+    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+    const SVG_DOWN = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"></polyline></svg>';
+    const SVG_RIGHT = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"></polyline></svg>';
+    const SVG_INDENT = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="4" x2="13" y2="4"></line><line x1="7" y1="8" x2="13" y2="8"></line><line x1="7" y1="12" x2="13" y2="12"></line><polyline points="3 6.5 5 8 3 9.5"></polyline></svg>';
+    const SVG_OUTDENT = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="4" x2="13" y2="4"></line><line x1="7" y1="8" x2="13" y2="8"></line><line x1="7" y1="12" x2="13" y2="12"></line><polyline points="5 6.5 3 8 5 9.5"></polyline></svg>';
+
+    const hasOwn = (o, k) => Boolean(o) && Object.prototype.hasOwnProperty.call(o, k);
+    const isSafeId = (id) => typeof id === 'string' && id.length > 0 && !FORBIDDEN_KEYS.has(id);
+    const isOfficialRule = (r) => Boolean(r && (r.source === 'official' || r.isBuiltin === true));
+    const nullMap = () => Object.create(null);
+    const defaultUiState = () => ({ version: 1, view: 'custom', listWidth: null, tree: { order: [], parentById: nullMap(), collapsedById: nullMap() } });
+    const cloneSafeMap = (src, keep) => {
+        const out = nullMap();
+        if (src && typeof src === 'object') {
+            for (const k of Object.keys(src)) {
+                if (isSafeId(k) && hasOwn(src, k) && keep(k, src[k])) out[k] = src[k];
+            }
+        }
+        return out;
+    };
+    const toPlainMap = (src) => Object.assign({}, cloneSafeMap(src, () => true));
+
+    function sanitizeTree(rawTree, customIds = null) {
+        const src = (rawTree && typeof rawTree === 'object') ? rawTree : {};
+        const filterByIds = Array.isArray(customIds);
+        const rawOrder = Array.isArray(src.order) ? src.order.filter(isSafeId) : [];
+        const uniqueIds = filterByIds ? [...new Set(customIds.filter(isSafeId))] : rawOrder;
+        const idSet = new Set(uniqueIds);
+        const order = [];
+        const seen = new Set();
+        for (const id of [...rawOrder, ...uniqueIds]) {
+            if (isSafeId(id) && (!filterByIds || idSet.has(id)) && !seen.has(id)) { seen.add(id); order.push(id); }
+        }
+        const parentById = cloneSafeMap(src.parentById, (c, p) => (!filterByIds || idSet.has(c)) && isSafeId(p) && (!filterByIds || idSet.has(p)) && p !== c);
+        if (!filterByIds) {
+            for (const c of Object.keys(parentById)) {
+                if (!seen.has(c)) { seen.add(c); order.push(c); }
+                if (!seen.has(parentById[c])) { seen.add(parentById[c]); order.push(parentById[c]); }
+            }
+        }
+        // Deterministically break cycles by promoting the first node hitting a cycle back to root.
+        for (const id of order) {
+            const path = new Set([id]);
+            for (let cur = parentById[id]; cur; cur = parentById[cur]) {
+                if (path.has(cur)) { delete parentById[id]; break; }
+                path.add(cur);
+            }
+        }
+        const hasChild = new Set(Object.values(parentById));
+        const collapsedById = cloneSafeMap(src.collapsedById, (id, v) => hasChild.has(id) && v === true);
+        return { order, parentById, collapsedById };
+    }
+
+    const normalizeListWidth = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+        ? Math.max(RESIZER_MIN, Math.min(RESIZER_MAX, Math.round(v)))
+        : null;
+
+    function loadUiState() {
+        const fallback = defaultUiState();
+        try {
+            const raw = window.localStorage?.getItem?.(UI_STATE_KEY);
+            const parsed = raw ? JSON.parse(raw) : null;
+            if (!parsed || typeof parsed !== 'object') return fallback;
+            const rt = (parsed.tree && typeof parsed.tree === 'object') ? parsed.tree : {};
+            return {
+                version: 1,
+                view: parsed.view === 'official' ? 'official' : 'custom',
+                listWidth: normalizeListWidth(parsed.listWidth),
+                tree: sanitizeTree(rt, null),
+            };
+        } catch {
+            return fallback;
+        }
+    }
+
+    function saveUiState(state) {
+        try {
+            if (!window.localStorage?.setItem) return;
+            const s = state || defaultUiState();
+            const t = s.tree || defaultUiState().tree;
+            window.localStorage.setItem(UI_STATE_KEY, JSON.stringify({
+                version: 1,
+                view: s.view === 'official' ? 'official' : 'custom',
+                listWidth: normalizeListWidth(s.listWidth),
+                tree: { order: (Array.isArray(t.order) ? t.order : []).filter(isSafeId), parentById: toPlainMap(t.parentById), collapsedById: toPlainMap(t.collapsedById) },
+            }));
+        } catch { /* ignore private mode / quota errors */ }
+    }
+
+    function buildCustomTreeModel(customRules, rawTree) {
+        const byId = nullMap();
+        const customIds = [];
+        for (const r of (Array.isArray(customRules) ? customRules : [])) {
+            if (r && isSafeId(r.id) && !hasOwn(byId, r.id)) { byId[r.id] = r; customIds.push(r.id); }
+        }
+        const cleanTree = sanitizeTree(rawTree, customIds);
+        const children = nullMap();
+        children[''] = [];
+        for (const id of cleanTree.order) {
+            const pk = cleanTree.parentById[id] || '';
+            (children[pk] || (children[pk] = [])).push(id);
+        }
+        const heightById = nullMap();
+        const calcHeight = (id) => hasOwn(heightById, id) ? heightById[id] : (heightById[id] = Math.max(-1, ...(children[id] || []).map(calcHeight)) + 1);
+        cleanTree.order.forEach(calcHeight);
+        const rows = [];
+        const walk = (pk, depth) => {
+            const sibs = children[pk] || [];
+            sibs.forEach((id, i) => {
+                const hasChildren = Boolean(children[id]?.length);
+                const collapsed = hasChildren && cleanTree.collapsedById[id] === true;
+                const prevSiblingId = i > 0 ? sibs[i - 1] : null;
+                const subtreeHeight = heightById[id] || 0;
+                const parentId = pk || null;
+                rows.push({
+                    rule: byId[id], id, depth, visualDepth: Math.min(depth, MAX_TREE_DEPTH),
+                    parentId, prevSiblingId, hasChildren, collapsed, subtreeHeight,
+                    canIndent: Boolean(prevSiblingId) && depth + 1 + subtreeHeight <= MAX_TREE_DEPTH,
+                    canOutdent: Boolean(parentId),
+                });
+                if (hasChildren && !collapsed) walk(id, depth + 1);
+            });
+        };
+        walk('', 0);
+        return { rows, byId, cleanTree, childrenByParent: children, heightById };
+    }
+
+    function traceParent(parentById, id, target = null) {
+        const seen = new Set([id]);
+        let depth = 0;
+        for (let cur = parentById[id]; cur && !seen.has(cur); cur = parentById[cur]) {
+            if (target !== null && cur === target) return true;
+            seen.add(cur);
+            depth += 1;
+        }
+        return target !== null ? false : depth;
+    }
+
+    function moveTreeNode(rawTree, customRules, draggedId, targetId, zone) {
+        const model = buildCustomTreeModel(customRules, rawTree);
+        const clean = model.cleanTree;
+        if (!isSafeId(draggedId) || !isSafeId(targetId) || draggedId === targetId) return { changed: false, tree: clean, reason: 'invalid' };
+        if (zone !== 'before' && zone !== 'inside' && zone !== 'after') return { changed: false, tree: clean, reason: 'invalid_zone' };
+        if (!hasOwn(model.byId, draggedId) || !hasOwn(model.byId, targetId)) return { changed: false, tree: clean, reason: 'missing' };
+        if (traceParent(clean.parentById, targetId, draggedId)) return { changed: false, tree: clean, reason: 'cycle' };
+
+        const draggedHeight = model.heightById[draggedId] || 0;
+        const nextParent = cloneSafeMap(clean.parentById, () => true);
+        let anchorId = targetId, placeAfter = zone === 'after';
+
+        if (zone === 'inside') {
+            if (traceParent(clean.parentById, targetId) + 1 + draggedHeight > MAX_TREE_DEPTH) return { changed: false, tree: clean, reason: 'max_depth' };
+            nextParent[draggedId] = targetId;
+            placeAfter = true;
+            const kids = (model.childrenByParent[targetId] || []).filter(k => k !== draggedId);
+            if (kids.length) anchorId = kids[kids.length - 1];
+        } else {
+            const newParentId = clean.parentById[targetId] || null;
+            const oldDepth = traceParent(clean.parentById, draggedId);
+            const newDepth = newParentId ? traceParent(clean.parentById, newParentId) + 1 : 0;
+            // Allow outdenting / keeping depth on legacy over-deep nodes so users can recover them.
+            if (newDepth > oldDepth && newDepth + draggedHeight > MAX_TREE_DEPTH) return { changed: false, tree: clean, reason: 'max_depth' };
+            if (newParentId) nextParent[draggedId] = newParentId; else delete nextParent[draggedId];
+        }
+
+        const nextOrder = clean.order.filter(x => x !== draggedId);
+        const idx = nextOrder.indexOf(anchorId);
+        if (idx === -1) nextOrder.push(draggedId); else nextOrder.splice(placeAfter ? idx + 1 : idx, 0, draggedId);
+        const base = sanitizeTree(rawTree, null);
+        const customSet = new Set(clean.order);
+        let cursor = 0;
+        const mergedOrder = base.order.map(id => (customSet.has(id) ? nextOrder[cursor++] : id));
+        while (cursor < nextOrder.length) mergedOrder.push(nextOrder[cursor++]);
+        const mergedParent = cloneSafeMap(base.parentById, () => true);
+        if (hasOwn(nextParent, draggedId)) mergedParent[draggedId] = nextParent[draggedId];
+        else delete mergedParent[draggedId];
+        const mergedCollapsed = cloneSafeMap(base.collapsedById, () => true);
+        if (zone === 'inside') delete mergedCollapsed[targetId];
+        const nextTree = sanitizeTree({ order: mergedOrder, parentById: mergedParent, collapsedById: mergedCollapsed }, null);
+        const nextModel = buildCustomTreeModel(customRules, nextTree);
+        const sameVisible = model.rows.length === nextModel.rows.length
+            && model.rows.every((r, i) => r.id === nextModel.rows[i].id && r.parentId === nextModel.rows[i].parentId && r.collapsed === nextModel.rows[i].collapsed);
+        return { changed: !sameVisible, tree: sameVisible ? base : nextTree, reason: 'ok' };
+    }
+
+    function indentTreeNode(rawTree, customRules, id) {
+        const model = buildCustomTreeModel(customRules, rawTree);
+        const row = model.rows.find(r => r.id === id);
+        return (row && row.canIndent && row.prevSiblingId)
+            ? moveTreeNode(rawTree, customRules, id, row.prevSiblingId, 'inside')
+            : { changed: false, tree: sanitizeTree(rawTree, null) };
+    }
+
+    function outdentTreeNode(rawTree, customRules, id) {
+        const model = buildCustomTreeModel(customRules, rawTree);
+        const row = model.rows.find(r => r.id === id);
+        return (row && row.canOutdent && row.parentId)
+            ? moveTreeNode(rawTree, customRules, id, row.parentId, 'after')
+            : { changed: false, tree: sanitizeTree(rawTree, null) };
+    }
+
+    function removeNodePromoteChildren(rawTree, id) {
+        const base = sanitizeTree(rawTree, null);
+        const promotedParent = base.parentById[id] || null;
+        const nextParent = nullMap();
+        for (const childId of Object.keys(base.parentById)) {
+            if (childId === id) continue;
+            const p = base.parentById[childId];
+            if (p === id) { if (promotedParent) nextParent[childId] = promotedParent; } else nextParent[childId] = p;
+        }
+        const nextCollapsed = cloneSafeMap(base.collapsedById, k => k !== id);
+        return sanitizeTree({ order: base.order.filter(x => x !== id), parentById: nextParent, collapsedById: nextCollapsed }, null);
+    }
+
+    function appendNewRuleToTree(rawTree, prevCustomIds, newId) {
+        const base = sanitizeTree(rawTree, null);
+        const order = [...base.order];
+        const seen = new Set(order);
+        for (const id of [...(Array.isArray(prevCustomIds) ? prevCustomIds : []), newId]) {
+            if (isSafeId(id) && !seen.has(id)) { seen.add(id); order.push(id); }
+        }
+        return { order, parentById: base.parentById, collapsedById: base.collapsedById };
+    }
+
     function getApi() {
         return window.chatAPI || window.electronAPI;
     }
@@ -47,7 +273,14 @@
         modalEl: null,
         floatingHandle: null,
         selectedRuleId: null,
+        uiState: defaultUiState(),
         _storeWriteChain: Promise.resolve(),
+        _draggedRuleId: null,
+        _resizerHandle: null,
+        _layoutObserver: null,
+        _resizerDragStyles: null,
+        _resizerEl: null,
+        _resizerDblClickHandler: null,
         _outsideClickHandler: null,
         _modalVisibilityHandler: null,
 
@@ -575,18 +808,218 @@
         },
 
         // ====================== Manager Modal ======================
+        _getCustomRules() {
+            return (this.store.rules || []).filter(r => r && !isOfficialRule(r));
+        },
+
+        _getOfficialRules() {
+            const official = (this.store.rules || []).filter(r => r && isOfficialRule(r));
+            return [...official.filter(r => r.runtimeSwitch), ...official.filter(r => !r.runtimeSwitch)];
+        },
+
+        _getViewRuleIds(view = this.uiState.view) {
+            return view === 'official'
+                ? this._getOfficialRules().map(r => r.id)
+                : buildCustomTreeModel(this._getCustomRules(), this.uiState.tree).rows.map(r => r.id);
+        },
+
+        _switchView(nextView) {
+            const view = nextView === 'official' ? 'official' : 'custom';
+            if (this.uiState.view === view) return;
+            this._clearDragIndicators();
+            this.uiState.view = view;
+            saveUiState(this.uiState);
+            const ids = this._getViewRuleIds(view);
+            if (!ids.includes(this.selectedRuleId)) this.selectedRuleId = ids[0] || null;
+            this._renderManagerList();
+            this._renderManagerEditPanel();
+        },
+
+        _clearRowDropState(el) {
+            el?.removeAttribute('data-drop-zone');
+            el?.classList.remove('tavern-drop-before', 'tavern-drop-inside', 'tavern-drop-after');
+        },
+
+        _clearDragIndicators(listEl = null) {
+            const list = listEl || this.modalEl?.querySelector?.('[data-role="list"]');
+            list?.querySelectorAll('[data-drop-zone], .tavern-drop-before, .tavern-drop-inside, .tavern-drop-after, .is-dragging').forEach(el => {
+                this._clearRowDropState(el);
+                el.classList.remove('is-dragging');
+            });
+            this._draggedRuleId = null;
+        },
+
+        _findRowEl(list, ruleId) {
+            return (list && isSafeId(ruleId)) ? Array.from(list.querySelectorAll('.tavern-manager-list-item')).find(el => el.dataset.id === ruleId) || null : null;
+        },
+
+        _restoreTreeFocus(ruleId, preferred = 'row') {
+            const list = this.modalEl?.querySelector?.('[data-role="list"]');
+            if (!list) return;
+            const rowEl = this._findRowEl(list, ruleId);
+            if (rowEl) {
+                const pick = (act) => {
+                    const btn = rowEl.querySelector(`button[data-tree-action="${act}"]`);
+                    return (btn && !btn.disabled) ? btn : null;
+                };
+                const target = preferred === 'toggle' ? (pick('toggle') || rowEl)
+                    : preferred === 'indent' ? (pick('indent') || pick('outdent') || rowEl)
+                    : preferred === 'outdent' ? (pick('outdent') || pick('indent') || rowEl)
+                    : rowEl;
+                target.focus?.();
+                return;
+            }
+            (this._findRowEl(list, this.selectedRuleId) || this.modalEl?.querySelector?.(`.tavern-view-tab[data-view="${this.uiState.view}"]`))?.focus?.();
+        },
+
+        _applyTreeMutation(nextTree, focusSpec = null) {
+            this.uiState.tree = nextTree;
+            saveUiState(this.uiState);
+            this._renderManagerList();
+            if (focusSpec?.ruleId) this._restoreTreeFocus(focusSpec.ruleId, focusSpec.preferred || 'row');
+        },
+
+        _getResizerBounds() {
+            const layout = this.modalEl?.querySelector?.('.tavern-manager-layout');
+            const content = this.modalEl?.querySelector?.('.tavern-modal-content');
+            const w = layout?.getBoundingClientRect?.().width || content?.getBoundingClientRect?.().width || 0;
+            return { min: RESIZER_MIN, max: w > 0 ? Math.max(RESIZER_MIN, Math.min(RESIZER_MAX, Math.floor(w - MIN_EDIT_WIDTH - RESIZER_WIDTH))) : RESIZER_MAX };
+        },
+
+        _applyListWidth(width, bounds = this._getResizerBounds()) {
+            const layout = this.modalEl?.querySelector?.('.tavern-manager-layout');
+            const handle = this._resizerEl;
+            if (!layout) return;
+            if (width === null) {
+                layout.style.removeProperty('--tavern-list-width');
+                ['aria-valuemin', 'aria-valuemax', 'aria-valuenow'].forEach(a => handle?.removeAttribute(a));
+                return;
+            }
+            const clamped = Math.round(Math.max(bounds.min, Math.min(bounds.max, width)));
+            layout.style.setProperty('--tavern-list-width', `${clamped}px`);
+            if (handle?.hasAttribute('role')) {
+                handle.setAttribute('aria-valuemin', String(bounds.min));
+                handle.setAttribute('aria-valuemax', String(bounds.max));
+                handle.setAttribute('aria-valuenow', String(clamped));
+            }
+        },
+
+        _restoreResizerDragStyles() {
+            const prev = this._resizerDragStyles;
+            if (!prev) return;
+            this._resizerDragStyles = null;
+            prev.body?.classList?.toggle?.('vcp-sidebar-resizing', prev.bodyResizing);
+            if (prev.body?.style) { prev.body.style.cursor = prev.cursor; prev.body.style.userSelect = prev.userSelect; }
+            prev.handle?.classList?.toggle?.('active', prev.handleActive);
+        },
+
+        _mountResizer() {
+            this._disposeResizer();
+            const layout = this.modalEl?.querySelector?.('.tavern-manager-layout');
+            const listPanel = this.modalEl?.querySelector?.('.tavern-manager-list-panel');
+            const handle = this.modalEl?.querySelector?.('[data-role="list-resizer"]');
+            if (!layout || !listPanel || !handle) return;
+            this._resizerEl = handle;
+            if (!window.VCPSidebarResizer?.create) {
+                if (this.uiState.listWidth !== null) this._applyListWidth(this.uiState.listWidth);
+                handle.classList.add('is-static');
+                return;
+            }
+
+            handle.setAttribute('role', 'separator');
+            handle.setAttribute('aria-orientation', 'vertical');
+            handle.setAttribute('aria-label', '调整规则列表宽度（双击重置）');
+            handle.setAttribute('tabindex', '0');
+            if (this.uiState.listWidth !== null) this._applyListWidth(this.uiState.listWidth);
+
+            const eventNames = typeof window.PointerEvent === 'function'
+                ? { down: 'pointerdown', move: 'pointermove', up: 'pointerup', cancel: 'pointercancel' }
+                : { down: 'mousedown', move: 'mousemove', up: 'mouseup', cancel: 'mouseleave' };
+            const getValue = () => {
+                if (this.uiState.listWidth !== null) {
+                    const b = this._getResizerBounds();
+                    return Math.max(b.min, Math.min(b.max, this.uiState.listWidth));
+                }
+                const w = listPanel.getBoundingClientRect?.().width || 0;
+                return w > 0 ? w : RESIZER_FALLBACK;
+            };
+            this._resizerHandle = window.VCPSidebarResizer.create({
+                handle, document, eventNames, getValue,
+                getBounds: () => this._getResizerBounds(),
+                applyValue: (value, bounds) => this._applyListWidth(value, bounds),
+                onActiveChange: (active) => {
+                    if (!active) {
+                        this._restoreResizerDragStyles();
+                        this._applyListWidth(this.uiState.listWidth);
+                        return;
+                    }
+                    const body = document.body;
+                    const bounds = this._getResizerBounds();
+                    this._resizerDragStyles = {
+                        body, handle,
+                        bodyResizing: Boolean(body?.classList?.contains?.('vcp-sidebar-resizing')),
+                        handleActive: handle.classList.contains('active'),
+                        cursor: body?.style?.cursor || '',
+                        userSelect: body?.style?.userSelect || '',
+                        startRectWidth: listPanel.getBoundingClientRect?.().width || 0,
+                        startValue: getValue(),
+                        wasClamped: this.uiState.listWidth !== null && this.uiState.listWidth > bounds.max + 0.5,
+                    };
+                    body?.classList?.add?.('vcp-sidebar-resizing');
+                    if (body?.style) { body.style.cursor = 'col-resize'; body.style.userSelect = 'none'; }
+                    handle.classList.add('active');
+                },
+                onCommit: (value, event) => {
+                    if (event?.type !== 'keydown') {
+                        const drag = this._resizerDragStyles;
+                        if (!drag || drag.startRectWidth < 2 || ((this.uiState.listWidth === null || drag.wasClamped) && Math.abs(value - drag.startValue) < 1)) {
+                            this._applyListWidth(this.uiState.listWidth);
+                            return;
+                        }
+                    }
+                    const b = this._getResizerBounds();
+                    this.uiState.listWidth = Math.round(Math.max(b.min, Math.min(b.max, value)));
+                    this._applyListWidth(this.uiState.listWidth, b);
+                    saveUiState(this.uiState);
+                },
+            });
+            this._resizerDblClickHandler = () => {
+                this.uiState.listWidth = null;
+                this._applyListWidth(null);
+                saveUiState(this.uiState);
+            };
+            handle.addEventListener('dblclick', this._resizerDblClickHandler);
+            if (typeof window.ResizeObserver === 'function') {
+                this._layoutObserver = new window.ResizeObserver(() => {
+                    if (!this._resizerDragStyles && this.uiState.listWidth !== null) this._applyListWidth(this.uiState.listWidth);
+                });
+                this._layoutObserver.observe(layout);
+            }
+        },
+
+        _disposeResizer() {
+            this._layoutObserver?.disconnect?.();
+            this._layoutObserver = null;
+            this._resizerHandle?.dispose?.();
+            this._resizerHandle = null;
+            if (this._resizerEl && this._resizerDblClickHandler) this._resizerEl.removeEventListener('dblclick', this._resizerDblClickHandler);
+            this._resizerDblClickHandler = null;
+            this._resizerEl = null;
+            this._restoreResizerDragStyles();
+        },
+
         async openManagerModal() {
             this.overrideOwner = null;
             await this.loadStore();
-            this.selectedRuleId = (this.store.rules && this.store.rules[0]) ? this.store.rules[0].id : null;
+            this.uiState = loadUiState();
+            this.selectedRuleId = this._getViewRuleIds(this.uiState.view)[0] || null;
             this._buildManagerModal();
         },
 
         _buildManagerModal() {
             // 回收旧实例与监听，避免重复打开残留悬浮窗事件
             this.closeManagerModal({ emitVisibilityEvent: false });
-            const existing = document.getElementById('tavernManagerModal');
-            if (existing) existing.remove();
+            document.getElementById('tavernManagerModal')?.remove();
 
             const modal = document.createElement('div');
             modal.className = 'modal modal-floating-nonmodal vcp-ui-scope active';
@@ -598,6 +1031,10 @@
                     <h2>高级回复 - 全局规则与默认启停</h2>
                     <div class="tavern-manager-layout">
                         <div class="tavern-manager-list-panel">
+                            <div class="tavern-view-tabs" role="tablist" aria-label="规则分组视图">
+                                <button type="button" class="tavern-view-tab" role="tab" data-view="custom" aria-selected="true">自定义</button>
+                                <button type="button" class="tavern-view-tab" role="tab" data-view="official" aria-selected="false">官方</button>
+                            </div>
                             <div class="tavern-manager-list-toolbar">
                                 <select data-role="new-type">
                                     <option value="system_suffix">系统提示词注入</option>
@@ -609,6 +1046,7 @@
                             <div class="tavern-manager-list" data-role="list"></div>
                             <div class="tavern-hidden-official-bar" data-role="hidden-official" hidden></div>
                         </div>
+                        <div class="tavern-manager-resizer" data-role="list-resizer"></div>
                         <div class="tavern-manager-edit-panel" data-role="edit"></div>
                     </div>
                 </div>
@@ -618,8 +1056,24 @@
 
             modal.querySelector('[data-action="close"]').addEventListener('click', () => this.closeManagerModal());
             modal.querySelector('[data-action="add"]').addEventListener('click', () => {
-                const select = modal.querySelector('[data-role="new-type"]');
-                this._addNewRule(select.value);
+                this._addNewRule(modal.querySelector('[data-role="new-type"]').value);
+            });
+            const tabList = modal.querySelector('.tavern-view-tabs');
+            tabList.addEventListener('click', (e) => {
+                const tab = e.target.closest('.tavern-view-tab[data-view]');
+                if (tab) this._switchView(tab.dataset.view);
+            });
+            tabList.addEventListener('keydown', (e) => {
+                if (e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                e.preventDefault();
+                const nextView = this.uiState.view === 'custom' ? 'official' : 'custom';
+                this._switchView(nextView);
+                tabList.querySelector(`.tavern-view-tab[data-view="${nextView}"]`)?.focus?.();
+            });
+            const list = modal.querySelector('[data-role="list"]');
+            list.addEventListener('dragleave', (e) => {
+                if (!list.contains(e.relatedTarget)) list.querySelectorAll('[data-drop-zone]').forEach(el => this._clearRowDropState(el));
             });
 
             // 兼容 ui-helpers capture 拦截 .close-button 后仅派发 modal-visibility-changed 的关闭路径
@@ -636,29 +1090,24 @@
                 minWidth: 640,
                 minHeight: 380,
             }) || null;
+            this._mountResizer();
 
             document.dispatchEvent(new CustomEvent('modal-visibility-changed', {
                 detail: { modalId: 'tavernManagerModal', active: true, root: modal },
             }));
-
             this._renderManagerList();
             this._renderManagerEditPanel();
         },
 
         closeManagerModal({ emitVisibilityEvent = true } = {}) {
+            this._disposeResizer();
+            this._clearDragIndicators();
             if (this._modalVisibilityHandler) {
                 document.removeEventListener('modal-visibility-changed', this._modalVisibilityHandler);
                 this._modalVisibilityHandler = null;
             }
             window.VCPTextZoom?.closeAll?.();
-            if (this.sortableInstance) {
-                this.sortableInstance.destroy();
-                this.sortableInstance = null;
-            }
-            if (this.floatingHandle) {
-                this.floatingHandle.destroy?.();
-                this.floatingHandle = null;
-            }
+            if (this.floatingHandle) { this.floatingHandle.destroy?.(); this.floatingHandle = null; }
             const closingModal = this.modalEl;
             if (closingModal) {
                 closingModal.classList.remove('active');
@@ -670,6 +1119,95 @@
                     }));
                 }
             }
+        },
+
+        _getDropZone(item, clientY) {
+            const rect = item.getBoundingClientRect?.();
+            if (!rect?.height) return 'inside';
+            const ratio = (clientY - rect.top) / rect.height;
+            return ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'inside';
+        },
+
+        _bindCustomRowEvents(item, row, list) {
+            const rule = row.rule;
+            const getCustomRules = () => this._getCustomRules();
+            const isInternalDrag = (e) => {
+                const types = e.dataTransfer?.types;
+                return Boolean(this._draggedRuleId && types?.length && Array.from(types).includes('application/x-vcp-tavern-rule'));
+            };
+            const selectRow = () => { this.selectedRuleId = rule.id; this._renderManagerList(); this._renderManagerEditPanel(); };
+            item.draggable = true;
+            item.addEventListener('click', (e) => { if (!e.target.closest('button')) selectRow(); });
+            item.addEventListener('keydown', (e) => {
+                if (e.isComposing || e.keyCode === 229 || e.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+                if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const customRules = getCustomRules();
+                    const res = e.key === 'ArrowRight' ? indentTreeNode(this.uiState.tree, customRules, rule.id) : outdentTreeNode(this.uiState.tree, customRules, rule.id);
+                    if (!res.changed) return;
+                    const focusedBtn = e.target.closest?.('button[data-tree-action]');
+                    this._applyTreeMutation(res.tree, { ruleId: rule.id, preferred: focusedBtn ? focusedBtn.dataset.treeAction : 'row' });
+                    return;
+                }
+                if ((e.key === 'Enter' || e.key === ' ') && e.target === item) {
+                    e.preventDefault();
+                    selectRow();
+                    this._restoreTreeFocus(rule.id, 'row');
+                }
+            });
+            item.querySelectorAll('button[data-tree-action]').forEach(btn => {
+                btn.draggable = false;
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const action = btn.dataset.treeAction;
+                    if (action === 'toggle') {
+                        const base = sanitizeTree(this.uiState.tree, null);
+                        const nextCollapsed = cloneSafeMap(base.collapsedById, () => true);
+                        if (nextCollapsed[rule.id]) delete nextCollapsed[rule.id]; else nextCollapsed[rule.id] = true;
+                        this._applyTreeMutation(sanitizeTree({ ...base, collapsedById: nextCollapsed }, null), { ruleId: rule.id, preferred: 'toggle' });
+                        return;
+                    }
+                    const customRules = getCustomRules();
+                    const res = action === 'indent' ? indentTreeNode(this.uiState.tree, customRules, rule.id) : outdentTreeNode(this.uiState.tree, customRules, rule.id);
+                    if (res.changed) this._applyTreeMutation(res.tree, { ruleId: rule.id, preferred: action });
+                });
+            });
+            item.addEventListener('dragstart', (e) => {
+                if (e.target?.closest?.('button')) { e.preventDefault(); return; }
+                this._draggedRuleId = rule.id;
+                item.classList.add('is-dragging');
+                if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-vcp-tavern-rule', rule.id); }
+            });
+            item.addEventListener('dragover', (e) => {
+                if (!isInternalDrag(e)) return;
+                if (this._draggedRuleId === rule.id) {
+                    list.querySelectorAll('[data-drop-zone]').forEach(el => this._clearRowDropState(el));
+                    return;
+                }
+                const zone = this._getDropZone(item, e.clientY);
+                const check = moveTreeNode(this.uiState.tree, getCustomRules(), this._draggedRuleId, rule.id, zone);
+                if (!check.changed) {
+                    this._clearRowDropState(item);
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+                    return;
+                }
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                list.querySelectorAll('[data-drop-zone]').forEach(el => { if (el !== item) this._clearRowDropState(el); });
+                this._clearRowDropState(item);
+                item.setAttribute('data-drop-zone', zone);
+                item.classList.add(`tavern-drop-${zone}`);
+            });
+            item.addEventListener('dragleave', (e) => { if (!item.contains(e.relatedTarget)) this._clearRowDropState(item); });
+            item.addEventListener('drop', (e) => {
+                if (!isInternalDrag(e)) return;
+                e.preventDefault();
+                const res = moveTreeNode(this.uiState.tree, getCustomRules(), this._draggedRuleId, rule.id, this._getDropZone(item, e.clientY));
+                this._clearDragIndicators(list);
+                if (res.changed) this._applyTreeMutation(res.tree);
+            });
+            item.addEventListener('dragend', () => this._clearDragIndicators(list));
         },
 
         _syncManagerEnabledState(ruleId, enabled) {
@@ -684,108 +1222,77 @@
         _renderManagerList() {
             if (!this.modalEl) return;
             const list = this.modalEl.querySelector('[data-role="list"]');
-            
-            // 销毁旧的 Sortable 实例以防内存泄漏和事件重复绑定
-            if (this.sortableInstance) {
-                this.sortableInstance.destroy();
-                this.sortableInstance = null;
-            }
-
-            const rules = this.store.rules || [];
+            this._clearDragIndicators(list);
+            const current = this.uiState.view === 'official' ? 'official' : 'custom';
+            const hasOfficialUpdate = (this.store.rules || []).some(r => r && r.hasOfficialUpdate === true);
+            this.modalEl.querySelectorAll('.tavern-view-tab[data-view]').forEach(tab => {
+                const active = tab.dataset.view === current;
+                tab.classList.toggle('active', active);
+                tab.setAttribute('aria-selected', active ? 'true' : 'false');
+                if (tab.dataset.view === 'official') {
+                    const dot = tab.querySelector('.tavern-update-dot');
+                    if (hasOfficialUpdate && !dot) {
+                        const el = document.createElement('span');
+                        el.className = 'tavern-update-dot';
+                        el.title = '有已定制的官方规则存在上游更新';
+                        tab.appendChild(el);
+                    } else if (!hasOfficialUpdate && dot) {
+                        dot.remove();
+                    }
+                }
+            });
             list.innerHTML = '';
-            if (rules.length === 0) {
-                list.innerHTML = `<div style="padding:14px;color:var(--secondary-text);text-align:center;font-size:12px;">尚无规则</div>`;
-            } else {
-                rules.forEach(rule => {
+            list.setAttribute('data-view', current);
+
+            const tagClass = (r) => r.type === 'system_suffix' ? 'tag-system' : r.type === 'user_suffix' ? 'tag-user' : 'tag-context';
+            if (current === 'official') {
+                const rules = this._getOfficialRules();
+                if (!rules.length) { list.innerHTML = '<div class="tavern-manager-list-empty">尚无官方规则</div>'; this._renderHiddenOfficialBar(); return; }
+                for (const rule of rules) {
                     const item = document.createElement('div');
-                    item.className = 'tavern-manager-list-item';
-                    if (rule.runtimeSwitch) item.classList.add('tavern-runtime-rule');
+                    item.className = `tavern-manager-list-item tavern-official-item${rule.runtimeSwitch ? ' tavern-runtime-rule' : ''}${rule.id === this.selectedRuleId ? ' selected' : ''}${rule.enabled === false ? ' disabled' : ''}`;
                     item.setAttribute('data-id', rule.id);
-                    if (rule.id === this.selectedRuleId) item.classList.add('selected');
-                    if (rule.enabled === false) item.classList.add('disabled');
-                    const typeTagClass = rule.type === 'system_suffix' ? 'tag-system'
-                                        : rule.type === 'user_suffix' ? 'tag-user' : 'tag-context';
+                    item.tabIndex = 0;
                     const officialStateTag = rule.isBuiltin && rule.hasOfficialUpdate
-                        ? '<span class="tavern-rule-tag tag-official-update" style="flex-shrink:0;">有新版</span>'
+                        ? '<span class="tavern-rule-tag tag-official-update">有新版</span>'
                         : (rule.isBuiltin && rule.isCustomized
-                            ? '<span class="tavern-rule-tag tag-official-custom" style="flex-shrink:0;">已定制</span>'
+                            ? '<span class="tavern-rule-tag tag-official-custom">已定制</span>'
                             : '');
-                    item.innerHTML = `
-                        <span class="tavern-rule-tag ${typeTagClass}" style="flex-shrink:0;">${rule.runtimeSwitch ? '请求开关' : escapeHtml(TYPE_LABELS[rule.type] || rule.type)}</span>
-                        ${rule.isBuiltin ? '<span class="tavern-rule-tag" style="flex-shrink:0;">官方</span>' : ''}
-                        ${officialStateTag}
-                        <span class="item-name">${escapeHtml(rule.name || '未命名规则')}</span>
-                        ${rule.runtimeSwitch ? '' : `<div class="tavern-drag-handle" title="长按整行或拖拽手柄排序">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <circle cx="9" cy="12" r="1"></circle>
-                                <circle cx="9" cy="5" r="1"></circle>
-                                <circle cx="9" cy="19" r="1"></circle>
-                                <circle cx="15" cy="12" r="1"></circle>
-                                <circle cx="15" cy="5" r="1"></circle>
-                                <circle cx="15" cy="19" r="1"></circle>
-                            </svg>
-                        </div>`}
-                    `;
-                    item.addEventListener('click', (e) => {
-                        // 如果点击的是拖拽手柄，不触发选中
-                        if (e.target.closest('.tavern-drag-handle')) return;
-                        this.selectedRuleId = rule.id;
-                        this._renderManagerList();
-                        this._renderManagerEditPanel();
-                    });
-                    list.appendChild(item);
-                });
-
-                // 初始化 Sortable
-                if (window.Sortable) {
-                    this.sortableInstance = window.Sortable.create(list, {
-                        draggable: '.tavern-manager-list-item:not(.tavern-runtime-rule)',
-                        delay: 300, // 长按 300ms 触发拖拽
-                        delayOnTouchOnly: false, // 桌面端也支持长按
-                        touchStartThreshold: 5,
-                        animation: 150,
-                        ghostClass: 'tavern-sortable-ghost',
-                        chosenClass: 'tavern-sortable-chosen',
-                        dragClass: 'tavern-sortable-drag',
-                        fallbackTolerance: 3,
-                        onEnd: async () => {
-                            const items = list.querySelectorAll('.tavern-manager-list-item');
-                            const newOrderIds = Array.from(items).map(el => el.getAttribute('data-id'));
-
-                            const ruleMap = new Map(this.store.rules.map(r => [r.id, r]));
-                            const sortedRules = [];
-                            newOrderIds.forEach(id => {
-                                if (ruleMap.has(id)) {
-                                    sortedRules.push(ruleMap.get(id));
-                                }
-                            });
-
-                            this.store.rules.forEach(r => {
-                                if (!newOrderIds.includes(r.id)) {
-                                    sortedRules.push(r);
-                                }
-                            });
-
-                            const result = await this._enqueueStoreWrite(async () => {
-                                const nextStore = { ...this.store, rules: sortedRules };
-                                const saveRes = await this._saveStoreUnlocked(nextStore);
-                                if (saveRes?.success && !saveRes.store) this.store = nextStore;
-                                return saveRes;
-                            });
-                            if (result && result.success) {
-                                window.uiHelperFunctions?.showToastNotification?.('顺序已更新并保存', 'success');
-                            } else {
-                                window.uiHelperFunctions?.showToastNotification?.(`保存顺序失败: ${result?.error || '未知错误'}`, 'error');
-                            }
-                            this._renderManagerList();
+                    item.innerHTML = `<span class="tavern-rule-tag ${tagClass(rule)}">${rule.runtimeSwitch ? '请求开关' : escapeHtml(TYPE_LABELS[rule.type] || rule.type)}</span>${officialStateTag}<span class="item-name">${escapeHtml(rule.name || '未命名规则')}</span>`;
+                    const pick = () => { this.selectedRuleId = rule.id; this._renderManagerList(); this._renderManagerEditPanel(); };
+                    item.addEventListener('click', pick);
+                    item.addEventListener('keydown', (e) => {
+                        if (!e.isComposing && e.keyCode !== 229 && (e.key === 'Enter' || e.key === ' ') && e.target === item) {
+                            e.preventDefault(); pick(); this._restoreTreeFocus(rule.id, 'row');
                         }
                     });
-                } else {
-                    console.warn('[TavernManager] Sortable.js is not loaded.');
+                    list.appendChild(item);
                 }
+                this._renderHiddenOfficialBar();
+                return;
             }
-
             this._renderHiddenOfficialBar();
+
+            const customRules = this._getCustomRules();
+            if (!customRules.length) { list.innerHTML = '<div class="tavern-manager-list-empty">尚无自定义规则</div>'; this._renderHiddenOfficialBar(); return; }
+            const model = buildCustomTreeModel(customRules, this.uiState.tree);
+            if (!model.rows.length) { list.innerHTML = '<div class="tavern-manager-list-empty">尚无自定义规则</div>'; return; }
+            for (const row of model.rows) {
+                const rule = row.rule;
+                const item = document.createElement('div');
+                item.className = `tavern-manager-list-item tavern-tree-item${rule.id === this.selectedRuleId ? ' selected' : ''}${rule.enabled === false ? ' disabled' : ''}`;
+                item.setAttribute('data-id', rule.id);
+                item.setAttribute('data-depth', String(row.visualDepth));
+                item.tabIndex = 0;
+                item.style.setProperty('--tree-depth', String(row.visualDepth));
+                if (row.hasChildren) item.setAttribute('aria-expanded', row.collapsed ? 'false' : 'true');
+                const toggleHtml = row.hasChildren
+                    ? `<button type="button" class="tavern-tree-toggle" data-tree-action="toggle" aria-label="${row.collapsed ? '展开分组' : '折叠分组'}" title="${row.collapsed ? '展开' : '折叠'}">${row.collapsed ? SVG_RIGHT : SVG_DOWN}</button>`
+                    : '<span class="tavern-tree-spacer" aria-hidden="true"></span>';
+                item.innerHTML = `${toggleHtml}<span class="tavern-rule-tag ${tagClass(rule)}">${escapeHtml(TYPE_LABELS[rule.type] || rule.type)}</span><span class="item-name">${escapeHtml(rule.name || '未命名规则')}</span><span class="tavern-tree-actions"><button type="button" class="tavern-tree-action-btn" data-tree-action="outdent" ${row.canOutdent ? '' : 'disabled'} aria-label="向左提升层级" title="提升层级 (Alt+←)">${SVG_OUTDENT}</button><button type="button" class="tavern-tree-action-btn" data-tree-action="indent" ${row.canIndent ? '' : 'disabled'} aria-label="向右缩进为子项" title="缩进为子项 (Alt+→)">${SVG_INDENT}</button></span>`;
+                this._bindCustomRowEvents(item, row, list);
+                list.appendChild(item);
+            }
         },
 
         _renderHiddenOfficialBar() {
@@ -793,7 +1300,7 @@
             const bar = this.modalEl.querySelector('[data-role="hidden-official"]');
             if (!bar) return;
             const hiddenList = Array.isArray(this.store.hiddenOfficialRules) ? this.store.hiddenOfficialRules : [];
-            if (hiddenList.length === 0) {
+            if (this.uiState.view !== 'official' || hiddenList.length === 0) {
                 bar.hidden = true;
                 bar.innerHTML = '';
                 return;
@@ -1139,16 +1646,21 @@
             const modal = this.modalEl;
             return this._enqueueStoreWrite(async () => {
                 const prevRules = Array.isArray(this.store.rules) ? this.store.rules : [];
+                const prevCustomIds = prevRules.filter(r => r && !isOfficialRule(r)).map(r => r.id);
                 const nextStore = { ...this.store, rules: [...prevRules, newRule] };
                 const result = await this._saveStoreUnlocked(nextStore);
                 if (!result?.success) return result;
                 if (!result.store) this.store = nextStore;
+                this.uiState.tree = appendNewRuleToTree(this.uiState.tree, prevCustomIds, newRule.id);
                 if (this.modalEl === modal) {
+                    this.uiState.view = 'custom';
                     this.selectedRuleId = newRule.id;
+                    saveUiState(this.uiState);
                     this._renderManagerList();
                     this._renderManagerEditPanel();
-                } else if (this.modalEl) {
-                    this._renderManagerList();
+                } else {
+                    saveUiState(this.uiState);
+                    if (this.modalEl) this._renderManagerList();
                 }
                 return result;
             }).then((result) => {
@@ -1290,17 +1802,27 @@
                 const prevRules = Array.isArray(this.store.rules) ? this.store.rules : [];
                 const target = prevRules.find(r => r && r.id === rule.id);
                 if (!target) return null;
+                const beforeViewIds = this._getViewRuleIds(this.uiState.view);
+                const removedIndex = beforeViewIds.indexOf(target.id);
+                const isOfficial = isOfficialRule(target);
                 const nextStore = { ...this.store, rules: prevRules.filter(r => r.id !== target.id) };
-                if (target.isBuiltin) {
+                if (isOfficial) {
                     nextStore.hideOfficialKeys = [target.builtinKey || target.id];
                 }
                 const saveRes = await this._saveStoreUnlocked(nextStore);
                 if (!saveRes?.success) return saveRes;
                 if (!saveRes.store) this.store = nextStore;
+                if (!isOfficial) {
+                    this.uiState.tree = removeNodePromoteChildren(this.uiState.tree, target.id);
+                    saveUiState(this.uiState);
+                }
                 if (this.modalEl) {
                     const reselected = this.selectedRuleId === target.id;
                     if (reselected) {
-                        this.selectedRuleId = (this.store.rules[0] && this.store.rules[0].id) || null;
+                        const afterViewIds = this._getViewRuleIds(this.uiState.view);
+                        this.selectedRuleId = afterViewIds.length === 0
+                            ? null
+                            : afterViewIds[Math.min(Math.max(removedIndex, 0), afterViewIds.length - 1)];
                     }
                     this._renderManagerList();
                     if (reselected) this._renderManagerEditPanel();
