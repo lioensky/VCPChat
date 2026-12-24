@@ -80,6 +80,7 @@ function toggle(id){if(busy||state?.active!==0||!state.table.some(d=>d.id===id))
 field.addEventListener('click',ev=>{if(!renderer)return;const r=renderer.domElement.getBoundingClientRect(),ray=new T.Raycaster();ray.setFromCamera(new T.Vector2((ev.clientX-r.left)/r.width*2-1,1-(ev.clientY-r.top)/r.height*2),cam);const hit=ray.intersectObjects(meshes.filter(m=>m.visible),false)[0];if(hit)toggle(hit.object.name)});
 function controls(){
  const s=state;if(!s)return;
+ $('#confirmRestart').disabled=busy;
  $('#copy').disabled=busy||!s.handoff;
  const own=!busy&&s.active===0&&s.phase!=='over',v=s.choices.find(c=>c.ids.length===selected.size&&c.ids.every(id=>selected.has(id)));
  const hand=$('#hand');hand.replaceChildren();for(const d of s.table){const b=el(hand,'button','','t'+d.tier+(selected.has(d.id)?' selected':''));el(b,'span',d.id+' ');el(b,'strong',String(d.face));b.setAttribute('aria-label',`${d.id}，${d.face}点`);b.setAttribute('aria-pressed',String(selected.has(d.id)));b.title=s.defs[d.kind];b.disabled=!own;b.onclick=()=>toggle(d.id)}
@@ -108,9 +109,10 @@ $('#copy').onclick=async()=>{
  }
 };
 function draw(s){
+ $('#restart').open=false;$('#hp').value=String(s.maxHp);
  inspectDice(s);$('#manual').hidden=true;$('#copy').textContent='复制我的上一回合';
  weather(s);$('#turn').textContent=`T${s.turn} · ${s.players[s.active].name}`;
- $('#players').replaceChildren();s.players.forEach((p,i)=>{const a=el($('#players'),'article','',s.active===i?'active':'');el(a,'b',`${p.name} · ${p.lucky?'后手 Lucky':'先手'}  ♥ ${p.hp} / 10000`);const bar=el(a,'progress','');bar.max=10000;bar.value=p.hp;const deck=el(a,'div','','deck');for(const d of p.deck){const b=el(deck,'button',d.id+' '+s.defs[d.kind].split(' ')[0],'t'+d.tier);b.title=s.defs[d.kind];b.onclick=()=>{$('#effects').open=true;$('#inspect').scrollIntoView({block:'nearest'})}}});
+ $('#players').replaceChildren();s.players.forEach((p,i)=>{const a=el($('#players'),'article','',s.active===i?'active':'');el(a,'b',`${p.name} · ${p.lucky?'后手 Lucky':'先手'}  ♥ ${p.hp} / ${s.maxHp}`);const bar=el(a,'progress','');bar.max=s.maxHp;bar.value=p.hp;const deck=el(a,'div','','deck');for(const d of p.deck){const b=el(deck,'button',d.id+' '+s.defs[d.kind].split(' ')[0],'t'+d.tier);b.title=s.defs[d.kind];b.onclick=()=>{$('#effects').open=true;$('#inspect').scrollIntoView({block:'nearest'})}}});
  showPool(s.pool,s.chain);
  const log=$('aside');log.textContent='战报 · 最新在前';for(const e of s.log.slice(-70).reverse())el(log,'div',`T${e.turn} ${s.players[e.seat].name} · ${e.type}\n`+(e.dice?.map(d=>d.id+':'+(d.magic?d.raw+'→':'')+d.face).join(' ')||'')+(e.damage?' +'+e.damage:'')+(e.heal?' 回复'+e.heal:'')+(e.type==='空投'?'损失 '+e.lost:''));
  controls();
@@ -138,6 +140,7 @@ function receive(next,restored=false){queue=queue.then(async()=>{
  if(restored||next.phase!=='select')setup(next.table);
  state=next;busy=false;draw(next);
  }).catch(e=>{busy=false;$('#msg').textContent=e.message});return queue}
-async function submit(command){if(busy)return;busy=true;controls();try{await receive(await api.act({command,rev:state.rev,matchId:state.id,dice:[...selected]}))}catch(e){busy=false;controls();$('#msg').textContent=e.message;receive(await api.state(),true)}}
+async function submit(command){if(busy)return;busy=true;controls();try{await receive(await api.act({command,hp:$('#hp').value,rev:state.rev,matchId:state.id,dice:[...selected]}))}catch(e){busy=false;controls();$('#msg').textContent=e.message;receive(await api.state(),true)}}
+$('#confirmRestart').onclick=()=>submit('Restart');
 $('#roll').onclick=()=>submit(state.phase==='ready'?'Roll':'Reroll');$('#settle').onclick=()=>submit('Settle');
 api.listen(s=>receive(s));api.state().then(s=>receive(s,true));

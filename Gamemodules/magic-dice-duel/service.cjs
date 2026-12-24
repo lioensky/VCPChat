@@ -18,15 +18,19 @@ function handoff(s){
   if(e.type==='连击')lines.push(`连击×${e.chain}`);
  }
  lines.push(end.type==='空投'?`空投 损失${end.lost}`:`结算 伤害${end.damage} 回复${end.heal}`);
- lines.push(`当前 HP ${s.players.map(p=>p.name+':'+p.hp).join(' ')} · T${s.turn} matchId=${s.id} rev=${s.rev}`);
+ lines.push(`当前 HP（上限${s.maxHp??10000}）${s.players.map(p=>p.name+':'+p.hp).join(' ')} · T${s.turn} matchId=${s.id} rev=${s.rev}`);
  lines.push(s.phase==='over'?'对局结束':!s.active?'Human 行动中':s.phase==='ready'?'Agent 待 Roll':'Agent 已投掷，请 QueryStatue');
  return lines.join('\n');
 }
-function view(s){return s?{...s,handoff:handoff(s),choices:game.choices(s),total:game.totals(s),weather:game.weather[s.sky],defs:game.defs}:null}
+function restart(s,name,a){
+ if(!s||s.players[1].name!==name||a.matchId!==s.id||String(a.rev)!==String(s.rev))throw Error('重开需要本桌玩家及最新 matchId、rev，请 QueryStatue');
+ return publish(game.start(name,undefined,a.hp));
+}
+function view(s){return s?{...s,maxHp:s.maxHp??10000,handoff:handoff(s),choices:game.choices(s),total:game.totals(s),weather:game.weather[s.sky],defs:game.defs}:null}
 function report(s,full,offset=0){
  const lines=[`魔骰决斗 matchId=${s.id} rev=${s.rev} · ${s.weather}`,`第${s.turn}回合 ${s.players[s.active].name} · ${s.phase==='over'?'胜利':s.phase==='ready'?'待 Roll':'待 Reroll / Settle'}`];
  s.players.forEach((p,i)=>{
-  lines.push(`${i?'Agent':'Human'} ${p.name} ${p.hp}/10000 HP ${p.lucky?'后手 Lucky':'先手'}`);
+  lines.push(`${i?'Agent':'Human'} ${p.name} ${p.hp}/${s.maxHp} HP ${p.lucky?'后手 Lucky':'先手'}`);
   if(full)lines.push(p.deck.map(d=>d.id+' '+s.defs[d.kind]).join(' | '));
  });
  const faces=ds=>ds.map(d=>d.id+':'+(d.magic?d.raw+'→':'')+d.face).join(' ');
@@ -44,7 +48,7 @@ function initialize(){
  const bind=(key,fn)=>ipcMain.handle('mdd:'+key,(e,a)=>{
   if(!win||win.isDestroyed()||e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw Error('非本桌窗口');return fn(a);
  });
- bind('state',()=>view(load()));bind('act',a=>publish(game.act(load(),0,a)));
+ bind('state',()=>view(load()));bind('act',a=>a.command==='Restart'?restart(load(),load()?.players[1].name,a):publish(game.act(load(),0,a)));
  bind('motion',async a=>{
   const s=load(),e=s?.log[a.index];if(busy||s?.id!==a.id||e?.type!=='投掷')throw Error('轨迹不可用');
   busy=true;try{for(let i=0;i<3;i++){
@@ -66,8 +70,12 @@ async function processToolCall(args={}){
   if(!name||name.length>80||/[\r\n]/.test(name))throw Error('请提供Agent署名');
   const s=load();let result;
   if(cmd==='startnewgame'){
-   if(s&&s.phase!=='over')throw Error('已有进行中的对局，请 QueryStatue');
-   result=publish(game.start(name));await openWindow();
+   if(args.force===true||args.force==='true')result=restart(s,name,args);
+   else {
+    if(s&&s.phase!=='over')throw Error('已有对局，请 QueryStatue；确认放弃后传 force=true、matchId、rev 重开');
+    result=publish(game.start(name,undefined,args.hp));
+   }
+   await openWindow();
   }else{
    if(!s||name!==s.players[1].name)throw Error('没有本Agent的当前对局');
    if(['querystatue','querystatus'].includes(cmd)){

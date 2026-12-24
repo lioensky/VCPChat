@@ -27,9 +27,11 @@ function deck(lucky,r){return Array.from({length:6},(_,i)=>{
  return {id:'D'+(i+1),tier,kind:choose(pools[tier],r)};
 })}
 function reset(s){s.pool=[];s.table=[];s.last={};s.throws={};s.chain=0;s.roll=0;s.phase='ready'}
-function start(agent,r=randomInt){
+function start(agent,r=randomInt,hp=10000){
+ if(![8000,10000,'8000','10000'].includes(hp))throw Error('hp 仅支持 8000 或 10000');
+ const maxHp=Number(hp);
  const active=r(2),sky=choose(skies,r);
- const s={id:randomUUID(),rev:0,turn:1,sky,active,players:['莱恩',agent].map((name,i)=>({name,hp:10000,lucky:i!==active,deck:deck(i!==active,r)})),log:[]};reset(s);return s;
+ const s={id:randomUUID(),maxHp,rev:0,turn:1,sky,active,players:['莱恩',agent].map((name,i)=>({name,hp:maxHp,lucky:i!==active,deck:deck(i!==active,r)})),log:[]};reset(s);return s;
 }
 // A wildcard never changes the physical face.
 function score(dice,sky,ctx={}){
@@ -111,7 +113,7 @@ function act(state,seat,args,r=randomInt){
  const rest=s.table.filter(d=>!ids.includes(d.id));
  const batch={...v,dice:selected,chain:s.chain};s.pool.push(batch);log(s,'保留',batch);
  if(cmd==='settle'){
-  const sum=totals(s),heal=Math.min(10000-me.hp,sum.heal);me.hp+=heal;enemy.hp=Math.max(0,enemy.hp-sum.damage);
+  const sum=totals(s),heal=Math.min((s.maxHp??10000)-me.hp,sum.heal);me.hp+=heal;enemy.hp=Math.max(0,enemy.hp-sum.damage);
   log(s,'结算',{damage:sum.damage,heal});end(s);
  }else{
   if(!rest.length)log(s,'连击',{chain:++s.chain});

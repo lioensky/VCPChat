@@ -43,3 +43,12 @@ test('only buff skies; triple and last lone obey constrained rolls',()=>{
  const choice=g.choices(s)[0];assert.equal(choice.damage,450);
  const before=g.totals(s).damage;s=step(s,'Settle',['D6']);assert.equal(s.log.at(-1).damage,before+450);
 });
+
+test('healing respects match cap including legacy saves',()=>{
+ for(const cap of [8000,10000,undefined]){
+  const s=g.start('K',n=>n===100?99:0,cap);if(!cap)delete s.maxHp;
+  s.players[0].hp-=10;s.players[0].deck[0].kind='heal';
+  const end=step(step(s,'Roll',[],'111111'),'Settle',['D1']);
+  assert.equal(end.players[0].hp,cap??10000);assert.equal(end.log.at(-1).heal,10);
+ }
+});
