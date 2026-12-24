@@ -1714,7 +1714,8 @@ function initialize(mainWindow, context) {
                     claim?.toHost();
                     const cancelled = { type: 'end', cancelled: true, messageId, context };
                     op.stopSnapshot = () => finishHosted(cancelled, { silent: true });
-                    op.stop = () => finishHosted(cancelled, { silent: true, defer: !op.published });
+                    // 接回后侧聊界面收不到事件，已生成的正文没有窗口替它存，由宿主写。
+                    op.stop = () => finishHosted(cancelled, { silent: true, defer: !op.published && !op.handedOver });
                 } else if (managed) {
                     requestLanes ??= require('../services/chatStreamLane').createRequestLanes();
                     streamTask = requestLanes.begin(event.sender, messageId, streamOperationId, context);

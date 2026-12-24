@@ -679,7 +679,7 @@ export const chatManager = (() => {
 
     // replacedIds：重新回复要换掉的旧问答，与新提问在同一次保存里替换
     // concurrent：主进程可能正在补存上一条回复，读完之后历史变了就重读再存，不覆盖它
-    function persistOutgoingUserMessage(sendContext, userMessage, replacedIds = [], concurrent = false) {
+    function persistOutgoingUserMessage(sendContext, userMessage, replacedIds = [], concurrent = false, restoreUnsaved = null) {
         const signature = `${sendContext.agentId}:${sendContext.topicId}`;
         const previous = outgoingPersistenceQueues.get(signature) || Promise.resolve();
         const persist = async (retries = 5) => {
@@ -687,7 +687,8 @@ export const chatManager = (() => {
             if (!Array.isArray(persisted)) {
                 throw new Error(persisted?.error || '读取聊天记录失败');
             }
-            const kept = replacedIds.length ? persisted.filter(message => !replacedIds.includes(message?.id)) : persisted;
+            const base = restoreUnsaved?.(persisted) ?? persisted; // 界面里没存上的回复随提问一起存
+            const kept = replacedIds.length ? base.filter(message => !replacedIds.includes(message?.id)) : base;
             const nextHistory = kept.some(message => message?.id === userMessage.id)
                 ? kept
                 : [...kept, userMessage];
@@ -2919,7 +2920,8 @@ export const chatManager = (() => {
         try {
             sendHistory = existingCheckpoint
                 ? [...sendHistoryRef.get()]
-                : await persistOutgoingUserMessage(sendContext, userMessage, replacedMessageIds, request?.keepConcurrentReply === true);
+                : await persistOutgoingUserMessage(sendContext, userMessage, replacedMessageIds, request?.keepConcurrentReply === true, request?.restoreUnsaved);
+            request?.onQuestionSaved?.();
         } catch (error) {
             // The draft is consumed only after the durable write succeeds. If
             // persistence fails, retract the optimistic projection and leave

@@ -219,7 +219,7 @@ export function createSideChatPersistence({
                 store.hasUnsavedChanges = false;
                 store.pendingSaveHistory = null;
                 store.lastPersistenceError = null;
-                if (getConversation()?.historyRef?.set) {
+                if (!Array.isArray(liveHistory) && getConversation()?.historyRef?.set) { // 存的途中可能又有改动，不放回旧快照
                     getConversation().historyRef.set(targetHistory);
                 }
                 persistenceBadge.hidden = true;
@@ -236,12 +236,12 @@ export function createSideChatPersistence({
         }
     }
 
-    function discardUnsaved() {
+    function discardUnsaved(status = '就绪') {
         store.hasUnsavedChanges = false;
         store.pendingSaveHistory = null;
         store.lastPersistenceError = null;
         persistenceBadge.hidden = true;
-        updateStatus('就绪');
+        if (status) updateStatus(status);
     }
 
     async function loadHistoryFn() {

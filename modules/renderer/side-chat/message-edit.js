@@ -78,7 +78,8 @@ export function createSideChatMessageEditor({
                 throw new Error(result.error || '未知错误');
             }
             // Publish the acknowledged history before admitting another send.
-            setHistory(next);
+            // 存的途中同一条的附件可能也改了，只换正文，不把旧快照放回界面。
+            setHistory((getHistory() || []).map(m => (m?.id === messageId ? { ...m, content } : m)));
             editing.saving = false;
             close();
             rerender(messageId, newText);
