@@ -869,6 +869,19 @@ test('每个入口只认自己的开关', async () => {
     } finally { await f.close(); }
 });
 
+test('只开别的入口时，主聊撤回仍走原路径', async () => {
+    for (const key of ['sideChatStreamHost', 'voiceStreamHost']) {
+        const f = await fixture({ enabled: false, settings: { [key]: true } });
+        try {
+            const run = await f.send();
+            await run.result;
+            const userMessageId = f.history().find(m => m.role === 'user').id;
+            assert.equal(await f.doc.api.retractStreamReply(scope, run.token, { messageId: run.id, userMessageId }), null);
+            assert.equal(f.history().length, 1);
+        } finally { await f.close(); }
+    }
+});
+
 test('授权观察：默认看不到；授到 L2 只有尾部；撤销或换文档后立即停；不能取消；旧文档收不到新内容', async () => {
     const contents = id => Object.assign(new EventEmitter(), { id, sent: [], isDestroyed: () => false, send(_channel, packet) { this.sent.push(packet); } });
     const owner = contents(1), guest = contents(2), slow = contents(3);

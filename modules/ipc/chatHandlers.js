@@ -530,7 +530,7 @@ function initialize(mainWindow, context) {
         streamHost?.receipt(event.sender, action, scope, subject, document) ?? null);
     ipcMain.handle('chat-stream:subscribe', (event, target, level) => streamHost?.subscribe(event.sender, target, level) ?? null);
     ipcMain.handle('chat-stream-host:retract', (event, scope, token, messages, document) =>
-        (streamHost && isMainWindow(event.sender) ? streamHost.retract(event.sender, scope, token, messages, document) : null));
+        (hosted.main && isMainWindow(event.sender) ? streamHost.retract(event.sender, scope, token, messages, document) : null));
     ipcMain.on('chat-stream:unsubscribe', (event, subscriptionId) => streamHost?.unsubscribe(event.sender, subscriptionId));
     ipcMain.on('chat-stream:ack', (event, message) => streamHost?.acknowledge(event.sender, message));
 
