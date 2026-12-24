@@ -171,7 +171,8 @@ class JevGroupSessionOrchestrator {
 
     enqueueAgent(groupId, topicId, agentId) {
         const session = this._getOrCreate(groupId, topicId);
-        if (!agentId || agentId === session.currentAgentId) return this._snapshot(session);
+        // 正在发言的成员不重复排；但停止之后再邀请是新的要求，被停的那次可能根本没开口。
+        if (!agentId || (agentId === session.currentAgentId && !session.stopRequested)) return this._snapshot(session);
 
         session.autonomousRound = 0;
         session.speechCounts = {};
@@ -210,9 +211,14 @@ class JevGroupSessionOrchestrator {
         options.handoffBarrier = new Promise(resolve => { unblock = resolve; });
         options.admissionToken = token;
         try {
-            const result = await this.transferWaitingAdmission({
-                groupId, topicId, token, handoffOwner: options.handoffOwner,
-            });
+            let result;
+            do {
+                result = await this.transferWaitingAdmission({
+                    groupId, topicId, token, handoffOwner: options.handoffOwner,
+                });
+                // 发言者已经上路、只是还没登记等待：再找一次。寄存会让双方互等。
+            } while (['NO_WAITING_SPEAKER', 'HANDOFF_CANCELLED'].includes(result?.code) && options.speaking
+                && await new Promise(resolve => setImmediate(resolve, true)));
             if (result?.success) {
                 options.admissionToken = null;
                 return { accepted: true, transferred: true, token: result.token };
@@ -307,6 +313,7 @@ class JevGroupSessionOrchestrator {
         session.admissionRunOptions = options;
         session.runPromise = this._runLoop(session, options)
             .catch(error => {
+                if (session.abortController.signal.aborted) error = createAbortError();
                 admissionFailure = error;
                 if (error?.name !== 'AbortError') {
                     this.logger.error('[JevGroupSession] Session failed:', error);
@@ -335,6 +342,8 @@ class JevGroupSessionOrchestrator {
                 } finally {
                 session.status = 'idle';
                 session.currentAgentId = null;
+                // 停止会清空两个队列；此时还在的是停止或出错之后才到的邀请。
+                const lateInvites = session.manualQueue;
                 session.queue = [];
                 session.manualQueue = [];
                 session.dirty = false;
@@ -347,6 +356,11 @@ class JevGroupSessionOrchestrator {
                     || session.lastTurnSummarizedRevision === session.historyRevision;
                 session.abortCurrentRequested = false;
                 this._emit(session, 'group_queue_state', { reason: 'idle' });
+                if (lateInvites.length > 0) {
+                    session.queue = lateInvites;
+                    this._startRun(session, { trigger: 'manual_agent' });
+                    return;
+                }
                 if (!wasAborted && !suppressSummaryOnStop && this.onSessionSettled) {
                     Promise.resolve(this.onSessionSettled({
                         groupId: session.groupId,
@@ -356,6 +370,16 @@ class JevGroupSessionOrchestrator {
                 }
                 }
             });
+        // 手动邀请起的一轮没有人等它的结果；收尾失败（如正在退出）不能成为未处理异常。
+        session.runPromise.catch(error => this.logger.error('[JevGroupSession] Finalization failed:', error));
+    }
+
+    /** 调用者手里握着占用：让正在停止或收尾的上一轮放弃等待，并等它结束。 */
+    async retire(groupId, topicId) {
+        const session = this._getOrCreate(groupId, topicId);
+        const { runPromise } = session;
+        session.abortController?.abort();
+        await runPromise?.catch(() => {});
     }
 
     _assertActive(session) {
@@ -408,6 +432,7 @@ class JevGroupSessionOrchestrator {
                 this._assertActive(session);
                 const admissionToken = options.admissionToken || null;
                 options.admissionToken = null;
+                options.speaking = true;
                 const agentTurnResult = await this.runAgent({
                     admissionToken,
                     handoffOwner: options.handoffOwner,
@@ -416,7 +441,7 @@ class JevGroupSessionOrchestrator {
                     agent,
                     groupConfig,
                     signal: session.abortController.signal
-                });
+                }).finally(() => { options.speaking = false; });
                 this._assertActive(session);
                 const turnAborted = Boolean(
                     session.abortCurrentRequested
@@ -499,7 +524,11 @@ class JevGroupSessionOrchestrator {
                     manuallyQueuedAgentIds: session.manualQueue
                 },
                 { signal: session.abortController.signal }
-            );
+            ).catch(error => {
+                // 裁决期间来了新消息，这次裁决本来就要作废，它的失败不该连累新消息。
+                this._assertActive(session);
+                if (session.historyRevision === arbitrationRevision) throw error;
+            });
             this._assertActive(session);
 
             if (session.historyRevision !== arbitrationRevision) {

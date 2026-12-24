@@ -1,5 +1,19 @@
 'use strict';
 
+const JOURNAL_RETRY_MS = 30000;
+
+/** 归还或交接占用时日志写不进去，占用还在自己手里：隔一会儿再试，不能就此丢下。 */
+async function untilJournaled(admission, operation) {
+    for (;;) {
+        try { return await operation(); }
+        catch (error) {
+            if (admission.closed) throw error;
+            console.error('[Admission] journal unavailable; will retry', error);
+            await new Promise(resolve => setTimeout(resolve, JOURNAL_RETRY_MS));
+        }
+    }
+}
+
 /**
  * operation receives explicit lifecycle marks; completion alone is not proof
  * of a durable terminal. Never hold the admission serial lock across operation.
@@ -35,7 +49,7 @@ async function withTopicGenerationLease({
     }
     if (!dispatched || committed) {
         try {
-            const released = await admission.release(scope, token, { saved: true });
+            const released = await untilJournaled(admission, () => admission.release(scope, token, { saved: true }));
             if (!released?.success) throw new Error(released?.error || released?.code || 'Lease release failed');
         } catch (error) {
             if (failure) throw new AggregateError([failure, error], 'Generation failed and lease release failed');
@@ -54,4 +68,4 @@ async function withTopicGenerationLease({
     return result;
 }
 
-module.exports = { withTopicGenerationLease };
+module.exports = { withTopicGenerationLease, untilJournaled };
