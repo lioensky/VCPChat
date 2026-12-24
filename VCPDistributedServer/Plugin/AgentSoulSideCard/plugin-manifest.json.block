@@ -1,0 +1,16 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "AgentSoulSideCard",
+  "version": "1.0.0",
+  "displayName": "岁月有痕 · 右侧栏心境名牌",
+  "description": "在 VCPChat 右侧工作区侧栏「首页」展示 AgentSoul 8.0 实时心境、暖意/起伏光谱、惦记事项与家人脉冲条；随当前聊天自动切换，支持原地展开详情与一键直跳管理端对应页签（未启用 AgentSoul 时自动隐身）。",
+  "author": "慈珩 & 冬竹子",
+  "pluginType": "renderer",
+  "frontend": {
+    "style": "plugin.css",
+    "script": "plugin.js"
+  },
+  "capabilities": {
+    "invocationCommands": []
+  }
+}
