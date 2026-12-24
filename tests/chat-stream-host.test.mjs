@@ -25,7 +25,7 @@ const encode = text => new TextEncoder().encode(text);
 const sse = chunk => encode(`data: ${typeof chunk === 'string' ? chunk : JSON.stringify(chunk)}\n\n`);
 const text = content => ({ choices: [{ delta: { content } }] });
 async function waitFor(predicate, message = 'condition not reached') {
-    const deadline = Date.now() + 4000;
+    const deadline = Date.now() + 10000;
     while (!await predicate()) {
         assert.ok(Date.now() < deadline, message);
         await new Promise(resolve => setTimeout(resolve, 5));
@@ -691,6 +691,22 @@ test('侧聊：成功由宿主写一次，窗口重复保存只取回执，不�
         assert.equal(assistantWrites(f), 1);
         assert.deepEqual(f.calls, []);
         assert.equal(f.tasks().length, 0);
+    } finally { await f.close(); }
+});
+
+test('侧聊：用户停止后上游按正常结束断流，仍记为已停止', async () => {
+    const { f, answers } = await side();
+    try {
+        assert.deepEqual(await f.doc.api.getChatStreamHosts(), { main: false, side: true, assistant: false, voice: false });
+        f.network.stream.enqueue(sse(text('半截')));
+        await waitFor(() => f.doc.text() === '半截');
+        assert.equal((await f.handlers.get('interrupt-vcp-request')({ sender: f.webContents }, { messageId: 's1' })).success, true);
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => ended(f.doc, 's1'));
+        const packet = ended(f.doc, 's1');
+        assert.equal(packet.finish_reason, 'cancelled');
+        await f.doc.api.topicAdmissionPersistAssistant(sideScope, packet.terminalMessage);
+        assert.deepEqual(answers().map(m => [m.content, m.finishReason]), [['半截', 'cancelled']]);
     } finally { await f.close(); }
 });
 

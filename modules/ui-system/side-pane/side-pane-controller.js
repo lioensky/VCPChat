@@ -1234,9 +1234,10 @@ export function createSidePaneController({
             focus.dispose();
             layoutStore?.dispose();
 
+            // 整个副屏只随窗口卸载释放：标签没有被关掉，由标签自己决定在途的事停不停。
             const disposePromises = [];
             mountedTabMap.forEach((entry, tabId) => {
-                disposePromises.push(tabCloseOwner.disposeEntry(tabId, entry));
+                disposePromises.push(tabCloseOwner.disposeEntry(tabId, entry, 'window-unload'));
                 entry.viewElement?.remove?.();
             });
             mountedTabMap.clear();

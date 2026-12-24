@@ -45,11 +45,11 @@ export function createSideChatDraftCache() {
         let disposed = false;
         properties.dispose = {
             enumerable: true,
-            value: async () => {
+            value: async reason => {
                 if (disposed) return;
                 disposed = true;
                 capture(handle, descriptor);
-                await handle.dispose?.();
+                await handle.dispose?.(reason);
             }
         };
         return Object.freeze(Object.defineProperties({}, properties));

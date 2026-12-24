@@ -84,6 +84,8 @@ module.exports = {
         topicAdmissionList: invoke('topic-admission:list', 'scope'),
         topicAdmissionSubmit: invoke('topic-admission:submit', 'request'),
         topicAdmissionPersistAssistant: hostFirst('persist', invoke('topic-admission:persist-assistant', 'scope', 'message')),
+        // 本次运行里哪些入口的回复归应用级宿主：{ main, side, assistant, voice }
+        getChatStreamHosts: invoke('chat-stream-host:entries'),
         // 只对归宿主的回复有效；返回 null 时由调用方按原方式停止后删除
         retractStreamReply: owned(invoke('chat-stream-host:retract', 'scope', 'token', 'messages')),
         topicAdmissionCancelPending: invoke('topic-admission:cancel-pending', 'scope'),

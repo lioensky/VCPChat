@@ -15,11 +15,11 @@ export function createSidePaneTabCloseOwner({
         return lifetimes.get(tabId);
     }
 
-    function disposeEntry(tabId, entry) {
+    function disposeEntry(tabId, entry, reason) {
         if (!entry) return Promise.resolve();
         let promise = disposals.get(entry);
         if (!promise) {
-            promise = Promise.resolve().then(() => entry.handle?.dispose?.()).catch(error => {
+            promise = Promise.resolve().then(() => entry.handle?.dispose?.(reason)).catch(error => {
                 console.error(`[SidePaneController] Failed to dispose tab "${tabId}":`, error);
             }).then(() => entry.occurrence?.dispose?.('tab-closed')).catch(error => {
                 // provider 的 dispose 抛错也要释放 scope，挂在上面的监听和定时器才不会漏

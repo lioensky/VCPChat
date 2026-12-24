@@ -76,11 +76,11 @@ export async function mountSideChatSurface(container, {
     function ownTeardown(teardown) {
         let pending = null;
         // 同步部分立刻执行（比如先存输入框），和原来直接调 dispose 的时序一致
-        const run = () => (pending ||= (async () => teardown())());
+        const run = reason => (pending ||= (async () => teardown(reason))());
         // 挂载途中 scope 已被释放时不再登记，控制器随后会直接调 handle.dispose
-        if (childScope?.active) childScope.own(run, 'side-chat-surface');
+        if (childScope?.active) childScope.own(() => run(), 'side-chat-surface');
         return async (reason) => {
-            await run();
+            await run(reason);
             await childScope?.dispose?.(reason);
         };
     }
@@ -1345,17 +1345,23 @@ export async function mountSideChatSurface(container, {
             }
             return { closed: true };
         },
-        dispose: () => releaseSurface('side-chat-unmounted')
+        dispose: (reason = 'side-chat-unmounted') => releaseSurface(reason)
     });
 
-    async function teardownSurface() {
+    // 回复是否归应用级宿主；归宿主时窗口卸载只是不再看，回复继续生成并由宿主保存。
+    let repliesHosted = false;
+    void Promise.resolve(chatCapabilities?.electronAPI?.getChatStreamHosts?.())
+        .then(hosts => { repliesHosted = hosts?.side === true; }, () => {});
+
+    async function teardownSurface(reason) {
         if (isDisposed) return;
+        const keepReply = reason === 'window-unload' && repliesHosted && activeOperation?.streaming === true;
         const draftFlush = flushInputSave();
         isDisposed = true;
         pendingRun?.dispose();
         for (const run of earlierRuns) run.dispose();
         let cancelPromise = Promise.resolve();
-        if (activeSendController) {
+        if (activeSendController && !keepReply) {
             activeSendController.abort('side-chat-unmounted');
             cancelPromise = Promise.resolve(surface.cancelMessage()).catch(() => {});
         }
@@ -1377,6 +1383,8 @@ export async function mountSideChatSurface(container, {
         submitInteractiveContent = null;
         form.removeEventListener('submit', onSubmit);
         stopBtn.removeEventListener('click', onStop);
+        // surface.dispose 会停止在途的发送；页面即将消失，留着不拆。
+        if (keepReply) return;
         await surface.dispose();
         container.replaceChildren();
     }

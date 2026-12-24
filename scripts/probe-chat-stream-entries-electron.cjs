@@ -140,7 +140,7 @@ if (!process.versions.electron) {
         await side.run('stop("s2")');
         await waitFor(() => saved().length === 2, 'stopped reply saved');
         await waitFor(() => closed, 'upstream closed');
-        assert.deepEqual([saved()[1].content, writes], ['停止前', 2]);
+        assert.deepEqual([saved()[1].content, saved()[1].finishReason, writes], ['停止前', 'cancelled', 2]);
         console.log('side success/duplicate/stop: ok');
 
         // 2. 侧聊：生成中刷新，不断流；新界面只看状态，等到存上。保存先失败时由宿主补存，补上才算结束。
