@@ -37,7 +37,6 @@ class TopicMessageAdmission {
         this.relayAttempts = new Map();
         // Stop is signalled outside the serial disk queue; IDs define its boundary.
         this.cancelledEntryIds = new Set();
-        this.droppedByDrain = new Map(); // 推进途中被停止移出的消息，等 cancelPending 一并交回
         this.tail = Promise.resolve();
         this.ready = false;
         this.closed = false;
@@ -417,20 +416,10 @@ class TopicMessageAdmission {
                 .map(entry => ids.has(entry.entryId)
                     ? { ...entry, cancellationRequested: true } : entry);
             // 交回被丢掉的用户消息（没写进历史），界面放回输入框，不让排队的话白丢。
-            const dropped = [...this.droppedByDrain.values(), ...this.entries].filter(entry => ids.has(entry.entryId)
+            const dropped = this.entries.filter(entry => ids.has(entry.entryId)
                 && !(token && entry.leaseToken === token) && !entry.committed && entry.message?.role === 'user')
                 .map(entry => copy(entry.message));
-            // 日志写不进去也要把消息交回：否则推进时会按已取消静默移出。磁盘由下一次写入补齐。
-            try { await this.save(next); }
-            catch (error) {
-                this.entries = next;
-                this.notify();
-                this.logger.warn?.('[Admission] cancel journal failed', error.message);
-            }
-            for (const id of ids) {
-                this.cancelledEntryIds.delete(id);
-                this.droppedByDrain.delete(id);
-            }
+            await this.save(next);
             return { success: true, cancelled: ids.size, activeRetained: Boolean(token), dropped };
         });
     }
@@ -711,7 +700,6 @@ class TopicMessageAdmission {
                 if (cancelled.length) {
                     const ids = new Set(cancelled.map(entry => entry.entryId));
                     await this.save(this.entries.filter(entry => !ids.has(entry.entryId)));
-                    for (const entry of cancelled) this.droppedByDrain.set(entry.entryId, entry);
                     for (const id of ids) this.cancelledEntryIds.delete(id);
                     return true;
                 }
