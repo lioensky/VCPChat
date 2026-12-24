@@ -143,7 +143,7 @@ if (!process.versions.electron) {
         assert.deepEqual([saved()[1].content, writes], ['停止前', 2]);
         console.log('side success/duplicate/stop: ok');
 
-        // 2. 侧聊：生成中刷新，不断流；新界面只看状态，等到存上。保存先失败时由宿主补存。
+        // 2. 侧聊：生成中刷新，不断流；新界面只看状态，等到存上。保存先失败时由宿主补存，补上才算结束。
         for (const failing of [false, true]) {
             const id = failing ? 's4' : 's3', before = writes;
             await side.ask(SIDE, id);
@@ -153,7 +153,7 @@ if (!process.versions.electron) {
             assert.equal(closed, false);
             if (failing) failWrites = 1;
             emit('刷新后'); done();
-            await waitFor(async () => (await side.view()).observed === (failing ? 'persist_failed' : 'committed'), 'observed');
+            await waitFor(async () => (await side.view()).observed === 'committed', 'observed');
             await waitFor(() => saved().some(m => m.id === id), 'saved after reload');
             assert.deepEqual([saved().at(-1).content, writes - before, (await side.view()).text], ['刷新前刷新后', 1, '']);
         }
