@@ -27,6 +27,7 @@ async function setup(t, { initial = {} } = {}) {
     const doc = win.document;
     let settings = await manager.readSettings();
     const toasts = [], closed = [];
+    let failNextSet = false;
     let pending = 0;
     const api = { saveSettings: payload => manager.updateSettings(payload) };
     win.eval(read('modules/filterManager.js'));
@@ -41,7 +42,10 @@ async function setup(t, { initial = {} } = {}) {
             openModal: id => doc.getElementById(id).classList.add('active'),
             closeModal: id => { closed.push(id); doc.getElementById(id).classList.remove('active'); },
         },
-        refs: { globalSettingsRef: { get: () => settings, set: value => { settings = value; } } },
+        refs: { globalSettingsRef: { get: () => settings, set: value => {
+            if (failNextSet) { failNextSet = false; throw new Error('listener failed'); }
+            settings = value;
+        } } },
     });
     for (const modalId of modals) doc.dispatchEvent(new win.CustomEvent('modal-ready', { detail: { modalId } }));
     const $ = selector => doc.querySelector(selector);
@@ -52,6 +56,7 @@ async function setup(t, { initial = {} } = {}) {
     return {
         win, $, api, toasts, closed, settle,
         settings: () => settings,
+        failNextSet: () => { failNextSet = true; },
         restarted: () => new SettingsManager(file).readSettings(),
         submit: async form => {
             $(form).dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
@@ -168,4 +173,19 @@ test('submitting twice while saving adds one rule, and a late save leaves a reop
     assert.deepEqual((await f.restarted()).toolAutoApprovalRules.map(rule => rule.name), ['First']);
     assert.ok(f.$('#toolAutoApprovalRuleEditorModal').classList.contains('active'));
     assert.equal(f.$('#toolAutoApprovalRuleName').value, 'Second');
+});
+
+test('an unexpected error while saving one rule does not block later saves', async t => {
+    const f = await setup(t);
+    f.$('#addToolAutoApprovalRuleBtn').click();
+    f.$('#toolAutoApprovalRuleName').value = '读取文件';
+    f.$('#toolAutoApprovalPattern').value = 'FileRead';
+    f.failNextSet();
+    await f.submit('#toolAutoApprovalRuleEditorForm');
+    assert.deepEqual(f.closed, [], 'the editor stays open so the rule can be submitted again');
+    assert.deepEqual(f.toasts.map(toast => toast.type), ['error']);
+
+    await f.submit('#toolAutoApprovalRuleEditorForm');
+    assert.deepEqual(f.closed, ['toolAutoApprovalRuleEditorModal']);
+    assert.deepEqual((await f.restarted()).toolAutoApprovalRules.map(rule => rule.toolPattern), ['FileRead']);
 });

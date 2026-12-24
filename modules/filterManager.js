@@ -1062,11 +1062,17 @@ window.filterManager = (() => {
     let ruleSaveQueue = Promise.resolve();
     /** 规则改动依次写盘，每次都以最新的已保存规则为准 */
     function updateRules(key, change) {
-        ruleSaveQueue = ruleSaveQueue.then(() => {
+        const run = ruleSaveQueue.then(() => {
             const rules = getGlobalSettings()[key];
             return saveFilterSettings({ [key]: change(Array.isArray(rules) ? rules : []) });
+        }).catch(error => {
+            console.error('[FilterManager] Failed to update rules:', error);
+            _uiHelper.showToastNotification(`保存过滤设置失败: ${error.message}`, 'error');
+            return false;
         });
-        return ruleSaveQueue;
+        // 一次出错不能挡住后面的保存
+        ruleSaveQueue = run.catch(() => false);
+        return run;
     }
 
     // 每次打开编辑窗换一个会话：保存期间的重复提交忽略，迟到的结果只关闭发起它的那次编辑
@@ -1075,8 +1081,12 @@ window.filterManager = (() => {
         const editor = ruleEditors[modalId];
         if (editor.saving) return false;
         editor.saving = true;
-        const saved = await updateRules(key, change);
-        editor.saving = false;
+        let saved = false;
+        try {
+            saved = await updateRules(key, change);
+        } finally {
+            editor.saving = false;
+        }
         if (saved && ruleEditors[modalId] === editor) _uiHelper.closeModal(modalId);
         return saved;
     }
