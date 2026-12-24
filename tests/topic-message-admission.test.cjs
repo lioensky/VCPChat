@@ -675,6 +675,22 @@ test('停止碰上工具返回后的交接：排队的用户消息记账交还�
     }
 });
 
+test('交接发言权时，派工回执不从日志里消失', async () => {
+    const saves = [];
+    const { service } = await fixture({ store: { load: async () => [],
+        save: async (_entries, _leases, receipts) => { saves.push(structuredClone(receipts)); } } });
+    const key = 'a'.repeat(64);
+    await service.submit({ scope: other, message: msg('job') }, { key, fingerprint: 'b'.repeat(64) });
+    await tick();
+    await service.acquire(scope, 'speaker-1');
+    const controller = new AbortController();
+    const waiting = service.acquireWhenIdle(scope, 'speaker-2', { handoffOwner: 'group', signal: controller.signal });
+    await tick();
+    assert.equal((await service.transferToWaiting(scope, 'speaker-1', 'group')).success, true);
+    await waiting;
+    assert.deepEqual(saves.at(-1)?.map(receipt => receipt.key), [key]);
+});
+
 test('admission records real deferral separately from durable acceptance', async () => {
     const { service } = await fixture();
     await service.acquire(scope, 'active-round');
