@@ -1,7 +1,7 @@
 import { collectToolDataRanges, collectToolResultRanges, collectCodeDomainsOutsideToolResults } from './toolResultRegions.js';
 import { collectMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
-import { scanToolRequestEnd } from './toolRequestScanner.js';
+import { collectToolProtocolDomains, scanToolRequestEnd } from './toolRequestScanner.js';
 
 /**
  * One exact source/mode identity. Laziness matters: a tool-only consumer must not
@@ -31,13 +31,7 @@ export function createVcpSourceIndex(source, { mode = 'final', onWork = () => {}
         ? memo('tool-results', () => collectToolResultRanges(source, batches()))
         : toolData();
     const codes = (policy = 'document') => {
-        if (!['document', 'protocol', 'markdown'].includes(policy)) throw new TypeError('Unknown code policy');
-        if (policy === 'protocol' && !/[`~]/.test(source)) {
-            return memo('code-protocol', () => [], false);
-        }
-        if (policy === 'protocol') return memo('code-protocol', () =>
-            codeBase(false).filter(range => range.kind === 'fence'
-                || !source.slice(range.start, range.end).includes('\n')), false);
+        if (!['document', 'markdown'].includes(policy)) throw new TypeError('Unknown code policy');
         if (policy === 'markdown') return memo('code-markdown', () => collectMarkdownCodeDomains(source));
         return codeBase(mode === 'stream');
     };
@@ -63,10 +57,17 @@ export function createVcpSourceIndex(source, { mode = 'final', onWork = () => {}
         onWork({ operation: 'request-end', reused: false, inputChars: limit - contentStart });
         return result;
     };
+    // Requests are hard boundaries here, so this code policy differs from codes().
+    const protocol = () => {
+        const reused = cache.has('protocol');
+        if (!reused) cache.set('protocol', Object.freeze(collectToolProtocolDomains(source, toolData(), requestEnd)));
+        onWork({ operation: 'protocol', reused, inputChars: reused ? 0 : source.length });
+        return cache.get('protocol');
+    };
     const regions = () => memo('document-regions', () =>
         scanDocumentRegions(source, toolData(), codes(), requestEnd));
     return Object.freeze({
-        source, mode, toolData, toolResults, batches, codes, regions, requestEnd,
+        source, mode, toolData, toolResults, batches, codes, protocol, regions, requestEnd,
         ofKind: kind => memo(`kind:${kind}`, () => regions().filter(region => region.kind === kind), false),
     });
 }

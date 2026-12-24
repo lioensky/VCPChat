@@ -76,7 +76,7 @@ function legacy() {
 
 function oracleRegions(text) {
     const { ranges, requests: asked, codes } = collectToolProtocolDomains(text);
-    const requests = asked.map(item => ({ type: 'request', ...item, closed: true }));
+    const requests = asked.map(({ start, end }) => ({ type: 'request', start, end, closed: true }));
     const domains = [...codes, ...requests];
     return [...ranges.filter(range => !domains.some(domain => range.start >= domain.start && range.start < domain.end))
         .map(({ start, end, closed }) => ({ type: 'receipt', start, end, closed })), ...requests]

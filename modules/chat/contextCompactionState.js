@@ -1,5 +1,5 @@
-import { readToolRequestField, replaceToolRequestBlocks, findUnclosedToolRequest } from '../renderer/toolRequestScanner.js';
-import { collectToolResultRanges, collectCodeDomainsOutsideToolResults, isToolResultHidden } from '../renderer/toolResultRegions.js';
+import { readToolRequestField, replaceToolRequestBlocks, findUnclosedToolRequest, collectToolProtocolDomains } from '../renderer/toolRequestScanner.js';
+import { collectToolResultRanges, isToolResultHidden } from '../renderer/toolResultRegions.js';
 import { extractAnchors, flattenContent } from './contextCompactionFidelity.js';
 import { extractOpenIssueWindows } from './contextCompactionContinuity.js';
 import { expandHostedHistoryMessage } from './hostedToolHistory.js';
@@ -127,7 +127,7 @@ export function extractDiaryText(text, diaries, warnings) {
     });
 
     const results = collectToolResultRanges(text);
-    const codes = collectCodeDomainsOutsideToolResults(text, results)
+    const codes = collectToolProtocolDomains(text).codes
         .filter(range => range.kind === 'fence' || !text.slice(range.start, range.end).includes('\n'));
     const blocked = [...results, ...codes, ...requests];
     const legacyStart = '<<<DailyNoteStart>>>';

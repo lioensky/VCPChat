@@ -1,5 +1,5 @@
-import { replaceToolRequestBlocks } from './toolRequestScanner.js';
-import { collectClosedToolResultRanges, collectToolDataRanges, collectCodeDomainsOutsideToolResults, findToolResultEnd } from './toolResultRegions.js';
+import { collectToolProtocolDomains, replaceToolRequestBlocks } from './toolRequestScanner.js';
+import { collectClosedToolResultRanges, collectToolDataRanges, findToolResultEnd } from './toolResultRegions.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
 
 const SELECTOR = '[data-vcp-tool-call-id], [data-vcp-tool-request-hash], [data-vcp-tool-result-hash], [data-vcp-legacy-note-hash]';
@@ -65,7 +65,7 @@ export function removeToolCard(message, { kind, key }, hash) {
         });
         if (kind === 'legacy-note') {
             const data = collectToolDataRanges(text);
-            const protectedRanges = [...data, ...requests, ...collectCodeDomainsOutsideToolResults(text, data)];
+            const protectedRanges = [...data, ...requests, ...collectToolProtocolDomains(text, data).codes];
             for (const match of text.matchAll(/<<<DailyNoteStart>>>[\s\S]*?<<<DailyNoteEnd>>>/g)) {
                 const end = match.index + match[0].length;
                 if (!protectedRanges.some(r => match.index < r.end && end > r.start)) add(match.index, end, match[0]);
