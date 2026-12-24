@@ -99,8 +99,9 @@ module.exports = {
             ipcRenderer.on('vcp-stream-event', listener);
             return () => ipcRenderer.removeListener('vcp-stream-event', listener);
         }),
-        // 归应用级宿主的运行：正文按需订阅（modules/renderer/hostedStreamFeed.js），没有活动运行时返回 null
-        subscribeChatStream: invoke('chat-stream:subscribe', 'messageId'),
+        // 归应用级宿主的运行：按需订阅正文（modules/renderer/hostedStreamFeed.js）或状态（chatRunObserver.js）。
+        // target 是消息 ID 或话题；level 1 状态、2 尾部、3 实时（默认）。没有活动运行或无权查看时返回 null
+        subscribeChatStream: invoke('chat-stream:subscribe', 'target', 'level'),
         unsubscribeChatStream: send('chat-stream:unsubscribe', 'subscriptionId'),
         ackChatStream: send('chat-stream:ack', 'message'),
         onChatStreamPacket: on('chat-stream:packet'),

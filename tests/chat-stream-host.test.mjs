@@ -8,6 +8,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { createHostedStreamFeed } from '../modules/renderer/hostedStreamFeed.js';
+import { observeChatRun } from '../modules/renderer/chatRunObserver.js';
 
 const require = createRequire(import.meta.url);
 const handlersPath = require.resolve('../modules/ipc/chatHandlers.js');
@@ -30,9 +31,9 @@ async function waitFor(predicate, message = 'condition not reached') {
     }
 }
 
-async function fixture({ enabled = true, needsBody = () => true } = {}) {
+async function fixture({ enabled = true, needsBody = () => true, settings = {} } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-host-'));
-    fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ mainChatStreamHost: enabled }));
+    fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ mainChatStreamHost: enabled, ...settings }));
     const userData = path.join(root, 'UserData');
     const historyFile = path.join(userData, scope.itemId, 'topics', scope.topicId, 'history.json');
     fs.mkdirSync(path.dirname(historyFile), { recursive: true });
@@ -126,6 +127,20 @@ async function fixture({ enabled = true, needsBody = () => true } = {}) {
         },
         reload() { webContents.emit('did-start-navigation', {}, 'file:///main.html', false, true); webContents.send = () => {}; },
         closeWindow() { webContents.dead = true; webContents.emit('destroyed'); },
+        // 辅助窗口：自己的 webContents 和文档。
+        auxiliary(id = 20) {
+            const contents = Object.assign(new EventEmitter(), { id, isDestroyed: () => false });
+            return Object.assign(openDocument(contents), { contents });
+        },
+        topicHistory: (topicId, initial) => {
+            const file = path.join(userData, scope.itemId, 'topics', topicId, 'history.json');
+            if (initial) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(initial)); }
+            return { read: () => JSON.parse(fs.readFileSync(file, 'utf8')), exists: () => fs.existsSync(file),
+                remove: () => fs.rmSync(path.dirname(file), { recursive: true }) };
+        },
+        // 不经准入的入口：直接发请求。
+        request: (doc, topicId, id) => doc.api.sendToVCP('http://controlled.invalid', '', [], { stream: true }, id, false,
+            { agentId: scope.itemId, topicId, agentName: '甲' }),
         rebuildWindow() {
             const next = Object.assign(new EventEmitter(), { id: 9, isDestroyed: () => false });
             window = { webContents: next, isDestroyed: () => false };
@@ -489,7 +504,7 @@ test('订阅层：撤回的生成只关闭，不 commit', async () => {
     u.host.connect(u.op, session());
     u.host.finish(u.op, { terminalMessage: { id: 'm', role: 'assistant', content: '', finishReason: 'cancelled' } }, { defer: true, silent: true });
     await u.host.receipt(u.sender, 'release', scope, 't');
-    assert.deepEqual(subscriptions.seen, ['close']);
+    assert.deepEqual(subscriptions.seen, ['withdrawn', 'close']);
     assert.equal(u.state.writes, undefined);
 });
 
@@ -614,4 +629,254 @@ test('没有窗口时放过的工具返回点不算接手：窗口回来后，�
         await waitFor(() => f.doc.advances.length === 1);
         assert.deepEqual(f.calls, ['relay']);
     } finally { await f.close(); }
+});
+
+// ── P4：侧聊、助手窗、语音窗 ─────────────────────────────────────────
+
+const SIDE = 'sidechat_1700000000000_ab12';
+const sideOn = { enabled: false, settings: { sideChatStreamHost: true } };
+const question = { id: 'q', role: 'user', content: '问' };
+const ended = (doc, id) => doc.packets.find(p => p.messageId === id && ['end', 'error'].includes(p.type));
+const sideScope = { ...scope, topicId: SIDE };
+
+async function side(options = sideOn) {
+    const f = await fixture(options);
+    const file = f.topicHistory(SIDE, [question]);
+    await f.request(f.doc, SIDE, 's1');
+    return { f, file, answers: () => file.read().filter(m => m.role === 'assistant') };
+}
+
+test('侧聊：成功由宿主写一次，窗口重复保存只取回执，不碰准入', async () => {
+    const { f, file, answers } = await side();
+    try {
+        f.network.stream.enqueue(sse(text('侧聊回答')));
+        await waitFor(() => f.doc.text() === '侧聊回答');
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => ended(f.doc, 's1'));
+        const { terminalMessage } = ended(f.doc, 's1');
+        for (let i = 0; i < 2; i++) assert.equal((await f.doc.api.topicAdmissionPersistAssistant(sideScope, terminalMessage)).success, true);
+        assert.deepEqual(file.read().map(m => m.content), ['问', '侧聊回答']);
+        assert.equal(answers()[0].admissionTerminal, undefined);
+        assert.equal(assistantWrites(f), 1);
+        assert.deepEqual(f.calls, []);
+        assert.equal(f.tasks().length, 0);
+    } finally { await f.close(); }
+});
+
+test('侧聊：刷新后宿主收完并写一次；新文档不收重放，按话题只看状态', async () => {
+    const { f, answers } = await side();
+    try {
+        f.network.stream.enqueue(sse(text('刷新前')));
+        await waitFor(() => f.doc.text() === '刷新前');
+        f.reload();
+        f.network.stream.enqueue(sse(text('刷新中')));
+        f.doc = f.openDocument();
+        const seen = [];
+        const run = await observeChatRun({ chatAPI: f.doc.api, target: sideScope, level: 1, onEvent: event => seen.push(event.type) });
+        assert.equal(run.messageId, 's1');
+        f.network.stream.enqueue(sse(text('刷新后')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await run.done;
+        assert.deepEqual(seen, ['completed', 'committed']);
+        assert.deepEqual(answers().map(m => m.content), ['刷新前刷新中刷新后']);
+        assert.equal(assistantWrites(f), 1);
+        assert.deepEqual(f.doc.packets, [], '不重放');
+        assert.equal(JSON.stringify(f.doc.raw).includes('刷新'), false, 'L1 不含正文');
+        assert.equal(await observeChatRun({ chatAPI: f.doc.api, target: sideScope, level: 1 }), null);
+    } finally { await f.close(); }
+});
+
+test('侧聊：保存失败交回窗口，宿主不再过后写回；窗口不在时由宿主保住', async () => {
+    const { f, answers } = await side();
+    try {
+        f.network.stream.enqueue(sse(text('内容')));
+        f.control.failWrites = 2;
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => ended(f.doc, 's1'));
+        const receipt = await f.doc.api.topicAdmissionPersistAssistant(sideScope, ended(f.doc, 's1').terminalMessage);
+        assert.equal(receipt.success, false);
+        f.reload();
+        f.doc = f.openDocument();
+        await tick();
+        assert.equal(answers().length, 0, '已交回窗口的不再写');
+
+        await f.request(f.doc, SIDE, 's2');
+        f.network.stream.enqueue(sse(text('要保住')));
+        await waitFor(() => f.doc.text() === '要保住');
+        f.reload();
+        f.control.failWrites = 1;
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.control.failWrites === 0);
+        await tick();
+        assert.equal(answers().length, 0);
+        f.doc = f.openDocument();
+        await waitFor(() => answers().length === 1);
+        assert.equal(answers()[0].content, '要保住');
+    } finally { await f.close(); }
+});
+
+test('侧聊：界面本地停下后保存已收内容并断开上游；一个字没收到时以窗口那句为准', async () => {
+    const { f, answers } = await side();
+    try {
+        f.network.stream.enqueue(sse(text('部分')));
+        await waitFor(() => f.doc.text() === '部分');
+        const saved = await f.doc.api.topicAdmissionPersistAssistant(sideScope, { id: 's1', role: 'assistant', content: '部', finishReason: 'cancelled' });
+        assert.equal(saved.success, true);
+        assert.equal(f.network.aborted, true);
+        assert.deepEqual([answers()[0].content, answers()[0].finishReason], ['部分', 'cancelled']);
+        await f.request(f.doc, SIDE, 's2');
+        await f.doc.api.topicAdmissionPersistAssistant(sideScope, { id: 's2', role: 'assistant', content: '', finishReason: 'cancelled' });
+        assert.deepEqual([answers()[1].content, answers()[1].finishReason], ['', 'cancelled']);
+        assert.equal(f.doc.packets.some(p => ended(f.doc, p.messageId)), false);
+    } finally { await f.close(); }
+});
+
+test('侧聊：服务拒绝请求且一个字没收到时，宿主不替窗口写错误；会话已删时不建回目录', async () => {
+    const { f, file, answers } = await side();
+    try {
+        f.network.stream.enqueue(sse(text('将被删除')));
+        await waitFor(() => f.doc.text() === '将被删除');
+        file.remove();
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => ended(f.doc, 's1'));
+        await tick();
+        assert.equal(file.exists(), false);
+        assert.equal(f.tasks().length, 0);
+        f.topicHistory(SIDE, [question]);
+        f.network.respond = () => new Response('坏了', { status: 500 });
+        assert.equal((await f.request(f.doc, SIDE, 's2')).streamError, true);
+        await tick();
+        assert.equal(answers().length, 0);
+    } finally { await f.close(); }
+});
+
+test('侧聊：刷新后上游没给出任何内容，观察者得到 withdrawn 而不是一直等', async () => {
+    const { f, answers } = await side();
+    try {
+        f.reload();
+        f.doc = f.openDocument();
+        const run = await observeChatRun({ chatAPI: f.doc.api, target: sideScope });
+        f.network.stream.enqueue(sse('[DONE]'));
+        assert.equal((await run.done).type, 'withdrawn');
+        assert.equal(answers().length, 0);
+    } finally { await f.close(); }
+});
+
+for (const [name, key, topicId] of [['助手窗', 'assistantStreamHost', 'assistant_chat'], ['语音窗', 'voiceStreamHost', `voicechat_${scope.itemId}`]]) {
+    const on = { enabled: false, settings: { [key]: true } };
+    const start = async (options = on) => {
+        const f = await fixture(options), doc = f.auxiliary();
+        await f.request(doc, topicId, 'v1');
+        return { f, doc, file: f.topicHistory(topicId) };
+    };
+
+    test(`${name}：成功、重复终态和失败都不落盘，终态沿用原事件形状`, async () => {
+        const { f, doc, file } = await start();
+        try {
+            f.network.stream.enqueue(sse(text('一二')));
+            f.network.stream.enqueue(sse('[DONE]'));
+            await waitFor(() => ended(doc, 'v1'));
+            const end = ended(doc, 'v1');
+            assert.equal(doc.text(), '一二');
+            assert.deepEqual([end.mainLane, end.terminalMessage, end.body], [undefined, undefined, '一二']);
+            assert.equal(await f.handlers.get('chat-stream-host:receipt')({ sender: doc.contents }, 'persist', { ...scope, topicId }, { id: 'v1' }), null);
+            await f.request(doc, topicId, 'v2');
+            f.network.stream.enqueue(sse(text('半句')));
+            await waitFor(() => doc.text() === '一二半句');
+            f.network.stream.error(new Error('断线'));
+            await waitFor(() => ended(doc, 'v2'));
+            assert.equal(ended(doc, 'v2').type, 'error');
+            assert.equal(doc.packets.filter(p => ['end', 'error'].includes(p.type)).length, 2);
+            assert.deepEqual([file.exists(), f.writes.length, f.calls.length, f.tasks().length], [false, 0, 0, 0]);
+        } finally { await f.close(); }
+    });
+
+    test(`${name}：窗口消失即取消，别的窗口看不到也停不了`, async () => {
+        const { f, doc, file } = await start();
+        try {
+            f.network.stream.enqueue(sse(text('私密')));
+            await waitFor(() => doc.text() === '私密');
+            assert.equal(await f.doc.api.subscribeChatStream('v1', 1), null);
+            assert.equal(await f.doc.api.subscribeChatStream({ ...scope, topicId }, 3), null);
+            assert.equal((await f.doc.api.interruptVcpRequest({ messageId: 'v1', closeLocal: true })).code, 'STALE_REQUEST');
+            assert.equal(f.tasks()[0].cancelOnNavigation, true);
+            doc.contents.emit('did-start-navigation', {}, 'file:///x.html', false, true);
+            await waitFor(() => f.network.aborted && f.tasks().length === 0);
+            assert.equal(file.exists(), false);
+        } finally { await f.close(); }
+    });
+}
+
+test('开关关闭时各入口仍是原事件：逐片直送、无宿主标记、不落盘', async () => {
+    for (const topicId of [SIDE, 'assistant_chat', `voicechat_${scope.itemId}`]) {
+        const f = await fixture({ enabled: false });
+        try {
+            const doc = topicId === SIDE ? f.doc : f.auxiliary();
+            await f.request(doc, topicId, 'o1');
+            f.network.stream.enqueue(sse(text('一')));
+            f.network.stream.enqueue(sse(text('二')));
+            f.network.stream.enqueue(sse('[DONE]'));
+            await waitFor(() => ended(doc, 'o1'));
+            assert.deepEqual(doc.packets.map(({ streamOperationId, context, ...packet }) => packet), [
+                { type: 'data', chunk: text('一'), messageId: 'o1' }, { type: 'data', chunk: text('二'), messageId: 'o1' }, { type: 'end', messageId: 'o1' }]);
+            assert.equal(f.writes.length, 0);
+            assert.equal(await doc.api.subscribeChatStream('o1'), null);
+        } finally { await f.close(); }
+    }
+});
+
+test('每个入口只认自己的开关', async () => {
+    const f = await fixture(sideOn);
+    try {
+        const run = await f.send();
+        await run.result;
+        f.network.stream.enqueue(sse(text('主聊')));
+        await waitFor(() => f.doc.text() === '主聊');
+        assert.equal(f.doc.packets[0].hosted, undefined);
+        assert.equal(f.tasks()[0].cancelOnNavigation, true);
+        const doc = f.auxiliary();
+        await f.request(doc, 'assistant_chat', 'a1');
+        f.network.stream.enqueue(sse(text('助手')));
+        await waitFor(() => doc.text() === '助手');
+        assert.equal(doc.packets[0].hosted, undefined);
+    } finally { await f.close(); }
+});
+
+test('授权观察：默认看不到；授到 L2 只有尾部；撤销或换文档后立即停；不能取消；旧文档收不到新内容', async () => {
+    const contents = id => Object.assign(new EventEmitter(), { id, sent: [], isDestroyed: () => false, send(_channel, packet) { this.sent.push(packet); } });
+    const owner = contents(1), guest = contents(2), slow = contents(3);
+    const { createStreamSubscriptions } = require('../modules/services/streamSubscriptions.js');
+    const host = createChatStreamHost({ historyQueue: {}, admission: {}, subscriptions: createStreamSubscriptions() });
+    const { createStreamSession } = require('../modules/chat/streamSession.js');
+    const op = host.begin(owner, 'm', 'op', { agentId: scope.itemId, topicId: scope.topicId, admissionToken: 't' });
+    const live = createStreamSession({ sessionId: 'op', conversationKey: op.key });
+    host.connect(op, live);
+    assert.equal(host.subscribe(guest, 'm', 1), null);
+    const revoke = host.grant(guest, scope, 2);
+    host.grant(slow, scope, 1);
+    host.grant(guest, { ...scope, topicId: 'other' }, 3);
+    const seen = host.subscribe(guest, scope, 3);
+    assert.equal(seen.level, 2, '不能超过授权');
+    assert.equal(host.subscribe(guest, 'm', 9), null);
+    host.subscribe(slow, 'm', 1);
+    const main = host.subscribe(owner, 'm');
+    live.pushChunk('甲'.repeat(300));
+    assert.equal(guest.sent.at(-1).type, 'tail');
+    assert.equal(guest.sent.at(-1).text.length, 120);
+    assert.equal(owner.sent.at(-1).text.length, 300);
+    assert.equal(slow.sent.length, 0);
+    host.acknowledge(guest, { subscriptionId: main.subscriptionId, operationId: 'op', generation: main.generation, revision: 99 });
+    revoke();
+    const before = guest.sent.length;
+    live.pushChunk('撤销后');
+    assert.equal(guest.sent.length, before);
+    assert.equal(host.subscribe(guest, 'm', 1), null);
+    host.grant(guest, scope, 1);
+    guest.emit('did-start-navigation', {}, 'file:///other.html', false, true);
+    assert.equal(host.subscribe(guest, 'm', 1), null, '授权不跟到新文档');
+    assert.equal(op.sender, owner);
+    owner.emit('did-start-navigation', {}, 'file:///main.html', false, true);
+    const old = owner.sent.length;
+    live.pushChunk('旧文档不应收到');
+    assert.equal(owner.sent.length, old);
 });

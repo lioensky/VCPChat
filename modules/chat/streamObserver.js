@@ -6,8 +6,9 @@ import { updateDrafts } from './streamTerminalPayload.js';
  * onControl：控制事件一到就按序通知，不等正文，也不重放订阅前的事件。
  * onFacts：按事实源顺序给出 chunk / hosted_tool_calls / fc_preview / 控制事件，相邻正文已合并。
  *   返回 Promise 时，正文 ACK 等它结束，由此形成背压。
+ * onTail：L2 观察者的最近一段正文 { text, length }；L1、L2 不会收到 chunk。
  */
-export function createStreamObserver({ ack, onReset, onFacts, onControl, reportError = (...args) => console.error(...args) }) {
+export function createStreamObserver({ ack, onReset, onFacts, onControl, onTail, reportError = (...args) => console.error(...args) }) {
     if (typeof ack !== 'function') throw new TypeError('stream observer requires ack');
     let subscriptionId = null, identity = null, disposed = false;
     let revision = 0, projected = 0, text = '', controls = [], applied = 0, held = null;
@@ -97,6 +98,13 @@ export function createStreamObserver({ ack, onReset, onFacts, onControl, reportE
             }
             return;
         }
+        if (packet.type === 'tail') {
+            if (packet.revision > projected) {
+                projected = packet.revision;
+                call(onTail, { text: packet.text, length: packet.length }, identity);
+            }
+            return reply();
+        }
         if (packet.revision <= revision) return reply();
         if (packet.type !== 'snapshot' && (packet.baseRevision !== revision || packet.at !== text.length)) {
             return reply({ resync: true });
@@ -135,6 +143,7 @@ export function createStreamObserver({ ack, onReset, onFacts, onControl, reportE
             if (disposed) return;
             controls = [...snapshot.controls];
             apply(snapshot);
+            if (snapshot.tail) call(onTail, snapshot.tail, identity);
             queued.forEach(receive);
         },
         receive,

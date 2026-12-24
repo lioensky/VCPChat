@@ -41,16 +41,17 @@ function setup(options = {}) {
         return { operationId, session, source: hub.open({ messageId, operationId, session }) };
     };
     // 手动投递：包和 ACK 都停在队列里，由测试决定何时送达。
-    const watch = (messageId = 'm', consumer = {}) => {
-        const w = { packets: [], acks: [], facts: [], controls: [], resets: [] };
+    const watch = (messageId = 'm', consumer = {}, options = {}) => {
+        const w = { packets: [], acks: [], tails: [], facts: [], controls: [], resets: [] };
         w.observer = createStreamObserver({
             ack: message => w.acks.push(message),
             onReset: identity => w.resets.push(identity),
             onControl: event => w.controls.push(event),
+            onTail: tail => w.tails.push(tail),
             onFacts: (facts, meta) => { w.facts.push(...facts); return consumer.onFacts?.(facts, meta); },
             reportError() {},
         });
-        w.sub = hub.subscribe(messageId, packet => { w.packets.push(packet); });
+        w.sub = hub.subscribe(messageId, packet => { w.packets.push(packet); }, options);
         w.observer.start(structuredClone(w.sub.snapshot));
         w.acks.length = 0;
         w.deliver = () => { while (w.packets.length) w.observer.receive(structuredClone(w.packets.shift())); };
@@ -462,4 +463,79 @@ test('random interleavings converge to the exact source', () => {
         assert.equal(clock.size, 0);
     }
     for (const [name, count] of Object.entries(seen)) assert.ok(name === 'resync' || count > 0, `${name} never exercised`);
+});
+
+test('L1 只有状态：不发正文、位置、工具参数和终稿，错误只留文字', () => {
+    const { run, watch } = setup();
+    const { session, source } = run();
+    session.pushChunk('订阅前');
+    const w = watch('m', {}, { level: 1 });
+    assert.deepEqual([w.sub.snapshot.text, w.sub.snapshot.level, w.sub.snapshot.tail], ['', 1, undefined]);
+    session.pushChunk('正文'.repeat(500));
+    session.pushChunk({ vcpHostedToolCalls: [call('c1', '{"密":1}')] });
+    source.control({ type: 'persist_failed', error: '磁盘已满' });
+    session.terminal('failed', { kind: 'failed', error: new Error('断线'), fullResponse: '不该出现' });
+    const wire = JSON.stringify(w.packets);
+    w.sync();
+    source.commit();
+    w.sync();
+    assert.equal(/正文|密|不该出现/.test(wire), false);
+    assert.equal(w.packets.length, 0);
+    assert.deepEqual(w.controls, [{ type: 'hosted_tool_calls' }, { type: 'persist_failed', error: '磁盘已满' },
+        { type: 'failed', error: '断线' }, { type: 'committed' }]);
+});
+
+test('L2 每 500 毫秒最多一包尾部，未确认不再发，终态立即给出最后一次', () => {
+    const { run, watch, clock } = setup();
+    const { session, source } = run();
+    const w = watch('m', {}, { level: 2 });
+    const tails = () => bodies(w).length;
+    for (let i = 0; i < 100; i++) session.pushChunk(`${i % 10}`);
+    assert.equal(tails(), 1);
+    w.sync();
+    for (let i = 0; i < 300; i++) session.pushChunk('字');
+    assert.equal(tails(), 0, '间隔未到');
+    clock.advance(500);
+    assert.equal(tails(), 1);
+    assert.deepEqual([bodies(w)[0].text.length, bodies(w)[0].length], [120, 400]);
+    session.pushChunk('窗口卡住期间');
+    w.packets.length = 0;
+    clock.advance(500);
+    assert.equal(tails(), 0, '未确认前不再取新尾部');
+    clock.advance(500);
+    assert.equal(tails(), 1, '只重发同一包');
+    w.sync();
+    w.sync();
+    session.pushChunk('完');
+    session.terminal('completed', { kind: 'completed' });
+    w.sync();
+    source.commit();
+    w.sync();
+    assert.equal(w.tails.at(-1).text.endsWith('窗口卡住期间完'), true);
+    assert.equal(w.tails.at(-1).length, 407);
+    clock.advance(20000);
+    assert.equal(clock.size, 0);
+});
+
+test('L2 尾部不从半个字符开始', () => {
+    const { run, watch } = setup({ tailLength: 3 });
+    const { session } = run();
+    session.pushChunk('甲🌤乙丙');
+    assert.equal(watch('m', {}, { level: 2 }).tails[0].text, '乙丙');
+});
+
+test('不同层级互不影响：卡住的 L1、L2 不拖慢 L3，L3 仍收到完整正文', () => {
+    const { run, watch } = setup();
+    const { session, source } = run();
+    const status = watch('m', {}, { level: 1 }), tail = watch('m', {}, { level: 2 }), live = watch();
+    for (let i = 0; i < 50; i++) { session.pushChunk(`片${i}`); live.sync(); }
+    session.terminal('completed', { kind: 'completed' });
+    source.commit();
+    live.sync();
+    assert.equal(live.observer.snapshot.text, Array.from({ length: 50 }, (_, i) => `片${i}`).join(''));
+    assert.equal(bodies(status).length, 0);
+    assert.equal(bodies(tail).length, 1);
+    status.sync();
+    tail.sync();
+    assert.equal(tail.tails.at(-1).length, live.observer.snapshot.text.length);
 });

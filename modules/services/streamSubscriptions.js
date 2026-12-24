@@ -4,6 +4,12 @@ const { STREAM_TERMINALS } = require('../chat/streamSession.js');
 
 const RESERVED = new Set([...STREAM_TERMINALS, 'started', 'committed', 'hosted_tool_calls', 'hosted_tool_receipt']);
 const isHighSurrogate = code => code >= 0xD800 && code <= 0xDBFF;
+// 观察层级；L0 就是不订阅。低于 L3 的观察者拿不到正文位置、工具参数和终稿。
+const STREAM_LEVELS = Object.freeze({ STATUS: 1, TAIL: 2, LIVE: 3 });
+const redact = ({ seq, revision, event: { type, error, terminal } }) => {
+    const reason = error ?? terminal?.error;
+    return { seq, revision, at: 0, event: { type, ...(reason ? { error: String(reason.message || reason) } : {}) } };
+};
 
 /**
  * 运行事实 → 观察者。事实只在 StreamSession 解释一次，这里只记水位和投递。
@@ -14,6 +20,9 @@ function createStreamSubscriptions({
     maxLag = 1024,
     retryMs = 1000,
     maxRetryMs = 8000,
+    // L2 给人扫一眼：每秒 2 次低于 WCAG 每秒 3 次的闪烁界限；120 字约两行，生成不超过 240 字/秒时相邻两次不漏字。
+    tailMs = 500,
+    tailLength = 120,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
     reportError = (...args) => console.warn(...args),
@@ -32,7 +41,8 @@ function createStreamSubscriptions({
 
     function resetCursor(o, stream) {
         clearTimer(o.timer);
-        Object.assign(o, { stream, revision: 0, at: 0, text: '', epoch: 0, lens: new Map(), snapshot: false,
+        clearTimer(o.tailTimer);
+        Object.assign(o, { stream, tailTimer: null, revision: 0, at: 0, text: '', epoch: 0, lens: new Map(), snapshot: false,
             inflight: null, controlSent: 0, controlAcked: 0, timer: null, delay: retryMs });
     }
 
@@ -40,6 +50,11 @@ function createStreamSubscriptions({
         try { o.send({ subscriptionId: o.id, messageId: o.stream.messageId, operationId: o.stream.operationId,
             generation: o.stream.generation, ...packet }); }
         catch (error) { reportError('[StreamSubscriptions] delivery failed', error); }
+    }
+
+    function controlsOf(o, from, to) {
+        const events = o.stream.controls.slice(from, to);
+        return o.level === STREAM_LEVELS.LIVE ? events : events.map(redact);
     }
 
     function arm(o) {
@@ -50,7 +65,7 @@ function createStreamSubscriptions({
             o.delay = Math.min(o.delay * 2, maxRetryMs);
             const { inflight } = o;
             if (o.controlAcked < o.controlSent) {
-                send(o, { type: 'control', events: o.stream.controls.slice(o.controlAcked, o.controlSent) });
+                send(o, { type: 'control', events: controlsOf(o, o.controlAcked, o.controlSent) });
             }
             if (inflight && o.inflight === inflight) send(o, inflight);
             arm(o);
@@ -82,15 +97,38 @@ function createStreamSubscriptions({
         return packet;
     }
 
+    function tailOf(s) {
+        const { text } = s.session.snapshot;
+        let from = Math.max(0, text.length - tailLength);
+        if (from && isHighSurrogate(text.charCodeAt(from - 1))) from++;
+        return { length: text.length, text: text.slice(from) };
+    }
+
+    // L2：同样一个在途包，且两次之间至少隔 tailMs；终态立即给出最后一次。
+    function glance(o) {
+        const s = o.stream;
+        if (o.inflight || o.revision === s.revision || (o.tailTimer !== null && !s.ended)) return;
+        const tail = tailOf(s);
+        o.revision = s.revision;
+        if (tail.length === o.at) return;
+        o.at = tail.length;
+        clearTimer(o.tailTimer);
+        o.tailTimer = setTimer(() => { o.tailTimer = null; pump(o); settle(o); }, tailMs);
+        o.inflight = { type: 'tail', revision: s.revision, control: s.controls.length, ...tail };
+        send(o, o.inflight);
+    }
+
     function pump(o) {
         const s = o.stream;
         if (!s) return;
         if (o.controlSent < s.controls.length) {
             const from = o.controlSent;
             o.controlSent = s.controls.length;
-            send(o, { type: 'control', events: s.controls.slice(from) });
+            send(o, { type: 'control', events: controlsOf(o, from, o.controlSent) });
         }
-        if (o.stream === s && !o.inflight && (o.snapshot || o.revision !== s.revision)) {
+        if (o.level === STREAM_LEVELS.STATUS) o.revision = s.revision;
+        else if (o.level === STREAM_LEVELS.TAIL) glance(o);
+        else if (o.stream === s && !o.inflight && (o.snapshot || o.revision !== s.revision)) {
             o.inflight = take(o, o.snapshot || s.revision - o.revision > maxLag);
             send(o, o.inflight);
         }
@@ -138,7 +176,7 @@ function createStreamSubscriptions({
         if (topic.stream?.operationId === operationId) throw new Error(`Duplicate stream operation: ${operationId}`);
         topic.stream?.detach();
         const s = { messageId, operationId, generation: ++generations, session, revision: 0, controls: [],
-            drafts: new Map(), epoch: 0, holdable: false, closed: false, detach: () => {} };
+            drafts: new Map(), epoch: 0, holdable: false, ended: false, closed: false, detach: () => {} };
         let seen = 0, offset = 0, terminal = false, committed = false;
         const current = () => topic.stream === s;
         const publish = () => { for (const o of [...topic.observers]) if (o.stream === s) pump(o); };
@@ -147,7 +185,7 @@ function createStreamSubscriptions({
         };
         const append = text => {
             s.revision++;
-            for (const o of topic.observers) if (o.stream === s && !o.snapshot) {
+            for (const o of topic.observers) if (o.stream === s && o.level === STREAM_LEVELS.LIVE && !o.snapshot) {
                 o.text += text;
                 // 积压超限就丢掉增量，下次改发快照；慢观察者因此不会无限占内存。
                 if (2 * o.text.length > maxBytes) { o.text = ''; o.snapshot = true; }
@@ -175,6 +213,7 @@ function createStreamSubscriptions({
         const onTerminal = (type, value) => {
             terminal = true;
             s.holdable = false;
+            s.ended = true;
             control({ type, terminal: value });
         };
         if (initial.terminal) onTerminal(initial.status, initial.terminal);
@@ -232,20 +271,27 @@ function createStreamSubscriptions({
     }
 
     /** 同步完成“取快照 + 登记”，中间不可能插入事实。没有活动运行时返回 null，调用方随后读历史。 */
-    function subscribe(messageId, sendPacket) {
+    function subscribe(messageId, sendPacket, { level = STREAM_LEVELS.LIVE } = {}) {
         if (typeof sendPacket !== 'function') throw new TypeError('stream observer requires send');
         const topic = topics.get(messageId);
         const s = topic?.stream;
         if (!s) return null;
-        const o = { id: `sub-${++subscriptions}`, send: sendPacket, timer: null };
+        const o = { id: `sub-${++subscriptions}`, level, send: sendPacket, timer: null, tailTimer: null };
         resetCursor(o, s);
-        const packet = take(o, true);
+        let packet;
+        if (level === STREAM_LEVELS.LIVE) packet = take(o, true);
+        else {
+            const tail = level === STREAM_LEVELS.TAIL ? tailOf(s) : null;
+            Object.assign(o, { revision: s.revision, at: tail?.length ?? 0 });
+            packet = { type: 'snapshot', baseRevision: 0, revision: s.revision, control: s.controls.length, at: 0, text: '', preview: null,
+                ...(tail ? { tail } : {}) };
+        }
         o.controlSent = o.controlAcked = s.controls.length;
         topic.observers.add(o);
         return Object.freeze({
             subscriptionId: o.id,
             snapshot: Object.freeze({ ...packet, subscriptionId: o.id, messageId, operationId: s.operationId,
-                generation: s.generation, controls: s.controls.slice() }),
+                generation: s.generation, level, controls: controlsOf(o, 0, s.controls.length) }),
             ack: message => acknowledge(o, message),
             unsubscribe() {
                 if (!topic.observers.delete(o)) return false;
@@ -260,4 +306,4 @@ function createStreamSubscriptions({
         has: messageId => Boolean(topics.get(messageId)?.stream) });
 }
 
-module.exports = { createStreamSubscriptions };
+module.exports = { createStreamSubscriptions, STREAM_LEVELS };

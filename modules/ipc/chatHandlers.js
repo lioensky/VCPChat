@@ -410,7 +410,7 @@ function getBackgroundChatTransport() {
 const flowlockClaimLocks = new Map();
 const vcpStreamTasks = new SenderTaskRegistry({ label: 'vcp-stream-tasks' });
 let requestLanes;
-let streamHost; // 应用级宿主；开关关闭时始终为空
+let streamHost; // 应用级宿主；所有入口的开关都关闭时始终为空
 const findStreamTask = id => streamHost?.get(id) ?? requestLanes?.get(id);
 const INTERRUPT_TIMEOUT_MS = 5000;
 
@@ -490,28 +490,45 @@ function initialize(mainWindow, context) {
     }
 
     // 只在启动时读一次：同一次运行里归属规则不变，新旧两条提交路径不会混用。
-    let hostEnabled = false;
-    try { hostEnabled = fs.readJsonSync(path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json')).mainChatStreamHost === true; }
-    catch { /* 首次运行没有设置文件，保持关闭 */ }
-    if (hostEnabled && contextService?.queuePreview) {
-        streamHost = require('../services/chatStreamHost').createChatStreamHost({
+    const hosted = {}; // 入口 → 是否归宿主，每个入口单独开关
+    try {
+        const saved = fs.readJsonSync(path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json'));
+        hosted.main = saved.mainChatStreamHost === true && Boolean(contextService?.queuePreview);
+        hosted.side = saved.sideChatStreamHost === true;
+        hosted.assistant = saved.assistantStreamHost === true;
+        hosted.voice = saved.voiceStreamHost === true;
+    } catch { /* 首次运行没有设置文件，保持关闭 */ }
+    let entries;
+    if (Object.values(hosted).includes(true)) {
+        const { createChatStreamHost, STREAM_ENTRIES } = require('../services/chatStreamHost');
+        entries = STREAM_ENTRIES;
+        streamHost = createChatStreamHost({
             historyQueue: historyMutationQueue, admission: contextService,
             subscriptions: require('../services/streamSubscriptions').createStreamSubscriptions(),
         });
     }
-    // 有宿主时认当前主窗口（可能是关窗后重建的），否则仍只认启动时那个。
-    const isMainWindow = sender => {
-        const window = streamHost && context.getMainWindow ? context.getMainWindow() : mainWindow;
-        return !window?.isDestroyed?.() && window?.webContents === sender;
+    // 归宿主时认当前主窗口（可能是关窗后重建的），否则仍只认启动时那个。
+    const isWindow = (window, sender) => !window?.isDestroyed?.() && window?.webContents === sender;
+    const currentMainWindow = () => (context.getMainWindow ? context.getMainWindow() : mainWindow);
+    const isMainWindow = sender => isWindow(hosted.main ? currentMainWindow() : mainWindow, sender);
+    /** 这次请求归宿主的哪个入口；null 表示走原路径。 */
+    const hostEntry = (sender, context) => {
+        if (!streamHost || !context?.agentId || !context.topicId || context.groupId || context.isGroupMessage) return null;
+        const { agentId, topicId } = context;
+        const main = isWindow(currentMainWindow(), sender);
+        if (/^sidechat_\d+_[0-9a-f]+$/.test(topicId)) return hosted.side && main ? entries.side : null;
+        if (topicId === 'assistant_chat') return hosted.assistant && !main ? entries.assistant : null;
+        if (topicId === `voicechat_${agentId}`) return hosted.voice && !main ? entries.voice : null;
+        return hosted.main && main && context.admissionToken ? entries.main : null;
     };
     ipcMain.handle('chat-stream-host:attach', event => {
-        if (!streamHost || !isMainWindow(event.sender)) return false;
+        if (!streamHost || !isWindow(currentMainWindow(), event.sender)) return false;
         streamHost.attach(event.sender);
         return true;
     });
     ipcMain.handle('chat-stream-host:receipt', (event, action, scope, subject) =>
         streamHost?.receipt(event.sender, action, scope, subject) ?? null);
-    ipcMain.handle('chat-stream:subscribe', (event, messageId) => streamHost?.subscribe(event.sender, messageId) ?? null);
+    ipcMain.handle('chat-stream:subscribe', (event, target, level) => streamHost?.subscribe(event.sender, target, level) ?? null);
     ipcMain.on('chat-stream:unsubscribe', (event, subscriptionId) => streamHost?.unsubscribe(event.sender, subscriptionId));
     ipcMain.on('chat-stream:ack', (event, message) => streamHost?.acknowledge(event.sender, message));
 
@@ -1592,10 +1609,13 @@ function initialize(mainWindow, context) {
         let lane = null;
         let relayTimer;
         let sentTerminal = false;
-        const managed = modelConfig?.stream === true && !isGroupCall && isMainWindow(event.sender)
+        const laneReady = modelConfig?.stream === true && !isGroupCall
+            && agentConfigManager?.readAgentConfig && historyMutationQueue?.readCached;
+        const entry = laneReady ? hostEntry(event.sender, context) : null;
+        const managed = Boolean(entry) || (laneReady && isMainWindow(event.sender)
             && context?.agentId && context.topicId && !context.groupId && !context.isGroupMessage
             && !/^(?:sidechat_|voicechat_|assistant_chat$)/.test(context.topicId)
-            && agentConfigManager?.readAgentConfig && historyMutationQueue?.readCached && contextService?.queuePreview;
+            && contextService?.queuePreview);
         const deliver = packet => {
             if (streamTask?.controller.signal.aborted || event.sender.isDestroyed()) return;
             try { event.sender.send(streamChannel, packet); }
@@ -1670,8 +1690,8 @@ function initialize(mainWindow, context) {
         // 🔧 数据验证和规范化
         try {
             if (modelConfig?.stream === true) {
-                if (managed && streamHost && context.admissionToken) {
-                    streamTask = streamHost.begin(event.sender, messageId, streamOperationId, context);
+                if (entry) {
+                    streamTask = streamHost.begin(event.sender, messageId, streamOperationId, context, entry);
                     streamTask.transport = { vcpServerUrl: vcpUrl, vcpApiKey };
                     const op = streamTask;
                     const cancelled = { type: 'end', cancelled: true, messageId, context };
@@ -1984,7 +2004,7 @@ function initialize(mainWindow, context) {
                 lane = require('../services/chatStreamLane').createDataLane(streamTask, {
                     config, history, context, handoff, admission: contextService,
                     send: owner.hosted ? packet => streamHost.emit(owner, packet) : deliver,
-                    enabled: settings.enableContextCompaction === true,
+                    enabled: settings.enableContextCompaction === true && (!entry || entry.admitted),
                     onDecision() {
                         if (sentTerminal || !streamTask || streamTask.controller.signal.aborted) return;
                         const task = streamTask;
