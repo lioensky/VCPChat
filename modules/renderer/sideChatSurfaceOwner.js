@@ -219,7 +219,7 @@ export async function mountSideChatSurface(container, {
     const forkDescriptor = {
         ...descriptor,
         onFork: async ({ forkLabel, forkMessageId }) => {
-            if (activeSendController || isRegenerating) {
+            if (activeSendController || isRegenerating || pendingRun) {
                 chatCapabilities?.uiHelper?.showToastNotification?.('请等当前回复完成后再开分支', 'warning');
                 return;
             }
@@ -848,7 +848,7 @@ export async function mountSideChatSurface(container, {
     submitInteractiveContent = (text) => {
         if (isDisposed) return;
         const notify = (message) => chatCapabilities?.uiHelper?.showToastNotification?.(message, 'warning');
-        if (activeSendController || isRegenerating || isDeletingMessage || isSavingMessageEdit || !isHistoryLoaded) {
+        if (activeSendController || isRegenerating || isDeletingMessage || isSavingMessageEdit || !isHistoryLoaded || form.hasAttribute('aria-busy')) {
             notify('辅助对话正在处理上一条消息，请稍后再点。');
             return;
         }
@@ -886,14 +886,16 @@ export async function mountSideChatSurface(container, {
         sendBtn.hidden = true;
         stopBtn.hidden = false;
         const event = await run.done;
-        pendingRun = null;
         await loadPromise;
         if (isDisposed) return;
+        // 先重读完再放开：重读会换掉整份历史，不能冲掉这期间提交的提问。
+        if (event?.type === 'committed') await loadHistoryFn().catch(() => {});
+        if (isDisposed) return;
+        pendingRun = null;
         form.removeAttribute('aria-busy');
         sendBtn.hidden = false;
         stopBtn.hidden = true;
-        if (event?.type === 'committed') await loadHistoryFn();
-        else if (event?.type === 'persist_failed') updateStatus('上一条回复没能保存，应用会自动重试，稍后重新打开查看', 'error');
+        if (event?.type === 'persist_failed') updateStatus('上一条回复没能保存，应用会自动重试，稍后重新打开查看', 'error');
         else if (event?.type === 'withdrawn' && event.error) updateStatus(`上一条回复没有生成：${event.error}`, 'error');
         updateComposerState();
     }

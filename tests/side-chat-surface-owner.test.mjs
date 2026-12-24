@@ -619,6 +619,56 @@ test('刷新后上一条回复仍在生成：显示停止、拦住发送，存�
     } finally { await handle.dispose(); dom.window.close(); }
 });
 
+test('上一条回复存上后先重读完历史再放开输入，期间提交不会冲掉提问', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    const f = pendingRunCaps();
+    let release = null, sent = 0;
+    const send = f.caps.manager.sendMessage;
+    f.caps.manager.sendMessage = request => { sent++; return send(request); };
+    const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    try {
+        const form = container.querySelector('form'), input = container.querySelector('textarea');
+        const submit = () => form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+        await waitFor(() => form.hasAttribute('aria-busy') && f.loads() === 1);
+        const read = f.caps.repository.getHistory;
+        f.caps.repository.getHistory = async (...args) => { await new Promise(resolve => { release = resolve; }); return read(...args); };
+        input.value = '下一句';
+        f.control({ type: 'committed' });
+        await waitFor(() => release);
+        submit();
+        assert.deepEqual([sent, input.value, form.hasAttribute('aria-busy')], [0, '下一句', true]);
+        release();
+        await waitFor(() => !form.hasAttribute('aria-busy'));
+        submit();
+        await waitFor(() => sent === 1);
+    } finally { release?.(); await handle.dispose(); dom.window.close(); }
+});
+
+test('刷新后上一条回复仍在生成时，消息按钮不把文字塞进输入框，也不能开分支', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    const f = pendingRunCaps(), toasts = [];
+    let click = null, forked = 0;
+    const createRenderer = f.caps.createRenderer;
+    f.caps.createRenderer = options => { click = options.handleSendMessage; return createRenderer(options); };
+    f.caps.uiHelper = { showToastNotification: message => toasts.push(message) };
+    f.caps.branchApi = { forkBranch: async () => { forked++; } };
+    f.caps.setHistory([{ id: 'u1', role: 'user', content: '问' }]);
+    const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    try {
+        await waitFor(() => container.querySelector('form').hasAttribute('aria-busy') && f.loads() === 1);
+        click('按钮文字');
+        assert.equal(container.querySelector('textarea').value, '');
+        assert.match(toasts[0], /正在处理上一条消息/);
+        const list = container.querySelector('.side-chat-messages-container');
+        list.insertAdjacentHTML('beforeend', '<div class="message-item user" data-message-id="u1"><div class="md-content">问</div></div>');
+        list.querySelector('.md-content').dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        dom.window.document.querySelector('[data-side-chat-action="fork-branch"]').click();
+        await waitFor(() => toasts.length === 2);
+        assert.match(toasts[1], /再开分支/);
+        assert.equal(forked, 0);
+    } finally { await handle.dispose(); dom.window.close(); }
+});
+
 test('刷新后上一条回复没有生成：放开输入并说明原因', async () => {
     const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
     const f = pendingRunCaps();
