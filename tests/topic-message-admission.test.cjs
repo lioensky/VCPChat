@@ -725,6 +725,28 @@ test('拒绝操作时给出中文说明，界面不显示内部代码', async ()
     }
 });
 
+test('终稿写不进历史时，单聊和群聊后面的排队都保留并可继续', async () => {
+    const { withTopicGenerationLease } = require('../modules/services/topicGenerationLease');
+    for (const itemType of ['agent', 'group']) {
+        const target = { ...scope, itemType };
+        const { service, advances } = await fixture();
+        await assert.rejects(withTopicGenerationLease({ admission: service, scope: target, token: 'round-1',
+            operation: async lease => {
+                await service.submit({ scope: target, message: msg('waiting', 'user'), triggerPolicy: 'reply' });
+                await service.submit({ scope: target, message: msg('letter'), triggerPolicy: 'reply' });
+                lease.dispatched();
+                throw new Error('历史写入失败');
+            } }), /历史写入失败/);
+        await tick();
+        assert.deepEqual(service.queuePreview(target).map(entry => [entry.message.id, entry.state]),
+            [['waiting', 'recovered'], ['letter', 'recovered']]);
+        assert.equal(advances.length, 0);
+        assert.equal((await service.resume(target)).success, true);
+        await tick();
+        assert.deepEqual(advances.map(request => request.messageId), ['waiting']);
+    }
+});
+
 test('admission records real deferral separately from durable acceptance', async () => {
     const { service } = await fixture();
     await service.acquire(scope, 'active-round');
