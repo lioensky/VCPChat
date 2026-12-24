@@ -29,6 +29,24 @@ function createJsonField() {
     };
 }
 
+/** 同一条回复反复按全文询问时，只计算新增正文；已定稿（冻结）的调用只序列化一次。 */
+export function createReplyTokenReader() {
+    const known = new WeakMap();
+    let seen = '', weight = 0;
+    return (text, calls = []) => {
+        if (!text.startsWith(seen)) { seen = ''; weight = 0; }
+        weight += textWeight(text.slice(seen.length));
+        seen = text;
+        let callWeight = 0;
+        for (const call of calls) {
+            const size = known.get(call) ?? textWeight(JSON.stringify(call));
+            if (Object.isFrozen(call) && Object.isFrozen(call.function)) known.set(call, size);
+            callWeight += size;
+        }
+        return tokens(weight) + tokens(listWeight(calls.length, callWeight));
+    };
+}
+
 /** 正在生成的回复的 token 估算。参数片段逐片累加，不反复序列化已收到的参数。 */
 export function createReplyTokenEstimate() {
     let text = 0, callCount = 0, callWeight = 0, storedCalls = 0;

@@ -437,3 +437,47 @@ test('工具轮逐次覆盖，存档先回落、复用不重复提示，后续�
     history.pop();
     assert.equal(meter.refresh().report, null);
 });
+
+test('压力计改用增量估算后，生成途中的每次读数与重算全文相同', t => {
+    const dom = new JSDOM('<textarea id="messageInput"></textarea><button id="contextPressureBtn"></button>');
+    t.after(() => dom.window.close());
+    const doc = dom.window.document;
+    const text = (word, times) => word.repeat(times);
+    const histories = [
+        [],
+        [{ id: 'u1', role: 'user', content: text('历史 abc\n', 90) }],
+        [{ id: 'u1', role: 'user', content: '问' }, { id: 'a1', role: 'assistant', content: '答', contextUsage: { inputTokens: 5000, prefixEstimate: 3 } }, { id: 'u2', role: 'user', content: '再问' }],
+        [{ id: 'u1', role: 'user', content: text('很长', 900) }, { id: 'a1', role: 'assistant', content: '答', contextUsage: { inputTokens: 77, prefixEstimate: 1201 } }, { id: 'm', role: 'assistant', content: '旧占位' }],
+    ];
+    const freeze = call => Object.freeze({ ...call, function: Object.freeze(call.function) });
+    const call = (id, args) => ({ id, type: 'function', function: { name: 'vcptools', arguments: args } });
+    const done = freeze(call('c1', '{"q":"中文\\n"}'));
+    const pending = call('c2', '{"q":'); // 同一对象继续变长，不能沿用旧数
+    const steps = [
+        ['先', []], ['先看一下😀', []], ['先看一下😀\n', [done]], ['先看一下😀\n', [done, pending]],
+        () => { pending.function.arguments += '"更多内容"}'; return ['先看一下😀\n回执', [done, pending]]; },
+        ['重新开始', []], ['重新开始', [done]], ['', []],
+    ];
+    for (const history of histories) for (const contextMessageWindowSize of [0, 1, 2]) for (const draft of ['', '草稿']) {
+        doc.getElementById('messageInput').value = draft;
+        const settings = { enableContextCompaction: true };
+        const meter = mountComposerContextPressure({
+            doc, win: dom.window, input: doc.getElementById('messageInput'), button: doc.getElementById('contextPressureBtn'), streamThrottleMs: 0,
+            getSelectedItem: () => ({ id: 'a', type: 'agent', config: { contextTokenLimit: 9000, contextMessageWindowSize, systemPrompt: '系统' } }),
+            getTopicId: () => 't', getHistory: () => history, getSettings: () => settings,
+        });
+        let last = 0;
+        for (const step of steps) {
+            const [content, tool_calls] = typeof step === 'function' ? step() : step;
+            meter.setLiveStream({ messageId: 'm', context: { agentId: 'a', topicId: 't' }, text: content, tool_calls });
+            settings.contextPressureStreamFacts = false;
+            const old = meter.refresh();
+            settings.contextPressureStreamFacts = true;
+            assert.deepEqual(meter.refresh(), old);
+            last = Math.max(last, old.liveStreamTokens);
+        }
+        assert.ok(last > 0);
+        pending.function.arguments = '{"q":';
+        meter.dispose?.();
+    }
+});
