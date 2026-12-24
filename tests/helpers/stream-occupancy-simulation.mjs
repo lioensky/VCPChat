@@ -50,11 +50,14 @@ const loadHandlers = vm.compileFunction(fs.readFileSync(handlersPath, 'utf8'),
 const { createTopicMessageAdmissionHost } = require('../../modules/services/topicMessageAdmissionHost.js');
 const preload = require('../../preloads/api/chat.js').api;
 const { createVcpStreamBridge } = await import('../../modules/chat/vcpStreamBridge.js');
+const { createReturnedMessageReceiver } = await import('../../modules/renderer/returnedMessages.js');
 const { createHostedStreamFeed } = await import('../../modules/renderer/hostedStreamFeed.js');
 const { prepareTopicAdmissionSingleChat } = await import('../../modules/chat/topicAdmissionSingleChat.js');
 await require('../../modules/chat/sleepStreamRequests.js').createSleepStreamRequests({ resume() {} });
 
-const scope = Object.freeze({ itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' });
+const TOPICS = ['topic-a', 'topic-b'].map(topicId => Object.freeze({ itemType: 'agent', itemId: 'agent-a', topicId }));
+const topicNamed = id => TOPICS.find(target => target.topicId === id);
+const TOOL_RETURN = '[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]';
 const HISTORY_FAULT = '历史写入失败', JOURNAL_FAULT = '准入日志写入失败';
 const quiet = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
 
@@ -76,6 +79,8 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
     const gates = []; // 等待放行的磁盘写入、模型请求
     let faults = Math.floor(next() * 4), healthy = false;
     let leaves = 1 + Math.floor(next() * 4); // 最多刷新、关窗几次
+    const topics = chance(0.5) ? TOPICS : TOPICS.slice(0, 1);
+    const topicOf = new Map(); // 回复 ID → 话题
     let step = 0;
     const slow = most => step + Math.floor(next() ** 2 * most); // 多数很快，少数拖很久
     clock.now = 0;
@@ -91,15 +96,21 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             } else { note(`${label} 完成`); apply(); resolve(); }
         } });
     });
-    let history = [], tail = Promise.resolve();
+    const histories = new Map(TOPICS.map(({ topicId }) => [topicId, []])), tails = new Map();
+    const all = () => [...histories.values()].flat();
     const changes = new Map(); // 回复 ID → 写入次数
-    const read = async () => structuredClone(history);
-    const run = operation => { const task = tail.catch(() => {}).then(operation); tail = task; return task; };
+    const read = async ({ topicId }) => structuredClone(histories.get(topicId));
+    const run = ({ topicId }, operation) => {
+        const task = (tails.get(topicId) ?? Promise.resolve()).catch(() => {}).then(operation);
+        tails.set(topicId, task);
+        return task;
+    };
     const queue = {
-        getHistoryPath: () => path.resolve('history.json'), read, readCached: read, run: (_scope, operation) => run(operation),
-        mutate: (_scope, operation) => run(async () => {
+        getHistoryPath: () => path.resolve('history.json'), read, readCached: read, run,
+        mutate: (target, operation) => run(target, async () => {
+            const history = histories.get(target.topicId);
             const value = structuredClone(await operation(structuredClone(history)));
-            await diskWrite(`写历史 [${value.map(m => m.id.replace(/^admission_/, '').slice(0, 9)).join(' ')}]`, HISTORY_FAULT, () => {
+            await diskWrite(`写历史 ${target.topicId} [${value.map(m => m.id.replace(/^admission_/, '').slice(0, 9)).join(' ')}]`, HISTORY_FAULT, () => {
                 for (const message of value) {
                     if (message.role !== 'assistant') continue;
                     const old = history.find(m => m.id === message.id);
@@ -107,9 +118,9 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
                     changes.set(message.id, (changes.get(message.id) ?? 0) + 1);
                     if (changes.get(message.id) > 1) violate('重复写入', `回复 ${message.id} 写了 ${changes.get(message.id)} 次`);
                 }
-                history = value;
+                histories.set(target.topicId, value);
             });
-            return { success: true, history: structuredClone(history) };
+            return { success: true, history: structuredClone(value) };
         }),
     };
 
@@ -117,8 +128,12 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
     const handlers = new Map();
     const ipcMain = { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn), removeHandler: name => handlers.delete(name) };
     let window = null, page = null, contentsCount = 0, booting = false;
-    world = { enabled, store: { snapshotsBeforeAwait: true, load: async () => [], loadState: async () => ({ entries: [], standaloneLeases: [] }),
-        save: () => diskWrite('写准入日志', JOURNAL_FAULT, () => {}) } };
+    let journal = { entries: [], standaloneLeases: [] };
+    world = { enabled, store: { snapshotsBeforeAwait: true, load: async () => [], loadState: async () => structuredClone(journal),
+        save(entries, standaloneLeases = [], dispatchReceipts = []) {
+            const value = structuredClone({ entries, standaloneLeases, dispatchReceipts });
+            return diskWrite('写准入日志', JOURNAL_FAULT, () => { journal = value; });
+        } } };
     const admission = await createTopicMessageAdmissionHost({ appDataRoot: path.resolve('.'), historyQueue: queue, validate: async () => {},
         getMainWindow: () => window, ipcMain, logger: quiet });
     const { service } = admission;
@@ -129,16 +144,6 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         if (claim) dispatched.add(/^(regen|manual)_/.test(token) ? token.replace('_', 'reply_') : `admission_${token}`);
         return claim;
     };
-    const cleared = new Map(); // 按“生成失败清空排队”规则丢掉的消息
-    const failNow = service.failNow.bind(service);
-    service.failNow = (target, token, error) => {
-        const reason = String(error?.message ?? error);
-        if ([...service.leases.values()].includes(token)) {
-            for (const entry of service.entries) if (!entry.committed || entry.leaseToken !== token) cleared.set(entry.message.id, reason);
-            note(`清空排队：${reason}`);
-        }
-        return failNow(target, token, error);
-    };
 
     /* 模型 */
     const requests = [], answered = new Set();
@@ -147,7 +152,9 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         if (url.endsWith('/interrupt')) return Response.json({ success: true });
         const request = { id: body.requestId, live: true, end() { request.live = false; } };
         note(`发出请求 ${request.id}`);
-        if (requests.some(r => r.live)) violate('并发请求', `${request.id} 与 ${requests.find(r => r.live).id} 同时在途`);
+        request.topic = topicOf.get(request.id);
+        const rival = requests.find(r => r.live && r.topic === request.topic);
+        if (rival) violate('并发请求', `${request.id} 与 ${rival.id} 同时在途`);
         if (requests.some(r => r.id === request.id)) violate('重复派发', `${request.id} 发了两次`);
         if (stoppedEarly.has(request.id)) violate('停止后又发出', request.id);
         requests.push(request);
@@ -170,9 +177,12 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
                 return { choices: [{ message: { content: reply } }] };
             }) };
         }
-        const parts = [`data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\n`, 'data: [DONE]\n\n'];
+        const say = content => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`;
+        // 停在工具返回处的回复会接续（中继）；返回后又接着写的不会
+        const parts = [...(chance(0.4) ? [say(TOOL_RETURN), ...(chance(0.4) ? [say(reply)] : [])] : [say(reply)]), 'data: [DONE]\n\n'];
+        const total = parts.length;
         return { ok: true, headers: new Map(), body: { getReader: () => ({
-            read: () => gate(`流 ${request.id} ${parts.length === 2 ? '首包' : '结束'}`, () => {
+            read: () => gate(`流 ${request.id} ${parts.length === 1 ? '结束' : parts.length === total ? '首包' : '续包'}`, () => {
                 const value = parts.shift();
                 if (!parts.length) request.end();
                 return { done: false, value: new TextEncoder().encode(value) };
@@ -187,6 +197,11 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
 
     /* 用户眼里发生过的事 */
     const messages = new Map(); // 提问 ID → { accepted, stopped, restored }
+    const restore = (messageIds, topicId, name) => messageIds.forEach(id => {
+        note(`${name} 放回输入框 ${id}（${topicId}）`);
+        messages.get(id).restored = true;
+    });
+    const withdrawals = new Map(); // 点过 × 的排队条目 → 消息
     const retracts = []; // { questionId, replyId, hosted, outcome, page }
     const questions = new Map(); // 回复 ID → 提问 ID
     const strays = []; // 拿已结束的回复配上别的提问去撤回：什么都不该删
@@ -196,7 +211,7 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
     const pages = [];
     class Page {
         constructor(contents) {
-            Object.assign(this, { contents, alive: true, outbox: [], inbox: [], runs: new Map(), stoppedBeforeStart: new Set(), unsaved: new Map(), number: pages.length + 1, name: `文档${pages.length + 1}` });
+            Object.assign(this, { contents, alive: true, outbox: [], inbox: [], runs: new Map(), stoppedBeforeStart: new Set(), unsaved: new Map(), relays: new Set(), scope: pick(topics), number: pages.length + 1, name: `文档${pages.length + 1}` });
             pages.push(this);
             const ipc = new EventEmitter();
             this.ipc = Object.assign(ipc, {
@@ -208,11 +223,15 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             contents.send = (channel, payload) => { if (this.alive) this.inbox.push({ channel, payload: structuredClone(payload) }); };
             this.api = Object.fromEntries(Object.entries(preload).filter(([, entry]) => entry.build).map(([name, entry]) => [name, entry.build({ ipcRenderer: ipc })]));
             this.api.getAgentConfig = () => ipc.invoke('test:agent-config');
-            this.api.getChatHistory = () => ipc.invoke('test:history');
+            this.api.getChatHistory = (_agentId, topicId) => ipc.invoke('test:history', { topicId });
             this.bridge = createVcpStreamBridge({ createConsumer: event => this.consumer(event), reportError() {} });
             const feed = createHostedStreamFeed({ chatAPI: this.api, isHidden: () => false, reportError() {} });
             feed.onVCPStreamEvent(packet => this.accept(packet), () => true);
             this.api.onTopicAdmissionAdvance(request => { void this.advance(request).catch(() => {}); });
+            // 只有窗口还在、真的放回了才算交还；刷新时草稿由 beforeunload 送出（mainChatDraftOwner）
+            this.returned = createReturnedMessageReceiver({ api: this.api, flush() {}, reportError() {},
+                restore: (list, target) => { if (this.alive) restore(list.map(message => message.id), target.topicId, this.name); } });
+            void this.returned.refresh().catch(() => {});
         }
         accept(packet) {
             const removing = retracts.find(r => r.replyId === packet.messageId && r.received < this.number && r.outcome?.code !== 'STALE_REQUEST');
@@ -220,7 +239,7 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             if (packet.type === 'stream-saved') return void this.unsaved.delete(packet.messageId);
             const accepted = this.bridge.accept(packet);
             if (accepted && !this.runs.has(packet.messageId)) {
-                this.runs.set(packet.messageId, { id: packet.messageId, token: packet.context.admissionToken, streaming: true });
+                this.runs.set(packet.messageId, { id: packet.messageId, token: packet.context.admissionToken, scope: topicNamed(packet.context.topicId), streaming: true });
             }
             if (!accepted && packet.mainLane && this.stoppedBeforeStart.delete(packet.messageId)) {
                 void this.api.interruptVcpRequest({ messageId: packet.messageId, streamOperationId: packet.streamOperationId, closeLocal: true });
@@ -229,7 +248,9 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         // mainChatStreamConsumer + mainChatSurfaceAdapter 的保存与收尾
         consumer({ messageId, context }) {
             let final = null;
+            const scope = topicNamed(context.topicId);
             return {
+                acceptDecision: () => { this.relays.add(messageId); },
                 prepare: async event => { if (event.terminalMessage) final = event.terminalMessage; },
                 persist: async ({ terminal }) => {
                     const message = final ?? { id: messageId, role: 'assistant', agentId: scope.itemId, content: '（中止）', timestamp: 1, admissionToken: context.admissionToken };
@@ -241,7 +262,10 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
                         throw new Error('unsaved');
                     }
                     if (terminal.kind === 'failed') await this.api.topicAdmissionUncertain(scope, context.admissionToken, '流式生成失败');
-                    else await this.api.topicAdmissionRelease(scope, context.admissionToken, { saved: true });
+                    else if (this.relays.has(messageId) && terminal.kind === 'completed') { // chatManager.finishStreamAdmissionRelay
+                        const receipt = await this.api.topicAdmissionRelay(scope, context.admissionToken, { saved: true }).catch(error => ({ error: error.message }));
+                        if (!receipt?.success) await this.api.topicAdmissionUncertain(scope, context.admissionToken, receipt?.error ?? receipt?.code);
+                    } else await this.api.topicAdmissionRelease(scope, context.admissionToken, { saved: true });
                     return message;
                 },
             };
@@ -249,6 +273,8 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         // renderer.js 的 onTopicAdmissionAdvance
         async advance(request) {
             let acknowledged = false, run = null;
+            const scope = topicNamed(request.scope.topicId);
+            topicOf.set(`admission_${request.token}`, scope.topicId);
             if (!request.automatic) questions.set(`admission_${request.token}`, request.messageId);
             try {
                 const operation = await prepareTopicAdmissionSingleChat({
@@ -258,9 +284,9 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
                         if (!result?.success) throw new Error(result?.error || '终稿保存失败');
                     },
                     onStarting: async ({ message, streaming }) => {
-                        run = { id: message.id, token: request.token, streaming, questionId: message.replyToMessageId };
+                        run = { id: message.id, token: request.token, streaming, scope, questionId: message.replyToMessageId };
                         this.runs.set(run.id, run);
-                        if (chance(0.5)) await this.api.getChatHistory(); // 占位先出现，界面同步历史后才发
+                        if (chance(0.5)) await this.api.getChatHistory(scope.itemId, scope.topicId); // 占位先出现，界面同步历史后才发
                     },
                     isStopped: id => this.stoppedBeforeStart.delete(id),
                     onCommitted: async () => { this.runs.delete(run.id); },
@@ -276,19 +302,22 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             }
         }
         async ask() {
-            const id = `问${++count}`, entry = { accepted: false };
+            const { scope } = this;
+            const id = `问${++count}`, entry = { accepted: false, topic: scope.topicId };
             messages.set(id, entry);
-            note(`${this.name} 提问 ${id}`);
+            note(`${this.name} 提问 ${id}（${scope.topicId}）`);
             const receipt = await this.api.topicAdmissionSubmit({ scope, message: { id, role: 'user', content: id }, triggerPolicy: 'reply' });
             entry.accepted = receipt?.success === true;
         }
         // 重新生成、续写：先取得占用，再准备，再发（messageContextMenu.js、event-listeners.js）
         async again(kind) {
+            const { scope } = this;
             const token = `${kind}_${++count}`, id = `${kind}reply_${count}`;
+            topicOf.set(id, scope.topicId);
             note(`${this.name} ${kind === 'regen' ? '重新生成' : '续写'} ${id}`);
             const acquired = await this.api.topicAdmissionAcquire(scope, token);
             if (!acquired?.success) return;
-            const run = { id, token, streaming: chance(0.6) };
+            const run = { id, token, scope, streaming: chance(0.6) };
             let dispatched = false, owned = false, done = false;
             try {
                 await this.api.getAgentConfig();
@@ -317,12 +346,12 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         }
         // mainChatSendOwner.stopSingleNow
         async stop(run, retract) {
-            const { id, token, questionId } = run;
+            const { id, token, questionId, scope } = run;
             run.stopped = true;
             if (questionId) messages.get(questionId).stopped = true;
             retract &&= Boolean(questionId);
             note(`${this.name} ${retract ? '撤回' : '停止'} ${id}`);
-            for (const [message, entry] of messages) if (!history.some(m => m.id === message)) entry.stopped = true;
+            for (const [message, entry] of messages) if (entry.topic === scope.topicId && !present(message)) entry.stopped = true;
             void this.api.topicAdmissionCancelPending(scope);
             const record = retract ? { questionId, replyId: id, streaming: run.streaming, page: this, outcome: null, done: false } : null;
             if (record) retracts.push(record);
@@ -339,13 +368,31 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             const outcome = await local, answer = await hosted;
             if (!outcome && !answer && run.streaming) void this.api.topicAdmissionRelease(scope, token, { saved: true });
             this.runs.delete(id);
-            if (!record || answer) return;
-            const removed = await this.ipc.invoke('test:remove', [id, questionId]);
+            if (!record || answer || this.scope !== scope) return; // 切走后窗口自己的撤回不再执行，问答照样保留
+            if (!this.alive) return;
+            restore([questionId], scope.topicId, this.name);
+            const removed = await this.ipc.invoke('test:remove', scope, [id, questionId]);
             record.outcome = removed;
             record.done = true;
         }
+        // messageContextMenu.js 的“中止回复”：不撤回，后台没认领时在本地收尾
+        async menuStop(run) {
+            const { id, questionId, scope } = run;
+            run.stopped = true;
+            if (questionId) messages.get(questionId).stopped = true;
+            note(`${this.name} 右键中止 ${id}`);
+            void this.api.topicAdmissionCancelPending(scope);
+            const result = await this.api.interruptVcpRequest({ messageId: id });
+            if (result?.success) return;
+            if (!await this.bridge.cancelOperation(id, 'agent-interrupt-failed')) this.runs.delete(id);
+        }
+        switchTopic() {
+            this.scope = topics.find(target => target !== this.scope);
+            note(`${this.name} 切到 ${this.scope.topicId}`);
+        }
         stray(id) {
-            const other = [...messages.keys()].findLast(question => question !== questions.get(id) && history.some(m => m.id === question));
+            const scope = topicNamed(topicOf.get(id));
+            const other = [...messages.keys()].findLast(question => question !== questions.get(id) && histories.get(scope.topicId).some(m => m.id === question));
             if (!other) return;
             note(`${this.name} 错配撤回 ${id} + ${other}`);
             strays.push(other);
@@ -355,12 +402,13 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             note(`${this.name} 重试保存 ${id}`);
             for (const record of retracts) if (record.replyId === id) record.resaved = true; // 用户撤回后又点了重试保存
             this.unsaved.delete(id);
+            const scope = topicNamed(topicOf.get(id));
             return this.api.topicAdmissionPersistAssistant(scope, message).then(saved => { if (!saved?.success) this.unsaved.set(id, message); });
         }
     }
     handlers.set('test:agent-config', async () => ({ name: '甲', model: 'm', systemPrompt: '', streamOutput: chance(0.7) }));
-    handlers.set('test:history', () => read());
-    handlers.set('test:remove', (_event, ids) => queue.mutate(scope, value => value.filter(m => !ids.includes(m.id)))
+    handlers.set('test:history', (_event, target) => read(target));
+    handlers.set('test:remove', (_event, target, ids) => queue.mutate(target, value => value.filter(m => !ids.includes(m.id)))
         .then(() => ({ success: true }), error => ({ success: false, error: error.message })));
 
     const newContents = () => Object.assign(new EventEmitter(), { id: ++contentsCount, dead: false, isDestroyed() { return this.dead; }, send() {} });
@@ -375,7 +423,8 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         const { name, args, resolve, reject } = target.outbox.shift();
         note(`${target.name}${target.alive ? '' : '（已离开）'} → ${name}`);
         if (name === 'topic-admission:cancel-pending') { // 停止连带取消此刻的排队：交还，或已进历史就留在那里
-            for (const entry of [...service.entries, ...(service.savingEntries ?? [])]) messages.get(entry.message.id) && (messages.get(entry.message.id).stopped = true);
+            const mine = entry => entry.scope.topicId === args[0].topicId;
+            for (const entry of [...service.entries, ...(service.savingEntries ?? [])].filter(mine)) messages.get(entry.message.id) && (messages.get(entry.message.id).stopped = true);
         }
         if (name === 'interrupt-vcp-request' && target.alive && !dispatched.has(args[0].messageId)) stoppedEarly.add(args[0].messageId);
         let result;
@@ -390,7 +439,7 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         }
         Promise.resolve(result).then(value => {
             if (record) record.outcome = value;
-            for (const message of value?.dropped ?? []) messages.get(message.id).restored = true; // 交还输入框
+            if (name === 'topic-admission:withdraw' && value?.success) messages.get(withdrawals.get(args[1])).withdrawn = true;
             if (target.alive) target.inbox.push({ resolve, value: structuredClone(value) });
         }, error => { if (target.alive) target.inbox.push({ resolve: reject, value: error }); });
     };
@@ -434,6 +483,11 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         topicAdmission: service, agentConfigManager: { readAgentConfig: async () => ({}) }, getMainWindow: () => window });
     boot();
 
+    const present = id => all().some(m => m.id === id);
+    const busy = target => [...service.leases.keys()].some(key => key.includes(target.topicId));
+    const queued = target => service.entries.filter(entry => entry.scope.topicId === target.topicId);
+    // 界面上的按钮（topicAdmissionQueueView.js）：“继续”只在停下的条目上，没入场的才有“×”
+    const paused = target => queued(target).some(entry => ['recovered', 'failed'].includes(entry.state)) && !busy(target);
     const moves = () => {
         const list = [];
         for (const target of pages) {
@@ -448,13 +502,23 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
     const mail = () => pages.some(target => target.outbox.length || target.inbox.length);
     const actions = () => {
         const list = [];
-        const active = page && [...page.runs.values()].filter(r => !r.stopped);
+        const active = page && [...page.runs.values()].filter(r => !r.stopped && r.scope === page.scope);
+        if (page && topics.length > 1) list.push(() => page.switchTopic());
+        if (page && paused(page.scope)) list.push(() => { note('点继续'); void page.api.topicAdmissionResume(page.scope); });
+        const waiting = page && queued(page.scope).find(entry => !entry.committed && !entry.commitStarted && !entry.kind);
+        if (waiting && chance(0.3)) list.push(() => {
+            note(`点 × ${waiting.message.id}`);
+            withdrawals.set(waiting.entryId, waiting.message.id);
+            void page.api.topicAdmissionWithdraw(page.scope, waiting.entryId);
+        });
         if (page && count < 7) {
             list.push(() => page.ask(), () => page.ask());
-            if (!service.leases.size && !service.entries.length) list.push(() => page.again('regen'), () => page.again('manual'));
+            if (!busy(page.scope) && !queued(page.scope).length) list.push(() => page.again('regen'), () => page.again('manual'));
         }
         if (active?.length) list.push(() => page.stop(active.at(-1), true), () => page.stop(active.at(-1), true), () => page.stop(active.at(-1), false));
-        const finished = page && [...questions.keys()].filter(id => history.some(m => m.id === id) && !page.runs.has(id));
+        const shown = active?.filter(r => page.bridge.hasMainLane(r.id)).at(-1);
+        if (shown) list.push(() => page.menuStop(shown));
+        const finished = page && [...questions.keys()].filter(id => present(id) && !page.runs.has(id));
         if (finished?.length && !strays.length) list.push(() => page.stray(pick(finished)));
         if (page?.unsaved.size) list.push(() => page.retry([...page.unsaved][0]));
         if (!window) list.push(openWindow);
@@ -472,7 +536,7 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             act(!pending.length || chance(0.16) ? pick(actions()) : pick(pending));
             await settled();
         }
-        // 收尾：磁盘恢复、窗口在场，用户对停下的排队点“继续”
+        // 收尾：磁盘恢复、窗口在场，用户只在有“继续”按钮时点它；其余必须自己走完
         healthy = true;
         note('—— 磁盘恢复，窗口在场 ——');
         let idle = 0;
@@ -480,12 +544,14 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             if (!window) openWindow();
             const pending = moves();
             if (pending.length) act(pick(pending));
-            else if (service.leases.size) { idle++; if (dueTimer()) fireTimer(); }
-            else if (service.entries.some(e => e.state === 'uncertain')) {
-                idle++;
-                void page.api.topicAdmissionCancelPending(scope);
-            } else if (service.entries.length) { idle++; void page.api.topicAdmissionResume(scope); }
-            else break;
+            else if (dueTimer() && (service.leases.size || service.entries.length)) { idle++; fireTimer(); }
+            else if (topics.some(paused)) { idle++; note('点继续'); void page.api.topicAdmissionResume(topics.find(paused)); }
+            else if (service.entries.some(e => e.kind === 'lease-diagnostic')) { // 取得占用时写日志失败，原有规则要重启应用才解开
+                note('重启应用');
+                service.ready = false;
+                await Promise.all([service.save(service.entries), settled().then(() => { while (gates.length) gates.shift().open(); })]);
+                await Promise.all([service.initialize(), settled().then(() => { while (gates.length) gates.shift().open(); })]);
+            } else break;
             await settled();
         }
 
@@ -493,22 +559,21 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             const [token] = service.leases.values(), removed = retracts.find(r => r.replyId === `admission_${token}`);
             violate('占用不归零', `${token} 仍占用${!removed ? '' : removed.outcome?.success ? '（已撤回，删除成功）' : removed.outcome ? '（撤回失败）' : requests.some(r => r.id === `admission_${token}`) ? '（撤回未受理）' : '（登记前撤回）'}`);
         } else if (service.entries.length) violate('排队不前进', service.entries.map(e => `${e.message.id}:${e.state}`).join());
-        const present = id => history.some(m => m.id === id);
-        for (const id of new Set(history.map(m => m.id))) if (history.filter(m => m.id === id).length > 1) violate('重复写入', id);
+        if (service.returned.length) violate('交还没人签收', service.returned.map(e => e.message.id).join());
+        const written = all().map(m => m.id);
+        for (const id of new Set(written)) if (written.filter(other => other === id).length > 1) violate('重复写入', id);
+        for (const [id, entry] of messages) if (present(id) && !histories.get(entry.topic).some(m => m.id === id)) violate('写错话题', id);
         for (const r of retracts) {
             const left = [r.questionId, r.replyId].filter(present);
             if (!left.length) continue;
             // 开关关闭时撤回由窗口自己删，窗口没做完、或非流式回复停不下来，都是原有行为。
             if (enabled ? r.outcome?.success ?? (r.received && !r.done && !r.expired) : r.outcome?.success && r.streaming && !r.resaved) violate('撤回后仍在', `${left.join('、')}（${r.replyId}）`);
         }
-        const retracted = new Set(retracts.map(r => r.questionId));
+        // 每条受理过的消息必须在历史里，或回到输入框，或由用户亲手点 × 撤掉；没有别的去处
         for (const [id, entry] of messages) {
-            if (!entry.accepted || entry.restored || retracted.has(id)) continue;
-            const reason = cleared.get(id);
-            if (!present(id)) {
-                if (strays.includes(id)) violate('误删', id);
-                else if (!reason?.includes(HISTORY_FAULT)) violate('排队消息丢失', `${id}${reason ? `：${reason}` : ''}`);
-            } else if (!entry.stopped && !reason && ![...dispatched].some(reply => questions.get(reply) === id)) violate('提问从未发出', id);
+            if (!entry.accepted || entry.restored || entry.withdrawn) continue;
+            if (!present(id)) violate(strays.includes(id) ? '误删' : '消息丢失', id);
+            else if (!entry.stopped && ![...dispatched].some(reply => questions.get(reply) === id)) violate('提问从未发出', id);
         }
     } finally {
         void admission.dispose().catch(() => {});
