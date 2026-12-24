@@ -189,11 +189,11 @@
             else if (valid(active)) nextId = active;
             else if (git.workspaces.length) nextId = git.workspaces[0].id;
 
-            renderWorkspaceSelect();
             if (nextId !== git.workspaceId) {
                 resetWorkspaceView(nextId);
                 if (nextId) localStorage.setItem(GIT_WS_KEY, nextId);
             }
+            renderWorkspaceSelect(); // 先定下工作区再刷新选择框，两者才一致
             if (git.workspaceId) await refreshStatus({ quiet });
             else renderEmptyWorkspaces();
         } catch (error) {
