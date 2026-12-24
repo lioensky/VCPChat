@@ -255,7 +255,7 @@ if (!process.versions.electron) {
         assert.equal(new Set(history().map(message => message.id)).size, history().length);
         console.log('rebuild: ok');
 
-        // 7. 没有窗口、有排队：保存先失败后成功，不推进；窗口回来才轮到下一条。
+        // 7. 没有窗口、有排队：保存先失败后成功，存上就归还；下一条入场后等窗口回来才发出，不丢。
         await ask();
         emit('先失败');
         await waitFor(async () => await text() === '先失败', 'chunk before windowless failure');
@@ -263,11 +263,11 @@ if (!process.versions.electron) {
         window.destroy();
         failWrites = 1;
         response.end('data: [DONE]\n\n');
+        response = null;
         await waitFor(() => admission.service.snapshot(scope).some(entry => entry.state === 'uncertain'), 'windowless uncertain');
         await waitFor(() => replies().at(-1).content === '先失败', 'windowless retry');
         await new Promise(resolve => setTimeout(resolve, 300));
-        assert.deepEqual([admission.service.queuePreview(scope).filter(entry => entry.state === 'queued').map(entry => entry.message.id), history().some(m => m.id === 'q-next')], [['q-next'], false]);
-        response = null;
+        assert.deepEqual([admission.service.queuePreview(scope).map(entry => [entry.message.id, entry.state]), response], [[['q-next', 'advancing']], null]);
         window = openWindow();
         await openPage();
         await waitFor(() => response, 'queued request after rebuild');
@@ -306,6 +306,26 @@ if (!process.versions.electron) {
         assert.deepEqual([replies().at(-1).content, history().filter(m => m.id === `u${asked}`).length], ['接着回', 1]);
         assert.deepEqual(await run('view.errors'), []);
         console.log('reload after ack: ok');
+
+        // 10. 推进已确认、请求没发出时撤回并立刻刷新：问答不留、不发请求、占用归还，下一条照常。
+        const untouched = history();
+        await run('window.holdStart = true');
+        await run(`ask(${JSON.stringify(url)}, 'u${++asked}')`);
+        await waitFor(() => run('window.held === true'), 'held before retract');
+        response = null;
+        const cleared = new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+        void run(`retract('u${asked}'); location.reload()`).catch(() => {});
+        await cleared;
+        await idle();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        assert.deepEqual([history(), response], [untouched, null]);
+        await waitFor(() => run('window.ready === true'), 'ready after retract');
+        await ask();
+        emit('照常');
+        response.end('data: [DONE]\n\n');
+        await idle();
+        assert.equal(replies().at(-1).content, '照常');
+        console.log('retract before dispatch, then reload: ok');
 
         clearTimeout(watchdog);
         server.closeAllConnections();
