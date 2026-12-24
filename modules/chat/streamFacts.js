@@ -1,36 +1,11 @@
 import { createNativeToolCallStream } from './nativeToolCallStream.js';
-import { splitLeadingReceipt } from './hostedToolHistory.js';
+import { advanceLeadingReceipt } from './hostedToolHistory.js';
 import { normalizeStreamTerminal } from './streamSession.js';
 import { buildTerminalPayload, updateDrafts } from './streamTerminalPayload.js';
 import { createToolBoundaryTracker } from './toolBoundaryTracker.js';
 import { createReplyTokenEstimate } from './replyTokenEstimate.js';
-import { TOOL_BATCH_END_PREFIX, TOOL_BATCH_START_PREFIX } from '../renderer/toolBatchRegions.js';
 
-const ROLE_START = '<<<[ROLE_DIVIDE_USER]>>>';
-const ROLE_END = '<<<[END_ROLE_DIVIDE_USER]>>>';
 const freeze = Object.freeze;
-
-/**
- * 结构化调用之后的开头文本还能否成为它的回执。返回：
- * null = 已不可能；'' = 标记还没收全；否则为该批次的结束符。
- */
-function receiptEndToken(text) {
-    let head = text.trimStart();
-    if (ROLE_START.startsWith(head)) return '';
-    if (head.startsWith(ROLE_START)) head = head.slice(ROLE_START.length).trimStart();
-    if (TOOL_BATCH_START_PREFIX.startsWith(head)) return '';
-    if (!head.startsWith(TOOL_BATCH_START_PREFIX)) return null;
-    const id = /^([^\]\r\n]*)(\]?>{0,3})/.exec(head.slice(TOOL_BATCH_START_PREFIX.length));
-    if (id[1] && id[2] === ']>>>') return `${TOOL_BATCH_END_PREFIX}${id[1]}]>>>`;
-    return TOOL_BATCH_START_PREFIX.length + id[0].length === head.length && (id[1] || !id[2]) ? '' : null;
-}
-
-/** 批次已闭合但外层角色标记还没收全时，后续分片仍可能封存它。 */
-function roleEndPending(text, endToken) {
-    const rest = text.slice(text.indexOf(endToken) + endToken.length).trimStart();
-    return ROLE_END.startsWith(rest)
-        || (rest.startsWith(ROLE_END) && /^[ \t]*\r?$/.test(rest.slice(ROLE_END.length)));
-}
 
 /**
  * 一次流式回复的唯一事实：无损原文、不可变封存段、活动尾、FC 草稿、工具边界和终稿。
@@ -49,7 +24,7 @@ export function createStreamFacts({ operationId = null } = {}) {
     let tail = '', tailStart = 0;
     let structured = false;
     // 最近一批结构化调用还没有等到回执；deciding 表示开头文本是否属于回执尚未确定，此时不能封存。
-    let awaitingReceipt = false, deciding = false, endToken = '', window = '';
+    let awaitingReceipt = false, deciding = false, progress;
     let lastReceiptEnd = 0;
     let terminal = null;
     let materialized = null;
@@ -62,23 +37,14 @@ export function createStreamFacts({ operationId = null } = {}) {
     }
 
     function matchReceipt(text) {
-        if (!endToken) {
-            const token = receiptEndToken(tail);
-            if (token === null) { deciding = false; return; }
-            if (!token) return;
-            endToken = token;
-            window = tail;
-        } else window += text;
-        const closed = window.includes(endToken);
-        // 结束符一旦出现就保留在窗口里，直到确定能否封存。
-        if (!closed) { window = window.slice(-endToken.length); return; }
-        window = endToken;
-        const receipt = splitLeadingReceipt(tail);
-        if (receipt) {
-            lastReceiptEnd = tailStart + receipt.raw.indexOf(receipt.receipt) + receipt.receipt.length;
-            seal('receipt', receipt.raw.length);
+        const step = advanceLeadingReceipt(progress, text, tail);
+        progress = step.progress;
+        if (step.sealed) {
+            const { raw, receipt } = step.sealed;
+            lastReceiptEnd = tailStart + raw.indexOf(receipt) + receipt.length;
+            seal('receipt', raw.length);
             awaitingReceipt = deciding = false;
-        } else if (!roleEndPending(tail, endToken)) deciding = false;
+        } else if (progress?.dead) deciding = false;
     }
 
     function accept(value) {
@@ -93,7 +59,7 @@ export function createStreamFacts({ operationId = null } = {}) {
             estimate.commitCalls(tool_calls);
             drafts.clear();
             structured = awaitingReceipt = deciding = true;
-            endToken = '';
+            progress = undefined;
             return;
         }
         chunkCount++;

@@ -1,9 +1,7 @@
-import {
-    collectToolDataRanges, collectCodeDomainsOutsideToolResults,
-    TOOL_RESULT_START_MARKER, TOOL_RESULT_END_MARKER,
-} from '../renderer/toolResultRegions.js';
+import { collectToolDataRanges, TOOL_RESULT_START_MARKER, TOOL_RESULT_END_MARKER } from '../renderer/toolResultRegions.js';
 import { TOOL_BATCH_END_PREFIX, TOOL_BATCH_START_PREFIX } from '../renderer/toolBatchRegions.js';
-import { findUnclosedToolRequest, replaceToolRequestBlocks, TOOL_REQUEST_START_MARKER } from '../renderer/toolRequestScanner.js';
+import { collectToolProtocolDomains, isToolReceiptClosed } from '../renderer/toolReturnBoundary.js';
+import { TOOL_REQUEST_START_MARKER } from '../renderer/toolRequestScanner.js';
 
 const STARTS = [TOOL_REQUEST_START_MARKER, TOOL_BATCH_START_PREFIX, TOOL_RESULT_START_MARKER];
 const REQUEST_END = /\[END_TOOL_REQUEST\]>>/i;
@@ -21,13 +19,6 @@ function unsettledLine(line) {
     const rest = line.replace(/^<{2,4}\[END_TOOL_REQUEST\]>{2,4}/i, '');
     return (!rest && Boolean(line)) || REQUEST_END_UNSETTLED.test(rest) || BATCH_OPENING.test(line)
         || line.endsWith(TOOL_REQUEST_START_MARKER) || /VCP调用结果结束\]\][ \t]*$/.test(line);
-}
-
-/** findToolReturnBoundary 只对旧式回执加这道检查：同一行里的内层字面量不算外层结束。 */
-function legacyDepthClosed(raw) {
-    let depth = 0;
-    for (const [marker] of raw.matchAll(/\[\[VCP调用结果信息汇总:|VCP调用结果结束\]\]/g)) depth += marker[0] === '[' ? 1 : -1;
-    return depth === 0;
 }
 
 /**
@@ -53,25 +44,16 @@ export function createToolBoundaryTracker() {
         scannedChars += tail.length;
         const text = tail;
         const protocol = hasStart(text);
-        const ranges = protocol ? collectToolDataRanges(text) : [];
-        const requests = [];
-        let recovered = -1;
-        if (protocol) replaceToolRequestBlocks(text, (match, _content, start, end, detail) => {
-            requests.push({ start, end });
-            if (recovered < 0 && detail.field?.recoveredFromUnclosedField) recovered = start;
-            return match;
-        }, { toolResultRanges: ranges });
-        const request = protocol ? findUnclosedToolRequest(text)?.startIndex ?? -1 : -1;
-        const codes = protocol ? collectCodeDomainsOutsideToolResults(text, ranges) : [];
-        const guarded = collectCodeDomainsOutsideToolResults(text, ranges, { includeUnclosedInline: true });
+        const { ranges, requests, codes, openRequest: request, recovered, proseCodesAt } =
+            collectToolProtocolDomains(text, protocol ? collectToolDataRanges(text) : []);
+        const guarded = proseCodesAt(text.length);
 
         const receipts = ranges.filter(range => ![...codes, ...requests].some(domain =>
             range.start >= domain.start && range.start < domain.end));
         const summarize = (kept, asked) => {
             const last = kept.at(-1);
             if (!last) return { receipt: carry.receipt, requestAfter: carry.requestAfter || asked.length > 0 };
-            const safe = last.closed && (last.batchId !== undefined || legacyDepthClosed(text.slice(last.start, last.end)));
-            return { receipt: safe ? base + last.end : 0, requestAfter: asked.some(item => item.start >= last.end) };
+            return { receipt: isToolReceiptClosed(text, last) ? base + last.end : 0, requestAfter: asked.some(item => item.start >= last.end) };
         };
         const next = { ...summarize(receipts, requests), open: request >= 0 };
 
@@ -85,8 +67,10 @@ export function createToolBoundaryTracker() {
             cut = lineStart(text, Math.min(text.length, ...owners));
             for (let moved = true; moved;) {
                 moved = false;
-                for (const domain of [...ranges, ...requests, ...guarded]) {
-                    if (domain.start < cut && domain.end > cut) { cut = lineStart(text, domain.start); moved = true; }
+                // 请求前没配对的反引号决定了请求前那段的配对，不能从它中间切开。
+                const prose = requests.some(item => item.start >= cut) ? proseCodesAt(cut).filter(item => !item.closed) : [];
+                for (const domain of [...ranges, ...requests, ...codes, ...guarded, ...prose]) {
+                    if (domain.start < cut && (domain.end > cut || prose.includes(domain))) { cut = lineStart(text, domain.start); moved = true; }
                 }
             }
         }

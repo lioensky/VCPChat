@@ -6,9 +6,7 @@ import { createStreamSession } from '../modules/chat/streamSession.js';
 import { createNativeToolCallStream } from '../modules/chat/nativeToolCallStream.js';
 import { buildTerminalPayload, updateDrafts } from '../modules/chat/streamTerminalPayload.js';
 import { splitLeadingReceipt } from '../modules/chat/hostedToolHistory.js';
-import { findToolReturnBoundary } from '../modules/renderer/toolReturnBoundary.js';
-import { collectToolDataRanges, collectCodeDomainsOutsideToolResults } from '../modules/renderer/toolResultRegions.js';
-import { replaceToolRequestBlocks } from '../modules/renderer/toolRequestScanner.js';
+import { collectToolProtocolDomains, findToolReturnBoundary } from '../modules/renderer/toolReturnBoundary.js';
 import { estimateTextTokens } from '../modules/chat/contextCompactionService.js';
 import lanes from '../modules/services/chatStreamLane.js';
 
@@ -77,10 +75,9 @@ function legacy() {
 }
 
 function oracleRegions(text) {
-    const ranges = collectToolDataRanges(text);
-    const requests = [];
-    replaceToolRequestBlocks(text, (match, _content, start, end) => { requests.push({ type: 'request', start, end, closed: true }); return match; });
-    const domains = [...collectCodeDomainsOutsideToolResults(text, ranges), ...requests];
+    const { ranges, requests: asked, codes } = collectToolProtocolDomains(text);
+    const requests = asked.map(item => ({ type: 'request', ...item, closed: true }));
+    const domains = [...codes, ...requests];
     return [...ranges.filter(range => !domains.some(domain => range.start >= domain.start && range.start < domain.end))
         .map(({ start, end, closed }) => ({ type: 'receipt', start, end, closed })), ...requests]
         .sort((a, b) => a.start - b.start);
