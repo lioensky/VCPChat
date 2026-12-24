@@ -377,7 +377,7 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         if (name === 'topic-admission:cancel-pending') { // 停止连带取消此刻的排队：交还，或已进历史就留在那里
             for (const entry of [...service.entries, ...(service.savingEntries ?? [])]) messages.get(entry.message.id) && (messages.get(entry.message.id).stopped = true);
         }
-        if (name === 'interrupt-vcp-request' && !dispatched.has(args[0].messageId)) stoppedEarly.add(args[0].messageId);
+        if (name === 'interrupt-vcp-request' && target.alive && !dispatched.has(args[0].messageId)) stoppedEarly.add(args[0].messageId);
         let result;
         try { result = handlers.get(name)({ sender: target.contents }, ...args); }
         catch (error) { result = Promise.reject(error); }
