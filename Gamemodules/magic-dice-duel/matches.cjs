@@ -20,7 +20,7 @@ function create(db,key,a,old){
 }
 function move(db,s,key,a){
  const seat=seatOf(s,key),cmd=String(a.command).toLowerCase();
- if(seat<0||s.phase==='over'||s.id!==a.matchId||String(s.rev)!==String(a.rev))throw Error('非本桌玩家、已终局或版本过期，请 QueryStatue');
+ if(seat<0||s.phase==='over'||s.id!==a.matchId||String(s.rev)!==String(a.rev))throw Error('非本桌玩家、已终局或版本过期，请 QueryStatus');
  if(s.phase==='invite'){
   if(cmd==='cancel')return {...s,phase:'over',cancelled:true,rated:false,rev:s.rev+1};
   if(cmd!=='accept'||seat!==0)throw Error('待对手 Accept，或 Cancel');

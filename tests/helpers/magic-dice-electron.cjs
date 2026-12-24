@@ -103,7 +103,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('window.duel.state().then(s=>s.total.damage)'),800);
   assert.ok(await js(`document.querySelector('.rack[data-count="6"] canvas')?.clientWidth>0`));
   await five();await clickRoll();await until(`document.querySelector('#turn').textContent.startsWith('T2')`);
-  assert.match(await call('QueryStatue'),/损失4800/);assert.equal(await js('window.duel.state().then(s=>s.pool.length)'),0);
+  assert.match(await call('QueryStatus'),/损失4800/);assert.equal(await js('window.duel.state().then(s=>s.pool.length)'),0);
   assert.equal(await js(`document.querySelectorAll('.rack').length`),0);
   const copied=await js(`(async()=>{document.querySelector('.deck button').click();if(!document.querySelector('#effects').open||!document.querySelector('#inspect').innerText.includes('新星'))throw Error('missing effects');let text;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{text=t}}});await document.querySelector('#copy').onclick();return text})()`);
   const cur=await js('window.duel.state()');assert.match(copied,/空投 损失4800/);assert.ok(copied.includes(`matchId=${cur.id} rev=${cur.rev}`));assert.match(copied,/Agent 待 Roll/);
@@ -125,7 +125,7 @@ app.whenReady().then(async()=>{
   await until(`document.querySelector('#turn').textContent.startsWith('T${s.turn} ') && document.querySelector('#msg').textContent!=='投掷中…' && document.querySelectorAll('#hand button').length===${s.table.length}`);
   const status=await js(`document.querySelector('#msg').textContent`);assert.doesNotMatch(status,/不可用/);console.log(command,s.rev,status);
  }
- assert.equal(s.turn,3);assert.match(await call('QueryStatue',{full:true}),/T1/);
+ assert.equal(s.turn,3);assert.equal(await call('QueryStatue'),await call('QueryStatus'));assert.match(await call('QueryStatus',{full:true}),/T1/);
  const opts={maid:'Other',force:true,hp:'8000'};
  for(const a of [{force:false},{force:'false'},{hp:0}]){
   await call('StartNewGame',{...opts,...a});assert.deepEqual(await get(),s);

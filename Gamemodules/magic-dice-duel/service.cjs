@@ -22,11 +22,11 @@ function handoff(s){
  lines.push(end.type==='空投'?`空投 损失${end.lost}`:`结算 伤害${end.damage} 回复${end.heal}`);
  if(s.mode)lines.push('实伤'+end.actual+' 挡'+end.blocked+' 盾'+end.shield+' 回复'+end.heal+' 当前'+matches.rules(s).weather[s.sky]);
  lines.push(`当前 HP（上限${s.maxHp??10000}）${s.players.map(p=>p.name+':'+p.hp).join(' ')} · T${s.turn} matchId=${s.id} rev=${s.rev}`);
- lines.push(s.phase==='over'?'对局结束':!s.active?'Human 行动中':s.phase==='ready'?'Agent 待 Roll':'Agent 已投掷，请 QueryStatue');
+ lines.push(s.phase==='over'?'对局结束':!s.active?'Human 行动中':s.phase==='ready'?'Agent 待 Roll':'Agent 已投掷，请 QueryStatus');
  return lines.join('\n');
 }
 function restart(s,name,a){
- if(!s||s.players[1].name!==name||a.matchId!==s.id||String(a.rev)!==String(s.rev))throw Error('重开需要本桌玩家及最新 matchId、rev，请 QueryStatue');
+ if(!s||s.players[1].name!==name||a.matchId!==s.id||String(a.rev)!==String(s.rev))throw Error('重开需要本桌玩家及最新 matchId、rev，请 QueryStatus');
  if(s.solo||s.rated||s.players[0].controller==='agent')throw Error('请重新邀请');
  return publish(matches.create(profiles(),agentKey(name),{hp:a.hp,force:true,mode:s.mode&&s.mode!=='classic'?'friendly':'classic',dual:s.dual},s));
 }
@@ -106,7 +106,7 @@ async function processToolCall(args={}){
    result=publish(matches.create(db,key,args,s));await openWindow();
   }else{
    if(matches.seatOf(s,key)<0)throw Error('没有本Agent的当前对局');
-   if(['querystatue','querystatus'].includes(cmd)){
+   if(cmd==='querystatus'||cmd==='querystatue'){ // 旧版拼写仅作输入别名
     if(args.matchId&&args.matchId!==s.id)throw Error('当前桌号不同');result=view(s);
    }else result=publish(matches.move(db,s,key,args));
   }

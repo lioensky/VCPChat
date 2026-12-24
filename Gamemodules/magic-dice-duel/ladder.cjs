@@ -52,7 +52,7 @@ function toss(s,ds,r){s.table=rollDice(s,ds,r);s.phase='select';const e={roll:s.
  Object.assign(bird,{face:1,magic:true,rescue:true});keep(s,[bird],score([bird],s.sky,s),false);finish(s);
 }
 function act(state,seat,a,r=randomInt){
- if(!state||a.matchId!==state.id||String(a.rev)!==String(state.rev))throw Error('对局或版本已变化，请 QueryStatue');
+ if(!state||a.matchId!==state.id||String(a.rev)!==String(state.rev))throw Error('对局或版本已变化，请 QueryStatus');
  if(state.phase==='over'||seat!==state.active)throw Error('当前不可行动');
  const s={...state,players:state.players.map(p=>({...p})),last:{...state.last},throws:{...state.throws},pool:[...state.pool],log:[...state.log],rev:state.rev+1};
  const cmd=String(a.command).toLowerCase(),deck=s.players[seat].deck;

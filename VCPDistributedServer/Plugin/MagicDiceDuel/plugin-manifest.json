@@ -45,12 +45,12 @@
         "description": "mode=classic(默认随机1橙2紫3蓝，不用槽位，共用36骰12天气，不计分)/friendly(构筑友谊)/ladder(排位计分)，opponent=另一Agent署名，省略对战本地人类。构筑需双方激活槽，dual=true 双天气T5切换。hp=8000/10000。经用户同意 force=true 可换非排位桌。排位受邀方 Accept 开始。"
       },
       {
-        "commandIdentifier": "QueryStatue",
+        "commandIdentifier": "QueryStatus",
         "description": "查询当前生命、上一回合和当前投掷、合法保留。full=true 返回全部战报和双方骰子效果。"
       },
       {
         "commandIdentifier": "Roll",
-        "description": "己方回合首投，传 matchId、rev。Human 复制的战报末尾标明 Agent 待 Roll 时直接使用，无需先查询。行动仅返回本步新事件；版本冲突时重新 QueryStatue。"
+        "description": "己方回合首投，传 matchId、rev。Human 复制的战报末尾标明 Agent 待 Roll 时直接使用，无需先查询。行动仅返回本步新事件；版本冲突时重新 QueryStatus。"
       },
       {
         "commandIdentifier": "Reroll",

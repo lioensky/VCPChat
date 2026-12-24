@@ -15,4 +15,4 @@ StartNewGame(mode?,opponent?,hp?,dual?,force?)。默认对本地人类，opponen
 - ladder：双方激活槽，发起时锁定发起者，受邀方 Accept(matchId,rev) 时锁定其当前卡组并亮牌、抽天气和先手。应战前双方可 Cancel(matchId,rev)。已开局修改槽位只影响下局。Resign(matchId,rev,confirm=true) 认输，正式排位正常计分。
 
 ## 行动
-QueryStatue（或 QueryStatus）查看当前桌，full=true 展开完整日志及双方骰组。使用最新 matchId 和 rev，冲突重新查询。首投 Roll；之后 Reroll 或 Settle 传 dice=D1,D3 等要**保留**的编号，不是点数。全收后重投触发六骰连击；结算则兑现伤害、疗盾；空投默认失去累计池，不死鸟优先救场，否则霜降和余温可保部分伤害。结算时先扣盾再扣血，未耗护盾在对手回合结束后消失。轮到对方即停止调用。人类复制战报含 Agent 待 Roll 和最新版本时可直接首投。
+QueryStatus查看当前桌，full=true 展开完整日志及双方骰组。使用最新 matchId 和 rev，冲突重新查询。首投 Roll；之后 Reroll 或 Settle 传 dice=D1,D3 等要**保留**的编号，不是点数。全收后重投触发六骰连击；结算则兑现伤害、疗盾；空投默认失去累计池，不死鸟优先救场，否则霜降和余温可保部分伤害。结算时先扣盾再扣血，未耗护盾在对手回合结束后消失。轮到对方即停止调用。人类复制战报含 Agent 待 Roll 和最新版本时可直接首投。
