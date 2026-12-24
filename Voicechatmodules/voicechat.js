@@ -4,6 +4,7 @@ import { createTransientChatHistoryPersistence } from '../modules/chat/chatHisto
 import { createChatHistoryMutationAuthority } from '../modules/chat/chatHistoryMutationAuthority.js';
 import { createChatRepository } from '../modules/chat/chatRepository.js';
 import { createWindowStreamRuntime } from '../modules/renderer/windowStreamRuntime.js';
+import { createHostedStreamFeed } from '../modules/renderer/hostedStreamFeed.js';
 import { createMessageRenderer } from '../modules/messageRenderer.js';
 import { createStreamProjection } from '../modules/renderer/streamManager.js';
 import { createStreamTransientHistory } from '../modules/chat/streamTransientHistory.js';
@@ -49,6 +50,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentChatHistory = [];
     let activeStreamingMessageId = null;
     let streamRuntime = null;
+    const streamFeed = createHostedStreamFeed({ chatAPI: window.electronAPI });
     let inputMode = 'text'; // 'text' or 'voice'
     const markedInstance = new window.marked.Marked({ gfm: true, breaks: true });
     const singleChatRequestOrchestrator = createSingleChatRequestOrchestrator({
@@ -83,6 +85,7 @@ document.addEventListener('DOMContentLoaded', () => {
             disposeLocalHold();
             await ttsSurfaceOwner?.dispose();
             ttsSurfaceOwner = null;
+            streamFeed.dispose();
             await streamRuntime?.dispose();
             await streamManager.dispose();
             await messageRenderer.disposeRootResources(chatMessagesDiv);
@@ -759,10 +762,11 @@ document.addEventListener('DOMContentLoaded', () => {
         disposePetInterrupt?.();
     }, { once: true });
 
-    window.electronAPI.onVCPStreamEvent((eventData) => {
+    // 朗读从正文事件取字，所以一直要正文，不随气泡或窗口是否可见变化。
+    streamFeed.onVCPStreamEvent((eventData) => {
         if (!streamRuntime || !isEventForCurrentVoiceSession(eventData)) return;
         streamRuntime.accept(eventData);
-    });
+    }, () => true);
 
     function playTTS(text, msgId, streamOptions = {}) {
         if (!text) return;
