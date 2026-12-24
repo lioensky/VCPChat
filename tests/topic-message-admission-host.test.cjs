@@ -302,6 +302,7 @@ async function documentFixture(t) {
     };
     return { host, scope, advances, until,
         invoke: (name, ...args) => handlers.get(`topic-admission:${name}`)({ sender: contents }, ...args),
+        claim: token => host.service.claimDispatch(token, contents),
         ask: id => handlers.get('topic-admission:submit')({ sender: contents }, { scope, message: { id, role: 'user', content: id }, triggerPolicy: 'reply' }),
         navigate: () => contents.emit('did-navigate', {}, 'file:///main.html') };
 }
@@ -316,12 +317,15 @@ for (const acknowledged of [true, false]) {
         const [first] = f.advances;
         if (acknowledged) assert.equal((await f.invoke('ack', first.token)).success, true);
         f.navigate();
-        assert.equal(f.host.service.claimDispatch(first.token), false, '旧文档不能再发出');
+        assert.equal(f.claim(first.token), null, '旧文档不能再发出');
         assert.equal((await f.invoke('ack', first.token)).code, 'STALE_REQUEST');
         await f.invoke('ready');
         assert.deepEqual(f.advances.map(a => [a.token, a.messageId]), [[first.token, 'q1'], [first.token, 'q1']]);
         assert.equal((await f.invoke('ack', first.token)).success, true);
-        assert.equal(f.host.service.claimDispatch(first.token), true);
+        const claim = f.claim(first.token);
+        assert.equal(claim.questionId, 'q1');
+        assert.equal(f.claim(first.token), null, '只派发一次');
+        claim.end();
         await f.invoke('release', f.scope, first.token, { saved: true });
         await f.until(() => f.advances.length === 3);
         assert.equal(f.advances[2].messageId, 'q2');
@@ -331,24 +335,55 @@ for (const acknowledged of [true, false]) {
     });
 }
 
-test('重新生成、续写取得占用后刷新：新文档就绪即释放；归宿主的不碰', async t => {
+test('重新生成、续写取得占用后刷新：随即归还，请求在途的等它结束；归宿主的不碰', async t => {
     const f = await documentFixture(t);
+    const held = () => f.host.service.leases.size;
     await f.invoke('ready');
     for (const dispatched of [false, true]) {
-        assert.equal(f.host.service.claimDispatch('regen'), false, '没有占用不能发出');
+        assert.equal(f.claim('regen'), null, '没有占用不能发出');
         assert.equal((await f.invoke('acquire', f.scope, 'regen')).success, true);
-        if (dispatched) assert.equal(f.host.service.claimDispatch('regen'), true);
+        const claim = dispatched ? f.claim('regen') : null;
         f.navigate();
-        assert.equal(f.host.service.leases.size, 1);
         await f.invoke('ready');
-        assert.equal(f.host.service.leases.size, 0);
+        if (dispatched) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+            assert.equal(held(), 1, '请求还在途');
+            claim.end();
+        }
+        await f.until(() => held() === 0);
     }
     await f.invoke('acquire', f.scope, 'hosted');
-    assert.equal(f.host.service.claimDispatch('hosted', true), true);
+    f.claim('hosted').toHost();
     f.navigate();
     await f.invoke('ready');
-    assert.equal(f.host.service.leases.size, 1);
+    assert.equal(held(), 1);
     await f.invoke('release', f.scope, 'hosted', { saved: true });
+});
+
+test('取得占用的日志写到一半刷新两次：回执作废并归还，不登记给新文档', async t => {
+    const f = await documentFixture(t);
+    await f.invoke('ready');
+    const pending = f.invoke('acquire', f.scope, 'regen');
+    for (let i = 0; i < 2; i++) { f.navigate(); await f.invoke('ready'); }
+    assert.equal((await pending).code, 'STALE_REQUEST');
+    await f.until(() => f.host.service.leases.size === 0);
+    assert.equal((await f.invoke('acquire', f.scope, 'next')).success, true);
+});
+
+test('换文档后，旧文档标识的调用一律拒绝', async t => {
+    const f = await documentFixture(t);
+    await f.invoke('ready', 'one');
+    assert.equal((await f.invoke('acquire', f.scope, 'regen', 'one')).success, true);
+    f.navigate();
+    await f.invoke('ready', 'two');
+    await f.until(() => f.host.service.leases.size === 0);
+    assert.equal((await f.invoke('acquire', f.scope, 'again', 'one')).code, 'STALE_REQUEST');
+    assert.equal((await f.invoke('acquire', f.scope, 'again', 'two')).success, true);
+    for (const call of [['release', f.scope, 'again', {}, 'one'], ['uncertain', f.scope, 'again', '', 'one'], ['ack', 'again', null, 'one'],
+        ['persist-assistant', f.scope, { id: 'r', role: 'assistant', admissionToken: 'again' }, 'one']]) {
+        assert.equal((await f.invoke(...call)).code, 'STALE_REQUEST', call[0]);
+    }
+    assert.equal(f.host.service.leases.size, 1);
 });
 
 test('重新推进后新文档报告失败：占用归还', async t => {

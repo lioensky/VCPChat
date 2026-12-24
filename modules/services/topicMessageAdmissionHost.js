@@ -7,14 +7,21 @@ const { createTopicMessageAdmissionStore } = require('./topicMessageAdmissionSto
 const { conversationKey } = require('./historyMutationQueue');
 const { onSenderGone } = require('../ipc/senderLifetime');
 
+const RETRY_MS = 30000;
+const STALE = Object.freeze({ success: false, code: 'STALE_REQUEST', error: '窗口已刷新，这次请求不再有效' });
+const PENDING = Object.freeze({ success: true, pending: true });
+
 async function createTopicMessageAdmissionHost({
     appDataRoot, historyQueue, validate, getMainWindow, ipcMain, logger = console,
     advanceGroup = null,
 }) {
-    // 交给窗口文档的占用：token → 推进请求（重新生成、续写没有请求）。归应用级宿主的请求发出后移出。
-    // 文档在请求发出前消失时，由下一份文档接着推进，否则没有人归还占用，话题会一直排队到重启。
+    // 单聊占用的登记，状态表见 docs/VChat-Stream-Core-P2-States.md。
+    // token → launch；只在占用确实归还后删除，或在应用级宿主接手请求时移交。群聊的占用不在这里。
     const launches = new Map();
-    const watched = new WeakSet(), loading = new WeakSet(); // loading：旧文档已换掉，新文档还没报到
+    // 主窗当前文档的标识，由 preload 生成、报到时登记。undefined：还没有文档报到；null：文档已离开，等下一份。
+    let current, observed = null, unobserve = null;
+    let disposed = false;
+    const retracted = new Set(); // 已撤回的 token：非流式请求收不回来，迟到的回答不能再存
     const channels = [];
     const sender = () => {
         const win = getMainWindow();
@@ -25,31 +32,69 @@ async function createTopicMessageAdmissionHost({
         if (!target) throw new Error('主聊天窗口不可用');
         target.send(channel, data);
     };
-    function watch(contents) {
-        if (watched.has(contents)) return;
-        watched.add(contents);
-        onSenderGone(contents, () => {
-            watched.delete(contents);
-            loading.add(contents);
-            for (const launch of launches.values()) {
-                if (launch.contents !== contents) continue;
-                clearTimeout(launch.timer);
-                launch.lost = true;
-            }
-        });
+    const holds = launch => service.leases.get(conversationKey(launch.scope)) === launch.token;
+    const forget = launch => {
+        if (holds(launch)) return;
+        clearTimeout(launch.timer);
+        launches.delete(launch.token);
+    };
+    function open(token, scope, request = null) {
+        const launch = { token, scope: structuredClone(scope), request, offered: false, acknowledged: false,
+            claimed: false, returning: false, busy: 0, attempt: null, timer: null };
+        launches.set(token, launch);
+        return launch;
     }
-    function launchAdvance(launch) {
+    /** 唯一的归还：主进程里替它做的事都结束后释放，失败就一直重试。 */
+    function giveBack(launch) {
+        launch.returning = true;
+        clearTimeout(launch.timer);
+        if (launch.busy || disposed) return PENDING;
+        launch.attempt ??= service.release(launch.scope, launch.token, { saved: true })
+            .catch(error => logger.warn?.('[Admission] release failed, will retry', error.message))
+            .then(receipt => {
+                launch.attempt = null;
+                forget(launch);
+                if (!launches.has(launch.token)) return receipt;
+                launch.timer = setTimeout(giveBack, RETRY_MS, launch);
+                launch.timer.unref?.();
+                return PENDING;
+            });
+        return launch.attempt;
+    }
+    async function during(launch, operation) {
+        launch.busy++;
+        try { return await operation(); }
+        finally { if (!--launch.busy && launch.returning) void giveBack(launch); }
+    }
+    /** 把推进交给当前文档；没有文档就留着，等下一份报到。 */
+    function offer(launch) {
         const target = sender();
-        if (!target) throw new Error('主聊天窗口不可用');
-        watch(target);
-        Object.assign(launch, { contents: target, lost: loading.has(target), acknowledged: false });
-        launches.set(launch.request.token, launch);
-        if (launch.lost) return; // 等新文档就绪
+        if (!target || current === null) return;
+        observe(target);
+        launch.offered = true;
         launch.timer = setTimeout(() => {
-            launches.delete(launch.request.token);
-            launch.reject(new Error('推进请求未获确认，已暂停'));
+            void service.fail(launch.scope, launch.token, '推进请求未获确认，已暂停').catch(() => {}).finally(() => forget(launch));
         }, 15000);
         target.send('topic-admission:advance', launch.request);
+    }
+    const waiting = launch => launch.request && !launch.claimed && !launch.returning;
+    function leave() {
+        current = null;
+        observed = null;
+        unobserve?.();
+        for (const launch of [...launches.values()]) {
+            if (!waiting(launch)) void giveBack(launch);
+            else {
+                clearTimeout(launch.timer);
+                launch.offered = launch.acknowledged = false;
+            }
+        }
+    }
+    function observe(contents) {
+        if (observed === contents) return;
+        unobserve?.();
+        observed = contents;
+        unobserve = onSenderGone(contents, leave);
     }
     const service = new TopicMessageAdmission({
         validate,
@@ -93,22 +138,7 @@ async function createTopicMessageAdmissionHost({
                 // The callback accepts/schedules work, never awaits a whole group session.
                 return advanceGroup(request, service);
             }
-            return new Promise((resolve, reject) => {
-            let accepted = false;
-            const launch = { request, timer: null, dispatched: false,
-                resolve() { accepted = true; resolve(); },
-                // 重新推进时原来的等待可能早已结束，失败要另外收尾，否则占用没人归还。
-                reject(error) {
-                    if (accepted) void service.fail(request.scope, request.token, error);
-                    else reject(error);
-                } };
-            try { launchAdvance(launch); }
-            catch (error) {
-                clearTimeout(launch.timer);
-                launches.delete(request.token);
-                reject(error);
-            }
-            });
+            offer(open(request.token, request.scope, request));
         },
         publish: entries => {
             const target = sender();
@@ -116,40 +146,51 @@ async function createTopicMessageAdmissionHost({
         },
         logger,
     });
-    /** 请求即将发往模型。返回 false 表示占用已归还，或发起它的文档已经消失，不能再发。 */
-    service.claimDispatch = (token, hosted = false) => {
-        if (![...service.leases.values()].includes(token)) return false;
+    /** 请求即将发往模型。返回 null 表示占用已归还、已派发过，或发起它的文档已离开，不能再发。 */
+    service.claimDispatch = (token, contents, document) => {
+        if (![...service.leases.values()].includes(token)) return null;
         const launch = launches.get(token);
-        if (!launch) return true;
-        if (launch.lost) return false;
-        if (hosted) launches.delete(token);
-        else launch.dispatched = true;
-        return true;
+        if (!launch) return { questionId: null, toHost() {}, end() {} };
+        if (launch.claimed || launch.returning || contents !== sender() || document !== current) return null;
+        launch.claimed = true;
+        let end;
+        void during(launch, () => new Promise(resolve => { end = resolve; }));
+        return {
+            questionId: launch.request && !launch.request.automatic ? launch.request.messageId : null,
+            toHost() { launches.delete(token); }, // 归应用级宿主：此后由它归还
+            end, // 请求已结束
+        };
+    };
+    /** 撤回还没归应用级宿主的一问一答：不再派发、不再保存，删掉后归还。不在登记里返回 null。 */
+    service.retractLaunch = (token, contents, document, { userMessageId } = {}) => {
+        const launch = launches.get(token);
+        if (!launch) return null;
+        if (contents !== sender() || document !== current || !launch.request
+            || launch.request.automatic || launch.request.messageId !== userMessageId) return STALE;
+        retracted.add(token);
+        launch.returning = true;
+        clearTimeout(launch.timer);
+        return during(launch, () => historyQueue.mutate(launch.scope, history => history.filter(item =>
+            !(item.role === 'user' && item.id === userMessageId) && !(item.role === 'assistant' && item.admissionToken === token)),
+        { requireExisting: true })).then(() => ({ success: true }), error => ({ success: false, error: error.message || String(error) }));
     };
     await service.initialize();
-    const register = (channel, handler) => {
+    // documentAt：调用方文档标识所在的参数位置。换文档后才到的旧调用一律拒绝。
+    const register = (channel, handler, documentAt = null) => {
         ipcMain.handle(channel, async (event, ...args) => {
             if (event.sender !== sender()) return { success: false, code: 'FORBIDDEN' };
+            if (documentAt !== null && args[documentAt] !== current) return STALE;
             try { return await handler(event, ...args); }
             catch (error) { return { success: false, error: error.message || String(error) }; }
         });
         channels.push(channel);
     };
     // 每份主窗文档能接收推进时报到一次。
-    register('topic-admission:ready', async event => {
-        watch(event.sender);
-        loading.delete(event.sender);
-        for (const [token, launch] of [...launches]) {
-            if (!launch.lost) continue;
-            launches.delete(token);
-            const scope = launch.request?.scope ?? launch.scope;
-            if (service.leases.get(conversationKey(scope)) !== token) continue;
-            // 还没发出的原样再推进一次；已发出的随旧文档中断，和重新生成、续写一样只归还占用。
-            if (launch.request && !launch.dispatched) {
-                try { launchAdvance(launch); }
-                catch (error) { launches.delete(token); launch.reject(error); }
-            } else await service.release(scope, token, { saved: true });
-        }
+    register('topic-admission:ready', (event, document) => {
+        if (current !== null && document !== current) leave();
+        observe(event.sender);
+        current = document;
+        for (const launch of launches.values()) if (waiting(launch) && !launch.offered) offer(launch);
         return { success: true };
     });
     register('topic-admission:list', (_event, scope) => ({
@@ -167,60 +208,65 @@ async function createTopicMessageAdmissionHost({
         if (typeof terminal.admissionToken === 'string' && terminal.admissionToken) {
             terminal.admissionTerminal = true;
         }
-        await validate(target);
-        const result = await historyQueue.mutate(target, history => {
-            const index = history.findIndex(item => item.id === terminal.id);
-            if (index >= 0) {
-                if (history[index].role !== 'assistant') throw new Error('终稿 ID 与非 assistant 消息冲突');
-                history[index] = { ...history[index], ...terminal };
-                if (!Array.isArray(terminal.assistantSegments)) delete history[index].assistantSegments;
-            } else {
-                history.push(terminal);
-            }
-            return history;
-        }, { requireExisting: true });
-        return { success: true, messageId: terminal.id, history: result.history };
-    });
+        const launch = launches.get(terminal.admissionToken);
+        const save = async () => {
+            await validate(target);
+            if (retracted.has(terminal.admissionToken)) return { success: true, messageId: terminal.id, retracted: true };
+            const result = await historyQueue.mutate(target, history => {
+                const index = history.findIndex(item => item.id === terminal.id);
+                if (index >= 0) {
+                    if (history[index].role !== 'assistant') throw new Error('终稿 ID 与非 assistant 消息冲突');
+                    history[index] = { ...history[index], ...terminal };
+                    if (!Array.isArray(terminal.assistantSegments)) delete history[index].assistantSegments;
+                } else {
+                    history.push(terminal);
+                }
+                return history;
+            }, { requireExisting: true });
+            return { success: true, messageId: terminal.id, history: result.history };
+        };
+        return launch ? during(launch, save) : save();
+    }, 2);
     register('topic-admission:cancel-pending', (_event, scope) => service.cancelPending(scope));
     register('topic-admission:withdraw', (_event, scope, entryId) => service.withdraw(scope, entryId));
     register('topic-admission:resume', (_event, scope) => service.resume(scope));
     register('topic-admission:reconcile', (_event, scope, entryId) => service.reconcile(scope, entryId));
     register('topic-admission:acquire', async (event, scope, token) => {
-        watch(event.sender);
-        const receipt = await service.acquire(scope, token);
-        if (receipt.success && !launches.has(token)) {
-            launches.set(token, { scope: structuredClone(scope), contents: event.sender, lost: loading.has(event.sender), timer: null });
-        }
-        return receipt;
-    });
-    const settle = action => async (_event, scope, token, value) => {
-        const receipt = await service[action](scope, token, value);
-        if (receipt.success) launches.delete(token);
-        return receipt;
-    };
-    register('topic-admission:release', settle('release'));
-    register('topic-admission:relay', settle('relay'));
-    register('topic-admission:cancel-relay', (_event, scope, token) => service.cancelRelay(scope, token));
-    register('topic-admission:fail', settle('fail'));
-    register('topic-admission:uncertain', settle('reportUncertain'));
-    register('topic-admission:ack', (event, token, error) => {
+        if (launches.has(token)) return service.acquire(scope, token);
+        observe(event.sender);
+        const launch = open(token, scope);
+        const receipt = await during(launch, () => service.acquire(scope, token).finally(() => forget(launch)));
+        return launch.returning ? STALE : receipt; // 写日志期间换了文档，已在归还
+    }, 2);
+    // 归还一经要求就归主进程；已在归还的占用不再接受别的结论。
+    register('topic-admission:release', (_event, scope, token, value) => {
         const launch = launches.get(token);
-        if (!launch?.request || launch.contents !== event.sender || launch.lost || launch.acknowledged) return { success: false, code: 'STALE_REQUEST' };
+        return launch && value?.saved !== false ? giveBack(launch) : service.release(scope, token, value);
+    }, 3);
+    const conclude = action => async (_event, scope, token, value) => {
+        const launch = launches.get(token);
+        if (launch?.returning) return PENDING;
+        try { return await service[action](scope, token, value); }
+        finally { if (launch) forget(launch); }
+    };
+    register('topic-admission:relay', conclude('relay'), 3);
+    register('topic-admission:cancel-relay', (_event, scope, token) => service.cancelRelay(scope, token));
+    register('topic-admission:fail', conclude('fail'), 3);
+    register('topic-admission:uncertain', conclude('reportUncertain'), 3);
+    register('topic-admission:ack', async (_event, token, error) => {
+        const launch = launches.get(token);
+        if (!launch || !waiting(launch) || !launch.offered || launch.acknowledged) return STALE;
         clearTimeout(launch.timer);
         launch.acknowledged = true;
-        if (error) {
-            launches.delete(token);
-            launch.reject(new Error(String(error)));
-        } else launch.resolve();
+        if (error) await service.fail(launch.scope, token, error).catch(() => {}).finally(() => forget(launch));
         return { success: true };
-    });
+    }, 2);
     return {
         service,
         async dispose() {
-            for (const launch of launches.values()) {
-                clearTimeout(launch.timer);
-                if (launch.request && !launch.acknowledged) launch.reject(new Error('Admission host stopped'));
-            }
+            disposed = true;
+            unobserve?.();
+            for (const launch of launches.values()) clearTimeout(launch.timer);
             launches.clear();
             await service.dispose();
             channels.forEach(channel => ipcMain.removeHandler(channel));

@@ -521,16 +521,16 @@ function initialize(mainWindow, context) {
         if (topicId === `voicechat_${agentId}`) return hosted.voice && !main ? entries.voice : null;
         return hosted.main && main && context.admissionToken ? entries.main : null;
     };
-    ipcMain.handle('chat-stream-host:attach', event => {
+    ipcMain.handle('chat-stream-host:attach', (event, document) => {
         if (!streamHost || !isWindow(currentMainWindow(), event.sender)) return false;
-        streamHost.attach(event.sender);
+        streamHost.attach(event.sender, document);
         return true;
     });
-    ipcMain.handle('chat-stream-host:receipt', (event, action, scope, subject) =>
-        streamHost?.receipt(event.sender, action, scope, subject) ?? null);
+    ipcMain.handle('chat-stream-host:receipt', (event, action, scope, subject, document) =>
+        streamHost?.receipt(event.sender, action, scope, subject, document) ?? null);
     ipcMain.handle('chat-stream:subscribe', (event, target, level) => streamHost?.subscribe(event.sender, target, level) ?? null);
-    ipcMain.handle('chat-stream-host:retract', (event, scope, token, messages) =>
-        (streamHost && isMainWindow(event.sender) ? streamHost.retract(event.sender, scope, token, messages) : null));
+    ipcMain.handle('chat-stream-host:retract', (event, scope, token, messages, document) =>
+        (streamHost && isMainWindow(event.sender) ? streamHost.retract(event.sender, scope, token, messages, document) : null));
     ipcMain.on('chat-stream:unsubscribe', (event, subscriptionId) => streamHost?.unsubscribe(event.sender, subscriptionId));
     ipcMain.on('chat-stream:ack', (event, message) => streamHost?.acknowledge(event.sender, message));
 
@@ -1600,12 +1600,13 @@ function initialize(mainWindow, context) {
         }
     });
 
-    const sendToVCP = async (event, vcpUrl, vcpApiKey, messages, modelConfig, messageId, isGroupCall = false, context = null) => {
+    const sendToVCP = async (event, vcpUrl, vcpApiKey, messages, modelConfig, messageId, isGroupCall = false, context = null, document = undefined) => {
         console.log(`[Main - sendToVCP] ***** sendToVCP HANDLER EXECUTED for messageId: ${messageId}, isGroupCall: ${isGroupCall} *****`, context);
         const streamChannel = 'vcp-stream-event'; // Use a single, unified channel for all stream events.
         const streamOperationId = `${messageId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
 
         let handoff = null;
+        let claim = null; // 话题占用的派发凭据；请求结束时交还
         let streamTask = null;
         let streamTaskDetached = false;
         let lane = null;
@@ -1650,6 +1651,7 @@ function initialize(mainWindow, context) {
             bodyIdle?.close();
             handoff?.finish();
             if (activeHandoffs.get(messageId)?.handle === handoff) activeHandoffs.delete(messageId);
+            claim?.end();
             if (!streamTask) return;
             if (streamTask.hosted) finishHosted({ type: 'error', error: '流式请求未能完成', messageId, context });
             lane?.close();
@@ -1691,17 +1693,21 @@ function initialize(mainWindow, context) {
 
         // 🔧 数据验证和规范化
         try {
-            const toHost = entry?.admitted === true;
-            // 话题占用已归还、提问已撤回，或发起请求的文档已换掉（占用等着交给新文档）：不能再发。
-            if (context?.admissionToken && contextService?.claimDispatch?.(context.admissionToken, toHost) === false
-                || (toHost && streamHost.isWithdrawn(context.admissionToken))) {
-                return { streamError: true, aborted: true, error: '话题占用已失效，请求未发出' };
+            // 不经准入的入口没有占用可核对，直接认文档。
+            if (entry?.survives && !entry.admitted && !streamHost.isCurrent(event.sender, document)) {
+                return { streamError: true, aborted: true, error: '窗口已刷新，请求未发出' };
+            }
+            if (context?.admissionToken && contextService?.claimDispatch) {
+                claim = contextService.claimDispatch(context.admissionToken, event.sender, document);
+                if (!claim) return { streamError: true, aborted: true, error: '话题占用已失效，请求未发出' };
             }
             if (modelConfig?.stream === true) {
                 if (entry) {
                     streamTask = streamHost.begin(event.sender, messageId, streamOperationId, context, entry);
                     streamTask.transport = { vcpServerUrl: vcpUrl, vcpApiKey };
                     const op = streamTask;
+                    op.questionId = claim?.questionId ?? null;
+                    claim?.toHost();
                     const cancelled = { type: 'end', cancelled: true, messageId, context };
                     op.stopSnapshot = () => finishHosted(cancelled, { silent: true });
                     op.stop = () => finishHosted(cancelled, { silent: true, defer: !op.published });
@@ -1763,7 +1769,7 @@ function initialize(mainWindow, context) {
                 return sanitizedMsg;
             });
         } catch (validationError) {
-            if (streamTask) finishStreamTask();
+            finishStreamTask();
             console.error('[Main - sendToVCP] Error validating messages:', validationError);
             return { error: `消息格式验证失败: ${validationError.message}` };
         }

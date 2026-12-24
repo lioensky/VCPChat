@@ -15,7 +15,7 @@ const handlersPath = require.resolve('../modules/ipc/chatHandlers.js');
 const source = fs.readFileSync(handlersPath, 'utf8');
 const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue.js');
 const { createTopicMessageAdmissionHost } = require('../modules/services/topicMessageAdmissionHost.js');
-const { createChatStreamHost } = require('../modules/services/chatStreamHost.js');
+const { createChatStreamHost, STREAM_ENTRIES } = require('../modules/services/chatStreamHost.js');
 const preload = require('../preloads/api/chat.js').api;
 
 const scope = { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' };
@@ -362,7 +362,7 @@ test('上游拒绝请求：保存一条错误终稿，准入按失败收尾一�
     } finally { await f.close(); }
 });
 
-test('没有窗口但还有排队消息：持有准入，重开后才释放并推进下一条', async () => {
+test('没有窗口但还有排队消息：照常归还，下一条入场后等窗口回来才推进', async () => {
     const f = await fixture();
     try {
         const run = await f.send();
@@ -373,8 +373,8 @@ test('没有窗口但还有排队消息：持有准入，重开后才释放并�
         f.network.stream.enqueue(sse('[DONE]'));
         await waitFor(() => replies(f).length === 1);
         await new Promise(resolve => setTimeout(resolve, 30));
-        assert.equal(f.busy(), true);
-        assert.deepEqual(f.calls, []);
+        await waitFor(() => f.busy() && f.admission.snapshot(scope)[0]?.state === 'advancing');
+        assert.deepEqual([f.busy(), f.calls, f.admission.snapshot(scope).map(e => e.message.id)], [true, ['release'], ['queued']]);
         f.doc = f.openDocument();
         await f.consume(f.doc, run);
         await waitFor(() => f.doc.advances.length === 1);
@@ -456,7 +456,7 @@ test('保存超时：标记待核实，重试等待原写入而不是再写一�
     assert.deepEqual(u.calls, ['retain', 'release']);
 });
 
-test('停在工具返回处时窗口消失：保存后等窗口回来再中继', async () => {
+test('停在工具返回处时窗口消失：保存后就中继，窗口回来的收尾不重复', async () => {
     const u = unit();
     u.host.emit(u.op, { type: 'stream-batch', chunks: [text(RECEIPT)], decision: { boundary: RECEIPT.length, hasPending: true, needsCompression: false } });
     u.sender.emit('render-process-gone');
@@ -464,7 +464,7 @@ test('停在工具返回处时窗口消失：保存后等窗口回来再中继',
     u.finish(RECEIPT);
     await new Promise(resolve => setTimeout(resolve, 60));
     assert.equal(u.state.writes, 1);
-    assert.deepEqual(u.calls, []);
+    assert.deepEqual(u.calls, ['relay']);
     u.host.attach(u.sender);
     await u.host.receipt(u.sender, 'persist', scope, { id: 'm', admissionToken: 't' });
     await u.host.receipt(u.sender, 'release', scope, 't');
@@ -750,6 +750,33 @@ test('侧聊：服务拒绝请求且一个字没收到时，宿主不替窗口�
     } finally { await f.close(); }
 });
 
+test('侧聊：旧文档迟到的发送被拒绝；没有窗口时一直补存到成功', async () => {
+    const { f, answers } = await side();
+    try {
+        const late = f.doc;
+        f.network.stream.enqueue(sse(text('要保住')));
+        await waitFor(() => late.text() === '要保住');
+        f.reload();
+        f.doc = f.openDocument();
+        assert.equal((await f.request(late, SIDE, 's9')).aborted, true);
+        assert.equal(f.tasks().map(task => task.messageId).join(), 's1');
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => answers().length === 1);
+        assert.equal(answers()[0].content, '要保住');
+    } finally { await f.close(); }
+
+    const mutations = [];
+    const host = createChatStreamHost({ settleTimeoutMs: 2, admission: {}, logger: { warn() {} }, historyQueue: {
+        mutate: async () => { mutations.push(1); if (mutations.length < 6) throw new Error('磁盘已满'); } } });
+    const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false, send() {} });
+    const op = host.begin(sender, 'm', 'op', { agentId: scope.itemId, topicId: SIDE }, STREAM_ENTRIES.side);
+    op.session = { snapshot: { text: '内容' } };
+    sender.emit('did-navigate', {}, 'file:///x.html');
+    host.finish(op, { type: 'end', terminalMessage: { id: 'm', role: 'assistant', content: '内容', finishReason: 'completed' }, messageId: 'm' });
+    await waitFor(() => op.retired);
+    assert.deepEqual([op.saved, mutations.length], [true, 6]);
+});
+
 test('侧聊：刷新后上游没给出任何内容，观察者得到 withdrawn 而不是一直等', async () => {
     const { f, answers } = await side();
     try {
@@ -881,10 +908,9 @@ test('授权观察：默认看不到；授到 L2 只有尾部；撤销或换文�
     assert.equal(owner.sent.length, old);
 });
 
-test('没有窗口、有排队：先失败后成功的保存仍持有占用，窗口回来才推进', async () => {
+test('没有窗口、先失败后成功的保存：存上就归还一次，窗口回来不重复', async () => {
     for (const late of [false, true]) {
         const u = unit();
-        u.state.queued = [{ state: 'queued' }];
         u.sender.emit('did-navigate');
         let land, attempts = 0;
         u.state.mutate = () => (++attempts > 1 ? Promise.resolve()
@@ -895,11 +921,9 @@ test('没有窗口、有排队：先失败后成功的保存仍持有占用，�
         await waitFor(() => u.calls.includes('retain'));
         u.sender.emit('did-navigate');
         land?.();
-        await waitFor(() => u.op.saved);
-        await tick(60);
-        assert.deepEqual(u.calls, ['retain'], '不得在没有窗口时推进排队');
-        u.host.attach(u.sender);
         await waitFor(() => u.calls.includes('release'));
+        u.host.attach(u.sender);
+        await tick(60);
         assert.deepEqual(u.calls, ['retain', 'release']);
     }
 });
@@ -956,7 +980,7 @@ test('宿主自动补存成功后通知窗口', async () => {
     assert.equal(u.sender.sent.filter(p => p.type === 'stream-saved' && p.messageId === 'm').length, 1);
 });
 
-const seed = u => { u.state.history = [{ id: 'q', role: 'user' }, { id: 'other', role: 'user' }]; };
+const seed = u => { u.op.questionId = 'q'; u.state.history = [{ id: 'q', role: 'user' }, { id: 'other', role: 'user' }]; };
 const retract = u => u.host.retract(u.sender, scope, 't', { messageId: 'm', userMessageId: 'q' });
 
 test('撤回：首包已发出也不留孤立回复；等在途写入、取消重试，删除后才释放', async () => {
@@ -967,6 +991,7 @@ test('撤回：首包已发出也不留孤立回复；等在途写入、取消�
     u.op.stop = () => u.host.finish(u.op, { type: 'end', terminalMessage: { id: 'm', role: 'assistant', content: 'abc', finishReason: 'cancelled' } }, { silent: true });
     assert.equal((await retract(u)).success, true);
     assert.deepEqual(u.state.history.map(m => m.id), ['other']);
+    await waitFor(() => u.calls.length);
     assert.deepEqual(u.calls, ['release']);
     assert.equal((await u.host.receipt(u.sender, 'persist', scope, { id: 'm', admissionToken: 't' })).success, true);
     assert.deepEqual(u.state.history.map(m => m.id), ['other'], '迟到的保存不写回');
@@ -983,6 +1008,7 @@ test('撤回：首包已发出也不留孤立回复；等在途写入、取消�
     land();
     assert.equal((await pending).success, true);
     assert.deepEqual(u.state.history.map(m => m.id), ['other']);
+    await waitFor(() => u.calls.length);
     assert.deepEqual(u.calls, ['release']);
     // 保存失败、等待重试
     u = unit();
@@ -999,27 +1025,31 @@ test('撤回：首包已发出也不留孤立回复；等在途写入、取消�
 
 test('撤回时删除失败：明确报错，占用照样归还', async () => {
     const u = unit();
+    seed(u);
     u.finish('abc');
     await waitFor(() => u.state.writes === 1);
     u.state.mutate = () => Promise.reject(new Error('磁盘已满'));
     const result = await retract(u);
     assert.deepEqual([result.success, result.error], [false, '磁盘已满']);
+    await waitFor(() => u.calls.length);
     assert.deepEqual(u.calls, ['release']);
+    assert.equal((await retract(u)).code, 'STALE_REQUEST', '占用已归还，撤回过期');
 });
 
-test('撤回早于请求登记：宿主不认领，随后到达的请求不发出', async () => {
+test('撤回早于请求登记：主进程删掉提问并归还占用，随后到达的请求不发出', async () => {
     const f = await fixture();
     try {
         await f.doc.api.topicAdmissionSubmit({ scope, message: { id: 'q', role: 'user', content: '问' }, triggerPolicy: 'reply' });
         await waitFor(() => f.doc.advances.length === 1);
         const [{ token }] = f.doc.advances, id = `admission_${token}`;
-        assert.equal(await f.doc.api.retractStreamReply(scope, token, { messageId: id, userMessageId: 'q' }), null);
+        assert.equal(await f.doc.api.retractStreamReply(scope, token, { messageId: id, userMessageId: '别的提问' }).then(r => r.code), 'STALE_REQUEST');
+        assert.deepEqual(await f.doc.api.retractStreamReply(scope, token, { messageId: id, userMessageId: 'q' }), { success: true });
+        assert.deepEqual(f.history(), []);
         const result = await f.doc.api.sendToVCP('http://controlled.invalid', '', [], { stream: true }, id, false,
             { agentId: scope.itemId, topicId: scope.topicId, admissionToken: token });
         assert.equal(result.aborted, true);
         assert.equal(f.network.stream, undefined);
-        assert.equal((await f.doc.api.topicAdmissionRelease(scope, token, { saved: true })).success, true);
-        assert.equal(f.busy(), false);
+        await waitFor(() => !f.busy());
     } finally { await f.close(); }
 });
 
@@ -1036,7 +1066,7 @@ test('提问后立即撤回：真实存盘里不留问答，占用归还，上�
             f.doc.api.interruptVcpRequest({ messageId: run.id, closeLocal: true })]);
         assert.deepEqual([retracted.success, stopped.success, stopped.matched], [true, true, true]);
         assert.deepEqual(f.history(), []);
-        assert.equal(f.busy(), false);
+        await waitFor(() => !f.busy());
         assert.equal(f.network.aborted, true);
     } finally { await f.close(); }
 });
