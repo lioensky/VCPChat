@@ -1153,14 +1153,23 @@ function renderStreamFrame(messageId) {
         messageItem.classList.add('streaming');
         messageItem.classList.remove('thinking');
         const previews = segmentState.previewQueue;
-        if (previews?.chars) {
+        if (previews?.chars || segmentState.parkedPreview?.size) {
             const view = segmentState.previewView ??= createLiveCalls(contentDiv.ownerDocument);
             if (messageRoot.lastChild !== view.root) messageRoot.append(view.root);
             const immediate = !shouldEnableSmoothStreaming() || shouldDrainWholeBacklog();
-            const budget = frameBudget(previews.chars, settings?.minChunkBufferSize, messageIsFinalized(messageId), immediate);
+            if (segmentState.parkedPreview) {
+                const packets = [];
+                for (const { index, id, name, arguments: args } of segmentState.parkedPreview.values()) {
+                    packets.push({ replace: name?.replace, parts: [{ index, id, name: name?.value }] });
+                    if (args) packets.push({ replace: args.replace, parts: [{ index, arguments: args.value }] });
+                }
+                if (view.append(packets, false)) toolsChanged = true;
+                segmentState.parkedPreview = null;
+            }
+            const budget = frameBudget(previews?.chars || 0, settings?.minChunkBufferSize, messageIsFinalized(messageId), immediate);
             const animate = !immediate && settings?.streamAnimationPreset !== 'none';
-            if (view.append(previews.take(budget), animate)) toolsChanged = true;
-            if (previews.chars) pendingDirectRenderMessages.add(messageId);
+            if (previews?.chars && view.append(previews.take(budget), animate)) toolsChanged = true;
+            if (previews?.chars) pendingDirectRenderMessages.add(messageId);
         }
         if (toolsChanged) refs.presentStreamTools?.(messageRoot);
         if (!activeTail) return true;
@@ -1548,9 +1557,47 @@ function throttledScrollToBottom(messageId) {
     scrollThrottleTimers.set(messageId, timerId);
 }
 
+// Only retain the unplayed suffix. Replacement is per field, not per packet.
+function foldParkedPreview(state, packet) {
+    const slots = state.parkedPreview ??= new Map();
+    for (const part of packet.parts) {
+        const index = part?.index;
+        if (!Number.isSafeInteger(index) || index < 0 || index >= 1024) continue;
+        const slot = slots.get(index) ?? { index };
+        if (part.id) slot.id = part.id;
+        for (const key of ['name', 'arguments']) {
+            if (typeof part[key] !== 'string') continue;
+            if (packet.replace) slot[key] = { replace: true, value: part[key] };
+            else (slot[key] ??= { replace: false, value: '' }).value += part[key];
+        }
+        slots.set(index, slot);
+    }
+}
+
+function parkPlayback(messageId, state) {
+    const queue = streamingChunkQueues.get(messageId);
+    if (queue) queue.length = 0;
+    state.queuedChars = 0;
+    state.visibleTextLength = (accumulatedStreamText.get(messageId) || '').length;
+    if (state.previewQueue) {
+        for (const packet of state.previewQueue.take(Infinity)) foldParkedPreview(state, packet);
+        state.previewQueue = null;
+    }
+    clearOwnedTimeout(state.islandGateTimer);
+    state.islandGateTimer = null;
+    pendingDirectRenderMessages.delete(messageId);
+    if (!streamingTimers.delete(messageId)) return;
+    if (!streamingTimers.size && globalRenderLoopFrameHandle !== null) {
+        cancelScheduledAnimationFrame(globalRenderLoopFrameHandle);
+        globalRenderLoopFrameHandle = null;
+        globalRenderLoopRunning = false;
+    }
+    onFrameActivityChanged?.();
+}
 function processAndRenderSmoothChunk(messageId) {
     const queue = streamingChunkQueues.get(messageId);
     const segmentState = getOrCreateStreamSegmentState(messageId);
+    if (!isMessageForCurrentView(messageContextMap.get(messageId))) return parkPlayback(messageId, segmentState);
     let shouldRender = false;
 
     if (queue && queue.length > 0) {
@@ -2047,11 +2094,19 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
         if (preview) {
             const text = accumulatedStreamText.get(messageId);
             state.hostedSegments ??= text ? [{ content: text }] : [];
+            if (!isMessageForCurrentView(activeContext)) {
+                parkPlayback(messageId, state);
+                foldParkedPreview(state, preview);
+                return;
+            }
             (state.previewQueue ??= createPreviewQueue()).push(preview);
             pendingDirectRenderMessages.add(messageId);
             wakeStreamFrames(messageId);
             return;
         }
+        state.parkedPreview = null;
+        const visible = isMessageForCurrentView(activeContext);
+        if (!visible) parkPlayback(messageId, state);
         if (preview === null) state.previewView?.root.remove();
         else if (state.previewView) {
             (state.liveBatches ??= new Map()).set(hostedCalls, state.previewView);
@@ -2066,7 +2121,7 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
         const queue = streamingChunkQueues.get(messageId);
         if (queue) queue.length = 0;
         state.queuedChars = 0;
-        renderChunkDirectlyToDOM(messageId);
+        if (visible) renderChunkDirectlyToDOM(messageId);
         return;
     }
     // Extract text from chunk
@@ -2095,6 +2150,14 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
     const hostedState = streamSegmentStates.get(messageId);
     if (hostedState?.hostedSegments) {
         hostedState.hostedSegments = appendAssistantSegmentText(hostedState.hostedSegments, textToAppend);
+    }
+    if (!isMessageForCurrentView(activeContext)) {
+        // Keep the tool-region cursor valid across a view change mid-receipt.
+        if (shouldEnableSmoothStreaming()) shouldBypassSmoothQueue(messageId, textToAppend, currentAccumulated);
+        parkPlayback(messageId, getOrCreateStreamSegmentState(messageId));
+        return;
+    }
+    if (hostedState?.hostedSegments) {
         // A single network chunk can close a receipt AND begin ordinary prose.
         // Catch up only through the atomic boundary, then enqueue the remainder.
         const tail = hostedState.hostedSegments.at(-1);
@@ -2158,7 +2221,7 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
  * Applies the terminal message model and DOM projection without writing durable history.
  * The StreamCoordinator owns the production commit point.
  */
-async function projectStreamTerminalInternal(messageId, finishReason, context, finalPayload = null) {
+async function projectStreamTerminalInternal(messageId, finishReason, context, finalPayload, publishModel) {
     if (disposed) return null;
     const expectedOperationId = finalPayload?.streamOperationId || context?.streamOperationId || null;
     const activeContext = messageContextMap.get(messageId);
@@ -2253,7 +2316,9 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
             assistantSegments,
             finishReason,
             usage: finalPayload?.usage,
+            terminalMessage: finalPayload?.terminalMessage,
             visible: isForCurrentView,
+            stillVisible: () => stillOwnsTerminal() && isMessageForCurrentView(storedContext),
         });
     } catch (error) {
         console.error(`[StreamManager] Could not finalize transient history for ${messageId}`, storedContext, error);
@@ -2276,8 +2341,11 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
 
     const { message, history: historyForThisMessage } = transientModel;
 
-    // Update UI if it's the current view
-    if (shouldProjectToDom) {
+    // Persistence owns this candidate even if the user navigates away during paint.
+    const model = { messageId, context: storedContext, content: finalFullText, finishReason, history: historyForThisMessage };
+    publishModel(model);
+    async function paintTerminal() {
+        if (!shouldProjectToDom || !isMessageForCurrentView(storedContext)) return;
         // 如果流帧补建已在终态到达前启动，先等待它退出。终态锁会使旧补建
         // 放弃其节点，随后由这里使用规范终稿建立唯一的最终投影。
         const pendingRecovery = streamDomRecoveryOperations.get(String(messageId));
@@ -2373,7 +2441,7 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
                 }
             }
 
-            if (!stillOwnsTerminal()) return null;
+            if (!stillOwnsTerminal() || !isMessageForCurrentView(storedContext)) return null;
             const nameTimeBlock = messageItem.querySelector('.name-time-block');
             if (nameTimeBlock && !nameTimeBlock.querySelector('.message-timestamp')) {
                 const timestampDiv = ownerDocument().createElement('div');
@@ -2387,35 +2455,13 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
 
     }
 
-    // Cleanup
-    streamingChunkQueues.delete(messageId);
-    pendingDirectRenderMessages.delete(messageId);
-    accumulatedStreamText.delete(messageId);
-    streamSegmentStates.delete(messageId);
-    refs.transientStreamHistory.discard?.(messageId);
-    cleanupDesktopPushState(messageId);
-
-    // Terminal means ownership has ended; no delayed cache lease survives `done`.
-    streamDomRecoveryOperations.delete(String(messageId));
-    messageDomCache.delete(messageId);
-    messageInitializationStatus.delete(messageId);
-    preBufferedChunks.delete(messageId);
-    messageContextMap.delete(messageId);
-    viewContextCache.delete(messageId);
-    messageRuntimeKeys.delete(String(messageId));
-    streamMessageModels.delete(messageId);
-
-    // 调用方（例如 Flowlock）需要基于真正落盘的完整文本解析最终控制协议。
-    return {
-        messageId,
-        context: storedContext,
-        content: finalFullText,
-        finishReason,
-        history: historyForThisMessage,
-    };
+    try { await paintTerminal(); }
+    catch (error) { console.error('[StreamManager] terminal decoration failed', messageId, error); }
+    // Shared finally releases runtime resources under the operation fence.
+    return stillOwnsTerminal() ? model : null;
 }
 
-function projectStreamTerminal(messageId, finishReason, context, finalPayload = null) {
+function projectStreamTerminal(messageId, finishReason, context, finalPayload = null, modelOnly = false) {
     const terminalKey = String(messageId);
     const operationId = finalPayload?.streamOperationId || context?.streamOperationId
         || messageContextMap.get(messageId)?.streamOperationId || null;
@@ -2425,12 +2471,15 @@ function projectStreamTerminal(messageId, finishReason, context, finalPayload = 
     clearOwnedTimeout(gateState?.islandGateTimer);
     if (gateState) gateState.islandGateTimer = null;
     const existing = terminalProjectingMessages.get(terminalKey);
-    if (existing) return existing.operationId === operationId ? existing.promise : Promise.resolve(null);
-    const entry = { operationId, runtimeKey: messageRuntimeKeys.get(terminalKey), promise: null };
+    if (existing) return existing.operationId === operationId
+        ? (modelOnly ? existing.model : existing.promise) : Promise.resolve(null);
+    let publishModel;
+    const model = new Promise(resolve => { publishModel = resolve; });
+    const entry = { operationId, runtimeKey: messageRuntimeKeys.get(terminalKey), promise: null, model };
     // 微任务启动确保锁与共享 Promise 在任何异步路径执行之前发布。
     entry.promise = Promise.resolve().then(() => {
         if (disposed || messageRuntimeKeys.get(terminalKey) !== entry.runtimeKey) return null;
-        return projectStreamTerminalInternal(messageId, finishReason, context, finalPayload);
+        return projectStreamTerminalInternal(messageId, finishReason, context, finalPayload, publishModel);
     }).finally(() => {
         // 导航早退、后处理失败也必须回收运行态；旧终态不得清理同 ID 的新重试。
         if (entry.runtimeKey && messageRuntimeKeys.get(terminalKey) === entry.runtimeKey) {
@@ -2439,7 +2488,11 @@ function projectStreamTerminal(messageId, finishReason, context, finalPayload = 
         if (terminalProjectingMessages.get(terminalKey) === entry) terminalProjectingMessages.delete(terminalKey);
     });
     terminalProjectingMessages.set(terminalKey, entry);
-    return entry.promise;
+    // Early model failures and stale operations also settle the model waiter.
+    entry.model = Promise.race([model, entry.promise]);
+    entry.model.catch(() => {});
+    trackAsyncOperation(entry.promise);
+    return modelOnly ? entry.model : entry.promise;
 }
 
 function discardStreamingMessage(messageId) {
@@ -2564,6 +2617,12 @@ function snapshotConversation(identity) {
 
 async function reconcileConversation(identity) {
     if (disposed) return Object.freeze([]);
+    for (const [id, context] of activeStreamingMessages) {
+        if (isMessageForCurrentView(context)) continue;
+        const state = streamSegmentStates.get(id);
+        if (state) parkPlayback(id, state);
+        viewContextCache.set(id, false);
+    }
     const snapshots = snapshotConversation(identity);
     // Capture object identities before yielding, including legacy producers
     // without operation IDs. Reconciliation is a reader, never an admission.
@@ -2614,7 +2673,8 @@ return Object.freeze({
     dispose,
     startStreamingMessage: (...args) => trackAsyncOperation(startStreamingMessage(...args)),
     appendStreamChunk,
-    projectStreamTerminal: (...args) => trackAsyncOperation(projectStreamTerminal(...args)),
+    projectStreamTerminal,
+    prepareStreamTerminal: (id, reason, context, payload) => projectStreamTerminal(id, reason, context, payload, true),
     discardStreamingMessage,
     getDiagnostics: getStreamDiagnostics,
     isMessageActive,

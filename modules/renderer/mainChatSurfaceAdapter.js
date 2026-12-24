@@ -23,9 +23,15 @@ function createStreamCapabilities(root, services, recovery) {
             return projected;
         },
         append: (messageId, chunk, context, operationId) => services.streamProjection.appendStreamChunk(messageId, chunk, context, operationId),
-        projectTerminal: (messageId, finishReason, context, payload) => (
-            services.streamProjection.projectStreamTerminal(messageId, finishReason, context, payload)
-        ),
+        projectTerminal(messageId, finishReason, context, payload) {
+            const projection = services.streamProjection;
+            if (projection.prepareStreamTerminal && context?.agentId && context.topicId
+                && !context.groupId && !context.isGroupMessage && !isSideChatChildTopicId(context.topicId)
+                && context.topicId !== 'assistant_chat' && !String(context.topicId).startsWith('voicechat_')) {
+                return projection.prepareStreamTerminal(messageId, finishReason, context, payload);
+            }
+            return projection.projectStreamTerminal(messageId, finishReason, context, payload);
+        },
         async persistTerminal(projected) {
             try {
                 return await services.historyPersistence.commit(projected);
@@ -255,7 +261,7 @@ export function createMainChatSurfaceAdapter({
             resolveProjection: messageId => streamRoutes.claim(messageId),
             onStreamContextGrowth: value => {
                 streamServices.onLiveStreamPressure?.({ ...value, active: true });
-                return streamServices.chatManager?.prepareStreamCompressionReady?.(value);
+                if (!initialEvent.mainLane) return streamServices.chatManager?.prepareStreamCompressionReady?.(value);
             },
             onToolReturnBoundary: value => streamServices.chatManager?.checkStreamContextBudget?.({
                 ...value,
@@ -290,6 +296,18 @@ export function createMainChatSurfaceAdapter({
         startStream(message, messageItem = null) {
             if (disposed) return Promise.resolve(false);
             return streamServices.streamProjection.startStreamingMessage(message, messageItem);
+        },
+        stopMainLane(messageId, pendingContext) {
+            const api = ownerWindow?.chatAPI || ownerWindow?.electronAPI;
+            if (disposed || !bridge.hasMainLane(messageId) || !api?.interruptVcpRequest) return null;
+            return bridge.cancelOperation(messageId, 'user-stop', pendingContext, async streamOperationId => {
+                let timer;
+                try {
+                    return await Promise.race([api.interruptVcpRequest({ messageId, streamOperationId, stopSnapshot: true }),
+                        new Promise(resolve => { timer = setTimeout(resolve, 1000); })]);
+                } catch (error) { console.warn('[MainLane] stop acknowledgement unavailable', error); return null; }
+                finally { clearTimeout(timer); }
+            });
         },
         cancelStream(messageId, reason, pendingContext) {
             return disposed ? Promise.resolve(null) : bridge.cancelOperation(messageId, reason, pendingContext);

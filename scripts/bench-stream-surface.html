@@ -1,0 +1,49 @@
+<!doctype html><meta charset="utf-8"><main></main>
+<script type="module">
+import { createStreamProjection } from '../modules/renderer/streamManager.js';
+const root = document.querySelector('main');
+const frame = () => new Promise(requestAnimationFrame);
+let p, count, peak, lags, spent, frames, last;
+const now = () => performance.timeOrigin + performance.now();
+function tick(t) {
+    if (last) frames.push(t - last);
+    last = t;
+    requestAnimationFrame(tick);
+}
+window.reset = async (n, visible) => {
+    await p?.dispose();
+    root.replaceChildren();
+    count = peak = spent = last = 0;
+    lags = []; frames = [];
+    p = createStreamProjection();
+    p.attachStreamProjection({window, document, chatMessagesDiv: root,
+        currentSelectedItemRef: {get: () => ({id: 'a', type: 'agent'})}, currentTopicIdRef: {get: () => 't'},
+        viewAuthority: {isCurrent: ctx => ctx.topicId === 't'}, globalSettingsRef: {get: () => ({enableSmoothStreaming: true})},
+        transientStreamHistory: {async prepare(){}, async finalize(){}}, electronAPI: {onDesktopStatus: () => () => {}},
+        uiHelper: {scrollToBottom(){}}, parseTail: text => text, parseFull: text => text,
+        renderMessage(m) {
+            const item = document.createElement('article'); item.className = 'message-item'; item.dataset.messageId = m.id;
+            item.innerHTML = '<div class="md-content"></div>'; root.append(item); return item;
+        },
+    });
+    for (let i=0;i<n;i++) await p.startStreamingMessage({id:'m'+i, agentId:'a', topicId:i<visible?'t':'b'+i, role:'assistant', content:''});
+    await frame();
+};
+window.listenStream(packet => {
+    if (packet.end) { window.received(); return; }
+    for (const chunk of packet.chunks) {
+    lags.push(now()-chunk.sent);
+    const start = performance.now();
+    p.appendStreamChunk(packet.messageId,chunk);
+    spent += performance.now()-start;
+    count++;
+    peak = Math.max(peak,p.getDiagnostics().renderTimers);
+    }
+});
+window.stats = async () => {
+    for(let i=0;i<120 && p.getDiagnostics().renderTimers;i++) await frame();
+    const p95 = a => +((a.sort((x,y)=>x-y)[Math.floor(a.length*.95)] || 0).toFixed(2));
+    return {count, peak, lagP95:p95(lags), appendMs:+spent.toFixed(2), frameGapP95:p95(frames), painted:[...root.children].filter(x=>x.textContent==='x'.repeat(30)).length, left:p.getDiagnostics().renderTimers};
+};
+frames=[]; requestAnimationFrame(tick);
+</script>

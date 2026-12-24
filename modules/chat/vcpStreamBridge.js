@@ -75,6 +75,7 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
             if (messageOperations.get(messageId) === sessionId) messageOperations.delete(messageId);
         });
         operation = operations.get(sessionId);
+        operation.mainLane = event.mainLane === true;
         operation.handle = handle;
         return operation;
     };
@@ -96,7 +97,7 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
         }
         return operation.disposePromise;
     };
-    const cancelOperation = (messageId, reason = 'cancelled', pendingContext = null) => {
+    const cancelOperation = (messageId, reason = 'cancelled', pendingContext = null, stop = null) => {
         const visibleId = String(messageId || '').trim();
         const sessionId = messageOperations.get(visibleId) || visibleId;
         // 已投影的占位可能早于首个 IPC。只补齐收尾所需的操作，不重复 start 投影。
@@ -108,8 +109,15 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
         }
         if (!operation.cancelPromise) {
             operation.accepting = false;
-            operation.cancelPromise = operation.chain.then(() => {
+            const snapshot = operation.mainLane && stop ? stop(sessionId) : null;
+            operation.cancelPromise = operation.chain.then(async () => {
                 const consumer = consumers.get(sessionId);
+                if (snapshot && operation.projecting) {
+                    const receipt = await snapshot;
+                    if (receipt?.snapshot?.streamOperationId === sessionId && operation.projecting) {
+                        await consumer?.prepare?.(receipt.snapshot);
+                    }
+                }
                 for (const chunk of consumer?.flushChunks?.() ?? []) operation.controls.pushChunk(chunk);
                 return operation.handle.cancel(reason);
             });
@@ -131,6 +139,7 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
                     const normalized = consumer?.normalizeChunks?.(event.chunk)
                         ?? [consumer?.normalizeChunk?.(event.chunk) ?? event.chunk];
                     for (const chunk of normalized) operation.controls.pushChunk(chunk);
+                    if (event.mainLane && event.decision) consumer?.acceptDecision?.(event.decision);
                 }
                 if (event.type === 'end' || event.type === 'error') {
                     for (const chunk of consumer?.flushChunks?.() ?? []) operation.controls.pushChunk(chunk);
@@ -152,6 +161,7 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
             });
             return true;
         },
+        hasMainLane: id => operations.get(messageOperations.get(String(id)))?.mainLane === true,
         cancelOperation,
         disposeOperation,
         async dispose() {

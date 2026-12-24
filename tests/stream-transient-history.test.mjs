@@ -63,3 +63,20 @@ test('dispose revokes transient history authority and clears pending models', as
     await assert.rejects(provider.prepare({ id: 'late' }, { agentId: 'a', topicId: 't' }), /disposed/);
     assert.equal(await provider.finalize({ messageId: 'pending' }), null);
 });
+
+test('navigation after history capture preserves terminal model but does not publish into the next topic', async () => {
+    let current = [];
+    let visible = true;
+    const history = createStreamTransientHistory({
+        repository: { getHistory: async () => [] },
+        currentHistory: { get: () => current, replace: h => { current = h; } },
+    });
+    const context = { agentId: 'a', topicId: 't' };
+    await history.prepare({ id: 'm' }, context, { visible });
+    const result = history.finalize({ messageId: 'm', context, content: 'answer', visible, stillVisible: () => visible });
+    visible = false;
+    current = [{ id: 'other' }];
+    assert.equal((await result).message.content, 'answer');
+    assert.deepEqual(current, [{ id: 'other' }]);
+    history.dispose();
+});

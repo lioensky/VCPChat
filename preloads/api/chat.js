@@ -2,7 +2,7 @@
 
 // 单聊：话题、聊天记录、发送与流式事件、附件（粘贴/拖拽/选择）、聊天记录文件监听。
 // 主进程：modules/ipc/chatHandlers.js、main.js（export-topic-as-markdown、watcher:*）、modules/ipc/musicHandlers.js（add-file-to-input）
-const { invoke, on, send } = require('../core/define');
+const { invoke, on, send, custom } = require('../core/define');
 
 module.exports = {
     handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/topicLibraryHandlers.js', 'main.js'],
@@ -67,7 +67,16 @@ module.exports = {
 
         // 发送与流式响应
         sendToVCP: invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context'),
-        onVCPStreamEvent: on('vcp-stream-event'),
+        onVCPStreamEvent: custom('subscription', 'vcp-stream-event', ({ ipcRenderer }) => callback => {
+            const listener = (_event, packet) => {
+                if (packet?.type !== 'stream-batch') return callback(packet);
+                const { chunks, decision, ...header } = packet;
+                for (let i = 0; i < chunks.length; i++) callback({ ...header, type: 'data', chunk: chunks[i],
+                    ...(decision && i === chunks.length - 1 ? { decision } : {}) });
+            };
+            ipcRenderer.on('vcp-stream-event', listener);
+            return () => ipcRenderer.removeListener('vcp-stream-event', listener);
+        }),
         onVCPStreamChunk: on('vcp-stream-chunk'),
         interruptVcpRequest: invoke('interrupt-vcp-request', 'data'),
         setToolLoopCompressionReady: invoke('tool-loop:compression-ready', 'messageId', 'needed'),

@@ -36,13 +36,14 @@ async function fixture({ smooth = false, seed = '' } = {}) {
         root.append(item);
         return item;
     };
+    let visible = true;
     const projection = createStreamProjection();
     projection.attachStreamProjection({
         window: dom.window, document: dom.window.document, chatMessagesDiv: root,
         currentSelectedItemRef: { get: () => ({ id: 'agent', type: 'agent' }) },
         currentTopicIdRef: { get: () => 'topic' },
         globalSettingsRef: { get: () => ({ enableSmoothStreaming: smooth }) },
-        viewAuthority: { isCurrent: () => true },
+        viewAuthority: { isCurrent: context => visible && context.topicId === 'topic' },
         transientStreamHistory: {
             async prepare() {},
             async finalize({ messageId, content }) {
@@ -77,6 +78,8 @@ async function fixture({ smooth = false, seed = '' } = {}) {
     await projection.startStreamingMessage(message);
     return {
         projection, root, message, publications,
+        frames: () => frameSequence,
+        visible(value) { visible = value; },
         state: () => projection.probeState(message.id),
         frame: () => projection.probeFrame(message.id),
         append: text => projection.appendStreamChunk(message.id, { content: text }, message, message.streamOperationId),
@@ -247,5 +250,98 @@ test('a recreated DOM owner forces publication even when it retains the scope id
         assert.deepEqual(current.chunks, old.chunks);
         f.frame();
         assert.equal(f.publications.length, 2);
+    } finally { await f.dispose(); }
+});
+
+for (const smooth of [true, false]) test(`background playback gate smooth=${smooth}`, async () => {
+    const f = await fixture({ smooth });
+    const p = f.projection;
+    const focus = topicId => p.reconcileConversation({ itemType: 'agent', itemId: 'agent', topicId });
+    try {
+        f.append('before');
+        f.visible(false);
+        await focus('other');
+        const frames = f.frames();
+        for (let i = 0; i < 100; ++i) f.append('x');
+        console.log({ smooth, timers: p.getDiagnostics().renderTimers, queued: f.state().queuedChars });
+        assert.equal(p.getDiagnostics().renderTimers, 0);
+        assert.equal(f.state().queuedChars, 0);
+        assert.equal(f.frames(), frames);
+        f.visible(true);
+        await focus('topic');
+        assert.ok(f.root.textContent.includes('before' + 'x'.repeat(100)));
+        f.append('next');
+        assert.equal(p.getDiagnostics().renderTimers, 1);
+    } finally { await f.dispose(); }
+});
+
+test('background FC preview restores partial replacement without a fresh packet', async () => {
+    const f = await fixture({ smooth: true });
+    const p = f.projection;
+    const send = preview => p.appendStreamChunk('stream', { vcpFcPreview: preview }, f.message, 'operation');
+    try {
+        f.visible(false);
+        send({ parts: [{ index: 0, name: 'ProjectForge', arguments: 'bad' }] });
+        send({ replace: true, parts: [{ index: 0, arguments: '{"x":"' }] });
+        send({ parts: [{ index: 0, arguments: 'good"}' }] });
+        assert.equal(p.getDiagnostics().renderTimers, 0);
+        assert.ok(!f.state().previewQueue?.chars);
+        f.visible(true);
+        await p.reconcileConversation({ itemType: 'agent', itemId: 'agent', topicId: 'topic' });
+        assert.ok(f.root.textContent.includes('ProjectForge'));
+        assert.ok(f.root.textContent.includes('good'));
+        send(null);
+        assert.ok(!f.root.textContent.includes('ProjectForge'));
+    } finally { await f.dispose(); }
+});
+
+test('one shared Surface schedules only the current stream under N concurrent inputs', async () => {
+    for (const n of [1, 5, 10, 20, 50]) {
+        const f = await fixture({ smooth: true });
+        const p = f.projection;
+        try {
+            const messages = [f.message];
+            for (let i = 1; i < n; i++) {
+                const m = { ...f.message, id: `m${i}`, topicId: `t${i}`, streamOperationId: `op${i}` };
+                await p.startStreamingMessage(m);
+                messages.push(m);
+            }
+            for (let k = 0; k < 100; k++) for (const m of messages) {
+                p.appendStreamChunk(m.id, { content: 'x' }, m, m.streamOperationId);
+            }
+            const timers = p.getDiagnostics().renderTimers;
+            console.log({ n, timers });
+            assert.equal(timers, 1);
+            for (const m of messages.slice(1)) {
+                const [s] = p.snapshotConversation({ itemType: 'agent', itemId: 'agent', topicId: m.topicId });
+                assert.equal(s.accumulatedText, 'x'.repeat(100));
+                assert.equal(p.probeState(m.id).queuedChars, 0);
+            }
+        } finally { await f.dispose(); }
+    }
+});
+
+test('tool region survives split opener and closer through two view changes', async () => {
+    const f = await fixture({ smooth: true });
+    const focus = async visible => {
+        f.visible(visible);
+        await f.projection.reconcileConversation({ itemType: 'agent', itemId: 'agent', topicId: visible ? 'topic' : 'other' });
+    };
+    try {
+        f.append('[[VCP调用');
+        await focus(false);
+        f.append('结果信息汇总:payload');
+        assert.equal(f.state().toolResultDepth, 1);
+        await focus(true);
+        f.append('more');
+        assert.equal(f.state().queuedChars, 0);
+        await focus(false);
+        f.append('VCP调用结果');
+        await focus(true);
+        f.append('结束]]');
+        assert.equal(f.state().toolResultDepth, 0);
+        assert.equal(f.state().queuedChars, 0);
+        f.append('next');
+        assert.equal(f.state().queuedChars, 4);
     } finally { await f.dispose(); }
 });

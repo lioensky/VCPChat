@@ -20,9 +20,10 @@ async function waitFor(predicate) {
 
 // Execute the real module and public IPC route, with isolated dependencies.
 // No source rewriting or test-only access to its private stream function.
-function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admission = null, token = null } = {}) {
+function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admission = null, token = null, managed = false } = {}) {
     const handlers = new Map(), module = { exports: {} }, sent = [], warnings = [];
     const dependencies = new Map([
+        ['../services/chatStreamLane', require('../modules/services/chatStreamLane.js')],
         ['electron', { ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} }, dialog: {}, BrowserWindow: {} }],
         ['fs-extra', { pathExists: async () => settings !== null, readJson: async () => settings }],
         ['path', require('node:path')], ['crypto', require('node:crypto')],
@@ -35,6 +36,8 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admi
         ['../chat/sleepStreamRequests', require('../modules/chat/sleepStreamRequests.js')],
         ['../chat/hostedNativeFc', require('../modules/chat/hostedNativeFc.js')],
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
+        ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],
+        ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],
         // 真实的心情模块：没有配置时 observe 是空操作
         ['../agentMood', require('../modules/agentMood.js')],
         ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}],
@@ -45,14 +48,23 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admi
         ['../utils/vcpServerRoutes', require('../modules/utils/vcpServerRoutes.js')],
     ]);
     const load = name => { assert.ok(dependencies.has(name), 'unreviewed fixture dependency: ' + name); return dependencies.get(name); };
+    // ProjectForge is not running in this isolated CJS host.
+    load.cache = Object.create(null);
     vm.runInNewContext('(function(require,module,exports){' + source + '\n})', {
         console: { log() {}, warn: (...args) => warnings.push(args.join(' ')), error() {} },
-        TextDecoder, URL, fetch: fetchResponse, AbortSignal: abortSignal,
+        __dirname: require('node:path').dirname(require.resolve('../modules/ipc/chatHandlers.js')),
+        setTimeout, clearTimeout, TextDecoder, URL, fetch: fetchResponse, AbortSignal: abortSignal,
     })(load, module, module.exports);
-    module.exports.initialize(null, { USER_DATA_DIR: 'unused-isolated-fixture', APP_DATA_ROOT_IN_PROJECT: 'unused-isolated-fixture', historyMutationQueue: {}, topicAdmission: admission });
+    const host = {};
+    module.exports.initialize(managed ? host : null, { USER_DATA_DIR: 'unused-isolated-fixture', APP_DATA_ROOT_IN_PROJECT: 'unused-isolated-fixture',
+        historyMutationQueue: { readCached: async () => [{id:'u',role:'user',content:'abc'}] },
+        agentConfigManager: { readAgentConfig: async () => ({contextTokenLimit:10}) }, topicAdmission: admission });
     const sender = Object.assign(new EventEmitter(), { id: 501, isDestroyed: () => false, send: (channel, event) => sent.push({ channel, event }) });
+    host.webContents = sender;
     const context = { agentId: 'fixture-agent', topicId: 'fixture-topic', admissionToken: token };
-    return { sent, warnings, sender, context, tasks: () => module.exports.getVcpStreamTaskSnapshot(),
+    return { sent, warnings, sender, context,
+        control: data => handlers.get('interrupt-vcp-request')({sender}, {messageId:'same-message', ...data}, true),
+        stop: streamOperationId => handlers.get('interrupt-vcp-request')({sender},{messageId:'same-message',streamOperationId,stopSnapshot:true}), tasks: () => module.exports.getVcpStreamTaskSnapshot(),
         start: (url = 'http://controlled.invalid/v1/chat/completions', messages = []) => handlers.get('send-to-vcp')({ sender }, url, '', messages, { stream: true }, 'same-message', false, context),
         interrupt: (caller = sender) => handlers.get('interrupt-vcp-request')({ sender: caller }, { messageId: 'same-message' }),
         compression: (needed, caller = sender) => handlers.get('tool-loop:compression-ready')({ sender: caller }, 'same-message', needed),
@@ -498,4 +510,112 @@ test('the stream end event carries the first upstream usage of a tool loop', asy
         assert.equal(end.usage.inputTokens, 1000);
         assert.equal(end.usage.outputTokens, 5);
     } finally { f.close(); if (!body.locked) await body.cancel().catch(() => {}); }
+});
+
+const managedOptions = () => ({ managed: true, token: 'lease', settings: { enableContextCompaction: true, vcpServerUrl: 'http://controlled.invalid' }, admission: { queuePreview: () => [] } });
+test('Main lane batches real IPC route and preload delivers ordered facts, budget decision and authoritative terminal', async () => {
+    const controls = [];
+    let controller;
+    const body = new ReadableStream({ start(c) { controller = c; } });
+    const f = route(async (url, opts) => {
+        if (url.endsWith('/interrupt')) { controls.push(JSON.parse(opts.body)); return Response.json({success:true}); }
+        return new Response(body,{headers:{'x-vcp-tool-loop-handoff':'1'}});
+    }, managedOptions());
+    const emit = chunk => controller.enqueue(encode(`data: ${JSON.stringify(chunk)}\n\n`));
+    try {
+        assert.equal((await f.start()).streamingStarted, true);
+        assert.equal((await f.interrupt({id:999})).code,'STALE_REQUEST');
+        for (let i=0;i<70;i++) emit({choices:[{delta:{content:'x'}}]});
+        const receipt = '\n[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]';
+        emit({content:receipt});
+        await waitFor(()=>controls.some(c=>c.action==='prepare_handoff') && controls.some(c=>!c.action));
+        assert.equal(controls.filter(c=>!c.action).length, 1);
+        emit({choices:[],usage:{prompt_tokens:42}});
+        controller.enqueue(encode('data: [DONE]\n\n'));
+        await waitFor(()=>!f.tasks().length);
+        const end=f.sent.at(-1).event;
+        assert.equal(end.terminalMessage.content,'x'.repeat(70)+receipt);
+        assert.equal(end.terminalMessage.contextUsage.inputTokens,42);
+        assert.ok(f.sent.length<10);
+        const ipcRenderer = new EventEmitter();
+        const events=[];
+        const unsubscribe=require('../preloads/api/chat').api.onVCPStreamEvent.build({ipcRenderer})(e=>events.push(e));
+        for(const {channel,event} of f.sent) ipcRenderer.emit(channel,{},event);
+        unsubscribe();
+        assert.equal(events.length,73);
+        assert.equal(events.filter(e=>e.decision?.needsCompression).length,1);
+        const {createVcpStreamBridge}=await import('../modules/chat/vcpStreamBridge.js');
+        const {createMainChatStreamConsumer}=await import('../modules/renderer/mainChatStreamConsumer.js');
+        const saved=[], decisions=[];
+        const bridge=createVcpStreamBridge({createConsumer:e=>createMainChatStreamConsumer(e,{
+            start(){},append(){},onToolReturnBoundary:v=>decisions.push(v.decision),
+            projectTerminal:(_id,_reason,_context,p)=>p.terminalMessage,
+            persistTerminal:m=>saved.push(m),
+        })});
+        for(const event of events) bridge.accept(event);
+        await tick(); await bridge.dispose();
+        assert.deepEqual(saved,[end.terminalMessage]); assert.equal(decisions.length,1);
+    } finally { f.close(); }
+});
+
+test('Main lane revokes pending delivery on navigation and releases observer',async()=>{
+    const f=route(async(_,opts)=>new Response(new ReadableStream({start(c){
+        c.enqueue(encode('data: {"content":"first"}\n\ndata: {"content":"late"}\n\n'));
+        opts.signal.addEventListener('abort',()=>c.error(new Error('closed')),{once:true});
+    }})),managedOptions());
+    try {
+        await f.start(); await tick();
+        f.sender.emit('did-start-navigation',{},'file:///other',false,true);
+        await waitFor(()=>!f.tasks().length);
+        assert.equal(f.sent.length,1); assert.equal(f.sent[0].event.chunks[0].content,'first');
+        assert.equal(f.sender.listenerCount('destroyed'),0);
+    } finally {f.close();}
+});
+
+test('Main lane Stop rejects stale generation and includes buffered suffix and FC draft exactly once',async()=>{
+    const f=route(async(_,opts)=>new Response(new ReadableStream({start(c){
+        c.enqueue(encode('data: {"content":"first"}\n\ndata: {"content":"suffix"}\n\ndata: {"vcp_fc_preview":{"parts":[{"index":0,"name":"demo"}]}}\n\n'));
+        opts.signal.addEventListener('abort',()=>c.error(new Error('closed')),{once:true});
+    }})),managedOptions());
+    try {
+        await f.start(); await tick();
+        assert.equal((await f.stop('stale')).code,'STALE_REQUEST');
+        const op=f.sent[0].event.streamOperationId;
+        const {snapshot}=await f.stop(op);
+        assert.equal(snapshot.terminalMessage.content,'firstsuffix');
+        assert.equal(snapshot.terminalMessage.assistantSegments.at(-1).tool_call_draft[0].name,'demo');
+        assert.equal(snapshot.terminalMessage.finishReason,'cancelled');
+        await waitFor(()=>!f.tasks().length);
+        assert.equal((await f.stop(op)).success,false);
+        assert.equal(f.sent.filter(p=>p.event.type==='end').length,0);
+    } finally { f.close(); }
+});
+
+for (const mode of ['stop','forged-relay','handoff']) test(`managed original endpoint and single close: ${mode}`, async () => {
+    const requests=[];
+    const opts=managedOptions();
+    opts.settings.vcpServerUrl='http://changed.invalid';
+    opts.settings.enableContextCompaction=false;
+    opts.admission.queuePreview=scope=>[{scope,state:'queued'}];
+    const f=route(async (url, options)=>{
+        if (url.endsWith('/interrupt')) {
+            requests.push(url);
+            return Response.json({error:'rejected'}, {status:409});
+        }
+        return new Response(new ReadableStream({start(c){
+            const content=mode==='handoff'?'[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]':'prefix';
+            c.enqueue(encode(`data: ${JSON.stringify({content})}\n\n`));
+            options.signal.addEventListener('abort',()=>c.error(new Error('closed')),{once:true});
+        }}));
+    },opts);
+    try {
+        await f.start(); await waitFor(()=>f.sent.length>0);
+        const streamOperationId=f.sent[0].event.streamOperationId;
+        if (mode==='stop') assert.equal((await f.stop(streamOperationId)).success,true);
+        if (mode==='forged-relay') assert.equal((await f.control({streamOperationId,relay:true})).success,false);
+        await waitFor(()=>!f.tasks().length); await tick();
+        assert.equal((await f.control({streamOperationId})).code,'STALE_REQUEST');
+        assert.deepEqual(requests,['http://controlled.invalid/v1/interrupt']);
+        assert.equal(f.sent.filter(({event})=>['end','error'].includes(event.type)).length,mode==='handoff'?1:0);
+    } finally {f.close();}
 });

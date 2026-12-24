@@ -268,11 +268,13 @@ export function createMainChatSendOwner({
             const pendingContext = !retract && admissionToken ? {
                 ...activeMessage.context, agentId: scope.itemId, topicId: scope.topicId, admissionToken,
             } : null;
-            const local = Promise.resolve(getAdapter?.()?.cancelStream?.(id, 'user-stop', pendingContext))
+            const adapter = getAdapter?.();
+            const managedStop = adapter?.stopMainLane?.(id, pendingContext);
+            const local = Promise.resolve(managedStop ?? adapter?.cancelStream?.(id, 'user-stop', pendingContext))
                 .catch(error => { console.warn('[MainChatSendOwner] local stop failed:', error); return null; });
             // closeLocal suppresses the IPC terminal. Retire this sidebar stream synchronously.
             onLocalStreamStop?.(id, scope.itemId, scope.topicId);
-            Promise.resolve(interruptHandler?.interrupt?.(id, { closeLocal: true }))
+            if (!managedStop) Promise.resolve(interruptHandler?.interrupt?.(id, { closeLocal: true }))
                 .then(result => { if (!result?.success) console.warn('[MainChatSendOwner] 后台未确认中止（连接已断开）:', result?.error); })
                 .catch(error => console.warn('[MainChatSendOwner] interrupt notice failed:', error));
             const outcome = await local;

@@ -215,7 +215,7 @@ export const chatManager = (() => {
         }
     }
 
-    async function checkStreamContextBudget({ messageId, context, text, tool_calls, cancelStream, isActive = () => true, hasNewText = () => false }) {
+    async function checkStreamContextBudget({ messageId, context, text, tool_calls, decision, cancelStream, isActive = () => true, hasNewText = () => false }) {
         const isStreamActive = () => !disposed && isActive()
             && streamProjection?.isMessageActive?.(messageId) !== false;
         if (!isStreamActive() || context?.isGroupMessage || context?.groupId
@@ -225,14 +225,15 @@ export const chatManager = (() => {
         const canRelay = Boolean(context.admissionToken
             && typeof electronAPI.topicAdmissionRelay === 'function'
             && typeof electronAPI.topicAdmissionList === 'function');
-        const compressionEnabled = globalSettingsRef.get().enableContextCompaction === true;
+        const compressionEnabled = decision ? decision.needsCompression === true
+            : globalSettingsRef.get().enableContextCompaction === true;
         if (!canRelay && !compressionEnabled) return;
         const boundaryCheck = { cancelled: false };
         streamBoundaryChecks.set(messageId, boundaryCheck);
         try {
             const scope = { itemId: context.agentId, itemType: 'agent', topicId: context.topicId };
-            let hasPending = false;
-            if (canRelay) {
+            let hasPending = canRelay && decision?.hasPending === true;
+            if (canRelay && !decision) {
                 const receipt = await electronAPI.topicAdmissionList(scope);
                 if (boundaryCheck.cancelled || !isStreamActive()) return;
                 if (!receipt?.success || !Array.isArray(receipt.entries)) {
@@ -243,8 +244,8 @@ export const chatManager = (() => {
                 hasPending = !entries.some(entry => ['recovered', 'failed', 'uncertain'].includes(entry.state))
                     && entries.some(entry => entry.state === 'queued' && !entry.kind && !entry.committed);
             }
-            let needsCompression = false;
-            if (compressionEnabled) {
+            let needsCompression = compressionEnabled && decision?.needsCompression === true;
+            if (compressionEnabled && !decision) {
                 const selected = currentSelectedItemRef.get();
                 const visible = selected?.id === scope.itemId && selected.type === 'agent'
                     && currentTopicIdRef.get() === scope.topicId;
@@ -262,7 +263,7 @@ export const chatManager = (() => {
             if (!isStreamActive() || boundaryCheck.cancelled || streamCompactionRequests.has(messageId)
                 || (!hasPending && !needsCompression)) return;
             // 核对期间模型已经接着写了，插话就留在队列里，等下一次工具返回或回复结束，不在正文中间打断。
-            if (!needsCompression && hasNewText()) return;
+            if (!decision && !needsCompression && hasNewText()) return;
             // The adapter installs the durable handover before exposing this capability.
             const relay = canRelay && typeof finishStreamAdmissionRelay === 'function';
             streamCompactionRequests.set(messageId, {
@@ -275,6 +276,9 @@ export const chatManager = (() => {
                 compactionFlowlock?.markRelaySuspension?.(flowlockLease, context.admissionToken);
             }
             notifySendStateChanged();
+            // Main already owns the interrupt, deadline and reader. Keep only the
+            // local Flowlock/commit continuation until the durable writer moves.
+            if (decision) return;
             let stopTimer;
             const intent = streamCompactionRequests.get(messageId);
             const settled = new Promise(resolve => {

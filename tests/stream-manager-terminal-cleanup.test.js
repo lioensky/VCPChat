@@ -971,7 +971,8 @@ test('navigation during terminal history await releases runtime without writing 
         await entered.promise;
         visible = false;
         gate.resolve();
-        await terminal;
+        const model = await terminal;
+        assert.equal(model?.content, 'done', 'navigation must not veto the history commit');
         assert.equal(renders, 0);
         assert.deepEqual(normalizeDiagnostics(projection), emptyDiagnostics);
     } finally {
@@ -1106,4 +1107,38 @@ test('a delayed reconcile cannot admit a finished stream or displace its retry',
         await projection.dispose();
         dom.window.close();
     }
+});
+
+test('ordinary chat commits once while terminal DOM is blocked, even if decoration then fails', async () => {
+    const factory = await loadFactory();
+    const { createMainChatStreamConsumer } = await import('../modules/renderer/mainChatStreamConsumer.js');
+    const dom = new JSDOM('<div id="chat"><article class="message-item" data-message-id="m"><div class="md-content"></div></article></div>');
+    const gate = terminalGate();
+    const p = factory();
+    const history = [];
+    let draws = 0;
+    const saved = [];
+    p.attachStreamProjection(createDependencies(dom, {
+        currentChatHistoryRef: { get: () => history, set: h => history.splice(0, history.length, ...h) },
+        async renderPostProcessedHtml() { draws++; await gate.promise; throw new Error('controlled decoration failure'); },
+    }));
+    const event = { type: 'start', messageId: 'm', streamOperationId: 'op', context: { agentId: 'visible-agent', topicId: 'visible-topic' } };
+    const consumer = createMainChatStreamConsumer(event, {
+        start: m => p.startStreamingMessage(m),
+        projectTerminal: (...args) => (p.prepareStreamTerminal || p.projectStreamTerminal)(...args),
+        persistTerminal: async model => { saved.push(model); return model; },
+    });
+    try {
+        await consumer.prepare(event);
+        const done = consumer.persist({ terminal: { kind: 'completed', usage: { inputTokens: 71 } }, snapshot: { text: 'final' } });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(draws, 1);
+        assert.equal(saved.length, 1);
+        assert.equal(saved[0].history[0].contextUsage.inputTokens, 71);
+        assert.equal((await done).content, 'final');
+        gate.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(saved.length, 1);
+        assert.deepEqual(normalizeDiagnostics(p), emptyDiagnostics);
+    } finally { gate.resolve(); await p.dispose(); dom.window.close(); }
 });

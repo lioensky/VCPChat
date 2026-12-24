@@ -26,7 +26,7 @@ test('real chat bootstrap injects admission queue and queued messages generate r
         chatHandlers: { initialize(_window, value) { context = value; } },
         AGENT_DIR: '', USER_DATA_DIR: '', APP_DATA_ROOT_IN_PROJECT: '', NOTES_AGENT_ID: '',
         assistantHandlers: {}, musicHandlers: {}, fileWatcher: {},
-        agentConfigManager: {}, appSettingsManager: {}, historyMutationQueue: {},
+        agentConfigManager: {}, appSettingsManager: {}, historyMutationQueue: {}, composerDraftStore: null,
         topicAdmissionHost: { service },
     });
     assert.equal(context.topicAdmission, service, 'single-chat bootstrap must inject central admission');
