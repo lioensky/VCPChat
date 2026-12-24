@@ -344,6 +344,15 @@ function createChatStreamHost({
         return result;
     }
 
+    /** 用户点“核对终稿”：立即补存并归还。返回 null 表示这份占用不归宿主。 */
+    admission.retrySave = async token => {
+        const op = owners.get(token);
+        if (!op?.terminal || op.settledOk) return null;
+        const result = await commit(op);
+        if (result.success) void settle(op);
+        return result;
+    };
+
     return {
         begin, connect, emit, finish, attach, receipt, retract, subscribe,
         preview: (op, value) => fact(op, 'preview', value),

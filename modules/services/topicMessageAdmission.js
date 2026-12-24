@@ -518,7 +518,13 @@ class TopicMessageAdmission {
         });
     }
 
-    reconcile(scope, entryId) {
+    async reconcile(scope, entryId) {
+        // 终稿还在应用级宿主手里：先让它再存一次，存上后由它归还占用。
+        const held = this.entries.find(item => item.entryId === entryId && item.state === 'uncertain'
+            && item.leaseToken === this.leases.get(conversationKey(scope)));
+        const saved = held && await this.retrySave?.(held.leaseToken);
+        if (saved?.success) return { success: true, reconciled: true, messageId: saved.messageId };
+        if (saved) return refuse('TERMINAL_UNCONFIRMED', `回复仍未保存：${saved.error}。稍后会自动再试`);
         return this.run(async () => {
             this.assertReady();
             const key = conversationKey(scope);

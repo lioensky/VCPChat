@@ -333,6 +333,27 @@ test('窗口在场时保存失败：窗口收到失败回执，重试由宿主�
     } finally { await f.close(); }
 });
 
+test('保存失败后点“核对终稿”：宿主立即补存，存上就继续，存不上给出中文原因', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.control.failWrites = 2;
+        f.network.stream.enqueue(sse(text('内容')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.calls.length === 1);
+        await waitFor(() => f.admission.snapshot(scope)[0].state === 'uncertain');
+        const reconcile = () => f.doc.api.topicAdmissionReconcile(scope, f.admission.snapshot(scope)[0].entryId);
+        const refused = await reconcile();
+        assert.equal(refused.success, false);
+        assert.match(refused.error, /回复仍未保存：磁盘已满/);
+        assert.equal(f.busy(), true);
+        assert.deepEqual(await reconcile(), { success: true, reconciled: true, messageId: run.id });
+        assert.equal(assistantWrites(f), 1);
+        await waitFor(() => !f.busy(), '存上后话题应当放开');
+    } finally { await f.close(); }
+});
+
 test('上游拒绝请求：保存一条错误终稿，准入按失败收尾一次', async () => {
     const f = await fixture();
     try {
