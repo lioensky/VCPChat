@@ -33,6 +33,7 @@ import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.
 import { createChatComposerInset } from './modules/ui-system/chat-composer-inset.js';
 import { initWorkspaceSidePane } from './modules/renderer/sidePaneWiring.js';
 import { createHostedStreamFeed } from './modules/renderer/hostedStreamFeed.js';
+import { createGroupStreamSource } from './modules/renderer/groupStreamSource.js';
 import { registerComposerCommands } from './modules/renderer/composerCommands.js';
 
 const streamManager = createStreamProjection({
@@ -131,7 +132,7 @@ const currentTopicIdRef = mainChatStateAuthority.topicIdRef;
 const mainHistoryRef = mainChatStateAuthority.historyRef;
 const topicSelectionReadiness = createTopicSelectionReadiness();
 const chatAPI = window.chatAPI || window.electronAPI;
-const hostedStreamFeed = createHostedStreamFeed({ chatAPI });
+const hostedStreamFeed = createHostedStreamFeed({ chatAPI: createGroupStreamSource(chatAPI) });
 const STARTUP_SETTINGS_TIMEOUT_MS = 15_000;
 
 // Plugin-facing state is read-only; mutation authority remains here.
@@ -1391,7 +1392,7 @@ mainChatSettingsPresentationOwner.configureStartup({
 
     mainChatEventBridge = createMainChatEventBridge({
         chatAPI: hostedStreamFeed,
-        needsBody: context => currentSelectedItemRef.get()?.id === context?.agentId
+        needsBody: context => currentSelectedItemRef.get()?.id === (context?.groupId || context?.agentId)
             && currentTopicIdRef.get() === context?.topicId,
         acceptStreamEvent: eventData => {
             // 侧栏说话状态必须先于当前会话路由更新，后台 Agent/群聊也能保持可见。
@@ -1405,6 +1406,8 @@ mainChatSettingsPresentationOwner.configureStartup({
         },
         consumeNonStreamingEvent: eventData => nonStreamingEventConsumer?.consume(eventData),
     });
+    // 事件桥已就位，把主进程里仍在进行的群聊发言接回来。
+    void chatAPI?.attachGroupStreams?.()?.catch(error => console.error('[GroupStream] attach failed', error));
 
     // Initialize TopicListManager
     if (window.topicListManager) {

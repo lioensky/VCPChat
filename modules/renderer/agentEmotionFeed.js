@@ -40,7 +40,7 @@ export function createAgentEmotionFeed({ chatAPI, director, getAgentId, isActive
         } catch (error) {
             console.warn('[AgentEmotionFeed] Failed to read stream event:', error);
         }
-    }, context => isActive() && context?.agentId === getAgentId());
+    }, context => isActive() && !context?.isGroupMessage && context?.agentId === getAgentId());
     return Object.freeze({
         dispose() {
             disposed = true;

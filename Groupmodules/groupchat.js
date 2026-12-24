@@ -83,6 +83,7 @@ let groupTopicAdmission = null;
 let groupJevService = null;
 let groupAgentConfigLoader = null;
 let groupTopicUpdatedNotifier = null;
+let groupStreamHost = null; // 所有入口都关闭时为空
 let jevSessionOrchestrator = null;
 const groupStreamCallbacks = new Map();
 const ordinaryGroupRuns = new Map();
@@ -336,14 +337,20 @@ function initializeRuntimeServices({
     topicAdmission = null,
     jevService = null,
     getAgentConfigById = null,
-    notifyTopicUpdated = null
+    notifyTopicUpdated = null,
+    streamHost = null
 } = {}) {
     groupHistoryMutationQueue = historyMutationQueue;
     groupTopicAdmission = topicAdmission;
     groupJevService = jevService;
     groupAgentConfigLoader = getAgentConfigById;
     groupTopicUpdatedNotifier = typeof notifyTopicUpdated === 'function' ? notifyTopicUpdated : null;
+    groupStreamHost = streamHost;
     jevSessionOrchestrator = null;
+}
+
+function openGroupStream(entry, send) {
+    return groupStreamHost?.open(entry, send) ?? { send, push() {}, saved() {}, close() {} };
 }
 
 function emitGroupTopicUpdated(payload) {
@@ -1163,6 +1170,8 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
     // 只有在 agentsToRespond 明确有内容时才继续自动发言流程
     // 在 invite_only 模式下，这个循环不会执行
     if (agentsToRespond.length > 0) {
+        const stream = openGroupStream('message', sendStreamChunkToRenderer);
+        sendStreamChunkToRenderer = stream.send;
         console.log(`[GroupChat] Agents to respond automatically: ${agentsToRespond.map(a => a.name).join(', ')}`);
         // The admission batch remains owned until the first speaker durably saves.
         const run = {
@@ -1208,6 +1217,7 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
                 : message;
             const history = await appendGroupHistoryMessage(targetGroupId, targetTopicId, terminal);
             admissionCommitted = true;
+            stream.saved(message);
             return history;
         };
         try {
@@ -1674,7 +1684,7 @@ ${canvasData.errors || 'No errors'}
 
                 // This function will now be awaited
                 async function processStreamForGroupAndUpdateHistory() {
-                    const hosted = createGroupStreamHistory();
+                    const hosted = createGroupStreamHistory(stream.push);
                     let accumulatedResponse = "";
                     let buffer = '';
                     try {
@@ -1875,6 +1885,7 @@ ${canvasData.errors || 'No errors'}
         }
         } // End of loop for agentsToRespond
         } finally {
+            stream.close();
             run.accepting = false;
             await run.barrier;
             try {
@@ -1941,6 +1952,17 @@ async function handleInviteAgentToSpeak(groupId, topicId, invitedAgentId, sendSt
 }
 
 async function handleInviteAgentToSpeakOwned(groupId, topicId, invitedAgentId, sendStreamChunkToRenderer, getAgentConfigById, options = {}) {
+    // 游戏决策不写群聊历史，也不面向主窗口。
+    const isGame = typeof options.invitePrompt === 'string';
+    const stream = openGroupStream(isGame ? 'game' : options.streamEntry || 'invite', sendStreamChunkToRenderer);
+    try {
+        return await runInvitedAgentTurn(groupId, topicId, invitedAgentId, stream.send, getAgentConfigById, options, stream);
+    } finally {
+        stream.close();
+    }
+}
+
+async function runInvitedAgentTurn(groupId, topicId, invitedAgentId, sendStreamChunkToRenderer, getAgentConfigById, options, stream) {
     console.log(`[GroupChat] handleInviteAgentToSpeak invoked for agent ${invitedAgentId} in group ${groupId}, topic ${topicId}.`);
     const queueContext = options.admissionQueueContext || createGroupQueueContext(groupId, topicId);
 
@@ -2152,6 +2174,7 @@ ${canvasData.errors || 'No errors'}
                 : message;
             const history = await appendGroupHistoryMessage(targetGroupId, targetTopicId, terminal);
             options.admissionLifecycle?.committed();
+            stream.saved(message);
             return history;
         };
 
@@ -2456,7 +2479,7 @@ ${canvasData.errors || 'No errors'}
             };
 
             async function processStreamForInvitedAgent() {
-                const hosted = createGroupStreamHistory();
+                const hosted = createGroupStreamHistory(stream.push);
                 let accumulatedResponse = "";
                 let buffer = '';
                 try {
@@ -2960,6 +2983,7 @@ async function redoGroupChatMessage(groupId, topicId, messageIdToDelete, agentId
             getAgentConfigById, {
                 admissionQueueContext: queueContext,
                 admissionLifecycle: lifecycle,
+                streamEntry: 'redo',
             });
     };
     if (!admission) return operation(null);
