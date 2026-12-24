@@ -164,6 +164,7 @@ export function createTtsSurfaceOwner({
         mounted = true;
         unsubscribers.push(subscribePlay(({
             audioData,
+            error,
             msgId,
             sessionId: incomingSession,
             streaming = false,
@@ -173,6 +174,10 @@ export function createTtsSurfaceOwner({
             if (incomingSession > sessionId) {
                 stopPlayback();
                 sessionId = incomingSession;
+            }
+            if (error) {
+                showError?.(`语音合成失败：${error}`);
+                return;
             }
             if (!ensureAudioContext()) return;
             // 同一会话可能混发 streaming(网络SSE) 与整段(缓存命中/本地SoVITS)块；
