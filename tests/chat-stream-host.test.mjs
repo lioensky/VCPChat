@@ -874,6 +874,24 @@ test('助手窗、语音窗：终态先于最后的正文包到达时，工具�
     }
 });
 
+test('侧聊：上游接受了中止却不断流时，三秒后由主进程断开，迟到的内容不写进历史', async () => {
+    const { f, answers } = await side({ enabled: false, settings: { sideChatStreamHost: true, vcpServerUrl: 'http://controlled.invalid', vcpApiKey: '' } });
+    try {
+        assert.equal((await f.doc.api.interruptVcpRequest({ messageId: 's1' })).success, true);
+        assert.equal(f.network.aborted, undefined, '先给上游时间自己收尾');
+        await waitFor(() => f.network.aborted === true);
+        await waitFor(() => f.tasks().length === 0);
+        assert.equal(answers().length, 0);
+
+        await f.request(f.doc, SIDE, 's2');
+        f.network.stream.enqueue(sse(text('已收到')));
+        await waitFor(() => f.doc.text() === '已收到');
+        await f.doc.api.interruptVcpRequest({ messageId: 's2' });
+        await waitFor(() => answers().length === 1);
+        assert.deepEqual([answers()[0].content, answers()[0].finishReason], ['已收到', 'cancelled']);
+    } finally { await f.close(); }
+});
+
 test('开关关闭时各入口仍是原事件：逐片直送、无宿主标记、不落盘', async () => {
     for (const topicId of [SIDE, 'assistant_chat', `voicechat_${scope.itemId}`]) {
         const f = await fixture({ enabled: false });
