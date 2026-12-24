@@ -391,7 +391,7 @@
                     <div class="tavern-rule-info">
                         <span class="tavern-rule-name" title="${escapeHtml(rule.name || '未命名规则')}">${escapeHtml(rule.name || '未命名规则')}</span>
                         <div class="tavern-rule-meta">
-                            <span class="tavern-rule-tag ${typeTagClass}">${rule.runtimeSwitch ? '请求开关' : (TYPE_LABELS[rule.type] || rule.type)}</span>
+                            <span class="tavern-rule-tag ${typeTagClass}">${rule.runtimeSwitch ? '请求开关' : escapeHtml(TYPE_LABELS[rule.type] || rule.type)}</span>
                             <span class="tavern-rule-tag ${scopeTagClass}">${SCOPE_LABELS[rule.scope || 'global']}</span>
                             ${rule.type === 'context_inject' ? `<span class="tavern-rule-tag">${rule.role === 'assistant' ? 'AI' : '用户'} · 深度 ${rule.depth || 0}</span>` : ''}
                             ${rule.isBuiltin ? '<span class="tavern-rule-tag tag-builtin">官方预置</span>' : ''}
@@ -671,7 +671,7 @@
                             ? '<span class="tavern-rule-tag tag-official-custom" style="flex-shrink:0;">已定制</span>'
                             : '');
                     item.innerHTML = `
-                        <span class="tavern-rule-tag ${typeTagClass}" style="flex-shrink:0;">${rule.runtimeSwitch ? '请求开关' : (TYPE_LABELS[rule.type] || rule.type)}</span>
+                        <span class="tavern-rule-tag ${typeTagClass}" style="flex-shrink:0;">${rule.runtimeSwitch ? '请求开关' : escapeHtml(TYPE_LABELS[rule.type] || rule.type)}</span>
                         ${rule.isBuiltin ? '<span class="tavern-rule-tag" style="flex-shrink:0;">官方</span>' : ''}
                         ${officialStateTag}
                         <span class="item-name">${escapeHtml(rule.name || '未命名规则')}</span>
@@ -1081,11 +1081,12 @@
                     id: 'rule_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
                     name: '新规则',
                     type: type || 'system_suffix',
-                    enabled: true,
                     content: '',
                     scope: 'global',
                     ...(type === 'context_inject' ? { role: 'user', depth: 0 } : {})
                 };
+            newRule.enabled = false;
+            newRule.wrap = false;
             newRule.source = 'user';
             newRule.isBuiltin = false;
             if (!Array.isArray(this.store.rules)) this.store.rules = [];

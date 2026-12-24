@@ -658,18 +658,6 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
     border-color: var(--button-bg, #4a90e2);
 }
 
-:is(.light-theme, [data-vcp-theme="light"]) .tavern-content-zoom-btn {
-    background: #f1f5f9;
-    border-color: #cbd5e1;
-    color: #475569;
-}
-
-:is(.light-theme, [data-vcp-theme="light"]) .tavern-content-zoom-btn:hover {
-    background: #e2e8f0;
-    color: #0f172a;
-    border-color: #3b82f6;
-}
-
 .tavern-form-row label {
     font-size: 12px;
     color: var(--secondary-text, rgba(255,255,255,0.7));
@@ -747,7 +735,7 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
     justify-content: space-between;
     gap: 14px;
     padding: 10px 12px;
-    background: rgba(255,255,255,0.04);
+    background: color-mix(in srgb, var(--primary-text) 4%, transparent);
     border: 1px solid var(--border-color, rgba(255,255,255,0.08));
     border-radius: 8px;
 }
