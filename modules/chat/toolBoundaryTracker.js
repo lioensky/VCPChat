@@ -166,8 +166,10 @@ export function createToolBoundaryTracker({ lazy = false } = {}) {
             const window = overlap + chunk;
             tail += chunk;
             length += chunk.length;
-            if (wake(chunk, window)) scan();
-            overlap = window.slice(-(wake.keep ?? OVERLAP));
+            const due = wake(chunk, window);
+            if (due) scan();
+            // 只等起始标记时窗口里没有旧标记，多留几片再截，省掉逐片截取。
+            overlap = !due && wake === untilStart && window.length <= 4 * OVERLAP ? window : window.slice(-(wake.keep ?? OVERLAP));
         },
         /** 流已结束，不会再有后续：把剩余尾部也解释完；没有起始标记的尾部不会产生区段。 */
         finish() { if (hasStart(tail)) scan(true); },

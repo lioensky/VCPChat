@@ -17,6 +17,7 @@ import {
     isContextCheckpoint,
 } from '../chat/contextCompactionState.js';
 import { createReplyTokenReader } from '../chat/replyTokenEstimate.js';
+import { warnStreamFactsFallback } from '../chat/streamFactsFallback.js';
 import { normalizeAgentContextWindowSize, selectAgentContextHistory } from '../chat/chatContextPipeline.js';
 
 export const PRESSURE_RING_RADIUS = 8;
@@ -486,6 +487,7 @@ export function mountComposerContextPressure({
     notify = () => {},
     debounceMs = 180,
     streamThrottleMs = 240,
+    createReplyReader = createReplyTokenReader,
 } = {}) {
     if (!button) {
         return {
@@ -642,9 +644,18 @@ export function mountComposerContextPressure({
             : snapshot.compactDisabledReason;
     };
 
+    /** 出错时返回 undefined，本条回复此后照旧重算全文。 */
     const readReplyTokens = stream => {
-        stream.read.tokens ??= createReplyTokenReader();
-        return stream.read.tokens(stream.text || '', stream.tool_calls);
+        const { read } = stream;
+        if (read.failed) return undefined;
+        try {
+            read.tokens ??= createReplyReader();
+            return read.tokens(stream.text || '', stream.tool_calls);
+        } catch (error) {
+            read.failed = true;
+            warnStreamFactsFallback('上下文压力计', error);
+            return undefined;
+        }
     };
 
     const render = () => {

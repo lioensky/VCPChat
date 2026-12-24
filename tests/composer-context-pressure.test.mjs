@@ -15,6 +15,7 @@ import {
     mountComposerContextPressure,
     resolvePressureLevel,
 } from '../modules/renderer/composerContextPressure.js';
+import { createReplyTokenReader } from '../modules/chat/replyTokenEstimate.js';
 import { preflightContextSend } from '../modules/chat/contextCompactionService.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
@@ -438,7 +439,8 @@ test('工具轮逐次覆盖，存档先回落、复用不重复提示，后续�
     assert.equal(meter.refresh().report, null);
 });
 
-test('压力计改用增量估算后，生成途中的每次读数与重算全文相同', t => {
+test('压力计改用增量估算后，生成途中的每次读数与重算全文相同；估算抛错时也相同', t => {
+    const warn = t.mock.method(console, 'warn', () => {});
     const dom = new JSDOM('<textarea id="messageInput"></textarea><button id="contextPressureBtn"></button>');
     t.after(() => dom.window.close());
     const doc = dom.window.document;
@@ -458,17 +460,24 @@ test('压力计改用增量估算后，生成途中的每次读数与重算全�
         () => { pending.function.arguments += '"更多内容"}'; return ['先看一下😀\n回执', [done, pending]]; },
         ['重新开始', []], ['重新开始', [done]], ['', []],
     ];
-    for (const history of histories) for (const contextMessageWindowSize of [0, 1, 2]) for (const draft of ['', '草稿']) {
+    for (const history of histories) for (const contextMessageWindowSize of [0, 1, 2]) for (const draft of ['', '草稿']) for (const failAt of [-1, 0, 1, 4]) {
+        let left = failAt;
+        const before = warn.mock.callCount();
+        const step = run => { if (left-- === 0) throw new Error('注入'); return run(); };
         doc.getElementById('messageInput').value = draft;
         const settings = { enableContextCompaction: true };
         const meter = mountComposerContextPressure({
             doc, win: dom.window, input: doc.getElementById('messageInput'), button: doc.getElementById('contextPressureBtn'), streamThrottleMs: 0,
+            createReplyReader: () => step(() => {
+                const read = createReplyTokenReader();
+                return (...args) => { read(...args); return step(() => read(...args)); };
+            }),
             getSelectedItem: () => ({ id: 'a', type: 'agent', config: { contextTokenLimit: 9000, contextMessageWindowSize, systemPrompt: '系统' } }),
             getTopicId: () => 't', getHistory: () => history, getSettings: () => settings,
         });
         let last = 0;
-        for (const step of steps) {
-            const [content, tool_calls] = typeof step === 'function' ? step() : step;
+        for (const item of steps) {
+            const [content, tool_calls] = typeof item === 'function' ? item() : item;
             meter.setLiveStream({ messageId: 'm', context: { agentId: 'a', topicId: 't' }, text: content, tool_calls });
             settings.contextPressureStreamFacts = false;
             const old = meter.refresh();
@@ -477,6 +486,7 @@ test('压力计改用增量估算后，生成途中的每次读数与重算全�
             last = Math.max(last, old.liveStreamTokens);
         }
         assert.ok(last > 0);
+        assert.equal(warn.mock.callCount() - before, failAt < 0 ? 0 : 1);
         pending.function.arguments = '{"q":';
         meter.dispose?.();
     }

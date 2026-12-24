@@ -14,9 +14,9 @@ const freeze = Object.freeze;
  * 封存段 { type: 'text'|'receipt'|'tool_calls', start, end, content|tool_calls } 只追加；
  * 相邻 text 段在 assistantSegments 投影里合并，投影结果与 streamSession 相同。
  *
- * lazy 见 toolBoundaryTracker。onValue 按顺序收到归并后的正文片和结构化调用，供仍需逐片正文的使用方，免得再解析一次。
+ * lazy 见 toolBoundaryTracker。已自行归并协议分片的使用方传入同一个 native，并把归并结果交给 push/finish，免得解析两次。
  */
-export function createStreamFacts({ operationId = null, native = createNativeToolCallStream(), onValue, lazy } = {}) {
+export function createStreamFacts({ operationId = null, native = createNativeToolCallStream(), lazy } = {}) {
     const tracker = createToolBoundaryTracker({ lazy });
     const estimate = createReplyTokenEstimate();
     const drafts = new Map();
@@ -28,6 +28,7 @@ export function createStreamFacts({ operationId = null, native = createNativeToo
     let awaitingReceipt = false, deciding = false, progress;
     let lastReceiptEnd = 0;
     let terminal = null;
+    let waiting = false;
     let materialized = null;
 
     function seal(type, size, extra) {
@@ -49,7 +50,6 @@ export function createStreamFacts({ operationId = null, native = createNativeToo
     }
 
     function accept(value) {
-        onValue?.(value);
         const calls = value?.vcpHostedToolCalls;
         if (calls) {
             if (tail) seal('text', tail.length);
@@ -95,18 +95,18 @@ export function createStreamFacts({ operationId = null, native = createNativeToo
 
     const api = {
         /** 收一个协议分片（SSE 解码后的对象、字符串或 vcp_fc_preview）；返回事实是否前进。 */
-        push(chunk) {
+        push(chunk, merged) {
             if (terminal) return false;
-            if (Object.hasOwn(chunk ?? {}, 'vcp_fc_preview')) {
+            if (!merged?.length && Object.hasOwn(chunk ?? {}, 'vcp_fc_preview')) {
                 if (!updateDrafts(drafts, chunk.vcp_fc_preview)) return false;
                 revision++;
                 return true;
             }
-            const waiting = native.hasPending();
-            const values = native.push(chunk);
+            const values = merged ?? native.push(chunk);
+            const wasWaiting = waiting;
             for (const value of values) accept(value);
-            const pending = native.hasPending();
-            if (!pending && !waiting) {
+            const pending = waiting = native.hasPending();
+            if (!pending && !wasWaiting) {
                 if (!values.length) return false;
                 revision++;
                 return true;
@@ -115,15 +115,15 @@ export function createStreamFacts({ operationId = null, native = createNativeToo
             const parts = choice?.message?.tool_calls ?? choice?.delta?.tool_calls;
             if (pending) estimate.observeParts(parts, Boolean(choice?.message));
             else estimate.clearPending();
-            if (!values.length && !parts?.length && waiting === pending) return false;
+            if (!values.length && !parts?.length && wasWaiting === pending) return false;
             revision++;
             return true;
         },
         /** 终态只接受一次；未完成的结构化调用按现有规则校验后并入或丢弃。 */
-        finish(input) {
+        finish(input, merged) {
             if (terminal) return false;
             const accepted = normalizeStreamTerminal(input);
-            for (const value of native.flush()) accept(value);
+            for (const value of merged ?? native.flush()) accept(value);
             estimate.clearPending();
             tracker.finish();
             if (tail) seal('text', tail.length);

@@ -1,28 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMainChatStreamConsumer } from '../modules/renderer/mainChatStreamConsumer.js';
+import { createToolBoundaryTracker } from '../modules/chat/toolBoundaryTracker.js';
 import lanes from '../modules/services/chatStreamLane.js';
 
 const batch = (id, body = '完成') => `<<<[VCP_TOOL_BATCH_START:${id}]>>>\n${body}\n<<<[VCP_TOOL_BATCH_END:${id}]>>>`;
 const wrapped = id => `\n<<<[ROLE_DIVIDE_USER]>>>\n${batch(id)}\n<<<[END_ROLE_DIVIDE_USER]>>>`;
 const call = { id: 'a', type: 'function', function: { name: 'vcptools', arguments: '{"tool_name":"A"}' } };
 
-test('渲染端改用增量安全点后，通知的时机、位置和有效性与全文扫描相同', async () => {
+test('渲染端改用增量安全点后，通知的时机、位置和有效性与全文扫描相同；增量推进抛错时也相同', async context => {
+    const warn = context.mock.method(console, 'warn', () => {});
     const START = '<<<[TOOL_REQUEST]>>>', END = '<<<[END_TOOL_REQUEST]>>>';
     const pieces = [batch('1'), batch('2', '```\n'), wrapped('3'), `${wrapped('4')}\n`, '[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]', '[[VCP调用结果信息汇总:',
         '```js\n', '\n```\n', '`', '\n', '正文。\n', `${START}\ntool_name:「始」A「末」\n${END}\n`, START, END, '<<<[', '尾巴', null, null];
     let state = 7;
     const int = n => (state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 >>> 0) % n;
-    let notified = 0;
+    let notified = 0, faults = 0;
     for (let round = 0; round < 1500; round++) {
         const events = Array.from({ length: 2 + int(9) }, () => pieces[int(pieces.length)]).flatMap(piece => {
             if (piece === null) return [{ type: 'hosted_tool_calls', tool_calls: [call] }];
             const size = [1, 7, 40, 999][int(4)];
             return piece.match(new RegExp(`[\\s\\S]{1,${size}}`, 'g')).map(text => ({ type: 'chunk', text }));
         });
-        const run = async streamFacts => {
+        const run = async (streamFacts, fault = { left: -1 }) => {
             const seen = [], live = [];
             const consumer = createMainChatStreamConsumer({ messageId: 'm', context: {}, streamFacts }, { append() {},
+                createBoundaryTracker: input => {
+                    const step = run => {
+                        if (fault.left-- !== 0) return run();
+                        fault.hit = true;
+                        if (fault.late) run();
+                        throw new Error('注入');
+                    };
+                    const tracker = step(() => createToolBoundaryTracker(input));
+                    return { append: text => step(() => tracker.append(text)), get boundary() { return step(() => tracker.boundary); } };
+                },
                 onToolReturnBoundary: value => { seen.push([value.text.length, value.isActive(), value.hasNewText()]); live.push(value); } });
             for (const event of events) {
                 consumer.consume(event);
@@ -34,8 +46,14 @@ test('渲染端改用增量安全点后，通知的时机、位置和有效性�
             notified += live.length;
             return seen;
         };
-        assert.deepEqual(await run(true), await run(false), `round ${round} ${JSON.stringify(events)}`);
+        const old = await run(false);
+        assert.deepEqual(await run(true), old, `round ${round} ${JSON.stringify(events)}`);
+        const fault = { left: int(12), late: int(2) === 0 }, before = warn.mock.callCount();
+        assert.deepEqual(await run(true, fault), old, `round ${round} ${JSON.stringify([fault, events])}`);
+        assert.equal(warn.mock.callCount() - before, fault.hit ? 1 : 0);
+        if (fault.hit) faults++;
     }
+    assert.ok(faults > 300, `注入样本不足：${faults}`);
     assert.ok(notified > 500, `样本覆盖不足：${notified}`);
 });
 

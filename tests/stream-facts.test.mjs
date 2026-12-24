@@ -301,7 +301,22 @@ test('Main 数据通道改用统一事实后，逐片的包、决定、压缩状
         return seen;
     };
     const total = Math.ceil(SEEDS / 5); // 旧扫描在凑批样本里很慢
-    let decided = 0, compressed = 0, reports = 0;
+    let decided = 0, compressed = 0, reports = 0, faults = 0;
+    const warnings = [];
+    context.mock.method(console, 'warn', (...args) => warnings.push(args));
+    const faulty = fault => input => {
+        const step = run => {
+            if (fault.left-- !== 0) return run();
+            fault.hit = true;
+            if (fault.late) run();
+            throw new TypeError('不可外泄');
+        };
+        return step(() => {
+            const facts = createStreamFacts(input);
+            return new Proxy({}, { get: (_, key) => typeof facts[key] === 'function'
+                ? (...args) => step(() => facts[key](...args)) : step(() => facts[key]) });
+        });
+    };
     for (let seed = OFFSET; seed < OFFSET + total; seed++) {
         const rng = random(seed + 50_000);
         const events = scenario(rng);
@@ -324,9 +339,19 @@ test('Main 数据通道改用统一事实后，逐片的包、决定、压缩状
             assert.equal(report.failure, null);
         } });
         assert.deepEqual(same(both), same(old), `seed ${seed} shadow`);
+        // 增量解析在随机一步抛错（该步可能已做了一半）：结果仍与旧扫描相同，只警告一次。
+        warnings.length = 0;
+        const fault = { left: rng.int(rng.pick([3, 30, 3 * events.length + 5])), late: rng.int(2) === 0, hit: false };
+        const { live: hostedLive, ...hurt } = replay(events, options, { facts: faulty(fault), ...(rng.int(4) ? {} : { factsShadow: () => {} }) });
+        assert.deepEqual(same(hurt), same(old), `seed ${seed} fault ${JSON.stringify(fault)}`);
+        if (options.hosted) assert.deepEqual(hostedLive, old.live, `seed ${seed} fault session`);
+        assert.equal(warnings.length, fault.hit ? 1 : 0, String(warnings));
+        assert.ok(!warnings.join().includes('不可外泄'));
+        if (fault.hit) faults++;
         decided += old.decisions.length; compressed += old.compression.length;
     }
     assert.equal(reports, total);
+    assert.ok(faults > total / 3, `注入样本不足：${faults}`);
     assert.ok(decided > total / 4 && compressed > total / 4, `样本覆盖不足：${[decided, compressed]}`);
 });
 
