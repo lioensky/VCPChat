@@ -521,6 +521,60 @@ test('failed cleanup journal still clears runtime ownership and rejects waiters'
     assert.equal(disk.length, 0);
 });
 
+test('准入日志写不进去时推进停在原地，写成功后自己接着推进', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    // 入场要写四次：接收、开始提交、已提交、交出推进；后三次各失败两轮
+    for (const at of [2, 3, 4]) {
+        let writes = 0, faults = 0;
+        const { service, history, advances } = await fixture({ store: { load: async () => [], save: async () => {
+            if (++writes >= at && faults < 2) { faults++; throw new Error('日志写入失败'); }
+        } } });
+        await service.submit({ scope, message: msg('q', 'user'), triggerPolicy: 'reply' });
+        await tick();
+        assert.equal(advances.length, 0, `第 ${at} 次`);
+        assert.equal(service.snapshot(scope).length, 1, '排队保留');
+        t.mock.timers.tick(1000);
+        await tick();
+        t.mock.timers.tick(2000);
+        await tick();
+        assert.deepEqual(advances.map(request => request.messageId), ['q'], `第 ${at} 次`);
+        assert.equal(history.length, 1);
+        await service.dispose();
+    }
+});
+
+test('入场失败又记不进日志：日志恢复后标为失败，可以手动继续', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let broken = false, commits = 0;
+    const { service } = await fixture({
+        store: { load: async () => [], save: async () => { if (broken) throw new Error('日志写入失败'); } },
+        commit: async () => { broken = ++commits === 1; throw new Error('历史写入失败'); },
+    });
+    await service.submit({ scope, message: msg('q', 'user'), triggerPolicy: 'reply' });
+    await tick();
+    broken = false;
+    t.mock.timers.tick(1000);
+    await tick();
+    assert.deepEqual(service.snapshot(scope).map(entry => [entry.state, entry.error]), [['failed', '历史写入失败']]);
+});
+
+test('工具返回后的交接：占用已交出、推进写不进日志时，排队保留并自动接着推进', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let faults = 0;
+    const { service, advances } = await fixture({ store: { load: async () => [], save: async () => {
+        if (faults && !--faults) throw new Error('日志写入失败');
+    } } });
+    await service.acquire(scope, 'round-1');
+    faults = 2; // 交出占用写成，写“推进中”失败
+    assert.equal((await service.relay(scope, 'round-1', { saved: true })).success, true);
+    faults = 1;
+    t.mock.timers.tick(1000);
+    await tick();
+    t.mock.timers.tick(2000);
+    await tick();
+    assert.deepEqual(advances.map(request => [request.continuation, request.relayFrom]), [[true, 'round-1']]);
+});
+
 test('admission records real deferral separately from durable acceptance', async () => {
     const { service } = await fixture();
     await service.acquire(scope, 'active-round');
