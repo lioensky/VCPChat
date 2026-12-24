@@ -46,6 +46,15 @@ test('tools, nested tool receipts, role sections and thoughts are excluded', () 
     assert.match(text, /尾部/);
 });
 
+test('a tool batch inside a role section does not leak the closing role marker into speech', () => {
+    const raw = '先查。\n\n<<<[ROLE_DIVIDE_USER]>>>\n\n<<<[VCP_TOOL_BATCH_START:2026-10-30T11:40:32.588+08:00]>>>\n\n'
+        + '[[VCP调用结果信息汇总:\n- 工具名称: X\n- 返回内容: secret\nVCP调用结果结束]]\n\n'
+        + '<<<[VCP_TOOL_BATCH_END:2026-10-30T11:40:32.588+08:00]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n\n找到了。\n\n结论。';
+    for (const step of [1, 7, 40, raw.length]) {
+        assert.equal(readStream(raw, step).replace(/\s+/g, ' '), '先查。 找到了。 结论。', `step ${step}`);
+    }
+});
+
 test('fenced code, incomplete hidden structures and markdown are cleaned before speech', () => {
     assert.equal(speechSourceToText('**你好** [世界](https://example.com)', document), '你好 世界');
     assert.doesNotMatch(readStream('正文。\n\n```css\nsecret { color: red; }\n```\n\n后文。'), /secret|color/);
