@@ -40,7 +40,7 @@ async function createTopicMessageAdmissionHost({
     };
     function open(token, scope, request = null) {
         const launch = { token, scope: structuredClone(scope), request, offered: false, acknowledged: false,
-            claimed: false, returning: false, busy: 0, attempt: null, timer: null };
+            claimed: false, stopped: false, returning: false, busy: 0, attempt: null, timer: null };
         launches.set(token, launch);
         return launch;
     }
@@ -83,7 +83,7 @@ async function createTopicMessageAdmissionHost({
         observed = null;
         unobserve?.();
         for (const launch of [...launches.values()]) {
-            if (!waiting(launch)) void giveBack(launch);
+            if (!waiting(launch) || launch.stopped) void giveBack(launch);
             else {
                 clearTimeout(launch.timer);
                 launch.offered = launch.acknowledged = false;
@@ -161,6 +161,11 @@ async function createTopicMessageAdmissionHost({
             end, // 请求已结束
         };
     };
+    /** 用户停止了已交出、还没发出的提问：当前文档自己收尾，换文档后只归还，不再重新生成。 */
+    service.stopLaunch = messageId => {
+        const launch = launches.get(String(messageId).replace(/^admission_/, '')); // 命名见 topicAdmissionSingleChat.js
+        if (launch) launch.stopped = true;
+    };
     /** 撤回还没归应用级宿主的一问一答：不再派发、不再保存，删掉后归还。不在登记里返回 null。 */
     service.retractLaunch = (token, contents, document, { userMessageId } = {}) => {
         const launch = launches.get(token);
@@ -209,6 +214,7 @@ async function createTopicMessageAdmissionHost({
             terminal.admissionTerminal = true;
         }
         const launch = launches.get(terminal.admissionToken);
+        if (launch) launch.stopped = true; // 已有结论，换文档后不再重新推进
         const save = async () => {
             await validate(target);
             if (retracted.has(terminal.admissionToken)) return { success: true, messageId: terminal.id, retracted: true };

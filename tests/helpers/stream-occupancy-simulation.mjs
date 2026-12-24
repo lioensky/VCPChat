@@ -122,6 +122,13 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
     const admission = await createTopicMessageAdmissionHost({ appDataRoot: path.resolve('.'), historyQueue: queue, validate: async () => {},
         getMainWindow: () => window, ipcMain, logger: quiet });
     const { service } = admission;
+    const dispatched = new Set(), stoppedEarly = new Set(); // 主进程已受理派发的；派发前就收到停止的
+    const claimDispatch = service.claimDispatch;
+    service.claimDispatch = (token, ...rest) => {
+        const claim = claimDispatch(token, ...rest);
+        if (claim) dispatched.add(/^(regen|manual)_/.test(token) ? token.replace('_', 'reply_') : `admission_${token}`);
+        return claim;
+    };
     const cleared = new Map(); // 按“生成失败清空排队”规则丢掉的消息
     const failNow = service.failNow.bind(service);
     service.failNow = (target, token, error) => {
@@ -142,6 +149,7 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         note(`发出请求 ${request.id}`);
         if (requests.some(r => r.live)) violate('并发请求', `${request.id} 与 ${requests.find(r => r.live).id} 同时在途`);
         if (requests.some(r => r.id === request.id)) violate('重复派发', `${request.id} 发了两次`);
+        if (stoppedEarly.has(request.id)) violate('停止后又发出', request.id);
         requests.push(request);
         const gate = (label, value) => new Promise((resolve, reject) => {
             const entry = { label, at: slow(40), open() { note(label); resolve(value()); } };
@@ -369,6 +377,7 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
         if (name === 'topic-admission:cancel-pending') { // 停止连带取消此刻的排队：交还，或已进历史就留在那里
             for (const entry of [...service.entries, ...(service.savingEntries ?? [])]) messages.get(entry.message.id) && (messages.get(entry.message.id).stopped = true);
         }
+        if (name === 'interrupt-vcp-request' && !dispatched.has(args[0].messageId)) stoppedEarly.add(args[0].messageId);
         let result;
         try { result = handlers.get(name)({ sender: target.contents }, ...args); }
         catch (error) { result = Promise.reject(error); }
@@ -499,7 +508,7 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
             if (!present(id)) {
                 if (strays.includes(id)) violate('误删', id);
                 else if (!reason?.includes(HISTORY_FAULT)) violate('排队消息丢失', `${id}${reason ? `：${reason}` : ''}`);
-            } else if (!entry.stopped && !reason && !requests.some(r => questions.get(r.id) === id)) violate('提问从未发出', id);
+            } else if (!entry.stopped && !reason && ![...dispatched].some(reply => questions.get(reply) === id)) violate('提问从未发出', id);
         }
     } finally {
         void admission.dispose().catch(() => {});

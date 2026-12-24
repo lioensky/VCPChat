@@ -2286,6 +2286,7 @@ function initialize(mainWindow, context) {
     };
     ipcMain.handle('interrupt-vcp-request', async (event, data) => {
         const matched = Boolean(findStreamTask(data?.messageId)); // 请求已登记，停止不会漏
+        if (!matched) contextService?.stopLaunch?.(data?.messageId);
         return { ...await interruptVcpRequest(event, data), matched };
     });
     backgroundTransport = {

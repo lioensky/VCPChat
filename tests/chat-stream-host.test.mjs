@@ -358,7 +358,7 @@ test('没有窗口但还有排队消息：照常归还，下一条入场后等�
         f.network.stream.enqueue(sse('[DONE]'));
         await waitFor(() => replies(f).length === 1);
         await new Promise(resolve => setTimeout(resolve, 30));
-        await waitFor(() => f.busy() && f.admission.snapshot(scope)[0]?.state === 'advancing');
+        await waitFor(() => f.admission.snapshot(scope).map(e => `${e.message.id}:${e.state}`).join() === 'queued:advancing');
         assert.deepEqual([f.busy(), f.calls, f.admission.snapshot(scope).map(e => e.message.id)], [true, ['release'], ['queued']]);
         f.doc = f.openDocument();
         await f.consume(f.doc, run);

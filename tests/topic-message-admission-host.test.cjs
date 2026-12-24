@@ -386,6 +386,25 @@ test('换文档后，旧文档标识的调用一律拒绝', async t => {
     assert.equal(f.host.service.leases.size, 1);
 });
 
+test('发出前按了停止再刷新：不交给新文档重新生成，占用归还', async t => {
+    for (const saved of [false, true]) {
+        const f = await documentFixture(t);
+        await f.invoke('ready');
+        await f.ask('q1');
+        await f.until(() => f.advances.length === 1);
+        const [{ token }] = f.advances;
+        await f.invoke('ack', token);
+        if (!saved) f.host.service.stopLaunch(`admission_${token}`);
+        else assert.equal((await f.invoke('persist-assistant', f.scope,
+            { id: 'r', role: 'assistant', content: '', admissionToken: token })).success, true);
+        f.navigate();
+        await f.invoke('ready');
+        await f.until(() => f.host.service.leases.size === 0);
+        assert.equal(f.advances.length, 1);
+        assert.equal(f.claim(token), null);
+    }
+});
+
 test('重新推进后新文档报告失败：占用归还', async t => {
     const f = await documentFixture(t);
     await f.invoke('ready');
