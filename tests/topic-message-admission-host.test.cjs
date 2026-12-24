@@ -281,3 +281,96 @@ test('host cancellation IPC bypasses an awaited relay journal and persists pause
     assert.equal(journal.entries[0].relayFrom, 'old');
     assert.deepEqual(journal.standaloneLeases, []);
 });
+
+// 主窗换文档：同一个 webContents，旧文档的确认不能留下没人收尾的占用。
+async function documentFixture(t) {
+    const { EventEmitter } = require('node:events');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-admission-doc-'));
+    const queue = new HistoryMutationQueue({ userDataDir: path.join(root, 'UserData') });
+    const scope = { itemType: 'agent', itemId: 'a', topicId: 'topic_a' };
+    await fs.outputJson(queue.getHistoryPath('a', 'topic_a'), []);
+    const handlers = new Map(), advances = [];
+    const contents = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false,
+        send: (channel, payload) => { if (channel === 'topic-admission:advance') advances.push(payload); } });
+    const host = await createTopicMessageAdmissionHost({ appDataRoot: root, historyQueue: queue, validate: async () => {},
+        getMainWindow: () => ({ isDestroyed: () => false, webContents: contents }),
+        ipcMain: { handle: (channel, handler) => handlers.set(channel, handler), removeHandler() {} }, logger: { warn() {}, error() {} } });
+    t.after(async () => { await host.dispose(); await queue.dispose(); await fs.remove(root); });
+    const until = async predicate => {
+        const deadline = Date.now() + 3000;
+        while (!predicate()) { assert.ok(Date.now() < deadline, 'timeout'); await new Promise(resolve => setTimeout(resolve, 5)); }
+    };
+    return { host, scope, advances, until,
+        invoke: (name, ...args) => handlers.get(`topic-admission:${name}`)({ sender: contents }, ...args),
+        ask: id => handlers.get('topic-admission:submit')({ sender: contents }, { scope, message: { id, role: 'user', content: id }, triggerPolicy: 'reply' }),
+        navigate: () => contents.emit('did-navigate', {}, 'file:///main.html') };
+}
+
+for (const acknowledged of [true, false]) {
+    test(`推进${acknowledged ? '已确认' : '未确认'}但请求未发出时刷新：新文档就绪后原样再推进一次，排队不丢`, async t => {
+        const f = await documentFixture(t);
+        await f.invoke('ready');
+        await f.ask('q1');
+        await f.until(() => f.advances.length === 1);
+        await f.ask('q2');
+        const [first] = f.advances;
+        if (acknowledged) assert.equal((await f.invoke('ack', first.token)).success, true);
+        f.navigate();
+        assert.equal(f.host.service.claimDispatch(first.token), false, '旧文档不能再发出');
+        assert.equal((await f.invoke('ack', first.token)).code, 'STALE_REQUEST');
+        await f.invoke('ready');
+        assert.deepEqual(f.advances.map(a => [a.token, a.messageId]), [[first.token, 'q1'], [first.token, 'q1']]);
+        assert.equal((await f.invoke('ack', first.token)).success, true);
+        assert.equal(f.host.service.claimDispatch(first.token), true);
+        await f.invoke('release', f.scope, first.token, { saved: true });
+        await f.until(() => f.advances.length === 3);
+        assert.equal(f.advances[2].messageId, 'q2');
+        f.navigate();
+        await f.invoke('ready');
+        assert.equal(f.advances.length, 4);
+    });
+}
+
+test('重新生成、续写取得占用后刷新：新文档就绪即释放；归宿主的不碰', async t => {
+    const f = await documentFixture(t);
+    await f.invoke('ready');
+    for (const dispatched of [false, true]) {
+        assert.equal(f.host.service.claimDispatch('regen'), false, '没有占用不能发出');
+        assert.equal((await f.invoke('acquire', f.scope, 'regen')).success, true);
+        if (dispatched) assert.equal(f.host.service.claimDispatch('regen'), true);
+        f.navigate();
+        assert.equal(f.host.service.leases.size, 1);
+        await f.invoke('ready');
+        assert.equal(f.host.service.leases.size, 0);
+    }
+    await f.invoke('acquire', f.scope, 'hosted');
+    assert.equal(f.host.service.claimDispatch('hosted', true), true);
+    f.navigate();
+    await f.invoke('ready');
+    assert.equal(f.host.service.leases.size, 1);
+    await f.invoke('release', f.scope, 'hosted', { saved: true });
+});
+
+test('重新推进后新文档报告失败：占用归还', async t => {
+    const f = await documentFixture(t);
+    await f.invoke('ready');
+    await f.ask('q1');
+    await f.until(() => f.advances.length === 1);
+    await f.invoke('ack', f.advances[0].token);
+    f.navigate();
+    await f.invoke('ready');
+    await f.invoke('ack', f.advances[0].token, '准备失败');
+    await f.until(() => f.host.service.leases.size === 0);
+});
+
+test('文档加载期间轮到的消息等文档就绪再推进，不按超时清空', async t => {
+    const f = await documentFixture(t);
+    await f.invoke('ready');
+    f.navigate();
+    await f.ask('q1');
+    await f.until(() => f.host.service.leases.size === 1);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(f.advances.length, 0);
+    await f.invoke('ready');
+    assert.equal(f.advances[0].messageId, 'q1');
+});

@@ -37,3 +37,18 @@ test('retry after topic navigation commits only the failed terminal', async () =
         assert.equal(recovery.has(context, 'm'), false);
     } finally { recovery.dispose(); dom.window.close(); }
 });
+
+test('宿主自动补存成功后清掉未保存标记', () => {
+    const dom = new JSDOM('<main><div class="message-item" data-message-id="m"></div></main>');
+    const root = dom.window.document.querySelector('main');
+    const recovery = createUnsavedReplyRecovery(root, { getSelection: () => ({ id: 'agent' }), getTopicId: () => 'one' });
+    const context = { agentId: 'agent', topicId: 'one' };
+    try {
+        recovery.retain({ context, messageId: 'm', history: [{ id: 'm', role: 'assistant', content: '答' }] }, Error('磁盘已满'));
+        assert.equal(root.firstChild.dataset.vcpPersistenceState, 'unsaved');
+        recovery.settle(context, 'm');
+        assert.equal(root.querySelector('button'), null);
+        assert.equal(root.firstChild.dataset.vcpPersistenceState, 'saved');
+        assert.equal(recovery.has(context, 'm'), false);
+    } finally { recovery.dispose(); dom.window.close(); }
+});

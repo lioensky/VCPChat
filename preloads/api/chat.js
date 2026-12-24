@@ -5,13 +5,14 @@
 const { invoke, on, send, custom } = require('../core/define');
 
 // 应用级宿主（modules/services/chatStreamHost.js）接管的运行，由主进程提交终稿并收尾一次。
-// 页面照旧调用这几个接口：先问宿主要回执，不归它的（null）才走原通道。开关关闭时直接走原通道。
+// 页面照旧调用这几个接口：先问宿主要回执，不归它的（null）才走原通道；归它但已过期的会得到明确拒绝。开关关闭时直接走原通道。
 const hostStates = new WeakMap(); // ipcRenderer → true/false，询问期间是 Promise
 const advanceSubscription = custom('subscription', 'topic-admission:advance', ({ ipcRenderer }) => callback => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('topic-admission:advance', listener);
-    // 主窗口此时已能接收流事件和推进请求，宿主从这里把未完的运行接回来。
+    // 主窗口此时已能接收流事件和推进请求：先接着推进旧文档没发出的，再由宿主把未完的运行接回来。
     if (!hostStates.has(ipcRenderer) && ipcRenderer.invoke) {
+        void ipcRenderer.invoke('topic-admission:ready').catch(() => {});
         hostStates.set(ipcRenderer, ipcRenderer.invoke('chat-stream-host:attach')
             .catch(() => false).then(enabled => { hostStates.set(ipcRenderer, enabled); return enabled; }));
     }
@@ -72,6 +73,8 @@ module.exports = {
         topicAdmissionList: invoke('topic-admission:list', 'scope'),
         topicAdmissionSubmit: invoke('topic-admission:submit', 'request'),
         topicAdmissionPersistAssistant: hostFirst('topic-admission:persist-assistant', 'persist', 'scope', 'message'),
+        // 只对归宿主的回复有效；返回 null 时由调用方按原方式停止后删除
+        retractStreamReply: invoke('chat-stream-host:retract', 'scope', 'token', 'messages'),
         topicAdmissionCancelPending: invoke('topic-admission:cancel-pending', 'scope'),
         topicAdmissionWithdraw: invoke('topic-admission:withdraw', 'scope', 'entryId'),
         topicAdmissionResume: invoke('topic-admission:resume', 'scope'),

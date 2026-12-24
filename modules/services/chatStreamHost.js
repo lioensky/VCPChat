@@ -2,11 +2,13 @@
 const { conversationKey } = require('./historyMutationQueue');
 const { REQUEST_ID_PATTERN } = require('./senderTaskRegistry');
 const { STREAM_LEVELS } = require('./streamSubscriptions');
+const { onSenderGone } = require('../ipc/senderLifetime');
 
 const RETIRED_LIMIT = 256;
 const ROLE_END = '<<<[END_ROLE_DIVIDE_USER]>>>';
 
 const DESKTOP_PUSH = '<<<[DESKTOP_PUSH]>>>';
+const STALE = Object.freeze({ success: false, code: 'STALE_REQUEST', error: '这次生成已由应用保存并收尾，或窗口已刷新' });
 
 /**
  * 每个入口的归属规则，请求开始时定下，之后不变。
@@ -30,6 +32,11 @@ function createChatStreamHost({
     commitTimeoutMs = 15000, settleTimeoutMs = 60000, compactionTimeoutMs = 600000, settleAttempts = 3,
 } = {}) {
     const ops = new Map(); // messageId → op；收尾后留一份轻量回执，迟到的请求只能读到它
+    // 由宿主写入的运行：租约令牌（没有准入的用消息 ID）→ op，淘汰后为 null。
+    // 归过宿主的不删，否则迟到的请求会被当成不归宿主而走原写入通道。
+    const owners = new Map();
+    const ownerKey = op => op.token ?? op.id;
+    const withdrawn = new Set(); // 请求还没登记就撤回的令牌
     const views = new Map(); // webContents → 它当前的文档；订阅和授权都随文档失效
     let main = null; // 主窗当前文档，接手归它的运行
 
@@ -41,23 +48,18 @@ function createChatStreamHost({
             view.close();
             for (const op of [...ops.values()]) {
                 if (op.retired || op.view !== view) continue;
-                if (op.entry.survives) advance(op);
+                if (op.entry.survives && !op.retract) advance(op);
                 else op.controller.abort('observation-ended');
             }
         };
-        const navigate = (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) lost(); };
+        const release = onSenderGone(sender, lost);
         view.close = () => {
             view.live = false;
             views.delete(sender);
             for (const watcher of view.watchers.values()) watcher.unsubscribe();
             view.watchers.clear();
-            sender.removeListener('destroyed', lost);
-            sender.removeListener('render-process-gone', lost);
-            sender.removeListener('did-start-navigation', navigate);
+            release();
         };
-        sender.on('destroyed', lost);
-        sender.on('render-process-gone', lost);
-        sender.on('did-start-navigation', navigate);
         views.set(sender, view);
         return view;
     }
@@ -79,12 +81,13 @@ function createChatStreamHost({
             hosted: true, entry, view, id, operationId, context, scope, key: conversationKey(scope), token: context.admissionToken,
             controller: new AbortController(), since: Date.now(), meta: [], started: false, desktopPush: false, published: false, streaming: true,
             session: null, facts: null, decision: null, interrupted: false, terminal: null, kind: null, deferred: false, saved: false, write: null,
-            claimed: false, settled: null, settledOk: false, held: false, attempts: 0, timer: null, retired: false,
+            claimed: false, retract: null, settled: null, settledOk: false, held: false, attempts: 0, timer: null, retired: false,
             get sender() { return op.view.live ? op.view.sender : null; },
             finish() { op.streaming = false; },
         };
         op.ended = new Promise(resolve => { op.end = resolve; });
         ops.set(id, op);
+        if (entry.durable) owners.set(ownerKey(op), op);
         return op;
     }
 
@@ -116,6 +119,8 @@ function createChatStreamHost({
             op.desktopPush = true;
             if (op.started) status(op, 'stream-body', { desktopPush: true });
         });
+        // 会话就绪前就接回的窗口订阅时拿到的是空，通知它再订一次。
+        if (op.started) status(op, 'stream-body');
     }
 
     /** 批次里只有用量、上下文存档和工具返回决定直接发给窗口，正文不发。 */
@@ -181,7 +186,10 @@ function createChatStreamHost({
         op.kind = packet.terminalMessage.finishReason;
         op.deferred = defer;
         op.end();
-        if (!silent) deliver(op, packet);
+        // 显式停止由停止方收尾，只告诉窗口这次运行已结束。
+        if (silent) status(op, 'stream-closed');
+        else deliver(op, packet);
+        if (op.retract) return true;
         if (defer) advance(op);
         else void commit(op).then(result => (result.success ? advance(op) : settle(op)));
         return true;
@@ -192,7 +200,8 @@ function createChatStreamHost({
         const body = op.session?.snapshot.text ?? '';
         op.terminal = Object.assign(packet, { hosted: true, streamOperationId: op.operationId, body, bodyLength: body.length });
         op.end();
-        if (!silent) deliver(op, op.terminal);
+        if (silent) status(op, 'stream-closed');
+        else deliver(op, op.terminal);
         abandon(op);
         return true;
     }
@@ -204,6 +213,7 @@ function createChatStreamHost({
     }
 
     function commit(op) {
+        if (op.retract) return Promise.resolve({ success: true, messageId: op.id, retracted: true });
         if (op.retired && !op.saved) return Promise.resolve({ success: false, code: 'STALE_REQUEST', error: '这次生成已撤回' });
         if (op.saved) return Promise.resolve({ success: true, messageId: op.id });
         op.deferred = false;
@@ -222,7 +232,9 @@ function createChatStreamHost({
             }, { requireExisting: true });
             op.saved = true;
             fact(op, 'commit');
-            if (op.held) void settle(op); // 待核实期间写成了，补做收尾
+            // 窗口已显示未保存，或正在记待核实：告诉它存上了，再走同一个推进。
+            if (op.error) status(op, 'stream-saved');
+            if (op.held && !op.settled) advance(op);
         })().catch(error => { op.write = null; throw error; });
         let timer;
         return Promise.race([op.write, new Promise((_resolve, reject) => {
@@ -246,7 +258,7 @@ function createChatStreamHost({
 
     /** 已有结论（保存成功或无需保存）后推进：有窗口就限时等它完成摘要、压缩等，没有就自行收尾。 */
     function advance(op) {
-        if (!op.terminal || op.settled) return;
+        if (!op.terminal || op.settled || op.retract) return;
         if (!op.saved && !op.deferred) {
             if (!op.entry.admitted && op.held && !op.view.live) retry(op); // 原窗口没来得及处理就消失了
             return;
@@ -263,6 +275,7 @@ function createChatStreamHost({
 
     function settle(op, request = null) {
         if (op.settled) return op.settled;
+        if (op.retract) return Promise.resolve({ success: true, pending: true });
         if (!op.terminal) {
             op.settleWhenDone = true; // 窗口放弃观察不等于取消，等宿主收完再收尾
             return Promise.resolve({ success: true, pending: true });
@@ -286,8 +299,9 @@ function createChatStreamHost({
         })().then(receipt => {
             if (op.held) { // 没有结论：排队和租约都留着，存上之后再收尾
                 op.settled = null;
-                if (op.saved) return settle(op, request);
-                retry(op);
+                if (request) op.settleWhenDone = true; // 窗口已收尾过，存上后不再等它
+                if (op.saved) advance(op);
+                else retry(op);
                 return receipt;
             }
             op.settledOk = true;
@@ -324,7 +338,7 @@ function createChatStreamHost({
         return { success: true, retained: true };
     }
     function retry(op) {
-        if (op.timer || ++op.attempts >= settleAttempts) return; // 次数用完后等用户点重试或窗口重开
+        if (op.timer || op.retract || ++op.attempts >= settleAttempts) return; // 次数用完后等用户点重试或窗口重开
         op.timer = setTimeout(() => {
             op.timer = null;
             commit(op).then(result => { if (!result.success) retry(op); });
@@ -345,7 +359,42 @@ function createChatStreamHost({
         op.meta = [];
         op.terminal = { terminalMessage: null };
         const retired = [...ops.values()].filter(entry => entry.retired);
-        for (const entry of retired.slice(0, Math.max(0, retired.length - RETIRED_LIMIT))) ops.delete(entry.id);
+        for (const entry of retired.slice(0, Math.max(0, retired.length - RETIRED_LIMIT))) {
+            ops.delete(entry.id);
+            if (entry.entry.durable) owners.set(ownerKey(entry), null);
+        }
+    }
+
+    /**
+     * 用户撤回这一问一答，与停止是两件事：等在途写入落定、不再重试，删掉两条消息，最后才归还占用。
+     * 返回 null 表示不归宿主；请求随后才到时由 isWithdrawn 拦下。
+     */
+    async function retract(sender, scope, token, { messageId, userMessageId } = {}) {
+        const op = owners.get(token);
+        if (op === undefined) { withdrawn.add(token); return null; }
+        if (!op || !views.has(sender) || views.get(sender) !== op.view || op.id !== messageId || op.key !== conversationKey(scope)) return STALE;
+        op.retract ??= (async () => {
+            clearTimeout(op.timer);
+            op.timer = null;
+            if (!op.terminal) op.stop?.();
+            await op.ended;
+            await op.settled;
+            await op.write?.catch(() => {});
+            const result = await historyQueue.mutate(op.scope, history => history.filter(item => item.id !== op.id
+                && !(item.id === userMessageId && item.role === 'user')), { requireExisting: true })
+                .then(() => ({ success: true }), error => ({ success: false, error: error.message || String(error) }));
+            if (!op.settledOk) {
+                await admission.release(op.scope, op.token, { saved: true });
+                op.settledOk = true;
+            }
+            op.claimed = op.deferred = true;
+            retire(op);
+            return result;
+        })().catch(error => ({ success: false, error: error.message || String(error) }));
+        let timer;
+        return Promise.race([op.retract, new Promise(resolve => {
+            timer = setTimeout(() => resolve({ success: false, error: '原写入尚未结束，结束后会继续删除' }), commitTimeoutMs);
+        })]).finally(() => clearTimeout(timer));
     }
 
     /** 新文档就绪（preload 每个文档只调一次）：换观察者，把仍归宿主的运行从头接回去。 */
@@ -363,6 +412,7 @@ function createChatStreamHost({
             } else if (!op.claimed && !op.deferred) {
                 announce(op);
                 for (const chunk of op.meta) status(op, 'data', { chunk });
+                op.settleWhenDone = false;
                 if (op.terminal) {
                     deliver(op, op.terminal);
                     advance(op);
@@ -373,17 +423,17 @@ function createChatStreamHost({
 
     /**
      * 窗口沿用原有的保存、释放、中继、待核实调用；归宿主的运行由宿主执行一次并返回同一回执。
-     * 返回 null 表示不归宿主，调用方走原通道。
+     * 返回 null 表示不归宿主，调用方走原通道；归宿主但文档已过期或回执已淘汰的明确拒绝。
      */
     async function receipt(sender, action, scope, subject) {
-        const op = action === 'persist' ? ops.get(subject?.id)
-            : [...ops.values()].find(entry => entry.entry.admitted && entry.token === subject && entry.key === conversationKey(scope));
+        const persist = action === 'persist';
+        let op = owners.get(persist ? subject?.admissionToken ?? subject?.id : subject);
+        if (op === undefined && persist && ops.get(subject?.id)?.entry.durable) op = ops.get(subject.id);
+        if (op === undefined) return null;
         const view = views.get(sender);
-        if (!op?.entry.durable || !view || (view !== op.view && view !== main)) return null;
-        if (action !== 'persist') return settle(op, action);
-        if (op.key !== conversationKey(scope) || (op.token ?? null) !== (subject.admissionToken ?? null)) {
-            return { success: false, code: 'STALE_REQUEST', error: '终稿属于已被替换的生成' };
-        }
+        if (!op || !view || (view !== op.view && view !== main) || op.key !== conversationKey(scope)) return STALE;
+        if (!persist) return settle(op, action);
+        if (op.id !== subject.id || (op.token ?? null) !== (subject.admissionToken ?? null)) return STALE; // 已被替换的生成
         // 界面已在本地停下，不等上游自己结束。
         if (!op.entry.admitted && !op.terminal && subject.finishReason === 'cancelled') {
             op.stop?.();
@@ -394,6 +444,7 @@ function createChatStreamHost({
             Object.assign(op.terminal.terminalMessage, { content: subject.content, finishReason: subject.finishReason });
         }
         const result = await commit(op);
+        if (!view.live) return STALE; // 等待期间换了文档，提交后动作归新文档
         if (!op.entry.admitted) {
             if (!result.success) abandon(op); // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容
             else void conclude(op);
@@ -406,7 +457,8 @@ function createChatStreamHost({
     }
 
     return {
-        begin, connect, emit, finish, attach, receipt, subscribe, grant,
+        begin, connect, emit, finish, attach, receipt, retract, subscribe, grant,
+        isWithdrawn: token => withdrawn.has(token),
         preview: (op, value) => fact(op, 'preview', value),
         acknowledge(sender, message) { views.get(sender)?.watchers.get(message?.subscriptionId)?.ack(message); },
         unsubscribe(sender, id) {

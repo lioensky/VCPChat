@@ -496,11 +496,11 @@ test('DOM-fallback thinking placeholder is removed at once when there is no stre
     owner.dispose();
 });
 
-function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = [], onCancel = () => {}, topic = ref('topic-a') }) {
+function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = [], onCancel = () => {}, topic = ref('topic-a'), hosted = null }) {
     const clock = 1_000_000;
     const user = { id: 'u1', role: 'user', content: '发错了的话', timestamp: clock - sentAgoMs };
     const reply = { id: 'r1', role: 'assistant', isThinking: true, agentId: 'agent-a', topicId: 'topic-a',
-        context: { agentId: 'agent-a', topicId: 'topic-a' }, ...(replyTo ? { replyToMessageId: 'u1' } : {}) };
+        context: { agentId: 'agent-a', topicId: 'topic-a' }, ...(replyTo ? { replyToMessageId: 'u1' } : {}), ...(hosted ? { admissionToken: 'lease-1' } : {}) };
     const history = ref([{ id: 'old', role: 'assistant', content: '更早' }, user, reply]);
     const calls = [];
     const restored = [];
@@ -515,9 +515,10 @@ function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = 
             getActiveStreamingContext: () => ({ agentId: 'agent-a', topicId: 'topic-a' }),
             isMessageActive: () => false,
         },
-        chatAPI: { topicAdmissionCancelPending: async () => ({ success: true, dropped }) },
-        interruptHandler: { interrupt: async () => ({ success: true }) },
-        getAdapter: () => ({ cancelStream: async id => {
+        chatAPI: { topicAdmissionCancelPending: async () => ({ success: true, dropped }),
+            ...(hosted ? { retractStreamReply: async (...args) => { calls.push(['retract', ...args]); return hosted; } } : {}) },
+        interruptHandler: { interrupt: async () => ({ success: true, matched: Boolean(hosted) }) },
+        getAdapter: () => ({ takeStoppedBeforeStart: id => calls.push(['settled', id]), cancelStream: async id => {
             calls.push(['cancel', id]);
             onCancel();
             history.set(history.get().map(m => (m.id === id ? { ...m, isThinking: false, content: '回了一半' } : m)));
@@ -559,6 +560,21 @@ test('Stop after the retract window keeps both messages (the partial reply stays
     assert.equal(calls.some(c => c[0] === 'remove'), false);
     assert.deepEqual(restored, []);
     owner.dispose();
+});
+
+test('retract of a host-owned reply is deleted by the host; the window only updates itself', async () => {
+    for (const outcome of [{ success: true }, { success: false, error: '磁盘已满' }]) {
+        const { owner, history, calls, restored } = retractHarness({ sentAgoMs: 1200, hosted: outcome });
+        assert.equal(await owner.interrupt(), true);
+        assert.deepEqual(calls.filter(([name]) => name === 'retract'),
+            [['retract', { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' }, 'lease-1', { messageId: 'r1', userMessageId: 'u1' }]]);
+        assert.deepEqual(calls.filter(([name]) => name === 'settled'), [['settled', 'r1']], '请求已被 Main 停下，不必再等迟到的首包');
+        assert.equal(calls.some(([name, , persist]) => name === 'remove' && persist === true), false);
+        assert.equal(history.get().length, outcome.success ? 1 : 3);
+        assert.equal(restored.length, outcome.success ? 1 : 0);
+        assert.equal(calls.filter(([name]) => name === 'notify').length, outcome.success ? 0 : 1);
+        owner.dispose();
+    }
 });
 
 test('retract only follows an explicit reply link; window is configurable', async () => {
