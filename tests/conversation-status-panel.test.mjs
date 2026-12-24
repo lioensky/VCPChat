@@ -280,6 +280,32 @@ test('branch popover filters, switches and offers create / graph in the footer',
     panel.dispose();
 });
 
+test('in the branch popover only a plain Enter in the search box switches branches', async () => {
+    const { doc, panel, calls, dom } = setup();
+    panel.mount();
+    await flush();
+    click(dom, q(doc, '.zc-row-branch'));
+    await flush();
+    const pop = q(doc, '.zc-branch-popover');
+    const input = q(pop, '.zc-command-input');
+    input.value = 'dev';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    const press = (target, key, init = {}) => {
+        const event = new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+        target.dispatchEvent(event);
+        return event;
+    };
+    assert.equal(press(input, 'Tab').defaultPrevented, false, 'Tab moves on to the footer buttons');
+    press(input, 'Enter', { isComposing: true, keyCode: 229 });
+    assert.equal(press(q(pop, '.zc-footer-action'), 'Enter').defaultPrevented, false, 'Enter on a footer button activates that button');
+    await flush();
+    assert.equal(calls.some(call => call[0] === 'switch'), false);
+    press(input, 'Enter');
+    await flush();
+    assert.deepEqual(calls.find(call => call[0] === 'switch'), ['switch', 'ws1', 'dev']);
+    panel.dispose();
+});
+
 test('an agent changing files while the branch popover is open neither closes it nor makes the next click do nothing', async () => {
     let added = 5;
     let branchListGate = null;
