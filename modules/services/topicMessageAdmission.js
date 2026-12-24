@@ -667,8 +667,15 @@ class TopicMessageAdmission {
             }
             // Persist the old ownership removal and continuation together. A crash
             // before dispatch recovers paused; a crash after dispatch is uncertain.
-            await this.save(remaining, this.standaloneLeases.filter(lease =>
-                !(conversationKey(lease.scope) === key && lease.token === token)));
+            const leases = this.standaloneLeases.filter(lease =>
+                !(conversationKey(lease.scope) === key && lease.token === token));
+            try { await this.save(remaining, leases); }
+            catch (error) {
+                // 照常交出：磁盘上新旧两份重启后都是暂停，不会重复执行；推进要先写成日志才会发出。
+                this.logger.warn?.('[Admission] relay journal failed, drain will retry', error);
+                this.entries = remaining;
+                this.standaloneLeases = leases;
+            }
             this.leases.delete(key);
             // Keep drain in this serial turn so a separate acquire cannot steal
             // the handover; advance itself remains outside the lock.
