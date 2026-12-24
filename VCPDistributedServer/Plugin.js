@@ -1,7 +1,7 @@
 // Plugin.js for VCP Distributed Server
 const fs = require('fs').promises;
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const schedule = require('node-schedule');
 const dotenv = require('dotenv');
 const bootProfile = require('../modules/diagnostics/bootProfile');
@@ -47,6 +47,8 @@ class PluginManager {
         this.serviceModules = new Map(); // 新增：用于存储服务类插件
         this.staticPlaceholderValues = new Map(); // 新增：用于存储静态插件占位符值
         this.scheduledJobs = new Map(); // 新增：用于存储定时任务
+        this.runningProcesses = new Set(); // 正在运行的插件进程，退出时强制结束用
+        this.cleanedServices = new Set(); // 已经开始清理的服务插件
         this.runningStaticPlugins = new Set(); // 静态插件单实例运行保护：同名插件运行中则跳过新触发
         this.lastStaticPluginRunAt = new Map(); // 静态插件最近一次启动时间，用于最小间隔保护
         this.staticPluginSkipLogAt = new Map(); // 限制跳过日志频率，避免唤醒风暴刷屏
@@ -270,6 +272,7 @@ class PluginManager {
                 detached: process.platform !== 'win32'
             });
 
+            this._trackProcess(pluginProcess);
             const outputChunks = [];
             let errorOutput = '';
             let initialResponseSent = false;
@@ -477,6 +480,7 @@ class PluginManager {
                 // POSIX 上建立独立进程组，使超时时可通过负 PID 终止整个插件进程树。
                 detached: process.platform !== 'win32'
             });
+            this._trackProcess(pluginProcess);
             let output = '';
             let errorOutput = '';
             let processExited = false;
@@ -687,12 +691,15 @@ class PluginManager {
             job.cancel();
         }
         this.scheduledJobs.clear();
+        this.cleanedServices.clear();
 
         for (const [name, serviceData] of this.serviceModules) {
             const cleanup = serviceData?.module?.cleanup;
             if (typeof cleanup !== 'function') {
                 continue;
             }
+            if (this.cleanedServices.has(name)) continue;
+            this.cleanedServices.add(name);
             try {
                 await cleanup();
                 if (this.debugMode) {
@@ -707,6 +714,30 @@ class PluginManager {
         }
 
         console.log('[DistPluginManager] Plugin shutdown completed.');
+    }
+
+    _trackProcess(child) {
+        this.runningProcesses.add(child);
+        const forget = () => this.runningProcesses.delete(child);
+        child.once('exit', forget);
+        child.once('error', forget);
+    }
+
+    /** 应用退出等到了时限：还在运行的插件连同它启动的进程当场结束，没轮到的服务插件开始清理；卡住的那个不等。 */
+    async forceStop() {
+        const cleaning = [];
+        for (const [name, serviceData] of this.serviceModules) {
+            if (this.cleanedServices.has(name) || typeof serviceData?.module?.cleanup !== 'function') continue;
+            this.cleanedServices.add(name);
+            try { cleaning.push(serviceData.module.cleanup()); }
+            catch (error) { console.error(`[DistPluginManager] Error cleaning up service plugin ${name}:`, error); }
+        }
+        const pids = [...this.runningProcesses].map(child => child.pid).filter(Boolean);
+        // 主进程随后就退出，异步启动的 taskkill 会一起被结束，所以同步等它。
+        if (process.platform === 'win32') {
+            if (pids.length) spawnSync('taskkill', ['/T', '/F', ...pids.flatMap(pid => ['/PID', String(pid)])], { windowsHide: true, stdio: 'ignore', timeout: 3000 });
+        } else for (const pid of pids) this._killProcessTree(pid, 'quit');
+        await Promise.allSettled(cleaning);
     }
 }
 

@@ -84,6 +84,10 @@ class ChatDataServiceFacade {
     stop() {
         return this.lifecycle.stop();
     }
+
+    forceStop() {
+        this.lifecycle.forceStop();
+    }
 }
 
 module.exports = {

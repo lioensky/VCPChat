@@ -279,6 +279,14 @@ class ChatDataServiceLifecycle extends EventEmitter {
         }, delayMs);
     }
 
+    /** 应用退出等到了时限：不等优雅关闭，直接结束。 */
+    forceStop() {
+        this.stopping = true;
+        this.enabled = false;
+        clearTimeout(this.restartTimer);
+        this.process?.kill();
+    }
+
     async stop() {
         this.stopping = true;
         this.enabled = false;

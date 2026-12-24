@@ -208,6 +208,7 @@ const { ChatDataServiceFacade } = require('./modules/services/chatDataService');
 const { createHistoryWatcherLeaseManager } = require('./modules/services/historyWatcherLeaseManager');
 const { HistoryMutationQueue } = require('./modules/services/historyMutationQueue');
 const quitReplies = require('./modules/services/quitReplies');
+const quitCleanup = require('./modules/services/quitCleanup');
 const { PluginAgentOperationService } = require('./modules/services/pluginAgentOperationService');
 // chokidar is now lazy-loaded
 
@@ -800,6 +801,13 @@ async function stopAudioEngine() {
     return audioEngineStopPromise;
 }
 
+/** 退出清理到点时用：不等优雅关闭，直接结束。 */
+function forceStopAudioEngine() {
+    clearTimeout(audioEngineRestartTimer);
+    isAudioEngineStopping = true;
+    audioEngineProcess?.kill();
+}
+
 const quitReplyParts = () => ({ admission: topicAdmissionHost?.service, historyQueue: historyMutationQueue, sources: [chatHandlers, groupChat] });
 
 // 系统关机、注销、重启时不发 before-quit，这个事件返回后进程随时会被结束。
@@ -840,60 +848,25 @@ async function performQuitCleanup() {
         const { complete } = await savingReplies;
         const drainLimitMs = complete ? quitReplies.QUIT_SAVE_TIMEOUT_MS : 500; // 磁盘写不动时不再逐个等满
 
-        await historyWatcherLeases.dispose();
-        await getAgentMoodStore()?.flush().catch(() => {});
-        await appFeatures.disposeAll();
-
-        try {
-            localSttHandlers.shutdown();
-            await voiceHandlers.shutdownVoiceInputEngine();
-        } catch (error) {
-            console.warn('[Main] Failed to shut down native voice input engine:', error.message || error);
-        }
-
-        if (distributedServer) {
-            console.log('[Main] Stopping distributed server...');
-            try {
-                await distributedServer.stop();
-            } finally {
-                distributedServer = null;
-            }
-        }
-
-        if (chatDataService) {
-            console.log('[Main] Stopping VCP-CDS...');
-            try {
-                await chatDataService.stop();
-            } finally {
-                chatDataService = null;
-            }
-        }
-
-        if (loomManager) {
-            console.log('[Main] Stopping VCP Loom...');
-            try {
-                await loomManager.shutdown();
-            } finally {
-                loomManager = null;
-            }
-        }
-
-        workspaceHandlers.dispose();
-        await quitReplies.within(topicAdmissionHost?.dispose?.(), drainLimitMs);
-        topicAdmissionHost = null;
-        topicConversationResolver = null;
-        await quitReplies.within(historyMutationQueue?.dispose?.(), drainLimitMs);
-        historyMutationQueue?.flushForQuit({ retryMs: 1000, last: true }); // 文件一直被占的，最后再试一次
+        // 回复和历史已写完，其余服务合计限时停下，见 modules/services/quitCleanup.js。
+        await quitCleanup.runQuitSteps([
+            { name: '历史文件监视', stop: () => historyWatcherLeases.dispose() },
+            { name: 'Agent 心情记录', stop: () => getAgentMoodStore()?.flush() },
+            { name: '附加功能', stop: () => appFeatures.disposeAll() },
+            { name: '本地语音识别', stop: () => localSttHandlers.shutdown() },
+            { name: '语音输入', stop: () => voiceHandlers.shutdownVoiceInputEngine(), forceStop: () => voiceHandlers.forceStopVoiceInputEngine() },
+            { name: '分布式服务器', stop: () => distributedServer?.stop(), forceStop: () => distributedServer?.forceStop() },
+            { name: 'VCP-CDS', stop: () => chatDataService?.stop(), forceStop: () => chatDataService?.forceStop() },
+            { name: 'VCP Loom', stop: () => loomManager?.shutdown() },
+            { name: '工作区', stop: () => workspaceHandlers.dispose() },
+            { name: '话题准入', stop: () => quitReplies.within(topicAdmissionHost?.dispose?.(), drainLimitMs) },
+            { name: '历史队列', stop: () => quitReplies.within(historyMutationQueue?.dispose?.(), drainLimitMs) },
+            { name: '图表', stop: () => chartService && chartHandlers.shutdown() },
+            { name: '音频引擎', stop: () => stopAudioEngine(), forceStop: () => forceStopAudioEngine() },
+        ], { onOverdue: overdue => stabilityLog.note('quit-timeout', overdue) });
+        await quitReplies.within(stabilityLog.flush(), 500);
+        historyMutationQueue?.flushForQuit({ retryMs: 1000, last: true }); // 清理期间新写的、文件一直被占的，放行前再写一次
         historyMutationQueue = null;
-        pluginAgentOperationService = null;
-        if (chartService) {
-            try {
-                await chartHandlers.shutdown();
-            } finally {
-                chartService = null;
-            }
-        }
-        await stopAudioEngine();
     })();
 
     return appQuitCleanupPromise;

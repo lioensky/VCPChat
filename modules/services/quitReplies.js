@@ -63,7 +63,7 @@ async function saveRepliesForQuit({ admission, historyQueue, sources, timeoutMs 
 }
 
 /** 系统关机、注销时进程随时会被结束，等不了异步写入，当场写完；正常退出途中也可以调用。 */
-function saveRepliesSync({ admission, historyQueue, sources, retryMs = 1000, logger = console }) {
+function saveRepliesSync({ admission, historyQueue, sources, retryMs = 500, logger = console }) {
     stopReplies({ admission, historyQueue, sources, logger });
     historyQueue.flushForQuit({ retryMs });
 }

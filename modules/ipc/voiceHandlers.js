@@ -762,6 +762,7 @@ function initialize(options) {
 module.exports = {
     initialize,
     createVoiceChatWindow,
+    forceStopVoiceInputEngine: () => voiceInputEngine?.forceTerminate(),
     shutdownVoiceInputEngine: async () => {
         configuredVoiceInputShortcut = null;
         configuredVoiceInputMode = null;

@@ -184,7 +184,7 @@ test('voice input lifecycle has native key release and application quit safety c
     assert.match(rustSource, /state\.release_all\(\)/);
     assert.match(voiceHandlersSource, /releaseNativeVoiceInput\(\{ restoreFocus: true, shutdown: true \}\)/);
     assert.match(voiceHandlersSource, /shutdownVoiceInputEngine/);
-    assert.match(mainSource, /await voiceHandlers\.shutdownVoiceInputEngine\(\)/);
+    assert.match(mainSource, /stop: \(\) => voiceHandlers\.shutdownVoiceInputEngine\(\), forceStop: \(\) => voiceHandlers\.forceStopVoiceInputEngine\(\)/);
 });
 
 test('global voice settings expose native mode and shortcut instead of Puppeteer paths', () => {

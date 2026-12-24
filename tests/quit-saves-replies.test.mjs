@@ -29,7 +29,7 @@ const topicFile = f => path.join(f.root, 'UserData', scope.itemId, 'topics', sco
 const leftovers = f => fs.readdirSync(path.dirname(topicFile(f))).filter(name => name.endsWith('.tmp'));
 /** 别的程序开着历史文件，不许改名覆盖。 */
 const occupy = (file, ms) => new Promise(resolve => {
-    const script = `$f=[IO.File]::Open('${file}','Open','Read','ReadWrite'); 'locked'; Start-Sleep -Milliseconds ${ms}; $f.Close()`;
+    const script = `$f=[IO.File]::Open('${file}','Open','Read','Read'); 'locked'; Start-Sleep -Milliseconds ${ms}; $f.Close()`;
     spawn('powershell', ['-NoProfile', '-Command', script], { windowsHide: true }).stdout.once('data', resolve);
 });
 const toolCall = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'Probe', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] };
@@ -191,18 +191,30 @@ for (const enabled of [true, false]) {
         } finally { fsExtra.writeJson = writeJson; await f.close(); }
     });
 
-    test(`${mode}：第一次没写上的，之后的退出步骤补写`, async () => {
+    test(`${mode}：关机时主进程自己正读着历史文件，也能写上`, async () => {
         const f = await fixture({ enabled });
-        const { renameSync } = fsExtra;
+        let reading;
         try {
             await streaming(f, [text('一半')]);
-            fsExtra.renameSync = () => { throw Object.assign(new Error('占用'), { code: 'EPERM' }); };
+            reading = fs.openSync(topicFile(f), 'r'); // 异步读取要回到主线程才关得掉，同步写时等不来
+            shutdown(f);
+            assert.deepEqual(assistants(f.history()).map(reply => reply.content), ['一半']);
+            assert.deepEqual(leftovers(f), []);
+        } finally { if (reading) fs.closeSync(reading); await f.close(); }
+    });
+
+    test(`${mode}：第一次没写上的，之后的退出步骤补写`, async () => {
+        const f = await fixture({ enabled });
+        const { renameSync, copyFileSync } = fsExtra;
+        try {
+            await streaming(f, [text('一半')]);
+            fsExtra.renameSync = fsExtra.copyFileSync = () => { throw Object.assign(new Error('占用'), { code: 'EPERM' }); };
             saveRepliesSync({ ...parts(f), retryMs: 0 });
             assert.deepEqual(assistants(f.history()), []);
-            fsExtra.renameSync = renameSync;
+            Object.assign(fsExtra, { renameSync, copyFileSync });
             await quit(f);
             assert.deepEqual(assistants(f.history()).map(reply => reply.content), ['一半']);
-        } finally { fsExtra.renameSync = renameSync; await f.close(); }
+        } finally { Object.assign(fsExtra, { renameSync, copyFileSync }); await f.close(); }
     });
 
     test(`${mode}：正常退出卡在写入时又关机，当场写完`, async () => {

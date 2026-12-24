@@ -956,6 +956,15 @@ class DistributedServer {
         }
     }
 
+    /** 应用退出等到了时限：不再等优雅关闭，结束插件进程并放开端口。 */
+    forceStop() {
+        this.stopped = true;
+        this.ws?.terminate();
+        this.server?.close();
+        this.server?.closeAllConnections?.();
+        return pluginManager.forceStop();
+    }
+
     async stop() {
         if (this.stopPromise) {
             return this.stopPromise;

@@ -416,7 +416,10 @@ class HistoryMutationQueue {
             for (;;) {
                 try { return fs.renameSync(temp, file); }
                 catch (error) {
-                    if (!LOCKED.has(error.code) || Date.now() >= deadline) throw error;
+                    if (!LOCKED.has(error.code)) throw error;
+                    // 文件开着就不许改名，但多半允许写入。主进程自己异步读到一半的句柄，同步等是等不来的；
+                    // 所以最后直接写进原文件。对方连写也不许时，在动到内容之前就会失败。
+                    if (Date.now() >= deadline) return fs.copyFileSync(temp, file);
                     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
                 }
             }
