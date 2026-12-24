@@ -4,6 +4,7 @@ import { createTransientChatHistoryPersistence } from '../../modules/chat/chatHi
 import { createChatHistoryMutationAuthority } from '../../modules/chat/chatHistoryMutationAuthority.js';
 import { createChatRepository } from '../../modules/chat/chatRepository.js';
 import { createWindowStreamRuntime } from '../../modules/renderer/windowStreamRuntime.js';
+import { createHostedStreamFeed } from '../../modules/renderer/hostedStreamFeed.js';
 import { createMessageRenderer } from '../../modules/messageRenderer.js';
 import { createStreamProjection } from '../../modules/renderer/streamManager.js';
 import { createStreamTransientHistory } from '../../modules/chat/streamTransientHistory.js';
@@ -29,6 +30,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let attachedFiles = [];
     let activeStreamingMessageId = null;
     let streamRuntime = null;
+    const streamFeed = createHostedStreamFeed({ chatAPI: window.electronAPI });
     let historyMutationAuthority = null;
     const markedInstance = new window.marked.Marked({ gfm: true, breaks: true });
     const singleChatRequestOrchestrator = createSingleChatRequestOrchestrator({
@@ -63,6 +65,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (error) {
             console.error('[Assistant] Error saving history on close:', error);
         } finally {
+            streamFeed.dispose();
             await streamRuntime?.dispose();
             await streamManager.dispose();
             await messageRenderer.disposeRootResources(chatMessagesDiv);
@@ -429,10 +432,11 @@ window.electronAPI.onAssistantData(async (data) => {
     };
 
     // Listen to the new, unified stream event
-    window.electronAPI.onVCPStreamEvent((eventData) => {
+    // 归应用级宿主时正文要订阅；划词窗口始终显示这段对话，一直要正文。
+    streamFeed.onVCPStreamEvent((eventData) => {
         if (!streamRuntime || !isEventForCurrentAssistantSession(eventData)) return;
         streamRuntime.accept(eventData);
-    });
+    }, () => true);
 
     if (attachFileBtn) {
         attachFileBtn.addEventListener('click', async () => {
