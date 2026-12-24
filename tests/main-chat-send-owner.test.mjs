@@ -525,7 +525,7 @@ function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = 
         } }),
         getChatManager: () => ({
             getSentDraft: id => (id === 'u1' ? { content: '发错了的话', attachedFiles: [], sentAt: clock - sentAgoMs } : null),
-            restoreSentDrafts: messages => restored.push(messages.map(m => m.id)),
+            restoreSentDrafts: messages => { restored.push(messages.map(m => m.id)); calls.push(['restore']); },
         }),
         messageRenderer: { removeMessageById: (id, persist) => {
             calls.push(['remove', id, persist]);
@@ -544,6 +544,7 @@ test('Stop within the retract window removes the question and the reply and puts
     assert.deepEqual(history.get().map(m => m.id), ['old']);
     assert.deepEqual(calls, [
         ['cancel', 'r1'],
+        ['restore'],
         ['remove', 'r1', true],
         ['remove', 'u1', true],
     ]);
