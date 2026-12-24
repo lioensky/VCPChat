@@ -7,10 +7,12 @@ const { createNativeToolCallStream } = require('../chat/nativeToolCallStream.js'
 const { measureContextTokens, estimateTextTokens, estimateHistoryPrefixTokens } = require('../chat/contextCompactionService.js');
 const { normalizeContextUsage } = require('../chat/streamTransientHistory.js');
 const { findToolReturnBoundary } = require('../renderer/toolReturnBoundary.js');
-const { TOOL_BATCH_END_PREFIX } = require('../renderer/toolBatchRegions.js');
+const { TOOL_BATCH_END_PREFIX, collectToolBatchRanges } = require('../renderer/toolBatchRegions.js');
 const { TOOL_RESULT_END_MARKER } = require('../renderer/toolResultRegions.js');
 const { splitLeadingReceipt } = require('../chat/hostedToolHistory.js');
 const { buildTerminalPayload, updateDrafts } = require('../chat/streamTerminalPayload.js');
+
+const MARKER_TAIL = '<<<[VCP_TOOL_BATCH_START:'.length;
 
 // Request identity, not webContents.id, owns the controller. Document loss remains
 // a fail-closed policy until an independent durable writer is available.
@@ -59,11 +61,13 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
     const timestamp = history[index]?.timestamp ?? task.since;
     const base = history.filter(m => m.id !== id);
     const limit = Number(config.contextTokenLimit);
-    const budget = enabled && limit > 0 && Number.isFinite(limit) ? measureContextTokens(base, config.systemPrompt || '') : null;
+    const measured = enabled && limit > 0 && Number.isFinite(limit) ? measureContextTokens(base, config.systemPrompt || '') : null;
+    const budget = measured && measured.fixed < limit ? measured : null;
     const prefix = estimateHistoryPrefixTokens(history, index < 0 ? history.length : index);
     const calls = [];
     let handedOff = false;
-    let weight = 0, pending = null, lastBoundary = 0, candidate = false, compression = false;
+    let weight = 0, pending = null, lastBoundary = 0, candidate = false, masked = false, compression = false;
+    let headroom = 0, unmeasured = 0, measuredPending = false;
     let chunks = [], bytes = 0, timer = null, closed = false, lastWrite = -Infinity;
     const overlap = Math.max(TOOL_BATCH_END_PREFIX.length, TOOL_RESULT_END_MARKER.length) - 1;
     let tail = '';
@@ -74,7 +78,8 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
             return;
         }
         const window = tail + value;
-        if (window.includes(TOOL_BATCH_END_PREFIX) || window.includes(TOOL_RESULT_END_MARKER)) candidate = true;
+        if (window.includes(TOOL_BATCH_END_PREFIX) || window.includes(TOOL_RESULT_END_MARKER)
+            || (masked && /[`~]/.test(value))) candidate = true;
         tail = window.slice(-overlap);
         if (budget) {
             weight += value.length;
@@ -87,16 +92,29 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
         const batch = chunks; chunks = []; bytes = 0;
         let decision;
         try {
-            const allCalls = native.hasPending() ? calls.concat(native.snapshotPending()) : calls;
-            const needed = Boolean(budget && budget.fixed < limit && budget.total + Math.ceil(weight / 3)
-                + (allCalls.length ? estimateTextTokens(JSON.stringify(allCalls)) : 0) >= limit);
+            let needed = compression;
+            // 估算 token 的增量不会超过收到的字节数，没到余量就不必重新序列化整份工具参数。
+            // 已超限后只有作废未完成的调用才会回落。
+            if (budget && (compression ? measuredPending && !native.hasPending() : unmeasured >= headroom)) {
+                measuredPending = native.hasPending();
+                const allCalls = measuredPending ? calls.concat(native.snapshotPending()) : calls;
+                headroom = limit - budget.total - Math.ceil(weight / 3)
+                    - (allCalls.length ? estimateTextTokens(JSON.stringify(allCalls)) : 0);
+                unmeasured = 0;
+                needed = headroom <= 0;
+            }
             if (needed !== compression) { compression = needed; handoff?.setCompression(needed); }
             if (!handedOff && candidate && !native.hasPending()) {
                 const text = session.snapshot.text;
                 if (pending !== null && splitLeadingReceipt(text.slice(pending))) pending = null;
                 const boundary = pending === null ? findToolReturnBoundary(text) : 0;
+                // 批次未闭合时只等结束标记。批次外还可能是标记只到了一半，或被代码围栏挡住。
+                masked = boundary <= lastBoundary && collectToolBatchRanges(text).at(-1)?.closed !== false;
+                const lastEnd = text.lastIndexOf(TOOL_BATCH_END_PREFIX);
+                candidate = boundary <= lastBoundary && (lastEnd >= 0 && !text.includes(']>>>', lastEnd)
+                    || masked && (pending !== null || /[<[`~]/.test(text.slice(-MARKER_TAIL))));
                 if (boundary > lastBoundary) {
-                    candidate = false; lastBoundary = boundary;
+                    lastBoundary = boundary;
                     const rest = text.slice(boundary).trim();
                     const marker = '<<<[END_ROLE_DIVIDE_USER]>>>';
                     const hasNewText = !marker.startsWith(rest);
@@ -119,11 +137,11 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
         if (bytes + size > 65536) flush();
         if (Object.hasOwn(chunk ?? {}, 'vcp_fc_preview')) updateDrafts(drafts, chunk.vcp_fc_preview);
         else for (const value of native.push(chunk)) push(value);
-        bytes += size; chunks.push(chunk);
+        bytes += size; unmeasured += size; chunks.push(chunk);
         const now = performance.now();
         const fresh = now - lastWrite >= 24;
         lastWrite = now;
-        if (fresh || (candidate && !handedOff) || chunks.length >= 32 || bytes >= 65536) flush();
+        if (fresh || (candidate && !handedOff && !native.hasPending()) || chunks.length >= 32 || bytes >= 65536) flush();
         else timer ??= setTimeout(flush, 12);
     }, finish(event) {
         if (event.cancelled) close();
