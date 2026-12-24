@@ -233,7 +233,15 @@ const settingsManager = (() => {
                 const viewToken = settingsSurface?.show?.('agent', { id: currentSelectedItem.id });
                 if (itemSettingsContainerTitle) itemSettingsContainerTitle.textContent = 'Agent 设置: ';
                 if (deleteItemBtn) deleteItemBtn.textContent = '删除此 Agent';
-                await populateAgentSettingsForm(currentSelectedItem.id, (agentConfig || currentSelectedItem), viewToken);
+                agentConfig ||= currentSelectedItem;
+                // List selections carry the resolved avatar outside config; full IPC configs
+                // already include it (null explicitly means no saved avatar).
+                const listAvatar = currentSelectedItem.avatarUrl;
+                if (!Object.hasOwn(agentConfig, 'avatarUrl') && listAvatar
+                    && !globalThis.vcpDefaultAvatar?.isDefaultAgent(listAvatar)) {
+                    agentConfig = { ...agentConfig, avatarUrl: listAvatar };
+                }
+                await populateAgentSettingsForm(currentSelectedItem.id, agentConfig, viewToken);
             } else if (currentSelectedItem.type === 'group') {
                 settingsSurface?.show?.('group', { id: currentSelectedItem.id });
                 if (itemSettingsContainerTitle) itemSettingsContainerTitle.textContent = '群组设置: ';
