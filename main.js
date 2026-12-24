@@ -1931,7 +1931,8 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             composerDraftStore,
             historyMutationQueue,
-            topicAdmission: topicAdmissionHost.service
+            topicAdmission: topicAdmissionHost.service,
+            getMainWindow: () => mainWindow
         });
         scholarAgent = require('./modules/ipc/scholarHandlers').initializeScholar({
             listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),

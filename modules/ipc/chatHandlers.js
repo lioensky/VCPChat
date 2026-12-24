@@ -495,16 +495,25 @@ function initialize(mainWindow, context) {
     catch { /* 首次运行没有设置文件，保持关闭 */ }
     if (hostEnabled && contextService?.queuePreview) {
         streamHost = require('../services/chatStreamHost').createChatStreamHost({
-            historyQueue: historyMutationQueue, admission: contextService, publish: context.publishStreamFact,
+            historyQueue: historyMutationQueue, admission: contextService,
+            subscriptions: require('../services/streamSubscriptions').createStreamSubscriptions(),
         });
     }
+    // 有宿主时认当前主窗口（可能是关窗后重建的），否则仍只认启动时那个。
+    const isMainWindow = sender => {
+        const window = streamHost && context.getMainWindow ? context.getMainWindow() : mainWindow;
+        return !window?.isDestroyed?.() && window?.webContents === sender;
+    };
     ipcMain.handle('chat-stream-host:attach', event => {
-        if (!streamHost || mainWindow?.isDestroyed?.() || mainWindow?.webContents !== event.sender) return false;
+        if (!streamHost || !isMainWindow(event.sender)) return false;
         streamHost.attach(event.sender);
         return true;
     });
     ipcMain.handle('chat-stream-host:receipt', (event, action, scope, subject) =>
         streamHost?.receipt(event.sender, action, scope, subject) ?? null);
+    ipcMain.handle('chat-stream:subscribe', (event, messageId) => streamHost?.subscribe(event.sender, messageId) ?? null);
+    ipcMain.on('chat-stream:unsubscribe', (event, subscriptionId) => streamHost?.unsubscribe(event.sender, subscriptionId));
+    ipcMain.on('chat-stream:ack', (event, message) => streamHost?.acknowledge(event.sender, message));
 
     ipcMain.handle('composer-drafts:take', async () => {
         if (!composerDraftStore) return { success: true, drafts: {} };
@@ -1583,7 +1592,7 @@ function initialize(mainWindow, context) {
         let lane = null;
         let relayTimer;
         let sentTerminal = false;
-        const managed = modelConfig?.stream === true && !isGroupCall && mainWindow?.webContents === event.sender
+        const managed = modelConfig?.stream === true && !isGroupCall && isMainWindow(event.sender)
             && context?.agentId && context.topicId && !context.groupId && !context.isGroupMessage
             && !/^(?:sidechat_|voicechat_|assistant_chat$)/.test(context.topicId)
             && agentConfigManager?.readAgentConfig && historyMutationQueue?.readCached && contextService?.queuePreview;
@@ -1636,7 +1645,10 @@ function initialize(mainWindow, context) {
             if (streamTask?.hosted) {
                 if (streamTask.terminal) return false;
                 if (payload.type !== 'data') finishHosted(payload);
-                else lane.write(payload.chunk, size);
+                else {
+                    if (Object.hasOwn(payload.chunk ?? {}, 'vcp_fc_preview')) streamHost.preview(streamTask, payload.chunk.vcp_fc_preview);
+                    lane.write(payload.chunk, size);
+                }
                 return true;
             }
             if (aborted || event.sender.isDestroyed()) return false;
@@ -1977,7 +1989,7 @@ function initialize(mainWindow, context) {
                         if (sentTerminal || !streamTask || streamTask.controller.signal.aborted) return;
                         const task = streamTask;
                         // 接续要由窗口组装下一轮请求；没有窗口时不打断，让工具循环自己做完。
-                        if (task.hosted && !task.sender) return;
+                        if (task.hosted && !task.sender) return false;
                         task.interrupted = true;
                         const settle = () => {
                             if (sentTerminal || task !== streamTask || task.controller.signal.aborted) return;
@@ -1992,7 +2004,8 @@ function initialize(mainWindow, context) {
                             .then(result => { if (!result?.success) settle(); }, settle);
                     },
                 });
-                if (!streamTask.hosted) streamTask.stopSnapshot = () => {
+                if (owner.hosted) streamHost.connect(owner, lane.session);
+                else streamTask.stopSnapshot = () => {
                     clearTimeout(relayTimer);
                     return lane.finish({ type: 'end', cancelled: true, messageId, context });
                 };

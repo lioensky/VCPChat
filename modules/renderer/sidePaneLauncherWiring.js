@@ -4,7 +4,7 @@ import { hasPortraitVariants } from '../emotion/portraitVariants.js';
 import { createAgentEmotionFeed } from './agentEmotionFeed.js';
 import { PORTRAIT_EXPRESSIONS_ENABLED, visiblePortraits } from '../ui-system/side-pane/portrait-features.js';
 
-export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller, openNewsUrl }) {
+export function createSidePaneLauncherWiring({ doc, win, chatAPI, streamFeed, chatManager, uiHelper, selectedItemRef, controller, openNewsUrl }) {
     const owners = [];
     let disposed = false;
     const subscriptions = { add: owner => owners.push(owner) };
@@ -58,7 +58,10 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
             const next = portraits?.default ? portraits : null;
             const changed = JSON.stringify(next) !== JSON.stringify(entry.portraits);
             Object.assign(entry, { portraits: next, known: true, checkedAt: Date.now() });
-            if (changed && selectedItemRef.get()?.id === id) controller.setLauncherProfileProvider(getLauncherProfile);
+            if (changed && selectedItemRef.get()?.id === id) {
+                controller.setLauncherProfileProvider(getLauncherProfile);
+                streamFeed?.refresh();
+            }
         }).catch((error) => {
             console.warn('[SidePane] Failed to read agent portraits:', error);
         }).finally(() => {
@@ -119,7 +122,7 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
         else if (unbindMood?.dispose) subscriptions.add(unbindMood);
     }
     const emotionFeed = createAgentEmotionFeed({
-        chatAPI: chatAPI || win.electronAPI,
+        chatAPI: streamFeed || chatAPI || win.electronAPI,
         director: emotionDirector,
         getAgentId: () => emotionAgentId,
         isActive: () => PORTRAIT_EXPRESSIONS_ENABLED && hasPortraitVariants(portraitCache.get(emotionAgentId)?.portraits),
@@ -131,6 +134,7 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
     controller.setLauncherProfileProvider(getLauncherProfile);
     const unbindLauncherProfile = chatManager?.onSelectionChange?.(() => {
         syncEmotionAgent();
+        streamFeed?.refresh();
         loadPortraits(selectedItemRef.get(), { refresh: true });
         controller.setLauncherProfileProvider(getLauncherProfile);
     });

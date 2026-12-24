@@ -7,6 +7,7 @@ export function createMainChatEventBridge({
     chatAPI,
     acceptStreamEvent,
     consumeNonStreamingEvent,
+    needsBody = null,
     onUnhandled = console.warn,
 } = {}) {
     if (!chatAPI || typeof chatAPI.onVCPStreamEvent !== 'function') {
@@ -28,7 +29,7 @@ export function createMainChatEventBridge({
         if (eventData?.type === 'no_ai_response') return true;
         onUnhandled('[MainChatEventBridge] Unhandled stream event', eventData);
         return false;
-    });
+    }, needsBody);
     return Object.freeze({
         dispose() {
             disposed = true;

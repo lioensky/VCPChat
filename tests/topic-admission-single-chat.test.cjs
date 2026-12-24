@@ -28,6 +28,7 @@ async function fixture(stream = true, options = {}) {
         onCommitted: options.onCommitted,
         onFinalized: options.onFinalized,
         onStarting: options.onStarting,
+        isStopped: options.isStopped,
         persistAssistant: async (...args) => {
             calls.push(['persist', args]);
             if (options.persistError) throw new Error('disk full');
@@ -144,3 +145,14 @@ for (const streaming of [true, false]) {
         await operation.start();
     });
 }
+
+test('占位出现后、发出前已停止：不再发请求，非流式由发起方放开话题', async () => {
+    for (const stream of [true, false]) {
+        const asked = [];
+        const { operation, calls } = await fixture(stream, { onStarting: async () => { asked.push('start'); },
+            isStopped: id => { asked.push(id); return true; } });
+        await operation.start();
+        assert.deepEqual(asked, ['start', 'admission_lease-1']);
+        assert.deepEqual(calls.map(call => call[0]), stream ? [] : ['release']);
+    }
+});

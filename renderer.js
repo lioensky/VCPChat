@@ -32,6 +32,7 @@ import { createConversationTurnNavigator } from './modules/ui-system/conversatio
 import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.js';
 import { createChatComposerInset } from './modules/ui-system/chat-composer-inset.js';
 import { initWorkspaceSidePane } from './modules/renderer/sidePaneWiring.js';
+import { createHostedStreamFeed } from './modules/renderer/hostedStreamFeed.js';
 import { registerComposerCommands } from './modules/renderer/composerCommands.js';
 
 const streamManager = createStreamProjection({
@@ -130,6 +131,7 @@ const currentTopicIdRef = mainChatStateAuthority.topicIdRef;
 const mainHistoryRef = mainChatStateAuthority.historyRef;
 const topicSelectionReadiness = createTopicSelectionReadiness();
 const chatAPI = window.chatAPI || window.electronAPI;
+const hostedStreamFeed = createHostedStreamFeed({ chatAPI });
 const STARTUP_SETTINGS_TIMEOUT_MS = 15_000;
 
 // Plugin-facing state is read-only; mutation authority remains here.
@@ -1388,7 +1390,9 @@ mainChatSettingsPresentationOwner.configureStartup({
     ownedRendererSubscriptions.add(auxiliaryEventOwner);
 
     mainChatEventBridge = createMainChatEventBridge({
-        chatAPI,
+        chatAPI: hostedStreamFeed,
+        needsBody: context => currentSelectedItemRef.get()?.id === context?.agentId
+            && currentTopicIdRef.get() === context?.topicId,
         acceptStreamEvent: eventData => {
             // 侧栏说话状态必须先于当前会话路由更新，后台 Agent/群聊也能保持可见。
             window.itemListManager?.consumeStreamActivityEvent?.(eventData);
@@ -1504,6 +1508,9 @@ mainChatSettingsPresentationOwner.configureStartup({
         });
         ownedRendererSubscriptions.add(chatManager);
         ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionIntent(scope => mainChatDraftOwner.syncScope(scope)) });
+        ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionIntent(hostedStreamFeed.refresh) });
+        ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionChange(hostedStreamFeed.refresh) });
+        ownedRendererSubscriptions.add(hostedStreamFeed);
         ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionChange(scope => mainChatDraftOwner.syncScope(scope)) });
         ownedRendererSubscriptions.add({ dispose: () => window.topicListManager.dispose?.() });
         window.dispatchEvent(new CustomEvent('vcp-main-chat-commands-configure', { detail: {
@@ -1670,6 +1677,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                     addBtn: addSidePaneChatBtn,
                 },
                 chatAPI,
+                streamFeed: hostedStreamFeed,
                 chatRepository,
                 chatManager,
                 uiHelper: uiHelperFunctions,
@@ -1949,6 +1957,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                         }
                         mainChatSendOwner.update();
                     },
+                    isStopped: id => mainChatAdapter.takeStoppedBeforeStart(id),
                     onCommitted: async scope => {
                         if (!streaming) await removeThinking();
                         await syncAdmissionHistory(scope, (!streaming && placeholder?.id)

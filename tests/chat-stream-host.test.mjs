@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
+import { createHostedStreamFeed } from '../modules/renderer/hostedStreamFeed.js';
 
 const require = createRequire(import.meta.url);
 const handlersPath = require.resolve('../modules/ipc/chatHandlers.js');
@@ -29,7 +30,7 @@ async function waitFor(predicate, message = 'condition not reached') {
     }
 }
 
-async function fixture({ enabled = true } = {}) {
+async function fixture({ enabled = true, needsBody = () => true } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-host-'));
     fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ mainChatStreamHost: enabled }));
     const userData = path.join(root, 'UserData');
@@ -47,14 +48,14 @@ async function fixture({ enabled = true } = {}) {
     };
 
     const handlers = new Map();
-    const ipcMain = { handle: (name, fn) => handlers.set(name, fn), removeHandler: name => handlers.delete(name), on() {} };
+    const ipcMain = { handle: (name, fn) => handlers.set(name, fn), removeHandler: name => handlers.delete(name), on: (name, fn) => handlers.set(name, fn) };
     let window = null;
     const admission = await createTopicMessageAdmissionHost({
         appDataRoot: root, historyQueue: queue, validate: async () => {}, getMainWindow: () => window, ipcMain,
         logger: { warn() {}, error() {} },
     });
     const calls = [];
-    for (const name of ['release', 'relay', 'reportUncertain']) {
+    for (const name of ['release', 'relay', 'reportUncertain', 'retain']) {
         const original = admission.service[name].bind(admission.service);
         admission.service[name] = (...args) => { calls.push(name); return original(...args); };
     }
@@ -79,20 +80,24 @@ async function fixture({ enabled = true } = {}) {
     })(mocked, module, module.exports);
     module.exports.initialize(window, {
         USER_DATA_DIR: userData, APP_DATA_ROOT_IN_PROJECT: root, historyMutationQueue: queue, topicAdmission: admission.service,
-        agentConfigManager: { readAgentConfig: async () => ({}) },
+        agentConfigManager: { readAgentConfig: async () => ({}) }, getMainWindow: () => window,
     });
 
-    const openDocument = () => {
+    const openDocument = (webContents = window.webContents) => {
         const ipcRenderer = Object.assign(new EventEmitter(), {
             invoke: async (name, ...args) => structuredClone(await handlers.get(name)({ sender: webContents }, ...structuredClone(args))),
+            send: (name, ...args) => { handlers.get(name)({ sender: webContents }, ...structuredClone(args)); },
         });
-        const doc = { packets: [], advances: [] };
+        const doc = { packets: [], raw: [], advances: [], needsBody };
         const listener = (channel, payload) => ipcRenderer.emit(channel, {}, structuredClone(payload));
         webContents.send = listener;
         doc.api = Object.fromEntries(Object.entries(preload).filter(([, entry]) => entry.build).map(([name, entry]) => [name, entry.build({ ipcRenderer })]));
-        ipcRenderer.on('vcp-stream-event', (_event, packet) => doc.packets.push(packet));
+        for (const name of ['vcp-stream-event', 'chat-stream:packet']) ipcRenderer.on(name, (_event, packet) => doc.raw.push({ channel: name, ...packet }));
+        doc.feed = createHostedStreamFeed({ chatAPI: doc.api, isHidden: () => false, reportError: (...args) => { throw new Error(args.join(' ')); } });
+        doc.feed.onVCPStreamEvent(packet => doc.packets.push(packet), context => doc.needsBody(context));
+        doc.body = () => doc.raw.filter(p => p.type === 'stream-batch' || ['snapshot', 'delta'].includes(p.type) || /"content":/.test(JSON.stringify(p.chunk ?? null)));
         doc.api.onTopicAdmissionAdvance(async request => { doc.advances.push(request); await doc.api.topicAdmissionAck(request.token); });
-        doc.text = () => doc.packets.filter(p => p.type === 'stream-batch').flatMap(p => p.chunks).map(c => c.choices?.[0]?.delta?.content ?? '').join('');
+        doc.text = () => doc.packets.filter(p => p.type === 'data').map(p => p.chunk.choices?.[0]?.delta?.content ?? '').join('');
         return doc;
     };
     const f = {
@@ -121,6 +126,11 @@ async function fixture({ enabled = true } = {}) {
         },
         reload() { webContents.emit('did-start-navigation', {}, 'file:///main.html', false, true); webContents.send = () => {}; },
         closeWindow() { webContents.dead = true; webContents.emit('destroyed'); },
+        rebuildWindow() {
+            const next = Object.assign(new EventEmitter(), { id: 9, isDestroyed: () => false });
+            window = { webContents: next, isDestroyed: () => false };
+            f.doc = openDocument(next);
+        },
         async close() {
             await admission.dispose();
             await queue.dispose();
@@ -290,13 +300,15 @@ test('保存失败：不释放、标记待核实、内容留在宿主，重开�
         f.network.stream.enqueue(sse(text('要保住的内容')));
         f.network.stream.enqueue(sse('[DONE]'));
         await waitFor(() => f.calls.length === 1);
-        assert.deepEqual(f.calls, ['reportUncertain']);
+        assert.deepEqual(f.calls, ['retain']);
+        assert.equal(f.busy(), true);
         assert.equal(replies(f).length, 0);
         f.doc = f.openDocument();
         const { saved } = await f.consume(f.doc, run, 'uncertain');
         assert.equal(saved.success, true);
         assert.equal(replies(f)[0].content, '要保住的内容');
-        assert.deepEqual(f.calls, ['reportUncertain']);
+        await waitFor(() => !f.busy());
+        assert.deepEqual(f.calls, ['retain', 'release']);
     } finally { await f.close(); }
 });
 
@@ -309,11 +321,15 @@ test('窗口在场时保存失败：窗口收到失败回执，重试由宿主�
         f.network.stream.enqueue(sse(text('内容')));
         f.network.stream.enqueue(sse('[DONE]'));
         await waitFor(() => f.calls.length === 1);
-        assert.deepEqual(f.calls, ['reportUncertain']);
+        await f.doc.api.topicAdmissionSubmit({ scope, message: { id: 'waiting', role: 'user', content: '排队中' }, triggerPolicy: 'reply' });
+        const [active, waiting] = f.admission.snapshot(scope);
+        assert.deepEqual([active.state, waiting.state, f.busy()], ['uncertain', 'queued', true], '排队和占用都保留');
         const { saved } = await f.consume(f.doc, run, 'uncertain');
         assert.equal(saved.success, true);
         assert.equal(assistantWrites(f), 1);
-        assert.deepEqual(f.calls, ['reportUncertain']);
+        await waitFor(() => f.doc.advances.length === 2);
+        assert.equal(f.doc.advances[1].messageId, 'waiting');
+        assert.deepEqual(f.calls, ['retain', 'release']);
     } finally { await f.close(); }
 });
 
@@ -387,6 +403,7 @@ function unit(options = {}) {
             release: async () => { calls.push('release'); return { success: true }; },
             relay: async () => { calls.push('relay'); return { success: true }; },
             reportUncertain: async () => { calls.push('uncertain'); return { success: true }; },
+            retain: async () => { calls.push('retain'); return { success: true }; },
         },
         logger: { warn() {}, error() {} }, settleTimeoutMs: 30, commitTimeoutMs: 30, ...options,
     });
@@ -415,11 +432,13 @@ test('保存超时：标记待核实，重试等待原写入而不是再写一�
     u.state.mutate = () => { attempts++; return new Promise(resolve => { land = resolve; }); };
     u.finish('答');
     await waitFor(() => u.calls.length === 1);
-    assert.deepEqual(u.calls, ['uncertain']);
+    assert.deepEqual(u.calls, ['retain']);
     const retry = u.host.receipt(u.sender, 'persist', scope, { id: 'm', admissionToken: 't' });
     land();
     assert.equal((await retry).success, true);
     assert.equal(attempts, 1);
+    await waitFor(() => u.calls.length === 2);
+    assert.deepEqual(u.calls, ['retain', 'release']);
 });
 
 test('停在工具返回处时窗口消失：保存后等窗口回来再中继', async () => {
@@ -437,14 +456,162 @@ test('停在工具返回处时窗口消失：保存后等窗口回来再中继',
     assert.deepEqual(u.calls, ['relay']);
 });
 
-test('订阅层接入点收到同样的事实，抛错不影响提交；旁观窗口拿不到回执', async () => {
-    const facts = [];
-    const u = unit({ publish: (packet, identity) => { facts.push([packet.type, identity.operationId]); throw new Error('subscriber'); } });
-    u.host.emit(u.op, { type: 'stream-batch', chunks: [text('答')] });
-    u.finish('答');
-    assert.deepEqual(facts, [['stream-batch', 'op'], ['end', 'op']]);
-    assert.equal(await u.host.receipt({}, 'persist', scope, { id: 'm', admissionToken: 't' }), null);
-    await waitFor(() => u.state.writes === 1);
+function subscriber({ fail = false } = {}) {
+    const seen = [];
+    const source = Object.fromEntries(['preview', 'control', 'commit', 'close'].map(name => [name, value => {
+        seen.push(name === 'control' ? value.type : name);
+        if (fail) throw new Error('subscriber');
+    }]));
+    return { seen, open(value) { assert.deepEqual([value.messageId, value.operationId], ['m', 'op']); return source; } };
+}
+const { createStreamSession } = require('../modules/chat/streamSession.js');
+const session = () => createStreamSession({ sessionId: 'op', conversationKey: 'k' });
+
+test('订阅层：落盘后 commit，保存失败发 persist_failed 并保留运行；抛错不影响提交', async () => {
+    for (const fail of [false, true]) {
+        const subscriptions = subscriber({ fail }), u = unit({ subscriptions });
+        u.host.connect(u.op, session());
+        u.state.mutate = () => Promise.reject(new Error('磁盘已满'));
+        u.finish('答');
+        await waitFor(() => u.calls.length === 1);
+        assert.deepEqual(subscriptions.seen, ['persist_failed']);
+        u.state.mutate = null;
+        assert.equal(await u.host.receipt({}, 'persist', scope, { id: 'm', admissionToken: 't' }), null, '旁观窗口拿不到回执');
+        await waitFor(() => u.calls.length === 2, '宿主自动重试');
+        assert.deepEqual(subscriptions.seen, ['persist_failed', 'commit']);
+        assert.deepEqual(u.calls, ['retain', 'release']);
+        assert.equal(u.state.writes, 1);
+    }
+});
+
+test('订阅层：撤回的生成只关闭，不 commit', async () => {
+    const subscriptions = subscriber(), u = unit({ subscriptions });
+    u.host.connect(u.op, session());
+    u.host.finish(u.op, { terminalMessage: { id: 'm', role: 'assistant', content: '', finishReason: 'cancelled' } }, { defer: true, silent: true });
     await u.host.receipt(u.sender, 'release', scope, 't');
-    assert.deepEqual(u.calls, ['release']);
+    assert.deepEqual(subscriptions.seen, ['close']);
+    assert.equal(u.state.writes, undefined);
+});
+
+const tick = (ms = 40) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('没有人要正文时正文 IPC 为 0，状态、用量和终态照常；切回后快照补齐不重复', async () => {
+    const f = await fixture({ needsBody: () => false });
+    try {
+        const run = await f.send();
+        await run.result;
+        f.network.stream.enqueue(sse(text('后台一')));
+        f.network.stream.enqueue(sse({ choices: [], usage: { prompt_tokens: 9 } }));
+        await waitFor(() => f.doc.packets.some(p => p.chunk?.usage));
+        assert.equal(f.doc.packets[0].type, 'start');
+        assert.deepEqual(f.doc.body(), []);
+        f.doc.needsBody = () => true;
+        f.doc.feed.refresh();
+        await waitFor(() => f.doc.text() === '后台一');
+        f.network.stream.enqueue(sse(text('前台')));
+        await waitFor(() => f.doc.text() === '后台一前台');
+        f.doc.needsBody = () => false;
+        f.doc.feed.refresh();
+        await tick();
+        const sent = f.doc.body().length;
+        f.network.stream.enqueue(sse(text('后台二')));
+        await tick();
+        assert.equal(f.doc.body().length, sent, '退订后不再发正文');
+        f.doc.needsBody = () => true;
+        f.doc.feed.refresh();
+        await waitFor(() => f.doc.text() === '后台一前台后台二');
+        f.doc.needsBody = () => false;
+        f.doc.feed.refresh();
+        f.network.stream.enqueue(sse(text('结尾')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await f.consume(f.doc, run);
+        assert.equal(replies(f)[0].content, '后台一前台后台二结尾');
+        assert.equal(f.doc.text(), '后台一前台后台二');
+    } finally { await f.close(); }
+});
+
+test('桌面推送跨片出现后，后台话题也订阅全文；终态先到时补齐尾部', async () => {
+    const f = await fixture({ needsBody: () => false });
+    try {
+        const run = await f.send();
+        await run.result;
+        f.network.stream.enqueue(sse(text('前言<<<[DESKTOP')));
+        await waitFor(() => f.doc.packets.length === 1);
+        await tick();
+        assert.equal(f.doc.text(), '');
+        f.network.stream.enqueue(sse(text('_PUSH]>>>')));
+        await waitFor(() => f.doc.text() === '前言<<<[DESKTOP_PUSH]>>>');
+        f.network.stream.enqueue(sse(text('<div>甲</div><<<[DESKTOP_PUSH_END]>>>')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await f.consume(f.doc, run);
+        assert.equal(f.doc.text(), '前言<<<[DESKTOP_PUSH]>>><div>甲</div><<<[DESKTOP_PUSH_END]>>>');
+    } finally { await f.close(); }
+});
+
+test('工具调用和草稿经订阅还原；重新订阅不重复调用', async () => {
+    const f = await fixture();
+    const kinds = () => f.doc.packets.filter(p => p.type === 'data').map(({ chunk }) => (chunk.vcpHostedToolCalls ? 'calls'
+        : 'vcp_fc_preview' in chunk ? 'preview' : chunk.choices ? 'text' : 'meta'));
+    try {
+        const run = await f.send();
+        await run.result;
+        f.network.stream.enqueue(sse(text('先说')));
+        await waitFor(() => f.doc.text() === '先说');
+        f.network.stream.enqueue(sse({ vcp_fc_preview: { parts: [{ index: 0, name: 'Tool', arguments: '{' }] } }));
+        await waitFor(() => kinds().includes('preview'));
+        f.network.stream.enqueue(sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'Tool', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] }));
+        await waitFor(() => kinds().includes('calls'));
+        f.doc.needsBody = () => false; f.doc.feed.refresh();
+        f.network.stream.enqueue(sse(text(`${RECEIPT}后说`)));
+        await tick();
+        f.doc.needsBody = () => true; f.doc.feed.refresh();
+        await waitFor(() => f.doc.text() === `先说${RECEIPT}后说`);
+        assert.deepEqual(kinds(), ['text', 'preview', 'calls', 'text']);
+        f.network.stream.enqueue(sse('[DONE]'));
+        await f.consume(f.doc, run);
+    } finally { await f.close(); }
+});
+
+test('关窗后重建的主窗口接回正在进行的回复，并能发起受管的新请求', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.network.stream.enqueue(sse(text('旧窗')));
+        await waitFor(() => f.doc.text() === '旧窗');
+        f.closeWindow();
+        f.network.stream.enqueue(sse(text('无窗')));
+        f.rebuildWindow();
+        await waitFor(() => f.doc.text() === '旧窗无窗');
+        f.network.stream.enqueue(sse('[DONE]'));
+        const { settled } = await f.consume(f.doc, run);
+        assert.equal(settled.success, true);
+        const next = await f.send();
+        await next.result;
+        assert.equal(f.tasks()[0].cancelOnNavigation, false);
+    } finally { await f.close(); }
+});
+
+test('没有窗口时放过的工具返回点不算接手：窗口回来后，下一次工具返回仍会打断接续', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        await f.doc.api.topicAdmissionSubmit({ scope, message: { id: 'queued', role: 'user', content: '插话' }, triggerPolicy: 'reply' });
+        f.reload();
+        f.network.stream.enqueue(sse(text(RECEIPT)));
+        await tick();
+        assert.deepEqual(f.requests, []);
+        f.network.stream.enqueue(sse(text('接着说')));
+        f.doc = f.openDocument();
+        await waitFor(() => f.doc.text() === `${RECEIPT}接着说`);
+        assert.equal(f.doc.packets.some(p => p.decision), false, '旧决定不重放');
+        f.network.stream.enqueue(sse(text(RECEIPT)));
+        await waitFor(() => f.requests.length === 1);
+        assert.equal(f.doc.packets.find(p => p.decision).decision.hasPending, true);
+        f.network.stream.enqueue(sse('[DONE]'));
+        await f.consume(f.doc, run, 'relay');
+        await waitFor(() => f.doc.advances.length === 1);
+        assert.deepEqual(f.calls, ['relay']);
+    } finally { await f.close(); }
 });

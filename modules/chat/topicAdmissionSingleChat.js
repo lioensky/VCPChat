@@ -5,7 +5,7 @@ export const DEFAULT_TOPIC_REPLY_INVITE = '[系统提示:] 话题中有新的伙
 
 /** Prepare before acknowledging acceptance. No GUI selection or Flowlock session mutation. */
 export async function prepareTopicAdmissionSingleChat({
-    request, api, settings, persistAssistant, onCommitted, onFinalized, onStarting, createRequestTextOptions,
+    request, api, settings, persistAssistant, onCommitted, onFinalized, onStarting, isStopped, createRequestTextOptions,
 }) {
     if (request.scope.itemType !== 'agent') throw new TypeError('Single chat requires agent target');
     const { itemId: agentId, topicId } = request.scope;
@@ -48,6 +48,11 @@ export async function prepareTopicAdmissionSingleChat({
                     content: '', isThinking: true, timestamp: Date.now(),
                 },
             });
+            if (isStopped?.(messageId)) {
+                // 流式回复由按停止的一方收尾并放开话题；非流式的由这里放开。
+                if (prepared.modelConfig.stream !== true) await api.topicAdmissionRelease(request.scope, request.token, { saved: true });
+                return;
+            }
             const result = await orchestrator.sendPrepared(prepared, settings);
             if (prepared.modelConfig.stream === true) {
                 // 用户按停止、页面已在本地收尾（并放开了话题），首包前断开不算失败

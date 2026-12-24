@@ -127,12 +127,12 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
         if (decision && onDecision) {
             handedOff = true;
             candidate = false;
-            onDecision();
+            if (onDecision() === false) handedOff = false; // 这次没有接手，后面的安全点继续判断
         }
     }
     function close() { closed = true; clearTimeout(timer); chunks = []; controller.signal.removeEventListener('abort', close); }
     controller.signal.addEventListener('abort', close, { once: true });
-    return { close, write(chunk, size) {
+    return { session, close, write(chunk, size) {
         if (closed || controller.signal.aborted) return;
         if (bytes + size > 65536) flush();
         if (Object.hasOwn(chunk ?? {}, 'vcp_fc_preview')) updateDrafts(drafts, chunk.vcp_fc_preview);
@@ -150,6 +150,7 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
         const terminal = event.cancelled ? { kind: 'cancelled', reason: 'user-stop' }
             : { kind: event.type === 'error' ? 'failed' : 'completed', error: event.error, usage: event.usage };
         const payload = buildTerminalPayload(terminal, session.snapshot, drafts, operationId);
+        session.terminal(terminal.kind, terminal);
         const content = payload.assistantSegments || (payload.fullResponse.trim() && !['思考中','Thinking...','thinking...'].includes(payload.fullResponse.trim()))
             ? payload.fullResponse : payload.error ? `[系统错误] ${payload.error}` : '';
         const message = { id, role: 'assistant', agentId: scope.itemId, topicId: scope.topicId, name: context.agentName,

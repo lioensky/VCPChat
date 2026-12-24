@@ -556,3 +556,20 @@ test('the idle topic barrier refuses busy and staged topics, and serializes new 
     await move;
     await rejected;
 });
+
+test('待核实保留排队和租约，凭原 token 释放后继续；旧 token 无效', async () => {
+    const { service, advances } = await fixture();
+    await service.submit({ scope, message: msg('human', 'user'), triggerPolicy: 'reply' });
+    await tick();
+    const { token } = advances[0];
+    await service.submit({ scope, message: msg('later', 'user'), triggerPolicy: 'reply' });
+    assert.equal((await service.retain(scope, 'old', '磁盘已满')).code, 'STALE_LEASE');
+    assert.equal((await service.retain(scope, token, '磁盘已满')).success, true);
+    assert.deepEqual(service.snapshot(scope).map(({ state, error }) => [state, error]), [['uncertain', '磁盘已满'], ['queued', null]]);
+    assert.equal(service.hasActiveWork(), true);
+    await tick();
+    assert.equal(advances.length, 1, '没有结论前不推进下一条');
+    await service.release(scope, token);
+    await tick();
+    assert.equal(advances[1].messageId, 'later');
+});

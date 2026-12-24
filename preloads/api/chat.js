@@ -99,6 +99,11 @@ module.exports = {
             ipcRenderer.on('vcp-stream-event', listener);
             return () => ipcRenderer.removeListener('vcp-stream-event', listener);
         }),
+        // 归应用级宿主的运行：正文按需订阅（modules/renderer/hostedStreamFeed.js），没有活动运行时返回 null
+        subscribeChatStream: invoke('chat-stream:subscribe', 'messageId'),
+        unsubscribeChatStream: send('chat-stream:unsubscribe', 'subscriptionId'),
+        ackChatStream: send('chat-stream:ack', 'message'),
+        onChatStreamPacket: on('chat-stream:packet'),
         onVCPStreamChunk: on('vcp-stream-chunk'),
         interruptVcpRequest: invoke('interrupt-vcp-request', 'data'),
         setToolLoopCompressionReady: invoke('tool-loop:compression-ready', 'messageId', 'needed'),

@@ -470,6 +470,18 @@ class TopicMessageAdmission {
         });
     }
 
+    /** 终稿没存上：标为待核实，排队和租约都保留。之后凭同一 token 释放、中继或放弃。 */
+    retain(scope, token, error) {
+        return this.run(async () => {
+            this.assertReady();
+            const key = conversationKey(scope);
+            if (this.leases.get(key) !== token) return { success: false, code: 'STALE_LEASE' };
+            await this.save(this.entries.map(entry => conversationKey(entry.scope) === key && entry.leaseToken === token
+                ? { ...entry, state: 'uncertain', error: String(error || '') } : entry));
+            return { success: true, retained: true };
+        });
+    }
+
     // Compatibility entrypoint: all existing failure reporters now terminate locally.
     reportUncertain(scope, token, error) {
         return this.fail(scope, token, error);

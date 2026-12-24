@@ -21,6 +21,7 @@ export function initWorkspaceSidePane({
     window: win,
     elements,
     chatAPI,
+    streamFeed,
     chatRepository,
     chatManager,
     uiHelper,
@@ -131,7 +132,7 @@ export function initWorkspaceSidePane({
         void openNewsUrl(url).catch(() => uiHelper?.showToastNotification?.('无法在侧栏打开新闻', 'warning'));
     });
     if (typeof offNews === 'function') subscriptions.add({ dispose: offNews });
-    subscriptions.add(createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller, openNewsUrl }));
+    subscriptions.add(createSidePaneLauncherWiring({ doc, win, chatAPI, streamFeed, chatManager, uiHelper, selectedItemRef, controller, openNewsUrl }));
     subscriptions.add(createSidePaneHostBindings({ win, terminalPool, chatAPI, uiHelper, chatManager, selectedItemRef, topicIdRef, toggleChatBtn, controller, restoreSessions: sideChat.restoreSessions }));
     // 标签类型都登记完才能认出存档里的标签；放在宿主同步 setParent 之后，存档直接按当前对话投影，
     // 不会先展开、挂上上次话题的激活标签，再被 setParent 收起

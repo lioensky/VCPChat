@@ -137,6 +137,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
                 if (!projection?.suppressed) (projection?.append || capabilities.append)(messageId, { vcpFcPreview: preview }, context, operationId);
                 return [];
             }
+            if (chunk?.vcpHostedToolCalls) return [chunk]; // 宿主已归并好的调用
             const normalized = nativeCalls.push(chunk);
             if (nativeCalls.hasPending()) {
                 demandVersion += 1;
@@ -149,7 +150,9 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             if (!managed || !active || !decision || projection?.suppressed) return;
             // Main has committed the interrupt. Check delivery identity and offset, not UI parser state.
             const boundary = decision.boundary;
-            if (!Number.isSafeInteger(boundary) || boundary <= checkedBoundary || boundary > accumulatedText.length) return;
+            // 归宿主的运行正文另行订阅，可能落后于决定，后台话题则没有正文。
+            if (!Number.isSafeInteger(boundary) || boundary <= checkedBoundary
+                || (!initialEvent.hosted && boundary > accumulatedText.length)) return;
             checkedBoundary = boundary;
             const current = () => active && !projection?.suppressed;
             Promise.resolve(capabilities.onToolReturnBoundary?.({ messageId, context, decision,

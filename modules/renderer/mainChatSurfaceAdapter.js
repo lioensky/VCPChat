@@ -375,6 +375,8 @@ export function createMainChatSurfaceAdapter({
                 finally { clearTimeout(timer); }
             });
         },
+        /** 占位出现后、请求发出前已按停止：发起方不应再发。 */
+        takeStoppedBeforeStart: messageId => stoppedBeforeStart.delete(messageId),
         cancelStream(messageId, reason, pendingContext) {
             if (disposed) return Promise.resolve(null);
             if (reason === 'user-stop' && !bridge.hasMainLane(messageId)) stoppedBeforeStart.add(messageId);

@@ -104,3 +104,13 @@ test('managed handoff is fenced by received offset, delivery lifetime and monoto
     c.acceptDecision({ boundary: text.length * 2, hasPending: true });
     assert.deepEqual(seen, [text.length]);
 });
+
+test('归宿主的运行没有订阅正文时，工具返回决定照样生效', async () => {
+    const { createMainChatStreamConsumer } = await import('../modules/renderer/mainChatStreamConsumer.js');
+    const seen = [];
+    const consumer = createMainChatStreamConsumer({ messageId: 'm', streamOperationId: 'op', mainLane: true, hosted: true, context: {} }, {
+        append() {}, onToolReturnBoundary: ({ decision, hasNewText }) => seen.push([decision.boundary, hasNewText()]),
+    });
+    for (const boundary of [40, 40, 90]) consumer.acceptDecision({ boundary, hasPending: true });
+    assert.deepEqual(seen, [[40, false], [90, false]]);
+});

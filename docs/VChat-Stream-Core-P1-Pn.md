@@ -42,3 +42,8 @@ node scripts/bench-stream-surface.cjs：隔离 Electron 固定 SSE 行解码 →
 主窗受管普通流式单聊：Main chatStreamLane 按请求持有 controller；以发起时配置和历史为预算基线，归并 FC、计算安全点、执行预约及硬中止，生成终稿。Stop 由原请求端点收尾，受管快照按 operation 核对并包含未发尾片；IPC 不接受内部 relay 控制。首片/间隔 ≥24ms 直送，密集片 12ms 或 32 片或估算 64KiB 触发，超大单片不拆。Preload 还原逐片回调。不是 ACK 背压，仍有后台正文传输。群聊、副窗、侧聊等旧入口不迁。
 回归 323/323（main-chat-response-body、tool-loop*、*stream*、main-chat-send-owner、main-chat-surface-adapter、*chat-history*、hosted-fc*、sender-task-registry）；git diff --check 通过。隔离 Electron 14 组，50×30 片观察 0/1/50 时均 800 正文包，待播峰值 0/1/50，分片到回调 p95 14/14.2/14.48ms。额外 preload-registry 本地 readDocumentAnimationLibrary channel 断言未解决。非全量客户端验收。
 按莱恩要求独立应用宿主留待 CDS 联合设计；未改 CDS、未部署。当前仍由 Renderer 驱动历史提交、实际压缩和提交后 relay/Flowlock；文档销毁仍取消。后续补窗口生命周期、Stop 快照超时/首包竞态、持久化状态代际、长 FC 大回执负载及订阅水位测试。
+
+### P2c · 2026-12-24
+主窗普通单聊接上应用级宿主和正文订阅，`mainChatStreamHost` 默认关闭，设计见 VChat-Stream-Core-P2-Host.md。Main 提交终稿并收尾准入一次；窗口只订阅正在显示的话题的正文，状态与控制事件另走。保存失败改为 retain + uncertain，排队和租约都保留（仅宿主路径）。占位出现后、发出前停止不再发请求（不受开关影响）。
+隔离 Electron 回放（本地假 SSE，真实 feed、桥和消费端，气泡用内存代替）连续两次通过：工具循环中刷新，新文档无缺片无重复，终稿写一次；无人订阅时 50 片正文 IPC 为 0，切回一次快照补齐；显式停止写一次并断开上游；保存失败保持占用，刷新后写成一次再释放；关窗后收完工具回执并写一次；重建窗口接回且不重复写。重复终态由 tests/chat-stream-host.test.mjs 覆盖。
+未验证：完整客户端界面、真实后端与真实模型、macOS 关窗重建、长时间驻留。群聊、侧聊、语音等入口未迁，未改 CDS，未部署。
