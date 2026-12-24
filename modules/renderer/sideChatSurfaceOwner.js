@@ -6,6 +6,7 @@
 
 import { isContextCheckpoint } from '../chat/contextCompactionState.js';
 import { escapeHtmlValue as escapeHtml } from '../ui-system/text-escape.js';
+import { observeChatRun } from './chatRunObserver.js';
 import { createSideChatShell } from './side-chat/shell.js';
 import { createSideChatComposerState } from './side-chat/composer-state.js';
 import { createSideChatScrolling } from './side-chat/scrolling.js';
@@ -119,6 +120,7 @@ export async function mountSideChatSurface(container, {
 
 
 
+    let pendingRun = null;
     let isDisposed = false;
     let isHistoryLoaded = false;
     let isDeletingMessage = false;
@@ -616,7 +618,7 @@ export async function mountSideChatSurface(container, {
 
     textarea.addEventListener('keydown', (e) => {
         // 生成中按 Esc 停止；只认输入框里的 Esc，不和侧栏里菜单、搜索的 Esc 抢
-        if (e.key === 'Escape' && !isComposing && !e.defaultPrevented && activeSendController) {
+        if (e.key === 'Escape' && !isComposing && !e.defaultPrevented && (activeSendController || pendingRun)) {
             e.preventDefault();
             onStop();
             return;
@@ -863,8 +865,37 @@ export async function mountSideChatSurface(container, {
         if (doc.activeElement === stopBtn) textarea.focus();
         activeSendController?.abort('side-chat-user-cancel');
         updateStatus('正在停止...');
-        await surface.cancelMessage();
+        if (pendingRun) await stopPendingRun();
+        else await surface.cancelMessage();
     };
+
+    // 窗口刷新后，归应用级宿主的上一条回复可能还在生成。只看状态不接正文，存上后重读历史。
+    const stopPendingRun = () => Promise.resolve(chatCapabilities.electronAPI.interruptVcpRequest({
+        messageId: pendingRun.messageId, closeLocal: true,
+    })).catch(error => console.warn('[SideChat] stop failed', error));
+    async function watchPendingRun() {
+        const chatAPI = chatCapabilities?.electronAPI;
+        if (typeof chatAPI?.subscribeChatStream !== 'function') return;
+        const run = await observeChatRun({ chatAPI, target: {
+            itemType: 'agent', itemId: descriptor.child.itemId, topicId: descriptor.child.topicId,
+        } });
+        if (!run) return;
+        if (isDisposed) { run.dispose(); return; }
+        pendingRun = run;
+        form.setAttribute('aria-busy', 'true');
+        sendBtn.hidden = true;
+        stopBtn.hidden = false;
+        const event = await run.done;
+        pendingRun = null;
+        await loadPromise;
+        if (isDisposed) return;
+        form.removeAttribute('aria-busy');
+        sendBtn.hidden = false;
+        stopBtn.hidden = true;
+        if (event?.type === 'committed') await loadHistoryFn();
+        else if (event?.type === 'persist_failed') updateStatus('上一条回复没能保存，应用会自动重试，稍后重新打开查看', 'error');
+        updateComposerState();
+    }
 
     form.addEventListener('submit', onSubmit);
     stopBtn.addEventListener('click', onStop);
@@ -882,7 +913,10 @@ export async function mountSideChatSurface(container, {
         });
     }
 
+    // 先登记观察再读历史：读到的历史里没有这条回复时，一定等得到它存上的通知。
+    const watchingPendingRun = watchPendingRun();
     const loadPromise = loadHistoryFn().catch(() => {});
+    watchingPendingRun.catch(error => console.warn('[SideChat] pending reply watch failed', error));
 
     // ── 分形分支轨：历史加载后挂载，连接分叉 / 切换 / 结晶 ──
     let branchRailOwner = null;
@@ -1199,6 +1233,7 @@ export async function mountSideChatSurface(container, {
                     if (!confirmed) return { closed: false, reason: 'USER_CANCELED' };
                 }
             }
+            if (pendingRun) await stopPendingRun();
             // Cancel active operation and wait for settlement
             if (activeSendController) {
                 activeSendController.abort('side-chat-closed');
@@ -1215,6 +1250,7 @@ export async function mountSideChatSurface(container, {
         if (isDisposed) return;
         const draftFlush = flushInputSave();
         isDisposed = true;
+        pendingRun?.dispose();
         let cancelPromise = Promise.resolve();
         if (activeSendController) {
             activeSendController.abort('side-chat-unmounted');

@@ -33,6 +33,7 @@ import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.
 import { createChatComposerInset } from './modules/ui-system/chat-composer-inset.js';
 import { initWorkspaceSidePane } from './modules/renderer/sidePaneWiring.js';
 import { createHostedStreamFeed } from './modules/renderer/hostedStreamFeed.js';
+import { isSideChatChildTopicId } from './modules/chat/sideChatSessionService.js';
 import { registerComposerCommands } from './modules/renderer/composerCommands.js';
 
 const streamManager = createStreamProjection({
@@ -1391,8 +1392,9 @@ mainChatSettingsPresentationOwner.configureStartup({
 
     mainChatEventBridge = createMainChatEventBridge({
         chatAPI: hostedStreamFeed,
-        needsBody: context => currentSelectedItemRef.get()?.id === context?.agentId
-            && currentTopicIdRef.get() === context?.topicId,
+        // 侧聊与主聊同屏，不随主聊选中的话题变化。
+        needsBody: context => isSideChatChildTopicId(context?.topicId)
+            || (currentSelectedItemRef.get()?.id === context?.agentId && currentTopicIdRef.get() === context?.topicId),
         acceptStreamEvent: eventData => {
             // 侧栏说话状态必须先于当前会话路由更新，后台 Agent/群聊也能保持可见。
             window.itemListManager?.consumeStreamActivityEvent?.(eventData);

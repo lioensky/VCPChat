@@ -575,3 +575,64 @@ test('the side chat surface hangs under the view scope the controller passes and
     assert.equal(rendererDisposed, 1);
     dom.window.close();
 });
+
+// 刷新后重开：上一条回复仍由应用收着，界面只看状态。
+function pendingRunCaps(controls = []) {
+    const caps = createMockChatCapabilities(), calls = [];
+    let packet = null, loads = 0;
+    const getHistory = caps.repository.getHistory;
+    caps.repository.getHistory = async (...args) => { loads++; calls.push('load'); return getHistory(...args); };
+    caps.electronAPI = {
+        async subscribeChatStream(target, level) {
+            calls.push(['subscribe', target, level]);
+            return { type: 'snapshot', subscriptionId: 's1', operationId: 'op', messageId: 'r1', generation: 1, revision: 1, baseRevision: 0, control: controls.length, at: 0, text: '', preview: null, level, controls };
+        },
+        onChatStreamPacket(callback) { packet = callback; return () => { packet = null; }; },
+        ackChatStream() {}, unsubscribeChatStream: id => calls.push(['unsubscribe', id]),
+        interruptVcpRequest: async data => { calls.push(['interrupt', data]); return { success: true }; },
+    };
+    return { caps, calls, loads: () => loads, control: event => packet({ type: 'control', subscriptionId: 's1', operationId: 'op', generation: 1,
+        events: [{ seq: controls.length + 1, revision: 2, at: 0, event }] }) };
+}
+const pendingDescriptor = { id: 'tab_pending', title: '续', model: 'gpt-4o', contextMode: 'references-only',
+    parent: { itemId: 'agent_1', topicId: 'topic_p', name: '甲' }, child: { itemId: 'agent_1', topicId: 'sidechat_1_ab' } };
+
+test('刷新后上一条回复仍在生成：显示停止、拦住发送，存上后重读历史', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    const f = pendingRunCaps();
+    const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    try {
+        const form = container.querySelector('form'), stop = container.querySelector('.side-chat-stop-btn');
+        await waitFor(() => form.hasAttribute('aria-busy'));
+        assert.deepEqual(f.calls[0], ['subscribe', { itemType: 'agent', itemId: 'agent_1', topicId: 'sidechat_1_ab' }, 1], '先登记观察，再读历史');
+        await waitFor(() => f.loads() === 1);
+        assert.equal(stop.hidden, false);
+        assert.equal(handle.isBusy(), true);
+        stop.click();
+        await waitFor(() => f.calls.some(([name]) => name === 'interrupt'));
+        assert.deepEqual(f.calls.find(([name]) => name === 'interrupt')[1], { messageId: 'r1', closeLocal: true });
+        f.control({ type: 'committed' });
+        await waitFor(() => f.loads() === 2);
+        assert.equal(form.hasAttribute('aria-busy'), false);
+        assert.equal(stop.hidden, true);
+        assert.ok(f.calls.some(([name]) => name === 'unsubscribe'));
+    } finally { await handle.dispose(); dom.window.close(); }
+});
+
+test('上一条回复没存上：报错并放开输入；关闭标签页会停掉仍在生成的回复', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    let f = pendingRunCaps();
+    let handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    await waitFor(() => container.querySelector('form').hasAttribute('aria-busy') && f.loads() === 1);
+    f.control({ type: 'persist_failed', error: '磁盘已满' });
+    await waitFor(() => !container.querySelector('form').hasAttribute('aria-busy'));
+    assert.match(container.querySelector('.side-chat-status-text').textContent, /没能保存/);
+    await handle.dispose();
+    f = pendingRunCaps();
+    handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    await waitFor(() => container.querySelector('form').hasAttribute('aria-busy'));
+    assert.deepEqual(await handle.requestClose(), { closed: true });
+    assert.ok(f.calls.some(([name]) => name === 'interrupt'));
+    await handle.dispose();
+    dom.window.close();
+});
