@@ -187,14 +187,17 @@ async function createTopicMessageAdmissionHost({
     /** 删掉一问一答，提问记账交还输入框：窗口刷新、删除拖得再晚都不丢。 */
     service.removeRetracted = async (scope, questionId, replyId, isReply = item => item.id === replyId) => {
         let question;
+        const restore = historyQueue.forget?.(replyId); // 先忘掉，退出时的写入才不会又并回来
         try {
             await historyQueue.mutate(scope, history => {
                 const isQuestion = item => item.role === 'user' && item.id === questionId;
                 question = history.find(isQuestion);
                 return history.filter(item => !isQuestion(item) && !isReply(item));
             }, { requireExisting: true });
-        } catch (error) { return { success: false, error: error.message || String(error) }; }
-        historyQueue.forget?.(replyId);
+        } catch (error) {
+            restore?.();
+            return { success: false, error: error.message || String(error) };
+        }
         if (question) await service.returnMessage(scope, question, replyId).catch(error => logger.warn?.('[Admission] return failed', error.message));
         return { success: true };
     };

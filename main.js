@@ -1394,6 +1394,7 @@ if (!gotTheLock) {
             fileWatcher,
             logger: console
         });
+        await quitReplies.within(historyMutationQueue.mergePending(), 2000); // 上次退出没写上的回复，赶在有人读历史之前并回
         const { createTopicConversationResolver } = require('./modules/services/topicConversationResolver');
         const { createTopicMessageAdmissionHost } = require('./modules/services/topicMessageAdmissionHost');
         topicConversationResolver = createTopicConversationResolver({

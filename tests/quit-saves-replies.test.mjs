@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fixture, scope, sse, text, waitFor } from './helpers/chat-stream-host-fixture.mjs';
@@ -26,6 +26,9 @@ async function leave(f) {
     f.queue.flushForQuit({ retryMs: 1000, last: true });
 }
 const topicFile = f => path.join(f.root, 'UserData', scope.itemId, 'topics', scope.topicId, 'history.json');
+const pendingFiles = f => { try { return fs.readdirSync(path.join(f.root, 'UserData.pending')); } catch { return []; } };
+/** 重开应用：同一份数据上的新队列。 */
+const reopened = f => new HistoryMutationQueue({ userDataDir: path.join(f.root, 'UserData'), logger: { warn() {} } });
 const leftovers = f => fs.readdirSync(path.dirname(topicFile(f))).filter(name => name.endsWith('.tmp'));
 /** 别的程序开着历史文件，不许改名覆盖。 */
 const occupy = (file, ms) => new Promise(resolve => {
@@ -191,30 +194,41 @@ for (const enabled of [true, false]) {
         } finally { fsExtra.writeJson = writeJson; await f.close(); }
     });
 
-    test(`${mode}：关机时主进程自己正读着历史文件，也能写上`, async () => {
+    test(`${mode}：关机时主进程自己正读着历史文件：原文件不动，回复另存，重开后并回一次`, async () => {
         const f = await fixture({ enabled });
         let reading;
         try {
             await streaming(f, [text('一半')]);
             reading = fs.openSync(topicFile(f), 'r'); // 异步读取要回到主线程才关得掉，同步写时等不来
+            const before = fs.readFileSync(topicFile(f), 'utf8');
             shutdown(f);
-            assert.deepEqual(assistants(f.history()).map(reply => reply.content), ['一半']);
+            assert.equal(fs.readFileSync(topicFile(f), 'utf8'), before);
+            assert.equal(pendingFiles(f).length, 1);
+            fs.closeSync(reading);
+            reading = null;
+            for (let restart = 0; restart < 2; restart++) {
+                await reopened(f).mergePending();
+                assert.deepEqual(assistants(f.history()).map(reply => reply.content), ['一半']);
+                assert.deepEqual(pendingFiles(f), []);
+            }
             assert.deepEqual(leftovers(f), []);
         } finally { if (reading) fs.closeSync(reading); await f.close(); }
     });
 
     test(`${mode}：第一次没写上的，之后的退出步骤补写`, async () => {
         const f = await fixture({ enabled });
-        const { renameSync, copyFileSync } = fsExtra;
+        const { renameSync } = fsExtra;
         try {
             await streaming(f, [text('一半')]);
-            fsExtra.renameSync = fsExtra.copyFileSync = () => { throw Object.assign(new Error('占用'), { code: 'EPERM' }); };
+            fsExtra.renameSync = (from, to) => { if (to === topicFile(f)) throw Object.assign(new Error('占用'), { code: 'EPERM' }); renameSync(from, to); };
             saveRepliesSync({ ...parts(f), retryMs: 0 });
             assert.deepEqual(assistants(f.history()), []);
-            Object.assign(fsExtra, { renameSync, copyFileSync });
+            fsExtra.renameSync = renameSync;
+            assert.equal(pendingFiles(f).length, 1);
             await quit(f);
             assert.deepEqual(assistants(f.history()).map(reply => reply.content), ['一半']);
-        } finally { Object.assign(fsExtra, { renameSync, copyFileSync }); await f.close(); }
+            assert.deepEqual(pendingFiles(f), [], '写上之后不再留着');
+        } finally { fsExtra.renameSync = renameSync; await f.close(); }
     });
 
     test(`${mode}：正常退出卡在写入时又关机，当场写完`, async () => {
@@ -341,6 +355,230 @@ test('用户已撤回的一问一答不会因退出又写回来', async () => {
         await removal;
         assert.deepEqual(f.history(), []);
     } finally { await f.close(); }
+});
+
+describe('没写上的回复下次启动并回', () => {
+    const reply = (id, more) => ({ id, role: 'assistant', content: `答${id}`, timestamp: 2, finishReason: 'cancelled', ...more });
+    const q = (id, timestamp) => ({ id, role: 'user', content: '问', timestamp });
+    /** 历史被读着时关机，留下待并回的文件。 */
+    function interrupted(scope, history, message) {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-pending-'));
+        const open = () => new HistoryMutationQueue({ userDataDir: path.join(root, 'UserData'), logger: { warn(...args) { logs.push(args.join(' ')); } } });
+        const logs = [], dir = path.join(root, 'UserData.pending');
+        const file = path.join(root, 'UserData', scope.itemId, 'topics', scope.topicId, 'history.json');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, JSON.stringify(history));
+        const reading = fs.openSync(file, 'r');
+        try { saveRepliesSync({ historyQueue: open(), sources: [{ partialReplies: () => [{ scope, message }] }], retryMs: 0, logger: { warn() {} } }); }
+        finally { fs.closeSync(reading); }
+        const files = () => fs.readdirSync(dir).map(name => path.join(dir, name));
+        assert.deepEqual([JSON.parse(fs.readFileSync(file, 'utf8')), files().length], [history, 1]);
+        return { root, file, logs, open, files, read: () => JSON.parse(fs.readFileSync(file, 'utf8')), done: () => fs.rmSync(root, { recursive: true, force: true }) };
+    }
+    const ids = history => history.map(message => message.id);
+    const only = { skip: process.platform !== 'win32' }; // 只有 Windows 会因为文件开着而拒绝改名
+
+    test('单聊、侧聊、群聊都在原有位置并回', only, async () => {
+        for (const [target, expected] of [[scope, ['q', 'q2', 'r']], [{ ...scope, topicId: SIDE }, ['q', 'r', 'q2']], [{ itemType: 'group', itemId: 'g1', topicId: 't1' }, ['q', 'q2', 'r']]]) {
+            const f = interrupted(target, [q('q', 1), q('q2', 3)], reply('r'));
+            try {
+                await f.open().mergePending();
+                assert.deepEqual([ids(f.read()), f.files()], [expected, []]);
+            } finally { f.done(); }
+        }
+    });
+
+    test('启动时没并上，第一次读取就带上；读到之后用户删掉的不再回来', only, async () => {
+        const f = interrupted(scope, [q('q', 1)], reply('r'));
+        try {
+            for (const read of ['read', 'readCached']) assert.deepEqual(ids(await f.open()[read](scope)), ['q', 'r']);
+            const queue = f.open();
+            await queue.readCached(scope, { clone: false });
+            await queue.replace(scope, [q('q', 1)], { requireExisting: true });
+            assert.deepEqual(f.files(), []);
+            await f.open().mergePending();
+            assert.deepEqual(ids(f.read()), ['q']);
+        } finally { f.done(); }
+    });
+
+    test('还没读过就整份保存的旧历史盖不掉它', only, async () => {
+        const f = interrupted(scope, [q('q', 1)], reply('r'));
+        try {
+            await f.open().replace(scope, [q('q', 1)], { requireExisting: true });
+            assert.deepEqual([ids(f.read()), f.files()], [['q', 'r'], []]);
+        } finally { f.done(); }
+    });
+
+    test('已有终稿的不改；并回后还没删文件就退出，重开不重复', only, async () => {
+        const f = interrupted(scope, [q('q', 1)], reply('r'));
+        try {
+            const [file] = f.files(), saved = fs.readFileSync(file);
+            fs.writeFileSync(f.file, JSON.stringify([q('q', 1), reply('r', { content: '终稿', finishReason: 'completed' })]));
+            await f.open().mergePending();
+            assert.deepEqual([f.read()[1].content, f.files()], ['终稿', []]);
+            fs.writeFileSync(file, saved);
+            await f.open().mergePending();
+            assert.deepEqual([ids(f.read()), f.files()], [['q', 'r'], []]);
+        } finally { f.done(); }
+    });
+
+    test('待并回的文件删不掉时清空内容，之后删除的回复不会回来', only, async () => {
+        const f = interrupted(scope, [q('q', 1)], reply('r'));
+        const { unlinkSync } = fsExtra;
+        try {
+            fsExtra.unlinkSync = () => { throw Object.assign(new Error('占用'), { code: 'EPERM' }); };
+            await f.open().mergePending();
+            assert.deepEqual(ids(f.read()), ['q', 'r']);
+            fs.writeFileSync(f.file, JSON.stringify([q('q', 1)]));
+            fsExtra.unlinkSync = unlinkSync;
+            await f.open().mergePending();
+            assert.deepEqual([ids(f.read()), f.files()], [['q'], []]);
+        } finally { fsExtra.unlinkSync = unlinkSync; f.done(); }
+    });
+
+    test('话题已删除的丢弃，已归档的留到恢复之后', only, async () => {
+        const f = interrupted(scope, [q('q', 1)], reply('r'));
+        try {
+            const topic = path.dirname(f.file), archived = path.join(path.dirname(path.dirname(topic)), 'archived-topics', scope.topicId);
+            fs.mkdirSync(path.dirname(archived), { recursive: true });
+            fs.renameSync(topic, archived);
+            await f.open().mergePending();
+            assert.equal(f.files().length, 1);
+            fs.renameSync(archived, topic);
+            const [file] = f.files(), saved = fs.readFileSync(file);
+            await f.open().mergePending();
+            assert.deepEqual([ids(f.read()), f.files()], [['q', 'r'], []]);
+            fs.writeFileSync(file, saved);
+            fs.rmSync(topic, { recursive: true });
+            await f.open().mergePending();
+            assert.deepEqual([fs.existsSync(topic), f.files()], [false, []]);
+        } finally { f.done(); }
+    });
+
+    test('待并回的文件或历史损坏：都原样留着并记日志，话题照常打开', only, async () => {
+        const f = interrupted(scope, [q('q', 1)], reply('r'));
+        try {
+            const [file] = f.files(), saved = fs.readFileSync(file, 'utf8');
+            for (const broken of ['{坏', '{"scope":{"itemId":"../x","topicId":"t"},"replies":[]}', '[]']) {
+                fs.writeFileSync(file, broken);
+                f.logs.length = 0;
+                const queue = f.open();
+                await queue.mergePending();
+                assert.deepEqual([ids(await queue.read(scope)), fs.readFileSync(file, 'utf8'), f.logs.length], [['q'], broken, 1]);
+            }
+            fs.writeFileSync(file, saved);
+            fs.writeFileSync(f.file, '{坏');
+            f.logs.length = 0;
+            await f.open().mergePending();
+            assert.deepEqual([fs.readFileSync(f.file, 'utf8'), fs.readFileSync(file, 'utf8'), f.logs.length], ['{坏', saved, 1]);
+        } finally { f.done(); }
+    });
+});
+
+describe('退出时的同步补写与进行中的异步写入', () => {
+    const target = { itemId: 'a', topicId: 't' }, add = id => history => [...history, { id, role: 'user' }];
+    const ids = history => history.map(message => message.id);
+    async function topic(run) {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-quit-race-'));
+        const queue = new HistoryMutationQueue({ userDataDir: path.join(root, 'UserData'), logger: { warn() {} } });
+        const file = queue.getHistoryPath('a', 't'), dir = path.dirname(file);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(file, JSON.stringify([{ id: 'u', role: 'user' }]));
+        const { rename } = fsExtra;
+        try { await run({ root, queue, file, dir, read: () => JSON.parse(fs.readFileSync(file, 'utf8')), saved: () => { try { return fs.readdirSync(path.join(root, 'UserData.pending')); } catch { return []; } } }); }
+        finally { fsExtra.rename = rename; await Promise.race([queue.dispose(), pause(500)]); fs.rmSync(root, { recursive: true, force: true }); }
+    }
+    const stopped = { scope: target, message: { id: 'k', role: 'assistant', content: '一半', timestamp: 1 } };
+
+    test('改名已经发出时不删它的临时文件；还没落定就先另存，落定后补写', () => topic(async f => {
+        const { rename } = fsExtra;
+        let land;
+        const issued = new Promise(resolve => { fsExtra.rename = async (...args) => { resolve(args[0]); await new Promise(go => { land = go; }); return rename(...args); }; });
+        const first = f.queue.mutate(target, add('m')), temp = await issued;
+        const later = f.queue.mutate(target, add('n'));
+        f.queue.beginQuit([stopped]);
+        f.queue.flushForQuit();
+        assert.equal(fs.existsSync(temp), true);
+        assert.deepEqual([ids(f.read()), f.saved().length], [['u'], 1]);
+        fsExtra.rename = rename;
+        land();
+        await Promise.all([first, later]);
+        await f.queue.idle();
+        assert.deepEqual([ids(f.read()).sort(), f.saved()], [['k', 'm', 'n', 'u'], []]);
+        assert.deepEqual(fs.readdirSync(f.dir).filter(name => name.endsWith('.tmp')), []);
+    }));
+
+    test('真实改名与同步补写反复相撞，历史不消失、不丢改动', () => topic(async f => {
+        const { rename } = fsExtra;
+        for (let round = 0; round < 150; round++) {
+            const queue = new HistoryMutationQueue({ userDataDir: path.join(f.root, 'UserData'), logger: { warn() {} } });
+            fs.writeFileSync(f.file, JSON.stringify([{ id: 'u', role: 'user' }]));
+            const issued = new Promise(resolve => { fsExtra.rename = (...args) => { const moving = rename(...args); resolve(); return moving; }; });
+            const writes = [queue.mutate(target, add('m')), queue.mutate(target, add('n'))];
+            await issued;
+            const until = process.hrtime.bigint() + BigInt((round % 40) * 10000);
+            while (process.hrtime.bigint() < until);
+            queue.beginQuit([stopped]);
+            queue.flushForQuit({ retryMs: round % 2 ? 100 : 0 });
+            await Promise.all(writes);
+            await queue.idle();
+            queue.flushForQuit({ last: true });
+            assert.deepEqual(ids(f.read()).sort(), ['k', 'm', 'n', 'u'], `第 ${round} 轮`);
+            assert.deepEqual(f.saved(), []);
+        }
+    }));
+
+    test('正算到一半的异步改动不会用旧历史盖掉补写的内容', () => topic(async f => {
+        let go;
+        const slow = f.queue.mutate(target, async history => { await new Promise(resolve => { go ??= resolve; setTimeout(resolve, 100); }); return [...history, { id: 'notice', role: 'user' }]; });
+        await pause(30);
+        const later = f.queue.mutate(target, add('final'));
+        f.queue.flushForQuit();
+        go();
+        await Promise.all([slow, later]);
+        assert.deepEqual(ids(f.read()).sort(), ['final', 'notice', 'u']);
+    }));
+
+    test('最后一次也没写上时，不把它当成已写好，另存的留到下次', { skip: process.platform !== 'win32' }, () => topic(async f => {
+        const { renameSync, rename } = fsExtra;
+        const locked = () => Object.assign(new Error('占用'), { code: 'EPERM' });
+        fsExtra.rename = async () => { throw locked(); };
+        fsExtra.renameSync = (from, to) => { if (to === f.file) throw locked(); renameSync(from, to); };
+        try {
+            f.queue.beginQuit([stopped]);
+            f.queue.flushForQuit();
+            const write = f.queue.mutate(target, add('m')).then(() => 'saved', () => 'failed');
+            await pause(60);
+            f.queue.flushForQuit({ last: true });
+            assert.equal(await write, 'failed');
+            assert.equal(f.saved().length, 1);
+        } finally { Object.assign(fsExtra, { renameSync, rename }); }
+        await new HistoryMutationQueue({ userDataDir: path.join(f.root, 'UserData') }).mergePending();
+        assert.deepEqual([ids(f.read()), f.saved()], [['u', 'k'], []]);
+    }));
+
+    test('话题已归档时整份保存仍报已归档', () => topic(async f => {
+        fs.mkdirSync(path.join(f.dir, '../../archived-topics'));
+        fs.renameSync(f.dir, path.join(f.dir, '../../archived-topics/t'));
+        await assert.rejects(f.queue.replace(target, [], { requireExisting: true }), { code: 'TOPIC_ARCHIVED' });
+    }));
+
+    // 开关关闭时由窗口自己删，不经主进程。
+    for (const gap of [0, 40]) test(`退出开始 ${gap} 毫秒后才到的撤回，回复不再写回来`, async () => {
+        const f = await fixture({ enabled: true });
+        try {
+            const run = await f.send();
+            await waitFor(() => f.network.stream);
+            f.network.stream.enqueue(sse(text('一半')));
+            await pause(60);
+            const question = f.history()[0].id, quitting = quit(f);
+            if (gap) await pause(gap);
+            const result = await f.doc.api.retractStreamReply(scope, run.token, { userMessageId: question, messageId: run.id });
+            await quitting;
+            f.queue.flushForQuit({ last: true });
+            assert.deepEqual([result.success, f.history()], [true, []]);
+        } finally { await f.close(); }
+    });
 });
 
 test('写不进去的文件不影响关机时其他回复的保存', () => {

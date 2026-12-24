@@ -4,6 +4,7 @@ const { randomUUID } = require('crypto');
 const topicOutline = require('./topicOutline');
 const { createTopicHistoryCache } = require('./topicHistoryCache');
 const { mergeStoppedReply } = require('./quitReplies');
+const { PendingReplies } = require('./pendingReplies');
 
 // 同 sideChatHandlers.js 的 CHILD_ID_PATTERN
 const SIDE_CHAT_CHILD_ID = /^sidechat_\d+_[0-9a-f]+$/;
@@ -31,6 +32,7 @@ const LOCKED = new Set(['EPERM', 'EACCES', 'EBUSY']); // Windows 上别的程序
 const QUIT_RETRY_MS = 100;
 const HELD_MS = 30000; // 窗口存终稿只要一瞬间；过了这么久还没存，就不再替它写
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 function lastConversationTime(history) {
     let latest = 0;
@@ -76,6 +78,8 @@ class HistoryMutationQueue {
         this.waiting = new Map(); // 排着、还没开始写的改动
         this.held = new Map(); // 已生成、还没有人存上的终稿
         this.kept = new Map(); // 退出时要写进历史的回复
+        this.pending = new PendingReplies({ userDataDir, logger, getHistoryPath: (itemId, topicId) => this.getHistoryPath(itemId, topicId) });
+        this.flushed = new Map(); // 退出时同步写过几次，见 enqueue
         this.sequence = 0; // 分清整份保存与 held 的先后
         this.quitting = false;
     }
@@ -160,7 +164,8 @@ class HistoryMutationQueue {
         const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
         const history = await this.topicHistoryCache.read(historyPath, { clone: shouldClone });
         if (!Array.isArray(history)) throw new Error(`历史记录不是数组: ${historyPath}`);
-        return history;
+        const view = this.pending.view(historyPath, history);
+        return view !== history && shouldClone ? clone(view) : view;
     }
 
     invalidateCache(descriptor) {
@@ -175,6 +180,11 @@ class HistoryMutationQueue {
         conversationKey(descriptor);
         const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
         if (!await fs.pathExists(historyPath)) return [];
+        const history = await this.readDisk(historyPath), view = this.pending.view(historyPath, history);
+        return view === history ? history : clone(view);
+    }
+
+    async readDisk(historyPath) {
         const history = await fs.readJson(historyPath);
         if (!Array.isArray(history)) throw new Error(`历史记录不是数组: ${historyPath}`);
         return history;
@@ -184,14 +194,18 @@ class HistoryMutationQueue {
         if (!Array.isArray(history)) throw new TypeError('History must be an array');
         conversationKey(descriptor);
         const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
-        const job = { descriptor, history: this.withKept(historyPath, history), sequence, temp: null, done: false };
+        const job = { descriptor, history: this.withKept(historyPath, this.pending.fill(historyPath, history)), sequence,
+            temp: null, renaming: false, done: false, lost: false, deferred: false };
+        const pending = this.pending.of(historyPath); // 写的途中又另存的，这一份里没有
         this.writing.set(historyPath, job);
         try {
             await this.writeJob(job, historyPath, requireExisting);
             this.settleHeld(historyPath, job);
+            this.pending.settle(historyPath, pending);
             return { success: true };
         } finally {
             if (this.writing.get(historyPath) === job) this.writing.delete(historyPath);
+            if (job.deferred) this.flushForQuit();
         }
     }
 
@@ -266,13 +280,21 @@ class HistoryMutationQueue {
     }
 
     async moveIntoPlace(job, historyPath) {
+        const rename = async (from, to) => {
+            job.renaming = true;
+            try { return await fs.rename(from, to); }
+            finally { job.renaming = false; }
+        };
         for (;;) {
+            if (job.lost) throw new Error('退出时历史文件一直被占，没能写上');
             if (job.done) return void await fs.remove(job.temp); // 退出时已同步写完
             try {
-                return await fs.rename(job.temp, historyPath);
+                // 同步改名当场见分晓，flushForQuit 就不会撞上还没落定的。
+                if (this.quitting) return void fs.renameSync(job.temp, historyPath);
+                return await rename(job.temp, historyPath);
             } catch (error) {
-                // 退出期间文件被占时重试；临时文件可能正被 flushForQuit 换掉。
-                if (!this.quitting || process.platform !== 'win32' || !(LOCKED.has(error.code) || error.code === 'ENOENT')) throw error;
+                // 退出期间文件被占时隔一会儿重试。
+                if (!this.quitting || process.platform !== 'win32' || !LOCKED.has(error.code)) throw error;
                 await wait(QUIT_RETRY_MS);
                 this.fileWatcher?.signalInternalSave?.();
             }
@@ -286,9 +308,16 @@ class HistoryMutationQueue {
         const running = this.run(descriptor, async () => {
             try {
                 if (job.result) return { success: true, history: job.result };
-                if (requireExisting && !await fs.pathExists(file)) throw new Error('HISTORY_DELETED');
-                const next = clone(apply ? await apply(await this.read(descriptor)) : history);
-                if (job.result) return { success: true, history: job.result };
+                if (apply && requireExisting && !await fs.pathExists(file)) throw new Error('HISTORY_DELETED');
+                let next = history, base;
+                do { // 算的途中 flushForQuit 写过新内容，就按新内容重算
+                    base = this.flushed.get(file);
+                    const current = apply && await this.read(descriptor);
+                    if (job.result) return { success: true, history: job.result };
+                    if (apply) next = await apply(current);
+                    if (job.result) return { success: true, history: job.result };
+                } while (apply && base !== this.flushed.get(file));
+                next = clone(next);
                 const writing = this.write(descriptor, next, { requireExisting, sequence: job.sequence });
                 this.forgetWaiting(file, job);
                 return { ...await writing, history: next };
@@ -315,10 +344,16 @@ class HistoryMutationQueue {
             sequence: ++this.sequence, until: temporary ? now + HELD_MS : Infinity });
     }
 
-    /** 用户撤回了它。 */
+    /** 用户撤回了它。返回的函数把它放回来，供撤回失败时用。 */
     forget(messageId) {
+        const held = this.held.get(messageId), kept = this.kept.get(messageId);
         this.held.delete(messageId);
         this.kept.delete(messageId);
+        return () => {
+            if (kept) this.keep([kept]);
+            else if (held && this.quitting) this.keep([held]);
+            else if (held) this.held.set(messageId, held);
+        };
     }
 
     /** 存上了，或之后的整份保存已经不要它。 */
@@ -358,9 +393,23 @@ class HistoryMutationQueue {
         const scopes = new Map([...this.kept.values()].map(entry => [entry.file, entry.scope]));
         await Promise.all([...scopes].map(([file, scope]) => this.run(scope, async () => {
             if (!await fs.pathExists(file)) return;
-            const history = await this.read(scope);
+            const history = await this.readDisk(file);
             if (this.withKept(file, history) !== history) await this.write(scope, history, { requireExisting: true });
         })));
+    }
+
+    /** 启动时调用：把上次退出没写上的回复并回历史。没并上的留着，读取时照样带上，下次写入或启动时再并。 */
+    async mergePending() {
+        await Promise.all([...this.pending.items].map(([file, [{ scope }]]) => this.run(scope, async () => {
+            if (!await fs.pathExists(file)) {
+                const owner = path.dirname(path.dirname(path.dirname(file)));
+                if (!await fs.pathExists(path.join(owner, 'archived-topics', scope.topicId))) this.pending.settle(file); // 话题已删除
+                return;
+            }
+            const history = await this.readDisk(file), merged = this.pending.merge(file, history);
+            if (merged === history) this.pending.settle(file);
+            else await this.write(scope, merged, { requireExisting: true });
+        }).catch(error => this.logger.warn('[PendingReplies] 上次没写上的回复暂时没能并回，先留着:', error.message))));
     }
 
     async idle() {
@@ -374,53 +423,82 @@ class HistoryMutationQueue {
     flushForQuit({ retryMs = 0, last = false } = {}) {
         this.beginQuit();
         const deadline = Date.now() + retryMs;
-        const files = new Set([...[...this.kept.values()].map(entry => entry.file), ...this.writing.keys(), ...this.waiting.keys()]);
-        for (const file of files) {
+        const files = new Map([...this.kept.values()].map(entry => [entry.file, entry.scope]));
+        for (const [file, { descriptor }] of this.writing) files.set(file, descriptor);
+        for (const [file, [{ descriptor }]] of this.waiting) files.set(file, descriptor);
+        for (const [file, scope] of files) {
             const active = this.writing.get(file);
             const unwritten = active && !active.done;
+            let disk, next;
+            // 原文件写不进去：没写上的回复另存，下次启动并回。
+            const setAside = () => {
+                const lost = !disk ? [...this.kept.values()].filter(entry => entry.file === file).map(entry => entry.message)
+                    : next.filter(item => item?.role === 'assistant' && item.id && !item.isThinking && !disk.some(old => old?.id === item.id && !old.isThinking));
+                try { this.pending.add(file, scope, lost); }
+                catch (error) { this.logger.warn('[Quit] 没写上的回复也没能另存:', error.message); }
+            };
             try {
                 if (!fs.existsSync(file)) continue; // 话题已删除、归档或还没建好
-                // 先拿掉临时文件：已经发出的改名就不会再把旧内容盖上来。
-                if (unwritten && active.temp) fs.rmSync(active.temp, { force: true });
-                const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
-                let next = unwritten ? active.history : disk;
+                const current = JSON.parse(fs.readFileSync(file, 'utf8'));
+                next = unwritten ? active.history : this.pending.merge(file, current);
+                disk = current;
                 const applied = [];
                 for (const job of this.waiting.get(file) ?? []) {
                     if (job.result) continue;
                     try {
+                        if (job.apply) next = this.pending.view(file, next);
                         const result = job.apply ? job.apply(clone(next)) : job.history;
                         if (!Array.isArray(result)) { result?.catch?.(() => {}); continue; } // 异步算出的等不了
                         next = result;
                         applied.push(job);
                     } catch { /* 版本冲突等，由它自己报错 */ }
                 }
-                next = this.withKept(file, next);
-                if (next !== disk) this.writeSync(file, next, deadline);
+                next = this.withKept(file, this.pending.fill(file, next));
+                // 改名已经发出：临时文件没了就是落定了；还在就分不清是没改成还是没轮到。这时删临时文件，
+                // 历史会跟着一起没了；抢先写，又会被它盖掉。所以先另存，等不到就等它落定后再写。
+                const undecided = () => active?.renaming && fs.existsSync(active.temp);
+                if (undecided()) {
+                    setAside();
+                    while (undecided() && Date.now() < deadline) sleepSync(5);
+                    if (undecided()) {
+                        active.deferred = true;
+                        throw new Error('上一次写入还没落定');
+                    }
+                }
+                if (next !== disk) {
+                    this.writeSync(file, next, deadline, setAside);
+                    this.flushed.set(file, (this.flushed.get(file) ?? 0) + 1);
+                }
+                this.pending.settle(file);
                 if (active) active.done = true;
                 for (const job of applied) job.result = next;
                 this.topicHistoryCache?.invalidate(file);
             } catch (error) {
                 this.logger.warn('[Quit] 同步保存历史失败:', error.message);
-                if (last && active) active.done = true;
+                setAside();
+                if (last && unwritten && !active.renaming) active.lost = true;
             }
-            try { if (active?.temp && !active.done) fs.writeFileSync(active.temp, JSON.stringify(active.history, null, 2) + '\n'); }
-            catch (error) { this.logger.warn('[Quit] 临时文件没能放回:', error.message); }
+            // 不再需要的临时文件；改名已经发出的不能碰。
+            if (active?.temp && !active.renaming && (active.done || active.lost)) {
+                try { fs.rmSync(active.temp, { force: true }); } catch { /* 还在写，由它自己清掉 */ }
+            }
         }
     }
 
-    writeSync(file, history, deadline) {
+    /** onBlocked：文件被占、改不了名时先调用一次，再重试到 deadline。 */
+    writeSync(file, history, deadline, onBlocked) {
         const temp = `${file}.${process.pid}.quit.tmp`;
         try {
             this.fileWatcher?.signalInternalSave?.();
             fs.writeFileSync(temp, JSON.stringify(history, null, 2) + '\n');
-            for (;;) {
+            for (let blocked = false; ; blocked = true) {
                 try { return fs.renameSync(temp, file); }
                 catch (error) {
                     if (!LOCKED.has(error.code)) throw error;
-                    // 文件开着就不许改名，但多半允许写入。主进程自己异步读到一半的句柄，同步等是等不来的；
-                    // 所以最后直接写进原文件。对方连写也不许时，在动到内容之前就会失败。
-                    if (Date.now() >= deadline) return fs.copyFileSync(temp, file);
-                    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+                    // 主进程自己异步读到一半的句柄，同步等是等不来的，所以先另存再等。
+                    if (!blocked) onBlocked();
+                    if (Date.now() >= deadline) throw error;
+                    sleepSync(50);
                 }
             }
         } finally { fs.rmSync(temp, { force: true }); }
