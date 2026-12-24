@@ -2556,5 +2556,6 @@ function initialize(mainWindow, context) {
 module.exports = {
     initialize,
     getVcpStreamTaskSnapshot,
+    hasActiveSideChatWork: () => streamHost?.hasActiveSideWork() ?? false,
     getBackgroundChatTransport,
 };

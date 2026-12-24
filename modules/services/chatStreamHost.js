@@ -456,6 +456,8 @@ function createChatStreamHost({
             watchers?.delete(id);
         },
         get(id) { const op = ops.get(id); return op?.streaming ? op : undefined; },
+        /** 侧聊还有没收完或没存上的回复；主聊由话题准入计入。 */
+        hasActiveSideWork: () => [...ops.values()].some(op => op.entry.survives && !op.entry.admitted && !op.settledOk),
         snapshot: () => [...ops.values()].filter(op => op.streaming).map(op => ({
             senderId: op.sender?.id ?? null, requestId: op.id, messageId: op.id, agentId: op.scope.itemId,
             topicId: op.scope.topicId, operation: 'chat:stream', cancelOnNavigation: !op.entry.survives,

@@ -1862,6 +1862,7 @@ if (!gotTheLock) {
             projectRoot: PROJECT_ROOT,
             hasActiveMainChatWork: () => Boolean(
                 topicAdmissionHost?.service?.hasActiveWork?.()
+                || chatHandlers.hasActiveSideChatWork()
                 || groupChat.hasActiveGroupWork?.()
                 || require('./modules/ipc/gameHandlers').hasActiveGameWork?.()
             ),

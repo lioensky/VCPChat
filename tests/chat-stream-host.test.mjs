@@ -106,6 +106,7 @@ async function fixture({ enabled = true, needsBody = () => true, settings = {} }
         network, handlers, requests, calls, writes, control, admission: admission.service, webContents, openDocument, doc: openDocument(),
         history: () => JSON.parse(fs.readFileSync(historyFile, 'utf8')),
         tasks: () => module.exports.getVcpStreamTaskSnapshot(),
+        activeSide: () => module.exports.hasActiveSideChatWork(),
         busy: () => admission.service.leases.size > 0,
         // 走真实入场：用户消息落盘并取得租约，再由窗口发出请求。
         async send(content = '问题') {
@@ -928,6 +929,25 @@ test('侧聊：保存失败过的回复不算结束，补存成功后观察者�
         assert.equal((await run.done).type, 'committed');
         assert.deepEqual(file.read().map(m => m.content), ['问', '回答', '再问']);
     } finally { await f.close(); }
+});
+
+test('退出守卫：侧聊标签没打开时，生成中和没存上的回复仍计入', async () => {
+    const { f, answers } = await side();
+    try {
+        assert.equal(f.activeSide(), true);
+        f.network.stream.enqueue(sse(text('回答')));
+        await waitFor(() => f.doc.text() === '回答');
+        f.reload();
+        f.control.failWrites = 1;
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.control.failWrites === 0);
+        assert.deepEqual([f.tasks().length, f.activeSide()], [0, true]);
+        f.doc = f.openDocument(); // 界面重开时立即补存一次
+        await waitFor(() => answers().length === 1);
+        await waitFor(() => !f.activeSide());
+    } finally { await f.close(); }
+    const off = await side({ enabled: false });
+    try { assert.equal(off.f.activeSide(), false); } finally { await off.f.close(); }
 });
 
 test('开关关闭时各入口仍是原事件：逐片直送、无宿主标记、不落盘', async () => {
