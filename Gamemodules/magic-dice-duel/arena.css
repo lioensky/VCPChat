@@ -1,0 +1,275 @@
+.mrow {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px;
+  margin:9px 0;
+}
+
+.mrow button,.mrow select,.mrow input,#studio button,#studio input {
+  font:inherit;
+  padding:7px 11px;
+  background:#13232d;
+  color:#e6d8bc;
+  border:1px solid #9f895c66;
+  border-radius:8px;
+  min-width:0;
+}
+
+#studio .chosen {
+  background:#453b29;
+  border-color:#f6cd87;
+}
+
+#speed,#close-studio {
+  margin-left:auto;
+}
+
+#mode-tag,#forecast {
+  color:#9adcca;
+  font-size:13px;
+}
+
+#respond {
+  color:#94ffd2;
+}
+
+#leave {
+  color:#faab96;
+}
+
+#sky {
+  max-width:48%;
+  font-size:12px;
+  line-height:1.3;
+}
+
+#turn,article b {
+  overflow-wrap:anywhere;
+}
+
+#turn {
+  max-width:24%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+article {
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+
+#studio {
+  width:min(96vw,990px);
+  max-height:88vh;
+  overflow:auto;
+  border-radius:18px;
+  padding:18px;
+  background:linear-gradient(143deg,#14272d,#101620 70%);
+  color:#e5dbcb;
+  border:1px solid #e3bd7390;
+  box-shadow:0 24px 80px #0009;
+  color-scheme:dark;
+}
+
+#studio::backdrop {
+  background:#02080dc9;
+}
+
+#studio-title {
+  font-size:21px;
+  color:#edcd8d;
+}
+
+#studio-note {
+  color:#eeb881;
+  min-height:22px;
+  position:sticky;
+  top:0;
+  background:#14232d;
+  z-index:2;
+}
+
+#studio .tray {
+  background:#081217;
+  border-radius:9px;
+  min-height:56px;
+  padding:9px;
+}
+
+#studio .t1 {
+  color:#94d4ff;
+}
+
+#studio .t2 {
+  color:#ddabff;
+}
+
+#studio .t3 {
+  color:#ffcb6c;
+}
+
+#studio button {
+  overflow-wrap:anywhere;
+  cursor:pointer;
+}
+
+#studio .dicegrid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(165px,1fr));
+  gap:8px;
+  max-height:40vh;
+  overflow:auto;
+}
+
+#studio .dicegrid button {
+  text-align:left;
+  min-height:100px;
+  border-top:2px solid currentcolor;
+  background:linear-gradient(155deg,#233640,#0e1520);
+}
+
+#studio .dicegrid button:disabled {
+  opacity:.68;
+  cursor:default;
+}
+
+#studio .dicegrid small {
+  display:block;
+  margin-top:6px;
+  line-height:1.4;
+  color:#c9d2d4;
+}
+
+#studio table {
+  width:100%;
+  border-collapse:collapse;
+  text-align:center;
+}
+
+#studio td {
+  padding:9px;
+  border-bottom:1px solid #ffffff18;
+  overflow-wrap:anywhere;
+}
+
+#studio tr:first-child {
+  color:#e6bc73;
+}
+
+#studio details {
+  padding:8px;
+  background:#ffffff06;
+  margin-bottom:4px;
+}
+
+#field .climate {
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  background:radial-gradient(ellipse at 65% 18%,var(--hue),transparent 80%);
+  overflow:hidden;
+}
+
+#field .climate i {
+  position:absolute;
+  font-style:normal;
+  color:var(--hue);
+  text-shadow:0 0 14px currentcolor;
+  animation:mdd-fall 6s linear infinite;
+}
+
+#field .glyph {
+  position:absolute;
+  inset:0;
+  display:grid;
+  place-items:center;
+  pointer-events:none;
+  z-index:2;
+  font:700 clamp(40px,8vw,110px) Georgia,serif;
+  text-shadow:0 0 27px currentcolor;
+}
+
+#field .glyph small {
+  position:absolute;
+  bottom:12%;
+  font:700 18px sans-serif;
+  color:inherit;
+  background:#061216dc;
+  padding:6px 16px;
+  border-radius:12px;
+}
+
+@keyframes mdd-fall {
+  0% {
+  transform:translate(0,-30px) rotate(0);
+  opacity:0;
+}
+
+35% {
+  opacity:.55;
+}
+
+100% {
+  transform:translate(var(--drift),43vh) rotate(150deg);
+  opacity:0;
+}
+
+}
+
+@media(prefers-reduced-motion:reduce) {
+  #field .climate i,#field::before {
+  animation:none;
+}
+
+}
+
+body:has(#speed option[value='0']:checked) .climate i {
+  display:none;
+}
+
+
+#studio .dicegrid button:hover:not(:disabled) {
+  background:#453b29;
+  border-color:#f6cd87;
+}
+
+#field.last-stand {
+  border-color: #ffc579;
+  box-shadow: 0 0 28px #ff802b55, inset 0 0 40px #080209;
+}
+
+.last-stand::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse, transparent 34%, #080715c9 95%);
+  animation: pulse-stake 560ms ease-in-out infinite alternate;
+}
+
+#field.last-stand .climate {
+  opacity: .2;
+}
+
+.stake {
+  position: absolute;
+  bottom: 5%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 26px;
+  background: linear-gradient(90deg, transparent, #130f19f5 15% 85%, transparent);
+  color: #ffdb87;
+  z-index: 3;
+  font-size: clamp(14px, 1.6vw, 21px);
+  letter-spacing: .14em;
+  white-space: nowrap;
+  text-shadow: 0 0 12px #ed803f;
+  pointer-events: none;
+}
+
+@keyframes pulse-stake {
+  from { opacity: .6; }
+  to { opacity: 1; }
+}
