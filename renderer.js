@@ -1906,6 +1906,11 @@ mainChatSettingsPresentationOwner.configureStartup({
     });
     const returnedMessages = createReturnedMessageReceiver({
         api: chatAPI, restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges,
+        removeBubbles(scope, ids) {
+            const selected = currentSelectedItemRef.get();
+            if (selected?.id !== scope.itemId || selected.type !== scope.itemType || currentTopicIdRef.get() !== scope.topicId) return;
+            for (const id of ids) void messageRenderer.removeMessageById(id, false);
+        },
     });
     const syncAdmissionHistory = async (scope, syncOptions = undefined) => {
         const selected = currentSelectedItemRef.get();

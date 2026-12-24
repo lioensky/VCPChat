@@ -292,15 +292,8 @@ export function createMainChatSendOwner({
                 messageRenderer?.removeMessageById?.(id, false);
             }
             if (hostRetracted) {
-                if (!hostRetracted.success) {
-                    notify?.(`撤回未完成：${hostRetracted.error || '未知错误'}`, 'error');
-                    return true;
-                }
-                if (isContextCurrent({ agentId: scope.itemId, topicId: scope.topicId })) {
-                    messageRenderer?.removeMessageById?.(id, false);
-                    messageRenderer?.removeMessageById?.(userMessage.id, false);
-                }
-                manager?.restoreSentDrafts?.([userMessage], scope); // 已切走时放回那个话题的草稿
+                // 删完后由 returnedMessages.js 撤掉两个气泡、放回提问；没删完就不动
+                if (!hostRetracted.success) notify?.(`撤回未完成：${hostRetracted.error || '未知错误'}`, 'error');
                 return true;
             }
             // 等收尾存盘时可能已切到别的话题：删除和放回输入框都只认当前话题，这时不撤回，原话题里的问答照样保留

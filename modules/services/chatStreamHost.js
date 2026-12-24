@@ -296,9 +296,7 @@ function createChatStreamHost({
         if (!op.terminal) op.stop?.();
         await op.ended;
         await op.write?.catch(() => {});
-        const result = await historyQueue.mutate(op.scope, history => history.filter(item => item.id !== op.id
-            && !(item.id === op.questionId && item.role === 'user')), { requireExisting: true })
-            .then(() => ({ success: true }), error => ({ success: false, error: error.message || String(error) }));
+        const result = await admission.removeRetracted(op.scope, op.questionId, op.id);
         op.removal = null;
         step(op);
         return result;

@@ -401,7 +401,18 @@ class TopicMessageAdmission {
     }
 
     returnedMessages() {
-        return copy(this.returned.map(({ entryId, scope, message }) => ({ entryId, scope, message })));
+        return copy(this.returned.map(({ entryId, scope, message, replyId }) => ({ entryId, scope, message, replyId })));
+    }
+
+    /** 已进历史、又被撤回删掉的提问同样记账。replyId：一起删掉的回复，窗口据此撤掉两个气泡。 */
+    returnMessage(scope, message, replyId) {
+        return this.run(async () => {
+            this.returned.push(copy({ entryId: randomUUID(), scope, message, replyId, state: 'returned' }));
+            await this.save(this.entries).catch(error => {
+                this.logger.warn?.('[Admission] returned journal failed', error); // 由下一次写入补齐
+                this.notify();
+            });
+        });
     }
 
     confirmReturned(entryIds) {

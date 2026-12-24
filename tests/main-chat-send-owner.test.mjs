@@ -571,8 +571,8 @@ test('retract of a host-owned reply is deleted by the host; the window only upda
             [['retract', { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' }, 'lease-1', { messageId: 'r1', userMessageId: 'u1' }]]);
         assert.deepEqual(calls.filter(([name]) => name === 'settled'), [['settled', 'r1']], '请求已被 Main 停下，不必再等迟到的首包');
         assert.equal(calls.some(([name, , persist]) => name === 'remove' && persist === true), false);
-        assert.equal(history.get().length, outcome.success ? 1 : 3);
-        assert.equal(restored.length, outcome.success ? 1 : 0);
+        assert.equal(history.get().length, 3, '气泡和提问由主进程记账后统一处理');
+        assert.deepEqual(restored, []);
         assert.equal(calls.filter(([name]) => name === 'notify').length, outcome.success ? 0 : 1);
         owner.dispose();
     }

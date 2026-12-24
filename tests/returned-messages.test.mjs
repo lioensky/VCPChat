@@ -109,7 +109,7 @@ test('右键“中止回复”与停止按钮一样，排队的消息回到输�
 });
 
 test('签收没送到时会再发一次，同一份文档不重复放回；放回失败不签收', async () => {
-    const restored = [], confirmed = [], errors = [];
+    const restored = [], confirmed = [], errors = [], removed = [];
     let push, online = false, broken = true;
     const receiver = createReturnedMessageReceiver({
         api: {
@@ -120,9 +120,10 @@ test('签收没送到时会再发一次，同一份文档不重复放回；放�
             if (broken) throw new Error('输入框还没就绪');
             restored.push([target.topicId, messages.map(message => message.id)]);
         },
+        removeBubbles: (target, ids) => removed.push([target.topicId, ids]),
         flush() {}, reportError: (...args) => errors.push(args),
     });
-    const batch = [{ entryId: '1', scope, message: user('a') }, { entryId: '2', scope: { ...scope, topicId: 'u' }, message: user('b') },
+    const batch = [{ entryId: '1', scope, message: user('a'), replyId: 'r' }, { entryId: '2', scope: { ...scope, topicId: 'u' }, message: user('b') },
         { entryId: '3', scope, message: user('c') }];
     await push(batch);
     assert.deepEqual([errors.length, confirmed], [1, []]);
@@ -133,5 +134,6 @@ test('签收没送到时会再发一次，同一份文档不重复放回；放�
     await push(batch);
     assert.deepEqual(restored, [['t', ['a', 'c']], ['u', ['b']]]);
     assert.deepEqual(confirmed, [['1', '2', '3'], ['1', '2', '3']]);
+    assert.deepEqual(removed.at(-1), ['t', ['r', 'a']], '撤回的一问一答从界面撤掉');
     receiver.dispose();
 });
