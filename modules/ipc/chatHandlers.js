@@ -1669,8 +1669,13 @@ function initialize(mainWindow, context) {
 
         // 🔧 数据验证和规范化
         try {
+            const toHost = Boolean(managed && streamHost && context.admissionToken);
+            // 话题占用已归还，或发起请求的文档已换掉（占用等着交给新文档）：不能再发。
+            if (context?.admissionToken && contextService?.claimDispatch?.(context.admissionToken, toHost) === false) {
+                return { streamError: true, aborted: true, error: '话题占用已失效，请求未发出' };
+            }
             if (modelConfig?.stream === true) {
-                if (managed && streamHost && context.admissionToken) {
+                if (toHost) {
                     streamTask = streamHost.begin(event.sender, messageId, streamOperationId, context);
                     streamTask.transport = { vcpServerUrl: vcpUrl, vcpApiKey };
                     const op = streamTask;

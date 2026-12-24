@@ -10,8 +10,9 @@ const hostStates = new WeakMap(); // ipcRenderer → true/false，询问期间�
 const advanceSubscription = custom('subscription', 'topic-admission:advance', ({ ipcRenderer }) => callback => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('topic-admission:advance', listener);
-    // 主窗口此时已能接收流事件和推进请求，宿主从这里把未完的运行接回来。
+    // 主窗口此时已能接收流事件和推进请求：先接着推进旧文档没发出的，再由宿主把未完的运行接回来。
     if (!hostStates.has(ipcRenderer) && ipcRenderer.invoke) {
+        void ipcRenderer.invoke('topic-admission:ready').catch(() => {});
         hostStates.set(ipcRenderer, ipcRenderer.invoke('chat-stream-host:attach')
             .catch(() => false).then(enabled => { hostStates.set(ipcRenderer, enabled); return enabled; }));
     }
