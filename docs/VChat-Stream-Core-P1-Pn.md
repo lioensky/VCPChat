@@ -61,4 +61,4 @@ P2d 复审又发现同类缺口：释放途中关窗丢排队、登记前撤回�
 tests/group-stream-host.test.mjs 28/28：三条入口各回放成功与工具调用、上游失败与断流、取消、切走切回、刷新接回、开关关闭；另有重复提交、串行与优雅停止、JEV 插队与裁决期间刷新、保存失败、非流式、桌面推送、旧代际迟到事件。相关旧测试的失败项与基线相同（附件 owner、路由源码断言、hosted-fc-rendering、preload 登记表各一）。
 隔离 Electron 回放（本地假 SSE，真实 feed、桥、消费端、streamManager 与暂存历史，正文排版从简）连续两次通过，三条入口各走一遍：工具循环中刷新；后台 50 片增量正文 IPC 为 0；停止并断开上游；刷新期间恰好结束不漏不重；关窗后写一次、重建窗口接回。
 未验证：完整客户端界面、真实后端与真实模型、真实 JEV 裁判。`main.js` 已给 groupChatHandlers 传入 `getMainWindow`。未部署。
-随机时序测试（tests/group-occupancy-random.test.mjs）又查出群聊排队与占用的九处既有缺口（开关开、关都有），已修，列在 P4-Group 文档。
+随机时序测试（tests/group-occupancy-random.test.mjs）又查出群聊排队与占用的八处既有缺口（开关开、关都有），已修，列在 P4-Group 文档。
