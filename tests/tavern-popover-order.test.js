@@ -280,9 +280,11 @@ test('readonly overlay UI shows update dot, update banner actions, reset button,
         assert.ok(manager.popoverEl.querySelector('.tavern-popover-footer .tavern-update-dot'));
         manager.hidePopover();
 
-        // 2. 管理窗口：标签、更新横幅、恢复默认按钮与隐藏恢复栏
+        // 2. 管理窗口：默认自定义视图在「官方」tab 上提示更新圆点，切到官方视图后展示标签、横幅与隐藏恢复栏
         manager.selectedRuleId = 'builtin_loom';
         manager._buildManagerModal();
+        assert.ok(manager.modalEl.querySelector('.tavern-view-tab[data-view="official"] .tavern-update-dot'));
+        manager.modalEl.querySelector('.tavern-view-tab[data-view="official"]').click();
         assert.ok(manager.modalEl.querySelector('.tag-official-update'));
         assert.ok(manager.modalEl.querySelector('.tavern-official-update-banner'));
         assert.match(manager.modalEl.querySelector('.tavern-official-diff-preview pre').textContent, /upstream new loom/);
