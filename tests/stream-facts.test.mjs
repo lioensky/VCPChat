@@ -141,17 +141,23 @@ test('任意协议片段、任意切片下，增量边界逐片等于对全文�
         const palette = Array.from({ length: 3 + rng.int(9) }, () => rng.pick(FRAGMENTS));
         const text = Array.from({ length: 5 + rng.int(30) }, () => rng.pick(rng.int(4) ? palette : FRAGMENTS)).join('');
         const tracker = createToolBoundaryTracker();
+        const lazy = createToolBoundaryTracker({ lazy: true });
         let received = '';
         for (const chunk of slices(text, rng)) {
             received += chunk;
             tracker.append(chunk);
+            lazy.append(chunk);
             const expected = findToolReturnBoundary(received);
             if (expected) nonzero++;
+            assert.equal(lazy.boundary, expected, `lazy seed ${seed} at ${received.length}: ${JSON.stringify(received)}`);
             assert.equal(tracker.boundary, expected, `seed ${seed} at ${received.length}: ${JSON.stringify(received)}`);
         }
         const settled = tracker.settled;
         assert.deepEqual(tracker.regions, oracleRegions(text).filter(item => item.start < settled), `seed ${seed} settled regions ${JSON.stringify(text)}`);
         tracker.finish();
+        lazy.finish();
+        assert.deepEqual(lazy.regions, oracleRegions(text), `lazy seed ${seed} final regions ${JSON.stringify(text)}`);
+        assert.equal(lazy.boundary, findToolReturnBoundary(text), `lazy seed ${seed} final`);
         assert.deepEqual(tracker.regions, oracleRegions(text), `seed ${seed} final regions ${JSON.stringify(text)}`);
         assert.equal(tracker.boundary, findToolReturnBoundary(text), `seed ${seed} final`);
     }
@@ -272,6 +278,56 @@ test('终稿等于 Main 数据通道生成的 terminalMessage', () => {
         assert.deepEqual(payload.assistantSegments, terminalMessage.assistantSegments, `seed ${seed}`);
         if (payload.assistantSegments || payload.fullResponse.trim()) assert.equal(payload.fullResponse, terminalMessage.content);
     }
+});
+
+test('Main 数据通道改用统一事实后，逐片的包、决定、压缩状态和终稿与旧扫描相同', context => {
+    let clock = 0, step = 30;
+    context.mock.method(performance, 'now', () => clock += step);
+    const replay = (events, options, extra) => {
+        const seen = { text: [], decisions: [], compression: [] };
+        let count = 0;
+        const lane = lanes.createDataLane({
+            id: 'm', operationId: 'op', key: 'k', scope: { itemId: 'a', topicId: 't' }, controller: new AbortController(), since: 1, hosted: options.hosted,
+        }, {
+            history: [{ id: 'u', role: 'user', content: '问' }], config: { contextTokenLimit: options.limit }, enabled: true, context: {},
+            admission: { queuePreview: () => options.queued ? [{ scope: { itemType: 'agent', itemId: 'a', topicId: 't' }, state: 'queued' }] : [] },
+            handoff: { setCompression: value => seen.compression.push([count, value]) },
+            send: packet => { seen.text.push(...packet.chunks); if (packet.decision) seen.decisions.push([count, packet.decision]); },
+            onDecision: () => options.accept, ...extra,
+        });
+        for (const event of events) { count++; lane.write(event, options.size(event)); }
+        seen.live = lane.session?.snapshot;
+        seen.terminal = lane.finish(options.terminal);
+        return seen;
+    };
+    const total = Math.ceil(SEEDS / 5); // 旧扫描在凑批样本里很慢
+    let decided = 0, compressed = 0, reports = 0;
+    for (let seed = OFFSET; seed < OFFSET + total; seed++) {
+        const rng = random(seed + 50_000);
+        const events = scenario(rng);
+        step = rng.int(4) ? 30 : 0; // 0：同一时刻到达，由通道自己凑批
+        const options = {
+            limit: rng.pick([1e6, 20, 200, 2000]), queued: rng.int(2) === 0, accept: rng.pick([false, undefined]), hosted: rng.int(3) === 0,
+            size: event => Buffer.byteLength(JSON.stringify(event) ?? ''),
+            terminal: rng.pick([{ type: 'end', usage: { prompt_tokens: 5 } }, { type: 'error', error: '断开' }, { type: 'end', cancelled: true }]),
+        };
+        const old = replay(events, options, {});
+        const { live, ...now } = replay(events, options, { facts: true });
+        // 凑批时，何时发出取决于有没有提前刷新；取消会丢下没发出的那一批（终稿里都有）。
+        const same = ({ live: _, compression, text, ...rest }) => step ? { ...rest, compression, text }
+            : options.terminal.cancelled ? rest : { ...rest, text };
+        assert.deepEqual(same(now), same(old), `seed ${seed}`);
+        assert.deepEqual(live, options.hosted ? old.live : undefined, `seed ${seed} session`);
+        const { live: _, ...both } = replay(events, options, { facts: true, factsShadow: report => {
+            reports++;
+            assert.equal(report.diffCount, 0, `seed ${seed} ${JSON.stringify(report)}`);
+            assert.equal(report.failure, null);
+        } });
+        assert.deepEqual(same(both), same(old), `seed ${seed} shadow`);
+        decided += old.decisions.length; compressed += old.compression.length;
+    }
+    assert.equal(reports, total);
+    assert.ok(decided > total / 4 && compressed > total / 4, `样本覆盖不足：${[decided, compressed]}`);
 });
 
 test('封存段不会等到回复结束，活动尾保持很短', () => {

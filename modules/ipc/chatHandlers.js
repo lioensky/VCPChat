@@ -2003,6 +2003,7 @@ function initialize(mainWindow, context) {
                         })
                             .then(result => { if (!result?.success) settle(); }, settle);
                     },
+                    facts: settings.mainChatStreamFacts === true,
                     factsShadow: settings.mainChatStreamFactsShadow === true,
                 });
                 if (owner.hosted) streamHost.connect(owner, lane.session);

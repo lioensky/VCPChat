@@ -13,10 +13,11 @@ const freeze = Object.freeze;
  *
  * 封存段 { type: 'text'|'receipt'|'tool_calls', start, end, content|tool_calls } 只追加；
  * 相邻 text 段在 assistantSegments 投影里合并，投影结果与 streamSession 相同。
+ *
+ * lazy 见 toolBoundaryTracker。onValue 按顺序收到归并后的正文片和结构化调用，供仍需逐片正文的使用方，免得再解析一次。
  */
-export function createStreamFacts({ operationId = null } = {}) {
-    const native = createNativeToolCallStream();
-    const tracker = createToolBoundaryTracker();
+export function createStreamFacts({ operationId = null, native = createNativeToolCallStream(), onValue, lazy } = {}) {
+    const tracker = createToolBoundaryTracker({ lazy });
     const estimate = createReplyTokenEstimate();
     const drafts = new Map();
     const sealed = [];
@@ -48,6 +49,7 @@ export function createStreamFacts({ operationId = null } = {}) {
     }
 
     function accept(value) {
+        onValue?.(value);
         const calls = value?.vcpHostedToolCalls;
         if (calls) {
             if (tail) seal('text', tail.length);
@@ -102,12 +104,18 @@ export function createStreamFacts({ operationId = null } = {}) {
             }
             const waiting = native.hasPending();
             const values = native.push(chunk);
+            for (const value of values) accept(value);
+            const pending = native.hasPending();
+            if (!pending && !waiting) {
+                if (!values.length) return false;
+                revision++;
+                return true;
+            }
             const choice = chunk?.choices?.find?.(item => (item?.index ?? 0) === 0);
             const parts = choice?.message?.tool_calls ?? choice?.delta?.tool_calls;
-            for (const value of values) accept(value);
-            if (native.hasPending()) estimate.observeParts(parts, Boolean(choice?.message));
+            if (pending) estimate.observeParts(parts, Boolean(choice?.message));
             else estimate.clearPending();
-            if (!values.length && !parts?.length && waiting === native.hasPending()) return false;
+            if (!values.length && !parts?.length && waiting === pending) return false;
             revision++;
             return true;
         },
@@ -146,6 +154,15 @@ export function createStreamFacts({ operationId = null } = {}) {
         /** 按需拼接全文，同一 revision 只拼一次。逐片处理不得调用。 */
         get text() { return materialize().text; },
         get assistantSegments() { return materialize().assistantSegments; },
+        /** 某个偏移之后的正文，只拼用得到的几段。 */
+        textFrom(offset) {
+            let text = tail, start = tailStart;
+            for (let index = sealed.length - 1; index >= 0 && start > offset; index--) {
+                text = (sealed[index].content ?? '') + text;
+                start = sealed[index].start;
+            }
+            return text.slice(offset - start);
+        },
         /** 订阅者从自己已有的封存段数继续取；封存段不会再变，只有活动尾和草稿需要整体替换。 */
         view(fromSegment = 0) {
             return freeze({

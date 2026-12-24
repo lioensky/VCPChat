@@ -12,7 +12,14 @@ const BATCH_OPENING = /<<<\[VCP_TOOL_BATCH_START:[^\]\r\n]*\]?>{0,2}$/;
 const REQUEST_END_UNSETTLED = /\[END_TOOL_REQUEST\][^\s,:：「」{}]*[ \t]*[:：]?[ \t]*[「{]?[始a-z]*$/i;
 const OVERLAP = 64;
 const lineStart = (text, index) => index <= 0 ? 0 : text.lastIndexOf('\n', index - 1) + 1;
-const hasStart = text => STARTS.some(marker => text.includes(marker));
+const hasStart = text => (text.includes('<<<[') || text.includes('[[')) && STARTS.some(marker => text.includes(marker));
+// 起始标记都以这两个字符之一收尾，新到的片里没有就不会刚好收全。
+const STARTS_LAST = /[>:]/;
+// 没有这些字符的文本不可能含标记、围栏或行内代码。
+const SYNTAX = /[`~<[]/;
+const idleWake = (chunk, window) => chunk.includes('\n') || hasStart(window);
+// 没有起始标记就不可能出现新的回执或请求，正文、代码怎样配对都等标记到了再看。
+const untilStart = (chunk, window) => STARTS_LAST.test(chunk) && hasStart(window);
 
 /** 本行末尾的标记是否还会被紧接着的字符改变含义。独占行首的请求结束符没有更早的字段名可并，读到下一个字符就定了。 */
 function unsettledLine(line) {
@@ -27,8 +34,10 @@ function unsettledLine(line) {
  * - 封存点是一个行首，此前没有未闭合的回执、请求、围栏或行内代码，后续内容不能再改变它前面的解释；
  * - 尾部被某个未闭合结构占有时，只有能改变该结构的标记到达才重扫。
  * 字段缺少结束符而被兜底闭合的请求仍可能被后来的结束符改写，因此一直留在尾部。
+ *
+ * lazy：没有协议起始标记就不推进封存点，给只问安全点的使用方省掉逐行解释。只影响 settled，不影响 boundary。
  */
-export function createToolBoundaryTracker() {
+export function createToolBoundaryTracker({ lazy = false } = {}) {
     let base = 0;
     let tail = '';
     let length = 0;
@@ -37,12 +46,21 @@ export function createToolBoundaryTracker() {
     // 封存部分留给尾部的全部信息：最后一个回执的安全终点（0 = 不可用），以及其后是否又有请求。
     let carry = { receipt: 0, requestAfter: false };
     let current = { receipt: 0, requestAfter: false, open: false };
-    let wake = (chunk, window) => chunk.includes('\n') || hasStart(window);
+    const firstWake = lazy ? untilStart : idleWake;
+    let wake = firstWake;
     let scannedChars = 0;
 
     function scan(final = false) {
         scannedChars += tail.length;
         const text = tail;
+        if (!SYNTAX.test(text)) {
+            const cut = final ? text.length : lineStart(text, text.length);
+            current = { ...carry, open: false };
+            base += cut;
+            tail = text.slice(cut);
+            wake = firstWake;
+            return;
+        }
         const protocol = hasStart(text);
         const { ranges, requests, codes, openRequest: request, recovered, proseCodesAt } =
             collectToolProtocolDomains(text, protocol ? collectToolDataRanges(text) : []);
@@ -88,6 +106,7 @@ export function createToolBoundaryTracker() {
         }
         current = next;
         wake = chooseWake({ range, code, codeAtEnd: guarded.at(-1)?.closed && guarded.at(-1).end === text.length && hasStart(text.slice(guarded.at(-1).start)), request: request - cut, recovered: recovered >= 0, cut, openRequest: request >= 0 });
+        if (lazy && !range && request < 0 && recovered < 0 && !hasStart(tail)) wake = untilStart;
     }
 
     /** 每个分支的条件都宁多勿少：漏掉会出错，多出来只是多扫一次。 */
@@ -150,12 +169,13 @@ export function createToolBoundaryTracker() {
             if (wake(chunk, window)) scan();
             overlap = window.slice(-(wake.keep ?? OVERLAP));
         },
-        /** 流已结束，不会再有后续：把剩余尾部也解释完。 */
-        finish() { if (tail) scan(true); },
+        /** 流已结束，不会再有后续：把剩余尾部也解释完；没有起始标记的尾部不会产生区段。 */
+        finish() { if (hasStart(tail)) scan(true); },
         get boundary() {
             const { receipt, requestAfter, open } = current;
             if (!receipt || requestAfter || open) return 0;
             // 起始标记可能只到了一半。
+            if (!SYNTAX.test(overlap)) return receipt;
             for (const marker of STARTS) {
                 for (let size = Math.min(marker.length - 1, length - receipt); size > 0; size--) {
                     if (overlap.endsWith(marker.slice(0, size))) return 0;
