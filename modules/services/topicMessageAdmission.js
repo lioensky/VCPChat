@@ -37,6 +37,7 @@ class TopicMessageAdmission {
         this.relayAttempts = new Map();
         // Stop is signalled outside the serial disk queue; IDs define its boundary.
         this.cancelledEntryIds = new Set();
+        this.arriving = new Map(); // 已交来、还没写进日志的条目 → 话题；停止同样算在内
         this.returned = []; // 停止时没入场的用户消息，窗口放回输入框并签收后才删
         this.drainRetries = new Map(); // 话题 → 日志写失败后等着再推进的计时器
         this.tail = Promise.resolve();
@@ -343,6 +344,8 @@ class TopicMessageAdmission {
     }
 
     submit({ scope, message, requestId, triggerPolicy = 'none', invitePrompt = '' }, dispatch = null) {
+        const entryId = randomUUID();
+        this.arriving.set(entryId, conversationKey(scope));
         return this.run(async () => {
             this.assertReady();
             conversationKey(scope);
@@ -365,7 +368,7 @@ class TopicMessageAdmission {
                 && message.role === 'assistant' && message.agentId === scope.itemId
                 && this.leases.has(conversationKey(scope));
             const entry = {
-                entryId: randomUUID(), scope: copy(scope), message: copy(message),
+                entryId, scope: copy(scope), message: copy(message),
                 requestId: requestId || null,
                 triggerPolicy: activeSelfPost ? 'none' : triggerPolicy, invitePrompt,
                 enqueuedAt: Date.now(), state: 'queued', error: null,
@@ -381,7 +384,7 @@ class TopicMessageAdmission {
             this.schedule(scope);
             return { success: true, queued: true, entryId: entry.entryId,
                 ...(receipt ? { accepted: true, messageId: receipt.messageId, scope: copy(scope) } : {}) };
-        });
+        }).finally(() => this.arriving.delete(entryId));
     }
 
     withdraw(scope, entryId) {
@@ -446,6 +449,7 @@ class TopicMessageAdmission {
         const ids = new Set([...this.entries, ...(this.savingEntries || [])]
             .filter(entry => conversationKey(entry.scope) === key)
             .map(entry => entry.entryId));
+        for (const [id, topic] of this.arriving) if (topic === key) ids.add(id);
         for (const id of ids) this.cancelledEntryIds.add(id);
         const attempt = this.relayAttempts.get(key);
         if (attempt && !attempt.dispatched) {

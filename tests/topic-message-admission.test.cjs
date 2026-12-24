@@ -691,6 +691,25 @@ test('交接发言权时，派工回执不从日志里消失', async () => {
     assert.deepEqual(saves.at(-1)?.map(receipt => receipt.key), [key]);
 });
 
+test('还没拿到受理回执就按停止：停止前交来的都停下，用户消息交还，来信照常入场', async () => {
+    for (const itemType of ['agent', 'group']) {
+        const target = { ...scope, itemType };
+        const { service, history, advances } = await fixture();
+        await service.acquire(target, 'round-1');
+        const sending = [service.submit({ scope: target, message: msg('human', 'user'), triggerPolicy: 'reply' }),
+            service.submit({ scope: target, message: msg('letter'), triggerPolicy: 'reply' })];
+        const stopping = service.cancelPending(target);
+        const later = service.submit({ scope: target, message: msg('later', 'user'), triggerPolicy: 'reply' });
+        assert.ok((await Promise.all([...sending, later])).every(receipt => receipt.success));
+        await stopping;
+        await service.release(target, 'round-1');
+        await tick();
+        assert.deepEqual(service.returnedMessages().map(entry => entry.message.id), ['human']);
+        assert.deepEqual(history.map(item => item.message.id), ['letter', 'later']);
+        assert.deepEqual(advances.map(request => request.messageId), ['later'], '停止之后发的照常回复');
+    }
+});
+
 test('admission records real deferral separately from durable acceptance', async () => {
     const { service } = await fixture();
     await service.acquire(scope, 'active-round');
