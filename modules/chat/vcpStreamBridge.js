@@ -47,7 +47,8 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
         if (disposed) return null;
         const messageId = String(event?.messageId || '').trim();
         const sessionId = String(event?.streamOperationId || messageId).trim();
-        if (!messageId || !sessionId || retiredSessions.has(sessionId)) return null;
+        // 首包前停止时还不知道生产端的代际号，只能按消息号封住；消息号不复用。
+        if (!messageId || !sessionId || retiredSessions.has(sessionId) || retiredSessions.has(messageId)) return null;
         let operation = operations.get(sessionId);
         if (operation) return operation;
 
@@ -109,13 +110,17 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
         }
         if (!operation.cancelPromise) {
             operation.accepting = false;
+            retireSession(sessionId);
             const snapshot = operation.mainLane && stop ? stop(sessionId) : null;
             operation.cancelPromise = operation.chain.then(async () => {
                 const consumer = consumers.get(sessionId);
                 if (snapshot && operation.projecting) {
                     const receipt = await snapshot;
-                    if (receipt?.snapshot?.streamOperationId === sessionId && operation.projecting) {
-                        await consumer?.prepare?.(receipt.snapshot);
+                    const final = receipt?.snapshot ?? operation.lateTerminal;
+                    if (final?.streamOperationId === sessionId && operation.projecting) {
+                        // 快照不可用时仍以已收到的正文收尾，停止不能因此悬住。
+                        try { await consumer?.prepare?.(final); }
+                        catch (error) { reportError('[VcpStreamBridge] stop snapshot rejected', error); }
                     }
                 }
                 for (const chunk of consumer?.flushChunks?.() ?? []) operation.controls.pushChunk(chunk);
@@ -128,6 +133,9 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
     return Object.freeze({
         accept(event) {
             if (!MANAGED_TYPES.has(event?.type) || !event?.messageId) return false;
+            const stopping = operations.get(String(event.streamOperationId || event.messageId));
+            // 停止时终稿已在路上：Main 会以 STALE 回绝快照，这一份就是完整正文。
+            if (stopping?.accepting === false && event.mainLane && event.terminalMessage) stopping.lateTerminal = event;
             const operation = ensureOperation(event);
             if (!operation?.accepting) return false;
             const consumer = consumers.get(String(event.streamOperationId || event.messageId));

@@ -23,20 +23,23 @@ function createStreamCapabilities(root, services, recovery) {
             return projected;
         },
         append: (messageId, chunk, context, operationId) => services.streamProjection.appendStreamChunk(messageId, chunk, context, operationId),
-        projectTerminal(messageId, finishReason, context, payload) {
+        projectTerminal(messageId, finishReason, context, payload, onPaint) {
             const projection = services.streamProjection;
             if (projection.prepareStreamTerminal && context?.agentId && context.topicId
                 && !context.groupId && !context.isGroupMessage && !isSideChatChildTopicId(context.topicId)
                 && context.topicId !== 'assistant_chat' && !String(context.topicId).startsWith('voicechat_')) {
-                return projection.prepareStreamTerminal(messageId, finishReason, context, payload);
+                const model = projection.prepareStreamTerminal(messageId, finishReason, context, payload);
+                // 同一代际再次投影只会取回进行中的那次绘制，不会重画。
+                onPaint?.(projection.projectStreamTerminal(messageId, finishReason, context, payload));
+                return model;
             }
             return projection.projectStreamTerminal(messageId, finishReason, context, payload);
         },
-        async persistTerminal(projected) {
+        async persistTerminal(projected, isCurrent = () => true) {
             try {
                 return await services.historyPersistence.commit(projected);
             } catch (error) {
-                recovery.retain(projected, error);
+                if (isCurrent()) recovery.retain(projected, error);
                 const context = projected?.context;
                 if (context?.admissionToken && context.agentId && context.topicId) {
                     try {
@@ -55,8 +58,10 @@ function createStreamCapabilities(root, services, recovery) {
         setPersistenceState(messageId, state, error = '') {
             const messageItem = root.querySelector(`.message-item[data-message-id="${messageId}"]`)
                 || ownerDocument.querySelector(`.message-item[data-message-id="${messageId}"]`);
-            if (!messageItem) return;
-            messageItem.dataset.vcpPersistenceState = state;
+            if (!messageItem) return false;
+            if (state) messageItem.dataset.vcpPersistenceState = state;
+            else if (!messageItem.dataset.vcpPersistenceState) return true;
+            else delete messageItem.dataset.vcpPersistenceState;
             if (state === 'saved' || state === 'unsaved') {
                 delete messageItem.dataset.vcpTerminalPersisting;
                 if (typeof CustomEvent === 'function') {
@@ -72,6 +77,7 @@ function createStreamCapabilities(root, services, recovery) {
                 messageItem.removeAttribute('aria-label');
                 messageItem.removeAttribute('title');
             }
+            return true;
         },
         dispatchTerminal: detail => services.dispatchTerminal?.(detail),
         onProjectionSettled(value) {
@@ -255,9 +261,45 @@ export function createMainChatSurfaceAdapter({
     });
     const recovery = createUnsavedReplyRecovery(root, streamServices);
     const streamCapabilities = createStreamCapabilities(root, streamServices, recovery);
-    const bridge = createVcpStreamBridge({
-        createConsumer: initialEvent => createMainChatStreamConsumer(initialEvent, {
+    // 保存标记只属于消息的最新一次生成。气泡可能在保存之后才补建，标记要跟着补上。
+    const generations = new Map();
+    const trackPersistence = messageId => {
+        const generation = { state: null, error: '', painting: null, observer: null };
+        const isCurrent = () => generations.get(messageId) === generation;
+        const show = () => isCurrent() && streamCapabilities.setPersistenceState(messageId, generation.state, generation.error);
+        const unwatch = () => { generation.observer?.disconnect(); generation.observer = null; };
+        generations.set(messageId, generation);
+        show();
+        return {
+            unwatch,
+            projectTerminal: (...args) => streamCapabilities.projectTerminal(...args, paint => {
+                generation.painting = Promise.resolve(paint).catch(() => {}).then(() => {
+                    generation.painting = null;
+                    unwatch();
+                    if (generation.state) show();
+                }).catch(error => console.warn('[MainChatSurfaceAdapter] persistence mark failed', error));
+            }),
+            persistTerminal: projected => streamCapabilities.persistTerminal(projected, isCurrent),
+            setPersistenceState(_messageId, state, error = '') {
+                generation.state = state;
+                generation.error = error;
+                if (!isCurrent() || show() || !generation.painting || generation.observer) return;
+                const Observer = root.ownerDocument.defaultView?.MutationObserver;
+                if (!Observer) return;
+                generation.observer = new Observer(() => { if (show()) unwatch(); });
+                generation.observer.observe(root, { childList: true, subtree: true });
+            },
+            async release() {
+                await generation.painting;
+                if (isCurrent()) generations.delete(messageId);
+            },
+        };
+    };
+    const createConsumer = initialEvent => {
+        const { release, unwatch, ...persistence } = trackPersistence(initialEvent.messageId);
+        const consumer = createMainChatStreamConsumer(initialEvent, {
             ...streamCapabilities,
+            ...persistence,
             resolveProjection: messageId => streamRoutes.claim(messageId),
             onStreamContextGrowth: value => {
                 streamServices.onLiveStreamPressure?.({ ...value, active: true });
@@ -267,11 +309,23 @@ export function createMainChatSurfaceAdapter({
                 ...value,
                 cancelStream: (messageId, reason) => bridge.cancelOperation(messageId, reason),
             }),
-        }),
-    });
+        });
+        return Object.freeze({ ...consumer, dispose() {
+            consumer.dispose();
+            if (disposed) unwatch();
+            void release();
+        } });
+    };
+    const bridge = createVcpStreamBridge({ createConsumer });
+    const stoppedBeforeStart = new Set();
     let disposed = false;
     const unloadHandler = () => { void api.dispose(); };
     ownerWindow?.addEventListener?.('beforeunload', unloadHandler, { once: true });
+    const closeRequest = (messageId, streamOperationId) => {
+        const api = ownerWindow?.chatAPI || ownerWindow?.electronAPI;
+        Promise.resolve().then(() => api?.interruptVcpRequest?.({ messageId, streamOperationId, closeLocal: true }))
+            .catch(error => console.warn('[MainLane] request close failed', error));
+    };
     const registerStreamRoute = (messageId, route) => {
         const release = streamRoutes.register(messageId, route);
         const ownedRelease = () => release();
@@ -292,7 +346,15 @@ export function createMainChatSurfaceAdapter({
         surface,
         domRenderer: surface.renderer,
         streamRoutes: Object.freeze({ register: registerStreamRoute }),
-        acceptStreamEvent(event) { return disposed ? false : bridge.accept(event); },
+        acceptStreamEvent(event) {
+            if (disposed) return false;
+            const accepted = bridge.accept(event);
+            // 停止早于请求登记时 Main 当时无从中止；它的首包说明请求还活着，补一次。
+            if (!accepted && event?.mainLane && stoppedBeforeStart.delete(event.messageId)) {
+                closeRequest(event.messageId, event.streamOperationId);
+            }
+            return accepted;
+        },
         startStream(message, messageItem = null) {
             if (disposed) return Promise.resolve(false);
             return streamServices.streamProjection.startStreamingMessage(message, messageItem);
@@ -305,12 +367,18 @@ export function createMainChatSurfaceAdapter({
                 try {
                     return await Promise.race([api.interruptVcpRequest({ messageId, streamOperationId, stopSnapshot: true }),
                         new Promise(resolve => { timer = setTimeout(resolve, 1000); })]);
-                } catch (error) { console.warn('[MainLane] stop acknowledgement unavailable', error); return null; }
+                } catch (error) {
+                    console.warn('[MainLane] stop acknowledgement unavailable', error);
+                    closeRequest(messageId, streamOperationId);
+                    return null;
+                }
                 finally { clearTimeout(timer); }
             });
         },
         cancelStream(messageId, reason, pendingContext) {
-            return disposed ? Promise.resolve(null) : bridge.cancelOperation(messageId, reason, pendingContext);
+            if (disposed) return Promise.resolve(null);
+            if (reason === 'user-stop' && !bridge.hasMainLane(messageId)) stoppedBeforeStart.add(messageId);
+            return bridge.cancelOperation(messageId, reason, pendingContext);
         },
         disposeStream(messageId, reason) { return disposed ? Promise.resolve(false) : bridge.disposeOperation(messageId, reason); },
         async dispose() {
