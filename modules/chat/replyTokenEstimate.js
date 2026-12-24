@@ -14,18 +14,20 @@ const tokens = weight => Math.ceil(weight / DIVISOR);
 const listWeight = (count, weight) => count ? weight + count + 1 : 0; // [ ] 和逗号
 const jsonWeight = text => textWeight(JSON.stringify(text)) - 2;
 
-/** 字符串追加时，其 JSON 形式的权重。单独的高位代理会被转义成 6 个字符，等下一片确认能否配对。 */
+/** 字符串追加时，其 JSON 形式的权重，读取时才计算新增部分。单独的高位代理会被转义成 6 个字符，等下一片确认能否配对。 */
 function createJsonField() {
-    let weight = 0, high = '';
+    let weight = 0, fresh = '';
     return {
         set(text, replace) {
-            if (replace) { weight = 0; high = ''; }
-            const value = high + text;
-            const last = value.charCodeAt(value.length - 1);
-            high = last >= 0xd800 && last <= 0xdbff ? value.at(-1) : '';
-            weight += jsonWeight(high ? value.slice(0, -1) : value);
+            if (replace) { weight = 0; fresh = text; } else fresh += text;
         },
-        get weight() { return weight + (high ? 6 : 0); },
+        get weight() {
+            const last = fresh.charCodeAt(fresh.length - 1);
+            const high = last >= 0xd800 && last <= 0xdbff ? fresh.at(-1) : '';
+            weight += jsonWeight(high ? fresh.slice(0, -1) : fresh);
+            fresh = high;
+            return weight + (high ? 6 : 0);
+        },
     };
 }
 
@@ -47,12 +49,23 @@ export function createReplyTokenReader() {
     };
 }
 
-/** 正在生成的回复的 token 估算。参数片段逐片累加，不反复序列化已收到的参数。 */
+/** 正在生成的回复的 token 估算。收到时只记下内容，读取时才计算新增部分，不反复序列化已收到的参数。 */
 export function createReplyTokenEstimate() {
-    let text = 0, callCount = 0, callWeight = 0, storedCalls = 0;
+    let text = 0, freshText = '', freshCalls = [], callCount = 0, callWeight = 0, storedCalls = 0;
     const pending = new Map();
+    const settle = () => {
+        text += textWeight(freshText);
+        freshText = '';
+        for (const calls of freshCalls) {
+            const weight = calls.reduce((sum, call) => sum + textWeight(JSON.stringify(call)), 0);
+            callCount += calls.length;
+            callWeight += weight;
+            storedCalls += tokens(listWeight(calls.length, weight));
+        }
+        freshCalls = [];
+    };
     return Object.freeze({
-        appendText(value) { text += textWeight(value); },
+        appendText(value) { freshText += value; },
         /** 取舍规则与 nativeToolCallStream.append 相同。 */
         observeParts(parts, complete) {
             if (!Array.isArray(parts)) return;
@@ -68,14 +81,11 @@ export function createReplyTokenEstimate() {
             }
         },
         clearPending() { pending.clear(); },
-        commitCalls(calls) {
-            const weight = calls.reduce((sum, call) => sum + textWeight(JSON.stringify(call)), 0);
-            callCount += calls.length;
-            callWeight += weight;
-            storedCalls += tokens(listWeight(calls.length, weight));
-        },
+        /** calls 须已冻结。 */
+        commitCalls(calls) { freshCalls.push(calls); },
         /** 生成途中的口径：全部调用（含未收完的）合成一个 tool_calls 数组，同 chatStreamLane 和 chatManager。 */
         get live() {
+            settle();
             let count = callCount, weight = callWeight;
             for (const slot of pending.values()) {
                 count++;
@@ -84,6 +94,6 @@ export function createReplyTokenEstimate() {
             return tokens(text) + tokens(listWeight(count, weight));
         },
         /** 写入历史后的口径：按 assistantSegments 逐批取整，不含未收完的调用。 */
-        get stored() { return tokens(text) + storedCalls; },
+        get stored() { settle(); return tokens(text) + storedCalls; },
     });
 }
