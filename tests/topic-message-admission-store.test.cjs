@@ -57,6 +57,28 @@ test('v2 atomically preserves frozen messages and standalone leases; v1 migrates
     assert.deepEqual(await fs.readdir(root), ['journal.json']);
 });
 
+test('journal replacement waits out another program briefly holding the file', async t => {
+    const fsp = require('node:fs/promises');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-journal-busy-'));
+    t.after(() => fs.remove(root));
+    const store = createTopicMessageAdmissionStore(path.join(root, 'journal.json'));
+    await store.save([]);
+    const rename = fsp.rename;
+    let failures = ['EPERM', 'EBUSY'], permanent = false;
+    t.mock.method(fsp, 'rename', async (...args) => {
+        const code = permanent ? 'ENOSPC' : failures.shift();
+        if (code) throw Object.assign(new Error(code), { code });
+        return rename(...args);
+    });
+    const entry = { entryId: 'one' };
+    await store.save([entry]);
+    assert.deepEqual((await store.loadState()).entries, [entry]);
+    permanent = true;
+    await assert.rejects(store.save([]), { code: 'ENOSPC' });
+    assert.deepEqual((await store.loadState()).entries, [entry]);
+    assert.deepEqual(await fs.readdir(root), ['journal.json']);
+});
+
 test('disk restart clears interrupted ownership and pauses staging without history replay', async t => {
     const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-lease-recover-'));
