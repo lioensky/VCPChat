@@ -156,18 +156,36 @@ test('interrupted committed batch is discarded on restart without replay', async
     assert.equal((await recovered.service.acquire(scope, 'retry')).success, true);
 });
 
-test('rejected advance clears staging without replaying committed history', async () => {
-    const { service, history } = await fixture({
-        advance: async () => { throw new Error('renderer unavailable'); },
-    });
-    await service.submit({ scope, message: msg('a'), triggerPolicy: 'reply' });
-    await tick();
-    assert.deepEqual(service.snapshot(), []);
-    assert.equal(history.length, 1);
-    assert.equal((await service.acquire(scope, 'retry')).success, true);
+test('没发出去的一轮保留：说明原因，继续时重新推进且不重复入场，也可以放弃', async () => {
+    for (const giveUp of [false, true]) {
+        const advances = [];
+        const { service, history, disk } = await fixture({
+            advance: async request => { advances.push(request); if (advances.length === 1) throw new Error('renderer unavailable'); },
+        });
+        await service.acquire(scope, 'round-1');
+        await service.submit({ scope, message: msg('a'), triggerPolicy: 'reply' });
+        await service.submit({ scope, message: msg('b', 'user'), triggerPolicy: 'reply' });
+        await service.release(scope, 'round-1');
+        await tick();
+        assert.deepEqual(service.snapshot().map(entry => [entry.message.id, entry.state, entry.error]),
+            [['a', 'failed', 'renderer unavailable'], ['b', 'failed', 'renderer unavailable']]);
+        assert.equal(service.leases.size, 0);
+        assert.equal(advances.length, 1, '不自动重放');
+        if (giveUp) {
+            for (const { entryId } of service.snapshot()) assert.equal((await service.withdraw(scope, entryId)).success, true);
+            assert.equal((await service.acquire(scope, 'retry')).success, true);
+        } else {
+            const restarted = await fixture({ saved: disk() });
+            assert.deepEqual(restarted.service.snapshot().map(entry => entry.state), ['recovered', 'recovered'], '重启后仍可继续');
+            await service.resume(scope);
+            await tick();
+            assert.deepEqual(advances.map(request => request.messageId), ['b', 'b']);
+        }
+        assert.deepEqual(history.map(item => item.message.id), ['a', 'b']);
+    }
 });
 
-test('explicit failure clears topic; stale failure cannot revoke a new round', async () => {
+test('explicit failure ends the round; stale failure cannot revoke a new round', async () => {
     const { service, advances } = await fixture();
     await service.submit({ scope, message: msg('a'), triggerPolicy: 'reply' });
     await tick();
@@ -444,7 +462,7 @@ test('failed handoff restoration stays occupied and restarts paused', async () =
     phase = 'normal';
     await service.release(scope, token);
 });
-test('failure drops all topic staging, preserves history and isolates other ownership', async () => {
+test('failure keeps the topic queue paused for resume and isolates other ownership', async () => {
     const { service, history, advances, disk } = await fixture();
     await service.acquire(scope, 'failed');
     await service.acquire(other, 'healthy');
@@ -457,15 +475,24 @@ test('failure drops all topic staging, preserves history and isolates other owne
     assert.equal((await service.reportUncertain(scope, 'failed', 'terminated')).cleared, true);
     await rejected;
     await tick();
-    assert.deepEqual(service.snapshot(scope), []);
-    assert.equal(disk().some(entry => entry.scope.topicId === scope.topicId), false);
+    for (const kept of [service.snapshot(scope), disk().filter(entry => entry.scope.topicId === scope.topicId)]) {
+        assert.deepEqual(kept.map(({ message, state, error }) => [message.id, state, error]), [
+            ['waiting-human', 'recovered', '上一轮未完成：terminated'],
+            ['waiting-letter', 'recovered', '上一轮未完成：terminated'],
+        ]);
+    }
     assert.equal(history.length, 0);
     assert.equal(advances.length, 0);
     assert.equal((await service.acquire(other, 'intruder')).code, 'TOPIC_BUSY');
     assert.equal(service.snapshot(other).length, 1);
-    assert.equal((await service.acquire(scope, 'retry')).success, true);
+    await service.resume(scope);
+    await tick();
+    assert.equal(advances[0].messageId, 'waiting-human');
     assert.equal((await service.reportUncertain(scope, 'failed', 'late')).code, 'STALE_LEASE');
     assert.equal((await service.acquire(scope, 'intruder')).code, 'TOPIC_BUSY');
+    await service.release(scope, advances[0].token);
+    await tick();
+    assert.deepEqual(history.map(item => item.message.id), ['waiting-human', 'waiting-letter']);
 });
 
 test('late failure cannot alter a transferred batch', async () => {
@@ -479,24 +506,27 @@ test('late failure cannot alter a transferred batch', async () => {
 });
 
 for (const state of ['advancing', 'uncertain', 'failed']) {
-    test(`startup clears legacy ${state} and same-topic queued messages only`, async () => {
+    test(`startup ends the interrupted ${state} round and keeps queued messages paused`, async () => {
         const entry = { entryId: 'old', scope, message: msg('old'), state,
             committed: true, leaseToken: 'old-token' };
         const queued = { entryId: 'queued', scope, message: msg('queued'), state: 'queued' };
         const untouched = { entryId: 'other', scope: other, message: msg('other'), state: 'queued' };
         const recovered = await fixture({ saved: [entry, queued, untouched] });
-        assert.deepEqual(recovered.service.snapshot(scope), []);
-        assert.equal(recovered.service.snapshot(other)[0].state, 'recovered');
-        assert.equal(recovered.disk().length, 1);
+        assert.equal(recovered.disk().length, 2);
+        const again = await fixture({ saved: recovered.disk() });
+        for (const { service } of [recovered, again]) {
+            assert.deepEqual(service.snapshot(scope).map(entry => [entry.entryId, entry.state]), [['queued', 'recovered']]);
+            assert.equal(service.snapshot(other)[0].state, 'recovered');
+        }
         assert.equal(recovered.history.length, 0);
         assert.equal(recovered.advances.length, 0);
-        assert.equal((await recovered.service.acquire(scope, 'retry')).success, true);
-        const again = await fixture({ saved: recovered.disk() });
-        assert.deepEqual(again.service.snapshot(scope), []);
+        await recovered.service.resume(scope);
+        await tick();
+        assert.deepEqual(recovered.history.map(item => item.message.id), ['queued']);
     });
 }
 
-test('failed cleanup journal still clears runtime ownership and rejects waiters', async () => {
+test('failed cleanup journal still ends runtime ownership, keeps the queue and rejects waiters', async () => {
     let disk = [];
     let rejectSave = false;
     const { service } = await fixture({ store: {
@@ -514,11 +544,13 @@ test('failed cleanup journal still clears runtime ownership and rejects waiters'
     rejectSave = true;
     await assert.rejects(service.reportUncertain(scope, 'failed', 'terminated'), /disk offline/);
     await rejected;
-    assert.deepEqual(service.snapshot(scope), []);
+    assert.deepEqual(service.snapshot(scope).map(entry => entry.state), ['recovered']);
     assert.equal(service.leases.size, 0);
     rejectSave = false;
-    assert.equal((await service.acquire(scope, 'retry')).success, true);
+    await service.resume(scope);
+    await tick();
     assert.equal(disk.length, 0);
+    assert.equal((await service.acquire(scope, 'retry')).success, true);
 });
 
 test('准入日志写不进去时推进停在原地，写成功后自己接着推进', async t => {

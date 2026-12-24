@@ -101,7 +101,7 @@ for (const connected of [false, true]) {
         });
         const deadline = Date.now() + 3000;
         while (connected ? !(calls.length && !host.service.snapshot().length)
-            : host.service.snapshot().length || host.service.leases.size) {
+            : host.service.snapshot()[0]?.state !== 'failed') {
             assert.ok(Date.now() < deadline, 'group routing must reach its terminal admission state');
             await new Promise(resolve => setTimeout(resolve, 5));
         }
@@ -111,8 +111,8 @@ for (const connected of [false, true]) {
             assert.equal(calls.length, 1);
             assert.deepEqual(host.service.snapshot(), []);
         } else {
-            assert.deepEqual(host.service.snapshot(), []);
-            assert.equal((await host.service.acquire(scope, 'retry')).success, true);
+            assert.equal(host.service.snapshot()[0].error, '群聊推进运行时尚未接通，已暂停');
+            assert.equal(host.service.leases.size, 0);
         }
     });
 }

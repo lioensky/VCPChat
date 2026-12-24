@@ -61,6 +61,7 @@ test('withdraw race reports host rejection and does not hide the queued message'
     const entries = [
         { entryId: 'pending', scope, state: 'queued', message: { content: 'pending' } },
         { entryId: 'uncertain', scope, state: 'failed', commitStarted: true, message: { content: 'uncertain' } },
+        { entryId: 'unsent', scope, state: 'failed', commitStarted: true, committed: true, message: { content: 'unsent' } },
     ];
     const warnings = [];
     let finish;
@@ -82,7 +83,8 @@ test('withdraw race reports host rejection and does not hide the queued message'
     assert.equal(root.querySelector('[aria-label="撤回暂挂消息"]').disabled, true);
     finish({ success: false, code: 'ALREADY_COMMITTED' });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(root.querySelectorAll('.topic-admission-row').length, 2);
+    assert.equal(root.querySelectorAll('.topic-admission-row').length, 3);
+    assert.equal(root.querySelectorAll('[aria-label^="不再推进"]').length, 1, '没发出去的一轮可以放弃');
     assert.deepEqual(warnings, [['ALREADY_COMMITTED', 'warning']]);
     assert.equal(root.querySelector('[aria-label="撤回暂挂消息"]').disabled, false);
 });
