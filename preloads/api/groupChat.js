@@ -2,7 +2,7 @@
 
 // 群聊：群组管理、群话题、群聊记录、发言调度（邀请/重做/中断），以及 JEV 智能群聊。
 // 主进程：modules/ipc/groupChatHandlers.js、modules/ipc/chatHandlers.js（save-group-topic-order）、main.js（jev:*、interrupt-group-request）
-const { invoke, on } = require('../core/define');
+const { invoke, on, send } = require('../core/define');
 
 module.exports = {
     handlers: ['modules/ipc/groupChatHandlers.js', 'modules/ipc/chatHandlers.js', 'main.js'],
@@ -35,6 +35,13 @@ module.exports = {
         interruptGroupRequest: invoke('interrupt-group-request', 'messageId'),
         // 停止后续排队发言，当前正在生成的回复继续完成
         interruptGroupChatQueue: invoke('interrupt-group-chat-queue', 'groupId', 'topicId'),
+
+        // 群聊发言的运行事实（Groupmodules/groupStreamHost.js）：新文档接回一次，正文按需订阅
+        attachGroupStreams: invoke('group-stream:attach'),
+        subscribeGroupStream: invoke('group-stream:subscribe', 'messageId'),
+        unsubscribeGroupStream: send('group-stream:unsubscribe', 'subscriptionId'),
+        ackGroupStream: send('group-stream:ack', 'message'),
+        onGroupStreamPacket: on('group-stream:packet'),
 
         // JEV 智能群聊
         startJevGroupChat: invoke('start-jev-group-chat', 'groupId', 'topicId'),

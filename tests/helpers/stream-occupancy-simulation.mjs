@@ -517,6 +517,10 @@ export async function simulate({ seed, enabled, late = false, trace = false }) {
     return { seed, enabled, late, violations, log, requests: requests.length };
 }
 
+// 供群聊模拟复用
+export { settled, clock, dueTimer, fireTimer, replace, random, quiet, HISTORY_FAULT, JOURNAL_FAULT };
+export const setWorld = value => { world = value; };
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const [seed, mode = 'on', kind] = process.argv.slice(2);
     const range = /^(\d+)-(\d+)$/.exec(seed); // 种子写成 1-2000 时只汇总

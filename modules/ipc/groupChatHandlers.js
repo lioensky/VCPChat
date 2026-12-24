@@ -74,9 +74,20 @@ function initialize(mainWindow, context) {
         return { error: `Agent config for ${agentId} not found.` };
     };
 
+    // 只在启动时读一次：同一次运行里归属规则不变。
+    let streamEntries = null;
+    try { streamEntries = fs.readJsonSync(path.join(path.dirname(USER_DATA_DIR), 'settings.json')).groupChatStreamHost; }
+    catch { /* 首次运行没有设置文件，保持关闭 */ }
+    const streamHost = ['message', 'invite', 'redo'].some(entry => streamEntries?.[entry] === true)
+        ? require('../../Groupmodules/groupStreamHost').createGroupStreamHost({ entries: streamEntries, getWindow: () => currentWindow() })
+        : null;
+    // 有宿主时认当前主窗口（可能是关窗后重建的），否则仍只认启动时那个。
+    const currentWindow = () => (streamHost && context.getMainWindow ? context.getMainWindow() : mainWindow);
+
     const notifyGroupTopicUpdated = payload => {
-        if (mainWindow && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-            mainWindow.webContents.send('vcp-group-topic-updated', payload);
+        const window = currentWindow();
+        if (window && window.webContents && !window.webContents.isDestroyed()) {
+            window.webContents.send('vcp-group-topic-updated', payload);
         }
     };
 
@@ -85,7 +96,8 @@ function initialize(mainWindow, context) {
         topicAdmission,
         jevService,
         getAgentConfigById,
-        notifyTopicUpdated: notifyGroupTopicUpdated
+        notifyTopicUpdated: notifyGroupTopicUpdated,
+        streamHost
     });
 
     if (gameService) {
@@ -159,11 +171,11 @@ function initialize(mainWindow, context) {
         });
     }
 
-    const createStreamSender = () => data => {
+    const createStreamSender = () => streamHost?.forward ?? (data => {
         if (mainWindow && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
             mainWindow.webContents.send('vcp-stream-event', data);
         }
-    };
+    });
 
     admissionGroupAdvance = require('../services/topicAdmissionGroup').createTopicAdmissionGroup({
         readHistory: scope => historyMutationQueue.read(scope),
@@ -172,6 +184,13 @@ function initialize(mainWindow, context) {
         runGroup: (groupId, topicId, payload, options) => groupChat.handleGroupChatMessage(
             groupId, topicId, payload, createStreamSender(), getAgentConfigById, options),
     });
+
+    ipcMain.handle('group-stream:attach', event => streamHost?.attach(event.sender) ?? false);
+    ipcMain.handle('group-stream:subscribe', (event, messageId) => streamHost?.subscribe(event.sender, messageId) ?? null);
+    if (streamHost) {
+        ipcMain.on('group-stream:unsubscribe', (event, subscriptionId) => streamHost.unsubscribe(event.sender, subscriptionId));
+        ipcMain.on('group-stream:ack', (event, message) => streamHost.acknowledge(event.sender, message));
+    }
 
     // --- Group Chat IPC Handlers ---
     ipcMain.handle('create-agent-group', async (event, groupName, initialConfig) => {
@@ -260,7 +279,7 @@ function initialize(mainWindow, context) {
     });
 
     ipcMain.handle('send-group-chat-message', async (event, groupId, topicId, userMessage) => {
-        if (event.sender !== mainWindow?.webContents) return { success: false, code: 'FORBIDDEN' };
+        if (event.sender !== currentWindow()?.webContents) return { success: false, code: 'FORBIDDEN' };
         if (!topicAdmission) return { success: false, error: '中央消息入场服务不可用' };
         try {
             if (!userMessage?.id || userMessage.role !== 'user'
@@ -365,11 +384,7 @@ function initialize(mainWindow, context) {
     ipcMain.handle('redo-group-chat-message', async (event, groupId, topicId, messageId, agentId) => {
         console.log(`[Main IPC] Received redo-group-chat-message for Group: ${groupId}, Topic: ${topicId}, Message: ${messageId}, Agent: ${agentId}`);
         try {
-            const sendStreamChunkToRenderer = (data) => {
-                if (mainWindow && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-                    mainWindow.webContents.send('vcp-stream-event', data);
-                }
-            };
+            const sendStreamChunkToRenderer = createStreamSender();
 
             // This new function will be created in groupchat.js
             await groupChat.redoGroupChatMessage(groupId, topicId, messageId, agentId, sendStreamChunkToRenderer, getAgentConfigById);

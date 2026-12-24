@@ -1,7 +1,8 @@
 const { createNativeToolCallStream } = require('../modules/chat/nativeToolCallStream.js');
 const { appendAssistantSegmentText, expandHostedHistoryMessage } = require('../modules/chat/hostedToolHistory.js');
 
-function createGroupStreamHistory() {
+// onItem 与写历史用同一份解码结果，运行事实不再另解一遍。
+function createGroupStreamHistory(onItem = null) {
     const decoder = createNativeToolCallStream();
     let text = '', segments;
     function consume(item) {
@@ -12,6 +13,7 @@ function createGroupStreamHistory() {
             segments ??= text ? [{ content: text }] : [];
             segments.push({ tool_calls: item.vcpHostedToolCalls });
         }
+        onItem?.(item);
     }
     return {
         push(chunk) {
