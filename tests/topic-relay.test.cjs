@@ -25,7 +25,7 @@ async function fixture() {
     await service.initialize();
     await service.acquire(scope, 'old');
     return { service, history, advances, disk: () => disk,
-        fail: () => { failSave = true; } };
+        fail: value => { failSave = value; } };
 }
 
 for (const mode of ['empty', 'silent', 'reply', 'human', 'withdrawn']) {
@@ -73,13 +73,22 @@ test('relay refuses unsaved, stale and group handovers without removing ownershi
     await f.service.dispose();
 });
 
-test('relay journal failure retains old memory and durable ownership', async () => {
+test('relay journal failure keeps the queue and dispatches only once it is durable', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const f = await fixture();
-    f.fail();
-    await assert.rejects(f.service.relay(scope, 'old', { saved: true }), /journal failed/);
+    await f.service.submit({ scope, message: { id: 'human', role: 'user', content: 'next' }, triggerPolicy: 'reply' });
+    f.fail(true);
+    assert.equal((await f.service.relay(scope, 'old', { saved: true })).success, true);
+    await tick();
     assert.equal(f.disk().standaloneLeases[0].token, 'old');
-    assert.equal((await f.service.acquire(scope, 'other')).code, 'TOPIC_BUSY');
+    assert.equal((await f.service.acquire(scope, 'other')).code, 'MESSAGES_PENDING');
     assert.equal(f.advances.length, 0);
+    f.fail(false);
+    t.mock.timers.tick(1000);
+    await tick();
+    assert.deepEqual(f.advances.map(request => [request.messageId, request.relayFrom]), [['human', 'old']]);
+    assert.deepEqual(f.history, ['human']);
+    assert.deepEqual(f.disk().standaloneLeases, []);
     await f.service.dispose();
 });
 test('original task relay does not consume automatic new-round budget', async () => {

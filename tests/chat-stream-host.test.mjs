@@ -103,7 +103,7 @@ async function fixture({ enabled = true, needsBody = () => true, settings = {} }
         return doc;
     };
     const f = {
-        network, handlers, requests, calls, writes, control, admission: admission.service, webContents, openDocument, doc: openDocument(),
+        network, handlers, requests, calls, writes, control, queue, admission: admission.service, webContents, openDocument, doc: openDocument(),
         history: () => JSON.parse(fs.readFileSync(historyFile, 'utf8')),
         tasks: () => module.exports.getVcpStreamTaskSnapshot(),
         activeSide: () => module.exports.hasActiveSideChatWork(),
@@ -350,6 +350,27 @@ test('窗口在场时保存失败：窗口收到失败回执，重试由宿主�
     } finally { await f.close(); }
 });
 
+test('保存失败后点“核对终稿”：宿主立即补存，存上就继续，存不上给出中文原因', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.control.failWrites = 2;
+        f.network.stream.enqueue(sse(text('内容')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.calls.length === 1);
+        await waitFor(() => f.admission.snapshot(scope)[0].state === 'uncertain');
+        const reconcile = () => f.doc.api.topicAdmissionReconcile(scope, f.admission.snapshot(scope)[0].entryId);
+        const refused = await reconcile();
+        assert.equal(refused.success, false);
+        assert.match(refused.error, /回复仍未保存：磁盘已满/);
+        assert.equal(f.busy(), true);
+        assert.deepEqual(await reconcile(), { success: true, reconciled: true, messageId: run.id });
+        assert.equal(assistantWrites(f), 1);
+        await waitFor(() => !f.busy(), '存上后话题应当放开');
+    } finally { await f.close(); }
+});
+
 test('上游拒绝请求：保存一条错误终稿，准入按失败收尾一次', async () => {
     const f = await fixture();
     try {
@@ -411,16 +432,24 @@ test('开关关闭时窗口销毁仍取消请求，保存走原通道', async ()
 
 // 以下直接驱动宿主，覆盖计时与中继规则。
 function unit(options = {}) {
-    const calls = [], state = { history: [], queued: [], mutate: null };
+    const calls = [], state = { history: [], queued: [], mutate: null, returned: [] };
+    const mutate = (_scope, transform) => (state.mutate ? state.mutate(transform)
+        : Promise.resolve().then(() => { state.history = transform(state.history); state.writes = (state.writes || 0) + 1; }));
     const host = createChatStreamHost({
-        historyQueue: { mutate: (_scope, transform) => (state.mutate ? state.mutate(transform)
-            : Promise.resolve().then(() => { state.history = transform(state.history); state.writes = (state.writes || 0) + 1; })) },
+        historyQueue: { mutate },
         admission: {
             validate: async () => {}, queuePreview: () => state.queued,
             release: async () => { calls.push('release'); return { success: true }; },
             relay: async () => { calls.push('relay'); return { success: true }; },
             reportUncertain: async () => { calls.push('uncertain'); return { success: true }; },
             retain: async () => { calls.push('retain'); return { success: true }; },
+            // 与准入宿主的 removeRetracted 同义；真实实现由下面走真实存盘的测试覆盖
+            removeRetracted: async (_scope, questionId, replyId) => {
+                try { await mutate(_scope, history => history.filter(item => ![questionId, replyId].includes(item.id))); }
+                catch (error) { return { success: false, error: error.message }; }
+                state.returned.push(questionId);
+                return { success: true };
+            },
         },
         logger: { warn() {}, error() {} }, settleTimeoutMs: 30, commitTimeoutMs: 30, ...options,
     });
@@ -1176,6 +1205,56 @@ test('撤回：首包已发出也不留孤立回复；等在途写入、取消�
     assert.deepEqual(u.state.history.map(m => m.id), ['other']);
     assert.deepEqual(u.calls, ['retain', 'release']);
 });
+
+test('撤回等在途写入超时：先回报没删完，写入落定后仍会删掉并交还提问', async () => {
+    const u = unit();
+    seed(u);
+    let land;
+    u.state.mutate = transform => new Promise(resolve => { land = () => { u.state.history = transform(u.state.history); u.state.mutate = null; resolve(); }; });
+    u.finish('abc');
+    await waitFor(() => land);
+    assert.equal((await retract(u)).success, false);
+    assert.deepEqual(u.state.returned, []);
+    land();
+    await waitFor(() => u.calls.length);
+    assert.deepEqual([u.state.history.map(m => m.id), u.state.returned, u.calls], [['other'], ['q'], ['release']]);
+});
+
+for (const hosted of [true, false]) {
+    test(`撤回后删除完成前刷新：提问记账，新窗口领到后放回输入框（${hosted ? '回复中' : '请求登记前'}）`, async () => {
+        const f = await fixture();
+        try {
+            let id, token;
+            if (hosted) {
+                const run = await f.send();
+                await run.result;
+                ({ id, token } = run);
+            } else {
+                await f.doc.api.topicAdmissionSubmit({ scope, message: { id: 'q', role: 'user', content: '问题' }, triggerPolicy: 'reply' });
+                await waitFor(() => f.doc.advances.length === 1);
+                token = f.doc.advances[0].token;
+                id = `admission_${token}`;
+            }
+            const [question] = f.history();
+            const mutate = f.queue.mutate.bind(f.queue);
+            let open;
+            const gate = new Promise(resolve => { open = resolve; });
+            f.queue.mutate = async (...args) => { await gate; return mutate(...args); };
+            void f.doc.api.retractStreamReply(scope, token, { messageId: id, userMessageId: question.id });
+            await tick(20);
+            f.reload();
+            f.doc = f.openDocument();
+            open();
+            await waitFor(async () => (await f.doc.api.topicAdmissionListReturned()).messages.length === 1);
+            const { messages: [entry] } = await f.doc.api.topicAdmissionListReturned();
+            assert.deepEqual([entry.scope, entry.message.content, entry.replyId], [scope, '问题', id]);
+            assert.deepEqual(f.history(), []);
+            await f.doc.api.topicAdmissionConfirmReturned([entry.entryId]);
+            assert.deepEqual((await f.doc.api.topicAdmissionListReturned()).messages, []);
+            await waitFor(() => !f.busy());
+        } finally { await f.close(); }
+    });
+}
 
 test('撤回时删除失败：明确报错，占用照样归还', async () => {
     const u = unit();

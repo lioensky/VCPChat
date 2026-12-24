@@ -33,14 +33,16 @@ export function createStreamViewport(win, onNear) {
     const observers = [watch('visible', {}), watch('near', { scrollMargin: NEAR_MARGIN })];
     const forget = item => { tiers.delete(item); for (const observer of observers) observer.unobserve(item); };
     return {
+        /** 返回 true 表示同一消息换了节点：旧等级作废，新节点按可见处理，等观察器重新判定。 */
         observe(id, item) {
             const key = String(id);
             const previous = items.get(key);
-            if (previous === item) return;
+            if (previous === item) return false;
             if (previous) forget(previous);
             items.set(key, item);
             tiers.set(item, { id, visible: true, near: true });
             for (const observer of observers) observer.observe(item);
+            return Boolean(previous);
         },
         tier(id) {
             const state = tiers.get(items.get(String(id)));

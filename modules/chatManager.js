@@ -142,7 +142,12 @@ export const chatManager = (() => {
         });
     }
 
-    // 把撤回的消息放回输入框：没有草稿留底的，用消息里的文字。输入框里已经写了新的，放回的接在前面，两段都不丢。
+    // 消息里的附件换回输入框的形状
+    const toDraftAttachment = ({ src, name, type, size, isLiveReference, _fileManagerData = {} }) => ({
+        originalName: name, localPath: src, file: { name, type, size }, _fileManagerData,
+        ...(isLiveReference ? { isLiveReference } : {}),
+    });
+    // 把撤回的消息放回输入框：没有草稿留底的（刷新过窗口），用消息里的文字和附件。输入框里已经写了新的，放回的接在前面，两段都不丢。
     // 给出 scope 且该话题已不在前台时，放回它自己的草稿，不动当前输入框。
     function restoreSentDrafts(messages, scope = null) {
         const { messageInput } = elements;
@@ -155,7 +160,7 @@ export const chatManager = (() => {
             sentDrafts.delete(message?.id);
             const text = draft ? draft.content : (typeof message?.content === 'string' ? message.content : '');
             if (text) texts.push(text);
-            if (draft?.attachedFiles?.length) files.push(...draft.attachedFiles);
+            files.push(...(draft?.attachedFiles ?? message?.attachments?.map(toDraftAttachment) ?? []));
         }
         if (!texts.length && !files.length) return false;
         const mergeText = current => {
