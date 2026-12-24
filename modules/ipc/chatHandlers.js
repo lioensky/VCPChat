@@ -410,10 +410,12 @@ function getBackgroundChatTransport() {
 const flowlockClaimLocks = new Map();
 const vcpStreamTasks = new SenderTaskRegistry({ label: 'vcp-stream-tasks' });
 let requestLanes;
+let streamHost; // 应用级宿主；开关关闭时始终为空
+const findStreamTask = id => streamHost?.get(id) ?? requestLanes?.get(id);
 const INTERRUPT_TIMEOUT_MS = 5000;
 
 function getVcpStreamTaskSnapshot() {
-    return [...vcpStreamTasks.snapshot(), ...(requestLanes?.snapshot() || [])];
+    return [...vcpStreamTasks.snapshot(), ...(requestLanes?.snapshot() || []), ...(streamHost?.snapshot() || [])];
 }
 
 async function withFlowlockClaimLock(agentId, task) {
@@ -486,6 +488,23 @@ function initialize(mainWindow, context) {
     if (ipcHandlersRegistered) {
         return;
     }
+
+    // 只在启动时读一次：同一次运行里归属规则不变，新旧两条提交路径不会混用。
+    let hostEnabled = false;
+    try { hostEnabled = fs.readJsonSync(path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json')).mainChatStreamHost === true; }
+    catch { /* 首次运行没有设置文件，保持关闭 */ }
+    if (hostEnabled && contextService?.queuePreview) {
+        streamHost = require('../services/chatStreamHost').createChatStreamHost({
+            historyQueue: historyMutationQueue, admission: contextService, publish: context.publishStreamFact,
+        });
+    }
+    ipcMain.handle('chat-stream-host:attach', event => {
+        if (!streamHost || mainWindow?.isDestroyed?.() || mainWindow?.webContents !== event.sender) return false;
+        streamHost.attach(event.sender);
+        return true;
+    });
+    ipcMain.handle('chat-stream-host:receipt', (event, action, scope, subject) =>
+        streamHost?.receipt(event.sender, action, scope, subject) ?? null);
 
     ipcMain.handle('composer-drafts:take', async () => {
         if (!composerDraftStore) return { success: true, drafts: {} };
@@ -1573,6 +1592,25 @@ function initialize(mainWindow, context) {
             try { event.sender.send(streamChannel, packet); }
             catch (error) { console.warn('[ChatStream] delivery failed', error); }
         };
+        // 归宿主的请求：终稿只由宿主提交，窗口消失不取消。返回交给窗口的终态包。
+        const finishHosted = (payload, options) => {
+            const op = streamTask;
+            if (op.terminal) return op.terminal;
+            sentTerminal = true;
+            clearTimeout(relayTimer);
+            let packet = lane?.finish(payload);
+            if (!packet) {
+                const cancelled = payload.cancelled === true;
+                packet = { ...payload, mainLane: true, streamOperationId, terminalMessage: {
+                    id: messageId, role: 'assistant', agentId: context.agentId, topicId: context.topicId, name: context.agentName,
+                    admissionToken: context.admissionToken, timestamp: op.since, isThinking: false,
+                    content: cancelled ? '用户已中止消息' : `[系统错误] ${payload.error}`, finishReason: cancelled ? 'cancelled' : 'failed',
+                } };
+            }
+            Object.assign(packet.terminalMessage, { avatarUrl: context.avatarUrl, avatarColor: context.avatarColor });
+            streamHost.finish(op, packet, options);
+            return packet;
+        };
         let bodyIdle;
         let observeSleep;
         let trajectoryCall = null; // 侧栏「调用轨迹」的记录句柄；记录器自己吞掉一切异常
@@ -1582,6 +1620,7 @@ function initialize(mainWindow, context) {
             handoff?.finish();
             if (activeHandoffs.get(messageId)?.handle === handoff) activeHandoffs.delete(messageId);
             if (!streamTask) return;
+            if (streamTask.hosted) finishHosted({ type: 'error', error: '流式请求未能完成', messageId, context });
             lane?.close();
             if (streamTask.finish) streamTask.finish();
             else vcpStreamTasks.finish(event.sender, messageId);
@@ -1593,6 +1632,12 @@ function initialize(mainWindow, context) {
             // 挂钩的功能只看事件不看窗口；用户中止时把收尾当作正常结束。
             if (!isGroupCall && !(aborted && payload.type === 'data')) {
                 hostHooks.emit('chat:stream-payload', aborted ? { ...payload, type: 'end', aborted: true } : payload);
+            }
+            if (streamTask?.hosted) {
+                if (streamTask.terminal) return false;
+                if (payload.type !== 'data') finishHosted(payload);
+                else lane.write(payload.chunk, size);
+                return true;
             }
             if (aborted || event.sender.isDestroyed()) return false;
             try {
@@ -1613,7 +1658,14 @@ function initialize(mainWindow, context) {
         // 🔧 数据验证和规范化
         try {
             if (modelConfig?.stream === true) {
-                if (managed) {
+                if (managed && streamHost && context.admissionToken) {
+                    streamTask = streamHost.begin(event.sender, messageId, streamOperationId, context);
+                    streamTask.transport = { vcpServerUrl: vcpUrl, vcpApiKey };
+                    const op = streamTask;
+                    const cancelled = { type: 'end', cancelled: true, messageId, context };
+                    op.stopSnapshot = () => finishHosted(cancelled, { silent: true });
+                    op.stop = () => finishHosted(cancelled, { silent: true, defer: !op.published });
+                } else if (managed) {
                     requestLanes ??= require('../services/chatStreamLane').createRequestLanes();
                     streamTask = requestLanes.begin(event.sender, messageId, streamOperationId, context);
                     streamTask.transport = { vcpServerUrl: vcpUrl, vcpApiKey };
@@ -1916,12 +1968,17 @@ function initialize(mainWindow, context) {
                     historyMutationQueue.readCached(streamTask.scope, { clone: false }),
                 ]);
                 streamTask.controller.signal.throwIfAborted();
+                const owner = streamTask;
                 lane = require('../services/chatStreamLane').createDataLane(streamTask, {
-                    config, history, context, handoff, admission: contextService, send: deliver,
+                    config, history, context, handoff, admission: contextService,
+                    send: owner.hosted ? packet => streamHost.emit(owner, packet) : deliver,
                     enabled: settings.enableContextCompaction === true,
                     onDecision() {
                         if (sentTerminal || !streamTask || streamTask.controller.signal.aborted) return;
                         const task = streamTask;
+                        // 接续要由窗口组装下一轮请求；没有窗口时不打断，让工具循环自己做完。
+                        if (task.hosted && !task.sender) return;
+                        task.interrupted = true;
                         const settle = () => {
                             if (sentTerminal || task !== streamTask || task.controller.signal.aborted) return;
                             sendStreamPayload({ type: 'end', messageId, context });
@@ -1930,12 +1987,12 @@ function initialize(mainWindow, context) {
                         relayTimer = setTimeout(settle, 3000);
                         void Promise.resolve().then(() => {
                             if (task !== streamTask || sentTerminal || task.controller.signal.aborted) return;
-                            return interruptVcpRequest(event, { messageId, streamOperationId }, true);
+                            return interruptVcpRequest(task.hosted ? { sender: task.sender } : event, { messageId, streamOperationId }, true);
                         })
                             .then(result => { if (!result?.success) settle(); }, settle);
                     },
                 });
-                streamTask.stopSnapshot = () => {
+                if (!streamTask.hosted) streamTask.stopSnapshot = () => {
                     clearTimeout(relayTimer);
                     return lane.finish({ type: 'end', cancelled: true, messageId, context });
                 };
@@ -2127,7 +2184,7 @@ function initialize(mainWindow, context) {
     });
 
     const interruptVcpRequest = async (event, { messageId, closeLocal = false, streamOperationId, stopSnapshot = false }, relay = false) => {
-        const task = requestLanes?.get(messageId);
+        const task = findStreamTask(messageId);
         if ((streamOperationId && task?.operationId !== streamOperationId)
             || (task && (task.sender !== event.sender || task.controller.signal.aborted))
             || (stopSnapshot && (!streamOperationId || !task?.stopSnapshot))) {
@@ -2139,11 +2196,13 @@ function initialize(mainWindow, context) {
             return { success: true, snapshot };
         }
         const stopReader = reason => {
-            if (task) task.controller.abort(reason);
-            else if (!requestLanes?.get(messageId)) vcpStreamTasks.cancel(event.sender, messageId, reason);
+            if (task) {
+                task.stop?.();
+                task.controller.abort(reason);
+            } else if (!findStreamTask(messageId)) vcpStreamTasks.cancel(event.sender, messageId, reason);
         };
         const reservation = activeHandoffs.get(messageId);
-        if (reservation?.sender === event.sender) reservation.handle.seal();
+        if (reservation && (task?.hosted || reservation.sender === event.sender)) reservation.handle.seal();
         // 主聊天按停止时界面已在本地收尾，这里先关掉本窗口的 HTTP 读取，再通知后台。
         // 连接一断，后台按“客户端断开”同样中止模型（chatCompletionHandler 的 triggerClientDisconnectAbort），不用等这次通知。
         if (closeLocal) stopReader('user-stop');
@@ -2161,7 +2220,7 @@ function initialize(mainWindow, context) {
                 return { success: false, error: 'VCP Server URL is not configured.' };
             }
 
-            if (requestLanes?.get(messageId) !== task) return { success: false, code: 'STALE_REQUEST' };
+            if (findStreamTask(messageId) !== task) return { success: false, code: 'STALE_REQUEST' };
             const interruptUrl = vcpServerEndpoint(vcpUrl, 'interrupt');
 
             console.log(`[Main - interrupt] Sending interrupt for messageId: ${messageId} to ${interruptUrl}`);

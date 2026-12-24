@@ -1,0 +1,450 @@
+// 应用级宿主：真实的 chatHandlers、历史队列、准入服务和 preload 接口，只替换 Electron 与网络。
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
+
+const require = createRequire(import.meta.url);
+const handlersPath = require.resolve('../modules/ipc/chatHandlers.js');
+const source = fs.readFileSync(handlersPath, 'utf8');
+const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue.js');
+const { createTopicMessageAdmissionHost } = require('../modules/services/topicMessageAdmissionHost.js');
+const { createChatStreamHost } = require('../modules/services/chatStreamHost.js');
+const preload = require('../preloads/api/chat.js').api;
+
+const scope = { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' };
+const RECEIPT = '[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]';
+const encode = text => new TextEncoder().encode(text);
+const sse = chunk => encode(`data: ${typeof chunk === 'string' ? chunk : JSON.stringify(chunk)}\n\n`);
+const text = content => ({ choices: [{ delta: { content } }] });
+async function waitFor(predicate, message = 'condition not reached') {
+    const deadline = Date.now() + 4000;
+    while (!await predicate()) {
+        assert.ok(Date.now() < deadline, message);
+        await new Promise(resolve => setTimeout(resolve, 5));
+    }
+}
+
+async function fixture({ enabled = true } = {}) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-host-'));
+    fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ mainChatStreamHost: enabled }));
+    const userData = path.join(root, 'UserData');
+    const historyFile = path.join(userData, scope.itemId, 'topics', scope.topicId, 'history.json');
+    fs.mkdirSync(path.dirname(historyFile), { recursive: true });
+    fs.writeFileSync(historyFile, '[]');
+
+    const writes = [];
+    const control = { failWrites: 0 };
+    const queue = new HistoryMutationQueue({ userDataDir: userData, logger: { warn() {} }, onHistoryWritten: ({ history }) => writes.push(history) });
+    const write = queue.write.bind(queue);
+    queue.write = async (...args) => {
+        if (control.failWrites > 0) { control.failWrites--; throw new Error('磁盘已满'); }
+        return write(...args);
+    };
+
+    const handlers = new Map();
+    const ipcMain = { handle: (name, fn) => handlers.set(name, fn), removeHandler: name => handlers.delete(name), on() {} };
+    let window = null;
+    const admission = await createTopicMessageAdmissionHost({
+        appDataRoot: root, historyQueue: queue, validate: async () => {}, getMainWindow: () => window, ipcMain,
+        logger: { warn() {}, error() {} },
+    });
+    const calls = [];
+    for (const name of ['release', 'relay', 'reportUncertain']) {
+        const original = admission.service[name].bind(admission.service);
+        admission.service[name] = (...args) => { calls.push(name); return original(...args); };
+    }
+
+    // 同一个 webContents，刷新时换一个新的 preload 文档。
+    const webContents = Object.assign(new EventEmitter(), { id: 7, dead: false, isDestroyed() { return this.dead; } });
+    window = { webContents, isDestroyed: () => webContents.dead };
+    const requests = [];
+    const network = async (url, options) => {
+        if (url.endsWith('/interrupt')) { requests.push(JSON.parse(options.body)); return Response.json({ success: true }); }
+        const body = new ReadableStream({ start(controller) { network.stream = controller; } });
+        options.signal.addEventListener('abort', () => { network.aborted = true; try { network.stream.error(new DOMException('stop', 'AbortError')); } catch {} }, { once: true });
+        return network.respond?.() ?? new Response(body);
+    };
+    const module = { exports: {} };
+    const load = createRequire(handlersPath);
+    const mocked = name => (name === 'electron' ? { ipcMain, dialog: {}, BrowserWindow: {} } : load(name));
+    mocked.cache = Object.create(null);
+    vm.runInNewContext(`(function(require,module,exports){${source}\n})`, {
+        console: { log() {}, warn() {}, error() {} }, __dirname: path.dirname(handlersPath),
+        setTimeout, clearTimeout, TextDecoder, URL, AbortSignal, fetch: network,
+    })(mocked, module, module.exports);
+    module.exports.initialize(window, {
+        USER_DATA_DIR: userData, APP_DATA_ROOT_IN_PROJECT: root, historyMutationQueue: queue, topicAdmission: admission.service,
+        agentConfigManager: { readAgentConfig: async () => ({}) },
+    });
+
+    const openDocument = () => {
+        const ipcRenderer = Object.assign(new EventEmitter(), {
+            invoke: async (name, ...args) => structuredClone(await handlers.get(name)({ sender: webContents }, ...structuredClone(args))),
+        });
+        const doc = { packets: [], advances: [] };
+        const listener = (channel, payload) => ipcRenderer.emit(channel, {}, structuredClone(payload));
+        webContents.send = listener;
+        doc.api = Object.fromEntries(Object.entries(preload).filter(([, entry]) => entry.build).map(([name, entry]) => [name, entry.build({ ipcRenderer })]));
+        ipcRenderer.on('vcp-stream-event', (_event, packet) => doc.packets.push(packet));
+        doc.api.onTopicAdmissionAdvance(async request => { doc.advances.push(request); await doc.api.topicAdmissionAck(request.token); });
+        doc.text = () => doc.packets.filter(p => p.type === 'stream-batch').flatMap(p => p.chunks).map(c => c.choices?.[0]?.delta?.content ?? '').join('');
+        return doc;
+    };
+    const f = {
+        network, handlers, requests, calls, writes, control, admission: admission.service, webContents, openDocument, doc: openDocument(),
+        history: () => JSON.parse(fs.readFileSync(historyFile, 'utf8')),
+        tasks: () => module.exports.getVcpStreamTaskSnapshot(),
+        busy: () => admission.service.leases.size > 0,
+        // 走真实入场：用户消息落盘并取得租约，再由窗口发出请求。
+        async send(content = '问题') {
+            const doc = f.doc, count = doc.advances.length;
+            await doc.api.topicAdmissionSubmit({ scope, message: { id: `u${count}_${Date.now()}`, role: 'user', content }, triggerPolicy: 'reply' });
+            await waitFor(() => doc.advances.length > count, 'no advance');
+            const { token } = doc.advances.at(-1);
+            const id = `admission_${token}`;
+            const result = doc.api.sendToVCP('http://controlled.invalid', '', [], { stream: true }, id, false,
+                { agentId: scope.itemId, topicId: scope.topicId, agentName: '甲', admissionToken: token });
+            return { id, token, result, operationId: () => doc.packets.find(p => p.messageId === id)?.streamOperationId };
+        },
+        // 主窗消费端收到终态后的既有动作：保存 → 释放/中继/待核实。
+        async consume(doc, run, action = 'release') {
+            await waitFor(() => doc.packets.some(p => p.messageId === run.id && ['end', 'error'].includes(p.type)), 'no terminal');
+            const { terminalMessage } = doc.packets.findLast(p => p.messageId === run.id && ['end', 'error'].includes(p.type));
+            const saved = await doc.api.topicAdmissionPersistAssistant(scope, terminalMessage);
+            const name = { release: 'topicAdmissionRelease', relay: 'topicAdmissionRelay', uncertain: 'topicAdmissionUncertain' }[action];
+            return { saved, settled: await doc.api[name](scope, run.token, action === 'uncertain' ? '失败' : { saved: true }) };
+        },
+        reload() { webContents.emit('did-start-navigation', {}, 'file:///main.html', false, true); webContents.send = () => {}; },
+        closeWindow() { webContents.dead = true; webContents.emit('destroyed'); },
+        async close() {
+            await admission.dispose();
+            await queue.dispose();
+            fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+        },
+    };
+    return f;
+}
+const replies = f => f.history().filter(m => m.role === 'assistant');
+const assistantWrites = f => f.writes.filter(h => h.some(m => m.role === 'assistant')).length;
+
+test('窗口销毁后宿主收完流，终稿只写一次并释放准入', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        assert.equal((await run.result).streamingStarted, true);
+        f.network.stream.enqueue(sse(text('关窗前')));
+        await waitFor(() => f.doc.text() === '关窗前');
+        f.closeWindow();
+        assert.equal(f.tasks().length, 1);
+        assert.equal(f.network.aborted, undefined);
+        f.network.stream.enqueue(sse(text(`${RECEIPT}关窗后`)));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => !f.busy());
+        assert.equal(replies(f).length, 1);
+        const [reply] = replies(f);
+        assert.equal(reply.id, run.id);
+        assert.equal(reply.content, `关窗前${RECEIPT}关窗后`);
+        assert.equal(reply.finishReason, 'completed');
+        assert.equal(reply.admissionTerminal, true);
+        assert.equal(assistantWrites(f), 1);
+        assert.deepEqual(f.calls, ['release']);
+        assert.equal(f.tasks().length, 0);
+    } finally { await f.close(); }
+});
+
+test('刷新后接回：先补全已收内容再续传，不缺片不重复，提交后动作只归新窗口', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send(), first = f.doc;
+        await run.result;
+        for (const part of ['一', '二', '三']) f.network.stream.enqueue(sse(text(part)));
+        await waitFor(() => first.text() === '一二三');
+        f.reload();
+        f.network.stream.enqueue(sse(text('四')));
+        await new Promise(resolve => setTimeout(resolve, 30));
+        f.doc = f.openDocument();
+        await waitFor(() => f.doc.text() === '一二三四');
+        assert.equal(f.doc.packets[0].type, 'start');
+        f.network.stream.enqueue(sse(text('五')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        const { saved, settled } = await f.consume(f.doc, run);
+        assert.equal(saved.success, true);
+        assert.equal(settled.success, true);
+        assert.equal(f.doc.text(), '一二三四五');
+        assert.equal(first.text(), '一二三');
+        assert.equal(replies(f)[0].content, '一二三四五');
+        assert.equal(assistantWrites(f), 1);
+        assert.deepEqual(f.calls, ['release']);
+        // 已认领的运行不再重放
+        f.reload();
+        f.doc = f.openDocument();
+        await new Promise(resolve => setTimeout(resolve, 30));
+        assert.deepEqual(f.doc.packets, []);
+    } finally { await f.close(); }
+});
+
+test('无窗口期间完成的回复，重开后交给新窗口做一次提交后动作，不再写历史', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.reload();
+        f.network.stream.enqueue(sse(text('后台完成')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => !f.busy());
+        f.doc = f.openDocument();
+        const { saved, settled } = await f.consume(f.doc, run);
+        assert.equal(saved.success, true);
+        assert.equal(settled.success, true);
+        assert.equal(assistantWrites(f), 1);
+        assert.deepEqual(f.calls, ['release']);
+    } finally { await f.close(); }
+});
+
+test('重复终态和重复保存请求只写一次、只释放一次，迟到的旧生成被拒绝', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.network.stream.enqueue(sse(text('答')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        const first = await f.consume(f.doc, run);
+        const again = await f.consume(f.doc, run);
+        assert.equal(first.saved.success, true);
+        assert.equal(again.saved.success, true);
+        assert.equal(again.settled.success, true);
+        const late = await f.doc.api.topicAdmissionPersistAssistant(scope,
+            { id: run.id, role: 'assistant', content: '迟到', admissionToken: 'older' }).catch(error => error);
+        assert.equal(late.code, 'STALE_REQUEST');
+        assert.equal(replies(f)[0].content, '答');
+        assert.equal(assistantWrites(f), 1);
+        assert.deepEqual(f.calls, ['release']);
+    } finally { await f.close(); }
+});
+
+test('显式停止：保存已收内容一次，关闭请求；别的窗口不能取消', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.network.stream.enqueue(sse(text('部分')));
+        await waitFor(() => f.doc.text() === '部分');
+        const foreign = await f.handlers.get('interrupt-vcp-request')({ sender: { id: 8 } }, { messageId: run.id, closeLocal: true });
+        assert.equal(foreign.code, 'STALE_REQUEST');
+        assert.equal(f.network.aborted, undefined);
+        const { snapshot } = await f.doc.api.interruptVcpRequest({ messageId: run.id, streamOperationId: run.operationId(), stopSnapshot: true });
+        assert.equal(snapshot.terminalMessage.content, '部分');
+        const saved = await f.doc.api.topicAdmissionPersistAssistant(scope, snapshot.terminalMessage);
+        const settled = await f.doc.api.topicAdmissionRelease(scope, run.token, { saved: true });
+        assert.equal(saved.success, true);
+        assert.equal(settled.success, true);
+        assert.equal(f.network.aborted, true);
+        assert.equal(replies(f)[0].finishReason, 'cancelled');
+        assert.equal(assistantWrites(f), 1);
+        assert.deepEqual(f.calls, ['release']);
+        assert.equal(f.doc.packets.filter(p => ['end', 'error'].includes(p.type)).length, 0);
+    } finally { await f.close(); }
+});
+
+test('刷新后仍可从新窗口停止接回的回复', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.reload();
+        f.doc = f.openDocument();
+        await waitFor(() => f.doc.packets.some(p => p.type === 'start'));
+        const receipt = await f.doc.api.interruptVcpRequest({ messageId: run.id, closeLocal: true });
+        assert.equal(receipt.success, true);
+        await waitFor(() => replies(f).length === 1);
+        assert.equal(replies(f)[0].finishReason, 'cancelled');
+        assert.equal(f.network.aborted, true);
+    } finally { await f.close(); }
+});
+
+test('任何内容送达前停止并撤回提问：不写终稿，只释放', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        await f.doc.api.interruptVcpRequest({ messageId: run.id, closeLocal: true });
+        const settled = await f.doc.api.topicAdmissionRelease(scope, run.token, { saved: true });
+        assert.equal(settled.success, true);
+        assert.equal(replies(f).length, 0);
+        assert.deepEqual(f.calls, ['release']);
+    } finally { await f.close(); }
+});
+
+test('保存失败：不释放、标记待核实、内容留在宿主，重开后重试成功', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.control.failWrites = 1;
+        f.reload();
+        f.network.stream.enqueue(sse(text('要保住的内容')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.calls.length === 1);
+        assert.deepEqual(f.calls, ['reportUncertain']);
+        assert.equal(replies(f).length, 0);
+        f.doc = f.openDocument();
+        const { saved } = await f.consume(f.doc, run, 'uncertain');
+        assert.equal(saved.success, true);
+        assert.equal(replies(f)[0].content, '要保住的内容');
+        assert.deepEqual(f.calls, ['reportUncertain']);
+    } finally { await f.close(); }
+});
+
+test('窗口在场时保存失败：窗口收到失败回执，重试由宿主再写', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.control.failWrites = 1;
+        f.network.stream.enqueue(sse(text('内容')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.calls.length === 1);
+        assert.deepEqual(f.calls, ['reportUncertain']);
+        const { saved } = await f.consume(f.doc, run, 'uncertain');
+        assert.equal(saved.success, true);
+        assert.equal(assistantWrites(f), 1);
+        assert.deepEqual(f.calls, ['reportUncertain']);
+    } finally { await f.close(); }
+});
+
+test('上游拒绝请求：保存一条错误终稿，准入按失败收尾一次', async () => {
+    const f = await fixture();
+    try {
+        f.network.respond = () => Response.json({ error: { message: '模拟限流' } }, { status: 429 });
+        const run = await f.send();
+        assert.equal((await run.result).streamError, true);
+        const { settled } = await f.consume(f.doc, run, 'uncertain');
+        assert.equal(settled.success, true);
+        assert.match(replies(f)[0].content, /模拟限流/);
+        assert.equal(assistantWrites(f), 1);
+        assert.deepEqual(f.calls, ['reportUncertain']);
+    } finally { await f.close(); }
+});
+
+test('没有窗口但还有排队消息：持有准入，重开后才释放并推进下一条', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        await f.doc.api.topicAdmissionSubmit({ scope, message: { id: 'queued', role: 'user', content: '下一条' }, triggerPolicy: 'reply' });
+        f.reload();
+        f.network.stream.enqueue(sse(text('答')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => replies(f).length === 1);
+        await new Promise(resolve => setTimeout(resolve, 30));
+        assert.equal(f.busy(), true);
+        assert.deepEqual(f.calls, []);
+        f.doc = f.openDocument();
+        await f.consume(f.doc, run);
+        await waitFor(() => f.doc.advances.length === 1);
+        assert.equal(f.doc.advances[0].messageId, 'queued');
+        assert.deepEqual(f.calls, ['release']);
+    } finally { await f.close(); }
+});
+
+test('开关关闭时窗口销毁仍取消请求，保存走原通道', async () => {
+    const f = await fixture({ enabled: false });
+    try {
+        const run = await f.send();
+        await run.result;
+        assert.equal(f.tasks()[0].cancelOnNavigation, true);
+        f.network.stream.enqueue(sse(text('甲')));
+        await waitFor(() => f.doc.text() === '甲');
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.doc.packets.some(p => p.type === 'end'));
+        await new Promise(resolve => setTimeout(resolve, 30));
+        assert.equal(replies(f).length, 0, '旧路径由窗口提交');
+        const { saved } = await f.consume(f.doc, run);
+        assert.equal(saved.success, true);
+        assert.ok(Array.isArray(saved.history), '回执来自原通道');
+        const next = await f.send();
+        await next.result;
+        f.closeWindow();
+        await waitFor(() => !f.tasks().length);
+        assert.equal(f.network.aborted, true);
+        assert.equal(replies(f).length, 1);
+    } finally { await f.close(); }
+});
+
+// 以下直接驱动宿主，覆盖计时与中继规则。
+function unit(options = {}) {
+    const calls = [], state = { history: [], queued: [], mutate: null };
+    const host = createChatStreamHost({
+        historyQueue: { mutate: (_scope, transform) => (state.mutate ? state.mutate(transform)
+            : Promise.resolve().then(() => { state.history = transform(state.history); state.writes = (state.writes || 0) + 1; })) },
+        admission: {
+            validate: async () => {}, queuePreview: () => state.queued,
+            release: async () => { calls.push('release'); return { success: true }; },
+            relay: async () => { calls.push('relay'); return { success: true }; },
+            reportUncertain: async () => { calls.push('uncertain'); return { success: true }; },
+        },
+        logger: { warn() {}, error() {} }, settleTimeoutMs: 30, commitTimeoutMs: 30, ...options,
+    });
+    const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false, sent: [], send(_c, p) { this.sent.push(p); } });
+    const op = host.begin(sender, 'm', 'op', { agentId: scope.itemId, topicId: scope.topicId, admissionToken: 't' });
+    const finish = (content, finishReason = 'completed') => {
+        host.finish(op, { type: 'end', messageId: 'm', terminalMessage: { id: 'm', role: 'assistant', content, finishReason } });
+        op.finish();
+    };
+    return { host, sender, op, calls, state, finish };
+}
+
+test('窗口在场却没有收尾：超时后宿主自己释放一次', async () => {
+    const u = unit();
+    u.finish('答');
+    await waitFor(() => u.calls.length === 1);
+    assert.deepEqual(u.calls, ['release']);
+    assert.equal(u.state.writes, 1);
+    assert.deepEqual(await u.host.receipt(u.sender, 'release', scope, 't'), { success: true });
+    assert.deepEqual(u.calls, ['release']);
+});
+
+test('保存超时：标记待核实，重试等待原写入而不是再写一次', async () => {
+    const u = unit();
+    let land, attempts = 0;
+    u.state.mutate = () => { attempts++; return new Promise(resolve => { land = resolve; }); };
+    u.finish('答');
+    await waitFor(() => u.calls.length === 1);
+    assert.deepEqual(u.calls, ['uncertain']);
+    const retry = u.host.receipt(u.sender, 'persist', scope, { id: 'm', admissionToken: 't' });
+    land();
+    assert.equal((await retry).success, true);
+    assert.equal(attempts, 1);
+});
+
+test('停在工具返回处时窗口消失：保存后等窗口回来再中继', async () => {
+    const u = unit();
+    u.host.emit(u.op, { type: 'stream-batch', chunks: [text(RECEIPT)], decision: { boundary: RECEIPT.length, hasPending: true, needsCompression: false } });
+    u.sender.emit('render-process-gone');
+    assert.equal(u.op.sender, null);
+    u.finish(RECEIPT);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(u.state.writes, 1);
+    assert.deepEqual(u.calls, []);
+    u.host.attach(u.sender);
+    await u.host.receipt(u.sender, 'persist', scope, { id: 'm', admissionToken: 't' });
+    await u.host.receipt(u.sender, 'release', scope, 't');
+    assert.deepEqual(u.calls, ['relay']);
+});
+
+test('订阅层接入点收到同样的事实，抛错不影响提交；旁观窗口拿不到回执', async () => {
+    const facts = [];
+    const u = unit({ publish: (packet, identity) => { facts.push([packet.type, identity.operationId]); throw new Error('subscriber'); } });
+    u.host.emit(u.op, { type: 'stream-batch', chunks: [text('答')] });
+    u.finish('答');
+    assert.deepEqual(facts, [['stream-batch', 'op'], ['end', 'op']]);
+    assert.equal(await u.host.receipt({}, 'persist', scope, { id: 'm', admissionToken: 't' }), null);
+    await waitFor(() => u.state.writes === 1);
+    await u.host.receipt(u.sender, 'release', scope, 't');
+    assert.deepEqual(u.calls, ['release']);
+});

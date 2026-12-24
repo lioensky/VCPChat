@@ -4,6 +4,28 @@
 // 主进程：modules/ipc/chatHandlers.js、main.js（export-topic-as-markdown、watcher:*）、modules/ipc/musicHandlers.js（add-file-to-input）
 const { invoke, on, send, custom } = require('../core/define');
 
+// 应用级宿主（modules/services/chatStreamHost.js）接管的运行，由主进程提交终稿并收尾一次。
+// 页面照旧调用这几个接口：先问宿主要回执，不归它的（null）才走原通道。开关关闭时直接走原通道。
+const hostStates = new WeakMap(); // ipcRenderer → true/false，询问期间是 Promise
+const advanceSubscription = custom('subscription', 'topic-admission:advance', ({ ipcRenderer }) => callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('topic-admission:advance', listener);
+    // 主窗口此时已能接收流事件和推进请求，宿主从这里把未完的运行接回来。
+    if (!hostStates.has(ipcRenderer) && ipcRenderer.invoke) {
+        hostStates.set(ipcRenderer, ipcRenderer.invoke('chat-stream-host:attach')
+            .catch(() => false).then(enabled => { hostStates.set(ipcRenderer, enabled); return enabled; }));
+    }
+    return () => ipcRenderer.removeListener('topic-admission:advance', listener);
+});
+const hostFirst = (channel, action, ...names) => custom('query', channel, ({ ipcRenderer }) => (...args) => {
+    const values = names.map((_name, index) => args[index]);
+    const original = () => ipcRenderer.invoke(channel, ...values);
+    const state = hostStates.get(ipcRenderer);
+    if (!state) return original();
+    return (async () => ((await state)
+        && await ipcRenderer.invoke('chat-stream-host:receipt', action, values[0], values[1])) || original())();
+});
+
 module.exports = {
     handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/topicLibraryHandlers.js', 'main.js'],
     roles: ['chat'],
@@ -49,21 +71,21 @@ module.exports = {
         // 中央消息入场与暂挂队列
         topicAdmissionList: invoke('topic-admission:list', 'scope'),
         topicAdmissionSubmit: invoke('topic-admission:submit', 'request'),
-        topicAdmissionPersistAssistant: invoke('topic-admission:persist-assistant', 'scope', 'message'),
+        topicAdmissionPersistAssistant: hostFirst('topic-admission:persist-assistant', 'persist', 'scope', 'message'),
         topicAdmissionCancelPending: invoke('topic-admission:cancel-pending', 'scope'),
         topicAdmissionWithdraw: invoke('topic-admission:withdraw', 'scope', 'entryId'),
         topicAdmissionResume: invoke('topic-admission:resume', 'scope'),
         topicAdmissionReconcile: invoke('topic-admission:reconcile', 'scope', 'entryId'),
         topicAdmissionAcquire: invoke('topic-admission:acquire', 'scope', 'token'),
-        topicAdmissionRelease: invoke('topic-admission:release', 'scope', 'token', 'outcome'),
-        topicAdmissionRelay: invoke('topic-admission:relay', 'scope', 'token', 'outcome'),
+        topicAdmissionRelease: hostFirst('topic-admission:release', 'release', 'scope', 'token', 'outcome'),
+        topicAdmissionRelay: hostFirst('topic-admission:relay', 'relay', 'scope', 'token', 'outcome'),
         topicAdmissionCancelRelay: invoke('topic-admission:cancel-relay', 'scope', 'token'),
         topicAdmissionAck: invoke('topic-admission:ack', 'token', 'error'),
         topicAdmissionFail: invoke('topic-admission:fail', 'scope', 'token', 'error'),
-        topicAdmissionUncertain: invoke('topic-admission:uncertain', 'scope', 'token', 'error'),
+        topicAdmissionUncertain: hostFirst('topic-admission:uncertain', 'uncertain', 'scope', 'token', 'error'),
         onTopicAdmissionChanged: on('topic-admission:changed'),
         onTopicAdmissionCommitted: on('topic-admission:committed'),
-        onTopicAdmissionAdvance: on('topic-admission:advance'),
+        onTopicAdmissionAdvance: advanceSubscription,
 
         // 发送与流式响应
         sendToVCP: invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context'),
