@@ -3130,6 +3130,7 @@ export const chatManager = (() => {
                     }
                     request?.onOperation?.(Object.freeze({
                         messageId: thinkingMessage.id,
+                        streaming: true,
                         done: ownedStreamTerminal,
                         async cancel(reason) {
                             // 上游接受中止时由流自己收尾；失败时也先等待本地流

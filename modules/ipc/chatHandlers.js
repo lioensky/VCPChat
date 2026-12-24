@@ -527,6 +527,7 @@ function initialize(mainWindow, context) {
         streamHost.attach(event.sender, document);
         return true;
     });
+    ipcMain.handle('chat-stream-host:entries', () => ({ ...hosted }));
     ipcMain.handle('chat-stream-host:receipt', (event, action, scope, subject, document) =>
         streamHost?.receipt(event.sender, action, scope, subject, document) ?? null);
     ipcMain.handle('chat-stream:subscribe', (event, target, level) => streamHost?.subscribe(event.sender, target, level) ?? null);
@@ -1629,6 +1630,7 @@ function initialize(mainWindow, context) {
         const finishHosted = (payload, options) => {
             const op = streamTask;
             if (op.terminal) return op.terminal;
+            if (op.stopRequested && payload.type === 'end') payload = { ...payload, cancelled: true, finish_reason: 'cancelled' };
             sentTerminal = true;
             clearTimeout(relayTimer);
             let packet = lane?.finish(payload);
@@ -2243,6 +2245,8 @@ function initialize(mainWindow, context) {
             void interruptVcpRequest(event, { messageId, streamOperationId, closeLocal: true });
             return { success: true, snapshot };
         }
+        // 上游收到停止后按正常结束断流，收尾时据此记为已停止，而不是完整回复。
+        if (task && !relay) task.stopRequested = true;
         const stopReader = reason => {
             if (task) {
                 task.stop?.();
