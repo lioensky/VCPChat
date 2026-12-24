@@ -59,6 +59,8 @@ test('Stop retains advancing batch until its exact owner saves; resume cannot re
     await tick();
     assert.equal(f.requests.length, 1);
     assert.deepEqual(f.history.map(message => message.id), ['trigger']);
+    assert.deepEqual(f.disk().map(entry => [entry.message.id, entry.state]), [['follower', 'returned']]);
+    await f.service.confirmReturned(f.disk().map(entry => entry.entryId));
     assert.deepEqual(f.disk(), []);
     await f.service.dispose();
 });

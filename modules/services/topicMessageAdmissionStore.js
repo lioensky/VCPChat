@@ -3,6 +3,7 @@
 const fs = require('fs-extra');
 const path = require('path');
 const { randomUUID } = require('crypto');
+const { renameOver } = require('../utils/atomicReplace');
 
 function createTopicMessageAdmissionStore(filePath) {
     if (!path.isAbsolute(filePath)) throw new TypeError('Admission journal requires absolute path');
@@ -51,7 +52,7 @@ function createTopicMessageAdmissionStore(filePath) {
             const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
             try {
                 await fs.writeJson(temporary, snapshot, { spaces: 2 });
-                await fs.rename(temporary, filePath);
+                await renameOver(temporary, filePath);
             } finally {
                 await fs.remove(temporary).catch(() => {});
             }

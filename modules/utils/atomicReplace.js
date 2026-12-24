@@ -6,6 +6,17 @@ const { randomUUID } = require('node:crypto');
 const TRANSIENT = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+/** 用写好的临时文件换掉目标；目标被别的程序短暂占用时稍等再试（8 次共约 2 秒）。 */
+async function renameOver(temporary, target, attempts = 8) {
+    for (let attempt = 1; ; attempt++) {
+        try { await fsp.rename(temporary, target); return; }
+        catch (error) {
+            if (!TRANSIENT.has(error.code) || attempt >= attempts) throw error;
+            await sleep(Math.min(20 * 2 ** (attempt - 1), 500));
+        }
+    }
+}
+
 /**
  * Replace target with data without ever deleting the existing file first.
  * Either the old bytes or the complete new bytes are on disk; on failure the
@@ -21,17 +32,11 @@ async function replaceFile(target, data, { attempts = 8 } = {}) {
             await handle.writeFile(data, 'utf8');
             await handle.sync();
         } finally { await handle.close(); }
-        for (let attempt = 1; ; attempt++) {
-            try { await fsp.rename(temporary, target); return; }
-            catch (error) {
-                if (!TRANSIENT.has(error.code) || attempt >= attempts) throw error;
-                await sleep(Math.min(20 * 2 ** (attempt - 1), 500));
-            }
-        }
+        await renameOver(temporary, target, attempts);
     } catch (error) {
         await fsp.rm(temporary, { force: true }).catch(() => {});
         throw error;
     }
 }
 
-module.exports = { replaceFile };
+module.exports = { replaceFile, renameOver };

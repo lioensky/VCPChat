@@ -101,7 +101,7 @@ for (const connected of [false, true]) {
         });
         const deadline = Date.now() + 3000;
         while (connected ? !(calls.length && !host.service.snapshot().length)
-            : host.service.snapshot().length || host.service.leases.size) {
+            : host.service.snapshot()[0]?.state !== 'failed') {
             assert.ok(Date.now() < deadline, 'group routing must reach its terminal admission state');
             await new Promise(resolve => setTimeout(resolve, 5));
         }
@@ -111,8 +111,8 @@ for (const connected of [false, true]) {
             assert.equal(calls.length, 1);
             assert.deepEqual(host.service.snapshot(), []);
         } else {
-            assert.deepEqual(host.service.snapshot(), []);
-            assert.equal((await host.service.acquire(scope, 'retry')).success, true);
+            assert.equal(host.service.snapshot()[0].error, '群聊推进运行时尚未接通，已暂停');
+            assert.equal(host.service.leases.size, 0);
         }
     });
 }
@@ -306,6 +306,20 @@ async function documentFixture(t) {
         ask: id => handlers.get('topic-admission:submit')({ sender: contents }, { scope, message: { id, role: 'user', content: id }, triggerPolicy: 'reply' }),
         navigate: () => contents.emit('did-navigate', {}, 'file:///main.html') };
 }
+
+test('推进时窗口报告无法开始：这一轮和后面的排队都保留，点继续后重新推进', async t => {
+    const f = await documentFixture(t);
+    await f.invoke('ready');
+    await f.ask('q1');
+    await f.until(() => f.advances.length === 1);
+    await f.ask('q2');
+    assert.equal((await f.invoke('ack', f.advances[0].token, '服务地址未配置')).success, true);
+    assert.deepEqual(f.host.service.snapshot(f.scope).map(({ message, state, error }) => [message.id, state, error]),
+        [['q1', 'failed', '服务地址未配置'], ['q2', 'recovered', '上一轮未完成：服务地址未配置']]);
+    await f.invoke('resume', f.scope);
+    await f.until(() => f.advances.length === 2);
+    assert.equal(f.advances[1].messageId, 'q1');
+});
 
 for (const acknowledged of [true, false]) {
     test(`推进${acknowledged ? '已确认' : '未确认'}但请求未发出时刷新：新文档就绪后原样再推进一次，排队不丢`, async t => {

@@ -296,9 +296,7 @@ function createChatStreamHost({
         if (!op.terminal) op.stop?.();
         await op.ended;
         await op.write?.catch(() => {});
-        const result = await historyQueue.mutate(op.scope, history => history.filter(item => item.id !== op.id
-            && !(item.id === op.questionId && item.role === 'user')), { requireExisting: true })
-            .then(() => ({ success: true }), error => ({ success: false, error: error.message || String(error) }));
+        const result = await admission.removeRetracted(op.scope, op.questionId, op.id);
         op.removal = null;
         step(op);
         return result;
@@ -345,6 +343,15 @@ function createChatStreamHost({
         }
         return result;
     }
+
+    /** 用户点“核对终稿”：立即补存并归还。返回 null 表示这份占用不归宿主。 */
+    admission.retrySave = async token => {
+        const op = owners.get(token);
+        if (!op?.terminal || op.settledOk) return null;
+        const result = await commit(op);
+        if (result.success) void settle(op);
+        return result;
+    };
 
     return {
         begin, connect, emit, finish, attach, receipt, retract, subscribe,

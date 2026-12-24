@@ -157,6 +157,35 @@ test('prepare then project shares one terminal paint, on screen or off', async (
     }
 });
 
+test('a bubble rebuilt offscreen under the same id is watched afresh and painted in full', async () => {
+    const f = await fixture(['m', 'later']);
+    f.send('m', 'first ');
+    f.send('later', 'x');
+    f.settle();
+    f.place('m', { visible: false });
+    f.send('m', 'second ');
+    f.settle();
+    assert.equal(f.text('m'), 'first ');
+
+    const old = f.item('m');
+    const rebuilt = old.cloneNode(true);
+    old.replaceWith(rebuilt);
+    f.send('m', 'third ');
+    f.settle();
+    assert.equal(f.text('m'), 'first second third ');
+    assert.ok(f.observers.every(observer => observer.targets.has(rebuilt) && !observer.targets.has(old)));
+    assert.deepEqual(f.order(), ['m', 'later']);
+
+    f.place('m', { visible: false });
+    f.send('m', 'fourth');
+    f.settle();
+    assert.equal(f.text('m').includes('fourth'), false, 'the new node freezes on its own tier');
+    f.place('m', { near: true });
+    f.settle();
+    assert.equal(f.text('m'), 'first second third fourth');
+    await f.close();
+});
+
 test('tool previews received offscreen are folded and appear on return', async () => {
     const f = await fixture(['m']);
     f.send('m', 'text ');

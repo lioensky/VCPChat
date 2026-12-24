@@ -526,7 +526,7 @@ function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = 
         } }),
         getChatManager: () => ({
             getSentDraft: id => (id === 'u1' ? { content: '发错了的话', attachedFiles: [], sentAt: clock - sentAgoMs } : null),
-            restoreSentDrafts: messages => restored.push(messages.map(m => m.id)),
+            restoreSentDrafts: messages => { restored.push(messages.map(m => m.id)); calls.push(['restore']); },
         }),
         messageRenderer: { removeMessageById: (id, persist) => {
             calls.push(['remove', id, persist]);
@@ -545,6 +545,7 @@ test('Stop within the retract window removes the question and the reply and puts
     assert.deepEqual(history.get().map(m => m.id), ['old']);
     assert.deepEqual(calls, [
         ['cancel', 'r1'],
+        ['restore'],
         ['remove', 'r1', true],
         ['remove', 'u1', true],
     ]);
@@ -570,8 +571,8 @@ test('retract of a host-owned reply is deleted by the host; the window only upda
             [['retract', { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' }, 'lease-1', { messageId: 'r1', userMessageId: 'u1' }]]);
         assert.deepEqual(calls.filter(([name]) => name === 'settled'), [['settled', 'r1']], '请求已被 Main 停下，不必再等迟到的首包');
         assert.equal(calls.some(([name, , persist]) => name === 'remove' && persist === true), false);
-        assert.equal(history.get().length, outcome.success ? 1 : 3);
-        assert.equal(restored.length, outcome.success ? 1 : 0);
+        assert.equal(history.get().length, 3, '气泡和提问由主进程记账后统一处理');
+        assert.deepEqual(restored, []);
         assert.equal(calls.filter(([name]) => name === 'notify').length, outcome.success ? 0 : 1);
         owner.dispose();
     }
@@ -591,12 +592,12 @@ test('retract only follows an explicit reply link; window is configurable', asyn
     off.owner.dispose();
 });
 
-test('queued messages cancelled by Stop come back to the input box', async () => {
+test('queued messages cancelled by Stop are left to the returned-message receiver, not restored twice', async () => {
     const queued = [{ id: 'q1', role: 'user', content: '排队的话' }];
     const { owner, restored } = retractHarness({ sentAgoMs: 9000, dropped: queued });
     await owner.interrupt();
     await new Promise(resolve => setTimeout(resolve, 0));
-    assert.deepEqual(restored, [['q1']]);
+    assert.deepEqual(restored, []);
     owner.dispose();
 });
 
