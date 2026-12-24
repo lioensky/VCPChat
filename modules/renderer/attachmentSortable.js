@@ -471,6 +471,26 @@ export function mountAttachmentSortable({
         }
     };
 
+    // 连续调序时每次提交的都是完整顺序。等全部结果返回后，以最后一次保存成功的顺序为准，
+    // 旧的失败不能撤销后面已经保存的顺序。
+    let batch = null;
+    const settleOrder = () => {
+        if (!batch || batch.pending > 0 || dragging || disposed) return;
+        const { latest, saved } = batch;
+        batch = null;
+        const current = getItems();
+        const expected = latest.filter(node => current.includes(node));
+        if (current.length !== expected.length || current.some((node, idx) => node !== expected[idx])) return;
+        const restored = saved.filter(node => current.includes(node));
+        if (restored.every((node, idx) => node === current[idx])) return;
+        const mediaPlaying = snapshotPlayingMedia(container);
+        const focused = container.contains(doc?.activeElement) ? doc.activeElement : null;
+        restored.forEach(node => container.appendChild(node));
+        syncContainerAttachmentIndices(container, itemSelector);
+        resumeSnapshottedMedia(mediaPlaying);
+        focused?.focus?.({ preventScroll: true });
+    };
+
     const commitDomOrderChange = (beforeNodes, afterNodes) => {
         syncContainerAttachmentIndices(container, itemSelector);
         if (beforeNodes.length !== afterNodes.length || beforeNodes.length < 2) return;
@@ -497,19 +517,24 @@ export function mountAttachmentSortable({
         }
 
         const orderedUids = afterNodes.map(el => el.dataset?.clientEditUid || '');
-        const snapshotBefore = [...beforeNodes];
-        const rollback = () => {
-            if (disposed) return;
-            for (const node of snapshotBefore) {
-                if (node?.parentNode === container) {
-                    container.appendChild(node);
-                }
-            }
-            syncContainerAttachmentIndices(container, itemSelector);
-            resumeSnapshottedMedia(snapshotPlayingMedia(container));
-        };
-
         if (typeof onReorder === 'function') {
+            batch ??= { pending: 0, revision: 0, savedRevision: 0, saved: [...beforeNodes], latest: null };
+            const current = batch;
+            const revision = ++current.revision;
+            current.latest = afterNodes;
+            current.pending += 1;
+            let settled = false;
+            const settle = (saved) => {
+                if (settled) return;
+                settled = true;
+                if (saved && revision > current.savedRevision) {
+                    current.savedRevision = revision;
+                    current.saved = afterNodes;
+                }
+                current.pending -= 1;
+                settleOrder();
+            };
+            const rollback = () => settle(false);
             Promise.resolve(onReorder({
                 fromIndex,
                 toIndex,
@@ -517,9 +542,7 @@ export function mountAttachmentSortable({
                 orderedElements: afterNodes,
                 rollback,
             })).then((result) => {
-                if (result === false || (result && typeof result === 'object' && result.success === false)) {
-                    rollback();
-                }
+                settle(!(result === false || (result && typeof result === 'object' && result.success === false)));
             }).catch((err) => {
                 console.error('[AttachmentSortable] Reorder commit failed, rolling back DOM:', err);
                 rollback();
@@ -647,11 +670,13 @@ export function mountAttachmentSortable({
 
                 if (wasCancelled) {
                     syncContainerAttachmentIndices(container, itemSelector);
+                    settleOrder();
                     return;
                 }
 
                 const afterNodes = getItems();
                 commitDomOrderChange(beforeNodes, afterNodes);
+                settleOrder();
             },
         });
     }
