@@ -619,6 +619,18 @@ test('刷新后上一条回复仍在生成：显示停止、拦住发送，存�
     } finally { await handle.dispose(); dom.window.close(); }
 });
 
+test('刷新后上一条回复没有生成：放开输入并说明原因', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    const f = pendingRunCaps();
+    const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    try {
+        await waitFor(() => container.querySelector('form').hasAttribute('aria-busy') && f.loads() === 1);
+        f.control({ type: 'withdrawn', error: '断线' });
+        await waitFor(() => !container.querySelector('form').hasAttribute('aria-busy'));
+        assert.match(container.querySelector('.side-chat-status-text').textContent, /没有生成：断线/);
+    } finally { await handle.dispose(); dom.window.close(); }
+});
+
 test('上一条回复没存上：报错并放开输入；关闭标签页会停掉仍在生成的回复', async () => {
     const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
     let f = pendingRunCaps();

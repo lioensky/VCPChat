@@ -273,7 +273,8 @@ function createChatStreamHost({
             if (!op.entry.admitted && op.error) hold(op); // 原窗口没来得及处理就消失了
             return;
         }
-        const done = !op.entry.admitted && op.saved; // 没有占用要还，存上即完
+        // 没有占用要还的：存上即完；换过文档的也不会再有窗口来认领。
+        const done = !op.entry.admitted && (op.saved || op.handedOver);
         if (done || op.retracted || op.settleWhenDone || !op.view.live) void settle(op);
         else later(op, op.decision?.needsCompression && op.kind === 'completed' ? compactionTimeoutMs : settleTimeoutMs, settle);
     }
@@ -335,7 +336,7 @@ function createChatStreamHost({
         if (!op.settledOk || (!op.saved && !op.deferred && !op.retracted) || unclaimed) return;
         op.retired = true;
         if (!op.saved) { // 没有可提交的历史；只看状态的观察者要知道不会再有 committed
-            if (op.entry.durable) fact(op, 'control', { type: 'withdrawn' });
+            if (op.entry.durable) fact(op, 'control', { type: 'withdrawn', ...(op.kind === 'failed' && op.terminal?.error ? { error: op.terminal.error } : {}) });
             fact(op, 'close');
         }
         op.session = op.facts = null;

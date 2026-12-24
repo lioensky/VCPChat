@@ -777,16 +777,26 @@ test('侧聊：旧文档迟到的发送被拒绝；没有窗口时一直补存�
     assert.deepEqual([op.saved, mutations.length], [true, 6]);
 });
 
-test('侧聊：刷新后上游没给出任何内容，观察者得到 withdrawn 而不是一直等', async () => {
-    const { f, answers } = await side();
-    try {
-        f.reload();
-        f.doc = f.openDocument();
-        const run = await observeChatRun({ chatAPI: f.doc.api, target: sideScope });
-        f.network.stream.enqueue(sse('[DONE]'));
-        assert.equal((await run.done).type, 'withdrawn');
-        assert.equal(answers().length, 0);
-    } finally { await f.close(); }
+test('侧聊：刷新后一个字没收到就结束、停止或出错，观察者立即得到结论', async () => {
+    const endings = {
+        done: f => f.network.stream.enqueue(sse('[DONE]')),
+        stop: f => f.doc.api.interruptVcpRequest({ messageId: 's1', closeLocal: true }),
+        error: f => f.network.stream.error(new Error('断线')),
+    };
+    for (const [name, end] of Object.entries(endings)) {
+        const { f, answers } = await side();
+        try {
+            f.reload();
+            f.doc = f.openDocument();
+            const run = await observeChatRun({ chatAPI: f.doc.api, target: sideScope });
+            await end(f);
+            const event = await Promise.race([run.done, new Promise(resolve => { setTimeout(resolve, 1000, null).unref(); })]);
+            assert.equal(event?.type, 'withdrawn', name + ' 应在 1 秒内有结论');
+            if (name === 'error') assert.match(event.error, /断线/);
+            else assert.equal(event.error, undefined);
+            assert.equal(answers().length, 0);
+        } finally { await f.close(); }
+    }
 });
 
 for (const [name, key, topicId] of [['助手窗', 'assistantStreamHost', 'assistant_chat'], ['语音窗', 'voiceStreamHost', `voicechat_${scope.itemId}`]]) {

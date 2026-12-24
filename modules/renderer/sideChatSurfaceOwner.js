@@ -894,6 +894,7 @@ export async function mountSideChatSurface(container, {
         stopBtn.hidden = true;
         if (event?.type === 'committed') await loadHistoryFn();
         else if (event?.type === 'persist_failed') updateStatus('上一条回复没能保存，应用会自动重试，稍后重新打开查看', 'error');
+        else if (event?.type === 'withdrawn' && event.error) updateStatus(`上一条回复没有生成：${event.error}`, 'error');
         updateComposerState();
     }
 
