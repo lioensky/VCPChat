@@ -511,6 +511,8 @@ function initialize(mainWindow, context) {
     });
     ipcMain.handle('chat-stream-host:receipt', (event, action, scope, subject) =>
         streamHost?.receipt(event.sender, action, scope, subject) ?? null);
+    ipcMain.handle('chat-stream-host:retract', (event, scope, token, messages) =>
+        (streamHost && isMainWindow(event.sender) ? streamHost.retract(event.sender, scope, token, messages) : null));
     ipcMain.handle('chat-stream:subscribe', (event, messageId) => streamHost?.subscribe(event.sender, messageId) ?? null);
     ipcMain.on('chat-stream:unsubscribe', (event, subscriptionId) => streamHost?.unsubscribe(event.sender, subscriptionId));
     ipcMain.on('chat-stream:ack', (event, message) => streamHost?.acknowledge(event.sender, message));
@@ -1670,8 +1672,9 @@ function initialize(mainWindow, context) {
         // 🔧 数据验证和规范化
         try {
             const toHost = Boolean(managed && streamHost && context.admissionToken);
-            // 话题占用已归还，或发起请求的文档已换掉（占用等着交给新文档）：不能再发。
-            if (context?.admissionToken && contextService?.claimDispatch?.(context.admissionToken, toHost) === false) {
+            // 话题占用已归还、提问已撤回，或发起请求的文档已换掉（占用等着交给新文档）：不能再发。
+            if (context?.admissionToken && contextService?.claimDispatch?.(context.admissionToken, toHost) === false
+                || (toHost && streamHost.isWithdrawn(context.admissionToken))) {
                 return { streamError: true, aborted: true, error: '话题占用已失效，请求未发出' };
             }
             if (modelConfig?.stream === true) {
@@ -2278,7 +2281,10 @@ function initialize(mainWindow, context) {
             if (!upstreamAccepted && !relay) stopReader('interrupt-local-fallback');
         }
     };
-    ipcMain.handle('interrupt-vcp-request', (event, data) => interruptVcpRequest(event, data));
+    ipcMain.handle('interrupt-vcp-request', async (event, data) => {
+        const matched = Boolean(findStreamTask(data?.messageId)); // 请求已登记，停止不会漏
+        return { ...await interruptVcpRequest(event, data), matched };
+    });
     backgroundTransport = {
         send(signal, url, key, messages, config, id, group, context) {
             if (config.stream !== false || group) throw new Error('后台任务仅支持非流式单聊');
