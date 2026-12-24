@@ -1177,7 +1177,7 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 912,
+          "line": 913,
           "kind": "custom-event-listener"
         },
         {
@@ -1371,7 +1371,7 @@
         },
         {
           "file": "modules/ui-system/next-shell/next-shell-controller.js",
-          "line": 912,
+          "line": 913,
           "kind": "custom-event-listener",
           "match": "mountAbortController.signal.addEventListener('abort'"
         },
@@ -1447,7 +1447,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 512,
+          "line": 550,
           "kind": "event-listener"
         },
         {
@@ -1477,7 +1477,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 512,
+          "line": 550,
           "kind": "event-listener",
           "match": "this.musicPlaylistWatcher\n            .on('add'"
         },
@@ -2220,7 +2220,7 @@
       "consumers": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 449,
+          "line": 454,
           "kind": "custom-event-listener"
         },
         {
@@ -2260,7 +2260,7 @@
         },
         {
           "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 323,
+          "line": 335,
           "kind": "custom-event-listener"
         },
         {
@@ -2292,7 +2292,7 @@
       "evidence": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 449,
+          "line": 454,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('beforeunload'"
         },
@@ -2340,7 +2340,7 @@
         },
         {
           "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 323,
+          "line": 335,
           "kind": "custom-event-listener",
           "match": "ownerWindow?.addEventListener?.('beforeunload'"
         },
@@ -2635,7 +2635,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 169,
+          "line": 178,
           "kind": "custom-event-listener"
         },
         {
@@ -2821,7 +2821,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 169,
+          "line": 178,
           "kind": "custom-event-listener",
           "match": "win?.addEventListener?.('blur'"
         },
@@ -3640,7 +3640,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 512,
+          "line": 550,
           "kind": "event-listener"
         },
         {
@@ -3655,12 +3655,12 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1198,
+          "line": 1197,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1237,
+          "line": 1236,
           "kind": "custom-event-listener"
         },
         {
@@ -3950,7 +3950,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 512,
+          "line": 550,
           "kind": "event-listener",
           "match": "this.musicPlaylistWatcher\n            .on('add', () => schedulePush('file_added'))\n            .on('change'"
         },
@@ -3968,13 +3968,13 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1198,
+          "line": 1197,
           "kind": "custom-event-listener",
           "match": "checkbox.addEventListener('change'"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1237,
+          "line": 1236,
           "kind": "custom-event-listener",
           "match": "toolAutoApprovalEnabledCheckbox.addEventListener('change'"
         },
@@ -5806,12 +5806,12 @@
         },
         {
           "file": "modules/emoticonManager.js",
-          "line": 107,
+          "line": 108,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/emoticonManager.js",
-          "line": 123,
+          "line": 124,
           "kind": "custom-event-listener"
         },
         {
@@ -5886,12 +5886,7 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1250,
-          "kind": "custom-event-listener"
-        },
-        {
-          "file": "modules/filterManager.js",
-          "line": 1259,
+          "line": 1254,
           "kind": "custom-event-listener"
         },
         {
@@ -5901,22 +5896,27 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1278,
+          "line": 1267,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1284,
+          "line": 1282,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1300,
+          "line": 1288,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1306,
+          "line": 1304,
+          "kind": "custom-event-listener"
+        },
+        {
+          "file": "modules/filterManager.js",
+          "line": 1310,
           "kind": "custom-event-listener"
         },
         {
@@ -6101,17 +6101,17 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3916,
+          "line": 3923,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4017,
+          "line": 4024,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4158,
+          "line": 4165,
           "kind": "custom-event-listener"
         },
         {
@@ -6136,7 +6136,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 570,
+          "line": 594,
           "kind": "custom-event-listener"
         },
         {
@@ -6366,7 +6366,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 262,
+          "line": 279,
           "kind": "custom-event-listener"
         },
         {
@@ -6411,7 +6411,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1178,
+          "line": 1192,
           "kind": "custom-event-listener"
         },
         {
@@ -6661,17 +6661,17 @@
         },
         {
           "file": "modules/searchManager.js",
-          "line": 441,
+          "line": 440,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/searchManager.js",
-          "line": 540,
+          "line": 539,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/searchManager.js",
-          "line": 551,
+          "line": 550,
           "kind": "custom-event-listener"
         },
         {
@@ -7061,12 +7061,12 @@
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2216,
+          "line": 2217,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2620,
+          "line": 2621,
           "kind": "custom-event-listener"
         },
         {
@@ -7141,7 +7141,7 @@
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 1656,
+          "line": 1661,
           "kind": "custom-event-listener"
         },
         {
@@ -7266,17 +7266,17 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 703,
+          "line": 708,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 779,
+          "line": 784,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1006,
+          "line": 1011,
           "kind": "custom-event-listener"
         },
         {
@@ -7486,17 +7486,17 @@
         },
         {
           "file": "modules/ui-system/side-pane/side-pane-controller.js",
-          "line": 1261,
+          "line": 1263,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/ui-system/side-pane/side-pane-controller.js",
-          "line": 1267,
+          "line": 1269,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/ui-system/side-pane/side-pane-controller.js",
-          "line": 1281,
+          "line": 1283,
           "kind": "custom-event-listener"
         },
         {
@@ -8378,13 +8378,13 @@
         },
         {
           "file": "modules/emoticonManager.js",
-          "line": 107,
+          "line": 108,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('click'"
         },
         {
           "file": "modules/emoticonManager.js",
-          "line": 123,
+          "line": 124,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('click'"
         },
@@ -8474,43 +8474,43 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1250,
+          "line": 1254,
           "kind": "custom-event-listener",
           "match": "addToolAutoApprovalRuleBtn.addEventListener('click'"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1259,
+          "line": 1263,
           "kind": "custom-event-listener",
           "match": "addFilterRuleBtn.addEventListener('click'"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1263,
+          "line": 1267,
           "kind": "custom-event-listener",
           "match": "closeFilterRulesBtn.addEventListener('click'"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1278,
+          "line": 1282,
           "kind": "custom-event-listener",
           "match": "cancelFilterRuleEditorBtn.addEventListener('click'"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1284,
+          "line": 1288,
           "kind": "custom-event-listener",
           "match": "closeFilterRuleEditorBtn.addEventListener('click'"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1300,
+          "line": 1304,
           "kind": "custom-event-listener",
           "match": "cancelToolAutoApprovalRuleEditorBtn.addEventListener('click'"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1306,
+          "line": 1310,
           "kind": "custom-event-listener",
           "match": "closeToolAutoApprovalRuleEditorBtn.addEventListener('click'"
         },
@@ -8732,19 +8732,19 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3916,
+          "line": 3923,
           "kind": "custom-event-listener",
           "match": "attachmentElement.addEventListener('click'"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4017,
+          "line": 4024,
           "kind": "custom-event-listener",
           "match": "attachmentElement.addEventListener('click'"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4158,
+          "line": 4165,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('click'"
         },
@@ -8774,7 +8774,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 570,
+          "line": 594,
           "kind": "custom-event-listener",
           "match": "container.addEventListener('click'"
         },
@@ -9050,7 +9050,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 262,
+          "line": 279,
           "kind": "custom-event-listener",
           "match": "statusText.addEventListener('click'"
         },
@@ -9104,7 +9104,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1178,
+          "line": 1192,
           "kind": "custom-event-listener",
           "match": "bridge.addEventListener('click'"
         },
@@ -9404,19 +9404,19 @@
         },
         {
           "file": "modules/searchManager.js",
-          "line": 441,
+          "line": 440,
           "kind": "custom-event-listener",
           "match": "itemEl.addEventListener('click'"
         },
         {
           "file": "modules/searchManager.js",
-          "line": 540,
+          "line": 539,
           "kind": "custom-event-listener",
           "match": "prevButton.addEventListener('click'"
         },
         {
           "file": "modules/searchManager.js",
-          "line": 551,
+          "line": 550,
           "kind": "custom-event-listener",
           "match": "nextButton.addEventListener('click'"
         },
@@ -9884,13 +9884,13 @@
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2216,
+          "line": 2217,
           "kind": "custom-event-listener",
           "match": "inputWrapper.addEventListener('click'"
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2620,
+          "line": 2621,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('click'"
         },
@@ -9980,7 +9980,7 @@
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 1656,
+          "line": 1661,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('click'"
         },
@@ -10130,19 +10130,19 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 703,
+          "line": 708,
           "kind": "custom-event-listener",
           "match": "close.addEventListener('click'"
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 779,
+          "line": 784,
           "kind": "custom-event-listener",
           "match": "row.addEventListener('click'"
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1006,
+          "line": 1011,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('click'"
         },
@@ -10394,19 +10394,19 @@
         },
         {
           "file": "modules/ui-system/side-pane/side-pane-controller.js",
-          "line": 1261,
+          "line": 1263,
           "kind": "custom-event-listener",
           "match": "toggleNotificationsBtn.addEventListener('click'"
         },
         {
           "file": "modules/ui-system/side-pane/side-pane-controller.js",
-          "line": 1267,
+          "line": 1269,
           "kind": "custom-event-listener",
           "match": "expandButton.addEventListener('click'"
         },
         {
           "file": "modules/ui-system/side-pane/side-pane-controller.js",
-          "line": 1281,
+          "line": 1283,
           "kind": "custom-event-listener",
           "match": "closeSidePaneBtn.addEventListener('click'"
         },
@@ -10977,7 +10977,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 327,
+          "line": 331,
           "kind": "event-listener"
         },
         {
@@ -11221,7 +11221,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 327,
+          "line": 331,
           "kind": "event-listener",
           "match": "this.ws.on('close'"
         },
@@ -12497,7 +12497,7 @@
       "consumers": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 327,
+          "line": 332,
           "kind": "custom-event-listener"
         },
         {
@@ -12552,12 +12552,12 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3917,
+          "line": 3924,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4159,
+          "line": 4166,
           "kind": "custom-event-listener"
         },
         {
@@ -12597,7 +12597,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1010,
+          "line": 1011,
           "kind": "custom-event-listener"
         },
         {
@@ -12664,7 +12664,7 @@
       "evidence": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 327,
+          "line": 332,
           "kind": "custom-event-listener",
           "match": "chatNameElement.addEventListener('contextmenu'"
         },
@@ -12730,13 +12730,13 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3917,
+          "line": 3924,
           "kind": "custom-event-listener",
           "match": "attachmentElement.addEventListener('contextmenu'"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4159,
+          "line": 4166,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('contextmenu'"
         },
@@ -12784,7 +12784,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1010,
+          "line": 1011,
           "kind": "custom-event-listener",
           "match": "persistenceBadge.addEventListener('contextmenu'"
         },
@@ -19606,7 +19606,7 @@
       "consumers": [
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 571,
+          "line": 595,
           "kind": "custom-event-listener"
         },
         {
@@ -19618,7 +19618,7 @@
       "evidence": [
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 571,
+          "line": 595,
           "kind": "custom-event-listener",
           "match": "container.addEventListener('dragstart'"
         },
@@ -20030,6 +20030,37 @@
           "line": 23,
           "kind": "preload-channel-definition",
           "match": "invoke('embedded-vchat-app:set-bounds'"
+        }
+      ]
+    },
+    {
+      "name": "emoticon-library-updated",
+      "producers": [
+        {
+          "file": "modules/ipc/emoticonHandlers.js",
+          "line": 56,
+          "kind": "event-send"
+        }
+      ],
+      "consumers": [
+        {
+          "file": "preloads/api/emoticons.js",
+          "line": 12,
+          "kind": "preload-channel-definition"
+        }
+      ],
+      "evidence": [
+        {
+          "file": "modules/ipc/emoticonHandlers.js",
+          "line": 56,
+          "kind": "event-send",
+          "match": "mainWindow.webContents.send('emoticon-library-updated'"
+        },
+        {
+          "file": "preloads/api/emoticons.js",
+          "line": 12,
+          "kind": "preload-channel-definition",
+          "match": "onSignal('emoticon-library-updated'"
         }
       ]
     },
@@ -20557,17 +20588,17 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 110,
+          "line": 112,
           "kind": "event-listener"
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 334,
+          "line": 338,
           "kind": "event-listener"
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 512,
+          "line": 550,
           "kind": "event-listener"
         },
         {
@@ -21097,19 +21128,19 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 110,
+          "line": 112,
           "kind": "event-listener",
           "match": "this.server.once('error'"
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 334,
+          "line": 338,
           "kind": "event-listener",
           "match": "this.ws.on('error'"
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 512,
+          "line": 550,
           "kind": "event-listener",
           "match": "this.musicPlaylistWatcher\n            .on('add', () => schedulePush('file_added'))\n            .on('change', () => schedulePush('file_changed'))\n            .on('unlink', () => schedulePush('file_removed'))\n            .on('error'"
         },
@@ -22830,14 +22861,14 @@
       "consumers": [
         {
           "file": "modules/ipc/emoticonHandlers.js",
-          "line": 125,
+          "line": 157,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/emoticonHandlers.js",
-          "line": 125,
+          "line": 157,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-emoticon-library'"
         },
@@ -24821,7 +24852,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 1014,
+          "line": 1019,
           "kind": "custom-event-listener"
         },
         {
@@ -24836,7 +24867,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 164,
+          "line": 173,
           "kind": "custom-event-listener"
         },
         {
@@ -24921,12 +24952,12 @@
         },
         {
           "file": "modules/ui-system/conversation-status-panel/branch-dialogs.js",
-          "line": 177,
+          "line": 179,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/ui-system/conversation-status-panel/branch-dialogs.js",
-          "line": 258,
+          "line": 260,
           "kind": "custom-event-listener"
         },
         {
@@ -25085,7 +25116,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 1014,
+          "line": 1019,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('input'"
         },
@@ -25103,7 +25134,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 164,
+          "line": 173,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('input'"
         },
@@ -25211,13 +25242,13 @@
         },
         {
           "file": "modules/ui-system/conversation-status-panel/branch-dialogs.js",
-          "line": 177,
+          "line": 179,
           "kind": "custom-event-listener",
           "match": "input.addEventListener('input'"
         },
         {
           "file": "modules/ui-system/conversation-status-panel/branch-dialogs.js",
-          "line": 258,
+          "line": 260,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('input'"
         },
@@ -25536,7 +25567,7 @@
       "consumers": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 384,
+          "line": 389,
           "kind": "custom-event-listener"
         },
         {
@@ -25611,7 +25642,7 @@
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 1398,
+          "line": 1408,
           "kind": "custom-event-listener"
         },
         {
@@ -25661,12 +25692,12 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 572,
+          "line": 596,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 626,
+          "line": 650,
           "kind": "custom-event-listener"
         },
         {
@@ -25676,7 +25707,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 1015,
+          "line": 1020,
           "kind": "custom-event-listener"
         },
         {
@@ -25716,7 +25747,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 278,
+          "line": 295,
           "kind": "custom-event-listener"
         },
         {
@@ -25756,7 +25787,7 @@
         },
         {
           "file": "modules/searchManager.js",
-          "line": 85,
+          "line": 86,
           "kind": "custom-event-listener"
         },
         {
@@ -25821,7 +25852,7 @@
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2276,
+          "line": 2277,
           "kind": "custom-event-listener"
         },
         {
@@ -25846,7 +25877,7 @@
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 1628,
+          "line": 1633,
           "kind": "custom-event-listener"
         },
         {
@@ -25911,7 +25942,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 780,
+          "line": 785,
           "kind": "custom-event-listener"
         },
         {
@@ -26088,7 +26119,7 @@
       "evidence": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 384,
+          "line": 389,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('keydown'"
         },
@@ -26178,7 +26209,7 @@
         },
         {
           "file": "modules/event-listeners.js",
-          "line": 1398,
+          "line": 1408,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('keydown'"
         },
@@ -26238,13 +26269,13 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 572,
+          "line": 596,
           "kind": "custom-event-listener",
           "match": "container.addEventListener('keydown'"
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 626,
+          "line": 650,
           "kind": "custom-event-listener",
           "match": "doc?.addEventListener?.('keydown'"
         },
@@ -26256,7 +26287,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 1015,
+          "line": 1020,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('keydown'"
         },
@@ -26304,7 +26335,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 278,
+          "line": 295,
           "kind": "custom-event-listener",
           "match": "statusText.addEventListener('keydown'"
         },
@@ -26352,7 +26383,7 @@
         },
         {
           "file": "modules/searchManager.js",
-          "line": 85,
+          "line": 86,
           "kind": "custom-event-listener",
           "match": "this.elements.input.addEventListener('keydown'"
         },
@@ -26430,7 +26461,7 @@
         },
         {
           "file": "modules/topicListManager.js",
-          "line": 2276,
+          "line": 2277,
           "kind": "custom-event-listener",
           "match": "inputField.addEventListener('keydown'"
         },
@@ -26460,7 +26491,7 @@
         },
         {
           "file": "modules/ui-helpers.js",
-          "line": 1628,
+          "line": 1633,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('keydown'"
         },
@@ -26538,7 +26569,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 780,
+          "line": 785,
           "kind": "custom-event-listener",
           "match": "row.addEventListener('keydown'"
         },
@@ -26754,14 +26785,14 @@
       "consumers": [
         {
           "file": "modules/searchManager.js",
-          "line": 97,
+          "line": 100,
           "kind": "custom-event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/searchManager.js",
-          "line": 97,
+          "line": 100,
           "kind": "custom-event-listener",
           "match": "this.elements.input.addEventListener('keyup'"
         }
@@ -26976,7 +27007,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 111,
+          "line": 113,
           "kind": "event-listener"
         }
       ],
@@ -26989,7 +27020,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 111,
+          "line": 113,
           "kind": "event-listener",
           "match": "this.server.once('listening'"
         }
@@ -29519,7 +29550,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 323,
+          "line": 327,
           "kind": "event-listener"
         },
         {
@@ -29617,7 +29648,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 323,
+          "line": 327,
           "kind": "event-listener",
           "match": "this.ws.on('message'"
         },
@@ -30121,7 +30152,7 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1230,
+          "line": 1229,
           "kind": "custom-event-listener"
         },
         {
@@ -30136,7 +30167,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1021,
+          "line": 1026,
           "kind": "custom-event-listener"
         }
       ],
@@ -30149,7 +30180,7 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1230,
+          "line": 1229,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('modal-ready'"
         },
@@ -30173,7 +30204,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1021,
+          "line": 1026,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('modal-ready'"
         }
@@ -30236,7 +30267,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 997,
+          "line": 1002,
           "kind": "custom-event-listener"
         },
         {
@@ -30308,7 +30339,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 997,
+          "line": 1002,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('modal-visibility-changed'"
         },
@@ -30615,7 +30646,7 @@
       "consumers": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 351,
+          "line": 356,
           "kind": "custom-event-listener"
         },
         {
@@ -30655,7 +30686,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 569,
+          "line": 593,
           "kind": "custom-event-listener"
         },
         {
@@ -30777,7 +30808,7 @@
       "evidence": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 351,
+          "line": 356,
           "kind": "custom-event-listener",
           "match": "chatNameElement.addEventListener('mousedown'"
         },
@@ -30825,7 +30856,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 569,
+          "line": 593,
           "kind": "custom-event-listener",
           "match": "container.addEventListener('mousedown'"
         },
@@ -31318,7 +31349,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 429,
+          "line": 430,
           "kind": "custom-event-listener"
         },
         {
@@ -31386,7 +31417,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 429,
+          "line": 430,
           "kind": "custom-event-listener",
           "match": "doc?.addEventListener?.('mousemove'"
         },
@@ -31486,7 +31517,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 431,
+          "line": 432,
           "kind": "custom-event-listener"
         },
         {
@@ -31537,7 +31568,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 431,
+          "line": 432,
           "kind": "custom-event-listener",
           "match": "doc?.addEventListener?.('mouseup'"
         },
@@ -34528,6 +34559,36 @@
       ]
     },
     {
+      "name": "onEmoticonLibraryUpdated(",
+      "producers": [],
+      "consumers": [
+        {
+          "file": "modules/emoticonManager.js",
+          "line": 31,
+          "kind": "preload-subscription"
+        },
+        {
+          "file": "modules/renderer/emoticonUrlFixer.js",
+          "line": 179,
+          "kind": "preload-subscription"
+        }
+      ],
+      "evidence": [
+        {
+          "file": "modules/emoticonManager.js",
+          "line": 31,
+          "kind": "preload-subscription",
+          "match": "emoticonManagerApi?.onEmoticonLibraryUpdated("
+        },
+        {
+          "file": "modules/renderer/emoticonUrlFixer.js",
+          "line": 179,
+          "kind": "preload-subscription",
+          "match": "electronAPI.onEmoticonLibraryUpdated("
+        }
+      ]
+    },
+    {
       "name": "onGitChanged(",
       "producers": [],
       "consumers": [
@@ -35265,16 +35326,27 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 312,
+          "line": 316,
+          "kind": "event-listener"
+        },
+        {
+          "file": "VCPDistributedServer/VCPDistributedServer.js",
+          "line": 372,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 312,
+          "line": 316,
           "kind": "event-listener",
           "match": "this.ws.on('open'"
+        },
+        {
+          "file": "VCPDistributedServer/VCPDistributedServer.js",
+          "line": 372,
+          "kind": "event-listener",
+          "match": "socket.on('open'"
         }
       ]
     },
@@ -36133,7 +36205,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 168,
+          "line": 177,
           "kind": "custom-event-listener"
         },
         {
@@ -36176,7 +36248,7 @@
         },
         {
           "file": "modules/renderer/side-chat/persistence.js",
-          "line": 168,
+          "line": 177,
           "kind": "custom-event-listener",
           "match": "win?.addEventListener?.('pagehide'"
         },
@@ -36421,6 +36493,11 @@
           "file": "modules/SovitsTTS.js",
           "line": 764,
           "kind": "event-send"
+        },
+        {
+          "file": "modules/SovitsTTS.js",
+          "line": 783,
+          "kind": "event-send"
         }
       ],
       "consumers": [
@@ -36440,6 +36517,12 @@
         {
           "file": "modules/SovitsTTS.js",
           "line": 764,
+          "kind": "event-send",
+          "match": "currentTask.sender.send('play-tts-audio'"
+        },
+        {
+          "file": "modules/SovitsTTS.js",
+          "line": 783,
           "kind": "event-send",
           "match": "currentTask.sender.send('play-tts-audio'"
         },
@@ -36622,12 +36705,12 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4157,
+          "line": 4164,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 433,
+          "line": 434,
           "kind": "custom-event-listener"
         },
         {
@@ -36696,13 +36779,13 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4157,
+          "line": 4164,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('pointercancel'"
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 433,
+          "line": 434,
           "kind": "custom-event-listener",
           "match": "doc?.addEventListener?.('pointercancel'"
         },
@@ -36804,12 +36887,12 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4154,
+          "line": 4161,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 568,
+          "line": 592,
           "kind": "custom-event-listener"
         },
         {
@@ -36962,13 +37045,13 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4154,
+          "line": 4161,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('pointerdown'"
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 568,
+          "line": 592,
           "kind": "custom-event-listener",
           "match": "container.addEventListener('pointerdown'"
         },
@@ -37239,7 +37322,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4156,
+          "line": 4163,
           "kind": "custom-event-listener"
         },
         {
@@ -37295,7 +37378,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4156,
+          "line": 4163,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('pointerleave'"
         },
@@ -37362,7 +37445,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 430,
+          "line": 431,
           "kind": "custom-event-listener"
         },
         {
@@ -37449,7 +37532,7 @@
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 430,
+          "line": 431,
           "kind": "custom-event-listener",
           "match": "doc?.addEventListener?.('pointermove'"
         },
@@ -37555,12 +37638,12 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4155,
+          "line": 4162,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 432,
+          "line": 433,
           "kind": "custom-event-listener"
         },
         {
@@ -37635,13 +37718,13 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4155,
+          "line": 4162,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('pointerup'"
         },
         {
           "file": "modules/renderer/attachmentSortable.js",
-          "line": 432,
+          "line": 433,
           "kind": "custom-event-listener",
           "match": "doc?.addEventListener?.('pointerup'"
         },
@@ -39677,14 +39760,14 @@
       "consumers": [
         {
           "file": "modules/ipc/emoticonHandlers.js",
-          "line": 146,
+          "line": 178,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/emoticonHandlers.js",
-          "line": 146,
+          "line": 178,
           "kind": "event-listener",
           "match": "ipcMain.on('regenerate-emoticon-library'"
         }
@@ -40168,7 +40251,7 @@
         },
         {
           "file": "modules/ui-system/side-pane/side-pane-controller.js",
-          "line": 1301,
+          "line": 1303,
           "kind": "custom-event-listener"
         },
         {
@@ -40355,7 +40438,7 @@
         },
         {
           "file": "modules/ui-system/side-pane/side-pane-controller.js",
-          "line": 1301,
+          "line": 1303,
           "kind": "custom-event-listener",
           "match": "win?.addEventListener?.('resize'"
         },
@@ -42451,7 +42534,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 634,
+          "line": 639,
           "kind": "custom-event-listener"
         },
         {
@@ -42549,7 +42632,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 634,
+          "line": 639,
           "kind": "custom-event-listener",
           "match": "panel.addEventListener('scroll'"
         },
@@ -43138,6 +43221,11 @@
       ],
       "consumers": [
         {
+          "file": "modules/ipc/emoticonHandlers.js",
+          "line": 59,
+          "kind": "event-listener"
+        },
+        {
           "file": "modules/ipc/musicHandlers.js",
           "line": 769,
           "kind": "event-listener"
@@ -43159,6 +43247,12 @@
         }
       ],
       "evidence": [
+        {
+          "file": "modules/ipc/emoticonHandlers.js",
+          "line": 59,
+          "kind": "event-listener",
+          "match": "settingsManager?.on?.('settings-external-updated'"
+        },
         {
           "file": "modules/ipc/musicHandlers.js",
           "line": 769,
@@ -43233,6 +43327,11 @@
       ],
       "consumers": [
         {
+          "file": "modules/ipc/emoticonHandlers.js",
+          "line": 58,
+          "kind": "event-listener"
+        },
+        {
           "file": "modules/ipc/musicHandlers.js",
           "line": 768,
           "kind": "event-listener"
@@ -43254,6 +43353,12 @@
         }
       ],
       "evidence": [
+        {
+          "file": "modules/ipc/emoticonHandlers.js",
+          "line": 58,
+          "kind": "event-listener",
+          "match": "settingsManager?.on?.('settings-updated'"
+        },
         {
           "file": "modules/ipc/musicHandlers.js",
           "line": 768,
@@ -44409,12 +44514,12 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1271,
+          "line": 1275,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1292,
+          "line": 1296,
           "kind": "custom-event-listener"
         },
         {
@@ -44439,12 +44544,12 @@
         },
         {
           "file": "modules/ui-system/conversation-status-panel/branch-dialogs.js",
-          "line": 181,
+          "line": 183,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/ui-system/conversation-status-panel/branch-dialogs.js",
-          "line": 259,
+          "line": 261,
           "kind": "custom-event-listener"
         },
         {
@@ -44472,13 +44577,13 @@
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1271,
+          "line": 1275,
           "kind": "custom-event-listener",
           "match": "filterRuleEditorForm.addEventListener('submit'"
         },
         {
           "file": "modules/filterManager.js",
-          "line": 1292,
+          "line": 1296,
           "kind": "custom-event-listener",
           "match": "toolAutoApprovalRuleEditorForm.addEventListener('submit'"
         },
@@ -44508,13 +44613,13 @@
         },
         {
           "file": "modules/ui-system/conversation-status-panel/branch-dialogs.js",
-          "line": 181,
+          "line": 183,
           "kind": "custom-event-listener",
           "match": "form.addEventListener('submit'"
         },
         {
           "file": "modules/ui-system/conversation-status-panel/branch-dialogs.js",
-          "line": 259,
+          "line": 261,
           "kind": "custom-event-listener",
           "match": "form.addEventListener('submit'"
         },
@@ -47627,7 +47732,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 512,
+          "line": 550,
           "kind": "event-listener"
         },
         {
@@ -47645,7 +47750,7 @@
         },
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 512,
+          "line": 550,
           "kind": "event-listener",
           "match": "this.musicPlaylistWatcher\n            .on('add', () => schedulePush('file_added'))\n            .on('change', () => schedulePush('file_changed'))\n            .on('unlink'"
         },
@@ -47868,6 +47973,25 @@
           "line": 199,
           "kind": "event-listener",
           "match": "nativeTheme.on('updated'"
+        }
+      ]
+    },
+    {
+      "name": "upgrade",
+      "producers": [],
+      "consumers": [
+        {
+          "file": "VCPDistributedServer/VCPDistributedServer.js",
+          "line": 371,
+          "kind": "event-listener"
+        }
+      ],
+      "evidence": [
+        {
+          "file": "VCPDistributedServer/VCPDistributedServer.js",
+          "line": 371,
+          "kind": "event-listener",
+          "match": "socket.on('upgrade'"
         }
       ]
     },
@@ -48730,7 +48854,7 @@
       "producers": [
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 368,
+          "line": 406,
           "kind": "event-send"
         },
         {
@@ -48759,7 +48883,7 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/VCPDistributedServer.js",
-          "line": 368,
+          "line": 406,
           "kind": "event-send",
           "match": "this.rendererProcess.send('vcp-log-message'"
         },
@@ -49115,7 +49239,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1022,
+          "line": 1027,
           "kind": "custom-event-listener"
         }
       ],
@@ -49140,7 +49264,7 @@
         },
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1022,
+          "line": 1027,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('vcp-settings-surface-updated'"
         }
@@ -49152,14 +49276,14 @@
       "consumers": [
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1023,
+          "line": 1028,
           "kind": "custom-event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ui-system/settings-bridge.js",
-          "line": 1023,
+          "line": 1028,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('vcp-settings-view-changed'"
         }
@@ -49565,7 +49689,7 @@
       "producers": [
         {
           "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 68,
+          "line": 80,
           "kind": "custom-event-create"
         }
       ],
@@ -49585,7 +49709,7 @@
         },
         {
           "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 68,
+          "line": 80,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp:persistence-settled'"
         }
@@ -52662,12 +52786,12 @@
     },
     {
       "file": "modules/messageRenderer.js",
-      "line": 2839,
+      "line": 2846,
       "reason": "dynamic listener name: type"
     },
     {
       "file": "modules/messageRenderer.js",
-      "line": 3701,
+      "line": 3708,
       "reason": "dynamic listener name: type"
     },
     {
@@ -52752,7 +52876,7 @@
     },
     {
       "file": "modules/ui-system/settings-bridge.js",
-      "line": 816,
+      "line": 821,
       "reason": "dynamic listener name: type"
     },
     {
