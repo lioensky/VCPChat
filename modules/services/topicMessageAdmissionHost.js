@@ -89,7 +89,7 @@ async function createTopicMessageAdmissionHost({
     await service.initialize();
     const register = (channel, handler) => {
         ipcMain.handle(channel, async (event, ...args) => {
-            if (event.sender !== sender()) return { success: false, code: 'FORBIDDEN' };
+            if (event.sender !== sender()) return { success: false, code: 'FORBIDDEN', error: '只有主聊天窗口可以操作排队' };
             try { return await handler(event, ...args); }
             catch (error) { return { success: false, error: error.message || String(error) }; }
         });
