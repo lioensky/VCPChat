@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tokenizeVcpDocument } from '../modules/renderer/vcpDocumentScanner.js';
+import { findExplicitStablePrefix } from '../modules/renderer/streamStableBoundary.js';
 
 const request = content => `<<<[TOOL_REQUEST]>>>\ntool_name:「始」File「末」,\ncontent:「始」${content}「末」\n<<<[END_TOOL_REQUEST]>>>`;
 const UNPAIRED = ['a\n```js\nb', '~~~\nx', 'it`s', '``` 单行', '```\na\n```\n```'];
@@ -23,4 +24,15 @@ test('没写完的请求和正文自己的围栏照旧保护到末尾', () => {
     assert.deepEqual(kinds(`${request('```')}\n\`\`\`\n<style>`, 'stream').at(-1)[0], 'code-fence');
     // 注释里只是提到开始标记，不影响后面的代码块。
     assert.ok(!kinds(`<!-- <<<[TOOL_REQUEST]>>> -->\n\`\`\`\n<style>x</style>\n\`\`\`\n${request('x')}`, 'final').some(([kind]) => kind === 'style'));
+});
+
+test('请求参数里未配对的围栏不推迟后面段落固定下来', () => {
+    for (const content of UNPAIRED) {
+        const head = `${request(content)}\n`;
+        const text = `${head}段一\n\n\`\`\`js\nx\n\`\`\`\n段二\n\n段三`;
+        assert.equal(findExplicitStablePrefix(text), text.length - '段二\n\n段三'.length, JSON.stringify(content));
+        // 后面正文自己的围栏没闭合时，切点与参数里没有围栏的情形相同。
+        const open = '段一\n\n段二\n\n```js\nx\n\n', plain = `${request('x')}\n`;
+        assert.equal(findExplicitStablePrefix(head + open) - head.length, findExplicitStablePrefix(plain + open) - plain.length);
+    }
 });
