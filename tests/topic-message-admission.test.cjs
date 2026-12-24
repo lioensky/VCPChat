@@ -652,6 +652,29 @@ test('停止时别处来的信照常写进历史，只是不再触发回复', as
     }
 });
 
+test('停止碰上工具返回后的交接：排队的用户消息记账交还，来信照常入场', async () => {
+    for (const at of [0, 1, 2]) { // 停在交接开始前，或第几次写日志途中
+        let writes = -Infinity, reached, open;
+        const waiting = new Promise(resolve => { reached = resolve; }), gate = new Promise(resolve => { open = resolve; });
+        const { service, history, advances } = await fixture({ store: { load: async () => [], save: async () => {
+            if (at && ++writes === at) { reached(); await gate; }
+        } } });
+        await service.acquire(scope, 'round-1');
+        await service.submit({ scope, message: msg('letter'), triggerPolicy: 'reply' });
+        await service.submit({ scope, message: msg('human', 'user'), triggerPolicy: 'reply' });
+        writes = 0;
+        const relay = service.relay(scope, 'round-1', { saved: true });
+        if (at) await waiting;
+        const stopping = service.cancelPending(scope);
+        open();
+        await Promise.all([relay, stopping]);
+        await tick();
+        assert.deepEqual(service.returnedMessages().map(entry => entry.message.id), ['human'], `第 ${at} 次`);
+        assert.deepEqual(history.map(item => item.message.id), ['letter'], `第 ${at} 次`);
+        assert.deepEqual([advances, service.snapshot(scope), service.leases.size], [[], [], 0], `第 ${at} 次`);
+    }
+});
+
 test('admission records real deferral separately from durable acceptance', async () => {
     const { service } = await fixture();
     await service.acquire(scope, 'active-round');

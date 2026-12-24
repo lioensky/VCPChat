@@ -419,19 +419,20 @@ class TopicMessageAdmission {
      * 停止移出的排队：没入场的用户消息交还输入框；别处来的信照常入场，只是不再触发回复。
      * 日志写不进去也照办，磁盘由下一次写入补齐；其间退出应用，重启后仍在排队里。
      */
-    async stopEntries(scope, ids) {
+    async stopEntries(scope, ids, entries = this.entries, leases = this.standaloneLeases) {
         const next = [];
-        for (const entry of this.entries) {
+        for (const entry of entries) {
             if (!ids.has(entry.entryId)) next.push(entry);
             else if (entry.committed) continue;
             else if (entry.message.role === 'user') {
                 this.returned.push({ entryId: entry.entryId, scope: entry.scope, message: entry.message, state: 'returned' });
             } else next.push({ ...entry, state: 'queued', error: null, triggerPolicy: 'none' });
         }
-        try { await this.save(next); }
+        try { await this.save(next, leases); }
         catch (error) {
             this.logger.warn?.('[Admission] stop journal failed', error);
             this.entries = next;
+            this.standaloneLeases = leases;
             this.notify();
         }
         for (const id of ids) this.cancelledEntryIds.delete(id);
@@ -621,10 +622,13 @@ class TopicMessageAdmission {
 
     async pauseCancelledRelay(scope, attempt = null) {
         const key = conversationKey(scope);
-        const paused = attempt?.stopIds
-            ? this.entries.filter(entry => !attempt.stopIds.has(entry.entryId))
-            : this.entries.map(entry => conversationKey(entry.scope) === key
-                ? { ...entry, state: 'recovered', error: '用户取消中继，等待明确继续' } : entry);
+        if (attempt?.stopIds) {
+            this.leases.delete(key);
+            await this.stopEntries(scope, attempt.stopIds);
+            return;
+        }
+        const paused = this.entries.map(entry => conversationKey(entry.scope) === key
+            ? { ...entry, state: 'recovered', error: '用户取消中继，等待明确继续' } : entry);
         try { await this.save(paused); }
         catch (error) {
             // A rejected write may have reached disk. Never let a later submit
@@ -667,12 +671,11 @@ class TopicMessageAdmission {
                 && (this.rounds.get(key) || 0) >= this.maxAutoRounds;
             if (attempt.cancelled || budgetBlocked) {
                 const reason = attempt.cancelled ? '用户取消中继，等待明确继续' : '自动推进预算已耗尽，等待人类确认继续';
-                await this.save(attempt.stopIds
-                    ? remaining.filter(entry => !attempt.stopIds.has(entry.entryId))
-                    : remaining.map(entry => conversationKey(entry.scope) === key
-                        ? { ...entry, state: 'recovered', error: reason } : entry),
-                    this.standaloneLeases.filter(lease =>
-                        !(conversationKey(lease.scope) === key && lease.token === token)));
+                const leases = this.standaloneLeases.filter(lease =>
+                    !(conversationKey(lease.scope) === key && lease.token === token));
+                if (attempt.stopIds) await this.stopEntries(scope, attempt.stopIds, remaining, leases);
+                else await this.save(remaining.map(entry => conversationKey(entry.scope) === key
+                    ? { ...entry, state: 'recovered', error: reason } : entry), leases);
                 this.leases.delete(key);
                 this.notify();
                 return { success: true, cancelled: attempt.cancelled, paused: true,
