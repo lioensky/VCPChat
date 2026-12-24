@@ -348,6 +348,7 @@ export function createMainChatSurfaceAdapter({
         streamRoutes: Object.freeze({ register: registerStreamRoute }),
         acceptStreamEvent(event) {
             if (disposed) return false;
+            if (event?.type === 'stream-saved') return recovery.settle(event.context, event.messageId);
             const accepted = bridge.accept(event);
             // 停止早于请求登记时 Main 当时无从中止；它的首包说明请求还活着，补一次。
             if (!accepted && event?.mainLane && stoppedBeforeStart.delete(event.messageId)) {
@@ -375,7 +376,7 @@ export function createMainChatSurfaceAdapter({
                 finally { clearTimeout(timer); }
             });
         },
-        /** 占位出现后、请求发出前已按停止：发起方不应再发。 */
+        /** 占位出现后、请求发出前已按停止：发起方不应再发。请求已被 Main 停下或拒发时也由此清掉登记。 */
         takeStoppedBeforeStart: messageId => stoppedBeforeStart.delete(messageId),
         cancelStream(messageId, reason, pendingContext) {
             if (disposed) return Promise.resolve(null);

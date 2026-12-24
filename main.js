@@ -1914,7 +1914,8 @@ if (!gotTheLock) {
             historyMutationQueue,
             topicAdmission: topicAdmissionHost.service,
             jevService: globalJevService,
-            gameService
+            gameService,
+            getMainWindow: () => mainWindow
         });
         regexHandlers.initialize({ AGENT_DIR });
         chatHandlers.initialize(mainWindow, {

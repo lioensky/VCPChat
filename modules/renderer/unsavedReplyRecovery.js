@@ -36,6 +36,22 @@ export function createUnsavedReplyRecovery(root, services) {
         }
     }
 
+    function settle(context, id) {
+        const entry = pending.get(keyOf(context, id));
+        if (!entry) return false;
+        pending.delete(keyOf(context, id));
+        const host = entry.notice.parentNode;
+        entry.notice.remove();
+        if (host) {
+            host.dataset.vcpPersistenceState = 'saved';
+            delete host.dataset.vcpPersistenceError;
+            host.removeAttribute('aria-label');
+            host.removeAttribute('title');
+        }
+        if (!pending.size) { observer?.disconnect(); observer = null; }
+        return true;
+    }
+
     function retain(projected, error) {
         const { context, messageId } = projected;
         if (!context?.agentId || !context.topicId || context.isGroupMessage ||
@@ -67,16 +83,7 @@ export function createUnsavedReplyRecovery(root, services) {
                 button.disabled = false;
                 return;
             }
-            pending.delete(key);
-            const host = notice.parentNode;
-            notice.remove();
-            if (host) {
-                host.dataset.vcpPersistenceState = 'saved';
-                delete host.dataset.vcpPersistenceError;
-                host.removeAttribute('aria-label');
-                host.removeAttribute('title');
-            }
-            if (!pending.size) { observer?.disconnect(); observer = null; }
+            settle(entry.context, message.id);
         });
         if (!observer) {
             observer = new doc.defaultView.MutationObserver(refresh);
@@ -86,6 +93,7 @@ export function createUnsavedReplyRecovery(root, services) {
     }
     return {
         retain,
+        settle, // 已存上（点重试，或宿主自动补存）
         has: (context, id) => pending.has(keyOf(context, id)),
         dispose() {
             observer?.disconnect();

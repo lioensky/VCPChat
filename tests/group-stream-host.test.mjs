@@ -146,7 +146,8 @@ async function fixture({ entries = ALL, mode = 'sequential', members = ['a'], hi
         replies: () => f.history().filter(message => message.role === 'assistant'),
         idle: () => waitFor(() => !groupChat.hasActiveGroupWork() && admission.service.leases.size === 0, 'group not idle'),
         async request(count) { await waitFor(() => requests.length >= count, `request ${count}`); return requests[count - 1]; },
-        navigate() { window.webContents.emit('did-start-navigation', {}, 'file:///main.html', false, true); window.webContents.send = () => {}; },
+        navigate() { window.webContents.emit('did-navigate', {}, 'file:///main.html'); window.webContents.send = () => {}; },
+        cancelledNavigation() { window.webContents.emit('did-start-navigation', {}, 'https://example.com/', false, true); },
         reload(options) { f.navigate(); return openDocument(options); },
         closeWindow() { window.webContents.dead = true; window.webContents.emit('destroyed'); },
         rebuildWindow() { window = makeWindow(2); return openDocument(); },
@@ -443,6 +444,22 @@ test('关窗后发言做完并写一次；重建窗口按顺序补上错过的�
     } finally { await f.close(); }
 });
 
+test('点外部链接等没有提交的导航：文档还在，正文不断', async () => {
+    const f = await fixture({ mode: 'invite_only', history: seed });
+    try {
+        void speak.invite(f);
+        const request = await f.request(1);
+        request.text('前');
+        await waitFor(() => f.doc.last()?.text === '前');
+        f.cancelledNavigation();
+        request.text('后');
+        await waitFor(() => f.doc.last().text === '前后', 'body after cancelled navigation');
+        request.done();
+        await f.idle();
+        await waitFor(() => f.doc.last().state === 'done');
+    } finally { await f.close(); }
+});
+
 test('桌面推送：话题不在屏幕上也收到完整正文', async () => {
     const f = await fixture();
     try {
@@ -559,6 +576,6 @@ test('代际：旧生产者、迟到终态和旧确认都不得复活', () => {
     assert.deepEqual(host.stats(), { live: 0, unseen: 0, watchers: 2 });
     host.unsubscribe({}, watched.subscriptionId);
     assert.equal(host.stats().watchers, 2, '别的窗口不能退订');
-    webContents.emit('did-start-navigation', {}, '', false, true);
+    webContents.emit('did-navigate', {}, '');
     assert.equal(host.stats().watchers, 0);
 });

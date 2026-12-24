@@ -573,3 +573,30 @@ test('待核实保留排队和租约，凭原 token 释放后继续；旧 token 
     await tick();
     assert.equal(advances[1].messageId, 'later');
 });
+
+test('停止恰好碰上推进，或准入日志写失败：取消的提问照样交还，不静默丢掉', async () => {
+    for (const mode of ['draining', 'journal']) {
+        let hold = null, fail = false;
+        const f = await fixture({ store: { load: async () => [], save: async () => {
+            if (fail) { fail = false; throw new Error('日志写入失败'); }
+            await hold;
+        } } });
+        await f.service.acquire(scope, 'round-1');
+        await f.service.submit({ scope, message: msg('q', 'user'), triggerPolicy: 'reply' });
+        if (mode === 'draining') {
+            await f.service.release(scope, 'round-1');
+            let open;
+            hold = new Promise(resolve => { open = resolve; });
+            await tick(); // 正在写“开始提交”
+            const stopping = f.service.cancelPending(scope);
+            open();
+            assert.deepEqual((await stopping).dropped.map(m => m.id), ['q'], mode);
+        } else {
+            fail = true;
+            assert.deepEqual((await f.service.cancelPending(scope)).dropped.map(m => m.id), ['q'], mode);
+            await f.service.release(scope, 'round-1');
+        }
+        await tick();
+        assert.deepEqual([f.history, f.service.snapshot(scope)], [[], []], mode);
+    }
+});

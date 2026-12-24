@@ -2,6 +2,7 @@
 const { randomUUID } = require('node:crypto');
 const { conversationKey } = require('../modules/services/historyMutationQueue');
 const { createStreamSubscriptions } = require('../modules/services/streamSubscriptions');
+const { onSenderGone } = require('../modules/ipc/senderLifetime');
 const { createStreamSession } = require('../modules/chat/streamSession.js');
 const { buildTerminalPayload } = require('../modules/chat/streamTerminalPayload.js');
 
@@ -32,19 +33,13 @@ function createGroupStreamHost({ entries = {}, getWindow, subscriptions = create
 
     function observe(sender) {
         detachObserver?.();
-        const lost = () => { observer = null; detachObserver(); };
-        const navigate = (_event, _url, inPlace, main) => { if (main && !inPlace) lost(); };
-        sender.on('destroyed', lost);
-        sender.on('render-process-gone', lost);
-        sender.on('did-start-navigation', navigate);
         observer = sender;
         epoch++;
+        const release = onSenderGone(sender, () => { observer = null; detachObserver(); });
         detachObserver = () => {
             detachObserver = null;
             unwatch();
-            sender.removeListener('destroyed', lost);
-            sender.removeListener('render-process-gone', lost);
-            sender.removeListener('did-start-navigation', navigate);
+            release();
         };
     }
 

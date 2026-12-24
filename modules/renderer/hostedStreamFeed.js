@@ -32,6 +32,7 @@ export function createHostedStreamFeed({ chatAPI, isHidden = () => document.hidd
     function close(run) {
         const { observer, subscriptionId } = run;
         run.observer = run.subscriptionId = null;
+        run.again = false;
         observer?.dispose();
         if (subscriptionId) chatAPI.unsubscribeChatStream(subscriptionId);
     }
@@ -72,7 +73,11 @@ export function createHostedStreamFeed({ chatAPI, isHidden = () => document.hidd
             } else if (snapshot) {
                 run.subscriptionId = snapshot.subscriptionId;
                 observer.start(snapshot);
-            } else close(run); // 已经提交，终态事件带着全文
+            } else { // 已经结束，或会话还没就绪；后者会再来一次 stream-body，可能早于这个空回执
+                const again = run.again;
+                close(run);
+                if (again) sync(run);
+            }
         }).catch(error => {
             if (run.observer === observer) close(run);
             reportError('[HostedStreamFeed] subscribe failed', error);
@@ -92,7 +97,7 @@ export function createHostedStreamFeed({ chatAPI, isHidden = () => document.hidd
         if (!run && event.type === 'start') {
             const { messageId, context, mainLane, hosted } = event;
             run = { head: { messageId, context, mainLane, hosted, streamOperationId: id },
-                length: 0, tools: 0, drafting: false, desktopPush: false, observer: null, subscriptionId: null };
+                length: 0, tools: 0, drafting: false, desktopPush: false, observer: null, subscriptionId: null, again: false };
             runs.set(id, run);
         }
         if (run && event.desktopPush) run.desktopPush = true;
@@ -105,7 +110,12 @@ export function createHostedStreamFeed({ chatAPI, isHidden = () => document.hidd
             }
             return publish(event);
         }
-        if (event.type !== 'stream-body') publish(event);
+        if (event.type === 'stream-closed') { // 显式停止，终稿由停止方取得
+            if (run) { runs.delete(id); close(run); }
+            return undefined;
+        }
+        if (event.type === 'stream-body') { if (run?.observer && !run.subscriptionId) run.again = true; }
+        else publish(event);
         if (run) sync(run);
     }
 
