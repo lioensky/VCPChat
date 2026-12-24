@@ -57,7 +57,7 @@ test('v2 atomically preserves frozen messages and standalone leases; v1 migrates
     assert.deepEqual(await fs.readdir(root), ['journal.json']);
 });
 
-test('disk restart clears interrupted ownership and staging without history replay', async t => {
+test('disk restart clears interrupted ownership and pauses staging without history replay', async t => {
     const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-lease-recover-'));
     t.after(() => fs.remove(root));
@@ -83,13 +83,13 @@ test('disk restart clears interrupted ownership and staging without history repl
     const recovered = create();
     t.after(() => recovered.dispose());
     await recovered.initialize();
-    assert.deepEqual(recovered.snapshot(scope), []);
+    assert.deepEqual(recovered.snapshot(scope).map(entry => [entry.message.id, entry.state]), [['pending', 'recovered']]);
     assert.equal(recovered.snapshot(other)[0].state, 'recovered');
     assert.equal(recovered.leases.size, 0);
     const cleaned = await store.loadState();
     assert.deepEqual(cleaned.standaloneLeases, []);
-    assert.equal(cleaned.entries.length, 1);
-    assert.equal(cleaned.entries[0].scope.topicId, 'other');
+    assert.deepEqual(cleaned.entries.map(entry => entry.scope.topicId), ['t', 'other']);
+    await recovered.withdraw(scope, cleaned.entries[0].entryId);
     assert.equal((await recovered.acquire(scope, 'retry')).success, true);
 });
 

@@ -94,22 +94,20 @@ class TopicMessageAdmission {
                 }
                 leaseKeys.add(key);
             }
-            const interrupted = new Set(state.standaloneLeases.map(lease => conversationKey(lease.scope)));
+            // 被中断的那一轮已在聊天记录里，不自动重放；其余排队保留，等用户继续。
+            const interrupted = entry => ['advancing', 'uncertain'].includes(entry.state)
+                || Boolean(entry.leaseToken) || entry.kind === 'lease-diagnostic';
             const seen = new Set();
             for (const entry of saved) {
-                const key = conversationKey(entry.scope);
+                conversationKey(entry.scope);
                 if (!entry.entryId || !entry.message?.id || seen.has(entry.entryId)) {
                     throw new TypeError('Invalid admission entry');
                 }
                 seen.add(entry.entryId);
-                if (['advancing', 'uncertain', 'failed'].includes(entry.state)
-                    || entry.kind === 'lease-diagnostic') interrupted.add(key);
             }
-            // Frontend recovery never replays interrupted work or waits for a terminal.
-            // Drop the entire interrupted topic's staging, not durable chat history.
-            this.entries = saved.filter(entry => !interrupted.has(conversationKey(entry.scope)))
+            this.entries = saved.filter(entry => !interrupted(entry))
                 .map(entry => ({ ...copy(entry), state: 'recovered', error: null }));
-            if (interrupted.size) await this.writeJournal(this.entries, [], [...this.dispatchReceipts.values()]);
+            if (state.standaloneLeases.length || this.entries.length < saved.length) await this.writeJournal(this.entries, [], [...this.dispatchReceipts.values()]);
             this.ready = true;
             this.notify();
         });
@@ -389,7 +387,9 @@ class TopicMessageAdmission {
             const entry = this.entries.find(item =>
                 item.entryId === entryId && conversationKey(item.scope) === key);
             if (!entry) return { success: false, code: 'NOT_PENDING' };
-            if (entry.committed || entry.commitStarted) return { success: false, code: 'ALREADY_COMMITTED' };
+            // 已在聊天记录里、停着等继续的，撤回只是不再推进，记录不动。
+            const paused = entry.committed && ['recovered', 'failed'].includes(entry.state);
+            if (!paused && (entry.committed || entry.commitStarted)) return { success: false, code: 'ALREADY_COMMITTED' };
             // Draining and withdrawal use the same serial authority.
             await this.save(this.entries.filter(item => item !== entry));
             this.schedule(scope);
@@ -476,13 +476,24 @@ class TopicMessageAdmission {
         return this.fail(scope, token, error);
     }
 
-    async failNow(scope, token, error) {
+    /**
+     * 这一轮生成失败：归还占用。它已在聊天记录里，不再重放；其余排队暂停等用户继续，不丢。
+     * started 为 false 表示请求从没发出，这一轮也留着，继续时重新推进。
+     */
+    async failNow(scope, token, error, { started = true } = {}) {
         this.assertReady();
         const key = conversationKey(scope);
         if (this.leases.get(key) !== token) return { success: false, code: 'STALE_LEASE' };
         const attempt = this.relayAttempts.get(key);
         if (attempt) attempt.cancelled = true;
-        const next = this.entries.filter(entry => conversationKey(entry.scope) !== key);
+        const reason = String(error?.message || error || '');
+        const next = this.entries
+            .filter(entry => !(started && conversationKey(entry.scope) === key && entry.leaseToken === token))
+            .map(entry => {
+                if (conversationKey(entry.scope) !== key) return entry;
+                if (entry.leaseToken === token) return { ...entry, state: 'failed', leaseToken: null, error: reason };
+                return entry.state === 'queued' ? { ...entry, state: 'recovered', error: `上一轮未完成：${reason}` } : entry;
+            });
         const leases = this.standaloneLeases.filter(lease => conversationKey(lease.scope) !== key);
         for (const wake of [...this.waiters]) {
             if (wake.admissionWait?.key === key) wake(Object.assign(
@@ -503,12 +514,12 @@ class TopicMessageAdmission {
             }
             this.notify();
         }
-        this.logger.warn?.('[Admission] failed topic cleared', { scope, error: String(error?.message || error || '') });
+        this.logger.warn?.('[Admission] generation failed, queue paused', { scope, error: reason });
         return { success: true, cleared: true };
     }
 
-    fail(scope, token, error) {
-        return this.run(() => this.failNow(scope, token, error));
+    fail(scope, token, error, outcome) {
+        return this.run(() => this.failNow(scope, token, error, outcome));
     }
     transferToWaiting(scope, token, handoffOwner) {
         return this.run(async () => {
@@ -800,7 +811,7 @@ class TopicMessageAdmission {
                 })).catch(error => {
                     this.run(async () => {
                         if (this.leases.get(key) !== token) return;
-                        await this.failNow(scope, token, error);
+                        await this.failNow(scope, token, error, { started: false });
                     }).catch(storeError => this.logger.error?.('[Admission] advance failure journal', storeError));
                 });
             });
