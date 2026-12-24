@@ -252,7 +252,7 @@ function createFixture(options = {}) {
         historyMutationAuthority: compactionDependencies.createChatHistoryMutationAuthority({
             repository: {
                 getHistory: (id, _type, topic) => electronAPI.getChatHistory(id, topic),
-                saveHistory: (id, _type, topic, messages) => electronAPI.saveChatHistory(id, topic, messages),
+                saveHistory: (id, _type, topic, messages, ...rest) => electronAPI.saveChatHistory(id, topic, messages, ...rest),
             },
         }),
         ...options.initOverrides,
@@ -1250,6 +1250,42 @@ test('a side conversation send leaves the main topic unread state and item list 
     assert.equal(fixture.unreadRefreshes(), 1);
 });
 
+
+test('上一条回复正在后台补存时接着提问：历史变了就重读再存，不盖掉那条回复', async () => {
+    for (const keepConcurrentReply of [true, false]) {
+        const fixture = createFixture();
+        const selectedA = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
+        await new Promise(resolve => setImmediate(resolve));
+        fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
+        await selectedA;
+        fixture.setPersistedHistory('agent-a', 'topic-side', [{ id: 'q1', role: 'user', content: '问' }]);
+        const received = [], save = fixture.electronAPI.saveChatHistory;
+        fixture.electronAPI.saveChatHistory = async (itemId, topicId, messages, options) => {
+            received.push(options);
+            if (received.length === 1 && keepConcurrentReply) {
+                fixture.setPersistedHistory(itemId, topicId, [...fixture.persistedHistory(itemId, topicId), { id: 'a1', role: 'assistant', content: '答' }]);
+            }
+            if (options?.expectedHistory && JSON.stringify(options.expectedHistory) !== JSON.stringify(fixture.persistedHistory(itemId, topicId))) {
+                throw Object.assign(new Error('历史已被其他操作修改'), { code: 'HISTORY_CONFLICT' });
+            }
+            return save(itemId, topicId, messages);
+        };
+        let history = [{ id: 'q1', role: 'user', content: '问' }];
+        await fixture.chatManager.handleSendMessage({
+            content: '再问', attachments: [], input: fixture.window.document.createElement('textarea'), keepConcurrentReply,
+            conversation: {
+                selectedItemRef: { get: () => ({ ...fixture.configs['agent-a'], type: 'agent', config: fixture.configs['agent-a'] }) },
+                topicIdRef: { get: () => 'topic-side' },
+                historyRef: { get: () => history, set: value => { history = value; } },
+            },
+        });
+        assert.deepEqual(fixture.persistedHistory('agent-a', 'topic-side').map(m => m.content),
+            keepConcurrentReply ? ['问', '答', '再问'] : ['问', '再问']);
+        assert.equal(fixture.sentRequests.length, 1);
+        if (!keepConcurrentReply) assert.deepEqual(received, [undefined], '平时的保存方式不变');
+        fixture.dom.window.close();
+    }
+});
 
 test('stream budget overflow invokes normal interrupt before terminal or interrupt acknowledgement', async () => {
     const acknowledgement = deferred();

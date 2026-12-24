@@ -89,6 +89,7 @@ function createChatStreamHost({
             finish() { op.streaming = false; },
         };
         op.ended = new Promise(resolve => { op.end = resolve; });
+        op.connected = new Promise(resolve => { op.ready = resolve; });
         ops.set(id, op);
         if (entry.durable) owners.set(ownerKey(op), op);
         return op;
@@ -112,6 +113,7 @@ function createChatStreamHost({
         op.session = session;
         try { op.facts = subscriptions?.open({ messageId: op.id, operationId: op.operationId, session }); }
         catch (error) { logger.warn('[ChatStreamHost] subscription open failed', error.message); }
+        op.ready();
         let tail = '';
         session.subscribe(event => {
             if (event.type !== 'chunk' || op.desktopPush) return;
@@ -153,6 +155,8 @@ function createChatStreamHost({
             let key;
             try { key = conversationKey(target); } catch { return null; }
             op = [...ops.values()].findLast(entry => entry.key === key && !entry.saved && !entry.retired);
+            // 已登记、会话还没就绪：等它就绪或结束再答复，否则界面会以为没有未完成的回复。
+            if (op && !op.facts && !op.session && !op.terminal) return Promise.race([op.connected, op.ended]).then(() => subscribe(sender, target, level));
         }
         if (!op?.facts || !Object.values(STREAM_LEVELS).includes(level)) return null;
         const view = views.get(sender);
@@ -197,10 +201,11 @@ function createChatStreamHost({
         return true;
     }
 
-    /** 入口自己提交：终态照原样交给窗口，另附全文供它补齐尾部；宿主不写任何东西。 */
+    /** 入口自己提交：终态照原样交给窗口，另附全文和工具分段供它补齐尾部；宿主不写任何东西。 */
     function finishOwn(op, { mainLane, terminalMessage, ...packet }, silent) {
         const body = op.session?.snapshot.text ?? '';
-        op.terminal = Object.assign(packet, { hosted: true, streamOperationId: op.operationId, body, bodyLength: body.length });
+        op.terminal = Object.assign(packet, { hosted: true, streamOperationId: op.operationId, body, bodyLength: body.length,
+            segments: terminalMessage.assistantSegments });
         op.end();
         if (silent) status(op, 'stream-closed');
         else deliver(op, op.terminal);
@@ -226,7 +231,12 @@ function createChatStreamHost({
             // 与 topic-admission:persist-assistant 相同的按 ID 合并规则。
             await historyQueue.mutate(op.scope, history => {
                 const index = history.findIndex(item => item.id === op.id);
-                if (index < 0) return [...history, terminal];
+                if (index < 0) {
+                    // 没有占用的入口，补存可能晚于后来的提问：按时间放回原位。
+                    const at = op.entry.admitted ? history.length
+                        : history.findLastIndex(item => !(Number(item.timestamp) > terminal.timestamp)) + 1;
+                    return history.toSpliced(at, 0, terminal);
+                }
                 if (history[index].role !== 'assistant') throw new Error('终稿 ID 与非 assistant 消息冲突');
                 history[index] = { ...history[index], ...terminal };
                 if (!terminal.assistantSegments) delete history[index].assistantSegments;
@@ -273,7 +283,8 @@ function createChatStreamHost({
             if (!op.entry.admitted && op.error) hold(op); // 原窗口没来得及处理就消失了
             return;
         }
-        const done = !op.entry.admitted && op.saved; // 没有占用要还，存上即完
+        // 没有占用要还的：存上即完；换过文档的也不会再有窗口来认领。
+        const done = !op.entry.admitted && (op.saved || op.handedOver);
         if (done || op.retracted || op.settleWhenDone || !op.view.live) void settle(op);
         else later(op, op.decision?.needsCompression && op.kind === 'completed' ? compactionTimeoutMs : settleTimeoutMs, settle);
     }
@@ -335,7 +346,7 @@ function createChatStreamHost({
         if (!op.settledOk || (!op.saved && !op.deferred && !op.retracted) || unclaimed) return;
         op.retired = true;
         if (!op.saved) { // 没有可提交的历史；只看状态的观察者要知道不会再有 committed
-            if (op.entry.durable) fact(op, 'control', { type: 'withdrawn' });
+            if (op.entry.durable) fact(op, 'control', { type: 'withdrawn', ...(op.kind === 'failed' && op.terminal?.error ? { error: op.terminal.error } : {}) });
             fact(op, 'close');
         }
         op.session = op.facts = null;
@@ -445,6 +456,8 @@ function createChatStreamHost({
             watchers?.delete(id);
         },
         get(id) { const op = ops.get(id); return op?.streaming ? op : undefined; },
+        /** 侧聊还有没收完或没存上的回复；主聊由话题准入计入。 */
+        hasActiveSideWork: () => [...ops.values()].some(op => op.entry.survives && !op.entry.admitted && !op.settledOk),
         snapshot: () => [...ops.values()].filter(op => op.streaming).map(op => ({
             senderId: op.sender?.id ?? null, requestId: op.id, messageId: op.id, agentId: op.scope.itemId,
             topicId: op.scope.topicId, operation: 'chat:stream', cancelOnNavigation: !op.entry.survives,

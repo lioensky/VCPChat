@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { createHostedStreamFeed } from '../modules/renderer/hostedStreamFeed.js';
 import { observeChatRun } from '../modules/renderer/chatRunObserver.js';
+import { createWindowStreamRuntime } from '../modules/renderer/windowStreamRuntime.js';
 
 const require = createRequire(import.meta.url);
 const handlersPath = require.resolve('../modules/ipc/chatHandlers.js');
@@ -105,6 +106,7 @@ async function fixture({ enabled = true, needsBody = () => true, settings = {} }
         network, handlers, requests, calls, writes, control, admission: admission.service, webContents, openDocument, doc: openDocument(),
         history: () => JSON.parse(fs.readFileSync(historyFile, 'utf8')),
         tasks: () => module.exports.getVcpStreamTaskSnapshot(),
+        activeSide: () => module.exports.hasActiveSideChatWork(),
         busy: () => admission.service.leases.size > 0,
         // 走真实入场：用户消息落盘并取得租约，再由窗口发出请求。
         async send(content = '问题') {
@@ -135,7 +137,7 @@ async function fixture({ enabled = true, needsBody = () => true, settings = {} }
         topicHistory: (topicId, initial) => {
             const file = path.join(userData, scope.itemId, 'topics', topicId, 'history.json');
             if (initial) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(initial)); }
-            return { read: () => JSON.parse(fs.readFileSync(file, 'utf8')), exists: () => fs.existsSync(file),
+            return { write: history => fs.writeFileSync(file, JSON.stringify(history)), read: () => JSON.parse(fs.readFileSync(file, 'utf8')), exists: () => fs.existsSync(file),
                 remove: () => fs.rmSync(path.dirname(file), { recursive: true }) };
         },
         // 不经准入的入口：直接发请求。
@@ -777,16 +779,26 @@ test('侧聊：旧文档迟到的发送被拒绝；没有窗口时一直补存�
     assert.deepEqual([op.saved, mutations.length], [true, 6]);
 });
 
-test('侧聊：刷新后上游没给出任何内容，观察者得到 withdrawn 而不是一直等', async () => {
-    const { f, answers } = await side();
-    try {
-        f.reload();
-        f.doc = f.openDocument();
-        const run = await observeChatRun({ chatAPI: f.doc.api, target: sideScope });
-        f.network.stream.enqueue(sse('[DONE]'));
-        assert.equal((await run.done).type, 'withdrawn');
-        assert.equal(answers().length, 0);
-    } finally { await f.close(); }
+test('侧聊：刷新后一个字没收到就结束、停止或出错，观察者立即得到结论', async () => {
+    const endings = {
+        done: f => f.network.stream.enqueue(sse('[DONE]')),
+        stop: f => f.doc.api.interruptVcpRequest({ messageId: 's1', closeLocal: true }),
+        error: f => f.network.stream.error(new Error('断线')),
+    };
+    for (const [name, end] of Object.entries(endings)) {
+        const { f, answers } = await side();
+        try {
+            f.reload();
+            f.doc = f.openDocument();
+            const run = await observeChatRun({ chatAPI: f.doc.api, target: sideScope });
+            await end(f);
+            const event = await Promise.race([run.done, new Promise(resolve => { setTimeout(resolve, 1000, null).unref(); })]);
+            assert.equal(event?.type, 'withdrawn', name + ' 应在 1 秒内有结论');
+            if (name === 'error') assert.match(event.error, /断线/);
+            else assert.equal(event.error, undefined);
+            assert.equal(answers().length, 0);
+        } finally { await f.close(); }
+    }
 });
 
 for (const [name, key, topicId] of [['助手窗', 'assistantStreamHost', 'assistant_chat'], ['语音窗', 'voiceStreamHost', `voicechat_${scope.itemId}`]]) {
@@ -833,6 +845,110 @@ for (const [name, key, topicId] of [['助手窗', 'assistantStreamHost', 'assist
         } finally { await f.close(); }
     });
 }
+
+test('助手窗、语音窗：终态先于最后的正文包到达时，工具调用和草稿不丢、位置不变', async () => {
+    const call = finish => ({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'search', arguments: '{"q":1}' } }] }, ...finish }] });
+    const done = call({ finish_reason: 'tool_calls' });
+    const cases = [[done], [call({})], [done, text('后说')], [{ vcp_fc_preview: { parts: [{ index: 0, name: 'search', arguments: '{"q"' }] } }]];
+    for (const tail of cases) {
+        const results = [];
+        for (const on of [false, true]) {
+            const f = await fixture({ enabled: false, settings: { assistantStreamHost: on } }), doc = f.auxiliary();
+            let payload = null;
+            const runtime = createWindowStreamRuntime({ root: { querySelector: () => null }, contextFilter: Boolean, reportError() {},
+                streamProjection: { startStreamingMessage: async () => true, appendStreamChunk: () => true,
+                    projectStreamTerminal: (messageId, _reason, context, value) => { payload = value; return { messageId, context, history: [], content: '' }; } },
+                historyPersistence: { commit: async value => value } });
+            doc.feed.onVCPStreamEvent(event => runtime.accept(event), () => true);
+            try {
+                await f.request(doc, 'assistant_chat', 'v1');
+                f.network.stream.enqueue(sse(text('先说')));
+                await waitFor(() => doc.text() === '先说');
+                await new Promise(resolve => setTimeout(resolve, 40));
+                for (const chunk of [text('甲'), ...tail, '[DONE]']) f.network.stream.enqueue(sse(chunk));
+                await waitFor(() => payload);
+                results.push([payload.fullResponse, payload.assistantSegments]);
+            } finally { await f.close(); }
+        }
+        assert.ok(results[0][1]?.some(segment => segment.tool_calls || segment.tool_call_draft));
+        assert.deepEqual(results[1], results[0]);
+    }
+});
+
+test('侧聊：上游接受了中止却不断流时，三秒后由主进程断开，迟到的内容不写进历史', async () => {
+    const { f, answers } = await side({ enabled: false, settings: { sideChatStreamHost: true, vcpServerUrl: 'http://controlled.invalid', vcpApiKey: '' } });
+    try {
+        assert.equal((await f.doc.api.interruptVcpRequest({ messageId: 's1' })).success, true);
+        assert.equal(f.network.aborted, undefined, '先给上游时间自己收尾');
+        await waitFor(() => f.network.aborted === true);
+        await waitFor(() => f.tasks().length === 0);
+        assert.equal(answers().length, 0);
+
+        await f.request(f.doc, SIDE, 's2');
+        f.network.stream.enqueue(sse(text('已收到')));
+        await waitFor(() => f.doc.text() === '已收到');
+        await f.doc.api.interruptVcpRequest({ messageId: 's2' });
+        await waitFor(() => answers().length === 1);
+        assert.deepEqual([answers()[0].content, answers()[0].finishReason], ['已收到', 'cancelled']);
+    } finally { await f.close(); }
+});
+
+test('侧聊：请求刚登记、会话还没就绪就刷新，新界面仍能等到这条回复', async () => {
+    const f = await fixture(sideOn);
+    try {
+        const file = f.topicHistory(SIDE, [question]);
+        const sending = f.request(f.doc, SIDE, 's1');
+        assert.equal(f.tasks().length, 1);
+        f.reload();
+        f.doc = f.openDocument();
+        const watching = observeChatRun({ chatAPI: f.doc.api, target: sideScope });
+        await sending;
+        const run = await watching;
+        assert.equal(run?.messageId, 's1');
+        f.network.stream.enqueue(sse(text('回答')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        assert.equal((await run.done).type, 'committed');
+        assert.deepEqual(file.read().map(m => m.content), ['问', '回答']);
+    } finally { await f.close(); }
+});
+
+test('侧聊：保存失败过的回复不算结束，补存成功后观察者得到 committed，并排在后来的提问之前', async () => {
+    const { f, file } = await side();
+    try {
+        f.network.stream.enqueue(sse(text('回答')));
+        await waitFor(() => f.doc.text() === '回答');
+        f.reload();
+        f.control.failWrites = 1;
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.control.failWrites === 0);
+        await tick();
+        file.write([question, { id: 'q2', role: 'user', content: '再问', timestamp: Date.now() + 1000 }]);
+        f.doc = f.openDocument();
+        const run = await observeChatRun({ chatAPI: f.doc.api, target: sideScope });
+        assert.equal(run.failed, true);
+        assert.equal((await run.done).type, 'committed');
+        assert.deepEqual(file.read().map(m => m.content), ['问', '回答', '再问']);
+    } finally { await f.close(); }
+});
+
+test('退出守卫：侧聊标签没打开时，生成中和没存上的回复仍计入', async () => {
+    const { f, answers } = await side();
+    try {
+        assert.equal(f.activeSide(), true);
+        f.network.stream.enqueue(sse(text('回答')));
+        await waitFor(() => f.doc.text() === '回答');
+        f.reload();
+        f.control.failWrites = 1;
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.control.failWrites === 0);
+        assert.deepEqual([f.tasks().length, f.activeSide()], [0, true]);
+        f.doc = f.openDocument(); // 界面重开时立即补存一次
+        await waitFor(() => answers().length === 1);
+        await waitFor(() => !f.activeSide());
+    } finally { await f.close(); }
+    const off = await side({ enabled: false });
+    try { assert.equal(off.f.activeSide(), false); } finally { await off.f.close(); }
+});
 
 test('开关关闭时各入口仍是原事件：逐片直送、无宿主标记、不落盘', async () => {
     for (const topicId of [SIDE, 'assistant_chat', `voicechat_${scope.itemId}`]) {

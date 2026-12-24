@@ -413,6 +413,7 @@ let requestLanes;
 let streamHost; // 应用级宿主；所有入口的开关都关闭时始终为空
 const findStreamTask = id => streamHost?.get(id) ?? requestLanes?.get(id);
 const INTERRUPT_TIMEOUT_MS = 5000;
+const INTERRUPT_SETTLE_MS = 3000; // 与 chatManager.js 里窗口等待收尾的时长一致
 
 function getVcpStreamTaskSnapshot() {
     return [...vcpStreamTasks.snapshot(), ...(requestLanes?.snapshot() || []), ...(streamHost?.snapshot() || [])];
@@ -2296,6 +2297,10 @@ function initialize(mainWindow, context) {
             if (responseError) return { success: false, error: responseError.message, status: responseError.status };
             console.log(`[Main - interrupt] Interrupt signal sent successfully for ${messageId}. Response:`, result.message);
             upstreamAccepted = true;
+            // 上游接受了却不断流：窗口等到点就本地放弃，这里同时断开，迟到的内容不会再写进历史。
+            if (task?.hosted && !task.entry.admitted && !closeLocal) {
+                setTimeout(() => { if (findStreamTask(messageId) === task) stopReader('interrupt-settle-timeout'); }, INTERRUPT_SETTLE_MS).unref?.();
+            }
             return { success: true, message: result.message };
 
         } catch (error) {
@@ -2551,5 +2556,6 @@ function initialize(mainWindow, context) {
 module.exports = {
     initialize,
     getVcpStreamTaskSnapshot,
+    hasActiveSideChatWork: () => streamHost?.hasActiveSideWork() ?? false,
     getBackgroundChatTransport,
 };

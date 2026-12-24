@@ -29,6 +29,18 @@ export function createHostedStreamFeed({ chatAPI, isHidden = () => document.hidd
         data(run, { choices: [{ delta: { content: fresh } }] });
     }
 
+    /** 按原位置补上还没收到的正文、工具调用和未完成的草稿。 */
+    function complete(run, segments, bodyLength) {
+        let position = 0, tools = 0;
+        for (const { content = '', tool_calls, tool_call_draft } of segments) {
+            const text = content.slice(0, bodyLength - position); // 正文之后是错误提示，由窗口自己加
+            append(run, position, text);
+            position += text.length;
+            if (tool_calls && ++tools > run.tools) { run.tools = tools; data(run, { vcpHostedToolCalls: tool_calls }); }
+            if (tool_call_draft) data(run, { vcp_fc_preview: { parts: tool_call_draft, replace: true } });
+        }
+    }
+
     function close(run) {
         const { observer, subscriptionId } = run;
         run.observer = run.subscriptionId = null;
@@ -106,7 +118,8 @@ export function createHostedStreamFeed({ chatAPI, isHidden = () => document.hidd
                 runs.delete(id);
                 close(run);
                 // 终态可能先于最后一个正文包到达；要正文的监听者从全文里补齐，桌面推送等不会缺尾。
-                if (wantsBody(run)) append(run, 0, (event.body ?? event.terminalMessage.content).slice(0, event.bodyLength));
+                if (wantsBody(run) && event.segments) complete(run, event.segments, event.bodyLength);
+                else if (wantsBody(run)) append(run, 0, (event.body ?? event.terminalMessage.content).slice(0, event.bodyLength));
             }
             return publish(event);
         }

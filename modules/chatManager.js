@@ -564,7 +564,7 @@ export const chatManager = (() => {
         return repository.getHistory(itemId, itemType, topicId);
     }
 
-    function saveHistory(itemId, itemType, topicId, history) {
+    function saveHistory(itemId, itemType, topicId, history, options) {
         if (Array.isArray(history) && topicId) {
             const manager = topicListManager || window.topicListManager;
             manager?.updateTopicMessageCount?.(topicId, history.length, {
@@ -579,10 +579,10 @@ export const chatManager = (() => {
                 itemType,
                 topicId,
                 category: 'chat-manager',
-            }, history).then(commit => commit.result || { success: true });
+            }, history, options).then(commit => commit.result || { success: true });
         }
         const repository = requireHistoryRepository();
-        return repository.saveHistory(itemId, itemType, topicId, history);
+        return repository.saveHistory(itemId, itemType, topicId, history, ...(options ? [options] : []));
     }
 
     // DOM Elements from renderer.js
@@ -673,10 +673,11 @@ export const chatManager = (() => {
     }
 
     // replacedIds：重新回复要换掉的旧问答，与新提问在同一次保存里替换
-    function persistOutgoingUserMessage(sendContext, userMessage, replacedIds = []) {
+    // concurrent：主进程可能正在补存上一条回复，读完之后历史变了就重读再存，不覆盖它
+    function persistOutgoingUserMessage(sendContext, userMessage, replacedIds = [], concurrent = false) {
         const signature = `${sendContext.agentId}:${sendContext.topicId}`;
         const previous = outgoingPersistenceQueues.get(signature) || Promise.resolve();
-        const operation = previous.catch(() => {}).then(async () => {
+        const persist = async (retries = 5) => {
             const persisted = await getHistory(sendContext.agentId, sendContext.itemType || 'agent', sendContext.topicId);
             if (!Array.isArray(persisted)) {
                 throw new Error(persisted?.error || '读取聊天记录失败');
@@ -685,17 +686,25 @@ export const chatManager = (() => {
             const nextHistory = kept.some(message => message?.id === userMessage.id)
                 ? kept
                 : [...kept, userMessage];
-            const saveResult = await saveHistory(
-                sendContext.agentId,
-                sendContext.itemType || 'agent',
-                sendContext.topicId,
-                nextHistory
-            );
+            let saveResult;
+            try {
+                saveResult = await saveHistory(
+                    sendContext.agentId,
+                    sendContext.itemType || 'agent',
+                    sendContext.topicId,
+                    nextHistory,
+                    concurrent ? { expectedHistory: persisted } : undefined
+                );
+            } catch (error) {
+                if (concurrent && error?.code === 'HISTORY_CONFLICT' && retries > 0) return persist(retries - 1);
+                throw error;
+            }
             if (saveResult?.success === false) {
                 throw new Error(saveResult.error || '保存聊天记录失败');
             }
             return nextHistory;
-        });
+        };
+        const operation = previous.catch(() => {}).then(() => persist());
         outgoingPersistenceQueues.set(signature, operation);
         operation.finally(() => {
             if (outgoingPersistenceQueues.get(signature) === operation) {
@@ -2905,7 +2914,7 @@ export const chatManager = (() => {
         try {
             sendHistory = existingCheckpoint
                 ? [...sendHistoryRef.get()]
-                : await persistOutgoingUserMessage(sendContext, userMessage, replacedMessageIds);
+                : await persistOutgoingUserMessage(sendContext, userMessage, replacedMessageIds, request?.keepConcurrentReply === true);
         } catch (error) {
             // The draft is consumed only after the durable write succeeds. If
             // persistence fails, retract the optimistic projection and leave
