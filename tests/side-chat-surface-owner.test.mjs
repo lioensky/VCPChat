@@ -772,6 +772,43 @@ test('没存上时接着提问：补存成功后等这一轮结束再并入，�
     } finally { finish?.(); await handle.dispose(); dom.window.close(); }
 });
 
+test('连续两条都没存上：编辑和删除不盖掉更早那条，它晚于后一条补存时也保得住', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    const old = { id: 'q0', role: 'user', content: '旧' }, q2 = { id: 'q2', role: 'user', content: '再问' }, a2 = { id: 'r2', role: 'assistant', content: '二' };
+    const f = diskCaps([old, q1, q2]), listeners = new Set();
+    f.caps.electronAPI.onChatStreamPacket = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+    f.caps.electronAPI.subscribeChatStream = async target => {
+        const messageId = typeof target === 'string' ? target : 'r2';
+        return { type: 'snapshot', subscriptionId: 'sub-' + messageId, operationId: 'op', messageId, generation: 1, revision: 1, baseRevision: 0, control: 1, at: 0,
+            text: '', preview: null, level: 1, controls: [{ seq: 1, revision: 1, at: 0, event: { type: 'persist_failed' } }], ...(messageId === 'r2' ? { earlier: ['r1'] } : {}) };
+    };
+    const saved = id => [...listeners].forEach(listener => listener({ type: 'control', subscriptionId: 'sub-' + id, operationId: 'op', generation: 1,
+        events: [{ seq: 2, revision: 2, at: 0, event: { type: 'committed' } }] }));
+    const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    try {
+        const form = container.querySelector('form'), list = container.querySelector('.side-chat-messages-container');
+        const remove = async id => {
+            list.insertAdjacentHTML('beforeend', `<div class="message-item user" data-message-id="${id}"><div class="md-content">x</div></div>`);
+            list.querySelector(`[data-message-id="${id}"] .md-content`).dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+            dom.window.document.querySelector('[data-side-chat-action="delete"]').click();
+            await waitFor(() => !f.disk.history.some(m => m.id === id));
+        };
+        await waitFor(() => !form.hasAttribute('aria-busy') && f.live().length === 3);
+        f.disk.history = [old, q1, q2, a2];
+        saved('r2');
+        await waitFor(() => f.live().includes('r2') && !form.hasAttribute('aria-busy'));
+        assert.equal(handle.hasActiveOperation(), true, '更早那条还没存上');
+        f.disk.beforeSave = () => { f.disk.beforeSave = null; f.disk.history = [old, q1, a1, q2, a2]; };
+        await remove('q0');
+        assert.deepEqual(f.disk.history.map(m => m.id), ['q1', 'r1', 'q2', 'r2']);
+        saved('r1');
+        await waitFor(() => f.live().includes('r1'));
+        assert.deepEqual(f.live(), ['q1', 'r1', 'q2', 'r2']);
+        await waitFor(() => !handle.hasActiveOperation());
+        assert.equal(listeners.size, 0);
+    } finally { await handle.dispose(); dom.window.close(); }
+});
+
 test('刷新后上一条回复没有生成：放开输入并说明原因', async () => {
     const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
     const f = pendingRunCaps();

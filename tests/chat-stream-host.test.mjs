@@ -931,6 +931,31 @@ test('侧聊：保存失败过的回复不算结束，补存成功后观察者�
     } finally { await f.close(); }
 });
 
+test('侧聊：连续两条都没存上时，按话题订阅会列出更早那条，两条都能单独等到补存', async () => {
+    const { f, file } = await side();
+    try {
+        for (const [id, body] of [['s1', '一'], ['s2', '二']]) {
+            if (id === 's2') await f.request(f.doc, SIDE, id);
+            f.network.stream.enqueue(sse(text(body)));
+            await waitFor(() => f.doc.text() === body);
+            f.reload();
+            f.control.failWrites = 9;
+            f.network.stream.enqueue(sse('[DONE]'));
+            await waitFor(() => f.control.failWrites < 9);
+            f.doc = f.openDocument();
+            await waitFor(() => f.control.failWrites < 8);
+        }
+        const last = await observeChatRun({ chatAPI: f.doc.api, target: sideScope });
+        assert.deepEqual([last.messageId, last.earlier], ['s2', ['s1']]);
+        const first = await observeChatRun({ chatAPI: f.doc.api, target: 's1' });
+        f.control.failWrites = 0;
+        f.reload();
+        f.doc = f.openDocument();
+        await waitFor(() => file.read().filter(m => m.role === 'assistant').length === 2);
+        assert.equal(first.failed, true);
+    } finally { await f.close(); }
+});
+
 test('退出守卫：侧聊标签没打开时，生成中和没存上的回复仍计入', async () => {
     const { f, answers } = await side();
     try {

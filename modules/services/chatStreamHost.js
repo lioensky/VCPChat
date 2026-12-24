@@ -149,12 +149,14 @@ function createChatStreamHost({
      * 发起窗口最高 L3；别的窗口默认看不到，只能由主进程 grant，窗口不能自己要。
      */
     function subscribe(sender, target, level = STREAM_LEVELS.LIVE) {
-        let op;
+        let op, earlier;
         if (typeof target === 'string') op = ops.get(target);
         else {
             let key;
             try { key = conversationKey(target); } catch { return null; }
-            op = [...ops.values()].findLast(entry => entry.key === key && !entry.saved && !entry.retired);
+            const pending = [...ops.values()].filter(entry => entry.key === key && !entry.saved && !entry.retired);
+            op = pending.pop();
+            earlier = pending.map(entry => entry.id); // 更早的几条也没存上
             // 已登记、会话还没就绪：等它就绪或结束再答复，否则界面会以为没有未完成的回复。
             if (op && !op.facts && !op.session && !op.terminal) return Promise.race([op.connected, op.ended]).then(() => subscribe(sender, target, level));
         }
@@ -165,7 +167,7 @@ function createChatStreamHost({
         const watcher = subscriptions.subscribe(op.id, packet => sender.send('chat-stream:packet', packet), { level: Math.min(level, allowed) });
         if (!watcher) return null;
         view.watchers.set(watcher.subscriptionId, watcher);
-        return watcher.snapshot;
+        return earlier?.length ? { ...watcher.snapshot, earlier } : watcher.snapshot;
     }
 
     /** 允许另一个窗口观察某话题，返回撤销函数。只授权观察，取消仍限发起窗口；对方换文档后失效。 */
