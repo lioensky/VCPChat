@@ -1083,13 +1083,21 @@ window.filterManager = (() => {
      * 保存过滤设置到文件
      */
     async function saveFilterSettings() {
-        const result = await saveSettingsPatch({ filterRules: getGlobalSettings().filterRules });
-
-        if (!result.success) {
-            _uiHelper.showToastNotification(`保存过滤设置失败: ${result.error}`, 'error');
-        } else {
-            publishFilterState('rules-saved');
+        const settings = normalizeToolAutoApprovalRules(getGlobalSettings());
+        try {
+            // 默认允许的开关和规则也由这里写盘，漏掉会在重启后变回旧值
+            const result = await saveSettingsPatch({
+                filterRules: settings.filterRules,
+                toolAutoApprovalEnabled: settings.toolAutoApprovalEnabled,
+                toolAutoApprovalRules: settings.toolAutoApprovalRules,
+            });
+            if (!result?.success) throw new Error(result?.error || '未知错误');
+        } catch (error) {
+            _uiHelper.showToastNotification(`保存过滤设置失败: ${error.message}`, 'error');
+            return false;
         }
+        publishFilterState('rules-saved');
+        return true;
     }
 
     /**
@@ -1235,12 +1243,19 @@ window.filterManager = (() => {
                 if (toolAutoApprovalEnabledCheckbox && !toolAutoApprovalEnabledCheckbox.dataset.boundAutoApprovalToggle) {
                     toolAutoApprovalEnabledCheckbox.checked = getGlobalSettings().toolAutoApprovalEnabled === true;
                     toolAutoApprovalEnabledCheckbox.addEventListener('change', async () => {
-                        const settings = normalizeToolAutoApprovalRules(getGlobalSettings());
-                        settings.toolAutoApprovalEnabled = toolAutoApprovalEnabledCheckbox.checked;
-                        setGlobalSettings(settings);
-                        await saveFilterSettings();
+                        const enabled = toolAutoApprovalEnabledCheckbox.checked;
+                        const previous = getGlobalSettings().toolAutoApprovalEnabled === true;
+                        toolAutoApprovalEnabledCheckbox.disabled = true;
+                        setGlobalSettings({ ...getGlobalSettings(), toolAutoApprovalEnabled: enabled });
+                        const saved = await saveFilterSettings();
+                        if (!saved) {
+                            setGlobalSettings({ ...getGlobalSettings(), toolAutoApprovalEnabled: previous });
+                            toolAutoApprovalEnabledCheckbox.checked = previous;
+                            toolAutoApprovalEnabledCheckbox.dispatchEvent(new Event('vcp-uiux-sync', { bubbles: true }));
+                        }
+                        toolAutoApprovalEnabledCheckbox.disabled = false;
                         updateToolAutoApprovalStatusDisplay();
-                        _uiHelper.showToastNotification(`工具默认允许已${settings.toolAutoApprovalEnabled ? '开启' : '关闭'}`, 'info');
+                        if (saved) _uiHelper.showToastNotification(`工具默认允许已${enabled ? '开启' : '关闭'}`, 'info');
                     });
                     toolAutoApprovalEnabledCheckbox.dataset.boundAutoApprovalToggle = 'true';
                 }
