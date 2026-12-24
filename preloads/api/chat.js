@@ -13,8 +13,9 @@ const documentOf = ipcRenderer => {
     if (!documents.has(ipcRenderer)) documents.set(ipcRenderer, `${Date.now()}-${Math.random()}`);
     return documents.get(ipcRenderer);
 };
-const owned = (channel, ...names) => custom('query', channel, ({ ipcRenderer }) => (...args) =>
-    ipcRenderer.invoke(channel, ...names.map((_name, index) => args[index]), documentOf(ipcRenderer)));
+const owned = entry => custom(entry.kind, entry.channel, context => entry.build({ ...context, ipcRenderer: {
+    invoke: (...args) => context.ipcRenderer.invoke(...args, documentOf(context.ipcRenderer)),
+} }));
 const advanceSubscription = custom('subscription', 'topic-admission:advance', ({ ipcRenderer }) => callback => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('topic-admission:advance', listener);
@@ -26,13 +27,15 @@ const advanceSubscription = custom('subscription', 'topic-admission:advance', ({
     }
     return () => ipcRenderer.removeListener('topic-admission:advance', listener);
 });
-const hostFirst = (channel, action, ...names) => custom('query', channel, ({ ipcRenderer }) => (...args) => {
-    const values = names.map((_name, index) => args[index]);
-    const original = () => ipcRenderer.invoke(channel, ...values, documentOf(ipcRenderer));
-    const state = hostStates.get(ipcRenderer);
-    if (!state) return original();
-    return (async () => ((await state)
-        && await ipcRenderer.invoke('chat-stream-host:receipt', action, values[0], values[1], documentOf(ipcRenderer))) || original())();
+const hostFirst = (action, entry) => custom(entry.kind, entry.channel, context => {
+    const { ipcRenderer } = context;
+    const original = owned(entry).build(context);
+    return (...args) => {
+        const state = hostStates.get(ipcRenderer);
+        if (!state) return original(...args);
+        return (async () => ((await state)
+            && await ipcRenderer.invoke('chat-stream-host:receipt', action, args[0], args[1], documentOf(ipcRenderer))) || original(...args))();
+    };
 });
 
 module.exports = {
@@ -80,29 +83,29 @@ module.exports = {
         // 中央消息入场与暂挂队列
         topicAdmissionList: invoke('topic-admission:list', 'scope'),
         topicAdmissionSubmit: invoke('topic-admission:submit', 'request'),
-        topicAdmissionPersistAssistant: hostFirst('topic-admission:persist-assistant', 'persist', 'scope', 'message'),
+        topicAdmissionPersistAssistant: hostFirst('persist', invoke('topic-admission:persist-assistant', 'scope', 'message')),
         // 只对归宿主的回复有效；返回 null 时由调用方按原方式停止后删除
-        retractStreamReply: owned('chat-stream-host:retract', 'scope', 'token', 'messages'),
+        retractStreamReply: owned(invoke('chat-stream-host:retract', 'scope', 'token', 'messages')),
         topicAdmissionCancelPending: invoke('topic-admission:cancel-pending', 'scope'),
         topicAdmissionWithdraw: invoke('topic-admission:withdraw', 'scope', 'entryId'),
         topicAdmissionListReturned: invoke('topic-admission:list-returned'),
         topicAdmissionConfirmReturned: invoke('topic-admission:confirm-returned', 'entryIds'),
         topicAdmissionResume: invoke('topic-admission:resume', 'scope'),
         topicAdmissionReconcile: invoke('topic-admission:reconcile', 'scope', 'entryId'),
-        topicAdmissionAcquire: owned('topic-admission:acquire', 'scope', 'token'),
-        topicAdmissionRelease: hostFirst('topic-admission:release', 'release', 'scope', 'token', 'outcome'),
-        topicAdmissionRelay: hostFirst('topic-admission:relay', 'relay', 'scope', 'token', 'outcome'),
+        topicAdmissionAcquire: owned(invoke('topic-admission:acquire', 'scope', 'token')),
+        topicAdmissionRelease: hostFirst('release', invoke('topic-admission:release', 'scope', 'token', 'outcome')),
+        topicAdmissionRelay: hostFirst('relay', invoke('topic-admission:relay', 'scope', 'token', 'outcome')),
         topicAdmissionCancelRelay: invoke('topic-admission:cancel-relay', 'scope', 'token'),
-        topicAdmissionAck: owned('topic-admission:ack', 'token', 'error'),
-        topicAdmissionFail: owned('topic-admission:fail', 'scope', 'token', 'error'),
-        topicAdmissionUncertain: hostFirst('topic-admission:uncertain', 'uncertain', 'scope', 'token', 'error'),
+        topicAdmissionAck: owned(invoke('topic-admission:ack', 'token', 'error')),
+        topicAdmissionFail: owned(invoke('topic-admission:fail', 'scope', 'token', 'error')),
+        topicAdmissionUncertain: hostFirst('uncertain', invoke('topic-admission:uncertain', 'scope', 'token', 'error')),
         onTopicAdmissionChanged: on('topic-admission:changed'),
         onTopicAdmissionReturned: on('topic-admission:returned'),
         onTopicAdmissionCommitted: on('topic-admission:committed'),
         onTopicAdmissionAdvance: advanceSubscription,
 
         // 发送与流式响应
-        sendToVCP: owned('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context'),
+        sendToVCP: owned(invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context')),
         onVCPStreamEvent: custom('subscription', 'vcp-stream-event', ({ ipcRenderer }) => callback => {
             const listener = (_event, packet) => {
                 if (packet?.type !== 'stream-batch') return callback(packet);
