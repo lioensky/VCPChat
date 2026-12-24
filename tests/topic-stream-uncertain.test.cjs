@@ -97,7 +97,7 @@ for (const fails of [false, true]) {
     });
 }
 for (const phase of ['transport', 'projection', 'persistence']) {
-    test(`actual stream adapter clears real admission after ${phase} failure and permits retry`, async () => {
+    test(`actual stream adapter ends real admission after ${phase} failure and keeps the queue paused`, async () => {
         const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');
         const scope = { itemType: 'agent', itemId: 'a', topicId: 't' };
         const service = new TopicMessageAdmission({
@@ -136,8 +136,10 @@ for (const phase of ['transport', 'projection', 'persistence']) {
                 await assert.rejects(capabilities.persistTerminal({ context }), /disk failed/);
             }
             await capabilities.onSettled({ event: { type: 'failed' }, context, messageId: 'm' });
-            assert.deepEqual(service.snapshot(scope), []);
+            const [kept] = service.snapshot(scope);
+            assert.deepEqual([kept.message.id, kept.state], ['queued', 'recovered']);
             assert.equal(service.leases.size, 0);
+            await service.withdraw(scope, kept.entryId);
             assert.equal(releases, 0);
             assert.equal(relays, 0);
             assert.equal((await service.acquire(scope, 'new')).success, true);

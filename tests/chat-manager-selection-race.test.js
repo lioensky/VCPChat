@@ -1666,6 +1666,12 @@ test('没能马上入场的消息改由暂挂队列显示；按停止交回时�
         const stopped = await send('按停止');
         fixture.chatManager.restoreSentDrafts([stopped]);
         assert.equal(input.value, '按停止');
+        // 刷新过窗口、没有草稿留底：文字和附件都从消息里取回
+        fixture.chatManager.restoreSentDrafts([{ id: 'reloaded', content: '刷新前', attachments: [
+            { type: 'text/plain', src: '/tmp/a', name: 'a.txt', size: 1, _fileManagerData: { hash: 'h' } }] }]);
+        assert.equal(input.value, '刷新前\n\n按停止');
+        assert.deepEqual(JSON.parse(JSON.stringify(fixture.state().attachedFiles)), [{ originalName: 'a.txt', localPath: '/tmp/a',
+            file: { name: 'a.txt', type: 'text/plain', size: 1 }, _fileManagerData: { hash: 'h' } }]);
         assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message']);
         assert.equal(fixture.state().visibleMessageIds.length, 1);
     } finally { fixture.dom.window.close(); }

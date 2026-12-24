@@ -348,7 +348,10 @@ export function createMainChatSurfaceAdapter({
         streamRoutes: Object.freeze({ register: registerStreamRoute }),
         acceptStreamEvent(event) {
             if (disposed) return false;
-            if (event?.type === 'stream-saved') return recovery.settle(event.context, event.messageId);
+            if (event?.type === 'stream-saved') {
+                recovery.settle(event.context, event.messageId); // 提示可能已由重试撤掉
+                return true;
+            }
             const accepted = bridge.accept(event);
             // 停止早于请求登记时 Main 当时无从中止；它的首包说明请求还活着，补一次。
             if (!accepted && event?.mainLane && stoppedBeforeStart.delete(event.messageId)) {

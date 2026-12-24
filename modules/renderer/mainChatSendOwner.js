@@ -252,13 +252,9 @@ export function createMainChatSendOwner({
         try {
             manager?.cancelStreamAdmissionRelay?.(id);
             if (typeof chatAPI?.topicAdmissionCancelPending === 'function') {
-                // 还在排队、没入场的消息一起取消，交回来的放回输入框
+                // 还在排队、没入场的消息一起取消，由 returnedMessages.js 放回输入框
                 Promise.resolve(chatAPI.topicAdmissionCancelPending(scope)).then(cancellation => {
                     if (!cancellation?.success) throw new Error(cancellation?.error || cancellation?.code || '未知错误');
-                    if (!disposed && cancellation.dropped?.length
-                        && isContextCurrent({ agentId: scope.itemId, topicId: scope.topicId })) {
-                        manager?.restoreSentDrafts?.(cancellation.dropped);
-                    }
                 }).catch(error => {
                     if (!disposed) notify?.(`后续队列取消未确认：${error.message}`, 'error');
                 });
@@ -296,23 +292,16 @@ export function createMainChatSendOwner({
                 messageRenderer?.removeMessageById?.(id, false);
             }
             if (hostRetracted) {
-                if (!hostRetracted.success) {
-                    notify?.(`撤回未完成：${hostRetracted.error || '未知错误'}`, 'error');
-                    return true;
-                }
-                if (isContextCurrent({ agentId: scope.itemId, topicId: scope.topicId })) {
-                    messageRenderer?.removeMessageById?.(id, false);
-                    messageRenderer?.removeMessageById?.(userMessage.id, false);
-                }
-                manager?.restoreSentDrafts?.([userMessage], scope); // 已切走时放回那个话题的草稿
+                // 删完后由 returnedMessages.js 撤掉两个气泡、放回提问；没删完就不动
+                if (!hostRetracted.success) notify?.(`撤回未完成：${hostRetracted.error || '未知错误'}`, 'error');
                 return true;
             }
             // 等收尾存盘时可能已切到别的话题：删除和放回输入框都只认当前话题，这时不撤回，原话题里的问答照样保留
             if (retract && isContextCurrent({ agentId: scope.itemId, topicId: scope.topicId })) {
-                // 收尾已存盘、话题已放开，再把这一问一答从历史里删掉，原话放回输入框
+                // 收尾已存盘、话题已放开：原话先放回输入框，再从历史里删掉这一问一答，中途刷新也不丢
+                manager?.restoreSentDrafts?.([userMessage]);
                 messageRenderer?.removeMessageById?.(id, true);
                 messageRenderer?.removeMessageById?.(userMessage.id, true);
-                manager?.restoreSentDrafts?.([userMessage]);
             }
             return true;
         } finally {
