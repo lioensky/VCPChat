@@ -1,0 +1,312 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createStreamFacts } from '../modules/chat/streamFacts.js';
+import { createToolBoundaryTracker } from '../modules/chat/toolBoundaryTracker.js';
+import { createStreamSession } from '../modules/chat/streamSession.js';
+import { createNativeToolCallStream } from '../modules/chat/nativeToolCallStream.js';
+import { buildTerminalPayload, updateDrafts } from '../modules/chat/streamTerminalPayload.js';
+import { splitLeadingReceipt } from '../modules/chat/hostedToolHistory.js';
+import { findToolReturnBoundary } from '../modules/renderer/toolReturnBoundary.js';
+import { collectToolDataRanges, collectCodeDomainsOutsideToolResults } from '../modules/renderer/toolResultRegions.js';
+import { replaceToolRequestBlocks } from '../modules/renderer/toolRequestScanner.js';
+import { estimateTextTokens } from '../modules/chat/contextCompactionService.js';
+import lanes from '../modules/services/chatStreamLane.js';
+
+const SEEDS = Number(process.env.STREAM_FACTS_SEEDS) || 400;
+const OFFSET = Number(process.env.STREAM_FACTS_OFFSET) || 0;
+
+function random(seed) {
+    let state = (seed + 1) * 0x9e3779b1 >>> 0;
+    const next = () => {
+        state = state + 0x6d2b79f5 >>> 0;
+        let t = Math.imul(state ^ state >>> 15, 1 | state);
+        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+    return { next, int: n => Math.floor(next() * n), pick: list => list[Math.floor(next() * list.length)] };
+}
+
+const delta = (d, extra) => ({ choices: [{ index: 0, delta: d, ...extra }] });
+const START = '<<<[TOOL_REQUEST]>>>', END = '<<<[END_TOOL_REQUEST]>>>';
+const RESULT = '[[VCP调用结果信息汇总:', RESULT_END = 'VCP调用结果结束]]';
+const batch = (id, body, closed = true) => `<<<[VCP_TOOL_BATCH_START:${id}]>>>${body}${closed ? `<<<[VCP_TOOL_BATCH_END:${id}]>>>` : ''}`;
+const role = text => `\n<<<[ROLE_DIVIDE_USER]>>>\n${text}\n<<<[END_ROLE_DIVIDE_USER]>>>\n`;
+
+/** 现有实现逐片推进：会话 + 草稿 + 消费端的边界判断。 */
+function legacy() {
+    const session = createStreamSession({ sessionId: 'op', conversationKey: 'k' });
+    const native = createNativeToolCallStream();
+    const drafts = new Map();
+    let calls = [], pending = null, lastReceiptEnd = 0;
+    const accept = value => {
+        session.pushChunk(value);
+        const text = session.snapshot.text;
+        if (value.vcpHostedToolCalls) {
+            drafts.clear();
+            calls = [...calls, ...value.vcpHostedToolCalls];
+            pending = text.length;
+        } else if (pending !== null) {
+            const sealed = splitLeadingReceipt(text.slice(pending));
+            if (sealed) {
+                lastReceiptEnd = pending + sealed.receipt.length + sealed.raw.indexOf(sealed.receipt);
+                pending = null;
+            }
+        }
+    };
+    return {
+        session, drafts,
+        push(chunk) {
+            if (Object.hasOwn(chunk ?? {}, 'vcp_fc_preview')) updateDrafts(drafts, chunk.vcp_fc_preview);
+            else for (const value of native.push(chunk)) accept(value);
+        },
+        get boundary() {
+            if (pending !== null || native.hasPending()) return 0;
+            const boundary = findToolReturnBoundary(session.snapshot.text);
+            return boundary >= lastReceiptEnd ? boundary : 0;
+        },
+        get liveTokens() {
+            const all = native.hasPending() ? calls.concat(native.snapshotPending()) : calls;
+            return estimateTextTokens(session.snapshot.text) + (all.length ? estimateTextTokens(JSON.stringify(all)) : 0);
+        },
+        finish(terminal) {
+            for (const value of native.flush()) accept(value);
+            session.terminal(terminal.kind, terminal);
+            return buildTerminalPayload(session.snapshot.terminal, session.snapshot, drafts, 'op');
+        },
+    };
+}
+
+function oracleRegions(text) {
+    const ranges = collectToolDataRanges(text);
+    const requests = [];
+    replaceToolRequestBlocks(text, (match, _content, start, end) => { requests.push({ type: 'request', start, end, closed: true }); return match; });
+    const domains = [...collectCodeDomainsOutsideToolResults(text, ranges), ...requests];
+    return [...ranges.filter(range => !domains.some(domain => range.start >= domain.start && range.start < domain.end))
+        .map(({ start, end, closed }) => ({ type: 'receipt', start, end, closed })), ...requests]
+        .sort((a, b) => a.start - b.start);
+}
+
+function assertSame(facts, old, label) {
+    const { text, assistantSegments, chunkCount } = old.session.snapshot;
+    assert.equal(facts.text, text, `${label} text`);
+    assert.deepEqual(facts.assistantSegments, assistantSegments, `${label} segments`);
+    assert.equal(facts.chunkCount, chunkCount, `${label} chunks`);
+    assert.equal(facts.textBoundary, findToolReturnBoundary(text), `${label} text boundary`);
+    assert.equal(facts.boundary, old.boundary, `${label} boundary`);
+    assert.equal(facts.tokens.live, old.liveTokens, `${label} tokens`);
+    assert.deepEqual(facts.drafts, [...old.drafts.values()].sort((a, b) => a.index - b.index), `${label} drafts`);
+}
+
+/** 封存段不可改写，且与活动尾首尾相接、无损覆盖原文。 */
+function trackSealed(facts) {
+    const seen = [];
+    return () => {
+        const view = facts.view(seen.length);
+        seen.push(...view.segments);
+        let offset = 0;
+        for (const segment of seen) {
+            assert.equal(segment.start, offset);
+            if (segment.type === 'tool_calls') assert.equal(segment.end, offset);
+            else assert.equal(segment.content.length, segment.end - segment.start);
+            offset = segment.end;
+        }
+        assert.equal(view.tailStart, offset);
+        assert.equal(offset + view.tail.length, facts.length);
+        assert.equal(seen.map(segment => segment.content ?? '').join('') + view.tail, facts.text);
+    };
+}
+
+// ── 文本层：最碎的协议片段随机拼接，逐片与全文扫描比较 ──────────────────
+const FRAGMENTS = [
+    START, END, '<<[END_TOOL_REQUEST]>>', `\`${START}\``, `${END}\``, 'tool_name:「始」Demo「末」', 'content:「始」', '「末」', '「始ESCAPE」', '「末ESCAPE」', 'x:{始}', '{末}',
+    batch('1', 'data'), batch('1', '', false), '<<<[VCP_TOOL_BATCH_END:1]>>>', '<<<[VCP_TOOL_BATCH_START:', '2]>>>', '<<<[VCP_TOOL_BATCH_END:2]>>>',
+    RESULT, RESULT_END, `${RESULT}\nok\n${RESULT_END}`, `${RESULT}\n- 工具名称: A\n${RESULT_END}\n`,
+    '<<<[ROLE_DIVIDE_USER]>>>', '<<<[END_ROLE_DIVIDE_USER]>>>', '`', '``', '```', '~~~', '\n```js\n', '\n```\n', '\n~~~\n', '(´；ω；`)', '(・`ω´・)',
+    '\n', '\n', '\n', '\n\n', '\r\n', '\r\n\r\n', ' ', '  \n', '正文。', 'abc', '😀', '<', '[', '>', '"',
+];
+
+function slices(text, rng) {
+    const out = [];
+    const mode = rng.int(4);
+    for (let at = 0; at < text.length;) {
+        const size = mode === 0 ? 1 : mode === 1 ? 1 + rng.int(7) : mode === 2 ? 1 + rng.int(60) : rng.pick([1, 2, 5, 400]);
+        out.push(text.slice(at, at + size));
+        at += size;
+    }
+    return out;
+}
+
+test('任意协议片段、任意切片下，增量边界逐片等于对全文扫描', () => {
+    let nonzero = 0;
+    for (let seed = OFFSET; seed < OFFSET + SEEDS * 5; seed++) {
+        const rng = random(seed);
+        // 只取少数几种片段反复拼接，才容易碰到配对、嵌套和回溯改写。
+        const palette = Array.from({ length: 3 + rng.int(9) }, () => rng.pick(FRAGMENTS));
+        const text = Array.from({ length: 5 + rng.int(30) }, () => rng.pick(rng.int(4) ? palette : FRAGMENTS)).join('');
+        const tracker = createToolBoundaryTracker();
+        let received = '';
+        for (const chunk of slices(text, rng)) {
+            received += chunk;
+            tracker.append(chunk);
+            const expected = findToolReturnBoundary(received);
+            if (expected) nonzero++;
+            assert.equal(tracker.boundary, expected, `seed ${seed} at ${received.length}: ${JSON.stringify(received)}`);
+        }
+        const settled = tracker.settled;
+        assert.deepEqual(tracker.regions, oracleRegions(text).filter(item => item.start < settled), `seed ${seed} settled regions ${JSON.stringify(text)}`);
+        tracker.finish();
+        assert.deepEqual(tracker.regions, oracleRegions(text), `seed ${seed} final regions ${JSON.stringify(text)}`);
+        assert.equal(tracker.boundary, findToolReturnBoundary(text), `seed ${seed} final`);
+    }
+    assert.ok(nonzero > SEEDS, `边界样本太少：${nonzero}`);
+});
+
+// ── 协议层：正文、多槽 FC、预览、回执、失败与取消 ─────────────────────────
+function scenario(rng) {
+    const events = [];
+    const say = text => { for (const part of slices(text, rng)) events.push(rng.int(5) ? delta({ content: part }) : rng.pick([part, { content: part }, { delta: { content: part } }])); };
+    const body = () => rng.pick(['结果一\n', 'x'.repeat(rng.int(3000)), `${RESULT}\n旧结果\n${RESULT_END}`, '含 `反引号` 与 ```\n', '😀长\n\n行', `${START}字面量${END}`]);
+    const prose = () => rng.pick(['先看一下。\n', '好的，继续。\n\n', '`代码` 说明\n', '```js\nconst a = 1;\n```\n', '😀🎉', ' ', '\n', '未闭合 ` 反引号', '<<<[']);
+    let id = 0;
+    const receipt = () => {
+        const text = batch(rng.pick([String(++id), `t-${id}`]), body(), rng.int(12) !== 0);
+        return rng.int(2) ? role(text) : rng.pick(['', '\n']) + text + rng.pick(['', '\n', '尾随']);
+    };
+    const callFields = () => ({ name: 'vcptools', args: rng.pick([
+        JSON.stringify({ tool_name: '搜索', query: '中文😀"引号"\n换行' }), JSON.stringify({ tool_name: 'File', content: 'line\n'.repeat(rng.int(200)) }),
+        '{"tool_name":"Bad"', '[]', '{}',
+    ]) });
+    const round = () => {
+        const count = 1 + rng.int(4);
+        const calls = Array.from({ length: count }, (_, index) => ({ index, id: rng.int(15) ? `c${++id}` : 'dup', ...callFields() }));
+        if (rng.int(2)) {
+            for (const call of calls) for (const part of slices(call.args, rng).slice(0, 40)) {
+                events.push({ vcp_fc_preview: { parts: [{ index: call.index, id: call.id, name: '', arguments: part }], replace: rng.int(9) === 0 } });
+            }
+            if (rng.int(5) === 0) events.push({ vcp_fc_preview: null });
+            if (rng.int(8) === 0) events.push({ vcp_fc_preview: { parts: 'bad' } }, { vcp_fc_preview: { parts: [{ index: -1, arguments: 'x' }, null] } });
+        }
+        if (rng.int(6) === 0) return; // 预览后被取消，没有正式调用
+        const shape = rng.int(4);
+        if (shape === 0) {
+            events.push({ choices: [{ index: 0, message: { tool_calls: calls.map(call => ({ id: call.id, type: 'function', function: { name: call.name, arguments: call.args } })) } }] });
+        } else {
+            for (const call of calls) events.push(delta({ tool_calls: [{ index: call.index, id: call.id, type: 'function', function: { name: call.name, arguments: '' } }] }));
+            // 各槽交错到达，切片可落在代理对中间。
+            const parts = calls.flatMap(call => slices(call.args, rng).map((text, order) => ({ index: call.index, text, order })))
+                .sort((a, b) => a.order - b.order);
+            for (const part of parts) events.push(delta({ tool_calls: [{ index: part.index, function: { arguments: part.text } }] }));
+            if (shape === 1) events.push(delta({}, { finish_reason: 'tool_calls' }));
+            if (shape === 2) events.push(delta({ vcp_tool_calls_complete: true }));
+        }
+        if (rng.int(10)) say(receipt());
+    };
+    for (let turn = 1 + rng.int(6); turn--;) {
+        const kind = rng.int(5);
+        if (kind < 2) say(prose());
+        else if (kind < 4) round();
+        else {
+            say(`${START}\ntool_name:「始」Demo「末」,\ncontent:「始」${prose()}「末」\n${END}\n`);
+            say(rng.int(2) ? receipt() : `${RESULT}\n${prose()}\n${RESULT_END}\n`);
+        }
+        if (rng.int(6) === 0) events.push({ error: 'json_parse_error', raw: 'x' }, { usage: { prompt_tokens: 1 } }, { choices: [{ index: 1, delta: { content: '另一路' } }] });
+    }
+    return events;
+}
+
+const TERMINALS = [
+    { kind: 'completed', usage: { prompt_tokens: 10, completion_tokens: 2 } }, { kind: 'completed', fullResponse: '服务端全文' },
+    { kind: 'failed', error: new Error('连接断开') }, { kind: 'failed', error: '超时' }, { kind: 'cancelled', reason: 'user-stop' }, { kind: 'discarded', reason: 'x' },
+];
+
+test('完整协议回放：逐片段落、草稿、边界、估算与终稿逐项等于现有实现', () => {
+    let hosted = 0, receipts = 0, boundaries = 0, interrupted = 0;
+    for (let seed = OFFSET; seed < OFFSET + SEEDS; seed++) {
+        const rng = random(seed);
+        const events = scenario(rng);
+        // 突然结束：一部分样本只收到前半段。
+        if (rng.int(3) === 0) events.length = rng.int(events.length + 1);
+        const facts = createStreamFacts({ operationId: 'op' });
+        const old = legacy();
+        const checkSealed = trackSealed(facts);
+        const every = events.length > 400 ? 7 : 1;
+        events.forEach((event, index) => {
+            const before = facts.revision;
+            assert.equal(facts.push(event), facts.revision > before);
+            old.push(event);
+            if (index % every === 0 || index > events.length - 20) { assertSame(facts, old, `seed ${seed} event ${index}`); checkSealed(); }
+            if (facts.boundary) boundaries++;
+        });
+        const terminal = rng.pick(TERMINALS);
+        const expected = old.finish(terminal);
+        assert.equal(facts.finish(terminal), true);
+        assert.deepEqual(facts.terminalPayload(), expected, `seed ${seed} terminal`);
+        assertSame(facts, old, `seed ${seed} end`);
+        checkSealed();
+        assert.equal(facts.tail, '');
+        assert.deepEqual(facts.regions, oracleRegions(facts.text), `seed ${seed} regions`);
+        const revision = facts.revision;
+        assert.equal(facts.push(delta({ content: '迟到' })), false);
+        assert.equal(facts.finish({ kind: 'failed' }), false);
+        assert.equal(facts.revision, revision);
+        for (const segment of expected.assistantSegments ?? []) {
+            if (segment.tool_calls) hosted++;
+            if (segment.receipt) receipts++;
+            if (segment.tool_call_draft) interrupted++;
+        }
+    }
+    for (const count of [hosted, receipts, boundaries, interrupted]) assert.ok(count > SEEDS / 20, `样本覆盖不足：${[hosted, receipts, boundaries, interrupted]}`);
+});
+
+test('终稿等于 Main 数据通道生成的 terminalMessage', () => {
+    for (let seed = 0; seed < 60; seed++) {
+        const rng = random(seed + 9000);
+        const events = scenario(rng);
+        const lane = lanes.createDataLane({
+            id: 'm', operationId: 'op', key: 'k', scope: { itemId: 'a', topicId: 't' }, controller: new AbortController(), since: 1,
+        }, { send() {}, history: [], config: {}, enabled: false, context: {}, admission: { queuePreview: () => [] } });
+        const facts = createStreamFacts({ operationId: 'op' });
+        for (const event of events) { lane.write(event, 10); facts.push(event); }
+        const kind = rng.pick(['completed', 'failed', 'cancelled']);
+        const { terminalMessage } = lane.finish(kind === 'cancelled' ? { cancelled: true, type: 'end' }
+            : kind === 'failed' ? { type: 'error', error: '断开' } : { type: 'end' });
+        facts.finish(kind === 'cancelled' ? { kind, reason: 'user-stop' } : kind === 'failed' ? { kind, error: '断开' } : { kind });
+        const payload = facts.terminalPayload();
+        assert.deepEqual(payload.assistantSegments, terminalMessage.assistantSegments, `seed ${seed}`);
+        if (payload.assistantSegments || payload.fullResponse.trim()) assert.equal(payload.fullResponse, terminalMessage.content);
+    }
+});
+
+test('封存段不会等到回复结束，活动尾保持很短', () => {
+    const facts = createStreamFacts();
+    for (let index = 0; index < 500; index++) facts.push(`第 ${index} 段正文，含 \`行内代码\`。\n\n`);
+    assert.ok(facts.segmentCount >= 499);
+    assert.ok(facts.tail.length < 40);
+});
+
+// ── 用扫描量而不是耗时判断复杂度，不受机器负载影响 ──────────────────────
+const long = (name, build) => test(`扫描量随长度线性增长：${name}`, () => {
+    const cost = size => {
+        const facts = createStreamFacts();
+        for (const event of build(size)) facts.push(event);
+        facts.finish({ kind: 'completed' });
+        assert.equal(facts.textBoundary, findToolReturnBoundary(facts.text));
+        return facts.scannedChars / facts.length;
+    };
+    const small = cost(20_000), large = cost(200_000);
+    assert.ok(large < 40 && large < small * 1.5 + 1, `每字符扫描次数 ${small.toFixed(1)} → ${large.toFixed(1)}`);
+});
+const chop = (text, size = 12) => Array.from({ length: Math.ceil(text.length / size) }, (_, index) => text.slice(index * size, (index + 1) * size));
+const repeat = (line, size) => line.repeat(Math.ceil(size / line.length));
+long('正文', size => chop(repeat('这是一行普通正文，带 `代码` 和标点。\n', size)));
+long('代码块', size => chop(`\`\`\`js\n${repeat('const a = { b: `x${1}` };\n\n', size)}\`\`\`\n完`));
+long('大文件写入请求', size => chop(`${START}\ntool_name:「始」File「末」,\ncontent:「始ESCAPE」${repeat('const a = { b: [1] };\n\n', size)}「末ESCAPE」\n${END}\n`));
+long('批次大回执', size => chop(`前文\n${batch('9', `\n${repeat('{"k":"值"} ]] <b>\n', size)}`)}\n后文\n`));
+long('旧式大回执', size => chop(`${RESULT}\n${repeat('{"k":"值"} ]] <b>\n', size)}${RESULT_END}\n后文\n`));
+long('没有换行的正文', size => chop(repeat('没有换行的正文，', size)));
+long('请求结束符后同一行的长正文', size => chop(`${START}\ntool_name:「始」A「末」\n${END}${repeat('没有换行的正文', size)}`));
+long('字段漏写结束符的请求之后的长正文', size => chop(`${START}\ntool_name:「始」A\n${END}\n${repeat('正文带 `代码` 说明。\n', size)}`));
+long('FC 与大回执交替', size => Array.from({ length: 10 }, (_, index) => [
+    ...chop('正文说明。\n'), delta({ tool_calls: [{ index: 0, id: `c${index}`, type: 'function', function: { name: 'vcptools', arguments: '{"tool_name":"A"}' } }] }, { finish_reason: 'tool_calls' }),
+    ...chop(role(batch(`b${index}`, repeat('回执数据 {"a":1}\n', size / 10)))).map(content => delta({ content })),
+]).flat());
