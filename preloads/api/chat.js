@@ -52,6 +52,8 @@ module.exports = {
         topicAdmissionPersistAssistant: invoke('topic-admission:persist-assistant', 'scope', 'message'),
         topicAdmissionCancelPending: invoke('topic-admission:cancel-pending', 'scope'),
         topicAdmissionWithdraw: invoke('topic-admission:withdraw', 'scope', 'entryId'),
+        topicAdmissionListReturned: invoke('topic-admission:list-returned'),
+        topicAdmissionConfirmReturned: invoke('topic-admission:confirm-returned', 'entryIds'),
         topicAdmissionResume: invoke('topic-admission:resume', 'scope'),
         topicAdmissionReconcile: invoke('topic-admission:reconcile', 'scope', 'entryId'),
         topicAdmissionAcquire: invoke('topic-admission:acquire', 'scope', 'token'),
@@ -62,6 +64,7 @@ module.exports = {
         topicAdmissionFail: invoke('topic-admission:fail', 'scope', 'token', 'error'),
         topicAdmissionUncertain: invoke('topic-admission:uncertain', 'scope', 'token', 'error'),
         onTopicAdmissionChanged: on('topic-admission:changed'),
+        onTopicAdmissionReturned: on('topic-admission:returned'),
         onTopicAdmissionCommitted: on('topic-admission:committed'),
         onTopicAdmissionAdvance: on('topic-admission:advance'),
 

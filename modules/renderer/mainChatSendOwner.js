@@ -252,13 +252,9 @@ export function createMainChatSendOwner({
         try {
             manager?.cancelStreamAdmissionRelay?.(id);
             if (typeof chatAPI?.topicAdmissionCancelPending === 'function') {
-                // 还在排队、没入场的消息一起取消，交回来的放回输入框
+                // 还在排队、没入场的消息一起取消，由 returnedMessages.js 放回输入框
                 Promise.resolve(chatAPI.topicAdmissionCancelPending(scope)).then(cancellation => {
                     if (!cancellation?.success) throw new Error(cancellation?.error || cancellation?.code || '未知错误');
-                    if (!disposed && cancellation.dropped?.length
-                        && isContextCurrent({ agentId: scope.itemId, topicId: scope.topicId })) {
-                        manager?.restoreSentDrafts?.(cancellation.dropped);
-                    }
                 }).catch(error => {
                     if (!disposed) notify?.(`后续队列取消未确认：${error.message}`, 'error');
                 });

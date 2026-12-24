@@ -37,6 +37,7 @@ class TopicMessageAdmission {
         this.relayAttempts = new Map();
         // Stop is signalled outside the serial disk queue; IDs define its boundary.
         this.cancelledEntryIds = new Set();
+        this.returned = []; // 停止时没入场的用户消息，窗口放回输入框并签收后才删
         this.drainRetries = new Map(); // 话题 → 日志写失败后等着再推进的计时器
         this.tail = Promise.resolve();
         this.ready = false;
@@ -105,9 +106,10 @@ class TopicMessageAdmission {
                 }
                 seen.add(entry.entryId);
             }
-            this.entries = saved.filter(entry => !interrupted(entry))
+            this.returned = saved.filter(entry => entry.state === 'returned').map(copy);
+            this.entries = saved.filter(entry => entry.state !== 'returned' && !interrupted(entry))
                 .map(entry => ({ ...copy(entry), state: 'recovered', error: null }));
-            if (state.standaloneLeases.length || this.entries.length < saved.length) await this.writeJournal(this.entries, [], [...this.dispatchReceipts.values()]);
+            if (state.standaloneLeases.length || this.entries.length + this.returned.length < saved.length) await this.writeJournal(this.entries, [], [...this.dispatchReceipts.values()]);
             this.ready = true;
             this.notify();
         });
@@ -178,6 +180,7 @@ class TopicMessageAdmission {
     }
 
     writeJournal(entries, leases, receipts) {
+        if (this.returned.length) entries = [...entries, ...this.returned];
         // A store may opt in only if it captures an isolated snapshot synchronously.
         // Other stores still get their own detached copy; never lend out mutable state.
         if (this.store.snapshotsBeforeAwait === true) return this.store.save(entries, leases, receipts);
@@ -397,6 +400,44 @@ class TopicMessageAdmission {
         });
     }
 
+    returnedMessages() {
+        return copy(this.returned.map(({ entryId, scope, message }) => ({ entryId, scope, message })));
+    }
+
+    confirmReturned(entryIds) {
+        return this.run(async () => {
+            const ids = new Set(entryIds);
+            if (!this.returned.some(entry => ids.has(entry.entryId))) return { success: true };
+            this.returned = this.returned.filter(entry => !ids.has(entry.entryId));
+            await this.save(this.entries).catch(error =>
+                this.logger.warn?.('[Admission] returned journal failed', error)); // 由下一次写入补齐
+            return { success: true };
+        });
+    }
+
+    /**
+     * 停止移出的排队：没入场的用户消息交还输入框；别处来的信照常入场，只是不再触发回复。
+     * 日志写不进去也照办，磁盘由下一次写入补齐；其间退出应用，重启后仍在排队里。
+     */
+    async stopEntries(scope, ids) {
+        const next = [];
+        for (const entry of this.entries) {
+            if (!ids.has(entry.entryId)) next.push(entry);
+            else if (entry.committed) continue;
+            else if (entry.message.role === 'user') {
+                this.returned.push({ entryId: entry.entryId, scope: entry.scope, message: entry.message, state: 'returned' });
+            } else next.push({ ...entry, state: 'queued', error: null, triggerPolicy: 'none' });
+        }
+        try { await this.save(next); }
+        catch (error) {
+            this.logger.warn?.('[Admission] stop journal failed', error);
+            this.entries = next;
+            this.notify();
+        }
+        for (const id of ids) this.cancelledEntryIds.delete(id);
+        this.schedule(scope);
+    }
+
     cancelPending(scope) {
         this.assertReady();
         const key = conversationKey(scope);
@@ -412,16 +453,13 @@ class TopicMessageAdmission {
         // Capture before queuing: later submissions are not part of this Stop.
         return this.run(async () => {
             const token = this.leases.get(key);
-            const next = this.entries.filter(entry =>
-                !ids.has(entry.entryId) || (token && entry.leaseToken === token))
-                .map(entry => ids.has(entry.entryId)
-                    ? { ...entry, cancellationRequested: true } : entry);
-            // 交回被丢掉的用户消息（没写进历史），界面放回输入框，不让排队的话白丢。
-            const dropped = this.entries.filter(entry => ids.has(entry.entryId)
-                && !(token && entry.leaseToken === token) && !entry.committed && entry.message?.role === 'user')
-                .map(entry => copy(entry.message));
-            await this.save(next);
-            return { success: true, cancelled: ids.size, activeRetained: Boolean(token), dropped };
+            const active = entry => token && entry.leaseToken === token;
+            const stopped = new Set([...ids].filter(id => !this.entries.some(entry => entry.entryId === id && active(entry))));
+            this.entries = this.entries.map(entry => ids.has(entry.entryId) && active(entry)
+                ? { ...entry, cancellationRequested: true } : entry);
+            await this.stopEntries(scope, stopped);
+            for (const id of ids) this.cancelledEntryIds.delete(id);
+            return { success: true, cancelled: ids.size, activeRetained: Boolean(token) };
         });
     }
 
@@ -724,9 +762,7 @@ class TopicMessageAdmission {
                 const cancelled = this.entries.filter(entry =>
                     conversationKey(entry.scope) === key && this.cancelledEntryIds.has(entry.entryId));
                 if (cancelled.length) {
-                    const ids = new Set(cancelled.map(entry => entry.entryId));
-                    await this.save(this.entries.filter(entry => !ids.has(entry.entryId)));
-                    for (const id of ids) this.cancelledEntryIds.delete(id);
+                    await this.stopEntries(scope, new Set(cancelled.map(entry => entry.entryId)));
                     return true;
                 }
                 if (!relayAttempt?.cancelled) return false;

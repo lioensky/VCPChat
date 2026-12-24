@@ -27,6 +27,7 @@ import { mountInputOptimization } from './modules/renderer/inputOptimization.js'
 import { mountComposerContextPressure } from './modules/renderer/composerContextPressure.js';
 import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
+import { createReturnedMessageReceiver } from './modules/renderer/returnedMessages.js';
 import { prepareTopicAdmissionSingleChat } from './modules/chat/topicAdmissionSingleChat.js';
 import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
 import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.js';
@@ -1895,6 +1896,9 @@ mainChatSettingsPresentationOwner.configureStartup({
         },
         notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
     });
+    const returnedMessages = createReturnedMessageReceiver({
+        api: chatAPI, restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges,
+    });
     const syncAdmissionHistory = async (scope, syncOptions = undefined) => {
         const selected = currentSelectedItemRef.get();
         if (selected?.id === scope.itemId && selected.type === scope.itemType
@@ -1990,9 +1994,11 @@ mainChatSettingsPresentationOwner.configureStartup({
             stopAdmissionOptimistic?.();
             stopAdmissionAdvance();
             admissionQueueView.dispose();
+            returnedMessages.dispose();
         },
     });
     admissionQueueView.refresh().catch(error => console.error('[Admission] queue load failed', error));
+    returnedMessages.refresh().catch(error => console.error('[Admission] returned messages', error));
 
     // --- Initialize Flowlock Module ---
     if (window.initializeFlowlockIntegration) {
