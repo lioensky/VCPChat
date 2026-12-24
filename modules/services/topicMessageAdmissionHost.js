@@ -142,7 +142,9 @@ async function createTopicMessageAdmissionHost({
         },
         publish: entries => {
             const target = sender();
-            if (target) target.send('topic-admission:changed', entries);
+            if (!target) return;
+            target.send('topic-admission:changed', entries);
+            if (service.returned.length) target.send('topic-admission:returned', service.returnedMessages());
         },
         logger,
     });
@@ -234,6 +236,8 @@ async function createTopicMessageAdmissionHost({
         return launch ? during(launch, save) : save();
     }, 2);
     register('topic-admission:cancel-pending', (_event, scope) => service.cancelPending(scope));
+    register('topic-admission:list-returned', () => ({ success: true, messages: service.returnedMessages() }));
+    register('topic-admission:confirm-returned', (_event, entryIds) => service.confirmReturned(entryIds));
     register('topic-admission:withdraw', (_event, scope, entryId) => service.withdraw(scope, entryId));
     register('topic-admission:resume', (_event, scope) => service.resume(scope));
     register('topic-admission:reconcile', (_event, scope, entryId) => service.reconcile(scope, entryId));

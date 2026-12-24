@@ -591,12 +591,12 @@ test('retract only follows an explicit reply link; window is configurable', asyn
     off.owner.dispose();
 });
 
-test('queued messages cancelled by Stop come back to the input box', async () => {
+test('queued messages cancelled by Stop are left to the returned-message receiver, not restored twice', async () => {
     const queued = [{ id: 'q1', role: 'user', content: '排队的话' }];
     const { owner, restored } = retractHarness({ sentAgoMs: 9000, dropped: queued });
     await owner.interrupt();
     await new Promise(resolve => setTimeout(resolve, 0));
-    assert.deepEqual(restored, [['q1']]);
+    assert.deepEqual(restored, []);
     owner.dispose();
 });
 

@@ -607,6 +607,51 @@ test('工具返回后的交接：占用已交出、推进写不进日志时，�
     assert.deepEqual(advances.map(request => [request.continuation, request.relayFrom]), [[true, 'round-1']]);
 });
 
+test('停止恰好碰上推进，或准入日志写失败：没入场的用户消息都记账交还', async () => {
+    for (const mode of ['draining', 'journal']) {
+        let hold = null, fail = false;
+        const f = await fixture({ store: { load: async () => [], save: async () => {
+            if (fail) { fail = false; throw new Error('日志写入失败'); }
+            await hold;
+        } } });
+        await f.service.acquire(scope, 'round-1');
+        await f.service.submit({ scope, message: msg('q', 'user'), triggerPolicy: 'reply' });
+        if (mode === 'draining') {
+            await f.service.release(scope, 'round-1');
+            let open;
+            hold = new Promise(resolve => { open = resolve; });
+            await tick(); // 正在写“开始提交”
+            const stopping = f.service.cancelPending(scope);
+            open();
+            await stopping;
+        } else {
+            fail = true;
+            await f.service.cancelPending(scope);
+            await f.service.release(scope, 'round-1');
+        }
+        await tick();
+        assert.deepEqual(f.service.returnedMessages().map(entry => [entry.scope, entry.message.id]), [[scope, 'q']], mode);
+        assert.deepEqual([f.history, f.service.snapshot(scope)], [[], []], mode);
+    }
+});
+
+test('停止时别处来的信照常写进历史，只是不再触发回复', async () => {
+    for (const idle of [false, true]) {
+        const { service, history, advances } = await fixture();
+        await service.acquire(scope, 'round-1');
+        await service.submit({ scope, message: msg('letter'), triggerPolicy: 'reply' });
+        await service.submit({ scope, message: msg('human', 'user'), triggerPolicy: 'reply' });
+        if (idle) await service.fail(scope, 'round-1', '生成失败'); // 停着等继续时停止，也不能卡在队里
+        await service.cancelPending(scope);
+        if (!idle) await service.release(scope, 'round-1');
+        await tick();
+        assert.deepEqual(history.map(item => item.message.id), ['letter']);
+        assert.deepEqual([advances, service.snapshot(scope)], [[], []]);
+        assert.deepEqual(service.returnedMessages().map(entry => entry.message.id), ['human']);
+        assert.equal((await service.acquire(scope, 'next')).success, true);
+    }
+});
+
 test('admission records real deferral separately from durable acceptance', async () => {
     const { service } = await fixture();
     await service.acquire(scope, 'active-round');
