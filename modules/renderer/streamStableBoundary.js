@@ -1,5 +1,5 @@
 import { collectToolBatchRanges } from './toolBatchRegions.js';
-import { collectToolResultRanges, collectCodeDomainsOutsideToolResults, findToolResultEnd, findToolResultRangeAt, indexOfOutsideToolResults } from './toolResultRegions.js';
+import { codeDomainsPastRequest, collectToolResultRanges, collectCodeDomainsOutsideToolResults, findToolResultEnd, findToolResultRangeAt, indexOfOutsideToolResults } from './toolResultRegions.js';
 import { findToolRequestEnd } from './toolRequestScanner.js';
 import { readDivIslandTagLiteral } from './divIslandTagLiteral.js';
 import { tokenizeVcpDocument } from './vcpDocumentScanner.js';
@@ -578,7 +578,7 @@ export function findExplicitStablePrefix(text, startOffset = 0) {
     // 其中孤立的反引号/围栏不会生成延伸到文末的未闭合代码域而永久冻结稳定区；
     // 外层块查找结束标记时也跳过工具结果内的同名标记。
     const toolResultRanges = collectToolResultRanges(text);
-    const codeDomains = collectCodeDomainsOutsideToolResults(text, toolResultRanges, {
+    let codeDomains = collectCodeDomainsOutsideToolResults(text, toolResultRanges, {
         includeUnclosedInline: true,
     });
     let codeDomainIndex = 0;
@@ -685,6 +685,12 @@ export function findExplicitStablePrefix(text, startOffset = 0) {
             if (requestEnd === -1) {
                 blockedByUnclosedExplicitBlock = true;
                 break;
+            }
+            const nextDomains = codeDomainsPastRequest(text, index, requestEnd, codeDomains, codeDomainIndex,
+                toolResultRanges, { includeUnclosedInline: true });
+            if (nextDomains !== codeDomains) {
+                codeDomains = nextDomains;
+                codeDomainIndex = 0;
             }
             stableCutoff = requestEnd;
             paragraphFloor = stableCutoff;

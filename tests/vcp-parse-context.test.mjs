@@ -5,7 +5,7 @@ import { createVcpParseContext, createVcpPlaceholderRegistry } from '../modules/
 import { createContentPipeline, PIPELINE_MODES } from '../modules/renderer/contentPipeline.js';
 import { collectMarkdownCodeDomains } from '../modules/renderer/markdownCodeDomainScanner.js';
 import { collectToolDataRanges, collectToolResultRanges, collectCodeDomainsOutsideToolResults } from '../modules/renderer/toolResultRegions.js';
-import { replaceToolRequestBlocks } from '../modules/renderer/toolRequestScanner.js';
+import { collectToolProtocolDomains, replaceToolRequestBlocks } from '../modules/renderer/toolRequestScanner.js';
 
 const receipt = body => `[[VCP调用结果信息汇总:\n${body}\nVCP调用结果结束]]`;
 const request = body => `<<<[TOOL_REQUEST]>>>text:「始ESCAPE」${body}「末ESCAPE」<<<[END_TOOL_REQUEST]>>>`;
@@ -56,8 +56,10 @@ test('explicit code policies match legacy scanners at every input split', () => 
                 includeUnclosedInline: mode === 'stream',
             }));
             assert.deepEqual(index.codes('markdown'), collectMarkdownCodeDomains(text));
-            assert.deepEqual(index.codes('protocol'), collectCodeDomainsOutsideToolResults(text, tools)
-                .filter(range => range.kind === 'fence' || !text.slice(range.start, range.end).includes('\n')));
+            const { requests, codes, openRequest } = collectToolProtocolDomains(text, tools);
+            const indexed = index.protocol();
+            assert.deepEqual([indexed.requests, indexed.codes, indexed.openRequest], [requests, codes, openRequest]);
+            assert.strictEqual(index.protocol(), indexed);
         }
     }
 });
@@ -66,7 +68,7 @@ test('document and protocol code policies retain their intentional multiline dif
     const source = '`line\n' + request('payload') + '\nend`';
     const index = createVcpSourceIndex(source);
     assert.equal(index.codes('document').length, 1);
-    assert.equal(index.codes('protocol').length, 0);
+    assert.equal(index.protocol().requests.length, 1);
     assert.throws(() => index.codes('unknown'), TypeError);
     assert.throws(() => createVcpSourceIndex(source, { mode: 'unknown' }), TypeError);
     assert.notDeepEqual(createVcpSourceIndex('`tail', { mode: 'stream' }).regions(),

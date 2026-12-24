@@ -9,6 +9,7 @@ const { normalizeContextUsage } = require('../chat/streamTransientHistory.js');
 const { findToolReturnBoundary } = require('../renderer/toolReturnBoundary.js');
 const { TOOL_BATCH_END_PREFIX, collectToolBatchRanges } = require('../renderer/toolBatchRegions.js');
 const { TOOL_RESULT_END_MARKER } = require('../renderer/toolResultRegions.js');
+const { warnStreamFactsFallback } = require('../chat/streamFactsFallback.js');
 const { splitLeadingReceipt } = require('../chat/hostedToolHistory.js');
 const { buildTerminalPayload, updateDrafts } = require('../chat/streamTerminalPayload.js');
 
@@ -53,9 +54,8 @@ function createRequestLanes() {
         cancelOnNavigation: true, ageMs: Date.now() - t.since })) };
 }
 
-function createDataLane(task, { send, history, config, enabled, admission, handoff, context, onDecision }) {
+function createDataLane(task, { send, history, config, enabled, admission, handoff, context, onDecision, facts: useFacts = false, factsShadow = false }) {
     const { id, operationId, key, scope, controller } = task;
-    const session = createStreamSession({ sessionId: operationId, conversationKey: key });
     const native = createNativeToolCallStream(), drafts = new Map();
     const index = history.findIndex(m => m.id === id);
     const timestamp = history[index]?.timestamp ?? task.since;
@@ -63,20 +63,57 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
     const limit = Number(config.contextTokenLimit);
     const measured = enabled && limit > 0 && Number.isFinite(limit) ? measureContextTokens(base, config.systemPrompt || '') : null;
     const budget = measured && measured.fixed < limit ? measured : null;
+    const openSession = () => createStreamSession({ sessionId: operationId, conversationKey: key });
+    // 统一事实接管安全点、token 和终稿，默认关闭；也可以是工厂。旧扫描只在关闭时、影子比对时或事实出错后运行。
+    let facts = null, scans = !useFacts || Boolean(factsShadow);
+    // 归宿主的运行由宿主订阅会话；其余运行有了统一事实，就不必再攒一份会话正文。
+    let session = scans || task.hosted ? openSession() : null;
+    const received = scans ? null : []; // 只为退回旧扫描时补齐状态
+    // 影子比对，默认关闭；factsShadow 也可以是报告回调。
+    const shadow = factsShadow ? require('./streamFactsShadow.js').createStreamFactsShadow({ operationId,
+        baseTokens: budget?.total, ...(typeof factsShadow === 'function' ? { report: factsShadow } : {}) }) : null;
     const prefix = estimateHistoryPrefixTokens(history, index < 0 ? history.length : index);
     const calls = [];
     let handedOff = false;
-    let weight = 0, pending = null, lastBoundary = 0, candidate = false, masked = false, compression = false;
+    let weight = 0, pending = null, lastBoundary = 0, receiptEnd = 0, candidate = false, masked = false, compression = false;
     let headroom = 0, unmeasured = 0, measuredPending = false;
     let chunks = [], bytes = 0, timer = null, closed = false, lastWrite = -Infinity;
     const overlap = Math.max(TOOL_BATCH_END_PREFIX.length, TOOL_RESULT_END_MARKER.length) - 1;
     let tail = '';
+    let length = 0;
+    if (useFacts) {
+        try {
+            facts = (typeof useFacts === 'function' ? useFacts : require('../chat/streamFacts.js').createStreamFacts)({ operationId, native, lazy: true });
+        } catch (error) { scanInstead(error); }
+    }
+    /** 事实出错不能影响回复：用已收到的内容补齐旧扫描的状态，本条回复此后只走旧扫描。 */
+    function scanInstead(error) {
+        facts = null;
+        warnStreamFactsFallback('Main 数据通道', error);
+        if (scans) return;
+        scans = true;
+        const feed = session ? null : session = openSession();
+        for (const value of received) { feed?.pushChunk(value); track(value); }
+        received.length = 0;
+        candidate = true;
+    }
+    const fromFacts = read => {
+        if (!facts) return undefined;
+        try { return read(facts); } catch (error) { scanInstead(error); return undefined; }
+    };
     function push(value) {
-        session.pushChunk(value);
+        if (value.vcpHostedToolCalls) drafts.clear();
+        session?.pushChunk(value);
+        if (scans) track(value);
+        else received.push(value);
+    }
+    /** 旧扫描所需的逐片状态。 */
+    function track(value) {
         if (value.vcpHostedToolCalls) {
-            drafts.clear(); calls.push(...value.vcpHostedToolCalls); pending = session.snapshot.text.length;
+            calls.push(...value.vcpHostedToolCalls); pending = length;
             return;
         }
+        length += value.length;
         const window = tail + value;
         if (window.includes(TOOL_BATCH_END_PREFIX) || window.includes(TOOL_RESULT_END_MARKER)
             || (masked && /[`~]/.test(value))) candidate = true;
@@ -86,6 +123,35 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
             for (let i = 0; i < value.length; ++i) if (value.charCodeAt(i) >= 0x4e00 && value.charCodeAt(i) <= 0x9fff) weight++;
         }
     }
+    /** 旧做法：结束标记出现后从头扫描全文。 */
+    function scanBoundary() {
+        const text = session.snapshot.text;
+        const sealed = pending === null ? null : splitLeadingReceipt(text.slice(pending));
+        if (sealed) {
+            receiptEnd = pending + sealed.raw.indexOf(sealed.receipt) + sealed.receipt.length;
+            pending = null;
+        }
+        // 与渲染端同一规则：安全点不早于最近一个结构化回执。
+        const found = pending === null ? findToolReturnBoundary(text) : 0;
+        const boundary = found >= receiptEnd ? found : 0;
+        shadow?.boundary(boundary);
+        // 批次未闭合时只等结束标记。批次外还可能是标记只到了一半，或被代码围栏挡住。
+        masked = boundary <= lastBoundary && collectToolBatchRanges(text).at(-1)?.closed !== false;
+        const lastEnd = text.lastIndexOf(TOOL_BATCH_END_PREFIX);
+        candidate = boundary <= lastBoundary && (lastEnd >= 0 && !text.includes(']>>>', lastEnd)
+            || masked && (pending !== null || /[<[`~]/.test(text.slice(-MARKER_TAIL))));
+        return boundary;
+    }
+    const estimateCalls = () => {
+        const allCalls = native.hasPending() ? calls.concat(native.snapshotPending()) : calls;
+        return Math.ceil(weight / 3) + (allCalls.length ? estimateTextTokens(JSON.stringify(allCalls)) : 0);
+    };
+    /** 是否值得现在就查安全点。 */
+    const ready = () => {
+        if (handedOff || native.hasPending()) return false;
+        const boundary = fromFacts(value => value.boundary);
+        return boundary === undefined ? candidate : boundary > lastBoundary;
+    };
     function flush() {
         clearTimeout(timer); timer = null;
         if (!chunks.length || closed || controller.signal.aborted) return;
@@ -97,25 +163,21 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
             // 已超限后只有作废未完成的调用才会回落。
             if (budget && (compression ? measuredPending && !native.hasPending() : unmeasured >= headroom)) {
                 measuredPending = native.hasPending();
-                const allCalls = measuredPending ? calls.concat(native.snapshotPending()) : calls;
-                headroom = limit - budget.total - Math.ceil(weight / 3)
-                    - (allCalls.length ? estimateTextTokens(JSON.stringify(allCalls)) : 0);
+                const live = fromFacts(value => value.tokens.live);
+                const scanned = scans ? estimateCalls() : 0;
+                if (scans) shadow?.tokens(budget.total + scanned);
+                headroom = limit - budget.total - (live ?? scanned);
                 unmeasured = 0;
                 needed = headroom <= 0;
             }
             if (needed !== compression) { compression = needed; handoff?.setCompression(needed); }
-            if (!handedOff && candidate && !native.hasPending()) {
-                const text = session.snapshot.text;
-                if (pending !== null && splitLeadingReceipt(text.slice(pending))) pending = null;
-                const boundary = pending === null ? findToolReturnBoundary(text) : 0;
-                // 批次未闭合时只等结束标记。批次外还可能是标记只到了一半，或被代码围栏挡住。
-                masked = boundary <= lastBoundary && collectToolBatchRanges(text).at(-1)?.closed !== false;
-                const lastEnd = text.lastIndexOf(TOOL_BATCH_END_PREFIX);
-                candidate = boundary <= lastBoundary && (lastEnd >= 0 && !text.includes(']>>>', lastEnd)
-                    || masked && (pending !== null || /[<[`~]/.test(text.slice(-MARKER_TAIL))));
+            if (!handedOff && !native.hasPending() && (facts || candidate)) {
+                const known = fromFacts(value => value.boundary);
+                const scanned = scans && candidate ? scanBoundary() : 0;
+                const boundary = known ?? scanned;
                 if (boundary > lastBoundary) {
                     lastBoundary = boundary;
-                    const rest = text.slice(boundary).trim();
+                    const rest = (fromFacts(value => value.textFrom(boundary)) ?? session.snapshot.text.slice(boundary)).trim();
                     const marker = '<<<[END_ROLE_DIVIDE_USER]>>>';
                     const hasNewText = !marker.startsWith(rest);
                     const queued = Boolean(handoff && hasPendingHandoff(admission.queuePreview(scope), scope));
@@ -132,25 +194,33 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
     }
     function close() { closed = true; clearTimeout(timer); chunks = []; controller.signal.removeEventListener('abort', close); }
     controller.signal.addEventListener('abort', close, { once: true });
-    return { session, close, write(chunk, size) {
+    return { get session() { return session; }, close, write(chunk, size) {
         if (closed || controller.signal.aborted) return;
         if (bytes + size > 65536) flush();
-        if (Object.hasOwn(chunk ?? {}, 'vcp_fc_preview')) updateDrafts(drafts, chunk.vcp_fc_preview);
-        else for (const value of native.push(chunk)) push(value);
+        const preview = Object.hasOwn(chunk ?? {}, 'vcp_fc_preview');
+        const values = preview ? [] : native.push(chunk);
+        if (preview) updateDrafts(drafts, chunk.vcp_fc_preview);
+        for (const value of values) push(value);
+        fromFacts(value => value.push(chunk, values));
+        shadow?.push(chunk);
         bytes += size; unmeasured += size; chunks.push(chunk);
         const now = performance.now();
         const fresh = now - lastWrite >= 24;
         lastWrite = now;
-        if (fresh || (candidate && !handedOff && !native.hasPending()) || chunks.length >= 32 || bytes >= 65536) flush();
+        if (fresh || ready() || chunks.length >= 32 || bytes >= 65536) flush();
         else timer ??= setTimeout(flush, 12);
     }, finish(event) {
         if (event.cancelled) close();
         else { flush(); close(); }
-        for (const value of native.flush()) push(value);
         const terminal = event.cancelled ? { kind: 'cancelled', reason: 'user-stop' }
             : { kind: event.type === 'error' ? 'failed' : 'completed', error: event.error, usage: event.usage };
-        const payload = buildTerminalPayload(terminal, session.snapshot, drafts, operationId);
-        session.terminal(terminal.kind, terminal);
+        const values = native.flush();
+        for (const value of values) push(value);
+        const known = fromFacts(value => { value.finish(terminal, values); return value.terminalPayload(); });
+        const scanned = scans ? buildTerminalPayload(terminal, session.snapshot, drafts, operationId) : null;
+        const payload = known ?? scanned;
+        session?.terminal(terminal.kind, terminal);
+        shadow?.finish(terminal, scanned);
         const content = payload.assistantSegments || (payload.fullResponse.trim() && !['思考中','Thinking...','thinking...'].includes(payload.fullResponse.trim()))
             ? payload.fullResponse : payload.error ? `[系统错误] ${payload.error}` : '';
         const message = { id, role: 'assistant', agentId: scope.itemId, topicId: scope.topicId, name: context.agentName,

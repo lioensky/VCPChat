@@ -16,6 +16,8 @@ import {
     effectiveContextHistory,
     isContextCheckpoint,
 } from '../chat/contextCompactionState.js';
+import { createReplyTokenReader } from '../chat/replyTokenEstimate.js';
+import { warnStreamFactsFallback } from '../chat/streamFactsFallback.js';
 import { normalizeAgentContextWindowSize, selectAgentContextHistory } from '../chat/chatContextPipeline.js';
 
 export const PRESSURE_RING_RADIUS = 8;
@@ -225,18 +227,18 @@ export function computeContextPressureSnapshot({
 
     const liveMatchesScope = matchesLiveConversation(liveStream, selectedItem, topicId);
 
+    // 已有增量算好的数时，生成中的回复只占位，数在最后加上。
+    const knownTokens = liveMatchesScope ? liveStream.tokens : undefined;
+    const liveMessage = liveMatchesScope ? {
+        id: liveStream.messageId || '__live_stream__',
+        role: 'assistant',
+        content: knownTokens === undefined && typeof liveStream.text === 'string' ? liveStream.text : '',
+        ...(knownTokens === undefined && Array.isArray(liveStream.tool_calls) && liveStream.tool_calls.length > 0
+            ? { tool_calls: liveStream.tool_calls }
+            : {}),
+    } : null;
     const workingHistory = liveMatchesScope
-        ? [
-            ...rawHistory.filter(msg => !liveStream.messageId || msg?.id !== liveStream.messageId),
-            {
-                id: liveStream.messageId || '__live_stream__',
-                role: 'assistant',
-                content: typeof liveStream.text === 'string' ? liveStream.text : '',
-                ...(Array.isArray(liveStream.tool_calls) && liveStream.tool_calls.length > 0
-                    ? { tool_calls: liveStream.tool_calls }
-                    : {}),
-            },
-        ]
+        ? [...rawHistory.filter(msg => !liveStream.messageId || msg?.id !== liveStream.messageId), liveMessage]
         : rawHistory;
 
     const systemPrompt = itemType === 'agent' ? String(config.systemPrompt || '') : '';
@@ -258,8 +260,9 @@ export function computeContextPressureSnapshot({
     const measured = measureContextTokens(windowSize > 0
         ? retained.map(({ contextUsage, ...entry }) => entry)
         : retained, systemPrompt);
+    if (knownTokens !== undefined && retained.includes(liveMessage)) measured.total += knownTokens;
 
-    const liveStreamTokens = liveMatchesScope
+    const liveStreamTokens = knownTokens !== undefined ? knownTokens : liveMatchesScope
         ? estimateTextTokens(typeof liveStream.text === 'string' ? liveStream.text : '')
             + (Array.isArray(liveStream.tool_calls) && liveStream.tool_calls.length > 0
                 ? estimateTextTokens(JSON.stringify(liveStream.tool_calls))
@@ -484,6 +487,7 @@ export function mountComposerContextPressure({
     notify = () => {},
     debounceMs = 180,
     streamThrottleMs = 240,
+    createReplyReader = createReplyTokenReader,
 } = {}) {
     if (!button) {
         return {
@@ -640,6 +644,20 @@ export function mountComposerContextPressure({
             : snapshot.compactDisabledReason;
     };
 
+    /** 出错时返回 undefined，本条回复此后照旧重算全文。 */
+    const readReplyTokens = stream => {
+        const { read } = stream;
+        if (read.failed) return undefined;
+        try {
+            read.tokens ??= createReplyReader();
+            return read.tokens(stream.text || '', stream.tool_calls);
+        } catch (error) {
+            read.failed = true;
+            warnStreamFactsFallback('上下文压力计', error);
+            return undefined;
+        }
+    };
+
     const render = () => {
         if (disposed) return null;
         const settings = getSettings?.() || {};
@@ -659,6 +677,9 @@ export function mountComposerContextPressure({
         let liveStream = null;
         for (const stream of liveStreams.values()) {
             if (matchesLiveConversation(stream, selectedItem, topicId)) liveStream = stream;
+        }
+        if (liveStream && settings.contextPressureStreamFacts === true) {
+            liveStream = { ...liveStream, tokens: readReplyTokens(liveStream) };
         }
         const snapshot = computeContextPressureSnapshot({
             selectedItem,
@@ -802,6 +823,7 @@ export function mountComposerContextPressure({
             topicId: payload.topicId ?? context?.topicId ?? null,
             text: typeof payload.text === 'string' ? payload.text : '',
             tool_calls: Array.isArray(payload.tool_calls) ? payload.tool_calls : [],
+            read: liveStreams.get(payload.messageId)?.read ?? {},
         };
         if (!stream.itemId || !stream.topicId) return;
         liveStreams.delete(stream.messageId);
@@ -903,7 +925,7 @@ export function mountComposerContextPressure({
             const update = reports.accept(event, offset);
             if (!update) return;
             if (!stream) liveStreams.set(event.messageId, {
-                reportOnly: true, messageId: event.messageId,
+                reportOnly: true, messageId: event.messageId, read: {},
                 itemId: event.context.agentId, itemType: 'agent', topicId: event.context.topicId,
             });
             if (!matchesLiveConversation(liveStreams.get(event.messageId), getSelectedItem?.(), getTopicId?.())) return;

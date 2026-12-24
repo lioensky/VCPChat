@@ -1612,6 +1612,7 @@ function initialize(mainWindow, context) {
         let streamTask = null;
         let streamTaskDetached = false;
         let lane = null;
+        let windowFacts = null; // 不归 Main 通道的回复，由窗口自己判断安全点
         let relayTimer;
         let sentTerminal = false;
         const laneReady = modelConfig?.stream === true && !isGroupCall
@@ -1686,7 +1687,7 @@ function initialize(mainWindow, context) {
                     clearTimeout(relayTimer);
                     deliver(lane.finish(payload));
                 }
-                else event.sender.send(streamChannel, { ...payload, streamOperationId });
+                else event.sender.send(streamChannel, { ...payload, streamOperationId, ...windowFacts });
                 return true;
             } catch (error) {
                 console.warn(`[Main - sendToVCP] Dropped stream event for ${messageId}:`, error.message);
@@ -1793,6 +1794,7 @@ function initialize(mainWindow, context) {
         } catch (e) {
             console.error(`[Main - sendToVCP] Error reading settings: ${e.message}. Using the standard chat route.`);
         }
+        if (settings.chatWindowStreamFacts === true) windowFacts = { streamFacts: true };
 
         try {
             const finalVcpUrl = vcpChatUrl(vcpUrl, settings.enableVcpToolInjection);
@@ -2040,6 +2042,8 @@ function initialize(mainWindow, context) {
                         })
                             .then(result => { if (!result?.success) settle(); }, settle);
                     },
+                    facts: settings.mainChatStreamFacts === true,
+                    factsShadow: settings.mainChatStreamFactsShadow === true,
                 });
                 if (owner.hosted) streamHost.connect(owner, lane.session);
                 else streamTask.stopSnapshot = () => {

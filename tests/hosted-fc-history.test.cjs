@@ -80,8 +80,8 @@ test('two hosted rounds keep batch positions and original parallel IDs through d
         batch('one').slice(0, -8), batch('one').slice(-8) + 'B',
         { vcpHostedToolCalls: second }, batch('two') + 'C']);
     assert.deepEqual(saved.assistantSegments, [
-        { content: 'A' }, { tool_calls: first }, { content: batch('one'), receipt: true }, { content: 'B' },
-        { tool_calls: second }, { content: batch('two'), receipt: true }, { content: 'C' },
+        { content: 'A' }, { tool_calls: first }, { content: batch('one').trimEnd(), receipt: true }, { content: '\nB' },
+        { tool_calls: second }, { content: batch('two').trimEnd(), receipt: true }, { content: '\nC' },
     ]);
     assert.equal(saved.content, `A${batch('one')}B${batch('two')}C`);
 });

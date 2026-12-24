@@ -4,7 +4,9 @@ import {
     collectToolDataRanges as collectToolResultRanges,
     collectCodeDomainsOutsideToolResults,
     findToolResultRangeAt,
+    maskToolResults,
 } from './toolResultRegions.js';
+import { collectMarkdownCodeDomains, isEmoticonBacktick } from './markdownCodeDomainScanner.js';
 
 const TOOL_REQUEST_START_MARKER = '<<<[TOOL_REQUEST]>>>';
 const TOOL_REQUEST_END_MARKER = '<<<[END_TOOL_REQUEST]>>>';
@@ -258,38 +260,98 @@ function findToolRequestEnd(text, contentStart) {
     return scanToolRequestEnd(text, contentStart).endIndex;
 }
 
-function findUnclosedToolRequest(text) {
-    if (typeof text !== 'string' || !text.includes(TOOL_REQUEST_START_MARKER)) {
-        return null;
-    }
+const covers = (domain, index) => index >= domain.start && index < domain.end;
 
-    const toolResultRanges = collectToolResultRanges(text);
-    const codeRanges = collectProtocolLiteralCodeRanges(text, toolResultRanges);
-    let cursor = 0;
-    while (cursor < text.length) {
-        const startIndex = text.indexOf(TOOL_REQUEST_START_MARKER, cursor);
-        if (startIndex === -1) return null;
-
-        if (isLiteralProtocolMarker(text, startIndex, TOOL_REQUEST_START_MARKER, codeRanges, toolResultRanges)) {
-            cursor = startIndex + TOOL_REQUEST_START_MARKER.length;
+/**
+ * 一次从左到右分清正文里的回执、工具请求和代码。
+ * 已闭合的请求与回执一样是硬边界：参数里没配对的围栏或反引号到请求结束为止，不能把后面的回执或请求变成“代码”；
+ * 正文自己的围栏不受影响。
+ * @returns {{ ranges, requests, codes, openRequest: number, recovered: number, proseCodesAt: (index: number) => ReadonlyArray }}
+ *   openRequest / recovered 为 -1 表示没有；recovered 是首个缺字段结束符、靠请求结束符兜底闭合的请求；
+ *   proseCodesAt 给出 index 所在的两个请求之间那段正文的代码域，未闭合的行内代码也算（流式封存用）。
+ */
+function collectToolProtocolDomains(text, ranges = collectToolResultRanges(text),
+    scanRequest = contentStart => scanToolRequestEnd(text, contentStart)) {
+    const masked = /[`~]/.test(text) ? maskToolResults(text, ranges) : null;
+    const scanCode = (from, to = text.length, options) => {
+        if (masked === null || from >= to) return [];
+        // 保留所在行的缩进长度，请求结束符后面同一行的反引号串不会被当成围栏。
+        const line = from === 0 ? 0 : text.lastIndexOf('\n', from - 1) + 1;
+        const source = ' '.repeat(from - line) + masked.slice(from, to);
+        return collectMarkdownCodeDomains(source, options).map(domain => ({ ...domain, start: domain.start + line, end: domain.end + line }));
+    };
+    const requests = [];
+    const codes = [];
+    let openRequest = -1, recovered = -1;
+    let from = 0;
+    let pending = scanCode(0);
+    let rangeIndex = 0, codeIndex = 0;
+    for (let cursor = 0; cursor < text.length;) {
+        const start = text.indexOf(TOOL_REQUEST_START_MARKER, cursor);
+        if (start === -1) break;
+        const contentStart = start + TOOL_REQUEST_START_MARKER.length;
+        while (ranges[rangeIndex]?.end <= start) rangeIndex++;
+        while (pending[codeIndex]?.end <= start) codeIndex++;
+        const range = ranges[rangeIndex];
+        const code = pending[codeIndex]?.start < contentStart ? pending[codeIndex] : null;
+        // 请求是否只是代码里的字面量，读完它所在的那一行就定了：跨行的行内代码不算（聊天正文里不成对的反引号很常见），
+        // 后面各行才出现的反引号也不能回头改变它。
+        const newline = text.indexOf('\n', start);
+        const lineEnd = newline === -1 ? text.length : newline;
+        const isLiteral = domain => covers(domain, start)
+            && (domain.kind === 'fence' || !text.slice(domain.start, domain.end).includes('\n'));
+        const literal = code && (code.kind === 'inline' && code.end > lineEnd ? scanCode(from, lineEnd).some(isLiteral) : isLiteral(code));
+        if (literal || isBacktickWrappedToolMarker(text, start, TOOL_REQUEST_START_MARKER) || (range && covers(range, start))) {
+            cursor = contentStart;
             continue;
         }
-
-        const contentStart = startIndex + TOOL_REQUEST_START_MARKER.length;
-        const endIndex = findToolRequestEnd(text, contentStart);
-        if (endIndex === -1) {
-            return {
-                type: 'tool-request',
-                startIndex,
-                prefix: text.slice(0, startIndex),
-                content: text.slice(startIndex)
-            };
-        }
-
-        cursor = endIndex;
+        const scan = scanRequest(contentStart);
+        if (scan.status !== 'complete') { openRequest = start; break; }
+        const end = scan.endIndex;
+        requests.push({ start, end, scan });
+        if (recovered < 0 && scan.field?.recoveredFromUnclosedField) recovered = start;
+        // 一般情况下没有代码域跨过请求两端，直接沿用已有结果。
+        codes.push(...(code?.start < start ? scanCode(from, start) : pending.slice(0, codeIndex)));
+        const crossing = pending.some(domain => domain.start < end && domain.end > end);
+        pending = crossing ? scanCode(end) : pending.filter(domain => domain.start >= end);
+        codeIndex = 0;
+        from = cursor = end;
     }
+    codes.push(...pending);
+    return { ranges, requests, codes, openRequest, recovered,
+        proseCodesAt: index => scanCode(requests.findLast(item => item.end <= index)?.end ?? 0,
+            requests.find(item => item.start >= index)?.start, { includeUnclosedInline: true }),
+        // 还没配对、以后等长的串到达就会罩住某个标记的反引号串长度：最后一段里 marker 之前的，
+        // 以及从 line（当前行首）起的每个请求之前那段里的——所在行没读完，请求仍可能变成字面量。
+        openTicksBefore(marker, line) {
+            const lengths = new Set();
+            if (masked === null) return lengths;
+            const collect = (begin, end) => {
+                let paragraph = begin;
+                for (const blank of masked.slice(begin).matchAll(/\n[ \t]*\r?\n/g)) paragraph = begin + blank.index + blank[0].length;
+                let next = 0;
+                for (const { 0: ticks, index } of masked.slice(paragraph, Math.max(paragraph, end)).matchAll(/`+/g)) {
+                    const at = paragraph + index;
+                    while (codes[next]?.end <= at) next++;
+                    if (codes[next]?.start <= at || (ticks.length === 1 && isEmoticonBacktick(masked, at))) continue;
+                    lengths.add(ticks.length);
+                }
+            };
+            collect(from, marker);
+            requests.forEach((item, index) => { if (item.start >= line) collect(requests[index - 1]?.end ?? 0, item.start); });
+            return lengths;
+        } };
+}
 
-    return null;
+function findUnclosedToolRequest(text) {
+    if (typeof text !== 'string' || !text.includes(TOOL_REQUEST_START_MARKER)) return null;
+    const { openRequest } = collectToolProtocolDomains(text);
+    return openRequest < 0 ? null : {
+        type: 'tool-request',
+        startIndex: openRequest,
+        prefix: text.slice(0, openRequest),
+        content: text.slice(openRequest)
+    };
 }
 
 // 开始标记后面直接就是字段声明，才是真的在写请求；正文、引用、代码里只是提到标记的不算。
@@ -399,39 +461,13 @@ function replaceToolRequestBlocks(text, replacer, options = {}) {
     const sameMask = indexedTools && (toolResultRanges === indexedTools
         || (toolResultRanges.length === indexedTools.length && toolResultRanges.every((range, i) =>
             range.start === indexedTools[i].start && range.end === indexedTools[i].end)));
-    // Protocol policy intentionally rejects multiline inline spans. Do not consume
-    // the document partition here: it has different HTML/thought precedence.
-    const codeRanges = sameMask
-        ? sourceIndex.codes('protocol')
-        : collectProtocolLiteralCodeRanges(text, toolResultRanges);
+    const { requests } = sameMask ? sourceIndex.protocol() : collectToolProtocolDomains(text, toolResultRanges);
     let result = '';
     let cursor = 0;
 
-    while (cursor < text.length) {
-        const startIndex = text.indexOf(TOOL_REQUEST_START_MARKER, cursor);
-        if (startIndex === -1) {
-            result += text.slice(cursor);
-            break;
-        }
-
-        if (isLiteralProtocolMarker(text, startIndex, TOOL_REQUEST_START_MARKER, codeRanges, toolResultRanges)) {
-            const markerEnd = startIndex + TOOL_REQUEST_START_MARKER.length;
-            result += text.slice(cursor, markerEnd);
-            cursor = markerEnd;
-            continue;
-        }
-
-        const contentStart = startIndex + TOOL_REQUEST_START_MARKER.length;
-        const scan = sourceIndex
-            ? sourceIndex.requestEnd(contentStart)
-            : scanToolRequestEnd(text, contentStart);
-        if (scan.status !== 'complete') {
-            result += text.slice(cursor);
-            break;
-        }
-
+    for (const { start: startIndex, scan } of requests) {
         const fullMatch = text.slice(startIndex, scan.endIndex);
-        const content = text.slice(contentStart, scan.requestMarkerStart);
+        const content = text.slice(startIndex + TOOL_REQUEST_START_MARKER.length, scan.requestMarkerStart);
         result += text.slice(cursor, startIndex);
 
         const replacement = replacer(fullMatch, content, startIndex, scan.endIndex, scan);
@@ -455,7 +491,7 @@ function replaceToolRequestBlocks(text, replacer, options = {}) {
         cursor = scan.endIndex;
     }
 
-    return result;
+    return result + text.slice(cursor);
 }
 
 export {
@@ -465,6 +501,7 @@ export {
     TOOL_RESULT_END_MARKER,
     DESKTOP_PUSH_START_MARKER,
     DESKTOP_PUSH_END_MARKER,
+    collectToolProtocolDomains,
     findToolRequestEnd,
     findUnclosedToolRequest,
     findInterruptedRequestStarts,

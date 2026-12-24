@@ -1,20 +1,73 @@
-import { collectToolBatchRanges } from '../renderer/toolBatchRegions.js';
+import { TOOL_BATCH_END_PREFIX, TOOL_BATCH_START_PREFIX, collectToolBatchRanges } from '../renderer/toolBatchRegions.js';
 
+const ROLE_START_MARKER = '<<<[ROLE_DIVIDE_USER]>>>';
+const ROLE_END_MARKER = '<<<[END_ROLE_DIVIDE_USER]>>>';
 const ROLE_START = /^\s*<<<\[ROLE_DIVIDE_USER\]>>>\s*/u;
-const ROLE_END = /^\s*<<<\[END_ROLE_DIVIDE_USER\]>>>[ \t]*(?:\r?\n|$)/u;
+const ROLE_END = /^\s*<<<\[END_ROLE_DIVIDE_USER\]>>>/u;
+// 旧历史把角色结束符后的换行存在回执段里，新历史存在后面的正文里；回放时都不算模型说的话。
+const ROLE_END_LINE = /^[ \t]*(?:\r?\n|$)/u;
 
-/** Only an immediately following, fully closed receipt can close a structured FC. */
+/**
+ * Only an immediately following, fully closed receipt can close a structured FC.
+ * 回执段到批次结束符（有角色包裹时到角色结束符）为止，其后的空白和换行一律属于后文，
+ * 因此结果只取决于文本，与网络怎样切片无关。
+ */
 export function splitLeadingReceipt(text) {
     const opening = ROLE_START.exec(text);
     const start = opening?.[0].length ?? text.length - text.trimStart().length;
-    if (!text.startsWith('<<<[VCP_TOOL_BATCH_START:', start)) return null;
+    if (!text.startsWith(TOOL_BATCH_START_PREFIX, start)) return null;
     const [batch] = collectToolBatchRanges(text);
     if (!batch?.closed || batch.start !== start) return null;
     const closing = opening && ROLE_END.exec(text.slice(batch.end));
     if (opening && !closing) return null;
     const end = batch.end + (closing?.[0].length ?? 0);
-    return { receipt: text.slice(batch.start, batch.end), raw: text.slice(0, end), rest: text.slice(end) };
+    return { receipt: text.slice(batch.start, batch.end), raw: text.slice(0, end), rest: text.slice(end), wrapped: Boolean(opening) };
 }
+
+const DEAD = Object.freeze({ dead: true });
+
+/** 开头文本还能否成为回执：null 不可能；'' 标记没收全；否则为该批次的结束符。 */
+function leadingBatchEnd(text) {
+    let head = text.trimStart();
+    if (ROLE_START_MARKER.startsWith(head)) return '';
+    if (head.startsWith(ROLE_START_MARKER)) head = head.slice(ROLE_START_MARKER.length).trimStart();
+    if (TOOL_BATCH_START_PREFIX.startsWith(head)) return '';
+    if (!head.startsWith(TOOL_BATCH_START_PREFIX)) return null;
+    const [matched, id, close] = /^([^\]\r\n]*)(\]?>{0,3})/.exec(head.slice(TOOL_BATCH_START_PREFIX.length));
+    if (id && close === ']>>>') return `${TOOL_BATCH_END_PREFIX}${id}]>>>`;
+    return TOOL_BATCH_START_PREFIX.length + matched.length === head.length && (id || !close) ? '' : null;
+}
+
+/**
+ * 逐片等待回执闭合，闭合前只看新到的 text，不重扫 content（已收全文，含 text）。
+ * progress 是不可变的上一步结果，首片传 undefined。返回 { sealed } 或 { progress }；progress.dead 表示不会再封存。
+ */
+export function advanceLeadingReceipt(progress, text, content) {
+    if (progress?.dead) return { progress };
+    let { endToken, window = '', after } = progress ?? {};
+    if (!endToken) {
+        endToken = leadingBatchEnd(content);
+        if (endToken === null) return { progress: DEAD };
+        if (!endToken) return { progress: undefined };
+        window = '';
+        text = content;
+    }
+    if (after === undefined) {
+        window += text;
+        const at = window.indexOf(endToken);
+        if (at < 0) return { progress: Object.freeze({ endToken, window: window.slice(1 - endToken.length) }) };
+        after = window.slice(at + endToken.length);
+        const sealed = splitLeadingReceipt(content);
+        if (sealed) return { sealed };
+    } else after += text;
+    // 批次已闭合，只差外层的角色结束符。
+    const rest = after.trimStart();
+    if (rest.startsWith(ROLE_END_MARKER)) return { sealed: splitLeadingReceipt(content) };
+    return { progress: ROLE_END_MARKER.startsWith(rest) ? Object.freeze({ endToken, after }) : DEAD };
+}
+
+// 分段是不可变值，推进状态跟着对应的那个尾段走；没有状态（刚从历史恢复）就从该段全文算起。
+const receiptProgress = new WeakMap();
 
 /** One boundary rule for the session snapshot and the live DOM projection. */
 export function appendAssistantSegmentText(segments, text) {
@@ -22,8 +75,13 @@ export function appendAssistantSegmentText(segments, text) {
     const extend = typeof tail?.content === 'string' && !tail.receipt;
     const prefix = extend ? segments.slice(0, -1) : segments;
     const incoming = (extend ? tail.content : '') + text;
-    const sealed = prefix.at(-1)?.tool_calls && splitLeadingReceipt(incoming);
-    if (!sealed) return [...prefix, Object.freeze({ content: incoming })];
+    const { sealed, progress } = prefix.at(-1)?.tool_calls
+        ? advanceLeadingReceipt(extend ? receiptProgress.get(tail) : undefined, text, incoming) : {};
+    if (!sealed) {
+        const segment = Object.freeze({ content: incoming });
+        if (progress) receiptProgress.set(segment, progress);
+        return [...prefix, segment];
+    }
     return [...prefix, Object.freeze({ content: sealed.raw, receipt: true }),
         ...(sealed.rest ? [Object.freeze({ content: sealed.rest })] : [])];
 }
@@ -32,6 +90,7 @@ export function splitHostedAssistantTurns(segments) {
     const turns = [];
     let content = '';
     let pending = null;
+    let afterRole = false;
     const flush = () => {
         if (content.trim()) turns.push({ content });
         content = '';
@@ -41,18 +100,23 @@ export function splitHostedAssistantTurns(segments) {
         if (Array.isArray(segment?.tool_calls) && segment.tool_calls.length) {
             if (pending) flush();
             pending = segment.tool_calls;
+            afterRole = false;
             continue;
         }
         if (typeof segment?.content !== 'string') continue;
         if (!pending) {
-            content += segment.content;
+            // 角色结束符所在行剩下的空白不进入对话。
+            content += afterRole ? segment.content.replace(ROLE_END_LINE, '') : segment.content;
+            afterRole = false;
             continue;
         }
         const sealed = splitLeadingReceipt(segment.content);
         if (sealed) {
-            const { rest, receipt } = sealed;
+            const { rest, receipt, wrapped } = sealed;
             turns.push({ content, tool_calls: pending, receipt });
-            content = rest;
+            content = wrapped ? rest.replace(ROLE_END_LINE, '') : rest;
+            // 旧历史已把这一行存在回执段里，后面的正文原样保留。
+            afterRole = wrapped && !rest;
             pending = null;
         } else {
             flush();
