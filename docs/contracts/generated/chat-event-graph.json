@@ -21623,6 +21623,11 @@
           "kind": "event-listener"
         },
         {
+          "file": "modules/services/historyMutationQueue.js",
+          "line": 426,
+          "kind": "event-listener"
+        },
+        {
           "file": "modules/voice/localStt/localSttService.js",
           "line": 73,
           "kind": "event-listener"
@@ -21778,6 +21783,12 @@
           "line": 316,
           "kind": "event-listener",
           "match": "child.once('exit'"
+        },
+        {
+          "file": "modules/services/historyMutationQueue.js",
+          "line": 426,
+          "kind": "event-listener",
+          "match": "process.once('exit'"
         },
         {
           "file": "modules/voice/localStt/localSttService.js",
