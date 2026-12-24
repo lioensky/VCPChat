@@ -276,15 +276,22 @@ export function createCodeViewerSideProvider({
             });
 
             own.listen(copyBtn, 'click', async () => {
+                // 差异里文件被清空时 newCode 是空字符串，不能退回到旧代码
                 const textToCopy = currentMode === 'diff'
-                    ? (newCode || currentCode)
+                    ? (newCode ?? currentCode)
                     : currentCode;
+                if (!textToCopy) {
+                    uiHelper?.showToastNotification?.('没有可复制的代码', 'info');
+                    return;
+                }
                 try {
                     const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
                     if (win?.navigator?.clipboard?.writeText) {
                         await win.navigator.clipboard.writeText(textToCopy);
                     } else if (api?.writeTextToClipboard) {
                         await api.writeTextToClipboard(textToCopy);
+                    } else {
+                        throw new Error('Clipboard is unavailable');
                     }
                     if (disposed()) return;
                     copyBtn.classList.add('copied');

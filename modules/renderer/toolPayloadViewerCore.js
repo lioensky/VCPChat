@@ -439,26 +439,28 @@ export function createCopyButtonFeedbackManager({ labelSelector, copiedClass = '
             btn.dataset.defaultLabel = label.textContent || '';
         }
         const win = typeof getWin === 'function' ? getWin() : globalThis.window;
+        let copied = false;
         try {
-            await win?.navigator?.clipboard?.writeText?.(text || '');
-            if (label && !(typeof isDisposed === 'function' && isDisposed())) {
-                const prevTimer = timers.get(btn);
-                if (prevTimer) clearTimeout(prevTimer);
-                label.textContent = '已复制';
-                btn.classList.add(copiedClass);
-                const timer = setTimeout(() => {
-                    timers.delete(btn);
-                    if (typeof isDisposed === 'function' && isDisposed()) return;
-                    btn.classList.remove(copiedClass);
-                    label.textContent = btn.dataset.defaultLabel || '';
-                }, durationMs);
-                timer.unref?.();
-                timers.set(btn, timer);
-            }
-            return true;
-        } catch {
-            return false;
+            await win.navigator.clipboard.writeText(text || '');
+            copied = true;
+        } catch (error) {
+            console.error('[ToolPayloadViewer] Copy failed:', error);
         }
+        if (label && !(typeof isDisposed === 'function' && isDisposed())) {
+            const prevTimer = timers.get(btn);
+            if (prevTimer) clearTimeout(prevTimer);
+            label.textContent = copied ? '已复制' : '复制失败';
+            btn.classList.toggle(copiedClass, copied);
+            const timer = setTimeout(() => {
+                timers.delete(btn);
+                if (typeof isDisposed === 'function' && isDisposed()) return;
+                btn.classList.remove(copiedClass);
+                label.textContent = btn.dataset.defaultLabel || '';
+            }, durationMs);
+            timer.unref?.();
+            timers.set(btn, timer);
+        }
+        return copied;
     };
 
     return { reset, trigger };

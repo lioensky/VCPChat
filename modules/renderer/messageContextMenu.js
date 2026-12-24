@@ -325,7 +325,7 @@ function showContextMenu(event, messageItem, message) {
         const copyOption = ownerDocument.createElement('div');
         copyOption.classList.add('context-menu-item');
         copyOption.innerHTML = `<i class="fas fa-copy"></i> 复制文本`;
-        copyOption.onclick = () => {
+        copyOption.onclick = async () => {
             const { uiHelper } = mainRefs;
             const contentDiv = messageItem.querySelector('.md-content');
             const textToCopy = extractCopyableMessageText({
@@ -333,9 +333,14 @@ function showContextMenu(event, messageItem, message) {
                 rawContent: message.content
             });
 
-            navigator.clipboard.writeText(textToCopy);
-            uiHelper.showToastNotification("已复制渲染后的文本。", "success");
             closeContextMenu();
+            try {
+                await navigator.clipboard.writeText(textToCopy);
+                uiHelper.showToastNotification("已复制渲染后的文本。", "success");
+            } catch (error) {
+                console.error('[MessageContextMenu] Copy failed:', error);
+                uiHelper.showToastNotification("复制失败，请重试。", "error");
+            }
         };
         menu.appendChild(copyOption);
         const ownerCommands = ownerWindow?.VCPContributions?.commands;
