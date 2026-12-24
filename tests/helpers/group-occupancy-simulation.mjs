@@ -227,8 +227,7 @@ export async function simulateGroup({ seed, enabled, trace = false }) {
     };
     const stopped = () => {
         lastStop = ++order;
-        // 受理回执还没回来的发言不算在停止范围内（准入服务的原有边界）
-        for (const entry of messages.values()) if (entry.accepted) stoppedRounds.push(entry.id);
+        for (const entry of messages.values()) stoppedRounds.push(entry.id);
     };
     const stop = current => {
         note(current ? `停止 ${short(current)}` : '停止队列');
@@ -306,11 +305,11 @@ export async function simulateGroup({ seed, enabled, trace = false }) {
         for (const entry of messages.values()) {
             if (!entry.accepted) continue;
             const reason = cleared.get(entry.id);
-            if (!present(entry.id)) { if (entry.order > lastStop && !reason?.includes(SAVE_FAILED) && !reason?.includes(HISTORY_FAULT)) violate('排队消息丢失', `${entry.id}${reason ? `：${reason}` : ''}`); continue; }
-            if (mode === 'invite_only' || excused(entry)) continue;
+            if (!present(entry.id)) { if (!service.returned.some(e => e.message.id === entry.id)) violate('排队消息丢失', `${entry.id}${reason ? `：${reason}` : ''}`); continue; }
+            if (mode === 'invite_only' || entry.order < lastStop) continue;
             if (![...requests.map(r => r.body), ...seenByJudge].some(text => text.includes(entry.text))) violate('发言没有被看到', `${entry.id}${reason ? `：${reason}` : ''}`);
             const spoke = members.filter(agent => requests.some(r => r.id.startsWith(`msg_group_${entry.id}_${agent}_`)));
-            if (mode === 'sequential' && spoke.length && spoke.length < members.length) violate('后续发言丢失', `${entry.id} 只有 ${spoke.join()} 发言`);
+            if (!excused(entry) && mode === 'sequential' && spoke.length && spoke.length < members.length) violate('后续发言丢失', `${entry.id} 只有 ${spoke.join()} 发言`);
         }
         // 上游失败、排队已因写入失败暂停，都有明确回执，不算丢。
         const explained = /HTTP 402|连接断开|队列已暂停/;
