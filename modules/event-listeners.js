@@ -1395,6 +1395,16 @@ export function setupEventListeners(deps) {
         });
     }
 
+    // 打开的弹窗挡住主聊天时，快捷键不再操作背后的对话；悬浮窗口允许同时使用聊天，不算在内
+    const OPEN_MODALS = '.modal.active:not(.modal-floating-nonmodal), .confirm-dialog-overlay.visible, '
+        + '.vcp-modal-shell-overlay, .zc-overlay, dialog[open]';
+    const chatShortcutsBlocked = (target) => {
+        const search = document.getElementById('global-search-modal');
+        return Boolean(target?.closest?.('#vcpSidePane, [role="dialog"]')
+            || document.querySelector(OPEN_MODALS)
+            || (search && search.style.display !== 'none'));
+    };
+
     document.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 's' && !e.shiftKey) {
             e.preventDefault();
@@ -1404,14 +1414,18 @@ export function setupEventListeners(deps) {
             }
         }
 
-        if ((e.ctrlKey || e.metaKey) && e.key === 'e') {
+        if (!(e.ctrlKey || e.metaKey) || chatShortcutsBlocked(e.target)) return;
+
+        if (e.key === 'e') {
             e.preventDefault();
             if (refs.currentTopicId.get() && refs.currentSelectedItem.get().id) {
                 handleQuickExportTopic();
             }
         }
 
-        if ((e.ctrlKey || e.metaKey) && e.key === 'd') {
+        if (e.key === 'd') {
+            // 在别的输入框里编辑时，不能拿主输入框的草稿发起续写
+            if (e.target !== messageInput && e.target?.closest?.('input, textarea, [contenteditable="true"]')) return;
             e.preventDefault();
 
             // 只限制当前 Agent；其他 Agent 的后台心流不影响本界面手动续写。
@@ -1430,7 +1444,7 @@ export function setupEventListeners(deps) {
             });
         }
 
-        if ((e.ctrlKey || e.metaKey) && (e.key === 'n' || e.key === 'N')) {
+        if (e.key === 'n' || e.key === 'N') {
             e.preventDefault();
 
             const currentSelectedItem = refs.currentSelectedItem.get();
