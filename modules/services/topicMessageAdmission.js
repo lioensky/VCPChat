@@ -37,6 +37,7 @@ class TopicMessageAdmission {
         this.relayAttempts = new Map();
         // Stop is signalled outside the serial disk queue; IDs define its boundary.
         this.cancelledEntryIds = new Set();
+        this.drainRetries = new Map(); // 话题 → 日志写失败后等着再推进的计时器
         this.tail = Promise.resolve();
         this.ready = false;
         this.closed = false;
@@ -648,7 +649,12 @@ class TopicMessageAdmission {
             this.leases.delete(key);
             // Keep drain in this serial turn so a separate acquire cannot steal
             // the handover; advance itself remains outside the lock.
-            await this.drain(copy(scope), { relayFrom: token, relayAttempt: attempt });
+            // 占用已交出：推进没成不算交接失败，排队留着重试。
+            try { await this.drain(copy(scope), { relayFrom: token, relayAttempt: attempt }); }
+            catch (error) {
+                this.retryDrain(scope, error);
+                if (attempt.cancelled) throw error;
+            }
             this.notify();
             return attempt.cancelled && !attempt.dispatched
                 ? { success: true, cancelled: true, paused: true, code: 'RELAY_CANCELLED' }
@@ -674,10 +680,24 @@ class TopicMessageAdmission {
             });
         }
 
-        schedule(scope) {
+        schedule(scope, retryMs = 1000) {
         // Deliberately do not await this from submit/release.
-        this.run(() => this.drain(copy(scope))).catch(error =>
-            this.logger.error?.('[Admission] drain failed', error));
+        clearTimeout(this.drainRetries.get(conversationKey(scope)));
+        this.run(() => this.drain(copy(scope))).catch(error => this.retryDrain(scope, error, retryMs));
+    }
+
+    /** 准入日志写不进去：排队停在原地，隔一阵再推进，直到写成功。 */
+    retryDrain(scope, error, retryMs = 1000) {
+        if (this.closed) return;
+        this.logger.error?.('[Admission] drain failed, will retry', error);
+        const key = conversationKey(scope);
+        clearTimeout(this.drainRetries.get(key));
+        const timer = setTimeout(() => {
+            this.drainRetries.delete(key);
+            this.schedule(scope, Math.min(retryMs * 2, 30000));
+        }, retryMs);
+        timer.unref?.();
+        this.drainRetries.set(key, timer);
     }
 
     async drain(scope, { relayFrom = null, relayAttempt = null } = {}) {
@@ -714,15 +734,16 @@ class TopicMessageAdmission {
                         if (await stopIfCancelled()) return;
                         await this.commit(copy(scope), copy(entry.message));
                         entry = { ...entry, committed: true };
-                        await this.save(this.entries.map(item => item.entryId === candidate.entryId ? entry : item));
+                        // 已进历史：日志没记上也不能再当成没入场
+                        this.entries = this.entries.map(item => item.entryId === candidate.entryId ? entry : item);
+                        await this.save(this.entries);
                     }
                     if (await stopIfCancelled()) return;
                     batch.push(entry);
                 } catch (error) {
-                    const failed = this.entries.map(item => item.entryId === candidate.entryId
-                        ? { ...item, state: 'failed', error: error.message || String(error) } : item);
-                    try { await this.save(failed); }
-                    catch (storeError) { this.logger.error?.('[Admission] cannot persist failure', storeError); }
+                    // 连失败都记不进日志时抛出，由 retryDrain 隔一阵再来，不让排队停在这里。
+                    await this.save(this.entries.map(item => item.entryId === candidate.entryId
+                        ? { ...item, state: 'failed', error: error.message || String(error) } : item));
                     return;
                 }
                 if (entry.message.role === 'user') {
@@ -787,6 +808,8 @@ class TopicMessageAdmission {
 
         async dispose() {
         this.closed = true;
+        for (const timer of this.drainRetries.values()) clearTimeout(timer);
+        this.drainRetries.clear();
         this.listeners.clear();
         for (const wake of [...this.waiters]) wake(new Error('Admission disposed'));
         await this.tail.catch(() => {});
