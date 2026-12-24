@@ -1007,11 +1007,25 @@ export async function mountSideChatSurface(container, {
             e.stopPropagation();
             await retryPersistence();
         });
-        persistenceBadge.addEventListener('contextmenu', (e) => {
+        let confirmingDiscard = false;
+        persistenceBadge.addEventListener('contextmenu', async (e) => {
             e.preventDefault();
             e.stopPropagation();
-            discardUnsaved();
-            chatCapabilities?.uiHelper?.showToastNotification?.('已放弃未保存的历史更改', 'info');
+            if (confirmingDiscard) return;
+            confirmingDiscard = true;
+            const uiHelper = chatCapabilities?.uiHelper;
+            const discarding = pendingSaveHistory;
+            try {
+                const confirmed = await uiHelper?.showConfirmDialog?.(
+                    '这些消息还没有保存，关闭标签页后将丢失。', '放弃未保存的消息？', '放弃', '取消', true
+                );
+                // 确认期间可能又有新回复保存失败，那一份不在这次确认范围内
+                if (!confirmed || isDisposed || !hasUnsavedChanges || discarding !== pendingSaveHistory) return;
+                discardUnsaved();
+                uiHelper.showToastNotification?.('已放弃未保存的历史更改', 'info');
+            } finally {
+                confirmingDiscard = false;
+            }
         });
     }
 

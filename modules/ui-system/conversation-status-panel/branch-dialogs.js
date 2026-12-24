@@ -126,13 +126,15 @@ export function createStatusPanelBranchDialogs({
         };
         input.addEventListener('input', () => { query = input.value; selected = -1; renderList(); });
         pop.addEventListener('keydown', event => {
+            if (event.isComposing || event.keyCode === 229) return;
             const shown = filterBranches(branches, query);
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                 event.preventDefault();
                 if (!shown.length) return;
                 selected = (selected + (event.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length;
                 syncSelection();
-            } else if (event.key === 'Enter' || event.key === 'Tab') {
+            } else if (event.key === 'Enter' && event.target === input) {
+                // Tab 只移动焦点；页脚按钮上的回车由按钮自己处理
                 event.preventDefault();
                 const target = shown[selected >= 0 ? selected : 0];
                 if (target) pick(target);

@@ -41,16 +41,16 @@ export function registerComposerCommands({
      * @param {string} text
      * @param {{ gap?: 'line'|'paragraph', expect?: { itemId?: string, topicId?: string }, focus?: boolean }} [options]
      *   gap: 'line' 换一行接上（已经以换行结尾就直接接）；'paragraph' 去掉末尾空白后空一行接上。
-     *   expect: 来源会话。主聊天已经切走时不插入，免得把内容填进别的话题。
+     *   expect: 来源会话。主聊天已经切走或正在切换时不插入，免得把内容填进别的话题。
      * @returns {{ inserted: true } | { inserted: false, reason: 'no-composer'|'item-mismatch'|'topic-mismatch'|'empty' }}
      */
     const insertText = (text, { gap = 'line', expect = null, focus = true } = {}) => {
         if (typeof text !== 'string' || !text) return { inserted: false, reason: 'empty' };
         if (!messageInput?.isConnected || messageInput.disabled) return { inserted: false, reason: 'no-composer' };
         const currentItemId = selectedItemRef?.get?.()?.id || null;
-        if (expect?.itemId && currentItemId && currentItemId !== expect.itemId) return { inserted: false, reason: 'item-mismatch' };
+        if (expect?.itemId && currentItemId !== expect.itemId) return { inserted: false, reason: 'item-mismatch' };
         const currentTopicId = topicIdRef?.get?.() || null;
-        if (expect?.topicId && currentTopicId && currentTopicId !== expect.topicId) return { inserted: false, reason: 'topic-mismatch' };
+        if (expect?.topicId && currentTopicId !== expect.topicId) return { inserted: false, reason: 'topic-mismatch' };
 
         const current = messageInput.value || '';
         if (gap === 'paragraph') {
@@ -194,12 +194,20 @@ export function registerComposerCommands({
                 return { ok: false, code: 'NO_ACTIVE_CONVERSATION', error: '目标对话尚未就绪，请稍后再试。' };
             }
 
+            // 解析路径和选择超大文件都要等待，期间目标对话可能已经切走
+            const targetChanged = () => {
+                const current = targetMode === 'side-chat' ? sideCtx.handle.getChildTarget?.() : resolveMainConversationTarget();
+                return owner.disposed || current?.itemId !== agentId || current?.topicId !== topicId;
+            };
+            const changedResult = { ok: false, code: 'TARGET_CHANGED', error: '目标对话已切换，未添加文件。' };
+
             const resolved = await api.resolveSourceLinks(agentId, topicId, pendingPaths, {
                 linkMode: 'source',
                 itemType,
                 allowOversize: allowOversizeAll,
                 interactiveOversize: !allowOversizeAll,
             });
+            if (targetChanged()) return changedResult;
             if (resolved?.error) {
                 return { ok: false, code: 'RESOLVE_ERROR', error: resolved.error };
             }
@@ -218,6 +226,7 @@ export function registerComposerCommands({
                         doc: messageInput?.ownerDocument || win?.document || null,
                     })
                     : { cancelled: false, attachments: [], errors: [] };
+                if (targetChanged()) return changedResult;
                 if (oversizeRes.cancelled && readyAttachments.length === 0) {
                     return { ok: false, code: 'CANCELLED', cancelled: true, error: '已取消发送超大文件。' };
                 }

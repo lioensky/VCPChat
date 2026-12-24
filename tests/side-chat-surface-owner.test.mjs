@@ -212,7 +212,7 @@ test('mountSideChatSurface keeps a minimal composer and offers send-to-main on a
         autoResizeTextarea: (el) => { if (el === mainInput) autoResized = true; }
     };
     const caps = { ...createMockChatCapabilities(), uiHelper };
-    installMainComposer(dom.window, { uiHelper });
+    installMainComposer(dom.window, { uiHelper, selectedItem: () => ({ id: 'agent-1' }), topicId: () => 'topic-parent' });
 
     const parentSnapshot = [
         { id: 'p1', role: 'user', content: 'What is Python?' },

@@ -236,7 +236,9 @@ function showProjectView(show) {
     $('empty-state').hidden = show;
 }
 
+let projectReadSeq = 0;
 async function selectProject(projectId, { keepTab = false } = {}) {
+    const seq = ++projectReadSeq;
     state.currentId = projectId;
     renderProjectList();
     try {
@@ -245,8 +247,11 @@ async function selectProject(projectId, { keepTab = false } = {}) {
             call(api.projectForgeGetProject(projectId)),
             window.forgePlan?.read(projectId),
         ]);
+        // 读取期间又选了别的工程或重新读取过，以最后一次为准
+        if (seq !== projectReadSeq || state.currentId !== projectId) return;
         state.detail = { ...detail, home };
     } catch (error) {
+        if (seq !== projectReadSeq || state.currentId !== projectId) return;
         toast(`读取工程失败：${error.message}`, 'error');
         return;
     }

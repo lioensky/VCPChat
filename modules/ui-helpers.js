@@ -1615,8 +1615,13 @@
                     resolve(false);
                 } else if (e.key === 'Enter') {
                     e.preventDefault();
+                    // 长按打开弹窗的回车和输入法选词都不算回答
+                    if (e.repeat || e.isComposing || e.keyCode === 229) return;
+                    // 只认焦点所在的按钮，焦点在“取消”上时不能当成确认
+                    if (document.activeElement !== confirmBtn && document.activeElement !== cancelBtn) return;
+                    const confirmed = document.activeElement === confirmBtn;
                     cleanup();
-                    resolve(true);
+                    resolve(confirmed);
                 } else if (e.key === 'Tab') {
                     const focusables = [cancelBtn, confirmBtn];
                     const current = focusables.indexOf(document.activeElement);

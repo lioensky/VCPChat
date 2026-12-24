@@ -52,6 +52,18 @@ function createStreamCapabilities(root, services, recovery) {
                         reportError('[MainChatSurfaceAdapter] uncertain journal failed', diagnosticError);
                     }
                 }
+                // afterPersist 不会执行，这里按出错通知心流锁，走它原有的重试（与非流式心跳保存失败一致）；侧聊不参与
+                if (context?.agentId && !isSideChatChildTopicId(context.topicId)) {
+                    try {
+                        await services.flowlockManager?.handleFinalizedMessage?.({
+                            type: 'error', messageId: projected.messageId, context,
+                            content: projected.content || '', finishReason: 'error',
+                            error: `回复未能保存：${error?.message || String(error)}`,
+                        });
+                    } catch (flowlockError) {
+                        reportError('[MainChatSurfaceAdapter] flowlock failure notice failed', flowlockError);
+                    }
+                }
                 throw error;
             }
         },

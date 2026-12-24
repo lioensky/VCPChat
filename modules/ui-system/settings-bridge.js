@@ -523,18 +523,23 @@ function bindIdentityNameEditor(form) {
     syncName();
     const listenIdentity = (target, type, handler, label) => shellScope ? shellScope.listen(target, type, handler, undefined, label) : target.addEventListener(type, handler);
     listenIdentity(nameEdit, 'click', () => setEditing(nameEdit.dataset.vcpIdentityNameEditing !== 'true'), 'identity-name-edit');
-    if (nameCancel) {
-        listenIdentity(nameCancel, 'click', () => {
-            nameInput.value = nameEdit.dataset.vcpIdentityNameOriginal || nameInput.value;
-            syncName();
-            setEditing(false);
-        }, 'identity-name-cancel');
-    }
+    const cancelEditing = () => {
+        const original = nameEdit.dataset.vcpIdentityNameOriginal;
+        if (original !== undefined && nameInput.value !== original) {
+            nameInput.value = original;
+            // 输入过程中自动保存可能已写入改到一半的名字，还原也要通知它
+            nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        syncName();
+        setEditing(false);
+    };
+    if (nameCancel) listenIdentity(nameCancel, 'click', cancelEditing, 'identity-name-cancel');
     listenIdentity(nameInput, 'input', syncName, 'identity-name-input');
     listenIdentity(nameInput, 'vcp-uiux-sync', syncName, 'identity-name-sync');
     listenIdentity(nameInput, 'keydown', event => {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key === 'Enter') { event.preventDefault(); setEditing(false); }
-        if (event.key === 'Escape') { event.preventDefault(); syncName(); setEditing(false); }
+        if (event.key === 'Escape') { event.preventDefault(); cancelEditing(); }
     }, 'identity-name-keys');
     nameEdit.dataset.vcpIdentityNameBound = 'true';
     shellScope?.own(() => {

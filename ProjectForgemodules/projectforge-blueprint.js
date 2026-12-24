@@ -113,13 +113,14 @@ function bpSymbolCacheKey(n) {
 function bpRenderSymbolChipsHtml(entry) {
     if (!entry || !Array.isArray(entry.symbols) || !entry.symbols.length) return '';
     const prefixOf = c => (c === 'added' ? '+' : c === 'removed' ? '−' : '~');
-    const shown = entry.symbols.slice(0, 4).map(sym => {
+    const sample = entry.symbols.slice(0, 4);
+    const shown = sample.map(sym => {
         const cls = sym.change === 'added' ? 'sym-added' : (sym.change === 'removed' ? 'sym-removed' : 'sym-modified');
         const label = sym.qualified || sym.name || '';
         return '<span class="pf-sym-chip ' + cls + '" title="' + escapeHtml(`${sym.kind || 'symbol'} ${label} (${sym.change})`) + '">' +
             prefixOf(sym.change) + escapeHtml(label) + '</span>';
     }).join('');
-    const rest = Math.max(0, (Number(entry.totalChanged) || entry.symbols.length) - 4);
+    const rest = Math.max(0, (Number(entry.totalChanged) || entry.symbols.length) - sample.length);
     return shown + (rest > 0 ? '<span class="pf-sym-more">+' + rest + '</span>' : '');
 }
 
@@ -269,10 +270,10 @@ async function bpFetchMissingBatches(projectId, missingBatches, cache) {
                     return [b.id, nodes || []];
                 } catch (_e) {
                     fetchFail += 1;
-                    return [b.id, []];
+                    return [b.id, null]; // 失败的批次不缓存，下次刷新再取
                 }
             }));
-            results.forEach(([id, nodes]) => cache.byBatch.set(id, nodes));
+            results.forEach(([id, nodes]) => { if (nodes) cache.byBatch.set(id, nodes); });
         }
         return fetchFail;
     }
@@ -283,10 +284,10 @@ async function bpFetchMissingBatches(projectId, missingBatches, cache) {
             return [b.id, nodes || []];
         } catch (_e) {
             fetchFail += 1;
-            return [b.id, []];
+            return [b.id, null]; // 失败的批次不缓存，下次刷新再取
         }
     }));
-    results.forEach(([id, nodes]) => cache.byBatch.set(id, nodes));
+    results.forEach(([id, nodes]) => { if (nodes) cache.byBatch.set(id, nodes); });
     return fetchFail;
 }
 

@@ -25,7 +25,7 @@ const searchManager = {
         searchResults: [],
         currentPage: 1,
         resultsPerPage: 20,
-        isFetching: false,
+        searchSeq: 0,
         currentQuery: '',
     },
 
@@ -82,7 +82,10 @@ const searchManager = {
         this.elements.closeButton.addEventListener('click', () => this.closeModal());
 
         // Perform search on Ctrl+Enter or Enter (if not multiline)
+        let confirmingCandidate = false;
         this.elements.input.addEventListener('keydown', (e) => {
+            // 输入法用回车确认候选时，随后的 keyup 不带组字标记，要在这里记下
+            confirmingCandidate = e.isComposing || e.keyCode === 229;
             if (e.key === 'Enter') {
                 if (e.ctrlKey || e.shiftKey) {
                     e.preventDefault();
@@ -95,7 +98,7 @@ const searchManager = {
         });
 
         this.elements.input.addEventListener('keyup', (e) => {
-            if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && !confirmingCandidate) {
                 const query = this.elements.input.value.trim();
                 if (query && !query.includes('\n') && query !== this.state.currentQuery) {
                     this.performSearch(query);
@@ -185,6 +188,7 @@ const searchManager = {
         if (this.elements.modal) this.elements.modal.style.display = 'none';
         this.uiHelper?.closeModal?.('globalSearchModal');
         this.clearScopedStyles();
+        this.state.searchSeq += 1; // 还在读取的搜索作废
 
         // 清空搜索内容和状态，确保下次打开时是干净的
         if (this.elements.input) this.elements.input.value = '';
@@ -263,10 +267,9 @@ const searchManager = {
     },
 
     async performSearch(query) {
-        if (this.state.isFetching) {
-            console.log('[SearchManager] Search already in progress.');
-            return;
-        }
+        // 后一次搜索取代还在读取的前一次
+        const seq = ++this.state.searchSeq;
+        const superseded = () => seq !== this.state.searchSeq;
         if (!query || query.length < 2) {
             this.elements.resultsContainer.innerHTML = '<p class="search-status-message">请输入至少 2 个字符进行搜索。</p>';
             this.state.searchResults = [];
@@ -274,7 +277,6 @@ const searchManager = {
             return;
         }
 
-        this.state.isFetching = true;
         this.state.currentQuery = query;
         this.clearScopedStyles();
         this.elements.resultsContainer.innerHTML = '<p class="search-status-message">正在搜索聊天记录…</p>';
@@ -285,6 +287,7 @@ const searchManager = {
                 this.electronAPI.getAgents(),
                 this.electronAPI.getAgentGroups()
             ]);
+            if (superseded()) return;
 
             if ((!agents || agents.error) || (!groups || groups.error)) {
                 throw new Error(`Failed to fetch data. AgentError: ${agents?.error}, GroupError: ${groups?.error}`);
@@ -371,6 +374,7 @@ const searchManager = {
             });
 
             const results = await Promise.all(historyReadPromises);
+            if (superseded()) return;
 
             results.filter(r => r !== null).forEach(result => {
                 result.history.forEach(message => {
@@ -401,20 +405,15 @@ const searchManager = {
                 });
             });
 
-            // 如果在搜索过程中关闭了模态框，则不更新状态和渲染
-            if (this.elements.modal.style.display === 'none') {
-                return;
-            }
-
             this.state.searchResults = allFoundMessages.sort((a, b) => b.timestamp - a.timestamp);
             this.state.currentPage = 1;
             this.renderSearchResults();
 
         } catch (error) {
+            if (superseded()) return;
             console.error('[SearchManager] Error during search:', error);
+            this.state.currentQuery = ''; // 失败后可以用同一个词重试
             this.elements.resultsContainer.innerHTML = `<p class="search-status-message search-status-message--error">搜索时发生错误：${this.escapeHtml(error.message)}</p>`;
-        } finally {
-            this.state.isFetching = false;
         }
     },
 

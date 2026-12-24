@@ -16,7 +16,7 @@ export const tick = () => new Promise(resolve => setImmediate(resolve));
 let fixtureId = 0;
 
 /** app：按应用里的装配挂载——主聊适配器接窗口卸载，副屏控制器管标签；值是 electronAPI 里供侧聊用的部分。 */
-export async function fixture(t, { app = null, stream = false, seed = [], onSave = null, onSend = null, model = 'fixture', toasts = [], interrupt = null } = {}) {
+export async function fixture(t, { app = null, stream = false, seed = [], onSave = null, onSend = null, model = 'fixture', toasts = [], interrupt = null, showConfirmDialog = undefined } = {}) {
     const dom = new JSDOM('<div id="main"><div id="chat"></div></div><aside id="pane"><div class="tabs"></div><div class="content"></div></aside><div id="mount"></div>', { pretendToBeVisual: true, url: 'http://localhost/' });
     const oldWindow = globalThis.window;
     globalThis.window = dom.window;
@@ -38,7 +38,7 @@ export async function fixture(t, { app = null, stream = false, seed = [], onSave
         parent: { itemId: 'agent', topicId: 'parent' }, child: { itemId: 'agent', topicId: 'child', config: { model, streamOutput: stream } } };
     const bridgeHolder = {};
     const chatCapabilities = { repository, electronAPI: app ?? undefined, manager: chatManager, listModels: async () => ({ ids: ['gpt-x'], favorites: new Set() }),
-            uiHelper: { showToastNotification: (m, ty) => toasts.push([m, ty]) },
+            uiHelper: { showToastNotification: (m, ty) => toasts.push([m, ty]), showConfirmDialog },
             createRenderer(options) {
                 const root = options.root;
                 renderer = {
