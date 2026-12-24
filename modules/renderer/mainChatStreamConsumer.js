@@ -3,6 +3,7 @@ import { createNativeToolCallStream } from '../chat/nativeToolCallStream.js';
 import { findToolReturnBoundary } from './toolReturnBoundary.js';
 import { TOOL_BATCH_END_PREFIX } from './toolBatchRegions.js';
 import { TOOL_RESULT_END_MARKER } from './toolResultRegions.js';
+import { createToolBoundaryTracker } from '../chat/toolBoundaryTracker.js';
 import { splitLeadingReceipt } from '../chat/hostedToolHistory.js';
 
 // 结束标记可能跨任意多个分片，保留这么多尾部字符即可在下一片拼出完整标记。
@@ -55,9 +56,17 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
     let pendingHostedOffset = null;
     let lastHostedReceiptEnd = 0;
 
+    const checksBoundary = !managed && (!initialEvent.streamFacts || Boolean(capabilities.onToolReturnBoundary));
+    // 由 Main 按设置标在事件上，默认没有。首次查询时才建立，此后随正文增量推进，不再扫描全文。
+    let tracker = null;
+
     function currentToolBoundary() {
         if (pendingHostedOffset !== null || nativeCalls.hasPending()) return 0;
-        const boundary = findToolReturnBoundary(accumulatedText);
+        if (initialEvent.streamFacts && !tracker) {
+            tracker = createToolBoundaryTracker({ lazy: true });
+            tracker.append(accumulatedText);
+        }
+        const boundary = tracker ? tracker.boundary : findToolReturnBoundary(accumulatedText);
         return boundary >= lastHostedReceiptEnd ? boundary : 0;
     }
     let checkedBoundary = 0;
@@ -196,6 +205,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
                 if (closeAt >= 0) lastCloseStart = accumulatedText.length - closeTail.length + closeAt;
                 closeTail = closeWindow.slice(-CLOSE_OVERLAP);
                 accumulatedText += event.text;
+                tracker?.append(event.text);
                 // 回执必须整批闭合才能封存，结束标记出现前不截取、不解析。
                 if (pendingHostedOffset !== null && lastCloseStart >= pendingHostedOffset) {
                     const sealed = splitLeadingReceipt(accumulatedText.slice(pendingHostedOffset));
@@ -207,7 +217,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
                 }
                 demandVersion += 1;
                 checkDemand();
-                if (!managed) checkToolReturn();
+                if (checksBoundary) checkToolReturn();
             }
             if (!terminal) return;
             const finalized = event.outcome?.persistence?.value;
