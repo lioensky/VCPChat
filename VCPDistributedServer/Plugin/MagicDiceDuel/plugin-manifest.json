@@ -1,9 +1,9 @@
 {
  "manifestVersion":"1.0.0","name":"MagicDiceDuel","displayName":"魔骰决斗","author":"Ryan & Kerr","version":"0.2.0","pluginType":"hybridservice",
- "description":"Human 对战 Agent，单桌固定骰组。顶层 maid/valet 署名。行动必须携带最新 matchId 和 rev。",
+ "description":"Human 对战 Agent，单桌固定骰组。顶层 maid/valet 署名。仅 Roll/Reroll/Settle 必须携带最新 matchId 和 rev。",
  "entryPoint":{"type":"nodejs","script":"duel-service.js"},"communication":{"protocol":"direct","timeout":15000},
  "capabilities":{"invocationCommands":[
- {"commandIdentifier":"StartNewGame","description":"对战本地人类，hp 可选 8000 或 10000（默认），双方同上限。仅用户明确要求放弃旧局时，由原 Agent 传 force=true、最新 matchId 和 rev 覆盖本桌，重新抽取先手、天气及双方骰组。"},
+ {"commandIdentifier":"StartNewGame","description":"对战本地人类，hp 可选 8000 或 10000（默认），双方同上限。仅用户明确要求放弃旧局时，任意 Agent 传 force=true 直接覆盖本桌并成为新对手，无需查询或提供 matchId、rev，重新抽取先手、天气及双方骰组。"},
  {"commandIdentifier":"QueryStatue","description":"查询当前生命、上一回合和当前投掷、合法保留。full=true 返回全部战报和双方骰子效果。"},
  {"commandIdentifier":"Roll","description":"己方回合首投，传 matchId、rev。Human 复制的战报末尾标明 Agent 待 Roll 时直接使用，无需先查询。行动仅返回本步新事件；版本冲突时重新 QueryStatue。"},
  {"commandIdentifier":"Reroll","description":"传 matchId、rev、dice 如 D1,D5。选中骰子进入攻击池，重投其余；全选自动连击。空投清空攻击池。"},

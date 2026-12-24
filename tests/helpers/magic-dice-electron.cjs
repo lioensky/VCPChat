@@ -68,15 +68,18 @@ app.whenReady().then(async()=>{
   const status=await js(`document.querySelector('#msg').textContent`);assert.doesNotMatch(status,/不可用/);console.log(command,s.rev,status);
  }
  assert.equal(s.turn,3);assert.match(await call('QueryStatue',{full:true}),/T1/);
- const opts={matchId:s.id,rev:s.rev,force:true,hp:'8000'};
- for(const a of [{force:false},{rev:s.rev-1},{maid:'Other'},{hp:0}]){
+ const opts={maid:'Other',force:true,hp:'8000'};
+ for(const a of [{force:false},{force:'false'},{hp:0}]){
   await call('StartNewGame',{...opts,...a});assert.deepEqual(await get(),s);
  }
  assert.match(await call('StartNewGame',opts),/8000\/8000/);
  const quick=await get();assert.notEqual(quick.id,s.id);assert.equal(quick.rev,0);assert.ok(quick.players.every(p=>p.hp===8000));
- await call('StartNewGame',opts);assert.deepEqual(await get(),quick);
+ assert.equal(quick.players[1].name,'Other');
+ assert.match(await call('StartNewGame',{force:'true',hp:8000}),/8000\/8000/);
+ const again=await get();assert.notEqual(again.id,quick.id);assert.equal(again.players[1].name,'Kerr');
+ await call('Roll',{matchId:quick.id,rev:0});assert.deepEqual(await get(),again);
  await until(`document.querySelector('progress').max===8000`);
  await js(`document.querySelector('#restart').open=true;document.querySelector('#hp').value='10000';document.querySelector('#confirmRestart').click()`);
- await until(`document.querySelector('progress').max===10000`);s=await get();assert.notEqual(s.id,quick.id);assert.equal(s.log.length,0);
+ await until(`document.querySelector('progress').max===10000`);s=await get();assert.notEqual(s.id,again.id);assert.equal(s.log.length,0);
  api.cleanup();const mod=require.resolve('../../Gamemodules/magic-dice-duel/service.cjs');delete require.cache[mod];const fresh=require(mod);await fresh.openWindow();assert.deepEqual(await get(),s);fresh.cleanup();assert.deepEqual(errors,[]);console.log('MDD_ELECTRON_PASS');app.exit(0);
 }).catch(e=>{console.error(e);app.exit(1)});setTimeout(()=>app.exit(2),45000);

@@ -68,13 +68,11 @@ async function processToolCall(args={}){
  try{
   const name=String(args.maid||args.valet||'').trim(),cmd=String(args.command||'').toLowerCase();
   if(!name||name.length>80||/[\r\n]/.test(name))throw Error('请提供Agent署名');
-  const s=load();let result;
+  const force=cmd==='startnewgame'&&(args.force===true||args.force==='true');
+  const s=force?null:load();let result;
   if(cmd==='startnewgame'){
-   if(args.force===true||args.force==='true')result=restart(s,name,args);
-   else {
-    if(s&&s.phase!=='over')throw Error('已有对局，请 QueryStatue；确认放弃后传 force=true、matchId、rev 重开');
-    result=publish(game.start(name,undefined,args.hp));
-   }
+   if(s&&s.phase!=='over')throw Error('已有对局，确认放弃后传 force=true 重开，无需旧桌信息');
+   result=publish(game.start(name,undefined,args.hp));
    await openWindow();
   }else{
    if(!s||name!==s.players[1].name)throw Error('没有本Agent的当前对局');
