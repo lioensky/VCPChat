@@ -1,3 +1,9 @@
+const titleOverlay = navigator.windowControlsOverlay;
+if (titleOverlay) {
+ const syncTitle = () => document.documentElement.classList.toggle('overlay', titleOverlay.getTitlebarAreaRect().height > 0);
+ titleOverlay.addEventListener('geometrychange', syncTitle);
+ syncTitle();
+}
 import {loadArt,createRack,themes} from './art.js';
 import * as T from '../../vendor/three.module.js';
 import {DiceSoundscape} from '../../Dicemodules/dice-soundscape.js';

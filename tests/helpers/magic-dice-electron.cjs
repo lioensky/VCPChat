@@ -32,6 +32,23 @@ app.whenReady().then(async()=>{
  if(fixture){
   await require('../../Gamemodules/magic-dice-duel/service.cjs').openWindow();
   await until(`!document.querySelector('#roll').disabled`);
+  if(process.platform==='win32'){
+   const w=BrowserWindow.getAllWindows()[0],size=w.getSize();
+   for(const width of [size[0],800]){
+    w.setSize(width,720);await wait(250);
+    const layout=await js(`(()=>{
+     const bar=document.querySelector('header'), overlay=navigator.windowControlsOverlay.getTitlebarAreaRect();
+     const thumb=e=>getComputedStyle(e,'::-webkit-scrollbar-thumb').backgroundColor;
+     return {drag:getComputedStyle(bar).webkitAppRegion,top:bar.getBoundingClientRect().top,
+      right:document.querySelector('#turn').getBoundingClientRect().right,edge:overlay.right,
+      page:thumb(document.documentElement),log:thumb(document.querySelector('aside'))};
+    })()`);
+    console.log('titlebar',width,layout);
+    assert.equal(layout.drag,'drag');assert.equal(layout.top,0);assert.ok(layout.right<=layout.edge);
+    assert.equal(layout.page,layout.log);assert.notEqual(layout.page,'rgba(0, 0, 0, 0)');
+   }
+   w.setSize(...size);await wait(250);
+  }
   const clickRoll=()=>js(`document.querySelector('#roll').click()`);
   const ready=n=>until(`document.querySelectorAll('#hand button:not(:disabled)').length===${n}`);
   await clickRoll();await ready(6);

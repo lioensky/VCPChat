@@ -58,7 +58,9 @@ function initialize(){
 }
 async function openWindow(){
  initialize();if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();return}
- const w=win=new BrowserWindow({title:'魔骰决斗',width:1220,height:900,minWidth:800,minHeight:720,backgroundColor:'#0d191b',webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true,preload:path.join(__dirname,'preload.cjs')}});
+ const w=win=new BrowserWindow({title:'魔骰决斗',width:1220,height:900,minWidth:800,minHeight:720,backgroundColor:'#0d191b',
+  ...(process.platform==='win32'?{titleBarStyle:'hidden',titleBarOverlay:{color:'#00000000',symbolColor:'#e8d5ac',height:44}}:{}),
+  webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true,preload:path.join(__dirname,'preload.cjs')}});
  w.setMenu(null);w.webContents.setWindowOpenHandler(()=>({action:'deny'}));w.webContents.on('will-navigate',e=>e.preventDefault());
  w.once('closed',()=>{if(win===w)win=null});
  try{await w.loadFile(path.join(__dirname,'index.html'))}catch(e){if(!w.isDestroyed())w.destroy();throw e}
