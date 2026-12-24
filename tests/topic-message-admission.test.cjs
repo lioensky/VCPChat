@@ -710,6 +710,21 @@ test('还没拿到受理回执就按停止：停止前交来的都停下，用�
     }
 });
 
+test('拒绝操作时给出中文说明，界面不显示内部代码', async () => {
+    const { service } = await fixture();
+    await service.acquire(scope, 'busy');
+    const other = await service.submit({ scope, message: msg('waiting', 'user'), triggerPolicy: 'reply' });
+    const refused = [await service.acquire(scope, 'second'), await service.resume(scope),
+        await service.reconcile(scope, other.entryId), await service.withdraw(scope, 'missing'),
+        await service.release(scope, 'old'), await service.release(scope, 'busy', { saved: false }),
+        await service.fail(scope, 'old'), await service.relay(scope, 'old', { saved: true }),
+        service.cancelRelay(scope, 'old'), await service.transferToWaiting(scope, 'busy', 'nobody')];
+    for (const receipt of refused) {
+        assert.equal(receipt.success, false);
+        assert.match(receipt.error, /[一-龥]/, receipt.code);
+    }
+});
+
 test('admission records real deferral separately from durable acceptance', async () => {
     const { service } = await fixture();
     await service.acquire(scope, 'active-round');

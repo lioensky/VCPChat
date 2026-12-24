@@ -12,6 +12,26 @@ const copy = value => structuredClone(value);
  * after generation; the generation owner releases its lease after durable save.
  * store.save is an atomic durable replacement; store.load returns an array.
  */
+/** 拒绝时的界面说明；代码只供程序判断。 */
+const REFUSALS = {
+    TOPIC_BUSY: '这个话题正在生成回复，请等它结束',
+    MESSAGES_PENDING: '这个话题还有暂挂消息，请先点“继续”或“×”处理',
+    ALREADY_COMMITTED: '这条消息已写入聊天记录，不能再撤回',
+    NOT_PENDING: '这条消息已不在排队中',
+    NOT_UNCONFIRMED: '这一轮不需要核对',
+    VERIFICATION_UNAVAILABLE: '暂时无法核对聊天记录',
+    STALE_LEASE: '这一轮已经结束',
+    UNSAVED_TERMINAL: '回复尚未保存，话题保持占用',
+    ADMISSION_PAUSED: '排队已暂停，请先点“继续”',
+    NO_WAITING_SPEAKER: '没有等待接续的发言',
+    HANDOFF_CANCELLED: '接续的发言已取消',
+    STALE_RELAY: '这次接续已经结束',
+    RELAY_BUSY: '正在交接，请稍候',
+    RELAY_ALREADY_DISPATCHED: '接续请求已经发出',
+    SINGLE_CHAT_ONLY: '只有单聊可以接续',
+};
+const refuse = (code, error = REFUSALS[code]) => ({ success: false, code, error });
+
 class TopicMessageAdmission {
     constructor({ commit, advance, validate, store, publish = null, logger = console,
         maxAutoRounds = 8, verifyTerminal = null } = {}) {
@@ -210,9 +230,9 @@ class TopicMessageAdmission {
         if (typeof token !== 'string' || !token) throw new TypeError('Lease token required');
         const key = conversationKey(scope);
         const existing = this.leases.get(key);
-        if (existing && existing !== token) return { success: false, code: 'TOPIC_BUSY' };
+        if (existing && existing !== token) return refuse('TOPIC_BUSY');
         if (!existing && this.entries.some(entry => conversationKey(entry.scope) === key)) {
-            return { success: false, code: 'MESSAGES_PENDING' };
+            return refuse('MESSAGES_PENDING');
         }
         if (!existing) {
             await this.validate(copy(scope));
@@ -251,9 +271,9 @@ class TopicMessageAdmission {
             // Register the wakeup in the same serial turn as the failed acquire.
             // Return a wrapper: never await the wakeup under the serial lock.
             const attempt = await this.run(async () => {
-                if (signal?.aborted) throw Object.assign(new Error('Generation wait aborted'), { code: 'ABORT_ERR' });
+                if (signal?.aborted) throw Object.assign(new Error('已取消等待'), { code: 'ABORT_ERR' });
                 const remaining = deadline - Date.now();
-                if (remaining <= 0) throw Object.assign(new Error('Generation wait timed out'), { code: 'ADMISSION_TIMEOUT' });
+                if (remaining <= 0) throw Object.assign(new Error('等待话题空闲超时'), { code: 'ADMISSION_TIMEOUT' });
                 const alreadyOwned = this.leases.get(conversationKey(scope)) === token;
                 const result = await this.acquireNow(scope, token);
                 if (result.success) {
@@ -294,7 +314,7 @@ class TopicMessageAdmission {
                     };
                     const aborted = () => {
                         cleanup();
-                        reject(Object.assign(new Error('Generation wait aborted'), { code: 'ABORT_ERR' }));
+                        reject(Object.assign(new Error('已取消等待'), { code: 'ABORT_ERR' }));
                     };
                     wake = error => {
                         cleanup();
@@ -307,7 +327,7 @@ class TopicMessageAdmission {
                     this.waiters.add(wake);
                     signal?.addEventListener('abort', aborted, { once: true });
                     timer = setTimeout(() => wake(Object.assign(
-                        new Error('Generation wait timed out'), { code: 'ADMISSION_TIMEOUT' })), remaining);
+                        new Error('等待话题空闲超时'), { code: 'ADMISSION_TIMEOUT' })), remaining);
                 });
                 return { wait };
             });
@@ -393,10 +413,10 @@ class TopicMessageAdmission {
             const key = conversationKey(scope);
             const entry = this.entries.find(item =>
                 item.entryId === entryId && conversationKey(item.scope) === key);
-            if (!entry) return { success: false, code: 'NOT_PENDING' };
+            if (!entry) return refuse('NOT_PENDING');
             // 已在聊天记录里、停着等继续的，撤回只是不再推进，记录不动。
             const paused = entry.committed && ['recovered', 'failed'].includes(entry.state);
-            if (!paused && (entry.committed || entry.commitStarted)) return { success: false, code: 'ALREADY_COMMITTED' };
+            if (!paused && (entry.committed || entry.commitStarted)) return refuse('ALREADY_COMMITTED');
             // Draining and withdrawal use the same serial authority.
             await this.save(this.entries.filter(item => item !== entry));
             this.schedule(scope);
@@ -484,9 +504,9 @@ class TopicMessageAdmission {
         return this.run(async () => {
             this.assertReady();
             const key = conversationKey(scope);
-            if (this.leases.has(key)) return { success: false, code: 'TOPIC_BUSY' };
+            if (this.leases.has(key)) return refuse('TOPIC_BUSY');
             if (this.entries.some(entry => conversationKey(entry.scope) === key && entry.state === 'uncertain')) {
-                return { success: false, code: 'TERMINAL_UNCONFIRMED', error: '上一轮终稿保存状态待核实，不能直接重新生成' };
+                return refuse('TERMINAL_UNCONFIRMED', '上一轮终稿保存状态待核实，不能直接重新生成');
             }
             await this.validate(copy(scope));
             await this.save(this.entries.map(entry => conversationKey(entry.scope) === key
@@ -502,18 +522,18 @@ class TopicMessageAdmission {
         return this.run(async () => {
             this.assertReady();
             const key = conversationKey(scope);
-            if (this.leases.has(key)) return { success: false, code: 'TOPIC_BUSY' };
+            if (this.leases.has(key)) return refuse('TOPIC_BUSY');
             const entry = this.entries.find(item => item.entryId === entryId
                 && conversationKey(item.scope) === key);
             if (!entry || entry.state !== 'uncertain' || !entry.leaseToken) {
-                return { success: false, code: 'NOT_UNCONFIRMED' };
+                return refuse('NOT_UNCONFIRMED');
             }
             if (typeof this.verifyTerminal !== 'function') {
-                return { success: false, code: 'VERIFICATION_UNAVAILABLE' };
+                return refuse('VERIFICATION_UNAVAILABLE');
             }
             const evidence = await this.verifyTerminal(copy(scope), entry.leaseToken);
             if (!evidence?.verified || !evidence.messageId) {
-                return { success: false, code: 'TERMINAL_UNCONFIRMED', error: '未找到匹配本轮租约的已保存终稿，保持暂停' };
+                return refuse('TERMINAL_UNCONFIRMED', '聊天记录里没有找到这一轮已保存的回复，保持暂停');
             }
             await this.save(this.entries.filter(item =>
                 !(conversationKey(item.scope) === key && item.leaseToken === entry.leaseToken))
@@ -531,7 +551,7 @@ class TopicMessageAdmission {
         return this.run(async () => {
             this.assertReady();
             const key = conversationKey(scope);
-            if (this.leases.get(key) !== token) return { success: false, code: 'STALE_LEASE' };
+            if (this.leases.get(key) !== token) return refuse('STALE_LEASE');
             await this.save(this.entries.map(entry => conversationKey(entry.scope) === key && entry.leaseToken === token
                 ? { ...entry, state: 'uncertain', error: String(error || '') } : entry));
             return { success: true, retained: true };
@@ -550,7 +570,7 @@ class TopicMessageAdmission {
     async failNow(scope, token, error, { started = true } = {}) {
         this.assertReady();
         const key = conversationKey(scope);
-        if (this.leases.get(key) !== token) return { success: false, code: 'STALE_LEASE' };
+        if (this.leases.get(key) !== token) return refuse('STALE_LEASE');
         const attempt = this.relayAttempts.get(key);
         if (attempt) attempt.cancelled = true;
         const reason = String(error?.message || error || '');
@@ -564,7 +584,7 @@ class TopicMessageAdmission {
         const leases = this.standaloneLeases.filter(lease => conversationKey(lease.scope) !== key);
         for (const wake of [...this.waiters]) {
             if (wake.admissionWait?.key === key) wake(Object.assign(
-                new Error('Topic generation failed'), { code: 'ADMISSION_FAILED' }));
+                new Error('上一轮生成失败，已停止等待'), { code: 'ADMISSION_FAILED' }));
         }
         // Clear runtime ownership even if the journal is unavailable. The startup
         // recovery above removes any interrupted records that remain on disk.
@@ -577,7 +597,7 @@ class TopicMessageAdmission {
             this.rounds.delete(key);
             for (const wake of [...this.waiters]) {
                 if (wake.admissionWait?.key === key) wake(Object.assign(
-                    new Error('Topic generation failed'), { code: 'ADMISSION_FAILED' }));
+                    new Error('上一轮生成失败，已停止等待'), { code: 'ADMISSION_FAILED' }));
             }
             this.notify();
         }
@@ -592,9 +612,9 @@ class TopicMessageAdmission {
         return this.run(async () => {
             this.assertReady();
             const key = conversationKey(scope);
-            if (this.leases.get(key) !== token) return { success: false, code: 'STALE_LEASE' };
+            if (this.leases.get(key) !== token) return refuse('STALE_LEASE');
             const candidate = this.findWaitingHandoff(scope, handoffOwner);
-            if (!candidate) return { success: false, code: 'NO_WAITING_SPEAKER' };
+            if (!candidate) return refuse('NO_WAITING_SPEAKER');
             const previous = this.entries;
             const previousLeases = this.standaloneLeases;
             const nextLeases = previousLeases.map(lease =>
@@ -609,7 +629,7 @@ class TopicMessageAdmission {
             if (!current || current.token !== candidate.token) {
                 // Recovery is paused on restart even if this restoration itself fails.
                 await this.writeJournal(previous, previousLeases);
-                return { success: false, code: 'HANDOFF_CANCELLED' };
+                return refuse('HANDOFF_CANCELLED');
             }
             this.entries = next;
             this.standaloneLeases = nextLeases;
@@ -623,7 +643,7 @@ class TopicMessageAdmission {
             this.assertReady();
             if (typeof nextToken !== 'string' || !nextToken) throw new TypeError('Lease token required');
             const key = conversationKey(scope);
-            if (this.leases.get(key) !== token) return { success: false, code: 'STALE_LEASE' };
+            if (this.leases.get(key) !== token) return refuse('STALE_LEASE');
             if (token === nextToken) return { success: true, token };
             // Persist ownership before waking the receiver; failure keeps the old lease.
             await this.save(this.entries.map(entry =>
@@ -640,8 +660,8 @@ class TopicMessageAdmission {
     cancelRelay(scope, token) {
         this.assertReady();
         const attempt = this.relayAttempts.get(conversationKey(scope));
-        if (!attempt || attempt.token !== token) return { success: false, code: 'STALE_RELAY' };
-        if (attempt.dispatched) return { success: false, code: 'RELAY_ALREADY_DISPATCHED' };
+        if (!attempt || attempt.token !== token) return refuse('STALE_RELAY');
+        if (attempt.dispatched) return refuse('RELAY_ALREADY_DISPATCHED');
         // Signal only: journal/lease mutation remains under run(). Never queue
         // this signal behind the very disk write it must be able to cancel.
         attempt.cancelled = true;
@@ -671,15 +691,15 @@ class TopicMessageAdmission {
 
     relay(scope, token, { saved = false, cancelled = false, continuePrompt = '[系统提示:] 请结合最新上下文继续刚才的任务。' } = {}) {
         const key = conversationKey(scope);
-        if (this.relayAttempts.has(key)) return Promise.resolve({ success: false, code: 'RELAY_BUSY' });
+        if (this.relayAttempts.has(key)) return Promise.resolve(refuse('RELAY_BUSY'));
         const attempt = { token, cancelled: Boolean(cancelled), dispatched: false };
         this.relayAttempts.set(key, attempt);
         return this.run(async () => {
             this.assertReady();
-            if (scope.itemType !== 'agent') return { success: false, code: 'SINGLE_CHAT_ONLY' };
+            if (scope.itemType !== 'agent') return refuse('SINGLE_CHAT_ONLY');
             const key = conversationKey(scope);
-            if (this.leases.get(key) !== token) return { success: false, code: 'STALE_LEASE' };
-            if (!saved) return { success: false, code: 'UNSAVED_TERMINAL' };
+            if (this.leases.get(key) !== token) return refuse('STALE_LEASE');
+            if (!saved) return refuse('UNSAVED_TERMINAL');
             let reachedHumanBoundary = false;
             const remaining = this.entries.filter(entry =>
                 !(conversationKey(entry.scope) === key && entry.leaseToken === token))
@@ -690,7 +710,7 @@ class TopicMessageAdmission {
                 });
             if (remaining.some(entry => conversationKey(entry.scope) === key
                 && entry.state !== 'queued')) {
-                return { success: false, code: 'ADMISSION_PAUSED' };
+                return refuse('ADMISSION_PAUSED');
             }
             await this.validate(copy(scope));
             const pending = remaining.filter(entry => conversationKey(entry.scope) === key);
@@ -754,8 +774,8 @@ class TopicMessageAdmission {
     release(scope, token, { saved = true } = {}) {
             return this.run(async () => {
                 const key = conversationKey(scope);
-                if (this.leases.get(key) !== token) return { success: false, code: 'STALE_LEASE' };
-                if (!saved) return { success: false, code: 'UNSAVED_TERMINAL' };
+                if (this.leases.get(key) !== token) return refuse('STALE_LEASE');
+                if (!saved) return refuse('UNSAVED_TERMINAL');
                 await this.save(this.entries.filter(entry =>
                     !(conversationKey(entry.scope) === key && entry.leaseToken === token)),
                     this.standaloneLeases.filter(lease =>

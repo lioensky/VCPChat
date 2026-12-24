@@ -201,7 +201,7 @@ async function createTopicMessageAdmissionHost({
     // documentAt：调用方文档标识所在的参数位置。换文档后才到的旧调用一律拒绝。
     const register = (channel, handler, documentAt = null) => {
         ipcMain.handle(channel, async (event, ...args) => {
-            if (event.sender !== sender()) return { success: false, code: 'FORBIDDEN' };
+            if (event.sender !== sender()) return { success: false, code: 'FORBIDDEN', error: '只有主聊天窗口可以操作排队' };
             if (documentAt !== null && args[documentAt] !== current) return STALE;
             try { return await handler(event, ...args); }
             catch (error) { return { success: false, error: error.message || String(error) }; }
