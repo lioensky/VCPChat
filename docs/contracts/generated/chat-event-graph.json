@@ -21624,7 +21624,7 @@
         },
         {
           "file": "modules/services/historyMutationQueue.js",
-          "line": 426,
+          "line": 430,
           "kind": "event-listener"
         },
         {
@@ -21786,7 +21786,7 @@
         },
         {
           "file": "modules/services/historyMutationQueue.js",
-          "line": 426,
+          "line": 430,
           "kind": "event-listener",
           "match": "process.once('exit'"
         },
