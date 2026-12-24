@@ -400,16 +400,18 @@ class HistoryMutationQueue {
 
     /** 启动时调用：把上次退出没写上的回复并回历史。没并上的留着，读取时照样带上，下次写入或启动时再并。 */
     async mergePending() {
-        await Promise.all([...this.pending.items].map(([file, [{ scope }]]) => this.run(scope, async () => {
+        // async：一份不合法时 run 会当场抛错，也只影响它自己。
+        await Promise.all([...this.pending.items].map(async ([file, [{ scope }]]) => this.run(scope, async () => {
             if (!await fs.pathExists(file)) {
-                const owner = path.dirname(path.dirname(path.dirname(file)));
+                const topic = path.dirname(file), owner = path.dirname(path.dirname(topic));
+                if (await fs.pathExists(topic)) return; // 话题还在，历史暂时不见：先留着
                 if (!await fs.pathExists(path.join(owner, 'archived-topics', scope.topicId))) this.pending.settle(file); // 话题已删除
                 return;
             }
             const history = await this.readDisk(file), merged = this.pending.merge(file, history);
             if (merged === history) this.pending.settle(file);
             else await this.write(scope, merged, { requireExisting: true });
-        }).catch(error => this.logger.warn('[PendingReplies] 上次没写上的回复暂时没能并回，先留着:', error.message))));
+        })).map(merging => merging.catch(error => this.logger.warn('[PendingReplies] 上次没写上的回复暂时没能并回，先留着:', error.message))));
     }
 
     async idle() {
@@ -419,9 +421,11 @@ class HistoryMutationQueue {
     /**
      * 不等异步队列，把每个话题正在写的、排着的和停下的回复一次同步写完；可以重复调用，没有要写的就不写。
      * retryMs：文件被占时一共最多等多久，期间主进程不响应。last：之后不会再试，写不上的也清掉临时文件。
+     * 返回是否都写上了。
      */
-    flushForQuit({ retryMs = 0, last = false } = {}) {
+    flushForQuit({ retryMs = 0, last = false, quiet = false } = {}) {
         this.beginQuit();
+        let complete = true;
         // 此后还可能有写入刚开始就随进程结束，别留下它们的临时文件。
         if (last) process.once('exit', () => {
             for (const { temp, renaming } of this.writing.values()) {
@@ -440,11 +444,16 @@ class HistoryMutationQueue {
             const setAside = () => {
                 const lost = !disk ? [...this.kept.values()].filter(entry => entry.file === file).map(entry => entry.message)
                     : next.filter(item => item?.role === 'assistant' && item.id && !item.isThinking && !disk.some(old => old?.id === item.id && !old.isThinking));
-                try { this.pending.add(file, scope, lost); }
+                // 重新回复时被换掉的旧回答也记下，免得并回后新旧都在；用户的消息不动。
+                const replaced = !disk ? [] : disk.filter(item => item?.role === 'assistant' && item.id && !next.some(kept => kept?.id === item.id)).map(item => item.id);
+                try { this.pending.add(file, scope, lost, replaced); }
                 catch (error) { this.logger.warn('[Quit] 没写上的回复也没能另存:', error.message); }
             };
             try {
-                if (!fs.existsSync(file)) continue; // 话题已删除、归档或还没建好
+                if (!fs.existsSync(file)) {
+                    if (fs.existsSync(path.dirname(file))) setAside(); // 话题还在，历史暂时不见
+                    continue; // 话题已删除、归档或还没建好
+                }
                 const current = JSON.parse(fs.readFileSync(file, 'utf8'));
                 next = unwritten ? active.history : this.pending.merge(file, current);
                 disk = current;
@@ -480,7 +489,8 @@ class HistoryMutationQueue {
                 for (const job of applied) job.result = next;
                 this.topicHistoryCache?.invalidate(file);
             } catch (error) {
-                this.logger.warn('[Quit] 同步保存历史失败:', error.message);
+                complete = false;
+                if (!quiet) this.logger.warn('[Quit] 同步保存历史失败:', error.message);
                 setAside();
                 if (last && unwritten && !active.renaming) active.lost = true;
             }
@@ -489,6 +499,14 @@ class HistoryMutationQueue {
                 try { fs.rmSync(active.temp, { force: true }); } catch { /* 还在写，由它自己清掉 */ }
             }
         }
+        return complete;
+    }
+
+    /** 正常退出放行前的最后一次补写：试一次、让出主线程、再试。主进程自己读到一半的句柄要让出后才关得上。 */
+    async finishForQuit({ limitMs = 1000 } = {}) {
+        const deadline = Date.now() + limitMs;
+        while (Date.now() < deadline && !this.flushForQuit({ quiet: true })) await wait(50);
+        this.flushForQuit({ last: true });
     }
 
     /** onBlocked：文件被占、改不了名时先调用一次，再重试到 deadline。 */

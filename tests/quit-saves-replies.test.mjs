@@ -455,6 +455,50 @@ describe('没写上的回复下次启动并回', () => {
         } finally { f.done(); }
     });
 
+    test('一个不合法的旁存文件不影响其他话题并回', only, async () => {
+        const f = interrupted(scope, [q('q', 1)], reply('r'));
+        try {
+            const bad = path.join(path.dirname(f.files()[0]), '0.json');
+            fs.writeFileSync(bad, JSON.stringify({ scope: { itemId: 'x', itemType: 'other', topicId: 't' }, replies: [reply('z')] }));
+            f.logs.length = 0;
+            await f.open().mergePending();
+            assert.deepEqual([ids(f.read()), f.files(), f.logs.length], [['q', 'r'], [bad], 1]);
+        } finally { f.done(); }
+    });
+
+    test('话题目录还在、历史文件暂时不见时先留着', only, async () => {
+        const f = interrupted(scope, [q('q', 1)], reply('r'));
+        try {
+            fs.renameSync(f.file, `${f.file}.away`);
+            await f.open().mergePending();
+            assert.equal(f.files().length, 1);
+            fs.renameSync(`${f.file}.away`, f.file);
+            await f.open().mergePending();
+            assert.deepEqual([ids(f.read()), f.files()], [['q', 'r'], []]);
+        } finally { f.done(); }
+    });
+
+    test('重新回复时一直被占：并回后只有新回答，用户的消息不删', only, async () => {
+        const f = interrupted(scope, [q('q', 1), reply('old'), q('q2', 3)], reply('first'));
+        const reading = fs.openSync(f.file, 'r');
+        try {
+            const queue = f.open();
+            const redo = queue.replace(scope, [q('q', 1), reply('new')], { requireExisting: true }).catch(() => {});
+            queue.flushForQuit({ last: true });
+            // 还原成进程在这一刻结束时的样子。
+            const left = [f.file, ...f.files()].map(file => [file, fs.readFileSync(file)]);
+            fs.closeSync(reading);
+            await redo;
+            for (const [file, bytes] of left) fs.writeFileSync(file, bytes);
+            assert.ok(ids(f.read()).includes('old'));
+            for (let restart = 0; restart < 2; restart++) {
+                await f.open().mergePending();
+                const saved = ids(f.read());
+                assert.deepEqual([saved.includes('old'), saved.includes('new'), saved.includes('q2'), f.files()], [false, true, true, []]);
+            }
+        } finally { try { fs.closeSync(reading); } catch { /* 已关 */ } f.done(); }
+    });
+
     test('待并回的文件或历史损坏：都原样留着并记日志，话题照常打开', only, async () => {
         const f = interrupted(scope, [q('q', 1)], reply('r'));
         try {
@@ -555,6 +599,28 @@ describe('退出时的同步补写与进行中的异步写入', () => {
         } finally { Object.assign(fsExtra, { renameSync, rename }); }
         await new HistoryMutationQueue({ userDataDir: path.join(f.root, 'UserData') }).mergePending();
         assert.deepEqual([ids(f.read()), f.saved()], [['u', 'k'], []]);
+    }));
+
+    test('正常退出的最后一次补写会让出主线程，主进程自己的读句柄关上后就写上', { skip: process.platform !== 'win32' }, () => topic(async f => {
+        const reading = fs.openSync(f.file, 'r');
+        setTimeout(() => fs.closeSync(reading), 120);
+        f.queue.beginQuit([stopped]);
+        const started = Date.now();
+        await f.queue.finishForQuit();
+        assert.deepEqual([ids(f.read()), f.saved()], [['u', 'k'], []]);
+        assert.ok(Date.now() - started < 900);
+    }));
+
+    test('正常退出的最后一次补写最多等 1 秒，写不上的已另存', { skip: process.platform !== 'win32' }, () => topic(async f => {
+        const reading = fs.openSync(f.file, 'r');
+        try {
+            f.queue.beginQuit([stopped]);
+            const started = Date.now();
+            await f.queue.finishForQuit();
+            const took = Date.now() - started;
+            assert.ok(took >= 900 && took < 1500, `${took}`);
+            assert.deepEqual([ids(f.read()), f.saved().length], [['u'], 1]);
+        } finally { fs.closeSync(reading); }
     }));
 
     test('最后一次补写之后又开始的写入，退出时不留下临时文件', { skip: process.platform !== 'win32' }, () => topic(async f => {

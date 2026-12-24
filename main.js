@@ -865,7 +865,7 @@ async function performQuitCleanup() {
             { name: '音频引擎', stop: () => stopAudioEngine(), forceStop: () => forceStopAudioEngine() },
         ], { onOverdue: overdue => stabilityLog.note('quit-timeout', overdue) });
         await quitReplies.within(stabilityLog.flush(), 500);
-        historyMutationQueue?.flushForQuit({ retryMs: 1000, last: true }); // 清理期间新写的、文件一直被占的，放行前再写一次
+        await historyMutationQueue?.finishForQuit(); // 清理期间新写的、文件一直被占的，放行前再写一次
         historyMutationQueue = null;
     })();
 
@@ -2372,7 +2372,7 @@ if (!gotTheLock) {
         } catch (error) {
             console.warn('[Main] Cleanup before quit encountered an issue:', error);
         } finally {
-            historyMutationQueue?.flushForQuit({ retryMs: 1000, last: true }); // 清理中途出错，没走到最后那次补写
+            await historyMutationQueue?.finishForQuit(); // 清理中途出错，没走到最后那次补写
             quitCleanupDone = true;
             app.quit();
         }
