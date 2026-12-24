@@ -38,6 +38,24 @@ function withSavedReplies(history, disk, ids) {
 }
 
 /**
+ * 把界面这次的改动（before → history）落到磁盘当前的历史上：没改的以磁盘为准，磁盘多出来的留在原位。
+ * unseen 是界面没见过的消息。界面里还没写完的回复不写入，由主进程写。
+ */
+function mergeOntoDisk(history, before, disk, replying) {
+    const unchanged = new Set(before), saved = new Map(disk.map(message => [message?.id, message]));
+    const seen = new Set([...before, ...history].map(message => message?.id));
+    const unfinished = message => message?.isThinking || message?.isPendingStream
+        || (replying && message?.role === 'assistant' && message === history.at(-1));
+    const mine = history.flatMap(message => {
+        if (!unchanged.has(message) || message?.id == null) return [message];
+        const durable = saved.get(message.id);
+        return durable ? [durable] : unfinished(message) ? [] : [message];
+    });
+    const unseen = disk.map(message => message?.id).filter(id => id != null && !seen.has(id));
+    return { merged: withSavedReplies(mine, disk, new Set(unseen)), unseen };
+}
+
+/**
  * Mounts a full interactive side-chat surface into container.
  * @param {HTMLElement} container
  * @param {Object} options
@@ -140,26 +158,47 @@ export async function mountSideChatSurface(container, {
     let isSavingMessageEdit = false;
     const pendingHistoryWrites = new Set();
     const childRef = [descriptor.child.itemId, 'agent', descriptor.child.topicId];
-    // 上一条回复没存上时应用还在补存，内存里没有它：整份保存前并入磁盘上的那条，途中变了就重来。
+    // 回复是否归应用级宿主：终稿由主进程写入，窗口卸载只是不再看。
+    let repliesHosted = false;
+    const hostsKnown = Promise.resolve(chatCapabilities?.electronAPI?.getChatStreamHosts?.())
+        .then(hosts => { repliesHosted = hosts?.side === true; }, () => {});
+    // 归宿主时主进程随时可能写入终稿，内存里没有它或只有半截。整份保存只把这次的改动落到磁盘当前的历史上，途中变了就重来。
     async function saveHistoryKeepingReply(history) {
+        const before = liveConversation?.historyRef?.get?.() || [];
+        await hostsKnown;
+        if (!repliesHosted && !unsavedReplies.size) return repository.saveHistory(...childRef, history);
         for (let retries = 5; ; retries--) {
-            if (!unsavedReplies.size) return repository.saveHistory(...childRef, history);
             const disk = await repository.getHistory(...childRef);
             if (!Array.isArray(disk)) throw new Error(disk?.error || '读取辅助对话历史失败');
+            const { merged, unseen } = mergeOntoDisk(history, before, disk, Boolean(activeSendController));
+            let result;
             try {
-                return await repository.saveHistory(...childRef, withSavedReplies(history, disk, unsavedReplies), { expectedHistory: disk });
+                result = await repository.saveHistory(...childRef, merged, { expectedHistory: disk });
             } catch (error) {
                 if (error?.code !== 'HISTORY_CONFLICT' || retries <= 0) throw error;
+                continue;
             }
+            // 界面还没有的，等手上的事做完再显示。
+            if (!isDisposed) for (const id of unseen) if (!unsavedReplies.has(id)) void watchEarlierReply(chatCapabilities.electronAPI, id);
+            return result;
         }
     }
     function saveOwnedHistory(history) {
         if (isDisposed) return Promise.reject(new Error('SIDE_CHAT_DISPOSED'));
-        const pending = Promise.resolve().then(() =>
-            saveHistoryKeepingReply(history));
+        const pending = saveHistoryKeepingReply(history); // 立即取改动前的内存历史作对照
         pendingHistoryWrites.add(pending);
         pending.then(() => pendingHistoryWrites.delete(pending), () => pendingHistoryWrites.delete(pending));
         return pending;
+    }
+    // 存的途中回复可能又写了一截或已写完，存好后只换附件，不把旧快照放回内存。
+    async function saveAttachments(nextHistory, ids) {
+        await saveOwnedHistory(nextHistory);
+        if (isDisposed) return;
+        const next = new Map(nextHistory.filter(message => ids.has(message.id)).map(message => [message.id, message]));
+        const history = (enhancedConversation.historyRef.get() || []).map(message => (next.has(message?.id)
+            ? { ...message, attachments: next.get(message.id).attachments } : message));
+        enhancedConversation.historyRef.set(history);
+        for (const message of history) if (next.has(message?.id)) await renderer.updateMessageUI?.(message.id, message);
     }
     // 重新回复收尾时可能要把旧问答放回画面，这段时间不能另起一次发送
     let isRegenerating = false;
@@ -521,13 +560,7 @@ export async function mountSideChatSurface(container, {
                     return { ...msg, attachments: nextAtts };
                 });
                 if (touchedIds.size > 0) {
-                    await saveOwnedHistory(nextHistory);
-                    if (!isDisposed) {
-                        enhancedConversation.historyRef.set(nextHistory);
-                        for (const msg of nextHistory) {
-                            if (touchedIds.has(msg.id)) await renderer.updateMessageUI?.(msg.id, msg);
-                        }
-                    }
+                    await saveAttachments(nextHistory, touchedIds);
                 }
                 return;
             }
@@ -573,12 +606,7 @@ export async function mountSideChatSurface(container, {
                         return matched ? { ...msg, attachments: nextAtts } : msg;
                     });
                     if (hitMsgId) {
-                        await saveOwnedHistory(nextHistory);
-                        if (!isDisposed) {
-                            enhancedConversation.historyRef.set(nextHistory);
-                            const updatedMsg = nextHistory.find(m => m.id === hitMsgId);
-                            if (updatedMsg) await renderer.updateMessageUI?.(hitMsgId, updatedMsg);
-                        }
+                        await saveAttachments(nextHistory, new Set([hitMsgId]));
                     }
                 }
                 return;
@@ -621,11 +649,8 @@ export async function mountSideChatSurface(container, {
                     return hit ? { ...msg, attachments: nextAtts } : msg;
                 });
                 if (hit) {
-                    await saveOwnedHistory(nextHistory);
+                    await saveAttachments(nextHistory, new Set([target.messageId]));
                     if (!isDisposed) {
-                        enhancedConversation.historyRef.set(nextHistory);
-                        const updatedMsg = nextHistory.find(m => m.id === target.messageId);
-                        if (updatedMsg) await renderer.updateMessageUI?.(target.messageId, updatedMsg);
                         chatCapabilities?.uiHelper?.showToastNotification?.(`副屏附件「${updatedAttachment.name}」已保存并刷新上下文`, 'success');
                     }
                 }
@@ -770,7 +795,7 @@ export async function mountSideChatSurface(container, {
                 domRenderer: surface.renderer,
                 signal: sendController.signal,
                 replacedMessageIds,
-                ...(unsavedReplies.size ? { keepConcurrentReply: true } : {}),
+                ...(repliesHosted || unsavedReplies.size ? { keepConcurrentReply: true } : {}),
                 propagateError: true
             });
 
@@ -1361,11 +1386,6 @@ export async function mountSideChatSurface(container, {
         },
         dispose: (reason = 'side-chat-unmounted') => releaseSurface(reason)
     });
-
-    // 回复是否归应用级宿主；归宿主时窗口卸载只是不再看，回复继续生成并由宿主保存。
-    let repliesHosted = false;
-    void Promise.resolve(chatCapabilities?.electronAPI?.getChatStreamHosts?.())
-        .then(hosts => { repliesHosted = hosts?.side === true; }, () => {});
 
     async function teardownSurface(reason) {
         if (isDisposed) return;

@@ -809,6 +809,88 @@ test('连续两条都没存上：编辑和删除不盖掉更早那条，它晚�
     } finally { await handle.dispose(); dom.window.close(); }
 });
 
+// 归宿主的侧聊：终稿由主进程写，界面的旧历史里可能没有它，或只有半截。
+test('归宿主时删除、编辑、改附件都以磁盘为准，不抹掉主进程写的终稿，随后显示出来', async () => {
+    const q0 = { id: 'q0', role: 'user', content: '旧', attachments: [{ id: 'f', src: 'a.txt', name: 'a.txt', hash: 'h' }] };
+    const commits = [];
+    globalThis.VCPAttachmentEditHelper = { registerActiveTopicsProvider: () => () => {}, subscribeEditCommitted: fn => { commits.push(fn); return () => {}; } };
+    const scope = { itemId: 'agent_1', topicId: 'sidechat_1_ab' }, updatedAttachment = { id: 'g', src: 'b.txt', name: 'b.txt', hash: 'k' };
+    const menu = (dom, list, action) => {
+        list.insertAdjacentHTML('beforeend', '<div class="message-item user" data-message-id="q0"><div class="md-content">旧</div></div>');
+        list.querySelector('.md-content').dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        dom.window.document.querySelector(`[data-side-chat-action="${action}"]`).click();
+    };
+    const changes = {
+        删除: (dom, list) => menu(dom, list, 'delete'),
+        编辑: (dom, list) => {
+            menu(dom, list, 'edit');
+            list.querySelector('.message-edit-textarea').value = '改过';
+            list.querySelector('[data-side-chat-edit="save"]').click();
+        },
+        消息附件: () => commits.at(-1)({ target: { targetKind: 'message', scope, messageId: 'q0', attachmentId: 'f' }, updatedAttachment }),
+        输入框附件: () => commits.at(-1)({ target: { targetKind: 'side-composer', scope, src: 'a.txt' }, updatedAttachment }),
+        同源附件: () => commits.at(-1)({ mode: 'cow-cascade', oldHash: 'h', updatedAttachment }),
+    };
+    const full = { id: 'r1', role: 'assistant', content: '全文', finishReason: 'completed' };
+    try {
+        for (const [name, change] of Object.entries(changes)) for (const [when, stale] of [['存之前已写入', null], ['存的途中写入', null], ['界面还只有半截', { id: 'r1', role: 'assistant', content: '全', isPendingStream: true }]]) {
+            const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+            const f = diskCaps([q0, q1, ...(stale ? [stale] : [])]);
+            f.caps.electronAPI.subscribeChatStream = async () => null;
+            f.caps.electronAPI.getChatStreamHosts = async () => ({ side: true });
+            const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+            try {
+                const label = `${name}，${when}`;
+                await loaded(container);
+                const write = () => { f.disk.history = [...f.disk.history.filter(m => m.id !== 'r1'), full]; };
+                if (when === '存的途中写入') f.disk.beforeSave = () => { f.disk.beforeSave = null; write(); };
+                else write();
+                await change(dom, container.querySelector('.side-chat-messages-container'));
+                const changed = () => { const m = f.disk.history.find(item => item.id === 'q0'); return !m || m.content === '改过' || m.attachments[0].name === 'b.txt'; };
+                await waitFor(changed);
+                assert.deepEqual(f.disk.history.map(m => m.id), name === '删除' ? ['q1', 'r1'] : ['q0', 'q1', 'r1'], label);
+                assert.equal(f.disk.history.at(-1).content, '全文', label);
+                if (!stale) await waitFor(() => f.live().includes('r1'), { message: label });
+                assert.deepEqual(f.live(), f.disk.history.map(m => m.id), label);
+                await waitFor(() => !handle.hasActiveOperation(), { message: label });
+            } finally { await handle.dispose(); dom.window.close(); }
+        }
+    } finally { delete globalThis.VCPAttachmentEditHelper; }
+});
+
+test('归宿主的侧聊正在生成时改附件：不把界面里的半截写进历史', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    const q0 = { id: 'q0', role: 'user', content: '旧', attachments: [{ id: 'f', src: 'a.txt', name: 'a.txt', hash: 'h' }] };
+    const f = diskCaps([q0]);
+    let commit, finish, request, ref;
+    globalThis.VCPAttachmentEditHelper = { registerActiveTopicsProvider: () => () => {}, subscribeEditCommitted: fn => { commit = fn; return () => {}; } };
+    f.caps.electronAPI.subscribeChatStream = async () => null;
+    f.caps.electronAPI.getChatStreamHosts = async () => ({ side: true });
+    const createRenderer = f.caps.createRenderer;
+    f.caps.createRenderer = options => { const owned = createRenderer(options); ref = owned.conversation.historyRef; return owned; };
+    f.caps.manager.sendMessage = async value => {
+        request = value;
+        const q2 = { id: 'q2', role: 'user', content: value.content };
+        f.disk.history.push(q2);
+        ref.set([...ref.get(), q2, { id: 'r2', role: 'assistant', content: '半' }]);
+        await new Promise(resolve => { finish = resolve; });
+        return { terminal: { event: { type: 'completed' } } };
+    };
+    const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    try {
+        await loaded(container);
+        const form = container.querySelector('form');
+        container.querySelector('textarea').value = '再问';
+        form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+        await waitFor(() => finish);
+        assert.equal(request.keepConcurrentReply, true, '主进程可能同时在写上一条');
+        await commit({ mode: 'cow-cascade', oldHash: 'h', updatedAttachment: { id: 'g', src: 'b.txt', name: 'b.txt', hash: 'k' } });
+        assert.equal(f.disk.history[0].attachments[0].name, 'b.txt');
+        assert.deepEqual(f.disk.history.map(m => m.id), ['q0', 'q2']);
+        assert.deepEqual(f.live(), ['q0', 'q2', 'r2']);
+    } finally { finish?.(); delete globalThis.VCPAttachmentEditHelper; await handle.dispose(); dom.window.close(); }
+});
+
 test('刷新后上一条回复没有生成：放开输入并说明原因', async () => {
     const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
     const f = pendingRunCaps();
