@@ -28,6 +28,7 @@ const emoticonManager = (() => {
         }
 
         await loadUserEmoticons();
+        emoticonManagerApi?.onEmoticonLibraryUpdated?.(loadUserEmoticons);
         isInitialized = true;
         console.log('[EmoticonManager] Initialized successfully.');
     }
