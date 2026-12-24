@@ -32,3 +32,13 @@ test('last die phoenix takes precedence over frost; lone never misses',()=>{
  const s=m.create(null,key,{});s.sky='frost';s.phase='select';s.roll=1;s.table=[{id:'D1',kind:'sharp',face:1},{id:'D2',kind:'phoenix',face:3}];const v=g.act(s,s.active,{command:'Reroll',dice:'D1',matchId:s.id,rev:0},()=>2);a.equal(v.log.at(-1).damage,710);a.equal(v.turn,2);a.equal(s.table[1].face,3);
  for(let i=0;i<6;i++)a.ok([1,5].includes(g.rollDice(s,[{kind:'lone',id:'D1'}],n=>i%n)[0].face));
 });
+
+test('Kronos maps all six faces from first roll and caps bonus at 600',()=>{
+ const d={id:'D1',kind:'kronos',tier:3};
+ for(const roll of [1,2,5,6])for(let raw=1;raw<=6;raw++){
+  const s={roll:roll-1,last:{},throws:{},pool:[],active:0,players:[{hp:8000},{hp:8000}],maxHp:8000};
+  s.table=g.rollDice(s,[d],()=>raw-1);
+  const x=s.table[0];a.equal(x.raw,raw);a.equal(x.face,[1,3,4,5,5,6][raw-1]);
+  if(raw===4)a.equal(g.score(s.table,'mirror_mist',s).damage,50+Math.min(600,120*roll));
+ }
+});
