@@ -27,10 +27,14 @@ async function setup(t, { initial = {} } = {}) {
     const doc = win.document;
     let settings = await manager.readSettings();
     const toasts = [], closed = [];
+    let pending = 0;
     const api = { saveSettings: payload => manager.updateSettings(payload) };
     win.eval(read('modules/filterManager.js'));
     win.filterManager.init({
-        electronAPI: { saveSettings: payload => api.saveSettings(structuredClone(payload)) },
+        electronAPI: { saveSettings: async payload => {
+            pending += 1;
+            try { return await api.saveSettings(structuredClone(payload)); } finally { pending -= 1; }
+        } },
         uiHelper: {
             showToastNotification: (message, type) => toasts.push({ message, type }),
             showConfirmDialog: async () => true,
@@ -41,7 +45,10 @@ async function setup(t, { initial = {} } = {}) {
     });
     for (const modalId of modals) doc.dispatchEvent(new win.CustomEvent('modal-ready', { detail: { modalId } }));
     const $ = selector => doc.querySelector(selector);
-    const settle = () => new Promise(resolve => setTimeout(resolve, 40));
+    // 等在途的写盘全部返回，并留出几轮让界面更新
+    const settle = async () => {
+        for (let quiet = 0; quiet < 5; quiet = pending ? 0 : quiet + 1) await new Promise(resolve => setTimeout(resolve, 2));
+    };
     return {
         win, $, api, toasts, closed, settle,
         settings: () => settings,
@@ -92,4 +99,73 @@ test('a failed auto-approval switch reverts and never reports success', async t 
         assert.equal(f.$('#toolAutoApprovalEnabled').checked, false);
         assert.deepEqual(f.toasts.map(toast => toast.type), ['error']);
     }
+});
+
+const filterRule = { id: 'f', name: '日记', type: 'whitelist', pattern: 'DailyNote', matchPositions: ['contain'], duration: 7, durationInfinite: false, enabled: true, order: 1 };
+const failed = async () => ({ success: false, error: 'disk full' });
+
+test('a rule that fails to save keeps the editor open and the list unchanged', async t => {
+    const f = await setup(t, { initial: { filterRules: [filterRule], toolAutoApprovalRules: [approvalRule] } });
+    f.api.saveSettings = failed;
+    f.$('#addFilterRuleBtn').click();
+    f.$('#filterRuleName').value = '新规则';
+    f.$('#filterRulePattern').value = 'X';
+    f.$('input[name="matchPosition"]').checked = true;
+    await f.submit('#filterRuleEditorForm');
+    f.$('#addToolAutoApprovalRuleBtn').click();
+    f.$('#toolAutoApprovalRuleName').value = '新工具';
+    f.$('#toolAutoApprovalPattern').value = 'Shell';
+    await f.submit('#toolAutoApprovalRuleEditorForm');
+    assert.deepEqual(f.closed, []);
+    assert.equal(f.$('#filterRuleName').value, '新规则');
+    assert.deepEqual(f.settings().filterRules.map(rule => rule.id), ['f']);
+    assert.deepEqual(f.settings().toolAutoApprovalRules.map(rule => rule.id), ['a']);
+    assert.deepEqual(f.toasts.map(toast => toast.type), ['error', 'error']);
+});
+
+test('toggling or deleting a rule takes effect only after it is saved', async t => {
+    const f = await setup(t, { initial: { filterRules: [filterRule], toolAutoApprovalRules: [approvalRule] } });
+    const save = f.api.saveSettings;
+    f.win.filterManager.openFilterRulesModal();
+    const button = (list, text) => [...f.$(list).querySelectorAll('button')].find(node => node.textContent === text);
+    f.api.saveSettings = failed;
+    for (const list of ['#filterRulesList', '#toolAutoApprovalRulesList']) {
+        button(list, '启用').click();
+        await f.settle();
+        button(list, '删除').click();
+        await f.settle();
+        assert.ok(button(list, '启用'), list);
+    }
+    assert.equal(f.settings().filterRules[0].enabled, true);
+    assert.equal(f.settings().toolAutoApprovalRules[0].enabled, true);
+    f.api.saveSettings = save;
+    for (const list of ['#filterRulesList', '#toolAutoApprovalRulesList']) button(list, '启用').click();
+    await f.settle();
+    const saved = await f.restarted();
+    assert.equal(saved.filterRules[0].enabled, false);
+    assert.equal(saved.toolAutoApprovalRules[0].enabled, false);
+});
+
+test('submitting twice while saving adds one rule, and a late save leaves a reopened editor alone', async t => {
+    const f = await setup(t);
+    const save = f.api.saveSettings;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    f.api.saveSettings = async payload => { await gate; return save(payload); };
+    const fill = value => {
+        f.$('#toolAutoApprovalRuleName').value = value;
+        f.$('#toolAutoApprovalPattern').value = value;
+    };
+    f.$('#addToolAutoApprovalRuleBtn').click();
+    fill('First');
+    f.submit('#toolAutoApprovalRuleEditorForm');
+    f.submit('#toolAutoApprovalRuleEditorForm');
+    f.$('#cancelToolAutoApprovalRuleEditor').click();
+    f.$('#addToolAutoApprovalRuleBtn').click();
+    fill('Second');
+    release();
+    await f.settle();
+    assert.deepEqual((await f.restarted()).toolAutoApprovalRules.map(rule => rule.name), ['First']);
+    assert.ok(f.$('#toolAutoApprovalRuleEditorModal').classList.contains('active'));
+    assert.equal(f.$('#toolAutoApprovalRuleName').value, 'Second');
 });

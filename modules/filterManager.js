@@ -793,10 +793,7 @@ window.filterManager = (() => {
      */
     async function deleteFilterRule(ruleId) {
         if (await _uiHelper.showConfirmDialog('确定要删除这条过滤规则吗？', '删除确认', '删除', '取消', true)) {
-            const settings = getGlobalSettings();
-            settings.filterRules = settings.filterRules.filter(r => r.id !== ruleId);
-            setGlobalSettings(settings);
-            await saveFilterSettings();
+            if (!await updateRules('filterRules', rules => rules.filter(r => r.id !== ruleId))) return;
             renderFilterRulesList();
             updateFilterStatusDisplay();
         }
@@ -807,15 +804,9 @@ window.filterManager = (() => {
      * @param {string} ruleId
      */
     async function toggleFilterRule(ruleId) {
-        const settings = getGlobalSettings();
-        const rule = settings.filterRules.find(r => r.id === ruleId);
-        if (rule) {
-            rule.enabled = !rule.enabled;
-            setGlobalSettings(settings);
-            await saveFilterSettings();
-            renderFilterRulesList();
-            updateFilterStatusDisplay();
-        }
+        if (!await updateRules('filterRules', rules => rules.map(r => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r)))) return;
+        renderFilterRulesList();
+        updateFilterStatusDisplay();
     }
 
     /**
@@ -823,6 +814,7 @@ window.filterManager = (() => {
      * @param {FilterRule|null} ruleToEdit
      */
     function openFilterRuleEditor(ruleToEdit = null) {
+        ruleEditors.filterRuleEditorModal = {};
         _uiHelper.openModal('filterRuleEditorModal');
         
         const modal = document.getElementById('filterRuleEditorModal');
@@ -883,22 +875,11 @@ window.filterManager = (() => {
             return;
         }
 
-        if (ruleId) {
-            const ruleIndex = settings.filterRules.findIndex(r => r.id === ruleId);
-            if (ruleIndex !== -1) {
-                settings.filterRules[ruleIndex] = { ...settings.filterRules[ruleIndex], ...ruleData };
-            }
-        } else {
-            const newRule = {
-                id: `rule_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-                ...ruleData
-            };
-            settings.filterRules.push(newRule);
-        }
-        
-        setGlobalSettings(settings);
-        await saveFilterSettings();
-        _uiHelper.closeModal('filterRuleEditorModal');
+        const newId = `rule_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        const saved = await submitRuleEditor('filterRuleEditorModal', 'filterRules', rules => (ruleId
+            ? rules.map(r => (r.id === ruleId ? { ...r, ...ruleData } : r))
+            : [...rules, { id: newId, ...ruleData }]));
+        if (!saved) return;
         renderFilterRulesList();
         updateFilterStatusDisplay();
     }
@@ -986,6 +967,7 @@ window.filterManager = (() => {
     }
 
     function openToolAutoApprovalRuleEditor(ruleToEdit = null) {
+        ruleEditors.toolAutoApprovalRuleEditorModal = {};
         _uiHelper.openModal('toolAutoApprovalRuleEditorModal');
         activateFloatingModal('toolAutoApprovalRuleEditorModal');
 
@@ -1037,67 +1019,66 @@ window.filterManager = (() => {
             }
         }
 
-        if (ruleId) {
-            const ruleIndex = settings.toolAutoApprovalRules.findIndex(r => r.id === ruleId);
-            if (ruleIndex !== -1) {
-                settings.toolAutoApprovalRules[ruleIndex] = { ...settings.toolAutoApprovalRules[ruleIndex], ...ruleData };
-            }
-        } else {
-            settings.toolAutoApprovalRules.push({
-                id: `auto_approval_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-                ...ruleData
-            });
-        }
-
-        setGlobalSettings(settings);
-        await saveFilterSettings();
-        _uiHelper.closeModal('toolAutoApprovalRuleEditorModal');
+        const newId = `auto_approval_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        const saved = await submitRuleEditor('toolAutoApprovalRuleEditorModal', 'toolAutoApprovalRules', rules => (ruleId
+            ? rules.map(r => (r.id === ruleId ? { ...r, ...ruleData } : r))
+            : [...rules, { id: newId, ...ruleData }]));
+        if (!saved) return;
         renderToolAutoApprovalRulesList();
         updateToolAutoApprovalStatusDisplay();
     }
 
     async function deleteToolAutoApprovalRule(ruleId) {
         if (await _uiHelper.showConfirmDialog('确定要删除这条默认允许工具规则吗？', '删除确认', '删除', '取消', true)) {
-            const settings = normalizeToolAutoApprovalRules(getGlobalSettings());
-            settings.toolAutoApprovalRules = settings.toolAutoApprovalRules.filter(r => r.id !== ruleId);
-            setGlobalSettings(settings);
-            await saveFilterSettings();
+            if (!await updateRules('toolAutoApprovalRules', rules => rules.filter(r => r.id !== ruleId))) return;
             renderToolAutoApprovalRulesList();
             updateToolAutoApprovalStatusDisplay();
         }
     }
 
     async function toggleToolAutoApprovalRule(ruleId) {
-        const settings = normalizeToolAutoApprovalRules(getGlobalSettings());
-        const rule = settings.toolAutoApprovalRules.find(r => r.id === ruleId);
-        if (rule) {
-            rule.enabled = !rule.enabled;
-            setGlobalSettings(settings);
-            await saveFilterSettings();
-            renderToolAutoApprovalRulesList();
-            updateToolAutoApprovalStatusDisplay();
-        }
+        if (!await updateRules('toolAutoApprovalRules', rules => rules.map(r => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r)))) return;
+        renderToolAutoApprovalRulesList();
+        updateToolAutoApprovalStatusDisplay();
     }
 
     /**
-     * 保存过滤设置到文件
+     * 把一组通知设置写入文件，成功返回 true
      */
-    async function saveFilterSettings() {
-        const settings = normalizeToolAutoApprovalRules(getGlobalSettings());
+    async function saveFilterSettings(patch) {
         try {
-            // 默认允许的开关和规则也由这里写盘，漏掉会在重启后变回旧值
-            const result = await saveSettingsPatch({
-                filterRules: settings.filterRules,
-                toolAutoApprovalEnabled: settings.toolAutoApprovalEnabled,
-                toolAutoApprovalRules: settings.toolAutoApprovalRules,
-            });
+            const result = await saveSettingsPatch(patch);
             if (!result?.success) throw new Error(result?.error || '未知错误');
         } catch (error) {
             _uiHelper.showToastNotification(`保存过滤设置失败: ${error.message}`, 'error');
             return false;
         }
+        // 写盘成功后才更新内存，失败时界面和实际设置保持一致
+        setGlobalSettings({ ...getGlobalSettings(), ...patch });
         publishFilterState('rules-saved');
         return true;
+    }
+
+    let ruleSaveQueue = Promise.resolve();
+    /** 规则改动依次写盘，每次都以最新的已保存规则为准 */
+    function updateRules(key, change) {
+        ruleSaveQueue = ruleSaveQueue.then(() => {
+            const rules = getGlobalSettings()[key];
+            return saveFilterSettings({ [key]: change(Array.isArray(rules) ? rules : []) });
+        });
+        return ruleSaveQueue;
+    }
+
+    // 每次打开编辑窗换一个会话：保存期间的重复提交忽略，迟到的结果只关闭发起它的那次编辑
+    const ruleEditors = {};
+    async function submitRuleEditor(modalId, key, change) {
+        const editor = ruleEditors[modalId];
+        if (editor.saving) return false;
+        editor.saving = true;
+        const saved = await updateRules(key, change);
+        editor.saving = false;
+        if (saved && ruleEditors[modalId] === editor) _uiHelper.closeModal(modalId);
+        return saved;
     }
 
     /**
@@ -1246,10 +1227,8 @@ window.filterManager = (() => {
                         const enabled = toolAutoApprovalEnabledCheckbox.checked;
                         const previous = getGlobalSettings().toolAutoApprovalEnabled === true;
                         toolAutoApprovalEnabledCheckbox.disabled = true;
-                        setGlobalSettings({ ...getGlobalSettings(), toolAutoApprovalEnabled: enabled });
-                        const saved = await saveFilterSettings();
+                        const saved = await saveFilterSettings({ toolAutoApprovalEnabled: enabled });
                         if (!saved) {
-                            setGlobalSettings({ ...getGlobalSettings(), toolAutoApprovalEnabled: previous });
                             toolAutoApprovalEnabledCheckbox.checked = previous;
                             toolAutoApprovalEnabledCheckbox.dispatchEvent(new Event('vcp-uiux-sync', { bubbles: true }));
                         }
