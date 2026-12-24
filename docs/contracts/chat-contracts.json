@@ -1552,5 +1552,21 @@
       { "file": "modules/renderer/animationMountController.js", "line": 109, "kind": "custom-event-listener", "match": "target.addEventListener(type" },
       { "file": "modules/services/topicMessageAdmissionHost.js", "line": 84, "kind": "event-listener", "match": "ipcMain.handle(channel" }
     ]
+  },
+  {
+    "id": "source.dynamic.preloads.api.chat",
+    "kind": "source-review",
+    "owner": "preloads/api/chat.js",
+    "status": "reviewed",
+    "dynamic": true,
+    "review": "owned and hostFirst wrap chat API entries declared in this file and keep each entry's literal kind and channel, so the renderer cannot choose a channel. owned only appends the per-document identity to the entry's own invoke arguments; once the app-level host is attached, hostFirst first asks the fixed chat-stream-host:receipt channel and falls back to the same owned entry. This records source review, not runtime validation.",
+    "dynamicSites": [
+      { "file": "preloads/api/chat.js", "line": 16, "kind": "preload-channel-definition", "match": "custom(entry.kind, entry.channel" },
+      { "file": "preloads/api/chat.js", "line": 17, "kind": "event-send", "match": "context.ipcRenderer.invoke(...args" },
+      { "file": "preloads/api/chat.js", "line": 30, "kind": "preload-channel-definition", "match": "custom(entry.kind, entry.channel" }
+    ],
+    "evidence": [
+      "Source review of every owned and hostFirst call in preloads/api/chat.js; wrapped entries are declared with literal channels."
+    ]
   }
 ]

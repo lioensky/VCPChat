@@ -52483,6 +52483,30 @@
       "contractId": "source.dynamic.modules.voice.chatvoicecomposer"
     },
     {
+      "file": "preloads/api/chat.js",
+      "line": 16,
+      "reason": "dynamic preload channel: entry.channel",
+      "kind": "preload-channel-definition",
+      "match": "custom(entry.kind, entry.channel",
+      "contractId": "source.dynamic.preloads.api.chat"
+    },
+    {
+      "file": "preloads/api/chat.js",
+      "line": 17,
+      "reason": "dynamic event name: ...args",
+      "kind": "event-send",
+      "match": "context.ipcRenderer.invoke(...args",
+      "contractId": "source.dynamic.preloads.api.chat"
+    },
+    {
+      "file": "preloads/api/chat.js",
+      "line": 30,
+      "reason": "dynamic preload channel: entry.channel",
+      "kind": "preload-channel-definition",
+      "match": "custom(entry.kind, entry.channel",
+      "contractId": "source.dynamic.preloads.api.chat"
+    },
+    {
       "file": "preloads/chart.js",
       "line": 8,
       "reason": "dynamic event listener name: channel",
@@ -52755,21 +52779,6 @@
       "file": "modules/warpedFieldAtlas/renderer/window-controller.mjs",
       "line": 26,
       "reason": "dynamic listener name: type"
-    },
-    {
-      "file": "preloads/api/chat.js",
-      "line": 16,
-      "reason": "dynamic preload channel: entry.channel"
-    },
-    {
-      "file": "preloads/api/chat.js",
-      "line": 17,
-      "reason": "dynamic event name: ...args"
-    },
-    {
-      "file": "preloads/api/chat.js",
-      "line": 30,
-      "reason": "dynamic preload channel: entry.channel"
     },
     {
       "file": "preloads/shield.js",
