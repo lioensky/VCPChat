@@ -84,6 +84,30 @@ for (const moment of ['留在原话题', '切到别的话题', '回执前刷新'
     });
 }
 
+test('右键“中止回复”与停止按钮一样，排队的消息回到输入框', async t => {
+    const { JSDOM } = await import('jsdom');
+    const { createMessageContextMenu } = await import('../modules/renderer/messageContextMenu.js');
+    const app = await application(t);
+    const page = await app.page('t');
+    await app.service.acquire(scope, 'round-1');
+    await app.service.submit({ scope, message: user('排队的话'), triggerPolicy: 'reply' });
+    const dom = new JSDOM('<div id="chat"><div class="message-item assistant streaming"><div class="md-content"></div></div></div>');
+    t.after(() => dom.window.close());
+    const chat = dom.window.document.querySelector('#chat');
+    const reply = { id: 'reply', role: 'assistant', content: '回到一半', agentId: 'a', topicId: 't' };
+    const menu = createMessageContextMenu();
+    menu.initializeContextMenu({
+        chatMessagesDiv: chat, electronAPI: { topicAdmissionCancelPending: target => app.service.cancelPending(target) },
+        uiHelper: { showToastNotification() {} }, currentChatHistoryRef: { get: () => [reply] },
+        currentSelectedItemRef: { get: () => ({ id: 'a', type: 'agent' }) }, currentTopicIdRef: { get: () => 't' },
+        globalSettingsRef: { get: () => ({}) },
+    }, { interruptHandler: { interrupt: async () => ({ success: true }) } });
+    menu.showContextMenu({ target: chat.firstElementChild, clientX: 0, clientY: 0 }, chat.firstElementChild, reply);
+    [...dom.window.document.querySelectorAll('.context-menu-item')].find(item => item.textContent.trim() === '中止回复').click();
+    await until(() => page.input.value && !app.service.returned.length);
+    assert.equal(page.input.value, '排队的话');
+});
+
 test('签收没送到时会再发一次，同一份文档不重复放回；放回失败不签收', async () => {
     const restored = [], confirmed = [], errors = [];
     let push, online = false, broken = true;
