@@ -579,7 +579,7 @@ test('the side chat surface hangs under the view scope the controller passes and
 // 刷新后重开：上一条回复仍由应用收着，界面只看状态。
 function pendingRunCaps(controls = []) {
     const caps = createMockChatCapabilities(), calls = [];
-    let packet = null, loads = 0;
+    let packet = null, loads = 0, seq = controls.length;
     const getHistory = caps.repository.getHistory;
     caps.repository.getHistory = async (...args) => { loads++; calls.push('load'); return getHistory(...args); };
     caps.electronAPI = {
@@ -592,7 +592,7 @@ function pendingRunCaps(controls = []) {
         interruptVcpRequest: async data => { calls.push(['interrupt', data]); return { success: true }; },
     };
     return { caps, calls, loads: () => loads, control: event => packet({ type: 'control', subscriptionId: 's1', operationId: 'op', generation: 1,
-        events: [{ seq: controls.length + 1, revision: 2, at: 0, event }] }) };
+        events: [{ seq: ++seq, revision: seq + 1, at: 0, event }] }) };
 }
 const pendingDescriptor = { id: 'tab_pending', title: '续', model: 'gpt-4o', contextMode: 'references-only',
     parent: { itemId: 'agent_1', topicId: 'topic_p', name: '甲' }, child: { itemId: 'agent_1', topicId: 'sidechat_1_ab' } };
@@ -684,6 +684,94 @@ test('还没查清上一条回复是否在生成时先不能发送，查清后�
     } finally { await handle.dispose(); dom.window.close(); }
 });
 
+// 内存与磁盘分开的仓储，保存带 expectedHistory 时按真实规则核对。
+function diskCaps(initial) {
+    const f = pendingRunCaps(), disk = { history: structuredClone(initial), beforeSave: null };
+    let live = null;
+    const createRenderer = f.caps.createRenderer;
+    f.caps.createRenderer = options => {
+        const owned = createRenderer(options);
+        live = owned.conversation.historyRef;
+        owned.renderer.updateMessageContent = () => {};
+        owned.renderer.removeMessageById = id => live.set(live.get().filter(m => m.id !== id));
+        return owned;
+    };
+    f.caps.repository.getHistory = async () => structuredClone(disk.history);
+    f.caps.repository.saveHistory = async (_item, _type, _topic, history, options) => {
+        disk.beforeSave?.();
+        if (options?.expectedHistory && JSON.stringify(options.expectedHistory) !== JSON.stringify(disk.history)) {
+            throw Object.assign(new Error('冲突'), { code: 'HISTORY_CONFLICT' });
+        }
+        disk.history = structuredClone(history);
+        return { success: true };
+    };
+    f.caps.uiHelper = { showToastNotification() {}, showConfirmDialog: async () => true };
+    return { ...f, disk, live: () => live.get().map(m => m.id) };
+}
+const q1 = { id: 'q1', role: 'user', content: '问' }, a1 = { id: 'r1', role: 'assistant', content: '答' };
+
+test('上一条回复没存上时删除旧消息，不会抹掉随后补存的回复；补存后显示在原位置', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    const old = { id: 'q0', role: 'user', content: '旧' };
+    const f = diskCaps([old, q1]);
+    const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    try {
+        const form = container.querySelector('form');
+        await waitFor(() => form.hasAttribute('aria-busy') && f.live().length === 2);
+        f.control({ type: 'persist_failed', error: '磁盘已满' });
+        await waitFor(() => !form.hasAttribute('aria-busy'));
+        assert.equal(handle.hasActiveOperation(), true, '还没存上，退出前要提醒');
+        // 恰好在删除保存的途中补存成功
+        f.disk.beforeSave = () => { f.disk.beforeSave = null; f.disk.history.push(a1); };
+        const list = container.querySelector('.side-chat-messages-container');
+        list.insertAdjacentHTML('beforeend', '<div class="message-item user" data-message-id="q0"><div class="md-content">旧</div></div>');
+        list.querySelector('.md-content').dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        dom.window.document.querySelector('[data-side-chat-action="delete"]').click();
+        await waitFor(() => !f.disk.history.some(m => m.id === 'q0'));
+        assert.deepEqual(f.disk.history.map(m => m.id), ['q1', 'r1']);
+        f.control({ type: 'committed' });
+        await waitFor(() => f.live().includes('r1'));
+        assert.deepEqual(f.live(), ['q1', 'r1']);
+        await waitFor(() => !handle.hasActiveOperation());
+    } finally { await handle.dispose(); dom.window.close(); }
+});
+
+test('没存上时接着提问：补存成功后等这一轮结束再并入，不打断、不丢未保存的内容', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    const f = diskCaps([q1]);
+    let finish = null, request = null, historyRef = null;
+    const createRenderer = f.caps.createRenderer;
+    f.caps.createRenderer = options => { const owned = createRenderer(options); historyRef = owned.conversation.historyRef; return owned; };
+    f.caps.manager.sendMessage = async value => {
+        request = value;
+        historyRef.set([...historyRef.get(), { id: 'q2', role: 'user', content: value.content }, { id: 'a2', role: 'assistant', content: '二' }]);
+        f.disk.history.push({ id: 'q2', role: 'user', content: value.content });
+        await new Promise(resolve => { finish = resolve; });
+        return { terminal: { event: { type: 'failed', outcome: { persistence: { error: new Error('磁盘已满') } } } } };
+    };
+    const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    try {
+        const form = container.querySelector('form'), input = container.querySelector('textarea');
+        await waitFor(() => form.hasAttribute('aria-busy') && f.live().length === 1);
+        f.control({ type: 'persist_failed', error: '磁盘已满' });
+        await waitFor(() => !form.hasAttribute('aria-busy'));
+        input.value = '再问';
+        form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+        await waitFor(() => finish);
+        assert.equal(request.keepConcurrentReply, true);
+        f.disk.history = [q1, a1, f.disk.history[1]];
+        f.control({ type: 'committed' });
+        await new Promise(resolve => setTimeout(resolve, 60));
+        assert.deepEqual(f.live(), ['q1', 'q2', 'a2'], '生成期间不动画面');
+        finish();
+        await waitFor(() => f.live().includes('r1'));
+        assert.deepEqual(f.live(), ['q1', 'r1', 'q2', 'a2']);
+        assert.equal(handle.getUnsavedStatus().hasUnsavedChanges, true);
+        assert.equal((await handle.retryPersistence()).ok, true);
+        assert.deepEqual(f.disk.history.map(m => m.id), ['q1', 'r1', 'q2', 'a2']);
+    } finally { finish?.(); await handle.dispose(); dom.window.close(); }
+});
+
 test('刷新后上一条回复没有生成：放开输入并说明原因', async () => {
     const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
     const f = pendingRunCaps();
@@ -703,7 +791,7 @@ test('上一条回复没存上：报错并放开输入；关闭标签页会停�
     await waitFor(() => container.querySelector('form').hasAttribute('aria-busy') && f.loads() === 1);
     f.control({ type: 'persist_failed', error: '磁盘已满' });
     await waitFor(() => !container.querySelector('form').hasAttribute('aria-busy'));
-    assert.match(container.querySelector('.side-chat-status-text').textContent, /没能保存/);
+    assert.match(container.querySelector('.side-chat-status-text').textContent, /还没存上/);
     await handle.dispose();
     f = pendingRunCaps();
     handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });

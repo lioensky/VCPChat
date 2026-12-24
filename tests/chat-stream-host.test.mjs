@@ -136,7 +136,7 @@ async function fixture({ enabled = true, needsBody = () => true, settings = {} }
         topicHistory: (topicId, initial) => {
             const file = path.join(userData, scope.itemId, 'topics', topicId, 'history.json');
             if (initial) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(initial)); }
-            return { read: () => JSON.parse(fs.readFileSync(file, 'utf8')), exists: () => fs.existsSync(file),
+            return { write: history => fs.writeFileSync(file, JSON.stringify(history)), read: () => JSON.parse(fs.readFileSync(file, 'utf8')), exists: () => fs.existsSync(file),
                 remove: () => fs.rmSync(path.dirname(file), { recursive: true }) };
         },
         // 不经准入的入口：直接发请求。
@@ -908,6 +908,25 @@ test('侧聊：请求刚登记、会话还没就绪就刷新，新界面仍能�
         f.network.stream.enqueue(sse('[DONE]'));
         assert.equal((await run.done).type, 'committed');
         assert.deepEqual(file.read().map(m => m.content), ['问', '回答']);
+    } finally { await f.close(); }
+});
+
+test('侧聊：保存失败过的回复不算结束，补存成功后观察者得到 committed，并排在后来的提问之前', async () => {
+    const { f, file } = await side();
+    try {
+        f.network.stream.enqueue(sse(text('回答')));
+        await waitFor(() => f.doc.text() === '回答');
+        f.reload();
+        f.control.failWrites = 1;
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.control.failWrites === 0);
+        await tick();
+        file.write([question, { id: 'q2', role: 'user', content: '再问', timestamp: Date.now() + 1000 }]);
+        f.doc = f.openDocument();
+        const run = await observeChatRun({ chatAPI: f.doc.api, target: sideScope });
+        assert.equal(run.failed, true);
+        assert.equal((await run.done).type, 'committed');
+        assert.deepEqual(file.read().map(m => m.content), ['问', '回答', '再问']);
     } finally { await f.close(); }
 });
 

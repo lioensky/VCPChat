@@ -231,7 +231,12 @@ function createChatStreamHost({
             // 与 topic-admission:persist-assistant 相同的按 ID 合并规则。
             await historyQueue.mutate(op.scope, history => {
                 const index = history.findIndex(item => item.id === op.id);
-                if (index < 0) return [...history, terminal];
+                if (index < 0) {
+                    // 没有占用的入口，补存可能晚于后来的提问：按时间放回原位。
+                    const at = op.entry.admitted ? history.length
+                        : history.findLastIndex(item => !(Number(item.timestamp) > terminal.timestamp)) + 1;
+                    return history.toSpliced(at, 0, terminal);
+                }
                 if (history[index].role !== 'assistant') throw new Error('终稿 ID 与非 assistant 消息冲突');
                 history[index] = { ...history[index], ...terminal };
                 if (!terminal.assistantSegments) delete history[index].assistantSegments;
