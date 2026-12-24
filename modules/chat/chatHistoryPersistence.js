@@ -39,8 +39,9 @@ function createHistoryPersistence(repository, { durable, skipTemporaryContexts }
             );
             // Side-chat children have a separate marker-based ownership contract.
             // Do not route them through the ordinary topic-list validator.
+            // 归应用级宿主的侧聊由宿主写入，这里只取回执。
             if (durable && itemType === 'agent'
-                && !/^sidechat_[0-9]+_[0-9a-f]+$/.test(context.topicId)
+                && (projected.hosted || !/^sidechat_[0-9]+_[0-9a-f]+$/.test(context.topicId))
                 && typeof repository.persistAssistant === 'function') {
                 const terminal = projectedHistory.find(message => String(message.id) === String(projected.messageId));
                 if (!terminal || terminal.role !== 'assistant') throw new Error('Stream terminal assistant message missing');

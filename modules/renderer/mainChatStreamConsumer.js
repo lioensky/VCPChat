@@ -253,7 +253,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             notify('setPersistenceState', messageId, 'saving');
             let finalized;
             try {
-                finalized = await capabilities.persistTerminal(projected);
+                finalized = await capabilities.persistTerminal(initialEvent.hosted ? { ...projected, hosted: true } : projected);
                 notify('setPersistenceState', messageId, 'saved');
             } catch (persistenceError) {
                 // 最终 DOM 已按乐观策略完成投影；持久化失败必须留下明确、可诊断的未保存状态，
