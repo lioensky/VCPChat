@@ -1185,6 +1185,8 @@ export function createSidePaneController({
             });
             if (state.parent !== previousParent) {
                 navigationRevision++;
+                // 菜单是为原对话打开的，留着会让“关闭所有”作用到新对话的标签
+                tabMenu?.hide();
                 // 入口是否可用可能取决于当前对话（群聊里不能开辅助对话），换对话时重新列一遍
                 launcher.renderEntries();
             }
