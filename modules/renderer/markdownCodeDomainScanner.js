@@ -70,7 +70,7 @@ function findFenceClose(source, contentStart, marker, openingLength) {
 
 // Only recognized complete emoticons are literals; incomplete stream prefixes stay conservative.
 const BACKTICK_EMOTICONS = ['(`・ω・´)ゞ', '(・`ω´・)', '(`・ω・´)', '(`･ω･´)'];
-function isEmoticonBacktick(source, index) {
+export function isEmoticonBacktick(source, index) {
     return BACKTICK_EMOTICONS.some(value => {
         const offset = value.indexOf('`');
         return source.startsWith(value, index - offset);

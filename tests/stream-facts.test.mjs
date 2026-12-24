@@ -388,3 +388,43 @@ long('FC 与大回执交替', size => Array.from({ length: 10 }, (_, index) => [
     ...chop('正文说明。\n'), delta({ tool_calls: [{ index: 0, id: `c${index}`, type: 'function', function: { name: 'vcptools', arguments: '{"tool_name":"A"}' } }] }, { finish_reason: 'tool_calls' }),
     ...chop(role(batch(`b${index}`, repeat('回执数据 {"a":1}\n', size / 10)))).map(content => delta({ content })),
 ]).flat());
+
+// 正文里有没配对的反引号，又提到请求标记，后面跟着带反引号的长内容。
+const RECEIPT = role(batch('r', 'ok'));
+const HEADS = { 标记前的单反引号: `注意 \` 号\n写法 \`${START}\`\n`, 标记后的单反引号: `写法 \`${START}\` 注意 \` 号\n`, 双反引号: `注意 \`\` 号\n写法 \`${START}\`\n`,
+    写请求: `用 \` 号\n${START}\ntool_name:「始」F「末」,\ncontent:「始ESCAPE」`, 颜文字: `(\`・ω・´) ${START}${END} ` };
+const ROWS = { 列表: '- 项 `a` 说明\n', 表格: '| `a` | 说明 |\n', 代码: 'const a = `x${1}`;\n', 单行: '项 `a` 说明；' };
+for (const [head, prefix] of Object.entries(HEADS)) {
+    test(`扫描量随长度线性增长：同段${head}加标记后的长列表、表格、代码，前面有无回执`, () => {
+        for (const [row, line] of Object.entries(ROWS)) for (const before of ['', RECEIPT, `用 \` 号${RECEIPT.trimEnd()}`]) for (const size of [5_000, 40_000]) for (const lazy of [true, false]) {
+            const tracker = createToolBoundaryTracker({ lazy });
+            const text = before + prefix + repeat(line, size);
+            for (const chunk of chop(text)) tracker.append(chunk);
+            assert.equal(tracker.boundary, findToolReturnBoundary(text));
+            assert.ok(tracker.scannedChars < 6 * text.length, `${row} ${size}：每字符扫描 ${(tracker.scannedChars / text.length).toFixed(1)} 次`);
+        }
+    });
+}
+
+test('扫描量超出上限时，当条回复退回全文扫描，只警告一次，结果不变', context => {
+    context.mock.method(performance, 'now', () => 0);
+    const warn = context.mock.method(console, 'warn', () => {});
+    const line = `写 \`${START}\` 与 \`${END}\`。\n`;
+    const chunks = ['注意 ` 号\n', ...Array(1500).fill(line), RECEIPT];
+    const tracker = createToolBoundaryTracker({ lazy: true });
+    assert.throws(() => chunks.forEach(tracker.append), { name: 'StreamScanBudget' });
+    assert.ok(tracker.scannedChars < 45 * chunks.join('').length + 300_000);
+    const run = facts => {
+        const packets = [];
+        const lane = lanes.createDataLane({ id: 'm', operationId: 'op', key: 'k', scope: { itemId: 'a', topicId: 't' }, controller: new AbortController(), since: 1 }, {
+            history: [], config: { contextTokenLimit: 1e7 }, enabled: true, context: {}, admission: { queuePreview: () => [] }, send: packet => packets.push(packet), facts,
+        });
+        for (const content of chunks) lane.write(delta({ content }), content.length);
+        return [packets.flatMap(packet => packet.chunks), packets.map(packet => packet.decision).filter(Boolean), lane.finish({ type: 'end' })];
+    };
+    const old = run(false);
+    assert.equal(warn.mock.callCount(), 0);
+    assert.deepEqual(run(true), old);
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(String(warn.mock.calls[0].arguments[0]), /StreamScanBudget/);
+});

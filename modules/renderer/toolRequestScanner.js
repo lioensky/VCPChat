@@ -6,7 +6,7 @@ import {
     findToolResultRangeAt,
     maskToolResults,
 } from './toolResultRegions.js';
-import { collectMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
+import { collectMarkdownCodeDomains, isEmoticonBacktick } from './markdownCodeDomainScanner.js';
 
 const TOOL_REQUEST_START_MARKER = '<<<[TOOL_REQUEST]>>>';
 const TOOL_REQUEST_END_MARKER = '<<<[END_TOOL_REQUEST]>>>';
@@ -320,7 +320,27 @@ function collectToolProtocolDomains(text, ranges = collectToolResultRanges(text)
     codes.push(...pending);
     return { ranges, requests, codes, openRequest, recovered,
         proseCodesAt: index => scanCode(requests.findLast(item => item.end <= index)?.end ?? 0,
-            requests.find(item => item.start >= index)?.start, { includeUnclosedInline: true }) };
+            requests.find(item => item.start >= index)?.start, { includeUnclosedInline: true }),
+        // 还没配对、以后等长的串到达就会罩住某个标记的反引号串长度：最后一段里 marker 之前的，
+        // 以及从 line（当前行首）起的每个请求之前那段里的——所在行没读完，请求仍可能变成字面量。
+        openTicksBefore(marker, line) {
+            const lengths = new Set();
+            if (masked === null) return lengths;
+            const collect = (begin, end) => {
+                let paragraph = begin;
+                for (const blank of masked.slice(begin).matchAll(/\n[ \t]*\r?\n/g)) paragraph = begin + blank.index + blank[0].length;
+                let next = 0;
+                for (const { 0: ticks, index } of masked.slice(paragraph, Math.max(paragraph, end)).matchAll(/`+/g)) {
+                    const at = paragraph + index;
+                    while (codes[next]?.end <= at) next++;
+                    if (codes[next]?.start <= at || (ticks.length === 1 && isEmoticonBacktick(masked, at))) continue;
+                    lengths.add(ticks.length);
+                }
+            };
+            collect(from, marker);
+            requests.forEach((item, index) => { if (item.start >= line) collect(requests[index - 1]?.end ?? 0, item.start); });
+            return lengths;
+        } };
 }
 
 function findUnclosedToolRequest(text) {
