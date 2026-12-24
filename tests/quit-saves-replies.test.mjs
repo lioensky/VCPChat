@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { describe } from 'node:test';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fixture, scope, sse, text, waitFor } from './helpers/chat-stream-host-fixture.mjs';
 
@@ -522,7 +522,7 @@ describe('退出时的同步补写与进行中的异步写入', () => {
             queue.flushForQuit({ retryMs: round % 2 ? 100 : 0 });
             await Promise.all(writes);
             await queue.idle();
-            queue.flushForQuit({ last: true });
+            queue.flushForQuit();
             assert.deepEqual(ids(f.read()).sort(), ['k', 'm', 'n', 'u'], `第 ${round} 轮`);
             assert.deepEqual(f.saved(), []);
         }
@@ -555,6 +555,21 @@ describe('退出时的同步补写与进行中的异步写入', () => {
         } finally { Object.assign(fsExtra, { renameSync, rename }); }
         await new HistoryMutationQueue({ userDataDir: path.join(f.root, 'UserData') }).mergePending();
         assert.deepEqual([ids(f.read()), f.saved()], [['u', 'k'], []]);
+    }));
+
+    test('最后一次补写之后又开始的写入，退出时不留下临时文件', { skip: process.platform !== 'win32' }, () => topic(async f => {
+        const reading = fs.openSync(f.file, 'r');
+        try {
+            const { status, stderr } = spawnSync(process.execPath, ['-e', `
+                const { HistoryMutationQueue } = require(${JSON.stringify(require.resolve('../modules/services/historyMutationQueue.js'))});
+                const queue = new HistoryMutationQueue({ userDataDir: ${JSON.stringify(path.join(f.root, 'UserData'))}, logger: { warn() {} } });
+                queue.flushForQuit({ last: true });
+                queue.mutate({ itemId: 'a', topicId: 't' }, history => [...history, { id: 'm' }]);
+                const temp = setInterval(() => { if (require('fs').readdirSync(${JSON.stringify(f.dir)}).some(name => name.endsWith('.tmp'))) process.exit(7); }, 5);
+            `], { encoding: 'utf8', timeout: 20000 });
+            assert.equal(status, 7, stderr);
+            assert.deepEqual(fs.readdirSync(f.dir).filter(name => name.endsWith('.tmp')), []);
+        } finally { fs.closeSync(reading); }
     }));
 
     test('话题已归档时整份保存仍报已归档', () => topic(async f => {

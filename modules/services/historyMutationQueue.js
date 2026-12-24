@@ -422,6 +422,12 @@ class HistoryMutationQueue {
      */
     flushForQuit({ retryMs = 0, last = false } = {}) {
         this.beginQuit();
+        // 此后还可能有写入刚开始就随进程结束，别留下它们的临时文件。
+        if (last) process.once('exit', () => {
+            for (const { temp, renaming } of this.writing.values()) {
+                try { if (temp && !renaming) fs.rmSync(temp, { force: true }); } catch { /* 留着也不影响历史 */ }
+            }
+        });
         const deadline = Date.now() + retryMs;
         const files = new Map([...this.kept.values()].map(entry => [entry.file, entry.scope]));
         for (const [file, { descriptor }] of this.writing) files.set(file, descriptor);
