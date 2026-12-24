@@ -85,6 +85,8 @@ class DistributedServer {
             ? next()
             : defaultUrlencodedParser(req, res, next));
         this.maxReconnectInterval = 60000;
+        this.heartbeatIntervalMs = 30000;
+        this.maxMissedHeartbeats = 2;
         this.reconnectTimeoutId = null; // To keep track of the reconnect timeout
         this.stopped = false; // Flag to prevent reconnection when stopped manually
         this.stopPromise = null;
@@ -307,7 +309,9 @@ class DistributedServer {
         const maxPayloadBytes = (Number.isFinite(configuredMaxPayloadMB) && configuredMaxPayloadMB > 0
             ? configuredMaxPayloadMB
             : 256) * 1024 * 1024;
-        this.ws = new WebSocket(connectionUrl, { maxPayload: maxPayloadBytes });
+        const socket = new WebSocket(connectionUrl, { maxPayload: maxPayloadBytes });
+        this.ws = socket;
+        this.watchConnection(socket);
 
         this.ws.on('open', async () => {
             console.log(`[${this.serverName}] Successfully connected to main server.`);
@@ -334,6 +338,40 @@ class DistributedServer {
         this.ws.on('error', (error) => {
             console.error(`[${this.serverName}] WebSocket client error:`, error.message);
             // 'close' 事件会自动被触发，所以这里不需要额外的处理
+        });
+    }
+
+    /**
+     * 网络抖动时对端的关闭通知可能丢失，本地仍显示已连接，工具却已被主服务器注销。
+     * 定期 ping，连续多次没有任何回应就断开，走原有的重连和重新登记。
+     */
+    watchConnection(socket) {
+        let timer = null;
+        let transport = null;
+        let missed = 0;
+        let bytesRead = 0;
+        let buffered = 0;
+        const beat = () => {
+            if (socket.readyState !== WebSocket.OPEN) {
+                clearInterval(timer);
+                return;
+            }
+            // 收到过数据，或积压的数据正在减少（慢链路上传大结果），都说明连接还活着
+            const alive = (transport?.bytesRead ?? 0) !== bytesRead || socket.bufferedAmount < buffered;
+            bytesRead = transport?.bytesRead ?? 0;
+            buffered = socket.bufferedAmount;
+            missed = alive ? 0 : missed + 1;
+            if (missed > this.maxMissedHeartbeats) {
+                console.warn(`[${this.serverName}] Main server stopped responding. Dropping the connection to reconnect.`);
+                socket.terminate();
+                return;
+            }
+            socket.ping();
+        };
+        socket.on('upgrade', response => { transport = response.socket; });
+        socket.on('open', () => {
+            timer = setInterval(beat, this.heartbeatIntervalMs);
+            timer.unref?.();
         });
     }
 
