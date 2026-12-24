@@ -66,7 +66,7 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
     const prefix = estimateHistoryPrefixTokens(history, index < 0 ? history.length : index);
     const calls = [];
     let handedOff = false;
-    let weight = 0, pending = null, lastBoundary = 0, candidate = false, masked = false, compression = false;
+    let weight = 0, pending = null, lastBoundary = 0, receiptEnd = 0, candidate = false, masked = false, compression = false;
     let headroom = 0, unmeasured = 0, measuredPending = false;
     let chunks = [], bytes = 0, timer = null, closed = false, lastWrite = -Infinity;
     const overlap = Math.max(TOOL_BATCH_END_PREFIX.length, TOOL_RESULT_END_MARKER.length) - 1;
@@ -106,8 +106,14 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
             if (needed !== compression) { compression = needed; handoff?.setCompression(needed); }
             if (!handedOff && candidate && !native.hasPending()) {
                 const text = session.snapshot.text;
-                if (pending !== null && splitLeadingReceipt(text.slice(pending))) pending = null;
-                const boundary = pending === null ? findToolReturnBoundary(text) : 0;
+                const sealed = pending === null ? null : splitLeadingReceipt(text.slice(pending));
+                if (sealed) {
+                    receiptEnd = pending + sealed.raw.indexOf(sealed.receipt) + sealed.receipt.length;
+                    pending = null;
+                }
+                // 与渲染端同一规则：安全点不早于最近一个结构化回执。
+                const found = pending === null ? findToolReturnBoundary(text) : 0;
+                const boundary = found >= receiptEnd ? found : 0;
                 // 批次未闭合时只等结束标记。批次外还可能是标记只到了一半，或被代码围栏挡住。
                 masked = boundary <= lastBoundary && collectToolBatchRanges(text).at(-1)?.closed !== false;
                 const lastEnd = text.lastIndexOf(TOOL_BATCH_END_PREFIX);
