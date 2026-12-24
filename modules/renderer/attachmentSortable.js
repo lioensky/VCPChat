@@ -388,7 +388,8 @@ export function mountAttachmentSortable({
             if (ResolvedSortable?.ghost?.parentNode) {
                 ResolvedSortable.ghost.parentNode.removeChild(ResolvedSortable.ghost);
             }
-            sortableInstance?._onDrop?.();
+            // SortableJS 只在收到事件时才清除选中和占位样式并触发 onEnd
+            sortableInstance?._onDrop?.(new win.Event('pointercancel', { cancelable: true }));
         } catch {
             try {
                 const Evt = win?.PointerEvent || win?.MouseEvent || globalThis.Event;
