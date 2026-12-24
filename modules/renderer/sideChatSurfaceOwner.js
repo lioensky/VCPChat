@@ -27,12 +27,14 @@ import '../shared/brace-path-mentions.js';
 import '../shared/oversize-file-modal.js';
 import '../shared/source-link-helper.js';
 
-/** 把磁盘上已存的那条回复并入另一份历史，放在它原来的前一条之后。 */
-function withSavedReply(history, disk, messageId) {
-    const index = Array.isArray(disk) ? disk.findIndex(message => message?.id === messageId) : -1;
-    if (index < 0 || history.some(message => message?.id === messageId)) return history;
-    const before = new Set(disk.slice(0, index).map(message => message?.id));
-    return history.toSpliced(history.findLastIndex(message => before.has(message?.id)) + 1, 0, disk[index]);
+/** 把磁盘上已存的这几条回复并入另一份历史，各自放在原来的前一条之后。 */
+function withSavedReplies(history, disk, ids) {
+    if (!Array.isArray(disk)) return history;
+    return disk.reduce((merged, reply, index) => {
+        if (!ids.has(reply?.id) || merged.some(message => message?.id === reply.id)) return merged;
+        const before = new Set(disk.slice(0, index).map(message => message?.id));
+        return merged.toSpliced(merged.findLastIndex(message => before.has(message?.id)) + 1, 0, reply);
+    }, history);
 }
 
 /**
@@ -129,6 +131,8 @@ export async function mountSideChatSurface(container, {
 
 
     let pendingRun = null; // 刷新前那条还没存上的回复，由应用收着
+    const unsavedReplies = new Set(); // 所有还没存上的回复 ID，含比 pendingRun 更早的
+    const earlierRuns = new Set();
     let pendingWaiting = false; // 它还在生成或正在并入，先不能发送
     let isDisposed = false;
     let isHistoryLoaded = false;
@@ -139,12 +143,11 @@ export async function mountSideChatSurface(container, {
     // 上一条回复没存上时应用还在补存，内存里没有它：整份保存前并入磁盘上的那条，途中变了就重来。
     async function saveHistoryKeepingReply(history) {
         for (let retries = 5; ; retries--) {
-            const id = pendingRun?.messageId;
-            if (!id) return repository.saveHistory(...childRef, history);
+            if (!unsavedReplies.size) return repository.saveHistory(...childRef, history);
             const disk = await repository.getHistory(...childRef);
             if (!Array.isArray(disk)) throw new Error(disk?.error || '读取辅助对话历史失败');
             try {
-                return await repository.saveHistory(...childRef, withSavedReply(history, disk, id), { expectedHistory: disk });
+                return await repository.saveHistory(...childRef, withSavedReplies(history, disk, unsavedReplies), { expectedHistory: disk });
             } catch (error) {
                 if (error?.code !== 'HISTORY_CONFLICT' || retries <= 0) throw error;
             }
@@ -243,7 +246,7 @@ export async function mountSideChatSurface(container, {
     const forkDescriptor = {
         ...descriptor,
         onFork: async ({ forkLabel, forkMessageId }) => {
-            if (activeSendController || isRegenerating || pendingRun) {
+            if (activeSendController || isRegenerating || unsavedReplies.size) {
                 chatCapabilities?.uiHelper?.showToastNotification?.('请等当前回复完成后再开分支', 'warning');
                 return;
             }
@@ -767,7 +770,7 @@ export async function mountSideChatSurface(container, {
                 domRenderer: surface.renderer,
                 signal: sendController.signal,
                 replacedMessageIds,
-                ...(pendingRun ? { keepConcurrentReply: true } : {}),
+                ...(unsavedReplies.size ? { keepConcurrentReply: true } : {}),
                 propagateError: true
             });
 
@@ -923,21 +926,47 @@ export async function mountSideChatSurface(container, {
         }
         if (isDisposed) { run.dispose(); return; }
         pendingRun = run;
+        unsavedReplies.add(run.messageId);
+        for (const id of run.earlier) void watchEarlierReply(chatAPI, id);
         setPendingWaiting(true);
         if (run.failed) void showUnsaved();
         const event = await run.done;
         await loadPromise;
         // 没存上时已放开输入，可能正在发送或编辑：等这一步做完再并入。
-        while (!isDisposed && !pendingWaiting && (activeSendController || isRegenerating || isDeletingMessage
-            || isSavingMessageEdit || messageEditor.isEditing())) await new Promise(resolve => setTimeout(resolve, 100));
+        while (!isDisposed && !pendingWaiting && isOccupied()) await new Promise(resolve => setTimeout(resolve, 100));
         if (isDisposed) return;
         // 先并入再放开：重读会换掉整份历史，不能冲掉这期间提交的提问。
         setPendingWaiting(true);
         if (event?.type === 'committed') await showSavedReply(run.messageId);
         if (isDisposed) return;
         pendingRun = null;
+        unsavedReplies.delete(run.messageId);
         setPendingWaiting(false);
         if (event?.type === 'withdrawn' && event.error) updateStatus(`上一条回复没有生成：${event.error}`, 'error');
+        updateComposerState();
+    }
+
+    const isOccupied = () => Boolean(activeSendController) || isRegenerating || isDeletingMessage
+        || isSavingMessageEdit || messageEditor.isEditing() || form.hasAttribute('aria-busy');
+    // 比 pendingRun 更早、也没存上的回复：不拦发送，存上后并入。
+    async function watchEarlierReply(chatAPI, messageId) {
+        unsavedReplies.add(messageId);
+        const run = await observeChatRun({ chatAPI, target: messageId }).catch(() => null);
+        if (run) {
+            earlierRuns.add(run);
+            if (isDisposed) run.dispose();
+            await run.done;
+            earlierRuns.delete(run);
+        }
+        await loadPromise;
+        while (!isDisposed && isOccupied()) await new Promise(resolve => setTimeout(resolve, 100));
+        if (isDisposed) return;
+        form.setAttribute('aria-busy', 'true');
+        updateComposerState();
+        await showSavedReply(messageId);
+        if (isDisposed) return;
+        unsavedReplies.delete(messageId);
+        form.removeAttribute('aria-busy');
         updateComposerState();
     }
 
@@ -963,7 +992,7 @@ export async function mountSideChatSurface(container, {
         try {
             const disk = await repository.getHistory(...childRef);
             const live = enhancedConversation.historyRef.get() || [];
-            const merged = withSavedReply(live, disk, messageId);
+            const merged = withSavedReplies(live, disk, new Set([messageId]));
             if (isDisposed || merged === live) return;
             enhancedConversation.historyRef.set(merged);
             await renderer.renderHistory(merged);
@@ -1180,13 +1209,13 @@ export async function mountSideChatSurface(container, {
         },
         // 发送、重新回复、删除、未保存、带附件或正在编辑时为 true（侧聊按 keep 不休眠，这里只报告忙碌）
         isBusy() {
-            return !isDisposed && (Boolean(activeSendController) || Boolean(pendingRun) || isRegenerating || isDeletingMessage
+            return !isDisposed && (Boolean(activeSendController) || unsavedReplies.size > 0 || isRegenerating || isDeletingMessage
                 || hasUnsavedChanges || attachmentsOwner.count > 0 || messageEditor.isEditing()
                 || form.hasAttribute('aria-busy'));
         },
         // 仅报告真正在途的请求/重生成/持久化写盘，排除纯草稿/附件/编辑框状态，供主窗口关闭守卫使用
         hasActiveOperation() {
-            return !isDisposed && (Boolean(activeSendController) || Boolean(pendingRun) || isRegenerating || isDeletingMessage
+            return !isDisposed && (Boolean(activeSendController) || unsavedReplies.size > 0 || isRegenerating || isDeletingMessage
                 || isSavingMessageEdit || pendingHistoryWrites.size > 0
                 || form.hasAttribute('aria-busy'));
         },
@@ -1324,6 +1353,7 @@ export async function mountSideChatSurface(container, {
         const draftFlush = flushInputSave();
         isDisposed = true;
         pendingRun?.dispose();
+        for (const run of earlierRuns) run.dispose();
         let cancelPromise = Promise.resolve();
         if (activeSendController) {
             activeSendController.abort('side-chat-unmounted');

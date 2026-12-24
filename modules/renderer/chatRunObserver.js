@@ -6,6 +6,7 @@ import { STREAM_TERMINALS } from '../chat/streamSession.js';
  * target 是消息 ID 或话题；没有未提交的运行、或无权查看时返回 null。
  * done 在运行提交或作废时完成，值是最后一个事件；主动 dispose 时为 null。
  * 保存失败不算结束，应用还会重试：经 onEvent 通知，failed 表示订阅前已经失败过。
+ * earlier 是同一话题更早、也没存上的消息 ID，需要时逐个观察。
  */
 export async function observeChatRun({ chatAPI, target, level = 1, onEvent, onTail }) {
     let finish, subscriptionId = null;
@@ -33,7 +34,7 @@ export async function observeChatRun({ chatAPI, target, level = 1, onEvent, onTa
     subscriptionId = snapshot.subscriptionId;
     observer.start(snapshot);
     void done.then(dispose);
-    return Object.freeze({ messageId: snapshot.messageId, done, dispose,
+    return Object.freeze({ messageId: snapshot.messageId, earlier: snapshot.earlier || [], done, dispose,
         failed: snapshot.controls.some(({ event }) => event.type === 'persist_failed'),
         ended: snapshot.controls.some(({ event }) => STREAM_TERMINALS.includes(event.type)) });
 }
