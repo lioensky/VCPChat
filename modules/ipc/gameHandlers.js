@@ -23,6 +23,7 @@ const VTRADE_RESUME_MS = 15000;
 const { clampGameAgentConfig, GAME_TURN_MAX_OUTPUT_TOKENS } = require('../game/gameRuntime');
 const gameWindows = new Map();
 const LOCAL_GAMES = Object.freeze({
+    magicDiceDuel: { title: '魔骰决斗', page: 'Gamemodules/magic-dice-duel/index.html' },
     neon: { title: 'VCP Neon Striker', page: 'Gamemodules/vcp-neon-game/index.html' },
     forgeTax: { title: 'ForgeTax · 锻造模拟器', page: 'Gamemodules/forge-tax/index.html' },
     srpg: { title: 'Tavern-SRPG · 万缕千丝战棋战术沙盘', page: 'Gamemodules/srpg/index.html' },
@@ -47,6 +48,10 @@ async function openGame(gameId) {
         await feature.orchestrator?.syncRoster().catch(error => console.warn('[VTrade] 同步 Agent 名单失败:', error?.message || error));
         await feature.window.open(feature.client);
         feature.orchestrator?.start({ windowOpen: feature.window.isOpen });
+        return { success: true, gameId };
+    }
+    if (gameId === 'magicDiceDuel') {
+        await require('../../Gamemodules/magic-dice-duel/service.cjs').openWindow();
         return { success: true, gameId };
     }
     if (gameId === 'forgeTax') {
