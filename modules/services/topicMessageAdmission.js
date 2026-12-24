@@ -179,7 +179,7 @@ class TopicMessageAdmission {
         return false;
     }
 
-    writeJournal(entries, leases, receipts) {
+    writeJournal(entries, leases, receipts = [...this.dispatchReceipts.values()]) {
         if (this.returned.length) entries = [...entries, ...this.returned];
         // A store may opt in only if it captures an isolated snapshot synchronously.
         // Other stores still get their own detached copy; never lend out mutable state.
@@ -188,10 +188,11 @@ class TopicMessageAdmission {
     }
 
     async save(next, standaloneLeases = this.standaloneLeases, dispatchReceipt = null) {
-        const receipts = [...this.dispatchReceipts.values()];
-        if (dispatchReceipt) receipts.push(dispatchReceipt);
         this.savingEntries = next;
-        try { await this.writeJournal(next, standaloneLeases, receipts); }
+        try {
+            await this.writeJournal(next, standaloneLeases,
+                dispatchReceipt ? [...this.dispatchReceipts.values(), dispatchReceipt] : undefined);
+        }
         finally { this.savingEntries = null; }
         if (dispatchReceipt) this.dispatchReceipts.set(dispatchReceipt.key, dispatchReceipt);
         this.entries = next;
