@@ -116,6 +116,23 @@ test('Enter searches at once and cancels the pending debounced reload', async ()
     dom.window.close();
 });
 
+test('Enter that confirms an input method candidate does not reload the topic list', async () => {
+    let configCalls = 0;
+    const { dom, window } = mountTopicList({
+        item: { id: 'agent-a', type: 'agent', name: 'Alice' },
+        electronAPI: {
+            getAgentConfig: async () => { configCalls++; return { topics: [] }; },
+            searchTopicsByContent: async () => ({ success: true, matchedTopicIds: [] })
+        }
+    });
+    const input = window.document.getElementById('topicSearchInput');
+    input.value = 'hua';
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, keyCode: 229, bubbles: true }));
+    await wait(0);
+    assert.equal(configCalls, 0);
+    window.topicListManager.dispose();
+    dom.window.close();
+});
 
 test('classification lifecycle freezes only the matching sidebar and reads it once at settlement', async t => {
     const item = { id: 'agent-a', type: 'agent', name: 'Alice' };

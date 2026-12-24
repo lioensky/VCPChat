@@ -82,7 +82,10 @@ const searchManager = {
         this.elements.closeButton.addEventListener('click', () => this.closeModal());
 
         // Perform search on Ctrl+Enter or Enter (if not multiline)
+        let confirmingCandidate = false;
         this.elements.input.addEventListener('keydown', (e) => {
+            // 输入法用回车确认候选时，随后的 keyup 不带组字标记，要在这里记下
+            confirmingCandidate = e.isComposing || e.keyCode === 229;
             if (e.key === 'Enter') {
                 if (e.ctrlKey || e.shiftKey) {
                     e.preventDefault();
@@ -95,7 +98,7 @@ const searchManager = {
         });
 
         this.elements.input.addEventListener('keyup', (e) => {
-            if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && !confirmingCandidate) {
                 const query = this.elements.input.value.trim();
                 if (query && !query.includes('\n') && query !== this.state.currentQuery) {
                     this.performSearch(query);
