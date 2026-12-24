@@ -9,8 +9,8 @@
   ::-webkit-scrollbar{width:10px;height:10px}
   ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
   ::-webkit-scrollbar-thumb{background:#b89b66a8;border:2px solid transparent;background-clip:padding-box;border-radius:10px}
-  ::-webkit-scrollbar-thumb:hover{background-color:#dfbb7b}
-  ::-webkit-scrollbar-thumb:active{background-color:#ffe1a3}
+  ::-webkit-scrollbar-thumb:hover{box-shadow:inset 0 0 4px #dfbb7b}
+  ::-webkit-scrollbar-thumb:active{box-shadow:inset 0 0 7px #ffe1a3}
 }
 html.overlay{
   scroll-padding-top:calc(env(titlebar-area-height,44px) + 8px);
@@ -25,6 +25,8 @@ html.overlay{
   #turn{max-width:28%;flex-shrink:0}
   @media(max-width:960px){header small{display:none}#sky{font-size:12px}}
 }
-</style><main><header><h1>⚄ 魔骰决斗 <small>· DUEL</small></h1><span id="sky"></span><b id="turn"></b></header>
-<div id="players"></div><details id="effects"><summary>查看双方魔法骰效果</summary><div id="inspect"></div></details><section><div><div id="pool">攻击池</div><div id="field"></div><div id="hand"></div></div><div class="reports"><details id="restart" style="margin-bottom:10px"><summary>重新开局 · 设定血量</summary><label>双方生命 <select id="hp"><option>10000</option><option>8000</option></select></label><p>将覆盖当前战报，重新抽取先手、天气和骰组。</p><button id="confirmRestart" disabled>确认与原对手重开</button></details><button id="copy" disabled>复制我的上一回合</button><textarea id="manual" readonly hidden aria-label="战报文本"></textarea><aside></aside></div></section>
-<footer><div><output>等待开桌</output><div id="msg">请让 Agent 调用 MagicDiceDuel · StartNewGame</div></div><div class="row"><button id="roll" disabled>投掷</button><button id="settle" disabled>结算攻击</button></div></footer></main><script type="module" src="./ui.js"></script></html>
+</style><link rel="stylesheet" href="./arena.css"><main><header><h1>⚄ 魔骰决斗 <small>· DUEL</small></h1><span id="sky"></span><b id="turn"></b></header>
+<nav class="mrow"><button id="solo">单人陪练</button><button id="workshop">⚄ 构筑工坊</button><button id="rankings">♛ 天梯榜</button><span id="mode-tag"></span><button id="respond" hidden>应战</button><button id="leave" hidden>认输</button><select id="speed" aria-label="演出速度"><option value="1">标准演出</option><option value="3">快速</option><option value="0">精简</option></select></nav>
+<dialog id="studio"><div class="mrow"><b id="studio-title"></b><button id="close-studio">关闭</button></div><div role="status" id="studio-note"></div><div id="studioBody"></div></dialog>
+<div id="players"></div><details id="effects"><summary>查看双方魔法骰效果</summary><div id="inspect"></div></details><section><div><div id="pool">攻击池</div><div id="field"></div><div id="hand"></div><div id="forecast"></div></div><div class="reports"><details id="restart" style="margin-bottom:10px"><summary>重新开局 · 设定血量</summary><label>双方生命 <select id="hp"><option>10000</option><option>8000</option></select></label><p>将覆盖当前战报，重新抽取先手和天气，构筑局使用最新激活槽。</p><button id="confirmRestart" disabled>确认与原对手重开</button></details><button id="copy" disabled>复制我的上一回合</button><textarea id="manual" readonly hidden aria-label="战报文本"></textarea><aside></aside></div></section>
+<footer><div><output>等待开桌</output><div id="msg">可直接开始单人陪练，或让 Agent 调用 MagicDiceDuel · StartNewGame</div></div><div class="row"><button id="roll" disabled>投掷</button><button id="settle" disabled>结算攻击</button></div></footer></main><script type="module" src="./workshop.js"></script><script type="module" src="./ui.js"></script></html>

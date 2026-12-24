@@ -101,7 +101,7 @@ function toss(s,dice,r){
  if(!choices(s).length){log(s,'空投',{lost:totals(s).damage});end(s)}
 }
 function act(state,seat,args,r=randomInt){
- if(args.matchId!==state.id||Number(args.rev)!==state.rev)throw Error('对局或版本已变化，请 QueryStatue');
+ if(args.matchId!==state.id||Number(args.rev)!==state.rev)throw Error('对局或版本已变化，请 QueryStatus');
  if(state.phase==='over'||seat!==state.active)throw Error('当前不可行动');
  const s={...state,players:state.players.map(p=>({...p})),last:{...state.last},throws:{...state.throws},pool:[...state.pool],log:[...state.log],rev:state.rev+1};
  const me=s.players[seat],enemy=s.players[1-seat],cmd=args.command.toLowerCase();

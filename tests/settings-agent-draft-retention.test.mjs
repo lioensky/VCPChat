@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import defaultAvatar from '../modules/shared/defaultAvatar.js';
 
 // Agent settings save only on the Save button and every Agent shares one
 // form. Switching Agent used to overwrite unsaved edits, including the ones a
@@ -24,6 +25,7 @@ async function withAgentSettings(run) {
         requestAnimationFrame: globalThis.requestAnimationFrame,
         MutationObserver: globalThis.MutationObserver,
         CustomEvent: globalThis.CustomEvent,
+        vcpDefaultAvatar: globalThis.vcpDefaultAvatar,
         setInterval: globalThis.setInterval
     };
     const intervals = [];
@@ -33,6 +35,7 @@ async function withAgentSettings(run) {
     dom.window.requestAnimationFrame = cb => setTimeout(cb, 0);
     globalThis.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
     globalThis.CustomEvent = dom.window.CustomEvent;
+    globalThis.vcpDefaultAvatar = defaultAvatar;
     globalThis.setInterval = (...args) => {
         const id = saved.setInterval(...args);
         id.unref?.();
@@ -93,8 +96,8 @@ async function withAgentSettings(run) {
             }
         });
 
-        const show = async id => {
-            selected = { id, type: 'agent', config: structuredClone(disk[id]) };
+        const show = async (id, snapshot = {}) => {
+            selected = { id, type: 'agent', config: structuredClone(disk[id]), ...snapshot };
             await sm.displaySettingsForItem(selected);
             await wait(10);
         };
@@ -109,7 +112,7 @@ async function withAgentSettings(run) {
         };
         const state = () => document.getElementById('formSaveStateIndicator').dataset.state;
         const value = id => form.querySelector(`#${id}`).value;
-        await run({ show, edit, save, state, value, toasts, disk, setSaveFails: v => { saveFails = v; } });
+        await run({ show, edit, save, state, value, toasts, disk, form, defaultAvatar, setSaveFails: v => { saveFails = v; } });
     } finally {
         intervals.forEach(clearInterval);
         Object.assign(globalThis, saved);
@@ -196,4 +199,29 @@ test('local tool choices survive draft switching, save, reload and return to inh
     await save();
     assert.equal(disk['agent-a'].toolPresentation, 'inherit');
     assert.equal(disk['agent-a'].toolExpansion, 'inherit');
+}));
+
+test('Agent settings uses the saved avatar from either selection shape without borrowing a stale avatar', () => withAgentSettings(async ({ show, disk, form, defaultAvatar }) => {
+    const aliceAvatar = 'file:///agents/agent-a/avatar.png?v=42';
+    const preview = form.querySelector('#agentAvatarPreview');
+    const summarySrc = () => form.querySelector('#identitySummary img')?.getAttribute('src');
+    const assertAvatar = expected => {
+        const src = preview.getAttribute('src');
+        assert.equal(src.split('&t=')[0], expected);
+        assert.equal(summarySrc(), src, 'collapsed identity card matches the edit preview');
+        assert.equal(preview.closest('.agent-avatar-wrapper').classList.contains('no-avatar'), defaultAvatar.isDefaultAgent(expected));
+    };
+
+    await show('agent-a', { avatarUrl: aliceAvatar }); // list result: outside config
+    assertAvatar(aliceAvatar);
+
+    const bobDefault = defaultAvatar.forAgent('agent-b');
+    await show('agent-b', { avatarUrl: bobDefault });
+    assertAvatar(bobDefault);
+    await show('agent-b', { avatarUrl: aliceAvatar, config: { ...disk['agent-b'], avatarUrl: null } });
+    assertAvatar(bobDefault); // a full config explicitly says there is no avatar
+
+    disk['agent-a'].avatarUrl = aliceAvatar;
+    await show('agent-a', { config: undefined, avatarUrl: defaultAvatar.forAgent('agent-a') });
+    assertAvatar(aliceAvatar); // the full IPC response wins over the selection fallback
 }));
