@@ -22,6 +22,8 @@ const { describeChatRequestError, readChatHttpError, chatResponseError } = requi
 const { createSleepStreamIdle, getChatStreamDispatcher } = require('../chat/sleepStreamIdle');
 const { createSleepStreamRequests } = require('../chat/sleepStreamRequests');
 const { applyHostedNativeFc } = require('../chat/hostedNativeFc');
+const { mergeStoppedReply } = require('../services/quitReplies');
+const { createGroupStreamHistory } = require('../../Groupmodules/groupHostedHistory');
 const { createTopicMarkerStore, normalizeTopicMarker } = require('../services/topicMarkerStore');
 const { calculateTopicUnreadCount, isAuthoritativeUnreadSource } = require('../shared/topicUnread');
 const { isUntitled: isUntitledTopicTitle } = require('../shared/topicTitleInput');
@@ -411,6 +413,8 @@ const flowlockClaimLocks = new Map();
 const vcpStreamTasks = new SenderTaskRegistry({ label: 'vcp-stream-tasks' });
 let requestLanes;
 let streamHost; // 应用级宿主；所有入口的开关都关闭时始终为空
+const windowReplies = new Set(); // 由窗口保存的回复；退出时窗口来不及，由主进程停下并写入
+let quitting = false, quitSource = null;
 const findStreamTask = id => streamHost?.get(id) ?? requestLanes?.get(id);
 const INTERRUPT_TIMEOUT_MS = 5000;
 const INTERRUPT_SETTLE_MS = 3000; // 与 chatManager.js 里窗口等待收尾的时长一致
@@ -1650,7 +1654,27 @@ function initialize(mainWindow, context) {
         let bodyIdle;
         let observeSleep;
         let trajectoryCall = null; // 侧栏「调用轨迹」的记录句柄；记录器自己吞掉一切异常
+        const replyStartedAt = Date.now();
+        let received = null; // 由窗口保存的回复另攒一份正文和工具分段，只在退出时用
+        const windowReply = {
+            /** 停下并返回已生成的部分；已经结束或没收到内容时为空。 */
+            stop() {
+                if (sentTerminal || streamTask.controller.signal.aborted) return null;
+                sentTerminal = true;
+                clearTimeout(relayTimer);
+                const { assistantSegments, ...fields } = lane?.finish({ type: 'end', cancelled: true, messageId, context }).terminalMessage
+                    ?? { content: received.text, ...received.fields() };
+                streamTask.controller.abort('app-quit');
+                if (!received.text.trim() && !assistantSegments) return null;
+                return { scope: { itemType: 'agent', itemId: context.agentId, topicId: context.topicId }, message: {
+                    id: messageId, role: 'assistant', agentId: context.agentId, topicId: context.topicId, name: context.agentName,
+                    timestamp: replyStartedAt, isThinking: false, finishReason: 'cancelled', ...fields,
+                    ...(assistantSegments ? { assistantSegments } : {}), avatarUrl: context.avatarUrl, avatarColor: context.avatarColor,
+                } };
+            },
+        };
         const finishStreamTask = () => {
+            windowReplies.delete(windowReply);
             clearTimeout(relayTimer);
             bodyIdle?.close();
             handoff?.finish();
@@ -1723,6 +1747,11 @@ function initialize(mainWindow, context) {
                 } else streamTask = vcpStreamTasks.begin(event.sender, messageId, 'chat:stream', {
                     cancelOnNavigation: true,
                 });
+                if (!entry && !isGroupCall && context?.agentId && context.topicId && !context.groupId && !context.isGroupMessage
+                    && !/^(?:voicechat_|assistant_chat$)/.test(context.topicId)) {
+                    received = createGroupStreamHistory();
+                    windowReplies.add(windowReply);
+                }
             }
             // 确保messages数组中的content都是正确的格式
             messages = messages.map(msg => {
@@ -2131,6 +2160,7 @@ function initialize(mainWindow, context) {
                                         observeSleep?.(parsedChunk.choices?.[0]?.delta?.content);
                                         trajectoryCall.chunk(parsedChunk);
                                         firstUsage = firstUsage || normalizeUsage(parsedChunk?.usage);
+                                        received?.push(parsedChunk);
                                         const dataPayload = { type: 'data', chunk: parsedChunk, messageId: messageId, context };
                                         sendStreamPayload(dataPayload, jsonData.length * 3);
                                     } catch (e) {
@@ -2228,7 +2258,19 @@ function initialize(mainWindow, context) {
             if (!streamTaskDetached) finishStreamTask();
         }
     };
-    ipcMain.handle('send-to-vcp', sendToVCP);
+    ipcMain.handle('send-to-vcp', (...args) => (quitting ? { streamError: true, aborted: true, error: '应用正在退出，请求未发出' } : sendToVCP(...args)));
+    const stopWindowReplies = () => {
+        quitting = true;
+        return [...windowReplies].map(reply => reply.stop()).filter(Boolean);
+    };
+    // 见 modules/services/quitReplies.js
+    quitSource = {
+        saveRepliesForQuit: () => Promise.all([
+            ...stopWindowReplies().map(({ scope, message }) => historyMutationQueue.mutate(scope, history => mergeStoppedReply(history, message), { requireExisting: true })),
+            streamHost?.saveForQuit(),
+        ]),
+        partialReplies: () => [...stopWindowReplies(), ...(streamHost?.partialReplies() ?? [])],
+    };
 
 
     ipcMain.handle('tool-loop:compression-ready', (event, messageId, needed) => {
@@ -2568,6 +2610,8 @@ function initialize(mainWindow, context) {
 module.exports = {
     initialize,
     getVcpStreamTaskSnapshot,
+    saveRepliesForQuit: async () => { await quitSource?.saveRepliesForQuit(); },
+    partialReplies: () => quitSource?.partialReplies() ?? [],
     hasActiveSideChatWork: () => streamHost?.hasActiveSideWork() ?? false,
     getBackgroundChatTransport,
 };

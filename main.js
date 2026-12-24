@@ -207,6 +207,7 @@ const { SenderTaskRegistry } = require('./modules/services/senderTaskRegistry');
 const { ChatDataServiceFacade } = require('./modules/services/chatDataService');
 const { createHistoryWatcherLeaseManager } = require('./modules/services/historyWatcherLeaseManager');
 const { HistoryMutationQueue } = require('./modules/services/historyMutationQueue');
+const quitReplies = require('./modules/services/quitReplies');
 const { PluginAgentOperationService } = require('./modules/services/pluginAgentOperationService');
 // chokidar is now lazy-loaded
 
@@ -798,12 +799,25 @@ async function stopAudioEngine() {
     return audioEngineStopPromise;
 }
 
+const quitReplyParts = () => ({ admission: topicAdmissionHost?.service, historyQueue: historyMutationQueue, sources: [chatHandlers, groupChat] });
+
+// 系统关机、注销、重启时不发 before-quit，这个事件返回后进程随时会被结束。
+app.on('browser-window-created', (_event, win) => win.on('session-end', () => {
+    if (app.isQuitting || !historyMutationQueue) return;
+    app.isQuitting = true;
+    quitReplies.saveRepliesSync(quitReplyParts());
+    composerDraftStore.persistOnExitSync();
+    app.quit();
+}));
+
 async function performQuitCleanup() {
     if (appQuitCleanupPromise) {
         return appQuitCleanupPromise;
     }
 
     appQuitCleanupPromise = (async () => {
+        // 窗口已隐藏，正在生成的回复由主进程停下并保存；服务都停掉之前做，限时放行。
+        const savingReplies = quitReplies.saveRepliesForQuit(quitReplyParts());
         try {
             if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
                 const flushedDrafts = await Promise.race([
@@ -821,6 +835,8 @@ async function performQuitCleanup() {
             console.warn('[Main] Failed to flush live composer drafts before quit:', error?.message || error);
         }
         composerDraftStore.persistOnExitSync();
+        const { complete } = await savingReplies;
+        const drainLimitMs = complete ? quitReplies.QUIT_SAVE_TIMEOUT_MS : 500; // 磁盘写不动时不再逐个等满
 
         await historyWatcherLeases.dispose();
         await getAgentMoodStore()?.flush().catch(() => {});
@@ -861,10 +877,10 @@ async function performQuitCleanup() {
         }
 
         workspaceHandlers.dispose();
-        await topicAdmissionHost?.dispose?.();
+        await quitReplies.within(topicAdmissionHost?.dispose?.(), drainLimitMs);
         topicAdmissionHost = null;
         topicConversationResolver = null;
-        await historyMutationQueue?.dispose?.();
+        await quitReplies.within(historyMutationQueue?.dispose?.(), drainLimitMs);
         historyMutationQueue = null;
         pluginAgentOperationService = null;
         if (chartService) {
@@ -997,6 +1013,11 @@ function createWindow({ deferLoad = false } = {}) {
             event.preventDefault();
             mainWindow.hide();
             console.log('[Main] Desktop window active — main window hidden to tray instead of closing.');
+        } else if (BrowserWindow.getAllWindows().length === 1) {
+            // 最后一个窗口：关窗即退出，走正常退出流程，先保存正在生成的回复。
+            event.preventDefault();
+            app.isQuitting = true;
+            app.quit();
         }
         // 否则允许正常关闭（触发 closed 事件）
     });

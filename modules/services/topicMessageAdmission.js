@@ -63,6 +63,7 @@ class TopicMessageAdmission {
         this.tail = Promise.resolve();
         this.ready = false;
         this.closed = false;
+        this.frozen = false;
     }
 
     run(operation) {
@@ -813,6 +814,9 @@ class TopicMessageAdmission {
         this.drainRetries.set(key, timer);
     }
 
+    /** 应用正在退出：归还照常，排队的留在日志里，不再推进。 */
+    freeze() { this.frozen = true; }
+
     async drain(scope, { relayFrom = null, relayAttempt = null } = {}) {
             const key = conversationKey(scope);
             const stopIfCancelled = async () => {
@@ -834,6 +838,7 @@ class TopicMessageAdmission {
             const batch = [];
             let requested = null;
             for (const candidate of this.entries.filter(item => conversationKey(item.scope) === key)) {
+                if (this.frozen) return;
                 if (candidate.state !== 'queued') break;
                 let entry = candidate;
                 try {

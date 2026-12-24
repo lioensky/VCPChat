@@ -39,6 +39,8 @@ function setup() {
         ['../utils/vcpServerRoutes', require('../modules/utils/vcpServerRoutes.js')],
         ['../chat/sleepStreamIdle', require('../modules/chat/sleepStreamIdle.js')],
         ['../chat/sleepStreamRequests', require('../modules/chat/sleepStreamRequests.js')],
+        ['../services/quitReplies', require('../modules/services/quitReplies.js')],
+        ['../../Groupmodules/groupHostedHistory', require('../Groupmodules/groupHostedHistory.js')],
         ['../chat/hostedNativeFc', require('../modules/chat/hostedNativeFc.js')],
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
         ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],

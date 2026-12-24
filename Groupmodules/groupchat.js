@@ -90,6 +90,7 @@ let groupStreamHost = null; // 所有入口都关闭时为空
 let jevSessionOrchestrator = null;
 const groupStreamCallbacks = new Map();
 const ordinaryGroupRuns = new Map();
+let quitting = false; // 退出中：正在发言的停下保存，后面的不再开始
 
 function getGroupQueueKey(groupId, topicId) {
     return `${String(groupId)}\u0000${String(topicId)}`;
@@ -104,7 +105,7 @@ function createGroupQueueContext(groupId, topicId) {
         topicId,
         cancellationVersion,
         isAborted() {
-            return (groupQueueCancellationVersions.get(queueKey) || 0) !== cancellationVersion;
+            return quitting || (groupQueueCancellationVersions.get(queueKey) || 0) !== cancellationVersion;
         }
     });
 }
@@ -1701,6 +1702,11 @@ ${canvasData.errors || 'No errors'}
                     const hosted = createGroupStreamHistory(stream.push);
                     let accumulatedResponse = "";
                     let buffer = '';
+                    const stoppedEntry = () => buildGroupAssistantHistoryEntry({
+                        id: messageIdForAgentResponse, groupId, topicId, agentId, agentName, agentConfig, modelResolution, model: modelConfigForAgent.model,
+                        ...hosted.fields(), content: accumulatedResponse, interrupted: true, finishReason: 'interrupted'
+                    });
+                    activeRequestControllers.get(messageIdForAgentResponse).partial = stoppedEntry; // 见 partialReplies
                     try {
                         resetIdleTimer();
                         while (true) {
@@ -1792,20 +1798,7 @@ ${canvasData.errors || 'No errors'}
                         } else if (streamError.name === 'AbortError') {
                             console.log(`[GroupChat] VCP stream for ${agentName} (msgId: ${messageIdForAgentResponse}) was aborted by user.`);
                             // Even though it was aborted, we save the content received so far.
-                            const finalAiResponseEntry = buildGroupAssistantHistoryEntry({
-                                id: messageIdForAgentResponse,
-                                groupId,
-                                topicId,
-                                agentId,
-                                agentName,
-                                agentConfig,
-                                modelResolution,
-                                model: modelConfigForAgent.model,
-                                ...hosted.fields(),
-                                content: accumulatedResponse,
-                                interrupted: true,
-                                finishReason: 'interrupted'
-                            });
+                            const finalAiResponseEntry = stoppedEntry();
                             groupHistory = await persistAgentResponse(groupId, topicId, finalAiResponseEntry);
                             if (typeof sendStreamChunkToRenderer === 'function') {
                                 // Send 'end' event to finalize the UI with the partial content.
@@ -2501,6 +2494,11 @@ ${canvasData.errors || 'No errors'}
                 const hosted = createGroupStreamHistory(stream.push);
                 let accumulatedResponse = "";
                 let buffer = '';
+                const stoppedEntry = () => buildGroupAssistantHistoryEntry({
+                    id: messageIdForAgentResponse, groupId, topicId, agentId: invitedAgentId, agentName, agentConfig, modelResolution, model: modelConfigForAgent.model,
+                    ...hosted.fields(), content: accumulatedResponse, interrupted: true, finishReason: 'interrupted'
+                });
+                if (!gameRequest) activeRequestControllers.get(messageIdForAgentResponse).partial = stoppedEntry; // 见 partialReplies
                 try {
                     resetIdleTimer();
                     while (true) {
@@ -2592,20 +2590,7 @@ ${canvasData.errors || 'No errors'}
                         invitedTurnInterrupted = true;
                         console.log(`[GroupChat Invite] VCP stream for ${agentName} (msgId: ${messageIdForAgentResponse}) was aborted by user.`);
                         // Save the content received so far upon abortion.
-                        const finalAiResponseEntry = buildGroupAssistantHistoryEntry({
-                            id: messageIdForAgentResponse,
-                            groupId,
-                            topicId,
-                            agentId: invitedAgentId,
-                            agentName,
-                            agentConfig,
-                            modelResolution,
-                            model: modelConfigForAgent.model,
-                            ...hosted.fields(),
-                            content: accumulatedResponse,
-                            interrupted: true,
-                            finishReason: 'interrupted'
-                        });
+                        const finalAiResponseEntry = stoppedEntry();
                         groupHistory = await persistResponse(groupId, topicId, finalAiResponseEntry);
                         if (typeof sendStreamChunkToRenderer === 'function') {
                             sendStreamChunkToRenderer({ type: 'end', messageId: messageIdForAgentResponse, context: invitedStreamContext, fullResponse: accumulatedResponse, interrupted: true });
@@ -3186,7 +3171,33 @@ function hasActiveGroupWork() {
     return false;
 }
 
+/** 应用退出时停下所有发言，见 modules/services/quitReplies.js。排队的消息留给准入处理，不取消。 */
+function stopForQuit() {
+    quitting = true;
+    for (const session of jevSessionOrchestrator?.sessions.values() ?? []) {
+        if (session.runPromise) void jevSessionOrchestrator.interrupt(session.groupId, session.topicId, { abortCurrent: true });
+    }
+    for (const { controller } of activeRequestControllers.values()) controller.abort();
+}
+
+async function saveRepliesForQuit() {
+    stopForQuit();
+    while (hasActiveGroupWork()) await new Promise(resolve => setTimeout(resolve, 20));
+}
+
+/** 正在发言、还没写进历史的部分。 */
+function partialReplies() {
+    const replies = [...activeRequestControllers.values()].map(({ groupId, topicId, partial }) => {
+        const message = partial?.();
+        return message && { scope: getGroupHistoryDescriptor(groupId, topicId), message };
+    }).filter(Boolean);
+    stopForQuit();
+    return replies;
+}
+
 module.exports = {
+    saveRepliesForQuit,
+    partialReplies,
     noteToolApprovalMessage,
     DEFAULT_GROUP_CONTEXT_MESSAGE_WINDOW_SIZE,
     normalizeGroupContextWindowSettings,

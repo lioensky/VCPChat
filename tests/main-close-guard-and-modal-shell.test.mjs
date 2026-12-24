@@ -173,7 +173,7 @@ test('VCPCloseConfirmModal：支持最小化到托盘、仍要退出、取消返
 
     const pTray = closeConfirmModal.promptActiveChatCloseConfirm({ document, allowMinimizeToTray: true });
     assert.ok(document.querySelector('[data-close-choice="minimize-to-tray"]'));
-    assert.ok(document.querySelector('[data-close-choice="close"]'));
+    assert.match(document.querySelector('[data-close-choice="close"]').textContent, /已生成的部分会保存/);
     document.querySelector('[data-close-choice="minimize-to-tray"]').click();
     assert.equal(await pTray, 'minimize-to-tray');
 

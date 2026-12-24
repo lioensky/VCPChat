@@ -38,6 +38,7 @@ function createChatStreamHost({
     const ownerKey = op => op.token ?? op.id;
     const views = new Map(); // webContents → 它当前的文档；订阅和授权都随文档失效
     let main = null; // 主窗当前文档，接手归它的运行
+    let quitting = null; // 退出时要写的运行；停下之后收尾一律由退出流程做
     // 文档标识在接回时由 preload 带来；换文档后旧文档迟到的请求凭它拒绝。
     const isCurrent = (sender, document) => views.has(sender) && views.get(sender).document === document;
 
@@ -188,6 +189,7 @@ function createChatStreamHost({
     /** 首个终态生效。defer：用户在任何内容送达前按了停止，窗口多半会撤回提问，等它要求保存时才写。 */
     function finish(op, packet, { defer = false, silent = false } = {}) {
         if (op.terminal) return false;
+        if (quitting) defer = true;
         if (!op.entry.durable) return finishOwn(op, packet, silent);
         // 没有准入的入口：一个字都没收到时，留不留这条由窗口决定。
         if (!op.entry.admitted && !op.session?.snapshot.text && !packet.terminalMessage.assistantSegments) defer = true;
@@ -280,7 +282,7 @@ function createChatStreamHost({
 
     /** 终态、存上、删完、换文档之后都走这里：有窗口就限时等它完成摘要、压缩等，没有就自己归还。 */
     function step(op) {
-        if (!op.terminal || op.settling || op.settledOk) return;
+        if (quitting || !op.terminal || op.settling || op.settledOk) return;
         if (!concluded(op)) {
             if (!op.entry.admitted && op.error) hold(op); // 原窗口没来得及处理就消失了
             return;
@@ -446,6 +448,23 @@ function createChatStreamHost({
         return result;
     }
 
+    /** 停下全部运行，返回要写进历史的那些；一个字都没收到的不写。 */
+    function stopForQuit() {
+        if (quitting) return quitting;
+        quitting = [];
+        for (const op of [...ops.values()]) {
+            const undecided = Boolean(op.terminal) && op.deferred; // 收到内容前就停了，留不留由窗口决定
+            if (op.retired || op.saved || op.retracted || undecided) continue;
+            if (!op.terminal) {
+                op.stop?.();
+                op.controller.abort('app-quit');
+            }
+            const message = op.terminal?.terminalMessage;
+            if (op.entry.durable && message && (op.session?.snapshot.text.trim() || message.assistantSegments)) quitting.push(op);
+        }
+        return quitting;
+    }
+
     /** 用户点“核对终稿”：立即补存并归还。返回 null 表示这份占用不归宿主。 */
     admission.retrySave = async token => {
         const op = owners.get(token);
@@ -456,6 +475,10 @@ function createChatStreamHost({
     };
 
     return {
+        /** 应用退出：停下并写完已生成的部分；撤回中的等它删完。 */
+        saveForQuit: () => Promise.all([...stopForQuit().map(commit), ...[...ops.values()].map(op => op.removal)]),
+        /** 系统关机：停下并交出还没写进历史的部分。 */
+        partialReplies: () => stopForQuit().filter(op => !op.saved).map(op => ({ scope: op.scope, message: op.terminal.terminalMessage })),
         begin, connect, emit, finish, attach, receipt, retract, subscribe, grant, isCurrent,
         preview: (op, value) => fact(op, 'preview', value),
         acknowledge(sender, message) { views.get(sender)?.watchers.get(message?.subscriptionId)?.ack(message); },

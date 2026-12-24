@@ -28,6 +28,8 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admi
         ['fs-extra', { pathExists: async () => settings !== null, readJson: async () => settings }],
         ['path', require('node:path')], ['crypto', require('node:crypto')],
         ['../services/senderTaskRegistry', require('../modules/services/senderTaskRegistry.js')],
+        ['../services/quitReplies', require('../modules/services/quitReplies.js')],
+        ['../../Groupmodules/groupHostedHistory', require('../Groupmodules/groupHostedHistory.js')],
         ['../services/toolLoopHandoff', require('../modules/services/toolLoopHandoff.js')],
         ['../contextSanitizer', require('../modules/contextSanitizer.js')],
         // 真实的调用轨迹模块：没有配置记录目录时只返回空操作，不写盘

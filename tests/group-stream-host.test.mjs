@@ -15,6 +15,7 @@ import { createMainChatStreamConsumer } from '../modules/renderer/mainChatStream
 const require = createRequire(import.meta.url);
 const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue.js');
 const { createTopicMessageAdmissionHost } = require('../modules/services/topicMessageAdmissionHost.js');
+const { saveRepliesForQuit, saveRepliesSync } = require('../modules/services/quitReplies.js');
 const { createGroupStreamHost } = require('../Groupmodules/groupStreamHost.js');
 const conversationContext = require('../modules/services/conversationContext.js');
 const chatApi = require('../preloads/api/chat.js').api;
@@ -141,7 +142,7 @@ async function fixture({ entries = ALL, mode = 'sequential', members = ['a'], hi
         return doc;
     }
     const f = {
-        control, requests, handlers, groupChat, admission: admission.service, openDocument,
+        control, requests, handlers, groupChat, queue, admission: admission.service, openDocument,
         history: () => JSON.parse(fs.readFileSync(historyFile, 'utf8')),
         replies: () => f.history().filter(message => message.role === 'assistant'),
         idle: () => waitFor(() => !groupChat.hasActiveGroupWork() && admission.service.leases.size === 0, 'group not idle'),
@@ -579,4 +580,44 @@ test('代际：旧生产者、迟到终态和旧确认都不得复活', () => {
     assert.equal(host.stats().watchers, 2, '别的窗口不能退订');
     webContents.emit('did-navigate', {}, '');
     assert.equal(host.stats().watchers, 0);
+});
+
+const jevPicksFirst = async () => ({ answers: {
+    speaker_routing: { choice: 'agent_0', probabilities: { agent_0: 0.9, end_conversation: 0.1 }, confidence: 0.9 }, continue_discussion: { noul: 0.95 },
+} });
+/** 退出前：正在发言的一位停在“说到一半”，另有一条消息排队。 */
+async function speaking(options) {
+    const f = await fixture({ members: ['a', 'b'], ...options });
+    void speak.message(f);
+    (await f.request(1)).text('说到一半');
+    await pause(60);
+    await f.admission.submit({ scope, message: { id: 'later', role: 'user', content: '排着的' }, triggerPolicy: 'reply' });
+    return f;
+}
+const quitGroup = f => saveRepliesForQuit({ admission: f.admission, sources: [f.groupChat], timeoutMs: 3000 });
+
+for (const entries of [ALL, null]) {
+    test(`退出（${entries ? '开关开' : '开关关'}）：正在发言的存成已中止，后面的不再发言，排队留着`, async () => {
+        for (const mode of ['sequential', 'jev']) {
+            const f = await speaking({ entries, mode, decide: jevPicksFirst });
+            try {
+                assert.deepEqual(await quitGroup(f), { complete: true });
+                assert.deepEqual(f.replies().map(reply => [reply.content, reply.interrupted, reply.finishReason]), [['说到一半', true, 'interrupted']], mode);
+                await pause(80);
+                assert.equal(f.requests.length, 1);
+                assert.equal(f.history().some(message => message.id === 'later'), false);
+                assert.deepEqual(f.admission.snapshot(scope).map(entry => entry.message.id), ['later']);
+            } finally { await f.close(); }
+        }
+    });
+}
+
+test('关机：群聊已生成的部分当场写入，随后的收尾不重复写', async () => {
+    const f = await speaking();
+    try {
+        saveRepliesSync({ admission: f.admission, historyQueue: f.queue, sources: [f.groupChat] });
+        assert.deepEqual(f.replies().map(reply => [reply.content, reply.interrupted]), [['说到一半', true]]);
+        await quitGroup(f);
+        assert.equal(f.replies().length, 1);
+    } finally { await f.close(); }
 });

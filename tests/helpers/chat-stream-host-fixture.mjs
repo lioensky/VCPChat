@@ -98,10 +98,11 @@ async function fixture({ enabled = true, needsBody = () => true, settings = {} }
         return doc;
     };
     const f = {
-        network, handlers, requests, calls, writes, control, queue, admission: admission.service, webContents, openDocument, doc: openDocument(),
+        root, network, handlers, requests, calls, writes, control, queue, admission: admission.service, webContents, openDocument, doc: openDocument(),
         history: () => JSON.parse(fs.readFileSync(historyFile, 'utf8')),
         tasks: () => module.exports.getVcpStreamTaskSnapshot(),
         activeSide: () => module.exports.hasActiveSideChatWork(),
+        chat: module.exports,
         busy: () => admission.service.leases.size > 0,
         // 走真实入场：用户消息落盘并取得租约，再由窗口发出请求。
         async send(content = '问题') {
