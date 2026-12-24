@@ -444,9 +444,7 @@ class HistoryMutationQueue {
             const setAside = () => {
                 const lost = !disk ? [...this.kept.values()].filter(entry => entry.file === file).map(entry => entry.message)
                     : next.filter(item => item?.role === 'assistant' && item.id && !item.isThinking && !disk.some(old => old?.id === item.id && !old.isThinking));
-                // 重新回复时被换掉的旧回答也记下，免得并回后新旧都在；用户的消息不动。
-                const replaced = !disk ? [] : disk.filter(item => item?.role === 'assistant' && item.id && !next.some(kept => kept?.id === item.id)).map(item => item.id);
-                try { this.pending.add(file, scope, lost, replaced); }
+                try { this.pending.add(file, scope, lost); }
                 catch (error) { this.logger.warn('[Quit] 没写上的回复也没能另存:', error.message); }
             };
             try {

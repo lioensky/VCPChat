@@ -478,23 +478,22 @@ describe('没写上的回复下次启动并回', () => {
         } finally { f.done(); }
     });
 
-    test('重新回复时一直被占：并回后只有新回答，用户的消息不删', only, async () => {
-        const f = interrupted(scope, [q('q', 1), reply('old'), q('q2', 3)], reply('first'));
+    test('旁存期间磁盘上多出外部写入的回复，并回后它仍在', only, async () => {
+        const f = interrupted(scope, [q('q', 1), reply('synced')], reply('first'));
         const reading = fs.openSync(f.file, 'r');
         try {
             const queue = f.open();
-            const redo = queue.replace(scope, [q('q', 1), reply('new')], { requireExisting: true }).catch(() => {});
+            const stale = queue.replace(scope, [q('q', 1), reply('new')], { requireExisting: true }).catch(() => {});
             queue.flushForQuit({ last: true });
             // 还原成进程在这一刻结束时的样子。
             const left = [f.file, ...f.files()].map(file => [file, fs.readFileSync(file)]);
             fs.closeSync(reading);
-            await redo;
+            await stale;
             for (const [file, bytes] of left) fs.writeFileSync(file, bytes);
-            assert.ok(ids(f.read()).includes('old'));
+            fs.writeFileSync(f.file, JSON.stringify([...f.read(), reply('later')]));
             for (let restart = 0; restart < 2; restart++) {
                 await f.open().mergePending();
-                const saved = ids(f.read());
-                assert.deepEqual([saved.includes('old'), saved.includes('new'), saved.includes('q2'), f.files()], [false, true, true, []]);
+                assert.deepEqual([ids(f.read()).sort(), f.files()], [['first', 'later', 'new', 'q', 'synced'], []]);
             }
         } finally { try { fs.closeSync(reading); } catch { /* 已关 */ } f.done(); }
     });

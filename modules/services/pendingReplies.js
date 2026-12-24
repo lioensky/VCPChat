@@ -9,24 +9,24 @@ const { mergeStoppedReply } = require('./quitReplies');
  * 只存回复，不碰原来的历史：关机时进程随时会被结束，写到一半会毁掉整份历史。
  *
  * 放在 UserData 旁边的 UserData.pending，不进话题目录：手机同步、索引等直接扫目录的都看不到，
- * 启动时也只需看这一个目录。每个文件是 { scope, replies, replaced }，只新建和删除，不改写；
- * replaced 是被这些回复换掉的旧回答的 ID（重新回复），并回时去掉。
+ * 启动时也只需看这一个目录。每个文件是 { scope, replies }，只新建和删除，不改写。
+ * 并回时只添不删：磁盘上多出来的可能是手机同步等外部写入的。
  */
 class PendingReplies {
     constructor({ userDataDir, getHistoryPath, logger }) {
         this.dir = `${path.resolve(userDataDir)}.pending`;
         this.logger = logger;
-        this.items = new Map(); // 历史文件路径 → [{ file, scope, replies, replaced, served, merged }]
+        this.items = new Map(); // 历史文件路径 → [{ file, scope, replies, served, merged }]
         for (const name of this.list()) {
             const file = path.join(this.dir, name);
             try {
                 const text = name.endsWith('.tmp') ? '' : fs.readFileSync(file, 'utf8');
                 if (!text) { fs.unlinkSync(file); continue; } // 没写完的临时文件，或已并回、当时删不掉的
-                const { scope, replies, replaced = [] } = JSON.parse(text);
-                if (!Array.isArray(replies) || !Array.isArray(replaced) || !(replies.length + replaced.length) || replies.some(reply => typeof reply?.id !== 'string' || reply.role !== 'assistant')) {
+                const { scope, replies } = JSON.parse(text);
+                if (!Array.isArray(replies) || !replies.length || replies.some(reply => typeof reply?.id !== 'string' || reply.role !== 'assistant')) {
                     throw new Error('内容不是待并回的回复');
                 }
-                this.register(getHistoryPath(scope.itemId, scope.topicId), { file, scope, replies, replaced, served: false });
+                this.register(getHistoryPath(scope.itemId, scope.topicId), { file, scope, replies, served: false });
             } catch (error) {
                 logger.warn(`[PendingReplies] 读不了 ${name}，原样留着:`, error.message);
             }
@@ -47,28 +47,25 @@ class PendingReplies {
     }
 
     /** 原子写入，已经存过的不重复。 */
-    add(historyPath, { itemId, itemType = 'agent', topicId }, replies, replaced = []) {
-        if (!replies.length) return; // 只删没写的不另存
-        const waiting = this.of(historyPath).filter(item => !item.merged);
-        const fresh = replies.filter(reply => !waiting.some(item => item.replies.some(known => known.id === reply.id)));
-        replaced = replaced.filter(id => !waiting.some(item => item.replaced.includes(id)));
-        if (!fresh.length && !replaced.length) return;
+    add(historyPath, { itemId, itemType = 'agent', topicId }, replies) {
+        const known = this.of(historyPath).filter(item => !item.merged).flatMap(item => item.replies.map(reply => reply.id));
+        const fresh = replies.filter(reply => !known.includes(reply.id));
+        if (!fresh.length) return;
         const scope = { itemId, itemType, topicId };
         const file = path.join(this.dir, `${Date.now()}-${randomUUID()}.json`), temp = `${file}.tmp`;
         fs.ensureDirSync(this.dir);
         const handle = fs.openSync(temp, 'w');
         try {
-            fs.writeFileSync(handle, JSON.stringify({ scope, replies: fresh, replaced }));
+            fs.writeFileSync(handle, JSON.stringify({ scope, replies: fresh }));
             fs.fsyncSync(handle);
         } finally { fs.closeSync(handle); }
         fs.renameSync(temp, file);
-        this.register(historyPath, { file, scope, replies: fresh, replaced, served: true });
+        this.register(historyPath, { file, scope, replies: fresh, served: true });
     }
 
     merge(historyPath, history, wanted = () => true) {
         for (const item of this.of(historyPath)) {
             if (item.merged || !wanted(item)) continue;
-            if (history.some(message => item.replaced.includes(message?.id))) history = history.filter(message => !item.replaced.includes(message?.id));
             for (const reply of item.replies) history = mergeStoppedReply(history, reply, item.scope);
         }
         return history;
