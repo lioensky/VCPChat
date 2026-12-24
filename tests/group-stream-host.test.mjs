@@ -499,7 +499,7 @@ test('非流式回复：直接给出整条，刷新期间完成的也接得回�
     } finally { await f.close(); }
 });
 
-test('终稿写不进去：气泡明确报失败，占用保留，不当成已保存', async () => {
+test('终稿写不进去：气泡明确报失败，不当成已保存，话题不会一直占用', async () => {
     const f = await fixture();
     try {
         void speak.message(f);
@@ -512,7 +512,8 @@ test('终稿写不进去：气泡明确报失败，占用保留，不当成已�
         assert.equal(f.doc.last().reason, 'failed');
         assert.match(f.doc.last().final, /^要保住[\s\S]*未能保存/);
         assert.equal(f.replies().length, 0);
-        assert.ok(f.admission.leases.size > 0);
+        await waitFor(() => f.admission.leases.size === 0, 'lease settled');
+        assert.equal(f.requests.length, 1, '后续成员不再发言');
     } finally { await f.close(); }
 });
 
