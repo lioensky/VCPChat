@@ -197,10 +197,11 @@ function createChatStreamHost({
         return true;
     }
 
-    /** 入口自己提交：终态照原样交给窗口，另附全文供它补齐尾部；宿主不写任何东西。 */
+    /** 入口自己提交：终态照原样交给窗口，另附全文和工具分段供它补齐尾部；宿主不写任何东西。 */
     function finishOwn(op, { mainLane, terminalMessage, ...packet }, silent) {
         const body = op.session?.snapshot.text ?? '';
-        op.terminal = Object.assign(packet, { hosted: true, streamOperationId: op.operationId, body, bodyLength: body.length });
+        op.terminal = Object.assign(packet, { hosted: true, streamOperationId: op.operationId, body, bodyLength: body.length,
+            segments: terminalMessage.assistantSegments });
         op.end();
         if (silent) status(op, 'stream-closed');
         else deliver(op, op.terminal);

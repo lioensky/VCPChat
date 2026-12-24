@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { createHostedStreamFeed } from '../modules/renderer/hostedStreamFeed.js';
 import { observeChatRun } from '../modules/renderer/chatRunObserver.js';
+import { createWindowStreamRuntime } from '../modules/renderer/windowStreamRuntime.js';
 
 const require = createRequire(import.meta.url);
 const handlersPath = require.resolve('../modules/ipc/chatHandlers.js');
@@ -843,6 +844,35 @@ for (const [name, key, topicId] of [['助手窗', 'assistantStreamHost', 'assist
         } finally { await f.close(); }
     });
 }
+
+test('助手窗、语音窗：终态先于最后的正文包到达时，工具调用和草稿不丢、位置不变', async () => {
+    const call = finish => ({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'search', arguments: '{"q":1}' } }] }, ...finish }] });
+    const done = call({ finish_reason: 'tool_calls' });
+    const cases = [[done], [call({})], [done, text('后说')], [{ vcp_fc_preview: { parts: [{ index: 0, name: 'search', arguments: '{"q"' }] } }]];
+    for (const tail of cases) {
+        const results = [];
+        for (const on of [false, true]) {
+            const f = await fixture({ enabled: false, settings: { assistantStreamHost: on } }), doc = f.auxiliary();
+            let payload = null;
+            const runtime = createWindowStreamRuntime({ root: { querySelector: () => null }, contextFilter: Boolean, reportError() {},
+                streamProjection: { startStreamingMessage: async () => true, appendStreamChunk: () => true,
+                    projectStreamTerminal: (messageId, _reason, context, value) => { payload = value; return { messageId, context, history: [], content: '' }; } },
+                historyPersistence: { commit: async value => value } });
+            doc.feed.onVCPStreamEvent(event => runtime.accept(event), () => true);
+            try {
+                await f.request(doc, 'assistant_chat', 'v1');
+                f.network.stream.enqueue(sse(text('先说')));
+                await waitFor(() => doc.text() === '先说');
+                await new Promise(resolve => setTimeout(resolve, 40));
+                for (const chunk of [text('甲'), ...tail, '[DONE]']) f.network.stream.enqueue(sse(chunk));
+                await waitFor(() => payload);
+                results.push([payload.fullResponse, payload.assistantSegments]);
+            } finally { await f.close(); }
+        }
+        assert.ok(results[0][1]?.some(segment => segment.tool_calls || segment.tool_call_draft));
+        assert.deepEqual(results[1], results[0]);
+    }
+});
 
 test('开关关闭时各入口仍是原事件：逐片直送、无宿主标记、不落盘', async () => {
     for (const topicId of [SIDE, 'assistant_chat', `voicechat_${scope.itemId}`]) {
