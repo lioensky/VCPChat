@@ -41,11 +41,13 @@
 
     const TavernManager = {
         store: { version: 1, rules: [] },
+        popoverRules: null,
         popoverEl: null,
         popoverAnchorEl: null,
         modalEl: null,
         floatingHandle: null,
         selectedRuleId: null,
+        _storeWriteChain: Promise.resolve(),
         _outsideClickHandler: null,
         _modalVisibilityHandler: null,
 
@@ -61,31 +63,39 @@
             console.log('[TavernManager] Initialized.');
         },
 
-        async loadStore() {
-            const api = getApi();
-            if (!api?.tavernGetRules) {
-                console.warn('[TavernManager] tavernGetRules API not available.');
-                this.store = { version: 1, rules: [] };
-                return;
-            }
-            try {
-                const result = await api.tavernGetRules();
-                if (result && result.success && result.store) {
-                    this.store = result.store;
-                } else {
-                    this.store = { version: 1, rules: [] };
-                }
-            } catch (error) {
-                console.error('[TavernManager] Failed to load tavern rules:', error);
-                this.store = { version: 1, rules: [] };
-            }
+        _enqueueStoreWrite(task) {
+            const run = this._storeWriteChain.then(task, task);
+            this._storeWriteChain = run.catch(() => {});
+            return run;
         },
 
-        async saveStore() {
+        loadStore() {
+            return this._enqueueStoreWrite(async () => {
+                const api = getApi();
+                if (!api?.tavernGetRules) {
+                    console.warn('[TavernManager] tavernGetRules API not available.');
+                    this.store = { version: 1, rules: [] };
+                    return;
+                }
+                try {
+                    const result = await api.tavernGetRules();
+                    if (result && result.success && result.store) {
+                        this.store = result.store;
+                    } else {
+                        this.store = { version: 1, rules: [] };
+                    }
+                } catch (error) {
+                    console.error('[TavernManager] Failed to load tavern rules:', error);
+                    this.store = { version: 1, rules: [] };
+                }
+            });
+        },
+
+        async _saveStoreUnlocked(store = this.store) {
             const api = getApi();
             if (!api?.tavernSaveRules) return { success: false, error: 'API unavailable' };
             try {
-                const result = await api.tavernSaveRules(this.store);
+                const result = await api.tavernSaveRules(store);
                 if (result && result.success && result.store) {
                     this.store = result.store;
                 }
@@ -94,11 +104,15 @@
                 console.error('[TavernManager] Failed to save tavern rules:', error);
                 return { success: false, error: error.message };
             } finally {
-                if (this.store && typeof this.store === 'object') {
-                    delete this.store.unhideOfficialKeys;
-                    delete this.store.hideOfficialKeys;
+                if (store && typeof store === 'object') {
+                    delete store.unhideOfficialKeys;
+                    delete store.hideOfficialKeys;
                 }
             }
+        },
+
+        saveStore() {
+            return this._enqueueStoreWrite(() => this._saveStoreUnlocked());
         },
 
         // ====================== Popover ======================
@@ -118,6 +132,7 @@
             const owner = this.getConversationOwner();
             await this.loadStore();
             this.overrideOwner = owner;
+            let popoverRules = null;
             if (owner && getApi()?.resolveConversationContext) {
                 const snapshot = await getApi().resolveConversationContext(owner);
                 const current = this.getConversationOwner();
@@ -126,13 +141,14 @@
                     window.uiHelperFunctions?.showToastNotification?.(snapshot?.error || '读取覆盖失败', 'error');
                     return;
                 }
-                this.store = { ...this.store, rules: snapshot.rules };
+                popoverRules = Array.isArray(snapshot.rules) ? snapshot.rules : [];
             }
-            this.showPopover(anchorEl);
+            this.showPopover(anchorEl, popoverRules);
         },
 
-        showPopover(anchorEl) {
+        showPopover(anchorEl, popoverRules = null) {
             this.hidePopover();
+            this.popoverRules = Array.isArray(popoverRules) ? popoverRules : null;
             const popover = document.createElement('div');
             popover.className = 'tavern-popover';
             popover.id = 'tavernPopover';
@@ -233,6 +249,7 @@
                 this.popoverEl.remove();
                 this.popoverEl = null;
             }
+            this.popoverRules = null;
             document.removeEventListener('mousedown', this._outsideClickHandler, true);
         },
 
@@ -327,7 +344,7 @@
                 if (this.popoverAnchorEl) this._positionPopover(this.popoverAnchorEl);
                 else this._syncRuntimePadding();
             };
-            const rules = this.store.rules || [];
+            const rules = Array.isArray(this.popoverRules) ? this.popoverRules : (this.store.rules || []);
             if (rules.length === 0) {
                 setRuntimeVisible(false);
                 body.innerHTML = `
@@ -449,17 +466,23 @@
                         buttons.forEach(button => { button.setAttribute('aria-disabled', 'true'); });
                         try {
                             const result = toggleGlobal
-                                ? await getApi().tavernToggleRuleEnabled(rule.overrideKey)
+                                ? await this._enqueueStoreWrite(async () => {
+                                    const res = await getApi().tavernToggleRuleEnabled(rule.overrideKey);
+                                    if (!res?.success) return res;
+                                    const globalRule = res.store?.rules?.find(r =>
+                                        `${r.source}:${r.id}` === rule.overrideKey);
+                                    if (!globalRule) return { success: false, error: '全局规则回执缺失，请重新打开浮窗' };
+                                    this.store = res.store;
+                                    return { ...res, globalRule };
+                                })
                                 : await getApi().updateConversationOverride(owner, {
                                     kind: 'rule', key: rule.overrideKey,
                                     value: value === 'inherit' ? null : value === 'true',
                                 });
                             if (!result?.success) throw new Error(result?.error || '保存失败');
                             if (toggleGlobal) {
-                                const globalRule = result.store?.rules?.find(r =>
-                                    `${r.source}:${r.id}` === rule.overrideKey);
-                                if (!globalRule) throw new Error('全局规则回执缺失，请重新打开浮窗');
-                                rule.globalEnabled = globalRule.enabled !== false;
+                                rule.globalEnabled = result.globalRule.enabled !== false;
+                                this._syncManagerEnabledState(result.globalRule.id, rule.globalEnabled);
                             }
                             selected = value;
                             rule.overrideEnabled = value === 'inherit' ? null : value === 'true';
@@ -508,16 +531,24 @@
                     checkbox.disabled = true;
                     const desired = checkbox.checked;
                     try {
-                        const latestRule = (this.store.rules || []).find(r => r.id === ruleId);
-                        if (!latestRule) {
+                        const result = await this._enqueueStoreWrite(async () => {
+                            const prevRules = Array.isArray(this.store.rules) ? this.store.rules : [];
+                            const idx = prevRules.findIndex(r => r && r.id === ruleId);
+                            if (idx === -1) return { missing: true };
+                            const nextStore = { ...this.store, rules: prevRules.map((r, i) => (i === idx ? { ...r, enabled: desired } : r)) };
+                            const saveRes = await this._saveStoreUnlocked(nextStore);
+                            if (saveRes?.success && !saveRes.store) this.store = nextStore;
+                            return saveRes;
+                        });
+                        if (result?.missing) {
                             // 规则已被外部删除,直接刷新一次列表
                             const currentQuery = this.popoverEl?.querySelector('.tavern-popover-search-input')?.value || '';
                             this._renderPopoverList(currentQuery);
                             return;
                         }
-                        latestRule.enabled = desired;
-                        const result = await this.saveStore();
-                        if (!result || !result.success) {
+                        if (result?.success) {
+                            this._syncManagerEnabledState(ruleId, desired);
+                        } else {
                             // 保存失败时把开关回滚
                             checkbox.checked = !desired;
                             if (window.uiHelperFunctions?.showToastNotification) {
@@ -641,6 +672,15 @@
             }
         },
 
+        _syncManagerEnabledState(ruleId, enabled) {
+            if (!this.modalEl) return;
+            this._renderManagerList();
+            if (this.selectedRuleId === ruleId) {
+                const enabledCb = this.modalEl.querySelector('[data-role="edit"] [data-field="enabled"]');
+                if (enabledCb) enabledCb.checked = Boolean(enabled);
+            }
+        },
+
         _renderManagerList() {
             if (!this.modalEl) return;
             const list = this.modalEl.querySelector('[data-role="list"]');
@@ -726,20 +766,18 @@
                                 }
                             });
 
-                            this.store.rules = sortedRules;
-
-                            const result = await this.saveStore();
+                            const result = await this._enqueueStoreWrite(async () => {
+                                const nextStore = { ...this.store, rules: sortedRules };
+                                const saveRes = await this._saveStoreUnlocked(nextStore);
+                                if (saveRes?.success && !saveRes.store) this.store = nextStore;
+                                return saveRes;
+                            });
                             if (result && result.success) {
-                                if (window.uiHelperFunctions?.showToastNotification) {
-                                    window.uiHelperFunctions.showToastNotification('顺序已更新并保存', 'success');
-                                }
-                                this._renderManagerList();
+                                window.uiHelperFunctions?.showToastNotification?.('顺序已更新并保存', 'success');
                             } else {
-                                if (window.uiHelperFunctions?.showToastNotification) {
-                                    window.uiHelperFunctions.showToastNotification(`保存顺序失败: ${result?.error || '未知错误'}`, 'error');
-                                }
-                                this._renderManagerList();
+                                window.uiHelperFunctions?.showToastNotification?.(`保存顺序失败: ${result?.error || '未知错误'}`, 'error');
                             }
+                            this._renderManagerList();
                         }
                     });
                 } else {
@@ -779,18 +817,24 @@
             `;
             const restoreKeys = async (keys, preferredId) => {
                 if (!keys.length) return;
-                this.store.unhideOfficialKeys = keys;
-                const result = await this.saveStore();
+                const modal = this.modalEl;
+                const result = await this._enqueueStoreWrite(async () => {
+                    const nextStore = { ...this.store, unhideOfficialKeys: keys };
+                    const saveRes = await this._saveStoreUnlocked(nextStore);
+                    if (saveRes?.success && !saveRes.store) this.store = nextStore;
+                    return saveRes;
+                });
                 if (result && result.success) {
-                    if (preferredId) {
+                    if (this.modalEl === modal && preferredId) {
                         const restored = (this.store.rules || []).find(r => r.id === preferredId || r.builtinKey === keys[0]);
                         if (restored) this.selectedRuleId = restored.id;
                     }
+                    if (this.modalEl) {
+                        this._renderManagerList();
+                        if (this.modalEl === modal) this._renderManagerEditPanel();
+                    }
                     window.uiHelperFunctions?.showToastNotification?.('已恢复显示官方规则', 'success');
-                    this._renderManagerList();
-                    this._renderManagerEditPanel();
                 } else {
-                    delete this.store.unhideOfficialKeys;
                     window.uiHelperFunctions?.showToastNotification?.(`恢复失败: ${result?.error || '未知错误'}`, 'error');
                 }
             };
@@ -857,18 +901,20 @@
                 const save = panel.querySelector('[data-action="save"]');
                 save.addEventListener('click', async () => {
                     const modal = this.modalEl;
+                    const payload = {
+                        enabled: panel.querySelector('[data-field="enabled"]').checked,
+                        scope: panel.querySelector('[data-field="scope"]').value,
+                        description: description.value,
+                    };
                     save.disabled = true;
                     try {
-                        const result = await getApi().tavernSaveHostedNativeFc({
-                            enabled: panel.querySelector('[data-field="enabled"]').checked,
-                            scope: panel.querySelector('[data-field="scope"]').value,
-                            description: description.value,
+                        await this._enqueueStoreWrite(async () => {
+                            const result = await getApi().tavernSaveHostedNativeFc(payload);
+                            if (!result?.success) throw new Error(result?.error || '保存失败');
+                            if (result.store) this.store = result.store;
+                            if (this.modalEl) this._renderManagerList();
+                            if (this.modalEl === modal && save.isConnected) this._renderManagerEditPanel();
                         });
-                        if (!result?.success) throw new Error(result?.error || '保存失败');
-                        if (this.modalEl !== modal) return;
-                        this.store = result.store;
-                        this._renderManagerList();
-                        if (save.isConnected) this._renderManagerEditPanel();
                         window.uiHelperFunctions?.showToastNotification?.('原生 FC 设置已保存', 'success');
                     } catch (error) {
                         window.uiHelperFunctions?.showToastNotification?.(error.message, 'error');
@@ -979,55 +1025,56 @@
                 </div>
             `;
 
+            const applyOfficialAction = async (ruleId, mutate, successMsg, failPrefix) => {
+                const modal = this.modalEl;
+                const result = await this._enqueueStoreWrite(async () => {
+                    const prevRules = Array.isArray(this.store.rules) ? this.store.rules : [];
+                    const idx = prevRules.findIndex(r => r && r.id === ruleId);
+                    if (idx === -1) return null;
+                    const nextRule = { ...prevRules[idx] };
+                    mutate(nextRule);
+                    const nextStore = { ...this.store, rules: prevRules.map((r, i) => (i === idx ? nextRule : r)) };
+                    const saveRes = await this._saveStoreUnlocked(nextStore);
+                    if (saveRes?.success && !saveRes.store) this.store = nextStore;
+                    return saveRes;
+                });
+                if (!result) return;
+                if (result.success) {
+                    if (this.modalEl) {
+                        this._renderManagerList();
+                        if (this.modalEl === modal && this.selectedRuleId === ruleId) this._renderManagerEditPanel();
+                    }
+                    window.uiHelperFunctions?.showToastNotification?.(successMsg, 'success');
+                } else {
+                    window.uiHelperFunctions?.showToastNotification?.(`${failPrefix}: ${result?.error || '未知错误'}`, 'error');
+                }
+            };
             const adoptBtn = panel.querySelector('[data-action="adopt-official"]');
             if (adoptBtn) {
-                adoptBtn.addEventListener('click', async () => {
-                    rule._resetOfficialPatch = true;
-                    delete rule._patchOfficial;
-                    delete rule._ackOfficialUpdate;
-                    const result = await this.saveStore();
-                    if (result && result.success) {
-                        window.uiHelperFunctions?.showToastNotification?.('已同步官方新版（保留当前排序与启停）', 'success');
-                        this._renderManagerList();
-                        this._renderManagerEditPanel();
-                    } else {
-                        delete rule._resetOfficialPatch;
-                        window.uiHelperFunctions?.showToastNotification?.(`同步失败: ${result?.error || '未知错误'}`, 'error');
-                    }
-                });
+                adoptBtn.addEventListener('click', () => applyOfficialAction(
+                    rule.id,
+                    (r) => { r._resetOfficialPatch = true; delete r._patchOfficial; delete r._ackOfficialUpdate; },
+                    '已同步官方新版（保留当前排序与启停）',
+                    '同步失败'
+                ));
             }
             const keepCustomBtn = panel.querySelector('[data-action="keep-custom"]');
             if (keepCustomBtn) {
-                keepCustomBtn.addEventListener('click', async () => {
-                    rule._ackOfficialUpdate = true;
-                    delete rule._resetOfficialPatch;
-                    const result = await this.saveStore();
-                    if (result && result.success) {
-                        window.uiHelperFunctions?.showToastNotification?.('已确认保留当前定制', 'success');
-                        this._renderManagerList();
-                        this._renderManagerEditPanel();
-                    } else {
-                        delete rule._ackOfficialUpdate;
-                        window.uiHelperFunctions?.showToastNotification?.(`操作失败: ${result?.error || '未知错误'}`, 'error');
-                    }
-                });
+                keepCustomBtn.addEventListener('click', () => applyOfficialAction(
+                    rule.id,
+                    (r) => { r._ackOfficialUpdate = true; delete r._resetOfficialPatch; },
+                    '已确认保留当前定制',
+                    '操作失败'
+                ));
             }
             const resetOfficialBtn = panel.querySelector('[data-action="reset-official"]');
             if (resetOfficialBtn) {
-                resetOfficialBtn.addEventListener('click', async () => {
-                    rule._resetOfficialPatch = true;
-                    delete rule._patchOfficial;
-                    delete rule._ackOfficialUpdate;
-                    const result = await this.saveStore();
-                    if (result && result.success) {
-                        window.uiHelperFunctions?.showToastNotification?.('已恢复官方默认定义（保留当前排序与启停）', 'success');
-                        this._renderManagerList();
-                        this._renderManagerEditPanel();
-                    } else {
-                        delete rule._resetOfficialPatch;
-                        window.uiHelperFunctions?.showToastNotification?.(`恢复失败: ${result?.error || '未知错误'}`, 'error');
-                    }
-                });
+                resetOfficialBtn.addEventListener('click', () => applyOfficialAction(
+                    rule.id,
+                    (r) => { r._resetOfficialPatch = true; delete r._patchOfficial; delete r._ackOfficialUpdate; },
+                    '已恢复官方默认定义（保留当前排序与启停）',
+                    '恢复失败'
+                ));
             }
             panel.querySelector('[data-action="save"]').addEventListener('click', async () => {
                 await this._saveCurrentEdit();
@@ -1089,89 +1136,122 @@
             newRule.wrap = false;
             newRule.source = 'user';
             newRule.isBuiltin = false;
-            if (!Array.isArray(this.store.rules)) this.store.rules = [];
-            this.store.rules.push(newRule);
-            this.selectedRuleId = newRule.id;
-            this.saveStore().then(() => {
-                this._renderManagerList();
-                this._renderManagerEditPanel();
+            const modal = this.modalEl;
+            return this._enqueueStoreWrite(async () => {
+                const prevRules = Array.isArray(this.store.rules) ? this.store.rules : [];
+                const nextStore = { ...this.store, rules: [...prevRules, newRule] };
+                const result = await this._saveStoreUnlocked(nextStore);
+                if (!result?.success) return result;
+                if (!result.store) this.store = nextStore;
+                if (this.modalEl === modal) {
+                    this.selectedRuleId = newRule.id;
+                    this._renderManagerList();
+                    this._renderManagerEditPanel();
+                } else if (this.modalEl) {
+                    this._renderManagerList();
+                }
+                return result;
+            }).then((result) => {
+                if (!result?.success) {
+                    window.uiHelperFunctions?.showToastNotification?.(`保存失败: ${result?.error || '未知错误'}`, 'error');
+                }
+                return result;
+            }).catch((error) => {
+                console.error('[TavernManager] add rule failed:', error);
             });
         },
 
         async _saveCurrentEdit() {
-            if (!this.modalEl) return;
-            const rule = (this.store.rules || []).find(r => r.id === this.selectedRuleId);
-            if (!rule) return;
-            const panel = this.modalEl.querySelector('[data-role="edit"]');
+            const modal = this.modalEl;
+            if (!modal) return;
+            const ruleId = this.selectedRuleId;
+            if (!ruleId) return;
+            const panel = modal.querySelector('[data-role="edit"]');
             const get = (field) => panel.querySelector(`[data-field="${field}"]`);
-
-            const newType = get('type').value;
-            const switchedToContext = newType === 'context_inject' && rule.type !== 'context_inject';
-            const switchedFromContext = rule.type === 'context_inject' && newType !== 'context_inject';
-
-            rule.name = (get('name').value || '').trim() || '未命名规则';
-            rule.type = newType;
-            rule.scope = get('scope').value || 'global';
-            rule.enabled = !!get('enabled').checked;
+            const typeEl = get('type');
+            if (!typeEl) return;
             const wrapEl = get('wrap');
-            rule.wrap = wrapEl ? !!wrapEl.checked : true;
-            rule.content = get('content').value || '';
+            const roleEl = get('role');
+            const depthEl = get('depth');
+            const patch = {
+                name: (get('name').value || '').trim() || '未命名规则',
+                type: typeEl.value,
+                scope: get('scope').value || 'global',
+                enabled: !!get('enabled').checked,
+                wrap: wrapEl ? !!wrapEl.checked : true,
+                content: get('content').value || '',
+                role: roleEl ? (roleEl.value === 'assistant' ? 'assistant' : 'user') : null,
+                depth: depthEl ? Math.max(0, parseInt(depthEl.value, 10) || 0) : null,
+            };
 
-            if (newType === 'context_inject') {
-                if (switchedToContext) {
-                    rule.role = 'user';
-                    rule.depth = 0;
+            const result = await this._enqueueStoreWrite(async () => {
+                const prevRules = Array.isArray(this.store.rules) ? this.store.rules : [];
+                const idx = prevRules.findIndex(r => r && r.id === ruleId);
+                if (idx === -1) return null;
+                const prevRule = prevRules[idx];
+                const nextRule = {
+                    ...prevRule,
+                    name: patch.name,
+                    type: patch.type,
+                    scope: patch.scope,
+                    enabled: patch.enabled,
+                    wrap: patch.wrap,
+                    content: patch.content,
+                };
+                if (patch.type === 'context_inject') {
+                    nextRule.role = patch.role !== null ? patch.role : (prevRule.type === 'context_inject' ? prevRule.role : 'user');
+                    nextRule.depth = patch.depth !== null ? patch.depth : (prevRule.type === 'context_inject' ? prevRule.depth : 0);
+                } else if (prevRule.type === 'context_inject') {
+                    delete nextRule.role;
+                    delete nextRule.depth;
                 }
-                const roleEl = get('role');
-                const depthEl = get('depth');
-                if (roleEl) rule.role = roleEl.value === 'assistant' ? 'assistant' : 'user';
-                if (depthEl) rule.depth = Math.max(0, parseInt(depthEl.value, 10) || 0);
-            } else if (switchedFromContext) {
-                delete rule.role;
-                delete rule.depth;
-            }
-
-            if (rule.isBuiltin) {
-                const def = rule.officialDefault;
-                if (def) {
-                    const sameCore =
-                        rule.name === def.name &&
-                        rule.type === def.type &&
-                        (rule.scope || 'global') === (def.scope || 'global') &&
-                        (rule.wrap !== false) === (def.wrap !== false) &&
-                        (rule.content || '') === (def.content || '');
-                    const sameContext = rule.type !== 'context_inject' || (
-                        (rule.role === 'assistant' ? 'assistant' : 'user') === (def.role === 'assistant' ? 'assistant' : 'user') &&
-                        Math.max(0, parseInt(rule.depth, 10) || 0) === Math.max(0, parseInt(def.depth, 10) || 0)
-                    );
-                    if (sameCore && sameContext) {
-                        rule._resetOfficialPatch = true;
-                        delete rule._patchOfficial;
+                if (nextRule.isBuiltin) {
+                    const def = nextRule.officialDefault;
+                    if (def) {
+                        const sameCore =
+                            nextRule.name === def.name &&
+                            nextRule.type === def.type &&
+                            (nextRule.scope || 'global') === (def.scope || 'global') &&
+                            (nextRule.wrap !== false) === (def.wrap !== false) &&
+                            (nextRule.content || '') === (def.content || '');
+                        const sameContext = nextRule.type !== 'context_inject' || (
+                            (nextRule.role === 'assistant' ? 'assistant' : 'user') === (def.role === 'assistant' ? 'assistant' : 'user') &&
+                            Math.max(0, parseInt(nextRule.depth, 10) || 0) === Math.max(0, parseInt(def.depth, 10) || 0)
+                        );
+                        if (sameCore && sameContext) {
+                            nextRule._resetOfficialPatch = true;
+                            delete nextRule._patchOfficial;
+                        } else {
+                            nextRule._patchOfficial = true;
+                            delete nextRule._resetOfficialPatch;
+                        }
                     } else {
-                        rule._patchOfficial = true;
-                        delete rule._resetOfficialPatch;
+                        nextRule._patchOfficial = true;
+                        delete nextRule._resetOfficialPatch;
                     }
-                } else {
-                    rule._patchOfficial = true;
-                    delete rule._resetOfficialPatch;
                 }
-            }
 
-            const result = await this.saveStore();
-            if (result && result.success) {
-                if (window.uiHelperFunctions?.showToastNotification) {
-                    window.uiHelperFunctions.showToastNotification('规则已保存', 'success');
+                const nextStore = { ...this.store, rules: prevRules.map((r, i) => (i === idx ? nextRule : r)) };
+                const saveRes = await this._saveStoreUnlocked(nextStore);
+                if (!saveRes?.success) return saveRes;
+                if (!saveRes.store) this.store = nextStore;
+                if (this.modalEl) {
+                    this._renderManagerList();
+                    if (this.modalEl === modal && this.selectedRuleId === ruleId) this._renderManagerEditPanel();
                 }
-                this._renderManagerList();
-                this._renderManagerEditPanel();
+                return saveRes;
+            });
+            if (!result) return;
+            if (result.success) {
+                window.uiHelperFunctions?.showToastNotification?.('规则已保存', 'success');
             } else {
-                if (window.uiHelperFunctions?.showToastNotification) {
-                    window.uiHelperFunctions.showToastNotification(`保存失败: ${result?.error || '未知错误'}`, 'error');
-                }
+                window.uiHelperFunctions?.showToastNotification?.(`保存失败: ${result?.error || '未知错误'}`, 'error');
             }
+            return result;
         },
 
         async _deleteCurrentRule() {
+            const modal = this.modalEl;
             const rule = (this.store.rules || []).find(r => r.id === this.selectedRuleId);
             if (!rule) return;
 
@@ -1204,16 +1284,34 @@
                         : `确定要删除用户规则 "${rule.name}" 吗？删除后不会自动恢复。`
                 );
             }
-            if (!confirmed) return;
+            if (!confirmed || this.modalEl !== modal) return;
 
-            if (rule.isBuiltin) {
-                this.store.hideOfficialKeys = [rule.builtinKey || rule.id];
+            const result = await this._enqueueStoreWrite(async () => {
+                const prevRules = Array.isArray(this.store.rules) ? this.store.rules : [];
+                const target = prevRules.find(r => r && r.id === rule.id);
+                if (!target) return null;
+                const nextStore = { ...this.store, rules: prevRules.filter(r => r.id !== target.id) };
+                if (target.isBuiltin) {
+                    nextStore.hideOfficialKeys = [target.builtinKey || target.id];
+                }
+                const saveRes = await this._saveStoreUnlocked(nextStore);
+                if (!saveRes?.success) return saveRes;
+                if (!saveRes.store) this.store = nextStore;
+                if (this.modalEl) {
+                    const reselected = this.selectedRuleId === target.id;
+                    if (reselected) {
+                        this.selectedRuleId = (this.store.rules[0] && this.store.rules[0].id) || null;
+                    }
+                    this._renderManagerList();
+                    if (reselected) this._renderManagerEditPanel();
+                }
+                return saveRes;
+            });
+            if (!result) return;
+            if (!result.success) {
+                window.uiHelperFunctions?.showToastNotification?.(`删除失败: ${result?.error || '未知错误'}`, 'error');
             }
-            this.store.rules = (this.store.rules || []).filter(r => r.id !== rule.id);
-            this.selectedRuleId = (this.store.rules[0] && this.store.rules[0].id) || null;
-            await this.saveStore();
-            this._renderManagerList();
-            this._renderManagerEditPanel();
+            return result;
         },
 
         // ====================== 给主聊天流程使用的注入辅助 ======================
