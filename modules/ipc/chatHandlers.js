@@ -1794,7 +1794,10 @@ function initialize(mainWindow, context) {
         } catch (e) {
             console.error(`[Main - sendToVCP] Error reading settings: ${e.message}. Using the standard chat route.`);
         }
-        if (settings.chatWindowStreamFacts === true) windowFacts = { streamFacts: true };
+        if (settings.chatWindowStreamFacts === true) {
+            windowFacts = { streamFacts: true };
+            if (entry && !entry.durable) streamTask.windowFacts = windowFacts;
+        }
 
         try {
             const finalVcpUrl = vcpChatUrl(vcpUrl, settings.enableVcpToolInjection);

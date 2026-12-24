@@ -107,8 +107,8 @@ export function createHostedStreamFeed({ chatAPI, isHidden = () => document.hidd
         const id = event.streamOperationId;
         let run = runs.get(id);
         if (!run && event.type === 'start') {
-            const { messageId, context, mainLane, hosted } = event;
-            run = { head: { messageId, context, mainLane, hosted, streamOperationId: id },
+            const { messageId, context, mainLane, hosted, streamFacts } = event;
+            run = { head: { messageId, context, mainLane, hosted, streamOperationId: id, ...(streamFacts ? { streamFacts } : {}) },
                 length: 0, tools: 0, drafting: false, desktopPush: false, observer: null, subscriptionId: null, again: false };
             runs.set(id, run);
         }

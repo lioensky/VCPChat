@@ -102,7 +102,7 @@ function createChatStreamHost({
     }
 
     const status = (op, type, extra) => deliver(op, { messageId: op.id, context: op.context,
-        streamOperationId: op.operationId, ...(op.entry.durable ? { mainLane: true } : {}), hosted: true, type, ...extra });
+        streamOperationId: op.operationId, ...(op.entry.durable ? { mainLane: true } : op.windowFacts), hosted: true, type, ...extra });
     function announce(op) {
         op.started = true;
         status(op, 'start', { desktopPush: op.desktopPush });
@@ -206,7 +206,7 @@ function createChatStreamHost({
     /** 入口自己提交：终态照原样交给窗口，另附全文和工具分段供它补齐尾部；宿主不写任何东西。 */
     function finishOwn(op, { mainLane, terminalMessage, ...packet }, silent) {
         const body = op.session?.snapshot.text ?? '';
-        op.terminal = Object.assign(packet, { hosted: true, streamOperationId: op.operationId, body, bodyLength: body.length,
+        op.terminal = Object.assign(packet, { ...op.windowFacts, hosted: true, streamOperationId: op.operationId, body, bodyLength: body.length,
             segments: terminalMessage.assistantSegments });
         op.end();
         if (silent) status(op, 'stream-closed');

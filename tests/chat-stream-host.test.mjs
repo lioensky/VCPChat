@@ -1358,3 +1358,49 @@ test('显式停止与订阅交错：窗口收到结束通知，不留运行、�
     assert.deepEqual(h.subscribed, ['m']);
     assert.equal(h.seen.includes('end'), false);
 });
+
+test('窗口安全点改用增量事实：助手窗归宿主后，事件上的标记与原路径一致；侧聊由主进程判断，不带标记', async () => {
+    for (const on of [false, true]) {
+        const f = await fixture({ enabled: false, settings: { chatWindowStreamFacts: true, assistantStreamHost: on, sideChatStreamHost: true } }), doc = f.auxiliary();
+        try {
+            await f.request(doc, 'assistant_chat', 'v1');
+            f.network.stream.enqueue(sse(text('一段')));
+            f.network.stream.enqueue(sse('[DONE]'));
+            await waitFor(() => ended(doc, 'v1'));
+            assert.equal(doc.text(), '一段');
+            assert.deepEqual([...new Set(doc.packets.map(p => p.streamFacts))], [true], on ? '归宿主' : '原路径');
+            f.topicHistory(SIDE, [question]);
+            await f.request(f.doc, SIDE, 's1');
+            f.network.stream.enqueue(sse(text('侧聊')));
+            f.network.stream.enqueue(sse('[DONE]'));
+            await waitFor(() => ended(f.doc, 's1'));
+            assert.ok(f.doc.packets.every(p => p.streamFacts === undefined && p.mainLane));
+        } finally { await f.close(); }
+    }
+});
+
+test('主进程改用增量事实：归宿主的侧聊、助手窗照常可订阅，终稿与原算法相同', async () => {
+    const call = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'search', arguments: '{"q":1}' } }] }, finish_reason: 'tool_calls' }] };
+    const results = [];
+    for (const facts of [false, true]) {
+        const f = await fixture({ enabled: false, settings: { mainChatStreamFacts: facts, assistantStreamHost: true, sideChatStreamHost: true } });
+        const aux = f.auxiliary(), file = f.topicHistory(SIDE, [question]);
+        try {
+            const seen = [];
+            for (const [doc, topic, id] of [[f.doc, SIDE, 's1'], [aux, 'assistant_chat', 'v1']]) {
+                await f.request(doc, topic, id);
+                f.network.stream.enqueue(sse(text('先说')));
+                await waitFor(() => doc.text() === '先说', '订阅不到正文');
+                for (const chunk of [call, text(`${RECEIPT}后说`), '[DONE]']) f.network.stream.enqueue(sse(chunk));
+                await waitFor(() => ended(doc, id));
+                const { terminalMessage, body, segments } = ended(doc, id);
+                seen.push(doc.text(), terminalMessage?.content ?? body, terminalMessage?.assistantSegments ?? segments);
+            }
+            await waitFor(() => file.read().length === 2);
+            seen.push(file.read()[1].content, file.read()[1].assistantSegments);
+            results.push(JSON.parse(JSON.stringify(seen)));
+        } finally { await f.close(); }
+    }
+    assert.ok(results[0][2]?.length);
+    assert.deepEqual(results[1], results[0]);
+});
