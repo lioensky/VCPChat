@@ -202,6 +202,31 @@ test('ReadCode：行号、单文件行范围、find 消歧、越界拒绝', asyn
     await assert.rejects(call({ command: 'ReadCode', projectId: pid, path: '../../outside.js' }), /越出工程根/);
 });
 
+test('ReadCode find：超长行只截取命中附近，整次结果有上限，构建产物排在源码之后', async () => {
+    const pid = await newProject('bigline');
+    const root = path.join(wsRoot, 'bigline');
+    fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    const pad = 'x'.repeat(512 * 1024);
+    fs.writeFileSync(path.join(root, 'dist', 'app.min.js'), `${pad}needle();${pad}`);
+    fs.writeFileSync(path.join(root, 'src', 'a.js'), 'function run() {\n  needle();\n}\n');
+    const many = Array.from({ length: 40 }, (_, i) => `${'y'.repeat(3000)}needle(${i});${'y'.repeat(3000)}`).join('\n');
+    for (let i = 0; i < 5; i += 1) fs.writeFileSync(path.join(root, 'src', `m${i}.js`), many);
+
+    const all = await call({ command: 'ReadCode', projectId: pid, glob: '**/*.js', find: 'needle' });
+    const text = textOf(all);
+    assert.ok(text.length < 70000, `结果 ${text.length} 字`);
+    assert.equal(all.details.total, 1 + 1 + 5 * 40);
+    assert.match(text, /行过长（\d+ 字），已截取/);
+    assert.match(text, /还有 \d+ 处未显示/);
+    assert.ok(text.indexOf('`src/a.js`') > 0 && !text.includes('#### `dist/'));
+
+    const artifact = textOf(await call({ command: 'ReadCode', projectId: pid, path: 'dist/app.min.js', find: 'needle' }));
+    assert.ok(artifact.length < 5000, `结果 ${artifact.length} 字`);
+    assert.match(artifact, /needle\(\);/);
+    assert.match(artifact, /构建产物/);
+});
+
 test('删除、恢复和清理事件携带实际影响的单个或批量工程 ID', async () => {
     for (const count of [1, 2]) {
         const ids = [];

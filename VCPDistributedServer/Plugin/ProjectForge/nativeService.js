@@ -133,6 +133,13 @@ function newOperationId() {
     return `pf-${crypto.randomUUID()}`;
 }
 
+// Find 结果的大小上限。压缩文件往往整个文件只有一行，原样返回会超出模型上下文。
+const FIND_SHOW_LIMIT = 30;
+const FIND_LINE_CLIP = 500;
+const FIND_CLIP_SIDE = 200;
+const FIND_MAX_CHARS = 60000;
+const BUILD_ARTIFACT_RE = /(^|\/)(dist|build|out)\/|\.min\.(js|css|mjs)$|\.bundle\.js$|\.map$/i;
+
 function createNativeService(options = {}) {
     const capsuleStore = editCapsule.createCapsuleStore();
     const sessionBindings = options.sessionBindings || sessionBinding.createSessionBindingStore();
@@ -403,13 +410,37 @@ function createNativeService(options = {}) {
             return seen.has(key) ? false : (seen.add(key), true);
         });
     }
+    // 把超长的一行截为首个命中位置前后的一段；没有命中的上下文行只保留开头。
+    function clipFindLine(line, queries) {
+        if (line.length <= FIND_LINE_CLIP) return line;
+        let at = -1;
+        let length = 0;
+        for (const query of queries) {
+            const index = line.indexOf(query);
+            if (index >= 0 && (at < 0 || index < at)) { at = index; length = query.length; }
+        }
+        const start = at < 0 ? 0 : Math.max(0, at - FIND_CLIP_SIDE);
+        const end = at < 0 ? FIND_CLIP_SIDE * 2 : Math.min(line.length, at + length + FIND_CLIP_SIDE);
+        const piece = line.slice(start, end).slice(0, FIND_LINE_CLIP * 2);
+        return `${piece}  ⟪行过长（${line.length} 字），已截取第 ${start + 1}-${start + piece.length} 字⟫`;
+    }
     async function findInFiles(ctx, targets, needle) {
         const fragments = splitFindQuery(T.normalizeEol(needle));
         const multi = fragments.length > 1;
         const counts = new Map(fragments.map(fragment => [fragment, 0]));
+        const lineQueries = fragments.flatMap(fragment => String(fragment).trim().split('\n'))
+            .map(part => part.trim()).filter(Boolean);
         const out = [];
         let total = 0;
-        for (const target of targets) {
+        let shown = 0;
+        let shownChars = 0;
+        let clipped = 0;
+        let artifactHits = 0;
+        let capped = false;
+        // 构建产物照常搜索，但排在源码之后，避免显示名额被压缩文件占满。
+        const ordered = [...targets.filter(target => !BUILD_ARTIFACT_RE.test(target.rel)),
+            ...targets.filter(target => BUILD_ARTIFACT_RE.test(target.rel))];
+        for (const target of ordered) {
             const disk = await readDisk(target.abs);
             if (!disk.exists) { out.push(`- \`${target.rel}\`：文件不存在`); continue; }
             let meta;
@@ -444,16 +475,32 @@ function createNativeService(options = {}) {
             hits.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
             const outline = hits.length ? await outlineOf(target.rel, meta.text) : null;
             total += hits.length;
-            for (const hit of hits.slice(0, Math.max(0, 30 - out.length))) {
+            const artifact = BUILD_ARTIFACT_RE.test(target.rel);
+            if (artifact) artifactHits += hits.length;
+            for (const hit of hits) {
+                if (shown >= FIND_SHOW_LIMIT || capped) break;
                 const from = Math.max(1, hit.startLine - 2);
                 const to = Math.min(lines.length, hit.endLine + 2);
-                const body = T.numberLines(lines.slice(from - 1, to), from);
+                const source = lines.slice(from - 1, to);
+                const visible = source.map(line => clipFindLine(line, lineQueries));
+                const body = T.numberLines(visible, from);
                 const scope = SR.enclosingChain(outline?.symbols, hit.startLine);
                 const label = target.displayPath || target.rel;
-                out.push(`#### \`${label}\` · L${hit.startLine}-${hit.endLine}${scope ? ` · in ${scope}` : ''}\n${T.markdownFence(body, T.languageOf(target.rel))}`);
+                const block = `#### \`${label}\` · L${hit.startLine}-${hit.endLine}${scope ? ` · in ${scope}` : ''}${artifact ? ' · 构建产物' : ''}\n${T.markdownFence(body, T.languageOf(target.rel))}`;
+                if (shown && shownChars + block.length > FIND_MAX_CHARS) { capped = true; break; }
+                if (visible.some((line, index) => line !== source[index])) clipped += 1;
+                out.push(block);
+                shownChars += block.length;
+                shown += 1;
             }
         }
-        const head = `## Find “${String(needle).split('\n')[0].slice(0, 60)}” · 共 ${total} 处${total > 30 ? '（仅显示前 30 处）' : ''}\n${projectHeader(ctx.project, ctx.rootInfo)}`;
+        const rest = total - shown;
+        const notes = [
+            rest > 0 ? `- 只显示前 ${shown} 处（${capped ? `结果达到 ${FIND_MAX_CHARS} 字上限` : `最多显示 ${FIND_SHOW_LIMIT} 处`}），还有 ${rest} 处未显示；可缩小 path / glob 范围或使用更具体的查询。` : '',
+            clipped ? `- 有 ${clipped} 处包含超过 ${FIND_LINE_CLIP} 字的行，只截取了命中位置前后各 ${FIND_CLIP_SIDE} 字。` : '',
+            artifactHits ? `- 其中 ${artifactHits} 处位于构建产物（dist/、build/、*.min.js 等），排在源码之后。` : '',
+        ].filter(Boolean).map(line => `\n${line}`).join('');
+        const head = `## Find “${String(needle).split('\n')[0].slice(0, 60)}” · 共 ${total} 处${rest > 0 ? `（仅显示前 ${shown} 处）` : ''}\n${projectHeader(ctx.project, ctx.rootInfo)}${notes}`;
         return textResult(`${head}\n\n${out.join('\n\n') || '- 未找到。'}`, {
             command: 'ReadCode', mode: 'find', total,
             fragments: multi ? Object.fromEntries(counts) : undefined,
