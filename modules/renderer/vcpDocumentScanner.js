@@ -1,4 +1,4 @@
-import { collectToolDataRanges, collectToolResultRanges, collectCodeDomainsOutsideToolResults } from './toolResultRegions.js';
+import { codeDomainsPastRequest, collectToolDataRanges, collectToolResultRanges, collectCodeDomainsOutsideToolResults } from './toolResultRegions.js';
 import { collectMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
 import { collectToolProtocolDomains, scanToolRequestEnd } from './toolRequestScanner.js';
@@ -65,7 +65,7 @@ export function createVcpSourceIndex(source, { mode = 'final', onWork = () => {}
         return cache.get('protocol');
     };
     const regions = () => memo('document-regions', () =>
-        scanDocumentRegions(source, toolData(), codes(), requestEnd));
+        scanDocumentRegions(source, toolData(), codes(), requestEnd, mode === 'stream'));
     return Object.freeze({
         source, mode, toolData, toolResults, batches, codes, protocol, regions, requestEnd,
         ofKind: kind => memo(`kind:${kind}`, () => regions().filter(region => region.kind === kind), false),
@@ -83,7 +83,7 @@ export function tokenizeVcpDocument(source, { mode = 'final' } = {}) {
     return createVcpSourceIndex(source, { mode }).regions();
 }
 
-function scanDocumentRegions(source, tools, codes, requestEnd) {
+function scanDocumentRegions(source, tools, codes, requestEnd, includeUnclosedInline) {
     const regions = [];
     let cursor = 0;
     let plainStart = 0;
@@ -128,8 +128,13 @@ function scanDocumentRegions(source, tools, codes, requestEnd) {
         }
         if (source.startsWith('<<<[TOOL_REQUEST]>>>', cursor) && source[cursor - 1] !== '`') {
             const scan = requestEnd(cursor + '<<<[TOOL_REQUEST]>>>'.length, limit);
-            emit({ kind: 'tool-request', start: cursor,
+            const start = cursor, firstCode = codeIndex;
+            emit({ kind: 'tool-request', start,
                 end: scan.endIndex < 0 ? limit : scan.endIndex, closed: scan.endIndex >= 0 });
+            if (scan.endIndex >= 0) {
+                const next = codeDomainsPastRequest(source, start, cursor, codes, firstCode, tools, { includeUnclosedInline });
+                if (next !== codes) { codes = next; codeIndex = 0; }
+            }
             continue;
         }
         if (source.startsWith('<<<[DESKTOP_PUSH]>>>', cursor) && source[cursor - 1] !== '`') {

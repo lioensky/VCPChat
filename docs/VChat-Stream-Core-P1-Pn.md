@@ -58,4 +58,4 @@ node scripts/bench-stream-surface.cjs：隔离 Electron 固定 SSE 行解码 →
 
 `settings.json` 顶层 `"mainChatStreamFactsShadow": true` 时，主窗普通单聊的 Main 数据通道并行推进一份事实，只比对边界、token 和终稿，每条回复记一行 `[StreamFactsShadow]`；日志只含偏移、数量和字段名。默认关闭，下一条消息起生效。
 验证：固定种子随机切片对照（18 万组协议片段、3.6 万组完整协议回放），与现有实现一致。相关套件 153 个文件 1184 项，通过 1137，失败 47，与合入前（1172 项）失败的是同一批；新增 12 项都通过。
-未验证：真实后端与真实模型、完整客户端界面、真实 Electron。未替换通道里的旧计算，等影子有真实数据后再做。卡片渲染、未完成请求判断、压缩时提取日记和删除旧式日记卡已改用同一套域划分（`collectToolProtocolDomains`）：前一个请求的参数含未配对围栏时，后面的请求照常显示成卡片、日记照常提取。文档分区（`tokenizeVcpDocument`）与稳定前缀（`findExplicitStablePrefix`）还用旧的代码域。
+未验证：真实后端与真实模型、完整客户端界面、真实 Electron。未替换通道里的旧计算，等影子有真实数据后再做。卡片渲染、未完成请求判断、压缩时提取日记和删除旧式日记卡已改用同一套域划分（`collectToolProtocolDomains`）：前一个请求的参数含未配对围栏时，后面的请求照常显示成卡片、日记照常提取。文档分区（`tokenizeVcpDocument`）也以已闭合的请求为代码边界，请求之后代码块里的 `<style>` 不再被当成真样式。

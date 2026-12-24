@@ -236,6 +236,24 @@ export function collectClosedToolResultRanges(text) {
 export function collectCodeDomainsOutsideToolResults(text, ranges, options = {}) {
     return collectMarkdownCodeDomains(maskToolResults(text, ranges), options);
 }
+
+/**
+ * 已闭合的工具请求 [start, end) 是代码的边界：参数里开始、越过请求结束的代码域作废，从请求结束处重新收集。
+ * 没有这种代码域时原样返回 domains，不重扫。
+ */
+export function codeDomainsPastRequest(text, start, end, domains, from, ranges, options) {
+    // 代码域有序且互不重叠，越过 end 的至多一个；from 是调用方已走到的下标。
+    while (domains[from]?.end <= end) from++;
+    const crossing = domains[from];
+    if (!crossing || crossing.start < start || crossing.start >= end) return domains;
+    // 保留所在行的缩进长度，结束符后面同一行的反引号串不会被当成围栏。
+    const line = text.lastIndexOf('\n', end - 1) + 1;
+    const rest = ranges.filter(range => range.end > end)
+        .map(range => ({ ...range, start: Math.max(range.start, end) - line, end: range.end - line }));
+    return collectCodeDomainsOutsideToolResults(' '.repeat(end - line) + text.slice(end), rest, options)
+        .map(domain => ({ ...domain, start: domain.start + line, end: domain.end + line }));
+}
+
 const HIDDEN_START_REGEX = /^\[\[VCP调用结果信息汇总:\s*(?:\[HIDDEN\]|<!--HIDDEN-->|\(HIDDEN\))/i;
 
 /**
