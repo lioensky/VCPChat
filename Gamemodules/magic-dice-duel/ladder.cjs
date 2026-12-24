@@ -19,7 +19,7 @@ function rollDice(s,ds,r){
   if(k==='lone'&&ds.length<=2)bag=[1,5];if(k==='change')bag=bag.filter(f=>f!==p);
   if(wind&&bag.some(f=>f%2)&&bag.some(f=>!(f%2))){const odd=r(5)<3;bag=bag.filter(f=>!!(f%2)===odd)}
   const raw=k==='cycle'&&p?p%6+1:pick(bag,r);
-  const face=k==='anchor'&&s.roll===1&&![1,5].includes(raw)?1:k==='kronos'&&s.roll>=2&&raw>=2&&raw<=4?raw+1:raw;
+  const face=k==='anchor'&&s.roll===1&&![1,5].includes(raw)?1:k==='kronos'&&raw>=2&&raw<=4?raw+1:raw;
   return {id:d.id,tier:d.tier,kind:k,raw,face,throws:s.throws[d.id]=(s.throws[d.id]||0)+1};
  });
  for(const k of ['mirror','prism']){const d=dice.find(x=>x.kind===k);if(!d||dice.length<2||(k==='mirror'?r(100)>=45:ds.length!==6))continue;
