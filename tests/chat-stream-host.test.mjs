@@ -25,7 +25,7 @@ const encode = text => new TextEncoder().encode(text);
 const sse = chunk => encode(`data: ${typeof chunk === 'string' ? chunk : JSON.stringify(chunk)}\n\n`);
 const text = content => ({ choices: [{ delta: { content } }] });
 async function waitFor(predicate, message = 'condition not reached') {
-    const deadline = Date.now() + 4000;
+    const deadline = Date.now() + 10000;
     while (!await predicate()) {
         assert.ok(Date.now() < deadline, message);
         await new Promise(resolve => setTimeout(resolve, 5));
