@@ -145,6 +145,23 @@ test('停止队列后立即发言：上一轮还有成员在等，也不清掉�
     assert.equal(f.requests.length, 4);
 });
 
+for (const [name, stop] of [['停止队列', f => f.stopQueue()],
+    ['中止当前回复', f => f.groupChat.interruptGroupRequest(JSON.parse(f.requests[0].body).messageId || JSON.parse(f.requests[0].body).requestId)]]) {
+    test(`${name}：还没进历史的排队发言记账交还，由窗口放回输入框`, async t => {
+        const f = await fixture(t);
+        await f.say('u1');
+        const first = await f.request(1);
+        await f.say('u2');
+        assert.equal((await stop(f)).success, true);
+        const returned = f.service.returnedMessages();
+        assert.deepEqual(returned.map(({ scope, message }) => [scope.itemType, scope.itemId, scope.topicId, message.id]), [['group', G, T, 'u2']]);
+        await f.service.confirmReturned(returned.map(entry => entry.entryId));
+        try { first.done(); } catch { /* 已中止 */ }
+        await f.idle();
+        assert.ok(has(f, 'u1') && !has(f, 'u2'));
+    });
+}
+
 test('插话交接时等待者恰好被唤醒：两边不互等', async t => {
     const f = await fixture(t);
     const { second } = await secondSpeakerWaiting(f);
