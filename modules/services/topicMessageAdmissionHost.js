@@ -73,10 +73,13 @@ async function createTopicMessageAdmissionHost({
         observe(target);
         launch.offered = true;
         launch.timer = setTimeout(() => {
-            void service.fail(launch.scope, launch.token, '推进请求未获确认，已暂停').catch(() => {}).finally(() => forget(launch));
+            void abandon(launch, '推进请求未获确认，已暂停');
         }, 15000);
         target.send('topic-admission:advance', launch.request);
     }
+    /** 请求从没发出：这一轮留着，界面显示原因，用户点继续时重新推进。 */
+    const abandon = (launch, error) => service.fail(launch.scope, launch.token, error, { started: false })
+        .catch(() => {}).finally(() => forget(launch));
     const waiting = launch => launch.request && !launch.claimed && !launch.returning;
     function leave() {
         current = null;
@@ -268,7 +271,7 @@ async function createTopicMessageAdmissionHost({
         if (!launch || !waiting(launch) || !launch.offered || launch.acknowledged) return STALE;
         clearTimeout(launch.timer);
         launch.acknowledged = true;
-        if (error) await service.fail(launch.scope, token, error).catch(() => {}).finally(() => forget(launch));
+        if (error) await abandon(launch, error);
         return { success: true };
     }, 2);
     return {

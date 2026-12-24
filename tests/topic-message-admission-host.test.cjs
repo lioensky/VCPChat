@@ -307,6 +307,20 @@ async function documentFixture(t) {
         navigate: () => contents.emit('did-navigate', {}, 'file:///main.html') };
 }
 
+test('推进时窗口报告无法开始：这一轮和后面的排队都保留，点继续后重新推进', async t => {
+    const f = await documentFixture(t);
+    await f.invoke('ready');
+    await f.ask('q1');
+    await f.until(() => f.advances.length === 1);
+    await f.ask('q2');
+    assert.equal((await f.invoke('ack', f.advances[0].token, '服务地址未配置')).success, true);
+    assert.deepEqual(f.host.service.snapshot(f.scope).map(({ message, state, error }) => [message.id, state, error]),
+        [['q1', 'failed', '服务地址未配置'], ['q2', 'recovered', '上一轮未完成：服务地址未配置']]);
+    await f.invoke('resume', f.scope);
+    await f.until(() => f.advances.length === 2);
+    assert.equal(f.advances[1].messageId, 'q1');
+});
+
 for (const acknowledged of [true, false]) {
     test(`推进${acknowledged ? '已确认' : '未确认'}但请求未发出时刷新：新文档就绪后原样再推进一次，排队不丢`, async t => {
         const f = await documentFixture(t);
