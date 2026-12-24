@@ -1,0 +1,118 @@
+<!doctype html><html data-ui-mode="next"><meta charset="utf-8">
+<style>
+body { margin: 0; }
+#probe { position: fixed; left: 0; top: 0; width: 12px; height: 12px; z-index: 9; }
+.chat-messages-container { position: absolute; inset: 0; overflow-y: auto; }
+</style>
+<body><div id="probe"></div><div class="chat-messages-container"><div class="chat-messages" id="chatMessages"></div></div></body>
+<script type="module">
+const base = new URLSearchParams(location.search).get('root');
+const load = src => new Promise((resolve, reject) => {
+    const node = document.createElement('script');
+    node.src = base + src; node.onload = resolve; node.onerror = reject; document.head.append(node);
+});
+const css = href => new Promise((resolve, reject) => {
+    const node = document.createElement('link');
+    node.rel = 'stylesheet'; node.href = base + href; node.onload = resolve; node.onerror = reject; document.head.prepend(node);
+});
+const frame = () => new Promise(requestAnimationFrame);
+const ref = value => ({ get: () => value, set: next => { value = next; } });
+const chat = document.getElementById('chatMessages');
+const container = chat.parentElement;
+let projection, renderer, history, frames, scripts, lags, paints, last, measuring = false;
+
+// 每个 rAF 回调的同步耗时（含其中强制触发的排版）按帧累计。
+const nativeRaf = window.requestAnimationFrame.bind(window);
+let frameStamp = 0;
+window.requestAnimationFrame = callback => nativeRaf(time => {
+    const start = performance.now();
+    try { callback(time); } finally {
+        if (measuring) {
+            if (time !== frameStamp) { frameStamp = time; scripts.push(0); }
+            scripts[scripts.length - 1] += performance.now() - start;
+        }
+    }
+});
+function tick(time) {
+    if (measuring && last) frames.push(time - last);
+    last = time;
+    nativeRaf(tick);
+}
+nativeRaf(tick);
+document.getElementById('probe').addEventListener('mousedown', event => {
+    event.preventDefault();
+    if (!measuring) return;
+    lags.push(performance.now() - event.timeStamp);
+    nativeRaf(() => { const c = new MessageChannel(); c.port1.onmessage = () => paints.push(performance.now() - event.timeStamp); c.port2.postMessage(0); });
+});
+const context = { groupId: 'g', topicId: 't', isGroupMessage: true };
+
+window.ready = (async () => {
+    await css('style.css');
+    for (const src of ['vendor/marked.min.js', 'vendor/highlight.min.js', 'vendor/morphdom.min.js', 'modules/ui-helpers.js']) await load(src);
+    const [{ createStreamProjection }, { createStreamTransientHistory }, { createMessageRenderer }] = await Promise.all(
+        ['modules/renderer/streamManager.js', 'modules/chat/streamTransientHistory.js', 'modules/messageRenderer.js'].map(src => import(base + src)));
+    history = ref([]);
+    const repository = { getHistory: async () => history.get(), saveHistory: async () => ({ success: true }) };
+    projection = createStreamProjection();
+    renderer = createMessageRenderer({ streamManager: projection, enableContextMenu: false, enableMiddleClick: false, exposeGlobalCommands: false });
+    const noop = () => {};
+    renderer.initializeMessageRenderer({
+        chatMessagesDiv: chat,
+        electronAPI: { getEmoticonLibrary: async () => [], onDesktopStatus: () => noop, sovitsStop: noop, saveAvatarColor: async () => ({ success: true }) },
+        chatRepository: repository,
+        historyMutationAuthority: { replace: async (_, next) => { history.set([...next]); return next; } },
+        transientStreamHistory: createStreamTransientHistory({ repository, currentHistory: { get: history.get, replace: history.set } }),
+        markedInstance: new marked.Marked({ gfm: true, breaks: true }),
+        morphdom: window.morphdom, hljs: window.hljs, uiHelper: window.uiHelperFunctions,
+        currentChatHistoryRef: history,
+        currentSelectedItemRef: ref({ id: 'g', type: 'group', name: '群', config: {}, avatarUrl: '' }),
+        currentTopicIdRef: ref('t'),
+        globalSettingsRef: ref({ enableSmoothStreaming: true, minChunkBufferSize: 1 }),
+        summarizeTopicFromMessages: async () => null, handleCreateBranch: async () => null,
+        messageCommands: { updateSendButtonState: noop, syncNextUiEmptyStateWithMessages: noop, handleSendMessage: async () => {} },
+    });
+    listenStream(({ id, text }) => projection.appendStreamChunk(id, { choices: [{ delta: { content: text } }] }, context));
+    return true;
+})();
+
+let dense;
+window.reset = async (n, away, isDense) => {
+    dense = isDense;
+    chat.style.zoom = dense ? .25 : '';
+    renderer.clearChat();
+    history.set([]);
+    uiHelperFunctions.resetChatScrollFollow();
+    const old = Array.from({ length: dense ? 0 : 24 }, (_, i) => ({ id: 'h' + i, role: i % 2 ? 'assistant' : 'user', timestamp: 1, content: `历史 ${i}\n\n` + '一段已经结束的历史正文。'.repeat(40) }));
+    history.set(old);
+    for (const message of old) await renderer.renderMessage(message, true, true);
+    for (let i = 0; i < n; i++) await projection.startStreamingMessage({ id: 'm' + i, role: 'assistant', name: 'A' + i, agentId: 'a' + i, groupId: 'g', topicId: 't', isGroupMessage: true, isThinking: true, content: '' });
+    uiHelperFunctions.scrollToBottom({ force: true });
+    await frame(); await frame();
+    if (away) { uiHelperFunctions.releaseChatScrollFollow(); container.scrollTop = 0; }
+    for (let i = 0; i < 20; i++) await frame();
+};
+let moves, observer;
+window.begin = () => {
+    frames = []; scripts = []; lags = []; paints = []; last = 0; moves = 0;
+    // 楼层被挪动的次数：流式期间已有消息不该反复摘下重挂。
+    observer = new MutationObserver(records => { for (const r of records) moves += r.addedNodes.length; });
+    observer.observe(chat, { childList: true });
+    measuring = true;
+};
+const q = (a, p) => +((a.sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))] || 0).toFixed(1));
+window.end = async () => {
+    measuring = false;
+    observer.disconnect();
+    return { frames: frames.length, frameP95: q(frames, .95), frameP99: q(frames, .99), rafP50: q(scripts, .5), rafP95: q(scripts, .95), rafP99: q(scripts, .99), rafMax: q(scripts, 1),
+        inputP95: q(lags, .95), inputP99: q(lags, .99), paintP95: q(paints, .95), paintP99: q(paints, .99), moves };
+};
+window.finish = async lengths => {
+    const start = performance.now();
+    await Promise.all(lengths.map((_, i) => projection.projectStreamTerminal('m' + i, 'completed', context)));
+    const items = lengths.map((_, i) => chat.querySelector(`[data-message-id="m${i}"]`));
+    return { terminalMs: +(performance.now() - start).toFixed(0),
+        complete: items.every((item, i) => item && !item.classList.contains('streaming') && item.textContent.includes(`第 ${i} 位发言`) && (dense || (item.textContent.match(/结尾再来两段/g) || []).length === 6)),
+        inOrder: items.every((item, i) => !i || Boolean(items[i - 1].compareDocumentPosition(item) & 4)) };
+};
+</script></html>
