@@ -258,6 +258,15 @@ body, html {
 }
 
 /* --- 状态指示器 --- */
+/* 允许核对长粘贴。 */
+#input-queue:not(:empty) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 5em;
+    overflow: auto;
+    padding: 4px 10px;
+}
+
 .status-indicator {
     display: flex;
     align-items: center;

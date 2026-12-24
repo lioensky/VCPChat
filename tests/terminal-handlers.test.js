@@ -113,6 +113,8 @@ test('mirrors the shared terminal session: input, output, resize, workspace jump
     assert.equal((await call('terminal:cd', sender, id, 'ws-off')).success, false);
     assert.equal((await call('terminal:cd', sender, id, 'nope')).success, false);
     assert.equal((await call('terminal:cd', sender, id, 42)).success, false);
+    // 回显出现时，原生编辑器可能还没有返回空行确认。
+    await waitFor(() => !executor.getSessionState().inputPending);
     const cd = await call('terminal:cd', sender, id, 'ws-on');
     assert.equal(cd.success, true, cd.error);
     await waitFor(() => viewOutput(sender, id).includes(path.basename(workspaceRoot)));
@@ -211,7 +213,7 @@ test('records AI commands as runs: listed, readable and pushed to watching pages
 
     const marker = `vcp-run-${Date.now()}`;
     // 上一项用例在 user 会话手动输入后关掉视图。记录测试从干净会话开始。
-    if (executor.getSessionState().unsafeHandoff) executor.restartSession();
+    if (executor.getSessionState().inputPending) executor.restartSession();
     executor.ensureMirrorSession();
     const ran = await executor._runCommandForTest(`echo ${marker}`);
     assert.match(ran, new RegExp(marker));
@@ -255,7 +257,7 @@ test('records AI commands as runs: listed, readable and pushed to watching pages
     assert.equal(sender.sent.length, before);
 });
 
-test('closing the last view with unfinished input holds the shell until restart and close', {
+test('a named command follows a manual cd without restart or closing the view', {
     skip: process.platform !== 'win32' ? 'PowerShell terminal pool only' : false, timeout: 60000,
 }, async () => {
     const result = await executor.processToolCall({ command: 'ExecutePowerShell', powershell: "'pool hold probe'" });
@@ -267,13 +269,17 @@ test('closing the last view with unfinished input holds the shell until restart 
     assert.equal(view.success, true, view.error);
     assert.equal(state(), 'idle');
     assert.equal((await call('terminal:write', sender, view.data.id, ' ')).success, true);
-    assert.equal(state(), 'held', 'user input takes the terminal over');
+    assert.equal(state(), 'held', 'the editor has not confirmed an empty buffer');
     await call('terminal:kill', sender, view.data.id);
     assert.equal(state(), 'held', 'closing the view cannot clear a partial command');
     const reopened = await call('terminal:create', sender, { terminalId });
     assert.equal(reopened.success, true, reopened.error);
-    const restarted = await call('terminal:restart', sender, reopened.data.id);
-    assert.equal(restarted.success, true, restarted.error);
+    const next = executor.processToolCall({
+        command: 'ExecutePowerShell', powershell: '"observed=$env:VCP_DUPLEX"', terminalId,
+    });
+    const line = "cd .; $env:VCP_DUPLEX='shared'\r";
+    assert.equal((await call('terminal:write', sender, reopened.data.id, line)).success, true);
+    assert.match((await next).content[0].text, /observed=shared/);
+    assert.equal(state(), 'idle');
     await call('terminal:kill', sender, reopened.data.id);
-    assert.equal(state(), 'idle', 'the new shell is safe to reuse');
 });

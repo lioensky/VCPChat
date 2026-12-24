@@ -160,6 +160,14 @@ body, html {
 }
 
 /* 切换期间的输入结果留在终端正文之外，避免混入屏幕查询。 */
+/* 暂存按键保留空格及换行，窄窗口可以滚动查看。 */
+#input-queue:not(:empty) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 5em;
+    overflow: auto;
+}
+#input-queue:not(:empty),
 #input-status:not(:empty) {
     padding: 4px 10px;
     color: var(--primary-text);

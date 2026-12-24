@@ -84,6 +84,17 @@ html .side-terminal-container:where(.vcp-ui-scope, .vcp-ui-scope *) {
     overflow: hidden;
 }
 
+/* 暂存的按键在正文外换行，长粘贴可以滚动核对。 */
+html .side-terminal-queue:not(:empty):where(.vcp-ui-scope, .vcp-ui-scope *) {
+    padding: 4px 10px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 5em;
+    overflow: auto;
+    color: var(--vcp-ui-text-primary, currentColor);
+    border-inline-start: 2px solid currentColor;
+}
+
 /* 顶栏和浏览器 / Git 顶栏同一套：等高圆角胶囊，底色描边从主题文字色 / 背景色混出来，聚焦只加深描边 */
 html .side-terminal-toolbar:where(.vcp-ui-scope, .vcp-ui-scope *) {
     --side-terminal-pill-h: 32px;

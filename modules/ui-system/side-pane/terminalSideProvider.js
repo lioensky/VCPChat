@@ -294,7 +294,7 @@ export function createTerminalSideProvider({
             }
         };
 
-        // 连接建立之前敲的字先攒着，连上后按顺序补发（打开标签就开始敲，不该丢字）；连不上就丢掉
+        // 连接前的按键也要报告超限和投递失败。
         let pendingInput = '';
         // 超过上限的粘贴主进程会整段拒收，以前悄无声息；在状态栏说一声，过几秒恢复原来的状态
         const noticeRejectedWrite = () => {
@@ -324,6 +324,13 @@ export function createTerminalSideProvider({
         // 自动应答没有这个事件。旧版本若不提供该信号，保守地按人工输入处理。
         let userInput = false;
         const inputSignal = term._core?.coreService?.onUserInput?.(() => { userInput = true; });
+        const sendInput = (data, protocol) => {
+            Promise.resolve(api.terminalWrite?.(session.sessionId, data, protocol)).then(result => {
+                if (result?.success === false) throw new Error(result.error || '终端输入失败');
+            }).catch(error => {
+                if (!session.exited && !session.disposed) setStatus(error.message, 'error');
+            });
+        };
         term.onData((data) => {
             const protocol = Boolean(inputSignal) && !userInput;
             // 回放里的光标等查询属于过去，不能把应答送给现在的进程。
@@ -336,20 +343,16 @@ export function createTerminalSideProvider({
             if (session.exited || session.disposed) return;
             if (!protocol && data) onInput?.();
             if (data.length > WRITE_LIMIT_CHARS) noticeRejectedWrite();
-            else if (session.sessionId) {
-                Promise.resolve(api.terminalWrite?.(session.sessionId, data, protocol)).then(result => {
-                    if (result?.success === false) throw new Error(result.error || '终端输入失败');
-                }).catch(error => {
-                    if (!session.exited && !session.disposed) setStatus(error.message, 'error');
-                });
-            } else if (!protocol && session.connectionOperation && pendingInput.length + data.length <= PENDING_INPUT_LIMIT) {
-                pendingInput += data;
+            else if (session.sessionId) sendInput(data, protocol);
+            else if (!protocol && session.connectionOperation) {
+                if (pendingInput.length + data.length <= PENDING_INPUT_LIMIT) pendingInput += data;
+                else setStatus('连接前暂存空间已满，本次输入未发送', 'error');
             }
         });
         session.flushPendingInput = () => {
             const data = pendingInput;
             pendingInput = '';
-            if (data && session.sessionId) api.terminalWrite?.(session.sessionId, data);
+            if (data && session.sessionId) sendInput(data, false);
         };
         session.dropPendingInput = () => { pendingInput = ''; };
         // The PTY has a single size shared by every view of it (this tab and the terminal window), so a view
@@ -380,6 +383,12 @@ export function createTerminalSideProvider({
         });
 
         const unsubscribeData = api.onTerminalData?.((payload) => {
+            // 待发按键留在视图层，不能出现在读屏、回放或命令输出里。
+            if (payload?.id === session.sessionId && typeof payload.inputQueue === 'string') {
+                session.inputQueue = payload.inputQueue;
+                session.view?.render();
+                return;
+            }
             if (payload?.id === session.sessionId && typeof payload.data === 'string') {
                 const data = normalizePowerShellReadlineRedraw(payload.data, session.powershell);
                 if (payload.replay) {
@@ -468,14 +477,10 @@ export function createTerminalSideProvider({
             if (res.data.windowsPty && typeof res.data.windowsPty === 'object') term.options.windowsPty = res.data.windowsPty;
             // Windows 使用 pwsh / powershell，其余平台使用 Shell 执行器。
             session.powershell = Boolean(res.data.windowsPty);
+            session.inputQueue = res.data.inputQueue || '';
             setStatus('已连接终端', 'connected', session.agent
                 ? `已连接 Agent 终端 ${session.terminalId}${res.data.pid ? ` · PID ${res.data.pid}` : ''}`
                 : `已连接终端${res.data.pid ? ` · PID ${res.data.pid}` : ''}`);
-            // 关掉最后一个视图后仍可能留有输入，重开时说明恢复方式。
-            if (res.data.unsafeHandoff) {
-                setStatus(session.agent ? '仍在接管，退出或重启会话后关闭标签可交还终端'
-                    : '可能留有手动输入，退出或重启会话后可恢复自动输入', 'held');
-            }
             if (Number.isInteger(res.data.cols) && Number.isInteger(res.data.rows)) session.ptySize = { cols: res.data.cols, rows: res.data.rows };
             // 已有的输出是按 PTY 当时的尺寸排的（ConPTY 用绝对光标位置重绘整屏），
             // 按这个视图的尺寸画会留下大段空行、命令行错位。先按 PTY 的尺寸画完回放，再改成自己的尺寸，xterm 自己重排
@@ -642,10 +647,12 @@ export function createTerminalSideProvider({
             actions.append(clearBtn, divider, restartBtn);
 
             toolbar.append(wsPill, statusEl, actions);
-            container.append(toolbar);
+            const inputQueue = doc.createElement('div');
+            inputQueue.className = 'side-terminal-queue';
+            container.append(toolbar, inputQueue);
             viewElement.appendChild(container);
 
-            // state: connected | held | pending | exited | error
+            // state: connected | pending | exited | error
             const renderStatus = ({ text, state = 'pending', title = '' }) => {
                 statusEl.textContent = state === 'connected' ? '' : text;
                 statusEl.dataset.state = state;
@@ -704,6 +711,7 @@ export function createTerminalSideProvider({
             let cancelFit = null;
             const view = { isDisplayed, render: () => {
                 renderStatus(session.status);
+                inputQueue.textContent = session.inputQueue || '';
                 wsSelect.value = session.workspaceId;
                 // 单会话宿主没有切换器，回收后保留末屏并禁用操作。
                 const offline = !session.sessionId || session.exited || session.status.state === 'pending';

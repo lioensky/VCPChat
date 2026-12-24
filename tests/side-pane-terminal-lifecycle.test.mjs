@@ -367,7 +367,7 @@ test('Ctrl+C with a selection copies instead of interrupting the shared shell; p
 });
 
 
-// 自动粘贴使用请求回包，不写入人工接管通道。
+// 自动粘贴使用请求回包，不写入用户输入队列。
 test('AI sidebar requests query the selected xterm and return paste bytes separately from manual input', async () => {
     const h = fixture();
     const manual = [];
@@ -407,15 +407,14 @@ test('a restart confirmation accepted after reclamation cannot restart the expir
     } finally { await h.cleanup(); }
 });
 
-test('reopening a held shell explains recovery and the hint goes away on restart', async () => {
-    const h = fixture({ create: async () => ({ success: true, data: { id: 'v', unsafeHandoff: true } }) });
+test('reopening a busy shell shows pending input outside xterm until delivery', async () => {
+    const h = fixture({ create: async () => ({ success: true, data: { id: 'v', inputQueue: '待发送　cd abc' } }) });
     try {
         await h.provider.openTerminalTab({ terminalId: 't2' });
-        assert.match(h.status().textContent, /接管.*重启/);
-        h.retry().click();
-        await settle();
-        assert.deepEqual(h.restarts, ['v']);
-        assert.equal(h.status().textContent, '');
+        const queue = h.doc.querySelector('.side-terminal-queue');
+        assert.equal(queue.textContent, '待发送　cd abc');
+        h.listeners.get('data')({ id: 'v', inputQueue: '' });
+        assert.equal(queue.textContent, '');
     } finally { await h.cleanup(); }
 });
 

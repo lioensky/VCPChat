@@ -34,7 +34,8 @@ contextBridge.exposeInMainWorld('shellAPI', {
      * 发送原始按键输入到 PTY（用于终端直接输入模式）
      * @param {string} data - 原始按键数据
      */
-    sendInput: (data) => ipcRenderer.send('shell-input', data),
+    // 协议应答不参加按键排队。
+    sendInput: (data, protocol) => ipcRenderer.send('shell-input', data, protocol),
     
     /**
      * 发送完整命令到 PTY（用于输入框模式，会自动添加换行符）

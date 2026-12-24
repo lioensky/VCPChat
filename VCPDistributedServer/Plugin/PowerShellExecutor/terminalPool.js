@@ -72,7 +72,9 @@ function createTerminalPool(options = {}) {
             interactive: false,
             interaction: null,
             broken: false,
-            held: false, // 用户在侧栏或窗口里接管了这个 Agent 终端：不再自动分给别的调用，也不按空闲回收
+            // 两类终端共用一个编辑状态。held 兼容原有的池状态读取。
+            manualInputPending: false,
+            get held() { return this.kind === 'agent' && this.manualInputPending; },
             createdAt: at,
             lastActivityAt: at,
             removed: false,
@@ -102,7 +104,7 @@ function createTerminalPool(options = {}) {
 
     function isFree(terminal) {
         return !terminal.removed && !terminal.lease && terminal.queue.length === 0
-            && !terminal.interactive && !terminal.broken && !terminal.held;
+            && !terminal.interactive && !terminal.broken && !terminal.manualInputPending;
     }
 
     function touch(terminal) {
@@ -150,9 +152,14 @@ function createTerminalPool(options = {}) {
 
     /** 终端空出来后：先给它自己队列里的人，再给池上等着的人（只有 Agent 终端） */
     function dispatch(terminal) {
-        if (terminal.removed || terminal.lease || terminal.broken) return;
+        if (terminal.removed || terminal.lease || terminal.broken || terminal.manualInputPending) return;
         const next = terminal.queue.shift();
         if (next) {
+            if (next.manual) {
+                next.deliver(next.data);
+                emitChange('input', terminal);
+                return;
+            }
             settleWaiter(next);
             next.resolve(grant(terminal, next.owner));
             return;
@@ -177,9 +184,9 @@ function createTerminalPool(options = {}) {
         return agentTerminals().find(isFree) || null;
     }
 
-    function waitFor(list, owner, { signal, timeoutMessage, terminal }) {
+    function waitFor(list, owner, { signal, timeoutMessage, terminal, label }) {
         return new Promise((resolve, reject) => {
-            const waiter = { owner, resolve, reject, timer: null, signal, onAbort: null };
+            const waiter = { owner, label, resolve, reject, timer: null, signal, onAbort: null };
             const leave = (error) => {
                 const index = list.indexOf(waiter);
                 if (index === -1) return;
@@ -199,7 +206,10 @@ function createTerminalPool(options = {}) {
                 waiter.onAbort = () => leave(new TerminalPoolError('CANCELLED', '调用已取消，已从排队中移除。'));
                 signal.addEventListener?.('abort', waiter.onAbort, { once: true });
             }
-            list.push(waiter);
+            // 还在输入的草稿不占提交顺序，回车后才排在后续点名调用前。
+            const draft = list.findIndex(item => item.manual && !item.complete);
+            if (draft === -1) list.push(waiter);
+            else list.splice(draft, 0, waiter);
             if (terminal) emitChange('queued', terminal);
         });
     }
@@ -222,15 +232,17 @@ function createTerminalPool(options = {}) {
             }
             const reason = request.allowBlocked ? '' : blockedReason(terminal);
             if (reason) return Promise.reject(new TerminalPoolError('BLOCKED', reason));
-            if (!terminal.lease && terminal.queue.length === 0 && !terminal.broken) {
+            if (!terminal.lease && !terminal.queue.length && !terminal.broken
+                && !terminal.manualInputPending) {
                 return Promise.resolve(grant(terminal, owner));
             }
-            if (terminal.queue.length >= config.queueLimit) {
+            if (terminal.queue.filter(item => !item.manual).length >= config.queueLimit) {
                 return Promise.reject(new TerminalPoolError('QUEUE_FULL',
                     `终端 ${terminal.id} 已有 ${terminal.queue.length} 个调用在排队（上限 ${config.queueLimit}）。`
                     + '不带 terminalId 可以用别的终端。'));
             }
             return waitFor(terminal.queue, owner, {
+                label: request.label,
                 signal: request.signal,
                 terminal,
                 timeoutMessage: `在终端 ${terminal.id} 排队超过 ${Math.round(config.queueWaitMs / 1000)} 秒仍没轮到，`
@@ -256,7 +268,9 @@ function createTerminalPool(options = {}) {
         if (!lease || lease.released) return;
         lease.background = true;
         const terminal = lease.terminal;
-        for (const waiter of terminal.queue.splice(0)) {
+        for (const waiter of terminal.queue.slice()) {
+            if (waiter.manual) continue;
+            terminal.queue.splice(terminal.queue.indexOf(waiter), 1);
             settleWaiter(waiter);
             waiter.reject(new TerminalPoolError('BLOCKED', message || blockedReason(terminal)));
         }
@@ -274,12 +288,36 @@ function createTerminalPool(options = {}) {
         emitChange('interactive', terminal);
     }
 
-    /** 用户接管 / 交还一个 Agent 终端 */
-    function setHeld(terminal, value) {
-        if (!terminal || terminal.kind !== 'agent' || terminal.held === Boolean(value)) return;
-        terminal.held = Boolean(value);
+    // 人工按键和点名调用共用顺序。未结束的按键组不能被后来的调用拆开。
+    function enqueueInput(terminal, data, deliver) {
+        const queue = terminal.queue;
+        let draft = queue.find(item => item.manual && !item.complete);
+        if (!draft) {
+            draft = { manual: true, data: '', deliver };
+            queue.push(draft);
+        }
+        draft.data += data;
+        draft.complete = /[\r\n]$/.test(data);
         touch(terminal);
-        if (!terminal.held) servePoolWaiters();
+        emitChange('input', terminal);
+    }
+
+    // 续行属于已开始的人工输入。即使中间有点名调用也不能让出编辑器。
+    function continueInput(terminal) {
+        if (terminal.removed || terminal.lease || !terminal.manualInputPending) return;
+        const index = terminal.queue.findIndex(item => item.manual);
+        if (index < 0) return;
+        const [next] = terminal.queue.splice(index, 1);
+        next.deliver(next.data);
+        emitChange('input', terminal);
+    }
+
+    function setHeld(terminal, value) {
+        if (!terminal) return;
+        if (terminal.manualInputPending === Boolean(value)) return;
+        terminal.manualInputPending = Boolean(value);
+        touch(terminal);
+        if (!value) dispatch(terminal);
         emitChange('held', terminal);
     }
 
@@ -294,6 +332,11 @@ function createTerminalPool(options = {}) {
     function resetTerminal(terminal) {
         if (!terminal) return;
         terminal.broken = false;
+        terminal.manualInputPending = false;
+        // 不能换数组，超时和取消还引用原队列。按键不得投给重建后的进程。
+        for (let i = terminal.queue.length - 1; i >= 0; i--) {
+            if (terminal.queue[i].manual) terminal.queue.splice(i, 1);
+        }
         terminal.interactive = false;
         terminal.interaction = null;
         if (terminal.lease) {
@@ -311,6 +354,7 @@ function createTerminalPool(options = {}) {
         terminal.removed = true;
         terminals.delete(terminal.id);
         for (const waiter of terminal.queue.splice(0)) {
+            if (waiter.manual) continue;
             settleWaiter(waiter);
             waiter.reject(new TerminalPoolError('REMOVED', `终端 ${terminal.id} 已关闭（${reason}）。`));
         }
@@ -331,7 +375,7 @@ function createTerminalPool(options = {}) {
     function sweepIdle() {
         const cutoff = now() - config.idleReclaimMs;
         for (const terminal of agentTerminals()) {
-            // 交互程序（codex、snow 之类）和用户接管的终端可能有人在用，不按空闲回收。
+            // 交互程序、人工输入和排队中的终端不按空闲回收。
             // 回执异常的终端谁也用不了，闲置到期同样回收，免得占满名额
             const stale = terminal.broken && !terminal.held && terminal.queue.length === 0;
             if ((isFree(terminal) || stale) && terminal.lastActivityAt <= cutoff) remove(terminal, 'idle');
@@ -354,7 +398,7 @@ function createTerminalPool(options = {}) {
         else if (terminal.lease?.background) state = 'background';
         else if (terminal.lease) state = 'busy';
         else if (terminal.interactive) state = 'interactive';
-        else if (terminal.held) state = 'held';
+        else if (terminal.manualInputPending) state = 'held';
         return {
             id: terminal.id,
             kind: terminal.kind,
@@ -394,6 +438,8 @@ function createTerminalPool(options = {}) {
         markBackground,
         setInteractive,
         setHeld,
+        enqueueInput,
+        continueInput,
         setBroken,
         resetTerminal,
         remove,

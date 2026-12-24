@@ -237,6 +237,9 @@
       "VCPDistributedServer/Plugin/PowerShellExecutor/commandRunStore.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/commandCapture.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/terminalPool.js",
+      "VCPDistributedServer/Plugin/PowerShellExecutor/shellEditor.js",
+      "VCPDistributedServer/Plugin/PowerShellExecutor/commandSecurityCheck.js",
+      "VCPDistributedServer/Plugin/PowerShellExecutor/secretRedactor.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/backgroundTaskStore.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/terminalOutputSanitizer.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/command-output-parser.js",
@@ -268,6 +271,11 @@
     },
     "afterPack": "scripts/electron-builder-bootstrap-hooks.cjs",
     "mac": {
+      "files": [
+        "VCPDistributedServer/Plugin/PTYShellExecutor/*.js",
+        "VCPDistributedServer/Plugin/PTYShellExecutor/plugin-manifest.json",
+        "VCPDistributedServer/Plugin/PTYShellExecutor/gui/**/*"
+      ],
       "category": "public.app-category.productivity",
       "icon": "assets/icon.icns"
     },
@@ -276,6 +284,11 @@
       "icon": "assets/icon.ico"
     },
     "linux": {
+      "files": [
+        "VCPDistributedServer/Plugin/PTYShellExecutor/*.js",
+        "VCPDistributedServer/Plugin/PTYShellExecutor/plugin-manifest.json",
+        "VCPDistributedServer/Plugin/PTYShellExecutor/gui/**/*"
+      ],
       "target": "AppImage",
       "icon": "assets"
     }
