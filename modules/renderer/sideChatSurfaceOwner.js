@@ -876,10 +876,26 @@ export async function mountSideChatSurface(container, {
     async function watchPendingRun() {
         const chatAPI = chatCapabilities?.electronAPI;
         if (typeof chatAPI?.subscribeChatStream !== 'function') return;
-        const run = await observeChatRun({ chatAPI, target: {
-            itemType: 'agent', itemId: descriptor.child.itemId, topicId: descriptor.child.topicId,
-        } });
-        if (!run) return;
+        let checked = false, held = false;
+        const release = () => { if (held) { form.removeAttribute('aria-busy'); updateComposerState(); } };
+        // 历史读完还没查清上一条是否在生成（请求刚登记就刷新）：先拦住发送。
+        void Promise.resolve().then(() => loadPromise).then(() => {
+            if (checked || isDisposed) return;
+            held = true;
+            form.setAttribute('aria-busy', 'true');
+            updateComposerState();
+        });
+        let run;
+        try {
+            run = await observeChatRun({ chatAPI, target: {
+                itemType: 'agent', itemId: descriptor.child.itemId, topicId: descriptor.child.topicId,
+            } });
+        } catch (error) { release(); throw error; } finally { checked = true; }
+        if (!run) {
+            if (held && !isDisposed) await loadHistoryFn().catch(() => {});
+            release();
+            return;
+        }
         if (isDisposed) { run.dispose(); return; }
         pendingRun = run;
         form.setAttribute('aria-busy', 'true');

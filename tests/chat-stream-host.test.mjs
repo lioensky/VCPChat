@@ -892,6 +892,25 @@ test('侧聊：上游接受了中止却不断流时，三秒后由主进程断�
     } finally { await f.close(); }
 });
 
+test('侧聊：请求刚登记、会话还没就绪就刷新，新界面仍能等到这条回复', async () => {
+    const f = await fixture(sideOn);
+    try {
+        const file = f.topicHistory(SIDE, [question]);
+        const sending = f.request(f.doc, SIDE, 's1');
+        assert.equal(f.tasks().length, 1);
+        f.reload();
+        f.doc = f.openDocument();
+        const watching = observeChatRun({ chatAPI: f.doc.api, target: sideScope });
+        await sending;
+        const run = await watching;
+        assert.equal(run?.messageId, 's1');
+        f.network.stream.enqueue(sse(text('回答')));
+        f.network.stream.enqueue(sse('[DONE]'));
+        assert.equal((await run.done).type, 'committed');
+        assert.deepEqual(file.read().map(m => m.content), ['问', '回答']);
+    } finally { await f.close(); }
+});
+
 test('开关关闭时各入口仍是原事件：逐片直送、无宿主标记、不落盘', async () => {
     for (const topicId of [SIDE, 'assistant_chat', `voicechat_${scope.itemId}`]) {
         const f = await fixture({ enabled: false });

@@ -669,6 +669,21 @@ test('刷新后上一条回复仍在生成时，消息按钮不把文字塞进�
     } finally { await handle.dispose(); dom.window.close(); }
 });
 
+test('还没查清上一条回复是否在生成时先不能发送，查清后放开', async () => {
+    const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
+    const f = pendingRunCaps();
+    let answer = null;
+    f.caps.electronAPI.subscribeChatStream = () => new Promise(resolve => { answer = resolve; });
+    const handle = await mountSideChatSurface(container, { descriptor: pendingDescriptor, chatCapabilities: f.caps });
+    try {
+        const form = container.querySelector('form');
+        await waitFor(() => f.loads() === 1 && form.hasAttribute('aria-busy'));
+        answer(null);
+        await waitFor(() => !form.hasAttribute('aria-busy'));
+        assert.equal(f.loads(), 2, '等待期间可能已经存上，重读一次');
+    } finally { await handle.dispose(); dom.window.close(); }
+});
+
 test('刷新后上一条回复没有生成：放开输入并说明原因', async () => {
     const dom = new JSDOM('<div id="c"></div>'), container = dom.window.document.querySelector('#c');
     const f = pendingRunCaps();

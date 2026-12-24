@@ -89,6 +89,7 @@ function createChatStreamHost({
             finish() { op.streaming = false; },
         };
         op.ended = new Promise(resolve => { op.end = resolve; });
+        op.connected = new Promise(resolve => { op.ready = resolve; });
         ops.set(id, op);
         if (entry.durable) owners.set(ownerKey(op), op);
         return op;
@@ -112,6 +113,7 @@ function createChatStreamHost({
         op.session = session;
         try { op.facts = subscriptions?.open({ messageId: op.id, operationId: op.operationId, session }); }
         catch (error) { logger.warn('[ChatStreamHost] subscription open failed', error.message); }
+        op.ready();
         let tail = '';
         session.subscribe(event => {
             if (event.type !== 'chunk' || op.desktopPush) return;
@@ -153,6 +155,8 @@ function createChatStreamHost({
             let key;
             try { key = conversationKey(target); } catch { return null; }
             op = [...ops.values()].findLast(entry => entry.key === key && !entry.saved && !entry.retired);
+            // 已登记、会话还没就绪：等它就绪或结束再答复，否则界面会以为没有未完成的回复。
+            if (op && !op.facts && !op.session && !op.terminal) return Promise.race([op.connected, op.ended]).then(() => subscribe(sender, target, level));
         }
         if (!op?.facts || !Object.values(STREAM_LEVELS).includes(level)) return null;
         const view = views.get(sender);
