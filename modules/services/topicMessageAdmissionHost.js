@@ -194,6 +194,7 @@ async function createTopicMessageAdmissionHost({
                 return history.filter(item => !isQuestion(item) && !isReply(item));
             }, { requireExisting: true });
         } catch (error) { return { success: false, error: error.message || String(error) }; }
+        historyQueue.forget?.(replyId);
         if (question) await service.returnMessage(scope, question, replyId).catch(error => logger.warn?.('[Admission] return failed', error.message));
         return { success: true };
     };

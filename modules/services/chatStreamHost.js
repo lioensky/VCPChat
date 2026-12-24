@@ -1,5 +1,6 @@
 'use strict';
 const { conversationKey } = require('./historyMutationQueue');
+const { replyIndex } = require('./quitReplies');
 const { REQUEST_ID_PATTERN } = require('./senderTaskRegistry');
 const { STREAM_LEVELS } = require('./streamSubscriptions');
 const { onSenderGone } = require('../ipc/senderLifetime');
@@ -39,6 +40,7 @@ function createChatStreamHost({
     const views = new Map(); // webContents → 它当前的文档；订阅和授权都随文档失效
     let main = null; // 主窗当前文档，接手归它的运行
     let quitting = null; // 退出时要写的运行；停下之后收尾一律由退出流程做
+    let stopped = null;
     // 文档标识在接回时由 preload 带来；换文档后旧文档迟到的请求凭它拒绝。
     const isCurrent = (sender, document) => views.has(sender) && views.get(sender).document === document;
 
@@ -223,6 +225,8 @@ function createChatStreamHost({
         retire(op);
     }
 
+    const finalMessage = op => ({ ...structuredClone(op.terminal.terminalMessage), ...(op.entry.admitted ? { admissionTerminal: true } : {}) });
+
     function commit(op) {
         if (op.retracted) return Promise.resolve({ success: true, messageId: op.id, retracted: true });
         if (op.retired && !op.saved) return Promise.resolve(STALE);
@@ -231,16 +235,11 @@ function createChatStreamHost({
         // 超时不代表没写：原写入未落定时，重试只等它，不发第二次。
         op.write ??= (async () => {
             if (op.entry.admitted) await admission.validate(op.scope);
-            const terminal = { ...structuredClone(op.terminal.terminalMessage), ...(op.entry.admitted ? { admissionTerminal: true } : {}) };
+            const terminal = finalMessage(op);
             // 与 topic-admission:persist-assistant 相同的按 ID 合并规则。
             await historyQueue.mutate(op.scope, history => {
                 const index = history.findIndex(item => item.id === op.id);
-                if (index < 0) {
-                    // 没有占用的入口，补存可能晚于后来的提问：按时间放回原位。
-                    const at = op.entry.admitted ? history.length
-                        : history.findLastIndex(item => !(Number(item.timestamp) > terminal.timestamp)) + 1;
-                    return history.toSpliced(at, 0, terminal);
-                }
+                if (index < 0) return history.toSpliced(replyIndex(history, terminal, op.scope), 0, terminal);
                 if (history[index].role !== 'assistant') throw new Error('终稿 ID 与非 assistant 消息冲突');
                 history[index] = { ...history[index], ...terminal };
                 if (!terminal.assistantSegments) delete history[index].assistantSegments;
@@ -444,7 +443,10 @@ function createChatStreamHost({
             op.claimed = true;
             retire(op);
             step(op);
-        } else if (!op.entry.admitted) abandon(op); // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容
+        } else if (!op.entry.admitted) { // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容，只在退出时替它再存一次
+            if (!op.retired) historyQueue.hold(op.scope, finalMessage(op));
+            abandon(op);
+        }
         return result;
     }
 
@@ -477,8 +479,8 @@ function createChatStreamHost({
     return {
         /** 应用退出：停下并写完已生成的部分；撤回中的等它删完。 */
         saveForQuit: () => Promise.all([...stopForQuit().map(commit), ...[...ops.values()].map(op => op.removal)]),
-        /** 系统关机：停下并交出还没写进历史的部分。 */
-        partialReplies: () => stopForQuit().filter(op => !op.saved).map(op => ({ scope: op.scope, message: op.terminal.terminalMessage })),
+        /** 停下并交出当时还没写进历史的部分；再问给同一份。 */
+        partialReplies: () => stopped ??= stopForQuit().map(op => ({ scope: op.scope, message: finalMessage(op) })),
         begin, connect, emit, finish, attach, receipt, retract, subscribe, grant, isCurrent,
         preview: (op, value) => fact(op, 'preview', value),
         acknowledge(sender, message) { views.get(sender)?.watchers.get(message?.subscriptionId)?.ack(message); },

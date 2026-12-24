@@ -1266,10 +1266,10 @@ export async function mountSideChatSurface(container, {
                 || hasUnsavedChanges || attachmentsOwner.count > 0 || messageEditor.isEditing()
                 || form.hasAttribute('aria-busy'));
         },
-        // 仅报告真正在途的请求/重生成/持久化写盘，排除纯草稿/附件/编辑框状态，供主窗口关闭守卫使用
+        // 仅报告真正在途的请求/重生成/持久化写盘和没存上的回复，排除纯草稿/附件/编辑框状态，供主窗口关闭守卫使用
         hasActiveOperation() {
             return !isDisposed && (Boolean(activeSendController) || unsavedReplies.size > 0 || isRegenerating || isDeletingMessage
-                || isSavingMessageEdit || pendingHistoryWrites.size > 0
+                || isSavingMessageEdit || pendingHistoryWrites.size > 0 || hasUnsavedChanges
                 || form.hasAttribute('aria-busy'));
         },
         focus() {

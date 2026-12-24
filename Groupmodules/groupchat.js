@@ -90,6 +90,7 @@ let groupStreamHost = null; // 所有入口都关闭时为空
 let jevSessionOrchestrator = null;
 const groupStreamCallbacks = new Map();
 const ordinaryGroupRuns = new Map();
+let stoppedReplies = null; // 退出时停下的发言，见 partialReplies
 let quitting = false; // 退出中：正在发言的停下保存，后面的不再开始
 
 function getGroupQueueKey(groupId, topicId) {
@@ -3185,14 +3186,15 @@ async function saveRepliesForQuit() {
     while (hasActiveGroupWork()) await new Promise(resolve => setTimeout(resolve, 20));
 }
 
-/** 正在发言、还没写进历史的部分。 */
+/** 停下并交出正在发言、还没写进历史的部分；再问给同一份。 */
 function partialReplies() {
-    const replies = [...activeRequestControllers.values()].map(({ groupId, topicId, partial }) => {
+    if (stoppedReplies) return stoppedReplies;
+    stoppedReplies = [...activeRequestControllers.values()].map(({ groupId, topicId, partial }) => {
         const message = partial?.();
         return message && { scope: getGroupHistoryDescriptor(groupId, topicId), message };
     }).filter(Boolean);
     stopForQuit();
-    return replies;
+    return stoppedReplies;
 }
 
 module.exports = {

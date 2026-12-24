@@ -387,6 +387,7 @@ let audioEngineStopPromise = null;
 let isAudioEngineStopping = false;
 let appQuitCleanupPromise = null;
 let isFinalizingQuit = false;
+let quitCleanupDone = false;
 let receivedShutdownSignal = false;
 const composerDraftStore = createComposerDraftStore({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
 const MAIN_RENDERER_CRASH_WINDOW_MS = 60_000;
@@ -803,9 +804,10 @@ const quitReplyParts = () => ({ admission: topicAdmissionHost?.service, historyQ
 
 // 系统关机、注销、重启时不发 before-quit，这个事件返回后进程随时会被结束。
 app.on('browser-window-created', (_event, win) => win.on('session-end', () => {
-    if (app.isQuitting || !historyMutationQueue) return;
+    if (!historyMutationQueue) return; // 退出清理已经把历史写完
+    quitReplies.saveRepliesSync(quitReplyParts()); // 正常退出途中关机也补写，已经写上的不重复
+    if (app.isQuitting) return;
     app.isQuitting = true;
-    quitReplies.saveRepliesSync(quitReplyParts());
     composerDraftStore.persistOnExitSync();
     app.quit();
 }));
@@ -881,6 +883,7 @@ async function performQuitCleanup() {
         topicAdmissionHost = null;
         topicConversationResolver = null;
         await quitReplies.within(historyMutationQueue?.dispose?.(), drainLimitMs);
+        historyMutationQueue?.flushForQuit({ retryMs: 1000, last: true }); // 文件一直被占的，最后再试一次
         historyMutationQueue = null;
         pluginAgentOperationService = null;
         if (chartService) {
@@ -2380,22 +2383,23 @@ if (!gotTheLock) {
     process.on('SIGINT', () => handleGracefulShutdownSignal('SIGINT'));
 
     app.on('before-quit', async (event) => {
-        if (isFinalizingQuit) {
-            return;
-        }
+        if (quitCleanupDone) return;
+        event.preventDefault();
+        if (isFinalizingQuit) return; // 清理还没做完，做完会再次退出
 
         // 优化：立即隐藏所有窗口提供即时反馈，因为主进程清理（如音频引擎、分布式服务器）可能耗时数秒
         BrowserWindow.getAllWindows().forEach(w => {
             if (!w.isDestroyed()) w.hide();
         });
 
-        event.preventDefault();
         isFinalizingQuit = true;
         try {
             await performQuitCleanup();
         } catch (error) {
             console.warn('[Main] Cleanup before quit encountered an issue:', error);
         } finally {
+            historyMutationQueue?.flushForQuit({ retryMs: 1000, last: true }); // 清理中途出错，没走到最后那次补写
+            quitCleanupDone = true;
             app.quit();
         }
     });

@@ -594,7 +594,7 @@ async function speaking(options) {
     await f.admission.submit({ scope, message: { id: 'later', role: 'user', content: '排着的' }, triggerPolicy: 'reply' });
     return f;
 }
-const quitGroup = f => saveRepliesForQuit({ admission: f.admission, sources: [f.groupChat], timeoutMs: 3000 });
+const quitGroup = f => saveRepliesForQuit({ admission: f.admission, historyQueue: f.queue, sources: [f.groupChat], timeoutMs: 3000 });
 
 for (const entries of [ALL, null]) {
     test(`退出（${entries ? '开关开' : '开关关'}）：正在发言的存成已中止，后面的不再发言，排队留着`, async () => {
@@ -619,5 +619,17 @@ test('关机：群聊已生成的部分当场写入，随后的收尾不重复�
         assert.deepEqual(f.replies().map(reply => [reply.content, reply.interrupted]), [['说到一半', true]]);
         await quitGroup(f);
         assert.equal(f.replies().length, 1);
+    } finally { await f.close(); }
+});
+
+test('退出时第一次没写上的群聊发言会补写，窗口用旧历史整份保存盖不掉', async () => {
+    const f = await speaking();
+    try {
+        const stale = f.history();
+        f.control.failWrites = 1;
+        await quitGroup(f);
+        assert.deepEqual(f.replies().map(reply => reply.content), ['说到一半']);
+        await f.queue.replace(scope, stale, { requireExisting: true });
+        assert.deepEqual(f.replies().map(reply => reply.content), ['说到一半']);
     } finally { await f.close(); }
 });

@@ -91,7 +91,7 @@ test('没存上的那条被重新回复换掉后，排队中的保存不会把�
                 world.finish(streams[1]);
                 await waitFor(() => file.read().some(message => body(message) === '乙'));
             } else await waitFor(() => f.control.failWrites === 0 && page.live().length === 8);
-            await waitFor(() => !page.busy() && !page.handle.hasActiveOperation());
+            await waitFor(() => !page.busy() && page.handle.hasActiveOperation() === !accepted); // 仍没存上的，退出前要提醒
             await pause(200);
             assert.equal(texts(file.read()).includes('甲'), false);
             assert.equal(texts(page.live()).includes('甲'), !accepted);

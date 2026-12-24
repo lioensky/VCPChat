@@ -22,7 +22,6 @@ const { describeChatRequestError, readChatHttpError, chatResponseError } = requi
 const { createSleepStreamIdle, getChatStreamDispatcher } = require('../chat/sleepStreamIdle');
 const { createSleepStreamRequests } = require('../chat/sleepStreamRequests');
 const { applyHostedNativeFc } = require('../chat/hostedNativeFc');
-const { mergeStoppedReply } = require('../services/quitReplies');
 const { createGroupStreamHistory } = require('../../Groupmodules/groupHostedHistory');
 const { createTopicMarkerStore, normalizeTopicMarker } = require('../services/topicMarkerStore');
 const { calculateTopicUnreadCount, isAuthoritativeUnreadSource } = require('../shared/topicUnread');
@@ -1656,21 +1655,31 @@ function initialize(mainWindow, context) {
         let trajectoryCall = null; // 侧栏「调用轨迹」的记录句柄；记录器自己吞掉一切异常
         const replyStartedAt = Date.now();
         let received = null; // 由窗口保存的回复另攒一份正文和工具分段，只在退出时用
+        /** 由主进程替窗口写的一份；没收到内容时为空。 */
+        const ownReply = (message, finishReason) => {
+            const { assistantSegments, ...fields } = message ?? { content: received.text, ...received.fields() };
+            if (!received.text.trim() && !assistantSegments) return null;
+            return { scope: { itemType: 'agent', itemId: context.agentId, topicId: context.topicId }, message: {
+                id: messageId, role: 'assistant', agentId: context.agentId, topicId: context.topicId, name: context.agentName,
+                timestamp: replyStartedAt, isThinking: false, finishReason, ...fields,
+                ...(assistantSegments ? { assistantSegments } : {}), avatarUrl: context.avatarUrl, avatarColor: context.avatarColor,
+            } };
+        };
         const windowReply = {
             /** 停下并返回已生成的部分；已经结束或没收到内容时为空。 */
             stop() {
                 if (sentTerminal || streamTask.controller.signal.aborted) return null;
                 sentTerminal = true;
                 clearTimeout(relayTimer);
-                const { assistantSegments, ...fields } = lane?.finish({ type: 'end', cancelled: true, messageId, context }).terminalMessage
-                    ?? { content: received.text, ...received.fields() };
+                const reply = ownReply(lane?.finish({ type: 'end', cancelled: true, messageId, context }).terminalMessage, 'cancelled');
                 streamTask.controller.abort('app-quit');
-                if (!received.text.trim() && !assistantSegments) return null;
-                return { scope: { itemType: 'agent', itemId: context.agentId, topicId: context.topicId }, message: {
-                    id: messageId, role: 'assistant', agentId: context.agentId, topicId: context.topicId, name: context.agentName,
-                    timestamp: replyStartedAt, isThinking: false, finishReason: 'cancelled', ...fields,
-                    ...(assistantSegments ? { assistantSegments } : {}), avatarUrl: context.avatarUrl, avatarColor: context.avatarColor,
-                } };
+                return reply;
+            },
+            /** 正常结束：窗口随后保存。存上之前主进程留一份，这时退出或关机也不丢。 */
+            ended(message) {
+                if (!windowReplies.delete(windowReply)) return;
+                const reply = ownReply(message, 'completed');
+                if (reply) historyMutationQueue?.hold?.(reply.scope, reply.message, { temporary: true });
             },
         };
         const finishStreamTask = () => {
@@ -1709,9 +1718,14 @@ function initialize(mainWindow, context) {
                 else if (lane && (payload.type === 'end' || payload.type === 'error')) {
                     sentTerminal = true;
                     clearTimeout(relayTimer);
-                    deliver(lane.finish(payload));
+                    const packet = lane.finish(payload);
+                    if (payload.type === 'end') windowReply.ended(packet.terminalMessage);
+                    deliver(packet);
                 }
-                else event.sender.send(streamChannel, { ...payload, streamOperationId, ...windowFacts });
+                else {
+                    if (payload.type === 'end') windowReply.ended();
+                    event.sender.send(streamChannel, { ...payload, streamOperationId, ...windowFacts });
+                }
                 return true;
             } catch (error) {
                 console.warn(`[Main - sendToVCP] Dropped stream event for ${messageId}:`, error.message);
@@ -2259,16 +2273,14 @@ function initialize(mainWindow, context) {
         }
     };
     ipcMain.handle('send-to-vcp', (...args) => (quitting ? { streamError: true, aborted: true, error: '应用正在退出，请求未发出' } : sendToVCP(...args)));
+    let stoppedReplies = null;
     const stopWindowReplies = () => {
         quitting = true;
-        return [...windowReplies].map(reply => reply.stop()).filter(Boolean);
+        return stoppedReplies ??= [...windowReplies].map(reply => reply.stop()).filter(Boolean);
     };
     // 见 modules/services/quitReplies.js
     quitSource = {
-        saveRepliesForQuit: () => Promise.all([
-            ...stopWindowReplies().map(({ scope, message }) => historyMutationQueue.mutate(scope, history => mergeStoppedReply(history, message), { requireExisting: true })),
-            streamHost?.saveForQuit(),
-        ]),
+        saveRepliesForQuit: () => streamHost?.saveForQuit(),
         partialReplies: () => [...stopWindowReplies(), ...(streamHost?.partialReplies() ?? [])],
     };
 

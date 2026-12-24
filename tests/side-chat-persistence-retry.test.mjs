@@ -186,7 +186,9 @@ test('another failed side retry keeps the unsaved badge and close protection', a
     assert.equal(f.handle.getUnsavedStatus().hasUnsavedChanges, true);
     assert.equal(f.doc.querySelector('.side-chat-persistence-badge').hidden, false);
     assert.equal((await f.handle.requestClose()).closed, false);
+    assert.equal(f.handle.hasActiveOperation(), true, '退出应用前也要提醒');
     assert.equal((await f.handle.retryPersistence()).ok, true);
+    assert.equal(f.handle.hasActiveOperation(), false);
     assert.deepEqual((await f.read()).map(message => message.id), ['question', 'answer']);
     assert.equal(f.handle.getUnsavedStatus().hasUnsavedChanges, false);
     assert.equal(f.doc.querySelector('.side-chat-persistence-badge').hidden, true);
