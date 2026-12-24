@@ -53,7 +53,7 @@ function createRequestLanes() {
         cancelOnNavigation: true, ageMs: Date.now() - t.since })) };
 }
 
-function createDataLane(task, { send, history, config, enabled, admission, handoff, context, onDecision }) {
+function createDataLane(task, { send, history, config, enabled, admission, handoff, context, onDecision, factsShadow = false }) {
     const { id, operationId, key, scope, controller } = task;
     const session = createStreamSession({ sessionId: operationId, conversationKey: key });
     const native = createNativeToolCallStream(), drafts = new Map();
@@ -63,6 +63,9 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
     const limit = Number(config.contextTokenLimit);
     const measured = enabled && limit > 0 && Number.isFinite(limit) ? measureContextTokens(base, config.systemPrompt || '') : null;
     const budget = measured && measured.fixed < limit ? measured : null;
+    // 影子比对，默认关闭；factsShadow 也可以是报告回调。
+    const shadow = factsShadow ? require('./streamFactsShadow.js').createStreamFactsShadow({ operationId,
+        baseTokens: budget?.total, ...(typeof factsShadow === 'function' ? { report: factsShadow } : {}) }) : null;
     const prefix = estimateHistoryPrefixTokens(history, index < 0 ? history.length : index);
     const calls = [];
     let handedOff = false;
@@ -101,6 +104,7 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
                 headroom = limit - budget.total - Math.ceil(weight / 3)
                     - (allCalls.length ? estimateTextTokens(JSON.stringify(allCalls)) : 0);
                 unmeasured = 0;
+                shadow?.tokens(limit - headroom);
                 needed = headroom <= 0;
             }
             if (needed !== compression) { compression = needed; handoff?.setCompression(needed); }
@@ -114,6 +118,7 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
                 // 与渲染端同一规则：安全点不早于最近一个结构化回执。
                 const found = pending === null ? findToolReturnBoundary(text) : 0;
                 const boundary = found >= receiptEnd ? found : 0;
+                shadow?.boundary(boundary);
                 // 批次未闭合时只等结束标记。批次外还可能是标记只到了一半，或被代码围栏挡住。
                 masked = boundary <= lastBoundary && collectToolBatchRanges(text).at(-1)?.closed !== false;
                 const lastEnd = text.lastIndexOf(TOOL_BATCH_END_PREFIX);
@@ -143,6 +148,7 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
         if (bytes + size > 65536) flush();
         if (Object.hasOwn(chunk ?? {}, 'vcp_fc_preview')) updateDrafts(drafts, chunk.vcp_fc_preview);
         else for (const value of native.push(chunk)) push(value);
+        shadow?.push(chunk);
         bytes += size; unmeasured += size; chunks.push(chunk);
         const now = performance.now();
         const fresh = now - lastWrite >= 24;
@@ -157,6 +163,7 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
             : { kind: event.type === 'error' ? 'failed' : 'completed', error: event.error, usage: event.usage };
         const payload = buildTerminalPayload(terminal, session.snapshot, drafts, operationId);
         session.terminal(terminal.kind, terminal);
+        shadow?.finish(terminal, payload);
         const content = payload.assistantSegments || (payload.fullResponse.trim() && !['思考中','Thinking...','thinking...'].includes(payload.fullResponse.trim()))
             ? payload.fullResponse : payload.error ? `[系统错误] ${payload.error}` : '';
         const message = { id, role: 'assistant', agentId: scope.itemId, topicId: scope.topicId, name: context.agentName,
