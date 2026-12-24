@@ -1,5 +1,6 @@
 import { createLiveCalls } from './liveFcCards.js';
 import { frameBudget, createPreviewQueue } from './streamBudget.js';
+import { claimStreamFrame, createStreamViewport } from './streamFrameScheduler.js';
 import { createHostedToolCallCard, renderHostedAssistantSegments } from './hostedToolCallRendering.js';
 import { appendAssistantSegmentText } from '../chat/hostedToolHistory.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
@@ -20,8 +21,11 @@ import {
     indexOfOutsideToolResults,
 } from './toolResultRegions.js';
 
-/** Creates one DOM stream projection owner for one renderer Surface. */
-export function createStreamProjection({ onFrameActivityChanged } = {}) {
+/**
+ * Creates one DOM stream projection owner for one renderer Surface.
+ * viewportScheduling: false 恢复每帧渲染全部流、离屏照常绘制的旧行为。
+ */
+export function createStreamProjection({ onFrameActivityChanged, viewportScheduling = true } = {}) {
 const runtime = createStreamProjectionRuntime();
 const {
     messageRuntimeKeys, streamingChunkQueues, streamingTimers, accumulatedStreamText,
@@ -188,9 +192,14 @@ const {
     messageInitializationWaiters, messageContextMap,
 } = runtime;
 const SCROLL_THROTTLE_MS = 100; // 100ms 节流
+const SOURCE_OBSERVE_INTERVAL_MS = 200;
 let currentViewSignature = null; // 当前视图的签名
 let globalRenderLoopRunning = false;
 let globalRenderLoopFrameHandle = null;
+let frameRound = []; // 本轮还没轮到的消息；一轮可以跨几帧，每条消息每轮最多渲染一次。
+let streamViewport = null;
+let floorSequence = 0;
+const streamFloors = new WeakMap(); // 消息节点 → 开始流式的先后
 // 终态投影期间禁止流式帧重新创建 stable/tail 根或覆盖最终 DOM。
 // value 是本次终态调用的唯一令牌，防止重复调用的 finally 释放其他调用持有的锁。
 const terminalProjectingMessages = new Map();
@@ -405,6 +414,8 @@ function attachStreamProjection(dependencies) {
     desktopPushConsumer?.dispose();
     desktopPushConsumer = createDesktopPushConsumer({ electronAPI: refs.electronAPI });
     desktopPushConsumer.start();
+    streamViewport?.dispose();
+    streamViewport = viewportScheduling ? createStreamViewport(ownerWindow(), thawPlayback) : null;
 }
 
 function shouldEnableSmoothStreaming() {
@@ -805,6 +816,7 @@ function requestStreamDomRecovery(messageId) {
             : matchingItems.at(-1);
         if (!messageItem) return null;
 
+        streamFloors.set(messageItem, streamSegmentStates.get(messageId)?.floor ?? ++floorSequence);
         for (const duplicate of matchingItems) {
             if (duplicate !== messageItem) duplicate.remove();
         }
@@ -1020,11 +1032,16 @@ function ensureStreamMessageAtFinalFloor(messageItem) {
     // 话题时间气泡不是消息楼层；活动 assistant 流必须位于所有已投影
     // message-item 之后。历史渐进批次可能在任意异步边界继续挂载，
     // 因此每个有效流帧都重新声明这一顺序不变量。
-    let following = messageItem.nextElementSibling;
-    while (following && !following.classList?.contains('message-item')) {
-        following = following.nextElementSibling;
+    // 例外是比它更晚开始的流：并行的流若都抢最后一层，会每帧互相挪位。
+    const floor = streamFloors.get(messageItem) ?? 0;
+    let misplaced = false;
+    let before = null;
+    for (let next = messageItem.nextElementSibling; next; next = next.nextElementSibling) {
+        if (!next.classList?.contains('message-item')) continue;
+        if (streamFloors.get(next) > floor) before ??= next;
+        else { misplaced = true; before = null; }
     }
-    if (following) root.appendChild(messageItem);
+    if (misplaced) root.insertBefore(messageItem, before);
 }
 
 /** Publish only after a CSS result or its mounted owner changes. Extraction is
@@ -1076,20 +1093,15 @@ function renderStreamFrame(messageId) {
     }
 
     let { contentDiv, messageItem } = cachedDom;
+    streamViewport?.observe(messageId, messageItem);
     ensureStreamMessageAtFinalFloor(messageItem);
     const receivedText = accumulatedStreamText.get(messageId) || "";
     const segmentState = getOrCreateStreamSegmentState(messageId);
+    segmentState.frozen = false;
     let frameText = receivedText;
     let frameOffset = 0;
     if (segmentState.hostedSegments) {
-        const observedAt = Date.now();
-        if (segmentState.observedMessageItem !== messageItem || segmentState.hostedObservationDirty
-            || observedAt - (segmentState.sourceObservedAt || 0) >= 200) {
-            segmentState.observedMessageItem = messageItem;
-            segmentState.sourceObservedAt = observedAt;
-            segmentState.hostedObservationDirty = false;
-            refs.observeStreamSource?.(receivedText, messageItem, segmentState.hostedSegments);
-        }
+        observeStreamSource(segmentState, receivedText, messageItem);
         const messageRoot = contentDiv;
         if (segmentState.hostedRoot !== contentDiv) {
             refs.cleanupStreamContent?.(contentDiv);
@@ -1272,14 +1284,7 @@ function renderStreamFrame(messageId) {
     // 在计算/追加新稳定范围前恢复旧 blocks，避免只看得到新的 tail。
     restoreStableBlocksForRecreatedDom(stableBlocksRoot, segmentState, streamRenderOptions);
 
-    // 工程话题观察独立于 CSS 提取，普通 HTML 不再触发全量保护/AST 扫描。
-    const observationNow = Date.now();
-    if (!segmentState.hostedSegments && (segmentState.observedMessageItem !== messageItem
-        || observationNow - (segmentState.sourceObservedAt || 0) >= 200)) {
-        segmentState.observedMessageItem = messageItem;
-        segmentState.sourceObservedAt = observationNow;
-        refs.observeStreamSource?.(textForRendering, messageItem);
-    }
+    if (!segmentState.hostedSegments) observeStreamSource(segmentState, textForRendering, messageItem);
 
     // CSS 已包含作用域选择器；重建 DOM 时仅重新提取稳定片段的 CSS，不重跑 Markdown。
     if (segmentState.scopedCssScopeId !== streamRenderOptions.scopeId
@@ -1594,10 +1599,57 @@ function parkPlayback(messageId, state) {
     }
     onFrameActivityChanged?.();
 }
-function processAndRenderSmoothChunk(messageId) {
+
+/** 离屏冻结只停画面：文本、工具段和工程观察照常；重新接近视口时一次追平。 */
+function freezePlayback(messageId, state) {
+    if (streamViewport?.tier(messageId) !== 2) return false;
+    const messageItem = getCachedMessageDom(messageId)?.messageItem;
+    if (!messageItem || messageItem.classList.contains('thinking')) return false;
+    parkPlayback(messageId, state);
+    state.frozen = true;
+    ensureStreamMessageAtFinalFloor(messageItem);
+    if (!observeStreamSource(state, accumulatedStreamText.get(messageId) || '', messageItem) && !state.observeTimer) {
+        // 离屏没有后续帧来补上被节流的最后一段，例如工具开始等待时。
+        state.observeTimer = scheduleOwnedTimeout(() => {
+            state.observeTimer = null;
+            if (state.frozen && streamSegmentStates.get(messageId) === state
+                && !terminalProjectingMessages.has(String(messageId))) freezePlayback(messageId, state);
+        }, SOURCE_OBSERVE_INTERVAL_MS);
+    }
+    return true;
+}
+
+function thawPlayback(messageId) {
+    const state = streamSegmentStates.get(messageId);
+    if (!state?.frozen || !isMessageActive(messageId) || terminalProjectingMessages.has(String(messageId))) return;
+    state.frozen = false;
+    pendingDirectRenderMessages.add(messageId);
+    wakeStreamFrames(messageId);
+}
+
+/** 工程话题观察独立于 CSS 提取，普通 HTML 不再触发全量保护/AST 扫描。 */
+function observeStreamSource(state, text, messageItem) {
+    const now = Date.now();
+    if (state.observedMessageItem === messageItem && !state.hostedObservationDirty
+        && now - (state.sourceObservedAt || 0) < SOURCE_OBSERVE_INTERVAL_MS) return false;
+    state.observedMessageItem = messageItem;
+    state.sourceObservedAt = now;
+    state.hostedObservationDirty = false;
+    if (state.hostedSegments) refs.observeStreamSource?.(text, messageItem, state.hostedSegments);
+    else refs.observeStreamSource?.(text, messageItem);
+    return true;
+}
+
+function commitScrollFollow(snapshot) {
+    refs.uiHelper.scrollToBottom({ force: true, immediate: true, expectedGeneration: snapshot.generation });
+}
+
+// batch：同一帧里先渲染完所有消息，再统一读一次高度、滚一次，避免每条消息各触发一次排版。
+function processAndRenderSmoothChunk(messageId, batch = null) {
     const queue = streamingChunkQueues.get(messageId);
     const segmentState = getOrCreateStreamSegmentState(messageId);
     if (!isMessageForCurrentView(messageContextMap.get(messageId))) return parkPlayback(messageId, segmentState);
+    if (freezePlayback(messageId, segmentState)) return;
     let shouldRender = false;
 
     if (queue && queue.length > 0) {
@@ -1631,18 +1683,16 @@ function processAndRenderSmoothChunk(messageId) {
     const context = messageContextMap.get(messageId);
     const isForCurrentView = isMessageForCurrentView(context);
     const scrollFollowSnapshot = isForCurrentView
-        ? refs.uiHelper.captureChatScrollFollow?.()
+        ? batch?.follow ?? refs.uiHelper.captureChatScrollFollow?.()
         : null;
+    if (batch) batch.follow = scrollFollowSnapshot;
 
     // Render the current state of the accumulated text using our lightweight method.
     const rendered = renderStreamFrame(messageId);
 
     if (rendered !== false && isForCurrentView && scrollFollowSnapshot?.followBottom) {
-        refs.uiHelper.scrollToBottom({
-            force: true,
-            immediate: true,
-            expectedGeneration: scrollFollowSnapshot.generation
-        });
+        if (batch) batch.scroll = true;
+        else commitScrollFollow(scrollFollowSnapshot);
     }
 }
 
@@ -1693,6 +1743,7 @@ async function startStreamingMessage(message, passedMessageItem = null) {
         discardStreamingMessage(messageId);
     }
     messageRuntimeKeys.set(String(messageId), nextRuntimeKey);
+    const floor = streamSegmentStates.get(messageId)?.floor ?? ++floorSequence;
 
     // 🟢 修复：如果消息已在处理中，且 isThinking 状态没变，直接返回现有状态
     const currentStatus = messageInitializationStatus.get(messageId);
@@ -1794,6 +1845,7 @@ async function startStreamingMessage(message, passedMessageItem = null) {
         // 流所有权建立后保持准确的等待态。首个可见 token 到达时，
         // renderStreamFrame 才会原子移除 thinking 并建立 stable/tail 根。
         if (messageItem && messageItem.classList) {
+            streamFloors.set(messageItem, floor);
             messageItem.classList.add('streaming');
             const initialVisibleText = accumulatedStreamText.get(messageId) || '';
             messageItem.classList.toggle('thinking', initialVisibleText.trim() === '');
@@ -1818,6 +1870,7 @@ async function startStreamingMessage(message, passedMessageItem = null) {
         || newText.length > existingText.length;
 
     const initialSegmentState = getOrCreateStreamSegmentState(messageId);
+    initialSegmentState.floor = floor;
     if (shouldOverwrite) {
         accumulatedStreamText.set(messageId, newText);
         initialSegmentState.sourceEpoch = {};
@@ -1869,6 +1922,7 @@ function startGlobalRenderLoop() {
     if (globalRenderLoopRunning) return;
 
     globalRenderLoopRunning = true;
+    frameRound = [];
     // Keep the last paint timestamp across short parks: frequent wakeups
     // still share one FPS budget, while a long tool wait renders immediately.
 
@@ -1890,38 +1944,54 @@ function startGlobalRenderLoop() {
         if (!currentTime) { // Fallback for browsers that don't pass currentTime
             currentTime = performance.now();
         }
-        // Only the very first paint has no preceding frame to throttle against.
-        const elapsed = lastFrameTime ? currentTime - lastFrameTime : FRAME_INTERVAL;
-        if (elapsed < FRAME_INTERVAL) {
-            scheduleNextRenderLoopFrame();
-            return;
+        if (!frameRound.length) {
+            // Only the very first paint has no preceding frame to throttle against.
+            const elapsed = lastFrameTime ? currentTime - lastFrameTime : FRAME_INTERVAL;
+            if (elapsed < FRAME_INTERVAL) {
+                scheduleNextRenderLoopFrame();
+                return;
+            }
+
+            lastFrameTime = currentTime - (elapsed % FRAME_INTERVAL); // More accurate timing
+            frameRound = [...streamingTimers.keys()];
+            if (streamViewport) {
+                const tiers = new Map(frameRound.map(id => [id, streamViewport.tier(id)]));
+                frameRound.sort((a, b) => tiers.get(a) - tiers.get(b));
+            }
         }
 
-        lastFrameTime = currentTime - (elapsed % FRAME_INTERVAL); // More accurate timing
-
-        // 处理所有活动的流式消息
-        for (const [messageId, _] of streamingTimers) {
+        // 每帧至少推进一条，超出预算的留到下一帧接着走；一轮走完才开新一轮，谁都不会被饿死。
+        // 隐藏页面靠被节流的定时器推进，每次都走完整轮。
+        const win = ownerWindow();
+        const budget = viewportScheduling && !documentIsHidden() ? claimStreamFrame(win, currentTime) : null;
+        const batch = { follow: null, scroll: false };
+        while (frameRound.length) {
+            const messageId = frameRound.shift();
+            if (!streamingTimers.has(messageId)) continue;
             if (terminalProjectingMessages.has(String(messageId))) {
                 streamingTimers.delete(messageId);
                 continue;
             }
+            const startedAt = frameTimestamp(win);
             try {
-                processAndRenderSmoothChunk(messageId);
+                processAndRenderSmoothChunk(messageId, batch);
             } catch (error) {
                 // Pause this writer until new input. Do not spin on a bad frame
                 // or block unrelated streams; terminal still has the full text.
                 streamingTimers.delete(messageId);
                 console.error(`[StreamManager] Failed to render frame for ${messageId}:`, error);
-                continue;
             }
 
-            if (!streamingChunkQueues.get(messageId)?.length && !pendingDirectRenderMessages.has(messageId)) {
+            if (streamingTimers.has(messageId) && !streamingChunkQueues.get(messageId)?.length && !pendingDirectRenderMessages.has(messageId)) {
                 // A tool wait is idle, not terminal. Preserve the empty smooth
                 // queue, operation identity, DOM and visible prefix for wakeup.
                 streamingTimers.delete(messageId);
                 onFrameActivityChanged?.();
             }
+            budget?.spend(frameTimestamp(win) - startedAt);
+            if (budget?.exhausted) break;
         }
+        if (batch.scroll) commitScrollFollow(batch.follow);
 
         if (streamingTimers.size) scheduleNextRenderLoopFrame();
         else globalRenderLoopRunning = false;
@@ -2513,6 +2583,7 @@ function discardStreamingMessage(messageId) {
         globalRenderLoopRunning = false;
     }
     accumulatedStreamText.delete(messageId);
+    streamViewport?.release(messageId);
     streamSegmentStates.delete(messageId);
     messageDomCache.delete(messageId);
     preBufferedChunks.delete(messageId);
@@ -2541,6 +2612,7 @@ async function dispose() {
             transientCleanupWindow = null;
         }
         cancelScheduledAnimationFrames();
+        streamViewport?.dispose();
         // 清理所有流式消息相关状态
         for (const timerId of scrollThrottleTimers.values()) {
             clearOwnedTimeout(timerId);
