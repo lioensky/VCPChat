@@ -77,9 +77,11 @@ export function createChatCoreFinishEffects({
             run('topic summarization', () => chatManager.attemptTopicSummarizationIfNeeded({ agentId, topicId }));
         }
         run('flowlock', () => getFlowlock()?.handleFinalizedMessage({
-            type: failed ? 'error' : 'end', messageId, context, content, finishReason, error,
+            type: failed ? 'error' : 'end', messageId, context, content, error,
+            finishReason: phase === 'retracted' ? 'cancelled' : finishReason,
         }));
-        if (phase !== 'cancelled' && finishReason !== 'cancelled') {
+        // 撤回的回复当作没发生过，不通知。
+        if (phase !== 'cancelled' && phase !== 'retracted' && finishReason !== 'cancelled') {
             const selected = getSelectedItem();
             run('notification', () => notify({
                 api, status: failed ? 'failed' : 'completed', messageId, context, content, error,
