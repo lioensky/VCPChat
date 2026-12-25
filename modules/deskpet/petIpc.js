@@ -46,6 +46,7 @@ function registerIpc(ctx) {
             pet.outfit = assets.outfit?.id || null;
             pet.capabilities = assets.live2d?.capabilities || null;
             pet.capabilitiesOutfit = pet.outfit;
+            ctx.promptChanged();
             if (pet.kind !== assets.outfit?.kind) ctx.sizing.applyAspect(pet, null, assets.outfit?.kind);
         }
         const saved = (await ctx.readPetState())[pet.agentId];
@@ -60,6 +61,7 @@ function registerIpc(ctx) {
         if (!pet) return;
         pet.ready = true;
         pet.backendKind = backendKind === 'live2d' ? 'live2d' : null;
+        ctx.promptChanged();
         ctx.menus.pushWardrobe(pet).catch((error) => console.warn('[DeskPet] wardrobe restore failed:', error.message));
         // 藏着的时候重载（换装、崩溃恢复）：新页面默认在跑，告诉它停下
         if (!pet.win.isDestroyed() && !pet.win.isVisible()) pet.win.webContents.send('deskpet:visibility', false);

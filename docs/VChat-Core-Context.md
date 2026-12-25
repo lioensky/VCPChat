@@ -135,8 +135,11 @@ tests/core-request-fixtures.test.mjs   每份夹具一个进程，逐字节比�
 1. **推送**（小、变化少，核心随时要用）。新增一条命令 `POST /v1/chat/runtime`，主进程在变化时整份重发，核心只放在内存里；主进程事件流重连（`reset`）后再发一次。内容：
    - `userDataRoot`：写进系统提示词的数据目录路径；
    - `music.song`：当前曲目，没有播放时为 `null`；
-   - `systemAppend[agentId]`：挂钩要追加的系统提示。挂钩今天是“读系统提示词、决定加哪几段”的函数，要改成数据：每段 `{ text, unless }`，`unless` 是“系统提示词已含它就不加”的判断（桌宠的三段见 `petStream.js:17-30`）。`chat:request-messages` 这个挂钩随之取消；
-   - `projectHome[topicId]`：话题首页。ProjectForge 在首页或待办变化时推送。
+   - `systemAppend[agentId]`：挂钩要追加的系统提示。挂钩今天是“读系统提示词、决定加哪几段”的函数，要改成数据：每段 `{ text, unless }`，`unless` 是“系统提示词匹配它就不加”的正则（桌宠的三段见 `petStream.js` 的 `systemAppendParts`）。功能模块经新挂钩 `chat:system-append` 给出数据、`chat:runtime-changed` 通知变化；`chat:request-messages` 在其余入口也进核心后取消；
+   - `projectHome[topicId]`：话题首页。主进程在话题提交时读一次，ProjectForge 的 `changed` 事件到来时重读；
+   - `utcOffsets`：本机时区的偏移表。
+
+   格式与求值规则见 §4.1。
 
 2. **按需取材**（大、易变、或只有 JS 能算）。核心先用文件算出这次请求需要什么，只有需要时才向主进程要；普通请求不产生任何往返。事件流上发 `materials` 请求，`POST /v1/chat/materials` 答复，超时与失败的处理沿用今天 `prepare` 的规则。内容：
    - 附件帧：`[内部文件名]` → base64 帧（sharp）；
@@ -146,6 +149,100 @@ tests/core-request-fixtures.test.mjs   每份夹具一个进程，逐字节比�
    - 净化：`[文本]` → Markdown（jsdom + turndown）。
 
 `recorded.materials.json` 记的就是第 2 种里“文本进、文本出”的两项和挂钩追加的那段，其余几项在 `fixture.json` 的 `runtime` 里。
+
+### 4.1 两条接口的约定
+
+主进程一侧已经做好（`modules/services/chatCoreRuntime.js`、`chatCoreMaterials.js`，由 `chatCoreHost.js` 接上，全程不经窗口）；核心一侧待实现。核心没有这两条路由时返回 404，主进程只记一次日志，不重试。
+
+#### `POST /v1/chat/runtime`
+
+主进程令牌。请求体是**整份**运行态，核心收到后整份替换内存里的那份；答复 `{}`。主进程在任何一项变化时重发，事件流每次给出 `reset` 后再发一次（核心重启后手里是空的）。`submit` 与 `resume` 交给核心之前，主进程先把该话题的首页读到最新并等这次推送有了结果，所以核心组装时拿到的首页不早于提交那一刻。
+
+```json
+{
+  "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+  "music": { "song": { "title": "雨", "artist": "林", "album": "" } },
+  "systemAppend": {
+    "agent_lin": [
+      { "text": "【表情标记】…", "unless": { "source": "<!--\\s*emo\\s*[:：]", "flags": "i" } },
+      { "text": "【桌宠动作】…", "unless": { "source": "【桌宠动作】|<!--\\s*emo\\s*[:：][^>]*\\/(?:nod|shake|tilt|cheer|bow)\\b", "flags": "i" } },
+      { "text": "【模型能力】…", "unless": { "source": "【模型能力】", "flags": "" } }
+    ]
+  },
+  "projectHome": {
+    "topic_a": { "projectId": "p1", "name": "书", "content": "…", "todos": [{ "seq": 1, "title": "…", "status": "open" }] }
+  },
+  "utcOffsets": [[0, 480], [515527200000, 540], [527014800000, 480]]
+}
+```
+
+| 字段 | 含义 | 对应 `Runtime` |
+|---|---|---|
+| `userDataRoot` | 主进程的 `USER_DATA_DIR`（`path.join` 的结果，分隔符随平台） | `user_data_root` |
+| `music.song` | 当前曲目的 `title`、`artist`、`album`，原值照发；没有曲目时为 `null`。某一项缺失时按 JS 模板串的写法输出（`undefined`） | `song` |
+| `systemAppend[agentId]` | 这个 Agent 要追加的段落，按顺序。没有桌宠的 Agent 不出现 | 算出 `system_append` |
+| `projectHome[topicId]` | 话题首页，原样放进 `vcpchatExtensions.projectHome`。没有首页的话题不出现；只含主进程经手过 `submit`/`resume` 的话题 | `project_home` |
+| `utcOffsets` | 本机时区的偏移表，`[起始毫秒, 比 UTC 快的分钟数]`，按时间升序，第一项从 0 起，覆盖到两年后 | `utc_offset_minutes` |
+
+**`systemAppend` 的判断**（取代 `chat:request-messages` 挂钩里的函数）。桌宠的三个判断里有两个是带 `\s*`、字符类与 `i` 标志的正则，写不成字面子串，所以 `unless` 是一条 ECMAScript 正则 `{ source, flags }`，核心用已有的 `regress`（UTF-16）求值；没有条件的段落 `unless` 为 `null`。规则：
+
+1. 取 `prompt`：此刻消息的第一条是 `system` 且正文是字符串时取它的正文，否则取空串。时机与今天的挂钩相同：窗口一侧组装完（规则、工作区占位符都已展开）、音乐段落加入之前，即 `body::finish` 开头。
+2. 按顺序保留 `unless` 为 `null` 或对 `prompt` **不匹配**的段落，取它们的 `text`，用 `\n` 连起来。
+3. 结果为空就什么都不做；否则它就是 `Runtime.system_append`（接在系统提示词后，中间隔 `\n\n`；没有系统消息则新建一条）。
+
+三份桌宠夹具按这套规则算出的文字与 `recorded.materials.json` 的 `systemAppend` 相同（`tests/chat-core-context-host.test.mjs`）。
+
+**时区为什么用表**。话题创建时间要按本机时区写进提示词，今天用的是 V8（ICU 的时区库）。核心若自己问操作系统，Windows 的时区接口对历史规则的记录与 ICU 不同，结果可能差一小时；若带时区库则多一份依赖，版本也未必与 ICU 一致。偏移表由主进程的 `Date` 算出，与今天的输出按构造相同，核心只需查表：某一时刻的偏移是起始不晚于它的最后一项，早于第一项的用第一项，晚于表尾的用最后一项。固定偏移的时区只有一项，有夏令时的每年两项（1970 年至今约一百多项）。分钟数是数字，个别时区在 1972 年前带小数。主进程只在启动和 `reset` 时重算这张表。
+
+#### `materials`：事件流上的请求与 `POST /v1/chat/materials`
+
+核心 `build` 返回 `Failure::Missing(needs)` 时，在主进程事件流（`/v1/chat/host`）的帧里给出，写法同 `prepare`：
+
+```json
+{ "materials": [ { "topic": { "ownerId": "agent_lin", "topicId": "topic_a" }, "id": "reply_1", "needs": [
+  { "kind": "attachmentFrames", "source": "file:///H:/VCPChat/AppData/UserData/attachments/aaaa.png" },
+  { "kind": "liveReference", "key": "D:\\Books\\书单.md", "attachment": { "name": "书单.md", "isLiveReference": true, "sourcePath": "D:\\Books\\书单.md" } },
+  { "kind": "workspace", "text": "…{{VCPChatWorkSpace}}…" },
+  { "kind": "canvas" },
+  { "kind": "sanitize", "text": "<div>…</div>", "keepThoughtChains": false }
+] } ] }
+```
+
+`id` 是回复标识。重连后仍在等的请求要再给一次（同 `prepare`）；主进程对正在算的 `id` 不重复算，算完只答一次。同一条回复补材料后还缺别的，可以用同一个 `id` 再问。
+
+答复：
+
+```json
+{ "topic": { "ownerId": "agent_lin", "topicId": "topic_a" }, "id": "reply_1", "materials": [
+  { "frames": ["<base64>", "<base64>"] },
+  { "snapshot": { "status": "live", "text": "…", "resolvedPath": "D:\\Books\\书单.md" } },
+  { "expanded": "…目录树…" },
+  { "canvas": { "content": "…", "path": "…", "errors": "" } },
+  { "markdown": "…" }
+] }
+```
+
+或 `{ "topic", "id", "error": "原因" }`。核心答复 `{}`；`id` 已不在等待时同样答 `{}` 并忽略。`materials` 与 `needs` **按下标一一对应**，不回传键（净化与工作区的原文可能很长），核心用自己手里的 `needs` 填进 `Materials`：
+
+| `kind` | 请求里的键 | 答复 | 填进 `Materials` | 主进程用的代码 |
+|---|---|---|---|---|
+| `attachmentFrames` | `source` | `frames`：base64 数组；读不到为 `null`（该附件跳过，同今天） | `attachment_frames.push((source, frames))` | `services/attachmentFrames.js`（原 `get-file-as-base64` 的处理，sharp） |
+| `liveReference` | `key`、`attachment` | `snapshot`：`{ status, text, resolvedPath }`，出错时 `status: "missing"` 并带 `error` | `live_references.push((key, snapshot))` | `fileManager.readLiveReferenceSnapshot` |
+| `workspace` | `text` | `expanded`；展开出错时等于原文 | `workspace.push((text, expanded))` | `conversationContext.resolve({ type: "agent", id: ownerId })` 后 `workspaceHandlers.expandPlaceholders` |
+| `canvas` | — | `canvas`：`{ content, path, errors }` 或 `{ error }` | `canvas = Some(…)` | `canvasHandlers.handleGetLatestCanvasContent` |
+| `sanitize` | `text`、`keepThoughtChains` | `markdown` | `sanitized.push((text, keepThoughtChains, markdown))` | `contextSanitizer.sanitizeContent` |
+
+单项取不到按上表给出“今天窗口会得到的结果”，不让整次请求失败。整次 `error` 只有两种：会话配置读不出来（`workspace` 需要它，今天窗口一侧同样组装失败），或 `needs` 里有主进程不认识的 `kind`。超时与失败的处理沿用 `prepare`：60 秒内没有答复，或答复是 `error`，排队暂停并说明原因。
+
+与今天 JS 链路的比对（`tests/chat-core-context-host.test.mjs`，核心是假的）：
+
+| 材料 | 比对方式 |
+|---|---|
+| 净化 | 真实的 jsdom + turndown，6 段文本与三份夹具录下的 Markdown 相同 |
+| 工作区 | 真实的会话配置解析与占位符排版，与 `workspace-placeholder` 录下的结果相同；目录树来自夹具（真实索引要扫描磁盘） |
+| Canvas | 只能无窗口地验证“窗口没开”这一种（`canvas-closed`）；有内容时读的是 Canvas 窗口的状态 |
+| 附件帧 | 真实的 sharp 处理临时图片，与窗口今天调用的同一个函数结果相同；夹具里的帧是替身（JPEG 字节随 libvips 版本变），不能比 |
+| 实时引用 | 真实读取临时文件；夹具里的路径是虚拟的，只比了答复的形状 |
 
 **现在应当留在 JS 的部分**：
 

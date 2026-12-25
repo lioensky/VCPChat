@@ -37,7 +37,7 @@ function createElectron(handlers) {
 }
 
 // 工作区索引是运行态（对真实目录的扫描结果）。这里只给出已扫好的目录树，占位符的解析与排版仍走真实代码。
-function createWorkspaceIndex(workspaces = []) {
+export function createWorkspaceIndex(workspaces = []) {
     const states = workspaces.map(item => ({ config: { id: item.id, alias: item.alias, path: item.path }, item }));
     const enabled = () => states.filter(state => state.item.enabled !== false);
     return {

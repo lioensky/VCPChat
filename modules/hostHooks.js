@@ -14,6 +14,10 @@
 const HOOKS = Object.freeze({
     // 单聊请求（不含群聊）
     'chat:request-messages': 'pipe', // (messages, context) → messages，发出前追加系统提示等
+    // 聊天核心自己组装请求体，要追加的系统提示以数据形式给它（modules/services/chatCoreRuntime.js）：
+    // unless 是正则 { source, flags }，系统提示词匹配就不加这一段
+    'chat:system-append': 'collect', // () → [{ agentId, text, unless }]
+    'chat:runtime-changed': 'emit', // () 上面的数据变了，请重新推给核心
     'chat:request-start': 'emit', // (messageId, context)
     'chat:stream-payload': 'emit', // (payload) 流式事件；用户中止时收尾为 { type: 'end', aborted: true }
     'chat:full-response': 'emit', // (messageId, context, response) 非流式回复

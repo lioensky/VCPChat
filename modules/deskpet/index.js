@@ -30,6 +30,7 @@ function register(host) {
 
     const offs = [
         hooks.on('chat:request-messages', (messages, context) => handlers.appendProtocolToMessages(messages, context?.agentId)),
+        hooks.on('chat:system-append', handlers.systemAppend),
         hooks.on('chat:request-start', handlers.onRequestStart),
         hooks.on('chat:stream-payload', handlers.onStreamPayload),
         hooks.on('chat:full-response', handlers.onFullResponse),
@@ -40,6 +41,7 @@ function register(host) {
         hooks.on('tray:update-menu', handlers.applyTrayState),
     ];
     handlers.setTrayRefresher((structureChanged) => hooks.emit('tray:refresh', structureChanged));
+    handlers.setPromptChanged(() => hooks.emit('chat:runtime-changed'));
 
     let disposed = null;
     return {
@@ -47,6 +49,7 @@ function register(host) {
             disposed ??= (async () => {
                 for (const off of offs) off();
                 handlers.setTrayRefresher(null);
+                handlers.setPromptChanged(null);
                 await handlers.closeAll();
             })();
             return disposed;

@@ -83,6 +83,14 @@ async function readTopicProjectHome(context) {
     }
 }
 
+/** ProjectForge 已加载时订阅它的变化（首页、待办）；还没加载返回 null，调用方下次再试。 */
+function watchProjectForge(listener) {
+    if (!require.cache[PROJECT_FORGE_SERVICE]) return null;
+    const { events } = require(PROJECT_FORGE_SERVICE);
+    events.on('changed', listener);
+    return () => events.off('changed', listener);
+}
+
 function buildRequestContext(context, requestId) {
     if (!context || typeof context !== 'object') return null;
     const agentId = typeof context.agentId === 'string' ? context.agentId.trim() : '';
@@ -379,6 +387,8 @@ module.exports = {
     injectMusicInfo,
     cleanRequestMessages,
     buildChatRequestBody,
+    readTopicProjectHome,
+    watchProjectForge,
     buildVcpChatExtensionsFromMessages,
     buildRequestContext,
     stripInternalMessageMetadata,

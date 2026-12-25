@@ -3,11 +3,15 @@
 // 聊天核心在主进程的一端：窗口的意图交给核心；核心要发请求时，转给主窗口组装请求体。
 // 请求体的组装移入核心后，这里只剩命令转发与事件订阅。
 const { createChatCoreEffects } = require('./chatCoreEffects');
+const { createChatCoreRuntime } = require('./chatCoreRuntime');
+const { createChatCoreMaterials } = require('./chatCoreMaterials');
 
 const COMMANDS = new Set(['submit', 'stop', 'withdraw', 'resume', 'confirm-returned', 'history', 'waiting']);
 const RECONNECT_MS = 1000;
+// 会让核心开始回复的命令：交出去之前先把这个话题的运行态推到最新。
+const STARTS_REPLY = new Set(['submit', 'resume']);
 
-function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = console }) {
+function createChatCoreHost({ ipcMain, getService, getWindow, hooks, runtimeSources = null, materialSources, logger = console }) {
     const waiting = new Map(); // 核心在等请求体的回复
     const listeners = new Set();
     // 核心事件流里各话题的现状：进行中的回复、还有排队或待退回的话题。只供主进程判断“忙不忙”。
@@ -29,8 +33,12 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = co
     };
     const effects = createChatCoreEffects({ hooks, send: toWindow });
     listeners.add(effects.accept);
+    // 核心自己组装请求体要用的两样：推送的运行态、按需取的材料。都只在主进程，不经窗口。
+    const runtime = runtimeSources ? createChatCoreRuntime({ client, sources: runtimeSources, logger }) : null;
+    listeners.add(createChatCoreMaterials({ client, sources: materialSources, logger }).accept);
     function accept(frame) {
         if (frame.reset) { waiting.clear(); replying.clear(); pending.clear(); }
+        if (frame.reset) void runtime?.reset();
         if (frame.activity) {
             replying.clear();
             for (const item of frame.activity) replying.set(item.id, keyOf(item.topic));
@@ -63,6 +71,7 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = co
         }
     }
     async function command(name, body) {
+        if (runtime && STARTS_REPLY.has(name)) await runtime.watchTopic(body?.topic?.topicId).catch(() => {});
         try {
             return { success: true, ...await (await client()).chat(name, body) };
         } catch (error) {
@@ -99,6 +108,8 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = co
         prepared,
         /** 话题即将被删除：停下它的回复且不保存，排队与待退回的消息一并丢弃。只在主进程使用。 */
         discard: topic => command('discard', { topic }),
+        /** 推给核心的运行态；来源变了调 refresh()。没有配置来源时为 null。 */
+        runtime,
         track: effects.track,
         abandon: effects.abandon,
         isWaiting: id => waiting.has(id),
@@ -110,7 +121,7 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = co
         /** 有回复正在进行：退出前据此提示。停着等用户处理的排队不算。 */
         hasActiveWork: () => replying.size > 0,
         onFrame(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-        stop() { stopped = true; controller?.abort(); },
+        stop() { stopped = true; controller?.abort(); runtime?.stop(); },
     };
 }
 

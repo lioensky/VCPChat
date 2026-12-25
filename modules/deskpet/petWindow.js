@@ -228,6 +228,7 @@ function createPetWindow(ctx) {
             }
         }
         pets.set(agentId, pet);
+        ctx.promptChanged();
         rememberOpen(agentId, true);
 
         win.setAlwaysOnTop(true, TOPMOST_LEVEL);
@@ -240,6 +241,7 @@ function createPetWindow(ctx) {
         // 第一次载入时状态本来就是初始值；之后的重载（崩溃恢复、刷新）要把主进程这边也清零。
         win.webContents.on('did-start-loading', () => {
             pet.ready = false;
+            ctx.promptChanged();
             resetInputState(pet);
             ctx.voice.release(pet);
         });
@@ -273,6 +275,7 @@ function createPetWindow(ctx) {
             settleReady(pet, new Error('桌宠已经关了'));
             ctx.proactive.forgetPetApprovals(agentId);
             pets.delete(agentId);
+            ctx.promptChanged();
             ctx.wake?.visibilityChanged();
             updateTopmostGuard();
             ctx.displays.updateFullscreenWatch();
