@@ -1,0 +1,11 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "FlowlockRelay",
+  "displayName": "Flowlock 定向回执",
+  "version": "1.0.0",
+  "description": "桌面插件内部回执通道",
+  "pluginType": "hybridservice",
+  "entryPoint": { "script": "index.js" },
+  "communication": { "protocol": "direct", "timeout": 14000 },
+  "capabilities": { "invocationCommands": [] }
+}
