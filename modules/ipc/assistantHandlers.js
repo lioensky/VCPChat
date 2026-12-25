@@ -11,7 +11,8 @@ const { PRELOAD_ROLES, resolveProjectPreload } = require('../services/preloadPat
 
 let assistantWindow = null;
 let assistantWindowData = null; // 窗口最近一次的资料，刷新后据此重发
-let assistantWindowPending = false; // 页面正在载入，上面这份还没交给它
+let assistantWindowLoading = false; // 正在载入或刷新，此时发出去的会落到马上消失的旧页面
+let assistantWindowDelivered = false; // 上面这份已经交给当前页面
 let assistantBarWindow = null;
 let assistantBarWindowReady = false;  // ⏱️ 标记悬浮条窗口是否已准备好
 let assistantBarWindowReadyPromises = [];  // ⏱️ 等待 ready 的 resolve 函数列表
@@ -1107,15 +1108,24 @@ function createAssistantBarWindow() {
     return assistantBarWindow;
 }
 
+/** 交给页面，每份只交一次。 */
+function deliverAssistantData() {
+    if (assistantWindowLoading || assistantWindowDelivered || !assistantWindow || assistantWindow.isDestroyed()) return;
+    assistantWindowDelivered = true;
+    assistantWindow.webContents.send('assistant-data', { ...assistantWindowData, theme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' });
+}
+
 function createAssistantWindow(data) {
     if (assistantWindow && !assistantWindow.isDestroyed()) {
         assistantWindow.focus();
         assistantWindowData = data;
-        if (!assistantWindowPending) assistantWindow.webContents.send('assistant-data', data);
+        assistantWindowDelivered = false;
+        deliverAssistantData();
         return;
     }
     assistantWindowData = data;
-    assistantWindowPending = true;
+    assistantWindowDelivered = false;
+    assistantWindowLoading = true;
     assistantWindow = new BrowserWindow({
         width: 450,
         height: 600,
@@ -1140,15 +1150,16 @@ function createAssistantWindow(data) {
     // preload/DOM listener. `ready-to-show` is a presentation event and can
     // race the page's `onAssistantData` registration when another auxiliary
     // window is opening at the same time.
-    assistantWindow.webContents.on('did-finish-load', () => {
-        if (!assistantWindow || assistantWindow.isDestroyed()) return;
-        assistantWindowPending = false;
-        assistantWindow.webContents.send('assistant-data', assistantWindowData);
+    const loaded = () => { assistantWindowLoading = false; deliverAssistantData(); };
+    assistantWindow.webContents.on('did-finish-load', loaded);
+    assistantWindow.webContents.on('did-stop-loading', loaded); // 载入被取消时只有这个事件，原来的页面还在
+    assistantWindow.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+        if (isMainFrame && !isSameDocument) assistantWindowLoading = true;
     });
     // 刷新后的页面要重新拿资料；已经交过的动作改为只打开，不重复提问。
     assistantWindow.webContents.on('did-navigate', () => {
-        if (assistantWindowPending) return;
-        assistantWindowPending = true;
+        if (!assistantWindowDelivered) return;
+        assistantWindowDelivered = false;
         assistantWindowData = { ...assistantWindowData, selectedText: '', action: 'open' };
     });
     assistantWindow.loadFile(path.join(__dirname, '..', '..', 'rust_assistant_engine', 'ui', 'assistant.html'));
