@@ -127,6 +127,10 @@ impl Store {
         fs::rename(temporary, path)
     }
 
+    pub fn load(&self, topic: &TopicKey) -> Option<Record> {
+        load(&self.path(topic)).ok()
+    }
+
     pub fn load_all(&self) -> Vec<Record> {
         let Ok(files) = fs::read_dir(&self.dir) else { return vec![] };
         files

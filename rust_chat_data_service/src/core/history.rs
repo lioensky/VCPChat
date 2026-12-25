@@ -141,6 +141,21 @@ impl History {
         T: Send + 'static,
         F: Fn(&mut Messages) -> Result<T, ServiceError> + Send + Sync + 'static,
     {
+        self.mutate_if(topic, None, change).await.map(|(value, _)| value)
+    }
+
+    /// 历史文件此刻的版本。
+    pub async fn revision(&self, topic: &TopicKey) -> Result<String, ServiceError> {
+        self.mutate_if(topic, None, |_| Ok(())).await.map(|((), revision)| revision)
+    }
+
+    /// 同 [`mutate`]，另外返回写入后的版本（文件内容的 SHA-256）。
+    /// 给了 `expect` 时，只有文件仍是那个版本才修改。
+    pub async fn mutate_if<T, F>(&self, topic: &TopicKey, expect: Option<String>, change: F) -> Result<(T, String), ServiceError>
+    where
+        T: Send + 'static,
+        F: Fn(&mut Messages) -> Result<T, ServiceError> + Send + Sync + 'static,
+    {
         Self::check(topic)?;
         let owner = self.reconciler.config().user_data_dir.join(&topic.owner_id);
         let topic_id = topic.topic_id.clone();
@@ -150,9 +165,10 @@ impl History {
         let (mut stale, mut pause) = (0, Duration::from_millis(20));
         let result = loop {
             let (owner, topic_id, path, change) = (owner.clone(), topic_id.clone(), path.clone(), change.clone());
+            let expect = expect.clone();
             let attempt = tokio::task::spawn_blocking(move || {
                 refuse_archived(&owner, &topic_id)?;
-                commit(&path, &*change)
+                commit(&path, expect.as_deref(), &*change)
             })
             .await
             .map_err(ServiceError::internal)?;
@@ -165,10 +181,10 @@ impl History {
                 other => break other,
             }
         };
-        if result.is_ok() {
+        if result.as_ref().is_ok_and(|(_, written)| *written) {
             self.mirror(path);
         }
-        result
+        result.map(|(value, _)| value)
     }
 
     /// 查询镜像随后更新；即使失败，监视器与启动核对也会补上。
@@ -205,7 +221,9 @@ fn refuse_archived(owner: &Path, topic_id: &str) -> Result<(), ServiceError> {
     Ok(())
 }
 
-fn commit<T>(path: &Path, change: &dyn Fn(&mut Messages) -> Result<T, ServiceError>) -> Result<T, ServiceError> {
+type Committed<T> = ((T, String), bool);
+
+fn commit<T>(path: &Path, expect: Option<&str>, change: &dyn Fn(&mut Messages) -> Result<T, ServiceError>) -> Result<Committed<T>, ServiceError> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -214,10 +232,19 @@ fn commit<T>(path: &Path, change: &dyn Fn(&mut Messages) -> Result<T, ServiceErr
         Err(error) => return Err(ServiceError::Internal(anyhow::Error::new(error).context("读取历史失败"))),
     };
     let source = sha256_hex(&bytes);
+    if expect.is_some_and(|expect| !expect.eq_ignore_ascii_case(&source)) {
+        return Err(ServiceError::Conflict("历史已被其他操作修改，请刷新后重试".into()));
+    }
     let mut messages: Messages = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
         .context("历史记录已损坏，未做改动")
         .map_err(ServiceError::Internal)?;
+    let prints = |messages: &Messages| messages.iter().map(|message| fingerprint(message.get())).collect::<Vec<_>>();
+    let before = prints(&messages);
     let value = change(&mut messages)?;
+    // 没有改动就不重写：格式与字节都保持原样。
+    if prints(&messages) == before {
+        return Ok(((value, source), false));
+    }
     let body = if messages.is_empty() {
         "[]\n".to_string()
     } else {
@@ -225,7 +252,14 @@ fn commit<T>(path: &Path, change: &dyn Fn(&mut Messages) -> Result<T, ServiceErr
         format!("[\n  {}\n]\n", items.join(",\n  "))
     };
     write_history_atomic(path, body.as_bytes(), Some(&source)).map_err(ServiceError::Internal)?;
-    Ok(value)
+    Ok(((value, sha256_hex(body.as_bytes())), true))
+}
+
+fn fingerprint(text: &str) -> (usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    (text.len(), hasher.finish())
 }
 
 /// 杀毒、索引等程序短暂占用文件：拒绝访问、共享冲突、锁定冲突。

@@ -38,7 +38,7 @@ use crate::{
     ingest::Reconciler,
     search::SearchRuntime,
 };
-use topic::{Prepared, Submit, Topics};
+use topic::{Edit, Prepared, Submit, Topics};
 use view::{Cursor, Scope};
 
 /// 请求体含图片等附件的内联数据。
@@ -89,6 +89,8 @@ pub fn command_routes() -> Router<ChatCore> {
         .route("/v1/chat/resume", post(resume))
         .route("/v1/chat/confirm-returned", post(confirm_returned))
         .route("/v1/chat/prepared", post(prepared))
+        .route("/v1/chat/history", post(edit))
+        .route("/v1/chat/waiting", post(waiting))
         .route("/v1/chat/host", post(host))
         .layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))
 }
@@ -106,14 +108,34 @@ struct Accepted {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    /// 历史文件改动后的版本。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<Vec<Box<serde_json::value::RawValue>>>,
 }
 
-const OK: Json<Accepted> = Json(Accepted { ok: true, id: None });
+const OK: Json<Accepted> = Json(Accepted { ok: true, id: None, revision: None, waiting: None });
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
     topic: TopicKey,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stop {
+    topic: TopicKey,
+    /// 窗口按自己的时钟判断“刚发出不久”后置真：连同提问撤回到输入框。
+    #[serde(default)]
+    retract: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaybeTarget {
+    topic: Option<TopicKey>,
 }
 
 #[derive(Deserialize)]
@@ -134,12 +156,22 @@ type Answer = ServiceResult<Json<Accepted>>;
 
 async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> Answer {
     let id = core.topics.submit(request).await?;
-    Ok(Json(Accepted { ok: true, id: Some(id) }))
+    Ok(Json(Accepted { id: Some(id), ..OK.0 }))
 }
 
-async fn stop(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {
-    core.topics.stop(&target.topic).await?;
+async fn stop(State(core): State<ChatCore>, Json(target): Json<Stop>) -> Answer {
+    core.topics.stop(&target.topic, target.retract).await?;
     Ok(OK)
+}
+
+async fn edit(State(core): State<ChatCore>, Json(request): Json<Edit>) -> Answer {
+    let revision = core.topics.edit(request).await?;
+    Ok(Json(Accepted { revision: Some(revision), ..OK.0 }))
+}
+
+async fn waiting(State(core): State<ChatCore>, Json(scope): Json<MaybeTarget>) -> Answer {
+    let waiting = core.topics.waiting(scope.topic.as_ref()).await?;
+    Ok(Json(Accepted { waiting: Some(waiting), ..OK.0 }))
 }
 
 async fn withdraw(State(core): State<ChatCore>, Json(target): Json<OneEntry>) -> Answer {

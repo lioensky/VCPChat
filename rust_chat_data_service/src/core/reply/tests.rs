@@ -82,5 +82,56 @@ fn usage_counts_only_the_first_round() {
         r#"{"choices":[],"usage":{"prompt_tokens":50,"completion_tokens":9}}"#,
     ]);
     let usage = reply.usage().unwrap();
-    assert_eq!((usage.input, usage.output), (10.0, Some(3.0)));
+    assert_eq!((usage.input, usage.output), (Some(10.0), Some(3.0)));
+}
+
+fn usage(fields: &str) -> String {
+    format!(r#"{{"choices":[],"usage":{{{fields}}}}}"#)
+}
+
+#[test]
+fn a_smaller_total_means_another_round_has_begun() {
+    let (reply, _) = run(&[
+        &usage(r#""prompt_tokens":10,"completion_tokens":3,"total_tokens":20"#),
+        &usage(r#""prompt_tokens":10,"completion_tokens":4,"total_tokens":14"#),
+        &usage(r#""prompt_tokens":10,"completion_tokens":9,"total_tokens":30"#),
+    ]);
+    let first = reply.usage().unwrap();
+    assert_eq!((first.output, first.total), (Some(3.0), 20.0));
+    let mut facts = String::new();
+    reply.write_facts(&mut facts);
+    assert!(facts.contains(r#""lastUsage":{"inputTokens":10,"outputTokens":9,"totalTokens":30}"#), "{facts}");
+}
+
+#[test]
+fn a_last_frame_without_input_keeps_the_first_input() {
+    let (reply, _) = run(&[
+        &usage(r#""prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":4}"#),
+        &usage(r#""prompt_tokens":0,"completion_tokens":5,"total_tokens":5"#),
+    ]);
+    let first = reply.usage().unwrap();
+    assert_eq!((first.input, first.output, first.total, first.cached), (Some(10.0), Some(5.0), 15.0, Some(4.0)));
+}
+
+#[test]
+fn a_response_that_is_not_a_stream_is_read_whole() {
+    let body = r#"{"model":"m","choices":[{"message":{"content":"整段","reasoning_content":"想"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1}}"#;
+    let (mut reply, mut out) = (Reply::default(), vec![]);
+    reply.expect_whole();
+    let (head, tail) = body.as_bytes().split_at(40);
+    reply.read(head, &mut out).unwrap();
+    reply.read(tail, &mut out).unwrap();
+    assert!(out.is_empty() && !reply.done());
+    reply.end(&mut out).unwrap();
+    assert!(matches!((&out[0], &out[1]), (Event::Reasoning(_), Event::Text(_))) && reply.done());
+    assert_eq!(content(&reply, Outcome::Completed)["content"], "整段");
+    assert_eq!(reply.usage().unwrap().input, Some(2.0));
+
+    let mut refused = Reply::default();
+    refused.expect_whole();
+    refused.read(br#"{"error":{"message":"no","status":429}}"#, &mut out).unwrap();
+    assert_eq!(refused.end(&mut out), Err("HTTP 429：no".into()));
+    let mut broken = Reply::default();
+    broken.expect_whole();
+    assert!(broken.end(&mut out).is_err());
 }
