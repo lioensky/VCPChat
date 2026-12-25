@@ -155,6 +155,18 @@ impl Rig {
         prepare["id"].as_str().unwrap().to_owned()
     }
 
+    async fn asked_within(&self, topic_id: &str, tries: usize) -> Option<Value> {
+        for _ in 0..tries {
+            let frame = self.frame(&mut Cursor::new(Scope::Host));
+            let all = frame["prepare"].as_array().cloned().unwrap_or_default();
+            if let Some(found) = all.into_iter().find(|prepare| prepare["topic"]["topicId"] == topic_id) {
+                return Some(found);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        None
+    }
+
     fn path(&self, topic_id: &str) -> PathBuf {
         self.dir.path().join("UserData/a1/topics").join(topic_id).join("history.json")
     }
@@ -289,7 +301,7 @@ async fn stopping_keeps_what_arrived_and_hands_waiting_messages_back() {
     rig.until(&id, Phase::Cancelled).await;
     rig.wait("来信入场", || rig.ids("t") == ["u1", &id, "letter"]).await;
     assert_eq!((&rig.history("t")[1]["content"], &rig.history("t")[1]["finishReason"]), (&json!("一半"), &json!("cancelled")));
-    assert_eq!(rig.queue("t")["returned"][0]["message"]["id"], "u2");
+    assert_eq!((&rig.queue("t")["returned"][0]["message"]["id"], &rig.queue("t")["returned"][0]["messageId"]), (&json!("u2"), &json!("u2")));
     rig.core.topics.confirm_returned(&topic("t"), vec![waiting]).await.unwrap();
     rig.wait("记录清空", || rig.records() == 0).await;
     rig.closing.cancel();
@@ -462,7 +474,8 @@ async fn a_crash_keeps_the_reply_and_the_queue_but_sends_nothing_again() {
     rig.wait("补存", || rig.ids("t") == ["u1", &id]).await;
     assert!(rig.history("t")[1]["content"].as_str().unwrap().starts_with("写到一半"));
     rig.wait("排队暂停", || rig.queue("t")["paused"].is_string()).await;
-    assert_eq!(rig.queue("t")["queue"][0]["message"]["id"], "u2");
+    assert_eq!((&rig.queue("t")["queue"][0]["messageId"], &rig.queue("t")["queue"][0]["preview"]), (&json!("u2"), &json!("你好")));
+    assert!(rig.queue("t")["queue"][0].get("message").is_none(), "排队只给开头");
     assert_eq!(rig.backend.requests.lock().len(), 1);
     rig.core.topics.resume(&topic("t")).await.unwrap();
     assert_eq!(rig.asked("t").await["answers"], "u2");
@@ -583,4 +596,87 @@ async fn windows_may_only_watch() {
     rig.closing.cancel();
     let ended = async { while stream.next().await.is_some() {} };
     tokio::time::timeout(Duration::from_secs(5), ended).await.expect("服务关闭时视图随之结束");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn letters_arriving_one_after_another_are_still_limited() {
+    let rig = rig().await;
+    rig.write("t", "[]");
+    for round in 0..12 {
+        let feed = rig.feed();
+        let letter = rig.submit_as("t", json!({ "message": message(&format!("a{round}"), "assistant"), "trigger": "reply" }));
+        rig.core.topics.submit(letter).await.unwrap();
+        let Some(prepare) = rig.asked_within("t", 100).await else { break };
+        rig.answer(&prepare, Value::Null).await;
+        feed.send(Ok(DONE.to_vec())).await.unwrap();
+        rig.until(prepare["id"].as_str().unwrap(), Phase::Completed).await;
+        // 话题回到空闲（所有者退出）后，下一封信才到。
+        rig.wait("记录清空", || rig.records() == 0).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let requests = rig.backend.requests.lock().len();
+    assert!(requests <= 8, "没有用户参与时最多连续 8 轮，实际 {requests} 轮");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_message_submitted_again_during_its_reply_is_not_answered_twice() {
+    let rig = rig().await;
+    rig.write("t", "[]");
+    let feed = rig.feed();
+    let first = rig.send("t", "u1").await;
+    let id = rig.dispatch("t").await;
+    send_all(&feed, &["答"]).await;
+    assert_eq!(first, rig.send("t", "u1").await);
+    rig.until(&id, Phase::Streaming).await;
+    // 主进程重试了同一次提交（超时重发、双击）。
+    rig.send("t", "u1").await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    let again = rig.asked_within("t", 100).await;
+    assert!(again.is_none(), "同一条用户消息触发了第二次回复");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_reply_is_not_overwritten_by_an_older_checkpoint_after_a_crash() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut rig = rig().await;
+    rig.write("t", "[]");
+    let feed = rig.feed();
+    rig.send("t", "u1").await;
+    let id = rig.dispatch("t").await;
+    send_all(&feed, &["写到一半"]).await;
+    let dir = rig.dir.path().join("databases/chat_core");
+    rig.wait("检查点", || Store::new(dir.clone()).load_all().iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
+    // 记录文件被其他程序占用：之后的记录写入都失败。
+    let file = Store::new(dir.clone()).path(&topic("t"));
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(file).unwrap();
+    send_all(&feed, &["，后一半"]).await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    assert_eq!(rig.history("t")[1]["content"], "写到一半，后一半");
+    // 记录还没来得及重写，进程就被杀掉。
+    rig.restart();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let after = rig.history("t")[1].clone();
+    drop(held);
+    assert_eq!(after["content"], "写到一半，后一半", "已保存的完整回复被旧检查点覆盖");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_nobody_prepares_or_prepares_wrongly_pauses_the_topic() {
+    let rig = rig().await;
+    rig.write("t", "[]");
+    rig.send("t", "u1").await;
+    let first = rig.asked("t").await;
+    rig.wait("超时暂停", || rig.queue("t")["paused"] == "请求组装超时").await;
+    assert!(rig.asked_within("t", 5).await.is_none());
+    rig.core.topics.resume(&topic("t")).await.unwrap();
+    let second = rig.asked("t").await;
+    assert_ne!(first["id"], second["id"]);
+    let wrong = json!({ "topic": second["topic"], "id": second["id"], "request": {
+        "transport": { "url": "ftp://x", "interruptUrl": "ftp://x", "apiKey": "k" }, "body": {} } });
+    rig.core.topics.prepared(serde_json::from_value(wrong).unwrap()).await.unwrap();
+    rig.wait("说明原因", || rig.queue("t")["paused"].as_str().is_some_and(|reason| reason.contains("服务器地址"))).await;
+    assert_eq!((rig.ids("t"), rig.backend.requests.lock().len()), (vec!["u1".to_owned()], 0));
 }

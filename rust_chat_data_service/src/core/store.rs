@@ -42,6 +42,12 @@ pub struct Entry {
     /// 回应的消息。
     #[serde(default)]
     pub answers: Option<String>,
+    /// 在工具返回处接手了一项未完成的任务。
+    #[serde(default)]
+    pub takeover: bool,
+    /// 排队列表里显示的正文开头。
+    #[serde(default)]
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

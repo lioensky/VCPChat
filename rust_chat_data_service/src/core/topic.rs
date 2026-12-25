@@ -2,7 +2,11 @@
 //!
 //! 每个话题至多一个任务，空闲即退出。所有持久状态在 [`Record`] 里，视图由它派生。
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -34,6 +38,14 @@ const CHECKPOINT: Duration = Duration::from_secs(1);
 const RELAY_SETTLE: Duration = Duration::from_secs(3);
 /// 上游静默的上限；等待工具执行期间不计。
 const IDLE: Duration = Duration::from_secs(500);
+/// 等待工具执行的上限，与可休眠工具的最长时间一致。
+const TOOL_IDLE: Duration = Duration::from_secs(12 * 3600);
+/// 主进程组装请求的时限；需要先压缩时放宽。
+const PREPARE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+const COMPRESS_WAIT: Duration = Duration::from_secs(15 * 60);
+/// 排队列表里每条消息显示的字数。消息可能内嵌整份文件，不能原样放进每一帧。
+const PREVIEW_CHARS: usize = 512;
+const ROUNDS_SPENT: &str = "连续自动回复已达上限";
 const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 const CLOSED: &str = "程序已退出";
@@ -99,6 +111,8 @@ struct Shared {
     store: Store,
     upstream: Upstream,
     owners: Mutex<HashMap<String, mpsc::UnboundedSender<Command>>>,
+    /// 各话题已连续自动回复的轮数；所有者空闲退出后仍要记得。
+    rounds: Mutex<HashMap<String, u32>>,
     tasks: TaskTracker,
     closing: CancellationToken,
 }
@@ -114,6 +128,7 @@ impl Topics {
             store,
             upstream: Upstream::new()?,
             owners: Mutex::default(),
+            rounds: Mutex::default(),
             tasks: TaskTracker::new(),
             closing,
         })))
@@ -216,6 +231,12 @@ struct Live {
     checkpoint: Option<Instant>,
 }
 
+impl Live {
+    fn patience(&self) -> Duration {
+        if self.reply.awaiting_tool() { TOOL_IDLE } else { IDLE }
+    }
+}
+
 struct Relay {
     compress: bool,
     until: Instant,
@@ -225,6 +246,8 @@ struct Relay {
 struct Unsaved {
     phase: Phase,
     error: Option<String>,
+    /// 来自上次运行的记录，可能比历史里已保存的旧。
+    recovered: bool,
 }
 
 struct Owner {
@@ -238,6 +261,9 @@ struct Owner {
     /// 排队暂停的原因；用户继续后清除。
     paused: Option<String>,
     rounds: u32,
+    prepare_until: Option<Instant>,
+    /// 上次运行留下的排队：消息可能已经入场，仍要回复。
+    redo: HashSet<String>,
     /// 记录与磁盘不一致，等待重试。
     dirty: bool,
     retry: Option<(Instant, Duration)>,
@@ -252,6 +278,7 @@ enum Wake {
 
 impl Owner {
     fn new(shared: Arc<Shared>, key: String, record: Record, commands: mpsc::UnboundedReceiver<Command>) -> Self {
+        let rounds = shared.rounds.lock().get(&key).copied().unwrap_or(0);
         Self {
             shared,
             key,
@@ -261,7 +288,9 @@ impl Owner {
             live: None,
             unsaved: None,
             paused: None,
-            rounds: 0,
+            rounds,
+            prepare_until: None,
+            redo: HashSet::new(),
             dirty: false,
             retry: None,
         }
@@ -278,13 +307,14 @@ impl Owner {
                     let message = owner.compose(&Reply::default(), Outcome::Failed(CLOSED), Phase::Failed, None, None);
                     owner.record.reply.as_mut().expect("reply was just set").message = Some(message);
                 }
-                owner.unsaved = Some(Unsaved { phase: Phase::Failed, error: Some(CLOSED.into()) });
+                owner.unsaved = Some(Unsaved { phase: Phase::Failed, error: Some(CLOSED.into()), recovered: true });
                 owner.shared.views.set_phase(&owner.reply_id(), Phase::Unsaved, None);
                 owner.retry = Some((Instant::now(), RETRY_FIRST));
             }
             Some(reply) => owner.record.queue.insert(0, again(reply.entry)),
             None => {}
         }
+        owner.redo = owner.record.queue.iter().map(|entry| entry.id.clone()).collect();
         if !owner.record.queue.is_empty() {
             owner.paused = Some(RESTARTED.into());
         }
@@ -307,6 +337,11 @@ impl Owner {
                 let shared = self.shared.clone();
                 let mut owners = shared.owners.lock();
                 if self.commands.is_empty() {
+                    let mut rounds = shared.rounds.lock();
+                    match self.rounds {
+                        0 => rounds.remove(&self.key),
+                        spent => rounds.insert(self.key.clone(), spent),
+                    };
                     owners.remove(&self.key);
                     return;
                 }
@@ -346,10 +381,9 @@ impl Owner {
         let retry = self.retry.map(|(at, _)| at);
         let live = self.live.as_ref().and_then(|live| {
             let relay = live.relay.as_ref().map(|relay| relay.until);
-            let idle = (!live.reply.awaiting_tool()).then(|| live.heard + IDLE);
-            [relay, idle, live.checkpoint].into_iter().flatten().min()
+            [relay, Some(live.heard + live.patience()), live.checkpoint].into_iter().flatten().min()
         });
-        [retry, live].into_iter().flatten().min()
+        [retry, live, self.prepare_until].into_iter().flatten().min()
     }
 
     // ---- 持久与视图 ----
@@ -373,16 +407,28 @@ impl Owner {
 
     fn project(&self) {
         #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
         struct Item<'a> {
             id: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             message: Option<&'a RawValue>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            message_id: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            preview: Option<&'a str>,
             continuation: bool,
         }
-        fn items(entries: &[Entry]) -> Vec<Item<'_>> {
+        // 排队只给开头；退回的要放回输入框，给全文。
+        fn items(entries: &[Entry], whole: bool) -> Vec<Item<'_>> {
             entries
                 .iter()
-                .map(|entry| Item { id: &entry.id, message: entry.message.as_deref(), continuation: entry.continuation })
+                .map(|entry| Item {
+                    id: &entry.id,
+                    message: entry.message.as_deref().filter(|_| whole),
+                    message_id: entry.message.as_deref().and_then(message_id),
+                    preview: entry.preview.as_deref(),
+                    continuation: entry.continuation,
+                })
                 .collect()
         }
         #[derive(Serialize)]
@@ -394,8 +440,8 @@ impl Owner {
         // 马上就会入场的不算排队，免得界面闪一下“等待中”。
         let waiting = self.record.reply.is_some() || self.paused.is_some() || self.dirty;
         let state = State {
-            queue: if waiting { items(&self.record.queue) } else { vec![] },
-            returned: items(&self.record.returned),
+            queue: if waiting { items(&self.record.queue, false) } else { vec![] },
+            returned: items(&self.record.returned, true),
             paused: self.paused.as_deref(),
         };
         self.shared.views.set_queue(&self.record.topic, serde_json::to_string(&state).unwrap_or_default());
@@ -465,7 +511,12 @@ impl Owner {
         {
             return Ok(entry.id.clone());
         }
+        // 正在回复的就是这条消息：重发的提交不再排一次。
+        if let Some(reply) = self.record.reply.as_ref().filter(|reply| id.is_some() && reply.entry.answers == id) {
+            return Ok(reply.entry.id.clone());
+        }
         let user = message.and_then(message_role).as_deref() == Some("user");
+        let preview = message.and_then(preview);
         let entry = Entry {
             id: Uuid::new_v4().to_string(),
             message: submit.message,
@@ -475,6 +526,8 @@ impl Owner {
             continuation: false,
             compress: false,
             answers: None,
+            takeover: false,
+            preview,
         };
         let entry_id = entry.id.clone();
         self.record.queue.push(entry);
@@ -526,8 +579,8 @@ impl Owner {
     async fn advance(&mut self) {
         while self.record.reply.is_none() && self.paused.is_none() && !self.dirty {
             let Some(entry) = self.record.queue.first().cloned() else { return };
-            let after = match self.admit(&entry).await {
-                Ok(after) => after,
+            let (after, fresh) = match self.admit(&entry).await {
+                Ok(admitted) => admitted,
                 Err(ServiceError::NotFound(_)) => {
                     // 话题已删除，留着也无处可写。
                     self.record.queue.clear();
@@ -549,10 +602,19 @@ impl Owner {
                 && !entry.continuation
                 && self.record.queue.first().is_some_and(|next| next.message.is_some() && next.remove_from.is_none());
             let automatic = !user && !entry.continuation && entry.message.is_some();
-            let reply = entry.trigger == Trigger::Reply && !more && !(automatic && self.rounds >= MAX_AUTO_ROUNDS);
-            if entry.trigger == Trigger::Reply && more {
+            // 消息早已在历史里、又不是上次运行留下的：是重复提交，已经回复过。
+            let wanted = entry.trigger == Trigger::Reply && (fresh || self.redo.remove(&entry.id));
+            let spent = automatic && self.rounds >= MAX_AUTO_ROUNDS;
+            let reply = wanted && !more && !spent;
+            if wanted && !more && spent && entry.takeover {
+                // 被接手的任务不能就此丢下：留一项接续，等用户继续。
+                self.record.queue.insert(0, Entry { message: None, continuation: true, takeover: false, preview: None, ..entry.clone() });
+                self.paused = Some(ROUNDS_SPENT.into());
+            }
+            if wanted && more {
                 let next = &mut self.record.queue[0];
                 next.trigger = Trigger::Reply;
+                next.takeover |= entry.takeover;
                 next.compress |= entry.compress;
                 next.prompt = next.prompt.take().or_else(|| entry.prompt.clone());
             }
@@ -579,7 +641,7 @@ impl Owner {
     }
 
     /// 把意图写进历史，返回此时历史的最后一条。可以安全重做。
-    async fn admit(&self, entry: &Entry) -> ServiceResult<Option<String>> {
+    async fn admit(&self, entry: &Entry) -> ServiceResult<(Option<String>, bool)> {
         let topic = &self.record.topic;
         let (message, remove_from) = (entry.message.clone(), entry.remove_from.clone());
         let (after, removed, stored) = self
@@ -604,10 +666,11 @@ impl Owner {
         if let (true, Some(id)) = (removed, &entry.remove_from) {
             self.shared.views.removed_from(topic, id);
         }
+        let fresh = stored.is_some() || entry.message.is_none();
         if let Some(message) = stored {
             self.shared.views.upserted(topic, &message, None);
         }
-        Ok(after)
+        Ok((after, fresh))
     }
 
     fn ask_prepare(&mut self, automatic: bool) {
@@ -624,6 +687,18 @@ impl Owner {
             "prompt": reply.entry.prompt,
         });
         self.shared.views.ask_prepare(&reply.id, json.to_string());
+        let wait = if reply.entry.compress { COMPRESS_WAIT } else { PREPARE_WAIT };
+        self.prepare_until = Some(Instant::now() + wait);
+    }
+
+    /// 请求没有发出：意图回到队首，用户继续时重来。
+    fn requeue(&mut self, reason: String) {
+        self.prepare_until = None;
+        let Some(reply) = self.record.reply.take() else { return };
+        self.shared.views.close_prepare(&reply.id);
+        self.shared.views.set_phase(&reply.id, Phase::Failed, Some(reason.clone()));
+        self.record.queue.insert(0, again(reply.entry));
+        self.paused = Some(reason);
     }
 
     async fn prepared(&mut self, prepared: Prepared) -> ServiceResult<()> {
@@ -631,31 +706,28 @@ impl Owner {
         if self.live.is_some() || self.unsaved.is_some() || self.reply_id() != prepared.id || prepared.id.is_empty() {
             return Err(stale());
         }
-        let request = match (prepared.request, prepared.error) {
-            (Some(request), None) => request,
-            (_, error) => {
-                // 请求从没发出：意图留在队首，用户继续时重来。
-                let error = error.unwrap_or_else(|| "请求组装失败".into());
-                let reply = self.record.reply.take().ok_or_else(stale)?;
-                self.shared.views.close_prepare(&reply.id);
-                self.shared.views.set_phase(&reply.id, Phase::Failed, Some(error.clone()));
-                self.record.queue.insert(0, again(reply.entry));
-                self.paused = Some(error);
+        let checked = match (prepared.request, prepared.error) {
+            (Some(request), None) => {
+                let valid = request.transport.validate().and_then(|()| check_body(&request.body, &prepared.id));
+                valid.map(|()| request).map_err(|error| error.to_string())
+            }
+            (_, error) => Err(error.unwrap_or_else(|| "请求组装失败".into())),
+        };
+        let request = match checked {
+            Ok(request) => request,
+            Err(error) => {
+                self.requeue(error);
                 return self.persist().await;
             }
         };
-        request.transport.validate()?;
-        check_body(&request.body, &prepared.id)?;
+        self.prepare_until = None;
         self.shared.views.close_prepare(&prepared.id);
         if let Some(reply) = &mut self.record.reply {
             reply.sent = true;
         }
         if let Err(error) = self.persist().await {
             // 记不下“已发出”就不发，否则重启后可能重复执行工具。
-            let reply = self.record.reply.take().ok_or_else(stale)?;
-            self.shared.views.set_phase(&reply.id, Phase::Failed, Some(error.to_string()));
-            self.record.queue.insert(0, again(reply.entry));
-            self.paused = Some(error.to_string());
+            self.requeue(error.to_string());
             return Err(error);
         }
         let mut reply = Reply::default();
@@ -767,11 +839,15 @@ impl Owner {
                 self.retry = None;
             }
         }
+        if self.prepare_until.is_some_and(|at| at <= now) {
+            self.requeue("请求组装超时".into());
+            let _ = self.persist().await;
+        }
         let Some(live) = &mut self.live else { return };
         if live.relay.as_ref().is_some_and(|relay| relay.until <= now) {
             return self.settle(Phase::Completed, None).await;
         }
-        if !live.reply.awaiting_tool() && live.heard + IDLE <= now {
+        if live.heard + live.patience() <= now {
             return self.settle(Phase::Failed, Some("等待响应数据超时".into())).await;
         }
         if live.checkpoint.is_some_and(|at| at <= now) {
@@ -788,6 +864,7 @@ impl Owner {
     /// 回复到此结束：定稿、保存，再决定排队何去何从。
     async fn settle(&mut self, phase: Phase, error: Option<String>) {
         let id = self.reply_id();
+        self.prepare_until = None;
         self.shared.views.close_prepare(&id);
         let live = self.live.take();
         let mut reply = Reply::default();
@@ -817,14 +894,17 @@ impl Owner {
         }
         // 先落盘再写历史：之后任何时候退出，重启都能补上。
         let _ = self.persist().await;
-        self.unsaved = Some(Unsaved { phase, error });
+        self.unsaved = Some(Unsaved { phase, error, recovered: false });
         self.save().await;
     }
 
     /// 中止处之后：有消息在等就由它们开启下一轮，否则接着做原来的任务。
     fn continue_after(&mut self, compress: bool) {
         match self.record.queue.iter_mut().find(|entry| entry.trigger == Trigger::Reply) {
-            Some(entry) => entry.compress |= compress,
+            Some(entry) => {
+                entry.compress |= compress;
+                entry.takeover = true;
+            }
             None => self.record.queue.push(Entry {
                 id: Uuid::new_v4().to_string(),
                 message: None,
@@ -834,27 +914,35 @@ impl Owner {
                 continuation: true,
                 compress,
                 answers: None,
+                takeover: false,
+                preview: None,
             }),
         }
     }
 
     async fn save(&mut self) {
         let (Some(reply), Some(unsaved)) = (&self.record.reply, &self.unsaved) else { return };
-        let (id, after, phase) = (reply.id.clone(), reply.after.clone(), unsaved.phase);
+        let (id, after, phase, recovered) = (reply.id.clone(), reply.after.clone(), unsaved.phase, unsaved.recovered);
         let Some(message) = reply.message.clone() else { return };
         let (target, value, place_after) = (id.clone(), message.clone(), after.clone());
         let result = self
             .shared
             .history
             .mutate(&self.record.topic, move |messages| {
-                place(messages, &target, place_after.as_deref(), value.clone());
-                Ok(())
+                // 上次运行可能已经存好了更完整的一份，旧记录不能盖掉它。
+                let kept = recovered && position(messages, &target).is_some();
+                if !kept {
+                    place(messages, &target, place_after.as_deref(), value.clone());
+                }
+                Ok(!kept)
             })
             .await;
         let error = unsaved.error.clone();
         match result {
-            Ok(()) => {
-                self.shared.views.upserted(&self.record.topic, &message, after.as_deref());
+            Ok(placed) => {
+                if placed {
+                    self.shared.views.upserted(&self.record.topic, &message, after.as_deref());
+                }
                 self.shared.views.set_phase(&id, phase, error);
             }
             Err(ServiceError::NotFound(gone)) => {
@@ -920,6 +1008,29 @@ impl Owner {
         out.push('}');
         RawValue::from_string(out).expect("reply message is valid JSON")
     }
+}
+
+/// 消息正文的开头，供排队列表显示。
+fn preview(message: &RawValue) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Part {
+        text: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Content {
+        Text(String),
+        Parts(Vec<Part>),
+    }
+    #[derive(Deserialize)]
+    struct Head {
+        content: Option<Content>,
+    }
+    let text = match serde_json::from_str::<Head>(message.get()).ok()?.content? {
+        Content::Text(text) => text,
+        Content::Parts(parts) => parts.into_iter().find_map(|part| part.text)?,
+    };
+    Some(text.chars().take(PREVIEW_CHARS).collect())
 }
 
 /// 已入场但请求没有发出的意图：不再写入历史，只重新请求。

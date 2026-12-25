@@ -61,6 +61,7 @@ struct Turn {
 struct Change {
     serial: u64,
     key: String,
+    topic: String,
     json: String,
     at: Instant,
 }
@@ -84,6 +85,8 @@ struct Board {
     changes: Vec<Change>,
     queues: HashMap<String, Queue>,
     prepares: Vec<Prepare>,
+    /// 每个话题已清除的最后一项改动；落后于它的订阅者要重读历史。
+    purged: HashMap<String, (u64, String)>,
 }
 
 #[derive(Default)]
@@ -214,6 +217,7 @@ impl Views {
                 serial: board.serial,
                 key: topic_key(topic),
                 json: format!("{{\"topic\":{topic_json},{}", &change[1..]),
+                topic: topic_json,
                 at: Instant::now(),
             });
         });
@@ -294,6 +298,15 @@ impl Views {
         if !changes.is_empty() {
             fields.push(format!("\"changes\":[{}]", changes.join(",")));
         }
+        let mut reread = vec![];
+        for (key, (serial, topic)) in &board.purged {
+            if !first && *serial > cursor.changes && cursor.watches(key) {
+                reread.push(topic.as_str());
+            }
+        }
+        if !reread.is_empty() {
+            fields.push(format!("\"reread\":[{}]", reread.join(",")));
+        }
         cursor.changes = board.serial;
 
         let mut queues = vec![];
@@ -356,7 +369,10 @@ impl Views {
 impl Board {
     fn purge(&mut self) {
         self.turns.retain(|(_, turn)| turn.settled_at.is_none_or(|at| at.elapsed() < RETAIN));
-        self.changes.retain(|change| change.at.elapsed() < RETAIN);
+        let expired = self.changes.iter().take_while(|change| change.at.elapsed() >= RETAIN).count();
+        for change in self.changes.drain(..expired) {
+            self.purged.insert(change.key, (change.serial, change.topic));
+        }
     }
 
     /// 所有进行中的回复，供侧栏等只关心状态的界面使用。
