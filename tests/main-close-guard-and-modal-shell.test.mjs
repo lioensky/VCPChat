@@ -611,6 +611,7 @@ test('游戏阶段全真链路：斗地主 GameRuntime(AI推进 vs 等待人类�
     const fs = require('fs-extra');
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-game-guard-'));
     const originalLoad = Module._load;
+    const originalFetch = globalThis.fetch;
     const gameHandlersPath = require.resolve('../modules/ipc/gameHandlers.js');
     delete require.cache[gameHandlersPath];
 
@@ -649,8 +650,18 @@ test('游戏阶段全真链路：斗地主 GameRuntime(AI推进 vs 等待人类�
             if (request === '../game/vtrade/window') {
                 return { open: async () => {}, isOpen: () => false };
             }
+            // 游戏决策由 groupRequest 组装后自己发一次请求：组装处推进座位，请求给一份空响应。
+            if (request === '../../Groupmodules/groupRequest') {
+                return {
+                    buildGroupSpeakerRequest: async () => {
+                        turnSeat = 1;
+                        return { transport: { url: 'http://127.0.0.1:9/v1/chat/completions', apiKey: '' }, body: { stream: false }, name: 'Bot1' };
+                    },
+                };
+            }
             return originalLoad.call(this, request, parent, isMain);
         };
+        globalThis.fetch = async () => new Response('{}');
         const gameHandlers = require('../modules/ipc/gameHandlers.js');
         gameHandlers.initialize();
 
@@ -689,9 +700,6 @@ test('游戏阶段全真链路：斗地主 GameRuntime(AI推进 vs 等待人类�
             getAgentGroupConfig: async () => ({ mode: 'game', topics: [{ id: 't_ddz' }] }),
             appendGroupHistoryMessage: async () => {},
             createAgentGroup: async () => ({ success: true, agentGroup: { id: 'g_vt', topics: [{ id: 't_vt' }] } }),
-            handleInviteAgentToSpeak: async () => {
-                turnSeat = 1;
-            },
         };
 
         const runtime = gameHandlers.configureRuntime({
@@ -701,7 +709,7 @@ test('游戏阶段全真链路：斗地主 GameRuntime(AI推进 vs 等待人类�
             listAgents: async () => [{ id: 'a1', name: 'Bot1', model: 'm1' }],
         });
 
-        // 1. 启动斗地主对局推进：卡在 getObservation 间隙（尚未进入 groupChat.handleInviteAgentToSpeak）
+        // 1. 启动斗地主对局推进：卡在 getObservation 间隙（尚未开始组装请求）
         const matchRun = runtime.continue('match_1');
         await obsGateEntered;
         assert.equal(gameHandlers.hasActiveGameWork(), true, '斗地主 AI 回合观测/同步间隙必须报忙');
@@ -754,6 +762,7 @@ test('游戏阶段全真链路：斗地主 GameRuntime(AI推进 vs 等待人类�
         await new Promise(r => setTimeout(r, 20));
     } finally {
         Module._load = originalLoad;
+        globalThis.fetch = originalFetch;
         delete require.cache[gameHandlersPath];
         await fs.remove(tmpRoot).catch(() => {});
     }
