@@ -2360,11 +2360,6 @@ export const chatManager = (() => {
         if (!request?.conversation) setNextUiEmptyStateActive(false);
 
         if (currentSelectedItem.type === 'group') {
-            if (request?.conversation) {
-                const error = new Error('独立群聊尚未接入 Surface-owned 群组 operation');
-                if (request.propagateError) throw error;
-                return;
-            }
             // 刚编辑的内容先存完再发，主进程读到的才是新内容
             if (await historyMutationAuthority?.settled?.({ itemId: currentSelectedItem.id, itemType: 'group', topicId: currentTopicId }) === false) {
                 uiHelper.showToastNotification('刚才的编辑没有保存成功，消息未发送', 'error');
