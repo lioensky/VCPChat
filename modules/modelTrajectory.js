@@ -240,6 +240,21 @@ function addUsage(a, b) {
     };
 }
 
+function accumulateFirstRoundUsage(state, rawUsage) {
+    const current = state || { usage: null, sealed: false };
+    if (current.sealed) return current;
+    const next = normalizeUsage(rawUsage);
+    if (!next) return current;
+    if (!current.usage) return { usage: next, sealed: false };
+    const prev = current.usage;
+    const inputChanged = prev.inputTokens > 0 && next.inputTokens > 0 && next.inputTokens !== prev.inputTokens;
+    const outputDecreased = typeof next.outputTokens === 'number' && typeof prev.outputTokens === 'number' && next.outputTokens < prev.outputTokens;
+    const inputDropped = (next.inputTokens === undefined || next.inputTokens === 0) && prev.inputTokens > 0;
+    const totalDecreased = !inputDropped && typeof next.totalTokens === 'number' && typeof prev.totalTokens === 'number' && next.totalTokens < prev.totalTokens;
+    if (inputChanged || outputDecreased || totalDecreased) return { usage: prev, sealed: true };
+    return { usage: mergeRoundUsage(prev, next), sealed: false };
+}
+
 function mergeRoundUsage(prev, next) {
     if (!prev) return next;
     // 部分适配器首帧给 input+cached，尾帧省略 prompt_tokens 或传 0 占位：保留首帧 input 与缓存并校准 totalTokens
@@ -1066,6 +1081,8 @@ module.exports = {
     sourceFromContext,
     normalizeMessage,
     normalizeUsage,
+    mergeRoundUsage,
+    accumulateFirstRoundUsage,
     estimateTokens,
     sanitizeFileKey,
     ownerFilePrefixes,

@@ -1,3 +1,4 @@
+import { stripHiddenToolResults } from '../renderer/toolResultRegions.js';
 import { effectiveContextHistory, isContextCheckpoint, prepareCompactionState } from './contextCompactionState.js';
 import { assembleRequestMessages, buildDefaultMessageContent, normalizeAgentContextWindowSize } from './chatContextPipeline.js';
 import { readCompactionResponse } from './contextCompactionStream.js';
@@ -46,6 +47,7 @@ function estimateMessageTokens(message) {
             else if (part?.type === 'image_url') images += 1;
         }
     } else if (content != null) text = JSON.stringify(content);
+    if (text && !isContextCheckpoint(message)) text = stripHiddenToolResults(text);
     if (message?.contextCompaction?.checkpoint) text += message.contextCompaction.checkpoint;
     const estimateCalls = calls => Array.isArray(calls) && calls.length
         ? estimateTextTokens(JSON.stringify(calls)) : 0;
@@ -53,12 +55,19 @@ function estimateMessageTokens(message) {
     if (!Array.isArray(message?.tool_calls) && Array.isArray(message?.assistantSegments)) {
         for (const segment of message.assistantSegments) callTokens += estimateCalls(segment?.tool_calls);
     }
-    for (const attachment of Array.isArray(message?.attachments) ? message.attachments : []) {
+    const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+    let hasVisibleAttachment = false;
+    for (const attachment of attachments) {
         const data = attachment?._fileManagerData || attachment;
+        if (attachment?.hiddenInContext === true || data?.hiddenInContext === true) continue;
+        hasVisibleAttachment = true;
         text += `${attachment?.name || ''}${data?.extractedText || attachment?.extractedText || ''}`;
         const frames = data?.imageFrames || attachment?.imageFrames;
         if (Array.isArray(frames) && frames.length) images += frames.length;
         else if (IMAGE_ATTACHMENT.test(String(attachment?.type || data?.type || ''))) images += 1;
+    }
+    if (!text.trim() && images === 0 && attachments.length > 0 && !hasVisibleAttachment && message?.role === 'user') {
+        text = '(用户消息中的附件已从上下文隐藏)';
     }
     return estimateTextTokens(text) + callTokens + images * IMAGE_TOKEN_ESTIMATE;
 }
@@ -128,11 +137,29 @@ export function measureContextTokens(history, systemPrompt = '') {
     if (covered > 0 && anchor.inputTokens < covered) {
         // The provider received less than the local estimate of these messages: the server
         // shortened old tool results before sending, or the estimate runs high for this text.
-        // Either way the provider count is what the next request will weigh, so the covered
-        // messages are scaled to it instead of being counted at full local size.
+        // Preserve any verified fixed overhead (current systemPrompt or an earlier unscaled
+        // anchor in the same effective history) and scale only the remaining message budget.
+        let priorFixed = 0;
+        for (let i = anchor.index - 1; i >= 0; i--) {
+            const prevUsage = messages[i]?.role === 'assistant' ? messages[i].contextUsage : undefined;
+            if (!Number.isFinite(prevUsage?.inputTokens) || prevUsage.inputTokens <= 0) continue;
+            const prevCovered = Number.isFinite(prevUsage.prefixEstimate) && prevUsage.prefixEstimate >= 0
+                ? prevUsage.prefixEstimate : sum(estimates.slice(0, i));
+            if (prevUsage.inputTokens >= prevCovered) {
+                const candidate = prevUsage.inputTokens - prevCovered;
+                if (candidate <= anchor.inputTokens - Math.min(prevCovered, covered)) priorFixed = candidate;
+                break;
+            }
+        }
+        const promptFixed = Math.min(anchor.inputTokens, estimateTextTokens(systemPrompt));
+        const fixed = Math.max(promptFixed, priorFixed);
+        const messageBudget = Math.max(0, anchor.inputTokens - fixed);
+        const scaledCovered = coveredNow >= covered
+            ? messageBudget + (coveredNow - covered)
+            : Math.round(coveredNow * (messageBudget / covered));
         return {
-            total: Math.round(coveredNow * (anchor.inputTokens / covered)) + sum(estimates.slice(anchor.index)),
-            fixed: 0,
+            total: fixed + scaledCovered + sum(estimates.slice(anchor.index)),
+            fixed,
             source: 'provider_usage',
         };
     }

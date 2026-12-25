@@ -16,6 +16,8 @@ import {
     effectiveContextHistory,
     isContextCheckpoint,
 } from '../chat/contextCompactionState.js';
+import { normalizeStreamChunk } from '../chat/contentRuntime.js';
+import { stripHiddenToolResults } from './toolResultRegions.js';
 import { normalizeAgentContextWindowSize, selectAgentContextHistory } from '../chat/chatContextPipeline.js';
 
 export const PRESSURE_RING_RADIUS = 8;
@@ -71,7 +73,7 @@ export function formatPressurePercent(ratio, { precise = false } = {}) {
  */
 export function estimateDraftTokens({ text = '', attachments = [] } = {}) {
     let tokens = 0;
-    const raw = typeof text === 'string' ? text : '';
+    const raw = typeof text === 'string' ? stripHiddenToolResults(text) : '';
     if (raw.length > 0) {
         if (raw.length > FAST_DRAFT_ESTIMATE_THRESHOLD) {
             tokens += Math.ceil((raw.length * 1.35) / 3);
@@ -83,6 +85,7 @@ export function estimateDraftTokens({ text = '', attachments = [] } = {}) {
         for (const attachment of attachments) {
             if (!attachment || typeof attachment !== 'object') continue;
             const data = attachment._fileManagerData || attachment;
+            if (attachment.hiddenInContext === true || data?.hiddenInContext === true) continue;
             const name = attachment.name || attachment.originalName || attachment.file?.name
                 || data.name || data.originalName || '';
             const mimeType = data.type || attachment.type || attachment.file?.type || data.fileType || '';
@@ -162,6 +165,45 @@ function matchesLiveConversation(stream, item, topicId) {
         && (!stream.itemType || stream.itemType === item.type));
 }
 
+function resolveReportFixedTokens(report, baseTokens, { liveMatchesScope, effective, measured }) {
+    if (!report) return { fixedTokens: Math.max(0, Number(measured?.fixed) || 0), fixedKnown: true };
+    const cpSystem = report.checkpoint?.tokenParts?.system;
+    if (report.estimated) {
+        return Number.isSafeInteger(cpSystem)
+            ? { fixedTokens: Math.min(baseTokens, cpSystem), fixedKnown: true }
+            : { fixedTokens: 0, fixedKnown: false };
+    }
+    const auditItems = report.audit?.items;
+    if (Array.isArray(auditItems) && auditItems.length > 0) {
+        let systemEst = 0;
+        let hasSystem = false;
+        let auditSum = 0;
+        for (const item of auditItems) {
+            if (Number.isSafeInteger(item?.tokensEstimate) && item.tokensEstimate >= 0) {
+                auditSum += item.tokensEstimate;
+                if (item.kind === 'system') {
+                    systemEst += item.tokensEstimate;
+                    hasSystem = true;
+                }
+            }
+        }
+        if (hasSystem) {
+            const inputTotal = report.input ?? report.total;
+            const scale = Math.max(auditSum, inputTotal, 1);
+            return { fixedTokens: Math.min(baseTokens, Math.round((systemEst / scale) * inputTotal)), fixedKnown: true };
+        }
+    }
+    if (Number.isSafeInteger(cpSystem)) {
+        return { fixedTokens: Math.min(baseTokens, cpSystem), fixedKnown: true };
+    }
+    const lastMsg = !liveMatchesScope ? effective?.at(-1) : null;
+    if (lastMsg?.id === report.messageId && measured?.source === 'provider_usage'
+        && lastMsg?.contextUsage?.inputTokens === report.input) {
+        return { fixedTokens: Math.min(baseTokens, Math.max(0, Number(measured.fixed) || 0)), fixedKnown: true };
+    }
+    return { fixedTokens: 0, fixedKnown: false };
+}
+
 /**
  * 构建当前会话的完整上下文压力快照（纯函数，无副作用）。
  */
@@ -193,6 +235,7 @@ export function computeContextPressureSnapshot({
             totalTokens: 0,
             baseTokens: 0,
             fixedTokens: 0,
+            fixedKnown: false,
             historyTokens: 0,
             draftTokens: 0,
             liveStreamTokens: 0,
@@ -271,8 +314,7 @@ export function computeContextPressureSnapshot({
         (liveMatchesScope ? liveStream.messageId : effective.at(-1)?.id) === report.messageId ? report : null;
     const increment = liveMatchesScope && current ? Math.max(0, liveStreamTokens - (current.offset || 0)) : 0;
     const baseTokens = current ? current.total + increment : Math.max(0, Number(measured?.total) || 0);
-    const fixedTokens = current ? Math.min(baseTokens, current.estimated ? current.checkpoint?.tokenParts?.system || 0 : 0)
-        : Math.max(0, Number(measured?.fixed) || 0);
+    const { fixedTokens, fixedKnown } = resolveReportFixedTokens(current, baseTokens, { liveMatchesScope, effective, measured });
     const historyTokens = Math.max(0, baseTokens - fixedTokens);
     const totalTokens = baseTokens + draftTokens;
     const source = current?.estimated ? 'checkpoint' : current || measured?.source === 'provider_usage' ? 'provider_usage' : 'estimate';
@@ -329,6 +371,7 @@ export function computeContextPressureSnapshot({
         totalTokens,
         baseTokens,
         fixedTokens,
+        fixedKnown,
         historyTokens,
         draftTokens,
         report: current,
@@ -516,6 +559,7 @@ export function mountComposerContextPressure({
     let disposed = false;
     let popoverOpen = false;
     const liveStreams = new Map();
+    const observedChunks = new Map();
     const reports = createPressureReports(win);
     let forcedCompacting = false;
     let manualCompactRunning = false;
@@ -599,13 +643,13 @@ export function mountComposerContextPressure({
 
         popover.sourceVal.textContent = snapshot.source === 'checkpoint' ? '存档后估算'
             : snapshot.source === 'provider_usage' ? '上游实报锚定' : '本地算法估算';
-        popover.fixedVal.textContent = `${formatTokenCount(snapshot.fixedTokens)} tokens`;
         const cpHint = snapshot.checkpointCount > 0 ? ` · ${snapshot.checkpointCount} 压缩点` : '';
-        popover.historyVal.textContent = `${formatTokenCount(snapshot.historyTokens)} (${snapshot.effectiveMessageCount}条${cpHint})`;
-
-        if (snapshot.report) {
-            popover.fixedVal.textContent = snapshot.fixedTokens ? formatTokenCount(snapshot.fixedTokens) : '未单独计量';
-            popover.historyVal.textContent = `${snapshot.effectiveMessageCount} 条`;
+        if (snapshot.report && !snapshot.fixedKnown) {
+            popover.fixedVal.textContent = '未单独计量';
+            popover.historyVal.textContent = `${formatTokenCount(snapshot.historyTokens)} (含底噪 · ${snapshot.effectiveMessageCount}条${cpHint})`;
+        } else {
+            popover.fixedVal.textContent = `${formatTokenCount(snapshot.fixedTokens)} tokens`;
+            popover.historyVal.textContent = `${formatTokenCount(snapshot.historyTokens)} (${snapshot.effectiveMessageCount}条${cpHint})`;
         }
         if (!snapshot.compactionEnabled) {
             popover.thresholdVal.textContent = '已关闭';
@@ -829,9 +873,11 @@ export function mountComposerContextPressure({
         if (messageId) {
             const stream = liveStreams.get(messageId);
             liveStreams.delete(messageId);
+            observedChunks.delete(messageId);
             if (!matchesLiveConversation(stream, getSelectedItem?.(), getTopicId?.())) return;
         } else {
             liveStreams.clear();
+            observedChunks.clear();
         }
         if (streamTimer !== null) {
             clearTimeout(streamTimer);
@@ -893,13 +939,28 @@ export function mountComposerContextPressure({
         acceptPressureEvent(event) {
             if (disposed || !event?.messageId) return;
             if (event.type === 'end' || event.type === 'error') {
+                observedChunks.delete(event.messageId);
                 if (liveStreams.get(event.messageId)?.reportOnly) clearLiveStream(event.messageId);
                 return;
             }
-            if (event.type !== 'data' || !(event.chunk?.usage || event.chunk?.vcp_checkpoint)) return;
+            if (event.type !== 'data') return;
+            const chunk = event.chunk;
+            const deltaPiece = normalizeStreamChunk(chunk);
+            const choice = chunk?.choices?.find?.(c => (c?.index ?? 0) === 0) ?? chunk?.choices?.[0];
+            const deltaCalls = choice?.message?.tool_calls ?? choice?.delta?.tool_calls;
+            if (deltaPiece || (Array.isArray(deltaCalls) && deltaCalls.length)) {
+                const prevObs = observedChunks.get(event.messageId) || { text: '', callChars: '' };
+                if (deltaPiece) prevObs.text += deltaPiece;
+                if (Array.isArray(deltaCalls) && deltaCalls.length) prevObs.callChars += JSON.stringify(deltaCalls);
+                observedChunks.set(event.messageId, prevObs);
+            }
+            if (!(chunk?.usage || chunk?.vcp_checkpoint)) return;
             const stream = liveStreams.get(event.messageId);
-            const offset = estimateTextTokens(stream?.text || '') + (stream?.tool_calls?.length
+            const streamOffset = estimateTextTokens(stream?.text || '') + (stream?.tool_calls?.length
                 ? estimateTextTokens(JSON.stringify(stream.tool_calls)) : 0);
+            const obs = observedChunks.get(event.messageId);
+            const observedOffset = obs ? estimateTextTokens(obs.text) + (obs.callChars ? estimateTextTokens(obs.callChars) : 0) : 0;
+            const offset = Math.max(streamOffset, observedOffset);
             const update = reports.accept(event, offset);
             if (!update) return;
             if (!stream) liveStreams.set(event.messageId, {
@@ -920,6 +981,7 @@ export function mountComposerContextPressure({
             if (disposed) return;
             disposed = true;
             liveStreams.clear();
+            observedChunks.clear();
             if (draftTimer !== null) {
                 clearTimeout(draftTimer);
                 draftTimer = null;

@@ -144,3 +144,30 @@ for (const streaming of [true, false]) {
         await operation.start();
     });
 }
+test('non-streaming admission records prefixEstimate on contextUsage and rejects estimated/zero Invalid-Case', async () => {
+    const { estimateHistoryPrefixTokens, measureContextTokens } = await import('../modules/chat/contextCompactionService.js');
+    const baseHistory = [{ id: 'incoming', role: 'user', content: 'x'.repeat(600), timestamp: 100 }];
+    const expectedPrefix = estimateHistoryPrefixTokens(baseHistory, baseHistory.length);
+    const ok = await fixture(false, {
+        request: { automatic: false },
+        api: {
+            getChatHistory: async () => baseHistory,
+            sendToVCP: async () => ({ choices: [{ message: { content: 'done' } }], usage: { prompt_tokens: 900, completion_tokens: 12 } }),
+        },
+    });
+    await ok.operation.start();
+    const saved = ok.calls.find(c => c[0] === 'persist')[1][1];
+    assert.deepEqual(saved.contextUsage, { inputTokens: 900, outputTokens: 12, prefixEstimate: expectedPrefix });
+    const edited = [{ ...baseHistory[0], content: 'x'.repeat(60) }, saved];
+    assert.equal(measureContextTokens(edited, '').fixed, 900 - expectedPrefix);
+
+    // Invalid-Case: estimated or zero-input usage must never pollute persisted contextUsage.
+    const bad = await fixture(false, {
+        api: {
+            getChatHistory: async () => baseHistory,
+            sendToVCP: async () => ({ choices: [{ message: { content: 'done' } }], usage: { prompt_tokens: 900, estimated: true } }),
+        },
+    });
+    await bad.operation.start();
+    assert.equal(bad.calls.find(c => c[0] === 'persist')[1][1].contextUsage, undefined);
+});
