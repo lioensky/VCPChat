@@ -27,6 +27,8 @@ async function fixture(t) {
     const file = queue.getHistoryPath(scope.itemId, scope.topicId);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '[]');
+    // 这里验的是退回旧路径时的刷新；应用统一接收时见 chat-stream-host.test.mjs。
+    fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ mainChatStreamHost: false, sideChatStreamHost: false, assistantStreamHost: false, voiceStreamHost: false }));
     const handlers = new Map(), requests = [];
     const ipcMain = { handle: (name, fn) => handlers.set(name, fn), removeHandler() {}, on() {} };
     const webContents = Object.assign(new EventEmitter(), { id: 7, isDestroyed: () => false });

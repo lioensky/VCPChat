@@ -27,9 +27,12 @@ async function waitFor(predicate, message = 'condition not reached') {
     }
 }
 
+// 各入口默认打开；测试只打开自己要看的，其余明确关闭。
+const ALL_OFF = { sideChatStreamHost: false, assistantStreamHost: false, voiceStreamHost: false, mainChatStreamFacts: false, chatWindowStreamFacts: false };
+
 async function fixture({ enabled = true, needsBody = () => true, settings = {}, runtime = null } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-host-'));
-    fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ mainChatStreamHost: enabled, ...settings }));
+    fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ ...ALL_OFF, mainChatStreamHost: enabled, ...settings }));
     const userData = path.join(root, 'UserData');
     const historyFile = path.join(userData, scope.itemId, 'topics', scope.topicId, 'history.json');
     fs.mkdirSync(path.dirname(historyFile), { recursive: true });

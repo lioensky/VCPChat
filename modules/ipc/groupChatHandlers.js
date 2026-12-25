@@ -76,10 +76,12 @@ function initialize(mainWindow, context) {
     };
 
     // 只在启动时读一次：同一次运行里归属规则不变。
-    let streamEntries = null;
-    try { streamEntries = fs.readJsonSync(path.join(path.dirname(USER_DATA_DIR), 'settings.json')).groupChatStreamHost; }
-    catch { /* 首次运行没有设置文件，保持关闭 */ }
-    const streamHost = ['message', 'invite', 'redo'].some(entry => streamEntries?.[entry] === true)
+    // 默认全部打开：整项写 false 全部关闭，某个入口写 false 只关闭该入口。
+    let savedEntries;
+    try { savedEntries = fs.readJsonSync(path.join(path.dirname(USER_DATA_DIR), 'settings.json'))?.groupChatStreamHost; }
+    catch { /* 首次运行没有设置文件，按打开处理 */ }
+    const streamEntries = Object.fromEntries(['message', 'invite', 'redo'].map(entry => [entry, savedEntries !== false && savedEntries?.[entry] !== false]));
+    const streamHost = Object.values(streamEntries).includes(true)
         ? require('../../Groupmodules/groupStreamHost').createGroupStreamHost({ entries: streamEntries, getWindow: () => currentWindow(),
             ...(context.streamRuntime ? { subscriptions: context.streamRuntime.observe(createStreamSubscriptions()) } : {}) })
         : null;

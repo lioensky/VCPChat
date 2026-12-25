@@ -93,6 +93,10 @@ tests/group-stream-host.test.mjs 28/28：三条入口各回放成功与工具调
 未验证：完整客户端界面、真实后端与真实模型、真实 JEV 裁判。`main.js` 已给 groupChatHandlers 传入 `getMainWindow`。未部署。
 随机时序测试（tests/group-occupancy-random.test.mjs）又查出群聊排队与占用的八处既有缺口（开关开、关都有），已修，列在 P4-Group 文档。
 
+### 默认打开 · 2026-12-25
+
+P2 至 P4 的入口开关和 P3 的三处增量事实改为默认打开，设置里写 `false` 才退回原路径，上文“默认关闭”为当时的记录。影子比对 `mainChatStreamFactsShadow` 只供排查，仍默认关闭。
+
 ### Pn · 2026-12-25
 关窗后驻留、应用内只读状态、意外退出后的恢复默认打开；外部连接默认关闭。代码在 `modules/services/streamRuntime`，设计与范围见 VChat-Stream-Core-Pn-Runtime.md。已合入 feat/stream-core-exit-save 的关窗规则。
 tests/stream-runtime.test.mjs 21/21。相关套件 1827 条，失败 10 条，与基线 9166cb41 的失败项相同。`check:chat-contracts` 未通过，原因同样在基线上存在，没有新增。

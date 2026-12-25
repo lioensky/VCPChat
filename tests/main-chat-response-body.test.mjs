@@ -25,7 +25,8 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admi
     const dependencies = new Map([
         ['../services/chatStreamLane', require('../modules/services/chatStreamLane.js')],
         ['electron', { ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} }, dialog: {}, BrowserWindow: {} }],
-        ['fs-extra', { pathExists: async () => settings !== null, readJson: async () => settings }],
+        ['fs-extra', { pathExists: async () => settings !== null, readJson: async () => settings,
+            readJsonSync: () => ({ mainChatStreamHost: false, sideChatStreamHost: false, assistantStreamHost: false, voiceStreamHost: false }) }], // 这里验的是由窗口接收的通道
         ['path', require('node:path')], ['crypto', require('node:crypto')],
         ['../services/senderTaskRegistry', require('../modules/services/senderTaskRegistry.js')],
         ['../services/quitReplies', require('../modules/services/quitReplies.js')],

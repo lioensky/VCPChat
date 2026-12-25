@@ -924,6 +924,17 @@ test('每个入口只认自己的开关', async () => {
     } finally { await f.close(); }
 });
 
+test('设置里没有写开关时全部入口默认打开，写 false 只关闭该入口', async () => {
+    const unset = Object.fromEntries(['mainChatStreamHost', 'sideChatStreamHost', 'assistantStreamHost', 'voiceStreamHost'].map(key => [key, undefined]));
+    for (const [settings, expected] of [
+        [unset, { main: true, side: true, assistant: true, voice: true }],
+        [{ ...unset, sideChatStreamHost: false }, { main: true, side: false, assistant: true, voice: true }],
+    ]) {
+        const f = await fixture({ settings });
+        try { assert.deepEqual(await f.doc.api.getChatStreamHosts(), expected); } finally { await f.close(); }
+    }
+});
+
 test('只开别的入口时，主聊撤回仍走原路径', async () => {
     for (const key of ['sideChatStreamHost', 'voiceStreamHost']) {
         const f = await fixture({ enabled: false, settings: { [key]: true } });

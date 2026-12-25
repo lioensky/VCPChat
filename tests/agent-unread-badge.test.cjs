@@ -11,6 +11,8 @@ const AgentConfigManager = require('../modules/utils/agentConfigManager');
 test('badge clear preserves bookmarks, skips empty writes and respects queued unread updates', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-badge-'));
     t.after(() => fs.remove(root));
+    // 本测试不涉及流式回复，也没有保存队列。
+    await fs.writeJson(path.join(root, 'settings.json'), { mainChatStreamHost: false, sideChatStreamHost: false, assistantStreamHost: false, voiceStreamHost: false });
     const manager = new AgentConfigManager(root);
     const handlers = new Map();
     const ipcMain = { handle: (name, fn) => handlers.set(name, fn), on() {} };

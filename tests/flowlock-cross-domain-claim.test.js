@@ -363,6 +363,8 @@ test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新�
             JSON.stringify(initialConfig, null, 2)
         );
 
+        // 本测试不涉及流式回复，也没有保存队列。
+        await fsp.writeFile(path.join(tmpRoot, 'settings.json'), JSON.stringify({ mainChatStreamHost: false, sideChatStreamHost: false, assistantStreamHost: false, voiceStreamHost: false }));
         const AgentConfigManager = require('../modules/utils/agentConfigManager');
         const agentConfigManager = new AgentConfigManager(agentDir);
 
