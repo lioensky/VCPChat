@@ -270,6 +270,7 @@ test('外部连接：对方不读数据时断开，不替它无限攒着', async
         stop() {}, confirm() {}, limits: { perMinute: Infinity }, runsEveryMs: 0, logger: quiet });
     const port = await server.listen();
     t.after(() => server.close());
+    t.after(() => call.destroy()); // 它不读数据，也就看不到对方已断开
     const call = http.get({ host: '127.0.0.1', port, path: '/v1/events', headers: { authorization: `Bearer ${'A'.repeat(43)}` } }, response => response.pause());
     call.on('error', () => {});
     await waitFor(() => server.connections === 1);
@@ -427,7 +428,7 @@ function electronParts(root, saved) {
     if (saved) fs.writeFileSync(file, JSON.stringify({ streamRuntime: saved }));
     const handlers = new Map(), hooks = createHostHooks({ logger: quiet }), states = createStateSubscriptions({ logger: quiet });
     const app = {};
-    const build = (exclusive = true) => createStreamRuntimeHost({ app, BrowserWindow: { getAllWindows: () => [] }, dialog: {}, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+    const build = (exclusive = true) => createStreamRuntimeHost({ app, BrowserWindow: { getAllWindows: () => [] }, dialog: { showMessageBox: async () => ({ response: 1 }) }, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
         hostHooks: hooks, stateSubscriptions: states, getMainWindow: () => null, settingsFile: file, userDataDir: path.join(root, 'UserData'), appDataRoot: root,
         exclusive, hasActiveReplies: () => true, stopReply() {}, stopGroupReply() {}, log() {}, logger: quiet });
     const page = file => { const frame = { url: new URL(`../${file}?x=1`, import.meta.url).href, detached: false };
@@ -437,6 +438,26 @@ function electronParts(root, saved) {
 }
 const openRun = (table, id, topicId = 't') => { const session = createStreamSession({ sessionId: id, conversationKey: `agent:a/topic:${topicId}` });
     return { session, source: table.open({ messageId: id, operationId: `op-${id}`, session, context: { agentName: '甲' } }) }; };
+
+test('停止服务后没有残留连接和定时器：正在生成、正在另存、正在推送、外部正看着正文', async t => {
+    const root = temp(t), parts = electronParts(root, { remote: true });
+    const leftover = () => process.getActiveResourcesInfo().filter(name => /^(Timeout|TCP)/.test(name));
+    assert.deepEqual(leftover(), [], '前面的测试没有留下');
+    const runtime = parts.build(), port = await runtime.startAccess(), token = await authorize(port, { tail: true });
+    parts.states.subscribe(parts.page('ProjectForgemodules/projectforge.html').sender, 'stream-runtime');
+    const { session } = openRun(runtime.observe(createStreamSubscriptions()), 'm1');
+    const seen = await watch(port, token, '?tail=m1');
+    session.pushChunk('正文');
+    await waitFor(() => seen.events.some(event => event.type === 'tail'));
+    assert.equal(runtime.hold(), true);
+    openRun(runtime.observe(createStreamSubscriptions()), 'm2'); // 推送和 runs 事件都在等下一次
+    assert.ok(leftover().length >= 5, leftover().join());
+    await runtime.dispose();
+    session.pushChunk('停止之后'); // 不得重新计时
+    await waitFor(() => seen.closed);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(leftover(), []);
+});
 
 test('用户明确退出时不驻留，由退出流程保存已生成的部分', async t => {
     const root = temp(t), parts = electronParts(root), runtime = parts.build();
@@ -483,6 +504,7 @@ test('设为关闭：不驻留、不落盘、不给状态、不监听，订阅�
         session.terminal('completed');
         assert.equal(source.commit(), true);
         assert.equal(source.close(), false);
+        watcher.unsubscribe();
     }
     assert.deepEqual(packets[0], packets[1]);
     assert.deepEqual([parts.ask(forge), parts.states.subscribe(forge.sender, 'stream-runtime').state], [null, null]);

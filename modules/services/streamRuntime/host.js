@@ -48,11 +48,10 @@ function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHook
 
     // 应用内只读：V工程收推送，桌面的性能监视器按自己的节奏来取。
     let timer = null;
-    if (settings.monitor) runtime.subscribe(type => {
+    const unsubscribe = settings.monitor ? runtime.subscribe(type => {
         if (type === 'text' || timer || !stateSubscriptions.windowsFor(TOPIC)) return;
         timer = setTimeout(() => { timer = null; stateSubscriptions.publish(TOPIC, '', 'stream-runtime:changed', runtime.snapshot()); }, PUBLISH_EVERY_MS);
-        timer.unref?.();
-    });
+    }) : () => {};
     stateSubscriptions.declare(TOPIC, { describe: () => (settings.monitor ? runtime.snapshot() : null) });
     const isDesktop = createApplicationSenderGuard({ pages: [DESKTOP] }), isForge = createApplicationSenderGuard({ pages: [FORGE] });
     ipcMain.handle('stream-runtime:snapshot', event => {
@@ -60,7 +59,7 @@ function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHook
         if (isDesktop(event)) return runtime.snapshot({ level: settings.monitorTail ? STREAM_LEVELS.TAIL : STREAM_LEVELS.STATUS });
         return isForge(event) ? runtime.snapshot() : null;
     });
-    return runtime;
+    return Object.freeze({ ...runtime, dispose() { unsubscribe(); clearTimeout(timer); return runtime.dispose(); } });
 }
 
 module.exports = { createStreamRuntimeHost };

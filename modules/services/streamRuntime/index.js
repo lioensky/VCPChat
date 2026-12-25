@@ -98,7 +98,7 @@ function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupRe
                 await access.close();
                 await fs.promises.rm(endpointFile, { force: true }).catch(() => {});
             }
-            await partials?.flush();
+            await partials?.stop();
             await journal?.flush();
         },
     });

@@ -166,7 +166,6 @@ function createAccessServer({ registry, grants, snapshot, stop, confirm, port = 
         watchers.add(watcher);
         response.on('close', () => close());
         watcher.heartbeat = setInterval(() => write(': \n\n'), HEARTBEAT_MS);
-        watcher.heartbeat.unref();
         sendRuns();
         for (const id of tails) { const run = registry.get(id); if (run && watchers.has(watcher)) observe(run); }
     }

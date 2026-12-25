@@ -31,6 +31,7 @@ function buildMessage(run) {
  * 文件名排在退出时另存的后面：两份都在时以那份为准，它更完整。
  */
 function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX_CHARS, logger = console, setTimer = setTimeout, clearTimer = clearTimeout }) {
+    let stopped = false;
     const files = new Map(); // operationId → { file, timer, tail, closed }
     const fileOf = run => path.join(dir, `z-${createHash('sha256').update(run.operationId).digest('hex').slice(0, 32)}.json`);
 
@@ -87,12 +88,16 @@ function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX
         },
         text(run) {
             const entry = files.get(run.operationId);
-            if (!entry || entry.closed || entry.timer !== null) return;
+            if (stopped || !entry || entry.closed || entry.timer !== null) return;
             entry.timer = setTimer(() => { entry.timer = null; save(run); }, saveEveryMs);
-            entry.timer?.unref?.();
         },
         save, remove,
-        flush: () => Promise.all([...files.values()].map(entry => entry.tail)),
+        /** 不再定时另存，等已经在写的写完；已另存的文件留着。 */
+        async stop() {
+            stopped = true;
+            for (const entry of files.values()) { clearTimer(entry.timer); entry.timer = null; }
+            await Promise.all([...files.values()].map(entry => entry.tail));
+        },
     });
 }
 

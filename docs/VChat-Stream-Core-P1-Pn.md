@@ -95,6 +95,6 @@ tests/group-stream-host.test.mjs 28/28：三条入口各回放成功与工具调
 
 ### Pn · 2026-12-25
 关窗后驻留、应用内只读状态、意外退出后的恢复默认打开；外部连接默认关闭。代码在 `modules/services/streamRuntime`，设计与范围见 VChat-Stream-Core-Pn-Runtime.md。已合入 feat/stream-core-exit-save 的关窗规则。
-tests/stream-runtime.test.mjs 20/20。相关套件 1827 条，失败 10 条，与基线 9166cb41 的失败项相同。`check:chat-contracts` 未通过，原因同样在基线上存在，没有新增。
+tests/stream-runtime.test.mjs 21/21。相关套件 1827 条，失败 10 条，与基线 9166cb41 的失败项相同。`check:chat-contracts` 未通过，原因同样在基线上存在，没有新增。
 隔离 Electron 回放使用真实 main.js、本地假模型（scripts/probe-stream-runtime-electron.mjs），连续两次通过：授权后查看、V工程状态、关窗后做完并自行退出、窗口全部关闭后再次启动接回、外部停止、强制结束后重启两次、空闲关窗、托盘退出、驻留关闭。桌面性能监视器的显示另行看过一次。
 未验证：真实后端与模型、群聊和侧聊在完整客户端里的驻留与强制结束、macOS 与 Linux、系统关机。未部署，待独立评审。
