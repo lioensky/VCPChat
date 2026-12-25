@@ -14,18 +14,34 @@
 - 消息依次入场。工具执行期间收到的消息，在下一个工具返回处接手；模型已经接着写时，等到下一处或回复结束。
 - 上下文达到预算时，在工具返回处中止，请主进程先压缩，再接着做原来的任务。
 - 停止：保留已收到的部分；没入场的用户消息退回输入框，别处来的消息照常入场但不再触发回复。
+- 停止并撤回（`retract`）：回复由用户消息直接触发、且尚未结束时，回复不保存，那条提问从历史里删除并退回输入框，排在其他退回消息之前。重新回复、续写与来信没有可退回的提问，按普通停止处理；回复已经结束的，什么都不动。“刚发出不久”由窗口按自己的时钟判断。
 - 失败：排队暂停，等用户继续。没有用户参与时，连续自动回复最多 8 轮；到上限时若有被接手的任务，暂停并等用户继续。
 - 同一条消息重复提交只算一次，已经回复过的不再回复。
 - 上游静默 500 秒视为超时；等待工具执行时放宽到 12 小时。
 - 写入失败：回复留在记录里并持续重试，保存成功前不推进排队。
 - 异常退出：重启后补存已收到的部分，排队保留并暂停。已发出的请求不自动重发，避免工具重复执行；尚未发出的由用户继续时重来。
+- 话题的所有者意外终止时，立刻从落盘的记录接管，处理方式同异常退出；接管后再次终止的，等下一条命令到来时再接管。话题不会因此一直拒绝命令。
+- 请求体写明 `stream: false` 时，上游返回一份完整的 JSON：收齐后一次解析，正文、思考、调用、用量与保存规则同流式；窗口在结束时一次收到全部内容。
+
+## 其他写入口
+
+用户改写或删除消息、附件编辑、分支、压缩、插件，都经 `history` 命令交给话题的所有者，与排队和回复在同一处串行。
+
+- `upsert` 按标识替换一条消息；历史里没有的，插在 `after` 之后（`after` 为空或不存在时放在末尾）。`remove` 按标识删除，不存在的标识不算错。`replace` 整体替换。顺序是先替换、再删除、后增改。
+- 内容没变的消息沿用原来的字节（比较方式同 JS 对 `JSON.stringify` 结果的比较：数字按值，键按顺序）；整份都没变时不重写文件，也不产生 `changes`。
+- 版本：历史文件内容的 SHA-256（十六进制）。每次 `history` 命令返回改动后的版本；空命令只返回当前版本。带 `expect` 时，只有文件仍是该版本才修改，否则以 `CONFLICT` 拒绝。读—算—写的写入口（压缩、分支）应带上。
+- 回复进行中：按标识的增改与删除随时可做，回复保存时仍放回原位；但不能删除进行中的回复所回应的那条消息，也不能增改或删除回复本身，否则以 `CONFLICT` 拒绝（先停止）。整体替换只在请求尚未发出时允许（空闲、暂停、等待主进程组装或压缩），请求发出后到回复存好之前拒绝。
+- 还没进历史的消息（排队中、待退回）：`upsert` 命中它们时就地更新，不进历史；之后入场或退回的是更新后的那份。`waiting` 命令给出这些消息的全文，供附件编辑查找引用。
+- 话题不存在或已删除时以 `NOT_FOUND` 拒绝，不重建目录。新建话题（写入第一份空历史）不属于聊天事务，仍由主进程完成。
 
 ## 命令（Electron 主进程，服务令牌）
 
 | 接口 | 内容 |
 |---|---|
 | `POST /v1/chat/submit` | `topic`，以及 `message`、`removeFrom`、`trigger`、`prompt`、`immediate`；意图落盘后返回 |
-| `POST /v1/chat/stop` | 停止当前回复并清空排队 |
+| `POST /v1/chat/stop` | 停止当前回复并清空排队；`retract: true` 时连同提问撤回 |
+| `POST /v1/chat/history` | `topic`，以及 `expect`、`replace`、`upsert`、`after`、`remove`；返回 `revision` |
+| `POST /v1/chat/waiting` | `topic` 可省略（全部话题）；返回 `waiting: [{ topic, id, state, message }]`，`state` 为 `queued` 或 `returned` |
 | `POST /v1/chat/withdraw` | 撤回一条排队 |
 | `POST /v1/chat/resume` | 继续暂停的排队 |
 | `POST /v1/chat/confirm-returned` | 已把退回的消息放回输入框 |
@@ -46,11 +62,12 @@
 
 - 每个订阅者一个游标，每帧是“上次之后的全部新内容”。读得慢自然合并，不丢失、不重复；无人观看的话题不产生正文帧。
 - 第一帧 `reset: true`，含进行中回复的完整内容。窗口先订阅、再读历史；刷新、重连、切换话题走同一条路。
-- `changes`：历史的改动，`{ topic, upsert, after }` 或 `{ topic, removeFrom }`。`upsert` 按标识替换，没有则放在 `after` 之后，`after` 为空时放在末尾。
+- `changes`：历史的改动，`{ topic, upsert, after }`、`{ topic, remove: [标识] }`、`{ topic, removeFrom }` 或 `{ topic, reread: true }`（整体替换，应重读历史）。`upsert` 按标识替换，没有则放在 `after` 之后，`after` 为空时放在末尾。
 - `reread`：这些话题的改动已过保留期（30 秒），应重读历史。
 - `queues`：`{ topic, queue, returned, paused }`，每次给出全部。排队项只含标识与正文开头，退回项含完整消息。马上入场的消息不算排队。
 - `turns`：`{ id, topic?, append?, draft?, phase?, error?, gone? }`。`append` 的每项是 `{ part, text | reasoning | calls }`；`draft` 每次给出完整草稿，`null` 表示清除；`gone` 表示应重读历史。
-- `phase`：`waiting`、`streaming`、`completed`、`cancelled`、`failed`、`unsaved`。
+- `phase`：`waiting`、`streaming`、`completed`、`cancelled`、`failed`、`retracted`、`unsaved`。`retracted` 表示回复随提问一起撤回，不在历史里。
+- 主进程的事件流里，回复结束并存好的那一帧另带 `settled: { message, usage?, lastUsage?, finishReason?, model? }`：`message` 是存入历史的消息；`usage` 是第一轮的用量（`inputTokens`、`outputTokens`、`totalTokens`、`cachedInputTokens`、`reasoningTokens`，没有的省略），`lastUsage` 是之后的轮次最后报告的用量；`finishReason` 与 `model` 是上游给出的原值。窗口的视图不带这一项。重连后 30 秒内结束的回复会再次给出，主进程按标识去重。
 - `activity`：全部进行中的回复，供侧栏使用。
 - 视图只说“是什么”，不含 HTML 与样式。`intervalMs` 由窗口的渲染调度决定。
 
@@ -60,5 +77,5 @@
 
 ## 进度
 
-已实现：单聊话题的全部上述规则。
-未实现：窗口与主进程接入；其他历史写入口改经核心；上下文组装与压缩；群聊、侧聊、语音。
+已实现：单聊话题的全部上述规则，包括其他写入口的命令。
+未实现：其他历史写入口在 JS 一侧改为调用 `history` 命令；上下文组装与压缩；群聊、侧聊、语音。

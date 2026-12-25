@@ -31,13 +31,15 @@ pub enum Phase {
     Completed,
     Cancelled,
     Failed,
+    /// 停止时连同提问一起撤回：回复不写入历史。
+    Retracted,
     /// 回复已结束但还没能写入历史；核心会继续重试。
     Unsaved,
 }
 
 impl Phase {
     pub fn settled(self) -> bool {
-        matches!(self, Self::Completed | Self::Cancelled | Self::Failed)
+        matches!(self, Self::Completed | Self::Cancelled | Self::Failed | Self::Retracted)
     }
 }
 
@@ -55,6 +57,8 @@ struct Turn {
     draft: Option<String>,
     draft_revision: u64,
     error: Option<String>,
+    /// 结束后的事实（JSON 对象），只给主进程。
+    facts: Option<String>,
     settled_at: Option<Instant>,
 }
 
@@ -161,6 +165,10 @@ impl Views {
 
     pub fn open(&self, id: &str, topic: &TopicKey) {
         self.update(|board| {
+            // 所有者意外重启后会再次打开同一条回复，已有的内容留着。
+            if board.turns.iter().any(|(open, _)| open == id) {
+                return;
+            }
             board.turns.push((
                 id.to_owned(),
                 Turn {
@@ -171,6 +179,7 @@ impl Views {
                     draft: None,
                     draft_revision: 0,
                     error: None,
+                    facts: None,
                     settled_at: None,
                 },
             ));
@@ -202,6 +211,21 @@ impl Views {
     pub fn upserted(&self, topic: &TopicKey, message: &RawValue, after: Option<&str>) {
         let after = serde_json::to_string(&after).unwrap_or_default();
         self.change(topic, format!("{{\"upsert\":{},\"after\":{after}}}", message.get()));
+    }
+
+    /// 回复结束后的事实，随结束的那一帧交给主进程。
+    pub fn set_facts(&self, id: &str, facts: String) {
+        self.turn(id, |turn| turn.facts = Some(facts));
+    }
+
+    /// 历史里的这些消息被删除。
+    pub fn removed(&self, topic: &TopicKey, ids: &[String]) {
+        self.change(topic, format!("{{\"remove\":{}}}", serde_json::to_string(ids).unwrap_or_default()));
+    }
+
+    /// 历史被整体替换：订阅者重读。
+    pub fn replaced(&self, topic: &TopicKey) {
+        self.change(topic, "{\"reread\":true}".to_owned());
     }
 
     /// 历史从这条消息起（含）被移除。
@@ -332,7 +356,7 @@ impl Views {
                 cursor.seen.insert(id.clone(), seen);
                 continue;
             }
-            if let Some(frame) = turn.frame(id, cursor.seen.entry(id.clone()).or_default()) {
+            if let Some(frame) = turn.frame(id, cursor.seen.entry(id.clone()).or_default(), cursor.host) {
                 turns.push(frame);
             }
         }
@@ -394,7 +418,7 @@ impl Board {
 }
 
 impl Turn {
-    fn frame(&self, id: &str, seen: &mut Seen) -> Option<String> {
+    fn frame(&self, id: &str, seen: &mut Seen, host: bool) -> Option<String> {
         let mut out = format!("{{\"id\":{}", quote(id));
         let empty = out.len();
         if seen.phase.is_none() {
@@ -414,6 +438,10 @@ impl Turn {
             if let Some(error) = &self.error {
                 out.push_str(",\"error\":");
                 out.push_str(&quote(error));
+            }
+            if let (true, true, Some(facts)) = (host, self.phase.settled(), &self.facts) {
+                out.push_str(",\"settled\":");
+                out.push_str(facts);
             }
         }
         (out.len() > empty).then(|| out + "}")
