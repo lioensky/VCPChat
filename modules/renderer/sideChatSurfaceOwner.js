@@ -1,10 +1,10 @@
 /* sideChatSurfaceOwner.js
- * Surface owner for Workspace Side Chat, supporting independent conversation,
- * concurrent streaming, cancellation, selection references, and lifecycle disposal.
+ * Surface owner for Workspace Side Chat: an independent conversation on a child topic,
+ * with selection references and lifecycle disposal. Replies, queueing and saving belong to
+ * the chat core (side-chat/core-session.js); this file only submits intent and shows the view.
  */
 'use strict';
 
-import { isContextCheckpoint } from '../chat/contextCompactionState.js';
 import { escapeHtmlValue as escapeHtml } from '../ui-system/text-escape.js';
 import { createSideChatShell } from './side-chat/shell.js';
 import { createSideChatComposerState } from './side-chat/composer-state.js';
@@ -20,7 +20,8 @@ import { createSideChatDraftStore } from './side-chat/draft-store.js';
 import { createSideChatBranchRail } from './side-chat/branch-rail.js';
 import { buildBranchNote } from './side-chat/note-exporter.js';
 import { createChatSurface } from '../chat/chatSurface.js';
-import { createChatOperations } from '../chat/chatOperation.js';
+import { createSideChatCoreSession } from './side-chat/core-session.js';
+import { createOutgoingUserMessage, toComposerAttachments } from '../chat/outgoingUserMessage.js';
 import { validateReferenceList } from '../ui-system/side-pane/selection-reference.js';
 import '../shared/brace-path-mentions.js';
 import '../shared/oversize-file-modal.js';
@@ -41,7 +42,8 @@ export async function mountSideChatSurface(container, {
     chatCapabilities,
     scope = null,
     onStatusChange = null,
-    draftStore = null
+    draftStore = null,
+    visible = true
 } = {}) {
     if (!container || !container.ownerDocument) {
         throw new TypeError('mountSideChatSurface requires a valid container element');
@@ -56,7 +58,7 @@ export async function mountSideChatSurface(container, {
     if (storedInput) descriptor = { ...descriptor, ...storedInput };
     const repository = chatCapabilities?.repository;
     const createRenderer = chatCapabilities?.createRenderer;
-    const chatManager = chatCapabilities?.manager;
+    const coreApi = chatCapabilities?.electronAPI;
     // 挂在这次挂载的 view scope 下：view 被释放时，整个对话面板跟着拆（见下方 ownTeardown）
     const childScope = scope?.active !== false && typeof scope?.child === 'function'
         ? scope.child(`side-chat-${descriptor.id}`)
@@ -105,7 +107,7 @@ export async function mountSideChatSurface(container, {
         descriptor,
         escapeHtml
     });
-    const { root, branchRailSlot, pedigreeBridge: pedigreeBridgeSlot, form, textarea, sendBtn, stopBtn, statusText, persistenceBadge, referenceList, modelPickerBtn, modelPopover, modelNameSpan, attachBtn, emoticonBtn, attachmentPreview } = shellOwner;
+    const { root, branchRailSlot, pedigreeBridge: pedigreeBridgeSlot, form, textarea, sendBtn, stopBtn, statusText, referenceList, modelPickerBtn, modelPopover, modelNameSpan, attachBtn, emoticonBtn, attachmentPreview } = shellOwner;
     textarea.value = descriptor.draft || '';
 
     let currentDescriptor = {
@@ -132,15 +134,12 @@ export async function mountSideChatSurface(container, {
         pending.then(() => pendingHistoryWrites.delete(pending), () => pendingHistoryWrites.delete(pending));
         return pending;
     }
-    // 重新回复收尾时可能要把旧问答放回画面，这段时间不能另起一次发送
-    let isRegenerating = false;
+    // 一次提交（发送或重新回复）交给核心、等它确认收下的这段时间
+    let isSubmitting = false;
+    let isStopping = false;
     let isComposing = false;
-    let activeOperation = null;
-    let activeSendController = null;
     let submitInteractiveContent = null;
-    let hasUnsavedChanges = false;
-    let lastPersistenceError = null;
-    let pendingSaveHistory = null;
+    let coreSession = null;
     // 渲染器和会话在聊天能力就绪后才创建；右键菜单通过这里取用
     let liveRenderer = null;
     let liveConversation = null;
@@ -163,13 +162,7 @@ export async function mountSideChatSurface(container, {
         set isHistoryLoaded(value) { isHistoryLoaded = value; },
         get isDeletingMessage() { return isDeletingMessage; },
         get isSavingMessageEdit() { return isSavingMessageEdit; },
-        get references() { return references; },
-        get hasUnsavedChanges() { return hasUnsavedChanges; },
-        set hasUnsavedChanges(value) { hasUnsavedChanges = value; },
-        get lastPersistenceError() { return lastPersistenceError; },
-        set lastPersistenceError(value) { lastPersistenceError = value; },
-        get pendingSaveHistory() { return pendingSaveHistory; },
-        set pendingSaveHistory(value) { pendingSaveHistory = value; }
+        get references() { return references; }
     });
 
     const composerStateOwner = createSideChatComposerState({
@@ -217,7 +210,7 @@ export async function mountSideChatSurface(container, {
     const forkDescriptor = {
         ...descriptor,
         onFork: async ({ forkLabel, forkMessageId }) => {
-            if (activeSendController || isRegenerating) {
+            if (isSubmitting || coreSession?.isBusy()) {
                 chatCapabilities?.uiHelper?.showToastNotification?.('请等当前回复完成后再开分支', 'warning');
                 return;
             }
@@ -273,18 +266,16 @@ export async function mountSideChatSurface(container, {
         chatCapabilities,
         descriptor,
         doc,
-        persistenceBadge,
-        repository,
         statusText,
         textarea,
         updateComposerState: (...args) => updateComposerState(...args),
         updateEmptyState: (...args) => updateEmptyState(...args),
         updateStatus: (...args) => updateStatus(...args),
-        getConversation: () => enhancedConversation,
+        getConversation: () => conversation,
         getSurface: () => surface,
         saveDraft: (metadata, input) => composerDrafts.save(metadata, input)
     });
-    const { needsSnapshotRefresh, refreshSnapshot, scheduleInputSave, flushInputSave, retryPersistence, discardUnsaved, loadHistoryFn } = persistenceOwner;
+    const { needsSnapshotRefresh, refreshSnapshot, scheduleInputSave, flushInputSave, loadHistoryFn } = persistenceOwner;
 
     const modelPickerOwner = createSideChatModelPicker({
         store,
@@ -307,7 +298,7 @@ export async function mountSideChatSurface(container, {
 
 
 
-    if (!repository || typeof createRenderer !== 'function' || !chatManager) {
+    if (!repository || typeof createRenderer !== 'function' || typeof coreApi?.chatCoreCommand !== 'function') {
         updateStatus('聊天能力尚未就绪', 'error');
         const release = ownTeardown(() => {
             composerStateOwner.dispose();
@@ -346,38 +337,10 @@ export async function mountSideChatSurface(container, {
     const renderer = rendererOwner.renderer;
     liveRenderer = renderer;
 
-    // Supply frozen parent snapshot context if present (P1 context inheritance)
-    const enhancedConversation = Object.freeze({
-        ...rendererOwner.conversation,
-        getContextHistory: () => (currentDescriptor.contextMode === 'parent-snapshot' ? [...snapshotMessages] : [])
-    });
-    liveConversation = enhancedConversation;
+    // 父快照不进这里的历史：核心组装请求时按子话题的元数据读取（coreReplyRequest）
+    const conversation = rendererOwner.conversation;
+    liveConversation = conversation;
     liveRegenerate = (id) => regenerate(id);
-
-    const operations = createChatOperations({
-        send: async (request) => {
-            try {
-                return await chatManager.sendMessage({
-                    ...request,
-                    conversation: enhancedConversation,
-                    awaitTerminal: true,
-                    onOperation(operation) {
-                        activeOperation = operation;
-                    },
-                });
-            } finally {
-                activeOperation = null;
-            }
-        },
-        cancel: async () => {
-            activeSendController?.abort('side-chat-user-cancel');
-            const operation = activeOperation;
-            if (operation && typeof operation.cancel === 'function') {
-                return await operation.cancel('side-chat-user-cancel');
-            }
-            return Boolean(activeSendController);
-        }
-    });
 
     const surface = createChatSurface({
         root,
@@ -385,9 +348,32 @@ export async function mountSideChatSurface(container, {
         repository,
         focusTarget: textarea,
         mode: 'interactive',
-        operations,
         disposeRenderer: () => rendererOwner.dispose(),
-        conversation: enhancedConversation
+        conversation
+    });
+
+    const loadPromise = loadHistoryFn().catch(() => {});
+    const topicScope = { itemType: 'agent', itemId: descriptor.child.itemId, topicId: descriptor.child.topicId };
+    coreSession = createSideChatCoreSession({
+        api: coreApi,
+        createClient: chatCapabilities?.createCoreClient,
+        scope: topicScope,
+        describe: () => ({
+            name: selectedItem.name || clonedConfig?.name,
+            avatarUrl: selectedItem.avatarUrl || clonedConfig?.avatarUrl,
+            avatarColor: clonedConfig?.avatarCalculatedColor || clonedConfig?.avatarColor,
+        }),
+        renderer,
+        historyRef: conversation.historyRef,
+        repository,
+        queueParent: form,
+        queueBefore: form.firstChild,
+        notify: (message, type) => chatCapabilities?.uiHelper?.showToastNotification?.(message, type),
+        whenLoaded: () => loadPromise,
+        isReplyingElsewhere: target => chatCapabilities?.isTopicReplying?.(target) === true,
+        restoreReturned: messages => restoreReturnedMessages(messages),
+        flushDraft: () => flushInputSave(),
+        onChange: () => onCoreChange(),
     });
 
     const editHelper = globalThis.VCPAttachmentEditHelper;
@@ -428,8 +414,8 @@ export async function mountSideChatSurface(container, {
                     try {
                         const freshHistory = await repository.getHistory(sideScope.itemId, 'agent', sideScope.topicId);
                         if (!isDisposed && Array.isArray(freshHistory)) {
-                            const prevById = new Map((enhancedConversation.historyRef.get() || []).map(m => [m.id, m]));
-                            enhancedConversation.historyRef.set(freshHistory);
+                            const prevById = new Map((conversation.historyRef.get() || []).map(m => [m.id, m]));
+                            conversation.historyRef.set(freshHistory);
                             for (const msg of freshHistory) {
                                 const prev = prevById.get(msg.id);
                                 if (!prev || JSON.stringify(prev.attachments || []) !== JSON.stringify(msg.attachments || [])) {
@@ -457,7 +443,7 @@ export async function mountSideChatSurface(container, {
             if (mode === 'cow-cascade' && oldHash) {
                 attachmentsOwner.replaceByHash?.(oldHash, updatedAttachment);
                 const normalizedOldHash = String(oldHash).toLowerCase();
-                const historyNow = enhancedConversation.historyRef.get() || [];
+                const historyNow = conversation.historyRef.get() || [];
                 const touchedIds = new Set();
                 const nextHistory = historyNow.map(msg => {
                     if (!Array.isArray(msg?.attachments) || msg.attachments.length === 0) return msg;
@@ -494,7 +480,7 @@ export async function mountSideChatSurface(container, {
                 if (touchedIds.size > 0) {
                     await saveOwnedHistory(nextHistory);
                     if (!isDisposed) {
-                        enhancedConversation.historyRef.set(nextHistory);
+                        conversation.historyRef.set(nextHistory);
                         for (const msg of nextHistory) {
                             if (touchedIds.has(msg.id)) await renderer.updateMessageUI?.(msg.id, msg);
                         }
@@ -510,7 +496,7 @@ export async function mountSideChatSurface(container, {
                     return;
                 }
                 if (target.clientEditUid || target.src) {
-                    const historyNow = enhancedConversation.historyRef.get() || [];
+                    const historyNow = conversation.historyRef.get() || [];
                     let hitMsgId = null;
                     const nextHistory = historyNow.map(msg => {
                         if (hitMsgId || !Array.isArray(msg?.attachments)) return msg;
@@ -546,7 +532,7 @@ export async function mountSideChatSurface(container, {
                     if (hitMsgId) {
                         await saveOwnedHistory(nextHistory);
                         if (!isDisposed) {
-                            enhancedConversation.historyRef.set(nextHistory);
+                            conversation.historyRef.set(nextHistory);
                             const updatedMsg = nextHistory.find(m => m.id === hitMsgId);
                             if (updatedMsg) await renderer.updateMessageUI?.(hitMsgId, updatedMsg);
                         }
@@ -556,7 +542,7 @@ export async function mountSideChatSurface(container, {
             }
 
             if (target.targetKind === 'message' && scopeMatchesSide && target.messageId) {
-                const historyNow = enhancedConversation.historyRef.get() || [];
+                const historyNow = conversation.historyRef.get() || [];
                 let hit = false;
                 const nextHistory = historyNow.map(msg => {
                     if (msg.id !== target.messageId || !Array.isArray(msg.attachments)) return msg;
@@ -594,7 +580,7 @@ export async function mountSideChatSurface(container, {
                 if (hit) {
                     await saveOwnedHistory(nextHistory);
                     if (!isDisposed) {
-                        enhancedConversation.historyRef.set(nextHistory);
+                        conversation.historyRef.set(nextHistory);
                         const updatedMsg = nextHistory.find(m => m.id === target.messageId);
                         if (updatedMsg) await renderer.updateMessageUI?.(target.messageId, updatedMsg);
                         chatCapabilities?.uiHelper?.showToastNotification?.(`副屏附件「${updatedAttachment.name}」已保存并刷新上下文`, 'success');
@@ -616,7 +602,7 @@ export async function mountSideChatSurface(container, {
 
     textarea.addEventListener('keydown', (e) => {
         // 生成中按 Esc 停止；只认输入框里的 Esc，不和侧栏里菜单、搜索的 Esc 抢
-        if (e.key === 'Escape' && !isComposing && !e.defaultPrevented && activeSendController) {
+        if (e.key === 'Escape' && !isComposing && !e.defaultPrevented && coreSession.isReplying()) {
             e.preventDefault();
             onStop();
             return;
@@ -627,10 +613,59 @@ export async function mountSideChatSurface(container, {
         }
     });
 
+    // 核心的视图有变化（回复起止、排队增减）或一次提交起止：按现状摆好发送/停止按钮与提示
+    let shownPause = '';
+    let wasReplying = false;
+    function onCoreChange() {
+        if (isDisposed) return;
+        const replying = coreSession.isReplying();
+        if (!replying) isStopping = false;
+        if (replying || isSubmitting) form.setAttribute('aria-busy', 'true');
+        else form.removeAttribute('aria-busy');
+        sendBtn.hidden = replying;
+        stopBtn.hidden = !replying;
+        if (!replying && doc.activeElement === stopBtn) textarea.focus();
+        // 排队暂停（请求失败等）的原因写在输入框下方，排队那一行可以继续或撤回
+        const pause = coreSession.pausedReason();
+        if (pause !== shownPause) {
+            shownPause = pause;
+            if (pause) updateStatus(`回复未完成：${pause}`, 'error');
+            else updateStatus('就绪');
+        } else if (replying !== wasReplying && !pause) {
+            updateStatus(replying ? '生成中...' : '就绪');
+        }
+        wasReplying = replying;
+        updateComposerState();
+        updateEmptyState();
+        pinToBottomIfSticky();
+    }
+
+    // 停止后核心退回的提问（还没入场的排队、时限内撤回的那条）：放回输入框，接在已写内容之前，两段都不丢
+    function restoreReturnedMessages(messages) {
+        if (isDisposed) return;
+        const texts = messages
+            .map(message => (typeof message?.content === 'string' ? message.content : (message?.content?.text || '')))
+            .filter(Boolean);
+        if (texts.length) textarea.value = [...texts, ...(textarea.value ? [textarea.value] : [])].join('\n\n');
+        attachmentsOwner.restore(messages.flatMap(message => toComposerAttachments(
+            Array.isArray(message?.attachments) ? message.attachments : [])));
+        updateComposerState();
+        scheduleInputSave();
+    }
+
+    // 随提交交给请求组装方的参数：侧栏自己选的模型，以及去哪里读父话题快照
+    const coreOptions = () => ({
+        model: currentModel,
+        sideChat: {
+            parentTopicId: currentDescriptor.parent?.topicId || null,
+            contextMode: currentDescriptor.contextMode === 'parent-snapshot' ? 'parent-snapshot' : 'references-only',
+        },
+    });
+
     const onSubmit = async (event) => {
         event?.preventDefault?.();
-        // 还在生成时不再起第二次发送：它失败后的清理会清掉正在进行的那次，停止按钮随之消失
-        if (isDisposed || !isHistoryLoaded || isDeletingMessage || isSavingMessageEdit || isRegenerating || activeSendController || form.hasAttribute('aria-busy')) return;
+        // 回复进行中也可以发：核心把它排在后面。只挡住上一次提交还没被收下的这一小段
+        if (isDisposed || !isHistoryLoaded || isDeletingMessage || isSavingMessageEdit || isSubmitting) return;
         if (!currentModel) {
             updateStatus('请先选择模型', 'error');
             return;
@@ -651,7 +686,7 @@ export async function mountSideChatSurface(container, {
                 doc,
                 toast: (msg, ty) => chatCapabilities?.uiHelper?.showToastNotification?.(msg, ty),
             });
-            if (isDisposed || form.hasAttribute('aria-busy')) return;
+            if (isDisposed || isSubmitting) return;
             if (expanded.aborted) return;
             effectiveText = expanded.cleanedText;
             braceAttachments = expanded.composerAttachments || [];
@@ -689,9 +724,9 @@ export async function mountSideChatSurface(container, {
         renderReferences();
         scheduleInputSave();
 
-        // 用户消息被撤回（未发出/发送失败）时才把草稿和引用放回输入框
-        await runSend(payload, submittedAttachments, () => {
-            // 生成期间输入框可用，撤回时用户可能已经写了下一句：放回的提问接在前面，两段都不丢
+        // 核心没收下（提交失败）时才把草稿和引用放回输入框；收下之后的停止、撤回由核心退回
+        await sendToCore(payload, submittedAttachments, () => {
+            // 提交期间输入框可用，用户可能已经写了下一句：放回的提问接在前面，两段都不丢
             if (submittedText) textarea.value = textarea.value ? `${submittedText}\n${textarea.value}` : submittedText;
             for (const ref of submittedReferences) {
                 if (!references.some(r => r.id === ref.id)) references.unshift(ref);
@@ -702,151 +737,81 @@ export async function mountSideChatSurface(container, {
         });
     };
 
-    async function runSend(payload, submittedAttachments, restoreDraft, replacedMessageIds = []) {
-        // 停止按钮从准备阶段就可用：父快照、落盘和请求组装也属于这一轮。
-        const sendController = new (doc.defaultView?.AbortController || AbortController)();
-        activeSendController = sendController;
+    async function sendToCore(payload, files, restoreDraft) {
+        isSubmitting = true;
         messageEditor.close();
-        // 输入框不禁用，和主聊一样：焦点留在原处，生成期间可以先写下一句（回车被上面的忙碌判断挡住），Esc 停止
-        form.setAttribute('aria-busy', 'true');
-        attachmentsOwner.setDisabled(true);
-        sendBtn.hidden = true;
-        stopBtn.hidden = false;
-        updateStatus('生成中...');
+        onCoreChange();
         // 和主聊一致：自己发出的消息总是滚到底部跟随
         scrollingOwner.resume();
-        pinToBottomIfSticky();
-
-        // 已经进入历史的一轮（例如中途停止）不再回填，避免重复发送。只看这次新增的用户消息：
-        // 以前发过同样的文字（比如「继续」）不代表这一轮还在，否则这次的草稿、附件和引用会一起丢掉
-        const userMessagesBefore = new Set((enhancedConversation?.historyRef?.get?.() || [])
-            .filter(msg => msg?.role === 'user').map(msg => msg.id ?? msg));
-        const restoreDraftIfRetracted = () => {
-            const history = enhancedConversation?.historyRef?.get?.() || [];
-            if (history.some(msg => msg?.role === 'user' && !isContextCheckpoint(msg) && !userMessagesBefore.has(msg.id ?? msg))) return;
-            restoreDraft();
-        };
-
+        let message = null;
         try {
             if (needsSnapshotRefresh()) await refreshSnapshot();
-            if (sendController.signal.aborted) {
-                restoreDraftIfRetracted();
-                updateStatus('已取消', 'normal', 'cancelled');
+            if (isDisposed) {
+                restoreDraft();
                 return;
             }
-            const result = await surface.sendMessage({
-                content: payload,
-                attachments: submittedAttachments,
-                input: textarea,
-                domRenderer: surface.renderer,
-                signal: sendController.signal,
-                replacedMessageIds,
-                propagateError: true
+            message = createOutgoingUserMessage({
+                content: payload, files, userName: chatCapabilities?.getUserName?.(),
             });
-
-            const terminalType = result?.terminal?.event?.type;
-            if (terminalType === 'cancelled' || terminalType === 'discarded') {
-                restoreDraftIfRetracted();
-                updateStatus('已取消', 'normal', 'cancelled');
-            } else if (terminalType === 'failed') {
-                const transportErr = result.terminal.event.outcome?.transport?.error;
-                const persistenceErr = result.terminal.event.outcome?.persistence?.error;
-                const err = transportErr || persistenceErr || '连接中断';
-                if (!persistenceErr) {
-                    restoreDraftIfRetracted();
-                    updateStatus(`发送失败：${err?.message || err}`, 'error');
-                } else {
-                    hasUnsavedChanges = true;
-                    lastPersistenceError = persistenceErr;
-                    const inMem = enhancedConversation?.historyRef?.get?.();
-                    if (Array.isArray(inMem) && inMem.length > 0) {
-                        pendingSaveHistory = [...inMem];
-                    }
-                    persistenceBadge.hidden = false;
-                    persistenceBadge.textContent = '保存失败 (点击重试)';
-                    updateStatus('已生成但保存失败', 'error');
-                }
-            } else {
-                hasUnsavedChanges = false;
-                pendingSaveHistory = null;
-                lastPersistenceError = null;
-                persistenceBadge.hidden = true;
-                updateStatus('就绪');
-            }
-        } catch (error) {
-            restoreDraftIfRetracted();
-            updateStatus(`发送失败：${error.message}`, 'error');
-        } finally {
-            if (activeSendController === sendController) activeSendController = null;
-            if (!isDisposed) {
-                form.removeAttribute('aria-busy');
-                sendBtn.hidden = false;
-                stopBtn.hidden = true;
-                updateComposerState();
+            // 话题空闲时先出气泡；回复进行中或有排队时由核心排在后面，显示在排队那一行
+            if (!coreSession.isBusy()) {
+                await coreSession.showOptimistic(message);
                 updateEmptyState();
                 pinToBottomIfSticky();
             }
-        }
-    }
-
-    // 重新回复：截掉这条回答对应的提问及其后的所有消息，再用侧栏自己的模型和上下文把提问重新发出
-    async function regenerate(assistantId) {
-        if (isDisposed || !isHistoryLoaded || isDeletingMessage || isSavingMessageEdit || isRegenerating || activeSendController || form.hasAttribute('aria-busy')) return;
-        isRegenerating = true;
-        try {
-            await regenerateNow(assistantId);
+            const accepted = await coreSession.submit({ message, trigger: 'reply', options: coreOptions() });
+            if (!accepted?.success) throw new Error(accepted?.error || accepted?.code || '消息未能提交');
+            updateStatus('就绪');
+        } catch (error) {
+            if (message) coreSession.retractOptimistic(message.id);
+            restoreDraft();
+            updateStatus(`发送失败：${error.message}`, 'error');
         } finally {
-            isRegenerating = false;
+            isSubmitting = false;
+            onCoreChange();
         }
     }
 
-    async function regenerateNow(assistantId) {
+    // 重新回复：核心从这条回答起移除（连同其后的内容），再回应它前面的提问；用侧栏自己的模型和上下文
+    async function regenerate(assistantId) {
+        if (isDisposed || !isHistoryLoaded || isDeletingMessage || isSavingMessageEdit || isSubmitting || coreSession.isBusy()) return;
         if (!currentModel) {
             updateStatus('请先选择模型', 'error');
             return;
         }
-        const history = enhancedConversation.historyRef.get() || [];
+        const history = conversation.historyRef.get() || [];
         const answerIndex = history.findIndex(m => m?.id === assistantId);
-        let questionIndex = answerIndex - 1;
-        while (questionIndex >= 0 && history[questionIndex]?.role !== 'user') questionIndex--;
-        if (answerIndex === -1 || questionIndex < 0) {
+        if (answerIndex === -1 || !history.slice(0, answerIndex).some(m => m?.role === 'user')) {
             updateStatus('找不到这条回答对应的提问', 'error');
             return;
         }
-        const question = history[questionIndex];
-        const text = typeof question.content === 'string' ? question.content : (question.content?.text || '');
-        const attachments = (Array.isArray(question.attachments) ? question.attachments : [])
-            .filter(att => att?.hiddenInContext !== true)
-            .map(att => ({
-                file: { name: att.name, type: att.type, size: att.size },
-                localPath: att.src,
-                originalName: att.name,
-                isLiveReference: att.isLiveReference === true || att._fileManagerData?.isLiveReference === true,
-                ...(att._clientEditUid ? { _clientEditUid: att._clientEditUid } : {}),
-                _fileManagerData: att._fileManagerData || {}
-            }));
-        const removed = history.slice(questionIndex);
-        for (const msg of removed) renderer.removeMessageById(msg.id, false);
-        enhancedConversation.historyRef.set(history.slice(0, questionIndex));
-        updateEmptyState();
-        // 这里不先保存截短的历史：旧问答由新提问落盘时一并换掉，在那之前失败或停止，磁盘保持原样。
-        // 不能先删再写回，数据服务会把刚消失的消息 ID 记为已删除，写回后仍会被清掉。
-        await runSend(text, attachments, () => {}, removed.map(msg => msg.id));
-        if (isDisposed) return;
-        const current = enhancedConversation.historyRef.get() || [];
-        const keptIds = new Set(history.slice(0, questionIndex).map(msg => msg.id));
-        if (current.some(msg => msg?.role === 'user' && !keptIds.has(msg.id) && !isContextCheckpoint(msg))) return;
-        // 新提问没有存下来，把原来的问答放回画面
-        enhancedConversation.historyRef.set([...current, ...removed]);
-        for (const msg of removed) await renderer.renderMessage(msg, true);
-        updateEmptyState();
+        isSubmitting = true;
+        messageEditor.close();
+        onCoreChange();
+        try {
+            // 旧回答在请求真正发出时才从历史里移除；画面先按换掉后的样子显示，没发出的话收尾时按磁盘放回
+            coreSession.hide(history.slice(answerIndex).map(m => m.id));
+            updateEmptyState();
+            // immediate：话题正在回复或有排队时核心直接拒绝，不把重新回复排进队里
+            const accepted = await coreSession.submit({
+                removeFrom: assistantId, trigger: 'reply', immediate: true, options: coreOptions(),
+            });
+            if (!accepted?.success) throw new Error(accepted?.error || accepted?.code || '占用中');
+            updateStatus('就绪');
+        } catch (error) {
+            await coreSession.unhide().catch(() => {});
+            updateStatus(`暂不可重新回复：${error.message}`, 'error');
+        } finally {
+            isSubmitting = false;
+            onCoreChange();
+        }
     }
 
     // 消息里的交互按钮：和主聊一样只发这段文本，不覆盖、也不带上输入框里还没发出去的草稿、引用和附件
     submitInteractiveContent = (text) => {
         if (isDisposed) return;
         const notify = (message) => chatCapabilities?.uiHelper?.showToastNotification?.(message, 'warning');
-        if (activeSendController || isRegenerating || isDeletingMessage || isSavingMessageEdit || !isHistoryLoaded) {
+        if (isSubmitting || isDeletingMessage || isSavingMessageEdit || !isHistoryLoaded) {
             notify('辅助对话正在处理上一条消息，请稍后再点。');
             return;
         }
@@ -858,45 +823,26 @@ export async function mountSideChatSurface(container, {
         form.requestSubmit();
     };
 
+    // 停止交给核心：已收到的部分留在记录里，还没入场的提问退回输入框；刚发出就停的连同提问一起撤回
     const onStop = async () => {
         // 点停止后按钮会藏起来，焦点不能丢在 body 上
         if (doc.activeElement === stopBtn) textarea.focus();
-        activeSendController?.abort('side-chat-user-cancel');
+        if (isStopping) return;
+        isStopping = true;
         updateStatus('正在停止...');
-        await surface.cancelMessage();
+        try {
+            const retractWithinMs = chatCapabilities?.getStopRetractMs?.();
+            const result = await coreSession.stopReply(Number.isFinite(retractWithinMs) ? { retractWithinMs } : {});
+            if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
+        } catch (error) {
+            isStopping = false;
+            updateStatus(`中止未确认：${error.message}`, 'error');
+        }
     };
 
     form.addEventListener('submit', onSubmit);
     stopBtn.addEventListener('click', onStop);
 
-    if (persistenceBadge) {
-        persistenceBadge.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            await retryPersistence();
-        });
-        let confirmingDiscard = false;
-        persistenceBadge.addEventListener('contextmenu', async (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (confirmingDiscard) return;
-            confirmingDiscard = true;
-            const uiHelper = chatCapabilities?.uiHelper;
-            const discarding = pendingSaveHistory;
-            try {
-                const confirmed = await uiHelper?.showConfirmDialog?.(
-                    '这些消息还没有保存，关闭标签页后将丢失。', '放弃未保存的消息？', '放弃', '取消', true
-                );
-                // 确认期间可能又有新回复保存失败，那一份不在这次确认范围内
-                if (!confirmed || isDisposed || !hasUnsavedChanges || discarding !== pendingSaveHistory) return;
-                discardUnsaved();
-                uiHelper.showToastNotification?.('已放弃未保存的历史更改', 'info');
-            } finally {
-                confirmingDiscard = false;
-            }
-        });
-    }
-
-    const loadPromise = loadHistoryFn().catch(() => {});
 
     // ── 分形分支轨：历史加载后挂载，连接分叉 / 切换 / 结晶 ──
     let branchRailOwner = null;
@@ -953,7 +899,7 @@ export async function mountSideChatSurface(container, {
                 }
             },
             onFork: async (forkOptions = {}) => {
-                if (activeSendController || isRegenerating) {
+                if (isSubmitting || coreSession.isBusy()) {
                     chatCapabilities?.uiHelper?.showToastNotification?.('请等当前回复完成后再开分支', 'warning');
                     return;
                 }
@@ -970,7 +916,7 @@ export async function mountSideChatSurface(container, {
                 let finalDescriptor = sourceDescriptor;
                 if (isCurrentBranch) {
                     if (handle.isBusy()) {
-                        chatCapabilities?.uiHelper?.showToastNotification?.('来源分支正在处理消息或有未保存记录，请稍后再开分支', 'warning');
+                        chatCapabilities?.uiHelper?.showToastNotification?.('来源分支正在处理消息，请稍后再开分支', 'warning');
                         return;
                     }
                     ctx = collectAncestorContext();
@@ -1085,18 +1031,19 @@ export async function mountSideChatSurface(container, {
             if (handle.isBusy()) return { busy: true };
             return { busy: false, descriptor: currentDescriptor, messages: collectAncestorContext() };
         },
-        // 发送、重新回复、删除、未保存、带附件或正在编辑时为 true（侧聊按 keep 不休眠，这里只报告忙碌）
+        // 提交中、回复或排队中、删除、带附件或正在编辑时为 true（侧聊按 keep 不休眠，这里只报告忙碌）
         isBusy() {
-            return !isDisposed && (Boolean(activeSendController) || isRegenerating || isDeletingMessage
-                || hasUnsavedChanges || attachmentsOwner.count > 0 || messageEditor.isEditing()
-                || form.hasAttribute('aria-busy'));
+            return !isDisposed && (isSubmitting || coreSession.isBusy() || isDeletingMessage
+                || attachmentsOwner.count > 0 || messageEditor.isEditing());
         },
-        // 仅报告真正在途的请求/重生成/持久化写盘，排除纯草稿/附件/编辑框状态，供主窗口关闭守卫使用
+        // 仅报告真正在途的提交、回复与写盘，排除纯草稿/附件/编辑框状态，供主窗口关闭守卫使用
         hasActiveOperation() {
-            return !isDisposed && (Boolean(activeSendController) || isRegenerating || isDeletingMessage
-                || isSavingMessageEdit || pendingHistoryWrites.size > 0
-                || form.hasAttribute('aria-busy'));
+            return !isDisposed && (isSubmitting || coreSession.isReplying() || isDeletingMessage
+                || isSavingMessageEdit || pendingHistoryWrites.size > 0);
         },
+        // 可见性由侧栏容器下发：不可见时断开核心的视图，重新可见时再订阅
+        suspend() { if (!isDisposed) coreSession.suspend(); },
+        resume() { if (!isDisposed) coreSession.resume(); },
         focus() {
             if (!isDisposed && isHistoryLoaded) {
                 textarea.focus();
@@ -1174,15 +1121,6 @@ export async function mountSideChatSurface(container, {
                 title: currentDescriptor?.title || descriptor?.title || '辅助对话',
             };
         },
-        getUnsavedStatus() {
-            return { hasUnsavedChanges, error: lastPersistenceError };
-        },
-        async retryPersistence() {
-            return await retryPersistence();
-        },
-        discardUnsaved() {
-            discardUnsaved();
-        },
         async retryLoadHistory() {
             return await loadHistoryFn();
         },
@@ -1194,10 +1132,6 @@ export async function mountSideChatSurface(container, {
             if (isDeletingMessage) {
                 chatCapabilities?.uiHelper?.showToastNotification?.('正在保存删除，请稍后关闭标签页。', 'warning');
                 return { closed: false, reason: 'DELETE_PENDING' };
-            }
-            if (hasUnsavedChanges) {
-                chatCapabilities?.uiHelper?.showToastNotification?.('无法关闭标签页：存在未保存的历史记录。请点击保存徽标重试，或右键点击徽标放弃更改。', 'warning');
-                return { closed: false, reason: 'UNSAVED_CHANGES' };
             }
             // 分形子分支关闭 Tab 时不删除子话题（随时可在脉络图中重开）；
             // 根侧聊（forkFromTopicId 为空）保留原关闭确认与删除语义
@@ -1213,12 +1147,9 @@ export async function mountSideChatSurface(container, {
                     if (!confirmed) return { closed: false, reason: 'USER_CANCELED' };
                 }
             }
-            // Cancel active operation and wait for settlement
-            if (activeSendController) {
-                activeSendController.abort('side-chat-closed');
-                try {
-                    await surface.cancelMessage();
-                } catch {}
+            // 用户关掉标签：正在生成的回复先停下，已收到的部分由核心存好；排队中的提问退回，重开时回到输入框
+            if (coreSession.isBusy()) {
+                try { await coreSession.stopReply(); } catch {}
             }
             return { closed: true };
         },
@@ -1229,12 +1160,8 @@ export async function mountSideChatSurface(container, {
         if (isDisposed) return;
         const draftFlush = flushInputSave();
         isDisposed = true;
-        let cancelPromise = Promise.resolve();
-        if (activeSendController) {
-            activeSendController.abort('side-chat-unmounted');
-            cancelPromise = Promise.resolve(surface.cancelMessage()).catch(() => {});
-        }
-        await cancelPromise;
+        // 回复与排队属于核心，不随视图拆掉而停止；这里只断开视图
+        coreSession.dispose();
         await draftFlush;
         await persistenceOwner.drain();
         await Promise.allSettled([...pendingHistoryWrites]);
@@ -1257,6 +1184,7 @@ export async function mountSideChatSurface(container, {
     }
     const releaseSurface = ownTeardown(teardownSurface);
 
+    if (visible) coreSession.resume();
     return handle;
 }
 
@@ -1277,12 +1205,15 @@ export function createSideChatSurfaceOwner({
     let ownerDocument = doc;
     const draftStore = createSideChatDraftStore({ getStorage: () => ownerDocument?.defaultView?.localStorage });
     return Object.freeze({
-        async mountTab(descriptor, container, { scope: viewScope = null } = {}) {
+        async mountTab(descriptor, container, { scope: viewScope = null, occurrence = null } = {}) {
             ownerDocument ||= container.ownerDocument;
             const storedInput = draftStore.read(descriptor).input;
             if (storedInput) descriptor = { ...descriptor, ...storedInput };
             // 控制器给了 view scope 就挂在它下面，否则退回 provider 自己的 scope
-            const handle = await mountSurface(container, { descriptor, chatCapabilities, scope: viewScope || scope, draftStore });
+            const handle = await mountSurface(container, {
+                descriptor, chatCapabilities, scope: viewScope || scope, draftStore,
+                visible: occurrence?.isVisible?.() !== false,
+            });
             return drafts.ownHandle(handle, descriptor);
         },
         readDraft: descriptor => draftStore.read(descriptor),

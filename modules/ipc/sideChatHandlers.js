@@ -97,6 +97,19 @@ const CHILD_ID_PATTERN = /^sidechat_\d+_[0-9a-f]+$/;
 // Windows 上目录可能被文件监听或杀毒软件短暂占着，删除失败时重试几次
 const REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
 
+// 子话题的回复、排队与待退回的消息归聊天核心：删目录之前先让它整个丢掉（回复不保存），
+// 不然请求还在跑，核心保存时才发现话题没了。核心没启动时没有可丢的。
+let chatCoreOf = () => null;
+function useChatCore(getChatCore) {
+    chatCoreOf = typeof getChatCore === 'function' ? getChatCore : () => null;
+}
+async function discardChildTransactions(agentId, topicId) {
+    const discarded = await chatCoreOf()?.discard({ ownerType: 'agent', ownerId: agentId, topicId });
+    if (discarded && !discarded.success && discarded.code !== 'CORE_UNAVAILABLE') {
+        console.warn('[SideChatHandlers] 聊天核心未能丢弃子话题的事务:', topicId, discarded.error);
+    }
+}
+
 // 标记文件最后删：中途失败时目录里还留着标记，下次还认得出来、还能接着删
 async function removeChildDir(topicDir) {
     for (const name of await fs.readdir(topicDir)) {
@@ -460,6 +473,7 @@ function initialize(paths) {
                     if (!await requireChild(descDir, agentId, descId)) {
                         throw new Error('NOT_A_SIDE_CHAT_CHILD');
                     }
+                    await discardChildTransactions(agentId, descId);
                     await removeChildDir(descDir);
                     cascaded += 1;
                     await clearTrajectoryOf({ agentId, topicId: descId });
@@ -477,6 +491,7 @@ function initialize(paths) {
                     return { success: false, error: 'CASCADE_PARTIAL_FAILED', cascaded, failed };
                 }
             }
+            await discardChildTransactions(agentId, childTopicId);
             await removeChildDir(topicDir);
             await clearTrajectoryOf({ agentId, topicId: childTopicId });
             // 契约保持：无级联时不附加字段，旧调用方与测试的 deepEqual 不受影响
@@ -691,6 +706,7 @@ async function removeSideChatChildrenOfParent({ USER_DATA_DIR, agentId, parentTo
                 marker.agentId !== safeAgentId || marker.topicId !== entry.name) continue;
             if (marker.parentTopicId !== safeParentId && (strict || !await isAbandonedCreation(entryDir, marker))) continue;
             if (strict) await clearTrajectoryOf({ agentId: safeAgentId, topicId: entry.name }, { strict: true });
+            await discardChildTransactions(safeAgentId, entry.name);
             await removeChildDir(entryDir);
             if (!strict) await clearTrajectoryOf({ agentId: safeAgentId, topicId: entry.name });
             removed += 1;
@@ -703,5 +719,6 @@ module.exports = {
     CHANNELS,
     initialize,
     filterStableHistory,
-    removeSideChatChildrenOfParent
+    removeSideChatChildrenOfParent,
+    useChatCore
 };

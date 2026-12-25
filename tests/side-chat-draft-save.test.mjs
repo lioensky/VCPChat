@@ -39,7 +39,7 @@ async function fixture(t) {
     const toasts = [], statuses = [];
     let saveOverride, settled = 0;
     const owner = createSideChatPersistence({ store, descriptor, doc, textarea, statusText: status,
-        persistenceBadge: doc.getElementById('badge'), repository: {}, getConversation: () => null,
+        getConversation: () => null,
         getSurface: () => { throw new Error('Metadata retry must not reload history'); },
         saveDraft: (metadata, input) => drafts.save(metadata, input),
         updateStatus(text, type) { statuses.push({ text, type }); status.textContent = type === 'error' ? text : ''; },

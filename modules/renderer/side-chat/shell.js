@@ -50,7 +50,6 @@ export function createSideChatShell({
               </button>
               <div class="side-chat-status-bar" role="status" aria-live="polite">
                 <span class="side-chat-status-text"></span>
-                <button type="button" class="side-chat-persistence-badge side-chat-status-unsaved" hidden title="历史保存失败。左键重试保存，右键放弃未保存状态">未保存 ↻</button>
               </div>
               <div class="side-chat-model-picker-wrapper">
                 <button type="button" class="side-chat-model-picker-btn" title="切换模型 (当前: ${escapeHtml(modelName)})" aria-haspopup="listbox" aria-expanded="false">
@@ -98,8 +97,6 @@ export function createSideChatShell({
 
     const statusText = container.querySelector('.side-chat-status-text');
 
-    const persistenceBadge = container.querySelector('.side-chat-persistence-badge');
-
     const referenceList = container.querySelector('.side-chat-reference-list');
 
     const modelPickerBtn = container.querySelector('.side-chat-model-picker-btn');
@@ -114,5 +111,5 @@ export function createSideChatShell({
 
     const attachmentPreview = form.querySelector('.side-chat-attachment-preview');
 
-    return Object.freeze({ root, branchRailSlot, pedigreeBridge, form, textarea, sendBtn, stopBtn, statusText, persistenceBadge, referenceList, modelPickerBtn, modelPopover, modelNameSpan, attachBtn, emoticonBtn, attachmentPreview, dispose() {  } });
+    return Object.freeze({ root, branchRailSlot, pedigreeBridge, form, textarea, sendBtn, stopBtn, statusText, referenceList, modelPickerBtn, modelPopover, modelNameSpan, attachBtn, emoticonBtn, attachmentPreview, dispose() {  } });
 }

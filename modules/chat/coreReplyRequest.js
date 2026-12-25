@@ -15,7 +15,7 @@ const readableHistory = (history, request) => {
  * 组装前核对上下文预算：核心要求压缩（compress），或估算接近上限时，先压缩再组装。
  * 压缩后仍放不下就抛错，由调用方报给核心，排队暂停并显示原因。
  */
-async function fitContext({ request, api, settings, agentConfig, context, history, temporaryPrompt, createRequestTextOptions, compact }) {
+async function fitContext({ request, api, settings, agentConfig, context, history, extraContextHistory, temporaryPrompt, createRequestTextOptions, compact }) {
     if (settings.enableContextCompaction !== true) return history;
     const { ownerId: agentId, topicId } = request.topic;
     // 核心已把要回应的用户消息写进历史；它留在快照之后原样发出，不并入摘要。
@@ -32,7 +32,7 @@ async function fitContext({ request, api, settings, agentConfig, context, histor
         const { earlier, pending } = split(messages);
         return preflightContextSend({
             electronAPI: api, agentConfig, context, createRequestTextOptions, afterCompaction,
-            history: earlier, pendingMessage: pending,
+            history: earlier, pendingMessage: pending, extraContextHistory,
         });
     };
     const { stored, earlier } = split(history);
@@ -62,19 +62,36 @@ const auxRequestOptions = options => ({
 });
 
 /**
+ * 辅助对话的父话题快照：建子话题时固化在它的目录里，排在子话题自己的历史之前进请求，不进子话题的历史。
+ * 读不到时抛错（排队暂停并显示原因），不悄悄丢掉上下文。
+ */
+async function sideChatContext(api, agentId, topicId, sideChat) {
+    if (sideChat?.contextMode !== 'parent-snapshot') return [];
+    const listed = await api.listSideChatMetadata(agentId, sideChat.parentTopicId || null);
+    const child = listed?.success ? listed.items?.find(item => item?.child?.topicId === topicId) : null;
+    if (!child) throw new Error(listed?.error || '无法读取辅助对话的父话题快照');
+    return Array.isArray(child.parentSnapshot) ? child.parentSnapshot : [];
+}
+
+/**
  * 聊天核心要发请求时，为它组装请求体并交回。除必要时压缩上下文外，只读配置与历史，不改界面、不保存。
- * request.options 是提交方随 submit 带来的参数（对象或 null），核心原样带回。
- * 语音、划词窗口用到两项：systemPromptAppend（替换默认的系统提示追加）、stream: true（不论 Agent 设置都流式）。
+ * request.options 是提交方随 submit 带来的参数（对象或 null），核心原样带回：
+ * model 换掉助手配置里的模型，systemPromptAppend 追加到系统提示，sideChat 指明辅助对话的父话题快照。
+ * 语音、划词窗口另带 stream: true（不论 Agent 设置都流式）。
  * 请求体的组装移入核心后，这个文件随之删除。
  */
 export async function prepareCoreReply({ request, api, settings, createRequestTextOptions, compact }) {
     const { ownerId: agentId, topicId } = request.topic;
-    const [agentConfig, history] = await Promise.all([
+    const options = request.options && typeof request.options === 'object' ? request.options : {};
+    const [storedConfig, history] = await Promise.all([
         api.getAgentConfig(agentId), api.getChatHistory(agentId, topicId),
     ]);
-    if (!agentConfig || agentConfig.error || !Array.isArray(history)) {
-        throw new Error(agentConfig?.error || '无法读取目标话题');
+    if (!storedConfig || storedConfig.error || !Array.isArray(history)) {
+        throw new Error(storedConfig?.error || '无法读取目标话题');
     }
+    const agentConfig = typeof options.model === 'string' && options.model
+        ? { ...storedConfig, model: options.model } : storedConfig;
+    const extraContextHistory = await sideChatContext(api, agentId, topicId, options.sideChat);
     if (!settings.vcpServerUrl) throw new Error('VCP 服务器 URL 未配置');
     const orchestrator = createSingleChatRequestOrchestrator({ electronAPI: api });
     const answers = request.automatic || request.continuation ? undefined : request.answers || undefined;
@@ -89,11 +106,13 @@ export async function prepareCoreReply({ request, api, settings, createRequestTe
     };
     const requestHistory = await fitContext({
         request, api, settings, agentConfig, context, temporaryPrompt, createRequestTextOptions, compact,
-        history: readableHistory(history, request),
+        history: readableHistory(history, request), extraContextHistory,
     });
+    const sentHistory = extraContextHistory.length ? [...extraContextHistory, ...requestHistory] : requestHistory;
     const prepared = await orchestrator.buildRequest({
-        ...createRequestTextOptions?.(agentConfig, requestHistory, answers),
-        settings, agentConfig, history: requestHistory,
+        ...createRequestTextOptions?.(agentConfig, sentHistory, answers),
+        ...(typeof options.systemPromptAppend === 'string' ? { systemPromptAppend: options.systemPromptAppend } : {}),
+        settings, agentConfig, history: sentHistory,
         messageId: request.id,
         context,
         currentUserMessageId: answers,

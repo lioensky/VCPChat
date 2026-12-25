@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { initialize, removeSideChatChildrenOfParent } from '../modules/ipc/sideChatHandlers.js';
+import { initialize, removeSideChatChildrenOfParent, useChatCore } from '../modules/ipc/sideChatHandlers.js';
 import trustedFixture from './helpers/trusted-main-sender.cjs';
 
 // 删到一半留下的空侧聊目录（标记已经没了）也要能清掉，但有内容的目录、不是侧聊名字的目录一律不碰
@@ -80,4 +80,47 @@ test('deleting a parent also clears abandoned half-created side chats, never fre
     for (const kept of ['sidechat_1791000000001_bbbbbb', 'sidechat_1791000000002_cccccc', fresh]) {
         assert.equal(await exists(path.join(topics, kept)), true, kept);
     }
+});
+
+// 聊天核心里可能还留着子话题的回复或排队消息：先叫它丢掉，再删目录，否则它会往已经没有的话题写
+test('deleting a child, its descendants, or a parent topic tells the chat core to discard each child before its directory goes', async t => {
+    const { root: dataDir, call, topics } = await setup(t);
+    const seen = [];
+    useChatCore(() => ({
+        async discard(topic) {
+            seen.push({ ...topic, dirStillThere: await exists(path.join(topics, topic.topicId)) });
+            return { success: true };
+        },
+    }));
+    t.after(() => useChatCore(null));
+    const root = (await call('side-chat:create-child', 'agent')).topicId;
+    const branch = (await call('side-chat:create-child', 'agent')).topicId;
+    const metadata = (id, child, parentTopicId, extra = {}) => ({ id, title: id, contextMode: 'references-only',
+        parent: { itemId: 'agent', topicId: parentTopicId }, child: { itemId: 'agent', topicId: child }, ...extra });
+    assert.equal((await call('side-chat:save-metadata', metadata('root', root, 'parent'))).success, true);
+    assert.equal((await call('side-chat:save-metadata', metadata('branch', branch, 'parent', { branchedFrom: { childTopicId: root } }))).success, true);
+    const result = await call('side-chat:delete-child', 'agent', root);
+    assert.equal(result.success, true);
+    assert.ok(seen.some(item => item.topicId === root), 'the deleted child is discarded');
+    for (const item of seen) {
+        assert.equal(item.ownerType, 'agent');
+        assert.equal(item.ownerId, 'agent');
+        assert.equal(item.dirStillThere, true, 'discard comes before the directory is removed');
+    }
+
+    seen.length = 0;
+    const other = (await call('side-chat:create-child', 'agent')).topicId;
+    assert.equal((await call('side-chat:save-metadata', metadata('other', other, 'parent-2'))).success, true);
+    assert.equal(await removeSideChatChildrenOfParent({ USER_DATA_DIR: dataDir, agentId: 'agent', parentTopicId: 'parent-2' }), 1);
+    assert.deepEqual(seen.map(item => [item.topicId, item.dirStillThere]), [[other, true]]);
+    assert.equal(await exists(path.join(topics, other)), false);
+});
+
+test('a chat core that is not running does not block deleting a child', async t => {
+    const { call, topics } = await setup(t);
+    useChatCore(() => ({ discard: async () => ({ success: false, code: 'CORE_UNAVAILABLE', error: 'down' }) }));
+    t.after(() => useChatCore(null));
+    const { topicId } = await call('side-chat:create-child', 'agent');
+    assert.deepEqual(await call('side-chat:delete-child', 'agent', topicId), { success: true, removed: true });
+    assert.equal(await exists(path.join(topics, topicId)), false);
 });

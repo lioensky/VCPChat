@@ -52,9 +52,9 @@ function clone(value) {
  * replace 保留完整替换语义：旧快照仍可能覆盖并发消息，调用方必须
  * 另行提供版本校验或基于最新历史的变更意图。此队列不提供跨进程锁。
  *
- * 分界：注入了 core（coreHistoryWriter）时，单聊主话题已有的历史只由聊天核心写，
- * replace / mutate 化成核心的 history 命令并带上读到的版本；群聊、辅助对话（sidechat_ 开头）
- * 和“写入第一份历史”（文件还不存在）仍由这里写文件。
+ * 分界：注入了 core（coreHistoryWriter）时，单聊话题（含 sidechat_ 开头的辅助对话）已有的历史只由聊天核心写，
+ * replace / mutate 化成核心的 history 命令并带上读到的版本；群聊和“写入第一份历史”（文件还不存在）
+ * 仍由这里写文件。
  */
 class HistoryMutationQueue {
     constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, topicHistoryCache = null, core = null, logger = console } = {}) {
@@ -249,9 +249,9 @@ class HistoryMutationQueue {
         }
     }
 
-    /** 这次写入是否归聊天核心：单聊主话题、历史文件已在。 */
+    /** 这次写入是否归聊天核心：单聊话题（辅助对话的子话题也是）、历史文件已在。 */
     async ownedByCore(descriptor, requireExisting) {
-        if (!this.core || (descriptor.itemType || 'agent') !== 'agent' || descriptor.topicId.startsWith('sidechat_')) return false;
+        if (!this.core || (descriptor.itemType || 'agent') !== 'agent') return false;
         return requireExisting || fs.pathExists(this.getHistoryPath(descriptor.itemId, descriptor.topicId));
     }
 

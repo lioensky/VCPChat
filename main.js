@@ -1436,6 +1436,8 @@ if (!gotTheLock) {
         require('./modules/services/chatCoreGroup').createChatCoreGroup({
             core: chatCoreHost, loadAgent: getAgentConfigById, jevService: globalJevService,
         });
+        // 删辅助对话的子话题（单独删、随父话题删、随归档清除）之前，先让核心丢掉它的事务。
+        require('./modules/ipc/sideChatHandlers').useChatCore(() => chatCoreHost);
         // 主进程里的投递（来信、派工、桌宠）一律交给聊天核心；旧排队服务只剩窗口交来的群聊发言。
         const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
         topicAdmissionHost = await createTopicMessageAdmissionHost({

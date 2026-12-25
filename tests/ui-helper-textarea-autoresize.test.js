@@ -7,6 +7,8 @@ const { JSDOM } = require('jsdom');
 
 const uiHelpersSource = fs.readFileSync('modules/ui-helpers.js', 'utf8');
 const chatManagerRawSource = fs.readFileSync('modules/chatManager.js', 'utf8');
+// chatManager 用它造发出的用户消息：没有别的依赖，去掉 export 后原样放进同一个作用域
+const outgoingUserMessageSource = fs.readFileSync('modules/chat/outgoingUserMessage.js', 'utf8').replace(/^export\s+/gm, '');
 
 function stripChatManagerImports(source) {
     return source
@@ -163,6 +165,7 @@ function createComposerFixture() {
         const effectiveContextHistory = list => list;
         const isContextCheckpoint = () => false;
         const summarizeCompactionInput = () => ({});
+        ${outgoingUserMessageSource}
         ${strippedChatManager}
         window.__testChatManager = chatManager;
     `);
