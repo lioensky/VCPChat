@@ -110,6 +110,14 @@ struct Accepted {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_id: Option<String>,
+    /// 这次提交早先已经接受过，这里给出的是当时的答复。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replayed: Option<bool>,
+    /// 提交时话题正忙，消息在排队。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queued: Option<bool>,
     /// 历史文件改动后的版本。
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
@@ -117,7 +125,7 @@ struct Accepted {
     waiting: Option<Vec<Box<serde_json::value::RawValue>>>,
 }
 
-const OK: Json<Accepted> = Json(Accepted { ok: true, id: None, revision: None, waiting: None });
+const OK: Json<Accepted> = Json(Accepted { ok: true, id: None, message_id: None, replayed: None, queued: None, revision: None, waiting: None });
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,12 +134,12 @@ struct Target {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Stop {
     topic: TopicKey,
-    /// 窗口按自己的时钟判断“刚发出不久”后置真：连同提问撤回到输入框。
+    /// 这条回复由用户消息触发、且该消息入场至今不超过这么久（毫秒，按核心的时钟）时，连同提问撤回到输入框。
     #[serde(default)]
-    retract: bool,
+    retract_within_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -157,12 +165,12 @@ struct OneEntry {
 type Answer = ServiceResult<Json<Accepted>>;
 
 async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> Answer {
-    let id = core.topics.submit(request).await?;
-    Ok(Json(Accepted { id: Some(id), ..OK.0 }))
+    let done = core.topics.submit(request).await?;
+    Ok(Json(Accepted { id: done.id, message_id: done.message_id, replayed: Some(done.replayed), queued: Some(done.queued), ..OK.0 }))
 }
 
 async fn stop(State(core): State<ChatCore>, Json(target): Json<Stop>) -> Answer {
-    core.topics.stop(&target.topic, target.retract).await?;
+    core.topics.stop(&target.topic, target.retract_within_ms.map(Duration::from_millis)).await?;
     Ok(OK)
 }
 

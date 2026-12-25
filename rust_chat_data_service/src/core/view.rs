@@ -59,6 +59,8 @@ struct Turn {
     error: Option<String>,
     /// 结束后的事实（JSON 对象），只给主进程。
     facts: Option<String>,
+    /// 请求发出后将被这条回复换掉的消息标识（JSON 数组）。
+    replaces: Option<String>,
     settled_at: Option<Instant>,
 }
 
@@ -180,6 +182,7 @@ impl Views {
                     draft_revision: 0,
                     error: None,
                     facts: None,
+                    replaces: None,
                     settled_at: None,
                 },
             ));
@@ -218,6 +221,12 @@ impl Views {
         self.turn(id, |turn| turn.facts = Some(facts));
     }
 
+    /// 这条回复发出请求时会换掉这些消息；此前历史不动，窗口可以先按换掉后的样子显示。
+    pub fn set_replaces(&self, id: &str, ids: &[String]) {
+        let json = (!ids.is_empty()).then(|| serde_json::to_string(ids).unwrap_or_default());
+        self.turn(id, |turn| turn.replaces = json);
+    }
+
     /// 历史里的这些消息被删除。
     pub fn removed(&self, topic: &TopicKey, ids: &[String]) {
         self.change(topic, format!("{{\"remove\":{}}}", serde_json::to_string(ids).unwrap_or_default()));
@@ -226,11 +235,6 @@ impl Views {
     /// 历史被整体替换：订阅者重读。
     pub fn replaced(&self, topic: &TopicKey) {
         self.change(topic, "{\"reread\":true}".to_owned());
-    }
-
-    /// 历史从这条消息起（含）被移除。
-    pub fn removed_from(&self, topic: &TopicKey, id: &str) {
-        self.change(topic, format!("{{\"removeFrom\":{}}}", quote(id)));
     }
 
     fn change(&self, topic: &TopicKey, change: String) {
@@ -424,6 +428,11 @@ impl Turn {
         if seen.phase.is_none() {
             out.push_str(",\"topic\":");
             out.push_str(&serde_json::to_string(&self.topic).unwrap_or_default());
+            // 只在还没发出时有意义：发出后它们已从历史里移除，另有 `changes` 说明。
+            if let (Phase::Waiting, Some(replaces)) = (self.phase, &self.replaces) {
+                out.push_str(",\"replaces\":");
+                out.push_str(replaces);
+            }
         }
         self.append(&mut out, seen);
         if seen.draft != self.draft_revision {

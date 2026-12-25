@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     command_routes,
     store::{Entry, Record, Store, Trigger},
-    topic::{Prepared, Submit},
+    topic::{Prepared, Submit, Submitted},
     view::{Cursor, Phase, Scope},
     view_routes, ChatCore,
 };
@@ -119,6 +119,8 @@ fn message(id: &str, role: &str) -> Value {
     json!({ "id": id, "role": role, "content": "你好" })
 }
 
+/// 窗口认定“刚发出不久”的时长。
+const QUICK: Option<Duration> = Some(Duration::from_secs(60));
 const DONE: &[u8] = b"data: [DONE]\n\n";
 const RECEIPT: &str = "\n[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]\n";
 
@@ -139,7 +141,7 @@ impl Rig {
     }
 
     async fn send(&self, topic_id: &str, id: &str) -> String {
-        self.core.topics.submit(self.submit_as(topic_id, json!({ "message": message(id, "user") }))).await.unwrap()
+        self.core.topics.submit(self.submit_as(topic_id, json!({ "message": message(id, "user") }))).await.unwrap().id.unwrap()
     }
 
     /// 等核心来要请求体，返回那次请求。
@@ -337,7 +339,7 @@ async fn stopping_keeps_what_arrived_and_hands_waiting_messages_back() {
     rig.until(&id, Phase::Streaming).await;
     let waiting = rig.send("t", "u2").await;
     rig.core.topics.submit(rig.submit_as("t", json!({ "message": message("letter", "assistant"), "trigger": "reply" }))).await.unwrap();
-    rig.core.topics.stop(&topic("t"), false).await.unwrap();
+    rig.core.topics.stop(&topic("t"), None).await.unwrap();
     rig.until(&id, Phase::Cancelled).await;
     rig.wait("来信入场", || rig.ids("t") == ["u1", &id, "letter"]).await;
     assert_eq!((&rig.history("t")[1]["content"], &rig.history("t")[1]["finishReason"]), (&json!("一半"), &json!("cancelled")));
@@ -798,7 +800,7 @@ async fn stopping_right_after_sending_takes_the_question_back() {
     send_all(&first, &["刚开头"]).await;
     rig.until(&id, Phase::Streaming).await;
     let waiting = rig.send("t", "u2").await;
-    rig.core.topics.stop(&topic("t"), true).await.unwrap();
+    rig.core.topics.stop(&topic("t"), QUICK).await.unwrap();
     rig.until(&id, Phase::Retracted).await;
     assert_eq!(rig.ids("t"), ["m0"], "回复不保存，提问也从历史里拿掉");
     let returned: Vec<_> = rig.queue("t")["returned"].as_array().unwrap().iter().map(|item| item["message"]["id"].clone()).collect();
@@ -814,11 +816,11 @@ async fn stopping_right_after_sending_takes_the_question_back() {
     let again = rig.dispatch("t").await;
     send_all(&second, &["半句"]).await;
     rig.until(&again, Phase::Streaming).await;
-    rig.core.topics.stop(&topic("t"), true).await.unwrap();
+    rig.core.topics.stop(&topic("t"), QUICK).await.unwrap();
     rig.until(&again, Phase::Cancelled).await;
     assert_eq!((rig.ids("t"), &rig.history("t")[0]["content"]), (vec![again.clone()], &json!("半句")));
     // 回复已经结束后才到的撤回什么都不动。
-    rig.core.topics.stop(&topic("t"), true).await.unwrap();
+    rig.core.topics.stop(&topic("t"), QUICK).await.unwrap();
     assert_eq!(rig.ids("t"), [again]);
 }
 
@@ -945,7 +947,7 @@ async fn a_message_still_waiting_can_be_read_and_updated() {
     assert_eq!(rig.history("t")[2]["attachments"][0]["hash"], "newer");
     // 待退回的也一样。
     rig.core.topics.submit(rig.submit_as("t", json!({ "message": picture("u3", "old") }))).await.unwrap();
-    rig.core.topics.stop(&topic("t"), false).await.unwrap();
+    rig.core.topics.stop(&topic("t"), None).await.unwrap();
     rig.until(&two, Phase::Cancelled).await;
     rig.edit("t", json!({ "upsert": [picture("u3", "new")] })).await.unwrap();
     assert_eq!(rig.queue("t")["returned"][0]["message"], picture("u3", "new"));
@@ -1008,7 +1010,7 @@ async fn discarding_a_topic_stops_its_reply_and_forgets_everything() {
     rig.send("t2", "u3").await;
     let pending = rig.asked("t2").await;
     rig.send("t2", "u4").await;
-    rig.core.topics.stop(&topic("t2"), true).await.unwrap();
+    rig.core.topics.stop(&topic("t2"), QUICK).await.unwrap();
     rig.send("t2", "u5").await;
     let again = rig.asked("t2").await;
     assert_eq!(rig.queue("t2")["returned"].as_array().unwrap().len(), 2);
@@ -1068,7 +1070,7 @@ async fn stopping_while_the_context_is_being_compressed_loses_nothing() {
     .await;
     assert_eq!((&next["compress"], &next["options"]), (&json!(true), &options), "接续沿用原任务的参数");
     let waiting = rig.send("t", "u2").await;
-    rig.core.topics.stop(&topic("t"), false).await.unwrap();
+    rig.core.topics.stop(&topic("t"), None).await.unwrap();
     let (one, next_id) = (one["id"].as_str().unwrap(), next["id"].as_str().unwrap());
     assert_eq!(rig.core.topics.views().phase(next_id), Some(Phase::Cancelled));
     assert_eq!(rig.ids("t"), ["u1", one], "已完成的部分留着，不添一条空的回复");
@@ -1106,7 +1108,7 @@ async fn stopping_while_the_context_is_being_compressed_loses_nothing() {
     .await;
     assert_eq!((&next["continuation"], &next["compress"]), (&json!(false), &json!(true)));
     assert_eq!(rig.ids("k"), ["u1", one, "u2"]);
-    rig.core.topics.stop(&topic("k"), true).await.unwrap();
+    rig.core.topics.stop(&topic("k"), QUICK).await.unwrap();
     assert_eq!(rig.core.topics.views().phase(next["id"].as_str().unwrap()), Some(Phase::Retracted));
     assert_eq!(rig.ids("k"), ["u1", one]);
     assert!(rig.history("k")[1]["content"].as_str().unwrap().starts_with(long));
@@ -1138,7 +1140,7 @@ async fn the_saved_reply_carries_the_usage_anchor_from_the_prepared_request() {
     send_all(&second, &["半"]).await;
     second.send(Ok(format!("data: {usage}\n\n").into_bytes())).await.unwrap();
     rig.until(&stopped, Phase::Streaming).await;
-    rig.core.topics.stop(&topic("t"), false).await.unwrap();
+    rig.core.topics.stop(&topic("t"), None).await.unwrap();
     rig.until(&stopped, Phase::Cancelled).await;
     assert!(rig.history("t")[3].get("contextUsage").is_none());
 }
@@ -1167,7 +1169,7 @@ async fn handoff_notices_reach_the_backend_in_the_order_they_were_decided() {
     let tokens = column("handoffId");
     assert!(tokens[0] == tokens[1] && tokens[2] == tokens[3] && tokens[0] != tokens[2], "撤销的是它对应的那次预约");
     // 中止不走这条队列，照旧立刻发出。
-    rig.core.topics.stop(&topic("t"), false).await.unwrap();
+    rig.core.topics.stop(&topic("t"), None).await.unwrap();
     rig.wait("中止", || rig.backend.interrupts.lock().iter().any(|notice| notice.get("action").is_none() && notice["requestId"] == id.as_str())).await;
 }
 
@@ -1175,7 +1177,7 @@ async fn handoff_notices_reach_the_backend_in_the_order_they_were_decided() {
 async fn replacing_from_a_message_that_is_gone_is_refused() {
     let mut rig = rig().await;
     rig.write("t", r#"[{"id":"u1"},{"id":"old"}]"#);
-    let gone = |result: ServiceResult<String>| matches!(result, Err(ServiceError::Conflict(reason)) if reason.contains("不在历史里"));
+    let gone = |result: ServiceResult<Submitted>| matches!(result, Err(ServiceError::Conflict(reason)) if reason.contains("不在历史里"));
     // 空闲时当场拒绝：不接着回复，也不把消息接在别处。
     assert!(gone(rig.core.topics.submit(rig.submit_as("t", json!({ "removeFrom": "nope", "trigger": "reply" }))).await));
     assert!(gone(rig.core.topics.submit(rig.submit_as("t", json!({ "removeFrom": "nope", "message": message("u2", "user") }))).await));
@@ -1186,7 +1188,7 @@ async fn replacing_from_a_message_that_is_gone_is_refused() {
     let regenerate = |rig: &Rig| rig.submit_as("t", json!({ "removeFrom": "old", "trigger": "reply" }));
     rig.core.topics.submit(regenerate(&rig)).await.unwrap();
     let one = rig.dispatch("t").await;
-    let twice = rig.core.topics.submit(regenerate(&rig)).await.unwrap();
+    let twice = rig.core.topics.submit(regenerate(&rig)).await.unwrap().id.unwrap();
     rig.send("t", "u2").await;
     first.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&one, Phase::Completed).await;
@@ -1233,4 +1235,172 @@ async fn replacing_from_a_message_that_is_gone_is_refused() {
     rig.wait("暂停", || rig.queue("r")["paused"].is_string()).await;
     rig.core.topics.resume(&topic("r")).await.unwrap();
     assert!(rig.asked("r").await["id"].is_string());
+}
+
+/// 重新回复：旧回复和它后面的内容留到请求真正发出时才换掉；发不出去就原样留着。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_regenerate_that_cannot_be_prepared_keeps_the_old_reply() {
+    let rig = rig().await;
+    rig.write("t", r#"[{"id":"u1","role":"user","content":"q"},{"id":"a1","role":"assistant","content":"old answer"},{"id":"u2","role":"user","content":"q2"},{"id":"a2","role":"assistant","content":"old answer 2"}]"#);
+    let before = std::fs::read(rig.path("t")).unwrap();
+    let mut window = Cursor::new(Scope::Topics(vec![topic("t")]));
+    rig.frame(&mut window);
+    let regenerate = || rig.submit_as("t", json!({ "removeFrom": "a1", "trigger": "reply", "immediate": true }));
+    rig.core.topics.submit(regenerate()).await.unwrap();
+    let prepare = rig.asked("t").await;
+    // 组装方和窗口都得知将被换掉的是哪些；历史此时一个字节都没动。
+    assert_eq!(prepare["replaces"], json!(["a1", "u2", "a2"]));
+    let frame = rig.frame(&mut window);
+    assert_eq!((&frame["turns"][0]["replaces"], frame.get("changes")), (&json!(["a1", "u2", "a2"]), None));
+    let failed: Prepared = serde_json::from_value(json!({ "topic": prepare["topic"], "id": prepare["id"], "error": "自动压缩失败" })).unwrap();
+    rig.core.topics.prepared(failed).await.unwrap();
+    rig.wait("暂停", || rig.queue("t")["paused"] == "自动压缩失败").await;
+    assert_eq!(rig.backend.requests.lock().len(), 0);
+    assert_eq!(std::fs::read(rig.path("t")).unwrap(), before);
+    let frame = rig.frame(&mut window);
+    assert_eq!((&frame["turns"][0]["phase"], frame.get("changes")), (&json!("failed"), None));
+    // 组装超时同样不动历史。
+    rig.core.topics.resume(&topic("t")).await.unwrap();
+    rig.asked("t").await;
+    rig.wait("超时暂停", || rig.queue("t")["paused"] == "请求组装超时").await;
+    assert_eq!(std::fs::read(rig.path("t")).unwrap(), before);
+    // 组装期间按停止：没有请求发出，旧回复留着，也不添“已中止”。
+    rig.core.topics.resume(&topic("t")).await.unwrap();
+    let stopped = rig.asked("t").await;
+    rig.core.topics.stop(&topic("t"), QUICK).await.unwrap();
+    assert_eq!(rig.core.topics.views().phase(stopped["id"].as_str().unwrap()), Some(Phase::Cancelled));
+    assert_eq!(std::fs::read(rig.path("t")).unwrap(), before);
+    rig.wait("记录清空", || rig.records() == 0).await;
+    // 请求发出的那一刻才换掉，窗口随即得知。
+    let feed = rig.feed();
+    rig.core.topics.submit(regenerate()).await.unwrap();
+    let id = rig.dispatch("t").await;
+    assert_eq!(rig.ids("t"), ["u1"]);
+    let removed = json!({ "topic": topic("t"), "remove": ["a1", "u2", "a2"] });
+    rig.wait("窗口得知", || changes(&rig.frame(&mut window)).contains(&removed)).await;
+    send_all(&feed, &["新回答"]).await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    assert_eq!((rig.ids("t"), &rig.history("t")[1]["content"]), (vec!["u1".to_owned(), id.clone()], &json!("新回答")));
+}
+
+/// 记下“已发出”之后、换掉旧消息之前退出：重启补存时一并换掉，不留下新旧两份回答。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_regenerate_interrupted_at_the_moment_of_sending_still_replaces() {
+    let mut rig = rig().await;
+    rig.write("t", r#"[{"id":"u1"},{"id":"a1"},{"id":"later"}]"#);
+    let record: Record = serde_json::from_value(json!({
+        "topic": topic("t"),
+        "reply": { "id": "reply_x", "after": "later", "sent": true, "message": null, "replaced": ["a1", "later"],
+            "entry": { "id": "e1", "message": null, "removeFrom": "a1", "trigger": "reply", "prompt": null } },
+    }))
+    .unwrap();
+    Store::new(rig.dir.path().join("databases/chat_core")).save(&record).unwrap();
+    rig.restart();
+    rig.wait("补存", || rig.ids("t") == ["u1", "reply_x"]).await;
+    assert_eq!(rig.history("t")[1]["finishReason"], "failed");
+    rig.wait("记录清空", || rig.records() == 0).await;
+}
+
+/// 历史里有一条时间在未来的消息（时钟偏差、导入、手机同步）：提问排到它之后，回复也不早于提问。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_is_not_stamped_before_its_question() {
+    let rig = rig().await;
+    let future = crate::storage::now_ms() + 3_600_000;
+    rig.write("t", &format!(r#"[{{"id":"m0","role":"assistant","content":"x","timestamp":{future}}}]"#));
+    let feed = rig.feed();
+    rig.send("t", "u1").await;
+    let id = rig.dispatch("t").await;
+    send_all(&feed, &["好"]).await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    let history = rig.history("t");
+    assert_eq!(rig.ids("t"), ["m0", "u1", &id]);
+    let (question, reply) = (history[1]["timestamp"].as_i64().unwrap(), history[2]["timestamp"].as_i64().unwrap());
+    assert!(question > future && reply > question, "reply {reply} is stamped before its question {question}");
+}
+
+/// 入场写进了历史、记录还没来得及更新就退出：重启后排队暂停，这时按停止，
+/// 已经在历史里的提问不再退回输入框。
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_after_a_crash_does_not_hand_back_a_message_already_in_history() {
+    let mut rig = rig().await;
+    rig.write("t", r#"[{"id":"u1","role":"user","content":{"text":"你好"},"timestamp":1}]"#);
+    let record: Record = serde_json::from_value(json!({
+        "topic": topic("t"),
+        "queue": [
+            { "id": "e1", "message": message("u1", "user"), "removeFrom": null, "trigger": "reply", "prompt": null },
+            { "id": "e2", "message": message("u2", "user"), "removeFrom": null, "trigger": "reply", "prompt": null },
+        ],
+    }))
+    .unwrap();
+    Store::new(rig.dir.path().join("databases/chat_core")).save(&record).unwrap();
+    rig.restart();
+    rig.wait("暂停", || !rig.queue("t")["paused"].is_null()).await;
+    rig.core.topics.stop(&topic("t"), QUICK).await.unwrap();
+    let queue = rig.queue("t");
+    assert_eq!(rig.ids("t"), ["u1"]);
+    let returned: Vec<_> = queue["returned"].as_array().unwrap().iter().map(|item| item["messageId"].clone()).collect();
+    assert_eq!(returned, ["u2"], "还没入场的照常退回，已在历史里的不退：{queue}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whether_a_stop_takes_the_question_back_is_judged_by_the_cores_clock() {
+    let mut rig = rig().await;
+    rig.write("t", "[]");
+    let (first, second) = (rig.feed(), rig.feed());
+    rig.send("t", "u1").await;
+    let one = rig.dispatch("t").await;
+    send_all(&first, &["写了很久"]).await;
+    rig.until(&one, Phase::Streaming).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    // 窗口说“100 毫秒内算刚发出”，而提问入场已不止这么久：按普通停止处理。
+    rig.core.topics.stop(&topic("t"), Some(Duration::from_millis(100))).await.unwrap();
+    rig.until(&one, Phase::Cancelled).await;
+    assert_eq!((rig.ids("t"), &rig.history("t")[1]["content"]), (vec!["u1".to_owned(), one.clone()], &json!("写了很久")));
+    assert_eq!(rig.queue("t")["returned"], json!([]));
+    // 重启之后不再撤回：入场时间只在当次运行里算数。
+    rig.send("t", "u2").await;
+    let two = rig.dispatch("t").await;
+    send_all(&second, &["一半"]).await;
+    let dir = rig.dir.path().join("databases/chat_core");
+    rig.wait("检查点", || Store::new(dir.clone()).load_all().iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
+    rig.restart();
+    rig.core.topics.stop(&topic("t"), QUICK).await.unwrap();
+    rig.wait("补存", || rig.ids("t") == ["u1", &one, "u2", &two]).await;
+    assert!(rig.queue("t")["returned"].as_array().is_none_or(Vec::is_empty));
+}
+
+/// 主进程等 15 秒没有答复就把草稿放回输入框，用户再发一次：同一个标识只算一次。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_submitted_again_after_a_timeout_is_not_a_second_message() {
+    let rig = rig().await;
+    rig.write("t", "[]");
+    let (first, second) = (rig.feed(), rig.feed());
+    let resend = |id: &str| rig.core.topics.submit(rig.submit_as("t", json!({ "message": message(id, "user") })));
+    let accepted = resend("u1").await.unwrap();
+    assert_eq!((accepted.message_id.as_deref(), accepted.replayed, accepted.queued), (Some("u1"), false, false));
+    // 还在组装、正在回复：答复同一个排队项。
+    assert_eq!(resend("u1").await.unwrap(), Submitted { replayed: true, queued: true, ..accepted.clone() });
+    let one = rig.dispatch("t").await;
+    assert_eq!(resend("u1").await.unwrap().id, accepted.id);
+    // 排队中。
+    let queued = resend("u2").await.unwrap();
+    assert_eq!((queued.replayed, queued.queued), (false, true));
+    assert_eq!(resend("u2").await.unwrap(), Submitted { replayed: true, ..queued.clone() });
+    first.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&one, Phase::Completed).await;
+    let two = rig.dispatch("t").await;
+    // 已有回复的、别的回复进行中而它早在历史里的：不排队，不再回复。
+    let late = resend("u1").await.unwrap();
+    assert_eq!((late.id, late.replayed), (None, true));
+    assert_eq!(rig.queue("t")["queue"], json!([]));
+    second.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&two, Phase::Completed).await;
+    rig.wait("记录清空", || rig.records() == 0).await;
+    for id in ["u1", "u2"] {
+        assert!(resend(id).await.unwrap().replayed);
+    }
+    assert!(rig.asked_within("t", 20).await.is_none());
+    assert_eq!((rig.ids("t"), rig.backend.requests.lock().len(), rig.records()), (vec!["u1".to_owned(), one, "u2".to_owned(), two], 2, 0));
 }

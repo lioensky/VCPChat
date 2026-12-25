@@ -40,7 +40,8 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = co
             else pending.delete(keyOf(item.topic));
         }
         for (const turn of frame.turns || []) {
-            if (turn.phase && turn.phase !== 'waiting') waiting.delete(turn.id);
+            // gone：核心已不再保留这条回复，它的请求也不必再组装。
+            if (turn.gone || (turn.phase && turn.phase !== 'waiting')) waiting.delete(turn.id);
         }
         for (const request of frame.prepare || []) {
             waiting.set(request.id, request);
@@ -96,6 +97,8 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = co
     return {
         command,
         prepared,
+        /** 话题即将被删除：停下它的回复且不保存，排队与待退回的消息一并丢弃。只在主进程使用。 */
+        discard: topic => command('discard', { topic }),
         track: effects.track,
         abandon: effects.abandon,
         isWaiting: id => waiting.has(id),

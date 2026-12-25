@@ -81,3 +81,14 @@ test('组装或交付失败要抛出，由调用方报给核心', async () => {
     await assert.rejects(fixture({ settings: {} }).run(), /URL 未配置/);
     await assert.rejects(fixture({ api: { sendToVCP: async () => ({ streamError: true, error: 'offline' }) } }).run(), /offline/);
 });
+
+test('重新回复要换掉的消息还在历史里，组装时当它们不存在；options 不影响请求', async () => {
+    const f = fixture({ request: { replaces: ['incoming'], options: { model: 'other' } } });
+    await f.run();
+    const payload = JSON.stringify(f.sent[0][2]);
+    assert.ok(!payload.includes('hello'));
+    const plain = fixture();
+    await plain.run();
+    assert.ok(JSON.stringify(plain.sent[0][2]).includes('hello'));
+    assert.deepEqual(f.sent[0][3], plain.sent[0][3]);
+});

@@ -5,7 +5,11 @@ import { isContextCheckpoint } from './contextCompactionState.js';
 export const DEFAULT_TOPIC_REPLY_INVITE = '[系统提示:] 话题中有新的伙伴留言，现在请结合上下文回应。需要回信时可自行调用 TopicSponsor；无需回信时正常回复即可。';
 export const CONTINUE_TASK_PROMPT = '[系统提示:] 请结合最新上下文继续刚才的任务。';
 
-const readableHistory = history => history.filter(message => !message.isThinking);
+// request.replaces：重新回复要换掉的消息。核心在请求发出时才把它们从历史里移除，组装时当它们不存在。
+const readableHistory = (history, request) => {
+    const replaced = new Set(request?.replaces || []);
+    return history.filter(message => !message.isThinking && !replaced.has(message.id));
+};
 
 /**
  * 组装前核对上下文预算：核心要求压缩（compress），或估算接近上限时，先压缩再组装。
@@ -46,13 +50,14 @@ async function fitContext({ request, api, settings, agentConfig, context, histor
     }
     const compacted = await api.getChatHistory(agentId, topicId);
     if (!Array.isArray(compacted)) throw new Error(compacted?.error || '压缩后无法读取话题历史');
-    const next = readableHistory(compacted);
+    const next = readableHistory(compacted, request);
     await preflight(next, true);
     return next;
 }
 
 /**
  * 聊天核心要发请求时，为它组装请求体并交回。除必要时压缩上下文外，只读配置与历史，不改界面、不保存。
+ * request.options 是提交方随 submit 带来的参数（对象或 null），核心原样带回；这里目前不使用。
  * 请求体的组装移入核心后，这个文件随之删除。
  */
 export async function prepareCoreReply({ request, api, settings, createRequestTextOptions, compact }) {
@@ -77,7 +82,7 @@ export async function prepareCoreReply({ request, api, settings, createRequestTe
     };
     const requestHistory = await fitContext({
         request, api, settings, agentConfig, context, temporaryPrompt, createRequestTextOptions, compact,
-        history: readableHistory(history),
+        history: readableHistory(history, request),
     });
     const prepared = await orchestrator.buildRequest({
         ...createRequestTextOptions?.(agentConfig, requestHistory, answers),

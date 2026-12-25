@@ -74,6 +74,19 @@ pub struct Submit {
     pub options: Option<Box<RawValue>>,
 }
 
+/// `submit` 的答复。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Submitted {
+    /// 排队项的标识，可用来撤回；消息早已在历史里的重复提交没有排队项。
+    pub id: Option<String>,
+    pub message_id: Option<String>,
+    /// 这次提交早先已经接受过。
+    pub replayed: bool,
+    /// 提交时话题正忙。
+    pub queued: bool,
+}
+
 /// 主进程对 `prepare` 的答复。请求体的组装移入核心后取消。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -123,8 +136,8 @@ pub struct Edit {
 type Answer<T> = oneshot::Sender<ServiceResult<T>>;
 
 enum Command {
-    Submit(Submit, Answer<String>),
-    Stop(bool, Answer<()>),
+    Submit(Submit, Answer<Submitted>),
+    Stop(Option<Duration>, Answer<()>),
     Discard(Answer<()>),
     Edit(Edit, Answer<String>),
     Waiting(Answer<Vec<Box<RawValue>>>),
@@ -207,8 +220,8 @@ impl Topics {
         receive.await.map_err(|_| ServiceError::Busy)?
     }
 
-    /// 意图落盘后返回其标识；之后与任何窗口无关。
-    pub async fn submit(&self, submit: Submit) -> ServiceResult<String> {
+    /// 意图落盘后返回；之后与任何窗口无关。
+    pub async fn submit(&self, submit: Submit) -> ServiceResult<Submitted> {
         if let Some(message) = &submit.message {
             if message_id(message).is_none_or(|id| id.is_empty()) || message_role(message).is_none() {
                 return Err(ServiceError::InvalidRequest("消息缺少标识或角色".into()));
@@ -228,9 +241,9 @@ impl Topics {
         self.ask(&topic, |answer| Command::Submit(submit, answer)).await
     }
 
-    /// `retract`：回复由刚发出的用户消息触发时，连同那条消息一起撤回到输入框。
-    pub async fn stop(&self, topic: &TopicKey, retract: bool) -> ServiceResult<()> {
-        self.ask(topic, |answer| Command::Stop(retract, answer)).await
+    /// `retract_within`：回复由用户消息触发、且该消息入场不超过这么久时，连同那条消息一起撤回到输入框。
+    pub async fn stop(&self, topic: &TopicKey, retract_within: Option<Duration>) -> ServiceResult<()> {
+        self.ask(topic, |answer| Command::Stop(retract_within, answer)).await
     }
 
     /// 话题即将被删除：停下回复且不保存，排队、待退回的消息与记录一并丢弃。可以重复调用。
@@ -378,6 +391,8 @@ struct Owner {
     /// 排队暂停的原因；用户继续后清除。
     paused: Option<String>,
     rounds: u32,
+    /// 当前回复所回应的用户消息是何时入场的；只在本次运行内有效，重启后不再撤回。
+    asked_at: Option<Instant>,
     prepare_until: Option<Instant>,
     /// 上次运行留下的排队：消息可能已经入场，仍要回复。
     redo: HashSet<String>,
@@ -406,6 +421,7 @@ impl Owner {
             unsaved: None,
             paused: None,
             rounds,
+            asked_at: None,
             prepare_until: None,
             redo: HashSet::new(),
             dirty: false,
@@ -579,8 +595,8 @@ impl Owner {
                 self.project();
                 let _ = answer.send(result);
             }
-            Command::Stop(retract, answer) => {
-                let result = self.stop(retract).await;
+            Command::Stop(retract_within, answer) => {
+                let result = self.stop(retract_within).await;
                 self.project();
                 let _ = answer.send(result);
             }
@@ -638,13 +654,14 @@ impl Owner {
         }
     }
 
-    async fn submit(&mut self, submit: Submit) -> ServiceResult<String> {
+    async fn submit(&mut self, submit: Submit) -> ServiceResult<Submitted> {
         let busy = self.record.reply.is_some() || !self.record.queue.is_empty();
         if submit.immediate && busy {
             return Err(ServiceError::Conflict("话题正在回复或有待处理的消息".into()));
         }
         let message = submit.message.as_deref();
         let id = message.and_then(message_id);
+        let again = |entry: Option<&str>| Submitted { id: entry.map(str::to_owned), message_id: id.clone(), replayed: true, queued: busy };
         // 同一条消息重复提交不会入队两次。
         if let Some(entry) = self
             .record
@@ -652,15 +669,24 @@ impl Owner {
             .iter()
             .find(|entry| id.is_some() && entry.message.as_deref().and_then(message_id) == id)
         {
-            return Ok(entry.id.clone());
+            return Ok(again(Some(&entry.id)));
         }
         // 正在回复的就是这条消息：重发的提交不再排一次。
         if let Some(reply) = self.record.reply.as_ref().filter(|reply| id.is_some() && reply.entry.answers == id) {
-            return Ok(reply.entry.id.clone());
+            return Ok(again(Some(&reply.entry.id)));
+        }
+        // 已经在历史里：上一次提交其实成功了（调用方等超时后重发），不再排队，也不再回复。
+        if let (Some(id), None) = (id.clone(), &submit.remove_from) {
+            let present = move |messages: &mut Messages| Ok(position(messages, &id).is_some());
+            // 历史一时读不了就照常排队，入场时再分辨。
+            if self.shared.history.mutate(&self.record.topic, present).await.unwrap_or(false) {
+                return Ok(again(None));
+            }
         }
         // 空闲时当场核对要替换的消息；忙时它可能正是还没存好的回复，留到入场时核对。
         if let (false, Some(target)) = (busy, submit.remove_from.clone()) {
-            let lost = move |messages: &mut Messages| Ok(target_gone(messages, Some(&target), id.as_deref()));
+            let own = id.clone();
+            let lost = move |messages: &mut Messages| Ok(target_gone(messages, Some(&target), own.as_deref()));
             if self.shared.history.mutate(&self.record.topic, lost).await? {
                 return Err(ServiceError::Conflict(TARGET_GONE.into()));
             }
@@ -688,12 +714,15 @@ impl Owner {
             return Err(error);
         }
         self.negotiate();
-        Ok(entry_id)
+        Ok(Submitted { id: Some(entry_id), message_id: id, replayed: false, queued: busy })
     }
 
     /// 停止当前回复；没入场的用户消息退回输入框，别处来的消息照常入场但不再触发回复。
-    async fn stop(&mut self, retract: bool) -> ServiceResult<()> {
+    async fn stop(&mut self, retract_within: Option<Duration>) -> ServiceResult<()> {
         let in_flight = self.unsaved.is_none() && self.record.reply.is_some();
+        // 按核心自己的时钟算：窗口的计时会随重新订阅而重来。
+        let retract = retract_within.is_some_and(|within| self.asked_at.is_some_and(|at| at.elapsed() <= within));
+        let admitted = self.admitted_before().await;
         // 只撤回由用户消息直接触发的回复：重新回复、续写与来信没有可以放回输入框的提问。
         let question = self.record.reply.as_ref().filter(|_| retract && in_flight).and_then(|reply| {
             let user = reply.entry.message.as_deref().and_then(message_role).as_deref() == Some("user");
@@ -704,6 +733,8 @@ impl Owner {
         let mut kept = vec![];
         for mut entry in std::mem::take(&mut self.record.queue) {
             match entry.message.as_deref().and_then(message_role) {
+                // 上次运行已经写进历史的：留在历史里，不再退回一份。
+                Some(_) if entry.message.as_deref().and_then(message_id).is_some_and(|id| admitted.contains(&id)) => {}
                 Some(role) if role == "user" => self.record.returned.push(entry),
                 Some(_) => {
                     entry.trigger = Trigger::None;
@@ -722,9 +753,9 @@ impl Owner {
             let request = serde_json::json!({ "requestId": self.reply_id() });
             self.shared.upstream.notify(&self.shared.tasks, &live.transport, request);
         }
-        // 还没发出的接续什么都没收到：之前的回复已在历史里，不再添一条空的“已中止”。
+        // 还没发出的接续与重新回复什么都没收到：历史保持原样，不添一条空的“已中止”。
         let reply = self.record.reply.as_ref();
-        if reply.is_some_and(|reply| !reply.sent && reply.entry.continuation && reply.entry.message.is_none()) {
+        if reply.is_some_and(|reply| !reply.sent && reply.entry.message.is_none() && (reply.entry.continuation || reply.entry.remove_from.is_some())) {
             self.drop_reply(Phase::Cancelled);
             let _ = self.persist().await;
             return Ok(());
@@ -736,6 +767,17 @@ impl Owner {
                 Ok(())
             }
         }
+    }
+
+    /// 上次运行留下的排队里，消息已经在历史里的那些（入场写了历史，记录没来得及更新）。
+    async fn admitted_before(&self) -> HashSet<String> {
+        let left = |entry: &&Entry| self.redo.contains(&entry.id);
+        let ids: Vec<String> = self.record.queue.iter().filter(left).filter_map(|entry| message_id(entry.message.as_deref()?)).collect();
+        if ids.is_empty() {
+            return HashSet::new();
+        }
+        let present = move |messages: &mut Messages| Ok(ids.iter().filter(|id| position(messages, id).is_some()).cloned().collect());
+        self.shared.history.mutate(&self.record.topic, present).await.unwrap_or_default()
     }
 
     /// 回复就此作废，不写入历史。
@@ -902,7 +944,7 @@ impl Owner {
     async fn advance(&mut self) {
         while self.record.reply.is_none() && self.paused.is_none() && !self.dirty {
             let Some(entry) = self.record.queue.first().cloned() else { return };
-            let (after, fresh) = match self.admit(&entry, self.redo.contains(&entry.id)).await {
+            let (after, fresh, replaced, stamp) = match self.admit(&entry, self.redo.contains(&entry.id)).await {
                 Ok(admitted) => admitted,
                 Err(ServiceError::NotFound(_)) => {
                     // 话题已删除，留着也无处可写。
@@ -942,8 +984,17 @@ impl Owner {
                 next.prompt = next.prompt.take().or_else(|| entry.prompt.clone());
                 next.options = next.options.take().or_else(|| entry.options.clone());
             }
+            if !reply && !replaced.is_empty() {
+                // 不为它发请求：替换当场生效。
+                if let Err(error) = self.replace(replaced.clone()).await {
+                    self.paused = Some(error.to_string());
+                }
+            }
             if reply {
                 self.rounds += u32::from(automatic);
+                // 回复的时间不早于它的提问。
+                self.started_at = stamp;
+                self.asked_at = (user && fresh).then(Instant::now);
                 self.record.reply = Some(ReplyRecord {
                     id: format!("reply_{}", Uuid::new_v4().simple()),
                     entry: Entry {
@@ -953,6 +1004,7 @@ impl Owner {
                     after,
                     sent: false,
                     message: None,
+                    replaced,
                 });
             }
             // 没记下也照常进行：重启后重复入场会被消息标识挡住，尚未发出的请求只会暂停等待。
@@ -966,10 +1018,13 @@ impl Owner {
 
     /// 把意图写进历史，返回此时历史的最后一条。可以安全重做：`redone` 的意图来自上次运行，
     /// 可能已经移除过，不再核对要替换的消息。
-    async fn admit(&self, entry: &Entry, redone: bool) -> ServiceResult<(Option<String>, bool)> {
+    ///
+    /// 要替换的消息此时不动，只返回它们的标识：请求真正发出时才移除，发不出去就什么都没丢。
+    /// 最后一项是回复可用的时间，不早于历史里最晚的一条。
+    async fn admit(&self, entry: &Entry, redone: bool) -> ServiceResult<(Option<String>, bool, Vec<String>, i64)> {
         let topic = &self.record.topic;
         let (message, remove_from) = (entry.message.clone(), entry.remove_from.clone());
-        let (after, removed, stored) = self
+        let (after, replaced, stored, stamp) = self
             .shared
             .history
             .mutate(topic, move |messages| {
@@ -978,10 +1033,8 @@ impl Owner {
                     // 照做就会把消息或回复接在不相干的位置上。
                     return Err(ServiceError::Conflict(TARGET_GONE.into()));
                 }
-                let removed = remove_from.as_deref().and_then(|id| position(messages, id));
-                if let Some(at) = removed {
-                    messages.truncate(at);
-                }
+                let from = remove_from.as_deref().and_then(|id| position(messages, id));
+                let replaced: Vec<String> = from.map(|at| messages[at..].iter().filter_map(|message| message_id(message)).collect()).unwrap_or_default();
                 let mut stored = None;
                 if let Some(message) = &message {
                     if message_id(message).is_none_or(|id| position(messages, &id).is_none()) {
@@ -990,23 +1043,34 @@ impl Owner {
                         stored = Some(message);
                     }
                 }
-                Ok((messages.last().and_then(|message| message_id(message)), removed.is_some(), stored))
+                Ok((messages.last().and_then(|message| message_id(message)), replaced, stored, next_timestamp(messages)))
             })
             .await?;
-        if let (true, Some(id)) = (removed, &entry.remove_from) {
-            self.shared.views.removed_from(topic, id);
-        }
         let fresh = stored.is_some() || entry.message.is_none();
         if let Some(message) = stored {
             self.shared.views.upserted(topic, &message, None);
         }
-        Ok((after, fresh))
+        Ok((after, fresh, replaced, stamp))
+    }
+
+    /// 把要替换的消息从历史里移除，返回此后历史的最后一条与回复可用的时间。可以重做。
+    async fn replace(&self, replaced: Vec<String>) -> ServiceResult<(Option<String>, i64)> {
+        let topic = &self.record.topic;
+        let change = move |messages: &mut Messages| {
+            let gone = remove_block(messages, &replaced);
+            Ok((gone, messages.last().and_then(|message| message_id(message)), next_timestamp(messages)))
+        };
+        let (gone, last, stamp) = self.shared.history.mutate(topic, change).await?;
+        if !gone.is_empty() {
+            self.shared.views.removed(topic, &gone);
+        }
+        Ok((last, stamp))
     }
 
     fn ask_prepare(&mut self, automatic: bool) {
-        self.started_at = now_ms();
         let reply = self.record.reply.as_ref().expect("a reply was just opened");
         self.shared.views.open(&reply.id, &self.record.topic);
+        self.shared.views.set_replaces(&reply.id, &reply.replaced);
         let json = serde_json::json!({
             "topic": self.record.topic,
             "id": reply.id,
@@ -1016,6 +1080,8 @@ impl Owner {
             "compress": reply.entry.compress,
             "prompt": reply.entry.prompt,
             "options": reply.entry.options,
+            // 这些消息还在历史里，请求发出时才移除：组装时当它们不存在。
+            "replaces": reply.replaced,
         });
         self.shared.views.ask_prepare(&reply.id, json.to_string());
         let wait = if reply.entry.compress { COMPRESS_WAIT } else { PREPARE_WAIT };
@@ -1053,19 +1119,29 @@ impl Owner {
         };
         self.prepare_until = None;
         self.shared.views.close_prepare(&prepared.id);
-        // 回复排在请求发出时的最后一条之后：组装期间写入的内容（如压缩存档）是它的上文。
-        let last = |messages: &mut Messages| Ok(messages.last().and_then(|message| message_id(message)));
-        let after = self.shared.history.mutate(&self.record.topic, last).await;
         if let Some(reply) = &mut self.record.reply {
             reply.sent = true;
-            if let Ok(after) = after {
-                reply.after = after;
-            }
         }
         if let Err(error) = self.persist().await {
             // 记不下“已发出”就不发，否则重启后可能重复执行工具。
             self.requeue(error.to_string());
             return Err(error);
+        }
+        // 到这里请求确定要发：被替换的消息此刻才移除。回复排在此时的最后一条之后，
+        // 组装期间写入的内容（如压缩存档）是它的上文。
+        let replaced = self.record.reply.as_ref().map(|reply| reply.replaced.clone()).unwrap_or_default();
+        match self.replace(replaced).await {
+            Ok((after, stamp)) => {
+                self.started_at = stamp;
+                if let Some(reply) = &mut self.record.reply {
+                    reply.after = after;
+                    reply.replaced.clear();
+                }
+            }
+            Err(error) => {
+                self.requeue(error.to_string());
+                return self.persist().await;
+            }
         }
         let mut reply = Reply::default();
         if !stream {
@@ -1233,6 +1309,10 @@ impl Owner {
         };
         let message = self.compose(&reply, outcome, phase, name.as_deref(), prefix);
         if let Some(record) = &mut self.record.reply {
+            if !record.sent {
+                // 请求没有发出：不替换任何消息。
+                record.replaced.clear();
+            }
             record.sent = true;
             record.message = Some(message);
         }
@@ -1276,22 +1356,27 @@ impl Owner {
         let (Some(reply), Some(unsaved)) = (&self.record.reply, &self.unsaved) else { return };
         let (id, after, phase, recovered) = (reply.id.clone(), reply.after.clone(), unsaved.phase, unsaved.recovered);
         let Some(message) = reply.message.clone() else { return };
-        let (target, value, place_after) = (id.clone(), message.clone(), after.clone());
+        let (target, value, place_after, replaced) = (id.clone(), message.clone(), after.clone(), reply.replaced.clone());
         let result = self
             .shared
             .history
             .mutate(&self.record.topic, move |messages| {
+                // 记下“已发出”后、移除之前退出过：此时补上。
+                let gone = remove_block(messages, &replaced);
                 // 上次运行可能已经存好了更完整的一份，旧记录不能盖掉它。
                 let kept = recovered && position(messages, &target).is_some();
                 if !kept {
                     place(messages, &target, place_after.as_deref(), value.clone());
                 }
-                Ok(!kept)
+                Ok((!kept, gone))
             })
             .await;
         let error = unsaved.error.clone();
         match result {
-            Ok(placed) => {
+            Ok((placed, gone)) => {
+                if !gone.is_empty() {
+                    self.shared.views.removed(&self.record.topic, &gone);
+                }
                 if placed {
                     self.shared.views.upserted(&self.record.topic, &message, after.as_deref());
                     self.shared.views.set_facts(&id, format!("{{\"message\":{}{}}}", message.get(), unsaved.facts));
@@ -1397,7 +1482,15 @@ fn target_gone(messages: &Messages, remove_from: Option<&str>, message: Option<&
 
 /// 已入场但请求没有发出的意图：不再写入历史，只重新请求。
 fn again(entry: Entry) -> Entry {
-    Entry { message: None, remove_from: None, trigger: Trigger::Reply, ..entry }
+    // 要替换的消息还在历史里（请求发出时才移除），重来时仍要替换。
+    Entry { message: None, trigger: Trigger::Reply, ..entry }
+}
+
+/// 移除这些消息连同夹在它们之间的内容，返回实际移除的标识。已经不在的不算错。
+fn remove_block(messages: &mut Messages, ids: &[String]) -> Vec<String> {
+    let places: Vec<usize> = ids.iter().filter_map(|id| position(messages, id)).collect();
+    let (Some(&first), Some(&last)) = (places.iter().min(), places.iter().max()) else { return vec![] };
+    messages.drain(first..=last).filter_map(|message| message_id(&message)).collect()
 }
 
 /// 同一标识就地替换；否则放在事务开始时的最后一条之后。
