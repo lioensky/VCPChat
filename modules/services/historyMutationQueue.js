@@ -444,11 +444,13 @@ class HistoryMutationQueue {
         });
     }
 
-    /** 话题目录不在了，也不是归档或正在归档。 */
+    /** 话题目录不在了，也不是归档或正在归档。读不到（被拒绝、网络盘断开）不算不在；前后都要看得到数据目录。 */
     async isDeleted({ itemId, topicId }) {
         const topic = path.dirname(this.getHistoryPath(itemId, topicId)), owner = path.dirname(path.dirname(topic));
+        if (!await fs.pathExists(this.userDataDir)) return false;
         for (const kept of [topic, path.join(owner, 'archived-topics', topicId), path.join(owner, 'topic-archive-intents', `${topicId}.json`)]) {
-            if (await fs.pathExists(kept)) return false;
+            try { await fs.lstat(kept); return false; }
+            catch (error) { if (error.code !== 'ENOENT') return false; }
         }
         return fs.pathExists(this.userDataDir);
     }

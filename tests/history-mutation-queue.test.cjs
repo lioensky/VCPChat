@@ -165,3 +165,30 @@ test('topic activity comes from persisted conversation timestamps, including old
     assert.equal(events.at(-1).time, 0);
     await assert.rejects(() => queue.getActivityTimes(target.itemId, ['../invalid']));
 });
+
+test('a topic counts as deleted only when its directory is really absent, not when it cannot be read', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'history-deleted-'));
+    t.after(() => fs.remove(root));
+    const userDataDir = path.join(root, 'UserData'), scope = { itemType: 'agent', itemId: 'a', topicId: 't' };
+    const queue = new HistoryMutationQueue({ userDataDir });
+    const topic = path.dirname(queue.getHistoryPath('a', 't'));
+    await fs.ensureDir(topic);
+    assert.equal(await queue.isDeleted(scope), false);
+
+    const { lstat, pathExists } = fs;
+    try {
+        // Drive hiccup: every lookup below the data directory fails, the data directory itself is back already.
+        for (const code of ['EIO', 'EPERM', 'EACCES']) {
+            fs.lstat = async () => { throw Object.assign(new Error(code), { code }); };
+            fs.pathExists = async target => target === userDataDir;
+            assert.equal(await queue.isDeleted(scope), false, code);
+        }
+    } finally { Object.assign(fs, { lstat, pathExists }); }
+
+    await fs.remove(topic);
+    assert.equal(await queue.isDeleted(scope), true);
+    await fs.ensureDir(path.join(userDataDir, 'a', 'archived-topics', 't'));
+    assert.equal(await queue.isDeleted(scope), false);
+    await fs.remove(userDataDir);
+    assert.equal(await queue.isDeleted(scope), false);
+});

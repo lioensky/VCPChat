@@ -52,7 +52,8 @@ foreach ($item in $stop) {
         [void]$process.Handle
         if ([Math]::Abs(($process.StartTime - $item.CreationDate).TotalMilliseconds) -lt 1) { $process.Kill() }
     } catch { }
-}`;
+}
+exit 0`;
 
 if (require.main === module) {
     const [before, ...roots] = process.argv.slice(2).map(value => value.split(':').map(Number));
