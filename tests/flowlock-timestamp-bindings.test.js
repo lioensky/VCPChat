@@ -143,12 +143,12 @@ test('Flowlock does not submit after the session is gone or while compacting', a
 
 test('buildVcpChatExtensionsFromMessages forwards isPluginIntent only in single-chat and strips internal meta', () => {
     const vm = require('node:vm');
-    const source = fs.readFileSync(path.join(__dirname, '..', 'modules', 'ipc', 'chatHandlers.js'), 'utf8');
+    const source = fs.readFileSync(path.join(__dirname, '..', 'modules', 'chat', 'chatRequestBody.js'), 'utf8');
     const hashStart = source.indexOf('function extractTextForHash(');
     const projectHomeIdx = source.indexOf('const PROJECT_FORGE_SERVICE', hashStart);
     const stripStart = source.indexOf('function stripInternalMessageMetadata(');
     const stripEnd = source.indexOf('function omitUnsetOptionalModelParams(');
-    assert.ok(hashStart > 0 && stripStart > hashStart && stripEnd > stripStart, 'chatHandlers helper slice markers must exist');
+    assert.ok(hashStart > 0 && stripStart > hashStart && stripEnd > stripStart, 'chatRequestBody helper slice markers must exist');
     const hashEnd = projectHomeIdx > hashStart && projectHomeIdx < stripStart ? projectHomeIdx : stripStart;
     const sandbox = {
         crypto: require('node:crypto'),
