@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { createMessageContextMenu } from '../modules/renderer/messageContextMenu.js';
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+// 主窗口单聊的“重新回复”只向聊天核心提交一条意图；历史由核心改，这里只管预览。
+function fixture(t, { ids = ['question', 'reply'], submit, settings = {}, confirm = async () => true, settled } = {}) {
+    const dom = new JSDOM('<!doctype html><div class="chat-messages-container"><div id="chat"></div></div>');
+    const doc = dom.window.document;
+    const chat = doc.getElementById('chat');
+    const bubble = (id, kind = '') => {
+        const item = doc.createElement('article');
+        item.className = `message-item ${kind}`.trim();
+        item.dataset.messageId = id;
+        return chat.appendChild(item);
+    };
+    const state = {
+        history: ids.map((id, index) => ({ id, role: index % 2 ? 'assistant' : 'user', content: id, timestamp: index })),
+        topicId: 'topic-1',
+        commands: [],
+        notices: [],
+        confirms: [],
+        writes: 0,
+    };
+    state.history.forEach(message => bubble(message.id));
+    const menu = createMessageContextMenu();
+    t.after(() => { menu.dispose(); dom.window.close(); });
+    const forbidden = name => () => assert.fail(`重新回复不应调用 ${name}`);
+    menu.initializeContextMenu({
+        chatMessagesDiv: chat,
+        electronAPI: {
+            chatCoreCommand: async (name, body) => {
+                state.commands.push([name, body]);
+                return submit ? submit(state) : { success: true, id: 'entry-1' };
+            },
+            getChatHistory: forbidden('getChatHistory'),
+            getAgentConfig: forbidden('getAgentConfig'),
+            sendToVCP: forbidden('sendToVCP'),
+            topicAdmissionAcquire: forbidden('topicAdmissionAcquire'),
+            topicAdmissionRelease: forbidden('topicAdmissionRelease'),
+        },
+        uiHelper: {
+            showToastNotification: message => state.notices.push(message),
+            showConfirmDialog: async text => { state.confirms.push([text, hidden()]); return confirm(state); },
+            scrollToBottom() {},
+        },
+        currentChatHistoryRef: { get: () => state.history, set: () => { state.writes += 1; } },
+        currentSelectedItemRef: { get: () => ({ id: 'agent-1', type: 'agent', name: 'Nova', config: {} }) },
+        currentTopicIdRef: { get: () => state.topicId },
+        globalSettingsRef: { get: () => settings },
+        historyMutationAuthority: {
+            mutate: forbidden('historyMutationAuthority.mutate'),
+            ...(settled ? { settled } : {}),
+        },
+    }, {
+        renderMessage: async message => bubble(message.id, message.isThinking ? 'thinking' : ''),
+        removeMessageById: forbidden('removeMessageById'),
+        startStreamingMessage: forbidden('startStreamingMessage'),
+    });
+    const hidden = () => [...chat.children].filter(node => node.classList.contains('regenerate-hidden')).map(node => node.dataset.messageId);
+    const shown = () => [...chat.children].filter(node => !node.classList.contains('regenerate-hidden')).map(node => node.dataset.messageId);
+    const thinking = () => chat.querySelectorAll('.thinking').length;
+    return { dom, chat, bubble, menu, state, hidden, shown, thinking, regenerate: id => menu.handleRegenerateResponse(state.history.find(message => message.id === id)) };
+}
+
+test('重新回复只提交一条意图，旧回复当场收起，核心的气泡出现时占位让位', async t => {
+    const f = fixture(t);
+    const pending = f.regenerate('reply');
+    // 同一次点击内：旧回复收起、出现“思考中”，历史没有动
+    assert.deepEqual(f.hidden(), ['reply']);
+    assert.equal(f.thinking(), 1);
+    await pending;
+    assert.deepEqual(f.state.commands, [['submit', {
+        topic: { ownerType: 'agent', ownerId: 'agent-1', topicId: 'topic-1' },
+        removeFrom: 'reply', trigger: 'reply', immediate: true,
+    }]]);
+    assert.equal(f.state.writes, 0, '窗口不改历史');
+    assert.deepEqual(f.state.history.map(message => message.id), ['question', 'reply']);
+    assert.deepEqual(f.hidden(), ['reply'], '核心收下后旧回复保持收起');
+    assert.equal(f.thinking(), 1);
+
+    // 核心的 removeFrom 经历史同步移除旧气泡，随后它的回复气泡出现
+    f.chat.querySelector('[data-message-id="reply"]').remove();
+    await tick();
+    assert.equal(f.thinking(), 1, '旧气泡移除不影响占位');
+    f.bubble('reply_core', 'thinking streaming');
+    await tick();
+    assert.deepEqual([...f.chat.children].map(node => node.dataset.messageId), ['question', 'reply_core']);
+});
+
+test('视图帧比提交的答复先到时，占位同样只留一个', async t => {
+    let release;
+    const f = fixture(t, { submit: () => new Promise(resolve => { release = resolve; }) });
+    const pending = f.regenerate('reply');
+    await tick();
+    f.chat.querySelector('[data-message-id="reply"]').remove();
+    f.bubble('reply_core', 'thinking streaming');
+    await tick();
+    assert.deepEqual([...f.chat.children].map(node => node.dataset.messageId), ['question', 'reply_core']);
+    release({ success: true });
+    await pending;
+    assert.deepEqual([...f.chat.children].map(node => node.dataset.messageId), ['question', 'reply_core']);
+    assert.deepEqual(f.state.notices, []);
+});
+
+test('话题忙时核心拒绝：提示，并把旧回复原样放回', async t => {
+    const f = fixture(t, { submit: () => ({ success: false, error: '话题正在回复或有待处理的消息' }) });
+    const before = [...f.chat.children];
+    await f.regenerate('reply');
+    assert.deepEqual([...f.chat.children], before);
+    assert.deepEqual(f.hidden(), []);
+    assert.equal(f.thinking(), 0);
+    assert.match(f.state.notices.at(-1), /话题暂不可重新回复：话题正在回复或有待处理的消息/);
+    assert.equal(f.state.writes, 0);
+});
+
+test('提交抛错与编辑未存盘都不留下预览', async t => {
+    const thrown = fixture(t, { submit: () => { throw new Error('聊天核心未启动'); } });
+    await thrown.regenerate('reply');
+    assert.deepEqual(thrown.shown(), ['question', 'reply']);
+    assert.match(thrown.state.notices.at(-1), /聊天核心未启动/);
+
+    const unsaved = fixture(t, { settled: async () => false });
+    await unsaved.regenerate('reply');
+    assert.deepEqual(unsaved.shown(), ['question', 'reply']);
+    assert.deepEqual(unsaved.state.commands, []);
+    assert.match(unsaved.state.notices.at(-1), /没有保存成功/);
+});
+
+test('后面还有对话时先确认再收起；取消不提交，关闭确认设置则直接提交', async t => {
+    const ids = ['question', 'reply', 'later'];
+    const cancelled = fixture(t, { ids, confirm: async () => false });
+    await cancelled.regenerate('reply');
+    assert.equal(cancelled.state.confirms.length, 1);
+    assert.match(cancelled.state.confirms[0][0], /还有 1 条对话记录/);
+    assert.deepEqual(cancelled.state.confirms[0][1], [], '确认框出现时旧回复还在');
+    assert.deepEqual(cancelled.state.commands, []);
+    assert.deepEqual(cancelled.shown(), ids);
+
+    const confirmed = fixture(t, { ids });
+    await confirmed.regenerate('reply');
+    assert.deepEqual(confirmed.hidden(), ['reply', 'later']);
+    assert.equal(confirmed.state.commands[0][1].removeFrom, 'reply');
+
+    const silent = fixture(t, { ids, settings: { enableRegenerateConfirmation: false } });
+    await silent.regenerate('reply');
+    assert.equal(silent.state.confirms.length, 0);
+    assert.equal(silent.state.commands.length, 1);
+});
+
+test('确认期间切走话题不提交；提交未答复时再点一次不会重复', async t => {
+    const away = fixture(t, { ids: ['question', 'reply', 'later'], confirm: async state => { state.topicId = 'topic-2'; return true; } });
+    await away.regenerate('reply');
+    assert.deepEqual(away.state.commands, []);
+    assert.deepEqual(away.hidden(), []);
+
+    let release;
+    const twice = fixture(t, { submit: () => new Promise(resolve => { release = resolve; }) });
+    const first = twice.regenerate('reply');
+    await tick();
+    await twice.regenerate('reply');
+    assert.equal(twice.state.commands.length, 1);
+    assert.equal(twice.thinking(), 1);
+    release({ success: true });
+    await first;
+});
+
+test('核心收下后迟迟没有回复气泡：撤掉预览，按历史原样显示', async t => {
+    const f = fixture(t);
+    // 占位与等待用的是窗口的计时器
+    const timers = [];
+    f.dom.window.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+    f.dom.window.clearTimeout = () => {};
+    await f.regenerate('reply');
+    assert.deepEqual(f.hidden(), ['reply']);
+    assert.equal(timers.length, 1);
+    timers[0][0]();
+    assert.deepEqual(f.shown(), ['question', 'reply']);
+    assert.equal(f.thinking(), 0);
+});
+
+test('不是当前 Agent 话题里的助手消息时不提交', async t => {
+    const f = fixture(t);
+    await f.menu.handleRegenerateResponse(f.state.history[0]);
+    assert.deepEqual(f.state.commands, []);
+    assert.match(f.state.notices.at(-1), /只能为 Agent 的回复/);
+});
