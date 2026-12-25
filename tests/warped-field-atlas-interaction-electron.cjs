@@ -35,6 +35,8 @@ const SETUP = `(async () => {
         if (route === '/status') return { fields: { tag: { available: true }, chunk: { available: true } }, messages: { available: true } };
         if (route.startsWith('/messages')) return { rows: messages };
         const ids = idsOf(route);
+        const chunk = route.startsWith('/field/chunk');
+        const diaryOf = id => id % 2 ? 'Maple' : 'Pine';
         if (route.includes('/query?')) return {
             query: { id: ids[0], index: 0, label: '节点 ' + ids[0], radius: radiusOf(ids[0]) },
             theta: ids.map((_, i) => i * 2), distance: ids.map((_, i) => i * 0.1), contours: [],
@@ -42,11 +44,15 @@ const SETUP = `(async () => {
         if (route.includes('/node/')) {
             const id = Number(route.split('?')[0].split('/').pop());
             if (heldDetails) await new Promise(resolve => heldDetails.push(resolve));
+            if (chunk) return { id, kind: 'chunk', inField: true, index: ids.indexOf(id), group: 0, radius: radiusOf(id),
+                diary: diaryOf(id), path: id + '.txt', text: 'Sample ' + id, navigation: [], tags: [], flags: 0 };
             return { id, kind: 'tag', name: '节点 ' + id, inField: true, index: ids.indexOf(id), group: 0, radius: radiusOf(id),
                 quantile: 0.5, residual: 1, flags: 0, navigation: [], river: { incoming: [], outgoing: [] }, chunks: { total: 0, rows: [] } };
         }
         return { ids, count: ids.length, labels: ids.map(id => '节点 ' + id), angle: ids.map(id => id * 0.07), radius: ids.map(radiusOf),
-            radiusRange: [0.35, 0.65], flags: ids.map(() => 0), group: ids.map(() => 0), groups: [], outside: [],
+            radiusRange: [0.35, 0.65], flags: ids.map(() => 0), group: ids.map(() => 0), groups: chunk ? [{ start: 0, end: 6, label: 'Maple / Pine', count: ids.length,
+                sources: ['Maple', 'Pine'].map(diary => ({ diary, count: ids.length / 2 })) }] : [], outside: [],
+            ...(chunk ? { diaries: ids.map(diaryOf) } : {}),
             snapshot: { degree: 8, dimension: 16, current: true }, distanceCheck: { ok: true, identical: 1 }, clusterNodes: window.clusterNodes };
     } });
     window.side = host.querySelector('.wa-side');
@@ -262,6 +268,16 @@ async function run() {
         assert.equal((await inspect()).selected.id, 2);
         await js(`findNodes('节点'); [...document.querySelectorAll('button')].find(b => b.textContent === 'Chunk 场').click()`);
         assert.ok(await js(`results.hidden && !document.querySelector('.wa-search input').value`));
+        await js('settle()');
+        await js(`press('Pine')`);
+        assert.equal(await js(`side.querySelectorAll('.wa-list button').length`), 25);
+        await js(`side.querySelectorAll('.wa-list button')[1].click(); settle()`);
+        assert.equal(await selectedId(), 4);
+        await js(`press('Maple'); settle()`);
+        assert.equal(await selectedId(), null);
+        await js(`press('返回全景概览'); settle()`);
+        await js(`press('Pine'); side.querySelector('.wa-list button').click(); settle()`);
+        assert.equal(await selectedId(), 2);
         console.log('PASS: scope default, hover layer, selection without flicker, back to previous, gestures, query scroll, cluster toggle');
     } finally {
         win.destroy();
