@@ -33,7 +33,7 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
         pending.add(entry.entryId);
         render();
         try {
-            const topic = { ownerType: 'agent', ownerId: entry.scope.itemId, topicId: entry.scope.topicId };
+            const topic = entry.topic || { ownerType: 'agent', ownerId: entry.scope.itemId, topicId: entry.scope.topicId };
             const result = entry.core
                 ? await api.chatCoreCommand(resume ? 'resume' : 'withdraw', resume ? { topic } : { topic, id: entry.entryId })
                 : resume === 'reconcile'

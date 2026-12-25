@@ -6,9 +6,12 @@ const SETTLED = new Set(['completed', 'cancelled', 'failed', 'retracted']);
 const FRAME_MS = 16;
 const RETRY_MS = [200, 500, 1000, 2000, 5000];
 
-export const toTopic = scope => ({ ownerType: 'agent', ownerId: scope.itemId, topicId: scope.topicId });
-export const toScope = topic => ({ itemType: 'agent', itemId: topic.ownerId, topicId: topic.topicId });
-const sameScope = (a, b) => (!a && !b) || (a && b && a.itemId === b.itemId && a.topicId === b.topicId);
+const kindOf = type => (type === 'group' ? 'group' : 'agent');
+export const toTopic = scope => ({ ownerType: kindOf(scope.itemType), ownerId: scope.itemId, topicId: scope.topicId });
+export const toScope = topic => ({ itemType: kindOf(topic.ownerType), itemId: topic.ownerId, topicId: topic.topicId });
+const sameScope = (a, b) => (!a && !b) || (a && b && kindOf(a.itemType) === kindOf(b.itemType)
+    && a.itemId === b.itemId && a.topicId === b.topicId);
+const keyOf = scope => `${kindOf(scope.itemType)}/${scope.itemId}/${scope.topicId}`;
 
 async function* readFrames(body) {
     let buffer = '';
@@ -23,10 +26,11 @@ async function* readFrames(body) {
 }
 
 export function createChatCoreClient({
-    api, getScope, describe, stream, history, queue, returned, onActivity, onChange, reportError = console.error,
+    api, getScope, describe, stream, history, queue, returned, onActivity, onChange, onRound, reportError = console.error,
 }) {
-    const turns = new Map(); // 回复标识 -> { context, started, terminal }
+    const turns = new Map(); // 回复标识 -> { topic, speaker, context, started, terminal }
     const restored = new Set();
+    const rounds = new Map(); // 群话题 -> 进行中的一轮（queues.round）
     let speaking = new Map();
     let controller = null;
     let watched = null;
@@ -35,6 +39,17 @@ export function createChatCoreClient({
     const turnListeners = new Set();
 
     const command = (name, body) => api.chatCoreCommand(name, body);
+
+    // 回复属于谁：单聊是话题的 Agent；群聊是这一条的发言成员，名字与头像由窗口从成员表取（可以是异步的）。
+    async function speakerContext(topic, speaker) {
+        const member = await Promise.resolve(describe(toScope(topic), speaker)).catch(() => null) || {};
+        return {
+            groupId: topic.ownerId, topicId: topic.topicId, agentId: speaker || undefined,
+            agentName: member.name || speaker || undefined,
+            avatarUrl: member.avatarUrl ?? null, avatarColor: member.avatarColor ?? null,
+            isGroupMessage: true,
+        };
+    }
 
     // 当前话题回复的起、正文、收尾：{ type: start|data|end|error|discard, messageId, context, chunk }。
     function emitTurn(event) {
@@ -67,14 +82,25 @@ export function createChatCoreClient({
         let state = turns.get(id);
         if (!state) {
             if (!turn.topic) return;
-            state = { context: { agentId: turn.topic.ownerId, topicId: turn.topic.topicId }, started: false, terminal: null };
+            state = { topic: turn.topic, speaker: turn.speaker, context: null, started: false, terminal: null };
             turns.set(id, state);
         }
         const settled = SETTLED.has(turn.phase);
+        if (!state.context && state.topic.ownerType !== 'group') {
+            state.context = { agentId: state.topic.ownerId, topicId: state.topic.topicId };
+        } else if (!state.context) {
+            const context = await speakerContext(state.topic, state.speaker);
+            if (!live()) return;
+            state.context ||= context;
+        }
         const context = state.context;
         if (!state.started && !(settled && !turn.append?.length)) {
+            const author = context.isGroupMessage ? {
+                name: context.agentName, avatarUrl: context.avatarUrl, avatarColor: context.avatarColor,
+                isGroupMessage: true, groupId: context.groupId,
+            } : describe(scope);
             await stream.startStreamingMessage({
-                id, role: 'assistant', ...describe(scope), agentId: context.agentId, topicId: context.topicId,
+                id, role: 'assistant', ...author, agentId: context.agentId, topicId: context.topicId,
                 content: '', isThinking: true, timestamp: Date.now(), context, streamOperationId: id,
             });
             // 起气泡期间换了订阅：这条回复没人收尾了，丢掉（新订阅已接手同一条时除外）。
@@ -117,8 +143,19 @@ export function createChatCoreClient({
     function applyQueues(queues) {
         for (const item of queues) {
             const scope = toScope(item.topic);
+            if (item.topic.ownerType === 'group') {
+                const key = keyOf(scope);
+                const before = rounds.get(key) || null;
+                const round = item.round || null;
+                if (round) rounds.set(key, round);
+                else rounds.delete(key);
+                if (JSON.stringify(before) !== JSON.stringify(round)) {
+                    try { onRound?.(scope, round); }
+                    catch (error) { reportError('[ChatCore] round listener failed', error); }
+                }
+            }
             const entries = item.queue.map((entry, index) => ({
-                entryId: entry.id, core: true, scope, committed: false, deferred: true,
+                entryId: entry.id, core: true, scope, topic: item.topic, committed: false, deferred: true,
                 state: item.paused && index === 0 ? 'failed' : 'queued', error: item.paused || '',
                 message: { id: entry.messageId, content: entry.preview || (entry.continuation ? '继续未完成的任务' : '') },
             }));
@@ -139,7 +176,9 @@ export function createChatCoreClient({
         const next = new Map(list.map(item => [item.id, item]));
         const event = (type, item) => onActivity?.({
             type, messageId: item.id, streamOperationId: item.id,
-            context: { agentId: item.topic.ownerId, topicId: item.topic.topicId },
+            context: item.topic.ownerType === 'group'
+                ? { groupId: item.topic.ownerId, topicId: item.topic.topicId, agentId: item.speaker, isGroupMessage: true }
+                : { agentId: item.topic.ownerId, topicId: item.topic.topicId },
         });
         for (const [id, item] of speaking) if (!next.has(id)) event('end', item);
         for (const [id, item] of next) if (!speaking.has(id)) event('start', item);
@@ -147,8 +186,10 @@ export function createChatCoreClient({
     }
 
     // 窗口自己做的改动（发送、编辑、删除）画面上已经是这样了，不必为它重读历史。
+    // 核心按标识删掉的消息（群聊重做换下的那一条）就地拿掉，同样不重读。
     const shown = (target, change) => Boolean(
-        (change.upsert && history.confirm(target, change.upsert)) || history.shows?.(target, change));
+        (change.upsert && history.confirm(target, change.upsert)) || history.shows?.(target, change)
+        || (Array.isArray(change.remove) && history.drop?.(target, change.remove)));
 
     async function accept(frame, scope, live) {
         let sync = false;
@@ -159,9 +200,7 @@ export function createChatCoreClient({
         if (frame.reread?.length) sync = true;
         for (const turn of frame.turns || []) {
             if (turn.topic && !turns.has(turn.id) && !turn.gone) {
-                turns.set(turn.id, {
-                    context: { agentId: turn.topic.ownerId, topicId: turn.topic.topicId }, started: false, terminal: null,
-                });
+                turns.set(turn.id, { topic: turn.topic, speaker: turn.speaker, context: null, started: false, terminal: null });
             }
         }
         for (const change of frame.changes || []) {
@@ -169,7 +208,10 @@ export function createChatCoreClient({
             if (reply) reply.terminal = change.upsert;
             else if (!shown(toScope(change.topic), change)) sync = true;
         }
-        if (frame.queues) applyQueues(frame.queues);
+        if (frame.queues) {
+            applyQueues(frame.queues);
+            onChange?.(); // 群聊的一轮在两位成员之间没有回复在流，发送按钮照 round 显示
+        }
         if (sync && scope) await history.sync(scope);
         // 处理期间可能换了话题：旧帧余下的部分作废，不然会在新订阅里留下没人收尾的回复。
         for (const turn of frame.turns || []) {
@@ -209,7 +251,7 @@ export function createChatCoreClient({
     function watch() {
         if (disposed) return;
         const scope = getScope();
-        const next = scope?.itemType === 'agent' && scope.itemId && scope.topicId ? scope : null;
+        const next = ['agent', 'group'].includes(scope?.itemType) && scope.itemId && scope.topicId ? scope : null;
         if (controller && sameScope(next, watched)) return;
         controller?.abort();
         forget();
@@ -229,6 +271,8 @@ export function createChatCoreClient({
         /** 进行中回复所在的话题（任何话题）；已结束或不归核心的回复返回 null。 */
         topicOf: messageId => speaking.get(messageId)?.topic || null,
         isReplying: scope => [...speaking.values()].some(item => sameScope(toScope(item.topic), scope)),
+        /** 群话题进行中的一轮：{ id, mode, speaking, plan, deciding, closing }；没有时为 null。只知道订阅着的话题。 */
+        roundOf: scope => (scope ? rounds.get(keyOf(scope)) || null : null),
         dispose() {
             disposed = true;
             turnListeners.clear();

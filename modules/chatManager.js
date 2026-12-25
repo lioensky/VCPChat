@@ -3372,25 +3372,12 @@ export const chatManager = (() => {
             }
 
             const newMsgData = newHistoryMap.get(oldMsg.id);
-            const isPendingGroupUserMessage = itemType === 'group'
-                && oldMsg?.role === 'user'
-                && groupRenderer?.isPendingUserMessage?.(oldMsg.id) === true;
-
-            if (!newMsgData && isPendingGroupUserMessage) {
-                // JEV 在用户消息首次写盘后会立即产生多轮编排写入。文件监听可能
-                // 先读到写盘前的旧快照；这个快照无权删除仍由发送事务持有的用户气泡。
-                continue;
-            }
-
             if (!newMsgData) {
                 // Message was DELETED from the file
                 messageRenderer.removeMessageById(oldMsg.id, false); // Update UI
                 mountedBubbles = null;
                 historyInMem[index] = null;
             } else {
-                if (isPendingGroupUserMessage) {
-                    groupRenderer?.acknowledgePendingUserMessage?.(oldMsg.id);
-                }
                 // Message exists, check for MODIFICATION
                 const attachmentSortingBusy = (inFlightAttachmentMutationsByMessage.get(oldMsg.id) || 0) > 0
                     || isAttachmentSorting(oldMsg.id);

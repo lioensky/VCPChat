@@ -25,7 +25,6 @@ export function createMainChatEventBridge({
         }
         if (acceptStreamEvent(eventData)) return true;
         if (await consumeNonStreamingEvent?.(eventData)) return true;
-        if (eventData?.type === 'no_ai_response') return true;
         onUnhandled('[MainChatEventBridge] Unhandled stream event', eventData);
         return false;
     });

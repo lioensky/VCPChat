@@ -98,7 +98,7 @@ function harness(t, { scope = scopeA, gates = {}, confirm = () => false, command
     return { client, server, log, errors, state, names, of, open };
 }
 
-test('订阅当前话题：带只读令牌和帧间隔；非单聊话题订阅空列表', async t => {
+test('订阅当前话题：带只读令牌和帧间隔；群话题同样订阅，其他类型订阅空列表', async t => {
     const h = harness(t);
     const connection = await h.open();
     assert.equal(connection.options.method, 'POST');
@@ -110,7 +110,11 @@ test('订阅当前话题：带只读令牌和帧间隔；非单聊话题订阅�
     h.state.scope = { itemType: 'group', itemId: 'g', topicId: 't' };
     h.client.watch();
     await until(() => h.server.connections.length === 2);
-    assert.deepEqual(h.server.connections[1].request.topics, []);
+    assert.deepEqual(h.server.connections[1].request.topics, [{ ownerType: 'group', ownerId: 'g', topicId: 't' }]);
+    h.state.scope = { itemType: 'note', itemId: 'n', topicId: 't' };
+    h.client.watch();
+    await until(() => h.server.connections.length === 3);
+    assert.deepEqual(h.server.connections[2].request.topics, []);
 });
 
 test('首帧带着进行中的回复：先读历史，再起气泡并补上全部内容', async t => {

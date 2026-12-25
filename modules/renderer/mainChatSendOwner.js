@@ -27,8 +27,7 @@ export function createMainChatSendOwner({
     messageRenderer,
     notify,
     hasDraft = () => false,
-    isGroupQueueActive = () => false,
-    clearGroupQueueActive = null,
+    getGroupRound = () => null, // 群话题进行中的一轮（聊天核心的 queues.round），没有时为 null
     getRetractWindowMs = () => 3000, // 发出后这段时间内按停止，连同提问撤回到输入框
     now = () => Date.now(),
 }) {
@@ -111,7 +110,7 @@ export function createMainChatSendOwner({
         const selected = selectedItemRef.get();
         const topicId = topicIdRef.get();
         if (selected?.type !== 'group' || !selected.id || !topicId) return null;
-        return isGroupQueueActive(selected.id, topicId) === true
+        return getGroupRound(selected.id, topicId)
             ? { groupId: selected.id, topicId }
             : null;
     };
@@ -237,35 +236,34 @@ export function createMainChatSendOwner({
         }
     };
 
+    // 群聊的停止：中止当前这位的回复、清空这一轮余下的发言，排队里的用户消息退回输入框。群聊不撤回提问。
+    const stopGroupNow = async (groupId, topicId) => {
+        try {
+            const result = await chatAPI.chatCoreCommand('stop', { topic: { ownerType: 'group', ownerId: groupId, topicId } });
+            if (!result?.success && !disposed) notify?.(`中止未确认：${result?.error || '未知错误'}`, 'error');
+            return Boolean(result?.success);
+        } catch (error) {
+            if (!disposed) notify?.(`中止未确认：${error.message}`, 'error');
+            return false;
+        }
+    };
+
     const interrupt = async () => {
         if (disposed) return false;
         const activeMessage = getInterruptibleMessage();
         if (!activeMessage) {
+            // 两位成员之间、或 JEV 裁决中：没有回复在流，这一轮仍可停
             const activeQueue = getActiveGroupQueueScope();
             if (!activeQueue) return false;
             const queueKey = `${activeQueue.groupId}:${activeQueue.topicId}`;
             if (stoppingQueueScopeKey === queueKey) return true;
             stoppingQueueScopeKey = queueKey;
             update();
-            let queueResult = { success: false, error: '群聊队列中止接口不可用。' };
-            try {
-                if (typeof chatAPI?.interruptGroupChatQueue === 'function') {
-                    queueResult = await chatAPI.interruptGroupChatQueue(activeQueue.groupId, activeQueue.topicId);
-                }
-            } catch (error) {
-                queueResult = { success: false, error: error?.message || '未知错误' };
-            } finally {
+            try { return await stopGroupNow(activeQueue.groupId, activeQueue.topicId); }
+            finally {
                 if (stoppingQueueScopeKey === queueKey) stoppingQueueScopeKey = null;
+                update();
             }
-            if (disposed) return false;
-            clearGroupQueueActive?.(activeQueue.groupId, activeQueue.topicId);
-            update();
-            if (queueResult?.success) {
-                notify?.(queueResult.message || '已停止后续群聊队列。', 'success');
-                return true;
-            }
-            notify?.(`中止失败：${queueResult?.error || '未知错误'}`, 'error');
-            return false;
         }
         if (inFlightInterruptIds.has(activeMessage.id)) return true;
         stoppingMessageIds.add(activeMessage.id);
@@ -274,58 +272,16 @@ export function createMainChatSendOwner({
 
         const selected = selectedItemRef.get();
         const isGroup = activeMessage.isGroupMessage === true || selected?.type === 'group';
-        // 单聊按停止立即在本地收尾，不等后台确认（stopSingleNow）。群聊仍走原来的路。
         if (!isGroup) return stopSingleNow(activeMessage, selected);
-        let result = { success: false, error: '无法发送中止请求。' };
         try {
-            try {
-                clearGroupQueueActive?.(
-                    activeMessage.groupId || activeMessage.context?.groupId || selected?.id,
-                    activeMessage.topicId || activeMessage.context?.topicId || topicIdRef.get()
-                );
-                result = typeof chatAPI?.interruptGroupRequest === 'function'
-                    ? await chatAPI.interruptGroupRequest(activeMessage.id)
-                    : { success: false, error: '群聊中止接口不可用。' };
-            } catch (error) {
-                result = { success: false, error: error?.message || '中止请求异常。' };
-            }
-            if (disposed) {
-                stoppingMessageIds.delete(activeMessage.id);
-                return false;
-            }
-            if (result?.success) {
-                const stillActive = getInterruptibleMessage()?.id === activeMessage.id
-                    || (typeof streamProjection?.isMessageActive === 'function' && streamProjection.isMessageActive(activeMessage.id) === true);
-                if (!stillActive) {
-                    stoppingMessageIds.delete(activeMessage.id);
-                }
-                update();
-                notify?.('已发送中止信号。', 'success');
-                return true;
-            }
-
-            const localOutcome = typeof getAdapter === 'function'
-                ? await getAdapter()?.cancelStream?.(
-                    activeMessage.id,
-                    result?.error || 'interrupt-request-failed'
-                )
-                : null;
-            if (disposed) {
-                stoppingMessageIds.delete(activeMessage.id);
-                return false;
-            }
-            // 中止请求可能要等好几秒，期间回答已经自己收尾；那时它不再是占位，不能删
-            if (!localOutcome && getInterruptibleMessage()?.id === activeMessage.id) {
-                streamProjection?.discardStreamingMessage?.(activeMessage.id);
-                historyRef.set(historyRef.get().filter(message => message?.id !== activeMessage.id));
-                messageRenderer?.removeMessageById?.(activeMessage.id, false);
-            }
-            stoppingMessageIds.delete(activeMessage.id);
-            update();
-            notify?.(`中止失败：${result?.error || '未知错误'}，已在本地停止。`, 'error');
-            return true;
+            return await stopGroupNow(
+                activeMessage.groupId || activeMessage.context?.groupId || selected?.id,
+                activeMessage.context?.topicId || activeMessage.topicId || topicIdRef.get()
+            );
         } finally {
+            stoppingMessageIds.delete(activeMessage.id);
             inFlightInterruptIds.delete(activeMessage.id);
+            update();
         }
     };
 

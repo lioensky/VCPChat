@@ -761,17 +761,16 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
                             }
                         }
 
-                        // 调用群聊重新回复的IPC接口
-                        if (mainRendererReferences.electronAPI && mainRendererReferences.electronAPI.redoGroupChatMessage) {
-                            mainRendererReferences.electronAPI.redoGroupChatMessage(
-                                currentSelectedItem.id,
-                                currentTopicId,
-                                message.id,
-                                message.agentId
-                            );
+                        // 重做是交给聊天核心的一项意图：这位成员的请求发出时换下旧的一条，新回复落在末尾
+                        try {
+                            const result = await mainRendererReferences.electronAPI.chatCoreCommand('submit', {
+                                topic: { ownerType: 'group', ownerId: currentSelectedItem.id, topicId: currentTopicId },
+                                trigger: 'reply', remove: message.id, speakers: [message.agentId],
+                            });
+                            if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
                             uiHelper.showToastNotification("已开始重新生成回复", "success");
-                        } else {
-                            uiHelper.showToastNotification("群聊重新回复功能暂时不可用", "warning");
+                        } catch (error) {
+                            uiHelper.showToastNotification(`无法重新回复：${error.message}`, 'error');
                         }
                     } else {
                         uiHelper.showToastNotification("无法重新回复：缺少群聊上下文信息。", "error");

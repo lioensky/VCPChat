@@ -103,29 +103,17 @@ function showContextMenu(event, messageItem, message) {
                 return;
             }
 
-            if (typeof ownerWindow.GroupRenderer?.interruptGroupChatQueue === 'function') {
-                await ownerWindow.GroupRenderer.interruptGroupChatQueue(
-                    currentSelectedItemVal.id,
-                    currentTopicIdVal
-                );
-                return;
+            // 只停后续：当前回复说完，这一轮余下的发言取消
+            try {
+                const result = await mainRefs.electronAPI.chatCoreCommand('stop', {
+                    topic: { ownerType: 'group', ownerId: currentSelectedItemVal.id, topicId: currentTopicIdVal },
+                    scope: 'round',
+                });
+                if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
+                uiHelper.showToastNotification('已停止本轮后续发言。', 'success');
+            } catch (error) {
+                uiHelper.showToastNotification(`中止群聊失败：${error.message}`, 'error');
             }
-
-            if (typeof electronAPI?.interruptGroupChatQueue === 'function') {
-                const result = await electronAPI.interruptGroupChatQueue(
-                    currentSelectedItemVal.id,
-                    currentTopicIdVal
-                );
-                uiHelper.showToastNotification(
-                    result?.success
-                        ? '已中止群聊队列。'
-                        : `中止群聊队列失败：${result?.error || '未知错误'}`,
-                    result?.success ? 'success' : 'error'
-                );
-                return;
-            }
-
-            uiHelper.showToastNotification('无法中止群聊队列：接口不可用。', 'error');
         };
         return interruptGroupQueueOption;
     };
@@ -141,35 +129,21 @@ function showContextMenu(event, messageItem, message) {
 
             if (!activeMessageId) return;
 
-            if (message.isGroupMessage) {
-                // --- 群聊中止逻辑 ---
-                console.log(`[ContextMenu] Attempting to interrupt GROUP message: ${activeMessageId}`);
-                if (electronAPI && typeof electronAPI.interruptGroupRequest === 'function') {
-                    const result = await electronAPI.interruptGroupRequest(activeMessageId);
-                    if (result.success) {
-                        uiHelper.showToastNotification("已发送群聊中止信号。", "success");
-                    } else {
-                        uiHelper.showToastNotification(`群聊中止失败: ${result.error}`, "error");
-                        // 作为后备，在前端直接停止渲染
-                        await cancelOwnedStream(activeMessageId, result.error || 'group-interrupt-failed');
-                    }
-                } else {
-                    console.error("[ContextMenu] electronAPI.interruptGroupRequest is not available.");
-                    uiHelper.showToastNotification("无法发送群聊中止信号 (API不存在)。", "error");
-                }
-            } else {
-                // 单聊停止交给聊天核心：保留已收到的内容，排队中的消息退回输入框。
-                const topic = {
-                    ownerType: 'agent',
-                    ownerId: message.context?.agentId || message.agentId || currentSelectedItemVal.id,
-                    topicId: message.context?.topicId || message.topicId || currentTopicIdVal,
-                };
-                try {
-                    const result = await electronAPI.chatCoreCommand('stop', { topic });
-                    if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
-                } catch (error) {
-                    uiHelper.showToastNotification(`中止未确认：${error.message}`, 'error');
-                }
+            // 停止交给聊天核心：保留已收到的内容，排队中的消息退回输入框。群聊同时清空这一轮余下的发言。
+            const topic = message.isGroupMessage ? {
+                ownerType: 'group',
+                ownerId: message.context?.groupId || message.groupId || currentSelectedItemVal.id,
+                topicId: message.context?.topicId || message.topicId || currentTopicIdVal,
+            } : {
+                ownerType: 'agent',
+                ownerId: message.context?.agentId || message.agentId || currentSelectedItemVal.id,
+                topicId: message.context?.topicId || message.topicId || currentTopicIdVal,
+            };
+            try {
+                const result = await electronAPI.chatCoreCommand('stop', { topic });
+                if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
+            } catch (error) {
+                uiHelper.showToastNotification(`中止未确认：${error.message}`, 'error');
             }
         };
         menu.appendChild(interruptOption);
@@ -589,8 +563,16 @@ function showContextMenu(event, messageItem, message) {
                         uiHelper.showToastNotification('刚才的编辑没有保存成功，未重新回复', 'warning');
                         return;
                     }
-                    // 调用新的IPC接口
-                    electronAPI.redoGroupChatMessage(currentSelectedItem.id, currentTopicId, message.id, message.agentId);
+                    // 重做是交给聊天核心的一项意图：这位成员的请求发出时换下旧的一条，新回复落在末尾
+                    try {
+                        const result = await electronAPI.chatCoreCommand('submit', {
+                            topic: { ownerType: 'group', ownerId: currentSelectedItem.id, topicId: currentTopicId },
+                            trigger: 'reply', remove: message.id, speakers: [message.agentId],
+                        });
+                        if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
+                    } catch (error) {
+                        uiHelper.showToastNotification(`无法重新回复：${error.message}`, 'error');
+                    }
                 } else {
                     uiHelper.showToastNotification("无法重新回复：缺少群聊上下文信息。", "error");
                 }

@@ -35,9 +35,8 @@ window.GroupRenderer = (() => {
     // State for group settings
     let availableAgentsForGroup = []; // To populate member selection
     const groupSectionControllers = new Map();
-    // 用户气泡从前端乐观提交到主进程确认期间，文件监听可能读到尚未包含
-    // 该消息的旧快照。显式持有这些 ID，避免同步器把它们误判为外部删除。
-    const pendingGroupUserMessageIds = new Set();
+    // 当前群话题进行中的一轮（聊天核心的 queues.round）；邀请栏据此标出正在发言与等着发言的成员。
+    let shownRound = null;
     let groupSettingsGeneration = 0;
     let groupSettingsReady = false;
     // Group settings save only on the Save button, like Agent settings. Track
@@ -1370,6 +1369,9 @@ window.GroupRenderer = (() => {
     }
 
     // --- Group Chat Message Handling ---
+    const groupTopic = (groupId, topicId) => ({ ownerType: 'group', ownerId: groupId, topicId });
+
+    /** 只停后续：当前回复说完，这一轮余下的发言取消，排队里的用户消息退回输入框。 */
     async function interruptGroupChatQueue(groupId, topicId) {
         const currentSelected = currentSelectedItemRef?.get?.();
         const effectiveGroupId = groupId || (
@@ -1378,33 +1380,52 @@ window.GroupRenderer = (() => {
         const effectiveTopicId = topicId || currentTopicIdRef?.get?.();
 
         if (!effectiveGroupId || !effectiveTopicId) {
-            uiHelper?.showToastNotification?.('无法中止群聊队列：群组或话题上下文不完整。', 'error');
+            uiHelper?.showToastNotification?.('无法中止群聊：群组或话题上下文不完整。', 'error');
             return { success: false, error: 'missing-group-context' };
         }
-
-        if (typeof electronAPI?.interruptGroupChatQueue !== 'function') {
-            uiHelper?.showToastNotification?.('无法中止群聊队列：接口不可用。', 'error');
-            return { success: false, error: 'interrupt-group-chat-queue-unavailable' };
-        }
-
         try {
-            const result = await electronAPI.interruptGroupChatQueue(effectiveGroupId, effectiveTopicId);
-            if (result?.success) {
-                uiHelper?.showToastNotification?.(
-                    result.currentReplyContinues
-                        ? '已停止后续群聊队列，当前回复将继续完成。'
-                        : '已停止后续群聊队列。',
-                    'success'
-                );
-            } else {
-                uiHelper?.showToastNotification?.(`中止群聊队列失败：${result?.error || '未知错误'}`, 'error');
-            }
+            const result = await electronAPI.chatCoreCommand('stop', {
+                topic: groupTopic(effectiveGroupId, effectiveTopicId), scope: 'round',
+            });
+            if (result?.success) uiHelper?.showToastNotification?.('已停止本轮后续发言。', 'success');
+            else uiHelper?.showToastNotification?.(`中止群聊失败：${result?.error || '未知错误'}`, 'error');
             return result;
         } catch (error) {
             console.error('[GroupRenderer] Failed to interrupt group chat queue:', error);
-            uiHelper?.showToastNotification?.(`中止群聊队列失败：${error.message}`, 'error');
+            uiHelper?.showToastNotification?.(`中止群聊失败：${error.message}`, 'error');
             return { success: false, error: error.message };
         }
+    }
+
+    /** 群聊回复气泡上的成员：名字与头像取成员自己的配置（每次现读，改名换头像后不显示旧的）。 */
+    async function describeMember(agentId) {
+        const config = await electronAPI.getAgentConfig(agentId);
+        if (!config || config.error) return null;
+        return {
+            name: config.name || agentId,
+            avatarUrl: config.avatarUrl ?? null,
+            avatarColor: config.avatarCalculatedColor ?? null,
+        };
+    }
+
+    function paintRound() {
+        const container = inviteAgentButtonsContainerRef?.get?.() || null;
+        if (!container?.querySelectorAll) return;
+        const selected = currentSelectedItemRef?.get?.();
+        const round = shownRound && selected?.type === 'group' && selected.id === shownRound.groupId
+            && currentTopicIdRef?.get?.() === shownRound.topicId ? shownRound.round : null;
+        for (const button of container.querySelectorAll('.invite-agent-button[data-agent-id]')) {
+            const id = button.dataset.agentId;
+            const state = round?.speaking === id ? 'speaking' : round?.plan?.includes(id) ? 'planned' : '';
+            if (state) button.dataset.round = state;
+            else delete button.dataset.round;
+        }
+    }
+
+    /** 聊天核心报来的一轮：正在发言与等着发言的成员在邀请栏里标出。 */
+    function showRound(scope, round) {
+        shownRound = round ? { groupId: scope.itemId, topicId: scope.topicId, round } : null;
+        paintRound();
     }
 
     async function handleSendGroupMessage() {
@@ -1458,61 +1479,19 @@ window.GroupRenderer = (() => {
             }
         }
 
-        let combinedTextContent = content;
-        const uiAttachments = []; // For UI rendering and passing full metadata
-
-        if (effectiveAttachedFiles.length > 0) {
-            for (const af of effectiveAttachedFiles) {
-                const fileManagerData = af._fileManagerData || {};
-                const isLiveRef = af.isLiveReference === true || fileManagerData.isLiveReference === true;
-                // af should contain _fileManagerData which has originalName, internalPath, type, size, extractedText
-                const attachmentInfoForUI = {
-                    type: af.file.type, // From the original File object
-                    src: af.localPath,   // Internal file:// path
-                    name: af.originalName,
-                    size: af.file.size,
-                    ...(isLiveRef ? { isLiveReference: true } : {}),
-                    ...(af._clientEditUid ? { _clientEditUid: af._clientEditUid } : {}),
-                    // Crucially, pass _fileManagerData so groupchat.js can access extractedText and internalPath
-                    _fileManagerData: af._fileManagerData
-                };
-                uiAttachments.push(attachmentInfoForUI);
-
-                // 🔴 关键修复：在群聊发送前就准备好完整路径
-                // 🟢 极其关键：优先使用 internalPath (物理路径)
-                const filePathForContext = (fileManagerData && fileManagerData.internalPath) ||
-                                           af.localPath ||
-                                           af.src ||
-                                           af.originalName;
-
-                if (isLiveRef) {
-                    const wsRef = fileManagerData.workspaceRef;
-                    const originLabel = (fileManagerData.liveSource === 'workspace' || wsRef)
-                        ? `工作区${wsRef?.alias && wsRef?.relPath ? ` ${wsRef.alias}: ${wsRef.relPath}` : ''}`
-                        : (fileManagerData.liveSource === 'external' ? '外部源文件引用' : '笔记区实时文件');
-                    if (fileManagerData.binarySkipped === true) {
-                        combinedTextContent += `\n\n[附加文件: ${filePathForContext} (${originLabel} · 二进制文件数据已拦截未内联，可按需通过工具读取该路径)]`;
-                    } else if (fileManagerData.oversizePathOnly === true) {
-                        combinedTextContent += `\n\n[附加文件: ${filePathForContext} (${originLabel} · 超大文件未内联全文，可按需通过工具分片读取该路径)]`;
-                    } else {
-                        const liveDesc = (fileManagerData.liveSource === 'workspace' || wsRef)
-                            ? `${originLabel}，实时文件，可直接修改`
-                            : (fileManagerData.liveSource === 'external' ? '外部源文件实时引用，可直接修改' : '笔记区实时文件，可直接修改');
-                        combinedTextContent += `\n\n[附加文件: ${filePathForContext} (${liveDesc})]\n${fileManagerData.extractedText || ''}\n[/附加文件结束: ${af.originalName}]`;
-                    }
-                } else if (af._fileManagerData && af._fileManagerData.extractedText) {
-                    combinedTextContent += `\n\n[附加文件: ${filePathForContext}]\n${af._fileManagerData.extractedText}\n[/附加文件结束: ${af.originalName}]`;
-                } else if (af.file.type.startsWith('audio/')) {
-                    combinedTextContent += `\n\n[附加音频: ${filePathForContext}]`;
-                } else if (af.file.type.startsWith('video/')) {
-                    combinedTextContent += `\n\n[附加视频: ${filePathForContext}]`;
-                } else if (af.file.type.startsWith('image/')) {
-                    combinedTextContent += `\n\n[附加图片: ${filePathForContext}]`;
-                } else if (af._fileManagerData && af.file.type && !af.file.type.startsWith('image/')) {
-                    combinedTextContent += `\n\n[附加文件: ${filePathForContext} (无法预览文本内容)]`;
-                }
-            }
-        }
+        // 附件只带元数据；成员请求里的附件文字由主进程按历史重拼（groupRequest.js）
+        const uiAttachments = effectiveAttachedFiles.map(af => {
+            const isLiveRef = af.isLiveReference === true || af._fileManagerData?.isLiveReference === true;
+            return {
+                type: af.file.type, // From the original File object
+                src: af.localPath,   // Internal file:// path
+                name: af.originalName,
+                size: af.file.size,
+                ...(isLiveRef ? { isLiveReference: true } : {}),
+                ...(af._clientEditUid ? { _clientEditUid: af._clientEditUid } : {}),
+                _fileManagerData: af._fileManagerData
+            };
+        });
 
         // Message object for UI rendering (uses original user input text 'content')
         // 'content' variable is from: const content = mainRendererElements.messageInput.value.trim();
@@ -1528,21 +1507,17 @@ window.GroupRenderer = (() => {
         };
 
         try {
-            if (typeof electronAPI.topicAdmissionSubmit !== 'function') {
-                throw new Error('中央消息入场服务不可用，草稿已保留');
-            }
-            const result = await electronAPI.topicAdmissionSubmit({
-                scope: { itemType: 'group', itemId: currentSelected.id, topicId: currentTopic },
+            // 交给聊天核心：话题空闲就入场并选人，一轮进行中则排队
+            const result = await electronAPI.chatCoreCommand('submit', {
+                topic: groupTopic(currentSelected.id, currentTopic),
                 message: {
                     ...userMessageForUI,
                     content,
                     isGroupMessage: true,
                     groupId: currentSelected.id,
                     topicId: currentTopic,
-                    _metadata: { groupRequestText: combinedTextContent },
                 },
-                requestId: userMessageForUI.id,
-                triggerPolicy: 'reply',
+                trigger: 'reply',
             });
             if (!result?.success) throw new Error(result?.error || result?.code || '群聊消息入队失败');
             const selectedNow = currentSelectedItemRef.get();
@@ -1635,31 +1610,28 @@ window.GroupRenderer = (() => {
             onStartJev: handleStartJevGroupChat,
             onContinueJev: handleContinueJevGroupChat
         });
+        paintRound();
     }
 
-    async function handleStartJevGroupChat(groupId) {
+    // JEV 开场（随机一位）与继续（再裁决一次，不得收场）：都是交给聊天核心的一项意图
+    async function submitJevOpening(groupId, opening, label) {
         const topicId = currentTopicIdRef.get();
         if (!topicId) {
             uiHelper.showToastNotification('请先选择一个群聊话题。', 'error');
             return;
         }
-        const result = await electronAPI.startJevGroupChat(groupId, topicId);
+        let result;
+        try {
+            result = await electronAPI.chatCoreCommand('submit', { topic: groupTopic(groupId, topicId), trigger: 'reply', opening });
+        } catch (error) {
+            result = { success: false, error: error.message };
+        }
         if (!result?.success) {
-            uiHelper.showToastNotification(`发起 JEV 群聊失败：${result?.error || '未知错误'}`, 'error');
+            uiHelper.showToastNotification(`${label} JEV 群聊失败：${result?.error || '未知错误'}`, 'error');
         }
     }
-
-    async function handleContinueJevGroupChat(groupId) {
-        const topicId = currentTopicIdRef.get();
-        if (!topicId) {
-            uiHelper.showToastNotification('请先选择一个群聊话题。', 'error');
-            return;
-        }
-        const result = await electronAPI.continueJevGroupChat(groupId, topicId);
-        if (!result?.success) {
-            uiHelper.showToastNotification(`继续 JEV 群聊失败：${result?.error || '未知错误'}`, 'error');
-        }
-    }
+    const handleStartJevGroupChat = groupId => submitJevOpening(groupId, 'random', '发起');
+    const handleContinueJevGroupChat = groupId => submitJevOpening(groupId, 'continue', '继续');
 
     async function handleInviteAgentButtonClick(groupId, _topicId, agentId, agentName) { // _topicId is ignored
         const topicId = currentTopicIdRef.get(); // Always use the current topic ID
@@ -1675,13 +1647,11 @@ window.GroupRenderer = (() => {
                 if (uiHelper && uiHelper.openModal) uiHelper.openModal('globalSettingsModal');
                 return;
             }
-            // Renderer informs main process to trigger the invitation.
-            // Main process will then call groupchat.js's handleInviteAgentToSpeak.
-            // Responses (thinking, data, end, error) will come via 'vcp-group-stream-chunk'.
-            await electronAPI.inviteAgentToSpeak(groupId, topicId, agentId); // Use the fresh topicId
-            // Optionally, provide some immediate UI feedback, e.g., a small spinner on the button,
-            // or a toast "正在邀请 AgentName 发言..."
-            // The actual message rendering will be handled by the vcp-group-stream-chunk listener.
+            // 邀请是交给聊天核心的一项意图：一轮进行中则排到最前，否则开一轮只有这位成员
+            const result = await electronAPI.chatCoreCommand('submit', {
+                topic: groupTopic(groupId, topicId), trigger: 'reply', speakers: [agentId],
+            });
+            if (!result?.success) throw new Error(result?.error || '未知错误');
         } catch (error) {
             console.error(`[GroupRenderer] Error inviting agent ${agentName}:`, error);
             if (uiHelper && uiHelper.showToastNotification) {
@@ -1696,8 +1666,8 @@ window.GroupRenderer = (() => {
     console.log('[GroupRenderer] Preparing to return public API.');
     return {
         init,
-        isPendingUserMessage: messageId => pendingGroupUserMessageIds.has(messageId),
-        acknowledgePendingUserMessage: messageId => pendingGroupUserMessageIds.delete(messageId),
+        describeMember,
+        showRound,
         handleSelectGroup,
         refreshGroupInviteButtonsForSelection,
         displayGroupSettingsPage,

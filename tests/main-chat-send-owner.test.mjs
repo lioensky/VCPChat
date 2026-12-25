@@ -29,7 +29,6 @@ function harness({ history = [], item = { id: 'agent-a', type: 'agent' }, elemen
             discardStreamingMessage: id => calls.push(['discard', id]),
         },
         chatAPI: {
-            interruptGroupRequest: async id => (calls.push(['group-interrupt', id]), { success: true }),
             chatCoreCommand: async (name, body) => (calls.push(['core', name, body]), { success: true }),
         },
         interruptHandler: { interrupt: async id => (calls.push(['agent-interrupt', id]), { success: true }) },
@@ -71,29 +70,62 @@ test('send owner projects interrupt mode and dispatches the matching agent reque
     ]);
 });
 
-test('send owner preserves failed-interrupt local cleanup', async () => {
-    const message = { id: 'message-g', role: 'assistant', isThinking: true, isGroupMessage: true };
-    const element = { isConnected: true, classList: { contains: () => true } };
-    const { historyRef, calls } = harness({ history: [message], item: { id: 'group-a', type: 'group' }, element });
-    // Replace the successful group producer with the same observable failure path used by production.
-    const localOwner = createMainChatSendOwner({
-        button: button(), messagesRoot: { querySelector: () => element }, historyRef,
+function groupOwner({ history = [], element = null, round = null, command }) {
+    const calls = [];
+    const historyRef = ref(history);
+    const sendButton = button();
+    const state = { round };
+    const owner = createMainChatSendOwner({
+        button: sendButton, messagesRoot: { querySelector: () => element }, historyRef,
         selectedItemRef: ref({ id: 'group-a', type: 'group' }), topicIdRef: ref('topic-a'),
         streamProjection: { discardStreamingMessage: id => calls.push(['discard', id]) },
-        chatAPI: { interruptGroupRequest: async () => ({ success: false, error: 'offline' }) },
-        interruptHandler: {}, getAdapter: () => ({ cancelStream: async (id, reason) => (calls.push(['cancel', id, reason]), null) }),
-        getChatManager: () => null,
-        messageRenderer: { removeMessageById: (id, persist) => calls.push(['remove', id, persist]) },
-        notify: (messageText, type) => calls.push(['notify', messageText, type]),
+        chatAPI: { chatCoreCommand: command || (async (name, body) => (calls.push(['core', name, body]), { success: true })) },
+        getChatManager: () => ({ handleSendMessage: async () => calls.push(['send']) }),
+        messageRenderer: { removeMessageById: id => calls.push(['remove', id]) },
+        getGroupRound: (groupId, topicId) => (calls.push(['round?', groupId, topicId]), state.round),
+        notify: (text, type) => calls.push(['notify', text, type]),
     });
-    await localOwner.interrupt();
-    assert.deepEqual(historyRef.get(), []);
-    assert.deepEqual(calls, [
-        ['cancel', 'message-g', 'offline'],
-        ['discard', 'message-g'],
-        ['remove', 'message-g', false],
-        ['notify', '中止失败：offline，已在本地停止。', 'error'],
-    ]);
+    const core = () => calls.filter(call => call[0] !== 'round?');
+    return { owner, sendButton, historyRef, calls, core, state };
+}
+const groupTopic = { ownerType: 'group', ownerId: 'group-a', topicId: 'topic-a' };
+
+test('group Stop goes to the core for the whole round and never asks for a retract', async () => {
+    const message = { id: 'message-g', role: 'assistant', isThinking: true, isGroupMessage: true, groupId: 'group-a' };
+    const element = { isConnected: true, classList: { contains: () => true }, dataset: { messageId: 'message-g' } };
+    const { owner, historyRef, core } = groupOwner({ history: [message], element });
+    assert.equal(await owner.interrupt(), true);
+    assert.deepEqual(core(), [['core', 'stop', { topic: groupTopic }]]);
+    assert.deepEqual(historyRef.get(), [message], '保留已收到的内容，由核心的终稿收尾');
+    owner.dispose();
+});
+
+test('a group round between two speakers keeps the button on Stop and stops through the core', async () => {
+    const { owner, sendButton, core, state } = groupOwner({
+        round: { id: 'round_x', mode: 'jev', speaking: null, plan: [], deciding: true, closing: false },
+    });
+    owner.update();
+    assert.equal(sendButton.dataset.mode, 'interrupt');
+    assert.equal(await owner.handleAction(), true);
+    assert.deepEqual(core(), [['core', 'stop', { topic: groupTopic }]]);
+    state.round = null;
+    owner.update();
+    assert.equal(sendButton.dataset.mode, 'send', '这一轮结束后回到发送');
+    await owner.handleAction();
+    assert.deepEqual(core().at(-1), ['send']);
+    owner.dispose();
+});
+
+test('an unconfirmed group stop is reported and leaves the reply alone', async () => {
+    const message = { id: 'message-g', role: 'assistant', isThinking: true, isGroupMessage: true };
+    const element = { isConnected: true, classList: { contains: () => true } };
+    const { owner, historyRef, core } = groupOwner({
+        history: [message], element, command: async () => ({ success: false, error: 'offline' }),
+    });
+    assert.equal(await owner.interrupt(), false);
+    assert.deepEqual(core(), [['notify', '中止未确认：offline', 'error']]);
+    assert.deepEqual(historyRef.get(), [message]);
+    owner.dispose();
 });
 
 for (const [label, command] of [
