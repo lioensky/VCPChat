@@ -28,7 +28,7 @@ import { mountComposerContextPressure } from './modules/renderer/composerContext
 import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
 import { createReturnedMessageReceiver } from './modules/renderer/returnedMessages.js';
-import { prepareCoreReply } from './modules/chat/coreReplyRequest.js';
+import { prepareCoreReply, createCorePrepareResponder } from './modules/chat/coreReplyRequest.js';
 import { createChatCoreClient } from './modules/renderer/chatCoreClient.js';
 import { createChatCoreFinishEffects } from './modules/renderer/chatCoreFinishEffects.js';
 import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
@@ -1963,15 +1963,16 @@ mainChatSettingsPresentationOwner.configureStartup({
         getPressure: () => composerContextPressureController,
     });
     ownedRendererSubscriptions.add(chatCoreFinishEffects);
-    const answerCorePrepare = request => {
-        prepareCoreReply({
+    // 组装前由 prepareCoreReply 核对上下文预算，需要时先压缩；话题不在前台也照常进行。
+    const answerCorePrepare = createCorePrepareResponder({
+        api: chatAPI,
+        reportError: (label, error) => console.error(label, error),
+        prepare: request => prepareCoreReply({
             request, api: chatAPI, settings: mainChatSettingsOwner.get(),
             createRequestTextOptions: chatManager.createRequestTextOptions,
-        }).catch(error => {
-            console.error('[ChatCore] request not prepared', error);
-            return chatAPI.chatCorePrepareFailed(request.topic, request.id, error.message || String(error));
-        }).catch(error => console.error('[ChatCore] failure not reported', error));
-    };
+            compact: chatManager.compactForCoreReply,
+        }),
+    });
     const stopCorePrepare = chatAPI.onChatCorePrepare(answerCorePrepare);
     // 刷新窗口前核心已经在等的请求，这里接着组装。
     chatAPI.chatCoreWaiting().then(requests => requests?.forEach?.(answerCorePrepare))

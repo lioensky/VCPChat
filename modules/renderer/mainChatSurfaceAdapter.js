@@ -96,7 +96,6 @@ function createStreamCapabilities(root, services, recovery) {
         },
         async onSettled(value) {
             services.onLiveStreamPressure?.({ messageId: value?.messageId, context: value?.context, active: false });
-            services.chatManager?.abandonStreamContextCompaction?.(value);
             services.notifySendStateChanged?.(value);
             if (value.event?.type !== 'failed') return;
             const context = value.context;
@@ -116,7 +115,6 @@ function createStreamCapabilities(root, services, recovery) {
             const finalizedContext = finalized?.context || context;
             const finalizedContent = finalized?.content || terminal.fullResponse || '';
             if (terminal.kind === 'failed' && finalizedContext?.admissionToken) {
-                services.chatManager?.cancelStreamAdmissionRelay?.(messageId);
                 const api = ownerDocument.defaultView?.chatAPI || ownerDocument.defaultView?.electronAPI;
                 const receipt = await api.topicAdmissionUncertain({
                     itemType: 'agent', itemId: finalizedContext.agentId, topicId: finalizedContext.topicId,
@@ -124,11 +122,6 @@ function createStreamCapabilities(root, services, recovery) {
                 if (!receipt?.success && receipt?.code !== 'STALE_LEASE') {
                     throw new Error(receipt?.error || receipt?.code || '失败清理未确认');
                 }
-            } else if (services.chatManager?.hasStreamAdmissionRelay?.(messageId)) {
-                await services.chatManager.finishStreamAdmissionRelay({
-                    messageId, context: finalizedContext,
-                });
-                return;
             }
             if (terminal.kind !== 'failed' && finalizedContext?.admissionToken) {
                 const api = ownerDocument.defaultView?.chatAPI || ownerDocument.defaultView?.electronAPI;
@@ -185,7 +178,6 @@ function createStreamCapabilities(root, services, recovery) {
                 });
             }
             const results = await Promise.allSettled(effects);
-            await services.chatManager?.finishStreamContextCompaction?.({ messageId, context: finalizedContext });
             results.forEach(result => {
                 if (result.status === 'rejected') reportError('[MainChatSurfaceAdapter] post-commit side effect failed', result.reason);
             });
@@ -262,7 +254,6 @@ export function createMainChatSurfaceAdapter({
         ...renderDependencies,
         chatDomRenderer: surface.renderer,
         streamStartCapability: message => streamServices.streamProjection.startStreamingMessage(message),
-        cancelStreamAdmissionRelay: messageId => streamServices.chatManager?.cancelStreamAdmissionRelay?.(messageId),
         cancelStreamCapability: (messageId, reason) => bridge.cancelOperation(messageId, reason),
     });
     const recovery = createUnsavedReplyRecovery(root, streamServices);
@@ -271,14 +262,7 @@ export function createMainChatSurfaceAdapter({
         createConsumer: initialEvent => createMainChatStreamConsumer(initialEvent, {
             ...streamCapabilities,
             resolveProjection: messageId => streamRoutes.claim(messageId),
-            onStreamContextGrowth: value => {
-                streamServices.onLiveStreamPressure?.({ ...value, active: true });
-                if (!initialEvent.mainLane) return streamServices.chatManager?.prepareStreamCompressionReady?.(value);
-            },
-            onToolReturnBoundary: value => streamServices.chatManager?.checkStreamContextBudget?.({
-                ...value,
-                cancelStream: (messageId, reason) => bridge.cancelOperation(messageId, reason),
-            }),
+            onStreamContextGrowth: value => streamServices.onLiveStreamPressure?.({ ...value, active: true }),
         }),
     });
     let disposed = false;

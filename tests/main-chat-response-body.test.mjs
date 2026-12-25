@@ -546,15 +546,15 @@ test('Main lane batches real IPC route and preload delivers ordered facts, budge
         assert.equal(events.filter(e=>e.decision?.needsCompression).length,1);
         const {createVcpStreamBridge}=await import('../modules/chat/vcpStreamBridge.js');
         const {createMainChatStreamConsumer}=await import('../modules/renderer/mainChatStreamConsumer.js');
-        const saved=[], decisions=[];
+        const saved=[];
         const bridge=createVcpStreamBridge({createConsumer:e=>createMainChatStreamConsumer(e,{
-            start(){},append(){},onToolReturnBoundary:v=>decisions.push(v.decision),
+            start(){},append(){},
             projectTerminal:(_id,_reason,_context,p)=>p.terminalMessage,
             persistTerminal:m=>saved.push(m),
         })});
         for(const event of events) bridge.accept(event);
         await tick(); await bridge.dispose();
-        assert.deepEqual(saved,[end.terminalMessage]); assert.equal(decisions.length,1);
+        assert.deepEqual(saved,[end.terminalMessage]);
     } finally { f.close(); }
 });
 

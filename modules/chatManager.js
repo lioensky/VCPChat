@@ -6,7 +6,7 @@ import {
 } from './chat/singleChatRequestOrchestrator.js';
 import { equalHistoryJson } from './chat/historyJsonEquality.js';
 import { publishConversationSelection } from './ui-system/sources/conversation-current.js';
-import { createContextCompactionService, shouldCompactContext, contextExceedsCompactableBudget, preflightContextSend, assertContextWithinLimit, providerUsageAnchor } from './chat/contextCompactionService.js';
+import { createContextCompactionService, shouldCompactContext, preflightContextSend, assertContextWithinLimit, providerUsageAnchor } from './chat/contextCompactionService.js';
 import { effectiveContextHistory, isContextCheckpoint, summarizeCompactionInput } from './chat/contextCompactionState.js';
 import {
     ensureAttachmentClientEditUid,
@@ -54,40 +54,6 @@ export const chatManager = (() => {
     const topicSummaryRetryState = new Map();
     let contextCompactionService;
     let compactionFlowlock;
-    const streamCompactionRequests = new Map();
-    const streamBoundaryChecks = new Map();
-
-    function releaseFlowlockLease(intent) {
-        if (!intent || intent.flowlockLeaseReleased) return;
-        intent.flowlockLeaseReleased = true;
-        compactionFlowlock?.resumeAfterContextCompaction?.(intent.flowlockLease);
-    }
-
-    function signalRelayCancellation(intent) {
-        if (!intent) return;
-        intent.cancelled = true;
-        if (!intent.relay || !intent.handoffStarted || intent.cancelSignal) return;
-        const scope = { itemType: 'agent', itemId: intent.itemId, topicId: intent.topicId };
-        try {
-            if (typeof electronAPI.topicAdmissionCancelRelay !== 'function') {
-                throw new Error('宿主缺少进行中中继取消能力');
-            }
-            intent.cancelSignal = Promise.resolve(
-                electronAPI.topicAdmissionCancelRelay(scope, intent.admissionToken)
-            ).then(receipt => {
-                if (!receipt?.success) throw new Error(receipt?.error || receipt?.code || '中继取消未确认');
-                // accepted is a signal receipt, not a durable-pause acknowledgement.
-                return receipt;
-            }).catch(error => {
-                console.error('[AdmissionRelay] cancellation signal failed', error);
-                uiHelper?.showToastNotification?.(`中继取消未确认：${error.message}，请核对话题状态。`, 'error');
-            });
-        } catch (error) {
-            console.error('[AdmissionRelay] cancellation signal failed', error);
-            uiHelper?.showToastNotification?.(`中继取消未确认：${error.message}，请核对话题状态。`, 'error');
-        }
-    }
-
     // 发出去的草稿留一份（原样的文字和附件对象），按停止撤回时放回输入框。
     // 只留最近几条：撤回只针对刚发出的、或还在排队没入场的消息。
     const SENT_DRAFT_LIMIT = 20;
@@ -182,263 +148,17 @@ export const chatManager = (() => {
         return true;
     }
 
-    function cancelStreamAdmissionRelay(messageId) {
-        const checking = streamBoundaryChecks.get(messageId);
-        const intent = streamCompactionRequests.get(messageId);
-        if (!messageId) return false;
-        if (checking) checking.cancelled = true;
-        else streamBoundaryChecks.set(messageId, { cancelled: true });
-        signalRelayCancellation(intent);
-        return true;
-    }
-
-    async function prepareStreamCompressionReady({ messageId, context, text, tool_calls, isActive = () => true }) {
-        const isStreamActive = () => !disposed && isActive()
-            && streamProjection?.isMessageActive?.(messageId) !== false;
-        if (!isStreamActive() || !context?.admissionToken
-            || context.isGroupMessage || context.groupId || !context.agentId || !context.topicId
-            || /^sidechat_[0-9]+_[0-9a-f]+$/.test(context.topicId)
-            || typeof electronAPI.setToolLoopCompressionReady !== 'function') return;
-        let needed = false;
-        if (globalSettingsRef.get().enableContextCompaction === true) {
-            const selected = currentSelectedItemRef.get();
-            const visible = selected?.id === context.agentId && selected.type === 'agent'
-                && currentTopicIdRef.get() === context.topicId;
-            const config = visible ? (selected.config || selected) : await electronAPI.getAgentConfig(context.agentId);
-            if (!isStreamActive()) return;
-            const history = visible ? currentChatHistoryRef.get()
-                : await getHistory(context.agentId, 'agent', context.topicId);
-            if (!isStreamActive()) return;
-            const limit = Number(config?.contextTokenLimit);
-            if (Array.isArray(history) && Number.isFinite(limit) && limit > 0) {
-                const effective = effectiveContextHistory(history.filter(message => message.id !== messageId));
-                needed = contextExceedsCompactableBudget([...effective, { role: 'assistant', content: text, tool_calls }], config.systemPrompt || '', limit);
-            }
-        }
-        if (isStreamActive() && !streamCompactionRequests.has(messageId)) {
-            await electronAPI.setToolLoopCompressionReady(messageId, needed);
-        }
-    }
-
-    async function checkStreamContextBudget({ messageId, context, text, tool_calls, decision, cancelStream, isActive = () => true, hasNewText = () => false }) {
-        const isStreamActive = () => !disposed && isActive()
-            && streamProjection?.isMessageActive?.(messageId) !== false;
-        if (!isStreamActive() || context?.isGroupMessage || context?.groupId
-            || !context?.agentId || !context?.topicId
-            || /^sidechat_[0-9]+_[0-9a-f]+$/.test(context.topicId)
-            || streamCompactionRequests.has(messageId) || streamBoundaryChecks.has(messageId)) return;
-        const canRelay = Boolean(context.admissionToken
-            && typeof electronAPI.topicAdmissionRelay === 'function'
-            && typeof electronAPI.topicAdmissionList === 'function');
-        const compressionEnabled = decision ? decision.needsCompression === true
-            : globalSettingsRef.get().enableContextCompaction === true;
-        if (!canRelay && !compressionEnabled) return;
-        const boundaryCheck = { cancelled: false };
-        streamBoundaryChecks.set(messageId, boundaryCheck);
-        try {
-            const scope = { itemId: context.agentId, itemType: 'agent', topicId: context.topicId };
-            let hasPending = canRelay && decision?.hasPending === true;
-            if (canRelay && !decision) {
-                const receipt = await electronAPI.topicAdmissionList(scope);
-                if (boundaryCheck.cancelled || !isStreamActive()) return;
-                if (!receipt?.success || !Array.isArray(receipt.entries)) {
-                    throw new Error(receipt?.error || '无法核对工具返回处暂挂消息');
-                }
-                const entries = receipt.entries.filter(entry => entry.scope?.itemType === 'agent'
-                    && entry.scope.itemId === scope.itemId && entry.scope.topicId === scope.topicId);
-                hasPending = !entries.some(entry => ['recovered', 'failed', 'uncertain'].includes(entry.state))
-                    && entries.some(entry => entry.state === 'queued' && !entry.kind && !entry.committed);
-            }
-            let needsCompression = compressionEnabled && decision?.needsCompression === true;
-            if (compressionEnabled && !decision) {
-                const selected = currentSelectedItemRef.get();
-                const visible = selected?.id === scope.itemId && selected.type === 'agent'
-                    && currentTopicIdRef.get() === scope.topicId;
-                const config = visible ? (selected.config || selected) : await electronAPI.getAgentConfig(scope.itemId);
-                if (boundaryCheck.cancelled || !isStreamActive()) return;
-                const history = visible ? currentChatHistoryRef.get() : await getHistory(scope.itemId, 'agent', scope.topicId);
-                if (boundaryCheck.cancelled || !isStreamActive()) return;
-                if (Array.isArray(history)) {
-                    const effective = effectiveContextHistory(history.filter(message => message.id !== messageId));
-                    const limit = Number(config?.contextTokenLimit);
-                    needsCompression = Number.isFinite(limit) && limit > 0
-                        && contextExceedsCompactableBudget([...effective, { role: 'assistant', content: text, tool_calls }], config.systemPrompt || '', limit);
-                }
-            }
-            if (!isStreamActive() || boundaryCheck.cancelled || streamCompactionRequests.has(messageId)
-                || (!hasPending && !needsCompression)) return;
-            // 核对期间模型已经接着写了，插话就留在队列里，等下一次工具返回或回复结束，不在正文中间打断。
-            if (!decision && !needsCompression && hasNewText()) return;
-            // The adapter installs the durable handover before exposing this capability.
-            const relay = canRelay && typeof finishStreamAdmissionRelay === 'function';
-            streamCompactionRequests.set(messageId, {
-                ...scope, admissionToken: context.admissionToken,
-                relay, needsCompression, hasPending,
-            });
-            const flowlockLease = compactionFlowlock?.suspendForContextCompaction?.(scope.itemId, scope.topicId);
-            streamCompactionRequests.get(messageId).flowlockLease = flowlockLease || null;
-            if (relay && flowlockLease) {
-                compactionFlowlock?.markRelaySuspension?.(flowlockLease, context.admissionToken);
-            }
-            notifySendStateChanged();
-            // Main already owns the interrupt, deadline and reader. Keep only the
-            // local Flowlock/commit continuation until the durable writer moves.
-            if (decision) return;
-            let stopTimer;
-            const intent = streamCompactionRequests.get(messageId);
-            const settled = new Promise(resolve => {
-                intent.resolveSettled = () => resolve({ settled: true });
-            });
-            const stillOwned = () => isStreamActive()
-                && streamCompactionRequests.get(messageId) === intent;
-            try {
-                // Bound both the Stop acknowledgement and the remaining transport.
-                // The timer never grants admission: local cancellation still persists first.
-                const deadline = new Promise(resolve => {
-                    stopTimer = setTimeout(() => resolve({ success: false, timedOut: true }), INTERRUPT_SETTLE_MS);
-                });
-                const result = await Promise.race([
-                    Promise.resolve(interruptCapability?.interrupt?.(messageId)),
-                    deadline,
-                ]);
-                if (!result?.success) {
-                    if (stillOwned()) await cancelStream?.(messageId, 'tool-return-relay');
-                } else {
-                    if (!stillOwned()) return;
-                    const outcome = await Promise.race([settled, deadline]);
-                    if (outcome?.timedOut && stillOwned()) await cancelStream?.(messageId, 'tool-return-relay-settle-timeout');
-                }
-            } catch (error) {
-                if (stillOwned()) await cancelStream?.(messageId, 'tool-return-relay');
-            } finally {
-                clearTimeout(stopTimer);
-                delete intent.resolveSettled;
-            }
-        } finally {
-            if (!boundaryCheck.cancelled && streamBoundaryChecks.get(messageId) === boundaryCheck) {
-                streamBoundaryChecks.delete(messageId);
-            }
-        }
-    }
-
-    function abandonStreamContextCompaction({ messageId, event }) {
-        streamCompactionRequests.get(messageId)?.resolveSettled?.();
-        const checking = streamBoundaryChecks.get(messageId);
-        if (checking) checking.cancelled = true;
-        streamBoundaryChecks.delete(messageId);
-        const intent = streamCompactionRequests.get(messageId);
-        if (!intent || intent.finishing) return;
-        releaseFlowlockLease(intent);
-        streamCompactionRequests.delete(messageId);
-        notifySendStateChanged();
-        if (event?.outcome?.persistence?.error) {
-            uiHelper?.showToastNotification?.('中止内容尚未保存，已取消自动压缩，请先处理保存失败。', 'error');
-        }
-    }
-
-    async function finishStreamAdmissionRelay({ messageId, context }) {
-        const intent = streamCompactionRequests.get(messageId);
-        if (!intent?.relay) return false;
-        intent.finishing = true;
-        let handedOff = false;
-        if (intent.admissionToken !== context?.admissionToken
-            || intent.itemId !== context?.agentId || intent.topicId !== context?.topicId) {
-            releaseFlowlockLease(intent);
-            streamCompactionRequests.delete(messageId);
-            notifySendStateChanged();
-            throw new Error('中继归属与已保存终稿不匹配');
-        }
-        intent.resolveSettled?.();
-        const scope = { itemType: 'agent', itemId: intent.itemId, topicId: intent.topicId };
-        try {
-            if (disposed || intent.cancelled) {
-                // Do not regenerate after an explicit user cancellation.
-                const receipt = await electronAPI.topicAdmissionRelease(scope, intent.admissionToken, { saved: true });
-                if (!receipt?.success) throw new Error(receipt?.error || receipt?.code || '取消中继失败');
-                return true;
-            }
-            if (intent.needsCompression) {
-                const history = await getHistory(scope.itemId, 'agent', scope.topicId);
-                if (disposed || intent.cancelled) {
-                    const receipt = await electronAPI.topicAdmissionRelease(scope, intent.admissionToken, { saved: true });
-                    if (!receipt?.success) throw new Error(receipt?.error || '取消中继失败');
-                    return true;
-                }
-                await contextCompactionService.compact({
-                    scope, history, settings: globalSettingsRef.get(),
-                    onCommitted: () => syncHistoryFromFile(scope.itemId, 'agent', scope.topicId),
-                });
-            }
-            if (disposed || intent.cancelled) {
-                const receipt = await electronAPI.topicAdmissionRelease(scope, intent.admissionToken, { saved: true });
-                if (!receipt?.success) throw new Error(receipt?.error || receipt?.code || '取消中继失败');
-                return true;
-            }
-            intent.handoffStarted = true;
-            const receipt = await electronAPI.topicAdmissionRelay(scope, intent.admissionToken, { saved: true });
-            if (!receipt?.success) throw new Error(receipt?.error || receipt?.code || '工具返回中继交接失败');
-            handedOff = true;
-            return true;
-        } catch (error) {
-            try {
-                await electronAPI.topicAdmissionUncertain(scope, intent.admissionToken, error.message || String(error));
-            } catch (diagnosticError) {
-                console.error('[AdmissionRelay] diagnostic failed', diagnosticError);
-            }
-            throw error;
-        } finally {
-            if (!handedOff) releaseFlowlockLease(intent);
-            streamCompactionRequests.delete(messageId);
-            notifySendStateChanged();
-        }
-    }
-
-    function hasStreamAdmissionRelay(messageId) {
-        return streamCompactionRequests.get(messageId)?.relay === true;
-    }
-
-    async function finishStreamContextCompaction({ messageId }) {
-        const scope = streamCompactionRequests.get(messageId);
-        if (!scope) return;
-        scope.finishing = true;
-        scope.resolveSettled?.();
-        if (scope.cancelled) {
-            releaseFlowlockLease(scope);
-            streamCompactionRequests.delete(messageId);
-            notifySendStateChanged();
-            return;
-        }
-        let result;
-        try {
-            const history = await getHistory(scope.itemId, 'agent', scope.topicId);
-            if (disposed || scope.cancelled) return;
-            result = await contextCompactionService.compact({
-                scope, history, settings: globalSettingsRef.get(),
-                onCommitted: async () => {
-                    await syncHistoryFromFile(scope.itemId, 'agent', scope.topicId);
-                },
-            });
-        } catch (error) {
-            uiHelper?.showToastNotification?.(`流式中止内容已保留，压缩失败：${error.message}`, 'error');
-        } finally {
-            releaseFlowlockLease(scope);
-            streamCompactionRequests.delete(messageId);
-            notifySendStateChanged();
-        }
-        if (!result || scope.cancelled || compactionFlowlock?.isAgentLocked?.(scope.itemId)) return;
+    // 聊天核心要求组装请求、而上下文需要先压缩时调用。话题不在前台也能压缩；在前台时随后按文件刷新画面。
+    async function compactForCoreReply({ agentId, topicId, history, throughMessageId = null }) {
+        const scope = { itemId: agentId, itemType: 'agent', topicId };
         const selected = currentSelectedItemRef.get();
-        if (disposed || selected?.id !== scope.itemId || selected.type !== 'agent'
-            || currentTopicIdRef.get() !== scope.topicId) return;
-        try {
-            await handleSendMessage({
-                content: result.message.content,
-                attachments: [],
-                checkpointMessageId: result.message.id,
-                propagateError: true,
-            });
-        } catch (error) {
-            uiHelper?.showToastNotification?.(`压缩快照已保存，自动接续失败：${error.message}`, 'error');
+        if (selected?.id === agentId && selected.type === 'agent' && currentTopicIdRef.get() === topicId) {
+            uiHelper?.showToastNotification?.('上下文接近容量，自动压缩中', 'warning');
         }
+        return contextCompactionService.compact({
+            scope, history, settings: globalSettingsRef.get(), throughMessageId,
+            onCommitted: () => syncHistoryFromFile(agentId, 'agent', topicId),
+        });
     }
 
     async function prepareFlowlockContext({ agentId, topicId, history, agentConfig, prompt = '' }) {
@@ -468,27 +188,17 @@ export const chatManager = (() => {
     }
 
     function isContextCompacting(scope = currentCompactionScope()) {
-        return contextCompactionService?.isBusy(scope) === true
-            || [...streamCompactionRequests.values()].some(value => !value.cancelled && value.itemId === scope?.itemId
-                && value.itemType === scope?.itemType && value.topicId === scope?.topicId);
+        return contextCompactionService?.isBusy(scope) === true;
     }
 
     function hasActiveWork() {
         if (contextCompactionService?.hasAnyBusy?.() === true) return true;
-        if ([...streamCompactionRequests.values()].some(value => !value?.cancelled)) return true;
         if (pendingSendContexts.size > 0) return true;
         return false;
     }
 
     function cancelContextCompaction(scope = currentCompactionScope()) {
-        let cancelled = contextCompactionService?.cancel?.(scope) === true;
-        for (const value of streamCompactionRequests.values()) {
-            if (value.itemId === scope?.itemId && value.itemType === scope?.itemType
-                && value.topicId === scope?.topicId && !value.cancelled) {
-                signalRelayCancellation(value);
-                cancelled = true;
-            }
-        }
+        const cancelled = contextCompactionService?.cancel?.(scope) === true;
         notifySendStateChanged();
         return cancelled;
     }
@@ -954,12 +664,7 @@ export const chatManager = (() => {
             historyMutationAuthority,
             flowlock: {
                 suspendForContextCompaction: (...args) => compactionFlowlock?.suspendForContextCompaction?.(...args),
-                resumeAfterContextCompaction: lease => {
-                    const relaying = [...streamCompactionRequests.values()].some(intent =>
-                        intent.relay && intent.flowlockLease === lease);
-                    if (!relaying) return compactionFlowlock?.resumeAfterContextCompaction?.(lease);
-                    return false;
-                },
+                resumeAfterContextCompaction: lease => compactionFlowlock?.resumeAfterContextCompaction?.(lease),
             },
             interruptRequest: requestId => interruptCapability?.interrupt?.(requestId),
             onBusyChanged: () => notifySendStateChanged(),
@@ -2722,14 +2427,7 @@ export const chatManager = (() => {
             }
         }
 
-        const existingCheckpoint = request?.checkpointMessageId
-            ? sendHistoryRef.get().find(message => message.id === request.checkpointMessageId && isContextCheckpoint(message))
-            : null;
-        if (request?.checkpointMessageId && (!existingCheckpoint
-            || sendHistoryRef.get().at(-1)?.id !== existingCheckpoint.id)) {
-            throw new Error('压缩快照后已有新消息，已取消重复接续');
-        }
-        const userMessage = existingCheckpoint || {
+        const userMessage = {
             role: 'user',
             name: globalSettings.userName || '用户',
             content: content, // Use raw content for UI
@@ -2775,7 +2473,8 @@ export const chatManager = (() => {
             uiHelper.showToastNotification('刚才的编辑没有保存成功，消息未发送，草稿已保留', 'error');
             return;
         }
-        if (!existingCheckpoint && globalSettings.enableContextCompaction === true) {
+        // 主窗口单聊的预算核对与自动压缩在聊天核心请求组装时进行（coreReplyRequest）；这里只剩侧聊等仍由窗口发请求的会话。
+        if (request?.conversation && globalSettings.enableContextCompaction === true) {
             // 估算和压缩只看已有历史，不含刚放出的气泡。
             const settledHistoryRef = {
                 get: () => sendHistoryRef.get().filter(message => message.id !== userMessage.id),
@@ -2853,7 +2552,7 @@ export const chatManager = (() => {
             }
         };
 
-        if (!request?.conversation && !request?.checkpointMessageId) {
+        if (!request?.conversation) {
             try {
                 // 交给聊天核心：入场、排队、请求与保存都由它负责，这里只等它确认收下。
                 const accepted = await electronAPI.chatCoreCommand('submit', {
@@ -2885,12 +2584,12 @@ export const chatManager = (() => {
             }
         }
 
-        const optimisticHistory = existingCheckpoint ? [...sendHistoryRef.get()] : [...sendHistoryRef.get(), userMessage];
+        const optimisticHistory = [...sendHistoryRef.get(), userMessage];
         if (isSendContextCurrent()) {
             sendHistoryRef.set(optimisticHistory);
         }
         let userMessageItem = null;
-        if (renderTarget && !existingCheckpoint) {
+        if (renderTarget) {
             userMessageItem = await renderTarget.renderMessage(userMessage);
         }
         if (!isSendContextCurrent()) {
@@ -2903,9 +2602,7 @@ export const chatManager = (() => {
         // Save history with the user message before adding the thinking message or making API calls
         let sendHistory;
         try {
-            sendHistory = existingCheckpoint
-                ? [...sendHistoryRef.get()]
-                : await persistOutgoingUserMessage(sendContext, userMessage, replacedMessageIds);
+            sendHistory = await persistOutgoingUserMessage(sendContext, userMessage, replacedMessageIds);
         } catch (error) {
             // The draft is consumed only after the durable write succeeds. If
             // persistence fails, retract the optimistic projection and leave
@@ -2939,10 +2636,9 @@ export const chatManager = (() => {
         }
 
         // 用户真实发言已持久化落盘：同步清除 TopicSponsor/手动设置的持久化未读标记。
-        // 侧聊子话题与流中自动压缩接续（checkpointMessageId）不触碰主话题未读书签与主列表角标。
+        // 侧聊子话题不触碰主话题未读书签与主列表角标。
         const isSideConversation = !!request?.conversation;
-        const isAutomaticCompactionContinuation = Boolean(request?.checkpointMessageId);
-        if (!isSideConversation && !isAutomaticCompactionContinuation) {
+        if (!isSideConversation) {
             await clearTopicUnreadOnUserSend(sendContext.agentId, sendContext.topicId);
         }
 
@@ -3839,14 +3535,6 @@ export const chatManager = (() => {
         disposed = true;
         initialized = false;
         contextCompactionService?.dispose();
-        for (const intent of streamCompactionRequests.values()) {
-            intent.cancelled = true;
-            intent.resolveSettled?.();
-            releaseFlowlockLease(intent);
-        }
-        streamCompactionRequests.clear();
-        for (const checking of streamBoundaryChecks.values()) checking.cancelled = true;
-        streamBoundaryChecks.clear();
         itemSelectionGeneration += 1;
         topicSelectionGeneration += 1;
         topicCreationGeneration += 1;
@@ -3891,19 +3579,13 @@ export const chatManager = (() => {
         hasActiveWork,
         cancelContextCompaction,
         prepareFlowlockContext,
+        compactForCoreReply,
         createRequestTextOptions,
-        checkStreamContextBudget,
-        prepareStreamCompressionReady,
-        hasStreamAdmissionRelay,
-        cancelStreamAdmissionRelay,
         getSentDraft,
         restoreSentDrafts,
         confirmOptimisticSend,
         reconcileOptimisticSends,
         isCanvasAutoFillActive: () => shouldAutoFillCanvasPlaceholder,
-        finishStreamAdmissionRelay,
-        finishStreamContextCompaction,
-        abandonStreamContextCompaction,
         sendMessage: handleSendMessage,
         createNewTopicForItem,
         displayNoItemSelected,

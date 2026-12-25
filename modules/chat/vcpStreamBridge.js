@@ -139,7 +139,6 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
                     const normalized = consumer?.normalizeChunks?.(event.chunk)
                         ?? [consumer?.normalizeChunk?.(event.chunk) ?? event.chunk];
                     for (const chunk of normalized) operation.controls.pushChunk(chunk);
-                    if (event.mainLane && event.decision) consumer?.acceptDecision?.(event.decision);
                 }
                 if (event.type === 'end' || event.type === 'error') {
                     for (const chunk of consumer?.flushChunks?.() ?? []) operation.controls.pushChunk(chunk);

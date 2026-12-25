@@ -1,12 +1,6 @@
 import { buildTerminalPayload, updateDrafts } from '../chat/streamTerminalPayload.js';
 import { createNativeToolCallStream } from '../chat/nativeToolCallStream.js';
-import { findToolReturnBoundary } from './toolReturnBoundary.js';
-import { TOOL_BATCH_END_PREFIX } from './toolBatchRegions.js';
-import { TOOL_RESULT_END_MARKER } from './toolResultRegions.js';
-import { splitLeadingReceipt } from '../chat/hostedToolHistory.js';
 
-// 结束标记可能跨任意多个分片，保留这么多尾部字符即可在下一片拼出完整标记。
-const CLOSE_OVERLAP = Math.max(TOOL_BATCH_END_PREFIX.length, TOOL_RESULT_END_MARKER.length) - 1;
 const terminalTypes = new Set(['completed', 'failed', 'cancelled', 'discarded']);
 
 const buildMessage = event => {
@@ -30,15 +24,6 @@ const buildMessage = event => {
     };
 };
 
-// 回执后面跟着的角色结束标记（可能只收到一半）不算正文。
-const RECEIPT_ROLE_END = '<<<[END_ROLE_DIVIDE_USER]>>>';
-function hasTextAfterReceipt(tail) {
-    const text = tail.trim();
-    return text.startsWith(RECEIPT_ROLE_END)
-        ? text.length > RECEIPT_ROLE_END.length
-        : !RECEIPT_ROLE_END.startsWith(text);
-}
-
 /** Main-window projection of stream facts. All powers are explicit capabilities. */
 export function createMainChatStreamConsumer(initialEvent, capabilities) {
     const { messageId } = initialEvent;
@@ -52,18 +37,6 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
     const nativeCalls = createNativeToolCallStream();
     const drafts = new Map();
     let tool_calls = [];
-    let pendingHostedOffset = null;
-    let lastHostedReceiptEnd = 0;
-
-    function currentToolBoundary() {
-        if (pendingHostedOffset !== null || nativeCalls.hasPending()) return 0;
-        const boundary = findToolReturnBoundary(accumulatedText);
-        return boundary >= lastHostedReceiptEnd ? boundary : 0;
-    }
-    let checkedBoundary = 0;
-    let lastCloseStart = -1;
-    let closeTail = '';
-    let checkingBoundary = false;
     let active = true;
     let checkingDemand = false;
     let demandVersion = 0;
@@ -103,31 +76,6 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             });
     }
 
-    function checkToolReturn() {
-        if (!active || checkingBoundary || context.isGroupMessage || context.groupId) return;
-        // 新的安全点必然以更晚的结束标记收尾；没有就不必重扫全文。
-        // 有候选但暂不安全时保留候选，后续分片继续复查。
-        if (lastCloseStart < checkedBoundary) return;
-        const boundary = currentToolBoundary();
-        if (!boundary || boundary <= checkedBoundary) return;
-        checkedBoundary = boundary;
-        checkingBoundary = true;
-        const isCurrentBoundary = () => active && currentToolBoundary() === boundary;
-        Promise.resolve().then(() => {
-            if (!isCurrentBoundary()) return;
-            return capabilities.onToolReturnBoundary?.({
-                messageId, context, text: accumulatedText, tool_calls,
-                isActive: isCurrentBoundary,
-                hasNewText: () => hasTextAfterReceipt(accumulatedText.slice(boundary)),
-            });
-        }).catch(error => capabilities.reportError?.('[ContextCompaction] Boundary check failed', error))
-            .finally(() => {
-                checkingBoundary = false;
-                // 较慢的预算查询期间若又完整返回了一批工具，只检查最新安全点。
-                checkToolReturn();
-            });
-    }
-
     return Object.freeze({
         surfaceGeneration: capabilities.getSurfaceGeneration?.(),
         normalizeChunks(chunk) {
@@ -145,17 +93,6 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             return normalized;
         },
         flushChunks: nativeCalls.flush,
-        acceptDecision(decision) {
-            if (!managed || !active || !decision || projection?.suppressed) return;
-            // Main has committed the interrupt. Check delivery identity and offset, not UI parser state.
-            const boundary = decision.boundary;
-            if (!Number.isSafeInteger(boundary) || boundary <= checkedBoundary || boundary > accumulatedText.length) return;
-            checkedBoundary = boundary;
-            const current = () => active && !projection?.suppressed;
-            Promise.resolve(capabilities.onToolReturnBoundary?.({ messageId, context, decision,
-                isActive: current, hasNewText: () => hasTextAfterReceipt(accumulatedText.slice(boundary)),
-            })).catch(error => capabilities.reportError?.('[Stream] handoff intent failed', error));
-        },
         async prepare(event) {
             if (managed && event.mainLane && ['end','error'].includes(event.type)) {
                 const msg = event.terminalMessage;
@@ -179,32 +116,15 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             if (event.type === 'hosted_tool_calls') {
                 drafts.clear();
                 tool_calls = [...tool_calls, ...event.tool_calls];
-                pendingHostedOffset = accumulatedText.length;
                 (projection?.append || capabilities.append)(messageId, { vcpHostedToolCalls: event.tool_calls }, context, operationId);
                 demandVersion += 1;
                 checkDemand();
             }
             if (event.type === 'chunk') {
                 (projection?.append || capabilities.append)(messageId, event.text, context, operationId);
-                // 批次号长度不限，只匹配结束标记的固定前缀。
-                const closeWindow = closeTail + event.text;
-                const closeAt = Math.max(closeWindow.lastIndexOf(TOOL_BATCH_END_PREFIX),
-                    closeWindow.lastIndexOf(TOOL_RESULT_END_MARKER));
-                if (closeAt >= 0) lastCloseStart = accumulatedText.length - closeTail.length + closeAt;
-                closeTail = closeWindow.slice(-CLOSE_OVERLAP);
                 accumulatedText += event.text;
-                // 回执必须整批闭合才能封存，结束标记出现前不截取、不解析。
-                if (pendingHostedOffset !== null && lastCloseStart >= pendingHostedOffset) {
-                    const sealed = splitLeadingReceipt(accumulatedText.slice(pendingHostedOffset));
-                    if (sealed) {
-                        lastHostedReceiptEnd = pendingHostedOffset + sealed.receipt.length
-                            + sealed.raw.indexOf(sealed.receipt);
-                        pendingHostedOffset = null;
-                    }
-                }
                 demandVersion += 1;
                 checkDemand();
-                if (!managed) checkToolReturn();
             }
             if (!terminal) return;
             const finalized = event.outcome?.persistence?.value;

@@ -1,13 +1,61 @@
 import { createSingleChatRequestOrchestrator } from './singleChatRequestOrchestrator.js';
+import { preflightContextSend } from './contextCompactionService.js';
+import { isContextCheckpoint } from './contextCompactionState.js';
 
 export const DEFAULT_TOPIC_REPLY_INVITE = '[系统提示:] 话题中有新的伙伴留言，现在请结合上下文回应。需要回信时可自行调用 TopicSponsor；无需回信时正常回复即可。';
 export const CONTINUE_TASK_PROMPT = '[系统提示:] 请结合最新上下文继续刚才的任务。';
 
+const readableHistory = history => history.filter(message => !message.isThinking);
+
 /**
- * 聊天核心要发请求时，为它组装请求体并交回。只读配置与历史，不改界面、不保存。
+ * 组装前核对上下文预算：核心要求压缩（compress），或估算接近上限时，先压缩再组装。
+ * 压缩后仍放不下就抛错，由调用方报给核心，排队暂停并显示原因。
+ */
+async function fitContext({ request, api, settings, agentConfig, context, history, temporaryPrompt, createRequestTextOptions, compact }) {
+    if (settings.enableContextCompaction !== true) return history;
+    const { ownerId: agentId, topicId } = request.topic;
+    // 核心已把要回应的用户消息写进历史；它留在快照之后原样发出，不并入摘要。
+    const split = messages => {
+        const last = messages.at(-1);
+        const stored = last?.role === 'user' && !isContextCheckpoint(last);
+        return {
+            stored,
+            earlier: stored ? messages.slice(0, -1) : messages,
+            pending: stored ? last : { id: `${request.id}_prompt`, role: 'user', content: temporaryPrompt || '' },
+        };
+    };
+    const preflight = (messages, afterCompaction) => {
+        const { earlier, pending } = split(messages);
+        return preflightContextSend({
+            electronAPI: api, agentConfig, context, createRequestTextOptions, afterCompaction,
+            history: earlier, pendingMessage: pending,
+        });
+    };
+    const { stored, earlier } = split(history);
+    if (!earlier.length) return history;
+    if (request.compress !== true) {
+        if (!(await preflight(history, false)).shouldCompact) return history;
+        // 核心对普通的组装只等 60 秒；压缩要更久，先告诉它。
+        await api.chatCorePreparing?.(request.topic, request.id);
+    }
+    if (typeof compact !== 'function') throw new Error('上下文需要先压缩，但当前窗口无法压缩');
+    try {
+        await compact({ agentId, topicId, history, throughMessageId: stored ? earlier.at(-1).id : null });
+    } catch (error) {
+        throw new Error(`自动压缩失败：${error.message}`, { cause: error });
+    }
+    const compacted = await api.getChatHistory(agentId, topicId);
+    if (!Array.isArray(compacted)) throw new Error(compacted?.error || '压缩后无法读取话题历史');
+    const next = readableHistory(compacted);
+    await preflight(next, true);
+    return next;
+}
+
+/**
+ * 聊天核心要发请求时，为它组装请求体并交回。除必要时压缩上下文外，只读配置与历史，不改界面、不保存。
  * 请求体的组装移入核心后，这个文件随之删除。
  */
-export async function prepareCoreReply({ request, api, settings, createRequestTextOptions }) {
+export async function prepareCoreReply({ request, api, settings, createRequestTextOptions, compact }) {
     const { ownerId: agentId, topicId } = request.topic;
     const [agentConfig, history] = await Promise.all([
         api.getAgentConfig(agentId), api.getChatHistory(agentId, topicId),
@@ -17,25 +65,49 @@ export async function prepareCoreReply({ request, api, settings, createRequestTe
     }
     if (!settings.vcpServerUrl) throw new Error('VCP 服务器 URL 未配置');
     const orchestrator = createSingleChatRequestOrchestrator({ electronAPI: api });
-    const requestHistory = history.filter(message => !message.isThinking);
     const answers = request.automatic || request.continuation ? undefined : request.answers || undefined;
+    const temporaryPrompt = request.continuation ? CONTINUE_TASK_PROMPT
+        : request.automatic ? request.prompt || DEFAULT_TOPIC_REPLY_INVITE
+            : request.prompt || undefined;
+    const context = {
+        agentId, topicId, itemType: 'agent', agentName: agentConfig.name,
+        avatarUrl: agentConfig.avatarUrl,
+        avatarColor: agentConfig.avatarCalculatedColor || agentConfig.avatarColor,
+        coreReply: request.id,
+    };
+    const requestHistory = await fitContext({
+        request, api, settings, agentConfig, context, temporaryPrompt, createRequestTextOptions, compact,
+        history: readableHistory(history),
+    });
     const prepared = await orchestrator.buildRequest({
         ...createRequestTextOptions?.(agentConfig, requestHistory, answers),
         settings, agentConfig, history: requestHistory,
         messageId: request.id,
-        context: {
-            agentId, topicId, itemType: 'agent', agentName: agentConfig.name,
-            avatarUrl: agentConfig.avatarUrl,
-            avatarColor: agentConfig.avatarCalculatedColor || agentConfig.avatarColor,
-            coreReply: request.id,
-        },
+        context,
         currentUserMessageId: answers,
-        temporaryPrompt: request.continuation ? CONTINUE_TASK_PROMPT
-            : request.automatic ? request.prompt || DEFAULT_TOPIC_REPLY_INVITE
-                : request.prompt || undefined,
+        temporaryPrompt,
     });
     // 核心只收流式响应；是否逐字显示由界面决定。
     prepared.modelConfig = { ...prepared.modelConfig, stream: true };
     const result = await orchestrator.sendPrepared(prepared, settings);
     if (!result?.streamingStarted) throw new Error(result?.error || '请求未能交给聊天核心');
+}
+
+/**
+ * 答复核心的 prepare。同一请求在组装（含压缩）期间可能被再次给出（重连、刷新后补问），只做一次；
+ * 失败时把原因报给核心，排队随之暂停。
+ */
+export function createCorePrepareResponder({ api, prepare, reportError = () => {} }) {
+    const inFlight = new Map();
+    return request => {
+        const running = inFlight.get(request.id);
+        if (running) return running;
+        const task = Promise.resolve().then(() => prepare(request)).catch(error => {
+            reportError('[ChatCore] request not prepared', error);
+            return api.chatCorePrepareFailed(request.topic, request.id, error.message || String(error));
+        }).catch(error => reportError('[ChatCore] failure not reported', error))
+            .finally(() => { if (inFlight.get(request.id) === task) inFlight.delete(request.id); });
+        inFlight.set(request.id, task);
+        return task;
+    };
 }

@@ -25,11 +25,10 @@ function loadCreateStreamCapabilities() {
     );
 }
 
-test('streaming afterPersist triggers background single-chat summary without blocking compaction', async () => {
+test('streaming afterPersist triggers background single-chat summary without blocking', async () => {
     const createCapabilities = loadCreateStreamCapabilities();
     const summaryCalls = [];
     const reports = [];
-    let compactionFinished = false;
     let resolveSummary;
     const pendingSummary = new Promise(resolve => { resolveSummary = resolve; });
 
@@ -42,13 +41,9 @@ test('streaming afterPersist triggers background single-chat summary without blo
         getTopicId: () => 'topic-active',
         reportError: (...args) => reports.push(args),
         chatManager: {
-            hasStreamAdmissionRelay: () => false,
             attemptTopicSummarizationIfNeeded(target) {
                 summaryCalls.push(target);
                 return pendingSummary;
-            },
-            async finishStreamContextCompaction() {
-                compactionFinished = true;
             },
         },
     });
@@ -59,7 +54,6 @@ test('streaming afterPersist triggers background single-chat summary without blo
         finalized: { context: { agentId: 'agent-bg', topicId: 'topic-bg', isGroupMessage: false } },
     });
 
-    assert.equal(compactionFinished, true);
     assert.deepEqual(structuredClone(summaryCalls), [{ agentId: 'agent-bg', topicId: 'topic-bg' }]);
     assert.equal(reports.length, 0);
 
@@ -93,8 +87,7 @@ test('streaming afterPersist catches summary rejection and sync throw cleanly', 
             getTopicId: () => 't1',
             reportError: (...args) => reports.push(args),
             chatManager: {
-                hasStreamAdmissionRelay: () => false,
-                attemptTopicSummarizationIfNeeded() {
+                    attemptTopicSummarizationIfNeeded() {
                     if (mode === 'throw') throw new Error('sync boom');
                     return Promise.reject(new Error('async boom'));
                 },
