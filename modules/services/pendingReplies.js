@@ -19,7 +19,7 @@ class PendingReplies {
     constructor({ userDataDir, getHistoryPath, logger, shared = false }) {
         this.dir = `${path.resolve(userDataDir)}.pending`;
         this.logger = logger;
-        this.items = new Map(); // 历史文件路径 → [{ file, scope, replies, served, merged }]
+        this.items = new Map(); // 历史文件路径 → [{ file, scope, replies, served, sequence, merged }]
         for (const name of this.list()) {
             if (shared && (name.startsWith('z-') || name.endsWith('.tmp'))) continue;
             const file = path.join(this.dir, name);
@@ -41,9 +41,9 @@ class PendingReplies {
         try { return fs.readdirSync(this.dir).sort(); } catch { return []; }
     }
 
-    /** served：读者已见过它；之后没有它的整份保存，就是用户删掉了。 */
+    /** served：读者已见过它；之后没有它的整份保存，就是用户删掉了。sequence：登记时的先后号，更早算好的保存不算。 */
     register(historyPath, item) {
-        this.items.set(historyPath, [...this.of(historyPath), { ...item, merged: false }]);
+        this.items.set(historyPath, [...this.of(historyPath), { sequence: 0, ...item, merged: false }]);
     }
 
     of(historyPath) {
@@ -55,9 +55,15 @@ class PendingReplies {
         return this.of(historyPath).some(item => !item.merged);
     }
 
+    /** 文件里确实是登记的内容。生成途中的另存可能没写成，或只到一半。 */
+    intact({ file, replies }) {
+        try { return JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')).replies) === JSON.stringify(replies); }
+        catch { return false; }
+    }
+
     /** 原子写入，已经存过的不重复。文件被占时等到 deadline。 */
     add(historyPath, { itemId, itemType = 'agent', topicId }, replies, deadline = 0) {
-        const known = this.of(historyPath).filter(item => !item.merged).flatMap(item => item.replies.map(reply => reply.id));
+        const known = this.of(historyPath).filter(item => !item.merged && this.intact(item)).flatMap(item => item.replies.map(reply => reply.id));
         const fresh = replies.filter(reply => !known.includes(reply.id));
         if (!fresh.length) return;
         const scope = { itemId, itemType, topicId };
@@ -87,9 +93,9 @@ class PendingReplies {
         return this.merge(historyPath, history);
     }
 
-    /** 要写的历史：读者没见过的补上，见过的以读者为准。 */
-    fill(historyPath, history) {
-        return this.merge(historyPath, history, item => !item.served);
+    /** 要写的历史：读者没见过的、在 seen 之后才登记的补上，其余以读者为准。 */
+    fill(historyPath, history, seen) {
+        return this.merge(historyPath, history, item => !item.served || item.sequence > seen);
     }
 
     /** 历史已写好（或话题已删除）。删不掉就清空，免得用户之后删掉的回复下次又回来。 */

@@ -70,6 +70,7 @@ class HistoryMutationQueue {
         this.onActivity = onActivity;
         this.onHistoryWritten = typeof onHistoryWritten === 'function' ? onHistoryWritten : null;
         this.onTopicDeleted = onTopicDeleted;
+        this.deletionWatchers = new Set();
         this.activityCache = new Map();
         this.topicHistoryCache = topicHistoryCache || createTopicHistoryCache({ maxEntries: 10 });
         this.logger = logger;
@@ -85,7 +86,7 @@ class HistoryMutationQueue {
         this.flushed = new Map(); // 退出时同步写过几次，见 enqueue
         this.merging = new Map(); // 本次运行里没存上、还在重试并回的：历史文件路径 → 定时器
         this.retryMs = 1000; // 第一次重试隔多久，之后加倍
-        this.sequence = 0; // 分清整份保存与 held 的先后
+        this.sequence = 0; // 分清整份保存与 held、补登记的先后
         this.quitting = false;
     }
 
@@ -204,11 +205,12 @@ class HistoryMutationQueue {
         return history;
     }
 
-    async write(descriptor, history, { requireExisting = false, sequence = 0 } = {}) {
+    /** seen：算出 history 时的先后号，在它之后才登记的另存，这份历史里没有也不算用户删掉。 */
+    async write(descriptor, history, { requireExisting = false, sequence = 0, seen = this.sequence } = {}) {
         if (!Array.isArray(history)) throw new TypeError('History must be an array');
         conversationKey(descriptor);
         const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
-        const job = { descriptor, history: this.withKept(historyPath, this.pending.fill(historyPath, history)), sequence,
+        const job = { descriptor, history: this.withKept(historyPath, this.pending.fill(historyPath, history, seen)), sequence, seen: this.sequence,
             temp: null, renaming: false, done: false, lost: false, deferred: false };
         const pending = this.pending.of(historyPath); // 写的途中又另存的，这一份里没有
         this.writing.set(historyPath, job);
@@ -323,16 +325,17 @@ class HistoryMutationQueue {
             try {
                 if (job.result) return { success: true, history: job.result };
                 if (apply && requireExisting && !await fs.pathExists(file)) throw new Error('HISTORY_DELETED');
-                let next = history, base;
+                let next = history, seen = job.sequence, base;
                 do { // 算的途中 flushForQuit 写过新内容，就按新内容重算
                     base = this.flushed.get(file);
+                    if (apply) seen = this.sequence;
                     const current = apply && await this.read(descriptor);
                     if (job.result) return { success: true, history: job.result };
                     if (apply) next = await apply(current);
                     if (job.result) return { success: true, history: job.result };
                 } while (apply && base !== this.flushed.get(file));
                 next = clone(next);
-                const writing = this.write(descriptor, next, { requireExisting, sequence: job.sequence });
+                const writing = this.write(descriptor, next, { requireExisting, sequence: job.sequence, seen });
                 this.forgetWaiting(file, job);
                 return { ...await writing, history: next };
             } finally { this.forgetWaiting(file, job); }
@@ -423,7 +426,7 @@ class HistoryMutationQueue {
         await Promise.all([...scopes].map(([file, scope]) => this.run(scope, async () => {
             if (!await fs.pathExists(file)) return;
             const history = await this.readDisk(file);
-            if (this.withKept(file, history) !== history) await this.write(scope, history, { requireExisting: true });
+            if (this.withKept(file, history) !== history) await this.write(scope, history, { requireExisting: true, seen: -1 });
         })));
     }
 
@@ -432,10 +435,8 @@ class HistoryMutationQueue {
         return this.run(scope, async () => {
             if (!this.pending.unmerged(file)) return;
             if (!await fs.pathExists(file)) {
-                const topic = path.dirname(file), owner = path.dirname(path.dirname(topic));
-                if (await fs.pathExists(topic)) return; // 话题还在，历史暂时不见：先留着
-                if (!await fs.pathExists(path.join(owner, 'archived-topics', scope.topicId))) this.pending.settle(file); // 话题已删除
-                return;
+                if (await this.isDeleted(scope)) this.pending.settle(file);
+                return; // 话题还在、历史暂时不见，或已归档：先留着
             }
             const history = await this.readDisk(file), merged = this.pending.merge(file, history);
             if (merged === history) this.pending.settle(file);
@@ -443,14 +444,24 @@ class HistoryMutationQueue {
         });
     }
 
+    /** 话题目录不在了，也不是归档或正在归档。 */
+    async isDeleted({ itemId, topicId }) {
+        const topic = path.dirname(this.getHistoryPath(itemId, topicId)), owner = path.dirname(path.dirname(topic));
+        for (const kept of [topic, path.join(owner, 'archived-topics', topicId), path.join(owner, 'topic-archive-intents', `${topicId}.json`)]) {
+            if (await fs.pathExists(kept)) return false;
+        }
+        return fs.pathExists(this.userDataDir);
+    }
+
     /**
      * 本次运行里没存上、已另存成 file 的一条：当场登记，读取时带上，用户删掉就不再回来；能写时按时间并回，不用等重启。
-     * onSettled：已并回，或用户、话题不要它了。应用正在退出时不接，留给下次启动。
+     * onSettled：已并回，或用户、话题不要它了。应用正在退出时随最后几次写入一起写。
      */
     adopt({ scope, message, file, onSettled = null }) {
-        if (this.disposed || this.quitting) return;
+        if (this.disposed) return;
+        if (this.quitting) return this.keep([{ scope, message, onSettled }]);
         const historyPath = this.getHistoryPath(scope.itemId, scope.topicId);
-        this.pending.register(historyPath, { file, scope, replies: [message], served: false, onSettled });
+        this.pending.register(historyPath, { file, scope, replies: [message], served: false, sequence: ++this.sequence, onSettled });
         if (!this.merging.has(historyPath)) void this.mergeUntilDone(historyPath, scope, this.retryMs);
     }
 
@@ -476,6 +487,13 @@ class HistoryMutationQueue {
             entry.onSettled?.();
         }
         this.onTopicDeleted?.(descriptor);
+        for (const watcher of this.deletionWatchers) watcher(descriptor);
+    }
+
+    /** 话题删除后通知仍在为它生成的一方。返回取消函数。 */
+    watchDeletion(watcher) {
+        this.deletionWatchers.add(watcher);
+        return () => this.deletionWatchers.delete(watcher);
     }
 
     /** 启动时调用：把上次退出没写上的回复并回历史。没并上的留着，读取时照样带上，下次写入或启动时再并。 */
@@ -505,6 +523,7 @@ class HistoryMutationQueue {
         const deadline = Date.now() + retryMs;
         const asideDeadline = Date.now() + Math.max(retryMs, ASIDE_RETRY_MS); // 各话题合计
         const files = new Map([...this.kept.values()].map(entry => [entry.file, entry.scope]));
+        for (const [file, items] of this.pending.items) if (this.pending.unmerged(file)) files.set(file, items[0].scope);
         for (const [file, { descriptor }] of this.writing) files.set(file, descriptor);
         for (const [file, [{ descriptor }]] of this.waiting) files.set(file, descriptor);
         for (const [file, scope] of files) {
@@ -513,31 +532,31 @@ class HistoryMutationQueue {
             let disk, next;
             // 原文件写不进去：没写上的回复另存，下次启动并回。
             const setAside = () => {
-                const lost = !disk ? [...this.kept.values()].filter(entry => entry.file === file).map(entry => entry.message)
+                const lost = !disk ? this.pending.merge(file, [...this.kept.values()].filter(entry => entry.file === file).map(entry => entry.message))
                     : next.filter(item => item?.role === 'assistant' && item.id && !item.isThinking && !disk.some(old => old?.id === item.id && !old.isThinking));
                 try { this.pending.add(file, scope, lost, asideDeadline); }
                 catch (error) { this.logger.warn('[Quit] 没写上的回复也没能另存:', error.message); }
             };
             try {
                 if (!fs.existsSync(file)) {
-                    if (fs.existsSync(path.dirname(file))) setAside(); // 话题还在，历史暂时不见
-                    continue; // 话题已删除、归档或还没建好
+                    if (fs.existsSync(path.dirname(file)) || this.pending.unmerged(file)) setAside(); // 话题还在，历史暂时不见；或已归档，等恢复后并回
+                    continue; // 话题已删除或还没建好
                 }
                 const current = JSON.parse(fs.readFileSync(file, 'utf8'));
-                next = unwritten ? active.history : this.pending.merge(file, current);
+                // 每一步之后，已登记的另存要么在 next 里，要么是读过它的人删掉的；最后清掉另存才不会丢。
+                next = unwritten ? this.pending.fill(file, active.history, active.seen) : this.pending.merge(file, current);
                 disk = current;
                 const applied = [];
                 for (const job of this.waiting.get(file) ?? []) {
                     if (job.result) continue;
                     try {
-                        if (job.apply) next = this.pending.view(file, next);
                         const result = job.apply ? job.apply(clone(next)) : job.history;
                         if (!Array.isArray(result)) { result?.catch?.(() => {}); continue; } // 异步算出的等不了
-                        next = result;
+                        next = job.apply ? result : this.pending.fill(file, result, job.sequence);
                         applied.push(job);
                     } catch { /* 版本冲突等，由它自己报错 */ }
                 }
-                next = this.withKept(file, this.pending.fill(file, next));
+                next = this.withKept(file, next);
                 // 改名已经发出：临时文件没了就是落定了；还在就分不清是没改成还是没轮到。这时删临时文件，
                 // 历史会跟着一起没了；抢先写，又会被它盖掉。所以先另存，等不到就等它落定后再写。
                 const undecided = () => active?.renaming && fs.existsSync(active.temp);

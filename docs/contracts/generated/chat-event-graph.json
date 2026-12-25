@@ -5211,7 +5211,7 @@
       "producers": [
         {
           "file": "modules/services/chatStreamHost.js",
-          "line": 172,
+          "line": 180,
           "kind": "event-send"
         }
       ],
@@ -5225,7 +5225,7 @@
       "evidence": [
         {
           "file": "modules/services/chatStreamHost.js",
-          "line": 172,
+          "line": 180,
           "kind": "event-send",
           "match": "sender.send('chat-stream:packet'"
         },
@@ -20886,12 +20886,12 @@
         },
         {
           "file": "VCPDistributedServer/stopProcessTrees.js",
-          "line": 22,
+          "line": 24,
           "kind": "event-listener"
         },
         {
           "file": "VCPDistributedServer/stopProcessTrees.js",
-          "line": 56,
+          "line": 61,
           "kind": "event-listener"
         },
         {
@@ -21477,13 +21477,13 @@
         },
         {
           "file": "VCPDistributedServer/stopProcessTrees.js",
-          "line": 22,
+          "line": 24,
           "kind": "event-listener",
           "match": "child.once('error'"
         },
         {
           "file": "VCPDistributedServer/stopProcessTrees.js",
-          "line": 56,
+          "line": 61,
           "kind": "event-listener",
           "match": "spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', script(before[0], roots)], { windowsHide: true, stdio: 'ignore' })\n        .once('error'"
         },
@@ -21917,12 +21917,12 @@
         },
         {
           "file": "VCPDistributedServer/stopProcessTrees.js",
-          "line": 23,
+          "line": 25,
           "kind": "event-listener"
         },
         {
           "file": "VCPDistributedServer/stopProcessTrees.js",
-          "line": 56,
+          "line": 61,
           "kind": "event-listener"
         },
         {
@@ -21977,7 +21977,7 @@
         },
         {
           "file": "modules/services/historyMutationQueue.js",
-          "line": 500,
+          "line": 518,
           "kind": "event-listener"
         },
         {
@@ -22091,13 +22091,13 @@
         },
         {
           "file": "VCPDistributedServer/stopProcessTrees.js",
-          "line": 23,
+          "line": 25,
           "kind": "event-listener",
           "match": "child.once('exit'"
         },
         {
           "file": "VCPDistributedServer/stopProcessTrees.js",
-          "line": 56,
+          "line": 61,
           "kind": "event-listener",
           "match": "spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', script(before[0], roots)], { windowsHide: true, stdio: 'ignore' })\n        .once('error', () => process.exit(1)).once('exit'"
         },
@@ -22163,7 +22163,7 @@
         },
         {
           "file": "modules/services/historyMutationQueue.js",
-          "line": 500,
+          "line": 518,
           "kind": "event-listener",
           "match": "process.once('exit'"
         },
@@ -49841,7 +49841,7 @@
         },
         {
           "file": "modules/services/chatStreamHost.js",
-          "line": 75,
+          "line": 77,
           "kind": "event-send"
         },
         {
@@ -49883,7 +49883,7 @@
         },
         {
           "file": "modules/services/chatStreamHost.js",
-          "line": 75,
+          "line": 77,
           "kind": "event-send",
           "match": "sender.send('vcp-stream-event'"
         },

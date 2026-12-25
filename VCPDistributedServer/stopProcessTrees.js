@@ -7,7 +7,9 @@ const path = require('node:path');
  * 直接 detached 启动 PowerShell 会立刻退出，直接 detached 启动 taskkill 又分不清进程号有没有被别的程序接着用，
  * 所以由本文件另起一个脱离主进程的 Node 进程，再由它启动隐藏的 PowerShell。
  *
- * roots：[{ pid, startedAt }]，startedAt 是启动它之后记下的时间（毫秒）。
+ * roots：[{ pid, startedAt }]，startedAt 是启动它之后记下的时间（毫秒）。那一刻进程号属于它，所以创建时间不晚于
+ * startedAt 的就是它，早多少都算（机器忙时启动可能很慢）；晚于的是后来的进程，
+ * 它启动的也不算。留 1 秒给计时误差。
  * 主进程活着时握着子进程的句柄，进程号不会被复用；它退出后才可能。所以只认 before（发出时的时间）之前就在运行的
  * 那个进程；子进程要比父进程晚启动；结束前先拿住句柄再核对一次启动时间。
  * 主进程一退出，它直接启动的进程（通常是 cmd.exe 外壳）会被系统一起结束，真正的插件进程却留下，
@@ -31,9 +33,12 @@ $roots = @(${roots.map(([pid, startedAt]) => `@{ Id = ${pid}; Started = ${time(s
 $all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop | Where-Object { $_.CreationDate })
 $stop = New-Object Collections.ArrayList
 foreach ($root in $roots) {
+    $latest = $root.Started.AddSeconds(1)
+    $reused = $all | Where-Object { $_.ProcessId -eq $root.Id -and $_.CreationDate -gt $latest } | Select-Object -First 1
     foreach ($item in $all) {
         if ($item.CreationDate -gt $before) { continue }
-        if ($item.ProcessId -eq $root.Id -or ($item.ParentProcessId -eq $root.Id -and $item.CreationDate -ge $root.Started)) { [void]$stop.Add($item) }
+        if ($reused -and $item.CreationDate -ge $reused.CreationDate) { continue }
+        if (($item.ProcessId -eq $root.Id -and $item.CreationDate -le $latest) -or ($item.ParentProcessId -eq $root.Id -and $item.CreationDate -ge $root.Started)) { [void]$stop.Add($item) }
     }
 }
 for ($i = 0; $i -lt $stop.Count; $i++) {

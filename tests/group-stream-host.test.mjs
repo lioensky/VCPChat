@@ -687,3 +687,25 @@ test('退出时第一次没写上的群聊发言会补写，窗口用旧历史�
         assert.deepEqual(f.replies().map(reply => reply.content), ['说到一半']);
     } finally { await f.close(); }
 });
+
+test('话题或整个群被删：停掉正在说的，后面的不再说，占用放开，目录不建回来', async () => {
+    for (const whole of [false, true]) for (const entries of [ALL, false]) {
+        const f = await fixture({ entries, members: ['a', 'b'] });
+        try {
+            void speak.message(f);
+            const request = await f.request(1);
+            request.text('一半');
+            await pause(30);
+            const topic = path.dirname(f.queue.getHistoryPath(scope.itemId, scope.topicId));
+            const deleted = whole ? await f.groupChat.deleteAgentGroup(scope.itemId) : await f.groupChat.deleteGroupTopic(scope.itemId, scope.topicId);
+            assert.equal(deleted.success, true);
+            await waitFor(() => request.aborted, '请求没有停');
+            await f.idle();
+            await pause(50);
+            assert.equal(f.requests.length, 1, '第二位没有开口');
+            assert.equal(f.admission.hasActiveWork(), false);
+            assert.equal(fs.existsSync(topic), false);
+            assert.equal(f.queue.pending.items.size, 0);
+        } finally { await f.close(); }
+    }
+});

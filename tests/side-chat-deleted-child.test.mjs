@@ -44,9 +44,10 @@ function setup() {
         ['../chat/hostedNativeFc', require('../modules/chat/hostedNativeFc.js')],
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
         ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],
+        ['../utils/startupSettings', { readStartupSettings: () => ({ mainChatStreamHost: false, sideChatStreamHost: false, assistantStreamHost: false, voiceStreamHost: false }) }], // 这里验的是读写历史，不经宿主
         ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],
     ]);
-    vm.runInNewContext('(function(require,module,exports){' + source + '\n})', { console: { log() {}, warn() {}, error() {} }, TextDecoder, URL, fetch, AbortSignal })(
+    vm.runInNewContext('(function(require,module,exports){' + source + '\n})', { console: { log() {}, warn() {}, error() {} }, __dirname: path.resolve('modules/ipc'), setTimeout, clearTimeout, TextDecoder, URL, fetch, AbortSignal })(
         name => { assert.ok(dependencies.has(name), 'unreviewed fixture dependency: ' + name); return dependencies.get(name); }, module, module.exports);
     module.exports.initialize(null, { USER_DATA_DIR: userDataDir, APP_DATA_ROOT_IN_PROJECT: userDataDir, historyMutationQueue: queue });
     const call = (name, ...args) => handlers.get(name)({ sender, senderFrame: mainFrame }, ...args);
