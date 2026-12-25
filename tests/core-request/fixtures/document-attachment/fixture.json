@@ -1,0 +1,37 @@
+{
+  "description": "文档附件的正文、实时引用的各种状态、无法内联的文件、只有附件没有正文的消息。",
+  "covers": [
+    "document attachment",
+    "live reference",
+    "attachment-only message"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u4",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "liveReferences": {
+      "D:\\Books\\书单.md": {
+        "status": "live",
+        "text": "# 书单\n- 海边的图书馆\n- 雾中灯塔",
+        "resolvedPath": "D:\\Books\\书单.md"
+      },
+      "D:\\Notes\\便签.txt": {
+        "status": "missing",
+        "text": null,
+        "resolvedPath": "D:\\Notes\\便签.txt"
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "userName": "阿澈",
+  "vcpServerUrl": "http://127.0.0.1:6005",
+  "vcpApiKey": "fixture-key",
+  "activeWorkspaceId": "ws_archive",
+  "workspacePromptSettings": {
+    "enabled": true,
+    "maxChars": 5000,
+    "maxDepth": 3
+  }
+}

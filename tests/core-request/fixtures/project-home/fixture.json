@@ -1,0 +1,37 @@
+{
+  "description": "话题有主工作的首页（ProjectForge）：随请求放进扩展字段。",
+  "covers": [
+    "project home"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "projectHome": {
+      "topic_1790000000000": {
+        "projectId": "proj_reading_room",
+        "name": "阅览室改造",
+        "content": "# 阅览室改造\n\n目标：周五前完成东侧书架调整。\n",
+        "todos": [
+          {
+            "id": "todo_1",
+            "text": "清点 B 区",
+            "done": false
+          }
+        ]
+      }
+    }
+  }
+}

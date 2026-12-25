@@ -1,0 +1,45 @@
+{
+  "description": "这个 Agent 的桌宠开着：主进程的挂钩在系统提示词后面追加情绪标记、动作与模型能力说明。",
+  "covers": [
+    "hook-added system prompt (desk pet)"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "deskPet": {
+      "agent_lin": {
+        "ready": true,
+        "backendKind": "live2d",
+        "outfit": "default",
+        "capabilitiesOutfit": "default",
+        "capabilities": {
+          "items": [
+            {
+              "kind": "expression",
+              "name": "exp_smile.exp3.json",
+              "controlName": "微笑"
+            },
+            {
+              "kind": "motion",
+              "name": "wave.motion3.json",
+              "controlName": "挥手"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

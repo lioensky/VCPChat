@@ -1,0 +1,82 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "第一条，不在窗口里。",
+    "timestamp": 1790000100000,
+    "id": "msg_u0"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed",
+    "tool_calls": [
+      {
+        "id": "call_a",
+        "type": "function",
+        "function": {
+          "name": "lookup",
+          "arguments": "{\"q\":\"海边\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "call_a",
+    "content": "在架 2 册",
+    "id": "msg_t2",
+    "timestamp": 1790000220000
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "call_a",
+    "content": "窗口从这里开始会被跳过",
+    "id": "msg_t3",
+    "timestamp": 1790000280000
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "   ",
+    "timestamp": 1790000340000,
+    "id": "msg_a4",
+    "isGroupMessage": false,
+    "finishReason": "completed",
+    "tool_calls": [
+      {
+        "id": "call_b",
+        "type": "function",
+        "function": {
+          "name": "lookup",
+          "arguments": "{\"q\":\"雾中\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "call_b",
+    "name": "lookup",
+    "content": "在架 1 册",
+    "id": "msg_t5",
+    "timestamp": 1790000400000
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "所以两本都有？",
+    "timestamp": 1790000460000,
+    "id": "msg_u6"
+  }
+]

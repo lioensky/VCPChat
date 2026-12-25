@@ -1,0 +1,42 @@
+{
+  "description": "图片附件内联为多模态帧；隐藏的附件、扫描版 PDF 的内嵌页图、音频附件、读不到的图片。",
+  "covers": [
+    "multimodal image attachment",
+    "hidden attachment",
+    "pdf image frames",
+    "audio attachment"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "attachmentFrames": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png": {
+        "success": true,
+        "base64Frames": [
+          "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/yQALCAABAAEBAREA/8wABgAQEAX/2gAIAQEAAD8A0s8g/9k="
+        ],
+        "isGif": false
+      },
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.mp3": {
+        "success": true,
+        "base64Frames": [
+          "SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4"
+        ],
+        "isGif": false
+      }
+    }
+  }
+}

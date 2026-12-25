@@ -1,0 +1,30 @@
+{
+  "description": "只有当前曲目信息（没有开点歌），且 Agent 没有系统提示词：新建一条系统消息。",
+  "covers": [
+    "music info without system prompt"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "music": {
+      "currentSongInfo": {
+        "title": "雾中灯塔",
+        "artist": "北岸乐队",
+        "album": "盐"
+      }
+    }
+  }
+}

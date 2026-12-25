@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "id": "u_sys",
+      "name": "规则里的占位符",
+      "type": "system_suffix",
+      "content": "再列一次：{{VCPChatWorkSpace}}",
+      "enabled": true,
+      "scope": "agent",
+      "wrap": false
+    }
+  ],
+  "officialOverrides": {}
+}

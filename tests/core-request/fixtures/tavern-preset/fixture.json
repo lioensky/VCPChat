@@ -1,0 +1,24 @@
+{
+  "description": "高级回复规则：系统后缀、用户后缀、按深度注入；包裹与否、作用域、官方规则的覆盖、会话级开关。",
+  "covers": [
+    "tavern preset",
+    "conversation overrides"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

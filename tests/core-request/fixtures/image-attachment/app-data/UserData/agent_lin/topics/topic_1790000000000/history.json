@@ -1,0 +1,121 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "这是书的封面。",
+    "timestamp": 1790000100000,
+    "id": "msg_u0",
+    "attachments": [
+      {
+        "type": "image/png",
+        "src": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+        "name": "封面.png",
+        "size": 2048,
+        "_fileManagerData": {
+          "id": "att_aaaaaaaa",
+          "name": "封面.png",
+          "internalFileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+          "internalPath": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+          "type": "image/png",
+          "size": 2048,
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "createdAt": 1790000100000
+        }
+      },
+      {
+        "type": "image/png",
+        "src": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.png",
+        "name": "草稿.png",
+        "size": 2048,
+        "_fileManagerData": {
+          "id": "att_cccccccc",
+          "name": "草稿.png",
+          "internalFileName": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.png",
+          "internalPath": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.png",
+          "type": "image/png",
+          "size": 2048,
+          "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "createdAt": 1790000100000
+        },
+        "hiddenInContext": true
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "看到了，是蓝色封面的那一版。",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "",
+    "timestamp": 1790000220000,
+    "id": "msg_u2",
+    "attachments": [
+      {
+        "type": "application/pdf",
+        "src": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf",
+        "name": "借阅单.pdf",
+        "size": 2048,
+        "_fileManagerData": {
+          "id": "att_bbbbbbbb",
+          "name": "借阅单.pdf",
+          "internalFileName": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf",
+          "internalPath": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf",
+          "type": "application/pdf",
+          "size": 2048,
+          "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "createdAt": 1790000100000,
+          "imageFrames": [
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/yQALCAABAAEBAREA/8wABgAQEAX/2gAIAQEAAD8A0s8g/9k=",
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/yQALCAABAAEBAREA/8wABgAQEAX/2gAIAQEAAD8A0s8h/9k="
+          ],
+          "pdfMeta": {
+            "totalPages": 5
+          },
+          "extractedText": "（第 1–2 页为扫描图像）"
+        }
+      },
+      {
+        "type": "audio/mpeg",
+        "src": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.mp3",
+        "name": "留言.mp3",
+        "size": 2048,
+        "_fileManagerData": {
+          "id": "att_dddddddd",
+          "name": "留言.mp3",
+          "internalFileName": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.mp3",
+          "internalPath": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.mp3",
+          "type": "audio/mpeg",
+          "size": 2048,
+          "hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "createdAt": 1790000100000
+        }
+      },
+      {
+        "type": "image/jpeg",
+        "src": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg",
+        "name": "丢失.jpg",
+        "size": 2048,
+        "_fileManagerData": {
+          "id": "att_eeeeeeee",
+          "name": "丢失.jpg",
+          "internalFileName": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg",
+          "internalPath": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg",
+          "type": "image/jpeg",
+          "size": 2048,
+          "hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "createdAt": 1790000100000
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,47 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "《海边的图书馆》还在架上吗？",
+    "timestamp": 1790000100000,
+    "id": "msg_u0"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "（翻了翻目录）在的，三楼东侧 B 区。",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "《雾中灯塔》呢？周五能取吗？",
+    "timestamp": 1790000220000,
+    "id": "msg_u2"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "（点头）也在 b  区，周五可以。",
+    "timestamp": 1790000280000,
+    "id": "msg_a3",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "那把《海边的图书馆》也留给我吗？",
+    "timestamp": 1790000340000,
+    "id": "msg_u4"
+  }
+]

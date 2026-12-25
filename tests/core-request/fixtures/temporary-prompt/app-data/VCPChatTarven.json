@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "id": "u_user",
+      "name": "用户后缀",
+      "type": "user_suffix",
+      "content": "请用一句话回答。",
+      "enabled": true,
+      "scope": "agent",
+      "wrap": false
+    }
+  ],
+  "officialOverrides": {}
+}

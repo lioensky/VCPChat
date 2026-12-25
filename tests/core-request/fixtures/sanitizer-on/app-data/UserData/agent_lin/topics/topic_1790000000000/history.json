@@ -1,0 +1,104 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "帮我预约<b>这本</b>书。",
+    "timestamp": 1790000100000,
+    "id": "msg_u0"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "<div class=\"card\" style=\"padding:8px\"><h3>预约结果</h3><p>已为你保留 <strong>《海边的图书馆》</strong>。</p><ul><li>取书地点：三楼</li><li>期限：<em>周五</em></li></ul><img src=\"https://example.invalid/stamp.png\" alt=\"印章\"></div>",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "再查一下 <think> 标签是什么意思。",
+    "timestamp": 1790000220000,
+    "id": "msg_u2"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "字面量 <think> 与 </think> 只是标签说明。\n<p>它们<code>不会</code>被删掉。</p>\n\n\n\n<table><tr><th>项</th><th>值</th></tr><tr><td>楼层</td><td>3</td></tr></table>",
+    "timestamp": 1790000280000,
+    "id": "msg_a3",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "查一下库存。",
+    "timestamp": 1790000340000,
+    "id": "msg_u4"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "<p>正在查询</p>\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」BookSearch「末」,\nquery:「始」<b>海边</b>「末」\n<<<[END_TOOL_REQUEST]>>>",
+    "timestamp": 1790000400000,
+    "id": "msg_a5",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "结果呢？",
+    "timestamp": 1790000460000,
+    "id": "msg_u6"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "<p>库存 <strong>2</strong> 册。</p>",
+    "timestamp": 1790000520000,
+    "id": "msg_a7",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "好的。",
+    "timestamp": 1790000580000,
+    "id": "msg_u8"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "<p>最近两条助手消息不处理。</p>",
+    "timestamp": 1790000640000,
+    "id": "msg_a9",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "谢谢。",
+    "timestamp": 1790000700000,
+    "id": "msg_u10"
+  }
+]
