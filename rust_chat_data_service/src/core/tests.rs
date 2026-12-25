@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     command_routes,
     store::{Entry, Record, Store, Trigger},
-    topic::{Prepared, Submit, Submitted},
+    topic::{Prepared, StopScope, Submit, Submitted},
     view::{Cursor, Phase, Scope},
     view_routes, ChatCore,
 };
@@ -1228,6 +1228,9 @@ async fn replacing_from_a_message_that_is_gone_is_refused() {
         takeover: false,
         preview: None,
         options: None,
+        speakers: None,
+        remove: None,
+        opening: None,
     };
     let store = Store::new(rig.dir.path().join("databases/chat_core"));
     store.save(&Record { queue: vec![left], ..Record::new(topic("r")) }).unwrap();
@@ -1573,4 +1576,426 @@ async fn other_writers_can_insert_anywhere_and_cannot_move_a_message_in_time() {
     feed.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&id, Phase::Completed).await;
     assert_eq!(rig.ids("t"), ["head", "m0", "a1", "a2", "m1", "b1", "u1", &id, "z"]);
+}
+
+// ---- 群聊 ----
+
+fn gtopic(id: &str) -> TopicKey {
+    TopicKey { owner_type: OwnerType::Group, owner_id: "g1".into(), topic_id: id.into() }
+}
+
+fn said(id: &str, text: &str) -> Value {
+    json!({ "id": id, "role": "user", "name": "用户", "content": text, "isGroupMessage": true, "groupId": "g1" })
+}
+
+impl Rig {
+    /// 群 g1：成员 a1 安、a2 柏、a3 岑。
+    fn group(&self, mode: &str, settings: Value) {
+        let write = |path: PathBuf, value: Value| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, value.to_string()).unwrap();
+        };
+        let config = json!({ "mode": mode, "members": ["a1", "a2", "a3"], "modeSettings": settings });
+        write(self.dir.path().join("AgentGroups/g1/config.json"), config);
+        for (id, name) in [("a1", "安"), ("a2", "柏"), ("a3", "岑")] {
+            write(self.dir.path().join("Agents").join(id).join("config.json"), json!({ "name": name }));
+        }
+    }
+
+    fn gpath(&self, topic_id: &str) -> PathBuf {
+        self.dir.path().join("UserData/g1/topics").join(topic_id).join("history.json")
+    }
+
+    fn gwrite(&self, topic_id: &str, content: &str) {
+        std::fs::create_dir_all(self.gpath(topic_id).parent().unwrap()).unwrap();
+        std::fs::write(self.gpath(topic_id), content).unwrap();
+    }
+
+    fn ghistory(&self, topic_id: &str) -> Vec<Value> {
+        serde_json::from_slice(&std::fs::read(self.gpath(topic_id)).unwrap()).unwrap()
+    }
+
+    fn gids(&self, topic_id: &str) -> Vec<String> {
+        self.ghistory(topic_id).iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// 历史里各条回复的作者，按次序。
+    fn authors(&self, topic_id: &str) -> Vec<String> {
+        let history = self.ghistory(topic_id);
+        history.iter().filter(|m| m["role"] == "assistant").map(|m| m["agentId"].as_str().unwrap().to_owned()).collect()
+    }
+
+    fn gqueue(&self, topic_id: &str) -> Value {
+        self.frame(&mut Cursor::new(Scope::Topics(vec![gtopic(topic_id)])))["queues"][0].clone()
+    }
+
+    fn round(&self, topic_id: &str) -> Value {
+        self.gqueue(topic_id)["round"].clone()
+    }
+
+    async fn gsubmit(&self, topic_id: &str, fields: Value) -> ServiceResult<Submitted> {
+        let mut value = json!({ "topic": gtopic(topic_id), "trigger": "reply" });
+        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        self.core.topics.submit(serde_json::from_value(value).unwrap()).await
+    }
+
+    async fn say(&self, topic_id: &str, id: &str, text: &str) {
+        self.gsubmit(topic_id, json!({ "message": said(id, text) })).await.unwrap();
+    }
+
+    /// 核心下一次来要的东西（发言或裁决），不是 `not` 那一次。
+    async fn next(&self, topic_id: &str, not: &str) -> Value {
+        let mut found = Value::Null;
+        self.wait("下一次 prepare", || {
+            let frame = self.frame(&mut Cursor::new(Scope::Host));
+            let all = frame["prepare"].as_array().cloned().unwrap_or_default();
+            found = all.into_iter().find(|prepare| prepare["topic"]["topicId"] == topic_id && prepare["id"] != not).unwrap_or_default();
+            !found.is_null()
+        })
+        .await;
+        found
+    }
+
+    /// 以这位成员的身份答复请求体，返回回复标识。
+    async fn speak(&self, prepare: &Value) -> String {
+        let (id, speaker) = (prepare["id"].as_str().unwrap(), prepare["speaker"].as_str().unwrap());
+        let prepared: Prepared = serde_json::from_value(json!({
+            "topic": prepare["topic"],
+            "id": id,
+            "request": {
+                "name": format!("名{speaker}"),
+                "transport": { "url": format!("{}/chat", self.base), "interruptUrl": format!("{}/interrupt", self.base), "apiKey": "secret" },
+                "body": { "messages": [], "stream": true, "requestId": id },
+                "author": { "agentId": speaker, "avatarUrl": null, "avatarColor": "rgb(1,2,3)", "model": "m1", "modelSource": "agent" },
+            },
+        }))
+        .unwrap();
+        self.core.topics.prepared(prepared).await.unwrap();
+        id.to_owned()
+    }
+
+    /// 下一位应是 `speaker`：让他说完一句，返回那次请求。
+    async fn turn(&self, topic_id: &str, speaker: &str, line: &str) -> Value {
+        let feed = self.feed();
+        let prepare = self.asked(topic_id).await;
+        assert_eq!((&prepare["kind"], &prepare["speaker"]), (&json!("reply"), &json!(speaker)));
+        let id = self.speak(&prepare).await;
+        send_all(&feed, &[line]).await;
+        feed.send(Ok(DONE.to_vec())).await.unwrap();
+        self.until(&id, Phase::Completed).await;
+        prepare
+    }
+
+    async fn decide(&self, plan: &Value, answer: Value) -> ServiceResult<()> {
+        let prepared = json!({ "topic": plan["topic"], "id": plan["id"], "plan": answer });
+        self.core.topics.prepared(serde_json::from_value(prepared).unwrap()).await
+    }
+}
+
+fn sequential() -> Value {
+    json!({ "sequential": { "speakerOrder": ["a3", "a1", "a2"] } })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_round_lets_each_member_speak_in_turn() {
+    let rig = rig().await;
+    rig.group("sequential", sequential());
+    rig.gwrite("t", "[]");
+    let mut window = Cursor::new(Scope::Topics(vec![gtopic("t")]));
+    assert_eq!(rig.frame(&mut window)["queues"], Value::Null);
+    rig.say("t", "u1", "大家好").await;
+    let first = rig.asked("t").await;
+    assert_eq!((&first["speaker"], &first["answers"], &first["invited"], &first["automatic"]), (&json!("a3"), &json!("u1"), &json!(false), &json!(false)));
+    let frame = rig.frame(&mut window);
+    assert_eq!((&frame["turns"][0]["speaker"], &frame["turns"][0]["phase"], &frame["activity"][0]["speaker"]), (&json!("a3"), &json!("waiting"), &json!("a3")));
+    let round = rig.round("t");
+    assert_eq!((&round["id"], &round["mode"], &round["speaking"], &round["plan"]), (&first["round"], &json!("sequential"), &json!("a3"), &json!(["a1", "a2"])));
+    assert_eq!((&round["deciding"], &round["closing"]), (&json!(false), &json!(false)));
+    rig.turn("t", "a3", "三").await;
+    let second = rig.turn("t", "a1", "一").await;
+    assert_eq!((&second["round"], &second["answers"]), (&first["round"], &json!("u1")));
+    rig.turn("t", "a2", "二").await;
+    rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+    assert_eq!(rig.authors("t"), ["a3", "a1", "a2"]);
+    let saved = &rig.ghistory("t")[1];
+    assert_eq!((&saved["id"], &saved["content"], &saved["name"], &saved["finishReason"]), (&first["id"], &json!("三"), &json!("名a3"), &json!("completed")));
+    assert_eq!((&saved["groupId"], &saved["topicId"], &saved["isGroupMessage"]), (&json!("g1"), &json!("t"), &json!(true)));
+    assert_eq!((&saved["model"], &saved["modelSource"], &saved["avatarUrl"], &saved["avatarColor"]), (&json!("m1"), &json!("agent"), &Value::Null, &json!("rgb(1,2,3)")));
+    assert_eq!(rig.backend.requests.lock().len(), 3);
+    // 游戏群的发言只由对局发起；单聊话题不认群聊的字段。
+    rig.group("game", json!({}));
+    assert!(matches!(rig.gsubmit("t", json!({ "message": said("u2", "嗨") })).await, Err(ServiceError::Conflict(_))));
+    rig.write("solo", "[]");
+    let invite = rig.submit_as("solo", json!({ "trigger": "reply", "speakers": ["a2"] }));
+    assert!(matches!(rig.core.topics.submit(invite).await, Err(ServiceError::InvalidRequest(_))));
+    assert!(rig.core.topics.stop_within(&topic("solo"), StopScope::Round, None).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_during_a_round_replaces_those_who_have_not_spoken() {
+    let rig = rig().await;
+    rig.group("naturerandom", json!({}));
+    // 概率一律不中：只有点名的人说。
+    rig.core.topics.set_chance(|| 0.99);
+    rig.gwrite("t", "[]");
+    rig.say("t", "u1", "@安 @柏 说说").await;
+    let feed = rig.feed();
+    let first = rig.asked("t").await;
+    assert_eq!((&first["speaker"], rig.round("t")["plan"].clone()), (&json!("a1"), json!(["a2"])));
+    let id = rig.speak(&first).await;
+    send_all(&feed, &["安说"]).await;
+    rig.until(&id, Phase::Streaming).await;
+    // 当前这位说完，插话才入场。
+    rig.say("t", "u2", "@岑 你呢").await;
+    assert_eq!(rig.gids("t"), ["u1"]);
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    let second = rig.turn("t", "a3", "岑说").await;
+    assert_eq!((&second["answers"], second["round"] == first["round"]), (&json!("u2"), false));
+    rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+    assert_eq!(rig.gids("t"), ["u1", &id, "u2", second["id"].as_str().unwrap()]);
+    assert_eq!(rig.backend.requests.lock().len(), 2, "柏不再回应旧消息");
+    // 来信的成员不回应自己。
+    let letter = json!({ "id": "mail", "role": "assistant", "agentId": "a1", "content": "@安 @岑 来信" });
+    rig.gsubmit("t", json!({ "message": letter })).await.unwrap();
+    let reply = rig.turn("t", "a3", "收到").await;
+    assert_eq!(reply["automatic"], true);
+    rig.wait("这一轮结束", || rig.round("t").is_null()).await;
+    assert_eq!(rig.backend.requests.lock().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invited_member_speaks_next() {
+    let rig = rig().await;
+    rig.group("sequential", sequential());
+    rig.gwrite("t", "[]");
+    assert!(matches!(rig.gsubmit("t", json!({ "speakers": ["nobody"] })).await, Err(ServiceError::InvalidRequest(_))));
+    rig.say("t", "u1", "开始").await;
+    let feed = rig.feed();
+    let first = rig.asked("t").await;
+    let id = rig.speak(&first).await;
+    send_all(&feed, &["三"]).await;
+    rig.until(&id, Phase::Streaming).await;
+    let invited = rig.gsubmit("t", json!({ "speakers": ["a2"], "prompt": "请你说" })).await.unwrap();
+    assert!(invited.queued);
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    let second = rig.turn("t", "a2", "二").await;
+    assert_eq!((&second["invited"], &second["prompt"], &second["round"]), (&json!(true), &json!("请你说"), &first["round"]));
+    let third = rig.turn("t", "a1", "一").await;
+    assert_eq!((&third["invited"], &third["prompt"]), (&json!(false), &Value::Null));
+    rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+    assert_eq!(rig.authors("t"), ["a3", "a2", "a1"], "受邀的人不再按原来的次序说第二遍");
+    // 没有进行中的一轮：开一轮只有他。
+    rig.gsubmit("t", json!({ "speakers": ["a1"] })).await.unwrap();
+    let alone = rig.turn("t", "a1", "又是我").await;
+    assert_eq!((&alone["answers"], &alone["invited"]), (&Value::Null, &json!(true)));
+    rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+    assert_eq!(rig.backend.requests.lock().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_can_stop_one_member_the_rest_or_everything() {
+    let rig = rig().await;
+    rig.group("sequential", sequential());
+    rig.gwrite("t", "[]");
+    rig.say("t", "u1", "开始").await;
+    // 只停这一位：后面的人照常说。
+    let feed = rig.feed();
+    let first = rig.speak(&rig.asked("t").await).await;
+    send_all(&feed, &["说到一半"]).await;
+    rig.until(&first, Phase::Streaming).await;
+    rig.core.topics.stop_within(&gtopic("t"), StopScope::Reply, None).await.unwrap();
+    rig.until(&first, Phase::Cancelled).await;
+    assert_eq!((&rig.ghistory("t")[1]["content"], &rig.ghistory("t")[1]["finishReason"]), (&json!("说到一半"), &json!("cancelled")));
+    // 只停后续：当前这位说完，排队的用户消息退回。
+    let feed = rig.feed();
+    let prepare = rig.next("t", &first).await;
+    assert_eq!(prepare["speaker"], "a1");
+    let second = rig.speak(&prepare).await;
+    send_all(&feed, &["一"]).await;
+    rig.until(&second, Phase::Streaming).await;
+    rig.say("t", "u2", "等等").await;
+    rig.core.topics.stop_within(&gtopic("t"), StopScope::Round, None).await.unwrap();
+    let round = rig.round("t");
+    assert_eq!((&round["closing"], &round["plan"], &round["speaking"]), (&json!(true), &json!([]), &json!("a1")));
+    assert_eq!(rig.gqueue("t")["returned"][0]["messageId"], "u2");
+    send_all(&feed, &["说完"]).await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&second, Phase::Completed).await;
+    rig.wait("收场", || rig.round("t").is_null()).await;
+    assert!(rig.asked_within("t", 20).await.is_none(), "岑不再发言");
+    assert_eq!((rig.ghistory("t")[2]["content"].clone(), rig.authors("t")), (json!("一说完"), vec!["a3".to_owned(), "a1".to_owned()]));
+    // 全部停止：当前回复中止，计划清空。
+    rig.say("t", "u3", "再来").await;
+    let feed = rig.feed();
+    let third = rig.speak(&rig.asked("t").await).await;
+    send_all(&feed, &["又"]).await;
+    rig.until(&third, Phase::Streaming).await;
+    rig.core.topics.stop(&gtopic("t"), QUICK).await.unwrap();
+    rig.until(&third, Phase::Cancelled).await;
+    rig.wait("收场", || rig.round("t").is_null()).await;
+    assert!(rig.asked_within("t", 20).await.is_none());
+    assert_eq!(rig.gids("t"), ["u1", &first, &second, "u3", &third], "群聊的停止不撤回提问");
+    // 还没发出就停：不留消息。
+    rig.say("t", "u4", "最后").await;
+    let unsent = rig.asked("t").await;
+    rig.core.topics.stop(&gtopic("t"), None).await.unwrap();
+    rig.wait("收场", || rig.round("t").is_null()).await;
+    assert_eq!(rig.gids("t").last().unwrap(), "u4");
+    assert!(rig.core.topics.prepared(serde_json::from_value(json!({ "topic": unsent["topic"], "id": unsent["id"], "error": "迟到" })).unwrap()).await.is_err());
+    assert_eq!(rig.backend.requests.lock().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn redoing_a_members_reply_replaces_only_that_message() {
+    let rig = rig().await;
+    rig.group("invite_only", json!({}));
+    rig.gwrite("t", r#"[{"id":"u0","role":"user","content":"问"},{"id":"old","role":"assistant","agentId":"a2","content":"旧"},{"id":"late","role":"assistant","agentId":"a1","content":"后来"}]"#);
+    // 不是这位成员的回复：当场拒绝。
+    assert!(matches!(rig.gsubmit("t", json!({ "remove": "old", "speakers": ["a1"] })).await, Err(ServiceError::Conflict(_))));
+    assert!(rig.gsubmit("t", json!({ "remove": "old" })).await.is_err());
+    let mut window = Cursor::new(Scope::Topics(vec![gtopic("t")]));
+    rig.frame(&mut window);
+    rig.gsubmit("t", json!({ "remove": "old", "speakers": ["a2"] })).await.unwrap();
+    let feed = rig.feed();
+    let prepare = rig.asked("t").await;
+    assert_eq!((&prepare["speaker"], &prepare["replaces"], &prepare["invited"]), (&json!("a2"), &json!(["old"]), &json!(true)));
+    assert_eq!(rig.frame(&mut window)["turns"][0]["replaces"], json!(["old"]));
+    // 请求发出之前历史不动。
+    assert_eq!(rig.gids("t"), ["u0", "old", "late"]);
+    let id = rig.speak(&prepare).await;
+    assert_eq!(changes(&rig.frame(&mut window)), [json!({ "topic": gtopic("t"), "remove": ["old"] })]);
+    send_all(&feed, &["新"]).await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    assert_eq!(rig.gids("t"), ["u0", "late", &id], "只换掉那一条，新回复落在末尾");
+    rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+    // 轮到它时那条消息已经不在：这项意图作废，后面的照常。
+    rig.gsubmit("t", json!({ "speakers": ["a1"] })).await.unwrap();
+    let feed = rig.feed();
+    let busy = rig.asked("t").await;
+    rig.gsubmit("t", json!({ "remove": "late", "speakers": ["a1"] })).await.unwrap();
+    rig.core.topics.edit(serde_json::from_value(json!({ "topic": gtopic("t"), "remove": ["late"] })).unwrap()).await.unwrap();
+    let other = rig.speak(&busy).await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&other, Phase::Completed).await;
+    rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+    assert_eq!((rig.gids("t"), rig.backend.requests.lock().len()), (vec!["u0".to_owned(), id, other], 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_who_fails_does_not_end_the_round() {
+    let rig = rig().await;
+    rig.group("sequential", sequential());
+    rig.gwrite("t", "[]");
+    rig.say("t", "u1", "开始").await;
+    // 第一位的请求没有响应可用。
+    let failed = rig.speak(&rig.asked("t").await).await;
+    rig.until(&failed, Phase::Failed).await;
+    rig.turn("t", "a1", "一").await;
+    // 组装失败则暂停，这位成员回到计划最前。
+    let third = rig.asked("t").await;
+    let refused = json!({ "topic": third["topic"], "id": third["id"], "error": "找不到模型" });
+    rig.core.topics.prepared(serde_json::from_value(refused).unwrap()).await.unwrap();
+    rig.wait("暂停", || rig.gqueue("t")["paused"] == "找不到模型").await;
+    assert_eq!((rig.gqueue("t")["round"]["plan"].clone(), rig.gqueue("t")["round"]["speaking"].clone()), (json!(["a2"]), Value::Null));
+    rig.core.topics.resume(&gtopic("t")).await.unwrap();
+    rig.turn("t", "a2", "二").await;
+    rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+    assert_eq!(rig.authors("t"), ["a3", "a1", "a2"]);
+    assert_eq!((&rig.ghistory("t")[1]["finishReason"], rig.ghistory("t")[1].get("model").is_some()), (&json!("failed"), true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plan_of_a_round_survives_a_restart() {
+    let mut rig = rig().await;
+    rig.group("sequential", sequential());
+    rig.gwrite("t", "[]");
+    rig.say("t", "u1", "开始").await;
+    rig.turn("t", "a3", "三").await;
+    let unsent = rig.asked("t").await;
+    assert_eq!(unsent["speaker"], "a1");
+    rig.restart();
+    rig.wait("暂停", || rig.gqueue("t")["paused"].is_string()).await;
+    assert_eq!((rig.gqueue("t")["round"]["plan"].clone(), rig.gqueue("t")["round"]["id"].clone()), (json!(["a1", "a2"]), unsent["round"].clone()));
+    assert!(rig.asked_within("t", 5).await.is_none(), "不自动重发");
+    rig.core.topics.resume(&gtopic("t")).await.unwrap();
+    // 已发出的那条补存为失败，后面的人继续时接着说。
+    let feed = rig.feed();
+    let second = rig.asked("t").await;
+    assert_eq!((&second["speaker"], &second["answers"]), (&json!("a1"), &json!("u1")));
+    let id = rig.speak(&second).await;
+    send_all(&feed, &["写到一半"]).await;
+    let dir = rig.dir.path().join("databases/chat_core");
+    rig.wait("恢复记录", || Store::new(dir.clone()).load_all().iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
+    rig.restart();
+    rig.wait("补存", || rig.gids("t").last() == Some(&id)).await;
+    let saved = rig.ghistory("t")[2].clone();
+    assert_eq!((&saved["agentId"], &saved["finishReason"], &saved["model"]), (&json!("a1"), &json!("failed"), &json!("m1")));
+    rig.wait("暂停", || rig.gqueue("t")["paused"].is_string()).await;
+    assert_eq!(rig.gqueue("t")["round"]["plan"], json!(["a2"]));
+    rig.core.topics.resume(&gtopic("t")).await.unwrap();
+    rig.turn("t", "a2", "二").await;
+    rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+    assert_eq!(rig.authors("t"), ["a3", "a1", "a2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jev_decision_made_on_an_older_history_is_refused() {
+    let rig = rig().await;
+    rig.group("jev", json!({ "jev": { "maxAutonomousRounds": 2 } }));
+    rig.core.topics.set_chance(|| 0.5);
+    rig.gwrite("t", "[]");
+    rig.say("t", "u1", "大家好").await;
+    let stale = rig.asked("t").await;
+    assert_eq!((&stale["kind"], &stale["answers"], &stale["autonomous"], &stale["forceContinue"]), (&json!("plan"), &json!("u1"), &json!(0), &json!(false)));
+    assert_eq!((rig.round("t")["deciding"].clone(), rig.round("t")["mode"].clone()), (json!(true), json!("jev")));
+    // 裁决期间又来一条：那次裁决作废，重新请求。
+    rig.say("t", "u2", "还有一件事").await;
+    let plan = rig.next("t", stale["id"].as_str().unwrap()).await;
+    assert_eq!((&plan["kind"], &plan["answers"]), (&json!("plan"), &json!("u2")));
+    assert!(matches!(rig.decide(&stale, json!({ "speakers": ["a1"], "stop": null })).await, Err(ServiceError::Conflict(_))));
+    rig.decide(&plan, json!({ "speakers": ["a2", "a1"], "stop": null })).await.unwrap();
+    rig.turn("t", "a2", "二").await;
+    rig.turn("t", "a1", "一").await;
+    let again = rig.asked("t").await;
+    assert_eq!((&again["kind"], &again["autonomous"], &again["spoken"], &again["invited"]), (&json!("plan"), &json!(1), &json!({ "a1": 1, "a2": 1 }), &json!([])));
+    // 裁决失败：暂停，继续时重新请求。
+    let failed = json!({ "topic": again["topic"], "id": again["id"], "error": "裁判不在" });
+    rig.core.topics.prepared(serde_json::from_value(failed).unwrap()).await.unwrap();
+    rig.wait("暂停", || rig.gqueue("t")["paused"] == "裁判不在").await;
+    rig.core.topics.resume(&gtopic("t")).await.unwrap();
+    let retried = rig.asked("t").await;
+    assert_ne!(retried["id"], again["id"]);
+    rig.decide(&retried, json!({ "speakers": ["a3"], "stop": null })).await.unwrap();
+    rig.turn("t", "a3", "三").await;
+    // 连续自主裁决到了上限：不再请求，收场。
+    rig.wait("收场", || rig.round("t").is_null() && rig.records() == 0).await;
+    assert!(rig.asked_within("t", 5).await.is_none());
+    // 点名的人先说，然后才裁决；裁决说收场就收场。
+    rig.say("t", "u3", "@岑 你说").await;
+    rig.turn("t", "a3", "好").await;
+    let end = rig.asked("t").await;
+    assert_eq!((&end["kind"], &end["autonomous"], &end["spoken"]), (&json!("plan"), &json!(0), &json!({ "a3": 1 })));
+    rig.decide(&end, json!({ "speakers": [], "stop": "conversation_ended" })).await.unwrap();
+    rig.wait("收场", || rig.round("t").is_null() && rig.records() == 0).await;
+    // 随机开场、邀请、继续。
+    rig.gsubmit("t", json!({ "opening": "random" })).await.unwrap();
+    let opened = rig.turn("t", "a2", "开场").await;
+    assert_eq!(opened["answers"], Value::Null);
+    let after = rig.asked("t").await;
+    rig.gsubmit("t", json!({ "speakers": ["a1"] })).await.unwrap();
+    assert!(rig.decide(&after, json!({ "speakers": ["a3"] })).await.is_err(), "邀请的人先说，等着的裁决作废");
+    rig.turn("t", "a1", "受邀").await;
+    let invited = rig.asked("t").await;
+    assert_eq!((&invited["kind"], &invited["invited"]), (&json!("plan"), &json!(["a1"])));
+    rig.decide(&invited, json!({ "stop": "conversation_ended" })).await.unwrap();
+    rig.wait("收场", || rig.round("t").is_null() && rig.records() == 0).await;
+    rig.gsubmit("t", json!({ "opening": "continue" })).await.unwrap();
+    assert_eq!(rig.asked("t").await["forceContinue"], true);
+    rig.core.topics.stop(&gtopic("t"), None).await.unwrap();
+    rig.wait("收场", || rig.round("t").is_null() && rig.records() == 0).await;
+    rig.group("sequential", sequential());
+    assert!(rig.gsubmit("t", json!({ "opening": "random" })).await.is_err());
 }
