@@ -6,6 +6,7 @@ const { conversationKey } = require('./historyMutationQueue');
 const copy = value => structuredClone(value);
 
 /**
+ * 群聊话题的排队与占用。单聊话题由聊天核心负责，不经过这里（见 topicSubmission.js）。
  * Admission controls WHEN an external message enters history.
  * commit must append/upsert by message.id against latest history, never replace
  * a renderer snapshot. advance must return after accepting the request, NOT
@@ -22,13 +23,8 @@ const REFUSALS = {
     VERIFICATION_UNAVAILABLE: '暂时无法核对聊天记录',
     STALE_LEASE: '这一轮已经结束',
     UNSAVED_TERMINAL: '回复尚未保存，话题保持占用',
-    ADMISSION_PAUSED: '排队已暂停，请先点“继续”',
     NO_WAITING_SPEAKER: '没有等待接续的发言',
     HANDOFF_CANCELLED: '接续的发言已取消',
-    STALE_RELAY: '这次接续已经结束',
-    RELAY_BUSY: '正在交接，请稍候',
-    RELAY_ALREADY_DISPATCHED: '接续请求已经发出',
-    SINGLE_CHAT_ONLY: '只有单聊可以接续',
 };
 const refuse = (code, error = REFUSALS[code]) => ({ success: false, code, error });
 
@@ -49,16 +45,15 @@ class TopicMessageAdmission {
         this.maxAutoRounds = Math.max(1, Number(maxAutoRounds) || 8);
         this.entries = [];
         this.standaloneLeases = [];
-        this.dispatchReceipts = new Map();
         this.leases = new Map();
         this.waiters = new Set();
         this.listeners = new Set();
         this.rounds = new Map();
-        this.relayAttempts = new Map();
         // Stop is signalled outside the serial disk queue; IDs define its boundary.
         this.cancelledEntryIds = new Set();
         this.arriving = new Map(); // 已交来、还没写进日志的条目 → 话题；停止同样算在内
         this.returned = []; // 停止时没入场的用户消息，窗口放回输入框并签收后才删
+        this.legacy = []; // 旧版本留下的单聊排队：原样留在日志里，等聊天核心接收
         this.drainRetries = new Map(); // 话题 → 日志写失败后等着再推进的计时器
         this.tail = Promise.resolve();
         this.ready = false;
@@ -77,7 +72,7 @@ class TopicMessageAdmission {
         const key = conversationKey(scope);
         if (typeof operation !== 'function') throw new TypeError('Topic operation required');
         return this.run(() => {
-            if (!this.ready || this.leases.has(key) || this.relayAttempts.has(key)
+            if (!this.ready || this.leases.has(key)
                 || this.entries.some(entry => conversationKey(entry.scope) === key)) {
                 throw Object.assign(new Error('话题正在生成或有待处理消息'), { code: 'TOPIC_BUSY' });
             }
@@ -93,20 +88,6 @@ class TopicMessageAdmission {
             const saved = state?.entries;
             if (!Array.isArray(saved) || !Array.isArray(state.standaloneLeases)) {
                 throw new TypeError('Invalid admission store');
-            }
-            const receipts = state.dispatchReceipts ?? [];
-            if (!Array.isArray(receipts)) throw new TypeError('Invalid dispatch receipt journal');
-            this.dispatchReceipts.clear();
-            for (const receipt of receipts) {
-                conversationKey(receipt?.scope || {});
-                if (!/^[a-f0-9]{64}$/.test(receipt.key)
-                    || !/^[a-f0-9]{64}$/.test(receipt.fingerprint)
-                    || typeof receipt.messageId !== 'string' || !receipt.messageId
-                    || typeof receipt.entryId !== 'string' || !receipt.entryId
-                    || this.dispatchReceipts.has(receipt.key)) {
-                    throw new TypeError('Invalid or duplicate dispatch receipt');
-                }
-                this.dispatchReceipts.set(receipt.key, receipt);
             }
             const leaseKeys = new Set();
             for (const lease of state.standaloneLeases) {
@@ -127,10 +108,12 @@ class TopicMessageAdmission {
                 }
                 seen.add(entry.entryId);
             }
-            this.returned = saved.filter(entry => entry.state === 'returned').map(copy);
-            this.entries = saved.filter(entry => entry.state !== 'returned' && !interrupted(entry))
+            const own = saved.filter(entry => entry.scope.itemType === 'group');
+            this.legacy = saved.filter(entry => entry.scope.itemType !== 'group').map(copy);
+            this.returned = own.filter(entry => entry.state === 'returned').map(copy);
+            this.entries = own.filter(entry => entry.state !== 'returned' && !interrupted(entry))
                 .map(entry => ({ ...copy(entry), state: 'recovered', error: null }));
-            if (state.standaloneLeases.length || this.entries.length + this.returned.length < saved.length) await this.writeJournal(this.entries, [], [...this.dispatchReceipts.values()]);
+            if (state.standaloneLeases.length || this.entries.length + this.returned.length < own.length) await this.writeJournal(this.entries, []);
             this.ready = true;
             this.notify();
         });
@@ -186,7 +169,7 @@ class TopicMessageAdmission {
 
     hasActiveWork() {
         if (!this.ready || this.closed) return false;
-        if (this.leases.size > 0 || this.relayAttempts.size > 0) return true;
+        if (this.leases.size > 0) return true;
         const pausedKeys = new Set();
         for (const entry of this.entries) {
             if (['recovered', 'failed', 'uncertain'].includes(entry.state)) {
@@ -200,22 +183,18 @@ class TopicMessageAdmission {
         return false;
     }
 
-    writeJournal(entries, leases, receipts = [...this.dispatchReceipts.values()]) {
-        if (this.returned.length) entries = [...entries, ...this.returned];
+    writeJournal(entries, leases) {
+        if (this.returned.length || this.legacy.length) entries = [...entries, ...this.returned, ...this.legacy];
         // A store may opt in only if it captures an isolated snapshot synchronously.
         // Other stores still get their own detached copy; never lend out mutable state.
-        if (this.store.snapshotsBeforeAwait === true) return this.store.save(entries, leases, receipts);
-        return this.store.save(copy(entries), copy(leases), copy(receipts));
+        if (this.store.snapshotsBeforeAwait === true) return this.store.save(entries, leases);
+        return this.store.save(copy(entries), copy(leases));
     }
 
-    async save(next, standaloneLeases = this.standaloneLeases, dispatchReceipt = null) {
+    async save(next, standaloneLeases = this.standaloneLeases) {
         this.savingEntries = next;
-        try {
-            await this.writeJournal(next, standaloneLeases,
-                dispatchReceipt ? [...this.dispatchReceipts.values(), dispatchReceipt] : undefined);
-        }
+        try { await this.writeJournal(next, standaloneLeases); }
         finally { this.savingEntries = null; }
-        if (dispatchReceipt) this.dispatchReceipts.set(dispatchReceipt.key, dispatchReceipt);
         this.entries = next;
         this.standaloneLeases = standaloneLeases;
         const retainedIds = new Set(next.map(entry => entry.entryId));
@@ -352,18 +331,27 @@ class TopicMessageAdmission {
         }
         return null;
     }
-    getDispatchReceipt(key, fingerprint) {
-        this.assertReady();
-        const receipt = this.dispatchReceipts.get(key);
-        if (!receipt) return null;
-        if (receipt.fingerprint !== fingerprint) throw new Error('派工请求 ID 已用于不同的任务');
-        return {
-            ...copy(receipt), success: true, accepted: true, replayed: true,
-            queued: this.entries.some(entry => entry.entryId === receipt.entryId && entry.state === 'queued'),
-        };
+
+    /** 旧版本留下、还没交给聊天核心的单聊排队（含待退回的）。 */
+    legacyAgentEntries() {
+        return copy(this.legacy);
     }
 
-    submit({ scope, message, requestId, triggerPolicy = 'none', invitePrompt = '' }, dispatch = null) {
+    /** 聊天核心已经接收的，从日志里去掉。 */
+    forgetLegacyAgentEntries(entryIds) {
+        return this.run(async () => {
+            const ids = new Set(entryIds);
+            const kept = this.legacy.filter(entry => !ids.has(entry.entryId));
+            if (kept.length === this.legacy.length) return { success: true };
+            const previous = this.legacy;
+            this.legacy = kept;
+            try { await this.writeJournal(this.entries, this.standaloneLeases); }
+            catch (error) { this.legacy = previous; throw error; }
+            return { success: true };
+        });
+    }
+
+    submit({ scope, message, requestId, triggerPolicy = 'none', invitePrompt = '' }) {
         const entryId = randomUUID();
         this.arriving.set(entryId, conversationKey(scope));
         return this.run(async () => {
@@ -373,37 +361,23 @@ class TopicMessageAdmission {
                 throw new TypeError('Message id and role required');
             }
             if (!['none', 'reply'].includes(triggerPolicy)) throw new TypeError('Invalid trigger policy');
-            if (dispatch) {
-                if (!/^[a-f0-9]{64}$/.test(dispatch.key) || !/^[a-f0-9]{64}$/.test(dispatch.fingerprint)
-                    || scope.itemType !== 'agent') throw new TypeError('Invalid dispatch identity');
-                const receipt = this.getDispatchReceipt(dispatch.key, dispatch.fingerprint);
-                if (receipt) return receipt;
-            }
             const existing = this.entries.find(entry =>
                 conversationKey(entry.scope) === conversationKey(scope)
                 && (entry.message.id === message.id || (requestId && entry.requestId === requestId)));
             if (existing) return { success: true, queued: true, entryId: existing.entryId };
             await this.validate(copy(scope));
-            const activeSelfPost = scope.itemType === 'agent'
-                && message.role === 'assistant' && message.agentId === scope.itemId
-                && this.leases.has(conversationKey(scope));
             const entry = {
                 entryId, scope: copy(scope), message: copy(message),
                 requestId: requestId || null,
-                triggerPolicy: activeSelfPost ? 'none' : triggerPolicy, invitePrompt,
+                triggerPolicy, invitePrompt,
                 enqueuedAt: Date.now(), state: 'queued', error: null,
                 // Durable acceptance is not necessarily a user-visible wait.
                 deferred: this.leases.has(conversationKey(scope))
                     || this.entries.some(item => conversationKey(item.scope) === conversationKey(scope)),
             };
-            const receipt = dispatch ? {
-                key: dispatch.key, fingerprint: dispatch.fingerprint,
-                entryId: entry.entryId, messageId: message.id, scope: copy(scope),
-            } : null;
-            await this.save([...this.entries, entry], this.standaloneLeases, receipt);
+            await this.save([...this.entries, entry]);
             this.schedule(scope);
-            return { success: true, queued: true, entryId: entry.entryId,
-                ...(receipt ? { accepted: true, messageId: receipt.messageId, scope: copy(scope) } : {}) };
+            return { success: true, queued: true, entryId: entry.entryId };
         }).finally(() => this.arriving.delete(entryId));
     }
 
@@ -471,11 +445,6 @@ class TopicMessageAdmission {
             .map(entry => entry.entryId));
         for (const [id, topic] of this.arriving) if (topic === key) ids.add(id);
         for (const id of ids) this.cancelledEntryIds.add(id);
-        const attempt = this.relayAttempts.get(key);
-        if (attempt && !attempt.dispatched) {
-            attempt.cancelled = true;
-            attempt.stopIds = new Set([...(attempt.stopIds || []), ...ids]);
-        }
         // Capture before queuing: later submissions are not part of this Stop.
         return this.run(async () => {
             const token = this.leases.get(key);
@@ -548,8 +517,6 @@ class TopicMessageAdmission {
         this.assertReady();
         const key = conversationKey(scope);
         if (this.leases.get(key) !== token) return refuse('STALE_LEASE');
-        const attempt = this.relayAttempts.get(key);
-        if (attempt) attempt.cancelled = true;
         const reason = String(error?.message || error || '');
         const next = this.entries
             .filter(entry => !(started && conversationKey(entry.scope) === key && entry.leaseToken === token))
@@ -634,120 +601,6 @@ class TopicMessageAdmission {
             return { success: true, token: nextToken };
         });
     }
-    cancelRelay(scope, token) {
-        this.assertReady();
-        const attempt = this.relayAttempts.get(conversationKey(scope));
-        if (!attempt || attempt.token !== token) return refuse('STALE_RELAY');
-        if (attempt.dispatched) return refuse('RELAY_ALREADY_DISPATCHED');
-        // Signal only: journal/lease mutation remains under run(). Never queue
-        // this signal behind the very disk write it must be able to cancel.
-        attempt.cancelled = true;
-        return { success: true, accepted: true };
-    }
-
-    async pauseCancelledRelay(scope, attempt = null) {
-        const key = conversationKey(scope);
-        if (attempt?.stopIds) {
-            this.leases.delete(key);
-            await this.stopEntries(scope, attempt.stopIds);
-            return;
-        }
-        const paused = this.entries.map(entry => conversationKey(entry.scope) === key
-            ? { ...entry, state: 'recovered', error: '用户取消中继，等待明确继续' } : entry);
-        try { await this.save(paused); }
-        catch (error) {
-            // A rejected write may have reached disk. Never let a later submit
-            // turn the still-queued in-memory snapshot into automatic execution.
-            this.entries = paused;
-            this.notify();
-            throw error;
-        }
-        this.leases.delete(key);
-        this.notify();
-    }
-
-    relay(scope, token, { saved = false, cancelled = false, continuePrompt = '[系统提示:] 请结合最新上下文继续刚才的任务。' } = {}) {
-        const key = conversationKey(scope);
-        if (this.relayAttempts.has(key)) return Promise.resolve(refuse('RELAY_BUSY'));
-        const attempt = { token, cancelled: Boolean(cancelled), dispatched: false };
-        this.relayAttempts.set(key, attempt);
-        return this.run(async () => {
-            this.assertReady();
-            if (scope.itemType !== 'agent') return refuse('SINGLE_CHAT_ONLY');
-            const key = conversationKey(scope);
-            if (this.leases.get(key) !== token) return refuse('STALE_LEASE');
-            if (!saved) return refuse('UNSAVED_TERMINAL');
-            let reachedHumanBoundary = false;
-            const remaining = this.entries.filter(entry =>
-                !(conversationKey(entry.scope) === key && entry.leaseToken === token))
-                .map(entry => {
-                    if (conversationKey(entry.scope) !== key || reachedHumanBoundary) return entry;
-                    if (entry.message.role === 'user') reachedHumanBoundary = true;
-                    return { ...entry, relayFrom: token };
-                });
-            if (remaining.some(entry => conversationKey(entry.scope) === key
-                && entry.state !== 'queued')) {
-                return refuse('ADMISSION_PAUSED');
-            }
-            await this.validate(copy(scope));
-            const pending = remaining.filter(entry => conversationKey(entry.scope) === key);
-            const budgetBlocked = !pending.some(entry => entry.message.role === 'user')
-                && pending.some(entry => entry.triggerPolicy === 'reply' && entry.kind !== 'relay-continuation')
-                && (this.rounds.get(key) || 0) >= this.maxAutoRounds;
-            if (attempt.cancelled || budgetBlocked) {
-                const reason = attempt.cancelled ? '用户取消中继，等待明确继续' : '自动推进预算已耗尽，等待人类确认继续';
-                const leases = this.standaloneLeases.filter(lease =>
-                    !(conversationKey(lease.scope) === key && lease.token === token));
-                if (attempt.stopIds) await this.stopEntries(scope, attempt.stopIds, remaining, leases);
-                else await this.save(remaining.map(entry => conversationKey(entry.scope) === key
-                    ? { ...entry, state: 'recovered', error: reason } : entry), leases);
-                this.leases.delete(key);
-                this.notify();
-                return { success: true, cancelled: attempt.cancelled, paused: true,
-                    code: budgetBlocked && !attempt.cancelled ? 'AUTO_BUDGET_EXHAUSTED' : 'RELAY_CANCELLED' };
-            }
-            // Existing human/reply requests already own the next round. A silent
-            // letter (or withdrawal during Stop) must not lose the interrupted task.
-            if (!pending.some(entry => entry.message.role === 'user' || entry.triggerPolicy === 'reply')) {
-                remaining.push({
-                    entryId: randomUUID(), kind: 'relay-continuation', scope: copy(scope),
-                    relayFrom: token,
-                    message: { id: randomUUID(), role: 'assistant', name: '任务接续',
-                        content: '工具返回中继后的原任务接续' },
-                    triggerPolicy: 'reply', invitePrompt: String(continuePrompt),
-                    enqueuedAt: Date.now(), state: 'queued', error: null,
-                    committed: true, commitStarted: true,
-                });
-            }
-            // Persist the old ownership removal and continuation together. A crash
-            // before dispatch recovers paused; a crash after dispatch is uncertain.
-            const leases = this.standaloneLeases.filter(lease =>
-                !(conversationKey(lease.scope) === key && lease.token === token));
-            try { await this.save(remaining, leases); }
-            catch (error) {
-                // 照常交出：磁盘上新旧两份重启后都是暂停，不会重复执行；推进要先写成日志才会发出。
-                this.logger.warn?.('[Admission] relay journal failed, drain will retry', error);
-                this.entries = remaining;
-                this.standaloneLeases = leases;
-            }
-            this.leases.delete(key);
-            // Keep drain in this serial turn so a separate acquire cannot steal
-            // the handover; advance itself remains outside the lock.
-            // 占用已交出：推进没成不算交接失败，排队留着重试。
-            try { await this.drain(copy(scope), { relayFrom: token, relayAttempt: attempt }); }
-            catch (error) {
-                this.retryDrain(scope, error);
-                if (attempt.cancelled) throw error;
-            }
-            this.notify();
-            return attempt.cancelled && !attempt.dispatched
-                ? { success: true, cancelled: true, paused: true, code: 'RELAY_CANCELLED' }
-                : { success: true, relayed: true };
-        }).finally(() => {
-            if (this.relayAttempts.get(key) === attempt) this.relayAttempts.delete(key);
-        });
-    }
-
     release(scope, token, { saved = true } = {}) {
             return this.run(async () => {
                 const key = conversationKey(scope);
@@ -784,17 +637,13 @@ class TopicMessageAdmission {
         this.drainRetries.set(key, timer);
     }
 
-    async drain(scope, { relayFrom = null, relayAttempt = null } = {}) {
+    async drain(scope) {
             const key = conversationKey(scope);
             const stopIfCancelled = async () => {
                 const cancelled = this.entries.filter(entry =>
                     conversationKey(entry.scope) === key && this.cancelledEntryIds.has(entry.entryId));
-                if (cancelled.length) {
-                    await this.stopEntries(scope, new Set(cancelled.map(entry => entry.entryId)));
-                    return true;
-                }
-                if (!relayAttempt?.cancelled) return false;
-                await this.pauseCancelledRelay(scope, relayAttempt);
+                if (!cancelled.length) return false;
+                await this.stopEntries(scope, new Set(cancelled.map(entry => entry.entryId)));
                 return true;
             };
             if (this.leases.has(key)) return;
@@ -837,24 +686,13 @@ class TopicMessageAdmission {
             }
             if (!batch.length) return;
             const automatic = requested?.message.role !== 'user';
-            const continuation = requested?.kind === 'relay-continuation';
             const count = this.rounds.get(key) || 0;
             if (!requested || typeof this.advance !== 'function'
-                || (automatic && !continuation && count >= this.maxAutoRounds)) {
+                || (automatic && count >= this.maxAutoRounds)) {
                 const ids = new Set(batch.map(entry => entry.entryId));
                 await this.save(this.entries.filter(entry => !ids.has(entry.entryId)));
                 return;
             }
-            const persistedRelayTokens = new Set(batch.map(entry => entry.relayFrom).filter(Boolean));
-            if (persistedRelayTokens.size > 1
-                || (relayFrom && persistedRelayTokens.size && !persistedRelayTokens.has(relayFrom))) {
-                const ids = new Set(batch.map(entry => entry.entryId));
-                await this.save(this.entries.map(entry => ids.has(entry.entryId)
-                    ? { ...entry, state: 'failed', error: '中继批次存在冲突的交接归属，保持暂停' }
-                    : entry));
-                return;
-            }
-            const handoverFrom = relayFrom || [...persistedRelayTokens][0] || null;
             const token = randomUUID();
             const ids = new Set(batch.map(entry => entry.entryId));
             await this.save(this.entries.map(entry => ids.has(entry.entryId)
@@ -863,22 +701,13 @@ class TopicMessageAdmission {
                 await stopIfCancelled();
                 return;
             }
-            if (relayAttempt?.cancelled) {
-                await this.pauseCancelledRelay(scope, relayAttempt);
-                return;
-            }
-            // No await between this final decision and dispatch reservation.
-            // A later cancellation must not pretend already-dispatched work stopped.
-            if (relayAttempt) relayAttempt.dispatched = true;
-            if (automatic && !continuation) this.rounds.set(key, count + 1);
+            if (automatic) this.rounds.set(key, count + 1);
             this.leases.set(key, token);
             // No generation/tool loop is executed under the admission lock.
             queueMicrotask(() => {
                 Promise.resolve().then(() => this.advance({
                     scope: copy(scope), token, automatic,
                     messageId: requested.message.id, invitePrompt: requested.invitePrompt,
-                    continuation: requested.kind === 'relay-continuation',
-                    relayFrom: handoverFrom,
                 })).catch(error => {
                     this.run(async () => {
                         if (this.leases.get(key) !== token) return;

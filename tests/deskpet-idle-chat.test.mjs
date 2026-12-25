@@ -98,8 +98,19 @@ test('lines go into one dedicated topic without switching the current topic', as
     };
     const historyQueue = { mutate: async ({ topicId }, fn) => { histories.set(topicId, await fn(histories.get(topicId) || [])); } };
     const agent = { id: 'a1', name: 'Nova' };
-    const first = await idle.recordLine({ agent, text: '<!--emo:happy 0.6-->嗨', updateConfig, historyQueue, now: AFTERNOON });
-    const second = await idle.recordLine({ agent, text: '还在吗', updateConfig, historyQueue, now: AFTERNOON + MIN });
+    // 假的聊天核心：话题的历史必须已经存在，消息由它写入
+    const submitted = [];
+    const submit = async (request) => {
+        const { scope, message } = request;
+        assert.ok(histories.has(scope.topicId), '新话题先有空历史，核心才接受');
+        submitted.push(request);
+        histories.get(scope.topicId).push(message);
+        return { success: true, queued: true, entryId: `e${submitted.length}` };
+    };
+    await assert.rejects(idle.recordLine({ agent, text: 'x', updateConfig: async () => assert.fail('不应改配置'), historyQueue }), /聊天核心未接通/);
+    const first = await idle.recordLine({ agent, text: '<!--emo:happy 0.6-->嗨', updateConfig, historyQueue, submit, now: AFTERNOON });
+    const second = await idle.recordLine({ agent, text: '还在吗', updateConfig, historyQueue, submit, now: AFTERNOON + MIN });
+    assert.deepEqual(submitted.map((r) => [r.scope.itemType, r.scope.itemId, r.triggerPolicy]), [['agent', 'a1', 'none'], ['agent', 'a1', 'none']]);
     assert.equal(first, second, '同一个话题');
     assert.equal(config.current_topic_id, 'topic_main', '不切走用户当前的话题');
     assert.equal(config.topics.length, 2);

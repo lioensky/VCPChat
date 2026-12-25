@@ -138,10 +138,13 @@ async function generate({ fetchImpl = fetch, url, key, model, messages, timeoutM
 
 /**
  * 记进「桌宠闲聊」话题：没有就新建（不改主窗口当前话题），有就接在后面。返回话题 id。
- * updateConfig(agentId, updater) 与 historyQueue 是主进程里聊天记录用的那一套（串行写、原子替换）。
+ * updateConfig(agentId, updater) 是主进程里改助手配置用的那一套；historyQueue 只用来给新话题建空历史，
+ * 这句话本身经 submit 交给聊天核心写入（话题正在回复时排在它后面，不触发回复）。
  */
-async function recordLine({ agent, text, updateConfig, historyQueue, now = Date.now() }) {
+async function recordLine({ agent, text, updateConfig, historyQueue, submit, now = Date.now() }) {
+    if (typeof submit !== 'function') throw new Error('聊天核心未接通');
     let topicId = null;
+    let created = false;
     await updateConfig(agent.id, (config) => {
         const topics = Array.isArray(config.topics) ? config.topics : [];
         const existing = topics.find((t) => t?.creatorSource === IDLE_TOPIC_SOURCE);
@@ -158,6 +161,7 @@ async function recordLine({ agent, text, updateConfig, historyQueue, now = Date.
             };
         }
         topicId = `topic_${now}_${crypto.randomUUID()}`;
+        created = true;
         const topic = {
             id: topicId,
             name: IDLE_TOPIC_NAME,
@@ -183,7 +187,9 @@ async function recordLine({ agent, text, updateConfig, historyQueue, now = Date.
         finishReason: 'completed',
         _metadata: { createdBy: IDLE_TOPIC_SOURCE, createdAt: now, speaker_agent_id: agent.id, speaker_name: agent.name },
     };
-    await historyQueue.mutate({ itemId: agent.id, itemType: 'agent', topicId }, (history) => [...history, message]);
+    const scope = { itemId: agent.id, itemType: 'agent', topicId };
+    if (created) await historyQueue.mutate(scope, (history) => history);
+    await submit({ scope, message, triggerPolicy: 'none' });
     return topicId;
 }
 

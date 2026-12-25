@@ -1554,13 +1554,12 @@ function initialize(mainWindow, context) {
         }
     });
 
-    const sendToVCP = async (event, vcpUrl, vcpApiKey, messages, modelConfig, messageId, isGroupCall = false, context = null, document = undefined) => {
+    const sendToVCP = async (event, vcpUrl, vcpApiKey, messages, modelConfig, messageId, isGroupCall = false, context = null) => {
         console.log(`[Main - sendToVCP] ***** sendToVCP HANDLER EXECUTED for messageId: ${messageId}, isGroupCall: ${isGroupCall} *****`, context);
         const streamChannel = 'vcp-stream-event'; // Use a single, unified channel for all stream events.
         const streamOperationId = `${messageId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
 
         let handoff = null;
-        let claim = null; // 话题占用的派发凭据；请求结束时交还
         let streamTask = null;
         let streamTaskDetached = false;
         let lane = null;
@@ -1586,7 +1585,6 @@ function initialize(mainWindow, context) {
             bodyIdle?.close();
             handoff?.finish();
             if (activeHandoffs.get(messageId)?.handle === handoff) activeHandoffs.delete(messageId);
-            claim?.end();
             if (!streamTask) return;
             lane?.close();
             if (streamTask.finish) streamTask.finish();
@@ -1618,10 +1616,6 @@ function initialize(mainWindow, context) {
 
         // 🔧 数据验证和规范化
         try {
-            if (context?.admissionToken && contextService?.claimDispatch) {
-                claim = contextService.claimDispatch(context.admissionToken, event.sender, document);
-                if (!claim) return { streamError: true, aborted: true, error: '话题占用已失效，请求未发出' };
-            }
             if (modelConfig?.stream === true && !forCore) {
                 if (managed) {
                     requestLanes ??= require('../services/chatStreamLane').createRequestLanes();
@@ -2240,10 +2234,7 @@ function initialize(mainWindow, context) {
             if (!upstreamAccepted && !relay) stopReader('interrupt-local-fallback');
         }
     };
-    ipcMain.handle('interrupt-vcp-request', (event, data) => {
-        if (!requestLanes?.get(data?.messageId)) contextService?.stopLaunch?.(data?.messageId); // 还没发出就停止
-        return interruptVcpRequest(event, data);
-    });
+    ipcMain.handle('interrupt-vcp-request', (event, data) => interruptVcpRequest(event, data));
     backgroundTransport = {
         send(signal, url, key, messages, config, id, group, context) {
             if (config.stream !== false || group) throw new Error('后台任务仅支持非流式单聊');

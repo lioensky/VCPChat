@@ -12,6 +12,31 @@ const { createTopicMessageAdmissionStore } = require('../modules/services/topicM
 const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');
 const { PluginAgentOperationService } = require('../modules/services/pluginAgentOperationService');
 const { createTopicSponsorDelivery } = require('../modules/services/topicSponsorDelivery');
+const { createTopicSubmission } = require('../modules/services/topicSubmission');
+
+/** 假的聊天核心，只保留与投递有关的约定：按标识去重写入历史，写入过的不再回复，话题不存在就拒绝。 */
+function fakeChatCore(history) {
+    const submits = [], replies = [];
+    return {
+        submits, replies,
+        async command(name, { topic, message, trigger, prompt }) {
+            assert.equal(name, 'submit');
+            assert.equal(topic.ownerType, 'agent');
+            const scope = { itemType: 'agent', itemId: topic.ownerId, topicId: topic.topicId };
+            if (!await fs.pathExists(history.getHistoryPath(scope.itemId, scope.topicId))) {
+                return { success: false, error: '话题不存在或已删除', code: 'NOT_FOUND' };
+            }
+            submits.push({ scope, message, trigger, prompt });
+            let fresh = false;
+            await history.mutate(scope, messages => {
+                fresh = !messages.some(item => item.id === message.id);
+                return fresh ? [...messages, message] : messages;
+            }, { requireExisting: true });
+            if (fresh && trigger === 'reply') replies.push({ scope, messageId: message.id, prompt });
+            return { success: true, ok: true, id: `entry_${submits.length}` };
+        },
+    };
+}
 
 async function fixture(t) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-task-dispatch-'));
@@ -34,6 +59,7 @@ async function fixture(t) {
     await fs.outputJson(path.join(groupDir, 'team', 'config.json'), { topics: [{ id: scopes[1].topicId }] });
     for (const scope of scopes) await history.replace(scope, []);
     const advances = [];
+    const core = fakeChatCore(history);
     let admission;
     async function start({ beforeSubmit } = {}) {
         admission = new TopicMessageAdmission({
@@ -45,12 +71,12 @@ async function fixture(t) {
         });
         await admission.initialize();
         let service;
+        const submission = createTopicSubmission({ groupAdmission: admission, getChatCore: () => core });
         const delivery = createTopicSponsorDelivery({
-            admission: {
-                getDispatchReceipt: (...args) => admission.getDispatchReceipt(...args),
-                submit: async (...args) => {
+            submission: {
+                submit: async request => {
                     await beforeSubmit?.();
-                    return admission.submit(...args);
+                    return submission.submit(request);
                 },
             },
             resolver,
@@ -68,7 +94,7 @@ async function fixture(t) {
         await history.dispose();
         await fs.remove(root);
     });
-    return { manager, history, store, start, advances, get admission() { return admission; } };
+    return { manager, history, store, start, advances, core, get admission() { return admission; } };
 }
 
 const createArgs = source => ({
@@ -97,9 +123,12 @@ for (const source of ['topic_single', 'topic_group']) {
         assert.equal(duplicate.message_id, first.message_id);
         assert.equal(first.target_id, 'cat');
         await assert.rejects(service.processTopicCommand({ ...args, message: '不同任务' }, execution), /不同的任务/);
-        await until(() => f.advances.length === 1);
-        const [{ scope, token }] = f.advances;
+        // 新话题是单聊：首条留言交给聊天核心，只请求一次回复；旧排队服务不经手。
+        assert.equal(f.core.replies.length, 1);
+        const [{ scope, prompt }] = f.core.replies;
         assert.equal(scope.topicId, first.topic_id);
+        assert.match(prompt, /独立任务/);
+        assert.equal(f.admission.snapshot(scope).length, 0);
         const config = await f.manager.readAgentConfig('cat');
         assert.equal(config.current_topic_id, 'topic_cat_current');
         assert.equal(config.topics.length, 2);
@@ -114,16 +143,22 @@ for (const source of ['topic_single', 'topic_group']) {
         }, { requestId: 'reply' });
         assert.equal(back.topic_id, source);
         assert.equal(back.target_type, source === 'topic_group' ? 'group' : 'agent');
+        // 回信按目标分流：群聊进群聊排队，单聊交给核心。
+        if (source === 'topic_group') await until(() => f.admission.snapshot().length === 0 && f.advances.length === 0);
+        assert.equal(f.core.submits.at(-1).scope.topicId, source === 'topic_group' ? first.topic_id : source);
+        assert.equal((await f.history.read(back.target_type === 'group'
+            ? { itemType: 'group', itemId: 'team', topicId: source } : { itemType: 'agent', itemId: 'sender', topicId: source })).length, 1);
 
-        await f.admission.release(scope, token, { saved: true });
         await f.admission.dispose();
         const restarted = await f.start();
         const replay = await restarted.processTopicCommand(args, execution);
         assert.equal(replay.replayed, true);
-        assert.equal(replay.queued, false);
+        assert.equal(replay.accepted, true);
         assert.equal(replay.topic_id, first.topic_id);
-        assert.equal(f.admission.snapshot(scope).length, 0);
-        assert.equal(f.advances.length, 1);
+        assert.equal(replay.message_id, first.message_id);
+        // 重发的请求不重复写入，也不再触发回复。
+        assert.equal((await f.history.read(scope)).length, 1);
+        assert.equal(f.core.replies.length, 1);
     });
 }
 
@@ -140,8 +175,9 @@ test('建题后未入场可恢复，不覆盖现有话题，也不重写首条�
     fail = false;
     const received = await service.processTopicCommand(args, execution);
     assert.equal(received.topic_id, original);
-    await until(() => f.advances.length === 1);
-    assert.equal((await f.history.read(f.advances[0].scope)).length, 1);
+    assert.equal(received.replayed, true);
+    assert.equal(f.core.replies.length, 1);
+    assert.equal((await f.history.read(f.core.replies[0].scope)).length, 1);
 });
 
 test('无效来源、混合目的和歧义简称都不建题', async t => {
@@ -173,5 +209,5 @@ test('explicit flowlock dispatch records an idle-only request tied to the task m
     assert.equal(request.initialMessageId, result.message_id);
     await assert.rejects(service.processTopicCommand({ ...args, flowlock: false }, execution), /不同的任务/);
     assert.equal((await service.processTopicCommand(args, execution)).replayed, true);
-    await until(() => f.advances.length === 1);
+    assert.equal(f.core.replies.length, 1);
 });
