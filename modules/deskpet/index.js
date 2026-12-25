@@ -19,7 +19,8 @@ const voice = require('./petVoice');
  * @param {string} host.appDataRoot
  * @param {string} host.agentDir
  * @param {() => Promise<object>} [host.readSettings] 闲时搭话读服务器设置
- * @param {() => object} [host.historyQueue] 写「桌宠闲聊」话题时与其他写入串行
+ * @param {() => object} [host.historyQueue] 给新建的「桌宠闲聊」话题建空历史
+ * @param {() => Function} [host.submitTopicMessage] 把闲聊的话交给聊天核心写入
  * @param {() => object} [host.agentOps] 建话题用的助手操作服务
  * @returns {{ dispose(): Promise<void> }} 退出时 await dispose()：摘掉挂钩、关掉桌宠、写完设置
  */

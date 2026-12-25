@@ -438,3 +438,28 @@ test('dispose 之后不再重连，也不再订阅', async t => {
     await settle();
     assert.equal(h.server.connections.length, 1);
 });
+
+test('onTurn 给出当前话题回复的起、正文、收尾；topicOf 覆盖任何话题的进行中回复', async t => {
+    const h = harness(t);
+    const seen = [];
+    h.client.onTurn(() => { throw new Error('订阅方出错'); });
+    const off = h.client.onTurn(event => seen.push([event.type, event.messageId, event.chunk ?? null]));
+    const connection = await h.open();
+    connection.send({
+        turns: [reply({ append: [{ part: 0, text: '你' }] })],
+        activity: [{ id: 'reply-1', topic: topicA, phase: 'streaming' }, { id: 'other', topic: { ...topicA, topicId: 'else' }, phase: 'waiting' }],
+    });
+    await until(() => h.of('activity').length === 2);
+    assert.equal(h.client.topicOf('other').topicId, 'else');
+    assert.equal(h.client.topicOf('nobody'), null);
+    connection.send({ turns: [{ id: 'reply-1', phase: 'failed', error: '超时' }], activity: [] });
+    await until(() => seen.length === 3);
+    assert.deepEqual(seen, [['start', 'reply-1', null], ['data', 'reply-1', '你'], ['error', 'reply-1', null]]);
+    assert.equal(h.client.topicOf('other'), null);
+    off();
+    connection.send({ turns: [{ ...reply({ append: [{ part: 0, text: '再' }] }), id: 'reply-2' }] });
+    await until(() => h.of('start').length === 2);
+    await settle();
+    assert.equal(seen.length, 3);
+});
+

@@ -23,7 +23,7 @@ async function* readFrames(body) {
 }
 
 export function createChatCoreClient({
-    api, getScope, describe, stream, history, queue, returned, onActivity, onChange, onLive, reportError = console.error,
+    api, getScope, describe, stream, history, queue, returned, onActivity, onChange, reportError = console.error,
 }) {
     const turns = new Map(); // 回复标识 -> { context, started, terminal }
     const restored = new Set();
@@ -32,14 +32,23 @@ export function createChatCoreClient({
     let watched = null;
     let generation = 0;
     let disposed = false;
+    const turnListeners = new Set();
 
     const command = (name, body) => api.chatCoreCommand(name, body);
+
+    // 当前话题回复的起、正文、收尾：{ type: start|data|end|error|discard, messageId, context, chunk }。
+    function emitTurn(event) {
+        for (const listener of turnListeners) {
+            try { listener(event); }
+            catch (error) { reportError('[ChatCore] turn listener failed', error); }
+        }
+    }
 
     function forget() {
         for (const [id, state] of turns) {
             if (!state.started) continue;
             stream.discardStreamingMessage(id);
-            onLive?.({ type: 'discard', messageId: id });
+            emitTurn({ type: 'discard', messageId: id });
         }
         turns.clear();
     }
@@ -49,7 +58,7 @@ export function createChatCoreClient({
         if (turn.gone) {
             if (turns.get(id)?.started) {
                 stream.discardStreamingMessage(id);
-                onLive?.({ type: 'discard', messageId: id });
+                emitTurn({ type: 'discard', messageId: id });
             }
             turns.delete(id);
             await history.sync(scope);
@@ -74,13 +83,13 @@ export function createChatCoreClient({
                 return;
             }
             state.started = true;
-            onLive?.({ type: 'start', messageId: id, context });
+            emitTurn({ type: 'start', messageId: id, context });
             onChange?.();
         }
         for (const item of turn.append || []) {
             if (typeof item.text === 'string') {
                 stream.appendStreamChunk(id, item.text, context, id);
-                onLive?.({ type: 'data', messageId: id, context, chunk: item.text });
+                emitTurn({ type: 'data', messageId: id, context, chunk: item.text });
             } else if (item.calls) stream.appendStreamChunk(id, { vcpHostedToolCalls: item.calls }, context, id);
         }
         if (state.started && 'draft' in turn) {
@@ -101,7 +110,7 @@ export function createChatCoreClient({
             stream.discardStreamingMessage(id);
             history.remove(id);
         } else if (message) await history.sync(scope);
-        if (state.started) onLive?.({ type: turn.phase === 'failed' ? 'error' : 'end', messageId: id, context });
+        if (state.started) emitTurn({ type: turn.phase === 'failed' ? 'error' : 'end', messageId: id, context });
         onChange?.();
     }
 
@@ -208,9 +217,17 @@ export function createChatCoreClient({
     return {
         watch,
         command,
+        /** 订阅当前话题回复的实时事件，返回退订函数。别的话题的结局走主进程的 chat-core:finished。 */
+        onTurn(listener) {
+            turnListeners.add(listener);
+            return () => turnListeners.delete(listener);
+        },
+        /** 进行中回复所在的话题（任何话题）；已结束或不归核心的回复返回 null。 */
+        topicOf: messageId => speaking.get(messageId)?.topic || null,
         isReplying: scope => [...speaking.values()].some(item => sameScope(toScope(item.topic), scope)),
         dispose() {
             disposed = true;
+            turnListeners.clear();
             ++generation;
             controller?.abort();
         },

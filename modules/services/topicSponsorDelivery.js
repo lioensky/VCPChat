@@ -17,8 +17,8 @@ const DEFAULT_INVITE = '[系统提示:] 话题中有新的伙伴留言，现在�
  * Source topic is only an optional textual return address, not an authenticated
  * provenance assertion. No OneRing/AA protocol is introduced here.
  */
-function createTopicSponsorDelivery({ admission, resolver, findAgent, prepareDispatchTopic, getPolicy = () => ({}) }) {
-    if (!admission?.submit || !resolver?.resolve || typeof findAgent !== 'function') {
+function createTopicSponsorDelivery({ submission, resolver, findAgent, prepareDispatchTopic, getPolicy = () => ({}) }) {
+    if (!submission?.submit || !resolver?.resolve || typeof findAgent !== 'function') {
         throw new TypeError('TopicSponsor delivery dependencies missing');
     }
     const resolveRegisteredAgent = async (query, byId = false) => {
@@ -53,7 +53,7 @@ function createTopicSponsorDelivery({ admission, resolver, findAgent, prepareDis
         let dispatch = null;
         let title;
         if (isDispatch) {
-            if (typeof prepareDispatchTopic !== 'function' || typeof admission.getDispatchReceipt !== 'function') {
+            if (typeof prepareDispatchTopic !== 'function') {
                 throw new Error('当前宿主未接通新话题派工');
             }
             if (args.topic_id !== undefined) throw new TypeError('new_topic 不接受目的 topic_id');
@@ -68,8 +68,6 @@ function createTopicSponsorDelivery({ admission, resolver, findAgent, prepareDis
                 key: hash(['TopicSponsor.new_topic', requestId]),
                 fingerprint: hash([sourceId, args.target_agent.trim(), Boolean(args.sender_id), senderQuery.trim(), title, body, flowlock]),
             };
-            const accepted = admission.getDispatchReceipt(dispatch.key, dispatch.fingerprint);
-            if (accepted) return dispatchResult(accepted, accepted.scope, accepted.messageId, flowlock);
         }
 
         // Unknown or ambiguous names must not silently impersonate the host.
@@ -119,15 +117,21 @@ function createTopicSponsorDelivery({ admission, resolver, findAgent, prepareDis
                 ...(target.scope.itemType !== 'group' && triggersReply ? { isPluginIntent: true } : {}),
             },
         };
-        const accepted = await admission.submit({
+        const accepted = await submission.submit({
             scope: target.scope, message,
             requestId,
             triggerPolicy: triggersReply ? 'reply' : 'none',
             invitePrompt: isDispatch
                 ? '[系统提示:] 这是从另一个话题派来的独立任务。请按首条留言推进；需要回报时，使用 TopicSponsor 回复来源话题。'
                 : policy.prompt || DEFAULT_INVITE,
-        }, dispatch);
-        if (isDispatch) return dispatchResult(accepted, accepted.scope || target.scope, accepted.messageId || message.id, flowlock);
+        });
+        if (isDispatch) {
+            // 【待接通：聊天核心的派工回执】同一请求重发时，凭话题配置里的 taskDispatch 认出旧话题，
+            // 首条留言的标识固定，核心不会重复写入、也不会重复回复。核心提供回执后，这里改为
+            // submit 带 receipt:{key,fingerprint}，由核心给出 replayed 与 queued（见交接报告）。
+            return dispatchResult({ ...accepted, accepted: true, replayed: target.replayed === true },
+                target.scope, message.id, flowlock);
+        }
         return {
             ...accepted, topic_id: target.scope.topicId,
             target_id: target.scope.itemId, target_type: target.scope.itemType,

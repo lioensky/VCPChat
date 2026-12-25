@@ -97,6 +97,11 @@ function fakeServices({ topics = [{ id: 'topic_Nova', name: '默认' }] } = {}) 
             read: async ({ topicId }) => histories.get(topicId) || [],
             mutate: async ({ topicId }, fn) => { histories.set(topicId, await fn(histories.get(topicId) || [])); },
         }),
+        // 假的聊天核心：把交来的消息写进对应话题
+        submitTopicMessage: () => async ({ scope, message }) => {
+            histories.set(scope.topicId, [...(histories.get(scope.topicId) || []), message]);
+            return { success: true, queued: true, entryId: 'e1' };
+        },
     };
     return { services, histories, config: () => config };
 }

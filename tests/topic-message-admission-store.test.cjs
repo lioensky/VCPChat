@@ -20,8 +20,13 @@ test('journal missing, roundtrip, replacement and corrupt data', async t => {
     assert.deepEqual(await fs.readdir(root), ['journal.json']);
     await fs.writeFile(file, '{broken');
     await assert.rejects(store.load());
-    await fs.writeJson(file, { version: 3, entries: [] });
+    await fs.writeJson(file, { version: 4, entries: [] });
     await assert.rejects(store.load(), /corrupt/);
+    // 版本 3 多出的单聊派工回执不再读写；下次写入回到版本 2
+    await fs.writeJson(file, { version: 3, entries, standaloneLeases: [], dispatchReceipts: [{ key: 'k' }] });
+    assert.deepEqual(await store.loadState(), { entries, standaloneLeases: [] });
+    await store.save(entries);
+    assert.deepEqual(await fs.readJson(file), { version: 2, entries, standaloneLeases: [] });
     await fs.writeJson(file, { version: 2, entries: [] });
     await assert.rejects(store.loadState(), /lease journal/);
 });
@@ -84,7 +89,7 @@ test('disk restart clears interrupted ownership and pauses staging without histo
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-lease-recover-'));
     t.after(() => fs.remove(root));
     const store = createTopicMessageAdmissionStore(path.join(root, 'journal.json'));
-    const scope = { itemType: 'agent', itemId: 'a', topicId: 't' };
+    const scope = { itemType: 'group', itemId: 'a', topicId: 't' };
     const other = { ...scope, topicId: 'other' };
     const create = () => new TopicMessageAdmission({
         store, validate: async () => {},

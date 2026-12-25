@@ -51,7 +51,7 @@ export function installDeskPetBridge({ chatAPI, refs, itemListManager, chatManag
     });
 
     // 桌宠上点了停止：那条回复正显示在聊天里就按停止键走（界面状态一起收好）；
-    // 已经切到别的话题了就直接让主进程中止那条请求
+    // 已经切到别的话题了，归聊天核心的回复让核心停这个话题，其余直接让主进程中止那条请求
     chatAPI.onDeskPetInterrupt?.(async ({ messageId } = {}) => {
         if (typeof messageId !== 'string' || !messageId) return;
         const shown = [...document.querySelectorAll('#chatMessages .message-item.streaming')]
@@ -61,6 +61,12 @@ export function installDeskPetBridge({ chatAPI, refs, itemListManager, chatManag
             return;
         }
         try {
+            const topic = window.chatCoreClient?.topicOf(messageId);
+            if (topic) {
+                const result = await window.chatCoreClient.command('stop', { topic });
+                if (!result?.success) throw new Error(result?.error || '中止未确认');
+                return;
+            }
             await chatAPI.interruptVcpRequest?.({ messageId });
         } catch (error) {
             console.warn('[DeskPet] interrupt failed:', error);

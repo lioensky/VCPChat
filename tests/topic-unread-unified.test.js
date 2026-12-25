@@ -154,6 +154,7 @@ test('TopicSponsor, MobileSync, and DeskPet idleChat stamp authoritative unreadS
         text: '今天天气不错～',
         updateConfig,
         historyQueue,
+        submit: async () => ({ success: true, queued: true }),
         now: 500,
     });
     cfg = await manager.readAgentConfig('hana');
@@ -169,6 +170,7 @@ test('TopicSponsor, MobileSync, and DeskPet idleChat stamp authoritative unreadS
         text: '晚上喝热咖啡吗？',
         updateConfig,
         historyQueue,
+        submit: async () => ({ success: true, queued: true }),
         now: 600,
     });
     cfg = await manager.readAgentConfig('hana');
