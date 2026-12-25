@@ -4,20 +4,123 @@
   "version": "1.0.0",
   "description": "通过本地规则服务提交游戏动作及可选公开发言、表情。开桌由游戏界面完成。使用本次私有邀请中的matchId、decisionId、revision，署名须对应本桌Agent。不要使用ink或archery。非法动作不会推进牌局，读取错误后修正重试。",
   "pluginType": "hybridservice",
-  "communication": { "protocol": "direct", "timeout": 120000 },
-  "entryPoint": { "type": "nodejs", "script": "GameControllerService.js" },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 120000
+  },
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "GameControllerService.js"
+  },
   "capabilities": {
     "invocationCommands": [
       {
         "command": "GetObservation",
         "description": "查询自己座位的私有观察。必需maid或valet署名、matchId、decisionId、revision。其他玩家的手牌不会返回。旧决策被拒绝。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」小克「末」,\ntool_name:「始」GameController「末」,\ncommand:「始」GetObservation「末」,\nmatchId:「始」使用邀请中的matchId「末」,\ndecisionId:「始」使用邀请中的decisionId「末」,\nrevision:「始」0「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」小克「末」,\ntool_name:「始」GameController「末」,\ncommand:「始」GetObservation「末」,\nmatchId:「始」使用邀请中的matchId「末」,\ndecisionId:「始」使用邀请中的decisionId「末」,\nrevision:「始」0「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetObservation",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "matchId",
+            "decisionId",
+            "revision"
+          ],
+          "properties": {
+            "matchId": {
+              "type": "string",
+              "description": "对局邀请提供的唯一 matchId"
+            },
+            "decisionId": {
+              "type": "string",
+              "description": "当前回合决策邀请提供的 decisionId"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "当前牌桌状态修订号整数"
+            }
+          }
+        },
+        "shortDescription": "凭当前回合可信决策绑定读取本座位私有手牌与牌桌观察状态"
       },
       {
         "command": "SubmitAction",
         "description": "提交动作。必需maid或valet署名、matchId、decisionId、revision、submissionId、action。submissionId为1至100字符的字母数字下划线或连字符；重发同一动作沿用原ID，失败后修正动作可使用新ID。斗地主action=bid/play/pass；bid提供0至3的bid；play提供实体牌ID的cards JSON数组；pass无需cards。speech是可选公开文本，emoteUrl是可选HTTP/HTTPS表情图片URL。只有合法提交才发布表达；不说话时省略。accepted=false须修正，不能当成功。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」小克「末」,\ntool_name:「始」GameController「末」,\ncommand:「始」SubmitAction「末」,\nmatchId:「始」使用邀请中的matchId「末」,\ndecisionId:「始」使用邀请中的decisionId「末」,\nrevision:「始」0「末」,\nsubmissionId:「始」xiaoke-bid-1「末」,\naction:「始」bid「末」,\nbid:「始」1「末」,\nspeech:「始」我叫一分。 「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」小克「末」,\ntool_name:「始」GameController「末」,\ncommand:「始」SubmitAction「末」,\nmatchId:「始」使用邀请中的matchId「末」,\ndecisionId:「始」使用邀请中的decisionId「末」,\nrevision:「始」0「末」,\nsubmissionId:「始」xiaoke-bid-1「末」,\naction:「始」bid「末」,\nbid:「始」1「末」,\nspeech:「始」我叫一分。 「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SubmitAction",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "matchId",
+            "decisionId",
+            "revision",
+            "submissionId",
+            "action"
+          ],
+          "properties": {
+            "matchId": {
+              "type": "string",
+              "description": "对局邀请提供的唯一 matchId"
+            },
+            "decisionId": {
+              "type": "string",
+              "description": "当前回合决策邀请提供的 decisionId"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "当前牌桌状态修订号整数"
+            },
+            "submissionId": {
+              "type": "string",
+              "description": "1-100 位字母数字下划线或连字符组成的幂等提交 ID"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "bid",
+                "play",
+                "pass"
+              ],
+              "description": "动作类型：bid 叫分，play 出牌，pass 不出"
+            },
+            "bid": {
+              "type": "integer",
+              "enum": [
+                0,
+                1,
+                2,
+                3
+              ],
+              "description": "action=bid 时的叫分值（0-3）"
+            },
+            "cards": {
+              "type": [
+                "array",
+                "string"
+              ],
+              "description": "action=play 时的实体牌 ID 数组或 JSON 数组字符串"
+            },
+            "speech": {
+              "type": "string",
+              "description": "可选随合法动作同步发布的公开台词文本"
+            },
+            "emoteUrl": {
+              "type": "string",
+              "description": "可选随合法动作同步展示的 HTTP/HTTPS 表情图片 URL"
+            }
+          }
+        },
+        "shortDescription": "提交当前决策回合的叫分、出牌或不出动作及可选公开台词与表情"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 仅在收到有效桌内决策邀请后调用，依靠顶层 `maid` 或 `valet` 署名并原样传入邀请绑定的 `matchId`、`decisionId` 与 `revision`；先调 `GetObservation` 查看本座私有手牌观察，再以唯一幂等 `submissionId` 调用 `SubmitAction` 提交叫分或出牌动作。"
 }

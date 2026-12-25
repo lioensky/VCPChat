@@ -95,178 +95,1771 @@
     "invocationCommands": [
       {
         "command": "CreateWorkspace",
-        "description": "登记中央工作区 path(绝对路径), alias?, createDir?(默认false)。所有工程命令必须署名 maid/valet/agent。"
+        "description": "登记中央工作区 path(绝对路径), alias?, createDir?(默认false)。所有工程命令必须署名 maid/valet/agent。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreateWorkspace",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "相对工程根目录的文件路径（支持 :M-N 行范围、#限定符号名 或 @alias/path 联邦跨仓只读）"
+            },
+            "alias": {
+              "type": "string",
+              "description": "工作区别名或联邦挂载子仓别名（如 tb）"
+            },
+            "createDir": {
+              "type": "boolean",
+              "description": "目录不存在时是否自动创建"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "登记中央工作区，需宿主授权"
       },
       {
         "command": "Query",
         "description": "可信工程组合查询。projectId、code 必填；format=auto（默认，原生结果及一层组合呈现 Markdown，自定义对象保留 JSON）|md（未知值用 JSON 代码块）|json（原始值，事务与诊断另附）|compact（精简结构视图）。投影只影响回执文本，精确字段用 json；code 是可 await 的 JS 函数体，return 可序列化值。一次完成定位→关联→筛选；优先返回计数、路径、行号和样本。scope=project（默认）或 workspace，timeoutMs 默认 10000，最大 30000；默认输出 16 KiB（序列化前按标量/紧凑证据优先增量投影，缺口自动上浮回执诊断；q.files/q.search/q.refs/q.unitCallers 可读 .meta 覆盖率三态）。12 个查询方法先 await 再取字段，2 个暂存方法同步。\n  - q.files(glob?)、q.outline(path)、q.symbols({name?, kind?, glob?, exact?, limit?})\n  - q.refs(name, {path?, glob?, includeTests?, limit?, budgetMs?, maxPerFile?})：跨文件声明与引用置信度分层\n  - q.graph(glob? | {glob?})：持久化增量图（强制 static 纯静态模式），返回句柄含 .files()、.depsOf(p)、.rdepsOf(p)、.ipc()、.stats、.truncated\n  - q.read('file' | 'file:M-N' | 'file:head:N' | 'file:tail:N' | 'file#sym')：起始行超总行数返回空串 \"\" 并附非致命提示，整文件或切片超 512KB 按行安全截断，缺失路径自动提示同名候选\n  - q.search(query, {glob?, is_regex?, case_sensitive?, context_lines?, max_results?})：触及扫描预算只软停止并保留已得命中；glob 采用无回溯动态规划匹配器，支持嵌套花括号 {a,b}\n  - q.history({path?, glob?, query?, content?, actor?, op?, batch?, todo?, since?, until?, limit?}) 与 q.diff('bN' | 'nN' | 'path' | {node?, batch?, path?, staged?, contextLines?})：查询施工账本历史/补丁或工作区 Git diff\n`q.slice('file:line', {prop?, col?, budget?})` 或 `q.slice({entry, line|offset, prop?, files?})`：从 JS/TS 消费点倒查字段，读 presence/source/stop；unknown 不等于缺失。\n`q.unit('file#函数' | 'file', {deep?:true, snippet?:boolean|0..5})`：JS/TS/TSX、Python、Rust 的纯静态结构定位（def/params、bindings、calls、returns、imports、exports，不绑定施工胶囊）。默认不深入嵌套函数；writes 是静态写入点，不是执行次数或最终值；传 snippet:true（±1行）或 0..5 可零额外读盘为 def/calls/writes/returns 附带带行号局部源码（压缩长行居中截断），免二次 q.read。\n`q.unitCallers('file#符号' | {path,symbol}, {includeTests?,maxFiles?,maxCalls?,snippet?:boolean|0..5})`：跨文件静态调用候选，按 files 分组或用 calls 平铺；每条调用附带真实匹配依据 `resolution`（`same-file-binding`、`import-direct`、`import-alias`、`import-default`、`namespace-member`、`inline-require`、`scoped-path`、`use-scoped-path`）与结构化证据链 `evidence`（含语法来源、`lexical-binding`/`alias`/`member-access`/`scoped-path`、`reexport-chain`/`reexport-alias`/`wildcard-reexport`、`qualified-target` 及 `def-verified`/`def-unverified`，不含拍脑袋置信分），传 snippet 可同步带出调用现场局部源码直接定夺或 stageEdit。动态分派可能漏报；truncated=false 也不保证找全。\n`q.stageEdit(path, step)` 暂存文本（如 {target,replace}）；或 `q.stageEdit(node, step)` 用同次查询原节点（def、参数、调用、实参、写入值、返回），勿复制或与文本模式混用。每步选一：replace、wrap:[前,后]、insertBefore、insertAfter、appendArg（调用）、appendParam（带括号的 def）。同步 `q.stagedEdits()` 查 count/files，最多 256 步。双路径提交（共享公共 EditPlan 内核，commit 与 reason 正交）：`commit` 控制是否执行写盘（严格布尔，默认 false，绝不把字符串 \"false\" 误判为 true），`reason` 仅作审计原因。明确规则一步直写需同时显式传入 `commit=true` 与非空字符串 `reason`（可选 `todo`），不绕胶囊直通公共修改计划内核完成预检、语法校验与原子落盘，成功返查询值、精简变更摘要、批次号 bN、告警与波及测试（完整 diff 入账本，按需用 GetNodeDiff/q.diff 查；仅限 scope=project，commit=true 缺/空 reason 报参数错，staged=0 时跳过写入不生成空批次，脚本异常、漂移、歧义或语法失败整批零写盘）；省略 `commit` 或传 `commit=false` 始终只读预演（即使同时传了 `reason` 亦绝不写盘，而是安全降级为预演并保留拟议原因、在 scope=project 下签发 15 分钟一次性薄壳 capsuleId 与差分预览），核对后另调 `EditCode(projectId,capsuleId,reason)` 原子提交；无票、漂移、截断、歧义先复查，不盲写。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Query「末」,\nprojectId:「始」p123「末」,\ncode:「始」const r = await q.unitCallers('src/api.ts#send');\nreturn { total: r.totalCalls, truncated: r.truncated, sites: r.calls.slice(0, 12).map(c => [c.path, c.line, c.callee]) };「末」\n<<<[END_TOOL_REQUEST]>>>\n\n明确规则一步直写（显式传入 commit=true 与 reason 及可选 todo 直通公共修改计划内核，不绕胶囊）:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Query「末」,\nprojectId:「始」p123「末」,\ncommit:「始」true「末」,\nreason:「始」为 send 定义与单处确认调用补齐 priority 参数「末」,\ntodo:「始」2「末」,\ncode:「始」const u = await q.unit('src/api.ts#send');\nconst r = await q.unitCallers('src/api.ts#send', { includeTests: true });\nif (r.truncated || r.calls.length !== 1 || u.def?.params.length !== 1) return { stop: '与预期不符', total: r.totalCalls };\nq.stageEdit(u.def, { appendParam: 'priority = 1' });\nq.stageEdit(r.calls[0], { appendArg: '1' });\nreturn q.stagedEdits();「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Query「末」,\nprojectId:「始」p123「末」,\ncode:「始」const r = await q.unitCallers('src/api.ts#send');\nreturn { total: r.totalCalls, truncated: r.truncated, sites: r.calls.slice(0, 12).map(c => [c.path, c.line, c.callee]) };「末」\n<<<[END_TOOL_REQUEST]>>>\n\n明确规则一步直写（显式传入 commit=true 与 reason 及可选 todo 直通公共修改计划内核，不绕胶囊）:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Query「末」,\nprojectId:「始」p123「末」,\ncommit:「始」true「末」,\nreason:「始」为 send 定义与单处确认调用补齐 priority 参数「末」,\ntodo:「始」2「末」,\ncode:「始」const u = await q.unit('src/api.ts#send');\nconst r = await q.unitCallers('src/api.ts#send', { includeTests: true });\nif (r.truncated || r.calls.length !== 1 || u.def?.params.length !== 1) return { stop: '与预期不符', total: r.totalCalls };\nq.stageEdit(u.def, { appendParam: 'priority = 1' });\nq.stageEdit(r.calls[0], { appendArg: '1' });\nreturn q.stagedEdits();「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Query",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "code"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "code": {
+              "type": "string",
+              "description": "在工程上下文内执行的异步查询与重构 JS 函数体（使用 q.* 原语并 return 结果）"
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "description": "单次执行超时毫秒数"
+            },
+            "scope": {
+              "type": "string",
+              "description": "检索作用域：project 仅当前工程，workspace 扩展至所属工作区",
+              "enum": [
+                "project",
+                "workspace"
+              ]
+            },
+            "format": {
+              "type": "string",
+              "description": "Query 回执输出格式：auto、md、json 或 compact",
+              "enum": [
+                "auto",
+                "md",
+                "json",
+                "compact"
+              ]
+            },
+            "commit": {
+              "type": "boolean",
+              "description": "配合 q.stageEdit 与非空 reason 设为 true 时一步原子直写落盘（默认 false 只读预演）"
+            },
+            "reason": {
+              "type": "string",
+              "description": "本次代码修改、文件变更或回退的审计原因说明"
+            },
+            "todo": {
+              "type": "string",
+              "description": "关联推进的 Todo 序号（自动将该项置为 doing 并绑定批次）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "在可信工程内组合查询与结构重构（12查询原语：q.files/search/read/outline/symbols/refs/graph/history/diff + q.unit/unitCallers/slice 及 .meta 覆盖率三态"
       },
       {
         "command": "Bash",
         "description": "在可写工程运行一次非交互 Bash。projectId、script 必填，可选 workdir、timeoutMs、maxBytes。timeoutMs 默认 30000，范围 1..175000。宿主 BASH_ENABLED 或可信 executionContext.allowBash 必须开启；工具参数不能授权。workdir 是起点不是沙箱，写盘不生成 Forge 回滚快照。Windows 临时脚本路径为 $0。分别报告 stdout、stderr、退出码、超时和截断；运行 node --test / cargo test / pytest 时自动附带真值收据（识别 0 passed / skipped>0 的 FAKE_GREEN）及活体二进制漂移提示。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Bash「末」,\nprojectId:「始」p123「末」,\nscript:「始」git status --short「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Bash「末」,\nprojectId:「始」p123「末」,\nscript:「始」git status --short「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Bash",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "script"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "script": {
+              "type": "string",
+              "description": "在可写工程内执行的非交互 Bash 脚本内容"
+            },
+            "workdir": {
+              "type": "string",
+              "description": "命令执行起始目录（相对工程根或绝对路径）"
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "description": "单次执行超时毫秒数"
+            },
+            "maxBytes": {
+              "type": "integer",
+              "description": "标准输出与错误流最大捕获字节数"
+            }
+          }
+        },
+        "shortDescription": "在可信可写工程中运行非交互 Bash，用于构建、测试和诊断（测试运行自动附带 PASS/FAIL/FAKE_GREEN 真值收据）"
       },
       {
         "command": "EvalSymbol",
         "description": "可信工程的函数试跑器（不是安全沙箱）。必需 projectId、path=文件#符号；复用 AST 定位，可用 symbol、pick、line 消歧。JS/CJS/ESM 调用真实模块的可访问导出函数/对象方法，Python 按包导入调用函数，Rust 仅运行已有标准 #[test]，不支持临时 harness。args 为 JSON 参数数组；kwargs 为 Python JSON 关键字参数对象；setup 为对应语言异步准备函数体，返回参数数组，与 args 互斥，不能修改目标模块词法作用域。timeoutMs 为总截止时间：JS/Py 默认5000、Rust100000，上限110000。Rust 可选 package、features；运行目标歧义用 testPick（不要与 AST pick 混用）。工程根 .projectforge-eval.json 可配置 node/python/cargo 可执行文件；Python 优先配置、工程 .venv、PATH，失败不换环境。Rust 使用离线 Cargo 编译再精确匹配测试，零/ignored 测试绝不报通过。返回 returned 仅代表函数返回，passed 仅代表实际测试通过；typed-v1 返回值和有界日志在 details 中，默认简报。模块加载/setup 都可能写盘联网；只允许可写工程，默认不生成施工快照，不保证被测代码无副作用或结果可重复。",
-        "example": "command=EvalSymbol, projectId=p123, path=src/math.py#normalize, args=[[3,4]], timeoutMs=5000"
+        "example": "command=EvalSymbol, projectId=p123, path=src/math.py#normalize, args=[[3,4]], timeoutMs=5000",
+        "invocation": {
+          "routeKey": "command",
+          "command": "EvalSymbol",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "path"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对工程根目录的文件路径（支持 :M-N 行范围、#限定符号名 或 @alias/path 联邦跨仓只读）"
+            },
+            "symbol": {
+              "type": "string",
+              "description": "目标函数、类或方法的限定符号名"
+            },
+            "pick": {
+              "type": "integer",
+              "description": "多候选消歧序号（如 2、1,3、all 或 步骤:候选）"
+            },
+            "line": {
+              "type": "integer",
+              "description": "辅助消歧的近似行号"
+            },
+            "args": {
+              "type": "string",
+              "description": "传给被测函数的参数数组或 JSON 数组字符串（与 setup 互斥）"
+            },
+            "kwargs": {
+              "type": "string",
+              "description": "传给 Python 被测函数的 JSON 关键字参数字符串"
+            },
+            "setup": {
+              "type": "string",
+              "description": "被测函数执行前的异步准备代码体（返回参数数组，与 args 互斥）"
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "description": "单次执行超时毫秒数"
+            },
+            "package": {
+              "type": "string",
+              "description": "Rust workspace 指定子包名"
+            },
+            "features": {
+              "type": "string",
+              "description": "Cargo 编译启用的特性列表"
+            },
+            "target": {
+              "type": "string",
+              "description": "精确替换的目标原代码片段，或 Trace 链路目标（ipc:/api:/global:/page:/file:），或 Rust 测试目标"
+            },
+            "testPick": {
+              "type": "integer",
+              "description": "Rust 多个测试命中时的运行目标消歧序号"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "执行可信工程代码，非沙箱，可写盘联网"
       },
       {
         "command": "ListWorkspaces",
         "description": "列出已登记的工作区（别名、路径、是否启用、当前工作区）。工程只能建在已启用的工作区内。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListWorkspaces「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListWorkspaces「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListWorkspaces",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "列出工作区"
       },
       {
         "command": "CreateProject",
         "description": "创建工程并获得 projectId。name 必需；workspace 可选（工作区别名，不填则用当前工作区或唯一工作区）；dir 可选（工作区内子目录，作为工程根）；todos 可选（换行或逗号分隔的待办列表）。之后所有文件路径都相对工程根书写。home 可选：工程首页，即这件工作的计划（见 UpdateHome）。短活一句目标就够，不必写；要跨很多轮、中途会被插话的工作，用二级标题写 目标、已定要求（用户明确作出的决定；偏好、你自己的承诺、还在比较的备选分开标）、当前工作（在解决什么，做到什么程度就往下走）、尚未处理（还欠着的事）、待用户回应（问过用户、还没得到明确回答的事），路线、暂缓（谁定的、为什么）、已否定用得上再加。话题里第一份写了首页的工程就是本话题的主工作；当轮的小活另建工程不影响主工作。用户中途的话：先想清楚它改了什么、没改什么，没提到的要求仍然有效；放弃、暂缓、缩小范围要在回复里明说；有实质变化时更新首页，不必每轮重写。上一轮问用户的事这轮还没答，就接着问。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」CreateProject「末」,\nname:「始」登录页重构「末」,\nworkspace:「始」vcpchat「末」,\ntodos:「始」拆分表单组件\n补充输入校验\n编写单元测试「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」CreateProject「末」,\nname:「始」登录页重构「末」,\nworkspace:「始」vcpchat「末」,\ntodos:「始」拆分表单组件\n补充输入校验\n编写单元测试「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreateProject",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "工程名称或待查找的符号名/限定名"
+            },
+            "workspace": {
+              "type": "string",
+              "description": "已登记工作区别名或 ID"
+            },
+            "dir": {
+              "type": "string",
+              "description": "工作区内的子目录相对路径"
+            },
+            "todos": {
+              "type": "string",
+              "description": "初始待办事项列表（数组或换行/逗号分隔）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "创建工程"
       },
       {
         "command": "ListProjects",
         "description": "列出工程，按最近更新时间倒序，默认只返回最新 10 个；limit 可选（正整数，手动指定返回数量）。workspace 可选：工作区别名/ID 或 all（默认全部）；query 可选按名称关键字/完整工程 ID 过滤；includeDeleted=true 显示已删除工程。返回 ID、名称、状态、todo 进度、是否有报告；有施工话题登记时，附署名、登记时间、话题 ID。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListProjects「末」,\nworkspace:「始」all「末」\n<<<[END_TOOL_REQUEST]>>>\n\n手动列出最新 20 个工程:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListProjects「末」,\nlimit:「始」20「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListProjects「末」,\nworkspace:「始」all「末」\n<<<[END_TOOL_REQUEST]>>>\n\n手动列出最新 20 个工程:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListProjects「末」,\nlimit:「始」20「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListProjects",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "description": "已登记工作区别名或 ID"
+            },
+            "query": {
+              "type": "string",
+              "description": "搜索关键词或正则表达式"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "最大返回条数上限"
+            },
+            "includeDeleted": {
+              "type": "boolean",
+              "description": "是否包含已软删除的工程记录"
+            }
+          }
+        },
+        "shortDescription": "列出工程，默认最新10个"
       },
       {
         "command": "SearchProjects",
         "description": "搜索指定工作区下已登记的工程（不扫描磁盘目录）。workspace 必需（工作区别名或 ID，不能为 all）；query 必需（工程名称关键字或完整工程 ID，也可用 keyword）。按最近更新时间倒序，默认返回最新 10 个匹配工程；limit 可选（正整数，指定返回数量）；includeDeleted=true 包含已删除工程。支持查询已停用工作区。有施工话题登记时，附署名、登记时间、话题 ID。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」SearchProjects「末」,\nworkspace:「始」vcpchat「末」,\nquery:「始」登录「末」,\nlimit:「始」5「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」SearchProjects「末」,\nworkspace:「始」vcpchat「末」,\nquery:「始」登录「末」,\nlimit:「始」5「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SearchProjects",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "workspace",
+            "query"
+          ],
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "description": "已登记工作区别名或 ID"
+            },
+            "query": {
+              "type": "string",
+              "description": "搜索关键词或正则表达式"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "最大返回条数上限"
+            },
+            "includeDeleted": {
+              "type": "boolean",
+              "description": "是否包含已软删除的工程记录"
+            }
+          }
+        },
+        "shortDescription": "搜索指定工作区工程"
       },
       {
         "command": "GetProject",
         "description": "轻量读取工程：首页（如有，放在最前）、名称、根目录、todo 进度、改动统计、最近开发脉络（按批次列出 reason 与涉及文件）、验收报告（如有）。projectId 必需；timeline 可选（显示条数，默认 8）。有施工话题登记时，附署名、登记时间、话题 ID。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」GetProject「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」GetProject「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetProject",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "timeline": {
+              "type": "integer",
+              "description": "GetProject 展示的最近开发脉络批次条数（默认 8）"
+            }
+          }
+        },
+        "shortDescription": "读取工程、待办与最近脉络"
       },
       {
         "command": "RegisterWorkTopic",
         "description": "可选：主动在工程中登记本次施工所在的单聊或群聊话题，供其他 Agent 将问题发回原话题。不绑定编辑，也不记录聊天内容。必需：projectId、topicId 和现有操作者署名 maid；时间由系统生成。同一工程同一署名同一话题再次登记只刷新时间，不新增记录。工程的三种查询均会附上已登记列表。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RegisterWorkTopic「末」,\nprojectId:「始」p1a2b「末」,\ntopicId:「始」topic_1234567890「末」,\nmaid:「始」小克「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RegisterWorkTopic「末」,\nprojectId:「始」p1a2b「末」,\ntopicId:「始」topic_1234567890「末」,\nmaid:「始」小克「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RegisterWorkTopic",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "topicId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "topicId": {
+              "type": "string",
+              "description": "关联登记或读取的目标话题 ID（如 topic_xxx）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "登记真实或虚拟施工话题"
       },
       {
         "command": "UpdateHome",
         "description": "写或改工程首页（这件工作的计划：目标、已定要求、当前工作、尚未处理、待用户回应，路线、暂缓、已否定按需）。projectId、content 必需；section 可选：写了就只替换标题包含它的那一节（没有就加一节），其他节原样保留；不写就整页替换。main 可选：true 表示把这个工程设为本话题的主工作（用户换了整件工作时用；平时第一份写了首页的工程自动是主工作，只看别的工程不会换）。首页上限 2 万字，已完成的细节不必留在首页（开发脉络里有）。首页存在 Forge 数据目录，不写进工程目录。",
-        "example": "<<<[TOOL_REQUEST]>>>\n\ntool_name:「始」ProjectForge「末」,\n\ncommand:「始」UpdateHome「末」,\n\nprojectId:「始」p1a2b「末」,\n\nsection:「始」已定要求「末」,\n\ncontent:「始」- 表单校验沿用现有规则（用户明确）\n- 暂不改登录接口（用户偏好，可再讨论）「末」\n\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\n\ntool_name:「始」ProjectForge「末」,\n\ncommand:「始」UpdateHome「末」,\n\nprojectId:「始」p1a2b「末」,\n\nsection:「始」已定要求「末」,\n\ncontent:「始」- 表单校验沿用现有规则（用户明确）\n- 暂不改登录接口（用户偏好，可再讨论）「末」\n\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "UpdateHome",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "content"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "content": {
+              "type": "string",
+              "description": "工程首页或指定章节的 Markdown 正文（上限 20000 字）"
+            },
+            "section": {
+              "type": "string",
+              "description": "仅局部替换或新增包含该标题的工程首页二级章节（省略则整页替换）"
+            },
+            "main": {
+              "type": "boolean",
+              "description": "是否将该工程设为当前话题的主工作（默认首份写首页的工程自动为主工作）"
+            }
+          }
+        },
+        "shortDescription": "写入或按章节局部更新跨轮工程首页计划（目标、已定要求、当前工作与待回应事项）"
       },
       {
         "command": "UpdateTodos",
         "description": "更新 todo。projectId 必需。add：新增（换行或逗号分隔）；done / doing / pending / blocked / remove：序号列表（如 1,3）；seq + title / note：修改单项。编辑时带 todo=序号 会自动把该项标为 doing 并关联改动。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」UpdateTodos「末」,\nprojectId:「始」p1a2b「末」,\ndone:「始」1,2「末」,\nadd:「始」补充文档「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」UpdateTodos「末」,\nprojectId:「始」p1a2b「末」,\ndone:「始」1,2「末」,\nadd:「始」补充文档「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "UpdateTodos",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "add": {
+              "type": "string",
+              "description": "新增的待办事项标题列表"
+            },
+            "done": {
+              "type": "string",
+              "description": "标记为已完成的待办序号列表（如 1,3）"
+            },
+            "doing": {
+              "type": "string",
+              "description": "标记为进行中的待办序号列表"
+            },
+            "pending": {
+              "type": "string",
+              "description": "重置为待处理的待办序号列表"
+            },
+            "blocked": {
+              "type": "string",
+              "description": "标记为受阻的待办序号列表"
+            },
+            "remove": {
+              "type": "string",
+              "description": "移除的待办序号列表"
+            },
+            "seq": {
+              "type": "integer",
+              "description": "单独修改标题或备注的目标待办序号"
+            },
+            "title": {
+              "type": "string",
+              "description": "更新后的待办标题"
+            },
+            "note": {
+              "type": "string",
+              "description": "更新后的待办进展备注"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "更新待办"
       },
       {
         "command": "ReadCode",
         "description": "读取工程文件，默认带行号（showLine=false 关闭）。path：单个文件，可写成 src/a.js:40-80 指定行范围；lines：行范围（head:N、tail:N、M-N、N）；paths：多个文件（换行或逗号分隔，每项都可带 :M-N）；glob：通配批量读取（如 shots/*.png）。图片/音视频以多模态 image_url 返回，PDF/Word/Excel 自动提取文本。find：在所选文件中查找文本（多个关键词写 a|b，各自按字面量匹配后取并集；\\| 匹配字面竖线，|| 始终按字面量；多行查询不拆分），返回每处命中的行号、所在函数和上下文（用于同名代码消歧）。\n按符号读取（覆盖 C/C++、Go、Java、Rust、Python、C#、Lua、JS/TS/Vue 等 12 门主流语言）：path=src/a.js#Store.putBlob，或 path + symbol=Store.putBlob（Rust 可写 Store::put_blob）；paths 中每项也可写 文件#符号。默认读取含紧邻前置注释 / JSDoc / 装饰器的完整定义；range=body 从签名行起；context=N 前后各多读 N 行。同名多处时列出候选，加 pick=序号 或 line=近似行号 消歧。支持联邦挂载子仓 @alias/rel/path 跨仓只读；单文件读取底部自动投影直接导入契约；亦可传 capsuleId（可选 slot/lines/find）按需查阅未落盘的草稿胶囊正文。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ReadCode「末」,\nprojectId:「始」p1a2b「末」,\npaths:「始」src/login.js:1-60\nsrc/validate.js「末」\n<<<[END_TOOL_REQUEST]>>>\n\n批量读截图:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ReadCode「末」,\nprojectId:「始」p1a2b「末」,\nglob:「始」artifacts/shots/*.png「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ReadCode「末」,\nprojectId:「始」p1a2b「末」,\npaths:「始」src/login.js:1-60\nsrc/validate.js「末」\n<<<[END_TOOL_REQUEST]>>>\n\n批量读截图:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ReadCode「末」,\nprojectId:「始」p1a2b「末」,\nglob:「始」artifacts/shots/*.png「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ReadCode",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对工程根目录的文件路径（支持 :M-N 行范围、#限定符号名 或 @alias/path 联邦跨仓只读）"
+            },
+            "paths": {
+              "type": "string",
+              "description": "多个文件路径列表（支持数组或换行/逗号分隔，每项可附 :M-N 或 #符号）"
+            },
+            "glob": {
+              "type": "string",
+              "description": "文件通配过滤表达式（如 src/**/*.js）"
+            },
+            "lines": {
+              "type": "string",
+              "description": "读取或编辑行区间（支持 head:N、tail:N、M-N 或单行号）"
+            },
+            "find": {
+              "type": "string",
+              "description": "文件内字面量检索词（多词以 | 分隔取并集）"
+            },
+            "showLine": {
+              "type": "boolean",
+              "description": "是否在返回源码中附带行号前缀（默认 true）"
+            },
+            "symbol": {
+              "type": "string",
+              "description": "目标函数、类或方法的限定符号名"
+            },
+            "range": {
+              "type": "string",
+              "description": "符号截取范围：full 含紧邻前置注释与装饰器，body 从签名行起",
+              "enum": [
+                "full",
+                "body"
+              ]
+            },
+            "context": {
+              "type": "integer",
+              "description": "符号或命中行前后额外展开的上下文行数"
+            },
+            "pick": {
+              "type": "integer",
+              "description": "多候选消歧序号（如 2、1,3、all 或 步骤:候选）"
+            },
+            "line": {
+              "type": "integer",
+              "description": "辅助消歧的近似行号"
+            },
+            "capsuleId": {
+              "type": "string",
+              "description": "Query(q.stageEdit) 预检签发或失败暂存的施工胶囊 ID"
+            },
+            "slot": {
+              "type": "integer",
+              "description": "施工草稿胶囊中的步骤槽位序号（从 1 开始）"
+            }
+          }
+        },
+        "shortDescription": "读文件/多模态或查阅未落盘施工胶囊"
       },
       {
         "command": "Outline",
         "description": "列出文件的符号大纲（函数 / 类 / 方法 / 对象 / 接口 / 类型…，按层级缩进）。每项给出签名行到结束行 L起-止，以及含前置注释的起点（注释自 L），比读全文省大量 token。projectId 必需；path 或 paths（多个，换行或逗号分隔；支持 @alias/rel/path 联邦跨仓只读）。可选 depth=N（只显示前 N 层）、kind（按类别过滤，如 function,method）。支持全量 12 门主流语言（含 .vue SFC 零偏移原位解析、C/C++ 类内纯方法原型声明与 Go 包变量/接口方法），其他文件请用 ReadCode + lines / find。结果中的 `文件#限定名` 可直接回填 ReadCode / EditCode / MoveCode / CopyCode。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Outline「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/store.js「末」,\ndepth:「始」2「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Outline「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/store.js「末」,\ndepth:「始」2「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Outline",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对工程根目录的文件路径（支持 :M-N 行范围、#限定符号名 或 @alias/path 联邦跨仓只读）"
+            },
+            "paths": {
+              "type": "string",
+              "description": "多个文件路径列表（支持数组或换行/逗号分隔，每项可附 :M-N 或 #符号）"
+            },
+            "depth": {
+              "type": "integer",
+              "description": "符号大纲最大展开层级深度"
+            },
+            "kind": {
+              "type": "string",
+              "description": "AST 符号类别过滤（如 function,class,method）"
+            }
+          }
+        },
+        "shortDescription": "列文件符号大纲（12语言AST与二进制节区，支持 @alias/path 联邦跨仓只读）"
       },
       {
         "command": "FindSymbol",
         "description": "在工程内按名称查找定义（AST 解析，遵守 .gitignore 与默认忽略目录），每条返回 `路径#限定名 · L起-止 · kind · 签名` 及扫描统计。projectId、name 必需（符号名或限定名，如 putBlob、Store.putBlob、Store::put_blob）。可选 kind、glob（限定文件范围，如 src/**/*.js）、exact=true（只要全等或限定名后缀）、limit（默认 20，最多 500）、scope=workspace（扩大到所属工作区根，工程外结果只读）。典型流程：FindSymbol → ReadCode path=文件#符号 → EditCode path=文件#符号，全程不写行号。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」FindSymbol「末」,\nprojectId:「始」p1a2b「末」,\nname:「始」Store.putBlob「末」\n<<<[END_TOOL_REQUEST]>>>\n\n按符号读取:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ReadCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/store.js#Store.putBlob「末」\n<<<[END_TOOL_REQUEST]>>>\n\n按符号替换（含 JSDoc 的整个定义）:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」EditCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/store.js#Store.putBlob「末」,\nreason:「始」写入前先去重「末」,\ncontent:「始ESCAPE」    /** 写入快照（已存在则跳过） */\n    putBlob(buffer) {\n        const hash = sha256(buffer);\n        if (!this.hasBlob(hash)) this.insertBlob(hash, buffer);\n        return hash;\n    }「末ESCAPE」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」FindSymbol「末」,\nprojectId:「始」p1a2b「末」,\nname:「始」Store.putBlob「末」\n<<<[END_TOOL_REQUEST]>>>\n\n按符号读取:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ReadCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/store.js#Store.putBlob「末」\n<<<[END_TOOL_REQUEST]>>>\n\n按符号替换（含 JSDoc 的整个定义）:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」EditCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/store.js#Store.putBlob「末」,\nreason:「始」写入前先去重「末」,\ncontent:「始ESCAPE」    /** 写入快照（已存在则跳过） */\n    putBlob(buffer) {\n        const hash = sha256(buffer);\n        if (!this.hasBlob(hash)) this.insertBlob(hash, buffer);\n        return hash;\n    }「末ESCAPE」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "FindSymbol",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "name"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "name": {
+              "type": "string",
+              "description": "工程名称或待查找的符号名/限定名"
+            },
+            "kind": {
+              "type": "string",
+              "description": "AST 符号类别过滤（如 function,class,method）"
+            },
+            "glob": {
+              "type": "string",
+              "description": "文件通配过滤表达式（如 src/**/*.js）"
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "是否仅匹配精确全等或限定名后缀"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "最大返回条数上限"
+            },
+            "scope": {
+              "type": "string",
+              "description": "检索作用域：project 仅当前工程，workspace 扩展至所属工作区",
+              "enum": [
+                "project",
+                "workspace"
+              ]
+            }
+          }
+        },
+        "shortDescription": "按名称定位符号"
       },
       {
         "command": "References",
         "description": "查找符号声明与跨文件引用，按置信度分层（import-bound 真实导入绑定、code-lexical 代码词法命中、dispatch-key 分发表键，自动排除注释与普通字符串）。projectId、name 必需；可选 path（限定子目录或文件）、glob、includeTests（默认 true）、limit（默认 50，上限 500）、budgetMs（默认 4000，上限 30000）、maxPerFile（默认 5，上限 50）、scope=workspace（在所属工作区根查引用）。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」References「末」,\nprojectId:「始」p1a2b「末」,\nname:「始」putBlob「末」,\nglob:「始」src/**/*.js「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」References「末」,\nprojectId:「始」p1a2b「末」,\nname:「始」putBlob「末」,\nglob:「始」src/**/*.js「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "References",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "name"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "name": {
+              "type": "string",
+              "description": "工程名称或待查找的符号名/限定名"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对工程根目录的文件路径（支持 :M-N 行范围、#限定符号名 或 @alias/path 联邦跨仓只读）"
+            },
+            "glob": {
+              "type": "string",
+              "description": "文件通配过滤表达式（如 src/**/*.js）"
+            },
+            "includeTests": {
+              "type": "boolean",
+              "description": "引用或调用检索是否包含测试文件（默认 true）"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "最大返回条数上限"
+            },
+            "budgetMs": {
+              "type": "integer",
+              "description": "扫描时间预算毫秒数（上限 30000）"
+            },
+            "maxPerFile": {
+              "type": "integer",
+              "description": "单文件最多返回的引用命中条数"
+            },
+            "scope": {
+              "type": "string",
+              "description": "检索作用域：project 仅当前工程，workspace 扩展至所属工作区",
+              "enum": [
+                "project",
+                "workspace"
+              ]
+            }
+          }
+        },
+        "shortDescription": "查找符号声明与跨文件引用（按 import-bound / code-lexical / dispatch-key 置信度分层）"
       },
       {
         "command": "Trace",
         "description": "查询 JS 前端 / Electron 工程的链路地图（持久化 AST 事实快照 + 脏文件 O(度数) 差量图缓存 + preload 声明表），结果中的 `路径:行` 可直接回填 ReadCode。projectId、target 必需：\nipc:通道名（或 api:preload API 名）→ 主进程 handler、preload 暴露（名称 / 类型 / 可见角色）、渲染端调用方（含 `const api = window.utilityAPI || …` 这类别名，按页面分组）、webContents.send 推送方，以及检查项（有调用无 handler、invoke 对 on、角色不可见、疑似遗留声明）；\nglobal:名称 → window 全局的定义与使用、按页面的加载位置，使用早于定义时给出 ⚠️；\npage:xxx.html → 脚本加载顺序、依赖闭包、页面内注入的全局、桥接 API 使用情况；\nfile:相对路径 → 被哪些页面加载、依赖 / 被依赖、IPC 注册 / 推送 / 调用、桥接调用、全局。\n置信度：literal / const / wrapper 为字面量、同文件常量或参数透传包装直连，declared 经 preload 声明表；动态通道参数不入边，只计数。可选 scope=workspace（扫描所属工作区根）、glob（限定范围）、traceMode=registry-assisted（默认，读取 preload 声明表）|static（纯静态 AST，不加载仓库注册表）。首次调用或跨进程命中磁盘快照约 1 s，内存热命中 <1 ms，单文件改后增量刷新约 50–300 ms。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Trace「末」,\nprojectId:「始」p1a2b「末」,\ntarget:「始」api:saveSettings「末」\n<<<[END_TOOL_REQUEST]>>>\n\n页面脚本顺序:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Trace「末」,\nprojectId:「始」p1a2b「末」,\ntarget:「始」page:main.html「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Trace「末」,\nprojectId:「始」p1a2b「末」,\ntarget:「始」api:saveSettings「末」\n<<<[END_TOOL_REQUEST]>>>\n\n页面脚本顺序:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Trace「末」,\nprojectId:「始」p1a2b「末」,\ntarget:「始」page:main.html「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Trace",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "target"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "target": {
+              "type": "string",
+              "description": "精确替换的目标原代码片段，或 Trace 链路目标（ipc:/api:/global:/page:/file:），或 Rust 测试目标"
+            },
+            "scope": {
+              "type": "string",
+              "description": "检索作用域：project 仅当前工程，workspace 扩展至所属工作区",
+              "enum": [
+                "project",
+                "workspace"
+              ]
+            },
+            "glob": {
+              "type": "string",
+              "description": "文件通配过滤表达式（如 src/**/*.js）"
+            },
+            "traceMode": {
+              "type": "string",
+              "description": "链路分析模式：registry-assisted 结合 preload 声明表，static 纯静态 AST",
+              "enum": [
+                "registry-assisted",
+                "static"
+              ]
+            }
+          }
+        },
+        "shortDescription": "JS/Electron 增量链路地图"
       },
       {
         "command": "EditCode",
         "description": "原子代码编辑（原生 FC 首选 edits 数组，同步跨文件用 files 数组；文本协议可用 target1/replace1 等数字后缀。同文件不混用两种写法，不拆并发写入；多个独立 FC 不共享事务），写入前后自动做语法/代码审查（只报告本次新增问题）、附带契约错位、跨仓协议波及、导出断链与波及测试提示并返回 diff。projectId、reason 必需；单文件传 path（path=文件#限定名可作为 edits 各 target 步的默认符号窗口），跨文件传 files=[{path, edits|单步字段}]（支持顶层或项内设置 revertOnSyntaxError 与 drift；全部文件预检与语法校验通过才同批次 bX 落盘，任一失败整批零写入拒绝）；或传 capsuleId（由省略 commit 或 commit=false 的 Query(q.stageEdit) 只读预检签发的可选薄壳延迟提交票据；规则明确时优先直接走 Query(commit=true, reason) 一步原子直写，仅需先审 diff 或跨代理交接时再使用 capsuleId，提交只需 projectId、capsuleId、reason 及可选 todo/maid，零正文搬运原子落盘并校验 expectedHash，不可与 path/files/edits 混用；若为 EditCode/CreateFile 零写入失败自动签发的草稿胶囊 cap_d_*，则按回执指引只传 projectId/capsuleId/reason 与差量修正参数如 acceptFix=true、rename、fix1、target 、overwrite=true 或 draftEdits（可选 draftRevision）局部修补草稿正文即可重试提交）。\n单步：start/end/content 替换行（或 lines=M-N）；op=insert + after=N（0 为文件开头，end 为末尾）或 before=N + content；op=delete + start/end；target/replace（或 content）精确文本替换。\n符号窗口局部替换：path=文件#限定名 + target + content（或 edits 项内 {symbol, target, content}），将 target 匹配严格约束在该函数/类的 AST 行区间内，不误伤外部同名片段。\n批量数组：edits=[{target, content}, {symbol, target, content}, ...]（推荐）或串语法 op1/start1/end1/content1…，同一原始快照定位、区间重叠自动报错。\n首尾锚定：target 只写首行、一行 `...`、尾行，即替换首行到尾行之间的整段（非跳过占位符！同文件不相邻多处改动请用 edits 数组）。\n容错：expect=该行原文，行号偏差 ±drift 行（默认 20，支持顶层/文件/步骤级设定）自动校正；带 `N | ` 前缀自动剥除；多处命中返回候选与 ticketId 供 ResolveEdit 选择。\n按符号（覆盖 12 门主流语言含 .vue）：path=文件#限定名 或 symbol=限定名 + content 替换整个定义（range=body 保留前置注释）；op=delete + symbol 删除；op=insert + after/before=symbol:名称 插入。\n可选：mode=bestEffort（单文件跳过失败步骤，默认 atomic）、todo=序号、revertOnSyntaxError（默认 true，阻止引入语法错误，确需豁免传 false）。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」EditCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/login.js「末」,\nreason:「始」提交前校验邮箱格式，并修正按钮文案「末」,\ntodo:「始」2「末」,\nop1:「始」replace「末」,\nstart1:「始」12「末」,\nend1:「始」14「末」,\nexpect1:「始」function submit(form) {「末」,\ncontent1:「始ESCAPE」function submit(form) {\n  if (!isEmail(form.email)) return showError('邮箱格式不正确');\n  return api.login(form);「末ESCAPE」,\nop2:「始」target「末」,\ntarget2:「始」'登陆'「末」,\nreplace2:「始」'登录'「末」\n<<<[END_TOOL_REQUEST]>>>\n\n首尾锚定替换整个函数:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」EditCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/login.js「末」,\nreason:「始」重写 render，改用模板渲染「末」,\ntarget:「始ESCAPE」40 | function render(state) {\n...\n88 | }「末ESCAPE」,\nreplace:「始ESCAPE」function render(state) {\n  return template(state);\n}「末ESCAPE」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」EditCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/login.js「末」,\nreason:「始」提交前校验邮箱格式，并修正按钮文案「末」,\ntodo:「始」2「末」,\nop1:「始」replace「末」,\nstart1:「始」12「末」,\nend1:「始」14「末」,\nexpect1:「始」function submit(form) {「末」,\ncontent1:「始ESCAPE」function submit(form) {\n  if (!isEmail(form.email)) return showError('邮箱格式不正确');\n  return api.login(form);「末ESCAPE」,\nop2:「始」target「末」,\ntarget2:「始」'登陆'「末」,\nreplace2:「始」'登录'「末」\n<<<[END_TOOL_REQUEST]>>>\n\n首尾锚定替换整个函数:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」EditCode「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/login.js「末」,\nreason:「始」重写 render，改用模板渲染「末」,\ntarget:「始ESCAPE」40 | function render(state) {\n...\n88 | }「末ESCAPE」,\nreplace:「始ESCAPE」function render(state) {\n  return template(state);\n}「末ESCAPE」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "EditCode",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "reason"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "reason": {
+              "type": "string",
+              "description": "本次代码修改、文件变更或回退的审计原因说明"
+            },
+            "todo": {
+              "type": "string",
+              "description": "关联推进的 Todo 序号（自动将该项置为 doing 并绑定批次）"
+            },
+            "revertOnSyntaxError": {
+              "type": "boolean",
+              "description": "写后语法审查发现新增语法错误时自动回滚拒绝（默认 true）"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对工程根目录的文件路径（支持 :M-N 行范围、#限定符号名 或 @alias/path 联邦跨仓只读）"
+            },
+            "edits": {
+              "type": "array",
+              "description": "单文件多处原子编辑步骤数组（基于编辑前同一原始快照对齐）"
+            },
+            "files": {
+              "type": "array",
+              "description": "跨文件同批次原子编辑事务数组"
+            },
+            "op": {
+              "type": "string",
+              "description": "单步编辑操作类型或历史筛选动作类型",
+              "enum": [
+                "replace",
+                "delete",
+                "symbol",
+                "insert",
+                "target"
+              ]
+            },
+            "start": {
+              "type": "integer",
+              "description": "起始行号（1-based，基于原始快照）"
+            },
+            "end": {
+              "type": "integer",
+              "description": "结束行号（1-based，含该行）"
+            },
+            "lines": {
+              "type": "string",
+              "description": "读取或编辑行区间（支持 head:N、tail:N、M-N 或单行号）"
+            },
+            "after": {
+              "type": "integer",
+              "description": "插入目标行号（0 表示文件开头，end 表示末尾，或 symbol:名称）"
+            },
+            "before": {
+              "type": "integer",
+              "description": "插入在此行号或 symbol:名称 之前"
+            },
+            "content": {
+              "type": "string",
+              "description": "新文件完整正文、替换代码正文或首页章节 Markdown 内容"
+            },
+            "target": {
+              "type": "string",
+              "description": "精确替换的目标原代码片段，或 Trace 链路目标（ipc:/api:/global:/page:/file:），或 Rust 测试目标"
+            },
+            "replace": {
+              "type": "string",
+              "description": "target 匹配成功后替换写入的新代码文本"
+            },
+            "expect": {
+              "type": "string",
+              "description": "用于行号漂移自动校准的预期原行文本"
+            },
+            "line": {
+              "type": "integer",
+              "description": "辅助消歧的近似行号"
+            },
+            "pick": {
+              "type": "string",
+              "description": "多候选消歧序号（如 2、1,3、all 或 步骤:候选）"
+            },
+            "symbol": {
+              "type": "string",
+              "description": "目标函数、类或方法的限定符号名"
+            },
+            "range": {
+              "type": "string",
+              "description": "符号截取范围：full 含紧邻前置注释与装饰器，body 从签名行起",
+              "enum": [
+                "full",
+                "body"
+              ]
+            },
+            "drift": {
+              "type": "integer",
+              "description": "允许自动校准的最大行号漂移范围（默认 20）"
+            },
+            "mode": {
+              "type": "string",
+              "description": "编辑执行策略（atomic 全成全败，bestEffort 单文件跳过失败步）或话题留言模式",
+              "enum": [
+                "atomic",
+                "bestEffort"
+              ]
+            },
+            "expectedHash": {
+              "type": "string",
+              "description": "期望编辑前文件的 64 位 SHA-256 校验值"
+            },
+            "capsuleId": {
+              "type": "string",
+              "description": "Query(q.stageEdit) 预检签发或失败暂存的施工胶囊 ID"
+            },
+            "draftRevision": {
+              "type": "integer",
+              "description": "草稿胶囊乐观锁修订版本号"
+            },
+            "slot": {
+              "type": "integer",
+              "description": "施工草稿胶囊中的步骤槽位序号（从 1 开始）"
+            },
+            "draftEdits": {
+              "type": "array",
+              "description": "针对 cap_d_* 草稿胶囊指定槽位的差量修补数组"
+            },
+            "acceptFix": {
+              "type": "boolean",
+              "description": "是否直接采纳校验器给出的自动修复建议"
+            },
+            "rename": {
+              "type": "string",
+              "description": "发生路径冲突时的目标重命名路径"
+            },
+            "fixes": {
+              "type": "array",
+              "description": "针对校验告警索引的定向修正项数组"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "原子代码编辑与施工胶囊提交（写后自动语法审查、导入/导出契约对账与波及提示）"
       },
       {
         "command": "ResolveEdit",
         "description": "为 EditCode 返回的歧义票据选择候选，无需重发内容。ticketId、pick 必需。单个歧义步骤：pick=2、pick=1,3 或 pick=all；多个歧义步骤：pick=2:1;5:3（步骤:候选）。票据 30 分钟有效；若文件在此期间变化且候选位置改变，会返回新的候选。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ResolveEdit「末」,\nticketId:「始」t3f9a1c「末」,\npick:「始」2「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ResolveEdit「末」,\nticketId:「始」t3f9a1c「末」,\npick:「始」2「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ResolveEdit",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "ticketId",
+            "pick"
+          ],
+          "properties": {
+            "ticketId": {
+              "type": "string",
+              "description": "多处命中歧义时签发的 30 分钟有效期票据 ID"
+            },
+            "pick": {
+              "type": "integer",
+              "description": "多候选消歧序号（如 2、1,3、all 或 步骤:候选）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "选择歧义票据"
       },
       {
         "command": "CreateFile",
         "description": "新建文件（自动创建父目录），写入后做代码审查。projectId、path、content、reason 必需。文件已存在时拒绝写入，确需整体覆盖请加 overwrite=true（旧内容会存快照）。失败未落盘时自动暂存草稿胶囊 cap_d_*，可传 capsuleId + overwrite=true 或 draftEdits 局部修补重试。可选 todo、revertOnSyntaxError（默认 true，可显式传 false 豁免）。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」CreateFile「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/validate.js「末」,\nreason:「始」抽出通用校验函数，供登录与注册复用「末」,\ncontent:「始ESCAPE」export function isEmail(value) {\n  return /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(value);\n}\n「末ESCAPE」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」CreateFile「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/validate.js「末」,\nreason:「始」抽出通用校验函数，供登录与注册复用「末」,\ncontent:「始ESCAPE」export function isEmail(value) {\n  return /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(value);\n}\n「末ESCAPE」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreateFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "reason"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "reason": {
+              "type": "string",
+              "description": "本次代码修改、文件变更或回退的审计原因说明"
+            },
+            "todo": {
+              "type": "string",
+              "description": "关联推进的 Todo 序号（自动将该项置为 doing 并绑定批次）"
+            },
+            "revertOnSyntaxError": {
+              "type": "boolean",
+              "description": "写后语法审查发现新增语法错误时自动回滚拒绝（默认 true）"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对工程根目录的文件路径（支持 :M-N 行范围、#限定符号名 或 @alias/path 联邦跨仓只读）"
+            },
+            "content": {
+              "type": "string",
+              "description": "新文件完整正文、替换代码正文或首页章节 Markdown 内容"
+            },
+            "overwrite": {
+              "type": "boolean",
+              "description": "目标文件已存在时是否允许覆盖并保存旧快照"
+            },
+            "capsuleId": {
+              "type": "string",
+              "description": "Query(q.stageEdit) 预检签发或失败暂存的施工胶囊 ID"
+            },
+            "draftRevision": {
+              "type": "integer",
+              "description": "草稿胶囊乐观锁修订版本号"
+            },
+            "slot": {
+              "type": "integer",
+              "description": "施工草稿胶囊中的步骤槽位序号（从 1 开始）"
+            },
+            "draftEdits": {
+              "type": "array",
+              "description": "针对 cap_d_* 草稿胶囊指定槽位的差量修补数组"
+            },
+            "acceptFix": {
+              "type": "boolean",
+              "description": "是否直接采纳校验器给出的自动修复建议"
+            },
+            "rename": {
+              "type": "string",
+              "description": "发生路径冲突时的目标重命名路径"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "创建文件（覆盖须 overwrite=true，旧内容存快照）"
       },
       {
         "command": "RemoveFile",
         "description": "删除文件：先把内容快照存入数据库，再移到系统回收站（不会硬删）。projectId、reason 必需；path 或 paths（多个）。即使回收站被清空，也可用 Rollback 恢复。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RemoveFile「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/legacyLogin.js「末」,\nreason:「始」旧登录逻辑已被 login.js 完全替代「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RemoveFile「末」,\nprojectId:「始」p1a2b「末」,\npath:「始」src/legacyLogin.js「末」,\nreason:「始」旧登录逻辑已被 login.js 完全替代「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RemoveFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "reason"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "reason": {
+              "type": "string",
+              "description": "本次代码修改、文件变更或回退的审计原因说明"
+            },
+            "todo": {
+              "type": "string",
+              "description": "关联推进的 Todo 序号（自动将该项置为 doing 并绑定批次）"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对工程根目录的文件路径（支持 :M-N 行范围、#限定符号名 或 @alias/path 联邦跨仓只读）"
+            },
+            "paths": {
+              "type": "string",
+              "description": "多个文件路径列表（支持数组或换行/逗号分隔，每项可附 :M-N 或 #符号）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "删除文件并保留快照，可回退"
       },
       {
         "command": "MoveFile",
         "description": "移动或重命名文件，目标已存在时拒绝。projectId、from、to、reason 必需。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MoveFile「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/util.js「末」,\nto:「始」src/utils/index.js「末」,\nreason:「始」工具函数统一放到 utils 目录「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MoveFile「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/util.js「末」,\nto:「始」src/utils/index.js「末」,\nreason:「始」工具函数统一放到 utils 目录「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "MoveFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "from",
+            "to",
+            "reason"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "reason": {
+              "type": "string",
+              "description": "本次代码修改、文件变更或回退的审计原因说明"
+            },
+            "todo": {
+              "type": "string",
+              "description": "关联推进的 Todo 序号（自动将该项置为 doing 并绑定批次）"
+            },
+            "from": {
+              "type": "string",
+              "description": "源文件路径（MoveCode/CopyCode 支持 文件:M-N 或 文件#符号）"
+            },
+            "to": {
+              "type": "string",
+              "description": "目标文件路径（MoveCode/CopyCode 省略时默认同文件）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "移动或重命名文件"
       },
       {
         "command": "MoveCode",
         "description": "剪切一段整行代码，粘贴到同一文件或另一文件的目标行（相当于剪切 + 粘贴）。projectId、from、reason 必需。\n源块：from=src/a.js:40-60，或 from=src/a.js 配合 lines=M-N / start+end（可带 expect 做漂移校正）/ target（支持首尾锚定“首行 … 尾行”，多处命中时返回候选，加 pick 或 line 重发）。\n按符号：from=src/a.js#calc，或 from=src/a.js + symbol=calc，默认连同前置注释一起搬（range=body 只搬签名行起）；目标位置可写 after=symbol:名称 / before=symbol:名称。\n目标：to=目标文件（省略则为同一文件；不存在会新建）+ after=N（0 为开头、end 为末尾）或 before=N。所有行号都以本次调用前的原文为准，同文件移动不必计算偏移。\nindent 可选：auto（默认，对齐目标位置的缩进）、keep、N（绝对空格数）、+N / -N。\n跨文件时两个文件的改动记为同一批次，Rollback batch=bX 可整体撤销。可选 todo、revertOnSyntaxError（默认 true，传 false 可豁免）。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MoveCode「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/login.js:40-58「末」,\nto:「始」src/validate.js「末」,\nafter:「始」end「末」,\nreason:「始」校验函数移到 validate.js 统一维护「末」\n<<<[END_TOOL_REQUEST]>>>\n\n首尾锚定选源块:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MoveCode「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/login.js「末」,\ntarget:「始ESCAPE」40 | function isEmail(value) {\n...\n58 | }「末ESCAPE」,\nbefore:「始」12「末」,\nreason:「始」工具函数放到文件前部「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MoveCode「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/login.js:40-58「末」,\nto:「始」src/validate.js「末」,\nafter:「始」end「末」,\nreason:「始」校验函数移到 validate.js 统一维护「末」\n<<<[END_TOOL_REQUEST]>>>\n\n首尾锚定选源块:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MoveCode「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/login.js「末」,\ntarget:「始ESCAPE」40 | function isEmail(value) {\n...\n58 | }「末ESCAPE」,\nbefore:「始」12「末」,\nreason:「始」工具函数放到文件前部「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "MoveCode",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "from",
+            "reason"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "reason": {
+              "type": "string",
+              "description": "本次代码修改、文件变更或回退的审计原因说明"
+            },
+            "todo": {
+              "type": "string",
+              "description": "关联推进的 Todo 序号（自动将该项置为 doing 并绑定批次）"
+            },
+            "revertOnSyntaxError": {
+              "type": "boolean",
+              "description": "写后语法审查发现新增语法错误时自动回滚拒绝（默认 true）"
+            },
+            "from": {
+              "type": "string",
+              "description": "源文件路径（MoveCode/CopyCode 支持 文件:M-N 或 文件#符号）"
+            },
+            "to": {
+              "type": "string",
+              "description": "目标文件路径（MoveCode/CopyCode 省略时默认同文件）"
+            },
+            "target": {
+              "type": "string",
+              "description": "精确替换的目标原代码片段，或 Trace 链路目标（ipc:/api:/global:/page:/file:），或 Rust 测试目标"
+            },
+            "start": {
+              "type": "integer",
+              "description": "起始行号（1-based，基于原始快照）"
+            },
+            "end": {
+              "type": "integer",
+              "description": "结束行号（1-based，含该行）"
+            },
+            "lines": {
+              "type": "string",
+              "description": "读取或编辑行区间（支持 head:N、tail:N、M-N 或单行号）"
+            },
+            "symbol": {
+              "type": "string",
+              "description": "目标函数、类或方法的限定符号名"
+            },
+            "range": {
+              "type": "string",
+              "description": "符号截取范围：full 含紧邻前置注释与装饰器，body 从签名行起",
+              "enum": [
+                "full",
+                "body"
+              ]
+            },
+            "line": {
+              "type": "integer",
+              "description": "辅助消歧的近似行号"
+            },
+            "pick": {
+              "type": "integer",
+              "description": "多候选消歧序号（如 2、1,3、all 或 步骤:候选）"
+            },
+            "expect": {
+              "type": "string",
+              "description": "用于行号漂移自动校准的预期原行文本"
+            },
+            "block": {
+              "type": "object",
+              "description": "结构化源代码块定位对象"
+            },
+            "after": {
+              "type": "integer",
+              "description": "插入目标行号（0 表示文件开头，end 表示末尾，或 symbol:名称）"
+            },
+            "before": {
+              "type": "integer",
+              "description": "插入在此行号或 symbol:名称 之前"
+            },
+            "indent": {
+              "type": "integer",
+              "description": "代码块粘贴缩进策略（auto、keep、空格数或 +N/-N）"
+            },
+            "create": {
+              "type": "boolean",
+              "description": "目标文件不存在时是否自动创建"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "剪切代码块"
       },
       {
         "command": "CopyCode",
         "description": "复制一段整行代码到同一文件或另一文件的目标行，源文件不变。参数与 MoveCode 相同：from（可带 :M-N 或 #符号）/ lines / start+end / target / symbol、to、after / before（均可写 symbol:名称）、indent、reason、todo、revertOnSyntaxError（默认 true，传 false 可豁免）。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」CopyCode「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/login.js:20-35「末」,\nto:「始」src/register.js「末」,\nafter:「始」8「末」,\nreason:「始」注册页复用同一段表单校验「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」CopyCode「末」,\nprojectId:「始」p1a2b「末」,\nfrom:「始」src/login.js:20-35「末」,\nto:「始」src/register.js「末」,\nafter:「始」8「末」,\nreason:「始」注册页复用同一段表单校验「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CopyCode",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "from",
+            "reason"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "reason": {
+              "type": "string",
+              "description": "本次代码修改、文件变更或回退的审计原因说明"
+            },
+            "todo": {
+              "type": "string",
+              "description": "关联推进的 Todo 序号（自动将该项置为 doing 并绑定批次）"
+            },
+            "revertOnSyntaxError": {
+              "type": "boolean",
+              "description": "写后语法审查发现新增语法错误时自动回滚拒绝（默认 true）"
+            },
+            "from": {
+              "type": "string",
+              "description": "源文件路径（MoveCode/CopyCode 支持 文件:M-N 或 文件#符号）"
+            },
+            "to": {
+              "type": "string",
+              "description": "目标文件路径（MoveCode/CopyCode 省略时默认同文件）"
+            },
+            "target": {
+              "type": "string",
+              "description": "精确替换的目标原代码片段，或 Trace 链路目标（ipc:/api:/global:/page:/file:），或 Rust 测试目标"
+            },
+            "start": {
+              "type": "integer",
+              "description": "起始行号（1-based，基于原始快照）"
+            },
+            "end": {
+              "type": "integer",
+              "description": "结束行号（1-based，含该行）"
+            },
+            "lines": {
+              "type": "string",
+              "description": "读取或编辑行区间（支持 head:N、tail:N、M-N 或单行号）"
+            },
+            "symbol": {
+              "type": "string",
+              "description": "目标函数、类或方法的限定符号名"
+            },
+            "range": {
+              "type": "string",
+              "description": "符号截取范围：full 含紧邻前置注释与装饰器，body 从签名行起",
+              "enum": [
+                "full",
+                "body"
+              ]
+            },
+            "line": {
+              "type": "integer",
+              "description": "辅助消歧的近似行号"
+            },
+            "pick": {
+              "type": "integer",
+              "description": "多候选消歧序号（如 2、1,3、all 或 步骤:候选）"
+            },
+            "expect": {
+              "type": "string",
+              "description": "用于行号漂移自动校准的预期原行文本"
+            },
+            "block": {
+              "type": "object",
+              "description": "结构化源代码块定位对象"
+            },
+            "after": {
+              "type": "integer",
+              "description": "插入目标行号（0 表示文件开头，end 表示末尾，或 symbol:名称）"
+            },
+            "before": {
+              "type": "integer",
+              "description": "插入在此行号或 symbol:名称 之前"
+            },
+            "indent": {
+              "type": "integer",
+              "description": "代码块粘贴缩进策略（auto、keep、空格数或 +N/-N）"
+            },
+            "create": {
+              "type": "boolean",
+              "description": "目标文件不存在时是否自动创建"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "复制代码块"
       },
       {
         "command": "Rollback",
         "description": "回退改动，回退本身也会生成新批次（可再回退，相当于重做）。projectId 必需，另选其一：batch=bX 撤销某个批次（batch=last 撤销最近一次）；toNode=nX 把整个工程恢复到该节点时的状态，配合 path 只恢复单个文件。dryRun=true 只预演不执行。磁盘内容与记录不一致（外部修改）或该文件之后还有改动时会拒绝执行，确认覆盖请加 force=true（当前内容仍会先存快照）。reason 可选。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Rollback「末」,\nprojectId:「始」p1a2b「末」,\nbatch:「始」last「末」,\ndryRun:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Rollback「末」,\nprojectId:「始」p1a2b「末」,\nbatch:「始」last「末」,\ndryRun:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Rollback",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "batch": {
+              "type": "integer",
+              "description": "目标批次号（如 b12，Rollback 支持 last 回退最近一批）"
+            },
+            "toNode": {
+              "type": "integer",
+              "description": "回退到的历史节点号（如 n25）"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对工程根目录的文件路径（支持 :M-N 行范围、#限定符号名 或 @alias/path 联邦跨仓只读）"
+            },
+            "reason": {
+              "type": "string",
+              "description": "本次代码修改、文件变更或回退的审计原因说明"
+            },
+            "dryRun": {
+              "type": "boolean",
+              "description": "是否仅预演回退影响而不实际写盘"
+            },
+            "force": {
+              "type": "boolean",
+              "description": "存在外部修改或后续改动冲突时是否强制覆盖回退（当前内容先存快照）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "回退批次或节点（batch 与 toNode 二选一）"
       },
       {
         "command": "SearchHistory",
         "description": "搜索施工的文件变动历史，每条记录都带操作者署名（@maid）。均可选：projectId（不填则搜全部工程）、file（路径通配，如 src/*.js）、keyword（匹配 reason、摘要与路径）、content（匹配改动后的文件内容）、byMaid（按操作者署名过滤，查看某个 Agent 做过什么）、todo（序号，需 projectId）、op（create/edit/delete/move/rollback/external）、batch、since/until（ISO 时间）、limit（默认 30）。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」SearchHistory「末」,\nprojectId:「始」p1a2b「末」,\nkeyword:「始」校验「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」SearchHistory「末」,\nprojectId:「始」p1a2b「末」,\nkeyword:「始」校验「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SearchHistory",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "file": {
+              "type": "string",
+              "description": "历史检索的文件路径通配符"
+            },
+            "keyword": {
+              "type": "string",
+              "description": "按改动原因、摘要或路径检索的关键词"
+            },
+            "content": {
+              "type": "string",
+              "description": "新文件完整正文、替换代码正文或首页章节 Markdown 内容"
+            },
+            "byMaid": {
+              "type": "string",
+              "description": "按操作者署名过滤改动历史"
+            },
+            "todo": {
+              "type": "integer",
+              "description": "关联推进的 Todo 序号（自动将该项置为 doing 并绑定批次）"
+            },
+            "op": {
+              "type": "string",
+              "description": "单步编辑操作类型或历史筛选动作类型",
+              "enum": [
+                "create",
+                "edit",
+                "delete",
+                "move",
+                "rollback",
+                "external"
+              ]
+            },
+            "batch": {
+              "type": "integer",
+              "description": "目标批次号（如 b12，Rollback 支持 last 回退最近一批）"
+            },
+            "since": {
+              "type": "string",
+              "description": "起始 ISO 时间戳"
+            },
+            "until": {
+              "type": "string",
+              "description": "截止 ISO 时间戳"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "最大返回条数上限"
+            }
+          }
+        },
+        "shortDescription": "搜索改动历史"
       },
       {
         "command": "GetNodeDiff",
         "description": "查看某个节点或批次的完整 unified diff。projectId 必需；node=nX 或 batch=bX 二选一；maxLines 可选（默认 400）。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」GetNodeDiff「末」,\nprojectId:「始」p1a2b「末」,\nbatch:「始」b12「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」GetNodeDiff「末」,\nprojectId:「始」p1a2b「末」,\nbatch:「始」b12「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetNodeDiff",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "node": {
+              "type": "integer",
+              "description": "目标节点编号（如 n25）"
+            },
+            "batch": {
+              "type": "integer",
+              "description": "目标批次号（如 b12，Rollback 支持 last 回退最近一批）"
+            },
+            "maxLines": {
+              "type": "integer",
+              "description": "Diff 最大返回行数（默认 400）"
+            }
+          }
+        },
+        "shortDescription": "查看节点或批次diff（node 与 batch 二选一）"
       },
       {
         "command": "SubmitReport",
         "description": "提交验收报告。插件根据数据库自动生成骨架（todo 完成情况、改动文件、开发脉络），你只需填写 conclusion（验收结论，必需）和 issues（遗留问题，可选）。status 可选：review（默认，待验收）、accepted（已验收）或 active（退回继续施工）。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」SubmitReport「末」,\nprojectId:「始」p1a2b「末」,\nconclusion:「始」登录页拆分完成，邮箱校验已接入，单元测试 12/12 通过。「末」,\nissues:「始」注册页尚未复用 validate.js「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」SubmitReport「末」,\nprojectId:「始」p1a2b「末」,\nconclusion:「始」登录页拆分完成，邮箱校验已接入，单元测试 12/12 通过。「末」,\nissues:「始」注册页尚未复用 validate.js「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SubmitReport",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "conclusion"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "conclusion": {
+              "type": "string",
+              "description": "工程阶段或竣工验收结论摘要"
+            },
+            "issues": {
+              "type": "string",
+              "description": "遗留问题与后续建议说明"
+            },
+            "status": {
+              "type": "string",
+              "description": "工程验收状态：review 待验收，accepted 已通过，active 继续施工",
+              "enum": [
+                "review",
+                "accepted",
+                "active"
+              ]
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "提交验收结论及遗留问题"
       },
       {
         "command": "DeleteProjects",
         "description": "批量删除工程（软删）。只修改数据库记录，绝不改动任何磁盘文件；可用 RestoreProjects 恢复。projectIds 必需（逗号或换行分隔）。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」DeleteProjects「末」,\nprojectIds:「始」p1a2b,p9x8y「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」DeleteProjects「末」,\nprojectIds:「始」p1a2b,p9x8y「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DeleteProjects",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectIds"
+          ],
+          "properties": {
+            "projectIds": {
+              "type": "string",
+              "description": "工程 ID 或工程 ID 数组（支持逗号/换行分隔）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "软删工程记录，不改磁盘"
       },
       {
         "command": "RestoreProjects",
         "description": "恢复被 DeleteProjects 删除的工程。projectIds 必需。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RestoreProjects「末」,\nprojectIds:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RestoreProjects「末」,\nprojectIds:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RestoreProjects",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectIds"
+          ],
+          "properties": {
+            "projectIds": {
+              "type": "string",
+              "description": "工程 ID 或工程 ID 数组（支持逗号/换行分隔）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "恢复软删工程"
       },
       {
         "command": "PurgeProjects",
         "description": "永久清除已删除工程的记录、todo、报告和全部历史快照，之后无法回退。只针对已 DeleteProjects 的工程，需要 confirm=true。磁盘文件不受影响。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」PurgeProjects「末」,\nprojectIds:「始」p9x8y「末」,\nconfirm:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」PurgeProjects「末」,\nprojectIds:「始」p9x8y「末」,\nconfirm:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "PurgeProjects",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectIds",
+            "confirm"
+          ],
+          "properties": {
+            "projectIds": {
+              "type": "string",
+              "description": "工程 ID 或工程 ID 数组（支持逗号/换行分隔）"
+            },
+            "confirm": {
+              "type": "boolean",
+              "description": "不可逆清除操作的显式确认布尔标志（传 true）",
+              "enum": [
+                true
+              ]
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "永久清除已软删工程及快照，不改磁盘"
       },
       {
         "command": "MountRepo",
         "description": "为当前工程挂载联邦子仓别名（V5 联邦多仓）。projectId、alias 必需，配合 workspace（已登记工作区别名）或 root（绝对路径，须在白名单内）指定子仓目录。挂载后可在 ReadCode / Outline 中使用 @alias/rel/path 跨仓直读。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MountRepo「末」,\nprojectId:「始」p1a2b「末」,\nalias:「始」tb「末」,\nworkspace:「始」vcptoolbox「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」MountRepo「末」,\nprojectId:「始」p1a2b「末」,\nalias:「始」tb「末」,\nworkspace:「始」vcptoolbox「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "MountRepo",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "alias"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "alias": {
+              "type": "string",
+              "description": "工作区别名或联邦挂载子仓别名（如 tb）"
+            },
+            "workspace": {
+              "type": "string",
+              "description": "已登记工作区别名或 ID"
+            },
+            "dir": {
+              "type": "string",
+              "description": "工作区内的子目录相对路径"
+            },
+            "root": {
+              "type": "string",
+              "description": "挂载联邦子仓的白名单内绝对路径"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "为当前工程挂载联邦子仓别名（如 tb），供 ReadCode/Outline 用 @alias/path 跨仓只读及 FederatedImpact 扫跨仓协议"
       },
       {
         "command": "ListMounts",
         "description": "列出当前工程的主仓 @self 与所有已挂载联邦子仓（alias、root、workspace）。projectId 必需。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListMounts「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」ListMounts「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListMounts",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            }
+          }
+        },
+        "shortDescription": "列出当前工程的主仓 @self 与所有已挂载联邦子仓（alias、root、workspace）"
       },
       {
         "command": "RemoveMount",
         "description": "解除当前工程的指定联邦子仓别名挂载（仅删数据库挂载记录，不动磁盘文件）。projectId、alias 必需。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RemoveMount「末」,\nprojectId:「始」p1a2b「末」,\nalias:「始」tb「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」RemoveMount「末」,\nprojectId:「始」p1a2b「末」,\nalias:「始」tb「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RemoveMount",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId",
+            "alias"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "alias": {
+              "type": "string",
+              "description": "工作区别名或联邦挂载子仓别名（如 tb）"
+            },
+            "operationId": {
+              "type": "string",
+              "description": "幂等写操作追踪请求 ID"
+            }
+          }
+        },
+        "shortDescription": "解除当前工程的指定联邦子仓别名挂载（仅删挂载记录，不改磁盘文件）"
       },
       {
         "command": "FederatedImpact",
         "description": "扫描主仓及已挂载联邦子仓间的跨界协议边（http / ws / vcp-tool），返回端点清单与跨仓匹配关系。projectId 必需，可选 changedPaths（逗号或换行分隔）聚焦特定改动文件的跨仓波及。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」FederatedImpact「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」FederatedImpact「末」,\nprojectId:「始」p1a2b「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "FederatedImpact",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "projectId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "description": "目标工程唯一 ID（如 pk5xf）"
+            },
+            "changedPaths": {
+              "type": "string",
+              "description": "聚焦评估跨仓协议波及的变更文件路径列表"
+            },
+            "maxHits": {
+              "type": "integer",
+              "description": "跨仓协议扫描最大返回命中数"
+            }
+          }
+        },
+        "shortDescription": "扫描主仓及已挂载联邦子仓间的跨界协议边（http / ws / vcp-tool），可选 changedPaths 聚焦特定改动文件的跨仓波及"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约:\n1. 署名与路径基准: 每次调用显式传入唯一 `maid` 署名；先经 `ListWorkspaces` 与 `ListProjects` 定位或 `CreateProject` 建立工程 `projectId`；`Search` 的 `path` 相对工作区根目录，其余读写与 AST 查询命令的 `path` 均相对工程根目录（支持 `@alias/path` 读取已挂载兄弟仓）。\n2. 符号窗口与原子事务: 覆盖 12 门语言的 `Outline / FindSymbol / Trace / References` 支持 `path=\"文件#限定符号名\"` 免行号精准读改；单文件多处修改合并入 `edits` 数组（对齐编辑前同一原始快照），跨文件重构放入 `files` 数组同批原子提交，每次写入附清晰 `reason`；遇到多候选票据时调用 `ResolveEdit` 精确消歧。\n3. Query 组合查询与胶囊双路径: `Query` 内置 `q.files/search/read/outline/symbols/refs/graph/history/diff/unit/unitCallers/slice` 与 `q.stageEdit`；显式传 `commit=true` 与非空 `reason` 时一步原子直写，默认只读预演并签发 `capsuleId` 供 `EditCode` 提交。\n4. 验证与回退: `EvalSymbol` 严格区分函数执行完成 (`returned`) 与断言通过 (`passed`)；需要恢复快照时调用 `Rollback` 按批次或节点回退。"
 }

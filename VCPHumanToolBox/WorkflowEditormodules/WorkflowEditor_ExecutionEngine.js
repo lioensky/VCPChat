@@ -609,6 +609,7 @@
             // 智能命令匹配：根据节点配置和插件信息选择正确的命令
             let needsCommand = false;
             let commandToUse = null;
+            let matchedCommand = null;
 
             if (this.pluginManager) {
                 const pluginKey = `${node.category}_${node.pluginId}`;
@@ -625,7 +626,7 @@
                     console.log(`[ExecutionEngine] 节点命令配置: commandId=${nodeCommandId}, selectedCommand=${nodeSelectedCommand}, commandIdFromNode=${nodeCommandIdFromNode}`);
 
                     // 智能匹配命令
-                    let matchedCommand = null;
+                    matchedCommand = null;
 
                     // 1. 首先尝试通过命令ID精确匹配
                     if (nodeCommandId || nodeSelectedCommand || nodeCommandIdFromNode) {
@@ -633,6 +634,7 @@
 
                         matchedCommand = pluginInfo.commands.find(cmd =>
                             cmd.id === targetCommandId ||
+                            cmd.commandIdentifier === targetCommandId ||
                             cmd.name === targetCommandId ||
                             cmd.command === targetCommandId
                         );
@@ -666,6 +668,12 @@
                                         score += 1;
                                     }
                                 }
+                            } else if (cmd.paramsSchema && typeof cmd.paramsSchema === 'object') {
+                                for (const paramName of Object.keys(cmd.paramsSchema)) {
+                                    if (paramKeys.includes(paramName)) {
+                                        score += 1;
+                                    }
+                                }
                             }
 
                             // 检查命令名称是否与插件ID相关
@@ -695,27 +703,29 @@
 
                     // 设置命令信息
                     needsCommand = matchedCommand.needsCommand || false;
+                    const matchedRouteKey = matchedCommand.routeKey || 'command';
 
                     if (needsCommand) {
                         // 优先使用匹配到的命令的command，然后使用节点配置
                         commandToUse = matchedCommand.command ||
-                            (node.config && node.config.command) ||
+                            (node.config && (node.config[matchedRouteKey] || node.config.command)) ||
                             node.selectedCommand ||
                             node.commandId ||
                             matchedCommand.name ||
                             matchedCommand.id;
                     }
 
-                    console.log(`[ExecutionEngine] 最终选择 - 插件 ${node.pluginId} needsCommand: ${needsCommand}, command: ${commandToUse}`);
+                    console.log(`[ExecutionEngine] 最终选择 - 插件 ${node.pluginId} needsCommand: ${needsCommand}, ${matchedRouteKey}: ${commandToUse}`);
                 } else {
                     console.log(`[ExecutionEngine] 未找到插件 ${pluginKey} 的信息，跳过command参数`);
                 }
             }
 
-            // 已解析的显式节点参数优先，保持旧协议同名字段的覆盖顺序。
+            // 已解析的显式节点参数优先，支持动态 routeKey（如 command / action）。
+            const activeRouteKey = (matchedCommand && matchedCommand.routeKey) ? matchedCommand.routeKey : 'command';
             const args = {
                 maid: this.USER_NAME,
-                ...(needsCommand && commandToUse ? { command: commandToUse } : {}),
+                ...(needsCommand && commandToUse ? { [activeRouteKey]: commandToUse } : {}),
                 ...allParams
             };
 

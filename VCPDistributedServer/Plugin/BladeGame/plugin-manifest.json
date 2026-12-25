@@ -18,12 +18,55 @@
       {
         "commandIdentifier": "StartGame",
         "description": "开始一局新的华山论剑游戏。这将打开游戏窗口。\n参数:\n- maid (string, 必需): AI角色的名字（例如：猫娘小克）。\n- difficulty (string, 可选): 难度描述。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」BladeGame「末」,\ncommand:「始」StartGame「末」,\nmaid:「始」猫娘小克「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」BladeGame「末」,\ncommand:「始」StartGame「末」,\nmaid:「始」猫娘小克「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "StartGame",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "开启一局新的华山论剑回合博弈并打开桌面游戏窗口",
+        "command": "StartGame"
       },
       {
         "commandIdentifier": "PlayTurn",
         "description": "执行回合动作。注意：必须等待人类用户在GUI上完成输入（User Ready）后，此指令才会生效，否则会返回等待提示。\n参数:\n- action (string, 必需): AI采取的动作。可选值: 'Charge'(蓄势, +1气), 'Slash'(斩击, 0气1伤), 'LightStep'(轻霜踏雪, 1气2伤), 'PlumBlossom'(寒梅逐鹿, 2气4伤+回血), 'Flash'(回光无影, 3气9伤), 'Block'(御剑格挡, -4受击), 'Taiji'(太极两仪, 防御回光无影)。\n- reason (string, 可选): 采取该行动的战术思考。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」BladeGame「末」,\ncommand:「始」PlayTurn「末」,\naction:「始」Charge「末」,\nreason:「始」我需要积攒剑气来释放大招。「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」BladeGame「末」,\ncommand:「始」PlayTurn「末」,\naction:「始」Charge「末」,\nreason:「始」我需要积攒剑气来释放大招。「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "PlayTurn",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "Charge",
+                "Slash",
+                "LightStep",
+                "PlumBlossom",
+                "Flash",
+                "Block",
+                "Taiji"
+              ],
+              "description": "出招动作：Charge 蓄势(+1气)、Slash 斩击(0气1伤)、LightStep 轻霜踏雪(1气2伤)、PlumBlossom 寒梅逐鹿(2气4伤回血)、Flash 回光无影(3气9伤)、Block 御剑格挡(-4受击)、Taiji 太极两仪(化解回光)"
+            },
+            "reason": {
+              "type": "string",
+              "description": "可选本回合出招战术思考台词"
+            }
+          }
+        },
+        "shortDescription": "在用户完成当回合选招后提交 AI 本回合的剑招与战术思考完成结算",
+        "command": "PlayTurn"
       }
     ]
   },
@@ -39,12 +82,19 @@
       {
         "commandIdentifier": "StartGame",
         "description": "开始一局新的华山论剑",
-        "aliases": ["开始游戏", "开局", "新游戏", "开始对战"],
+        "aliases": [
+          "开始游戏",
+          "开局",
+          "新游戏",
+          "开始对战"
+        ],
         "parameters": {
           "difficulty": {
             "type": "text",
             "source": "constraints",
-            "prefixes": ["难度"],
+            "prefixes": [
+              "难度"
+            ],
             "maxLength": 50
           }
         }
@@ -52,7 +102,18 @@
       {
         "commandIdentifier": "PlayTurn",
         "description": "执行本回合招式",
-        "aliases": ["出招", "使出", "施展", "蓄势", "斩击", "轻霜踏雪", "寒梅逐鹿", "回光无影", "御剑格挡", "太极两仪"],
+        "aliases": [
+          "出招",
+          "使出",
+          "施展",
+          "蓄势",
+          "斩击",
+          "轻霜踏雪",
+          "寒梅逐鹿",
+          "回光无影",
+          "御剑格挡",
+          "太极两仪"
+        ],
         "parameters": {
           "action": {
             "type": "enum",
@@ -68,13 +129,30 @@
               "Taiji": "太极两仪：化解回光无影"
             },
             "aliases": {
-              "Charge": ["蓄势", "蓄气"],
-              "Slash": ["斩击"],
-              "LightStep": ["轻霜踏雪"],
-              "PlumBlossom": ["寒梅逐鹿"],
-              "Flash": ["回光无影"],
-              "Block": ["御剑格挡", "格挡"],
-              "Taiji": ["太极两仪", "太极"]
+              "Charge": [
+                "蓄势",
+                "蓄气"
+              ],
+              "Slash": [
+                "斩击"
+              ],
+              "LightStep": [
+                "轻霜踏雪"
+              ],
+              "PlumBlossom": [
+                "寒梅逐鹿"
+              ],
+              "Flash": [
+                "回光无影"
+              ],
+              "Block": [
+                "御剑格挡",
+                "格挡"
+              ],
+              "Taiji": [
+                "太极两仪",
+                "太极"
+              ]
             }
           },
           "reason": {
@@ -85,5 +163,6 @@
         }
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 开局先调 `StartGame` 打开华山论剑对局窗口（自动读取顶层 `maid` 作为对手名）；每回合待用户在窗口选招就绪后调用 `PlayTurn(action, reason?)` 结算攻防与剑气消耗。"
 }

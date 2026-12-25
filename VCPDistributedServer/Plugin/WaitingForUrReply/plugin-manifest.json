@@ -25,8 +25,74 @@
         "invocationCommands": [
             {
                 "commandIdentifier": "WaitForUserInput",
-                "description": "在工具调用过程中可以使用该插件征求用户意见，等待用户输入后继续回复。\n\n参数说明:\n- title (字符串, 可选): 弹出窗口的标题，默认为\"等待用户回复\"\n- prompt (字符串, 可选): 显示给用户的提示信息\n- option01 到 option09 (字符串, 可选): 预设选项，用户可通过数字键1-9快速选择\n- placeholder (字符串, 可选): 输入框中的默认内容，会被全选中\n- timeout (整数, 可选): 超时时间（秒），默认1200秒（20分钟）\n\n调用格式:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」WaitingForUrReply「末」,\ntitle:「始」等待用户回复「末」,\nprompt:「始」你希望如何处理这个问题？「末」,\noption01:「始」立即处理「末」,\noption02:「始」稍后处理「末」,\noption03:「始」需要更多信息「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "在工具调用过程中可以使用该插件征求用户意见，等待用户输入后继续回复。\n\n参数说明:\n- title (字符串, 可选): 弹出窗口的标题，默认为\"等待用户回复\"\n- prompt (字符串, 可选): 显示给用户的提示信息\n- option01 到 option09 (字符串, 可选): 预设选项，用户可通过数字键1-9快速选择\n- placeholder (字符串, 可选): 输入框中的默认内容，会被全选中\n- timeout (整数, 可选): 超时时间（秒），默认1200秒（20分钟）\n\n调用格式:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」WaitingForUrReply「末」,\ntitle:「始」等待用户回复「末」,\nprompt:「始」你希望如何处理这个问题？「末」,\noption01:「始」立即处理「末」,\noption02:「始」稍后处理「末」,\noption03:「始」需要更多信息「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "injectCommand": false
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "prompt"
+                    ],
+                    "properties": {
+                        "prompt": {
+                            "type": "string",
+                            "description": "向用户展示的询问提示内容或待确认问题"
+                        },
+                        "title": {
+                            "type": "string",
+                            "default": "等待用户回复",
+                            "description": "弹出对话框的窗口标题"
+                        },
+                        "placeholder": {
+                            "type": "string",
+                            "description": "输入框预填并默认全选的占位文本"
+                        },
+                        "timeout": {
+                            "type": "integer",
+                            "default": 1200,
+                            "description": "等待用户响应的超时秒数（默认 1200 秒）"
+                        },
+                        "option01": {
+                            "type": "string",
+                            "description": "预设快捷选项 1（用户可按数字键 1 快速选择）"
+                        },
+                        "option02": {
+                            "type": "string",
+                            "description": "预设快捷选项 2（用户可按数字键 2 快速选择）"
+                        },
+                        "option03": {
+                            "type": "string",
+                            "description": "预设快捷选项 3（用户可按数字键 3 快速选择）"
+                        },
+                        "option04": {
+                            "type": "string",
+                            "description": "预设快捷选项 4（用户可按数字键 4 快速选择）"
+                        },
+                        "option05": {
+                            "type": "string",
+                            "description": "预设快捷选项 5（用户可按数字键 5 快速选择）"
+                        },
+                        "option06": {
+                            "type": "string",
+                            "description": "预设快捷选项 6（用户可按数字键 6 快速选择）"
+                        },
+                        "option07": {
+                            "type": "string",
+                            "description": "预设快捷选项 7（用户可按数字键 7 快速选择）"
+                        },
+                        "option08": {
+                            "type": "string",
+                            "description": "预设快捷选项 8（用户可按数字键 8 快速选择）"
+                        },
+                        "option09": {
+                            "type": "string",
+                            "description": "预设快捷选项 9（用户可按数字键 9 快速选择）"
+                        }
+                    }
+                },
+                "shortDescription": "弹出跨平台桌面交互对话框暂停等待用户输入文本或选择预设快捷选项"
             }
         ]
     },
@@ -42,7 +108,12 @@
             {
                 "commandIdentifier": "WaitForUserInput",
                 "description": "桌面弹窗等待用户输入回复",
-                "aliases": ["等待回复", "询问用户", "弹窗确认", "等待用户输入"],
+                "aliases": [
+                    "等待回复",
+                    "询问用户",
+                    "弹窗确认",
+                    "等待用户输入"
+                ],
                 "parameters": {
                     "prompt": {
                         "type": "text",
@@ -54,7 +125,10 @@
                     "title": {
                         "type": "text",
                         "source": "constraints",
-                        "prefixes": ["标题", "弹窗标题"],
+                        "prefixes": [
+                            "标题",
+                            "弹窗标题"
+                        ],
                         "maxLength": 50
                     }
                 }

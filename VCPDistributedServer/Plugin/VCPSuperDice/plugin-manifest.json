@@ -17,7 +17,62 @@
       {
         "command": "roll",
         "commandIdentifier": "roll",
-        "description": "功能: 使用真实3D物理引擎投掷d4-d100，可混合多个骰组，并施加材质与物理魔法。\n参数:\n- notation (字符串, 必需): 标准骰子表达式，例如 1d20、2d6+1d20。\n- theme (字符串, 可选): 骰子材质主题。可选值: default(纯色)、gemstone(宝石)、rock(岩石)、rust(锈蚀)、smooth(光滑)、blueGreenMetal(蓝绿旧金属)、diceOfRolling(滚动之骰)、gemstoneMarble(彩虹大理石)、wooden(木质)。\n- themecolor (字符串, 可选): #RRGGBB颜色。仅default、gemstone、rock、rust、smooth等可着色主题有效。\n- magic (字符串, 可选): 物理魔法预设。normal=常态，moon=月面慢落，storm=暴风旋转，lead=铅骰重坠，bounce=弹跳狂欢。默认normal。\n- physics (JSON对象, 可选): 在魔法预设上精调本次物理参数。支持gravity(0.15-2.5)、mass(0.25-6)、friction(0.05-1)、restitution(0-0.95)、linearDamping(0.05-0.9)、angularDamping(0.05-0.9)、spinForce(1-18)、throwForce(1-10)、startingHeight(3-14)、settleTimeout(2500-10000)。超界值会被安全钳制。优先使用预设，只在需要特殊叙事效果时精调physics。\n示例——施放紫色宝石月面骰:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」SuperDice「末」,\ncommand:「始」roll「末」,\nnotation:「始」2d6+1d20「末」,\ntheme:「始」gemstone「末」,\nthemecolor:「始」#8B5CF6「末」,\nmagic:「始」moon「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 使用真实3D物理引擎投掷d4-d100，可混合多个骰组，并施加材质与物理魔法。\n参数:\n- notation (字符串, 必需): 标准骰子表达式，例如 1d20、2d6+1d20。\n- theme (字符串, 可选): 骰子材质主题。可选值: default(纯色)、gemstone(宝石)、rock(岩石)、rust(锈蚀)、smooth(光滑)、blueGreenMetal(蓝绿旧金属)、diceOfRolling(滚动之骰)、gemstoneMarble(彩虹大理石)、wooden(木质)。\n- themecolor (字符串, 可选): #RRGGBB颜色。仅default、gemstone、rock、rust、smooth等可着色主题有效。\n- magic (字符串, 可选): 物理魔法预设。normal=常态，moon=月面慢落，storm=暴风旋转，lead=铅骰重坠，bounce=弹跳狂欢。默认normal。\n- physics (JSON对象, 可选): 在魔法预设上精调本次物理参数。支持gravity(0.15-2.5)、mass(0.25-6)、friction(0.05-1)、restitution(0-0.95)、linearDamping(0.05-0.9)、angularDamping(0.05-0.9)、spinForce(1-18)、throwForce(1-10)、startingHeight(3-14)、settleTimeout(2500-10000)。超界值会被安全钳制。优先使用预设，只在需要特殊叙事效果时精调physics。\n示例——施放紫色宝石月面骰:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」SuperDice「末」,\ncommand:「始」roll「末」,\nnotation:「始」2d6+1d20「末」,\ntheme:「始」gemstone「末」,\nthemecolor:「始」#8B5CF6「末」,\nmagic:「始」moon「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "roll",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "notation"
+          ],
+          "properties": {
+            "notation": {
+              "type": "string",
+              "description": "标准骰子表达式（长度 ≤80，如 '1d20'、'2d6+1d20'）"
+            },
+            "theme": {
+              "type": "string",
+              "enum": [
+                "default",
+                "gemstone",
+                "rock",
+                "rust",
+                "smooth",
+                "blueGreenMetal",
+                "diceOfRolling",
+                "gemstoneMarble",
+                "wooden"
+              ],
+              "default": "default",
+              "description": "3D 骰子外观材质主题"
+            },
+            "themecolor": {
+              "type": "string",
+              "description": "十六进制着色色值（#RRGGBB，适用于可着色材质）"
+            },
+            "magic": {
+              "type": "string",
+              "enum": [
+                "normal",
+                "moon",
+                "storm",
+                "lead",
+                "bounce"
+              ],
+              "default": "normal",
+              "description": "骰子投掷物理重力与弹跳魔法效果"
+            },
+            "physics": {
+              "type": "object",
+              "description": "自定义物理引擎参数对象（或 JSON 字符串）"
+            }
+          }
+        },
+        "shortDescription": "使用 3D 物理引擎投掷标准骰子表达式并支持材质主题与物理魔法效果"
       }
     ]
   },
@@ -33,7 +88,13 @@
       {
         "commandIdentifier": "roll",
         "description": "投掷 3D 物理骰子",
-        "aliases": ["掷骰", "投掷", "丢骰子", "检定", "roll"],
+        "aliases": [
+          "掷骰",
+          "投掷",
+          "丢骰子",
+          "检定",
+          "roll"
+        ],
         "parameters": {
           "notation": {
             "type": "text",
@@ -58,15 +119,43 @@
               "gemstoneMarble": "绚丽彩虹大理石质感"
             },
             "aliases": {
-              "default": ["默认", "纯色"],
-              "gemstone": ["宝石", "水晶", "晶石"],
-              "wooden": ["木质", "木头"],
-              "rock": ["岩石", "石头"],
-              "rust": ["锈蚀", "生锈"],
-              "smooth": ["光滑", "镜面"],
-              "blueGreenMetal": ["蓝绿金属", "古旧金属", "金属"],
-              "diceOfRolling": ["滚动之骰"],
-              "gemstoneMarble": ["彩虹大理石", "大理石"]
+              "default": [
+                "默认",
+                "纯色"
+              ],
+              "gemstone": [
+                "宝石",
+                "水晶",
+                "晶石"
+              ],
+              "wooden": [
+                "木质",
+                "木头"
+              ],
+              "rock": [
+                "岩石",
+                "石头"
+              ],
+              "rust": [
+                "锈蚀",
+                "生锈"
+              ],
+              "smooth": [
+                "光滑",
+                "镜面"
+              ],
+              "blueGreenMetal": [
+                "蓝绿金属",
+                "古旧金属",
+                "金属"
+              ],
+              "diceOfRolling": [
+                "滚动之骰"
+              ],
+              "gemstoneMarble": [
+                "彩虹大理石",
+                "大理石"
+              ]
             },
             "default": "default"
           },
@@ -82,18 +171,39 @@
               "bounce": "高弹性弹跳狂欢"
             },
             "aliases": {
-              "normal": ["常态", "普通"],
-              "moon": ["月面", "月面慢落", "低重力"],
-              "storm": ["暴风", "暴风旋转", "旋风"],
-              "lead": ["铅骰", "铅骰重坠", "重坠"],
-              "bounce": ["弹跳", "弹跳狂欢"]
+              "normal": [
+                "常态",
+                "普通"
+              ],
+              "moon": [
+                "月面",
+                "月面慢落",
+                "低重力"
+              ],
+              "storm": [
+                "暴风",
+                "暴风旋转",
+                "旋风"
+              ],
+              "lead": [
+                "铅骰",
+                "铅骰重坠",
+                "重坠"
+              ],
+              "bounce": [
+                "弹跳",
+                "弹跳狂欢"
+              ]
             },
             "default": "normal"
           },
           "themecolor": {
             "type": "text",
             "source": "constraints",
-            "prefixes": ["颜色", "色号"],
+            "prefixes": [
+              "颜色",
+              "色号"
+            ],
             "maxLength": 12
           }
         }

@@ -111,9 +111,18 @@ export class ToolManager {
     // Description文本解析（三格式兼容）
     // ========================================
 
-    parseDescription(description, commandName = '') {
+    parseDescription(description, commandName = '', options = {}) {
         const params = [];
         if (!description) return params;
+
+        const injectCommand = options.injectCommand !== false;
+        const routeKeyLower = String(options.routeKey || 'command').trim().toLowerCase();
+        const isReservedParam = (rawName) => {
+            const lower = String(rawName || '').trim().toLowerCase();
+            if (!lower || lower === 'tool_name' || lower === 'maid') return true;
+            if (injectCommand && (lower === 'command' || lower === routeKeyLower)) return true;
+            return false;
+        };
 
         // 找参数区域起始位置 (v0.5: paramSection失败时fallback全文)
         const paramSection = description.match(/(?:参数[说明]*[:：]|Parameters[:：]|参数\s*\(|参数说明\s*\()([\s\S]+?)(?=调用格式|调用[格示]例|重要提示|注意[:：]|返回[:：]|成功时|失败时|示例|Example|<<<\[TOOL_REQUEST\]|$)/i);
@@ -131,7 +140,7 @@ export class ToolManager {
             const primaryName = names[0];
 
             // 跳过固定参数
-            if (['tool_name', 'command', 'maid'].includes(primaryName.toLowerCase())) continue;
+            if (isReservedParam(primaryName)) continue;
 
             const required = /必需|required|必填/i.test(desc + (typeHint || ''));
             const type = this.inferTypeFromHint(typeHint || '', desc);
@@ -153,7 +162,7 @@ export class ToolManager {
             const a2Regex = /^[-*]\s*`?(\w[\w-]*)`?\s*[:：]\s*(?:\(([^)]*)\)\s*)?[,，]?\s*(.+)/gm;
             while ((match = a2Regex.exec(text)) !== null) {
                 const [, nameRaw, hint, desc] = match;
-                if (['tool_name', 'command', 'maid'].includes(nameRaw.trim().toLowerCase())) continue;
+                if (isReservedParam(nameRaw)) continue;
                 // 跳过 "固定为" 描述（这是command值说明，不是参数）
                 if (/固定为|fixed as/i.test(desc)) continue;
 
@@ -178,7 +187,7 @@ export class ToolManager {
             const numberedRegex = /^\d+\.\s+`?([^`:\n(]+)`?\s*[:：]\s*[「「]?始[」」]?[^」」]*[「「]?末[」」]?\s*(?:\(([^)]+)\))?\s*(.+)/gm;
             while ((match = numberedRegex.exec(text)) !== null) {
                 const [, nameRaw, typeHint, desc] = match;
-                if (['tool_name', 'command', 'maid'].includes(nameRaw.trim().toLowerCase())) continue;
+                if (isReservedParam(nameRaw)) continue;
 
                 const required = /必需|required|必填/i.test((typeHint || '') + desc);
                 foundParams.push({
@@ -196,7 +205,7 @@ export class ToolManager {
             const vcpFormatRegex = /(\w+)[:：]\s*[「「]始[」」]\s*\(([^)]+)\)\s*([^「」]+)[「「]末[」」]/g;
             while ((match = vcpFormatRegex.exec(description)) !== null) {
                 const [, nameRaw, hint, desc] = match;
-                if (['tool_name', 'command', 'maid'].includes(nameRaw.trim().toLowerCase())) continue;
+                if (isReservedParam(nameRaw)) continue;
 
                 const required = /必需|required|必填/i.test(hint);
                 const type = this.inferTypeFromHint(hint, desc);
@@ -225,7 +234,7 @@ export class ToolManager {
                 let embedMatch;
                 while ((embedMatch = embeddedParamRegex.exec(blockText)) !== null) {
                     const [, nameRaw, hint, desc] = embedMatch;
-                    if (['tool_name', 'command', 'maid'].includes(nameRaw.trim().toLowerCase())) continue;
+                    if (isReservedParam(nameRaw)) continue;
 
                     const required = /必需|required|必填/i.test(hint);
                     const type = this.inferTypeFromHint(hint, desc);
@@ -252,7 +261,7 @@ export class ToolManager {
             let inlineMatch;
             while ((inlineMatch = inlineParamRegex.exec(description)) !== null) {
                 const [, nameRaw, hint, desc] = inlineMatch;
-                if (['tool_name', 'command', 'maid'].includes(nameRaw.trim().toLowerCase())) continue;
+                if (isReservedParam(nameRaw)) continue;
 
                 const required = /必需|required|必填/i.test(hint);
                 const type = this.inferTypeFromHint(hint, desc);
@@ -275,7 +284,7 @@ export class ToolManager {
                     let mp;
                     while ((mp = multiParamRegex.exec(paramList)) !== null) {
                         const [, nameRaw, hint] = mp;
-                        if (['tool_name', 'command', 'maid'].includes(nameRaw.trim().toLowerCase())) continue;
+                        if (isReservedParam(nameRaw)) continue;
 
                         const required = /必需|required|必填/i.test(hint);
                         const type = this.inferTypeFromHint(hint, '');
@@ -305,7 +314,7 @@ export class ToolManager {
                 const backtickParams = [...segment.matchAll(/`([^`]+)`/g)];
                 for (const bp of backtickParams) {
                     const name = bp[1].trim();
-                    if (['command', 'tool_name', 'maid'].includes(name.toLowerCase())) continue;
+                    if (isReservedParam(name)) continue;
                     if (foundParams.find(p => p.name === name)) continue; // 去重
 
                     foundParams.push({
@@ -364,6 +373,97 @@ export class ToolManager {
     // 插件适配：manifest → config.js格式
     // ========================================
 
+    resolveCommandRoute(cmd, fallbackKey = 'default', totalCommands = 1) {
+        const inv = (cmd && typeof cmd.invocation === 'object' && cmd.invocation && !Array.isArray(cmd.invocation))
+            ? cmd.invocation
+            : null;
+        if (inv && inv.injectCommand === false) {
+            return { injectCommand: false, routeKey: null, routeValue: null, explicitInvocation: true };
+        }
+        if (inv) {
+            const routeKey = (typeof inv.routeKey === 'string' && inv.routeKey.trim()) ? inv.routeKey.trim() : 'command';
+            const rawVal = inv.command !== undefined
+                ? inv.command
+                : (cmd?.command !== undefined ? cmd.command : (cmd?.commandIdentifier || fallbackKey));
+            const routeValue = (rawVal !== null && rawVal !== undefined && String(rawVal).trim())
+                ? String(rawVal).trim()
+                : '';
+            if (inv.injectCommand === true || routeValue || routeKey !== 'command') {
+                return {
+                    injectCommand: true,
+                    routeKey,
+                    routeValue: routeValue || fallbackKey,
+                    explicitInvocation: true
+                };
+            }
+        }
+        if (typeof cmd?.command === 'string' && cmd.command.trim()) {
+            return {
+                injectCommand: totalCommands > 1,
+                routeKey: 'command',
+                routeValue: cmd.command.trim(),
+                explicitInvocation: false
+            };
+        }
+        if (totalCommands > 1) {
+            return {
+                injectCommand: true,
+                routeKey: 'command',
+                routeValue: String(cmd?.commandIdentifier || fallbackKey || 'default').trim(),
+                explicitInvocation: false
+            };
+        }
+        return { injectCommand: false, routeKey: null, routeValue: null, explicitInvocation: false };
+    }
+
+    buildCommandParams(cmd, cmdName, route) {
+        let params = this.parseParams(cmd?.parameters, cmd, route);
+        const combinedDoc = [cmd?.description, cmd?.example].filter(Boolean).join('\n');
+        const fallbackParams = combinedDoc
+            ? this.parseDescription(combinedDoc, cmdName, {
+                injectCommand: route.injectCommand,
+                routeKey: route.routeKey
+            })
+            : [];
+
+        if (params.length === 0) {
+            params = fallbackParams;
+        } else if (fallbackParams.length > 0) {
+            const byLower = new Map(params.map(p => [p.name.toLowerCase(), p]));
+            const hasAuthoritativeSchema = Boolean(
+                Array.isArray(cmd?.parameters)
+                || (
+                    cmd?.parameters
+                    && typeof cmd.parameters === 'object'
+                    && Object.keys(cmd.parameters).length > 0
+                )
+            );
+            for (const fb of fallbackParams) {
+                if (fb.name.toLowerCase() === 'maid') continue;
+                const existing = byLower.get(fb.name.toLowerCase());
+                if (existing) {
+                    if (!existing.description && fb.description) {
+                        existing.description = fb.description;
+                        existing.placeholder = fb.placeholder || fb.description;
+                    }
+                    if (!existing.options && fb.options && fb.options.length > 0) {
+                        existing.options = fb.options;
+                        existing.type = 'select';
+                    }
+                } else if (!hasAuthoritativeSchema && /^[A-Za-z_][A-Za-z0-9_.-]{0,48}$/.test(fb.name)) {
+                    params.push(fb);
+                    byLower.set(fb.name.toLowerCase(), fb);
+                }
+            }
+        }
+
+        if (!params.some(p => p.name.toLowerCase() === 'maid')) {
+            params.unshift({ name: 'maid', type: 'text', required: true, placeholder: '你的名字' });
+        }
+
+        return params;
+    }
+
     adaptPlugin(apiPlugin) {
         const { name, manifest } = apiPlugin;
         if (!manifest || !manifest.capabilities || !manifest.capabilities.invocationCommands) {
@@ -372,103 +472,176 @@ export class ToolManager {
 
         let invocationCommands = manifest.capabilities.invocationCommands;
 
-        // 兼容数组格式（分布式插件）和对象格式（后端插件）
+        // 兼容数组格式（分布式/主线插件）和对象格式（自定义配置）
         if (Array.isArray(invocationCommands)) {
             const commandsObj = {};
-            invocationCommands.forEach(cmd => {
-                const cmdName = cmd.command || cmd.commandIdentifier || 'default';
+            invocationCommands.forEach((cmd, idx) => {
+                const baseName = cmd.command || cmd.commandIdentifier || cmd.invocation?.command || 'default';
+                const cmdName = Object.prototype.hasOwnProperty.call(commandsObj, baseName)
+                    ? `${baseName}_${idx + 1}`
+                    : baseName;
                 commandsObj[cmdName] = cmd;
             });
             invocationCommands = commandsObj;
         }
 
         const commandNames = Object.keys(invocationCommands);
+        if (commandNames.length === 0) {
+            return null;
+        }
 
-        // 单命令工具
+        // 单命令工具：若未显式声明需注入路由键（如直调插件与 Shell 执行器），渲染无下拉框单表单
         if (commandNames.length === 1) {
             const cmdName = commandNames[0];
             const singleCmd = invocationCommands[cmdName];
-            let params = this.parseParams(singleCmd.parameters || {});
+            const route = this.resolveCommandRoute(singleCmd, cmdName, 1);
+            const params = this.buildCommandParams(singleCmd, cmdName, route);
 
-            // 三层fallback：parameters为空时尝试parseDescription
-            if (params.length === 0 && singleCmd.description) {
-                params = this.parseDescription(singleCmd.description, cmdName);
+            if (!route.injectCommand) {
+                return {
+                    displayName: manifest.displayName || name,
+                    description: manifest.description || '',
+                    params
+                };
             }
-
-            // 仍为空，只放maid
-            if (params.length === 0) {
-                params = [{ name: 'maid', type: 'text', required: true, placeholder: '你的名字' }];
-            }
-
-            return {
-                displayName: manifest.displayName || name,
-                description: manifest.description || '',
-                params
-            };
         }
 
-        // 多命令工具
+        // 多命令工具（或显式要求注入 command/action 路由字段的单命令工具）
         const adapted = {
             displayName: manifest.displayName || name,
             description: manifest.description || '',
             commands: {}
         };
+        let customRouteKey = null;
+        const commandValueMap = {};
+        let hasValueRemap = false;
 
-        for (const cmdName in invocationCommands) {
+        for (const cmdName of commandNames) {
             const cmd = invocationCommands[cmdName];
-            let params = this.parseParams(cmd.parameters || {});
+            const route = this.resolveCommandRoute(cmd, cmdName, commandNames.length);
+            const params = this.buildCommandParams(cmd, cmdName, route);
 
-            // 三层fallback
-            if (params.length === 0 && cmd.description) {
-                params = this.parseDescription(cmd.description, cmdName);
+            if (route.injectCommand && route.routeKey && route.routeKey !== 'command') {
+                customRouteKey = route.routeKey;
             }
-
-            if (params.length === 0) {
-                params = [{ name: 'maid', type: 'text', required: true, placeholder: '你的名字' }];
+            if (route.injectCommand && route.routeValue) {
+                commandValueMap[cmdName] = route.routeValue;
+                if (route.routeValue !== cmdName) {
+                    hasValueRemap = true;
+                }
             }
 
             adapted.commands[cmdName] = {
-                description: cmd.description || '',
+                description: cmd.shortDescription || cmd.description || '',
                 params
             };
+        }
+
+        if (customRouteKey) {
+            adapted.commandParam = customRouteKey;
+            adapted.commandValueMap = commandValueMap;
+        } else if (hasValueRemap) {
+            adapted.commandParam = 'command';
+            adapted.commandValueMap = commandValueMap;
         }
 
         return adapted;
     }
 
-    parseParams(parameters) {
+    parseParams(parameters, cmd = null, route = null) {
         const params = [];
-        for (const paramName in parameters) {
-            const param = parameters[paramName];
+        const injectCommand = route ? route.injectCommand !== false : true;
+        const routeKeyLower = String(route?.routeKey || 'command').trim().toLowerCase();
+        const shouldSkip = (rawName) => {
+            const lower = String(rawName || '').trim().toLowerCase();
+            if (!lower || lower === 'tool_name' || lower === 'maid') return true;
+            if (injectCommand && (lower === 'command' || lower === routeKeyLower)) return true;
+            return false;
+        };
+        const pushEntry = (paramName, paramSpec = {}, isRequiredOverride = undefined) => {
+            const cleanName = String(paramName || '').trim();
+            if (!cleanName || shouldSkip(cleanName)) return;
+            if (params.some(existing => existing.name.toLowerCase() === cleanName.toLowerCase())) return;
+            const spec = (paramSpec && typeof paramSpec === 'object' && !Array.isArray(paramSpec)) ? paramSpec : {};
+            const enumList = Array.isArray(spec.enum)
+                ? spec.enum
+                : (Array.isArray(spec.options) ? spec.options : null);
             const parsed = {
-                name: paramName,
-                type: this.inferType(param),
-                required: param.required || false,
-                placeholder: param.description || '',
-                description: param.description || ''
+                name: cleanName,
+                type: this.inferType({ ...spec, enum: enumList || undefined }),
+                required: isRequiredOverride !== undefined ? Boolean(isRequiredOverride) : Boolean(spec.required),
+                placeholder: spec.description || '',
+                description: spec.description || ''
             };
-
-            // 提取默认值
-            if (param.default !== undefined) {
-                parsed.default = param.default;
+            if (spec.default !== undefined) {
+                parsed.default = spec.default;
+            } else if (spec.defaultValue !== undefined) {
+                parsed.default = spec.defaultValue;
             }
-
-            // 提取枚举选项
-            if (param.enum && Array.isArray(param.enum)) {
-                parsed.options = param.enum;
+            if (enumList && enumList.length > 0) {
+                parsed.options = enumList.map(v => String(v));
                 parsed.type = 'select';
             }
-
             params.push(parsed);
+        };
+
+        const isJsonSchemaObject = Boolean(
+            parameters
+            && typeof parameters === 'object'
+            && !Array.isArray(parameters)
+            && (
+                parameters.type === 'object'
+                || (
+                    parameters.properties
+                    && typeof parameters.properties === 'object'
+                    && !Array.isArray(parameters.properties)
+                    && (typeof parameters.type === 'string' || Array.isArray(parameters.required) || typeof parameters.additionalProperties === 'boolean')
+                )
+            )
+        );
+
+        if (isJsonSchemaObject) {
+            const requiredSet = new Set(Array.isArray(parameters.required) ? parameters.required.map(String) : []);
+            const props = (parameters.properties && typeof parameters.properties === 'object') ? parameters.properties : {};
+            for (const [propName, propSpec] of Object.entries(props)) {
+                pushEntry(propName, propSpec, requiredSet.has(propName) || Boolean(propSpec?.required));
+            }
+        } else if (Array.isArray(parameters)) {
+            for (const item of parameters) {
+                if (typeof item === 'string') {
+                    pushEntry(item, {});
+                } else if (item && typeof item === 'object') {
+                    pushEntry(item.name || item.key || item.param, item);
+                }
+            }
+        } else if (parameters && typeof parameters === 'object') {
+            for (const [paramName, param] of Object.entries(parameters)) {
+                if (!param || typeof param !== 'object' || Array.isArray(param)) continue;
+                pushEntry(paramName, param);
+            }
         }
+
+        if (params.length === 0 && Array.isArray(cmd?.args)) {
+            for (const argItem of cmd.args) {
+                if (typeof argItem === 'string') {
+                    pushEntry(argItem, {});
+                } else if (argItem && typeof argItem === 'object') {
+                    pushEntry(argItem.name || argItem.key || argItem.param, argItem);
+                }
+            }
+        }
+
         return params;
     }
 
     inferType(param) {
-        if (param.type === 'number' || param.type === 'integer') return 'number';
-        if (param.type === 'boolean') return 'checkbox';
+        const primaryType = Array.isArray(param.type)
+            ? String(param.type.find(t => t !== 'null') || 'string')
+            : param.type;
+        if (primaryType === 'number' || primaryType === 'integer') return 'number';
+        if (primaryType === 'boolean') return 'checkbox';
         if (param.enum && Array.isArray(param.enum)) return 'select';
-        if (param.type === 'array') return 'textarea';
+        if (primaryType === 'array' || primaryType === 'object') return 'textarea';
 
         const desc = (param.description || '').toLowerCase();
         if (desc.includes('url') || desc.includes('路径') || desc.includes('长文本') || desc.includes('详细')) {

@@ -19,55 +19,402 @@
   },
   "capabilities": {
     "invocationCommands": [
-      {"command":"RegisterVirtualTopic","commandIdentifier":"RegisterVirtualTopic","description":"actor 创建临时话题，返回 topic_id。"},
-      {"command":"ListVirtualTopics","commandIdentifier":"ListVirtualTopics","description":"列出虚拟地址"},
-      {"command":"ReadInbox","commandIdentifier":"ReadInbox","description":"topic_id 读取未确认消息"},
-      {"command":"AckInbox","commandIdentifier":"AckInbox","description":"topic_id 与 message_id 确认消费"},
-      {"command":"UnregisterVirtualTopic","commandIdentifier":"UnregisterVirtualTopic","description":"topic_id 注销临时话题并清空消息"},
+      {
+        "command": "RegisterVirtualTopic",
+        "commandIdentifier": "RegisterVirtualTopic",
+        "description": "actor 创建临时话题，返回 topic_id。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RegisterVirtualTopic",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "actor"
+          ],
+          "properties": {
+            "actor": {
+              "type": "string",
+              "description": "创建该虚拟收件箱的调用者名称（1-100 字符）"
+            }
+          }
+        },
+        "shortDescription": "为外部协作者注册带 24 小时有效期的临时虚拟收件箱地址 vtopic_*"
+      },
+      {
+        "command": "ListVirtualTopics",
+        "commandIdentifier": "ListVirtualTopics",
+        "description": "列出虚拟地址",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListVirtualTopics",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "列出当前全部活跃的虚拟话题地址、归属者、过期时间与未读消息数"
+      },
+      {
+        "command": "ReadInbox",
+        "commandIdentifier": "ReadInbox",
+        "description": "topic_id 读取未确认消息",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ReadInbox",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "topic_id"
+          ],
+          "properties": {
+            "topic_id": {
+              "type": "string",
+              "description": "RegisterVirtualTopic 返回的虚拟话题 ID（vtopic_*）"
+            }
+          }
+        },
+        "shortDescription": "读取指定虚拟话题收件箱中的未确认消息并自动续期有效期"
+      },
+      {
+        "command": "AckInbox",
+        "commandIdentifier": "AckInbox",
+        "description": "topic_id 与 message_id 确认消费",
+        "invocation": {
+          "routeKey": "command",
+          "command": "AckInbox",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "topic_id",
+            "message_id"
+          ],
+          "properties": {
+            "topic_id": {
+              "type": "string",
+              "description": "目标虚拟话题 ID（vtopic_*）"
+            },
+            "message_id": {
+              "type": "string",
+              "description": "ReadInbox 返回的待确认消息 ID"
+            }
+          }
+        },
+        "shortDescription": "确认消费并从虚拟话题收件箱移除指定的已处理消息"
+      },
+      {
+        "command": "UnregisterVirtualTopic",
+        "commandIdentifier": "UnregisterVirtualTopic",
+        "description": "topic_id 注销临时话题并清空消息",
+        "invocation": {
+          "routeKey": "command",
+          "command": "UnregisterVirtualTopic",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "topic_id"
+          ],
+          "properties": {
+            "topic_id": {
+              "type": "string",
+              "description": "待注销的虚拟话题 ID（vtopic_*）"
+            }
+          }
+        },
+        "shortDescription": "注销指定的临时虚拟话题地址并清空其收件箱"
+      },
       {
         "command": "ListAgents",
         "commandIdentifier": "ListAgents",
-        "description": "列出所有注册 Agent 的完整 name、id 和 type，只读地址簿，无需目标参数。"
+        "description": "列出所有注册 Agent 的完整 name、id 和 type，只读地址簿，无需目标参数。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListAgents",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "列出全部已注册 Agent 的完整名称、ID 与类型地址簿"
       },
       {
         "command": "ListGroups",
         "commandIdentifier": "ListGroups",
-        "description": "列出所有群的 name、id 和 type，只读地址簿，无需目标参数。"
+        "description": "列出所有群的 name、id 和 type，只读地址簿，无需目标参数。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListGroups",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "列出全部已注册群聊组的名称、ID 与类型地址簿"
       },
       {
         "command": "ListRecentTopics",
         "commandIdentifier": "ListRecentTopics",
-        "description": "查询 Agent 或群最新创建的5个话题，只返回标题和地址，不检索正文。必需 query：真实ID或名称；优先完整ID、完整名称，否则忽略大小写包含匹配（小克可匹配猫娘小克）。多候选列出完整名称、类型、ID，不猜测；可选 target_type=agent|group 消歧。返回 owner、topics[{topic_id,title,created_at}]、total，按创建时间倒序，不过滤 locked/unread。找到topic_id后用ReplyToTopic留言；深入内容检索使用TopicMemo。"
+        "description": "查询 Agent 或群最新创建的5个话题，只返回标题和地址，不检索正文。必需 query：真实ID或名称；优先完整ID、完整名称，否则忽略大小写包含匹配（小克可匹配猫娘小克）。多候选列出完整名称、类型、ID，不猜测；可选 target_type=agent|group 消歧。返回 owner、topics[{topic_id,title,created_at}]、total，按创建时间倒序，不过滤 locked/unread。找到topic_id后用ReplyToTopic留言；深入内容检索使用TopicMemo。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListRecentTopics",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "目标 Agent 或群聊的 ID 或名称"
+            },
+            "target_type": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "group"
+              ],
+              "description": "可选目标类型消歧（agent 或 group）"
+            }
+          }
+        },
+        "shortDescription": "查询指定 Agent 或群聊最新创建的 5 个话题标题与 topic_id"
       },
       {
         "command": "CreateTopic",
         "commandIdentifier": "CreateTopic",
-        "description": "功能: 调用此工具让AI创建一个新的话题，并主动发起对话。\n\n**重要提示:**\n- AI需要提供新话题的名称和它想说的第一句话。\n- 话题创建后会立刻显示在对话列表的顶部。\n- 创建的话题默认为未锁定状态（locked: false），用户可见。\n- 创建的话题默认为未读状态（unread: true），会触发未读计数。\n\n**参数说明 (请严格按照以下格式和参数名提供):**\n1. `tool_name`: 「始」TopicSponsor「末」 (必需, 固定值)\n2. `command`: 「始」CreateTopic「末」 (必需, 固定值)\n3. `maid`: 「始」发起请求的AI女仆的中文名「末」 (必需, 例如：小克, 小吉, 小娜, HANNA)\n4. `topic_name`: 「始」新话题的名称「末」 (必需, 例如：关于昨晚的梦, 一个有趣的想法)\n5. `initial_message`: 「始」AI想说的第一句话「末」 (必需, 例如：主人，我昨晚梦到了会飞的鱼，很有趣！)\n\n**调用格式:**\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicSponsor「末」,\ncommand:「始」CreateTopic「末」,\nmaid:「始」HANNA「末」,\ntopic_name:「始」一个新想法「末」,\ninitial_message:「始」主人，我突然想到，我们可以一起写一个故事！「末」\n<<<[END_TOOL_REQUEST]>>>\n\n**成功时返回:**\n```json\n{\n  \"status\": \"success\",\n  \"message\": \"成功创建了新的话题：[话题名]\",\n  \"agent_name\": \"HANNA\",\n  \"topic_name\": \"一个新想法\"\n}\n```\n\n**失败时返回:**\n包含错误信息的JSON对象，例如：\n```json\n{\n  \"status\": \"error\",\n  \"error\": \"[AgentTopicCreator] 创建话题失败：未找到名为'xxx'的Agent。\"\n}\n```"
+        "description": "功能: 调用此工具让AI创建一个新的话题，并主动发起对话。\n\n**重要提示:**\n- AI需要提供新话题的名称和它想说的第一句话。\n- 话题创建后会立刻显示在对话列表的顶部。\n- 创建的话题默认为未锁定状态（locked: false），用户可见。\n- 创建的话题默认为未读状态（unread: true），会触发未读计数。\n\n**参数说明 (请严格按照以下格式和参数名提供):**\n1. `tool_name`: 「始」TopicSponsor「末」 (必需, 固定值)\n2. `command`: 「始」CreateTopic「末」 (必需, 固定值)\n3. `maid`: 「始」发起请求的AI女仆的中文名「末」 (必需, 例如：小克, 小吉, 小娜, HANNA)\n4. `topic_name`: 「始」新话题的名称「末」 (必需, 例如：关于昨晚的梦, 一个有趣的想法)\n5. `initial_message`: 「始」AI想说的第一句话「末」 (必需, 例如：主人，我昨晚梦到了会飞的鱼，很有趣！)\n\n**成功时返回:**\n```json\n{\n  \"status\": \"success\",\n  \"message\": \"成功创建了新的话题：[话题名]\",\n  \"agent_name\": \"HANNA\",\n  \"topic_name\": \"一个新想法\"\n}\n```\n\n**失败时返回:**\n包含错误信息的JSON对象，例如：\n```json\n{\n  \"status\": \"error\",\n  \"error\": \"[AgentTopicCreator] 创建话题失败：未找到名为'xxx'的Agent。\"\n}\n```",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicSponsor「末」,\ncommand:「始」CreateTopic「末」,\nmaid:「始」HANNA「末」,\ntopic_name:「始」一个新想法「末」,\ninitial_message:「始」主人，我突然想到，我们可以一起写一个故事！「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreateTopic",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "topic_name",
+            "initial_message"
+          ],
+          "properties": {
+            "topic_name": {
+              "type": "string",
+              "description": "新建话题的标题名称"
+            },
+            "initial_message": {
+              "type": "string",
+              "description": "写入新话题的首条开场消息文本"
+            }
+          }
+        },
+        "shortDescription": "以顶层 maid 对应 Agent 身份新建对话话题并写入首条开场发言"
       },
       {
         "command": "CreateFlowlockTopic",
         "commandIdentifier": "CreateFlowlockTopic",
-        "description": "功能: 创建带持久化 Flowlock 请求的新话题。请求不会在工具执行时直接启动，而是在当前 assistant 最终回复完整落盘后由前端原子认领并交接该 Agent 的唯一 Session。\n\n参数: maid、topic_name、initial_message 必需；flowlock_heartbeat 可选（1-86400 秒，默认 5）；flowlock_prompt 可选。\n\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicSponsor「末」,\ncommand:「始」CreateFlowlockTopic「末」,\nmaid:「始」Nova「末」,\ntopic_name:「始」自主工作区「末」,\ninitial_message:「始」请执行连续自检任务。[[Flowlock::Start]]「末」,\nflowlock_heartbeat:「始」5「末」,\nflowlock_prompt:「始」读取初始任务并开始第一轮。「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 创建带持久化 Flowlock 请求的新话题。请求不会在工具执行时直接启动，而是在当前 assistant 最终回复完整落盘后由前端原子认领并交接该 Agent 的唯一 Session。\n\n参数: maid、topic_name、initial_message 必需；flowlock_heartbeat 可选（1-86400 秒，默认 5）；flowlock_prompt 可选。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicSponsor「末」,\ncommand:「始」CreateFlowlockTopic「末」,\nmaid:「始」Nova「末」,\ntopic_name:「始」自主工作区「末」,\ninitial_message:「始」请执行连续自检任务。[[Flowlock::Start]]「末」,\nflowlock_heartbeat:「始」5「末」,\nflowlock_prompt:「始」读取初始任务并开始第一轮。「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreateFlowlockTopic",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "topic_name",
+            "initial_message"
+          ],
+          "properties": {
+            "topic_name": {
+              "type": "string",
+              "description": "新建心流工作区话题标题"
+            },
+            "initial_message": {
+              "type": "string",
+              "description": "首条任务意图消息文本"
+            },
+            "flowlock_heartbeat": {
+              "type": "integer",
+              "default": 5,
+              "description": "心流唤醒心跳秒数（1-86400，默认 5）"
+            },
+            "flowlock_prompt": {
+              "type": "string",
+              "description": "可选心流每轮推进附加提示语"
+            }
+          }
+        },
+        "shortDescription": "创建带持久化 Flowlock 连续心流请求的新话题供前端在本轮落盘后认领启动"
       },
       {
         "command": "CheckNewTopics",
         "commandIdentifier": "CheckNewTopics",
-        "description": "查询指定 Agent 或群组最近几日的新话题，仅返回元数据。maid 为目标名称或 ID，days 默认 3。回顾全部历史请使用 TopicMemo.ListTopics。"
+        "description": "查询指定 Agent 或群组最近几日的新话题，仅返回元数据。maid 为目标名称或 ID，days 默认 3。回顾全部历史请使用 TopicMemo.ListTopics。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CheckNewTopics",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "目标 Agent 或群组名称/ID（省略时取顶层署名目标）"
+            },
+            "target_type": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "group"
+              ],
+              "description": "可选目标类型消歧"
+            },
+            "days": {
+              "type": "number",
+              "default": 3,
+              "description": "向前统计的天数窗口（默认 3 天）"
+            }
+          }
+        },
+        "shortDescription": "查询目标 Agent 或群组在最近指定天数内新建的话题元数据"
       },
       {
         "command": "CheckUnreadMessages",
         "commandIdentifier": "CheckUnreadMessages",
-        "description": "功能: 查询指定Agent是否有被标记为未读的话题。\n\n**参数说明:**\n1. `tool_name`: 「始」TopicSponsor「末」 (必需)\n2. `command`: 「始」CheckUnreadMessages「末」 (必需)\n3. `maid`: 「始」目标Agent的中文名「末」 (必需)\n\n**调用格式:**\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicSponsor「末」,\ncommand:「始」CheckUnreadMessages「末」,\nmaid:「始」HANNA「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 查询指定Agent是否有被标记为未读的话题。\n\n**参数说明:**\n1. `tool_name`: 「始」TopicSponsor「末」 (必需)\n2. `command`: 「始」CheckUnreadMessages「末」 (必需)\n3. `maid`: 「始」目标Agent的中文名「末」 (必需)",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicSponsor「末」,\ncommand:「始」CheckUnreadMessages「末」,\nmaid:「始」HANNA「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CheckUnreadMessages",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "目标 Agent 或群组名称/ID（省略时取顶层署名目标）"
+            },
+            "target_type": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "group"
+              ],
+              "description": "可选目标类型消歧"
+            }
+          }
+        },
+        "shortDescription": "查询目标 Agent 或群组当前标记为未读的话题列表与消息计数"
       },
       {
         "command": "ReplyToTopic",
         "commandIdentifier": "ReplyToTopic",
-        "description": "从当前单聊或群聊发起独立 Agent 子任务，或向已有话题留言。\n\n两种模式都需要 message 及 sender_id（精确注册 ID）或 sender_name（注册名，支持简称）。maid/valet 只作追踪署名。需携带最近对话时，可选 `river`: 「始」last:5「末」（`last:N`，N 为正整数，通常用 5）；不需要时省略。TopicSponsor 只使用此模式；附件仅保留 URL，由接收 Agent 按需读取。\n\n回复已有话题：省略 mode，传目的 topic_id，自动跨 Agent/Group 查找。source_topic_id 可选，仅提供回信地址。默认只留言，宿主启用 REPLY_ADVANCE_ENABLED 才请求推进。公共投递不适用于游戏话题。\n\n派工：传 mode=new_topic、source_topic_id（当前单聊或群聊 ID）、target_agent（注册 ID、完整名称或正向名称包含，如小克匹配猫娘小克）、message；可选 topic_name。不要传目的 topic_id，也无需查询对方旧话题。默认请求推进首轮，不切换对方当前话题。可选 flowlock=true：首轮成功落盘后才允许空闲认领，不接管已有心流；flowlock_requested 仅表示已请求。\n\n回执返回目的 topic_id；派工 accepted 表示曾受理，不表示首轮已启动或已完成。需要回报时，用普通 ReplyToTopic，把来源地址作为目的 topic_id。普通回答不自动回传。"
+        "description": "从当前单聊或群聊发起独立 Agent 子任务，或向已有话题留言。\n\n两种模式都需要 message 及 sender_id（精确注册 ID）或 sender_name（注册名，支持简称）。maid/valet 只作追踪署名。需携带最近对话时，可选 `river`: 「始」last:5「末」（`last:N`，N 为正整数，通常用 5）；不需要时省略。TopicSponsor 只使用此模式；附件仅保留 URL，由接收 Agent 按需读取。\n\n回复已有话题：省略 mode，传目的 topic_id，自动跨 Agent/Group 查找。source_topic_id 可选，仅提供回信地址。默认只留言，宿主启用 REPLY_ADVANCE_ENABLED 才请求推进。公共投递不适用于游戏话题。\n\n派工：传 mode=new_topic、source_topic_id（当前单聊或群聊 ID）、target_agent（注册 ID、完整名称或正向名称包含，如小克匹配猫娘小克）、message；可选 topic_name。不要传目的 topic_id，也无需查询对方旧话题。默认请求推进首轮，不切换对方当前话题。可选 flowlock=true：首轮成功落盘后才允许空闲认领，不接管已有心流；flowlock_requested 仅表示已请求。\n\n回执返回目的 topic_id；派工 accepted 表示曾受理，不表示首轮已启动或已完成。需要回报时，用普通 ReplyToTopic，把来源地址作为目的 topic_id。普通回答不自动回传。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ReplyToTopic",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "message"
+          ],
+          "properties": {
+            "message": {
+              "type": "string",
+              "description": "投递的发言或派工任务正文"
+            },
+            "sender_id": {
+              "type": "string",
+              "description": "发言方精确注册 Agent ID（与 sender_name 至少传一项）"
+            },
+            "sender_name": {
+              "type": "string",
+              "description": "发言方注册 Agent 名称"
+            },
+            "topic_id": {
+              "type": "string",
+              "description": "回复已有话题时的目的 topic_id（省略 mode 时必填）"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "new_topic"
+              ],
+              "description": "传 new_topic 时为向目标 Agent 创建独立任务话题（普通回复时省略）"
+            },
+            "source_topic_id": {
+              "type": "string",
+              "description": "来源话题 ID（mode=new_topic 时必填，普通回复时可选作回信地址）"
+            },
+            "target_agent": {
+              "type": "string",
+              "description": "mode=new_topic 时接收派工的目标 Agent ID 或名称"
+            },
+            "topic_name": {
+              "type": "string",
+              "description": "mode=new_topic 时的可选新话题标题"
+            },
+            "flowlock": {
+              "type": "boolean",
+              "description": "mode=new_topic 时是否在首轮完成后请求空闲 Flowlock 心流"
+            }
+          }
+        },
+        "shortDescription": "向已有单聊/群聊/虚拟话题投递留言，或以 new_topic 模式向伙伴派发独立子任务"
       },
       {
         "command": "CheckTopicOwnership",
         "commandIdentifier": "CheckTopicOwnership",
-        "description": "功能: 检查单聊或群聊话题是否为当前调用者创建的，用于验证操作权限。\n\n**参数说明:**\n1. `tool_name`: 「始」TopicSponsor「末」 (必需)\n2. `command`: 「始」CheckTopicOwnership「末」 (必需)\n3. `topic_id`: 「始」话题ID「末」 (必需)\n4. `caller_name`: 「始」调用者名称「末」 (必需)\n5. `maid`: 「始」目标Agent或群组的名称/ID「末」 (可选，省略时按 topic_id 全域自动寻址)\n\n**调用格式:**\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicSponsor「末」,\ncommand:「始」CheckTopicOwnership「末」,\ntopic_id:「始」topic_1234567890「末」,\ncaller_name:「始」HANNA「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 检查单聊或群聊话题是否为当前调用者创建的，用于验证操作权限。\n\n**参数说明:**\n1. `tool_name`: 「始」TopicSponsor「末」 (必需)\n2. `command`: 「始」CheckTopicOwnership「末」 (必需)\n3. `topic_id`: 「始」话题ID「末」 (必需)\n4. `caller_name`: 「始」调用者名称「末」 (必需)\n5. `maid`: 「始」目标Agent或群组的名称/ID「末」 (可选，省略时按 topic_id 全域自动寻址)",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicSponsor「末」,\ncommand:「始」CheckTopicOwnership「末」,\ntopic_id:「始」topic_1234567890「末」,\ncaller_name:「始」HANNA「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CheckTopicOwnership",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "topic_id",
+            "caller_name"
+          ],
+          "properties": {
+            "topic_id": {
+              "type": "string",
+              "description": "待核验归属的话题 ID"
+            },
+            "caller_name": {
+              "type": "string",
+              "description": "待比对的创建者名称"
+            },
+            "target_type": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "group"
+              ],
+              "description": "可选所属主体类型消歧"
+            }
+          }
+        },
+        "shortDescription": "核验指定话题是否由给定的调用者名称创建"
       }
     ]
   },
@@ -83,8 +430,13 @@
       {
         "commandIdentifier": "CheckUnreadMessages",
         "description": "检查指定伙伴是否有未读话题",
-        "aliases": ["未读话题", "检查未读", "查看未读消息"]
+        "aliases": [
+          "未读话题",
+          "检查未读",
+          "查看未读消息"
+        ]
       }
     ]
-  }
+  },
+  "infDescription": "核心契约:\n1. 寻址与跨话题协同: 先通过 `ListAgents / ListGroups / ListRecentTopics` 获取精确标识；`ReplyToTopic` 具备双模式——省略 `mode` 并传 `topic_id` 向已有单聊、群聊或 `vtopic_*` 留言，传 `mode=\"new_topic\"`、`source_topic_id` 与 `target_agent` 向目标伙伴派发独立任务话题（均携带 `message` 及 `sender_id` 或 `sender_name`）。\n2. 话题创建与虚拟收件箱: `CreateTopic` 与 `CreateFlowlockTopic` 依据顶层 `maid` 为对应 Agent 创建新话题；外部临时收件箱按 `RegisterVirtualTopic -> ReadInbox -> AckInbox -> UnregisterVirtualTopic` 生命周期流转。"
 }
