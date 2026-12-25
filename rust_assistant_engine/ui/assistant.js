@@ -1,13 +1,10 @@
 // Assistantmodules/assistant.js
-import { createMemoryChatRepository } from '../../modules/chat/memoryChatRepository.js';
-import { createTransientChatHistoryPersistence } from '../../modules/chat/chatHistoryPersistence.js';
 import { createChatHistoryMutationAuthority } from '../../modules/chat/chatHistoryMutationAuthority.js';
 import { createChatRepository } from '../../modules/chat/chatRepository.js';
-import { createWindowStreamRuntime } from '../../modules/renderer/windowStreamRuntime.js';
+import { createAuxChatSession, mountAuxChatNotice } from '../../modules/renderer/auxChatSession.js';
 import { createMessageRenderer } from '../../modules/messageRenderer.js';
 import { createStreamProjection } from '../../modules/renderer/streamManager.js';
 import { createStreamTransientHistory } from '../../modules/chat/streamTransientHistory.js';
-import { createSingleChatRequestOrchestrator } from '../../modules/chat/singleChatRequestOrchestrator.js';
 
 const streamManager = createStreamProjection();
 const messageRenderer = createMessageRenderer({ streamManager });
@@ -27,13 +24,13 @@ document.addEventListener('DOMContentLoaded', () => {
     let globalSettings = {};
     let currentChatHistory = [];
     let attachedFiles = [];
-    let activeStreamingMessageId = null;
-    let streamRuntime = null;
+    // 会话：发送、停止、重新回复都交给聊天核心，这里只显示。每次划词是一个新话题，发送时才建。
+    let session = null;
+    let renderAuxNotice = null;
     let historyMutationAuthority = null;
     const markedInstance = new window.marked.Marked({ gfm: true, breaks: true });
-    const singleChatRequestOrchestrator = createSingleChatRequestOrchestrator({
-        electronAPI: window.electronAPI,
-    });
+    // 这个窗口一直按流式接收，不随 Agent 的流式设置。
+    const ASSISTANT_SUBMIT_OPTIONS = Object.freeze({ stream: true });
 
     const scrollToBottom = () => {
         chatMessagesDiv.scrollTop = chatMessagesDiv.scrollHeight;
@@ -55,15 +52,11 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         try {
-            if (activeStreamingMessageId) {
-                await window.electronAPI.interruptVcpRequest?.({ messageId: activeStreamingMessageId });
-                await streamRuntime?.cancel(activeStreamingMessageId, 'assistant-window-close');
-            }
-            await saveAssistantChatToHistory();
+            // 历史已由聊天核心存好：这里只停下回复，并按内容给话题起名。
+            await session?.close();
         } catch (error) {
-            console.error('[Assistant] Error saving history on close:', error);
+            console.error('[Assistant] Error closing session:', error);
         } finally {
-            await streamRuntime?.dispose();
             await streamManager.dispose();
             await messageRenderer.disposeRootResources(chatMessagesDiv);
             messageRenderer.disposeRendererResources();
@@ -72,62 +65,33 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    // 划词会话用的是普通话题；还没发过消息时没有话题。
     function getAssistantTopicId() {
-        return 'assistant_chat';
+        return session?.topicId() || null;
     }
 
-    function isEventForCurrentAssistantSession(eventData) {
-        if (!eventData || !activeStreamingMessageId || eventData.messageId !== activeStreamingMessageId) {
-            return false;
-        }
-
-        const eventTopicId = eventData.context?.topicId;
-        const eventAgentId = eventData.context?.agentId;
-        return eventTopicId === getAssistantTopicId() && eventAgentId === agentId;
+    let wasBusy = false;
+    function applySessionState(state) {
+        messageInput.disabled = state.busy;
+        sendMessageBtn.disabled = state.busy;
+        if (attachFileBtn) attachFileBtn.disabled = state.busy;
+        renderAuxNotice?.(state);
+        if (wasBusy && !state.busy && !isClosing) messageInput.focus();
+        wasBusy = state.busy;
     }
 
-    function restoreComposerAfterStream() {
-        activeStreamingMessageId = null;
-        messageInput.disabled = false;
-        sendMessageBtn.disabled = false;
-        if (attachFileBtn) attachFileBtn.disabled = false;
-        messageInput.focus();
-    }
+    const notifyUser = (message, type = 'error') => {
+        if (window.uiHelperFunctions?.showToastNotification) window.uiHelperFunctions.showToastNotification(message, type);
+        else console.warn('[Assistant]', message);
+    };
 
-    async function saveAssistantChatToHistory() {
-        if (!agentId) return;
-
-        const persistedHistory = currentChatHistory.filter(msg => !msg.isThinking && msg.role !== 'system');
-        if (persistedHistory.length === 0) return;
-
-        console.log('[Assistant] Saving chat history before exit...');
-        try {
-            const timestamp = new Date().toLocaleString();
-            const defaultTitle = `划词助手 ${timestamp}`;
-            const result = await window.electronAPI.createNewTopicForAgent(agentId, defaultTitle);
-
-            if (result && result.success && result.topicId) {
-                const newTopicId = result.topicId;
-
-                if (!historyMutationAuthority) throw new Error('Assistant history mutation authority is not ready');
-                await historyMutationAuthority.replace({ itemId: agentId, itemType: 'agent', topicId: newTopicId, category: 'assistant-session-close' }, persistedHistory);
-                console.log(`[Assistant] History saved to new topic: ${newTopicId}`);
-
-                if (window.summarizeTopicFromMessages) {
-                    const agentName = agentConfig?.name || 'AI';
-                    const summarizedTitle = await window.summarizeTopicFromMessages(persistedHistory, agentName);
-                    if (summarizedTitle) {
-                        await window.electronAPI.saveAgentTopicTitle(agentId, newTopicId, summarizedTitle);
-                        console.log(`[Assistant] Topic summarized: ${summarizedTitle}`);
-                    }
-                }
-            } else {
-                console.error('[Assistant] Failed to create topic for saving history:', result?.error);
-            }
-        } catch (error) {
-            console.error('[Assistant] Error saving assistant chat history:', error);
-        }
-    }
+    // 消息里的附件换回输入框里的形状
+    const toDraftAttachment = attachment => ({
+        file: { name: attachment.name, type: attachment.type, size: attachment.size },
+        localPath: attachment.src,
+        originalName: attachment.name,
+        _fileManagerData: attachment._fileManagerData || {},
+    });
 // --- Click Handler for Images and Links ---
 chatMessagesDiv.addEventListener('click', (event) => {
     const target = event.target;
@@ -176,7 +140,11 @@ window.electronAPI.onAssistantData(async (data) => {
         agentNameSpan.textContent = agentConfig.name;
 
         // --- Initialize Shared Renderer ---
-        if (messageRenderer) {
+        // 窗口是复用的：渲染器与会话只建一次，之后每次划词换一个新话题。
+        if (session) {
+            // 旧话题的回复先停下；旧会话已由核心存好，留在话题列表里。
+            await session.reset();
+        } else if (messageRenderer) {
             const chatHistoryRef = {
                 get: () => currentChatHistory,
                 set: (newHistory) => { currentChatHistory = newHistory; }
@@ -196,53 +164,20 @@ window.electronAPI.onAssistantData(async (data) => {
                 set: (newSettings) => { globalSettings = newSettings; }
             };
             const topicIdRef = {
-                get: () => getAssistantTopicId(), // Assistant has a single, non-persistent topic
+                get: () => getAssistantTopicId(),
                 set: () => {}
             };
+            // 停止交给聊天核心：已收到的部分照常保存，气泡由核心的视图收尾。
             const interruptHandler = {
-                interrupt: async (messageId) => {
-                    console.log(`[Assistant] Interrupting via handler for message: ${messageId}`);
-                    if (activeStreamingMessageId !== messageId) {
-                        return { success: false, error: '消息当前没有正在进行的请求。' };
-                    }
-                    if (typeof window.electronAPI.interruptVcpRequest !== 'function') {
-                        return { success: false, error: '中止请求接口不可用。' };
-                    }
-
-                    try {
-                        // Return the real main-process result. The context-menu
-                        // owner must not treat a rejected interrupt as success.
-                        const result = await window.electronAPI.interruptVcpRequest({ messageId });
-                        if (!result?.success) {
-                            return {
-                                success: false,
-                                error: result?.error || '主进程未能中止请求。',
-                            };
-                        }
-
-                        // Backend interruption succeeded. Settle this window's
-                        // stream bridge immediately so the thinking state and
-                        // disabled composer do not wait for a missing socket
-                        // terminal event.
-                        await streamRuntime?.cancel(messageId, 'user-interrupt');
-                        return result;
-                    } catch (error) {
-                        console.error(`[Assistant] Failed to interrupt request ${messageId}:`, error);
-                        return { success: false, error: error.message || String(error) };
-                    }
-                }
+                interrupt: async () => (session ? session.stop() : { success: false, error: '会话尚未就绪。' }),
             };
 
-            const chatRepository = createMemoryChatRepository({
-                read: () => currentChatHistory,
-                write: history => { currentChatHistory = history; },
-            });
-            const historyPersistence = createTransientChatHistoryPersistence(chatRepository);
+            const chatRepository = createChatRepository(window.electronAPI);
             const transientStreamHistory = createStreamTransientHistory({
                 repository: chatRepository,
                 currentHistory: { get: () => chatHistoryRef.get(), replace: history => chatHistoryRef.set(history) },
             });
-            historyMutationAuthority = createChatHistoryMutationAuthority({ repository: createChatRepository(window.electronAPI) });
+            historyMutationAuthority = createChatHistoryMutationAuthority({ repository: chatRepository });
             messageRenderer.initializeMessageRenderer({
                 chatRepository,
                 historyMutationAuthority,
@@ -250,7 +185,7 @@ window.electronAPI.onAssistantData(async (data) => {
                 currentSelectedItemRef: selectedItemRef,
                 currentTopicIdRef: topicIdRef,
                 transientStreamHistory,
-                viewAuthority: { isCurrent: context => context?.agentId === agentId && context?.topicId === getAssistantTopicId() },
+                viewAuthority: { isCurrent: context => session?.isCurrent(context) === true },
                 globalSettingsRef: globalSettingsRef,
                 chatMessagesDiv: chatMessagesDiv,
                 electronAPI: window.electronAPI,
@@ -264,20 +199,43 @@ window.electronAPI.onAssistantData(async (data) => {
                 handleCreateBranch: () => {}, // Stub
                 interruptHandler: interruptHandler // Provide the interrupt handler
             });
-            streamRuntime = createWindowStreamRuntime({
-                root: chatMessagesDiv,
-                streamProjection: streamManager,
-                historyPersistence,
-                getSelection: () => ({ id: agentId, type: 'agent' }),
-                getTopicId: getAssistantTopicId,
-                getMessageContext: () => ({
-                    agentId, topicId: getAssistantTopicId(), agentName: agentConfig?.name,
-                    avatarUrl: agentConfig?.avatarUrl, avatarColor: agentConfig?.avatarCalculatedColor,
-                }),
-                contextFilter: context => !!context && context.topicId === getAssistantTopicId() && context.agentId === agentId,
-                dispatchTerminal: detail => window.dispatchEvent(new CustomEvent('vcp-chat-stream-terminal', { detail })),
-                onSettled: restoreComposerAfterStream,
+            renderAuxNotice = mountAuxChatNotice({ root: chatMessagesDiv, getSession: () => session });
+            session = createAuxChatSession({
+                api: window.electronAPI,
+                getAgent: () => (agentConfig ? {
+                    id: agentId, name: agentConfig.name, avatarUrl: agentConfig.avatarUrl,
+                    avatarColor: agentConfig.avatarCalculatedColor,
+                } : null),
+                topicTitle: () => `划词助手 ${new Date().toLocaleString()}`,
+                submitOptions: () => ASSISTANT_SUBMIT_OPTIONS,
+                stream: streamManager,
+                view: {
+                    getHistory: () => currentChatHistory,
+                    setHistory: history => { currentChatHistory = history; },
+                    render: message => messageRenderer.renderMessage(message, false),
+                    remove: id => messageRenderer.removeMessageById(id, false),
+                    async redraw(history) {
+                        messageRenderer.clearChat();
+                        currentChatHistory = history;
+                        for (const message of history) await messageRenderer.renderMessage(message, true);
+                        scrollToBottom();
+                    },
+                },
+                composer: {
+                    // 没能发出、被撤回的提问放回输入框，文字接在已有内容之前，附件一并放回。
+                    restore: message => {
+                        const text = typeof message?.content === 'string' ? message.content : '';
+                        if (text) messageInput.value = messageInput.value ? `${text}\n${messageInput.value}` : text;
+                        if (Array.isArray(message?.attachments) && message.attachments.length) {
+                            attachedFiles = [...message.attachments.map(toDraftAttachment), ...attachedFiles];
+                            updateAttachmentPreview();
+                        }
+                    },
+                },
+                onState: applySessionState,
+                summarize: window.summarizeTopicFromMessages || null,
             });
+            messageRenderer.setContextMenuDependencies({ coreSubmitOptions: session.submitOptions });
             console.log('[Assistant] Shared messageRenderer initialized.');
         } else {
             console.error('[Assistant] shared message renderer provider is not available. Cannot initialize shared renderer.');
@@ -294,21 +252,21 @@ window.electronAPI.onAssistantData(async (data) => {
             image:'请根据引用文本内容，调用已有生图工具生成一张配图。',
             table: '根据引用文本内容，构建摘要来生成一个MD表格'
         };
+        // 只打开窗口时不发送，也就不建话题。
         if (action === 'open') {
-            chatMessagesDiv.innerHTML = '';
-            currentChatHistory = [];
             messageInput.focus();
             return;
         }
 
         const actionPrompt = prompts[action] || '';
         const initialPrompt = `[引用文本：${selectedText}]\n\n${actionPrompt}`;
-
-        // Clear previous state and send the new prompt
-        chatMessagesDiv.innerHTML = '';
-        currentChatHistory = [];
         sendMessage(initialPrompt);
     });
+
+    // 直接关系统窗口：没人看了，停下回复；已收到的部分由核心保存。
+    window.addEventListener('pagehide', () => {
+        if (!isClosing) session?.stop().catch(() => {});
+    }, { once: true });
 
     window.electronAPI.onThemeUpdated((theme) => {
         console.log(`[Assistant Window] Theme updated to: ${theme}`);
@@ -349,7 +307,7 @@ window.electronAPI.onAssistantData(async (data) => {
 
     const sendMessage = async (messageContent) => {
         if (!messageContent.trim() && attachedFiles.length === 0) return;
-        if (!agentConfig || !messageRenderer) return;
+        if (!agentConfig || !session) return;
 
         const uiAttachments = [];
         if (attachedFiles.length > 0) {
@@ -365,74 +323,32 @@ window.electronAPI.onAssistantData(async (data) => {
             });
         }
 
+        const sentAt = Date.now();
         const userMessage = {
             role: 'user',
             content: messageContent,
-            timestamp: Date.now(),
-            id: `user_msg_${Date.now()}`,
+            timestamp: sentAt,
+            id: `user_msg_${sentAt}_${Math.random().toString(36).slice(2, 8)}`,
             attachments: uiAttachments
         };
-        await messageRenderer.renderMessage(userMessage, false);
-        currentChatHistory.push(userMessage);
-
+        const draft = { text: messageInput.value, files: attachedFiles };
         messageInput.value = '';
         attachedFiles = [];
         updateAttachmentPreview();
 
-        messageInput.disabled = true;
-        sendMessageBtn.disabled = true;
-        if (attachFileBtn) attachFileBtn.disabled = true;
-
-        const thinkingMessageId = `assistant_msg_${Date.now()}`;
-        activeStreamingMessageId = thinkingMessageId; // Set active stream ID
-
-        const assistantMessagePlaceholder = {
-            id: thinkingMessageId,
-            role: 'assistant',
-            content: '思考中',
-            timestamp: Date.now(),
-            isThinking: true,
-            name: agentConfig.name,
-            avatarUrl: agentConfig.avatarUrl
-        };
-        await messageRenderer.renderMessage(assistantMessagePlaceholder, false);
-
-        // Context is required for the new sendToVCP API
-        const context = {
-            agentId: agentId,
-            topicId: getAssistantTopicId()
-        };
-
+        // 提问交给聊天核心，回复气泡由核心的视图画出；没收下时气泡已撤掉，草稿放回输入框。
         try {
-            const latestAgentConfig = await window.electronAPI.getAgentConfig(agentId);
-            if (!latestAgentConfig || latestAgentConfig.error) throw new Error(`无法获取最新的助手配置: ${latestAgentConfig?.error || '未知错误'}`);
-            agentConfig = latestAgentConfig;
-
-            await singleChatRequestOrchestrator.send({
-                settings: globalSettings,
-                agentConfig,
-                history: currentChatHistory,
-                messageId: thinkingMessageId,
-                context,
-                currentUserMessageId: userMessage.id,
-                modelConfigOverrides: { stream: true },
-            });
-
+            await session.send(userMessage);
         } catch (error) {
-            console.error('Error sending message to VCP:', error);
-            const accepted = streamRuntime?.accept({
-                    type: 'error', messageId: thinkingMessageId, error: error.message,
-                    context: { agentId, topicId: getAssistantTopicId() },
-                });
-            if (!accepted) restoreComposerAfterStream();
+            console.error('[Assistant] Message not sent:', error);
+            if (!messageInput.value && !attachedFiles.length) {
+                messageInput.value = draft.text || messageContent;
+                attachedFiles = draft.files;
+                updateAttachmentPreview();
+            }
+            notifyUser(`消息未能发出：${error.message}`);
         }
     };
-
-    // Listen to the new, unified stream event
-    window.electronAPI.onVCPStreamEvent((eventData) => {
-        if (!streamRuntime || !isEventForCurrentAssistantSession(eventData)) return;
-        streamRuntime.accept(eventData);
-    });
 
     if (attachFileBtn) {
         attachFileBtn.addEventListener('click', async () => {

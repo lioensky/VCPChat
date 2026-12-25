@@ -155,7 +155,7 @@ function initialize(options) {
     voice.initialize({
         paths, findPet: (event) => ctx.petFromEvent(event), tts: options.tts,
         isExternalSpeech: (agentId, messageId) => ctx.sessions.get(agentId)?.sessions?.some(
-            row => row.messageId === messageId && row.topicId === `voicechat_${agentId}`
+            row => row.messageId === messageId && voiceChatSessions.isSessionTopic(agentId, row.topicId)
         ) === true,
     });
     ctx.controls = createPetControls({

@@ -154,7 +154,7 @@ function registerIpc(ctx) {
     ipcMain.on('deskpet:interrupt', (event, messageId) => {
         const pet = ctx.petFromEvent(event);
         if (!pet || typeof messageId !== 'string' || !messageId || messageId.length > 200) return;
-        if (ctx.sessions.get(pet.agentId)?.sessions?.some(row => row.messageId === messageId && row.topicId === `voicechat_${pet.agentId}`)) {
+        if (ctx.sessions.get(pet.agentId)?.sessions?.some(row => row.messageId === messageId && voiceChatSessions.isSessionTopic(pet.agentId, row.topicId))) {
             voiceChatSessions.interrupt?.(pet.agentId, messageId);
             return;
         }

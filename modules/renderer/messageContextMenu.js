@@ -1155,12 +1155,15 @@ async function handleRegenerateResponse(originalAssistantMessage) {
 
         let accepted;
         try {
+            // 语音、划词窗口的组装参数（语音提示词等）：重新回复与发送用同一份。
+            const options = contextMenuDependencies.coreSubmitOptions?.();
             // immediate：话题正在回复或有排队时核心直接拒绝，不把重新回复排进队里。
             accepted = await electronAPI.chatCoreCommand('submit', {
                 topic: { ownerType: 'agent', ownerId: selected.id, topicId },
                 removeFrom: target.id,
                 trigger: 'reply',
                 immediate: true,
+                ...(options ? { options } : {}),
             });
         } catch (error) {
             accepted = { success: false, error: error?.message || String(error) };

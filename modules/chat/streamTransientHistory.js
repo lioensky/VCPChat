@@ -19,9 +19,6 @@ export function normalizeContextUsage(usage, prefixEstimate) {
         ...(prefix !== undefined ? { prefixEstimate: prefix } : {}),
     };
 }
-const isTemporaryContext = context => (
-    context?.topicId === 'assistant_chat' || context?.topicId?.startsWith?.('voicechat_')
-);
 
 /**
  * Owns renderer-transient stream message models. This provider never performs
@@ -43,7 +40,7 @@ export function createStreamTransientHistory({ repository, currentHistory } = {}
     const readFor = async (context, visible, messageId = null) => {
         const current = cloneHistory(currentHistory.get() || []);
         const ownsPending = visible && messageId && current.some(message => message?.id === messageId);
-        if (visible || ownsPending || isTemporaryContext(context)) return current;
+        if (visible || ownsPending) return current;
         const itemId = context?.groupId || context?.agentId;
         const itemType = context?.isGroupMessage ? 'group' : 'agent';
         if (!itemId || !context?.topicId) throw new Error('Transient stream history requires item and topic identity');

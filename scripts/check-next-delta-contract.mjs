@@ -179,16 +179,13 @@ assert.doesNotMatch(read('modules/renderer/streamManager.js'), /chatRepository/,
 const historyPersistenceSource = read('modules/chat/chatHistoryPersistence.js');
 assert.match(historyPersistenceSource, /createHistoryPersistence[\s\S]*repository\.getHistory[\s\S]*repository\.saveHistory/,
     'ChatHistoryPersistence must own the durable stream read/merge/write policy');
-assert.match(historyPersistenceSource, /createTransientChatHistoryPersistence[\s\S]*durable: false/,
-    'auxiliary terminal persistence must explicitly identify its transient session contract');
+// 语音与划词窗口的会话归聊天核心：窗口不自己发请求、不收旧流事件、不整段保存历史。
 for (const auxiliaryWindow of ['Voicechatmodules/voicechat.js', 'rust_assistant_engine/ui/assistant.js']) {
     const auxiliarySource = read(auxiliaryWindow);
-    assert.match(auxiliarySource, /createTransientChatHistoryPersistence/,
-        `${auxiliaryWindow} must not describe its short-lived session repository as durable`);
-    assert.match(auxiliarySource, /await streamRuntime\?\.cancel\(activeStreamingMessageId,/,
-        `${auxiliaryWindow} must await its real stream operation before durable close save`);
-    assert.doesNotMatch(auxiliarySource, /waitForActiveStreamToSettle|Timed out while waiting stream to settle/,
-        `${auxiliaryWindow} must not reintroduce polling settlement`);
+    assert.match(auxiliarySource, /createAuxChatSession\(/,
+        `${auxiliaryWindow} must run its conversation through the chat core session`);
+    assert.doesNotMatch(auxiliarySource, /sendToVCP|onVCPStreamEvent|interruptVcpRequest|historyMutationAuthority\.replace/,
+        `${auxiliaryWindow} must not send requests, consume legacy stream events or save whole histories`);
 }
 const assistantHandlersSource = read('modules/ipc/assistantHandlers.js');
 assert.match(assistantHandlersSource, /did-finish-load/, 'assistant context must wait for renderer load');
@@ -347,8 +344,6 @@ assert.doesNotMatch(interactiveChatSource, /context\.chat\?\.renderer/,
     'independent chat must not borrow the main-window renderer instance');
 assert.match(interactiveChatSource, /onOperation[\s\S]*operation\?\.cancel/,
     'independent chat must cancel the exact operation returned by its production send path');
-assert.doesNotMatch(read('modules/renderer/windowStreamRuntime.js'), /messageRenderer/,
-    'auxiliary stream runtime must not request an unused renderer capability');
 const standaloneChatSource = read('modules/ui-system/standalone-chat-app.js');
 assert.doesNotMatch(standaloneChatSource, /from ['"]\.\.\/messageRenderer\.js|window\.__vcp(?:Chat|Presentation)/,
     'read-only chat must consume injected mount capabilities rather than renderer singletons or window providers');

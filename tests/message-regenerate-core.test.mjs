@@ -187,3 +187,15 @@ test('不是当前 Agent 话题里的助手消息时不提交', async t => {
     assert.deepEqual(f.state.commands, []);
     assert.match(f.state.notices.at(-1), /只能为 Agent 的回复/);
 });
+
+test('语音、划词窗口的重新回复带上本窗口的组装参数', async t => {
+    const f = fixture(t);
+    const options = { stream: true, systemPromptAppend: '语音模式' };
+    f.menu.setContextMenuDependencies({ coreSubmitOptions: () => options });
+    await f.regenerate('reply');
+    assert.deepEqual(f.state.commands, [['submit', {
+        topic: { ownerType: 'agent', ownerId: 'agent-1', topicId: 'topic-1' },
+        removeFrom: 'reply', trigger: 'reply', immediate: true, options,
+    }]]);
+    assert.deepEqual(f.state.notices, []);
+});

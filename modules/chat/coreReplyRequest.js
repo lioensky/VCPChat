@@ -55,9 +55,16 @@ async function fitContext({ request, api, settings, agentConfig, context, histor
     return next;
 }
 
+// 辅助窗口（语音、划词）随提交带来的组装参数；别的提交方不带，结果为空。
+const auxRequestOptions = options => ({
+    ...(typeof options?.systemPromptAppend === 'string' ? { systemPromptAppend: options.systemPromptAppend } : {}),
+    ...(options?.stream === true ? { modelConfigOverrides: { stream: true } } : {}),
+});
+
 /**
  * 聊天核心要发请求时，为它组装请求体并交回。除必要时压缩上下文外，只读配置与历史，不改界面、不保存。
- * request.options 是提交方随 submit 带来的参数（对象或 null），核心原样带回；这里目前不使用。
+ * request.options 是提交方随 submit 带来的参数（对象或 null），核心原样带回。
+ * 语音、划词窗口用到两项：systemPromptAppend（替换默认的系统提示追加）、stream: true（不论 Agent 设置都流式）。
  * 请求体的组装移入核心后，这个文件随之删除。
  */
 export async function prepareCoreReply({ request, api, settings, createRequestTextOptions, compact }) {
@@ -91,6 +98,7 @@ export async function prepareCoreReply({ request, api, settings, createRequestTe
         context,
         currentUserMessageId: answers,
         temporaryPrompt,
+        ...auxRequestOptions(request.options),
     });
     const result = await orchestrator.sendPrepared(prepared, settings);
     if (!result?.streamingStarted) throw new Error(result?.error || '请求未能交给聊天核心');

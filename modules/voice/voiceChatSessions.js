@@ -30,7 +30,8 @@ function createVoiceChatSessions({ timeoutMs = 8000 } = {}) {
     function register(agentId, win) {
         const old = sessions.get(agentId);
         if (old) settleFor(old, '语音会话已切换，请确认后重新发送');
-        const row = { agentId, win, ready: false };
+        // topics：这个窗口用过的话题。语音会话的话题是普通话题，只有这里知道哪些属于语音窗口。
+        const row = { agentId, win, ready: false, topics: new Set() };
         sessions.set(agentId, row);
         const remove = () => {
             if (sessions.get(agentId) !== row) return;
@@ -94,8 +95,19 @@ function createVoiceChatSessions({ timeoutMs = 8000 } = {}) {
         });
         return true;
     }
+    /** 语音窗口报来它这一轮会话的话题（首次发送时才建）。 */
+    function setTopic(sender, topicId) {
+        const row = [...sessions.values()].find(row => alive(row) && row.win.webContents === sender);
+        if (!row || typeof topicId !== 'string' || !topicId || topicId.length > 200) return false;
+        row.topics.add(topicId);
+        return true;
+    }
+    function isSessionTopic(agentId, topicId) {
+        const row = sessions.get(agentId);
+        return Boolean(alive(row) && row.topics.has(topicId));
+    }
     return {
-        register, status, setReady, focus, send, acknowledge,
+        register, status, setReady, focus, send, acknowledge, setTopic, isSessionTopic,
         interrupt(agentId, messageId) {
             const row = sessions.get(agentId);
             if (!alive(row) || !row.ready) return false;

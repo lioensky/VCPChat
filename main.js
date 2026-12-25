@@ -1415,6 +1415,11 @@ if (!gotTheLock) {
         });
         chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
             ipcMain, getService: () => chatDataService, getWindow: () => mainWindow, hooks: hostHooks,
+            // 语音聊天与划词助手窗口：可以提交意图、订阅视图
+            getAuxWindows: () => [
+                ...voiceHandlers.getOpenVoiceChatWindows(),
+                assistantHandlers.getAssistantWindows().assistantWindow,
+            ],
         });
         // 单聊话题的投递一律交给聊天核心；旧排队服务只剩群聊。
         const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');

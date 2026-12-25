@@ -198,9 +198,19 @@ test('a reply given up while its voice settings are still loading does not stay 
 test('voice chat replies are never claimed or spoken a second time by the pet', async (t) => {
     const { handlers, open, petHandlers } = setup(t);
     const nova = await open('Nova');
-    petHandlers.onRequestStart('voice-reply', { agentId: 'Nova', topicId: 'voicechat_Nova' });
+    // 语音会话用的是普通话题：哪个话题属于语音窗口，由窗口报给主进程。
+    const { voiceChatSessions } = require('../modules/voice/voiceChatSessions');
+    const voiceWindow = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    voiceWindow.webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false, send() {} });
+    voiceChatSessions.register('Nova', voiceWindow);
+    t.after(() => voiceWindow.emit('closed'));
+    voiceChatSessions.setTopic(voiceWindow.webContents, 'topic_voice');
+    petHandlers.onRequestStart('voice-reply', { agentId: 'Nova', topicId: 'topic_voice' });
     assert.deepEqual(await handlers.get('deskpet:voice-begin')(from(nova), 'voice-reply'), { speaking: false });
     assert.equal(require('../modules/deskpet/petVoice.js')._claims.has('voice-reply'), false);
+    // 同一个助手的别的话题照常由桌宠朗读。
+    petHandlers.onRequestStart('main-reply', { agentId: 'Nova', topicId: 'topic_main' });
+    assert.equal((await handlers.get('deskpet:voice-begin')(from(nova), 'main-reply')).speaking, true);
 });
 
 test('stable speech IPC appends one session and rejects stale segments after stop or takeover', async (t) => {
