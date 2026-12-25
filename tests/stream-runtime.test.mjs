@@ -456,6 +456,33 @@ test('划词工具条弹出来不算用户还开着应用', async t => {
     source.commit();
 });
 
+test('不驻留时先关主窗口、再关别的窗口：只剩隐藏的划词工具条就退出，不留下进程', t => {
+    for (const saved of [{ resident: false }, false, undefined]) {
+        const root = temp(t), { app, windows, main, build } = electronParts(root, saved), runtime = build();
+        t.after(() => runtime.dispose());
+        let quits = 0;
+        app.quit = () => { quits++; };
+        const open = (url, shown) => {
+            const window = Object.assign(new EventEmitter(), { gone: false, isDestroyed: () => window.gone, isVisible: () => shown, webContents: { getURL: () => url, isDestroyed: () => window.gone } });
+            app.emit('browser-window-created', {}, window);
+            windows.push(window);
+            return window;
+        };
+        const close = window => { window.gone = true; windows.splice(windows.indexOf(window), 1); window.emit('closed'); };
+        open('file:///D:/app/rust_assistant_engine/ui/assistant-bar.html', false);
+        close(open('file:///D:/app/early.html', true));
+        assert.equal(quits, 0, '主窗口还没建好');
+        const window = main.window = open('file:///D:/app/main.html', true);
+        window.on('closed', () => { main.window = null; });
+        const notes = open('file:///D:/app/Notemodules/notes.html', true), log = open('file:///D:/app/log.html', true);
+        close(window);
+        close(log);
+        assert.equal(quits, 0);
+        close(notes);
+        assert.equal(quits, saved === undefined ? 0 : 1, '驻留时由它自己决定何时退出');
+    }
+});
+
 const GROUP = { itemType: 'group', itemId: 'g1', topicId: 't1' };
 const groupContext = { groupId: 'g1', topicId: 't1', agentId: 'a1', agentName: '甲', isGroupMessage: true };
 function group(t, root = temp(t)) {
@@ -729,15 +756,16 @@ function electronParts(root, saved) {
     const file = path.join(root, 'settings.json');
     if (saved !== undefined) fs.writeFileSync(file, JSON.stringify({ streamRuntime: saved }));
     const handlers = new Map(), hooks = createHostHooks({ logger: quiet }), states = createStateSubscriptions({ logger: quiet });
-    const app = {};
+    const app = new EventEmitter();
     const windows = [];
+    const main = { window: null };
     const build = (exclusive = true) => createStreamRuntimeHost({ app, BrowserWindow: { getAllWindows: () => windows }, dialog: { showMessageBox: async () => ({ response: 1 }) }, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-        hostHooks: hooks, stateSubscriptions: states, getMainWindow: () => null, settingsFile: file, userDataDir: path.join(root, 'UserData'), appDataRoot: root,
+        hostHooks: hooks, stateSubscriptions: states, getMainWindow: () => main.window, settingsFile: file, userDataDir: path.join(root, 'UserData'), appDataRoot: root,
         exclusive, hasActiveReplies: () => true, stopReply() {}, stopGroupReply() {}, log() {}, logger: quiet });
     const page = file => { const frame = { url: new URL(`../${file}?x=1`, import.meta.url).href, detached: false };
         const sender = Object.assign(new EventEmitter(), { sent: [], mainFrame: frame, isDestroyed: () => false, getType: () => 'window', getURL: () => frame.url, send(...args) { this.sent.push(args); } });
         return { sender, senderFrame: frame }; };
-    return { app, windows, build, page, hooks, states, ask: event => handlers.get('stream-runtime:snapshot')(event) };
+    return { app, windows, main, build, page, hooks, states, ask: event => handlers.get('stream-runtime:snapshot')(event) };
 }
 const openRun = (table, id, topicId = 't') => { const session = createStreamSession({ sessionId: id, conversationKey: `agent:a/topic:${topicId}` });
     return { session, source: table.open({ messageId: id, operationId: `op-${id}`, session, context: { agentName: '甲' } }) }; };

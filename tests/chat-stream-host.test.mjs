@@ -889,9 +889,9 @@ test('退出守卫：侧聊标签没打开时，生成中和没存上的回复�
     try { assert.equal(off.f.activeSide(), false); } finally { await off.f.close(); }
 });
 
-test('开关关闭时各入口仍是原事件：逐片直送、无宿主标记、不落盘', async () => {
-    for (const topicId of [SIDE, 'assistant_chat', `voicechat_${scope.itemId}`]) {
-        const f = await fixture({ enabled: false });
+test('开关关闭时各入口仍是原事件：逐片直送、无宿主标记、不落盘；没关增量事实时只多一个标记', async () => {
+    for (const facts of [false, undefined]) for (const topicId of [SIDE, 'assistant_chat', `voicechat_${scope.itemId}`]) {
+        const f = await fixture({ enabled: false, settings: { mainChatStreamFacts: facts, chatWindowStreamFacts: facts } });
         try {
             const doc = topicId === SIDE ? f.doc : f.auxiliary();
             await f.request(doc, topicId, 'o1');
@@ -900,7 +900,8 @@ test('开关关闭时各入口仍是原事件：逐片直送、无宿主标记�
             f.network.stream.enqueue(sse('[DONE]'));
             await waitFor(() => ended(doc, 'o1'));
             assert.deepEqual(doc.packets.map(({ streamOperationId, context, ...packet }) => packet), [
-                { type: 'data', chunk: text('一'), messageId: 'o1' }, { type: 'data', chunk: text('二'), messageId: 'o1' }, { type: 'end', messageId: 'o1' }]);
+                { type: 'data', chunk: text('一'), messageId: 'o1' }, { type: 'data', chunk: text('二'), messageId: 'o1' }, { type: 'end', messageId: 'o1' }]
+                .map(packet => (facts === false ? packet : { ...packet, streamFacts: true })));
             assert.equal(f.writes.length, 0);
             assert.equal(await doc.api.subscribeChatStream('o1'), null);
         } finally { await f.close(); }
