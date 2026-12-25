@@ -122,6 +122,13 @@ function publishMusicCapsule() {
     sendToWindow(mainWindow, 'music-capsule-state', getMusicCapsuleSnapshot());
 }
 let currentSongInfo = null; // 保持这个变量，用于可能的UI状态同步
+// 当前曲目变了要告诉聊天核心（它把曲目写进系统提示词），所以每次改完都通知。
+const songListeners = new Set();
+function songChanged() {
+    for (const listener of songListeners) {
+        try { listener(currentSongInfo); } catch (error) { console.warn('[Music] song listener failed:', error?.message || error); }
+    }
+}
 let mainWindow = null; // To be initialized
 let openChildWindows = []; // To be initialized
 let MUSIC_PLAYLIST_FILE;
@@ -320,6 +327,7 @@ function createOrFocusMusicWindow() {
             }
             musicWindow = null;
             currentSongInfo = null; // 清理歌曲信息
+            songChanged();
             musicCapsuleState = { open: false, title: '', trackKey: '', playing: false };
             publishMusicCapsule();
             musicThumbar.reset();
@@ -393,6 +401,7 @@ async function followTrackChange(state) {
         album: String(info.album || '').slice(0, 512) || '未知专辑',
         path: trackPath
     };
+    songChanged();
 }
 
 // 扫一个文件夹（或几首单曲），把进度和结果发回发起的窗口。只给 filePaths 时 folderPath 为空：
@@ -998,6 +1007,7 @@ function initialize(options) {
                     album: track.album || '未知专辑',
                     path: track.path
                 };
+                songChanged();
                 
                 // 检查是否是 WebDAV 远程曲目
                 if (track.isRemote || track.path.startsWith('http://') || track.path.startsWith('https://')) {
@@ -1223,7 +1233,7 @@ function initialize(options) {
                 ipcMain,
                 webdavManager,
                 getMusicWindow: () => musicWindow,
-                setCurrentSongInfo: (info) => { currentSongInfo = info; }
+                setCurrentSongInfo: (info) => { currentSongInfo = info; songChanged(); }
             });
         }
     };
@@ -1248,5 +1258,6 @@ module.exports = {
     handleMusicControl,
     createOrFocusMusicWindow,
     getMusicWindow: () => musicWindow,
-    getMusicState: () => ({ musicWindow, currentSongInfo })
+    getMusicState: () => ({ musicWindow, currentSongInfo }),
+    onSongChange(listener) { songListeners.add(listener); return () => songListeners.delete(listener); }
 };

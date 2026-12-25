@@ -206,6 +206,16 @@ class ChatDataServiceClient {
         return this.request('POST', `/v1/chat/${command}`, body);
     }
 
+    /** 整份运行态推给聊天核心（modules/services/chatCoreRuntime.js）。 */
+    chatRuntime(state) {
+        return this.chat('runtime', state);
+    }
+
+    /** 答复核心在事件流上发来的 materials 请求（modules/services/chatCoreMaterials.js）。图片帧可能很大，放宽等待。 */
+    chatMaterials(answer) {
+        return this.request('POST', '/v1/chat/materials', answer, { timeoutMs: 60_000 });
+    }
+
     /** 聊天核心给主进程的事件流；连接断开即结束。 */
     async *chatHostFrames({ signal } = {}) {
         const response = await fetch(`${this.baseUrl}/v1/chat/host`, {

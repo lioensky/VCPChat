@@ -1415,7 +1415,17 @@ if (!gotTheLock) {
         });
         chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
             ipcMain, getService: () => chatDataService, getWindow: () => mainWindow, hooks: hostHooks,
+            // 核心组装请求体要用的运行态，变化时整份推给它
+            runtimeSources: {
+                userDataRoot: USER_DATA_DIR,
+                song: () => musicHandlers.getMusicState().currentSongInfo,
+                systemAppend: () => hostHooks.collect('chat:system-append'),
+                projectHome: topicId => require('./modules/chat/chatRequestBody').readTopicProjectHome({ topicId }),
+                watchProjects: listener => require('./modules/chat/chatRequestBody').watchProjectForge(listener),
+            },
         });
+        musicHandlers.onSongChange(() => { void chatCoreHost.runtime.refresh(); });
+        hostHooks.on('chat:runtime-changed', () => { void chatCoreHost.runtime.refresh(); });
         // 单聊话题的投递一律交给聊天核心；旧排队服务只剩群聊。
         const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
         topicAdmissionHost = await createTopicMessageAdmissionHost({

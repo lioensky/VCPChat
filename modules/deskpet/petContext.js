@@ -43,6 +43,7 @@ function createPetContext({ electron, voice }) {
         emotionPrompt: null, // modules/emotion/emotionPrompt.js（ESM，初始化时异步载入）
         services: {}, // { readSettings, historyQueue, agentOps }：main.js 传进来的聊天记录服务（取值函数）
         refreshTray: () => {},
+        promptChanged: () => {}, // 要追加的系统提示可能变了（桌宠开关、页面就绪、换装），请聊天核心重取
         // agentId -> { win, scale, outfit, aspect, ignoringMouse, interactive, hitPoll, drag, lastShape }
         pets: new Map(),
         sessions: null, // 下面建；桌宠上那张会话卡片

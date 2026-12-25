@@ -80,7 +80,8 @@ test('discovers VTS and undeclared files, excludes wardrobe/system animations, u
 
     const pet = { ready: true, backendKind: 'live2d', outfit: 'one', capabilitiesOutfit: 'one', capabilities: catalog };
     const stream = createPetStream({ pets: new Map([['a', pet]]), emotionPrompt: {
-        shouldAddEmotionTagPrompt: () => false,
+        // 提示词里已有表情标记说明：这一段不加
+        EMOTION_TAG_PROMPT: '表情标记', EMOTION_TAG_PATTERN: /(?:)/,
     } });
     assert.match(stream.getSystemPromptAppend('a'), /星星眼/);
     assert.equal(stream.getSystemPromptAppend('b'), '');
