@@ -716,5 +716,6 @@ test('直接关掉看得见的最后一个窗口就退出，隐藏的工具条�
     // 驻留（modules/services/streamRuntime）：还有回复在主进程里生成才留下，否则与上面相同
     assert.deepEqual(close([false], null, { hold: window => Boolean(window) }), [0, true]);
     assert.deepEqual(close([false], null, { hold: () => false }), [1, true]);
-    assert.deepEqual(close([true], null, { hold() { throw new Error('还有看得见的窗口，不该问'); } }), [0, false]);
+    assert.deepEqual(close([true], null, { hold: window => Boolean(window) }), [0, true], '开着别的窗口也只隐藏，不销毁');
+    assert.deepEqual(close([true], null, { hold: () => false }), [0, false]);
 });

@@ -815,6 +815,7 @@ const quitReplyParts = () => ({ admission: topicAdmissionHost?.service, historyQ
 app.on('browser-window-created', (_event, win) => win.on('session-end', () => {
     if (!historyMutationQueue) return; // 退出清理已经把历史写完
     quitReplies.saveRepliesSync(quitReplyParts()); // 正常退出途中关机也补写，已经写上的不重复
+    streamRuntime?.finishSync();
     if (app.isQuitting) return;
     app.isQuitting = true;
     composerDraftStore.persistOnExitSync();
@@ -991,11 +992,13 @@ function createWindow({ deferLoad = false } = {}) {
             event.preventDefault();
             mainWindow.hide();
             console.log('[Main] Desktop window active — main window hidden to tray instead of closing.');
+        } else if (streamRuntime?.hold(mainWindow)) {
+            // 主进程里还有回复在生成：隐到托盘，做完再退出。还开着别的窗口时也只隐藏，许多模块一直拿着这个窗口
+            event.preventDefault();
         } else if (!BrowserWindow.getAllWindows().some(win => win !== mainWindow && win.isVisible())) {
             // 用户看得见的最后一个窗口（启动时就建好的划词工具条等隐藏窗口不算）：
             // 关窗即退出，走正常退出流程，先保存正在生成的回复。
             event.preventDefault();
-            if (streamRuntime?.hold(mainWindow)) return; // 主进程里还有回复在生成：隐到托盘，做完再退出
             app.isQuitting = true;
             app.quit();
         }
@@ -1009,8 +1012,7 @@ function createWindow({ deferLoad = false } = {}) {
         clearMainRendererRecoveryTimers();
         mainRendererCrashTimes = [];
         mainWindow = null;
-        // 别的窗口还开着也先登记驻留，等它们都关掉、回复也做完再退出
-        if (process.platform !== 'darwin' && !streamRuntime?.hold() && BrowserWindow.getAllWindows().length === 0) {
+        if (process.platform !== 'darwin' && BrowserWindow.getAllWindows().length === 0) {
             app.quit();
         }
     });
@@ -1134,7 +1136,6 @@ function createTray() {
 
     const handleTrayPrimaryAction = async () => {
         if (toggleMainWindowVisibility()) return;
-        if (streamRuntime?.residency?.active) { createWindow(); return; } // 驻留时窗口已经关掉，重建后接回
         await toggleRagObserverVisibility();
     };
 
@@ -1143,7 +1144,7 @@ function createTray() {
         {
             label: '显示/隐藏主窗口',
             click: () => {
-                if (!toggleMainWindowVisibility() && streamRuntime?.residency?.active) createWindow();
+                toggleMainWindowVisibility();
             }
         },
         {
@@ -1284,8 +1285,6 @@ if (!gotTheLock) {
             return;
         }
 
-        if (streamRuntime?.residency?.active) { createWindow(); return; }
-
         const ragObserverWindow = ragHandlers.getRagObserverWindow();
         if (ragObserverWindow && !ragObserverWindow.isDestroyed()) {
             if (ragObserverWindow.isMinimized()) ragObserverWindow.restore();
@@ -1387,6 +1386,7 @@ if (!gotTheLock) {
         const GROUP_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups');
         historyMutationQueue = new HistoryMutationQueue({
             userDataDir: USER_DATA_DIR,
+            shared: process.argv.includes('--allow-multiple-instances'),
             onActivity: activity => {
                 if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('topic-activity-changed', activity);
             },
@@ -2357,7 +2357,7 @@ if (!gotTheLock) {
     });
 
     app.on('window-all-closed', () => {
-        if (process.platform !== 'darwin' && (app.isQuitting || !streamRuntime?.hold())) {
+        if (process.platform !== 'darwin') {
             app.quit();
         }
     });

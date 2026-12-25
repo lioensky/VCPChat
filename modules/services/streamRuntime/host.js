@@ -14,17 +14,30 @@ function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHook
     const settings = readRuntimeSettings(settingsFile);
     // 多个实例共用一份数据时，分不清哪些运行是别人正在做的，也不能抢同一个连接入口。
     if (!exclusive) Object.assign(settings, { recovery: false, remote: false });
-    const visible = window => !window.isDestroyed() && window.isVisible();
+    // 划词工具条在别的程序里选中文字时也会弹出来，不代表用户还开着应用
+    const visible = window => !window.isDestroyed() && window.isVisible() && !window.webContents.getURL().includes('/assistant-bar.html');
+
+    const shownWindows = () => {
+        const main = getMainWindow();
+        return { main: Boolean(main) && visible(main), other: BrowserWindow.getAllWindows().some(window => window !== main && visible(window)) };
+    };
+
+    /** 自动续聊由主窗口计时。窗口没有响应时按没有处理，否则永远退不出去。 */
+    async function hasScheduledRounds(window) {
+        if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return false;
+        let timer;
+        const asked = window.webContents.executeJavaScript('window.flowlockManager?.hasScheduledRounds?.() === true', true).catch(() => false);
+        try { return await Promise.race([asked, new Promise(resolve => { timer = setTimeout(resolve, 2000, false); })]); }
+        finally { clearTimeout(timer); }
+    }
 
     const runtime = createStreamRuntime({
         settings, dir: path.join(appDataRoot, 'stream-runtime'), pendingDir: `${path.resolve(userDataDir)}.pending`,
         stopReply, stopGroupReply, log, logger,
         residency: {
             busy: hasActiveReplies,
-            visible: () => {
-                const main = getMainWindow(), windows = BrowserWindow.getAllWindows();
-                return { main: Boolean(main) && visible(main), other: windows.some(window => window !== main && visible(window)) };
-            },
+            upcoming: () => hasScheduledRounds(getMainWindow()),
+            visible: shownWindows,
             quitting: () => Boolean(app.isQuitting),
             quit: () => { app.isQuitting = true; app.quit(); },
         },
@@ -39,11 +52,12 @@ function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHook
         },
     });
 
+    // 授权和中断记录都只在有的时候才占一行菜单
     hostHooks.on('tray:menu-items', () => {
-        const grants = runtime.grants();
-        if (!grants.length) return [];
-        return [{ label: '外部连接', submenu: grants.map(grant => ({ label: `撤销“${grant.name}”`,
-            click: () => { runtime.revoke(grant.id).catch(error => dialog.showErrorBox('撤销未能保存', `连接已断开，但授权记录写入失败，重新启动后仍会有效：${error.message}`)); } })) }];
+        const grants = runtime.grants(), interrupted = runtime.snapshot().interrupted.length;
+        return [...(interrupted ? [{ label: `清除中断记录（${interrupted}）`, click: () => { void runtime.clearInterrupted().then(() => hostHooks.emit('tray:refresh', true)); } }] : []),
+            ...(grants.length ? [{ label: '外部连接', submenu: grants.map(grant => ({ label: `撤销“${grant.name}”`,
+            click: () => { runtime.revoke(grant.id).catch(error => dialog.showErrorBox('撤销未能保存', `连接已断开，但授权记录写入失败，重新启动后仍会有效：${error.message}`)); } })) }] : [])];
     });
 
     // 应用内只读：V工程收推送，桌面的性能监视器按自己的节奏来取。
@@ -59,7 +73,7 @@ function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHook
         if (isDesktop(event)) return runtime.snapshot({ level: settings.monitorTail ? STREAM_LEVELS.TAIL : STREAM_LEVELS.STATUS });
         return isForge(event) ? runtime.snapshot() : null;
     });
-    return Object.freeze({ ...runtime, dispose() { unsubscribe(); clearTimeout(timer); return runtime.dispose(); } });
+    return Object.freeze({ ...runtime, visible: shownWindows, dispose() { unsubscribe(); clearTimeout(timer); return runtime.dispose(); } });
 }
 
 module.exports = { createStreamRuntimeHost };
