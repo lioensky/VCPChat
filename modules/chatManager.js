@@ -3090,7 +3090,8 @@ export const chatManager = (() => {
             if (request?.signal?.aborted) return await cancelPreparedSend();
             const historySnapshotForVCP = [
                 ...getExtraContextHistory(),
-                ...sendHistory.filter(msg => !msg.isThinking)
+                // 宿主还没存上的回复不由界面写入，但发给模型的上文里要有它
+                ...(request?.withUnsavedReply?.(sendHistory) ?? sendHistory).filter(msg => !msg.isThinking)
             ];
             const requestTextOptions = createRequestTextOptions(agentConfig, historySnapshotForVCP, userMessage.id);
             const orchestrated = await singleChatRequestOrchestrator.buildRequest({

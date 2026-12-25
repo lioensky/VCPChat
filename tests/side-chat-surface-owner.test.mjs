@@ -604,7 +604,7 @@ test('刷新后上一条回复仍在生成：显示停止、拦住发送，存�
     try {
         const form = container.querySelector('form'), stop = container.querySelector('.side-chat-stop-btn');
         await waitFor(() => form.hasAttribute('aria-busy'));
-        assert.deepEqual(f.calls[0], ['subscribe', { itemType: 'agent', itemId: 'agent_1', topicId: 'sidechat_1_ab' }, 1], '先登记观察，再读历史');
+        assert.deepEqual(f.calls[0], ['subscribe', { itemType: 'agent', itemId: 'agent_1', topicId: 'sidechat_1_ab' }, 3], '先登记观察，再读历史');
         await waitFor(() => f.loads() === 1);
         assert.equal(stop.hidden, false);
         assert.equal(handle.isBusy(), true);

@@ -509,6 +509,7 @@
     "modules/renderer/offscreenDomWindow.js",
     "modules/renderer/ownedPreloadSubscription.js",
     "modules/renderer/peleRepair.js",
+    "modules/renderer/persistenceMark.js",
     "modules/renderer/pretext-bridge.js",
     "modules/renderer/pretext.bundle.js",
     "modules/renderer/pretext.esm.js",
@@ -533,6 +534,7 @@
     "modules/renderer/side-chat/model-picker.js",
     "modules/renderer/side-chat/note-exporter.js",
     "modules/renderer/side-chat/persistence.js",
+    "modules/renderer/side-chat/reattached-reply.js",
     "modules/renderer/side-chat/references.js",
     "modules/renderer/side-chat/scrolling.js",
     "modules/renderer/side-chat/shell.js",
@@ -2273,7 +2275,7 @@
         },
         {
           "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 335,
+          "line": 313,
           "kind": "custom-event-listener"
         },
         {
@@ -2353,7 +2355,7 @@
         },
         {
           "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 335,
+          "line": 313,
           "kind": "custom-event-listener",
           "match": "ownerWindow?.addEventListener?.('beforeunload'"
         },
@@ -6433,17 +6435,17 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1041,
+          "line": 1118,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1044,
+          "line": 1121,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1231,
+          "line": 1311,
           "kind": "custom-event-listener"
         },
         {
@@ -9129,19 +9131,19 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1041,
+          "line": 1118,
           "kind": "custom-event-listener",
           "match": "stopBtn.addEventListener('click'"
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1044,
+          "line": 1121,
           "kind": "custom-event-listener",
           "match": "persistenceBadge.addEventListener('click'"
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1231,
+          "line": 1311,
           "kind": "custom-event-listener",
           "match": "bridge.addEventListener('click'"
         },
@@ -12385,7 +12387,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 665,
+          "line": 670,
           "kind": "custom-event-listener"
         },
         {
@@ -12419,7 +12421,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 665,
+          "line": 670,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('compositionend'"
         },
@@ -12459,7 +12461,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 664,
+          "line": 669,
           "kind": "custom-event-listener"
         },
         {
@@ -12488,7 +12490,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 664,
+          "line": 669,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('compositionstart'"
         },
@@ -12673,7 +12675,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1049,
+          "line": 1127,
           "kind": "custom-event-listener"
         },
         {
@@ -12860,7 +12862,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1049,
+          "line": 1127,
           "kind": "custom-event-listener",
           "match": "persistenceBadge.addEventListener('contextmenu'"
         },
@@ -25025,7 +25027,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 667,
+          "line": 672,
           "kind": "custom-event-listener"
         },
         {
@@ -25293,7 +25295,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 667,
+          "line": 672,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('input'"
         },
@@ -25915,7 +25917,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 673,
+          "line": 678,
           "kind": "custom-event-listener"
         },
         {
@@ -26506,7 +26508,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 673,
+          "line": 678,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('keydown'"
         },
@@ -34608,7 +34610,7 @@
       "consumers": [
         {
           "file": "modules/renderer/chatRunObserver.js",
-          "line": 22,
+          "line": 23,
           "kind": "preload-subscription"
         },
         {
@@ -34625,7 +34627,7 @@
       "evidence": [
         {
           "file": "modules/renderer/chatRunObserver.js",
-          "line": 22,
+          "line": 23,
           "kind": "preload-subscription",
           "match": "chatAPI.onChatStreamPacket("
         },
@@ -44746,7 +44748,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1040,
+          "line": 1117,
           "kind": "custom-event-listener"
         },
         {
@@ -44811,7 +44813,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1040,
+          "line": 1117,
           "kind": "custom-event-listener",
           "match": "form.addEventListener('submit'"
         },
@@ -49919,13 +49921,7 @@
     },
     {
       "name": "vcp:persistence-settled",
-      "producers": [
-        {
-          "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 80,
-          "kind": "custom-event-create"
-        }
-      ],
+      "producers": [],
       "consumers": [
         {
           "file": "modules/messageRenderer.js",
@@ -49939,12 +49935,6 @@
           "line": 443,
           "kind": "custom-event-listener",
           "match": "messageDom.addEventListener?.('vcp:persistence-settled'"
-        },
-        {
-          "file": "modules/renderer/mainChatSurfaceAdapter.js",
-          "line": 80,
-          "kind": "custom-event-create",
-          "match": "new CustomEvent('vcp:persistence-settled'"
         }
       ]
     },

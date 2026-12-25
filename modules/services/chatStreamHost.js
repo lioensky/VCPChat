@@ -443,7 +443,7 @@ function createChatStreamHost({
             op.claimed = true;
             retire(op);
             step(op);
-        } else if (!op.entry.admitted) { // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容，只在退出时替它再存一次
+        } else if (!op.entry.admitted && !(op.handedOver && subject.keepRetrying)) { // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容，只在退出时替它再存一次。重开的窗口可以只催一次，仍由宿主重试
             if (!op.retired) historyQueue.hold(op.scope, finalMessage(op));
             abandon(op);
         }
