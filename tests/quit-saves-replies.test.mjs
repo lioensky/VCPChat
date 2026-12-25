@@ -378,8 +378,8 @@ describe('没写上的回复下次启动并回', () => {
     const ids = history => history.map(message => message.id);
     const only = { skip: process.platform !== 'win32' }; // 只有 Windows 会因为文件开着而拒绝改名
 
-    test('单聊、侧聊、群聊都在原有位置并回', only, async () => {
-        for (const [target, expected] of [[scope, ['q', 'q2', 'r']], [{ ...scope, topicId: SIDE }, ['q', 'r', 'q2']], [{ itemType: 'group', itemId: 'g1', topicId: 't1' }, ['q', 'q2', 'r']]]) {
+    test('单聊并回到末尾，侧聊、群聊按时间放回原位', only, async () => {
+        for (const [target, expected] of [[scope, ['q', 'q2', 'r']], [{ ...scope, topicId: SIDE }, ['q', 'r', 'q2']], [{ itemType: 'group', itemId: 'g1', topicId: 't1' }, ['q', 'r', 'q2']]]) {
             const f = interrupted(target, [q('q', 1), q('q2', 3)], reply('r'));
             try {
                 await f.open().mergePending();

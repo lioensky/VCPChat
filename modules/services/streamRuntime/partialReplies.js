@@ -11,6 +11,7 @@ const MAX_CHARS = 2 * 1024 * 1024;
 
 /** 与正常收尾同样的消息。还没有终态的按生成失败写，用户在原处就能看到它中断了。 */
 function buildMessage(run) {
+    if (run.message) return run.message; // 已经收完、只是没写进历史的，原样留着
     const { snapshot } = run.session, { context } = run;
     const terminal = snapshot.terminal ?? { kind: 'failed', error: INTERRUPTED };
     const empty = !snapshot.text.trim() && !snapshot.assistantSegments;
@@ -73,7 +74,7 @@ function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX
         entry.timer = null;
         const message = buildMessage(run);
         if (!message) return remove(run);
-        if (message.content.length > maxChars) return; // 太长的留着上一份
+        if (String(message.content ?? '').length > maxChars) return; // 太长的留着上一份
         entry.next = JSON.stringify({ scope: { itemId: run.itemId, itemType: run.itemType, topicId: run.topicId }, replies: [message] });
         start(entry);
     }

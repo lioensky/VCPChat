@@ -185,11 +185,12 @@ class HistoryMutationQueue {
     }
 
     /** 主进程自己核对用：带上还没并回的，但不算读者见过。话题已不在时返回 null。 */
-    async peek(descriptor) {
-        conversationKey(descriptor);
-        const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
-        if (!await fs.pathExists(path.dirname(historyPath))) return null;
-        return this.pending.merge(historyPath, await this.readDisk(historyPath));
+    peek(descriptor) {
+        return this.run(descriptor, async () => { // 排队：Windows 上文件正被读着就改不了名，会让同时进行的保存失败
+            const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
+            if (!await fs.pathExists(path.dirname(historyPath))) return null;
+            return this.pending.merge(historyPath, await this.readDisk(historyPath));
+        });
     }
 
     async readDisk(historyPath) {
