@@ -472,6 +472,7 @@
     "modules/renderer/floatingSelectionButton.js",
     "modules/renderer/forwardMessageOwner.js",
     "modules/renderer/groupStreamSource.js",
+    "modules/renderer/hljsMarkdownLanguage.js",
     "modules/renderer/hostedStreamFeed.js",
     "modules/renderer/hostedToolCallRendering.js",
     "modules/renderer/hostedToolSummary.js",
