@@ -4,7 +4,7 @@
 // 请求体的组装移入核心后，这里只剩命令转发与事件订阅。
 const { createChatCoreEffects } = require('./chatCoreEffects');
 
-const COMMANDS = new Set(['submit', 'stop', 'withdraw', 'resume', 'confirm-returned']);
+const COMMANDS = new Set(['submit', 'stop', 'withdraw', 'resume', 'confirm-returned', 'history', 'waiting']);
 const RECONNECT_MS = 1000;
 
 function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = console }) {

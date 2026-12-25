@@ -605,11 +605,12 @@ function notifyTopicHistoryWritten({
 /**
  * 实时抽取 TopicMessageAdmission 队列中尚未落盘的在途消息引用（保证连发秒点绝不漏算）。
  */
-function collectAdmissionPendingRefs(topicAdmission, { hash, sourcePathKey, store }) {
+async function collectAdmissionPendingRefs(topicAdmission, { hash, sourcePathKey, store }) {
     if (!topicAdmission || typeof topicAdmission.snapshot !== 'function') return [];
     let entries = [];
     try {
-        entries = topicAdmission.snapshot() || [];
+        // 单聊排队的消息在聊天核心里，要问它才知道
+        entries = await topicAdmission.snapshot() || [];
     } catch {
         return [];
     }
@@ -766,7 +767,7 @@ async function queryAttachmentReferences({
     const refType = normalizedHash ? 'hash' : 'path';
     const refKey = normalizedHash || sourcePathKey;
     const committedRows = store.queryBuckets(refType, refKey);
-    const admissionRows = collectAdmissionPendingRefs(topicAdmission, {
+    const admissionRows = await collectAdmissionPendingRefs(topicAdmission, {
         hash: normalizedHash,
         sourcePathKey,
         store,
@@ -881,29 +882,18 @@ async function cascadeRebindHashInBackgroundTopics({
     for (const topic of uniqueTopics.values()) {
         try {
             let resultMeta = { topicChanged: false, msgCount: 0, attCount: 0 };
-            let committedHistory = null;
-            if (historyMutationQueue && typeof historyMutationQueue.mutate === 'function') {
-                const res = await historyMutationQueue.mutate(
-                    { itemId: topic.itemId, itemType: topic.itemType, topicId: topic.topicId },
-                    (latest) => {
-                        const transformed = transformHistory(latest);
-                        resultMeta = transformed;
-                        return transformed.topicChanged ? transformed.next : latest;
-                    },
-                    { requireExisting: true }
-                );
-                committedHistory = res?.history || null;
-            } else if (topic.historyPath && await fs.pathExists(topic.historyPath)) {
-                const latest = await fs.readJson(topic.historyPath);
-                const transformed = transformHistory(latest);
-                resultMeta = transformed;
-                if (transformed.topicChanged) {
-                    const tmpPath = `${topic.historyPath}.rebind-${process.pid}-${Date.now()}.tmp`;
-                    await fs.writeJson(tmpPath, transformed.next, { spaces: 2 });
-                    await fs.move(tmpPath, topic.historyPath, { overwrite: true });
-                    committedHistory = transformed.next;
-                }
-            }
+            // 历史只经队列写（单聊话题由它交给聊天核心）；没有队列就不改，不绕过去直接写文件。
+            if (typeof historyMutationQueue?.mutate !== 'function') throw new Error('缺少历史写入队列');
+            const res = await historyMutationQueue.mutate(
+                { itemId: topic.itemId, itemType: topic.itemType, topicId: topic.topicId },
+                (latest) => {
+                    const transformed = transformHistory(latest);
+                    resultMeta = transformed;
+                    return transformed.topicChanged ? transformed.next : latest;
+                },
+                { requireExisting: true }
+            );
+            const committedHistory = res?.history || null;
             if (resultMeta.topicChanged) {
                 updatedTopics += 1;
                 updatedMessages += resultMeta.msgCount;
