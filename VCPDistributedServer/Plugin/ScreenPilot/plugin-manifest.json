@@ -242,7 +242,7 @@
             },
             {
                 "commandIdentifier": "InspectUI",
-                "description": "功能: 通过Windows UI Automation获取窗口元素树。除原有名称、类型、边界和点击坐标外，还返回elementId、AutomationId、ClassName、FrameworkId、RuntimeId、焦点/离屏状态及支持的Pattern；结果中每个控件前的 [编号] 可直接作为 UIAction、Interact 的 elementId，同一控件的编号在多次检查之间保持不变。支持按hwnd、windowTitle、processName、pid或className定位窗口。UIA访问受Worker级超时与自动重建保护。\n参数:\n- hwnd/windowTitle/processName/pid/className: 目标窗口选择器。\n- controlType (可选): Button、Edit、MenuItem等。\n- maxDepth (整数, 默认200)、maxItems (整数, 默认50)。\n- timeBudgetMs (整数, 默认3000): 本次UIA遍历时间预算。\n- includeNonInteractive (布尔, 默认false): 是否包含非交互元素。\n调用格式:",
+                "description": "功能: 通过Windows UI Automation获取窗口元素树。除原有名称、类型、边界和点击坐标外，还返回elementId、AutomationId、ClassName、FrameworkId、RuntimeId、焦点/离屏状态及支持的Pattern；结果中每个控件前的 [编号] 可直接作为 UIAction、Interact 的 elementId，同一控件的编号在多次检查之间保持不变。支持按hwnd、windowTitle、processName、pid或className定位窗口。UIA访问受Worker级超时与自动重建保护。\n参数:\n- hwnd/windowTitle/processName/pid/className: 目标窗口选择器。\n- controlType (可选): Button、Edit、MenuItem等。\n- maxDepth (整数, 默认200)、maxItems (整数, 默认50)。\n- timeBudgetMs (整数, 默认3000): 本次UIA遍历时间预算。\n- includeNonInteractive (布尔, 默认false): 是否包含非交互元素。",
                 "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」InspectUI「末」,\nprocessName:「始」notepad.exe「末」,\ncontrolType:「始」Button「末」\n<<<[END_TOOL_REQUEST]>>>",
                 "invocation": {
                     "routeKey": "command",
@@ -527,7 +527,7 @@
             },
             {
                 "commandIdentifier": "UIAction",
-                "description": "功能: 通过Windows UI Automation Pattern直接执行语义动作，不移动鼠标，不依赖像素坐标。支持Invoke、SetValue、Toggle、Select、Expand、Collapse、Focus；优先使用InvokePattern、ValuePattern、TogglePattern、SelectionItemPattern、ExpandCollapsePattern，必要时使用LegacyIAccessible默认动作。\n参数:\n- hwnd/windowTitle/processName/pid/className: 目标窗口选择器。\n- elementId (可选): InspectUI或界面变化中列出的编号，如 17；也可改用name、automationId、controlType、index组合定位。\n- action (可选, 默认invoke): invoke/click/setValue/type/toggle/select/expand/collapse/focus。\n- value或text (可选): setValue/type动作写入的值，会替换原有内容。\n- reportChanges (可选, 默认true): 动作后等待界面更新，并返回新增、变化、消失的控件和新打开的窗口。结果已反映动作后的界面，通常不需要再次 InspectUI。\n调用格式:",
+                "description": "功能: 通过Windows UI Automation Pattern直接执行语义动作，不移动鼠标，不依赖像素坐标。支持Invoke、SetValue、Toggle、Select、Expand、Collapse、Focus；优先使用InvokePattern、ValuePattern、TogglePattern、SelectionItemPattern、ExpandCollapsePattern，必要时使用LegacyIAccessible默认动作。\n参数:\n- hwnd/windowTitle/processName/pid/className: 目标窗口选择器。\n- elementId (可选): InspectUI或界面变化中列出的编号，如 17；也可改用name、automationId、controlType、index组合定位。\n- action (可选, 默认invoke): invoke/click/setValue/type/toggle/select/expand/collapse/focus。\n- value或text (可选): setValue/type动作写入的值，会替换原有内容。\n- reportChanges (可选, 默认true): 动作后等待界面更新，并返回新增、变化、消失的控件和新打开的窗口。结果已反映动作后的界面，通常不需要再次 InspectUI。",
                 "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」UIAction「末」,\nwindowTitle:「始」记事本「末」,\nautomationId:「始」SaveButton「末」,\naction:「始」invoke「末」\n<<<[END_TOOL_REQUEST]>>>",
                 "invocation": {
                     "routeKey": "command",
@@ -608,7 +608,7 @@
             },
             {
                 "commandIdentifier": "Interact",
-                "description": "功能: 统一目标定位与动作入口。使用uia通道时与UIAction一样返回界面变化。默认按UI Automation原生Pattern→OCR文本点击→图生图局部编辑定位的顺序自动降级。图生图通道沿用ClickVisual的局部编辑与像素差分算法，不要求普通视觉模型输出坐标。可在动作后等待文字出现或消失以验证结果。\n参数:\n- action (默认click): click/invoke/setValue/type/toggle/select/expand/collapse/focus。\n- name/automationId/controlType/elementId: UIA选择器。\n- text: OCR目标文字，也可作为UIA名称及图生图描述的fallback。\n- description: 图生图局部编辑定位描述。\n- channels (可选): uia,ocr,image_edit，默认按此前顺序。\n- verifyText或textAppears (可选): 动作后等待该文字出现。\n- textDisappears (可选): 动作后等待该文字消失。\n- verifyTimeoutMs (默认8000)。\n调用格式:",
+                "description": "功能: 统一目标定位与动作入口。使用uia通道时与UIAction一样返回界面变化。默认按UI Automation原生Pattern→OCR文本点击→图生图局部编辑定位的顺序自动降级。图生图通道沿用ClickVisual的局部编辑与像素差分算法，不要求普通视觉模型输出坐标。可在动作后等待文字出现或消失以验证结果。\n参数:\n- action (默认click): click/invoke/setValue/type/toggle/select/expand/collapse/focus。\n- name/automationId/controlType/elementId: UIA选择器。\n- text: OCR目标文字，也可作为UIA名称及图生图描述的fallback。\n- description: 图生图局部编辑定位描述。\n- channels (可选): uia,ocr,image_edit，默认按此前顺序。\n- verifyText或textAppears (可选): 动作后等待该文字出现。\n- textDisappears (可选): 动作后等待该文字消失。\n- verifyTimeoutMs (默认8000)。",
                 "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」Interact「末」,\nwindowTitle:「始」安装程序「末」,\nname:「始」下一步「末」,\ncontrolType:「始」Button「末」,\naction:「始」click「末」,\nverifyText:「始」安装位置「末」\n<<<[END_TOOL_REQUEST]>>>",
                 "invocation": {
                     "routeKey": "command",
@@ -702,7 +702,7 @@
             },
             {
                 "commandIdentifier": "WaitForElement",
-                "description": "功能: 轮询等待UI Automation元素出现或消失，避免固定延迟导致竞态。\n参数: hwnd/windowTitle/processName/pid/className指定窗口；elementId或name/automationId/controlType/index指定元素；condition可选appear/disappear；timeoutMs默认10000；pollIntervalMs默认200。\n调用格式:",
+                "description": "功能: 轮询等待UI Automation元素出现或消失，避免固定延迟导致竞态。\n参数: hwnd/windowTitle/processName/pid/className指定窗口；elementId或name/automationId/controlType/index指定元素；condition可选appear/disappear；timeoutMs默认10000；pollIntervalMs默认200。",
                 "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」WaitForElement「末」,\nwindowTitle:「始」安装程序「末」,\nname:「始」下一步「末」,\ncontrolType:「始」Button「末」,\ntimeoutMs:「始」10000「末」\n<<<[END_TOOL_REQUEST]>>>",
                 "invocation": {
                     "routeKey": "command",
@@ -769,7 +769,7 @@
             },
             {
                 "commandIdentifier": "WaitForText",
-                "description": "功能: 周期截图并通过常驻RapidOCR等待指定文字出现或消失。支持窗口或全虚拟桌面、多显示器负坐标。\n参数: text必需；hwnd/windowTitle/processName可选；condition可选appear/disappear；matchMode可选contains/exact；timeoutMs默认10000；pollIntervalMs默认200。\n调用格式:",
+                "description": "功能: 周期截图并通过常驻RapidOCR等待指定文字出现或消失。支持窗口或全虚拟桌面、多显示器负坐标。\n参数: text必需；hwnd/windowTitle/processName可选；condition可选appear/disappear；matchMode可选contains/exact；timeoutMs默认10000；pollIntervalMs默认200。",
                 "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」WaitForText「末」,\ntext:「始」保存成功「末」,\ntimeoutMs:「始」8000「末」\n<<<[END_TOOL_REQUEST]>>>",
                 "invocation": {
                     "routeKey": "command",
@@ -900,7 +900,7 @@
             },
             {
                 "commandIdentifier": "QueryWindows",
-                "description": "功能: 主动查询当前电脑的最新窗口状态、进程名、HWND及标题。由于系统被动扫描有间隔，如果要进行精确操作前担心窗口状态已变，可先调用此指令获取最新实时窗口列表。\n参数: 无\n调用格式:",
+                "description": "功能: 主动查询当前电脑的最新窗口状态、进程名、HWND及标题。由于系统被动扫描有间隔，如果要进行精确操作前担心窗口状态已变，可先调用此指令获取最新实时窗口列表。\n参数: 无",
                 "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」QueryWindows「末」\n<<<[END_TOOL_REQUEST]>>>",
                 "invocation": {
                     "routeKey": "command",
