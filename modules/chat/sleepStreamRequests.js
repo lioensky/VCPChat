@@ -24,21 +24,23 @@ async function createSleepStreamRequests(idle) {
     const { replaceToolRequestBlocks, readToolRequestField } =
         await (scannerPromise ??= import('../renderer/toolRequestScanner.js'));
     let text = '';
+    let tail = ''; // 全文末尾 24 字；直接切全文会让长回复每片都重新拼接一遍
     let seenThrough = 0;
     let sleepEnd = 0;
 
     return function observe(delta) {
         if (typeof delta !== 'string' || delta.length === 0 || text === null) return;
-        const previousLength = text.length;
-        if (previousLength + delta.length > MAX_SCAN_CHARS) {
+        if (text.length + delta.length > MAX_SCAN_CHARS) {
             text = null;
             idle.resume();
             return;
         }
         text += delta;
+        const recent = tail + delta;
+        tail = recent.slice(-24);
         let pending = null;
         // Scan only on a newly arrived boundary, including markers split across chunks.
-        if (/\[END_TOOL_REQUEST\]>{2,4}/i.test(text.slice(Math.max(0, previousLength - 24)))) {
+        if (/\[END_TOOL_REQUEST\]>{2,4}/i.test(recent)) {
             replaceToolRequestBlocks(text, (block, source, start, end, scan) => {
                 if (end <= seenThrough) return block;
                 seenThrough = end;
