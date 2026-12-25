@@ -94,6 +94,10 @@ fn text(value: &str) -> Vec<u8> {
 }
 
 fn message(id: &str, role: &str) -> Value {
+    // 用户消息用窗口的写法：正文在 text 字段里。
+    if role == "user" {
+        return json!({ "id": id, "role": role, "content": { "text": "你好" } });
+    }
     json!({ "id": id, "role": role, "content": "你好" })
 }
 

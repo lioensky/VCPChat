@@ -1021,6 +1021,8 @@ fn preview(message: &RawValue) -> Option<String> {
     enum Content {
         Text(String),
         Parts(Vec<Part>),
+        // 窗口发来的用户消息把正文放在 text 字段里。
+        Object(Part),
     }
     #[derive(Deserialize)]
     struct Head {
@@ -1029,6 +1031,7 @@ fn preview(message: &RawValue) -> Option<String> {
     let text = match serde_json::from_str::<Head>(message.get()).ok()?.content? {
         Content::Text(text) => text,
         Content::Parts(parts) => parts.into_iter().find_map(|part| part.text)?,
+        Content::Object(part) => part.text?,
     };
     Some(text.chars().take(PREVIEW_CHARS).collect())
 }
