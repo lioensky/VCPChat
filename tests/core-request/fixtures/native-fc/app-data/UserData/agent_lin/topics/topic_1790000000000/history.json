@@ -1,0 +1,79 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "两本书都帮我查一下，在的话预约第一本。",
+    "timestamp": 1790000100000,
+    "id": "msg_u0"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "我先查一下馆藏。\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:fc_1]>>>\n[[VCP调用结果信息汇总:\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 海边的图书馆：在架 2 册\nVCP调用结果结束]]\n\n[[VCP调用结果信息汇总:\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 雾中灯塔：在架 1 册\nVCP调用结果结束]]\n<<<[VCP_TOOL_BATCH_END:fc_1]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n两本都在。再帮你看一下预约队列。\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:fc_2]>>>\n[[VCP调用结果信息汇总:\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 预约成功，保留至周五\nVCP调用结果结束]]\n<<<[VCP_TOOL_BATCH_END:fc_2]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n已经预约好了。",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed",
+    "assistantSegments": [
+      {
+        "content": "我先查一下馆藏。"
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "vcptools",
+              "arguments": "{\"tool_name\":\"BookSearch\",\"query\":\"海边的图书馆\"}"
+            }
+          },
+          {
+            "id": "call_2",
+            "type": "function",
+            "function": {
+              "name": "vcptools",
+              "arguments": "{\"tool_name\":\"BookSearch\",\"query\":\"雾中灯塔\"}"
+            }
+          }
+        ]
+      },
+      {
+        "content": "\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:fc_1]>>>\n[[VCP调用结果信息汇总:\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 海边的图书馆：在架 2 册\nVCP调用结果结束]]\n\n[[VCP调用结果信息汇总:\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 雾中灯塔：在架 1 册\nVCP调用结果结束]]\n<<<[VCP_TOOL_BATCH_END:fc_1]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n",
+        "receipt": true
+      },
+      {
+        "content": "两本都在。再帮你看一下预约队列。"
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "call_3",
+            "type": "function",
+            "function": {
+              "name": "vcptools",
+              "arguments": "{\"tool_name\":\"Reserve\",\"book\":\"海边的图书馆\"}"
+            }
+          }
+        ]
+      },
+      {
+        "content": "\n<<<[ROLE_DIVIDE_USER]>>>\n<<<[VCP_TOOL_BATCH_START:fc_2]>>>\n[[VCP调用结果信息汇总:\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 预约成功，保留至周五\nVCP调用结果结束]]\n<<<[VCP_TOOL_BATCH_END:fc_2]>>>\n<<<[END_ROLE_DIVIDE_USER]>>>\n",
+        "receipt": true
+      },
+      {
+        "content": "已经预约好了。"
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "谢谢，周五去取。",
+    "timestamp": 1790000220000,
+    "id": "msg_u2"
+  }
+]

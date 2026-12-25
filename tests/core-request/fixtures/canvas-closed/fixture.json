@@ -1,0 +1,23 @@
+{
+  "description": "Canvas 窗口没开：占位符换成固定的说明。",
+  "covers": [
+    "canvas placeholder without a canvas"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u0",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

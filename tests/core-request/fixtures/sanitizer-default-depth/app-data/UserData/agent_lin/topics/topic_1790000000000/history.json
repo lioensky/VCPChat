@@ -1,0 +1,103 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "有新书吗？",
+    "timestamp": 1790000100000,
+    "id": "msg_u0"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "[--- VCP元思考链: \"借阅判断\" ---]\n先确认馆藏，再看预约规则。\n[--- 元思考链结束 ---]\n<p>有三本 <em>新书</em>。</p>",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed",
+    "attachments": [
+      {
+        "type": "image/png",
+        "src": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+        "name": "新书.png",
+        "size": 2048,
+        "_fileManagerData": {
+          "id": "att_aaaaaaaa",
+          "name": "新书.png",
+          "internalFileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+          "internalPath": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+          "type": "image/png",
+          "size": 2048,
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "createdAt": 1790000100000
+        }
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "第一本是什么？",
+    "timestamp": 1790000220000,
+    "id": "msg_u2"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "<h2>雾中灯塔</h2><blockquote>一位守塔人的故事。</blockquote><pre><code class=\"language-js\">const page = 1;\n</code></pre>",
+    "timestamp": 1790000280000,
+    "id": "msg_a3",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "第二本呢？",
+    "timestamp": 1790000340000,
+    "id": "msg_u4"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "<p>《潮汐笔记》。</p>",
+    "timestamp": 1790000400000,
+    "id": "msg_a5",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "第三本？",
+    "timestamp": 1790000460000,
+    "id": "msg_u6"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "<p>《盐与纸》。</p>",
+    "timestamp": 1790000520000,
+    "id": "msg_a7",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "好。",
+    "timestamp": 1790000580000,
+    "id": "msg_u8"
+  }
+]

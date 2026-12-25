@@ -1,0 +1,45 @@
+{
+  "description": "系统提示词里已经写了情绪标记，桌宠模型还没就绪：只追加动作说明。没有系统提示词的变体见 desk-pet-no-system。",
+  "covers": [
+    "hook skips what the prompt already has"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "deskPet": {
+      "agent_lin": {
+        "ready": false,
+        "backendKind": "live2d",
+        "outfit": "default",
+        "capabilitiesOutfit": "default",
+        "capabilities": {
+          "items": [
+            {
+              "kind": "expression",
+              "name": "exp_smile.exp3.json",
+              "controlName": "微笑"
+            },
+            {
+              "kind": "motion",
+              "name": "wave.motion3.json",
+              "controlName": "挥手"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

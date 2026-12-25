@@ -1,0 +1,28 @@
+{
+  "description": "当前用户消息里的 Canvas 占位符换成 Canvas 窗口的内容；更早消息里的占位符不动。",
+  "covers": [
+    "canvas placeholder"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "canvas": {
+      "content": "const shelf = \"B-4\";\nconsole.log(shelf);",
+      "path": "D:\\Canvas\\shelf.js",
+      "errors": ""
+    }
+  }
+}

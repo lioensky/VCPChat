@@ -1,0 +1,98 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "很早以前的对话，不会再发出去。",
+    "timestamp": 1790000100000,
+    "id": "msg_u0"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "很早以前的回答。",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "【更早的快照】读者想借《海边的图书馆》。",
+    "timestamp": 1790000220000,
+    "id": "msg_cp2",
+    "contextCompaction": {
+      "kind": "vchat-context-checkpoint",
+      "version": 1,
+      "checkpoint": "【更早的快照】读者想借《海边的图书馆》。",
+      "diaries": []
+    }
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "夹在两份快照之间的消息。",
+    "timestamp": 1790000280000,
+    "id": "msg_u3"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "夹在两份快照之间的回答。",
+    "timestamp": 1790000340000,
+    "id": "msg_a4",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "【对话快照】\n<p>读者已预约《海边的图书馆》，周五取书。</p>\n[--- VCP元思考链: \"借阅判断\" ---]\n先确认馆藏，再看预约规则。\n[--- 元思考链结束 ---]\n\n[[VCP调用结果信息汇总: [HIDDEN]\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 快照里的隐藏块也原样保留\nVCP调用结果结束]]",
+    "timestamp": 1790000400000,
+    "id": "msg_cp5",
+    "contextCompaction": {
+      "kind": "vchat-context-checkpoint",
+      "version": 1,
+      "checkpoint": "【对话快照】\n<p>读者已预约《海边的图书馆》，周五取书。</p>\n[--- VCP元思考链: \"借阅判断\" ---]\n先确认馆藏，再看预约规则。\n[--- 元思考链结束 ---]\n\n[[VCP调用结果信息汇总: [HIDDEN]\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 快照里的隐藏块也原样保留\nVCP调用结果结束]]",
+      "diaries": []
+    }
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "<p>快照之后的第一条回答。</p>",
+    "timestamp": 1790000460000,
+    "id": "msg_a6",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "[UPSTREAM_ERROR] 压缩模型失败时留下的坏快照",
+    "timestamp": 1790000520000,
+    "id": "msg_cp7",
+    "contextCompaction": {
+      "kind": "vchat-context-checkpoint",
+      "version": 1,
+      "checkpoint": "[UPSTREAM_ERROR] 压缩模型失败时留下的坏快照",
+      "diaries": []
+    }
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "快照之后的新问题：还能续借吗？",
+    "timestamp": 1790000580000,
+    "id": "msg_u8"
+  }
+]

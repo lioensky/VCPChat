@@ -1,0 +1,30 @@
+{
+  "description": "音乐播放器开着并允许 Agent 点歌：播放列表插在系统提示词前面，当前曲目与点歌台插在后面。",
+  "covers": [
+    "music injection on"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "music": {
+      "currentSongInfo": {
+        "title": "潮汐",
+        "artist": "北岸乐队",
+        "album": ""
+      }
+    }
+  }
+}

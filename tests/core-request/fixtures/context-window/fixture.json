@@ -1,0 +1,25 @@
+{
+  "description": "Agent 限制了带入的消息条数：只带最近几条，且不能从孤立的工具结果开始；budget 与前缀估算随请求交给核心。",
+  "covers": [
+    "context message window",
+    "tool role messages",
+    "budget meta"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u6",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

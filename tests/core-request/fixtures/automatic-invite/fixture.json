@@ -1,0 +1,25 @@
+{
+  "description": "没有用户参与的自动回复（伙伴留言）：没有指定提示时使用默认邀请语；派工留言的标记随时间绑定带给后端。",
+  "covers": [
+    "invite",
+    "automatic reply",
+    "plugin intent binding"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_partner",
+    "automatic": true,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

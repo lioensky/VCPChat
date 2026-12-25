@@ -1,0 +1,23 @@
+{
+  "description": "自动回复带有指定的邀请语。",
+  "covers": [
+    "invite with custom prompt"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_partner",
+    "automatic": true,
+    "continuation": false,
+    "compress": false,
+    "prompt": "[系统提示:] 砚在等你的答复，请直接回应。"
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

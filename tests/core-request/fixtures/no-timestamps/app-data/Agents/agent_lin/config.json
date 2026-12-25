@@ -1,0 +1,16 @@
+{
+  "name": "林",
+  "systemPrompt": "",
+  "model": "",
+  "temperature": "",
+  "contextTokenLimit": null,
+  "maxOutputTokens": "",
+  "streamOutput": "false",
+  "topics": [
+    {
+      "id": "topic_1790000000000",
+      "name": "借书",
+      "createdAt": 1790000000000
+    }
+  ]
+}

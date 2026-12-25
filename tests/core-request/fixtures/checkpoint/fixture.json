@@ -1,0 +1,25 @@
+{
+  "description": "历史里有压缩快照：只发最新可用快照之后的内容；快照原文不经过正则、思维链与隐藏块处理；损坏的快照被跳过。",
+  "covers": [
+    "checkpoint message",
+    "compaction summary",
+    "budget meta"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u8",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

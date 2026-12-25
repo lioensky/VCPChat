@@ -1,0 +1,24 @@
+[
+  {
+    "role": "user",
+    "content": "有人在吗？"
+  },
+  {
+    "role": "assistant",
+    "content": "在。",
+    "timestamp": "1790000160000",
+    "id": "msg_text_time"
+  },
+  {
+    "role": "user",
+    "content": "闭馆时间是几点？",
+    "id": "msg_no_time"
+  },
+  {
+    "role": "assistant",
+    "content": "思考中",
+    "isThinking": true,
+    "id": "msg_thinking",
+    "timestamp": 1790000640000
+  }
+]

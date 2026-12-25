@@ -1,0 +1,55 @@
+{
+  "description": "系统提示词与规则里的工作区占位符展开成目录树；会话指定的工作区优先于全局当前工作区。",
+  "covers": [
+    "workspace placeholder"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "workspaces": [
+      {
+        "id": "ws_books",
+        "alias": "Books",
+        "path": "D:\\Books",
+        "enabled": true,
+        "tree": {
+          "text": "书单.md\n目录/\n  A 区.txt\n  B 区.txt\n旧档/ (未展开)",
+          "fileCount": 3,
+          "truncated": false,
+          "depth": 2,
+          "requestedDepth": 3,
+          "collapsedDirs": 1,
+          "omittedLines": 0
+        }
+      },
+      {
+        "id": "ws_archive",
+        "alias": "Archive",
+        "path": "D:\\Archive",
+        "enabled": true,
+        "tree": {
+          "text": "{{VCPChatWorkSpace:Books}}.txt",
+          "fileCount": 1,
+          "truncated": true,
+          "depth": 3,
+          "requestedDepth": 3,
+          "collapsedDirs": 0,
+          "omittedLines": 2
+        }
+      }
+    ]
+  }
+}

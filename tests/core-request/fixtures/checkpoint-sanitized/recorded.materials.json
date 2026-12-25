@@ -1,0 +1,11 @@
+{
+  "systemAppend": null,
+  "sanitized": [
+    {
+      "text": "<p>〔改写〕之后的第一条回答。</p>",
+      "keepThoughtChains": false,
+      "markdown": "〔改写〕之后的第一条回答。"
+    }
+  ],
+  "workspace": []
+}

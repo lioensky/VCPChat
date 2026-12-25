@@ -1,0 +1,28 @@
+{
+  "name": "林",
+  "systemPrompt": "你是{{AgentName}}，一位说话简短的图书管理员。",
+  "model": "demo-model-1",
+  "temperature": 0.7,
+  "contextTokenLimit": 128000,
+  "maxOutputTokens": 4096,
+  "streamOutput": true,
+  "topics": [
+    {
+      "id": "topic_1790000000000",
+      "name": "借书",
+      "createdAt": 1790000000000
+    }
+  ],
+  "stripRegexes": [
+    {
+      "id": "ignored",
+      "findPattern": "/海边/g",
+      "replaceWith": "（配置内的规则被 regex_rules.json 取代）",
+      "applyToContext": true,
+      "applyToRoles": [
+        "user",
+        "assistant"
+      ]
+    }
+  ]
+}

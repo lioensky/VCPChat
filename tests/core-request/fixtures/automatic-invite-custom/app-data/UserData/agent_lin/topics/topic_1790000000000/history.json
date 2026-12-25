@@ -1,0 +1,40 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "《海边的图书馆》还在架上吗？",
+    "timestamp": 1790000100000,
+    "id": "msg_u0"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "在的，三楼东侧 B 区第 4 排。",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "能帮我留到周五吗？",
+    "timestamp": 1790000220000,
+    "id": "msg_u2"
+  },
+  {
+    "role": "assistant",
+    "name": "砚",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "[砚的发言]: 我这边可以代取。",
+    "timestamp": 1790000280000,
+    "id": "msg_partner",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  }
+]
