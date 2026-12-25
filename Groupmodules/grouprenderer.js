@@ -1465,13 +1465,31 @@ window.GroupRenderer = (() => {
             for (const af of effectiveAttachedFiles) {
                 const fileManagerData = af._fileManagerData || {};
                 const isLiveRef = af.isLiveReference === true || fileManagerData.isLiveReference === true;
+                const liveSource = af.liveSource || fileManagerData.liveSource || null;
+                const sourcePath = af.sourcePath || fileManagerData.sourcePath || null;
+                const workspaceRef = af.workspaceRef || fileManagerData.workspaceRef || null;
+                const internalPath = af.internalPath || fileManagerData.internalPath || null;
+                const fileHash = isLiveRef ? null : (af.hash || fileManagerData.hash || null);
                 // af should contain _fileManagerData which has originalName, internalPath, type, size, extractedText
                 const attachmentInfoForUI = {
-                    type: af.file.type, // From the original File object
-                    src: af.localPath,   // Internal file:// path
-                    name: af.originalName,
-                    size: af.file.size,
-                    ...(isLiveRef ? { isLiveReference: true } : {}),
+                    ...(fileManagerData.id || af.id ? { id: fileManagerData.id || af.id } : {}),
+                    type: af.file?.type || fileManagerData.type || af.type || 'application/octet-stream',
+                    src: af.localPath || internalPath || af.src || '',
+                    ...(internalPath ? { internalPath } : {}),
+                    name: af.originalName || fileManagerData.originalName || af.name || 'attachment',
+                    size: af.file?.size ?? fileManagerData.size ?? af.size ?? 0,
+                    ...(fileHash ? { hash: fileHash } : {}),
+                    ...(isLiveRef ? {
+                        isLiveReference: true,
+                        ...(liveSource ? { liveSource } : {}),
+                        ...(sourcePath ? { sourcePath } : {}),
+                        ...(workspaceRef ? { workspaceRef: { ...workspaceRef } } : {}),
+                    } : {}),
+                    ...(af.binarySkipped || fileManagerData.binarySkipped ? { binarySkipped: true } : {}),
+                    ...(af.oversizePathOnly || fileManagerData.oversizePathOnly ? { oversizePathOnly: true } : {}),
+                    ...(typeof fileManagerData.extractedText === 'string' ? { extractedText: fileManagerData.extractedText } : {}),
+                    ...(Array.isArray(fileManagerData.imageFrames) ? { imageFrames: fileManagerData.imageFrames } : {}),
+                    ...(fileManagerData.pdfMeta ? { pdfMeta: fileManagerData.pdfMeta } : {}),
                     ...(af._clientEditUid ? { _clientEditUid: af._clientEditUid } : {}),
                     // Crucially, pass _fileManagerData so groupchat.js can access extractedText and internalPath
                     _fileManagerData: af._fileManagerData

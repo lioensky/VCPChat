@@ -31,6 +31,7 @@ function toUpdatedComposerEntry(prevItem, updatedFileData) {
         file: { name: nextName, type: nextType, size: nextSize },
         localPath: fm.internalPath || prevItem?.localPath,
         originalName: nextName,
+        hash: isLive ? null : (fm.hash ?? prevItem?.hash ?? null),
         isLiveReference: isLive,
         _clientEditUid: uid,
         _fileManagerData: {
@@ -124,6 +125,43 @@ export function createMainChatAttachmentOwner({
         return true;
     }
 
+    function removeByUidOrIndex(index = -1, clientEditUid = null) {
+        assertActive();
+        let targetIdx = -1;
+        if (clientEditUid) {
+            targetIdx = files.findIndex(item => getOrAssignAttachmentEditUid(item) === clientEditUid);
+        }
+        if (targetIdx < 0 && Number.isInteger(index) && index >= 0 && index < files.length) {
+            targetIdx = index;
+        }
+        if (targetIdx < 0) return false;
+        return removeAt(targetIdx);
+    }
+
+    function insertAt(index, incoming) {
+        assertActive();
+        const items = (Array.isArray(incoming) ? incoming : [incoming]).filter(item => item && typeof item === 'object');
+        if (items.length === 0) return false;
+        items.forEach(item => getOrAssignAttachmentEditUid(item));
+        const clamped = Number.isInteger(index)
+            ? Math.max(0, Math.min(files.length, index))
+            : files.length;
+        const next = [...files];
+        next.splice(clamped, 0, ...items);
+        files = Object.freeze(next);
+        syncPreview();
+        return true;
+    }
+
+    function getAt(index = -1, clientEditUid = null) {
+        if (disposed) return null;
+        if (clientEditUid) {
+            const matched = files.find(item => getOrAssignAttachmentEditUid(item) === clientEditUid);
+            if (matched) return matched;
+        }
+        return (Number.isInteger(index) && index >= 0 && index < files.length) ? files[index] : null;
+    }
+
     function replaceAt(index, updatedFileData) {
         assertActive();
         if (!Number.isInteger(index) || index < 0 || index >= files.length || !updatedFileData) return false;
@@ -178,6 +216,9 @@ export function createMainChatAttachmentOwner({
             return files;
         },
         removeAt,
+        removeByUidOrIndex,
+        insertAt,
+        getAt,
         reorder,
         replaceAt,
         replaceByTarget,
