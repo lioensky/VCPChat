@@ -1,13 +1,13 @@
-/* AgentSoulSideCard · VCPChat Right-Sidebar Home Soul Card
+/* TimeGrainSideCard · VCPChat Right-Sidebar Home Soul Card
  * Uses VCPChat native side-pane variables for automatic dark/light theme cohesion.
  * Guardrails: zero :has() selectors on body or #vcpSidePane; respects prefers-reduced-motion.
  */
 
-html .vcp-agentsoul-side-group[hidden]:where(.vcp-ui-scope, .vcp-ui-scope *) {
+html .vcp-timegrain-side-group[hidden]:where(.vcp-ui-scope, .vcp-ui-scope *) {
     display: none;
 }
 
-html .vcp-agentsoul-side-group:where(.vcp-ui-scope, .vcp-ui-scope *) {
+html .vcp-timegrain-side-group:where(.vcp-ui-scope, .vcp-ui-scope *) {
     --as-tone: #f59e0b;
     --as-tone-2: #fbbf24;
     --as-accent-text: color-mix(in srgb, var(--as-tone) 72%, var(--vcp-ui-text-primary, #f1f5f9));
@@ -19,7 +19,7 @@ html .vcp-agentsoul-side-group:where(.vcp-ui-scope, .vcp-ui-scope *) {
     min-width: 0;
 }
 
-html body[data-vcp-theme="light"] .vcp-agentsoul-side-group:where(.vcp-ui-scope, .vcp-ui-scope *) {
+html body[data-vcp-theme="light"] .vcp-timegrain-side-group:where(.vcp-ui-scope, .vcp-ui-scope *) {
     --as-accent-text: color-mix(in srgb, var(--as-tone) 82%, #1e293b);
     --as-hairline: color-mix(in srgb, #0f172a 10%, transparent);
     --as-surface-soft: color-mix(in srgb, #0f172a 4%, transparent);
