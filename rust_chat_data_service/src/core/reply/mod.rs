@@ -18,6 +18,8 @@ pub use usage::Usage;
 
 /// 单行上限；超过即失败，不无界堆积。
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// 非流式响应的上限。
+const MAX_WHOLE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
@@ -44,6 +46,10 @@ pub struct Reply {
     usage: usage::FirstRound,
     relay: relay::Scanner,
     done: bool,
+    /// 非流式响应：整个响应体是一份 JSON，收齐后一次解析。
+    whole: Option<Vec<u8>>,
+    model: Option<String>,
+    finish: Option<String>,
 }
 
 impl Reply {
@@ -52,8 +58,17 @@ impl Reply {
         self.done
     }
 
+    /// 请求体写明 `stream: false` 时调用：响应是一份完整的 JSON。
+    pub fn expect_whole(&mut self) {
+        self.whole = Some(vec![]);
+    }
+
     /// 解析一段字节。Err 为上游在流内报告的错误，或无法继续解析的原因。
     pub fn read(&mut self, bytes: &[u8], out: &mut Vec<Event>) -> Result<(), String> {
+        if let Some(body) = &mut self.whole {
+            body.extend_from_slice(bytes);
+            return if body.len() > MAX_WHOLE_BYTES { Err("响应超过 64 MiB".into()) } else { Ok(()) };
+        }
         self.lines.push(bytes);
         self.drain(false, out)?;
         if self.lines.partial() > MAX_LINE_BYTES {
@@ -64,7 +79,40 @@ impl Reply {
 
     /// 连接关闭：处理没有换行的最后一行。
     pub fn end(&mut self, out: &mut Vec<Event>) -> Result<(), String> {
-        self.drain(true, out)
+        match self.whole.take() {
+            Some(body) => self.accept_whole(&body, out),
+            None => self.drain(true, out),
+        }
+    }
+
+    /// 非流式响应与流式的最后一片同形，只是内容在 `message` 而不是 `delta` 里。
+    fn accept_whole(&mut self, body: &[u8], out: &mut Vec<Event>) -> Result<(), String> {
+        let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
+        // 后端不理会 `stream: false`、仍然按流返回。
+        if body.starts_with(b"data:") {
+            self.lines.push(body);
+            return self.drain(true, out);
+        }
+        let mut response = match parse(&u(&String::from_utf8_lossy(body))) {
+            Ok(response @ Value::Obj(_)) => response,
+            Err(js::ParseError::TooDeep) => return Err("响应嵌套过深".into()),
+            _ => return Err("响应不是有效的 JSON".into()),
+        };
+        if let Some(error) = refusal(&response) {
+            return Err(error);
+        }
+        let Value::Obj(fields) = &mut response else { unreachable!("checked above") };
+        let choices = fields.iter_mut().find(|(key, _)| js::eq(key, "choices")).map(|(_, choices)| choices);
+        if let Some(Value::Arr(choices)) = choices {
+            if let Some(Value::Obj(choice)) = choices.first_mut() {
+                for (key, _) in choice.iter_mut().filter(|(key, _)| js::eq(key, "message")) {
+                    *key = u("delta");
+                }
+            }
+        }
+        self.absorb(&response, out)?;
+        self.done = true;
+        Ok(())
     }
 
     fn drain(&mut self, end: bool, out: &mut Vec<Event>) -> Result<(), String> {
@@ -88,19 +136,30 @@ impl Reply {
         if let Some(error) = refusal(&chunk) {
             return Err(error);
         }
-        self.usage.observe(&chunk);
+        self.absorb(&chunk, out)
+    }
+
+    fn absorb(&mut self, chunk: &Value, out: &mut Vec<Event>) -> Result<(), String> {
+        self.usage.observe(chunk);
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(String::from_utf16_lossy);
+        if let Some(model) = text(chunk.get("model")) {
+            self.model = Some(model);
+        }
         if let Some(preview) = chunk.get("vcp_fc_preview") {
             self.drafts.update(preview);
             out.push(Event::Draft(self.drafts.json()));
             return Ok(());
         }
         let first = chunk.get("choices").and_then(Value::first);
+        if let Some(finish) = text(get(first, "finish_reason")) {
+            self.finish = Some(finish);
+        }
         let delta = get(first, "delta");
         let reasoning = get(delta, "reasoning_content").or_else(|| get(delta, "reasoning"));
         if let Some(text) = reasoning.and_then(Value::as_str).filter(|text| !text.is_empty()) {
             push_text(out, text, true);
         }
-        match self.native.push(&chunk) {
+        match self.native.push(chunk) {
             Ok(pieces) => {
                 for piece in pieces {
                     self.push(piece, out);
@@ -158,6 +217,22 @@ impl Reply {
 
     pub fn usage(&self) -> Option<&Usage> {
         self.usage.usage()
+    }
+
+    /// 回复结束后交给主进程的事实：`"usage":…,"lastUsage":…,"finishReason":…,"model":…`，没有的省略。
+    pub fn write_facts(&self, out: &mut String) {
+        for (key, usage) in [("usage", self.usage.first()), ("lastUsage", self.usage.last())] {
+            if let Some(usage) = usage {
+                out.push_str(&format!(",\"{key}\":"));
+                usage.write(out);
+            }
+        }
+        for (key, value) in [("finishReason", &self.finish), ("model", &self.model)] {
+            if let Some(value) = value {
+                out.push_str(&format!(",\"{key}\":"));
+                write_str(out, &u(value));
+            }
+        }
     }
 
     /// 把 `"content":…`（以及需要时的 `"assistantSegments":…`）写入消息对象。

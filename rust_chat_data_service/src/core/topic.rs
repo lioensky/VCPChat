@@ -996,7 +996,7 @@ impl Owner {
         };
         out.push_str(&format!(",\"finishReason\":\"{reason}\""));
         if let (Phase::Completed, Some(usage)) = (phase, reply.usage()) {
-            out.push_str(&format!(",\"contextUsage\":{{\"inputTokens\":{}", usage.input));
+            out.push_str(&format!(",\"contextUsage\":{{\"inputTokens\":{}", usage.input.unwrap_or_default()));
             if let Some(output) = usage.output {
                 out.push_str(&format!(",\"outputTokens\":{output}"));
             }
