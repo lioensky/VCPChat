@@ -4,89 +4,56 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+const HEARTBEAT = '[系统提示:] 请继续';
+
+/** 心跳的请求体由聊天核心经 prepare 组装，走的是这条共用管线。 */
+async function assemble(history, temporaryPrompt = HEARTBEAT) {
+    const { assembleRequestMessages } = await import('../modules/chat/chatContextPipeline.js');
+    const { messagesForVCP } = await assembleRequestMessages({
+        electronAPI: { tavernGetRules: async () => ({ success: true, store: { rules: [] } }) },
+        agentConfig: { name: 'Nova', systemPrompt: 'You are Nova.' },
+        history, context: { agentId: 'agent-1', topicId: 'topic-1' }, temporaryPrompt,
+    });
+    return messagesForVCP;
+}
+
 function loadFlowlockIntegration({
-    history, onSend, continueWritingPrompt = '请继续',
-    baseURI = require('node:url').pathToFileURL(path.resolve(__dirname, '../main.html')).href,
-    onImport = () => {}, apiOverrides = {}, mutationOverrides = {}, managerOverrides = {},
-    onFinalized = async () => {}
-}) {
+    history = [], submitResult = { success: true, id: 'entry-1' }, continueWritingPrompt = '请继续',
+    apiOverrides = {}, managerOverrides = {},
+} = {}) {
     let continueWritingForContext;
+    const submitted = [];
     const chatAPI = {
         getChatHistory: async () => history,
-        getAgentConfig: async () => ({
-            name: 'Nova',
-            model: 'test-model',
-            streamOutput: true,
-            systemPrompt: 'You are Nova.'
-        }),
-        tavernGetRules: async () => ({ success: true, store: { rules: [] } }),
-        sendToVCP: async (...args) => {
-            onSend(...args);
-            return {};
-        }
+        getAgentConfig: async () => ({ name: 'Nova', model: 'test-model' }),
+        chatCoreCommand: async (name, body) => {
+            submitted.push([name, JSON.parse(JSON.stringify(body))]);
+            return submitResult;
+        },
+        ...apiOverrides,
     };
-    Object.assign(chatAPI, apiOverrides);
     const window = {
         chatAPI,
-        electronAPI: chatAPI,
-        VCPMainChatState: {
-            snapshot: () => ({ selectedItem: { id: 'agent-1' }, topicId: 'topic-1' })
-        },
         flowlockManager: {
             initialize: ({ continueWritingForContext: continuation }) => {
                 continueWritingForContext = continuation;
             },
             recoverPendingRequests: async () => {},
-            handleFinalizedMessage: onFinalized,
             cleanup: () => {}
         },
         addEventListener: () => {}
     };
-    const document = {
-        baseURI,
-        getElementById: () => null,
-        addEventListener: () => {}
-    };
-    const context = vm.createContext({
-        console,
-        document,
-        window,
-        setTimeout,
-        clearTimeout,
-        Promise,
-        URL
-    });
-    const source = fs.readFileSync(
-        path.join(__dirname, '..', 'Flowlockmodules', 'flowlock-integration.js'),
-        'utf8'
-    );
-    // Keep the production URL expression intact; only route loading to the host realm.
-    context.loadPipeline = specifier => {
-        assert.equal(specifier, new URL('modules/chat/chatContextPipeline.js', baseURI).href);
-        onImport(specifier);
-        return import(require('node:url').pathToFileURL(path.resolve(__dirname, '../modules/chat/chatContextPipeline.js')).href);
-    };
-    assert.equal((source.match(/\bimport\(/g) || []).length, 1);
-    vm.runInContext(source.replace(/\bimport\(/g, 'loadPipeline('), context, {
-        filename: new URL('Flowlockmodules/flowlock-integration.js', baseURI).href
-    });
+    const document = { getElementById: () => null, addEventListener: () => {} };
+    const context = vm.createContext({ console: { log() {}, warn() {}, error() {} }, document, window });
+    vm.runInContext(fs.readFileSync(
+        path.join(__dirname, '..', 'Flowlockmodules', 'flowlock-integration.js'), 'utf8'), context);
     window.initializeFlowlockIntegration({
         chatManager: { loadChatHistory: async () => {}, isReady: () => true, ...managerOverrides },
-        historyMutationAuthority: { replace: async () => {}, ...mutationOverrides },
-        settings: {
-            get: () => ({
-                vcpServerUrl: 'http://127.0.0.1:6005/v1/chat/completions',
-                vcpApiKey: 'test-key',
-                continueWritingPrompt
-            })
-        }
+        settings: { get: () => ({ vcpServerUrl: 'http://127.0.0.1:6005/v1/chat/completions', continueWritingPrompt }) }
     });
 
-    return async () => continueWritingForContext({
-        agentId: 'agent-1',
-        topicId: 'topic-1',
-        messageId: 'flowlock-request-1'
-    });
+    const run = (extra = {}) => continueWritingForContext({ agentId: 'agent-1', topicId: 'topic-1', ...extra });
+    return { run, submitted };
 }
 
 test('Flowlock preserves history timestamps for OneRing and ends with a user heartbeat', async () => {
@@ -95,15 +62,7 @@ test('Flowlock preserves history timestamps for OneRing and ends with a user hea
         { id: 'assistant-1', role: 'assistant', content: '第一阶段完成', timestamp: 2000 },
         { id: 'legacy', role: 'assistant', content: '旧消息没有合法时间戳', timestamp: '3000' }
     ];
-    let sentMessages;
-    const run = loadFlowlockIntegration({
-        history,
-        onSend: (_url, _key, messages) => {
-            sentMessages = messages;
-        }
-    });
-
-    await run();
+    const sentMessages = await assemble(history);
 
     assert.deepEqual(JSON.parse(JSON.stringify(sentMessages[1].__vcpchatTimestampMeta)), {
         messageId: 'user-1',
@@ -126,15 +85,7 @@ test('Flowlock propagates isPluginIntent and speakerName only for marked assista
         { id: 'assistant-plain', role: 'assistant', content: '普通回复', timestamp: 2000 },
         { id: 'assistant-intent', role: 'assistant', content: '[Nova的发言]:\n派工正文', timestamp: 3000, _metadata: { isPluginIntent: true, speaker_name: 'Nova' } },
     ];
-    let sentMessages;
-    const run = loadFlowlockIntegration({
-        history,
-        onSend: (_url, _key, messages) => {
-            sentMessages = messages;
-        }
-    });
-
-    await run();
+    const sentMessages = await assemble(history);
 
     assert.deepEqual(JSON.parse(JSON.stringify(sentMessages[1].__vcpchatTimestampMeta)), {
         messageId: 'user-1',
@@ -155,132 +106,40 @@ test('Flowlock propagates isPluginIntent and speakerName only for marked assista
     });
 });
 
+test('Flowlock submits one immediate reply request with the heartbeat prompt', async () => {
+    const order = [];
+    const { run, submitted } = loadFlowlockIntegration({ history: [{ role: 'assistant', content: '任务完成' }] });
+    await run({ onSubmit: () => order.push(submitted.length) });
+    assert.deepEqual(order, [0], 'onSubmit runs before the command is sent');
+    assert.deepEqual(submitted, [['submit', {
+        topic: { ownerType: 'agent', ownerId: 'agent-1', topicId: 'topic-1' },
+        trigger: 'reply', prompt: HEARTBEAT, immediate: true,
+    }]]);
+});
+
 test('Flowlock default includes one system prefix and the stop instruction', async () => {
-    let sentMessages;
-    const run = loadFlowlockIntegration({
-        history: [{ role: 'assistant', content: '任务完成' }],
-        continueWritingPrompt: '',
-        onSend: (_url, _key, messages) => { sentMessages = messages; }
+    const { run, submitted } = loadFlowlockIntegration({
+        history: [{ role: 'assistant', content: '任务完成' }], continueWritingPrompt: '',
     });
     await run();
-    const content = sentMessages.at(-1).content[0].text;
-    assert.equal(content, '[系统提示:] 请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]] 关闭心流锁心跳。');
-    assert.equal(content.split('[系统提示:]').length - 1, 1);
+    assert.equal(submitted[0][1].prompt,
+        '[系统提示:] 请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]] 关闭心流锁心跳。');
 });
 
-test('Flowlock anchors pipeline imports to the document across installation paths', async () => {
-    for (const baseURI of [
-        'file:///Users/test/VCPChat/main.html',
-        'file:///Users/test/My%20Apps/VCPChat/main.html',
-        'file:///H:/VCP/VCPMain/VCPChat/main.html'
-    ]) {
-        const imports = [];
-        const run = loadFlowlockIntegration({
-            history: [{ role: 'assistant', content: '继续任务' }],
-            baseURI,
-            onImport: specifier => imports.push(specifier),
-            onSend: () => {}
-        });
-        await run();
-        assert.deepEqual(imports, [new URL('modules/chat/chatContextPipeline.js', baseURI).href]);
-        assert.ok(!imports[0].includes('/Flowlockmodules/modules/'));
-    }
+test('Flowlock reports a busy topic as TOPIC_BUSY so the round is rescheduled', async () => {
+    const { run } = loadFlowlockIntegration({ submitResult: { success: false, code: 'CONFLICT', error: '话题正在回复' } });
+    await assert.rejects(run(), error => error.code === 'TOPIC_BUSY');
+    const offline = loadFlowlockIntegration({ submitResult: { success: false, code: 'CORE_UNAVAILABLE' } });
+    await assert.rejects(offline.run(), error => error.code === 'CORE_UNAVAILABLE');
 });
 
-test('Flowlock admission busy rejects before reading history or sending a request', async () => {
-    const calls = [];
-    const continuation = loadFlowlockIntegration({
-        history: [], onSend: () => calls.push('send'),
-        apiOverrides: {
-            topicAdmissionAcquire: async (scope, token) => {
-                calls.push(['acquire', scope, token]);
-                return { success: false, code: 'TOPIC_BUSY' };
-            },
-            getChatHistory: async () => { calls.push('read'); return []; },
-        },
-    });
-    await assert.rejects(continuation(), error => error.code === 'TOPIC_BUSY');
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0][1].topicId, 'topic-1');
-    assert.equal(calls[0][2], 'flowlock-request-1');
+test('Flowlock does not submit after the session is gone or while compacting', async () => {
+    const stopped = loadFlowlockIntegration();
+    await assert.rejects(stopped.run({ isCurrent: () => false }), /已停止/);
+    const compacting = loadFlowlockIntegration({ managerOverrides: { isContextCompacting: () => true } });
+    await assert.rejects(compacting.run(), /压缩/);
+    assert.equal(stopped.submitted.length + compacting.submitted.length, 0);
 });
-
-test('Flowlock preparation failure releases its exact admission lease', async () => {
-    const calls = [];
-    const continuation = loadFlowlockIntegration({
-        history: [], onSend: () => calls.push('send'),
-        apiOverrides: {
-            topicAdmissionAcquire: async () => ({ success: true }),
-            getChatHistory: async () => { throw new Error('read failed'); },
-            topicAdmissionRelease: async (...args) => {
-                calls.push(args);
-                return { success: true };
-            },
-        },
-    });
-    await assert.rejects(continuation(), /read failed/);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0][0].itemId, 'agent-1');
-    assert.equal(calls[0][1], 'flowlock-request-1');
-    assert.equal(calls[0][2].saved, true);
-});
-
-for (const mode of ['saved', 'save-rejected', 'save-threw', 'ui-failed']) {
-    test(`Flowlock nonstream atomic terminal lifecycle: ${mode}`, async () => {
-        const calls = [];
-        const failure = new Error('terminal disk failed');
-        const history = [{ id: 'original', role: 'user', content: 'question' }];
-        const before = JSON.stringify(history);
-        const run = loadFlowlockIntegration({
-            history, onSend() {},
-            onFinalized: async value => {
-                calls.push(['finalized', value.messageId]);
-            },
-            mutationOverrides: {
-                replace: async () => assert.fail('atomic Flowlock must never replace a history snapshot'),
-            },
-            managerOverrides: {
-                loadChatHistory: async () => {
-                    calls.push(['ui']);
-                    if (mode === 'ui-failed') throw new Error('controlled UI failure');
-                },
-            },
-            apiOverrides: {
-                getAgentConfig: async () => ({
-                    name: 'Nova', model: 'test-model', streamOutput: false, systemPrompt: 'Nova',
-                }),
-                topicAdmissionAcquire: async () => { calls.push(['acquire']); return { success: true }; },
-                sendToVCP: async () => {
-                    calls.push(['send']);
-                    return { choices: [{ message: { content: 'atomic reply' } }] };
-                },
-                topicAdmissionPersistAssistant: async (scope, message) => {
-                    calls.push(['persist', JSON.parse(JSON.stringify(scope)), JSON.parse(JSON.stringify(message))]);
-                    if (mode === 'save-threw') throw failure;
-                    return mode === 'save-rejected'
-                        ? { success: false, error: failure.message } : { success: true };
-                },
-                topicAdmissionRelease: async () => { calls.push(['release']); return { success: true }; },
-                topicAdmissionUncertain: async () => { calls.push(['uncertain']); return { success: true }; },
-            },
-        });
-        if (mode.startsWith('save-')) {
-            await assert.rejects(run(), /terminal disk failed/);
-            assert.deepEqual(calls.map(call => call[0]), ['acquire', 'send', 'persist', 'uncertain']);
-        } else {
-            assert.equal((await run()).nonStreamingSaved, true);
-            assert.deepEqual(calls.map(call => call[0]), ['acquire', 'send', 'persist', 'ui', 'finalized', 'release']);
-            assert.equal(calls.find(call => call[0] === 'finalized')[1], 'flowlock-request-1');
-        }
-        const [, scope, message] = calls.find(call => call[0] === 'persist');
-        assert.deepEqual(scope, { itemType: 'agent', itemId: 'agent-1', topicId: 'topic-1' });
-        assert.equal(message.id, 'flowlock-request-1');
-        assert.equal(message.admissionToken, 'flowlock-request-1');
-        assert.equal(message.admissionTerminal, true);
-        assert.equal(message.content, 'atomic reply');
-        assert.equal(JSON.stringify(history), before);
-    });
-}
 
 test('buildVcpChatExtensionsFromMessages forwards isPluginIntent only in single-chat and strips internal meta', () => {
     const vm = require('node:vm');

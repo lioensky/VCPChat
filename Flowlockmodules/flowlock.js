@@ -449,6 +449,13 @@ class FlowlockManager {
             return;
         }
 
+        // 回复标识由聊天核心决定。心跳以 immediate 提交（话题当时空闲），此后本话题先结束的回复就是它。
+        const waiting = context.isGroupMessage ? null : this.sessions.get(context.agentId);
+        if (waiting?.awaitingReply && waiting.topicId === context.topicId) {
+            waiting.awaitingReply = false;
+            waiting.activeMessageId = messageId || null;
+        }
+
         if (!context.isGroupMessage && context.agentId) {
             const suspendedSession = this.sessions.get(context.agentId);
             if (suspendedSession?.contextCompactionLease && suspendedSession.topicId === context.topicId) {
@@ -728,10 +735,11 @@ class FlowlockManager {
             prompt = session.defaultPrompt;
         }
 
-        // 生成消息 ID
+        // 本轮的占位标识，只表示“心跳进行中”；回复结束时换成核心给的标识
         const messageId = `flowlock_${agentId}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         session.activeMessageId = messageId;
         session.lastControlMessageId = messageId;
+        session.awaitingReply = false;
 
         // 消费一次性的 nextPrompt 和 nextDelaySeconds
         session.nextPrompt = null;
@@ -749,11 +757,13 @@ class FlowlockManager {
                 topicId: session.topicId,
                 prompt: prompt || '',
                 messageId: messageId,
+                onSubmit: () => { session.awaitingReply = true; },
                 isCurrent: () => this.sessions.get(agentId) === session
                     && session.status === 'active' && session.activeMessageId === messageId
                     && !session.contextCompactionLease
             });
         } catch (error) {
+            session.awaitingReply = false; // 没有提交成功，不会有回复
             if (this.sessions.get(agentId) !== session || session.status !== 'active') return;
             if (session.settledMessageId === messageId) return; // 出错事件已先处理过这一轮
             if (['TOPIC_BUSY', 'MESSAGES_PENDING'].includes(error?.code)) {
