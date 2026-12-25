@@ -1097,6 +1097,7 @@ test('撤回：首包已发出也不留孤立回复；等在途写入、取消�
     u.host.emit(u.op, { type: 'stream-batch', chunks: [text('abc')], decision: null });
     u.op.stop = () => u.host.finish(u.op, { type: 'end', terminalMessage: { id: 'm', role: 'assistant', content: 'abc', finishReason: 'cancelled' } }, { silent: true });
     assert.equal((await retract(u)).success, true);
+    assert.equal(u.op.controller.signal.aborted, true, '窗口的停止没到也断开请求');
     assert.deepEqual(u.state.history.map(m => m.id), ['other']);
     await waitFor(() => u.calls.length);
     assert.deepEqual(u.calls, ['release']);

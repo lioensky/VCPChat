@@ -477,6 +477,7 @@ function createChatStreamHost({
         await op.write?.catch(() => {});
         if (replyOnly && !op.saved) historyQueue.forget?.(op.id); // 历史里还没有它，文件被占着也能删
         const result = replyOnly && !op.saved ? { success: true } : await admission.removeRetracted(op.scope, replyOnly ? null : op.questionId, op.id);
+        if (!replyOnly) op.controller.abort('user-stop'); // 窗口的停止可能在刷新时丢了；归还占用前断开，免得与下一条同时生成
         op.removal = null;
         step(op);
         return result;

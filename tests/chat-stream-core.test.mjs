@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { createRequire } from 'node:module';
 import { random, streamCase } from '../rust_chat_stream_core/replay/cases.mjs';
 import { fixture, sse, text, RECEIPT, waitFor } from './helpers/chat-stream-host-fixture.mjs';
@@ -14,6 +14,10 @@ const { createCoreShadow, createDigest } = require('../modules/services/chatStre
 const { createDataLane, measureLane } = require('../modules/services/chatStreamLane.js');
 const { chatResponseError } = require('../modules/chatRequestError.js');
 const streamCore = require('../modules/services/chatStreamCore/index.js');
+
+// 数据面的进程和计时器不拖住退出；测试里没有窗口撑着，要自己留住事件循环。
+const keepLoop = setInterval(() => {}, 1000);
+after(() => clearInterval(keepLoop));
 
 const quiet = () => { const warnings = []; return { warnings, warn: message => warnings.push(message), info() {} }; };
 const available = fs.existsSync(resolveBinary());
