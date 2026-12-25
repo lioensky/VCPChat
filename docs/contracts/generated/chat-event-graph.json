@@ -1927,14 +1927,14 @@
       "consumers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1323,
+          "line": 1335,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1323,
+          "line": 1335,
           "kind": "event-listener",
           "match": "ipcMain.on('assistant-action'"
         },
@@ -1951,7 +1951,7 @@
       "producers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 315,
+          "line": 317,
           "kind": "event-send"
         }
       ],
@@ -1965,7 +1965,7 @@
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 315,
+          "line": 317,
           "kind": "event-send",
           "match": "assistantBarWindow.webContents.send('assistant-bar-data'"
         },
@@ -1982,12 +1982,12 @@
       "producers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1111,
+          "line": 1114,
           "kind": "event-send"
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1140,
+          "line": 1146,
           "kind": "event-send"
         }
       ],
@@ -2001,13 +2001,13 @@
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1111,
+          "line": 1114,
           "kind": "event-send",
           "match": "assistantWindow.webContents.send('assistant-data'"
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1140,
+          "line": 1146,
           "kind": "event-send",
           "match": "assistantWindow.webContents.send('assistant-data'"
         },
@@ -2031,14 +2031,14 @@
       "consumers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1219,
+          "line": 1231,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1219,
+          "line": 1231,
           "kind": "event-listener",
           "match": "ipcMain.handle('assistant-suspend-listener'"
         },
@@ -2611,7 +2611,7 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1081,
+          "line": 1083,
           "kind": "event-listener"
         },
         {
@@ -2791,7 +2791,7 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1081,
+          "line": 1083,
           "kind": "event-listener",
           "match": "assistantBarWindow.on('blur'"
         },
@@ -11468,14 +11468,14 @@
       "consumers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1211,
+          "line": 1223,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1211,
+          "line": 1223,
           "kind": "event-listener",
           "match": "ipcMain.on('close-assistant-bar'"
         },
@@ -11640,12 +11640,12 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1088,
+          "line": 1090,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1152,
+          "line": 1164,
           "kind": "event-listener"
         },
         {
@@ -11790,12 +11790,12 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 113,
+          "line": 114,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 580,
+          "line": 585,
           "kind": "event-listener"
         },
         {
@@ -11927,13 +11927,13 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1088,
+          "line": 1090,
           "kind": "event-listener",
           "match": "assistantBarWindow.on('closed'"
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1152,
+          "line": 1164,
           "kind": "event-listener",
           "match": "assistantWindow.on('closed'"
         },
@@ -12107,13 +12107,13 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 113,
+          "line": 114,
           "kind": "event-listener",
           "match": "voiceCaptureWindow.on('closed'"
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 580,
+          "line": 585,
           "kind": "event-listener",
           "match": "voiceChatWindow.on('closed'"
         },
@@ -17918,7 +17918,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 184,
+          "line": 185,
           "kind": "event-listener"
         },
         {
@@ -18074,7 +18074,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 184,
+          "line": 185,
           "kind": "event-listener",
           "match": "target.webContents.once('destroyed'"
         },
@@ -18327,7 +18327,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 110,
+          "line": 111,
           "kind": "event-listener"
         },
         {
@@ -18379,7 +18379,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 110,
+          "line": 111,
           "kind": "event-listener",
           "match": "voiceCaptureWindow.webContents.once('did-fail-load'"
         },
@@ -18429,7 +18429,7 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1138,
+          "line": 1143,
           "kind": "event-listener"
         },
         {
@@ -18464,12 +18464,17 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 106,
+          "line": 107,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 544,
+          "line": 546,
+          "kind": "event-listener"
+        },
+        {
+          "file": "modules/ipc/voiceHandlers.js",
+          "line": 552,
           "kind": "event-listener"
         },
         {
@@ -18515,9 +18520,9 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1138,
+          "line": 1143,
           "kind": "event-listener",
-          "match": "assistantWindow.webContents.once('did-finish-load'"
+          "match": "assistantWindow.webContents.on('did-finish-load'"
         },
         {
           "file": "modules/ipc/fileDialogHandlers.js",
@@ -18557,13 +18562,19 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 106,
+          "line": 107,
           "kind": "event-listener",
           "match": "voiceCaptureWindow.webContents.once('did-finish-load'"
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 544,
+          "line": 546,
+          "kind": "event-listener",
+          "match": "voiceChatWindow.webContents.on('did-finish-load'"
+        },
+        {
+          "file": "modules/ipc/voiceHandlers.js",
+          "line": 552,
           "kind": "event-listener",
           "match": "voiceChatWindow.webContents.once('did-finish-load'"
         },
@@ -18592,6 +18603,11 @@
       "producers": [],
       "consumers": [
         {
+          "file": "modules/ipc/assistantHandlers.js",
+          "line": 1149,
+          "kind": "event-listener"
+        },
+        {
           "file": "modules/ipc/browserHandlers.js",
           "line": 883,
           "kind": "event-listener"
@@ -18612,12 +18628,23 @@
           "kind": "event-listener"
         },
         {
+          "file": "modules/ipc/voiceHandlers.js",
+          "line": 551,
+          "kind": "event-listener"
+        },
+        {
           "file": "modules/loom/shield/index.js",
           "line": 92,
           "kind": "event-listener"
         }
       ],
       "evidence": [
+        {
+          "file": "modules/ipc/assistantHandlers.js",
+          "line": 1149,
+          "kind": "event-listener",
+          "match": "assistantWindow.webContents.on('did-navigate'"
+        },
         {
           "file": "modules/ipc/browserHandlers.js",
           "line": 883,
@@ -18641,6 +18668,12 @@
           "line": 31,
           "kind": "event-listener",
           "match": "sender.on('did-navigate'"
+        },
+        {
+          "file": "modules/ipc/voiceHandlers.js",
+          "line": 551,
+          "kind": "event-listener",
+          "match": "voiceChatWindow.webContents.on('did-navigate'"
         },
         {
           "file": "modules/loom/shield/index.js",
@@ -22680,14 +22713,14 @@
       "consumers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1164,
+          "line": 1176,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1164,
+          "line": 1176,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-assistant-bar-initial-data'"
         },
@@ -22711,14 +22744,14 @@
       "consumers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1234,
+          "line": 1246,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1234,
+          "line": 1246,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-assistant-runtime-status'"
         },
@@ -23375,14 +23408,14 @@
       "consumers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1297,
+          "line": 1309,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1297,
+          "line": 1309,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-rust-assistant-config'"
         },
@@ -23406,14 +23439,14 @@
       "consumers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1215,
+          "line": 1227,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1215,
+          "line": 1227,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-selection-listener-status'"
         },
@@ -36203,14 +36236,14 @@
       "consumers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 625,
+          "line": 630,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 625,
+          "line": 630,
           "kind": "event-listener",
           "match": "ipcMain.on('open-voice-chat-window'"
         },
@@ -39419,12 +39452,12 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1070,
+          "line": 1072,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1149,
+          "line": 1161,
           "kind": "event-listener"
         },
         {
@@ -39514,7 +39547,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 567,
+          "line": 572,
           "kind": "event-listener"
         },
         {
@@ -39568,13 +39601,13 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1070,
+          "line": 1072,
           "kind": "event-listener",
           "match": "assistantBarWindow.once('ready-to-show'"
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1149,
+          "line": 1161,
           "kind": "event-listener",
           "match": "assistantWindow.once('ready-to-show'"
         },
@@ -39682,7 +39715,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 567,
+          "line": 572,
           "kind": "event-listener",
           "match": "voiceChatWindow.once('ready-to-show'"
         },
@@ -40011,7 +40044,7 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1143,
+          "line": 1155,
           "kind": "event-listener"
         },
         {
@@ -40036,7 +40069,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 573,
+          "line": 578,
           "kind": "event-listener"
         },
         {
@@ -40092,7 +40125,7 @@
         },
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1143,
+          "line": 1155,
           "kind": "event-listener",
           "match": "assistantWindow.webContents.on('render-process-gone'"
         },
@@ -40122,7 +40155,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 573,
+          "line": 578,
           "kind": "event-listener",
           "match": "voiceChatWindow.webContents.on('render-process-gone'"
         },
@@ -41453,14 +41486,14 @@
       "consumers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1306,
+          "line": 1318,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1306,
+          "line": 1318,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-rust-assistant-config'"
         },
@@ -43431,7 +43464,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 756,
+          "line": 761,
           "kind": "event-listener"
         },
         {
@@ -43461,7 +43494,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 756,
+          "line": 761,
           "kind": "event-listener",
           "match": "settingsManager.on('settings-updated'"
         },
@@ -46113,14 +46146,14 @@
       "consumers": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1195,
+          "line": 1207,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/assistantHandlers.js",
-          "line": 1195,
+          "line": 1207,
           "kind": "event-listener",
           "match": "ipcMain.on('toggle-selection-listener'"
         },
@@ -49960,7 +49993,7 @@
       "producers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 546,
+          "line": 548,
           "kind": "event-send"
         }
       ],
@@ -49974,7 +50007,7 @@
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 546,
+          "line": 548,
           "kind": "event-send",
           "match": "voiceChatWindow.webContents.send('voice-chat-data'"
         },
@@ -50029,14 +50062,14 @@
       "consumers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 629,
+          "line": 634,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 629,
+          "line": 634,
           "kind": "event-listener",
           "match": "ipcMain.on('voice-chat:deskpet-result'"
         },
@@ -50091,14 +50124,14 @@
       "consumers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 626,
+          "line": 631,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 626,
+          "line": 631,
           "kind": "event-listener",
           "match": "ipcMain.on('voice-chat:session-ready'"
         },
@@ -50122,14 +50155,14 @@
       "consumers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 654,
+          "line": 659,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 654,
+          "line": 659,
           "kind": "event-listener",
           "match": "ipcMain.on('voice-input-capture:focus-ready'"
         },
@@ -50151,12 +50184,12 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 200,
+          "line": 201,
           "kind": "event-send"
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 673,
+          "line": 678,
           "kind": "event-send"
         }
       ],
@@ -50176,13 +50209,13 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 200,
+          "line": 201,
           "kind": "event-send",
           "match": "voiceCaptureWindow.webContents.send('voice-input-capture:prepare'"
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 673,
+          "line": 678,
           "kind": "event-send",
           "match": "voiceCaptureWindow.webContents.send('voice-input-capture:prepare'"
         },
@@ -50206,14 +50239,14 @@
       "consumers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 632,
+          "line": 637,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 632,
+          "line": 637,
           "kind": "event-listener",
           "match": "ipcMain.on('voice-input-capture:ready'"
         },
@@ -50235,7 +50268,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 296,
+          "line": 297,
           "kind": "event-send"
         }
       ],
@@ -50255,7 +50288,7 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 296,
+          "line": 297,
           "kind": "event-send",
           "match": "voiceCaptureWindow.webContents.send('voice-input-capture:stop'"
         },
@@ -50279,14 +50312,14 @@
       "consumers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 637,
+          "line": 642,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 637,
+          "line": 642,
           "kind": "event-listener",
           "match": "ipcMain.on('voice-input-capture:update'"
         },
@@ -50303,7 +50336,7 @@
       "producers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 314,
+          "line": 315,
           "kind": "event-send"
         }
       ],
@@ -50317,7 +50350,7 @@
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 314,
+          "line": 315,
           "kind": "event-send",
           "match": "session.target.webContents.send('voice-input-captured-text'"
         },
@@ -50353,12 +50386,12 @@
       "producers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 367,
+          "line": 368,
           "kind": "event-send"
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 377,
+          "line": 378,
           "kind": "event-send"
         }
       ],
@@ -50372,13 +50405,13 @@
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 367,
+          "line": 368,
           "kind": "event-send",
           "match": "target.webContents.send('voice-input-local-hold'"
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 377,
+          "line": 378,
           "kind": "event-send",
           "match": "target.webContents.send('voice-input-local-hold'"
         },
@@ -50440,14 +50473,14 @@
       "consumers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 703,
+          "line": 708,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 703,
+          "line": 708,
           "kind": "event-listener",
           "match": "ipcMain.handle('voice-input-native:status'"
         },
@@ -50483,12 +50516,7 @@
       "producers": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 424,
-          "kind": "event-send"
-        },
-        {
-          "file": "modules/ipc/voiceHandlers.js",
-          "line": 551,
+          "line": 425,
           "kind": "event-send"
         },
         {
@@ -50498,7 +50526,12 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 750,
+          "line": 561,
+          "kind": "event-send"
+        },
+        {
+          "file": "modules/ipc/voiceHandlers.js",
+          "line": 755,
           "kind": "event-send"
         }
       ],
@@ -50512,15 +50545,9 @@
       "evidence": [
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 424,
+          "line": 425,
           "kind": "event-send",
           "match": "win.webContents.send('voice-input-shortcut-status'"
-        },
-        {
-          "file": "modules/ipc/voiceHandlers.js",
-          "line": 551,
-          "kind": "event-send",
-          "match": "voiceChatWindow.webContents.send('voice-input-shortcut-status'"
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
@@ -50530,7 +50557,13 @@
         },
         {
           "file": "modules/ipc/voiceHandlers.js",
-          "line": 750,
+          "line": 561,
+          "kind": "event-send",
+          "match": "voiceChatWindow.webContents.send('voice-input-shortcut-status'"
+        },
+        {
+          "file": "modules/ipc/voiceHandlers.js",
+          "line": 755,
           "kind": "event-send",
           "match": "win.webContents.send('voice-input-shortcut-status'"
         },
