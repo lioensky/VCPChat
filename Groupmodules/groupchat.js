@@ -3169,6 +3169,7 @@ module.exports = {
     selectGroupContextHistory,
     initializePaths,
     initializeRuntimeServices,
+    maybeSummarizeGroupTopic, // 聊天核心的群聊一轮结束后调用（chatCoreGroup）
     createAgentGroup,
     getAgentGroups,
     getAgentGroupConfig,

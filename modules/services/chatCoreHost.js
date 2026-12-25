@@ -46,7 +46,8 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
             for (const item of frame.activity) replying.set(item.id, keyOf(item.topic));
         }
         for (const item of frame.queues || []) {
-            if (item.queue?.length || item.returned?.length) pending.add(keyOf(item.topic));
+            // 群话题一轮里两位成员之间没有回复在流，但这一轮还没完。
+            if (item.queue?.length || item.returned?.length || item.round) pending.add(keyOf(item.topic));
             else pending.delete(keyOf(item.topic));
         }
         for (const turn of frame.turns || []) {
@@ -57,6 +58,8 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         // 加上随提交带来的 options。主窗口刷新期间到的请求留在 waiting 里，页面起来后经 chat-core:waiting 取走；
         // 核心等 60 秒，等不到就暂停排队并说明原因，由提交的窗口显示“继续”。组装移入核心后这一段取消。
         for (const request of frame.prepare || []) {
+            // 群话题的请求在主进程组装与裁决（chatCoreGroup 订阅同一帧），不转给窗口。
+            if (request.topic?.ownerType === 'group') continue;
             waiting.set(request.id, request);
             toWindow('chat-core:prepare', request);
         }
