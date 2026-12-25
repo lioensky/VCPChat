@@ -1914,14 +1914,7 @@ async fn the_plan_of_a_round_survives_a_restart() {
     rig.gwrite("t", "[]");
     rig.say("t", "u1", "开始").await;
     rig.turn("t", "a3", "三").await;
-    let unsent = rig.asked("t").await;
-    assert_eq!(unsent["speaker"], "a1");
-    rig.restart();
-    rig.wait("暂停", || rig.gqueue("t")["paused"].is_string()).await;
-    assert_eq!((rig.gqueue("t")["round"]["plan"].clone(), rig.gqueue("t")["round"]["id"].clone()), (json!(["a1", "a2"]), unsent["round"].clone()));
-    assert!(rig.asked_within("t", 5).await.is_none(), "不自动重发");
-    rig.core.topics.resume(&gtopic("t")).await.unwrap();
-    // 已发出的那条补存为失败，后面的人继续时接着说。
+    // 已发出的那条补存为失败，计划保留并暂停。
     let feed = rig.feed();
     let second = rig.asked("t").await;
     assert_eq!((&second["speaker"], &second["answers"]), (&json!("a1"), &json!("u1")));
@@ -1934,10 +1927,20 @@ async fn the_plan_of_a_round_survives_a_restart() {
     let saved = rig.ghistory("t")[2].clone();
     assert_eq!((&saved["agentId"], &saved["finishReason"], &saved["model"]), (&json!("a1"), &json!("failed"), &json!("m1")));
     rig.wait("暂停", || rig.gqueue("t")["paused"].is_string()).await;
-    assert_eq!(rig.gqueue("t")["round"]["plan"], json!(["a2"]));
+    assert_eq!((rig.gqueue("t")["round"]["plan"].clone(), rig.gqueue("t")["round"]["id"].clone()), (json!(["a2"]), second["round"].clone()));
+    assert!(rig.asked_within("t", 5).await.is_none(), "不自动接着请下一位");
     rig.core.topics.resume(&gtopic("t")).await.unwrap();
-    rig.turn("t", "a2", "二").await;
-    rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+    // 还没发出的那位回到计划最前，继续时重来。
+    let unsent = rig.asked("t").await;
+    assert_eq!(unsent["speaker"], "a2");
+    rig.restart();
+    rig.wait("暂停", || rig.gqueue("t")["paused"].is_string()).await;
+    assert_eq!((rig.gqueue("t")["round"]["plan"].clone(), rig.gqueue("t")["round"]["speaking"].clone()), (json!(["a2"]), Value::Null));
+    rig.core.topics.resume(&gtopic("t")).await.unwrap();
+    let again = rig.turn("t", "a2", "二").await;
+    assert_ne!(again["id"], unsent["id"]);
+    // 旧核心仍开着同一个目录（测试里的“重启”不杀它），所以这里不看记录文件。
+    rig.wait("这一轮结束", || rig.round("t").is_null()).await;
     assert_eq!(rig.authors("t"), ["a3", "a1", "a2"]);
 }
 
