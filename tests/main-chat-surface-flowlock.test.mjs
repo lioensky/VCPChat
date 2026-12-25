@@ -4,13 +4,10 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { createMainChatSurfaceAdapter } from '../modules/renderer/mainChatSurfaceAdapter.js';
 
-function createAdapter({ commit = projected => projected, flowlockEvents = [], admissionCalls = [] } = {}) {
+function createAdapter({ commit = projected => projected, flowlockEvents = [] } = {}) {
     const dom = new JSDOM('<main><div id="root"></div><textarea></textarea>');
     const root = dom.window.document.getElementById('root');
-    dom.window.chatAPI = {
-        topicAdmissionUncertain: async (...args) => { admissionCalls.push(args); return { success: true, cleared: true }; },
-        topicAdmissionRelease: async () => ({ success: true }),
-    };
+    dom.window.chatAPI = {};
     const renderer = { initializeMessageRenderer() {}, renderHistory() {}, renderMessage() {} };
     const adapter = createMainChatSurfaceAdapter({
         root,
@@ -49,18 +46,17 @@ async function until(check, label) {
 }
 
 const finish = (adapter, messageId, topicId) => {
-    const context = { agentId: 'agent-a', topicId, admissionToken: `token-${messageId}` };
+    const context = { agentId: 'agent-a', topicId };
     adapter.acceptStreamEvent({ type: 'start', messageId, streamOperationId: messageId, context });
     adapter.acceptStreamEvent({ type: 'end', messageId, streamOperationId: messageId, context, fullResponse: '这一轮写完了', finish_reason: 'completed' });
 };
 
 test('a reply that cannot be saved still ends the Flowlock round as an error', async () => {
     const flowlockEvents = [];
-    const admissionCalls = [];
     const commit = async () => {
         throw Object.assign(new Error("EPERM: operation not permitted, rename 'history.json.tmp' -> 'history.json'"), { code: 'EPERM' });
     };
-    const { dom, adapter } = createAdapter({ commit, flowlockEvents, admissionCalls });
+    const { dom, adapter } = createAdapter({ commit, flowlockEvents });
     finish(adapter, 'flowlock_round_1', 'topic-a');
     await until(() => flowlockEvents.length > 0, 'Flowlock never heard that the round ended');
     const [event] = flowlockEvents;
@@ -69,9 +65,6 @@ test('a reply that cannot be saved still ends the Flowlock round as an error', a
     assert.equal(event.messageId, 'flowlock_round_1');
     assert.equal(event.context.topicId, 'topic-a');
     assert.match(event.error, /EPERM/);
-    // 话题准入照原样按“待核实”清理。
-    assert.ok(admissionCalls.length >= 1);
-    assert.equal(admissionCalls[0][1], 'token-flowlock_round_1');
     await adapter.dispose();
     dom.window.close();
 });

@@ -259,20 +259,3 @@ test('post-commit side effect failure is reported without changing the durable c
     assert.equal(reports.some(([, error]) => error?.message === 'summary failed'), true);
     await bridge.dispose();
 });
-
-test('user stop before IPC commits the existing placeholder once and rejects late data', async () => {
-    const saved = [];
-    const context = { agentId: 'a', topicId: 't', admissionToken: 'lease' };
-    const bridge = createVcpStreamBridge({
-        createConsumer: event => createMainChatStreamConsumer(event, {
-            projectTerminal: (id, reason, ctx, payload) => ({ id, reason, ctx, content: payload.fullResponse }),
-            persistTerminal: message => { saved.push(message); return message; },
-        }),
-    });
-    const done = bridge.cancelOperation('pending', 'user-stop', context);
-    assert.equal(bridge.accept({ type: 'data', messageId: 'pending', context, chunk: 'late' }), false);
-    await done;
-    assert.deepEqual(saved, [{ id: 'pending', reason: 'cancelled', ctx: context, content: '用户已中止消息' }]);
-    assert.equal(bridge.accept({ type: 'start', messageId: 'pending', context }), false);
-    await bridge.dispose();
-});

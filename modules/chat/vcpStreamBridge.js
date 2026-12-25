@@ -75,7 +75,6 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
             if (messageOperations.get(messageId) === sessionId) messageOperations.delete(messageId);
         });
         operation = operations.get(sessionId);
-        operation.mainLane = event.mainLane === true;
         operation.handle = handle;
         return operation;
     };
@@ -97,27 +96,18 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
         }
         return operation.disposePromise;
     };
-    const cancelOperation = (messageId, reason = 'cancelled', pendingContext = null, stop = null) => {
+    const cancelOperation = (messageId, reason = 'cancelled') => {
         const visibleId = String(messageId || '').trim();
         const sessionId = messageOperations.get(visibleId) || visibleId;
-        // 已投影的占位可能早于首个 IPC。只补齐收尾所需的操作，不重复 start 投影。
-        const operation = operations.get(sessionId) ?? (pendingContext && reason === 'user-stop'
-            ? ensureOperation({ messageId: visibleId, context: pendingContext }) : null);
+        const operation = operations.get(sessionId);
         if (!operation) {
             retireSession(sessionId);
             return Promise.resolve(null);
         }
         if (!operation.cancelPromise) {
             operation.accepting = false;
-            const snapshot = operation.mainLane && stop ? stop(sessionId) : null;
             operation.cancelPromise = operation.chain.then(async () => {
                 const consumer = consumers.get(sessionId);
-                if (snapshot && operation.projecting) {
-                    const receipt = await snapshot;
-                    if (receipt?.snapshot?.streamOperationId === sessionId && operation.projecting) {
-                        await consumer?.prepare?.(receipt.snapshot);
-                    }
-                }
                 for (const chunk of consumer?.flushChunks?.() ?? []) operation.controls.pushChunk(chunk);
                 return operation.handle.cancel(reason);
             });
@@ -160,7 +150,6 @@ export function createVcpStreamBridge({ createConsumer, reportError = console.er
             });
             return true;
         },
-        hasMainLane: id => operations.get(messageOperations.get(String(id)))?.mainLane === true,
         cancelOperation,
         disposeOperation,
         async dispose() {

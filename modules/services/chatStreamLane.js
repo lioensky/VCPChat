@@ -105,7 +105,7 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
                 }
             }
         } catch (error) { console.warn('[MainLane] budget check failed', error); }
-        send({ type: 'stream-batch', chunks: batch, decision, messageId: id, context, streamOperationId: operationId, mainLane: true });
+        send({ type: 'stream-batch', chunks: batch, messageId: id, context, streamOperationId: operationId, mainLane: true });
         if (decision && onDecision) {
             handedOff = true;
             candidate = false;

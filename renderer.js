@@ -478,7 +478,6 @@ const mainChatSendOwner = createMainChatSendOwner({
     topicIdRef: currentTopicIdRef,
     streamProjection: streamManager,
     chatAPI,
-    interruptHandler,
     getAdapter: () => mainChatAdapter,
     onLocalStreamStop: (id, agentId, topicId) => window.itemListManager?.stopStreamActivity?.(id, agentId, topicId),
     getChatManager: () => chatManager,
