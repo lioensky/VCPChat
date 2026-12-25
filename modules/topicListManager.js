@@ -2944,6 +2944,7 @@ window.topicListManager = (() => {
         handleExportTopic,
         setupMouseShortcuts,
         updateTopicMessageCount,
+        noteTopicActivity: onTopicActivityChanged,
         getTopicMeta,
         markTopicReadInMemory,
         markTopicsReadInMemory,

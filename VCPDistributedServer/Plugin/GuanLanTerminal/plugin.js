@@ -641,6 +641,7 @@
         let launcherObserver = null;
         let onVisChange = null;
         let unsubStream = null;
+        let unsubCoreFinished = null;
 
         function isCardSurfaceShown() {
             if (document.hidden) return false;
@@ -1007,19 +1008,26 @@
             }
             onVisChange = syncSurfaceVisibility;
             document.addEventListener('visibilitychange', onVisChange);
+            const onReplyEnd = () => {
+                if (disposed || demoMode) return;
+                pendingRefresh = true;
+                if (!isCardSurfaceShown()) return;
+                clearTimeout(debounceTimer);
+                debounceTimer = setTimeout(() => {
+                    if (!disposed && !demoMode && isCardSurfaceShown()) {
+                        void fetchLive({ force: false });
+                    }
+                }, STREAM_DEBOUNCE_MS);
+            };
             if (typeof chatAPI?.onVCPStreamEvent === 'function') {
                 unsubStream = chatAPI.onVCPStreamEvent((evt) => {
-                    if (disposed || demoMode || !evt || evt.type !== 'end') return;
-                    pendingRefresh = true;
-                    if (!isCardSurfaceShown()) return;
-                    clearTimeout(debounceTimer);
-                    debounceTimer = setTimeout(() => {
-                        if (!disposed && !demoMode && isCardSurfaceShown()) {
-                            void fetchLive({ force: false });
-                        }
-                    }, STREAM_DEBOUNCE_MS);
+                    if (evt?.type === 'end') onReplyEnd();
                 });
             }
+            // 单聊回复由聊天核心结束，不经过上面的流事件
+            unsubCoreFinished = chatAPI?.onChatCoreFinished?.((evt) => {
+                if (evt?.phase !== 'failed') onReplyEnd();
+            });
             startPolling();
         }
 
@@ -1076,6 +1084,8 @@
                 try { unsubStream.dispose(); } catch { /* ignore */ }
             }
             unsubStream = null;
+            unsubCoreFinished?.();
+            unsubCoreFinished = null;
             groupEl?.remove();
             groupEl = null;
             cssLinkEl?.remove();
