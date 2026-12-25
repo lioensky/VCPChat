@@ -30,7 +30,7 @@ async function until(predicate, label, ms = 40000) {
 }
 const write = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
 
-// 只改窗口的摆放、授权窗口的回答，另提供“毁掉所有窗口”的入口；其余都是应用自己的代码
+// 只改窗口的摆放、授权窗口的回答；其余都是应用自己的代码
 write(hook, `const { app, BrowserWindow, dialog } = require('electron');
 app.commandLine.appendSwitch('mute-audio');
 const inactive = BrowserWindow.prototype.showInactive;
@@ -38,7 +38,6 @@ BrowserWindow.prototype.show = function () { this.setSkipTaskbar(true); this.set
 BrowserWindow.prototype.focus = function () {};
 dialog.showMessageBox = async options => { process.send({ dialog: options.message + options.detail }); return { response: 1 }; };
 process.on('message', message => {
-    if (message === 'destroy') for (const window of BrowserWindow.getAllWindows()) window.destroy();
     if (message === 'close') BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('main.html')).close(); // 等同 Alt+F4
     if (message === 'quit') { app.isQuitting = true; app.quit(); } // 与托盘“退出”相同
     if (message === 'windows') process.send({ windows: BrowserWindow.getAllWindows().map(window => window.isVisible()) });
@@ -132,8 +131,13 @@ try {
     stream.say('关窗后');
     await sleep(1500);
     assert.equal(app.child.exitCode, null);
+    await page.evaluate(() => { window.flowlockManager.sessions.set('probe', { status: 'active' }); }); // 自动续聊在两轮之间
     stream.done();
     await until(() => history().at(-1)?.content === '关窗前关窗后', '关窗后保存');
+    await sleep(16000);
+    assert.equal(app.child.exitCode, null);
+    await page.evaluate(() => { window.flowlockManager.sessions.delete('probe'); });
+    step('自动续聊排好了下一轮时不退出');
     const done = Date.now();
     assert.equal(await Promise.race([app.exited, sleep(30000).then(() => '未退出')]), 0);
     assert.equal(history().filter(message => message.role === 'assistant').length, 1);
@@ -144,26 +148,29 @@ try {
     page = await app.page();
     await open(page);
     stream = await ask(page, '第二问');
-    stream.say('毁窗前');
-    await shows(page, '毁窗前');
-    app.child.send('destroy');
-    await until(async () => (await app.visible()).length === 0, '没有窗口', 10000);
-    stream.say('，毁窗后');
+    stream.say('隐藏前');
+    await shows(page, '隐藏前');
+    await page.evaluate(() => { window.probeMark = true; void window.chatAPI.desktopLaunchVchatApp('open-project-forge-window'); });
+    await until(async () => (await app.visible()).filter(Boolean).length === 2, 'V工程窗口显示出来');
+    app.child.send('close');
+    await until(async () => (await app.visible()).filter(Boolean).length === 1, '主窗口隐藏', 10000);
+    stream.say('，隐藏后');
     assert.match(await command('status'), /正在生成/);
     const again = spawn(electron, ['.'], { cwd: root, stdio: 'ignore', windowsHide: true, env: { ...process.env, VCPCHAT_APP_DATA_DIR: appData, VCPCHAT_E2E_TEST: '1' } });
     children.add(again);
     await new Promise(resolve => again.once('exit', resolve));
     children.delete(again);
-    page = await app.page();
-    await open(page);
-    await shows(page, '毁窗前，毁窗后');
-    step('窗口全部关闭后再次启动，新窗口接回同一条回复');
+    await until(async () => (await app.visible()).filter(Boolean).length === 2, '主窗口重新显示');
+    assert.equal(await page.evaluate(() => window.probeMark), true, '还是原来的窗口');
+    await shows(page, '隐藏前，隐藏后');
+    await (await app.browser.pages()).find(candidate => candidate.url().includes('projectforge.html')).close();
+    step('还开着别的窗口时关主窗口只隐藏，再次启动显示原来的窗口');
 
     const operationId = /操作号 (\S+)/.exec(await command('status'))[1];
     await assert.rejects(command('stop', 'stale'), /没有停止任何内容/);
     assert.match(await command('stop', operationId), /已停止/);
     await until(() => history().at(-1)?.finishReason === 'cancelled', '停止后保存');
-    assert.equal(history().at(-1).content, '毁窗前，毁窗后');
+    assert.equal(history().at(-1).content, '隐藏前，隐藏后');
     await until(() => model.stops === 1, '通知上游');
     await page.waitForFunction(() => document.getElementById('sendMessageBtn').dataset.mode !== 'interrupt', { timeout: 20000, polling: 100 });
     step('外部停止只停指定的回复，窗口随之收尾');
