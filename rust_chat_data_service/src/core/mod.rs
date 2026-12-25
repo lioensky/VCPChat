@@ -85,6 +85,7 @@ pub fn command_routes() -> Router<ChatCore> {
     Router::new()
         .route("/v1/chat/submit", post(submit))
         .route("/v1/chat/stop", post(stop))
+        .route("/v1/chat/discard", post(discard))
         .route("/v1/chat/withdraw", post(withdraw))
         .route("/v1/chat/resume", post(resume))
         .route("/v1/chat/preparing", post(preparing))
@@ -162,6 +163,11 @@ async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> An
 
 async fn stop(State(core): State<ChatCore>, Json(target): Json<Stop>) -> Answer {
     core.topics.stop(&target.topic, target.retract).await?;
+    Ok(OK)
+}
+
+async fn discard(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {
+    core.topics.discard(&target.topic).await?;
     Ok(OK)
 }
 

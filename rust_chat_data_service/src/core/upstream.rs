@@ -83,19 +83,28 @@ impl Upstream {
         (receive, cancel.drop_guard())
     }
 
-    /// 停止与让出的通知。不等待结果：断开连接同样会让后端中止。
+    /// 中止的通知。不等待结果：断开连接同样会让后端中止。中止是终局，与其他通知谁先到都一样。
     pub fn notify(&self, tasks: &TaskTracker, transport: &Transport, body: serde_json::Value) {
-        let request = self
-            .0
-            .post(&transport.interrupt_url)
-            .headers(transport.headers())
-            .timeout(CONTROL_TIMEOUT)
-            .body(body.to_string());
+        tasks.spawn(control(self.0.clone(), transport.clone(), body));
+    }
+
+    /// 一条请求的让出预约与撤销：逐个发送，前一个有了答复才发下一个。发送端丢弃后，已排上的仍会送完。
+    pub fn in_order(&self, tasks: &TaskTracker, transport: &Transport) -> mpsc::UnboundedSender<serde_json::Value> {
+        let (send, mut receive) = mpsc::unbounded_channel();
+        let (client, transport) = (self.0.clone(), transport.clone());
         tasks.spawn(async move {
-            if let Err(error) = request.send().await {
-                tracing::warn!(error = %error.without_url(), "control notice failed");
+            while let Some(body) = receive.recv().await {
+                control(client.clone(), transport.clone(), body).await;
             }
         });
+        send
+    }
+}
+
+async fn control(client: reqwest::Client, transport: Transport, body: serde_json::Value) {
+    let request = client.post(&transport.interrupt_url).headers(transport.headers()).timeout(CONTROL_TIMEOUT).body(body.to_string());
+    if let Err(error) = request.send().await {
+        tracing::warn!(error = %error.without_url(), "control notice failed");
     }
 }
 

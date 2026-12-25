@@ -50,6 +50,9 @@ const PREVIEW_CHARS: usize = 512;
 const ROUNDS_SPENT: &str = "连续自动回复已达上限";
 const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(30);
+/// `options` 随每次 `prepare` 带回，不能用来夹带正文或附件。
+const MAX_OPTIONS_BYTES: usize = 64 * 1024;
+const TARGET_GONE: &str = "要替换的消息已不在历史里，未作改动";
 const CLOSED: &str = "程序已退出";
 const RESTARTED: &str = "程序曾退出，排队已保留";
 
@@ -66,6 +69,9 @@ pub struct Submit {
     /// 话题忙时拒绝，不排队。
     #[serde(default)]
     pub immediate: bool,
+    /// 给组装方的参数（JSON 对象）：核心不解读，随排队项保存，在 `prepare` 里原样带回。
+    /// 不放地址与密钥：它会写进记录文件。
+    pub options: Option<Box<RawValue>>,
 }
 
 /// 主进程对 `prepare` 的答复。请求体的组装移入核心后取消。
@@ -119,6 +125,7 @@ type Answer<T> = oneshot::Sender<ServiceResult<T>>;
 enum Command {
     Submit(Submit, Answer<String>),
     Stop(bool, Answer<()>),
+    Discard(Answer<()>),
     Edit(Edit, Answer<String>),
     Waiting(Answer<Vec<Box<RawValue>>>),
     #[cfg(test)]
@@ -209,6 +216,11 @@ impl Topics {
         } else if submit.trigger == Trigger::None {
             return Err(ServiceError::InvalidRequest("没有要写入的消息，也没有请求回复".into()));
         }
+        if let Some(options) = &submit.options {
+            if !options.get().trim_start().starts_with('{') || options.get().len() > MAX_OPTIONS_BYTES {
+                return Err(ServiceError::InvalidRequest("options 须为 JSON 对象，且不超过 64 KiB".into()));
+            }
+        }
         let topic = submit.topic.clone();
         if !self.0.history.exists(&topic).await? {
             return Err(ServiceError::NotFound("话题不存在或已删除".into()));
@@ -219,6 +231,11 @@ impl Topics {
     /// `retract`：回复由刚发出的用户消息触发时，连同那条消息一起撤回到输入框。
     pub async fn stop(&self, topic: &TopicKey, retract: bool) -> ServiceResult<()> {
         self.ask(topic, |answer| Command::Stop(retract, answer)).await
+    }
+
+    /// 话题即将被删除：停下回复且不保存，排队、待退回的消息与记录一并丢弃。可以重复调用。
+    pub async fn discard(&self, topic: &TopicKey) -> ServiceResult<()> {
+        self.ask(topic, Command::Discard).await
     }
 
     /// 改动历史，返回改动后的版本。
@@ -322,6 +339,8 @@ struct Live {
     handoff: bool,
     handoff_requested: Option<Uuid>,
     handoff_revision: u64,
+    /// 预约与撤销按发出的顺序逐个送达。
+    handoff_notices: Option<mpsc::UnboundedSender<serde_json::Value>>,
     relay: Option<Relay>,
     heard: Instant,
     checkpoint: Option<Instant>,
@@ -565,6 +584,11 @@ impl Owner {
                 self.project();
                 let _ = answer.send(result);
             }
+            Command::Discard(answer) => {
+                let result = self.discard().await;
+                self.project();
+                let _ = answer.send(result);
+            }
             Command::Edit(edit, answer) => {
                 let result = self.edit(edit).await;
                 self.project();
@@ -634,6 +658,13 @@ impl Owner {
         if let Some(reply) = self.record.reply.as_ref().filter(|reply| id.is_some() && reply.entry.answers == id) {
             return Ok(reply.entry.id.clone());
         }
+        // 空闲时当场核对要替换的消息；忙时它可能正是还没存好的回复，留到入场时核对。
+        if let (false, Some(target)) = (busy, submit.remove_from.clone()) {
+            let lost = move |messages: &mut Messages| Ok(target_gone(messages, Some(&target), id.as_deref()));
+            if self.shared.history.mutate(&self.record.topic, lost).await? {
+                return Err(ServiceError::Conflict(TARGET_GONE.into()));
+            }
+        }
         let user = message.and_then(message_role).as_deref() == Some("user");
         let preview = message.and_then(preview);
         let entry = Entry {
@@ -647,6 +678,7 @@ impl Owner {
             answers: None,
             takeover: false,
             preview,
+            options: submit.options,
         };
         let entry_id = entry.id.clone();
         self.record.queue.push(entry);
@@ -690,6 +722,13 @@ impl Owner {
             let request = serde_json::json!({ "requestId": self.reply_id() });
             self.shared.upstream.notify(&self.shared.tasks, &live.transport, request);
         }
+        // 还没发出的接续什么都没收到：之前的回复已在历史里，不再添一条空的“已中止”。
+        let reply = self.record.reply.as_ref();
+        if reply.is_some_and(|reply| !reply.sent && reply.entry.continuation && reply.entry.message.is_none()) {
+            self.drop_reply(Phase::Cancelled);
+            let _ = self.persist().await;
+            return Ok(());
+        }
         match question {
             Some(question) => self.retract(question).await,
             None => {
@@ -697,6 +736,34 @@ impl Owner {
                 Ok(())
             }
         }
+    }
+
+    /// 回复就此作废，不写入历史。
+    fn drop_reply(&mut self, phase: Phase) {
+        let id = self.reply_id();
+        self.prepare_until = None;
+        self.shared.views.close_prepare(&id);
+        self.live = None;
+        self.unsaved = None;
+        self.record.reply = None;
+        self.shared.views.set_phase(&id, phase, None);
+    }
+
+    /// 话题即将被删除：什么都不保存、不退回，所有者随后空闲退出。
+    async fn discard(&mut self) -> ServiceResult<()> {
+        if let Some(live) = &self.live {
+            let request = serde_json::json!({ "requestId": self.reply_id() });
+            self.shared.upstream.notify(&self.shared.tasks, &live.transport, request);
+        }
+        if self.record.reply.is_some() {
+            self.drop_reply(Phase::Cancelled);
+        }
+        self.record.queue.clear();
+        self.record.returned.clear();
+        self.redo.clear();
+        (self.paused, self.rounds, self.retry) = (None, 0, None);
+        // 记录没删掉时留下来重试，否则重启后它会回来。
+        self.persist().await
     }
 
     /// 撤回：回复不保存，提问从历史里删除并退回输入框。
@@ -835,7 +902,7 @@ impl Owner {
     async fn advance(&mut self) {
         while self.record.reply.is_none() && self.paused.is_none() && !self.dirty {
             let Some(entry) = self.record.queue.first().cloned() else { return };
-            let (after, fresh) = match self.admit(&entry).await {
+            let (after, fresh) = match self.admit(&entry, self.redo.contains(&entry.id)).await {
                 Ok(admitted) => admitted,
                 Err(ServiceError::NotFound(_)) => {
                     // 话题已删除，留着也无处可写。
@@ -873,6 +940,7 @@ impl Owner {
                 next.takeover |= entry.takeover;
                 next.compress |= entry.compress;
                 next.prompt = next.prompt.take().or_else(|| entry.prompt.clone());
+                next.options = next.options.take().or_else(|| entry.options.clone());
             }
             if reply {
                 self.rounds += u32::from(automatic);
@@ -896,14 +964,20 @@ impl Owner {
         }
     }
 
-    /// 把意图写进历史，返回此时历史的最后一条。可以安全重做。
-    async fn admit(&self, entry: &Entry) -> ServiceResult<(Option<String>, bool)> {
+    /// 把意图写进历史，返回此时历史的最后一条。可以安全重做：`redone` 的意图来自上次运行，
+    /// 可能已经移除过，不再核对要替换的消息。
+    async fn admit(&self, entry: &Entry, redone: bool) -> ServiceResult<(Option<String>, bool)> {
         let topic = &self.record.topic;
         let (message, remove_from) = (entry.message.clone(), entry.remove_from.clone());
         let (after, removed, stored) = self
             .shared
             .history
             .mutate(topic, move |messages| {
+                let id = message.as_deref().and_then(message_id);
+                if !redone && target_gone(messages, remove_from.as_deref(), id.as_deref()) {
+                    // 照做就会把消息或回复接在不相干的位置上。
+                    return Err(ServiceError::Conflict(TARGET_GONE.into()));
+                }
                 let removed = remove_from.as_deref().and_then(|id| position(messages, id));
                 if let Some(at) = removed {
                     messages.truncate(at);
@@ -941,6 +1015,7 @@ impl Owner {
             "continuation": reply.entry.continuation,
             "compress": reply.entry.compress,
             "prompt": reply.entry.prompt,
+            "options": reply.entry.options,
         });
         self.shared.views.ask_prepare(&reply.id, json.to_string());
         let wait = if reply.entry.compress { COMPRESS_WAIT } else { PREPARE_WAIT };
@@ -1010,6 +1085,7 @@ impl Owner {
             handoff: false,
             handoff_requested: None,
             handoff_revision: 0,
+            handoff_notices: None,
             relay: None,
             heard: Instant::now(),
             checkpoint: None,
@@ -1076,7 +1152,13 @@ impl Owner {
             "handoffId": token,
             "revision": live.handoff_revision,
         });
-        self.shared.upstream.notify(&self.shared.tasks, &live.transport, request);
+        // 撤销若抢在它对应的预约之前到，后端会拒绝撤销、随后接受预约，在下一个工具返回处白等。
+        if live.handoff_notices.is_none() {
+            live.handoff_notices = Some(self.shared.upstream.in_order(&self.shared.tasks, &live.transport));
+        }
+        if let Some(notices) = &live.handoff_notices {
+            let _ = notices.send(request);
+        }
     }
 
     /// 到达工具返回处：上下文已满，或有消息在等且模型还没接着写，就在此中止并接续。
@@ -1167,6 +1249,8 @@ impl Owner {
 
     /// 中止处之后：有消息在等就由它们开启下一轮，否则接着做原来的任务。
     fn continue_after(&mut self, compress: bool) {
+        // 接续的是同一项任务，沿用它的组装参数。
+        let options = self.record.reply.as_ref().and_then(|reply| reply.entry.options.clone());
         match self.record.queue.iter_mut().find(|entry| entry.trigger == Trigger::Reply) {
             Some(entry) => {
                 entry.compress |= compress;
@@ -1183,6 +1267,7 @@ impl Owner {
                 answers: None,
                 takeover: false,
                 preview: None,
+                options,
             }),
         }
     }
@@ -1302,6 +1387,12 @@ fn preview(message: &RawValue) -> Option<String> {
         Content::Object(part) => part.text?,
     };
     Some(text.chars().take(PREVIEW_CHARS).collect())
+}
+
+/// 要替换的消息不在历史里，而这项意图也还没入场（它的消息不在历史里）。
+fn target_gone(messages: &Messages, remove_from: Option<&str>, message: Option<&str>) -> bool {
+    let admitted = message.is_some_and(|id| position(messages, id).is_some());
+    remove_from.is_some_and(|target| position(messages, target).is_none()) && !admitted
 }
 
 /// 已入场但请求没有发出的意图：不再写入历史，只重新请求。
