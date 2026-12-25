@@ -105,7 +105,8 @@ function createGroupStreamHost({ entries = {}, getWindow, subscriptions = create
             bodyLength: message.content.startsWith(text) ? text.length : 0 };
         const seen = deliver(op, op.terminal); // 先于订阅层的终态：窗口据此补齐最后一段再退订
         op.session.terminal(kind, { error: event.error });
-        fact(op, op.message ? 'commit' : 'close');
+        if (op.message) fact(op, 'commit');
+        else fact(op, 'close', { unsaved: failed }); // 失败的说明也要写进历史；没有写成，就留住已收到的部分
         settle(op, seen);
     }
 

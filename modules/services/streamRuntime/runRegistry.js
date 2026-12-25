@@ -8,7 +8,7 @@ const TEMPORARY = /^(?:assistant_chat$|voicechat_)/; // 划词助手、语音是
  * 当前正在生成的回复，设计见 docs/VChat-Stream-Core-Pn-Runtime.md。
  * 只在宿主登记正文订阅的地方旁听（observe），不解释正文、不写历史，自己出错也不影响宿主。
  *
- * 每次运行交给监听者的事件：open、change（状态变了）、text（收到新内容）、end（saved | closed | replaced）。
+ * 每次运行交给监听者的事件：open、change（状态变了）、text（收到新内容）、end（saved | closed | replaced | unsaved）。
  * 状态：generating 生成中，tools 工具执行中，saving 已生成正在保存，unsaved 没存上、宿主还会再试。
  */
 function createRunRegistry({ logger = console, now = Date.now } = {}) {
@@ -70,9 +70,10 @@ function createRunRegistry({ logger = console, now = Date.now } = {}) {
                     safely('commit', () => end(run, 'saved'));
                     return accepted;
                 },
-                close() {
+                /** unsaved：没有写进历史，也不会再试。 */
+                close({ unsaved = false } = {}) {
                     const accepted = source.close();
-                    safely('close', () => end(run, 'closed'));
+                    safely('close', () => end(run, unsaved ? 'unsaved' : 'closed'));
                     return accepted;
                 },
             });
@@ -89,8 +90,11 @@ function createRunRegistry({ logger = console, now = Date.now } = {}) {
         return { length: text.length, text: [...text.slice(-2 * TAIL_CHARS)].slice(-TAIL_CHARS).join('') };
     }
 
+    /** 收到过内容，不只是开了头。 */
+    const received = run => Boolean(run.session.snapshot.text.trim() || run.session.snapshot.assistantSegments);
+
     return Object.freeze({
-        observe, describe, tailOf,
+        observe, describe, tailOf, received,
         get: messageId => runs.get(messageId),
         /** 三项都对上才算同一次运行；重试、重新回复之后旧的一律对不上。 */
         match({ messageId, operationId, generation } = {}) {

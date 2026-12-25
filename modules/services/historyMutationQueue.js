@@ -61,7 +61,7 @@ function clone(value) {
  * 另行提供版本校验或基于最新历史的变更意图。此队列不提供跨进程锁。
  */
 class HistoryMutationQueue {
-    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, topicHistoryCache = null, logger = console } = {}) {
+    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, topicHistoryCache = null, shared = false, logger = console } = {}) {
         if (!userDataDir) throw new TypeError('HistoryMutationQueue requires userDataDir');
         this.userDataDir = userDataDir;
         this.fileWatcher = fileWatcher;
@@ -78,7 +78,7 @@ class HistoryMutationQueue {
         this.waiting = new Map(); // 排着、还没开始写的改动
         this.held = new Map(); // 已生成、还没有人存上的终稿
         this.kept = new Map(); // 退出时要写进历史的回复
-        this.pending = new PendingReplies({ userDataDir, logger, getHistoryPath: (itemId, topicId) => this.getHistoryPath(itemId, topicId) });
+        this.pending = new PendingReplies({ userDataDir, logger, shared, getHistoryPath: (itemId, topicId) => this.getHistoryPath(itemId, topicId) });
         this.flushed = new Map(); // 退出时同步写过几次，见 enqueue
         this.sequence = 0; // 分清整份保存与 held 的先后
         this.quitting = false;
@@ -182,6 +182,14 @@ class HistoryMutationQueue {
         if (!await fs.pathExists(historyPath)) return [];
         const history = await this.readDisk(historyPath), view = this.pending.view(historyPath, history);
         return view === history ? history : clone(view);
+    }
+
+    /** 主进程自己核对用：带上还没并回的，但不算读者见过。话题已不在时返回 null。 */
+    async peek(descriptor) {
+        conversationKey(descriptor);
+        const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
+        if (!await fs.pathExists(path.dirname(historyPath))) return null;
+        return this.pending.merge(historyPath, await this.readDisk(historyPath));
     }
 
     async readDisk(historyPath) {

@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs/promises');
+const { appendFileSync } = require('node:fs');
 const path = require('node:path');
 
 const MAX_BYTES = 256 * 1024;
@@ -71,6 +72,12 @@ function createRunJournal({ file, maxBytes = MAX_BYTES, logger = console }) {
         },
         done(operationId) {
             if (open.delete(operationId)) void append({ event: 'done', operationId, at: Date.now() });
+        },
+        /** 系统关机时用，等不了异步。 */
+        doneSync(operationId) {
+            if (!open.delete(operationId)) return;
+            try { appendFileSync(file, `${JSON.stringify({ event: 'done', operationId, at: Date.now() })}\n`); }
+            catch (error) { logger.warn('[StreamRuntime] 崩溃日志写不进去:', error.message); }
         },
         get interrupted() { return lost.map(({ event, ...entry }) => entry); },
         flush: () => tail,
