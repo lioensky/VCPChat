@@ -1,0 +1,5430 @@
+[
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a1": "音乐",
+    "a3": "代码,rust"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "音乐",
+      "a3": "代码,rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 天气 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 @所有人 聊聊 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 音乐 今天 今天 Rust"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: @所有人 怎么样 @nova @猫 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 猫 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust 好的 音乐 怎么样 代码"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 天气 Rust 猫 @所有人 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 @猫 画 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫",
+    "id": "u0"
+   }
+  ],
+  "trigger": "u0",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2",
+   "a3"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "音乐，音乐"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "音乐，音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @所有人 @小克 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @小克 音乐 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 音乐 音乐 好的 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: Rust 猫 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 代码 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @小克 今天 代码 猫 Rust"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 代码 代码 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天 聊聊 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐",
+    "id": "u1"
+   }
+  ],
+  "trigger": "u1",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a2": "代码,画",
+    "a3": "代码"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a2": "代码,画",
+      "a3": "代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: Rust 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 今天 @小克 @小克 天气 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 猫 聊聊 猫 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 天气 代码",
+    "id": "u2"
+   }
+  ],
+  "trigger": "u2",
+  "draws": [
+   0.9621588361915201
+  ],
+  "expected": [
+   "a2",
+   "a3"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "猫",
+    "a4": "rust"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "猫",
+      "a4": "rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 猫 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 音乐 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: @小克 天气 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 今天 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 代码 好的 代码"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 好的 聊聊 天气 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 猫 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 代码 Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 音乐 今天 @nova 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 画 猫",
+    "id": "u3"
+   }
+  ],
+  "trigger": "u3",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2",
+   "a3",
+   "a4"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a1": "画"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "画"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @所有人 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 聊聊 猫 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @所有人 今天 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @猫 画 @所有人 音乐 天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画 @所有人 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @所有人 Rust 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 音乐 @nova 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 代码 聊聊 猫 @小克 @nova"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 今天 音乐 天气"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天 代码",
+    "id": "u4"
+   }
+  ],
+  "trigger": "u4",
+  "draws": [
+   0.20287891756743193
+  ],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a1": "画，rust"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "画，rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @所有人 @猫 代码 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 聊聊",
+    "id": "u5"
+   }
+  ],
+  "trigger": "u5",
+  "draws": [
+   0.6231865852605551
+  ],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "代码，猫",
+    "a5": "天气，代码"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a5",
+      "a1",
+      "a2",
+      "a3"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "代码，猫",
+      "a5": "天气，代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust 今天 @所有人 天气 聊聊",
+    "id": "u6"
+   }
+  ],
+  "trigger": "u6",
+  "draws": [],
+  "expected": [
+   "a5",
+   "a1",
+   "a2",
+   "a3",
+   "a4"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a1": "天气,天气",
+    "a3": "猫,天气"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1",
+      "a2",
+      "a3"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "天气,天气",
+      "a3": "猫,天气"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: @猫 今天 聊聊 代码"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊 今天"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 好的 代码"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @nova 音乐 @猫 @所有人 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "猫 聊聊 @nova Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 画 聊聊 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 怎么样 今天 今天",
+    "id": "u7"
+   }
+  ],
+  "trigger": "u7",
+  "draws": [
+   0.48795158648863435,
+   0.8505679669324309
+  ],
+  "expected": [
+   "a3"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "代码",
+    "a3": "天气",
+    "a5": "猫,天气"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a3",
+      "a4",
+      "a2",
+      "a5",
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "代码",
+      "a3": "天气",
+      "a5": "猫,天气"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊 音乐 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 音乐 Rust 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气",
+    "id": "u8"
+   }
+  ],
+  "trigger": "u8",
+  "draws": [
+   0.5050613186322153,
+   0.4274642609525472,
+   0.18503001146018505
+  ],
+  "expected": [
+   "a3",
+   "a5"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a1": "画",
+    "a2": "天气"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "画",
+      "a2": "天气"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @小克 @猫 代码 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 画 天气"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天 好的 聊聊 @小克 怎么样",
+    "id": "u9"
+   }
+  ],
+  "trigger": "u9",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "rust，猫"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "rust，猫"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码",
+    "id": "u10"
+   }
+  ],
+  "trigger": "u10",
+  "draws": [
+   0.26583443651907146,
+   0.30151488026604056
+  ],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a1": "天气"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "天气"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 音乐 天气 猫 @猫 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 猫 好的 代码 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 音乐 聊聊 Rust @小克",
+    "id": "u11"
+   }
+  ],
+  "trigger": "u11",
+  "draws": [
+   0.3735752038192004
+  ],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a1": "猫,代码",
+    "a2": "猫"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "猫,代码",
+      "a2": "猫"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 猫 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 天气 @小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 猫 怎么样 天气 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 聊聊 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova @猫 猫 @nova 聊聊",
+    "id": "u12"
+   }
+  ],
+  "trigger": "u12",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2",
+   "a3"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "代码"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 好的 怎么样 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 猫 音乐 猫",
+    "id": "u13"
+   }
+  ],
+  "trigger": "u13",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a2": "画",
+    "a3": "画，rust"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1",
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a2": "画",
+      "a3": "画，rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: Rust 今天 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 天气 天气 音乐 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @nova 音乐 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @猫 怎么样 今天 @小克 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画 @小克 @nova @小克 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @所有人 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 @小克 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 今天 @nova 猫 音乐 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @nova 聊聊 @猫 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 猫 好的 Rust @所有人 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 怎么样 天气 猫 猫",
+    "id": "u14"
+   }
+  ],
+  "trigger": "u14",
+  "draws": [
+   0.0940076126717031
+  ],
+  "expected": [
+   "a2",
+   "a3",
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a1": "音乐",
+    "a2": "代码，rust"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "音乐",
+      "a2": "代码，rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 画 @所有人 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "猫 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 聊聊 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 代码 代码 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 音乐 今天 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克",
+    "id": "u15"
+   }
+  ],
+  "trigger": "u15",
+  "draws": [],
+  "expected": [
+   "a2",
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a5": "音乐"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a4",
+      "a3",
+      "a5",
+      "a2",
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a5": "音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 今天 @所有人 画 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 画 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 @所有人 代码 @nova 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 @nova 代码 Rust 今天"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a5",
+    "name": "莱恩",
+    "content": "[莱恩的发言]: 音乐 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a5",
+    "name": "莱恩",
+    "content": "[莱恩的发言]: 天气"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 猫 聊聊",
+    "id": "u16"
+   }
+  ],
+  "trigger": "u16",
+  "draws": [
+   0.29839330329559743,
+   0.34923607716336846,
+   0.41740832873620093,
+   0.834457597695291
+  ],
+  "expected": [
+   "a5"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "画",
+    "a2": "猫",
+    "a3": "猫，猫",
+    "a4": "天气"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "画",
+      "a2": "猫",
+      "a3": "猫，猫",
+      "a4": "天气"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: Rust 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 好的 Rust 猫 聊聊 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 音乐 @nova 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 聊聊 @猫 聊聊 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画 代码 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @所有人 @nova 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 好的 好的 怎么样",
+    "id": "u17"
+   }
+  ],
+  "trigger": "u17",
+  "draws": [
+   0.6702593776863068
+  ],
+  "expected": [
+   "a2",
+   "a3",
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "画",
+    "a2": "代码，音乐",
+    "a4": "rust,代码"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a4",
+      "a3",
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "画",
+      "a2": "代码，音乐",
+      "a4": "rust,代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画 猫 Rust"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @nova @小克 今天 @猫 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 @所有人 聊聊 天气 Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 聊聊",
+    "id": "u18"
+   }
+  ],
+  "trigger": "u18",
+  "draws": [],
+  "expected": [
+   "a4",
+   "a3",
+   "a2",
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a2": "rust,代码"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a2": "rust,代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 @猫 天气 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 天气"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 画 @nova",
+    "id": "u19"
+   }
+  ],
+  "trigger": "u19",
+  "draws": [
+   0.8928090962581336
+  ],
+  "expected": [
+   "a2"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a1": "rust",
+    "a2": "音乐,画"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "rust",
+      "a2": "音乐,画"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 今天 猫 @小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @猫 怎么样 @小克 聊聊 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 怎么样 @所有人 怎么样 代码"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 天气 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 音乐 画 @所有人 音乐 @nova"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 音乐 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 好的 画 怎么样 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: Rust"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 天气 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 音乐 音乐 聊聊",
+    "id": "u20"
+   }
+  ],
+  "trigger": "u20",
+  "draws": [],
+  "expected": [
+   "a2",
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "音乐，天气"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "音乐，天气"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @猫 今天 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @nova Rust 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 画 @nova 好的 怎么样 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @所有人 @猫 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 代码 怎么样 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样",
+    "id": "u21"
+   }
+  ],
+  "trigger": "u21",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a1": "rust,代码",
+    "a2": "代码"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "rust,代码",
+      "a2": "代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 天气 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 今天 猫 猫 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 @小克 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 猫 @小克 今天 @所有人 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 天气 @所有人 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 音乐 @小克 @小克 聊聊 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 代码 @所有人 @所有人 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust Rust @猫 音乐",
+    "id": "u22"
+   }
+  ],
+  "trigger": "u22",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "画",
+    "a2": "画",
+    "a3": "画,天气",
+    "a4": "画，天气"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1",
+      "a2",
+      "a4",
+      "a3"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "画",
+      "a2": "画",
+      "a3": "画,天气",
+      "a4": "画，天气"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "猫 怎么样",
+    "id": "u23"
+   }
+  ],
+  "trigger": "u23",
+  "draws": [
+   0.7234953744336963,
+   0.37419722112827003,
+   0.8655665065161884,
+   0.3253268313128501,
+   0.8799589946866035
+  ],
+  "expected": [
+   "a4"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "天气，画",
+    "a4": "天气，代码"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a4"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "天气，画",
+      "a4": "天气，代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 代码 @猫 @nova @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: Rust 天气"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样",
+    "id": "u24"
+   }
+  ],
+  "trigger": "u24",
+  "draws": [],
+  "expected": [
+   "a4",
+   "a1",
+   "a2",
+   "a3",
+   "a5"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "天气，代码",
+    "a3": "猫",
+    "a4": "音乐"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "天气，代码",
+      "a3": "猫",
+      "a4": "音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天 音乐 @nova"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a5",
+    "name": "莱恩",
+    "content": "[莱恩的发言]: @小克 今天 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 音乐 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a5",
+    "name": "莱恩",
+    "content": "[莱恩的发言]: 聊聊 音乐 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 音乐 猫 聊聊 @小克",
+    "id": "u25"
+   }
+  ],
+  "trigger": "u25",
+  "draws": [
+   0.7154285907745361,
+   0.011126957600936294
+  ],
+  "expected": [
+   "a1",
+   "a3",
+   "a4",
+   "a5"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a2": "画,rust"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a2": "画,rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 聊聊 天气 天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 猫 代码 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 怎么样 代码 @nova 代码 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "猫 @所有人",
+    "id": "u26"
+   }
+  ],
+  "trigger": "u26",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "画",
+    "a2": "音乐,天气",
+    "a3": "天气，代码",
+    "a4": "音乐"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a4",
+      "a3",
+      "a2",
+      "a5"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "画",
+      "a2": "音乐,天气",
+      "a3": "天气，代码",
+      "a4": "音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 天气 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 音乐 代码 @小克 Rust 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 画 猫 @小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 猫 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 @所有人 怎么样 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 画 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 好的 @小克 @小克 @小克",
+    "id": "u27"
+   }
+  ],
+  "trigger": "u27",
+  "draws": [],
+  "expected": [
+   "a4",
+   "a3",
+   "a2",
+   "a5",
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a1": "天气",
+    "a2": "rust,画",
+    "a3": "rust"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "天气",
+      "a2": "rust,画",
+      "a3": "rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 聊聊 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 好的 聊聊 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 今天 @小克 代码 音乐",
+    "id": "u28"
+   }
+  ],
+  "trigger": "u28",
+  "draws": [
+   0.43346692551858723,
+   0.7702667992562056
+  ],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a1": "画",
+    "a2": "天气",
+    "a3": "猫,代码"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a2",
+      "a1",
+      "a3"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "画",
+      "a2": "天气",
+      "a3": "猫,代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: @所有人 音乐 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust @所有人 音乐 @小克 天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 代码 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @nova 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: Rust 猫 天气 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天 @所有人",
+    "id": "u29"
+   }
+  ],
+  "trigger": "u29",
+  "draws": [],
+  "expected": [
+   "a2",
+   "a3",
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "猫，画"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "猫，画"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 @猫 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 好的 画 @nova 音乐",
+    "id": "u30"
+   }
+  ],
+  "trigger": "u30",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a1": "音乐，代码",
+    "a2": "rust，画"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a3",
+      "a2",
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "音乐，代码",
+      "a2": "rust，画"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 怎么样 猫 Rust 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 代码 代码 今天 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 今天 天气 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 聊聊 @所有人 怎么样 画 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 聊聊 怎么样 @猫 @小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 画 聊聊 @猫 天气 @小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 怎么样 聊聊 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @nova @猫 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "猫 猫 代码",
+    "id": "u31"
+   }
+  ],
+  "trigger": "u31",
+  "draws": [
+   0.6741753965616226
+  ],
+  "expected": [
+   "a1",
+   "a2"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "音乐"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 猫 @所有人 @所有人 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @nova 今天 怎么样 @小克 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气",
+    "id": "u32"
+   }
+  ],
+  "trigger": "u32",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "画"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "画"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊 画 今天 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊 天气 好的 天气 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊 @所有人 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 Rust @小克 今天"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 猫 @小克 @小克 怎么样 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 @所有人 @猫",
+    "id": "u33"
+   }
+  ],
+  "trigger": "u33",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {},
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {}
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 天气 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 天气 音乐 怎么样 @小克 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 好的 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust Rust 天气 猫 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 @小克 好的 猫",
+    "id": "u34"
+   }
+  ],
+  "trigger": "u34",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a2": "rust",
+    "a3": "猫,代码"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a2",
+      "a3",
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a2": "rust",
+      "a3": "猫,代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 怎么样 代码"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 代码 代码 代码 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 代码 怎么样 Rust Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 Rust 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "猫 今天 聊聊 @nova",
+    "id": "u35"
+   }
+  ],
+  "trigger": "u35",
+  "draws": [
+   0.28223324101418257
+  ],
+  "expected": [
+   "a3",
+   "a2"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a2": "音乐"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a2": "音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 Rust",
+    "id": "u36"
+   }
+  ],
+  "trigger": "u36",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2",
+   "a3"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "天气，天气",
+    "a2": "画，天气",
+    "a3": "代码"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "天气，天气",
+      "a2": "画，天气",
+      "a3": "代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 画 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 Rust 音乐",
+    "id": "u37"
+   }
+  ],
+  "trigger": "u37",
+  "draws": [
+   0.3339147025253624,
+   0.606289001647383,
+   0.43653508299030364,
+   0.795082408003509
+  ],
+  "expected": [
+   "a3"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "音乐,猫",
+    "a2": "rust,天气",
+    "a4": "音乐，rust"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a3",
+      "a1",
+      "a4",
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "音乐,猫",
+      "a2": "rust,天气",
+      "a4": "音乐，rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 好的 音乐 猫 @nova Rust"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 好的 怎么样 怎么样 今天 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 音乐",
+    "id": "u38"
+   }
+  ],
+  "trigger": "u38",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a4",
+   "a2",
+   "a3"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "画",
+    "a2": "天气",
+    "a3": "rust，天气",
+    "a4": "rust",
+    "a5": "音乐,音乐"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "画",
+      "a2": "天气",
+      "a3": "rust，天气",
+      "a4": "rust",
+      "a5": "音乐,音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 猫 代码"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 好的 @nova 聊聊 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 聊聊 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust @nova 好的 猫",
+    "id": "u39"
+   }
+  ],
+  "trigger": "u39",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2",
+   "a3",
+   "a4",
+   "a5"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {},
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {}
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 画 @小克 今天 怎么样 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @猫 怎么样 聊聊 @所有人 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 聊聊 @猫 好的 天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @所有人 @nova 今天 @nova 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: Rust @nova @小克 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @小克 聊聊 好的 @小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 代码",
+    "id": "u40"
+   }
+  ],
+  "trigger": "u40",
+  "draws": [
+   0.4285411583259702,
+   0.7076305083464831,
+   0.9079734026454389
+  ],
+  "expected": [
+   "a2"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a3": "天气,画",
+    "a4": "猫"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1",
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a3": "天气,画",
+      "a4": "猫"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 猫 代码 @nova 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 代码",
+    "id": "u41"
+   }
+  ],
+  "trigger": "u41",
+  "draws": [
+   0.9996949825435877,
+   0.5268863381352276,
+   0.7180525125004351
+  ],
+  "expected": [
+   "a4",
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a3": "音乐，rust"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a3"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a3": "音乐，rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: Rust 聊聊 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 今天 Rust 今天 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @猫 怎么样 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 今天 聊聊 音乐 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 聊聊 猫 猫 好的 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @猫 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 聊聊 @nova 天气 @小克 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 代码 怎么样",
+    "id": "u42"
+   }
+  ],
+  "trigger": "u42",
+  "draws": [],
+  "expected": [
+   "a3",
+   "a1",
+   "a2"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a1": "天气",
+    "a2": "代码，代码"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "天气",
+      "a2": "代码，代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 代码 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 今天 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 天气 猫 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 天气 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 Rust Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画",
+    "id": "u43"
+   }
+  ],
+  "trigger": "u43",
+  "draws": [
+   0.8292716238647699,
+   0.5857814790215343
+  ],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "天气,音乐"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "天气,音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天 音乐 代码 代码 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 @小克",
+    "id": "u44"
+   }
+  ],
+  "trigger": "u44",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a2": "音乐，rust"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a2": "音乐，rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 猫 今天 天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 @猫 猫 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 天气 @nova Rust Rust",
+    "id": "u45"
+   }
+  ],
+  "trigger": "u45",
+  "draws": [],
+  "expected": [
+   "a2",
+   "a1",
+   "a3"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "画",
+    "a2": "画,音乐",
+    "a3": "画"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a4"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "画",
+      "a2": "画,音乐",
+      "a3": "画"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 音乐 代码 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova @nova 猫",
+    "id": "u46"
+   }
+  ],
+  "trigger": "u46",
+  "draws": [
+   0.24056985275819898,
+   0.7702303139958531,
+   0.8494719201698899,
+   0.4839887588750571
+  ],
+  "expected": [
+   "a2"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "天气"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a4"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "天气"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 画 天气 Rust 画 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: @所有人 天气"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "猫 天气 今天 代码 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 今天"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 画 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: @nova 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 天气 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 @所有人 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 天气 代码"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "好的 @nova @nova 今天",
+    "id": "u47"
+   }
+  ],
+  "trigger": "u47",
+  "draws": [
+   0.17395301442593336,
+   0.3774052995722741
+  ],
+  "expected": [
+   "a1",
+   "a2"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "rust，画",
+    "a2": "猫，猫",
+    "a3": "rust"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a4",
+      "a3",
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "rust，画",
+      "a2": "猫，猫",
+      "a3": "rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 画 @猫 今天"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 天气 @猫 @nova 画 @nova"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 怎么样 画 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: Rust @小克 画 天气 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: @nova 代码 天气 Rust 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样 @猫 今天"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 好的 聊聊 怎么样 Rust 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @猫 怎么样 音乐 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画 Rust 好的 天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: 音乐 今天 画 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样",
+    "id": "u48"
+   }
+  ],
+  "trigger": "u48",
+  "draws": [],
+  "expected": [
+   "a4",
+   "a3",
+   "a2",
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "天气，rust",
+    "a2": "代码",
+    "a3": "猫,代码",
+    "a4": "画，代码",
+    "a5": "画,rust"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a4"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "天气，rust",
+      "a2": "代码",
+      "a3": "猫,代码",
+      "a4": "画，代码",
+      "a5": "画,rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a5",
+    "name": "莱恩",
+    "content": "[莱恩的发言]: Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画",
+    "id": "u49"
+   }
+  ],
+  "trigger": "u49",
+  "draws": [
+   0.9873409778811038,
+   0.977275517070666
+  ],
+  "expected": [
+   "a4",
+   "a5",
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "音乐，rust",
+    "a2": "猫,代码",
+    "a3": "天气,猫",
+    "a4": "代码"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a4",
+      "a3",
+      "a2",
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "音乐，rust",
+      "a2": "猫,代码",
+      "a3": "天气,猫",
+      "a4": "代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @nova 猫 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画 怎么样 今天"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 代码 天气 @小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 画 Rust 猫 怎么样"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: Rust @猫 音乐 猫 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "怎么样",
+    "id": "u50"
+   }
+  ],
+  "trigger": "u50",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2",
+   "a3",
+   "a4"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "音乐",
+    "a2": "音乐,音乐"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1",
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "音乐",
+      "a2": "音乐,音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "音乐 聊聊 @小克 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 怎么样 画 怎么样 猫 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust 画 天气 画"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 @小克",
+    "id": "u51"
+   }
+  ],
+  "trigger": "u51",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2",
+   "a3",
+   "a4",
+   "a5"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "rust"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 画 今天 @所有人 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 @所有人 怎么样 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 @所有人 代码 好的"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 画 画 @小克 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 聊聊 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫 Rust @所有人 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 今天 Rust 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @猫 @猫 今天 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @nova 音乐 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 画 今天 怎么样 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "猫 天气 聊聊 @所有人 @nova",
+    "id": "u52"
+   }
+  ],
+  "trigger": "u52",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {},
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {}
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: @小克 Rust 画 怎么样"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 猫 聊聊"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 好的 天气 @nova"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: 怎么样 好的 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova @nova 聊聊 聊聊",
+    "id": "u53"
+   }
+  ],
+  "trigger": "u53",
+  "draws": [
+   0.23734095855616033,
+   0.1951086656190455
+  ],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "memberTags": {
+    "a1": "音乐,音乐",
+    "a2": "音乐，画",
+    "a3": "猫"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1",
+      "a2",
+      "a3"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "音乐,音乐",
+      "a2": "音乐，画",
+      "a3": "猫"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: Rust 今天"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "画 @nova @所有人 今天 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 代码 @nova"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 @猫 画 @猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 好的 @小克 天气 今天 @所有人"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 天气 Rust"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust 画 猫 天气 好的"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天 @猫",
+    "id": "u54"
+   }
+  ],
+  "trigger": "u54",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2",
+   "a3"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   },
+   {
+    "id": "a5",
+    "name": "莱恩"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ],
+   "memberTags": {
+    "a1": "猫，rust",
+    "a2": "画，猫"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a2",
+      "a4"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "猫，rust",
+      "a2": "画，猫"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@小克 Rust Rust 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 今天 天气"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 今天 代码 怎么样 音乐 猫"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a4",
+    "name": "Aemeath",
+    "content": "[Aemeath的发言]: @小克"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a3",
+    "name": "砚",
+    "content": "[砚的发言]: 怎么样 聊聊"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "天气 天气 画"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a2",
+    "name": "Nova",
+    "content": "[Nova的发言]: 音乐"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 @猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust @小克 好的 今天 代码",
+    "id": "u55"
+   }
+  ],
+  "trigger": "u55",
+  "draws": [
+   0.5583413003478199,
+   0.28902942780405283,
+   0.9443835138808936
+  ],
+  "expected": [
+   "a1",
+   "a2"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2"
+   ],
+   "memberTags": {
+    "a1": "天气,代码",
+    "a2": "rust,猫"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "天气,代码",
+      "a2": "rust,猫"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust 画",
+    "id": "u56"
+   }
+  ],
+  "trigger": "u56",
+  "draws": [
+   0.8584106222260743
+  ],
+  "expected": [
+   "a2"
+  ]
+ },
+ {
+  "mode": "sequential",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "sequential",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "音乐"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a1"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "音乐"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "Rust @猫 @所有人 聊聊 音乐"
+   },
+   {
+    "role": "assistant",
+    "agentId": "a1",
+    "name": "小克",
+    "content": "[小克的发言]: Rust 代码 猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 代码 @小克 Rust 天气"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "聊聊 音乐 @猫",
+    "id": "u57"
+   }
+  ],
+  "trigger": "u57",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   },
+   {
+    "id": "a2",
+    "name": "Nova"
+   },
+   {
+    "id": "a3",
+    "name": "砚"
+   },
+   {
+    "id": "a4",
+    "name": "Aemeath"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1",
+    "a2",
+    "a3",
+    "a4"
+   ],
+   "memberTags": {
+    "a1": "音乐，rust",
+    "a2": "rust",
+    "a3": "代码,rust"
+   },
+   "tagMatchMode": "strict",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": [
+      "a3",
+      "a2"
+     ]
+    },
+    "naturerandom": {
+     "tagMatchMode": "strict",
+     "memberTags": {
+      "a1": "音乐，rust",
+      "a2": "rust",
+      "a3": "代码,rust"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@猫"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@所有人 @所有人 Rust",
+    "id": "u58"
+   }
+  ],
+  "trigger": "u58",
+  "draws": [],
+  "expected": [
+   "a1",
+   "a2",
+   "a3",
+   "a4"
+  ]
+ },
+ {
+  "mode": "naturerandom",
+  "members": [
+   {
+    "id": "a1",
+    "name": "小克"
+   }
+  ],
+  "groupConfig": {
+   "mode": "naturerandom",
+   "members": [
+    "a1"
+   ],
+   "memberTags": {
+    "a1": "代码"
+   },
+   "tagMatchMode": "natural",
+   "modeSettings": {
+    "sequential": {
+     "speakerOrder": []
+    },
+    "naturerandom": {
+     "tagMatchMode": "natural",
+     "memberTags": {
+      "a1": "代码"
+     }
+    }
+   }
+  },
+  "history": [
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "今天 天气 @小克 @所有人"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "@nova 画 Rust @小克"
+   },
+   {
+    "role": "user",
+    "name": "用户",
+    "content": "代码 今天 猫 @所有人 怎么样",
+    "id": "u59"
+   }
+  ],
+  "trigger": "u59",
+  "draws": [],
+  "expected": [
+   "a1"
+  ]
+ }
+]
