@@ -10,6 +10,8 @@ const WINDOW_APP_IDS = require('../services/windowAppIds');
 const { PRELOAD_ROLES, resolveProjectPreload } = require('../services/preloadPaths');
 
 let assistantWindow = null;
+let assistantWindowData = null; // 窗口最近一次的资料，刷新后据此重发
+let assistantWindowPending = false; // 页面正在载入，上面这份还没交给它
 let assistantBarWindow = null;
 let assistantBarWindowReady = false;  // ⏱️ 标记悬浮条窗口是否已准备好
 let assistantBarWindowReadyPromises = [];  // ⏱️ 等待 ready 的 resolve 函数列表
@@ -1108,9 +1110,12 @@ function createAssistantBarWindow() {
 function createAssistantWindow(data) {
     if (assistantWindow && !assistantWindow.isDestroyed()) {
         assistantWindow.focus();
-        assistantWindow.webContents.send('assistant-data', data);
+        assistantWindowData = data;
+        if (!assistantWindowPending) assistantWindow.webContents.send('assistant-data', data);
         return;
     }
+    assistantWindowData = data;
+    assistantWindowPending = true;
     assistantWindow = new BrowserWindow({
         width: 450,
         height: 600,
@@ -1135,9 +1140,16 @@ function createAssistantWindow(data) {
     // preload/DOM listener. `ready-to-show` is a presentation event and can
     // race the page's `onAssistantData` registration when another auxiliary
     // window is opening at the same time.
-    assistantWindow.webContents.once('did-finish-load', () => {
+    assistantWindow.webContents.on('did-finish-load', () => {
         if (!assistantWindow || assistantWindow.isDestroyed()) return;
-        assistantWindow.webContents.send('assistant-data', data);
+        assistantWindowPending = false;
+        assistantWindow.webContents.send('assistant-data', assistantWindowData);
+    });
+    // 刷新后的页面要重新拿资料；已经交过的动作改为只打开，不重复提问。
+    assistantWindow.webContents.on('did-navigate', () => {
+        if (assistantWindowPending) return;
+        assistantWindowPending = true;
+        assistantWindowData = { ...assistantWindowData, selectedText: '', action: 'open' };
     });
     assistantWindow.loadFile(path.join(__dirname, '..', '..', 'rust_assistant_engine', 'ui', 'assistant.html'));
     assistantWindow.webContents.on('render-process-gone', (_event, details) => {
