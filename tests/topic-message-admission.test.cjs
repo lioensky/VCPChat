@@ -114,13 +114,24 @@ test('restart pauses pending messages until explicit resume', async () => {
     assert.equal(advances.length, 1);
 });
 
-test('uncertain commit stays visible and requires idempotent retry rather than withdrawal', async () => {
-    const { service } = await fixture({ commit: async () => { throw new Error('disk full'); } });
+test('写聊天记录失败的消息可以重试，也可以放弃，放弃后排在后面的照常入场', async () => {
+    const history = [];
+    const { service } = await fixture({ commit: async (_scope, message) => {
+        if (message.id === 'a') throw new Error('disk full');
+        history.push(message.id);
+    } });
     const entry = await service.submit({ scope, message: msg('a') });
     await tick();
     assert.equal(service.snapshot()[0].state, 'failed');
     assert.equal(service.snapshot()[0].error, 'disk full');
-    assert.equal((await service.withdraw(scope, entry.entryId)).code, 'ALREADY_COMMITTED');
+    await service.submit({ scope, message: msg('b') });
+    assert.equal((await service.resume(scope)).success, true);
+    await tick();
+    assert.equal(service.snapshot()[0].state, 'failed', '仍写不进去时继续停着');
+    assert.equal((await service.withdraw(scope, entry.entryId)).success, true);
+    await tick();
+    assert.deepEqual(history, ['b']);
+    assert.deepEqual(service.snapshot(), []);
 });
 
 test('wrong topic cannot withdraw an entry; duplicate pending request is idempotent', async () => {

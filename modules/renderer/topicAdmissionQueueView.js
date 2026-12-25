@@ -15,7 +15,7 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
 .topic-admission-row{display:flex;align-items:center;gap:8px;padding:6px;font-size:12px}
 .topic-admission-avatar{width:24px;height:24px;border-radius:50%;object-fit:cover}
 .topic-admission-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.topic-admission-status{color:var(--secondary-text);font-size:11px}
+.topic-admission-status{max-width:50%;color:var(--secondary-text);font-size:11px;overflow-wrap:anywhere}
 .topic-admission-action{border:0;border-radius:6px;background:rgba(127,127,127,.12);color:inherit;cursor:pointer;padding:3px 7px}
 .topic-admission-action:disabled{opacity:.45;cursor:wait}`;
     root.append(style);
@@ -71,8 +71,8 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
             label.title = label.textContent;
             const status = doc.createElement('span');
             status.className = 'topic-admission-status';
-            status.textContent = labels[entry.state] || entry.state;
-            status.title = entry.error || status.textContent;
+            const state = labels[entry.state] || entry.state;
+            status.textContent = entry.error ? `${state}：${entry.error}` : state;
             row.append(label, status);
             if (entry.state === 'uncertain' && typeof api.topicAdmissionReconcile === 'function') {
                 const verify = doc.createElement('button');
@@ -93,9 +93,11 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
                 resume.addEventListener('click', () => { void act(entry, true); });
                 row.append(resume);
             }
-            const paused = entry.committed && ['recovered', 'failed'].includes(entry.state);
+            // commitStarted 而没有 committed：写聊天记录时失败，同样可以放弃。
+            const paused = ['recovered', 'failed'].includes(entry.state);
             if (paused || (!entry.committed && !entry.commitStarted)) {
-                const hint = paused ? '不再推进（消息保留在聊天记录里）' : '撤回暂挂消息';
+                const hint = !paused || !entry.commitStarted ? '撤回暂挂消息'
+                    : entry.committed ? '不再推进（消息保留在聊天记录里）' : '放弃这条消息（若已写入聊天记录则保留）';
                 const cancel = doc.createElement('button');
                 cancel.type = 'button';
                 cancel.className = 'topic-admission-action';

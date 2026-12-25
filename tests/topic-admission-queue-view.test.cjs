@@ -60,7 +60,7 @@ test('withdraw race reports host rejection and does not hide the queued message'
     const scope = { itemType: 'group', itemId: 'g', topicId: 't' };
     const entries = [
         { entryId: 'pending', scope, state: 'queued', message: { content: 'pending' } },
-        { entryId: 'uncertain', scope, state: 'failed', commitStarted: true, message: { content: 'uncertain' } },
+        { entryId: 'uncertain', scope, state: 'failed', commitStarted: true, error: '历史文件被占用', message: { content: 'uncertain' } },
         { entryId: 'unsent', scope, state: 'failed', commitStarted: true, committed: true, message: { content: 'unsent' } },
     ];
     const warnings = [];
@@ -85,6 +85,8 @@ test('withdraw race reports host rejection and does not hide the queued message'
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(root.querySelectorAll('.topic-admission-row').length, 3);
     assert.equal(root.querySelectorAll('[aria-label^="不再推进"]').length, 1, '没发出去的一轮可以放弃');
+    assert.equal(root.querySelectorAll('[aria-label^="放弃这条消息"]').length, 1, '写聊天记录失败的可以放弃');
+    assert.match(root.textContent, /已暂停：历史文件被占用/);
     assert.deepEqual(warnings, [['ALREADY_COMMITTED', 'warning']]);
     assert.equal(root.querySelector('[aria-label="撤回暂挂消息"]').disabled, false);
 });
@@ -108,7 +110,7 @@ test('uncertain saved state exposes diagnostics without offering resume or withd
     await view.refresh();
     const root = dom.window.document.querySelector('.topic-admission-queue');
     assert.match(root.textContent, /保存待核实 · 保留占用/);
-    assert.equal(root.querySelector('.topic-admission-status').title, 'save unknown');
+    assert.match(root.textContent, /保留占用：save unknown/);
     assert.equal(root.querySelectorAll('button').length, 0);
 });
 

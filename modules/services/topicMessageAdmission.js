@@ -414,9 +414,11 @@ class TopicMessageAdmission {
             const entry = this.entries.find(item =>
                 item.entryId === entryId && conversationKey(item.scope) === key);
             if (!entry) return refuse('NOT_PENDING');
-            // 已在聊天记录里、停着等继续的，撤回只是不再推进，记录不动。
-            const paused = entry.committed && ['recovered', 'failed'].includes(entry.state);
-            if (!paused && (entry.committed || entry.commitStarted)) return refuse('ALREADY_COMMITTED');
+            // 停着等继续的都可以放弃：写聊天记录失败的、已写入但没推进的。这里只是不再推进，聊天记录不动。
+            if (!['recovered', 'failed'].includes(entry.state)) {
+                if (entry.committed) return refuse('ALREADY_COMMITTED');
+                if (entry.commitStarted) return refuse('ALREADY_COMMITTED', '这条消息正在写入聊天记录，暂时不能撤回');
+            }
             // Draining and withdrawal use the same serial authority.
             await this.save(this.entries.filter(item => item !== entry));
             this.schedule(scope);
