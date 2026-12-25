@@ -354,6 +354,7 @@ export const chatManager = (() => {
         });
     }
     const pendingSendContexts = new Set();
+    const pendingSendChains = new Map(); // 话题 -> 最后一次发送，后来的排在它后面
     const deferredHistorySyncs = new Map();
     const projectingHistoryLoads = new Set();
     const historySyncKey = (itemId, itemType, topicId) => JSON.stringify([itemType, itemId, topicId]);
@@ -2404,12 +2405,14 @@ export const chatManager = (() => {
             uiHelper.showToastNotification('上下文正在压缩，请等待完成后再发送', 'warning');
             return;
         }
-        if (pendingSendContexts.has(sendSignature)) {
-            uiHelper.showToastNotification('该话题已有消息正在启动，请稍候。', 'warning');
-            return;
-        }
+        // 上一条还在提交时又发一条：不拒绝，排在它后面提交，先后顺序不变。
+        const priorSend = pendingSendChains.get(sendSignature);
+        let releaseSend;
+        const ownSend = new Promise(resolve => { releaseSend = resolve; });
+        pendingSendChains.set(sendSignature, ownSend);
         pendingSendContexts.add(sendSignature);
         try {
+        if (priorSend) await priorSend;
         notifySendState();
         let effectiveAttachedFiles = attachedFiles;
         // 仅当由主输入框真实草稿发起（!request）时才展开 @{...} 路径引用，免疫渲染气泡 data-send 快捷回复注入
@@ -2952,7 +2955,11 @@ export const chatManager = (() => {
             if (request?.propagateError) throw error;
         }
         } finally {
-            pendingSendContexts.delete(sendSignature);
+            releaseSend();
+            if (pendingSendChains.get(sendSignature) === ownSend) {
+                pendingSendChains.delete(sendSignature);
+                pendingSendContexts.delete(sendSignature);
+            }
             notifySendState();
             await flushDeferredHistorySync(sendContext.agentId, sendContext.itemType, sendContext.topicId);
         }
@@ -3476,6 +3483,7 @@ export const chatManager = (() => {
         ]);
         outgoingPersistenceQueues.clear();
         pendingSendContexts.clear();
+        pendingSendChains.clear();
         optimisticSends.clear();
         deferredHistorySyncs.clear();
         projectingHistoryLoads.clear();
