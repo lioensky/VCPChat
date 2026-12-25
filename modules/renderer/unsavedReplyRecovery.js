@@ -30,13 +30,20 @@ export function createUnsavedReplyRecovery(root, services) {
                 body.style.whiteSpace = 'pre-wrap';
                 body.textContent = entry.message.content;
                 bubble.append(body);
-                root.append(bubble);
                 entry.preview = bubble;
             }
+            if (!original) place(entry, Array.from(nodes));
             const host = original || entry.preview;
             host.dataset.vcpPersistenceState = 'unsaved';
             if (entry.notice.parentNode !== host) host.append(entry.notice);
         }
+    }
+
+    /** 补画的气泡放在比它早的消息后面：切回话题时历史还在陆续画出来，先画的位置会不对。 */
+    function place({ preview, message }, nodes) {
+        const earlier = nodes.findLast(node => node !== preview && !(Number(node._vcpMessageModel?.timestamp) > message.timestamp));
+        if (!earlier) { if (!root.contains(preview)) root.append(preview); }
+        else if (nodes[nodes.indexOf(earlier) + 1] !== preview) earlier.after(preview);
     }
 
     function settle(context, id) {

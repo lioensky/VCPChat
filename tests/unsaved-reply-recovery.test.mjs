@@ -88,3 +88,21 @@ test('群聊没存上：气泡里提示保存失败，没有重试按钮；存�
         assert.equal(root.firstChild.dataset.vcpPersistenceState, 'saved');
     } finally { recovery.dispose(); dom.window.close(); }
 });
+
+test('切回话题时先补画的气泡，等历史画出来后仍排在提问后面、晚来的消息前面', async () => {
+    const dom = new JSDOM('<main></main>');
+    const root = dom.window.document.querySelector('main');
+    const recovery = createUnsavedReplyRecovery(root, { getSelection: () => ({ id: 'agent' }), getTopicId: () => 'one' });
+    const settled = () => new Promise(resolve => setTimeout(resolve, 0));
+    const paint = (id, timestamp) => {
+        const node = Object.assign(dom.window.document.createElement('div'), { className: 'message-item', _vcpMessageModel: { id, timestamp } });
+        node.dataset.messageId = id;
+        root.append(node);
+    };
+    try {
+        recovery.retain({ context: { agentId: 'agent', topicId: 'one' }, messageId: 'm', history: [{ id: 'm', role: 'assistant', content: '答', timestamp: 5 }] }, Error('磁盘已满'));
+        for (const [id, timestamp] of [['u1', 1], ['u2', 4], ['u3', 9]]) { paint(id, timestamp); await settled(); }
+        assert.deepEqual([...root.children].map(node => node.dataset.messageId), ['u1', 'u2', 'm', 'u3']);
+        assert.equal(root.children[2]._vcpMessageModel.id, 'm', '右键菜单认得出它');
+    } finally { recovery.dispose(); dom.window.close(); }
+});
