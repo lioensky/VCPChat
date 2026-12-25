@@ -6,62 +6,405 @@
   "description": "《火焰之纹章：万缕千丝》伴侣战棋战术沙盘。与 VCPgame 大厅中的 Tavern-SRPG 窗口实时同源同步，支持读取完整网格地图与单位状态、战棋行动结算、手动同步 NS2 实机 HP/位置/地形、以及天刻之白沙悔棋回溯。",
   "author": "Yunwu & Nova",
   "pluginType": "hybridservice",
-  "entryPoint": { "type": "nodejs", "script": "tavern-srpg-service.js" },
-  "communication": { "protocol": "direct", "timeout": 60000 },
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "tavern-srpg-service.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 60000
+  },
   "capabilities": {
     "invocationCommands": [
       {
         "commandIdentifier": "GetState",
-        "description": "读取当前战棋沙盘的完整状态：ASCII 坐标网格地图、地形图例、所有单位 HP/属性/韧性/技能冷却、最近敌我距离、待描写战报以及天刻回溯存档点列表。"
+        "description": "读取当前战棋沙盘的完整状态：ASCII 坐标网格地图、地形图例、所有单位 HP/属性/韧性/技能冷却、最近敌我距离、待描写战报以及天刻回溯存档点列表。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetState",
+          "injectCommand": true,
+          "numberedBatch": "command1..N"
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "读取当前战棋沙盘的 ASCII 坐标地图、全单位 HP/属性/冷却、敌我距离与天刻存档列表",
+        "command": "GetState"
       },
       {
         "commandIdentifier": "OpenWindow",
-        "description": "打开或聚焦 VCPChat 独立战棋战术沙盘窗口，不重置当前对局。"
+        "description": "打开或聚焦 VCPChat 独立战棋战术沙盘窗口，不重置当前对局。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "OpenWindow",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "打开或聚焦 VCPChat 独立战棋战术沙盘窗口（保持当前对局状态）",
+        "command": "OpenWindow"
       },
       {
         "commandIdentifier": "StartBattle",
-        "description": "开始或恢复战役。默认无损恢复现有对局；传 overwrite=true 或指定 mapId/mapName（如 'map_fe_kai_ch1'）可开启新战役。"
+        "description": "开始或恢复战役。默认无损恢复现有对局；传 overwrite=true 或指定 mapId/mapName（如 'map_fe_kai_ch1'）可开启新战役。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "StartBattle",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "mapId": {
+              "type": "string",
+              "description": "战役地图 ID（如 map_fe_kai_ch1）"
+            },
+            "mapName": {
+              "type": "string",
+              "description": "战役地图名称"
+            },
+            "overwrite": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否重置覆盖当前进行中的对局"
+            }
+          }
+        },
+        "shortDescription": "恢复现有战棋对局，或指定 mapId/overwrite 开启新战役地图",
+        "command": "StartBattle"
       },
       {
         "commandIdentifier": "Move",
-        "description": "按战棋寻路规则移动单位。参数：unit（编号如 P1 或名称如 '凯伊'）、x（1-based列）、y（1-based行）。"
+        "description": "按战棋寻路规则移动单位。参数：unit（编号如 P1 或名称如 '凯伊'）、x（1-based列）、y（1-based行）。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Move",
+          "injectCommand": true,
+          "numberedBatch": "command1..N"
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "unit",
+            "x",
+            "y"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string",
+              "description": "行动单位编号（如 P1）或角色名（如 凯伊）"
+            },
+            "x": {
+              "type": "integer",
+              "description": "目标格 1-based 列坐标"
+            },
+            "y": {
+              "type": "integer",
+              "description": "目标格 1-based 行坐标"
+            }
+          }
+        },
+        "shortDescription": "按战棋寻路规则将指定单位移动至 1-based 目标网格坐标 (x, y)",
+        "command": "Move"
       },
       {
         "commandIdentifier": "Attack",
-        "description": "发动普通攻击（可选先移动到 x,y）。参数：unit、target（如 E1 或 '敌方前锋A'）、x?、y?、reaction?（counter/defend/none）。"
+        "description": "发动普通攻击（可选先移动到 x,y）。参数：unit、target（如 E1 或 '敌方前锋A'）、x?、y?、reaction?（counter/defend/none）。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Attack",
+          "injectCommand": true,
+          "numberedBatch": "command1..N"
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "unit",
+            "target"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string",
+              "description": "攻击方单位编号或名称"
+            },
+            "target": {
+              "type": "string",
+              "description": "受击目标单位编号（如 E1）或名称"
+            },
+            "x": {
+              "type": "integer",
+              "description": "出击前先移动到的 1-based 列坐标"
+            },
+            "y": {
+              "type": "integer",
+              "description": "出击前先移动到的 1-based 行坐标"
+            },
+            "reaction": {
+              "type": "string",
+              "enum": [
+                "counter",
+                "defend",
+                "none"
+              ],
+              "description": "受击方反应策略"
+            }
+          }
+        },
+        "shortDescription": "操控单位（可选先移动至 x,y）对目标敌方单位发动普通攻击",
+        "command": "Attack"
       },
       {
         "commandIdentifier": "Skill",
-        "description": "释放技能（含 MAP 范围技如落星冥焰狱、破邪闪击）。参数：unit、skill（技能名或ID）、target?（目标单位）或 tx,ty（1-based目标格坐标）、x?,y?（施放前移动坐标）。"
+        "description": "释放技能（含 MAP 范围技如落星冥焰狱、破邪闪击）。参数：unit、skill（技能名或ID）、target?（目标单位）或 tx,ty（1-based目标格坐标）、x?,y?（施放前移动坐标）。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Skill",
+          "injectCommand": true,
+          "numberedBatch": "command1..N"
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "unit",
+            "skill"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string",
+              "description": "施法/战技单位编号或名称"
+            },
+            "skill": {
+              "type": "string",
+              "description": "技能名称或技能 ID"
+            },
+            "target": {
+              "type": "string",
+              "description": "单体目标单位编号或名称"
+            },
+            "tx": {
+              "type": "integer",
+              "description": "范围技瞄准中心 1-based 列坐标"
+            },
+            "ty": {
+              "type": "integer",
+              "description": "范围技瞄准中心 1-based 行坐标"
+            },
+            "x": {
+              "type": "integer",
+              "description": "施放前移动到的 1-based 列坐标"
+            },
+            "y": {
+              "type": "integer",
+              "description": "施放前移动到的 1-based 行坐标"
+            }
+          }
+        },
+        "shortDescription": "操控单位释放单体或 MAP 范围战技（指定 target 单位或 tx,ty 目标格）",
+        "command": "Skill"
       },
       {
         "commandIdentifier": "Wait",
-        "description": "单位原地或移动到 (x,y) 后待命结束行动。参数：unit、x?、y?。"
+        "description": "单位原地或移动到 (x,y) 后待命结束行动。参数：unit、x?、y?。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Wait",
+          "injectCommand": true,
+          "numberedBatch": "command1..N"
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "unit"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string",
+              "description": "待命单位编号或名称"
+            },
+            "x": {
+              "type": "integer",
+              "description": "待命前移动到的 1-based 列坐标"
+            },
+            "y": {
+              "type": "integer",
+              "description": "待命前移动到的 1-based 行坐标"
+            }
+          }
+        },
+        "shortDescription": "令单位原地或移动至 (x, y) 后待命结束本回合行动",
+        "command": "Wait"
       },
       {
         "commandIdentifier": "EndTurn",
-        "description": "结束我方阶段，自动结算敌方与友军回合，并在新回合我方阶段开始时生成天刻回溯存档点。"
+        "description": "结束我方阶段，自动结算敌方与友军回合，并在新回合我方阶段开始时生成天刻回溯存档点。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "EndTurn",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "结束我方行动阶段，自动结算敌方与友军回合并生成新回合天刻存档点",
+        "command": "EndTurn"
       },
       {
         "commandIdentifier": "Manual",
-        "description": "【NS2实机伴侣核心指令】无视移动限制直接同步实机战况。参数：type='move'|'stat'|'spawn'|'remove'|'restore'|'terrain'|'fog'|'defeatEnemies'。改血量/属性传 type='stat', unit='凯伊', key='hp', value=22；瞬移传 type='move', unit='P1', x=5, y=4；放置新单位传 type='spawn', defId='敌方前锋', x=9, y=3；可附 note 记录实机原因（如'NS2暴击秒杀'）。"
+        "description": "【NS2实机伴侣核心指令】无视移动限制直接同步实机战况。参数：type='move'|'stat'|'spawn'|'remove'|'restore'|'terrain'|'fog'|'defeatEnemies'。改血量/属性传 type='stat', unit='凯伊', key='hp', value=22；瞬移传 type='move', unit='P1', x=5, y=4；放置新单位传 type='spawn', defId='敌方前锋', x=9, y=3；可附 note 记录实机原因（如'NS2暴击秒杀'）。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Manual",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "move",
+                "stat",
+                "spawn",
+                "remove",
+                "restore",
+                "terrain",
+                "fog",
+                "defeatEnemies"
+              ],
+              "description": "实机同步操作类型"
+            },
+            "unit": {
+              "type": "string",
+              "description": "目标单位编号或名称（move/stat/remove/restore 时使用）"
+            },
+            "key": {
+              "type": "string",
+              "description": "type=stat 时修改的属性键名（如 hp、maxHp、mp、atk）"
+            },
+            "value": {
+              "type": "number",
+              "description": "type=stat 时设定的属性数值"
+            },
+            "defId": {
+              "type": "string",
+              "description": "type=spawn 时生成的新单位模板 ID 或名称"
+            },
+            "x": {
+              "type": "integer",
+              "description": "目标 1-based 列坐标"
+            },
+            "y": {
+              "type": "integer",
+              "description": "目标 1-based 行坐标"
+            },
+            "terrain": {
+              "type": "string",
+              "description": "type=terrain 时设置的新地形标识"
+            },
+            "note": {
+              "type": "string",
+              "description": "实机战况备注（如 NS2 暴击秒杀）"
+            }
+          }
+        },
+        "shortDescription": "无视寻路限制直接同步 NS2 实机战况（修改血量属性、瞬移、增删单位或改写地形迷雾）",
+        "command": "Manual"
       },
       {
         "commandIdentifier": "BatchCommands",
-        "description": "批量执行多行战场变化指令（commandsText 多行文本，支持 damage/heal/status/unstatus/move/retreat/spawn/terrain/end），适合一次对齐多处实机战况。"
+        "description": "批量执行多行战场变化指令（commandsText 多行文本，支持 damage/heal/status/unstatus/move/retreat/spawn/terrain/end），适合一次对齐多处实机战况。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "BatchCommands",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "commandsText"
+          ],
+          "properties": {
+            "commandsText": {
+              "type": "string",
+              "description": "换行分隔的多条战场快速同步指令文本"
+            }
+          }
+        },
+        "shortDescription": "批量执行多行战场指令文本（支持 damage/heal/status/move/retreat/spawn/terrain/end）",
+        "command": "BatchCommands"
       },
       {
         "commandIdentifier": "Rewind",
-        "description": "【天刻之白沙】回溯棋盘到指定存档点。参数：checkpointId（如 'cp1'、'latest' 回到本回合初、'start' 回到开战初）。回溯前的进度会自动备份。"
+        "description": "【天刻之白沙】回溯棋盘到指定存档点。参数：checkpointId（如 'cp1'、'latest' 回到本回合初、'start' 回到开战初）。回溯前的进度会自动备份。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Rewind",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "checkpointId"
+          ],
+          "properties": {
+            "checkpointId": {
+              "type": "string",
+              "description": "目标天刻存档点 ID（如 cp1、latest 或 start）"
+            }
+          }
+        },
+        "shortDescription": "发动天刻之白沙将棋盘回溯至指定存档点（如 latest、start 或 cp1，自动备份当前进度）",
+        "command": "Rewind"
       },
       {
         "commandIdentifier": "ImportDesign",
-        "description": "导入 JSON 格式的新单位、新兵种、新地形或新战役地图（designJson），支持 overwrite=true 立即切换到新导入的地图开战。"
+        "description": "导入 JSON 格式的新单位、新兵种、新地形或新战役地图（designJson），支持 overwrite=true 立即切换到新导入的地图开战。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ImportDesign",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "designJson"
+          ],
+          "properties": {
+            "designJson": {
+              "type": "string",
+              "description": "自定义战役/单位设计 JSON 字符串或对象"
+            },
+            "overwrite": {
+              "type": "boolean",
+              "default": false,
+              "description": "导入后是否立即切换并重开该地图"
+            }
+          }
+        },
+        "shortDescription": "导入 JSON 格式的自定义单位、兵种、地形或战役地图设计数据",
+        "command": "ImportDesign"
       },
       {
         "commandIdentifier": "Serial",
-        "description": "支持 command1/unit1/x1/y1, command2/... 从 1 连续编号的串行批处理（最多 32 步），整串原子排队并一次广播刷新前端窗口。"
+        "description": "支持 command1/unit1/x1/y1, command2/... 从 1 连续编号的串行批处理（最多 32 步），整串原子排队并一次广播刷新前端窗口。",
+        "invocation": {
+          "tutorialOnly": true,
+          "numberedBatch": "command1..N"
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "连续编号串行批处理协议说明"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约:\n1. 坐标与行动回合: 棋盘网格采用 1-based `(x, y)` 坐标；常规战棋推演先调 `GetState` 读取网格、敌我距离与技能冷却，再按 `Move / Attack / Skill / Wait` 行动并以 `EndTurn` 结算回合生成天刻存档点，支持 `command1/unit1/x1/y1...` 连续编号串行编排（最多 32 步）。\n2. 实机伴侣同步与回溯: NS2 实机战况对齐使用 `Manual(type=\"move\"|\"stat\"|\"spawn\"|...)` 或 `BatchCommands(commandsText)` 一步同步血量位置与地形；悔棋回溯调用 `Rewind(checkpointId)`。"
 }

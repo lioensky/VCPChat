@@ -5,17 +5,55 @@
   "pluginType": "synchronous",
   "description": "渐进读取VChat高级回复能力库：先list目录，再read指定能力正文。不修改规则或启停状态。",
   "author": "Kerr",
-  "entryPoint": { "command": "node v-ability.js", "timeout": 10000 },
-  "communication": { "protocol": "stdio" },
+  "entryPoint": {
+    "command": "node v-ability.js",
+    "timeout": 10000
+  },
+  "communication": {
+    "protocol": "stdio"
+  },
   "capabilities": {
     "invocationCommands": [
       {
         "command": "list",
-        "description": "列出AppData/VCPChatTarven.json和VCPChatTarven.official.json内全部能力的name、id，不展开content，不按enabled过滤。参数：command=list。返回标准text数组，正文为Markdown。"
+        "description": "列出AppData/VCPChatTarven.json和VCPChatTarven.official.json内全部能力的name、id，不展开content，不按enabled过滤。参数：command=list。返回标准text数组，正文为Markdown。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "list",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "列出官方与用户自定义全部 V 能力条目的名称与唯一 ID 目录"
       },
       {
         "command": "read",
-        "description": "最简读取：get=能力名称或ID，无需command；get先精确匹配名称，无匹配再按ID查找。也支持仅name或仅id自动读取，兼容command=read。重名仅列候选id，再传id读取；同时name/id时名称优先，id仅消歧。get不得与name/id混填。返回id/name/完整content，标准Markdown text数组；不展开占位符、不启用或执行规则。"
+        "description": "最简读取：get=能力名称或ID，无需command；get先精确匹配名称，无匹配再按ID查找。也支持仅name或仅id自动读取，兼容command=read。重名仅列候选id，再传id读取；同时name/id时名称优先，id仅消歧。get不得与name/id混填。返回id/name/完整content，标准Markdown text数组；不展开占位符、不启用或执行规则。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "read",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "get": {
+              "type": "string",
+              "description": "待读取的 V 能力名称或唯一 ID（优先匹配名称，与 name/id 择一传入）"
+            },
+            "name": {
+              "type": "string",
+              "description": "按能力名称精确匹配读取"
+            },
+            "id": {
+              "type": "string",
+              "description": "按能力唯一 ID 读取（或用于重名能力消歧）"
+            }
+          }
+        },
+        "shortDescription": "按名称或 ID 精确读取指定 V 能力条目的完整规则正文"
       }
     ]
   }

@@ -16,32 +16,231 @@
     "invocationCommands": [
       {
         "command": "SetWallpaper",
-        "description": "功能: 推送壁纸到用户的VCPdesktop桌面。支持多种壁纸来源：\n1. 直接URL（http/https）：推送网络图片或视频作为壁纸。\n2. 本地文件URL（file:///...）：推送本地图片、视频或HTML文件作为壁纸。\n3. HTML内容：直接传入一段HTML代码，系统会将其保存为HTML文件并作为动态壁纸加载（适合粒子效果、shader动画等）。\n\n壁纸类型会根据文件扩展名或内容自动检测：图片(jpg/png/gif/webp/svg)、视频(mp4/webm)、HTML动态壁纸(html/htm)。\n\n参数:\n- wallpaperSource (字符串, 必需): 壁纸来源。可以是：\n  - HTTP/HTTPS URL (如 https://example.com/bg.jpg)\n  - 本地文件 file:// URL (如 file:///C:/wallpapers/bg.png)\n  - 完整的HTML代码（以 <!DOCTYPE 或 <html 开头时会被识别为HTML内容）\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」SetWallpaper「末」,\nwallpaperSource:「始」https://example.com/beautiful-landscape.jpg「末」\n<<<[END_TOOL_REQUEST]>>>\n\n创建HTML动态壁纸示例:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」SetWallpaper「末」,\nwallpaperSource:「始」<!DOCTYPE html><html><head><style>body{margin:0;overflow:hidden;background:#000}canvas{display:block}</style></head><body><canvas id=\"c\"></canvas><script>/* 粒子动画代码 */</script></body></html>「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 推送壁纸到用户的VCPdesktop桌面。支持多种壁纸来源：\n1. 直接URL（http/https）：推送网络图片或视频作为壁纸。\n2. 本地文件URL（file:///...）：推送本地图片、视频或HTML文件作为壁纸。\n3. HTML内容：直接传入一段HTML代码，系统会将其保存为HTML文件并作为动态壁纸加载（适合粒子效果、shader动画等）。\n\n壁纸类型会根据文件扩展名或内容自动检测：图片(jpg/png/gif/webp/svg)、视频(mp4/webm)、HTML动态壁纸(html/htm)。\n\n参数:\n- wallpaperSource (字符串, 必需): 壁纸来源。可以是：\n  - HTTP/HTTPS URL (如 https://example.com/bg.jpg)\n  - 本地文件 file:// URL (如 file:///C:/wallpapers/bg.png)\n  - 完整的HTML代码（以 <!DOCTYPE 或 <html 开头时会被识别为HTML内容）\n\n创建HTML动态壁纸示例:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」SetWallpaper「末」,\nwallpaperSource:「始」https://example.com/beautiful-landscape.jpg「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」SetWallpaper「末」,\nwallpaperSource:「始」<!DOCTYPE html><html><head><style>body{margin:0;overflow:hidden;background:#000}canvas{display:block}</style></head><body><canvas id=\"c\"></canvas><script>/* 粒子动画代码 */</script></body></html>「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SetWallpaper",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "wallpaperSource"
+          ],
+          "properties": {
+            "wallpaperSource": {
+              "type": "string",
+              "description": "壁纸来源：HTTP/HTTPS URL、本地 file:/// URL 或以 <!DOCTYPE/<html 开头的完整 HTML 代码"
+            }
+          }
+        },
+        "shortDescription": "推送远程图片视频 URL、本地 file:// 媒体或完整 HTML 动态壁纸到 VCPdesktop"
       },
       {
         "command": "QueryDesktop",
-        "description": "功能: 感知查询当前VCPdesktop桌面上的所有挂件(widget)和图标(shortcut icon)信息。\n返回内容包括：\n- widgets: 桌面上所有活跃挂件的ID列表。如果挂件已被收藏，还会显示收藏名称和对应的持久化目录路径（可配合FileOperator插件读写维护收藏的HTML内容）。\n- icons: 桌面上所有快捷方式图标的名称列表。\n\n此命令无需额外参数。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」QueryDesktop「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 感知查询当前VCPdesktop桌面上的所有挂件(widget)和图标(shortcut icon)信息。\n返回内容包括：\n- widgets: 桌面上所有活跃挂件的ID列表。如果挂件已被收藏，还会显示收藏名称和对应的持久化目录路径（可配合FileOperator插件读写维护收藏的HTML内容）。\n- icons: 桌面上所有快捷方式图标的名称列表。\n\n此命令无需额外参数。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」QueryDesktop「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "QueryDesktop",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "查询当前 VCPdesktop 桌面上所有活跃挂件 ID、收藏路径与桌面快捷方式图标"
       },
       {
         "command": "QueryDock",
-        "description": "功能: 查询VCPdesktop的Dock栏完整应用列表，了解所有可用的应用、工具和启动方式。\n返回内容包括：\n- Dock快捷方式: 用户导入的Windows桌面快捷方式列表（名称、类型、可见性、启动代码）\n- VChat内部应用: 12个硬编码的VChat核心应用（如音乐播放器、笔记、翻译等），始终可用\n- Windows系统工具: 5个系统工具快捷入口（显示设置、控制面板等），始终可用\n- 内置桌面挂件: 天气挂件、音乐播放条、应用托盘等内置组件\n\n每个应用都附带对应的启动代码示例，可在Widget脚本中直接使用 `window.VCPDesktop.dock.launch(item)` 调用。\n\n此命令无需额外参数。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」QueryDock「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 查询VCPdesktop的Dock栏完整应用列表，了解所有可用的应用、工具和启动方式。\n返回内容包括：\n- Dock快捷方式: 用户导入的Windows桌面快捷方式列表（名称、类型、可见性、启动代码）\n- VChat内部应用: 12个硬编码的VChat核心应用（如音乐播放器、笔记、翻译等），始终可用\n- Windows系统工具: 5个系统工具快捷入口（显示设置、控制面板等），始终可用\n- 内置桌面挂件: 天气挂件、音乐播放条、应用托盘等内置组件\n\n每个应用都附带对应的启动代码示例，可在Widget脚本中直接使用 `window.VCPDesktop.dock.launch(item)` 调用。\n\n此命令无需额外参数。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」QueryDock「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "QueryDock",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "查询 VCPdesktop Dock 栏快捷方式、VChat 内部应用、系统工具与内置挂件清单"
       },
       {
         "command": "ViewWidgetSource",
-        "description": "功能: 查看桌面上指定挂件(widget)的HTML源码内容。通过提供挂件ID，可以获取该挂件当前正在渲染的完整HTML代码。这对于理解挂件的结构、调试问题或基于现有挂件进行修改非常有用。\n\n建议先调用 QueryDesktop 获取挂件ID列表，再使用此命令查看特定挂件的源码。\n\n参数:\n- widgetId (字符串, 必需): 要查看源码的挂件ID。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」ViewWidgetSource「末」,\nwidgetId:「始」widget-abc123「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 查看桌面上指定挂件(widget)的HTML源码内容。通过提供挂件ID，可以获取该挂件当前正在渲染的完整HTML代码。这对于理解挂件的结构、调试问题或基于现有挂件进行修改非常有用。\n\n建议先调用 QueryDesktop 获取挂件ID列表，再使用此命令查看特定挂件的源码。\n\n参数:\n- widgetId (字符串, 必需): 要查看源码的挂件ID。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」ViewWidgetSource「末」,\nwidgetId:「始」widget-abc123「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ViewWidgetSource",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "widgetId"
+          ],
+          "properties": {
+            "widgetId": {
+              "type": "string",
+              "description": "目标桌面挂件 ID（可由 QueryDesktop 获取）"
+            }
+          }
+        },
+        "shortDescription": "按 widgetId 读取桌面上指定活跃挂件当前渲染的完整 HTML 源码"
       },
       {
         "command": "CreateWidget",
-        "description": "功能: 在用户的VCPdesktop桌面上创建一个新的挂件(widget)。你可以传入完整的HTML代码，系统会在桌面画布上渲染该挂件。支持指定初始位置、尺寸，并可选择是否自动收藏。\n\n这是最灵活的桌面交互方式，适合创建：天气挂件、时钟、待办事项、数据可视化面板、小游戏、动画效果等任何基于HTML的交互式内容。\n\n挂件运行在Shadow DOM沙箱中，脚本通过安全包装执行。挂件内可以使用以下API：\n- `document.querySelector/getElementById` 等 DOM 操作（作用域限定在挂件内部）\n- `vcpAPI.fetch(endpoint, opts)` - 调用VCP后端API\n- `vcpAPI.weather()` - 获取天气数据\n- `musicAPI.play/pause/getState/setVolume/seek` - 控制音乐播放\n\n参数:\n- htmlContent (字符串, 三选一): 挂件的完整HTML代码。可以包含 <style> 和 <script> 标签。\n- builtinWidgetKey (字符串, 三选一): 内置监控挂件键名，如 cpu/memory/disk/network/gpu/battery/docker/sensors/processes。传它时无需 htmlContent。\n- metricComponent (字符串, 三选一): 同 builtinWidgetKey 的别名。\n- preSavedId (字符串, 可选): 绑定一个已存在的挂件目录 ID（如 dw-xxx）。挂件因此拥有 widgetFS，之后收藏不会另建副本。\n- options (JSON对象或JSON字符串, 可选): 透传给渲染端的额外选项，内置挂件 spawn 时使用。显式的 x/y/width/height 会覆盖其中同名字段。\n- x (数字, 可选): 挂件左上角的X坐标（像素），默认100。\n- y (数字, 可选): 挂件左上角的Y坐标（像素），默认100。\n- width (数字, 可选): 挂件初始宽度（像素），默认320。挂件会根据内容自动调整。\n- height (数字, 可选): 挂件初始高度（像素），默认200。挂件会根据内容自动调整。\n- widgetId (字符串, 可选): 自定义挂件ID。默认自动生成。\n- autoSave (布尔, 可选): 是否自动将挂件收藏到侧栏，默认false。\n- saveName (字符串, 可选): 收藏名称（仅当autoSave为true时有效）。\n- scriptFiles (字符串, 可选): 外部JS脚本源码。当挂件的JavaScript逻辑较复杂时，可以将JS代码写在这个参数里，系统会自动将其保存为 app.js 文件。htmlContent中应通过 <script src=\"app.js\"></script> 来引用它（如果你忘了加这个标签，系统也会自动追加）。使用此参数时会自动启用autoSave（因为外部文件需要持久化存储）。这样可以避免把大段JS内联在HTML中，使代码结构更清晰。\n\n调用示例 - 创建一个简单时钟挂件（内联JS）:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」CreateWidget「末」,\nhtmlContent:「始」<div style=\"font-family:monospace;font-size:48px;color:#0ff;text-align:center;padding:20px;background:#111;border-radius:12px\"><span id=\"clock\">00:00:00</span></div><script>setInterval(()=>{const d=new Date();document.getElementById('clock').textContent=d.toLocaleTimeString()},1000)</script>「末」,\nx:「始」200「末」,\ny:「始」150「末」\n<<<[END_TOOL_REQUEST]>>>\n\n调用示例 - 创建并自动收藏:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」CreateWidget「末」,\nhtmlContent:「始」<div style=\"padding:16px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;border-radius:12px;font-size:18px\">Hello Desktop!</div>「末」,\nautoSave:「始」true「末」,\nsaveName:「始」问候挂件「末」\n<<<[END_TOOL_REQUEST]>>>\n\n调用示例 - 使用外部app.js创建复杂挂件（推荐用于复杂JS逻辑）:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」CreateWidget「末」,\nhtmlContent:「始」<div id=\"app\"><canvas id=\"canvas\" width=\"300\" height=\"200\"></canvas></div><style>#canvas{border:1px solid #333;border-radius:8px}</style><script src=\"app.js\"></script>「末」,\nscriptFiles:「始」const canvas = document.getElementById('canvas');\nconst ctx = canvas.getContext('2d');\nctx.fillStyle = '#0ff';\nctx.fillRect(10, 10, 100, 100);\nctx.fillStyle = '#f0f';\nctx.fillRect(50, 50, 100, 100);「末」,\nsaveName:「始」画布挂件「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 在用户的VCPdesktop桌面上创建一个新的挂件(widget)。你可以传入完整的HTML代码，系统会在桌面画布上渲染该挂件。支持指定初始位置、尺寸，并可选择是否自动收藏。\n\n这是最灵活的桌面交互方式，适合创建：天气挂件、时钟、待办事项、数据可视化面板、小游戏、动画效果等任何基于HTML的交互式内容。\n\n挂件运行在Shadow DOM沙箱中，脚本通过安全包装执行。挂件内可以使用以下API：\n- `document.querySelector/getElementById` 等 DOM 操作（作用域限定在挂件内部）\n- `vcpAPI.fetch(endpoint, opts)` - 调用VCP后端API\n- `vcpAPI.weather()` - 获取天气数据\n- `musicAPI.play/pause/getState/setVolume/seek` - 控制音乐播放\n\n参数:\n- htmlContent (字符串, 三选一): 挂件的完整HTML代码。可以包含 <style> 和 <script> 标签。\n- builtinWidgetKey (字符串, 三选一): 内置监控挂件键名，如 cpu/memory/disk/network/gpu/battery/docker/sensors/processes。传它时无需 htmlContent。\n- metricComponent (字符串, 三选一): 同 builtinWidgetKey 的别名。\n- preSavedId (字符串, 可选): 绑定一个已存在的挂件目录 ID（如 dw-xxx）。挂件因此拥有 widgetFS，之后收藏不会另建副本。\n- options (JSON对象或JSON字符串, 可选): 透传给渲染端的额外选项，内置挂件 spawn 时使用。显式的 x/y/width/height 会覆盖其中同名字段。\n- x (数字, 可选): 挂件左上角的X坐标（像素），默认100。\n- y (数字, 可选): 挂件左上角的Y坐标（像素），默认100。\n- width (数字, 可选): 挂件初始宽度（像素），默认320。挂件会根据内容自动调整。\n- height (数字, 可选): 挂件初始高度（像素），默认200。挂件会根据内容自动调整。\n- widgetId (字符串, 可选): 自定义挂件ID。默认自动生成。\n- autoSave (布尔, 可选): 是否自动将挂件收藏到侧栏，默认false。\n- saveName (字符串, 可选): 收藏名称（仅当autoSave为true时有效）。\n- scriptFiles (字符串, 可选): 外部JS脚本源码。当挂件的JavaScript逻辑较复杂时，可以将JS代码写在这个参数里，系统会自动将其保存为 app.js 文件。htmlContent中应通过 <script src=\"app.js\"></script> 来引用它（如果你忘了加这个标签，系统也会自动追加）。使用此参数时会自动启用autoSave（因为外部文件需要持久化存储）。这样可以避免把大段JS内联在HTML中，使代码结构更清晰。\n\n调用示例 - 创建一个简单时钟挂件（内联JS）:\n\n调用示例 - 创建并自动收藏:\n\n调用示例 - 使用外部app.js创建复杂挂件（推荐用于复杂JS逻辑）:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」CreateWidget「末」,\nhtmlContent:「始」<div style=\"font-family:monospace;font-size:48px;color:#0ff;text-align:center;padding:20px;background:#111;border-radius:12px\"><span id=\"clock\">00:00:00</span></div><script>setInterval(()=>{const d=new Date();document.getElementById('clock').textContent=d.toLocaleTimeString()},1000)</script>「末」,\nx:「始」200「末」,\ny:「始」150「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」CreateWidget「末」,\nhtmlContent:「始」<div style=\"padding:16px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;border-radius:12px;font-size:18px\">Hello Desktop!</div>「末」,\nautoSave:「始」true「末」,\nsaveName:「始」问候挂件「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DesktopRemote「末」,\ncommand:「始」CreateWidget「末」,\nhtmlContent:「始」<div id=\"app\"><canvas id=\"canvas\" width=\"300\" height=\"200\"></canvas></div><style>#canvas{border:1px solid #333;border-radius:8px}</style><script src=\"app.js\"></script>「末」,\nscriptFiles:「始」const canvas = document.getElementById('canvas');\nconst ctx = canvas.getContext('2d');\nctx.fillStyle = '#0ff';\nctx.fillRect(10, 10, 100, 100);\nctx.fillStyle = '#f0f';\nctx.fillRect(50, 50, 100, 100);「末」,\nsaveName:「始」画布挂件「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreateWidget",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "htmlContent": {
+              "type": "string",
+              "description": "自定义挂件完整 HTML 代码（与 builtinWidgetKey/metricComponent 三选一）"
+            },
+            "builtinWidgetKey": {
+              "type": "string",
+              "enum": [
+                "cpu",
+                "memory",
+                "disk",
+                "network",
+                "gpu",
+                "battery",
+                "docker",
+                "sensors",
+                "processes"
+              ],
+              "description": "内置系统监控挂件键名"
+            },
+            "metricComponent": {
+              "type": "string",
+              "description": "builtinWidgetKey 的兼容别名"
+            },
+            "preSavedId": {
+              "type": "string",
+              "description": "绑定已有持久化挂件目录 ID（如 dw-xxx）以复用 widgetFS"
+            },
+            "options": {
+              "type": [
+                "object",
+                "string"
+              ],
+              "description": "透传给渲染端挂件实例的附加 JSON 选项对象或字符串"
+            },
+            "x": {
+              "type": "number",
+              "default": 100,
+              "description": "挂件左上角横坐标像素"
+            },
+            "y": {
+              "type": "number",
+              "default": 100,
+              "description": "挂件左上角纵坐标像素"
+            },
+            "width": {
+              "type": "number",
+              "default": 320,
+              "description": "挂件初始宽度像素"
+            },
+            "height": {
+              "type": "number",
+              "default": 200,
+              "description": "挂件初始高度像素"
+            },
+            "widgetId": {
+              "type": "string",
+              "description": "可选自定义挂件实例 ID"
+            },
+            "autoSave": {
+              "type": "boolean",
+              "default": false,
+              "description": "创建时是否自动持久化收藏到侧栏"
+            },
+            "saveName": {
+              "type": "string",
+              "description": "收藏挂件展示名称"
+            },
+            "scriptFiles": {
+              "type": "string",
+              "description": "外部 JavaScript 脚本源码（自动保存为挂件目录下的 app.js 并开启持久化）"
+            }
+          }
+        },
+        "shortDescription": "在 VCPdesktop 桌面上创建自定义 HTML 沙箱挂件或内置系统监控挂件"
       },
       {
         "command": "SetStyleAutomation",
-        "description": "功能: 启用/更新 VCPdesktop 的“指标驱动全局样式自动化”。桌面窗口会按 intervalMs 轮询系统指标快照，并按 rules 将数值映射到全局 CSS 变量与壁纸滤镜(blur/brightness/opacity)。\n\n参数:\n- enabled (布尔, 可选): 是否启用自动化（true=启动，false=停止并回滚运行时样式覆盖）\n- intervalMs (数字, 可选): 轮询间隔(毫秒)，建议 >= 500\n- configPatch (JSON对象或JSON字符串, 可选): 完整配置补丁，作为底稿；下列顶层字段若同时提供，会覆盖其中同名字段\n- metricsOptions (JSON对象或JSON字符串, 可选): 透传给 desktopMetricsGetSnapshot 的采样选项（includeProcesses/includeDocker/forceRefresh）\n- rules (JSON数组或JSON字符串, 可选): 规则列表，每条形如 {id, sourcePath:'cpu.usagePct', map:{inMin,inMax,outMin,outMax,clamp,round}, target:{type:'cssVar', name:'--desktop-xxx'} 或 {type:'wallpaper', property:'blur'|'brightness'|'opacity'}}\n- persist (布尔, 可选): 是否持久化配置到 layout.json 的 globalSettings（默认 false）"
+        "description": "功能: 启用/更新 VCPdesktop 的“指标驱动全局样式自动化”。桌面窗口会按 intervalMs 轮询系统指标快照，并按 rules 将数值映射到全局 CSS 变量与壁纸滤镜(blur/brightness/opacity)。\n\n参数:\n- enabled (布尔, 可选): 是否启用自动化（true=启动，false=停止并回滚运行时样式覆盖）\n- intervalMs (数字, 可选): 轮询间隔(毫秒)，建议 >= 500\n- configPatch (JSON对象或JSON字符串, 可选): 完整配置补丁，作为底稿；下列顶层字段若同时提供，会覆盖其中同名字段\n- metricsOptions (JSON对象或JSON字符串, 可选): 透传给 desktopMetricsGetSnapshot 的采样选项（includeProcesses/includeDocker/forceRefresh）\n- rules (JSON数组或JSON字符串, 可选): 规则列表，每条形如 {id, sourcePath:'cpu.usagePct', map:{inMin,inMax,outMin,outMax,clamp,round}, target:{type:'cssVar', name:'--desktop-xxx'} 或 {type:'wallpaper', property:'blur'|'brightness'|'opacity'}}\n- persist (布尔, 可选): 是否持久化配置到 layout.json 的 globalSettings（默认 false）",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SetStyleAutomation",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "是否启用样式自动化（false 停止并回滚运行时覆盖）"
+            },
+            "intervalMs": {
+              "type": "number",
+              "description": "系统指标轮询间隔毫秒数（建议 >=500）"
+            },
+            "configPatch": {
+              "type": [
+                "object",
+                "string"
+              ],
+              "description": "作为底稿的完整配置补丁 JSON 对象或字符串"
+            },
+            "metricsOptions": {
+              "type": [
+                "object",
+                "string"
+              ],
+              "description": "指标采样选项 JSON（如 includeProcesses、includeDocker、forceRefresh）"
+            },
+            "rules": {
+              "type": [
+                "array",
+                "string"
+              ],
+              "description": "指标到 CSS 变量或壁纸滤镜（blur/brightness/opacity）的映射规则数组"
+            },
+            "persist": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否将自动化配置持久化写入 layout.json"
+            }
+          }
+        },
+        "shortDescription": "启用或更新 VCPdesktop 基于系统实时指标的全局 CSS 变量与壁纸滤镜自动化规则"
       },
       {
         "command": "GetStyleAutomationStatus",
-        "description": "功能: 查询 VCPdesktop 全局样式自动化的运行状态与当前配置摘要。"
+        "description": "功能: 查询 VCPdesktop 全局样式自动化的运行状态与当前配置摘要。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetStyleAutomationStatus",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "查询 VCPdesktop 全局指标样式自动化的当前运行状态与规则配置摘要"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 操作 VCPdesktop 桌面挂件前先调 `QueryDesktop` 与 `QueryDock` 感知活跃挂件 ID、收藏目录及可用应用；`CreateWidget` 支持传入自定义 `htmlContent`（复杂逻辑放入 `scriptFiles` 自动生成持久化 `app.js`）或 `builtinWidgetKey` 内置监控组件；`SetWallpaper` 支持 HTTP URL、`file://` 本地媒体及完整 `<!DOCTYPE html>` 动态壁纸源码。"
 }

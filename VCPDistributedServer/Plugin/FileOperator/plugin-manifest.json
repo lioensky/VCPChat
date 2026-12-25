@@ -55,80 +55,569 @@
     "invocationCommands": [
       {
         "command": "ListAllowedDirectories",
-        "description": "功能: 列出此插件被授权访问的所有根目录及其第一层子目录和文件。这是探索可用文件系统的安全入口点。\n参数: 无。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」ListAllowedDirectories「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 列出此插件被授权访问的所有根目录及其第一层子目录和文件。这是探索可用文件系统的安全入口点。\n参数: 无。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」ListAllowedDirectories「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListAllowedDirectories",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "列出当前授权可访问的全部根目录及其顶层文件与子目录"
       },
       {
         "command": "ReadFile",
-        "description": "功能: 读取指定绝对路径下文件的内容。特别优化了对多种格式的支持：对于 .pdf, .docx, .xlsx, .xls, .csv 等文件，插件会自动解析并提取其纯文本内容返回给AI；对于其他文件类型，则按普通文本文件读取。支持可选 lines 参数按行读取文本内容。\n参数:\n- filePath (字符串, 必需): 要读取的文件的绝对路径。\n- encoding (字符串, 可选, 默认'utf8'): 对于普通文本文件，可以指定编码格式 (例如: 'utf8', 'ascii')。对于自动解析的文件，此参数无效。\n- lines (字符串, 可选): 仅对文本内容生效的行范围读取语法，行号按1起算。支持 head:N 读取开头N行；tail:N 读取末尾N行；M-N 或 M:N 读取第M到N行；N 读取单独第N行。对图片、音频、视频等 data: 内容会跳过并在返回结果中说明。返回 details 中会包含 lines 元数据（请求范围、实际范围、总行数、选中行数）。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」ReadFile「末」,\nfilePath:「始」/path/to/your/document.pdf「末」,\nlines:「始」head:50「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 读取指定绝对路径下文件的内容。特别优化了对多种格式的支持：对于 .pdf, .docx, .xlsx, .xls, .csv 等文件，插件会自动解析并提取其纯文本内容返回给AI；对于其他文件类型，则按普通文本文件读取。支持可选 lines 参数按行读取文本内容。\n参数:\n- filePath (字符串, 必需): 要读取的文件的绝对路径。\n- encoding (字符串, 可选, 默认'utf8'): 对于普通文本文件，可以指定编码格式 (例如: 'utf8', 'ascii')。对于自动解析的文件，此参数无效。\n- lines (字符串, 可选): 仅对文本内容生效的行范围读取语法，行号按1起算。支持 head:N 读取开头N行；tail:N 读取末尾N行；M-N 或 M:N 读取第M到N行；N 读取单独第N行。对图片、音频、视频等 data: 内容会跳过并在返回结果中说明。返回 details 中会包含 lines 元数据（请求范围、实际范围、总行数、选中行数）。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」ReadFile「末」,\nfilePath:「始」/path/to/your/document.pdf「末」,\nlines:「始」head:50「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ReadFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "filePath"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "待读取文件的绝对路径"
+            },
+            "encoding": {
+              "type": "string",
+              "default": "utf8",
+              "description": "普通文本文件的读取编码"
+            },
+            "lines": {
+              "type": "string",
+              "description": "1-based 行范围语法（支持 head:N、tail:N、M-N、M:N 或单行 N）"
+            }
+          }
+        },
+        "shortDescription": "读取本地授权文件（自动解析 PDF/DOCX/XLSX/CSV/媒体或按行切片读取文本）"
       },
       {
         "command": "WebReadFile",
-        "description": "功能: 从一个URL地址读取文件。插件会先将文件下载到本地一个临时文件夹内，然后复用ReadFile的逻辑进行解析和内容提取，支持所有ReadFile支持的格式（如PDF, DOCX, 图片等），并同步支持 ReadFile 的 lines 行范围读取语法。成功后，会返回文件内容以及一个本地文件URL。\n参数:\n- url (字符串, 必需): 要读取的文件的完整URL地址 (支持http和https)。\n- lines (字符串, 可选): 仅对下载后的文本内容生效的行范围读取语法，行号按1起算。支持 head:N、tail:N、M-N、M:N、N。对图片、音频、视频等 data: 内容会跳过并在返回结果中说明。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」WebReadFile「末」,\nurl:「始」http://example.com/sample.txt「末」,\nlines:「始」1-20「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 从一个URL地址读取文件。插件会先将文件下载到本地一个临时文件夹内，然后复用ReadFile的逻辑进行解析和内容提取，支持所有ReadFile支持的格式（如PDF, DOCX, 图片等），并同步支持 ReadFile 的 lines 行范围读取语法。成功后，会返回文件内容以及一个本地文件URL。\n参数:\n- url (字符串, 必需): 要读取的文件的完整URL地址 (支持http和https)。\n- lines (字符串, 可选): 仅对下载后的文本内容生效的行范围读取语法，行号按1起算。支持 head:N、tail:N、M-N、M:N、N。对图片、音频、视频等 data: 内容会跳过并在返回结果中说明。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」WebReadFile「末」,\nurl:「始」http://example.com/sample.txt「末」,\nlines:「始」1-20「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "WebReadFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "远程文件的完整 HTTP/HTTPS URL"
+            },
+            "lines": {
+              "type": "string",
+              "description": "1-based 文本行范围语法（支持 head:N、tail:N、M-N、M:N 或 N）"
+            }
+          }
+        },
+        "shortDescription": "下载远程 URL 文件到临时区并复用 ReadFile 多格式解析与按行读取能力"
       },
       {
         "command": "WriteFile",
-        "description": "功能: 将内容写入指定文件。如果目标路径已存在同名文件，它不会覆盖，而是自动在文件名后添加序号来创建新文件（例如，将 'file.txt' 创建为 'file(1).txt'），并会在返回结果中告知AI新的文件名。这确保了不会意外丢失数据。\n参数:\n- filePath (字符串, 必需): 要写入的文件的绝对路径。\n- content (字符串, 必需): 要写入文件的内容，支持多行。\n- encoding (字符串, 可选, 默认'utf8'): 写入时使用的文件编码。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」WriteFile「末」,\nfilePath:「始」/path/to/your/file.txt「末」,\ncontent:「始」这是要写入的新内容。\n这是第二行。\n「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 将内容写入指定文件。如果目标路径已存在同名文件，它不会覆盖，而是自动在文件名后添加序号来创建新文件（例如，将 'file.txt' 创建为 'file(1).txt'），并会在返回结果中告知AI新的文件名。这确保了不会意外丢失数据。\n参数:\n- filePath (字符串, 必需): 要写入的文件的绝对路径。\n- content (字符串, 必需): 要写入文件的内容，支持多行。\n- encoding (字符串, 可选, 默认'utf8'): 写入时使用的文件编码。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」WriteFile「末」,\nfilePath:「始」/path/to/your/file.txt「末」,\ncontent:「始」这是要写入的新内容。\n这是第二行。\n「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "WriteFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "filePath",
+            "content"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "目标写入文件的绝对路径"
+            },
+            "content": {
+              "type": "string",
+              "description": "待写入的文件文本内容"
+            },
+            "encoding": {
+              "type": "string",
+              "default": "utf8",
+              "description": "写入文件编码"
+            }
+          }
+        },
+        "shortDescription": "创建并写入新文件（若同名文件已存在则自动添加序号防覆盖）"
       },
       {
         "command": "AppendFile",
-        "description": "功能: 将内容追加到指定文件的末尾。如果文件不存在，则会创建新文件。\n参数:\n- filePath (字符串, 必需): 要追加内容的文件的绝对路径。\n- content (字符串, 必需): 要追加的内容。\n- encoding (字符串, 可选, 默认'utf8'): 追加时使用的文件编码。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」AppendFile「末」,\nfilePath:「始」/path/to/your/log.txt「末」,\ncontent:「始」\n--- 新的日志条目 ---\n「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 将内容追加到指定文件的末尾。如果文件不存在，则会创建新文件。\n参数:\n- filePath (字符串, 必需): 要追加内容的文件的绝对路径。\n- content (字符串, 必需): 要追加的内容。\n- encoding (字符串, 可选, 默认'utf8'): 追加时使用的文件编码。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」AppendFile「末」,\nfilePath:「始」/path/to/your/log.txt「末」,\ncontent:「始」\n--- 新的日志条目 ---\n「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "AppendFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "filePath",
+            "content"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "目标文件的绝对路径"
+            },
+            "content": {
+              "type": "string",
+              "description": "待追加的文本内容"
+            },
+            "encoding": {
+              "type": "string",
+              "default": "utf8",
+              "description": "追加写入编码"
+            }
+          }
+        },
+        "shortDescription": "向指定文件末尾追加内容（文件不存在时自动新建）"
       },
       {
         "command": "EditFile",
-        "description": "功能: 编辑一个已存在的文件，用新内容完全覆盖旧内容。这是一个精确的覆写操作。如果文件不存在，此命令会返回错误，而不是创建新文件。若要创建文件，请使用'WriteFile'。\n参数:\n- filePath (字符串, 必需): 要编辑的文件的绝对路径。\n- content (字符串, 必需): 要写入的全新内容。\n- encoding (字符串, 可选, 默认'utf8'): 写入时使用的文件编码。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」EditFile「末」,\nfilePath:「始」/path/to/existing_file.txt「末」,\ncontent:「始」这是覆盖后的新内容。\n「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 编辑一个已存在的文件，用新内容完全覆盖旧内容。这是一个精确的覆写操作。如果文件不存在，此命令会返回错误，而不是创建新文件。若要创建文件，请使用'WriteFile'。\n参数:\n- filePath (字符串, 必需): 要编辑的文件的绝对路径。\n- content (字符串, 必需): 要写入的全新内容。\n- encoding (字符串, 可选, 默认'utf8'): 写入时使用的文件编码。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」EditFile「末」,\nfilePath:「始」/path/to/existing_file.txt「末」,\ncontent:「始」这是覆盖后的新内容。\n「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "EditFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "filePath",
+            "content"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "已存在目标文件的绝对路径"
+            },
+            "content": {
+              "type": "string",
+              "description": "覆写后的完整新文件内容"
+            },
+            "encoding": {
+              "type": "string",
+              "default": "utf8",
+              "description": "写入文件编码"
+            }
+          }
+        },
+        "shortDescription": "用全新完整内容精确覆写一个已存在的本地文件"
       },
       {
         "command": "ListDirectory",
-        "description": "功能: 列出指定目录的内容，返回文件和子目录列表。\n参数:\n- directoryPath (字符串, 必需): 要列出内容的目录的绝对路径。\n- showHidden (布尔值, 可选, 默认false): 是否显示隐藏文件 (以.开头的文件)。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」ListDirectory「末」,\ndirectoryPath:「始」/path/to/directory「末」,\nshowHidden:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 列出指定目录的内容，返回文件和子目录列表。\n参数:\n- directoryPath (字符串, 必需): 要列出内容的目录的绝对路径。\n- showHidden (布尔值, 可选, 默认false): 是否显示隐藏文件 (以.开头的文件)。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」ListDirectory「末」,\ndirectoryPath:「始」/path/to/directory「末」,\nshowHidden:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListDirectory",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "directoryPath"
+          ],
+          "properties": {
+            "directoryPath": {
+              "type": "string",
+              "description": "目标目录的绝对路径"
+            },
+            "showHidden": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否包含以点号开头的隐藏文件"
+            }
+          }
+        },
+        "shortDescription": "列出指定目录下的文件与子目录清单"
       },
       {
         "command": "FileInfo",
-        "description": "功能: 获取指定文件或目录的详细信息（如大小、创建时间、修改时间、是否是目录等）。\n参数:\n- filePath (字符串, 必需): 要获取信息的文件或目录的绝对路径。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」FileInfo「末」,\nfilePath:「始」/path/to/your/file.txt「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 获取指定文件或目录的详细信息（如大小、创建时间、修改时间、是否是目录等）。\n参数:\n- filePath (字符串, 必需): 要获取信息的文件或目录的绝对路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」FileInfo「末」,\nfilePath:「始」/path/to/your/file.txt「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "FileInfo",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "filePath"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "目标文件或目录的绝对路径"
+            }
+          }
+        },
+        "shortDescription": "查询指定文件或目录的尺寸、创建与修改时间及类型元数据"
       },
       {
         "command": "CopyFile",
-        "description": "功能: 将一个文件从源路径复制到目标路径。如果目标路径已存在同名文件，它会自动在文件名后添加序号来创建新文件（例如，将 'file.txt' 复制为 'file(1).txt'），确保不会覆盖现有文件。\n参数:\n- sourcePath (字符串, 必需): 源文件的绝对路径。\n- destinationPath (字符串, 必需): 目标文件的绝对路径。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」CopyFile「末」,\nsourcePath:「始」/path/to/source.txt「末」,\ndestinationPath:「始」/path/to/destination.txt「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 将一个文件从源路径复制到目标路径。如果目标路径已存在同名文件，它会自动在文件名后添加序号来创建新文件（例如，将 'file.txt' 复制为 'file(1).txt'），确保不会覆盖现有文件。\n参数:\n- sourcePath (字符串, 必需): 源文件的绝对路径。\n- destinationPath (字符串, 必需): 目标文件的绝对路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」CopyFile「末」,\nsourcePath:「始」/path/to/source.txt「末」,\ndestinationPath:「始」/path/to/destination.txt「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CopyFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "sourcePath",
+            "destinationPath"
+          ],
+          "properties": {
+            "sourcePath": {
+              "type": "string",
+              "description": "源文件的绝对路径"
+            },
+            "destinationPath": {
+              "type": "string",
+              "description": "目标文件的绝对路径"
+            }
+          }
+        },
+        "shortDescription": "将源文件复制到目标路径（目标重名时自动追加序号）"
       },
       {
         "command": "MoveFile",
-        "description": "功能: 将一个文件或目录从一个位置移动到另一个位置。如果目标路径已存在同名文件，它会自动在文件名后添加序号来完成移动（例如，移动 'file.txt' 时，如果目标文件夹已有 'file.txt'，则会将其重命名为 'file(1).txt'）。如果只是想在当前目录安全地重命名文件，建议使用'RenameFile'。\n参数:\n- sourcePath (字符串, 必需): 源文件或目录的绝对路径。\n- destinationPath (字符串, 必需): 目标路径的绝对路径。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」MoveFile「末」,\nsourcePath:「始」/path/to/source.txt「末」,\ndestinationPath:「始」/path/to/new_directory/source.txt「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 将一个文件或目录从一个位置移动到另一个位置。如果目标路径已存在同名文件，它会自动在文件名后添加序号来完成移动（例如，移动 'file.txt' 时，如果目标文件夹已有 'file.txt'，则会将其重命名为 'file(1).txt'）。如果只是想在当前目录安全地重命名文件，建议使用'RenameFile'。\n参数:\n- sourcePath (字符串, 必需): 源文件或目录的绝对路径。\n- destinationPath (字符串, 必需): 目标路径的绝对路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」MoveFile「末」,\nsourcePath:「始」/path/to/source.txt「末」,\ndestinationPath:「始」/path/to/new_directory/source.txt「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "MoveFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "sourcePath",
+            "destinationPath"
+          ],
+          "properties": {
+            "sourcePath": {
+              "type": "string",
+              "description": "源文件或目录的绝对路径"
+            },
+            "destinationPath": {
+              "type": "string",
+              "description": "移动后目标路径的绝对路径"
+            }
+          }
+        },
+        "shortDescription": "将文件或目录移动到目标路径（目标重名时自动追加序号）"
       },
       {
         "command": "RenameFile",
-        "description": "功能: 安全地重命名一个文件。在执行重命名之前，它会检查目标文件名是否已存在。如果已存在，操作将失败并返回错误，从而防止意外覆盖文件。\n参数:\n- sourcePath (字符串, 必需): 要重命名的文件的绝对路径。\n- destinationPath (字符串, 必需): 新的文件名的绝对路径。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」RenameFile「末」,\nsourcePath:「始」/path/to/old_name.txt「末」,\ndestinationPath:「始」/path/to/new_name.txt「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 安全地重命名一个文件。在执行重命名之前，它会检查目标文件名是否已存在。如果已存在，操作将失败并返回错误，从而防止意外覆盖文件。\n参数:\n- sourcePath (字符串, 必需): 要重命名的文件的绝对路径。\n- destinationPath (字符串, 必需): 新的文件名的绝对路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」RenameFile「末」,\nsourcePath:「始」/path/to/old_name.txt「末」,\ndestinationPath:「始」/path/to/new_name.txt「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RenameFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "sourcePath",
+            "destinationPath"
+          ],
+          "properties": {
+            "sourcePath": {
+              "type": "string",
+              "description": "待重命名文件的绝对路径"
+            },
+            "destinationPath": {
+              "type": "string",
+              "description": "新文件名的绝对路径"
+            }
+          }
+        },
+        "shortDescription": "安全重命名文件（目标路径已存在时报错保护原文件）"
       },
       {
         "command": "DeleteFile",
-        "description": "功能: 删除一个文件或一个空目录。对于非空目录，请谨慎使用。\n参数:\n- filePath (字符串, 必需): 要删除的文件或目录的绝对路径。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」DeleteFile「末」,\nfilePath:「始」/path/to/deletable_file.txt「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 删除一个文件或一个空目录。对于非空目录，请谨慎使用。\n参数:\n- filePath (字符串, 必需): 要删除的文件或目录的绝对路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」DeleteFile「末」,\nfilePath:「始」/path/to/deletable_file.txt「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DeleteFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "filePath"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "待删除文件或目录的绝对路径"
+            }
+          }
+        },
+        "shortDescription": "删除指定的授权文件或空目录"
       },
       {
         "command": "CreateDirectory",
-        "description": "功能: 创建一个新目录。如果父目录不存在，会一并创建。\n参数:\n- directoryPath (字符串, 必需): 要创建的新目录的绝对路径。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」CreateDirectory「末」,\ndirectoryPath:「始」/path/to/new_folder/sub_folder「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 创建一个新目录。如果父目录不存在，会一并创建。\n参数:\n- directoryPath (字符串, 必需): 要创建的新目录的绝对路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」CreateDirectory「末」,\ndirectoryPath:「始」/path/to/new_folder/sub_folder「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreateDirectory",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "directoryPath"
+          ],
+          "properties": {
+            "directoryPath": {
+              "type": "string",
+              "description": "待创建目录的绝对路径"
+            }
+          }
+        },
+        "shortDescription": "递归创建指定目录及其缺失的父级目录"
       },
       {
         "command": "SearchFiles",
-        "description": "功能: 在指定目录中递归搜索匹配特定模式的文件或目录。\n参数:\n- searchPath (字符串, 必需): 要搜索的起始目录的绝对路径。\n- pattern (字符串, 必需): 要搜索的文件模式，支持通配符 (例如: '*.txt', 'image_*.png')。\n- options (JSON字符串, 可选): 包含搜索选项的JSON对象字符串。支持的键包括:\n  - \"caseSensitive\" (布尔值, 默认false): 搜索是否区分大小写。\n  - \"includeHidden\" (布尔值, 默认false): 是否在搜索中包含隐藏文件。\n  - \"fileType\" (字符串, 默认'all'): 搜索的项目类型，可选值为 'file', 'directory', 'all'。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」SearchFiles「末」,\nsearchPath:「始」/path/to/search「末」,\npattern:「始」*.log「末」,\noptions:「始」{\"caseSensitive\": false, \"fileType\": \"file\"}「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 在指定目录中递归搜索匹配特定模式的文件或目录。\n参数:\n- searchPath (字符串, 必需): 要搜索的起始目录的绝对路径。\n- pattern (字符串, 必需): 要搜索的文件模式，支持通配符 (例如: '*.txt', 'image_*.png')。\n- options (JSON字符串, 可选): 包含搜索选项的JSON对象字符串。支持的键包括:\n  - \"caseSensitive\" (布尔值, 默认false): 搜索是否区分大小写。\n  - \"includeHidden\" (布尔值, 默认false): 是否在搜索中包含隐藏文件。\n  - \"fileType\" (字符串, 默认'all'): 搜索的项目类型，可选值为 'file', 'directory', 'all'。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」SearchFiles「末」,\nsearchPath:「始」/path/to/search「末」,\npattern:「始」*.log「末」,\noptions:「始」{\"caseSensitive\": false, \"fileType\": \"file\"}「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SearchFiles",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "searchPath",
+            "pattern"
+          ],
+          "properties": {
+            "searchPath": {
+              "type": "string",
+              "description": "起始搜索目录的绝对路径"
+            },
+            "pattern": {
+              "type": "string",
+              "description": "文件名通配符匹配模式（如 *.txt、image_*.png）"
+            },
+            "options": {
+              "type": [
+                "object",
+                "string"
+              ],
+              "description": "可选搜索配置 JSON（支持 caseSensitive、includeHidden、fileType=file|directory|all）"
+            }
+          }
+        },
+        "shortDescription": "在指定目录中递归搜索匹配通配符模式的文件或子目录"
       },
       {
         "command": "DownloadFile",
-        "description": "功能: (异步) 从一个URL地址下载文件到指定目录中，并可自定义保存的文件名。插件默认会自动从URL中解析文件名，但你也可以通过fileName参数指定一个自定义的文件名。这是一个异步操作，命令会立即返回，告知AI下载已在后台开始以及文件的最终保存路径，AI无需等待下载完成。如果目标路径已存在同名文件，会自动重命名以防止覆盖。\n参数:\n- url (字符串, 必需): 要下载的文件的完整URL地址 (支持http和https)。\n- downloadDir (字符串, 可选): 指定下载目录的绝对路径。如果不提供，将使用.env配置中的DEFAULT_DOWNLOAD_DIR，若未配置则默认为AppData/file目录。\n- fileName (字符串, 可选): 指定保存的文件名（含扩展名，例如 'my_document.pdf'）。如果不提供，将自动从URL路径中解析文件名。\n调用格式（指定目录和文件名）:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」DownloadFile「末」,\nurl:「始」http://example.com/archive.zip「末」,\ndownloadDir:「始」/path/to/custom/download/folder「末」,\nfileName:「始」my_custom_name.zip「末」\n<<<[END_TOOL_REQUEST]>>>\n或仅指定目录（文件名从URL自动解析）:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」DownloadFile「末」,\nurl:「始」http://example.com/archive.zip「末」,\ndownloadDir:「始」/path/to/custom/download/folder「末」\n<<<[END_TOOL_REQUEST]>>>\n或使用默认目录和自动文件名:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」DownloadFile「末」,\nurl:「始」http://example.com/archive.zip「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: (异步) 从一个URL地址下载文件到指定目录中，并可自定义保存的文件名。插件默认会自动从URL中解析文件名，但你也可以通过fileName参数指定一个自定义的文件名。这是一个异步操作，命令会立即返回，告知AI下载已在后台开始以及文件的最终保存路径，AI无需等待下载完成。如果目标路径已存在同名文件，会自动重命名以防止覆盖。\n参数:\n- url (字符串, 必需): 要下载的文件的完整URL地址 (支持http和https)。\n- downloadDir (字符串, 可选): 指定下载目录的绝对路径。如果不提供，将使用.env配置中的DEFAULT_DOWNLOAD_DIR，若未配置则默认为AppData/file目录。\n- fileName (字符串, 可选): 指定保存的文件名（含扩展名，例如 'my_document.pdf'）。如果不提供，将自动从URL路径中解析文件名。\n或仅指定目录（文件名从URL自动解析）:\n\n或使用默认目录和自动文件名:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」DownloadFile「末」,\nurl:「始」http://example.com/archive.zip「末」,\ndownloadDir:「始」/path/to/custom/download/folder「末」,\nfileName:「始」my_custom_name.zip「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」DownloadFile「末」,\nurl:「始」http://example.com/archive.zip「末」,\ndownloadDir:「始」/path/to/custom/download/folder「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」DownloadFile「末」,\nurl:「始」http://example.com/archive.zip「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DownloadFile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "待下载文件的完整 HTTP/HTTPS URL"
+            },
+            "downloadDir": {
+              "type": "string",
+              "description": "目标下载目录绝对路径（省略时存入默认下载目录）"
+            },
+            "fileName": {
+              "type": "string",
+              "description": "自定义保存文件名（含扩展名，省略时从 URL 自动提取）"
+            }
+          }
+        },
+        "shortDescription": "启动后台异步下载远程 URL 文件到本地指定目录并返回保存路径"
       },
       {
         "command": "ApplyDiff",
-        "description": "功能: 对指定文件应用一个精确的差异(diff)修改，仅替换 target 首次出现的位置，并保留文件原有换行风格。\n参数:\n- filePath (字符串, 必需): 要修改文件的绝对路径。\n- target (字符串, 必需): 要在文件中查找的精确原文，参数名大小写不敏感。\n- replace (字符串, 必需): 用于替换 target 的新内容，参数名大小写不敏感。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」ApplyDiff「末」,\nfilePath:「始」H:\\MCP\\VCPChat\\AppData\\canvas\\nova_cool_doc.md「末」,\ntarget:「始」nova的温度好酷哦！还有html样式哦！看到我的评论了吗？「末」,\nreplace:「始」nova的文档好酷哦！还有html样式哦！看到我的评论了吗？「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 对指定文件应用一个精确的差异(diff)修改，仅替换 target 首次出现的位置，并保留文件原有换行风格。\n参数:\n- filePath (字符串, 必需): 要修改文件的绝对路径。\n- target (字符串, 必需): 要在文件中查找的精确原文，参数名大小写不敏感。\n- replace (字符串, 必需): 用于替换 target 的新内容，参数名大小写不敏感。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」ApplyDiff「末」,\nfilePath:「始」H:\\MCP\\VCPChat\\AppData\\canvas\\nova_cool_doc.md「末」,\ntarget:「始」nova的温度好酷哦！还有html样式哦！看到我的评论了吗？「末」,\nreplace:「始」nova的文档好酷哦！还有html样式哦！看到我的评论了吗？「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ApplyDiff",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "filePath"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "待修改文件的绝对路径"
+            },
+            "target": {
+              "type": "string",
+              "description": "文件中待替换的精确原文片段（与 replace 成对传入）"
+            },
+            "replace": {
+              "type": "string",
+              "description": "替换 target 的新文本内容"
+            },
+            "diffContent": {
+              "type": "string",
+              "description": "可选统一差异补丁文本（与 target/replace 二选一）"
+            },
+            "encoding": {
+              "type": "string",
+              "default": "utf8",
+              "description": "文件读写编码"
+            }
+          }
+        },
+        "shortDescription": "对本地文件执行保留原始换行风格的精确局部文本替换或差异补丁"
       },
-     {
-       "command": "UpdateHistory",
-       "description": "功能: 安全地更新一个JSON格式的聊天历史文件。此命令专门用于修改AI自己（role: 'assistant'）的发言内容。它会读取文件，解析JSON，查找并替换指定的文本字符串（仅限第一次出现），然后将更新后的内容写回文件，确保JSON结构的完整性。\n参数:\n- filePath (字符串, 必需): 聊天历史JSON文件的绝对路径。\n- target (字符串, 必需): 要在AI发言内容中查找的精确文本，参数名大小写不敏感。\n- replace (字符串, 必需): 用于替换 target 的新内容，参数名大小写不敏感。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」UpdateHistory「末」,\nfilePath:「始」H:\\path\\to\\your\\history.json「末」,\ntarget:「始」这是我想修改的旧内容。「末」,\nreplace:「始」这是替换后的新内容。「末」\n<<<[END_TOOL_REQUEST]>>>"
-     },
-     {
-       "command": "CreateCanvas",
-       "description": "功能: 在指定的Canvas目录中创建一个新文件，并通知主程序打开Canvas窗口来显示这个新文件。这是一个集成功能，结合了文件创建和UI交互。\n参数:\n- fileName (字符串, 必需): 要创建的文件的名称，包含扩展名 (例如 'my_script.js')。\n- content (字符串, 必需): 要写入新文件的初始内容。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」CreateCanvas「末」,\nfileName:「始」new_canvas.js「末」,\ncontent:「始」console.log('Hello, Canvas!');「末」\n<<<[END_TOOL_REQUEST]>>>"
-     },
-     {
-       "command": "EditCanvas",
-       "description": "功能: 向当前已打开的 Canvas 活跃文档提交一次精确的 target/replace 编辑提案。无需也不允许输入文件路径。提案通过 IPC 显示差异供用户审阅，本次工具调用会等待用户明确允许或拒绝；只有允许后才写入文件，拒绝时文件保持不变。target 必须与提交时活跃文档中的一处原文精确匹配，且仅替换首次出现的位置。\n参数:\n- target (字符串, 必需): 当前 Canvas 活跃文档中要替换的精确原文。\n- replace (字符串, 必需): 替换后的新内容，可为空字符串以删除 target。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」EditCanvas「末」,\ntarget:「始」需要修改的精确原文「末」,\nreplace:「始」修改后的内容「末」\n<<<[END_TOOL_REQUEST]>>>"
-     }
-   ]
- }
+      {
+        "command": "UpdateHistory",
+        "description": "功能: 安全地更新一个JSON格式的聊天历史文件。此命令专门用于修改AI自己（role: 'assistant'）的发言内容。它会读取文件，解析JSON，查找并替换指定的文本字符串（仅限第一次出现），然后将更新后的内容写回文件，确保JSON结构的完整性。\n参数:\n- filePath (字符串, 必需): 聊天历史JSON文件的绝对路径。\n- target (字符串, 必需): 要在AI发言内容中查找的精确文本，参数名大小写不敏感。\n- replace (字符串, 必需): 用于替换 target 的新内容，参数名大小写不敏感。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」UpdateHistory「末」,\nfilePath:「始」H:\\path\\to\\your\\history.json「末」,\ntarget:「始」这是我想修改的旧内容。「末」,\nreplace:「始」这是替换后的新内容。「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "UpdateHistory",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "filePath",
+            "target",
+            "replace"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "聊天历史 JSON 文件的绝对路径"
+            },
+            "target": {
+              "type": "string",
+              "description": "assistant 发言中待替换的精确原文"
+            },
+            "replace": {
+              "type": "string",
+              "description": "替换后的新文本内容"
+            },
+            "encoding": {
+              "type": "string",
+              "default": "utf8",
+              "description": "JSON 文件编码"
+            }
+          }
+        },
+        "shortDescription": "在聊天历史 JSON 文件中安全查找并替换首条匹配的 assistant 发言片段"
+      },
+      {
+        "command": "CreateCanvas",
+        "description": "功能: 在指定的Canvas目录中创建一个新文件，并通知主程序打开Canvas窗口来显示这个新文件。这是一个集成功能，结合了文件创建和UI交互。\n参数:\n- fileName (字符串, 必需): 要创建的文件的名称，包含扩展名 (例如 'my_script.js')。\n- content (字符串, 必需): 要写入新文件的初始内容。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」CreateCanvas「末」,\nfileName:「始」new_canvas.js「末」,\ncontent:「始」console.log('Hello, Canvas!');「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreateCanvas",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "fileName",
+            "content"
+          ],
+          "properties": {
+            "fileName": {
+              "type": "string",
+              "description": "新建 Canvas 文件名（含扩展名，如 app.js）"
+            },
+            "content": {
+              "type": "string",
+              "description": "初始文件内容"
+            },
+            "encoding": {
+              "type": "string",
+              "default": "utf8",
+              "description": "文件写入编码"
+            }
+          }
+        },
+        "shortDescription": "在 Canvas 工作区新建文件并自动唤起主程序 Canvas 窗口展示"
+      },
+      {
+        "command": "EditCanvas",
+        "description": "功能: 向当前已打开的 Canvas 活跃文档提交一次精确的 target/replace 编辑提案。无需也不允许输入文件路径。提案通过 IPC 显示差异供用户审阅，本次工具调用会等待用户明确允许或拒绝；只有允许后才写入文件，拒绝时文件保持不变。target 必须与提交时活跃文档中的一处原文精确匹配，且仅替换首次出现的位置。\n参数:\n- target (字符串, 必需): 当前 Canvas 活跃文档中要替换的精确原文。\n- replace (字符串, 必需): 替换后的新内容，可为空字符串以删除 target。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FileOperator「末」,\ncommand:「始」EditCanvas「末」,\ntarget:「始」需要修改的精确原文「末」,\nreplace:「始」修改后的内容「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "EditCanvas",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "target",
+            "replace"
+          ],
+          "properties": {
+            "target": {
+              "type": "string",
+              "description": "当前 Canvas 活跃文档中待替换的精确原文"
+            },
+            "replace": {
+              "type": "string",
+              "description": "替换后的新内容（传空字符串表示删除目标片段）"
+            },
+            "encoding": {
+              "type": "string",
+              "default": "utf8",
+              "description": "文本编码"
+            }
+          }
+        },
+        "shortDescription": "向当前已打开的 Canvas 活跃文档提交精确替换提案并等待用户审阅确认"
+      }
+    ]
+  },
+  "infDescription": "核心契约:\n1. 授权边界与读取语法: 先通过 `ListAllowedDirectories` 确认授权根目录；`ReadFile` 与 `WebReadFile` 自动解析 PDF/DOCX/XLSX/CSV/多模态文件，并支持 `lines` 行范围语法（`head:N`、`tail:N`、`M-N` 或单行 `N`，行号从 1 起算）。\n2. 写入语义与批量执行: 新建文件调用 `WriteFile`（重名自动追加序号防覆盖），覆写既有文件调用 `EditFile`，局部精确替换调用 `ApplyDiff(filePath, target, replace)`；Canvas 协同使用 `CreateCanvas` 与需用户审阅确认的 `EditCanvas`；支持 `command1/filePath1...` 递增编号批处理。"
 }

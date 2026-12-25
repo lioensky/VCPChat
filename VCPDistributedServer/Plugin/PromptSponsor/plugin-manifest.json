@@ -29,92 +29,678 @@
     "invocationCommands": [
       {
         "command": "GetPromptMode",
-        "description": "功能: 获取指定Agent当前的提示词模式。\n参数:\n- agentId (字符串, 必需): Agent的ID（例如: _Agent_1761774023391_1761774023392）。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」GetPromptMode「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 获取指定Agent当前的提示词模式。\n参数:\n- agentId (字符串, 必需): Agent的ID（例如: _Agent_1761774023391_1761774023392）。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」GetPromptMode「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetPromptMode",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            }
+          }
+        },
+        "shortDescription": "查询指定 Agent 当前的系统提示词模式与可用模式列表"
       },
       {
         "command": "SetPromptMode",
-        "description": "功能: 切换Agent的提示词模式。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- mode (字符串, 必需): 目标模式，可选值: 'original'（原始富文本）, 'modular'（模块化积木块）, 'preset'（临时与预制）。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SetPromptMode「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nmode:「始」modular「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 切换Agent的提示词模式。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- mode (字符串, 必需): 目标模式，可选值: 'original'（原始富文本）, 'modular'（模块化积木块）, 'preset'（临时与预制）。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SetPromptMode「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nmode:「始」modular「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SetPromptMode",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "mode"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "original",
+                "modular",
+                "preset"
+              ],
+              "description": "目标提示词模式：original 原始富文本，modular 模块化积木块，preset 预设提示词"
+            }
+          }
+        },
+        "shortDescription": "切换指定 Agent 的系统提示词模式并立即同步生效文本"
       },
       {
         "command": "GetActivePrompt",
-        "description": "功能: 获取Agent当前激活模式下的完整系统提示词内容（格式化后的最终文本）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」GetActivePrompt「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 获取Agent当前激活模式下的完整系统提示词内容（格式化后的最终文本）。\n参数:\n- agentId (字符串, 必需): Agent的ID。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」GetActivePrompt「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetActivePrompt",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            }
+          }
+        },
+        "shortDescription": "读取指定 Agent 在当前激活模式下的完整最终系统提示词文本"
       },
       {
         "command": "SetOriginalPrompt",
-        "description": "功能: 设置原始富文本模式的提示词内容。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- content (字符串, 必需): 提示词文本内容。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SetOriginalPrompt「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\ncontent:「始」你是一个友好的AI助手...「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 设置原始富文本模式的提示词内容。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- content (字符串, 必需): 提示词文本内容。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SetOriginalPrompt「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\ncontent:「始」你是一个友好的AI助手...「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SetOriginalPrompt",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "content"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "content": {
+              "type": "string",
+              "description": "原始模式系统提示词完整文本"
+            }
+          }
+        },
+        "shortDescription": "设置指定 Agent 在原始富文本模式下的系统提示词全文"
       },
       {
         "command": "GetModularBlocks",
-        "description": "功能: 获取模块化模式下所有积木块的详细信息。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」GetModularBlocks「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 获取模块化模式下所有积木块的详细信息。\n参数:\n- agentId (字符串, 必需): Agent的ID。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」GetModularBlocks「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetModularBlocks",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            }
+          }
+        },
+        "shortDescription": "读取指定 Agent 在模块化模式下的全部积木块列表与启用统计"
       },
       {
         "command": "AddBlock",
-        "description": "功能: 在模块化模式下添加一个新的积木块。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- type (字符串, 必需): 积木块类型，'text'（文本块）或 'newline'（换行块）。\n- content (字符串, 可选): 文本块的内容。\n- name (字符串, 可选): 积木块的名称。\n- position (整数, 可选): 插入位置索引，不提供则追加到末尾。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」AddBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\ntype:「始」text「末」,\ncontent:「始」你擅长编程「末」,\nname:「始」编程能力「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 在模块化模式下添加一个新的积木块。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- type (字符串, 必需): 积木块类型，'text'（文本块）或 'newline'（换行块）。\n- content (字符串, 可选): 文本块的内容。\n- name (字符串, 可选): 积木块的名称。\n- position (整数, 可选): 插入位置索引，不提供则追加到末尾。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」AddBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\ntype:「始」text「末」,\ncontent:「始」你擅长编程「末」,\nname:「始」编程能力「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "AddBlock",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "type"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "text",
+                "newline"
+              ],
+              "description": "积木块类型：text 文本块，newline 换行块"
+            },
+            "content": {
+              "type": "string",
+              "description": "文本积木块的初始正文内容"
+            },
+            "name": {
+              "type": "string",
+              "description": "积木块显示名称"
+            },
+            "position": {
+              "type": "integer",
+              "description": "从 0 开始的插入位置索引（省略时追加到末尾）"
+            }
+          }
+        },
+        "shortDescription": "向指定 Agent 的模块化提示词中新增一个文本积木块或换行积木块"
       },
       {
         "command": "UpdateBlock",
-        "description": "功能: 更新指定积木块的内容或属性。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块的唯一ID。\n- content (字符串, 可选): 新的内容。\n- name (字符串, 可选): 新的名称。\n- disabled (布尔值, 可选): 是否禁用。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」UpdateBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\ncontent:「始」更新后的内容「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 更新指定积木块的内容或属性。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块的唯一ID。\n- content (字符串, 可选): 新的内容。\n- name (字符串, 可选): 新的名称。\n- disabled (布尔值, 可选): 是否禁用。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」UpdateBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\ncontent:「始」更新后的内容「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "UpdateBlock",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "blockId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "blockId": {
+              "type": "string",
+              "description": "目标积木块唯一 ID"
+            },
+            "content": {
+              "type": "string",
+              "description": "更新后的积木块文本内容"
+            },
+            "name": {
+              "type": "string",
+              "description": "更新后的积木块名称"
+            },
+            "disabled": {
+              "type": "boolean",
+              "description": "是否临时禁用该积木块"
+            }
+          }
+        },
+        "shortDescription": "更新指定模块化积木块的内容、名称或启用禁用状态"
       },
       {
         "command": "DeleteBlock",
-        "description": "功能: 删除指定的积木块。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 要删除的积木块ID。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」DeleteBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 删除指定的积木块。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 要删除的积木块ID。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」DeleteBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DeleteBlock",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "blockId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "blockId": {
+              "type": "string",
+              "description": "待删除的积木块唯一 ID"
+            }
+          }
+        },
+        "shortDescription": "删除指定 Agent 模块化列表中的目标积木块"
       },
       {
         "command": "MoveBlock",
-        "description": "功能: 移动积木块到新的位置。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 要移动的积木块ID。\n- newPosition (整数, 必需): 新的位置索引（从0开始）。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」MoveBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nnewPosition:「始」2「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 移动积木块到新的位置。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 要移动的积木块ID。\n- newPosition (整数, 必需): 新的位置索引（从0开始）。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」MoveBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nnewPosition:「始」2「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "MoveBlock",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "blockId",
+            "newPosition"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "blockId": {
+              "type": "string",
+              "description": "待移动的积木块唯一 ID"
+            },
+            "newPosition": {
+              "type": "integer",
+              "description": "从 0 开始的目标新位置索引"
+            }
+          }
+        },
+        "shortDescription": "将指定积木块移动到模块化列表中的新顺序位置"
       },
       {
         "command": "AddVariant",
-        "description": "功能: 为积木块添加一个新的内容条目（variant）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块ID。\n- content (字符串, 必需): 新内容条目的文本。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」AddVariant「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\ncontent:「始」另一个版本的内容「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 为积木块添加一个新的内容条目（variant）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块ID。\n- content (字符串, 必需): 新内容条目的文本。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」AddVariant「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\ncontent:「始」另一个版本的内容「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "AddVariant",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "blockId",
+            "content"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "blockId": {
+              "type": "string",
+              "description": "目标文本积木块唯一 ID"
+            },
+            "content": {
+              "type": "string",
+              "description": "新增变体的文本内容"
+            }
+          }
+        },
+        "shortDescription": "为指定文本积木块新增一条候选轮换内容变体"
       },
       {
         "command": "UpdateVariant",
-        "description": "功能: 更新积木块的某个内容条目。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块ID。\n- variantIndex (整数, 必需): 内容条目的索引（从0开始）。\n- content (字符串, 必需): 新的内容。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」UpdateVariant「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nvariantIndex:「始」1「末」,\ncontent:「始」修改后的内容「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 更新积木块的某个内容条目。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块ID。\n- variantIndex (整数, 必需): 内容条目的索引（从0开始）。\n- content (字符串, 必需): 新的内容。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」UpdateVariant「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nvariantIndex:「始」1「末」,\ncontent:「始」修改后的内容「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "UpdateVariant",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "blockId",
+            "variantIndex",
+            "content"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "blockId": {
+              "type": "string",
+              "description": "目标文本积木块唯一 ID"
+            },
+            "variantIndex": {
+              "type": "integer",
+              "description": "从 0 开始的变体索引"
+            },
+            "content": {
+              "type": "string",
+              "description": "更新后的变体文本内容"
+            }
+          }
+        },
+        "shortDescription": "按索引修改指定文本积木块某条候选变体的文本内容"
       },
       {
         "command": "DeleteVariant",
-        "description": "功能: 删除积木块的某个内容条目（至少保留一个）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块ID。\n- variantIndex (整数, 必需): 要删除的内容条目索引。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」DeleteVariant「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nvariantIndex:「始」2「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 删除积木块的某个内容条目（至少保留一个）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块ID。\n- variantIndex (整数, 必需): 要删除的内容条目索引。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」DeleteVariant「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nvariantIndex:「始」2「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DeleteVariant",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "blockId",
+            "variantIndex"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "blockId": {
+              "type": "string",
+              "description": "目标文本积木块唯一 ID"
+            },
+            "variantIndex": {
+              "type": "integer",
+              "description": "从 0 开始的待删除变体索引"
+            }
+          }
+        },
+        "shortDescription": "删除指定文本积木块中的某条候选内容变体（至少保留一条）"
       },
       {
         "command": "SelectVariant",
-        "description": "功能: 设置积木块当前显示的内容条目。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块ID。\n- variantIndex (整数, 必需): 要选中的内容条目索引。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SelectVariant「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nvariantIndex:「始」1「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 设置积木块当前显示的内容条目。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 积木块ID。\n- variantIndex (整数, 必需): 要选中的内容条目索引。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SelectVariant「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nvariantIndex:「始」1「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SelectVariant",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "blockId",
+            "variantIndex"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "blockId": {
+              "type": "string",
+              "description": "目标文本积木块唯一 ID"
+            },
+            "variantIndex": {
+              "type": "integer",
+              "description": "从 0 开始的目标激活变体索引"
+            }
+          }
+        },
+        "shortDescription": "切换指定文本积木块当前激活使用的候选内容变体"
       },
       {
         "command": "HideBlock",
-        "description": "功能: 将积木块隐藏到小仓库中。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 要隐藏的积木块ID。\n- warehouse (字符串, 可选): 目标仓库名称，默认为 'default'。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」HideBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nwarehouse:「始」常用模板「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 将积木块隐藏到小仓库中。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- blockId (字符串, 必需): 要隐藏的积木块ID。\n- warehouse (字符串, 可选): 目标仓库名称，默认为 'default'。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」HideBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nblockId:「始」block_1234567890_abc123「末」,\nwarehouse:「始」常用模板「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "HideBlock",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "blockId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "blockId": {
+              "type": "string",
+              "description": "待收纳隐藏的积木块唯一 ID"
+            },
+            "warehouse": {
+              "type": "string",
+              "default": "default",
+              "description": "目标暂存仓库名称（默认 default）"
+            }
+          }
+        },
+        "shortDescription": "将活跃积木块从模块化列表移出并暂存到指定积木仓库"
       },
       {
         "command": "RestoreBlock",
-        "description": "功能: 从小仓库中恢复积木块到编辑区。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- warehouse (字符串, 必需): 仓库名称。\n- blockIndex (整数, 必需): 仓库中的积木块索引。\n- position (整数, 可选): 恢复到编辑区的位置，不提供则追加到末尾。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」RestoreBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nwarehouse:「始」default「末」,\nblockIndex:「始」0「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 从小仓库中恢复积木块到编辑区。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- warehouse (字符串, 必需): 仓库名称。\n- blockIndex (整数, 必需): 仓库中的积木块索引。\n- position (整数, 可选): 恢复到编辑区的位置，不提供则追加到末尾。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」RestoreBlock「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nwarehouse:「始」default「末」,\nblockIndex:「始」0「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RestoreBlock",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "warehouse",
+            "blockIndex"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "warehouse": {
+              "type": "string",
+              "description": "源暂存仓库名称"
+            },
+            "blockIndex": {
+              "type": "integer",
+              "description": "仓库内从 0 开始的积木块索引"
+            },
+            "position": {
+              "type": "integer",
+              "description": "恢复插入到活跃列表的目标索引（省略时追加到末尾）"
+            }
+          }
+        },
+        "shortDescription": "从暂存仓库按索引取出积木块并恢复到活跃模块化列表"
       },
       {
         "command": "GetWarehouses",
-        "description": "功能: 获取所有仓库及其内容。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」GetWarehouses「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 获取所有仓库及其内容。\n参数:\n- agentId (字符串, 必需): Agent的ID。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」GetWarehouses「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetWarehouses",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            }
+          }
+        },
+        "shortDescription": "读取指定 Agent 的全部积木暂存仓库及其收纳积木列表"
       },
       {
         "command": "CreateWarehouse",
-        "description": "功能: 创建一个新的仓库。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- warehouseName (字符串, 必需): 新仓库的名称（不能为'default'）。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」CreateWarehouse「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nwarehouseName:「始」实验性内容「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 创建一个新的仓库。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- warehouseName (字符串, 必需): 新仓库的名称（不能为'default'）。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」CreateWarehouse「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nwarehouseName:「始」实验性内容「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreateWarehouse",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "warehouseName"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "warehouseName": {
+              "type": "string",
+              "description": "新建仓库名称（使用非 default 的自定义名称）"
+            }
+          }
+        },
+        "shortDescription": "为指定 Agent 新建一个自定义命名积木暂存仓库"
       },
       {
         "command": "RenameWarehouse",
-        "description": "功能: 重命名仓库（不能重命名'default'仓库）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- oldName (字符串, 必需): 原仓库名称。\n- newName (字符串, 必需): 新仓库名称。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」RenameWarehouse「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\noldName:「始」实验性内容「末」,\nnewName:「始」已验证模板「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 重命名仓库（不能重命名'default'仓库）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- oldName (字符串, 必需): 原仓库名称。\n- newName (字符串, 必需): 新仓库名称。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」RenameWarehouse「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\noldName:「始」实验性内容「末」,\nnewName:「始」已验证模板「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RenameWarehouse",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "oldName",
+            "newName"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "oldName": {
+              "type": "string",
+              "description": "原自定义仓库名称"
+            },
+            "newName": {
+              "type": "string",
+              "description": "新自定义仓库名称"
+            }
+          }
+        },
+        "shortDescription": "重命名指定 Agent 的一个自定义积木暂存仓库"
       },
       {
         "command": "DeleteWarehouse",
-        "description": "功能: 删除仓库及其所有内容（不能删除'default'仓库）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- warehouseName (字符串, 必需): 要删除的仓库名称。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」DeleteWarehouse「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nwarehouseName:「始」临时仓库「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 删除仓库及其所有内容（不能删除'default'仓库）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- warehouseName (字符串, 必需): 要删除的仓库名称。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」DeleteWarehouse「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\nwarehouseName:「始」临时仓库「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DeleteWarehouse",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "warehouseName"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "warehouseName": {
+              "type": "string",
+              "description": "待删除的自定义仓库名称"
+            }
+          }
+        },
+        "shortDescription": "删除指定 Agent 的自定义积木暂存仓库及其收纳积木"
       },
       {
         "command": "ListPresets",
-        "description": "功能: 列出预设模式的所有可用预设文件。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」ListPresets「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 列出预设模式的所有可用预设文件。\n参数:\n- agentId (字符串, 必需): Agent的ID。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」ListPresets「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListPresets",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            }
+          }
+        },
+        "shortDescription": "列出指定 Agent 可用的系统提示词预设文件（.md 与 .txt）"
       },
       {
         "command": "SetPreset",
-        "description": "功能: 选择并应用一个预设。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- presetPath (字符串, 必需): 预设文件的完整路径。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SetPreset「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\npresetPath:「始」/path/to/preset.md「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 选择并应用一个预设。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- presetPath (字符串, 必需): 预设文件的完整路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SetPreset「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\npresetPath:「始」/path/to/preset.md「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SetPreset",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "presetPath"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "presetPath": {
+              "type": "string",
+              "description": "预设文件（.md 或 .txt）的完整路径"
+            }
+          }
+        },
+        "shortDescription": "加载指定路径的预设提示词文件并应用到目标 Agent"
       },
       {
         "command": "SetPresetContent",
-        "description": "功能: 直接设置预设模式的提示词内容（不使用预设文件）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- content (字符串, 必需): 提示词内容。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SetPresetContent「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\ncontent:「始」自定义提示词内容...「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 直接设置预设模式的提示词内容（不使用预设文件）。\n参数:\n- agentId (字符串, 必需): Agent的ID。\n- content (字符串, 必需): 提示词内容。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PromptSponsor「末」,\ncommand:「始」SetPresetContent「末」,\nagentId:「始」_Agent_1761774023391_1761774023392「末」,\ncontent:「始」自定义提示词内容...「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SetPresetContent",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "content"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "description": "目标 Agent 唯一 ID"
+            },
+            "content": {
+              "type": "string",
+              "description": "自定义预设提示词文本内容"
+            }
+          }
+        },
+        "shortDescription": "直接设置指定 Agent 在预设模式下的自定义系统提示词文本"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约:\n1. 三模态提示词架构: 每个 Agent 拥有 `original`（原始富文本）、`modular`（模块化积木块与多轮换变体）与 `preset`（外部 `.md`/`.txt` 预设文件或自定义预设文本）三种模式，调用前可通过 `GetPromptMode` 与 `GetActivePrompt` 核对当前激活状态。\n2. 积木块与仓库管理: 模块化模式下积木块支持 `text` 与 `newline` 两类，单块可挂载多个 `variants` 并用 `SelectVariant` 切换；暂存积木通过 `HideBlock` 移入自定义 `warehouse`（默认 `default`），需要时通过 `RestoreBlock` 按索引恢复。"
 }
