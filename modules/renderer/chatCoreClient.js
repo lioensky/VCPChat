@@ -44,7 +44,7 @@ export function createChatCoreClient({
         turns.clear();
     }
 
-    async function applyTurn(turn, scope) {
+    async function applyTurn(turn, scope, live) {
         const id = turn.id;
         if (turn.gone) {
             if (turns.get(id)?.started) {
@@ -68,6 +68,11 @@ export function createChatCoreClient({
                 id, role: 'assistant', ...describe(scope), agentId: context.agentId, topicId: context.topicId,
                 content: '', isThinking: true, timestamp: Date.now(), context, streamOperationId: id,
             });
+            // 起气泡期间换了订阅：这条回复没人收尾了，丢掉（新订阅已接手同一条时除外）。
+            if (!live()) {
+                if (!turns.has(id)) stream.discardStreamingMessage(id);
+                return;
+            }
             state.started = true;
             onLive?.({ type: 'start', messageId: id, context });
             onChange?.();
@@ -132,7 +137,7 @@ export function createChatCoreClient({
         speaking = next;
     }
 
-    async function accept(frame, scope) {
+    async function accept(frame, scope, live) {
         let sync = false;
         if (frame.reset) {
             forget();
@@ -153,11 +158,16 @@ export function createChatCoreClient({
         }
         if (frame.queues) applyQueues(frame.queues);
         if (sync && scope) await history.sync(scope);
-        for (const turn of frame.turns || []) await applyTurn(turn, scope);
-        if (frame.activity) applyActivity(frame.activity);
+        // 处理期间可能换了话题：旧帧余下的部分作废，不然会在新订阅里留下没人收尾的回复。
+        for (const turn of frame.turns || []) {
+            if (!live()) return;
+            await applyTurn(turn, scope, live);
+        }
+        if (frame.activity && live()) applyActivity(frame.activity);
     }
 
     async function run(mine, signal, scope) {
+        const live = () => mine === generation && !disposed;
         for (let attempt = 0; mine === generation && !disposed;) {
             try {
                 const endpoint = await api.chatCoreView();
@@ -170,8 +180,8 @@ export function createChatCoreClient({
                 if (!response.ok) throw new Error(`视图订阅失败（HTTP ${response.status}）`);
                 attempt = 0;
                 for await (const frame of readFrames(response.body)) {
-                    if (mine !== generation || disposed) return;
-                    try { await accept(frame, scope); }
+                    if (!live()) return;
+                    try { await accept(frame, scope, live); }
                     catch (error) { reportError('[ChatCore] frame failed', error); }
                 }
             } catch (error) {

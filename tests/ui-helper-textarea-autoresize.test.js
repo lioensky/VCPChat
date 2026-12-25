@@ -468,7 +468,9 @@ test('Leonida theme VCPLeonidaMotion input mirror stays synchronized with {{VCPC
         electronAPI: {
             onCanvasContentUpdate: cb => { fx.reboundCanvasUpdate = cb; return () => {}; },
             onCanvasWindowClosed: cb => { fx.reboundCanvasClosed = cb; return () => {}; },
-            topicAdmissionSubmit: async req => { submitted.push(req); return { success: true, queued: true }; },
+            chatCoreCommand: async (name, req) => { assert.equal(name, 'submit'); submitted.push(req); return { success: true }; },
+            // 预加载里旧接口仍在，“先出气泡”以它是否存在为条件
+            topicAdmissionSubmit: async () => { throw new Error('主窗口发送应走聊天核心'); },
         },
         uiHelper: fx.uiHelper,
         modules: {
