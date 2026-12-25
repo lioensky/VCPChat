@@ -88,6 +88,7 @@ function createChatStreamHost({
             session: null, facts: null, decision: null, interrupted: false, terminal: null, kind: null, deferred: false, saved: false, write: null, error: null,
             questionId: null, claimed: false, retracted: false, removal: null, settling: null, settledOk: false,
             request: null, settleWhenDone: false, timer: null, retired: false,
+            left: false, // 侧聊标签已关，窗口还在：保存、收尾都按窗口已消失处理
             get sender() { return op.view.live ? op.view.sender : null; },
             finish() { op.streaming = false; },
         };
@@ -157,7 +158,8 @@ function createChatStreamHost({
         else {
             let key;
             try { key = conversationKey(target); } catch { return null; }
-            const pending = [...ops.values()].filter(entry => entry.key === key && !entry.saved && !entry.retired);
+            // 没收到内容就停下的不算未完成：没有正文可接，留不留由发起它的界面决定。
+            const pending = [...ops.values()].filter(entry => entry.key === key && !entry.saved && !entry.retired && !undecided(entry));
             op = pending.pop();
             earlier = pending.map(entry => entry.id); // 更早的几条也没存上
             // 已登记、会话还没就绪：等它就绪或结束再答复，否则界面会以为没有未完成的回复。
@@ -263,6 +265,11 @@ function createChatStreamHost({
         }).finally(() => clearTimeout(timer));
     }
 
+    /** 没收到内容就停下、还没决定留不留的侧聊回复。 */
+    const undecided = op => !op.entry.admitted && Boolean(op.terminal) && op.deferred;
+    /** 发起它的界面已经不在了，不会再有人认领。 */
+    const orphaned = op => op.handedOver || op.left;
+
     // 没有窗口参与时该怎么收尾：停在工具返回处的任务要接续，其余释放。
     function relayDue(op) {
         if (!op.decision || op.kind !== 'completed') return false;
@@ -287,7 +294,7 @@ function createChatStreamHost({
             return;
         }
         // 没有占用要还的：存上即完；换过文档的也不会再有窗口来认领。
-        const done = !op.entry.admitted && (op.saved || op.handedOver);
+        const done = !op.entry.admitted && (op.saved || orphaned(op));
         if (done || op.retracted || op.settleWhenDone || !op.view.live) void settle(op);
         else later(op, op.decision?.needsCompression && op.kind === 'completed' ? compactionTimeoutMs : settleTimeoutMs, settle);
     }
@@ -335,7 +342,7 @@ function createChatStreamHost({
         if (op.retracted || op.settledOk) return;
         if (!op.entry.admitted) {
             if (/_DELETED$/.test(op.error)) abandon(op); // 会话已被删除，不再写回
-            else if (op.handedOver || !op.view.live) later(op, settleTimeoutMs, commit);
+            else if (orphaned(op) || !op.view.live) later(op, settleTimeoutMs, commit);
             return;
         }
         void admission.retain(op.scope, op.token, op.error)
@@ -350,7 +357,8 @@ function createChatStreamHost({
         op.retired = true;
         if (!op.saved) { // 没有可提交的历史；只看状态的观察者要知道不会再有 committed
             if (op.entry.durable) fact(op, 'control', { type: 'withdrawn', ...(op.kind === 'failed' && op.terminal?.error ? { error: op.terminal.error } : {}) });
-            fact(op, 'close');
+            fact(op, 'close', op.unsaved ? { unsaved: true, message: op.unsaved } : undefined);
+            op.unsaved = null;
         }
         op.session = op.facts = null;
         op.meta = [];
@@ -392,6 +400,24 @@ function createChatStreamHost({
         op.removal = null;
         step(op);
         return result;
+    }
+
+    /**
+     * 侧聊标签关闭：界面不在了，窗口还在。没存上的由宿主接着重试，没收到内容的当场收尾。
+     * discarded：标签没关，用户放弃了归界面重试的这几条。
+     */
+    function leave(sender, scope, discarded = null) {
+        const view = views.get(sender);
+        let key;
+        try { key = conversationKey(scope); } catch { return; }
+        if (!view) return;
+        if (discarded) { for (const id of discarded) historyQueue.discard(scope, id); return; }
+        for (const op of [...ops.values()]) {
+            if (op.retired || op.key !== key || op.view !== view || op.entry.admitted || !op.entry.survives) continue;
+            op.left = true;
+            if (op.error && !op.saved) void commit(op);
+            else step(op);
+        }
     }
 
     /** 新文档就绪（preload 每个文档只调一次）：换观察者，把仍归宿主的运行从头接回去；撤回中的不接。 */
@@ -437,14 +463,19 @@ function createChatStreamHost({
         if (!op.entry.admitted && op.deferred && !op.retired) { // 一个字都没收到，以窗口显示的那句为准
             Object.assign(op.terminal.terminalMessage, { content: subject.content, finishReason: subject.finishReason });
         }
-        const result = await commit(op);
+        const present = !op.left, result = await commit(op);
         if (!view.live) return STALE; // 等待期间换了文档，提交后动作归新文档
         if (result.success) {
             op.claimed = true;
             retire(op);
             step(op);
-        } else if (!op.entry.admitted && !(op.handedOver && subject.keepRetrying)) { // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容，只在退出时替它再存一次。重开的窗口可以只催一次，仍由宿主重试
-            if (!op.retired) historyQueue.hold(op.scope, finalMessage(op));
+        } else if (!op.entry.admitted && !(orphaned(op) && subject.keepRetrying) && !(present && op.left)) { // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容，只在退出时替它再存一次。重开的界面可以只催一次，仍由宿主重试；等待期间界面已关闭的也归宿主
+            if (!op.retired) {
+                // 写进历史或用户不要它之前，运行态那边的另存一直留着：这时被强制结束，下次启动还能并回。
+                const { facts } = op;
+                op.unsaved = finalMessage(op);
+                historyQueue.hold(op.scope, op.unsaved, { onSettled: () => facts?.settled?.() });
+            }
             abandon(op);
         }
         return result;
@@ -455,8 +486,7 @@ function createChatStreamHost({
         if (quitting) return quitting;
         quitting = [];
         for (const op of [...ops.values()]) {
-            const undecided = Boolean(op.terminal) && op.deferred; // 收到内容前就停了，留不留由窗口决定
-            if (op.retired || op.saved || op.retracted || undecided) continue;
+            if (op.retired || op.saved || op.retracted || (op.terminal && op.deferred)) continue; // 收到内容前就停了，留不留由窗口决定
             if (!op.terminal) {
                 op.stop?.();
                 op.controller.abort('app-quit');
@@ -481,7 +511,7 @@ function createChatStreamHost({
         saveForQuit: () => Promise.all([...stopForQuit().map(commit), ...[...ops.values()].map(op => op.removal)]),
         /** 停下并交出当时还没写进历史的部分；再问给同一份。 */
         partialReplies: () => stopped ??= stopForQuit().map(op => ({ scope: op.scope, message: finalMessage(op) })),
-        begin, connect, emit, finish, attach, receipt, retract, subscribe, grant, isCurrent,
+        begin, connect, emit, finish, attach, leave, receipt, retract, subscribe, grant, isCurrent,
         preview: (op, value) => fact(op, 'preview', value),
         acknowledge(sender, message) { views.get(sender)?.watchers.get(message?.subscriptionId)?.ack(message); },
         unsubscribe(sender, id) {
@@ -491,7 +521,7 @@ function createChatStreamHost({
         },
         get(id) { const op = ops.get(id); return op?.streaming ? op : undefined; },
         /** 侧聊还有没收完或没存上的回复；主聊由话题准入计入。 */
-        hasActiveSideWork: () => [...ops.values()].some(op => op.entry.survives && !op.entry.admitted && !op.settledOk),
+        hasActiveSideWork: () => [...ops.values()].some(op => op.entry.survives && !op.entry.admitted && !op.settledOk && !undecided(op)),
         snapshot: () => [...ops.values()].filter(op => op.streaming).map(op => ({
             senderId: op.sender?.id ?? null, requestId: op.id, messageId: op.id, agentId: op.scope.itemId,
             topicId: op.scope.topicId, operation: 'chat:stream', cancelOnNavigation: !op.entry.survives,

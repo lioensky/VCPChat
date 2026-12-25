@@ -6,15 +6,14 @@ const { createRunJournal } = require('./journal');
 const { createPartialReplies, INTERRUPTED } = require('./partialReplies');
 const { createResidency } = require('./residency');
 const { STREAM_LEVELS } = require('../streamSubscriptions');
+const { readStartupSettings } = require('../../utils/startupSettings');
 
 /**
  * settings.json 的 streamRuntime。没写就是默认值；某一项或整个设为 false 退回原来的行为。
  * 会让别的程序连进来的 remote、以及把正文给桌面挂件看的 monitorTail 默认关闭，只有写 true 才开。
  */
 function readRuntimeSettings(file) {
-    let saved = {};
-    try { saved = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).streamRuntime ?? {}; }
-    catch { /* 首次运行没有设置文件，用默认值 */ }
+    let saved = readStartupSettings(file).streamRuntime ?? {};
     if (saved === false) saved = { resident: false, monitor: false, recovery: false };
     const { resident, monitor, recovery, monitorTail, remote, port } = saved;
     return { resident: resident !== false, monitor: monitor !== false, recovery: recovery !== false,
@@ -39,6 +38,7 @@ function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupRe
         else if (type === 'text') partials.text(run);
         else if (type === 'change' && run.state === 'saving') partials.settle(run);
         else if (type === 'change' && run.state === 'unsaved') partials.save(run);
+        else if (type === 'settled') partials.release(run);
         else if (type === 'end') {
             journal.done(run.operationId);
             if (run.outcome === 'unsaved') partials.keep(run);

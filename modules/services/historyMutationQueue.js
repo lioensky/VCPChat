@@ -32,6 +32,7 @@ const LOCKED = new Set(['EPERM', 'EACCES', 'EBUSY']); // Windows 上别的程序
 const QUIT_RETRY_MS = 100;
 const HELD_MS = 30000; // 窗口存终稿只要一瞬间；过了这么久还没存，就不再替它写
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const ASIDE_RETRY_MS = 200; // 另存没写上的回复时，新文件被杀毒或索引读着，最多等这么久
 const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 function lastConversationTime(history) {
@@ -344,13 +345,24 @@ class HistoryMutationQueue {
         if (jobs?.size === 0) this.waiting.delete(file);
     }
 
-    /** 终稿已生成，存不存、怎么存还由窗口决定：主进程先留一份，只在退出时写。temporary：窗口迟迟不存就算了。 */
-    hold(scope, message, { temporary = false } = {}) {
-        if (this.quitting) return this.keep([{ scope, message }]);
+    /**
+     * 终稿已生成，存不存、怎么存还由窗口决定：主进程先留一份，只在退出时写。temporary：窗口迟迟不存就算了。
+     * onSettled：已写进历史，或用户不要它了。
+     */
+    hold(scope, message, { temporary = false, onSettled = null } = {}) {
+        if (this.quitting) return this.keep([{ scope, message, onSettled }]);
         const now = Date.now();
         for (const [id, entry] of this.held) if (entry.until < now) this.held.delete(id);
-        this.held.set(message.id, { file: this.getHistoryPath(scope.itemId, scope.topicId), scope, message,
+        this.held.set(message.id, { file: this.getHistoryPath(scope.itemId, scope.topicId), scope, message, onSettled,
             sequence: ++this.sequence, until: temporary ? now + HELD_MS : Infinity });
+    }
+
+    /** 用户放弃了没存上的这一条。 */
+    discard(scope, messageId) {
+        const held = this.held.get(messageId);
+        if (held?.file !== this.getHistoryPath(scope.itemId, scope.topicId)) return;
+        this.held.delete(messageId);
+        held.onSettled?.();
     }
 
     /** 用户撤回了它。返回的函数把它放回来，供撤回失败时用。 */
@@ -368,8 +380,11 @@ class HistoryMutationQueue {
     /** 存上了，或之后的整份保存已经不要它。 */
     settleHeld(file, { history, sequence }) {
         for (const [id, entry] of this.held) {
-            if (entry.file === file && (sequence > entry.sequence || history.some(item => item?.id === id && !item.isThinking))) this.held.delete(id);
+            if (entry.file !== file || !(sequence > entry.sequence || history.some(item => item?.id === id && !item.isThinking))) continue;
+            this.held.delete(id);
+            entry.onSettled?.();
         }
+        for (const [id, entry] of this.kept) if (entry.file === file && history.some(item => item?.id === id)) entry.onSettled?.();
     }
 
     /** 退出开始后的每次写入都并入停下的回复，隐藏窗口的整份旧历史盖不掉它们。 */
@@ -379,8 +394,8 @@ class HistoryMutationQueue {
     }
 
     keep(replies) {
-        for (const { scope, message } of replies) {
-            if (!this.kept.has(message.id)) this.kept.set(message.id, { file: this.getHistoryPath(scope.itemId, scope.topicId), scope, message });
+        for (const { scope, message, onSettled } of replies) {
+            if (!this.kept.has(message.id)) this.kept.set(message.id, { file: this.getHistoryPath(scope.itemId, scope.topicId), scope, message, onSettled });
         }
     }
 
@@ -388,11 +403,12 @@ class HistoryMutationQueue {
         this.keep(replies);
         if (this.quitting) return;
         this.quitting = true;
-        for (const { file, scope, message, sequence, until } of this.held.values()) {
+        for (const { file, scope, message, onSettled, sequence, until } of this.held.values()) {
             // 后来的整份保存还没写完：里面没有它，说明窗口已经删掉。
             const dropped = [this.writing.get(file), ...this.waiting.get(file) ?? []]
                 .some(job => job?.sequence > sequence && !job.history.some(item => item?.id === message.id));
-            if (!dropped && until >= Date.now()) this.keep([{ scope, message }]);
+            if (dropped) onSettled?.();
+            else if (until >= Date.now()) this.keep([{ scope, message, onSettled }]);
         }
         this.held.clear();
     }
@@ -442,6 +458,7 @@ class HistoryMutationQueue {
             }
         });
         const deadline = Date.now() + retryMs;
+        const asideDeadline = Date.now() + Math.max(retryMs, ASIDE_RETRY_MS); // 各话题合计
         const files = new Map([...this.kept.values()].map(entry => [entry.file, entry.scope]));
         for (const [file, { descriptor }] of this.writing) files.set(file, descriptor);
         for (const [file, [{ descriptor }]] of this.waiting) files.set(file, descriptor);
@@ -453,7 +470,7 @@ class HistoryMutationQueue {
             const setAside = () => {
                 const lost = !disk ? [...this.kept.values()].filter(entry => entry.file === file).map(entry => entry.message)
                     : next.filter(item => item?.role === 'assistant' && item.id && !item.isThinking && !disk.some(old => old?.id === item.id && !old.isThinking));
-                try { this.pending.add(file, scope, lost); }
+                try { this.pending.add(file, scope, lost, asideDeadline); }
                 catch (error) { this.logger.warn('[Quit] 没写上的回复也没能另存:', error.message); }
             };
             try {

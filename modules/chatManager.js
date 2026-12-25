@@ -3254,7 +3254,8 @@ export const chatManager = (() => {
                     let persistenceError = null;
                     if (historyForSave && !historyForSave.error) {
                         // Remove any lingering 'thinking' message and add the new one
-                        const finalHistory = historyForSave.filter(msg => msg.id !== thinkingMessage.id);
+                        // 界面里由应用收着、还没存上的回复要一并带着，少了它会被当成删除。
+                        const finalHistory = (request?.withUnsavedReply?.(historyForSave) ?? historyForSave).filter(msg => msg.id !== thinkingMessage.id);
                         finalHistory.push(assistantMessage);
                         // Same anchor the streaming path records, so agents with streaming off are measured by provider usage too.
                         const contextUsage = providerUsageAnchor(response.usage, finalHistory, finalHistory.length - 1);

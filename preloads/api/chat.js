@@ -122,6 +122,7 @@ module.exports = {
         // target 是消息 ID 或话题；level 1 状态、2 尾部、3 实时（默认）。没有活动运行或无权查看时返回 null
         subscribeChatStream: invoke('chat-stream:subscribe', 'target', 'level'),
         unsubscribeChatStream: send('chat-stream:unsubscribe', 'subscriptionId'),
+        leaveChatStream: send('chat-stream:leave', 'scope', 'discarded'), // 侧聊标签关闭，之后由主进程收尾；给出消息 ID 时只是放弃这几条没存上的
         ackChatStream: send('chat-stream:ack', 'message'),
         onChatStreamPacket: on('chat-stream:packet'),
         onVCPStreamChunk: on('vcp-stream-chunk'),

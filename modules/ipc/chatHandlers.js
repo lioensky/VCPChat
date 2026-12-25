@@ -496,8 +496,7 @@ function initialize(mainWindow, context) {
 
     // 只在启动时读一次：同一次运行里归属规则不变，新旧两条提交路径不会混用。
     // 默认全部打开，设置里写 false 才走旧路径；首次运行没有设置文件，同样按打开处理。
-    let saved = {};
-    try { saved = fs.readJsonSync(path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json')) || {}; } catch { /* 没有设置文件 */ }
+    const saved = require('../utils/startupSettings').readStartupSettings(path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json'));
     const hosted = { // 入口 → 是否归宿主，每个入口单独开关
         main: saved.mainChatStreamHost !== false && Boolean(contextService?.queuePreview),
         side: saved.sideChatStreamHost !== false,
@@ -539,6 +538,7 @@ function initialize(mainWindow, context) {
     ipcMain.handle('chat-stream-host:retract', (event, scope, token, messages, document) =>
         (hosted.main && isMainWindow(event.sender) ? streamHost.retract(event.sender, scope, token, messages, document) : null));
     ipcMain.on('chat-stream:unsubscribe', (event, subscriptionId) => streamHost?.unsubscribe(event.sender, subscriptionId));
+    ipcMain.on('chat-stream:leave', (event, scope, discarded) => streamHost?.leave(event.sender, scope, discarded));
     ipcMain.on('chat-stream:ack', (event, message) => streamHost?.acknowledge(event.sender, message));
 
     ipcMain.handle('composer-drafts:take', async () => {

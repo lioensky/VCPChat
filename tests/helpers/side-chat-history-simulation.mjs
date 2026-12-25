@@ -22,14 +22,14 @@ export const oldHistory = () => [0, 1, 2].flatMap(i => [
     { id: `sr${i}`, role: 'assistant', content: `旧答${i}`, timestamp: 1005 + i * 10 },
 ]);
 
-/** 一个侧聊标签。world.page 是当前页面；open() 相当于刷新后重新挂载。lag() 给出读写历史额外要等的毫秒数，模拟慢磁盘。 */
-export async function createWorld({ history = oldHistory(), onWrite = null, lag = null } = {}) {
-    const f = await fixture({ enabled: false, settings: { sideChatStreamHost: true } });
+/** 一个侧聊标签，fork 时是分支（关掉还能重开）。world.page 是当前页面；open() 相当于刷新后重新挂载，page.reopen() 是在同一页面关掉标签再打开。lag() 给出读写历史额外要等的毫秒数，模拟慢磁盘。 */
+export async function createWorld({ history = oldHistory(), onWrite = null, lag = null, fork = false, ...setup } = {}) {
+    const f = await fixture({ enabled: false, settings: { sideChatStreamHost: true }, ...setup });
     const file = f.topicHistory(TOPIC, history);
     const streams = [];
     f.network.respond = () => { streams.push({ controller: f.network.stream, text: '', done: false, n: streams.length }); };
     if (onWrite) f.writes.push = onWrite;
-    const world = { f, file, streams, sent: [], page: null, open, menu, submit, write, finish, close };
+    const world = { f, file, streams, sent: [], page: null, streamOutput: true, open, menu, submit, write, finish, close };
 
     async function open({ early = false } = {}) {
         if (world.page) { world.page.alive = false; f.reload(); }
@@ -108,10 +108,24 @@ export async function createWorld({ history = oldHistory(), onWrite = null, lag 
             elements: {}, mainRendererFunctions: {},
         });
         world.page = page;
-        page.handle = await mountSideChatSurface(doc.getElementById('mount'), { chatCapabilities, descriptor: { id: 'side', model: 'm', contextMode: 'references-only',
-            parent: { itemId: scope.itemId, topicId: 'parent' }, child: { itemId: scope.itemId, topicId: TOPIC, config: { model: 'm', streamOutput: true } } } });
-        page.form = doc.querySelector('form');
+        page.ready = () => !doc.querySelector('.side-chat-send-btn')?.disabled;
+        page.mount = async () => {
+            // 标签描述符不带助手名和头像，与产品一致（side-pane/tab-types/chat.js）
+            page.handle = await mountSideChatSurface(doc.getElementById('mount'), { chatCapabilities, descriptor: { id: 'side', model: 'm', contextMode: 'references-only',
+                ...(fork ? { forkFromTopicId: 'sidechat_1_aa' } : {}), parent: { itemId: scope.itemId, topicId: 'parent' },
+                child: { itemId: scope.itemId, topicId: TOPIC, config: { name: '甲助手', model: 'm', streamOutput: world.streamOutput } } } });
+            page.form = doc.querySelector('form');
+        };
+        page.reopen = async () => {
+            const result = await page.handle.requestClose();
+            if (result.closed === false) return result;
+            await page.handle.dispose('tab-closed');
+            doc.getElementById('mount').replaceChildren();
+            await page.mount();
+            return result;
+        };
         page.busy = () => page.form.hasAttribute('aria-busy');
+        await page.mount();
         return page;
     }
     /** 打开这条消息的右键菜单，返回菜单项；没有这一项时返回 null。 */
@@ -138,12 +152,13 @@ export async function createWorld({ history = oldHistory(), onWrite = null, lag 
     async function close() {
         if (world.page) { world.page.alive = false; await Promise.race([world.page.handle.dispose(), pause(200)]).catch(() => {}); }
         delete globalThis.VCPAttachmentEditHelper;
+        f.closeWindow(); // 订阅随窗口结束，不再等确认
         await Promise.race([f.close(), pause(500)]);
     }
     return world;
 }
 
-const WEIGHTS = { send: 5, chunk: 7, finish: 4, stop: 1, remove: 3, edit: 3, attach: 3, regenerate: 2, fail: 1, retry: 3, reload: 1.2, attachMain: 2, reloadTwice: 0.2 };
+const WEIGHTS = { send: 5, chunk: 7, finish: 4, stop: 1, remove: 3, edit: 3, attach: 3, regenerate: 2, fail: 1, retry: 3, reload: 1.2, reopen: 1.5, attachMain: 2, reloadTwice: 0.2 };
 
 export async function simulate(seed, { steps = 45, trace = false, slow = 0 } = {}) {
     let state = seed * 2654435761 >>> 0;
@@ -159,7 +174,7 @@ export async function simulate(seed, { steps = 45, trace = false, slow = 0 } = {
     const violate = (...parts) => { violations.push(parts.join(' ')); note(`!! ${parts.join(' ')}`); };
     const removable = new Set(), gone = new Set(), edits = new Map(), attached = new Map(), landed = new Set();
     let previous = oldHistory();
-    const world = await createWorld({ onWrite: observe, lag: slow ? () => (random() < 0.5 ? random() * slow : 0) : null }), { f, streams } = world;
+    const world = await createWorld({ onWrite: observe, fork: true, lag: slow ? () => (random() < 0.5 ? random() * slow : 0) : null }), { f, streams } = world;
 
     function observe(history) {
         const ids = history.map(message => message.id), before = previous.map(message => message.id);
@@ -195,7 +210,12 @@ export async function simulate(seed, { steps = 45, trace = false, slow = 0 } = {
     };
     let questions = 0, version = 0;
     const actions = {
-        send() { if (!world.page.busy() && !world.page.doc.querySelector('.side-chat-textarea').disabled) { note(`发送 问${questions + 1}`); world.submit(`问${++questions}`); } },
+        // 刚打开的界面还在读历史，发送会被忽略：等它就绪。正在生成的不等
+        async send() {
+            const ready = () => world.page.ready() && !world.page.busy();
+            for (let i = 0; i < 60 && !ready() && streams.every(stream => stream.done); i++) await pause(5);
+            if (ready() && !world.page.doc.querySelector('.side-chat-textarea').disabled) { note(`发送 问${questions + 1}`); world.submit(`问${++questions}`); }
+        },
         chunk() { const stream = pick(streams.filter(entry => !entry.done)); if (stream) world.write(stream, `[${stream.n}]${stream.text.length}；`); },
         finish() { const stream = pick(streams.filter(entry => !entry.done && entry.text)); if (stream) { note(`写完 ${stream.n}`); world.finish(stream); } },
         stop() {
@@ -243,13 +263,21 @@ export async function simulate(seed, { steps = 45, trace = false, slow = 0 } = {
         fail() { f.control.failWrites = 1 + Math.floor(random() * 2); note(`写盘失败×${f.control.failWrites}`); },
         retry() { const badge = world.page.doc.querySelector('.side-chat-persistence-badge'); if (!badge.hidden) { note('重试保存'); badge.click(); } },
         reload,
+        // 关标签等同停止；有没存上的就不让关
+        async reopen() {
+            note('关掉标签再重开');
+            const { page } = world;
+            for (const stream of streams) if (!landed.has(stream.text) && !page.doc.querySelector('.side-chat-stop-btn').hidden) stream.stopped = true;
+            const result = await page.reopen();
+            if (result.closed === false) note(`   没关：${result.reason}`);
+        },
         async reloadTwice() { await reload(); await reload(); },
         async attachMain() { if (!world.page.attached) { world.page.attached = true; note('主聊接回'); await world.page.raw.attach(); } },
     };
     const total = Object.values(WEIGHTS).reduce((sum, weight) => sum + weight, 0);
     try {
         await world.open();
-        await pause(20);
+        while (!world.page.ready()) await pause(5);
         for (let step = 0; step < steps; step++) {
             let left = random() * total;
             await actions[Object.entries(WEIGHTS).find(([, weight]) => (left -= weight) < 0)[0]]();

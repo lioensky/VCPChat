@@ -92,8 +92,9 @@ export async function mountSideChatSurface(container, {
     const selectedItem = {
         id: descriptor.child.itemId,
         type: 'agent',
-        name: descriptor.parent.name,
-        avatarUrl: descriptor.parent.avatar,
+        // 标签描述符不带名字和头像，取助手配置；否则等首字的气泡上显示的是助手 ID。
+        name: descriptor.parent.name || clonedConfig.name,
+        avatarUrl: descriptor.parent.avatar || clonedConfig.avatarUrl,
         config: clonedConfig,
         model: currentModel,
         systemPrompt: clonedConfig?.systemPrompt,
@@ -132,6 +133,7 @@ export async function mountSideChatSurface(container, {
     let isDeletingMessage = false;
     let isSavingMessageEdit = false;
     const pendingHistoryWrites = new Set();
+    const replyScope = { itemType: 'agent', itemId: descriptor.child.itemId, topicId: descriptor.child.topicId };
     const childRef = [descriptor.child.itemId, 'agent', descriptor.child.topicId];
     // 回复是否归应用级宿主：终稿由主进程写入，窗口卸载只是不再看。
     let repliesHosted = false;
@@ -212,6 +214,7 @@ export async function mountSideChatSurface(container, {
     let isComposing = false;
     let activeOperation = null;
     let activeSendController = null;
+    let activeRound = null; // 正在进行的一轮，做完才兑现
     let submitInteractiveContent = null;
     let hasUnsavedChanges = false;
     let lastPersistenceError = null;
@@ -751,7 +754,7 @@ export async function mountSideChatSurface(container, {
         scheduleInputSave();
 
         // 用户消息被撤回（未发出/发送失败）时才把草稿和引用放回输入框
-        await runSend(payload, submittedAttachments, () => {
+        await trackRound(runSend(payload, submittedAttachments, () => {
             // 生成期间输入框可用，撤回时用户可能已经写了下一句：放回的提问接在前面，两段都不丢
             if (submittedText) textarea.value = textarea.value ? `${submittedText}\n${textarea.value}` : submittedText;
             for (const ref of submittedReferences) {
@@ -760,8 +763,14 @@ export async function mountSideChatSurface(container, {
             attachmentsOwner.restore(pickedAttachments);
             renderReferences();
             scheduleInputSave();
-        });
+        }));
     };
+    function trackRound(round) {
+        activeRound = round;
+        const done = () => { if (activeRound === round) activeRound = null; };
+        round.then(done, done);
+        return round;
+    }
 
     async function runSend(payload, submittedAttachments, restoreDraft, replacedMessageIds = []) {
         // 停止按钮从准备阶段就可用：父快照、落盘和请求组装也属于这一轮。
@@ -865,7 +874,7 @@ export async function mountSideChatSurface(container, {
         if (isDisposed || !isHistoryLoaded || isDeletingMessage || isSavingMessageEdit || isRegenerating || activeSendController || form.hasAttribute('aria-busy')) return;
         isRegenerating = true;
         try {
-            await regenerateNow(assistantId);
+            await trackRound(regenerateNow(assistantId));
         } finally {
             isRegenerating = false;
         }
@@ -1139,6 +1148,7 @@ export async function mountSideChatSurface(container, {
                 if (!confirmed || isDisposed) return;
                 if (reattached?.unsavedId) { if (!await takeOverUnsaved()) return; }
                 else if (!hasUnsavedChanges || discarding !== pendingSaveHistory) return;
+                chatCapabilities?.electronAPI?.leaveChatStream?.(replyScope, [...unsavedHere]);
                 unsavedHere.clear();
                 discardUnsaved();
                 uiHelper.showToastNotification?.('已放弃未保存的历史更改', 'info');
@@ -1452,8 +1462,7 @@ export async function mountSideChatSurface(container, {
                 return { closed: false, reason: 'DELETE_PENDING' };
             }
             if (hasUnsavedChanges) {
-                chatCapabilities?.uiHelper?.showToastNotification?.('无法关闭标签页：存在未保存的历史记录。请点击保存徽标重试，或右键点击徽标放弃更改。', 'warning');
-                return { closed: false, reason: 'UNSAVED_CHANGES' };
+                return refuseUnsaved();
             }
             // 分形子分支关闭 Tab 时不删除子话题（随时可在脉络图中重开）；
             // 根侧聊（forkFromTopicId 为空）保留原关闭确认与删除语义
@@ -1477,16 +1486,27 @@ export async function mountSideChatSurface(container, {
                     await surface.cancelMessage();
                 } catch {}
             }
+            // 分支关掉还能重开：这一轮可能正在保存，等它有了结果再看有没有没存上的。根侧聊的记录随后删除，不必等。
+            if (isBranch) {
+                await activeRound?.catch(() => {});
+                if (hasUnsavedChanges) return refuseUnsaved();
+            }
             return { closed: true };
         },
         dispose: (reason = 'side-chat-unmounted') => releaseSurface(reason)
     });
+
+    function refuseUnsaved() {
+        chatCapabilities?.uiHelper?.showToastNotification?.('无法关闭标签页：存在未保存的历史记录。请点击保存徽标重试，或右键点击徽标放弃更改。', 'warning');
+        return { closed: false, reason: 'UNSAVED_CHANGES' };
+    }
 
     async function teardownSurface(reason) {
         if (isDisposed) return;
         const keepReply = reason === 'window-unload' && repliesHosted && activeOperation?.streaming === true;
         const draftFlush = flushInputSave();
         isDisposed = true;
+        if (reason !== 'window-unload') chatCapabilities?.electronAPI?.leaveChatStream?.(replyScope);
         reattached?.release();
         pendingRun?.dispose();
         for (const run of earlierRuns) run.dispose();

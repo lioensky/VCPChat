@@ -8,7 +8,8 @@ const TEMPORARY = /^(?:assistant_chat$|voicechat_)/; // 划词助手、语音是
  * 当前正在生成的回复，设计见 docs/VChat-Stream-Core-Pn-Runtime.md。
  * 只在宿主登记正文订阅的地方旁听（observe），不解释正文、不写历史，自己出错也不影响宿主。
  *
- * 每次运行交给监听者的事件：open、change（状态变了）、text（收到新内容）、end（saved | closed | replaced | unsaved）。
+ * 每次运行交给监听者的事件：open、change（状态变了）、text（收到新内容）、end（saved | closed | replaced | unsaved），
+ * settled（以 unsaved 结束的，后来由窗口写进了历史，或用户不要了）。
  * 状态：generating 生成中，tools 工具执行中，saving 已生成正在保存，unsaved 没存上、宿主还会再试。
  */
 function createRunRegistry({ logger = console, now = Date.now } = {}) {
@@ -70,7 +71,8 @@ function createRunRegistry({ logger = console, now = Date.now } = {}) {
                     safely('commit', () => end(run, 'saved'));
                     return accepted;
                 },
-                /** unsaved：没有写进历史，也不会再试；message 是没写成的那条。 */
+                settled() { safely('settled', () => emit('settled', run)); },
+                /** unsaved：没有写进历史，宿主不会再试；message 是没写成的那条。 */
                 close({ unsaved = false, message = null } = {}) {
                     const accepted = source.close();
                     safely('close', () => { run.message = message; end(run, unsaved ? 'unsaved' : 'closed'); });

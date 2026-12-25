@@ -30,9 +30,11 @@ async function waitFor(predicate, message = 'condition not reached') {
 // 各入口默认打开；测试只打开自己要看的，其余明确关闭。
 const ALL_OFF = { sideChatStreamHost: false, assistantStreamHost: false, voiceStreamHost: false, mainChatStreamFacts: false, chatWindowStreamFacts: false };
 
-async function fixture({ enabled = true, needsBody = () => true, settings = {}, runtime = null } = {}) {
+// defaults：不写设置文件，完全按默认值走。prepare(root)：初始化之前自己放设置文件。
+async function fixture({ defaults = false, prepare = null, enabled = true, needsBody = () => true, settings = {}, runtime = null } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-host-'));
-    fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ ...ALL_OFF, mainChatStreamHost: enabled, ...settings }));
+    if (!defaults) fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ ...ALL_OFF, mainChatStreamHost: enabled, ...settings }));
+    prepare?.(root);
     const userData = path.join(root, 'UserData');
     const historyFile = path.join(userData, scope.itemId, 'topics', scope.topicId, 'history.json');
     fs.mkdirSync(path.dirname(historyFile), { recursive: true });
@@ -66,8 +68,9 @@ async function fixture({ enabled = true, needsBody = () => true, settings = {}, 
     const requests = [];
     const network = async (url, options) => {
         if (url.endsWith('/interrupt')) { requests.push(JSON.parse(options.body)); return Response.json({ success: true }); }
-        const body = new ReadableStream({ start(controller) { network.stream = controller; } });
-        options.signal.addEventListener('abort', () => { network.aborted = true; try { network.stream.error(new DOMException('stop', 'AbortError')); } catch {} }, { once: true });
+        let own; // 几条同时在生成时，停一条不影响别的
+        const body = new ReadableStream({ start(controller) { own = network.stream = controller; } });
+        options.signal?.addEventListener('abort', () => { network.aborted = true; try { own.error(new DOMException('stop', 'AbortError')); } catch {} }, { once: true });
         return network.respond?.() ?? new Response(body);
     };
     const module = { exports: {} };

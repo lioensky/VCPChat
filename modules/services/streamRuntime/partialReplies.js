@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const { rmSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { renameOver } = require('../../utils/atomicReplace');
 const { buildTerminalPayload } = require('../../chat/streamTerminalPayload.js');
 
 const INTERRUPTED = '应用意外退出，这条回复没有完成';
@@ -35,6 +36,7 @@ function buildMessage(run) {
 function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX_CHARS, logger = console, setTimer = setTimeout, clearTimer = clearTimeout }) {
     let stopped = false;
     const closing = new Set(); // 不再更新、还没写完或删完的
+    const kept = new Map(); // operationId → 没写进历史、留着的
     const files = new Map(); // operationId → { file, timer, next, writing, closed }
     const fileOf = run => path.join(dir, `z-${createHash('sha256').update(run.operationId).digest('hex').slice(0, 32)}.json`);
 
@@ -48,7 +50,7 @@ function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX
         const temp = `${entry.file}.tmp`, handle = await fs.open(temp, 'w');
         try { await handle.writeFile(body); await handle.sync(); } finally { await handle.close(); }
         if (entry.dropped) await fs.rm(temp, { force: true });
-        else await fs.rename(temp, entry.file);
+        else await renameOver(temp, entry.file);
     }
 
     /** 一次写一份；写的途中又来的只留最新的，磁盘慢时不积压全文。 */
@@ -89,8 +91,8 @@ function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX
         return entry;
     }
 
-    function remove(run) {
-        const entry = finish(run);
+    const remove = run => discard(finish(run));
+    function discard(entry) {
         if (!entry) return;
         entry.next = null;
         entry.dropped = true;
@@ -118,13 +120,19 @@ function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX
             entry.timer = setTimer(() => { entry.timer = null; save(run); }, saveEveryMs);
         },
         save, remove,
-        /** 没能写进历史，也不会再试：最后存一份留着，下次启动并回。 */
+        /** 没能写进历史，宿主不会再试：最后存一份留着，下次启动并回；release 时删掉。 */
         keep(run) {
             save(run);
             const entry = finish(run);
+            if (entry) kept.set(run.operationId, entry);
             if (!entry?.writing) return;
             closing.add(entry);
             entry.writing.then(() => closing.delete(entry));
+        },
+        /** keep 的那条后来写进了历史，或用户不要了。 */
+        release(run) {
+            discard(kept.get(run.operationId));
+            kept.delete(run.operationId);
         },
         /** 系统关机时用：该删还没删完的当场删掉，等不了异步。 */
         flushRemovedSync() {
