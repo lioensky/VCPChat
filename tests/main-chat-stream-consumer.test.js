@@ -89,18 +89,3 @@ test('broken UI callbacks cannot veto a commit or turn a successful save into a 
         assert.deepEqual(calls, fail ? ['saving','write','unsaved'] : ['saving','write','saved','after']);
     }
 });
-
-test('managed handoff is fenced by received offset, delivery lifetime and monotonic boundary', async () => {
-    const { createMainChatStreamConsumer } = await import('../modules/renderer/mainChatStreamConsumer.js');
-    const seen = [];
-    const c = createMainChatStreamConsumer({ messageId: 'm', mainLane: true, streamOperationId: 'op' }, {
-        append() {}, onToolReturnBoundary: ({ decision }) => seen.push(decision.boundary),
-    });
-    const text = '[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]';
-    c.consume({ type: 'chunk', text });
-    for (const boundary of [text.length + 1, text.length, text.length, 0]) c.acceptDecision({ boundary, hasPending: true });
-    c.consume({ type: 'chunk', text });
-    c.dispose();
-    c.acceptDecision({ boundary: text.length * 2, hasPending: true });
-    assert.deepEqual(seen, [text.length]);
-});

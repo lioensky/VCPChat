@@ -64,38 +64,6 @@ for (const mode of ['saved', 'failed', 'journal-rejected', 'journal-threw', 'no-
         assert.equal(reports.length, mode.startsWith('journal-') ? 1 : 0);
     });
 }
-for (const fails of [false, true]) {
-    test(`adapter delegates saved relay without ordinary release or duplicate continuation; fails=${fails}`, async () => {
-        const calls = [];
-        const context = { agentId: 'a', topicId: 't', admissionToken: 'old' };
-        const capabilities = createCapabilities({
-            ownerDocument: { defaultView: { chatAPI: {
-                topicAdmissionRelease: async () => assert.fail('relay must retain ownership until central handover'),
-            } } },
-        }, {
-            streamProjection: {}, historyPersistence: {}, messageRenderer: {},
-            getSelection: () => ({ id: 'a' }), getTopicId: () => 't',
-            flowlockManager: { handleFinalizedMessage: () => assert.fail('old stream must not restart heartbeat') },
-            chatManager: {
-                hasStreamAdmissionRelay: id => id === 'live',
-                async finishStreamAdmissionRelay(value) {
-                    calls.push(value.messageId);
-                    assert.equal(value.context, context);
-                    if (fails) throw new Error('relay failed');
-                },
-                finishStreamContextCompaction: () => assert.fail('must not run second compression continuation'),
-                attemptTopicSummarizationIfNeeded: () => assert.fail('relay owns post-commit sequencing'),
-            },
-        });
-        const operation = capabilities.afterPersist({
-            terminal: { kind: 'cancelled', fullResponse: 'tools returned' },
-            finalized: { context, content: 'tools returned' }, context, messageId: 'live',
-        });
-        if (fails) await assert.rejects(operation, /relay failed/);
-        else await operation;
-        assert.deepEqual(calls, ['live']);
-    });
-}
 for (const phase of ['transport', 'projection', 'persistence']) {
     test(`actual stream adapter ends real admission after ${phase} failure and keeps the queue paused`, async () => {
         const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');

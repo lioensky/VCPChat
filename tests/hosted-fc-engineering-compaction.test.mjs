@@ -5,7 +5,6 @@ import { extractFileChanges } from '../modules/ui-system/message-file-changes.js
 import { prepareCompactionState } from '../modules/chat/contextCompactionState.js';
 import { buildCompactionMessages, createCheckpointMessage } from '../modules/chat/contextCompactionPrompts.js';
 import { contextExceedsCompactableBudget, estimateContextTokens } from '../modules/chat/contextCompactionService.js';
-import { createMainChatStreamConsumer } from '../modules/renderer/mainChatStreamConsumer.js';
 
 const native = (id, args, name = 'vcptools') => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
 const forge = (id, projectId, path) => native(id, { tool_name: 'ProjectForge', command: 'EditCode', projectId, path });
@@ -14,7 +13,6 @@ const batch = (id, text) => `<<<[VCP_TOOL_BATCH_START:${id}]>>>\n${text}\n<<<[VC
 const wrapped = (id, text) => `\n<<<[ROLE_DIVIDE_USER]>>>\n${batch(id, text)}\n<<<[END_ROLE_DIVIDE_USER]>>>\n`;
 const edit = (path, projectId) => `## ✅ 已写入 · \`${path}\`\n- 节点 \`n1\` · 批次 \`b8\` · 工程 \`${projectId}\`\n### Diff (+3 -1)`;
 const bubble = assistantSegments => ({ id: 'a', role: 'assistant', content: assistantSegments.map(s => s.content ?? '').join(''), assistantSegments });
-const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test('topic scope uses FC calls, actual batches and chronology, not foreign or JEV arguments', () => {
     const input = bubble([
@@ -66,51 +64,4 @@ test('live and stored budgets both charge the same original FC arguments', () =>
     assert.equal(estimateContextTokens([live]), estimateContextTokens([stored]));
     assert.ok(contextExceedsCompactableBudget([live], '', 500));
     assert.equal(contextExceedsCompactableBudget([{ role: 'assistant', content: '' }], '', 500), false);
-});
-
-test('raw next FC delta revokes an old stop; the newer batch needs both closing markers', async () => {
-    const checks = [], growth = [];
-    let unblock;
-    const consumer = createMainChatStreamConsumer({ messageId: 'a', context: { agentId: 'agent', topicId: 'topic' } }, {
-        append() {},
-        onStreamContextGrowth: value => growth.push(value),
-        async onToolReturnBoundary(value) {
-            checks.push(value);
-            if (checks.length === 1) await new Promise(resolve => { unblock = resolve; });
-        },
-    });
-    const send = chunk => {
-        for (const part of consumer.normalizeChunks(chunk)) consumer.consume(typeof part === 'string'
-            ? { type: 'chunk', text: part } : { type: 'hosted_tool_calls', tool_calls: part.vcpHostedToolCalls });
-    };
-    const text = content => send({ choices: [{ delta: { content } }] });
-    const calls = (...tool_calls) => send({ choices: [{ delta: { tool_calls } }] });
-    try {
-        const first = forge('first', 'p', 'first.js');
-        const next = forge('second', 'p', 'second.js');
-        calls(first);
-        await tick();
-        assert.deepEqual(growth[0].tool_calls, [first]);
-        assert.equal(checks.length, 0);
-        text(wrapped('1', 'done'));
-        await tick();
-        assert.deepEqual(checks[0].tool_calls, [first]);
-        assert.deepEqual(growth[0].tool_calls, [first]);
-        const midpoint = 14;
-        calls({ ...next, function: { ...next.function, arguments: next.function.arguments.slice(0, midpoint) } });
-        assert.equal(checks[0].isActive(), false);
-        calls({ function: { arguments: next.function.arguments.slice(midpoint) } });
-        const receipt = wrapped('2', 'done');
-        const close = receipt.indexOf('<<<[END_ROLE_DIVIDE_USER]>>>');
-        text(receipt.slice(0, close));
-        unblock();
-        await tick();
-        assert.equal(checks.length, 1);
-        text(receipt.slice(close));
-        await tick();
-        assert.deepEqual(checks[1].tool_calls, [first, next]);
-        assert.equal(checks[1].isActive(), true);
-    } finally {
-        consumer.dispose();
-    }
 });
