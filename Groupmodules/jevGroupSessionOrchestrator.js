@@ -68,6 +68,7 @@ class JevGroupSessionOrchestrator {
             trigger: null,
             queue: [],
             manualQueue: [],
+            pendingTurnInstruction: null,
             currentAgentId: null,
             historyRevision: 0,
             arbitrationRevision: 0,
@@ -194,6 +195,24 @@ class JevGroupSessionOrchestrator {
         return this._snapshot(session);
     }
 
+    /**
+     * 点名签收：把指定成员提到 manualQueue 队首，并挂载一次性附加指令（仅对该成员生效一次，不改自治预算或模式）。
+     */
+    pinNextSpeaker(groupId, topicId, agentId, instruction = '') {
+        const session = this._getOrCreate(groupId, topicId);
+        if (!agentId) return this._snapshot(session);
+        session.manualQueue = [agentId, ...session.manualQueue.filter(id => id !== agentId)];
+        session.queue = session.queue.filter(id => id !== agentId);
+        if (typeof instruction === 'string' && instruction.trim()) {
+            session.pendingTurnInstruction = { agentId, text: instruction.trim() };
+        }
+        this._emit(session, 'group_queue_updated', {
+            reason: 'pinned_speaker',
+            enqueuedAgentId: agentId
+        });
+        return this._snapshot(session);
+    }
+
     async handoffAdmission(groupId, topicId, token) {
         if (typeof token !== 'string' || !token) throw new TypeError('Admission token required');
         const session = this._getOrCreate(groupId, topicId);
@@ -258,14 +277,24 @@ class JevGroupSessionOrchestrator {
         if (session.runPromise) {
             return { started: false, reason: 'already_running', state: this._snapshot(session) };
         }
-        if (options.initialAgentId) {
+        const pinnedAgentId = typeof options.pinnedAgentId === 'string' && options.pinnedAgentId.trim()
+            ? options.pinnedAgentId.trim()
+            : null;
+        if (pinnedAgentId) {
+            session.queue = [pinnedAgentId, ...session.queue.filter(id => id !== pinnedAgentId)];
+            session.manualQueue = session.manualQueue.filter(id => id !== pinnedAgentId);
+        } else if (options.initialAgentId) {
             session.queue.push(options.initialAgentId);
         }
         this._startRun(session, {
             trigger: options.trigger || 'user_message',
             randomOpening: options.randomOpening === true,
             forceContinue: options.forceContinue === true,
-            admissionToken: options.admissionToken || null
+            admissionToken: options.admissionToken || null,
+            ...(pinnedAgentId ? {
+                pinnedAgentId,
+                turnInstruction: typeof options.turnInstruction === 'string' ? options.turnInstruction : ''
+            } : {})
         });
         return { started: true, state: this._snapshot(session), promise: session.runPromise };
     }
@@ -307,6 +336,11 @@ class JevGroupSessionOrchestrator {
         session.forceContinue = options.forceContinue === true;
         session.stopReason = null;
         session.stopRequested = false;
+        if (options.pinnedAgentId && typeof options.turnInstruction === 'string' && options.turnInstruction.trim()) {
+            session.pendingTurnInstruction = { agentId: options.pinnedAgentId, text: options.turnInstruction.trim() };
+        } else if (!options.preservePendingTurnInstruction) {
+            session.pendingTurnInstruction = null;
+        }
         session.abortController = new AbortController();
         let admissionFailure = null;
         options.handoffOwner = randomUUID();
@@ -344,8 +378,13 @@ class JevGroupSessionOrchestrator {
                 session.currentAgentId = null;
                 // 停止会清空两个队列；此时还在的是停止或出错之后才到的邀请。
                 const lateInvites = session.manualQueue;
+                const latePending = session.pendingTurnInstruction
+                    && lateInvites.includes(session.pendingTurnInstruction.agentId)
+                    ? session.pendingTurnInstruction
+                    : null;
                 session.queue = [];
                 session.manualQueue = [];
+                session.pendingTurnInstruction = latePending;
                 session.dirty = false;
                 session.forceContinue = false;
                 session.stopRequested = false;
@@ -358,7 +397,10 @@ class JevGroupSessionOrchestrator {
                 this._emit(session, 'group_queue_state', { reason: 'idle' });
                 if (lateInvites.length > 0) {
                     session.queue = lateInvites;
-                    this._startRun(session, { trigger: 'manual_agent' });
+                    this._startRun(session, {
+                        trigger: 'manual_agent',
+                        preservePendingTurnInstruction: Boolean(latePending)
+                    });
                     return;
                 }
                 if (!wasAborted && !suppressSummaryOnStop && this.onSessionSettled) {
@@ -430,12 +472,17 @@ class JevGroupSessionOrchestrator {
 
                 while (options.handoffBarrier) await options.handoffBarrier;
                 this._assertActive(session);
+                const turnInstruction = session.pendingTurnInstruction?.agentId === agentId
+                    ? session.pendingTurnInstruction.text
+                    : '';
+                if (turnInstruction) session.pendingTurnInstruction = null;
                 const admissionToken = options.admissionToken || null;
                 options.admissionToken = null;
                 options.speaking = true;
                 const agentTurnResult = await this.runAgent({
                     admissionToken,
                     handoffOwner: options.handoffOwner,
+                    turnInstruction,
                     groupId: session.groupId,
                     topicId: session.topicId,
                     agent,
@@ -601,6 +648,7 @@ class JevGroupSessionOrchestrator {
         session.stopRequested = true;
         session.queue = [];
         session.manualQueue = [];
+        session.pendingTurnInstruction = null;
 
         // 裁决尚未产生可见消息，可以立即取消；若未显式要求硬中断当前发言，已开始的 Agent 回复自然完成。
         if (!isSpeaking) {
