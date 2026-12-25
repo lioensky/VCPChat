@@ -179,3 +179,59 @@ for (const core of CORES) test(`${core}：新发送的回复署助手名，不�
         } finally { await world.close(); }
     }
 });
+
+for (const core of CORES) test(`${core}：没存上后刷新、崩溃或标签被拆掉，重开看得到并标明，能重试也能删除，退出后不重复`, async () => {
+    for (const how of ['刷新', '崩溃', '拆掉']) for (const then of ['重试', '删除', '退出']) {
+        const { world, page: first, badge } = await asked({ core });
+        try {
+            world.write(world.streams[0], '一整条回复');
+            await pause(40);
+            const restore = failWrite(world, 0, true);
+            world.finish(world.streams[0]);
+            await waitFor(() => !badge().hidden && !first.busy());
+            if (how === '拆掉') {
+                await first.handle.dispose('side-pane-context');
+                first.doc.getElementById('mount').replaceChildren();
+                await first.mount();
+            } else {
+                if (how === '崩溃') world.f.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+                await world.open();
+            }
+            const page = world.page, mark = page.doc.querySelector('.side-chat-persistence-badge');
+            await waitFor(() => texts(page.live()).includes('一整条回复') && !mark.hidden && !page.busy(), `${how}：重开看不到`);
+            assert.match(mark.textContent, /保存失败/);
+            assert.deepEqual(texts(page.live()), ['问', '一整条回复']);
+            restore();
+            if (then === '重试') mark.click();
+            if (then === '删除') world.menu(page.live().at(-1).id, 'delete').click();
+            if (then === '退出') { world.f.queue.beginQuit(world.f.chat.partialReplies()); world.f.queue.flushForQuit(); }
+            else await waitFor(() => mark.hidden);
+            const expected = then === '删除' ? ['问'] : ['问', '一整条回复'];
+            await waitFor(() => texts(world.file.read()).join() === expected.join(), `${how}，${then}`);
+            await pause(50);
+            world.f.queue.flushForQuit();
+            assert.deepEqual(texts(world.file.read()), expected, `${how}，${then}`);
+        } finally { await world.close(); }
+    }
+});
+
+for (const core of CORES) test(`${core}：没存上后，窗口刚发出删除就刷新：宿主不再写回`, async () => {
+    const { world, page, badge } = await asked({ core });
+    try {
+        world.write(world.streams[0], '一整条回复');
+        await pause(40);
+        failWrite(world, 0);
+        world.finish(world.streams[0]);
+        await waitFor(() => !badge().hidden && !page.busy());
+        const queue = world.f.queue, real = queue.write;
+        queue.write = async (...args) => { await pause(80); return real.call(queue, ...args); };
+        world.menu(page.live().at(-1).id, 'delete').click();
+        await waitFor(() => queue.waiting.size || queue.queues.size);
+        await world.open();
+        await waitFor(() => world.page.ready());
+        await pause(200);
+        assert.deepEqual(texts(world.file.read()), ['问']);
+        assert.deepEqual(texts(world.page.live()), ['问']);
+        assert.equal(world.f.activeSide(), false);
+    } finally { await world.close(); }
+});

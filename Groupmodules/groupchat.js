@@ -351,7 +351,28 @@ function initializeRuntimeServices({
     groupAgentConfigLoader = getAgentConfigById;
     groupTopicUpdatedNotifier = typeof notifyTopicUpdated === 'function' ? notifyTopicUpdated : null;
     groupStreamHost = streamHost;
+    unwatchDeletion?.();
+    unwatchDeletion = historyMutationQueue?.watchDeletion?.(stopDeletedTopic);
     jevSessionOrchestrator = null;
+}
+
+/** 话题（不给 topicId 就是整个群）已删除：停掉正在生成的发言和后面的队列，不等它自己结束。 */
+let unwatchDeletion = null;
+function stopDeletedTopic({ itemId, itemType, topicId }) {
+    if (itemType !== 'group') return;
+    const here = run => run.groupId === itemId && (!topicId || run.topicId === topicId);
+    for (const key of ordinaryGroupRuns.keys()) {
+        const [groupId, runTopicId] = key.split('\u0000');
+        if (here({ groupId, topicId: runTopicId })) groupQueueCancellationVersions.set(key, (groupQueueCancellationVersions.get(key) || 0) + 1);
+    }
+    for (const session of jevSessionOrchestrator?.sessions.values() ?? []) {
+        if (session.runPromise && here(session)) void jevSessionOrchestrator.interrupt(session.groupId, session.topicId, { abortCurrent: true });
+    }
+    for (const [messageId, request] of activeRequestControllers) {
+        if (!here(request)) continue;
+        request.controller.abort();
+        void sendRemoteGroupInterrupt(messageId);
+    }
 }
 
 function openGroupStream(entry, send) {

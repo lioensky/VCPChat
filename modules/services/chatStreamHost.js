@@ -37,6 +37,7 @@ function createChatStreamHost({
     // 归过宿主的不删，否则迟到的请求会被当成不归宿主而走原写入通道。
     const owners = new Map();
     const ownerKey = op => op.token ?? op.id;
+    const lent = new Map(); // 消息 ID → 没存上、交给窗口重试的 { op, session, terminal, returning }
     const views = new Map(); // webContents → 它当前的文档；订阅和授权都随文档失效
     let main = null; // 主窗当前文档，接手归它的运行
     let quitting = null; // 退出时要写的运行；停下之后收尾一律由退出流程做
@@ -56,6 +57,7 @@ function createChatStreamHost({
                 if (op.retracted) op.controller.abort('user-stop'); // 窗口可能没来得及发出停止
                 step(op);
             }
+            takeBack(view);
         };
         const release = onSenderGone(sender, lost);
         view.close = () => {
@@ -112,11 +114,15 @@ function createChatStreamHost({
         status(op, 'start', { desktopPush: op.desktopPush });
     }
 
+    function openFacts(op) {
+        try { op.facts = subscriptions?.open({ messageId: op.id, operationId: op.operationId, session: op.session, context: op.context }); }
+        catch (error) { logger.warn('[ChatStreamHost] subscription open failed', error.message); }
+    }
+
     /** lane 的 StreamSession 是唯一事实源；正文只经订阅层发给要它的窗口。 */
     function connect(op, session) {
         op.session = session;
-        try { op.facts = subscriptions?.open({ messageId: op.id, operationId: op.operationId, session, context: op.context }); }
-        catch (error) { logger.warn('[ChatStreamHost] subscription open failed', error.message); }
+        openFacts(op);
         op.ready();
         let tail = '';
         session.subscribe(event => {
@@ -159,6 +165,8 @@ function createChatStreamHost({
             let key;
             try { key = conversationKey(target); } catch { return null; }
             // 没收到内容就停下的不算未完成：没有正文可接，留不留由发起它的界面决定。
+            const returning = [...lent.values()].find(entry => entry.op.key === key && entry.returning)?.returning;
+            if (returning) return returning.then(() => subscribe(sender, target, level));
             const pending = [...ops.values()].filter(entry => entry.key === key && !entry.saved && !entry.retired && !undecided(entry));
             op = pending.pop();
             earlier = pending.map(entry => entry.id); // 更早的几条也没存上
@@ -348,6 +356,61 @@ function createChatStreamHost({
         void admission.retain(op.scope, op.token, op.error)
             .catch(error => logger.warn('[ChatStreamHost] retain journal failed', error.message));
         later(op, settleTimeoutMs, commit);
+        // 登记之前话题就已删除的，不会再有通知。
+        void historyQueue.isDeleted?.(op.scope).then(gone => { if (gone && op.error && !op.saved) drop(op); }, () => {});
+    }
+
+    /** 话题已删除：停掉请求，不再保存，然后归还占用。 */
+    function drop(op) {
+        if (op.retired || op.settledOk || op.retracted) return;
+        op.retracted = true;
+        clearTimeout(op.timer);
+        op.removal = (async () => {
+            if (!op.terminal) {
+                op.stop?.();
+                op.controller.abort('topic-deleted');
+            }
+            await op.ended;
+            await op.write?.catch(() => {});
+            historyQueue.forget?.(op.id);
+            op.removal = null;
+            step(op);
+            return { success: true };
+        })();
+    }
+    historyQueue.watchDeletion?.(({ itemId, itemType = 'agent', topicId }) => {
+        for (const op of [...ops.values()]) {
+            const { scope } = op;
+            if (op.entry.durable && scope.itemId === itemId && scope.itemType === itemType && (!topicId || scope.topicId === topicId)) drop(op);
+        }
+    });
+
+    /** 侧聊没存上，正文在窗口里，由它重试或放弃；宿主过后再写会盖掉窗口的改动，只在退出时替它再存一次。 */
+    function lend(op) {
+        const { facts, session, terminal } = op;
+        // 写进历史或用户不要它之前，运行态那边的另存一直留着：这时被强制结束，下次启动还能并回。
+        op.unsaved = finalMessage(op);
+        lent.set(op.id, { op, session, terminal, returning: null });
+        historyQueue.hold(op.scope, op.unsaved, { onSettled: () => { lent.delete(op.id); facts?.settled?.(); } });
+        abandon(op);
+    }
+
+    /** 窗口刷新、崩溃，或标签关了：交给它的没人管了，宿主接回来重试。窗口已发出的保存先做完，它可能已存上或删掉。 */
+    function takeBack(view, key = null) {
+        for (const entry of lent.values()) {
+            const { op, session, terminal } = entry;
+            if (entry.returning || op.view !== view || (key && op.key !== key)) continue;
+            entry.returning = historyQueue.run(op.scope, () => {}).catch(() => {}).then(() => {
+                entry.returning = null;
+                if (quitting || historyQueue.quitting || !lent.delete(op.id)) return; // 退出时由历史队列写
+                historyQueue.forget(op.id);
+                Object.assign(op, { session, terminal, view: main?.live ? main : op.view, handedOver: true, retired: false, settledOk: false, deferred: false });
+                ops.set(op.id, op);
+                owners.set(ownerKey(op), op);
+                if (session) openFacts(op);
+                void commit(op);
+            });
+        }
     }
 
     // 未保存的正文、以及还没有窗口认领过提交后动作的运行都留着，供重开的窗口接回。
@@ -435,6 +498,7 @@ function createChatStreamHost({
             if (op.error && !op.saved) void commit(op);
             else step(op);
         }
+        takeBack(view, key);
     }
 
     /** 新文档就绪（preload 每个文档只调一次）：换观察者，把仍归宿主的运行从头接回去；撤回中的不接。 */
@@ -486,14 +550,9 @@ function createChatStreamHost({
             op.claimed = true;
             retire(op);
             step(op);
-        } else if (!op.entry.admitted && !(orphaned(op) && subject.keepRetrying) && !(present && op.left)) { // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容，只在退出时替它再存一次。重开的界面可以只催一次，仍由宿主重试；等待期间界面已关闭的也归宿主
-            if (!op.retired) {
-                // 写进历史或用户不要它之前，运行态那边的另存一直留着：这时被强制结束，下次启动还能并回。
-                const { facts } = op;
-                op.unsaved = finalMessage(op);
-                historyQueue.hold(op.scope, op.unsaved, { onSettled: () => facts?.settled?.() });
-            }
-            abandon(op);
+        } else if (!op.entry.admitted && !(orphaned(op) && subject.keepRetrying) && !(present && op.left)) { // 重开的界面可以只催一次，仍由宿主重试；等待期间界面已关闭的也归宿主
+            if (op.retired) abandon(op);
+            else lend(op);
         }
         return result;
     }

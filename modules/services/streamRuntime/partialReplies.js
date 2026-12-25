@@ -55,6 +55,7 @@ function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX
 
     /** 一次写一份；写的途中又来的只留最新的，磁盘慢时不积压全文。 */
     async function drain(entry) {
+        await entry.after;
         while (entry.next) {
             const body = entry.next;
             entry.next = null;
@@ -111,7 +112,9 @@ function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX
             if (!buildMessage(run)) remove(run);
         },
         open(run) {
-            files.set(run.operationId, { file: fileOf(run), timer: null, next: null, writing: null, closed: false, dropped: false, warned: false });
+            const before = kept.get(run.operationId); // 交给窗口后又接回的，接着用同一份
+            kept.delete(run.operationId);
+            files.set(run.operationId, { file: fileOf(run), timer: null, next: null, writing: null, after: before?.writing, closed: false, dropped: false, warned: false });
             save(run);
         },
         text(run) {

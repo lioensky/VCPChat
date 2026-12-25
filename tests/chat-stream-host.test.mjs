@@ -1,5 +1,7 @@
 // 应用级宿主：真实的 chatHandlers、历史队列、准入服务和 preload 接口，只替换 Electron 与网络。
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
@@ -609,7 +611,7 @@ test('侧聊：刷新后宿主收完并写一次；新文档不收重放，按�
     } finally { await f.close(); }
 });
 
-test('侧聊：保存失败交回窗口，宿主不再过后写回；窗口不在时由宿主保住', async () => {
+test('侧聊：保存失败交回窗口，窗口还在时宿主不写；刷新后宿主接回来保住', async () => {
     const { f, answers } = await side();
     try {
         f.network.stream.enqueue(sse(text('内容')));
@@ -618,10 +620,14 @@ test('侧聊：保存失败交回窗口，宿主不再过后写回；窗口不�
         await waitFor(() => ended(f.doc, 's1'));
         const receipt = await f.doc.api.topicAdmissionPersistAssistant(sideScope, ended(f.doc, 's1').terminalMessage);
         assert.equal(receipt.success, false);
+        f.control.failWrites = 0; // 收完时那次与这次可能合成一次写
+        await tick();
+        assert.equal(answers().length, 0, '已交回窗口的不写');
+        assert.equal(f.activeSide(), false);
         f.reload();
         f.doc = f.openDocument();
-        await tick();
-        assert.equal(answers().length, 0, '已交回窗口的不再写');
+        await waitFor(() => answers().length === 1);
+        assert.equal(answers()[0].content, '内容');
 
         await f.request(f.doc, SIDE, 's2');
         f.network.stream.enqueue(sse(text('要保住')));
@@ -631,10 +637,10 @@ test('侧聊：保存失败交回窗口，宿主不再过后写回；窗口不�
         f.network.stream.enqueue(sse('[DONE]'));
         await waitFor(() => f.control.failWrites === 0);
         await tick();
-        assert.equal(answers().length, 0);
+        assert.equal(answers().length, 1);
         f.doc = f.openDocument();
-        await waitFor(() => answers().length === 1);
-        assert.equal(answers()[0].content, '要保住');
+        await waitFor(() => answers().length === 2);
+        assert.equal(answers()[1].content, '要保住');
     } finally { await f.close(); }
 });
 
@@ -1305,4 +1311,55 @@ test('主进程改用增量事实：归宿主的侧聊、助手窗照常可订�
     }
     assert.ok(results[0][2]?.length);
     assert.deepEqual(results[1], results[0]);
+});
+
+test('话题或整个助手被删：停掉请求，占用放开，不再补存；登记前就已删除的也一样', async () => {
+    for (const when of ['生成途中', '没存上', '删整个助手', '通知之前就没存上']) {
+        const f = await fixture();
+        try {
+            const run = await f.send();
+            await run.result;
+            f.network.stream.enqueue(sse(text('一半')));
+            await waitFor(() => f.doc.text() === '一半');
+            const topic = path.dirname(f.queue.getHistoryPath(scope.itemId, scope.topicId));
+            const remove = () => f.queue.run(scope, () => fs.promises.rm(when === '删整个助手' ? path.dirname(path.dirname(topic)) : topic, { recursive: true }));
+            const finish = () => f.network.stream.enqueue(sse('[DONE]'));
+            if (when === '没存上') {
+                f.control.failWrites = 1;
+                finish();
+                await waitFor(() => f.admission.snapshot(scope)[0]?.state === 'uncertain');
+            }
+            await remove();
+            if (when === '通知之前就没存上') finish();
+            else f.queue.topicDeleted({ itemType: 'agent', itemId: scope.itemId, ...(when === '删整个助手' ? {} : { topicId: scope.topicId }) });
+            await waitFor(() => !f.busy() && !f.admission.hasActiveWork(), `${when}：占用没有放开`);
+            if (['生成途中', '删整个助手'].includes(when)) assert.equal(f.network.aborted, true, when);
+            assert.equal(f.tasks().length, 0);
+            assert.equal(f.queue.held.size, 0);
+            assert.equal(fs.existsSync(topic), false, '不把话题建回来');
+        } finally { await f.close(); }
+    }
+});
+
+test('删别的话题不影响这一条；话题在归档里时不放弃，恢复后存上', async () => {
+    const f = await fixture();
+    try {
+        const run = await f.send();
+        await run.result;
+        f.network.stream.enqueue(sse(text('完整')));
+        await waitFor(() => f.doc.text() === '完整');
+        f.queue.topicDeleted({ itemType: 'agent', itemId: scope.itemId, topicId: 'other' });
+        f.queue.topicDeleted({ itemType: 'group', itemId: scope.itemId });
+        const topic = path.dirname(f.queue.getHistoryPath(scope.itemId, scope.topicId)), archived = path.join(path.dirname(path.dirname(topic)), 'archived-topics', scope.topicId);
+        fs.mkdirSync(path.dirname(archived));
+        fs.renameSync(topic, archived);
+        f.network.stream.enqueue(sse('[DONE]'));
+        await waitFor(() => f.admission.snapshot(scope)[0]?.state === 'uncertain');
+        await new Promise(resolve => setTimeout(resolve, 50));
+        assert.equal(f.busy(), true);
+        fs.renameSync(archived, topic);
+        assert.equal((await f.admission.retrySave(run.token)).success, true);
+        await waitFor(() => !f.busy());
+        assert.equal(f.history().at(-1).content, '完整');
+    } finally { await f.close(); }
 });
