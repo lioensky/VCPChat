@@ -20,9 +20,9 @@ async function within(promise, timeoutMs = QUIT_SAVE_TIMEOUT_MS) {
     finally { clearTimeout(timer); }
 }
 
-/** 新回复放在哪：主聊、群聊放在末尾；侧聊没有占用，补存可能晚于后来的提问，按时间放回原位。 */
-function replyIndex(history, reply, { topicId }) {
-    if (!SIDE_CHAT.test(topicId)) return history.length;
+/** 新回复放在哪：主聊放在末尾；侧聊没有占用，群聊没存上也会往下走，补存都可能晚于后来的发言，按时间放回原位。 */
+function replyIndex(history, reply, { itemType, topicId }) {
+    if (itemType !== 'group' && !SIDE_CHAT.test(topicId)) return history.length;
     return history.findLastIndex(item => !(Number(item.timestamp) > reply.timestamp)) + 1;
 }
 

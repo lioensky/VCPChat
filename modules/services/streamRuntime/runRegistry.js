@@ -70,10 +70,10 @@ function createRunRegistry({ logger = console, now = Date.now } = {}) {
                     safely('commit', () => end(run, 'saved'));
                     return accepted;
                 },
-                /** unsaved：没有写进历史，也不会再试。 */
-                close({ unsaved = false } = {}) {
+                /** unsaved：没有写进历史，也不会再试；message 是没写成的那条。 */
+                close({ unsaved = false, message = null } = {}) {
                     const accepted = source.close();
-                    safely('close', () => end(run, unsaved ? 'unsaved' : 'closed'));
+                    safely('close', () => { run.message = message; end(run, unsaved ? 'unsaved' : 'closed'); });
                     return accepted;
                 },
             });

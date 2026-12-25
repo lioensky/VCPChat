@@ -209,6 +209,21 @@ try {
 
     app = await launch();
     page = await app.page();
+    await page.evaluate(() => { window.flowlockManager.sessions.set('probe', { status: 'active' }); });
+    app.child.send('close');
+    await until(async () => (await app.visible()).every(visible => !visible), '两轮之间关窗后隐藏', 10000);
+    await sleep(3000);
+    assert.equal(app.child.exitCode, null);
+    await page.evaluate(() => { window.flowlockManager.sessions.delete('probe'); });
+    assert.equal(await Promise.race([app.exited, sleep(40000).then(() => '未退出')]), 0);
+    app = await launch();
+    await app.page();
+    app.child.send('close');
+    assert.equal(await Promise.race([app.exited, sleep(20000).then(() => '未退出')]), 0);
+    step('自动续聊两轮之间按 Alt+F4 留下等下一轮，没有续聊时直接退出');
+
+    app = await launch();
+    page = await app.page();
     await open(page);
     stream = await ask(page, '第四问');
     stream.say('退出前');

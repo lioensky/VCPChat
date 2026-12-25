@@ -355,7 +355,7 @@ function initializeRuntimeServices({
 }
 
 function openGroupStream(entry, send) {
-    return groupStreamHost?.open(entry, send) ?? { send, push() {}, saved() {}, close() {} };
+    return groupStreamHost?.open(entry, send) ?? { send, push() {}, saving() {}, saved() {}, close() {} };
 }
 
 function emitGroupTopicUpdated(payload) {
@@ -1231,6 +1231,7 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
             const terminal = admission
                 ? { ...message, admissionToken, admissionTerminal: true }
                 : message;
+            stream.saving(message);
             const history = await appendGroupHistoryMessage(targetGroupId, targetTopicId, terminal);
             admissionCommitted = true;
             stream.saved(message);
@@ -2185,6 +2186,7 @@ ${canvasData.errors || 'No errors'}
             const terminal = token
                 ? { ...message, admissionToken: token, admissionTerminal: true }
                 : message;
+            stream.saving(message);
             const history = await appendGroupHistoryMessage(targetGroupId, targetTopicId, terminal);
             options.admissionLifecycle?.committed();
             stream.saved(message);

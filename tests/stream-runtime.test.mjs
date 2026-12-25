@@ -167,10 +167,10 @@ test('驻留：连接在就不退，到上限必退，窗口回来就结束；�
     links = 0;
     at = 55; await tick(); at = 60; await tick();
     assert.equal(quits, 0);
-    shown.other = true; at = 70; await tick(); // 别的窗口还开着，不退出
-    shown.other = false; busy = true; at = 99; await tick();
+    shown.other = true; at = 70; await tick(); // 别的窗口还开着，不退出，上限也从头算
+    shown.other = false; busy = true; at = 169; await tick();
     assert.equal(quits, 0);
-    at = 100; await tick(); // 从开始驻留算起
+    at = 170; await tick();
     assert.deepEqual([quits, logs.at(-1)], [1, 'limit']);
     assert.equal(residency.hold(WINDOW), false, '正在退出时不再驻留');
 });
@@ -399,6 +399,33 @@ test('驻留：自动续聊已排好下一轮就不退；窗口问不出来时�
     assert.equal(quits, 1);
 });
 
+test('关窗时自动续聊正在两轮之间：留下等下一轮；没有下一轮或问不出来就照原样关闭', async () => {
+    let answer, quits = 0, tick, at = 0, asked = 0;
+    const residency = createResidency({ generating: () => false, busy: () => false, upcoming: () => { asked++; return answer(); }, visible: () => ({ main: false, other: false }),
+        quit: () => { quits++; }, now: () => at, setTimer: fn => { tick = fn; return 1; }, clearTimer() {}, graceMs: 10, limitMs: 100, logger: quiet });
+    const window = { hides: 0, closed: false, isDestroyed: () => window.closed, hide() { this.hides++; }, close() { if (!residency.hold(this)) this.closed = true; } };
+    let reply;
+    answer = () => new Promise(resolve => { reply = resolve; });
+    window.close();
+    window.close(); // 还没问到时再按一次，不重复问
+    assert.deepEqual([asked, window.hides, window.closed], [1, 0, false]);
+    reply(true);
+    await waitFor(() => window.hides === 1);
+    assert.equal(residency.active, true);
+    answer = async () => true;
+    for (at = 1; at < 100; at++) await tick();
+    assert.equal(quits, 0);
+    await tick();
+    assert.equal(quits, 1, '等不到也受上限约束');
+    for (const nothing of [async () => false, async () => { throw new Error('窗口没有响应'); }]) {
+        answer = nothing;
+        window.closed = false;
+        window.close();
+        await waitFor(() => window.closed);
+        assert.deepEqual([window.hides, residency.active], [1, false]);
+    }
+});
+
 test('划词工具条弹出来不算用户还开着应用', async t => {
     const root = temp(t), parts = electronParts(root), runtime = parts.build();
     t.after(() => runtime.dispose());
@@ -458,6 +485,55 @@ test('群聊终稿没存上：已收到的部分留着，下次启动补回；�
     await again.runtime.dispose();
     assert.deepEqual(again.pending(), []);
     for (const each of [queue, g.queue, again.queue]) await each.dispose();
+});
+
+test('没存上的群聊回复：收完的原样补回，不写中断；放回原来的位置，不放到末尾', async t => {
+    const g = group(t);
+    const full = { id: 'r1', role: 'assistant', name: '甲', agentId: 'a1', content: '完整的回复', timestamp: Date.now() };
+    const stream = g.speak('完整的回复');
+    stream.saving(full); // 写历史失败，随后 finally 里的 close
+    stream.close();
+    for (const [id, role] of [['u2', 'user'], ['r2', 'assistant']]) await g.queue.mutate(GROUP, history => [...history, { id, role, content: id, timestamp: Date.now() + 1000 }]);
+    await g.runtime.dispose();
+    const queue = new HistoryMutationQueue({ userDataDir: g.userData, logger: quiet });
+    await queue.mergePending();
+    assert.deepEqual(g.read().map(message => message.id), ['u', 'r1', 'u2', 'r2']);
+    assert.deepEqual(g.read()[1], full);
+    const source = fs.readFileSync(new URL('../Groupmodules/groupchat.js', import.meta.url), 'utf8');
+    assert.equal(source.match(/stream\.saving\(message\);\r?\n\s+const history = await appendGroupHistoryMessage/g).length, 2, '两处写入都先交出要写的那条');
+    for (const each of [queue, g.queue]) await each.dispose();
+});
+
+test('核对历史排在保存后面，不与它同时读写文件，也不算读者见过', async t => {
+    const g = group(t), order = [];
+    const write = g.queue.write, readDisk = g.queue.readDisk;
+    let release;
+    g.queue.write = async function (...args) { order.push('写'); await new Promise(resolve => { release = resolve; }); const result = await write.apply(this, args); order.push('写完'); return result; };
+    const saving = g.queue.mutate(GROUP, history => [...history, { id: 'u2', role: 'user', content: '新' }]);
+    await waitFor(() => release);
+    g.queue.readDisk = function (...args) { order.push('核对'); return readDisk.apply(this, args); };
+    const peeking = g.queue.peek(GROUP);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    release();
+    await saving;
+    assert.deepEqual([(await peeking).map(message => message.id), order], [['u', 'u2'], ['写', '写完', '核对']]);
+    await g.runtime.dispose();
+    await g.queue.dispose();
+});
+
+test('CLI：对方接了连接却不回答，核对到点就放弃', async t => {
+    const dir = temp(t);
+    for (const answer of [() => {}, response => { response.writeHead(200); response.write('{'); }]) {
+        const silent = http.createServer((_request, response) => answer(response));
+        await new Promise(resolve => silent.listen(0, '127.0.0.1', resolve));
+        fs.mkdirSync(path.join(dir, 'stream-runtime'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'stream-runtime', 'endpoint.json'), JSON.stringify({ port: silent.address().port, pid: 1, key: 'k' }));
+        const started = Date.now();
+        await assert.rejects(cli(['status', '--app-data', dir], { env: { VCHAT_RUNTIME_TOKEN: 'A'.repeat(43) }, greetTimeoutMs: 200 }), /没有找到正在运行的 VChat/);
+        assert.ok(Date.now() - started < 3000);
+        silent.closeAllConnections();
+        silent.close();
+    }
 });
 
 test('核对历史不算读者见过：没并上的回复不会因此被整份保存丢掉', async t => {
@@ -727,7 +803,10 @@ test('共用数据的多个实例不做恢复、不开连接，驻留和状态�
     const root = temp(t), runtime = electronParts(root, { remote: true }).build(false);
     t.after(() => runtime.dispose());
     assert.deepEqual([runtime.settings.recovery, runtime.settings.remote, runtime.settings.resident, runtime.settings.monitor], [false, false, true, true]);
-    assert.equal(runtime.hold(WINDOW), false, '没有回复在生成');
+    await new Promise(resolve => { // 没有回复在生成：问过没有下一轮就关闭
+        const window = { isDestroyed: () => false, hide() {}, close() { assert.equal(runtime.hold(window), false); resolve(); } };
+        assert.equal(runtime.hold(window), true);
+    });
     openRun(runtime.observe(createStreamSubscriptions()), 'm1');
     assert.equal(runtime.hold(WINDOW), true);
 });

@@ -10,7 +10,7 @@ const PUBLISH_EVERY_MS = 500;
 
 /** 把运行态接到 Electron：读哪些窗口、怎样退出、谁能看。规则都在 index.js 等文件里。 */
 function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHooks, stateSubscriptions, getMainWindow, settingsFile, userDataDir,
-    appDataRoot, exclusive, hasActiveReplies, stopReply, stopGroupReply, log, logger = console }) {
+    appDataRoot, exclusive, hasActiveReplies, hasActiveGame = () => false, stopReply, stopGroupReply, log, logger = console }) {
     const settings = readRuntimeSettings(settingsFile);
     // 多个实例共用一份数据时，分不清哪些运行是别人正在做的，也不能抢同一个连接入口。
     if (!exclusive) Object.assign(settings, { recovery: false, remote: false });
@@ -35,8 +35,9 @@ function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHook
         settings, dir: path.join(appDataRoot, 'stream-runtime'), pendingDir: `${path.resolve(userDataDir)}.pending`,
         stopReply, stopGroupReply, log, logger,
         residency: {
-            busy: hasActiveReplies,
-            upcoming: () => hasScheduledRounds(getMainWindow()),
+            // 正在进行的对局等人操作，不为它驻留，照旧由用户确认退出
+            busy: () => hasActiveReplies() && !hasActiveGame(),
+            upcoming: async () => !hasActiveGame() && hasScheduledRounds(getMainWindow()),
             visible: shownWindows,
             quitting: () => Boolean(app.isQuitting),
             quit: () => { app.isQuitting = true; app.quit(); },
