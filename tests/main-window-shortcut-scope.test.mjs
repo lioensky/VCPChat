@@ -17,7 +17,7 @@ function setup(t) {
         <input id="agentName">`, { url: 'https://vcpchat.local/', runScripts: 'outside-only' });
     t.after(() => win.close());
     const doc = win.document, actions = [];
-    win.chatAPI = { topicAdmissionAcquire: async () => { actions.push('continue'); return { success: false }; } };
+    win.chatAPI = { chatCoreCommand: async () => { actions.push('continue'); return { success: false }; } };
     win.console.error = () => {};
     const bind = win.Function('installAppFeatures',
         source.slice(source.indexOf('let eventListenersBound')).replace(/export function/g, 'function') + '\nreturn setupEventListeners;')(() => {});

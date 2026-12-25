@@ -4,7 +4,6 @@
 
 console.log('[Flowlock Integration] Loading integration script (multi-session)...');
 let chatManagerProvider = null;
-let historyMutationAuthorityProvider = null;
 let settingsProvider = null;
 const mainChatSnapshot = () => window.VCPMainChatState?.snapshot?.() || { selectedItem: null, topicId: null };
 
@@ -56,52 +55,12 @@ function normalizeFlowlockHeartbeatPrompt(prompt) {
 
 
 /**
- * 按指定 Agent/Topic 执行后台续写
- * 不依赖当前 UI 状态，直接从文件系统读取历史记录
- * @param {Object} params - { agentId, topicId, prompt, messageId }
+ * 按指定 Agent/Topic 提交一轮心跳；不依赖当前 UI 状态。
+ * 请求、收流与保存都在聊天核心，这里只提交意图；回复结束由聊天核心的事件通知 flowlockManager。
+ * @param {Object} params - { agentId, topicId, prompt, isCurrent, onSubmit }
  */
 async function continueWritingForContext(params) {
-    const api = window.chatAPI || window.electronAPI;
-    if (typeof api.topicAdmissionAcquire !== 'function') {
-        return continueWritingForContextOwned(params);
-    }
-    const scope = { itemType: 'agent', itemId: params.agentId, topicId: params.topicId };
-    const token = params.messageId || `heartbeat_${params.agentId}_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-    const acquired = await api.topicAdmissionAcquire(scope, token);
-    if (!acquired?.success) {
-        throw Object.assign(new Error(`话题暂不可续写：${acquired?.code || acquired?.error || '占用中'}`), {
-            code: acquired?.code || 'ADMISSION_UNAVAILABLE',
-        });
-    }
-    let dispatched = false;
-    try {
-        const result = await continueWritingForContextOwned({
-            ...params, admissionToken: token,
-            onAdmissionDispatch: () => { dispatched = true; },
-        });
-        if (result?.nonStreamingSaved) {
-            const released = await api.topicAdmissionRelease(scope, token, { saved: true });
-            if (!released?.success) throw new Error(released?.error || released?.code || '心跳租约释放失败');
-        }
-        return result;
-    } catch (error) {
-        if (!dispatched) {
-            const released = await api.topicAdmissionRelease(scope, token, { saved: true });
-            if (!released?.success) console.error('[Flowlock] preparation lease release failed', released);
-        } else if (typeof api.topicAdmissionUncertain === 'function') {
-            try {
-                const report = await api.topicAdmissionUncertain(scope, token, error?.message || String(error));
-                if (!report?.success) console.error('[Flowlock] uncertainty journal rejected', report);
-            } catch (diagnosticError) {
-                console.error('[Flowlock] uncertainty journal failed', diagnosticError);
-            }
-        }
-        throw error;
-    }
-}
-
-async function continueWritingForContextOwned(params) {
-    const { agentId, topicId, prompt, messageId } = params;
+    const { agentId, topicId, prompt } = params;
     const chatAPI = window.chatAPI || window.electronAPI;
     const globalSettings = settingsProvider?.get?.() || {};
 
@@ -116,200 +75,51 @@ async function continueWritingForContextOwned(params) {
 
     console.log(`[Flowlock] continueWritingForContext: agent=${agentId}, topic=${topicId}, prompt="${(prompt || '').substring(0, 50)}..."`);
 
-    // 从文件系统读取历史记录
-    let historyForVCP = await chatAPI.getChatHistory(agentId, topicId);
-    if (!historyForVCP || historyForVCP.error) {
-        throw new Error(`无法读取历史记录: ${historyForVCP?.error || 'unknown'}`);
+    // 历史只用于决定默认提示词和发送前压缩
+    let history = await chatAPI.getChatHistory(agentId, topicId);
+    if (!history || history.error) {
+        throw new Error(`无法读取历史记录: ${history?.error || 'unknown'}`);
     }
+    history = history.filter(msg => !msg.isThinking);
 
-    // 过滤掉思考中消息
-    historyForVCP = historyForVCP.filter(msg => !msg.isThinking);
-
-    // 获取 Agent 配置
     const agentConfig = await chatAPI.getAgentConfig(agentId);
     if (agentConfig && agentConfig.error) {
         throw new Error(`无法获取 Agent 配置: ${agentConfig.error}`);
     }
 
     if (typeof chatManagerProvider?.prepareFlowlockContext === 'function') {
-        historyForVCP = await chatManagerProvider.prepareFlowlockContext({
-            agentId, topicId, history: historyForVCP, agentConfig, prompt: prompt || '',
+        history = await chatManagerProvider.prepareFlowlockContext({
+            agentId, topicId, history, agentConfig, prompt: prompt || '',
         });
     }
 
-    // 确定提示词
     let temporaryPrompt = prompt;
     if (!temporaryPrompt || !temporaryPrompt.trim()) {
-        // 检查是否有上一条 AI 消息
-        const lastAiMessage = [...historyForVCP].reverse().find(msg => msg.role === 'assistant');
-        if (lastAiMessage) {
-            temporaryPrompt = globalSettings.continueWritingPrompt || '[系统提示:] 请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]] 关闭心流锁心跳。';
-        } else {
-            temporaryPrompt = '';
-        }
+        temporaryPrompt = history.some(msg => msg.role === 'assistant')
+            ? globalSettings.continueWritingPrompt || '[系统提示:] 请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]] 关闭心流锁心跳。'
+            : '';
     }
-
     // 所有 Flowlock 心跳消息必须使用系统提示标记；已有前缀时不重复添加。
     temporaryPrompt = normalizeFlowlockHeartbeatPrompt(temporaryPrompt);
-    // 此文件以 classic script 加载；显式锚定主页面，避免相对导入落到脚本目录。
-    const { assembleRequestMessages } = await import(new URL('modules/chat/chatContextPipeline.js', document.baseURI).href);
-    const { messagesForVCP, hostedNativeFc } = await assembleRequestMessages({
-        electronAPI: chatAPI, agentConfig: agentConfig || {}, history: historyForVCP,
-        context: { agentId, topicId }, temporaryPrompt,
-    });
-
-    const useStreaming = (agentConfig?.streamOutput !== false);
-    const modelConfigForVCP = {
-        model: agentConfig?.model || 'gemini-pro',
-        temperature: agentConfig?.temperature !== undefined ? parseFloat(agentConfig.temperature) : 0.7,
-        ...(agentConfig?.maxOutputTokens && { max_tokens: parseInt(agentConfig.maxOutputTokens) }),
-        ...(agentConfig?.contextTokenLimit && { contextTokenLimit: parseInt(agentConfig.contextTokenLimit) }),
-        stream: useStreaming
-    };
 
     if (params.isCurrent && !params.isCurrent()) throw new Error('心流会话已停止、切换或挂起');
     if (chatManagerProvider?.isContextCompacting?.({ itemId: agentId, itemType: 'agent', topicId })) {
         throw new Error('上下文压缩期间不能发送心流心跳');
     }
 
-    // 创建续写消息占位
-    const thinkingMessageId = messageId || `flowlock_${agentId}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const thinkingMessage = {
-        role: 'assistant',
-        name: agentConfig?.name || agentId,
-        content: '',
-        timestamp: Date.now(),
-        id: thinkingMessageId,
-        isThinking: true,
-        avatarUrl: agentConfig?.avatarUrl,
-        avatarColor: agentConfig?.avatarCalculatedColor
-    };
-
-    const { selectedItem: currentSelectedItem, topicId: currentTopicId } = mainChatSnapshot();
-    const isForCurrentView = currentSelectedItem?.id === agentId && currentTopicId === topicId;
-
-    // 构建上下文。后台流也必须带完整身份，streamManager 才能写入正确历史。
-    const context = {
-        admissionToken: params.admissionToken,
-        agentId: agentId,
-        agentName: agentConfig?.name || agentId,
-        topicId: topicId,
-        isGroupMessage: false,
-        avatarUrl: agentConfig?.avatarUrl,
-        avatarColor: agentConfig?.avatarCalculatedColor
-    };
-
-    // Streaming lifecycle is now started by the VCP stream bridge when the
-    // producer publishes its first owned event. This prevents Flowlock from
-    // creating a second terminal state machine for the same message.
-    if (!useStreaming && typeof chatAPI.topicAdmissionPersistAssistant !== 'function') {
-        let historyWithThinking = await chatAPI.getChatHistory(agentId, topicId);
-        if (!historyWithThinking || historyWithThinking.error) {
-            historyWithThinking = [];
-        }
-        historyWithThinking.push(thinkingMessage);
-        await historyMutationAuthorityProvider.replace({
-            itemId: agentId,
-            itemType: 'agent',
-            topicId,
-            category: 'flowlock-start'
-        }, historyWithThinking);
-    }
-
-    if (params.isCurrent && !params.isCurrent()) throw new Error('心流会话已停止、切换或挂起');
-
-    // 发送到 VCP
-    params.onAdmissionDispatch?.();
-    const vcpResponse = await chatAPI.sendToVCP(
-        globalSettings.vcpServerUrl,
-        globalSettings.vcpApiKey,
-        messagesForVCP,
-        modelConfigForVCP,
-        thinkingMessageId,
-        false,
-        hostedNativeFc ? { ...context, hostedNativeFc } : context
-    );
-
-    // 非流式处理
-    if (!useStreaming) {
-        const response = vcpResponse?.response ?? vcpResponse;
-        const responseContext = vcpResponse?.context ?? context;
-
-        if (response?.error) {
-            throw new Error(`VCP错误: ${response.error}`);
-        } else if (response?.choices?.length > 0) {
-            const assistantMessageContent = response.choices[0].message.content;
-            const assistantMessage = {
-                role: 'assistant',
-                name: agentConfig?.name || agentId,
-                avatarUrl: agentConfig?.avatarUrl,
-                avatarColor: agentConfig?.avatarCalculatedColor,
-                content: assistantMessageContent,
-                timestamp: Date.now(),
-                id: thinkingMessageId,
-                agentId,
-                admissionToken: params.admissionToken,
-                admissionTerminal: true,
-                isThinking: false,
-                finishReason: 'completed'
-            };
-
-            if (typeof chatAPI.topicAdmissionPersistAssistant === 'function') {
-                const saved = await chatAPI.topicAdmissionPersistAssistant(
-                    { itemType: 'agent', itemId: agentId, topicId }, assistantMessage);
-                if (!saved?.success) throw new Error(saved?.error || '心跳终稿保存失败');
-                // UI/Flowlock effects cannot invalidate an already durable terminal.
-                try {
-                    if (isForCurrentView && chatManagerProvider?.loadChatHistory) {
-                        await chatManagerProvider.loadChatHistory(agentId, 'agent', topicId);
-                    }
-                } catch (effectError) {
-                    console.error('[Flowlock] post-commit history refresh failed', effectError);
-                }
-                try {
-                    await window.flowlockManager?.handleFinalizedMessage({
-                        type: 'end', messageId: thinkingMessageId, context,
-                        content: assistantMessageContent, finishReason: 'completed'
-                    });
-                } catch (effectError) {
-                    console.error('[Flowlock] post-commit finalization failed', effectError);
-                }
-                return { nonStreamingSaved: true };
-            }
-
-            const historyForSave = await chatAPI.getChatHistory(agentId, topicId);
-            if (historyForSave && !historyForSave.error) {
-                const finalHistory = historyForSave.filter(msg => msg.id !== thinkingMessageId && !msg.isThinking);
-                finalHistory.push(assistantMessage);
-                await historyMutationAuthorityProvider.replace({
-                    itemId: agentId,
-                    itemType: 'agent',
-                    topicId,
-                    category: 'flowlock-terminal'
-                }, finalHistory);
-
-                if (isForCurrentView && chatManagerProvider?.loadChatHistory) {
-                    await chatManagerProvider.loadChatHistory(agentId, 'agent', topicId);
-                }
-            }
-
-            if (!Array.isArray(historyForSave)) throw new Error('心跳回复历史保存未完成');
-            // 非流式回复不会产生 stream end 事件，直接进入统一完成入口。
-            await window.flowlockManager?.handleFinalizedMessage({
-                type: 'end',
-                messageId: thinkingMessageId,
-                context: responseContext,
-                content: assistantMessageContent,
-                finishReason: 'completed'
-            });
-            return { nonStreamingSaved: true };
-        } else {
-            throw new Error('心跳回复格式无效');
-        }
-    } else {
-        if (vcpResponse?.streamError) {
-            throw new Error(`流式启动失败: ${vcpResponse.errorDetail || vcpResponse.error}`);
-        }
+    // 回复事件可能先于命令返回到达，提交前就开始等
+    params.onSubmit?.();
+    const result = await chatAPI.chatCoreCommand('submit', {
+        topic: { ownerType: 'agent', ownerId: agentId, topicId },
+        trigger: 'reply',
+        prompt: temporaryPrompt,
+        immediate: true,
+    });
+    if (!result?.success) {
+        // 核心因话题忙而拒绝时，沿用改期处理
+        throw Object.assign(new Error(`话题暂不可续写：${result?.error || result?.code || '占用中'}`), {
+            code: result?.code === 'CONFLICT' ? 'TOPIC_BUSY' : result?.code,
+        });
     }
 }
 
@@ -424,21 +234,13 @@ function initializeFlowlockIntegration(dependencies = {}) {
         if (!provider || typeof provider.loadChatHistory !== 'function' || provider.isReady?.() === false) {
             throw new TypeError('Flowlock integration requires a ready ChatManager provider.');
         }
-        const mutationAuthority = dependencies.historyMutationAuthority;
-        if (!mutationAuthority || typeof mutationAuthority.replace !== 'function') {
-            throw new TypeError('Flowlock integration requires a history mutation authority.');
-        }
         if (chatManagerProvider && chatManagerProvider !== provider) {
             throw new Error('Flowlock ChatManager provider is already registered.');
-        }
-        if (historyMutationAuthorityProvider && historyMutationAuthorityProvider !== mutationAuthority) {
-            throw new Error('Flowlock history mutation authority is already registered.');
         }
         if (!dependencies.settings || typeof dependencies.settings.get !== 'function') {
             throw new TypeError('Flowlock integration requires a settings provider.');
         }
         chatManagerProvider = provider;
-        historyMutationAuthorityProvider = mutationAuthority;
         settingsProvider = dependencies.settings;
         initializeFlowlock();
         setupFlowlockInteractions();

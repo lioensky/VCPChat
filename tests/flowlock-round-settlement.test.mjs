@@ -47,3 +47,35 @@ for (const eventFirst of [true, false]) {
         assert.equal(rounds.length, 3, 'all three attempts are made before giving up');
     });
 }
+
+test('a heartbeat round is settled by the reply id the chat core chose', async t => {
+    const window = { VCPMainChatState: { snapshot: () => ({ selectedItem: null, topicId: null }) } };
+    const context = vm.createContext({
+        console: { log() {}, warn() {}, error() {} }, window, setTimeout, clearTimeout,
+        document: { getElementById: () => null, querySelector: () => null }, CSS: { escape: s => s },
+    });
+    vm.runInContext(read('flowlock-protocol.js'), context);
+    vm.runInContext(read('flowlock.js'), context);
+    const manager = window.flowlockManager;
+    const done = (messageId, topicId = 't') => manager.handleFinalizedMessage({
+        type: 'end', messageId, context: { agentId: 'a', topicId }, content: 'ok', finishReason: 'completed',
+    });
+    manager.initialize({
+        electronAPI: {}, uiHelper: {},
+        continueWritingForContext: async ({ onSubmit }) => {
+            await done('earlier'); // 提交前结束的别的回复不算本轮
+            assert.equal(manager.getSession('a').activeMessageId.startsWith('flowlock_'), true);
+            onSubmit();
+        },
+    });
+    t.after(() => manager.stopAll());
+    await manager.start('a', 't', { agentName: 'A', delaySeconds: 30 });
+    await manager.triggerRound('a');
+    const session = manager.sessions.get('a');
+    await done('other-topic', 'x');
+    assert.ok(session.activeMessageId);
+    await done('core-reply');
+    assert.equal(session.activeMessageId, null);
+    assert.equal(session.settledMessageId, 'core-reply');
+    assert.ok(session.pendingTimer);
+});

@@ -4,7 +4,6 @@
 
 import { handleSaveGlobalSettings } from './global-settings-manager.js';
 import { syncDependentRows } from './ui-system/settings/dependent-rows.js';
-import { assembleRequestMessages } from './chat/chatContextPipeline.js';
 import { shouldCompactContext, assertContextWithinLimit } from './chat/contextCompactionService.js';
 import { installAppFeatures } from './renderer/appFeatures.js';
 import './shared/oversize-file-modal.js';
@@ -34,9 +33,9 @@ export function setupEventListeners(deps) {
         refs,
 
         // Modules and helper functions
-        uiHelperFunctions, chatManager, messageRenderer, historyMutationAuthority, itemListManager, settingsManager, uiManager, topicListManager,
+        uiHelperFunctions, chatManager, messageRenderer, itemListManager, settingsManager, uiManager, topicListManager,
         getCroppedFile, setCroppedFile, updateAttachmentPreview, filterAgentList,
-        addNetworkPathInput, sendButtonAction, notifySendStateChanged, listenerOwner, syncSettingsToUI
+        addNetworkPathInput, sendButtonAction, listenerOwner, syncSettingsToUI
     } = deps;
     const addListener = (target, type, handler, options) => listenerOwner?.add(target, type, handler, options) || target?.addEventListener?.(type, handler, options);
     const setOwnedTimeout = (callback, delay) => listenerOwner?.timeout?.(callback, delay) ?? setTimeout(callback, delay);
@@ -122,69 +121,23 @@ export function setupEventListeners(deps) {
      * @param {string} additionalPrompt - Additional prompt text from the input box.
      */
     async function handleContinueWriting(additionalPrompt = '') {
-        if (typeof chatAPI.topicAdmissionAcquire !== 'function') {
-            return handleContinueWritingOwned(additionalPrompt);
-        }
-        const selected = refs.currentSelectedItem.get();
-        const topicId = refs.currentTopicId.get();
-        if (!selected?.id || selected.type !== 'agent' || !topicId) return;
         if (chatManager.isContextCompacting?.()) {
             uiHelperFunctions.showToastNotification('上下文正在压缩，请稍候', 'warning');
             return;
         }
-        const scope = { itemType: 'agent', itemId: selected.id, topicId };
-        const token = `manual_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-        const acquired = await chatAPI.topicAdmissionAcquire(scope, token);
-        if (!acquired?.success) {
-            uiHelperFunctions.showToastNotification(`话题暂不可续写：${acquired?.error || acquired?.code || '占用中'}`, 'info');
-            return;
-        }
-        // Navigation during IPC must not transfer the lease to the new selection.
-        if (refs.currentSelectedItem.get()?.id !== scope.itemId || refs.currentTopicId.get() !== scope.topicId) {
-            await chatAPI.topicAdmissionRelease(scope, token, { saved: true });
-            return;
-        }
-        let dispatched = false;
-        let saved = false;
-        let abortedLocally = false;
-        try {
-            const result = await handleContinueWritingOwned(additionalPrompt, token, () => { dispatched = true; });
-            saved = result?.nonStreamingSaved === true;
-            abortedLocally = result?.abortedLocally === true;
-        } catch (error) {
-            if (dispatched && !saved && typeof chatAPI.topicAdmissionUncertain === 'function') {
-                try {
-                    const reported = await chatAPI.topicAdmissionUncertain(scope, token, error.message);
-                    if (!reported?.success) console.error('[ContinueWriting] uncertainty journal failed', reported);
-                } catch (reportError) {
-                    console.error('[ContinueWriting] uncertainty journal failed', reportError);
-                }
-            }
-            throw error;
-        } finally {
-            if (!dispatched || saved || abortedLocally) {
-                const released = await chatAPI.topicAdmissionRelease(scope, token, { saved: true });
-                if (!released?.success && released?.code !== 'STALE_LEASE') {
-                    console.error('[ContinueWriting] lease release failed', released);
-                }
-            }
-        }
-    }
-
-    async function handleContinueWritingOwned(additionalPrompt = '', admissionToken = null, onDispatch = () => {}) {
-        if (chatManager.isContextCompacting?.()) {
-            uiHelperFunctions.showToastNotification('上下文正在压缩，请稍候', 'warning');
-            return;
-        }
-        console.log('[ContinueWriting] 开始执行续写功能，附加提示词:', additionalPrompt);
 
         const currentSelectedItem = refs.currentSelectedItem.get();
         const currentTopicId = refs.currentTopicId.get();
         const globalSettings = refs.globalSettings.get();
         let currentChatHistory = refs.currentChatHistory.get();
 
-        if (!currentSelectedItem.id || !currentTopicId) {
+        if (!currentSelectedItem?.id || !currentTopicId) {
             uiHelperFunctions.showToastNotification('请先选择一个项目和话题', 'warning');
+            return;
+        }
+
+        if (currentSelectedItem.type === 'group') {
+            uiHelperFunctions.showToastNotification('群组聊天暂不支持续写功能', 'warning');
             return;
         }
 
@@ -194,26 +147,10 @@ export function setupEventListeners(deps) {
             return;
         }
 
-        if (currentSelectedItem.type === 'group') {
-            uiHelperFunctions.showToastNotification('群组聊天暂不支持续写功能', 'warning');
-            return;
-        }
-
-        const lastAiMessage = [...currentChatHistory].reverse().find(msg => msg.role === 'assistant' && !msg.isThinking);
-
-        // 改进：即使没有AI消息，也允许续写（让当前Agent开始发言）
-        // 区分两种情况：
-        // 1. 有AI消息：使用续写提示词（附加提示词或默认续写提示词）
-        // 2. 无AI消息：如果有附加提示词则使用，否则直接让AI开始对话（不添加额外提示）
-        let temporaryPrompt;
-        if (!lastAiMessage) {
-            console.log('[ContinueWriting] 没有找到AI消息，让当前Agent开始发言');
-            // 如果有附加提示词，使用附加提示词；否则不添加提示词（让AI基于现有上下文自然开始）
-            temporaryPrompt = additionalPrompt || '';
-        } else {
-            // 有AI消息时，使用续写逻辑：优先使用附加提示词，否则使用默认续写提示词
-            temporaryPrompt = additionalPrompt || globalSettings.continueWritingPrompt || '[系统提示:] 请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]] 关闭心流锁心跳。';
-        }
+        // 没有 AI 消息时只带输入框里的话（可以为空），让当前 Agent 自然开口
+        const hasAiMessage = currentChatHistory.some(msg => msg.role === 'assistant' && !msg.isThinking);
+        const temporaryPrompt = !hasAiMessage ? additionalPrompt || ''
+            : additionalPrompt || globalSettings.continueWritingPrompt || '[系统提示:] 请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]] 关闭心流锁心跳。';
 
         if (globalSettings.enableContextCompaction === true
             && shouldCompactContext(currentChatHistory, currentSelectedItem.config || currentSelectedItem, temporaryPrompt)) {
@@ -236,179 +173,15 @@ export function setupEventListeners(deps) {
             }
         }
 
-        const thinkingMessageId = `regen_${Date.now()}`;
-        const thinkingMessage = {
-            role: 'assistant',
-            name: currentSelectedItem.name || currentSelectedItem.id || 'AI',
-            content: '续写中...',
-            timestamp: Date.now(),
-            id: thinkingMessageId,
-            isThinking: true,
-            avatarUrl: currentSelectedItem.avatarUrl,
-            avatarColor: (currentSelectedItem.config || currentSelectedItem)?.avatarCalculatedColor,
-            ...(admissionToken ? {
-                admissionToken,
-                context: {
-                    agentId: currentSelectedItem.id,
-                    topicId: currentTopicId,
-                    isGroupMessage: false,
-                    admissionToken,
-                },
-            } : {}),
-        };
-
-        currentChatHistory.push(thinkingMessage);
-        await messageRenderer?.renderMessage(thinkingMessage, false);
-        notifySendStateChanged?.();
-
-        try {
-            const agentConfig = currentSelectedItem.config || currentSelectedItem;
-            const { messagesForVCP, hostedNativeFc } = await assembleRequestMessages({
-                electronAPI: chatAPI, agentConfig,
-                history: currentChatHistory.filter(msg => msg.id !== thinkingMessage.id),
-                context: { agentId: currentSelectedItem.id, topicId: currentTopicId },
-                temporaryPrompt,
-            });
-
-            const useStreaming = (agentConfig?.streamOutput !== false);
-            const modelConfigForVCP = {
-                model: agentConfig?.model || 'gemini-pro',
-                temperature: agentConfig?.temperature !== undefined ? parseFloat(agentConfig.temperature) : 0.7,
-                ...(agentConfig?.maxOutputTokens && { max_tokens: parseInt(agentConfig.maxOutputTokens) }),
-                ...(agentConfig?.contextTokenLimit && { contextTokenLimit: parseInt(agentConfig.contextTokenLimit) }),
-                stream: useStreaming
-            };
-
-            const context = {
-                admissionToken,
-                agentId: currentSelectedItem.id,
-                agentName: currentSelectedItem.name || currentSelectedItem.id,
-                topicId: currentTopicId,
-                isGroupMessage: false,
-                avatarUrl: currentSelectedItem.avatarUrl,
-                avatarColor: (currentSelectedItem.config || currentSelectedItem)?.avatarCalculatedColor
-            };
-
-            onDispatch();
-            const vcpResponse = await chatAPI.sendToVCP(
-                globalSettings.vcpServerUrl,
-                globalSettings.vcpApiKey,
-                messagesForVCP,
-                modelConfigForVCP,
-                thinkingMessage.id,
-                false,
-                hostedNativeFc ? { ...context, hostedNativeFc } : context
-            );
-
-            if (!useStreaming) {
-                // Never use response-supplied context to choose the persistence target.
-                const response = vcpResponse?.response || vcpResponse;
-                if (response?.error) throw new Error(`VCP错误: ${response.error}`);
-                const choice = response?.choices?.[0];
-                if (!choice?.message || typeof choice.message.content !== 'string') {
-                    throw new Error('续写未返回完整 assistant 终稿');
-                }
-                const scope = { itemType: 'agent', itemId: currentSelectedItem.id, topicId: currentTopicId };
-                const assistantMessage = {
-                    role: 'assistant',
-                    name: context.agentName || context.agentId || 'AI',
-                    agentId: scope.itemId,
-                    avatarUrl: context.avatarUrl,
-                    avatarColor: context.avatarColor,
-                    content: choice.message.content,
-                    timestamp: Date.now(),
-                    id: thinkingMessage.id,
-                    admissionToken,
-                    admissionTerminal: true,
-                    isThinking: false,
-                    finishReason: choice.finish_reason || 'completed'
-                };
-                let finalHistory;
-                if (typeof chatAPI.topicAdmissionPersistAssistant === 'function') {
-                    const persisted = await chatAPI.topicAdmissionPersistAssistant(scope, assistantMessage);
-                    if (!persisted?.success) throw new Error(persisted?.error || '续写终稿保存失败');
-                    finalHistory = persisted.history;
-                } else {
-                    if (admissionToken) throw new Error('中央续写缺少原子终稿保存能力');
-                    // Legacy hosts only; never fall back after a rejected atomic commit.
-                    const latest = await chatAPI.getChatHistory(scope.itemId, scope.topicId);
-                    if (!Array.isArray(latest)) throw new Error('续写历史读取失败');
-                    finalHistory = latest.filter(msg => msg.id !== thinkingMessage.id);
-                    finalHistory.push(assistantMessage);
-                    await historyMutationAuthority.replace({
-                        ...scope, category: 'manual-continue-non-stream-terminal',
-                    }, finalHistory);
-                }
-                // UI failures cannot invalidate an already saved terminal.
-                try {
-                    if (refs.currentSelectedItem.get()?.id === scope.itemId
-                        && refs.currentTopicId.get() === scope.topicId) {
-                        if (Array.isArray(finalHistory)) {
-                            const activeHistory = refs.currentChatHistory.get();
-                            activeHistory.splice(0, activeHistory.length, ...finalHistory);
-                        }
-                        messageRenderer?.removeMessageById(thinkingMessage.id);
-                        await messageRenderer?.renderMessage(assistantMessage, false, true, null, { allowAutoMermaidRepair: true });
-                    }
-                } catch (uiError) {
-                    console.error('[ContinueWriting] post-commit UI failed', uiError);
-                }
-                if (scope.itemType === 'agent'
-                    && scope.itemId
-                    && scope.topicId
-                    && !/^sidechat_/.test(String(scope.topicId))) {
-                    try {
-                        Promise.resolve(chatManager.attemptTopicSummarizationIfNeeded({
-                            agentId: scope.itemId,
-                            topicId: scope.topicId,
-                            history: finalHistory,
-                        })).catch(summaryError => {
-                            console.error('[ContinueWriting] background topic summarization failed', summaryError);
-                        });
-                    } catch (summaryError) {
-                        console.error('[ContinueWriting] background topic summarization threw', summaryError);
-                    }
-                }
-                try { notifySendStateChanged?.(); } catch (uiError) {
-                    console.error('[ContinueWriting] post-commit state notification failed', uiError);
-                }
-                return { nonStreamingSaved: true };
-            }
-            if (vcpResponse?.streamError) {
-                if (vcpResponse.aborted === true) {
-                    const placeholderIndex = currentChatHistory.findIndex(
-                        msg => msg.id === thinkingMessage.id && msg.isThinking === true
-                    );
-                    if (placeholderIndex >= 0) {
-                        currentChatHistory.splice(placeholderIndex, 1);
-                        if (refs.currentSelectedItem.get()?.id === currentSelectedItem.id
-                            && refs.currentTopicId.get() === currentTopicId) {
-                            messageRenderer?.removeMessageById(thinkingMessage.id);
-                        }
-                    }
-                    try { notifySendStateChanged?.(); } catch {}
-                    return { abortedLocally: true };
-                }
-                throw new Error(vcpResponse.error || '续写流式请求启动失败');
-            }
-        } catch (error) {
-            console.error('[ContinueWriting] 续写时出错:', error);
-            // The placeholder is local only; cleanup must not overwrite newer history.
-            const placeholderIndex = currentChatHistory.findIndex(msg => msg.id === thinkingMessage.id);
-            if (placeholderIndex >= 0) currentChatHistory.splice(placeholderIndex, 1);
-            try {
-                if (refs.currentSelectedItem.get()?.id === currentSelectedItem.id
-                    && refs.currentTopicId.get() === currentTopicId) {
-                    messageRenderer?.removeMessageById(thinkingMessage.id);
-                    await messageRenderer?.renderMessage({
-                        role: 'system', notice: 'error', content: `错误: ${error.message}`, timestamp: Date.now()
-                    });
-                }
-                notifySendStateChanged?.();
-            } catch (uiError) {
-                console.error('[ContinueWriting] failure UI failed', uiError);
-            }
-            throw error;
+        // 请求、收流与保存都在聊天核心；话题忙时直接拒绝，不排队
+        const result = await chatAPI.chatCoreCommand('submit', {
+            topic: { ownerType: 'agent', ownerId: currentSelectedItem.id, topicId: currentTopicId },
+            trigger: 'reply',
+            prompt: temporaryPrompt,
+            immediate: true,
+        });
+        if (!result?.success) {
+            uiHelperFunctions.showToastNotification(`话题暂不可续写：${result?.error || result?.code || '占用中'}`, 'info');
         }
     }
 
