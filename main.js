@@ -390,6 +390,7 @@ let appQuitCleanupPromise = null;
 let isFinalizingQuit = false;
 let quitCleanupDone = false;
 let receivedShutdownSignal = false;
+let streamRuntime = null; // 关窗后驻留、运行状态共享与崩溃恢复，见 modules/services/streamRuntime
 const composerDraftStore = createComposerDraftStore({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
 const MAIN_RENDERER_CRASH_WINDOW_MS = 60_000;
 const MAIN_RENDERER_STABLE_RESET_MS = 30_000;
@@ -859,6 +860,7 @@ async function performQuitCleanup() {
             { name: 'VCP-CDS', stop: () => chatDataService?.stop(), forceStop: () => chatDataService?.forceStop() },
             { name: 'VCP Loom', stop: () => loomManager?.shutdown() },
             { name: '工作区', stop: () => workspaceHandlers.dispose() },
+            { name: '运行状态', stop: () => quitReplies.within(streamRuntime?.dispose(), drainLimitMs) },
             { name: '话题准入', stop: () => quitReplies.within(topicAdmissionHost?.dispose?.(), drainLimitMs) },
             { name: '历史队列', stop: () => quitReplies.within(historyMutationQueue?.dispose?.(), drainLimitMs) },
             { name: '图表', stop: () => chartService && chartHandlers.shutdown() },
@@ -993,6 +995,7 @@ function createWindow({ deferLoad = false } = {}) {
             // 用户看得见的最后一个窗口（启动时就建好的划词工具条等隐藏窗口不算）：
             // 关窗即退出，走正常退出流程，先保存正在生成的回复。
             event.preventDefault();
+            if (streamRuntime?.hold(mainWindow)) return; // 主进程里还有回复在生成：隐到托盘，做完再退出
             app.isQuitting = true;
             app.quit();
         }
@@ -1006,7 +1009,8 @@ function createWindow({ deferLoad = false } = {}) {
         clearMainRendererRecoveryTimers();
         mainRendererCrashTimes = [];
         mainWindow = null;
-        if (process.platform !== 'darwin' && BrowserWindow.getAllWindows().length === 0) {
+        // 别的窗口还开着也先登记驻留，等它们都关掉、回复也做完再退出
+        if (process.platform !== 'darwin' && !streamRuntime?.hold() && BrowserWindow.getAllWindows().length === 0) {
             app.quit();
         }
     });
@@ -1130,6 +1134,7 @@ function createTray() {
 
     const handleTrayPrimaryAction = async () => {
         if (toggleMainWindowVisibility()) return;
+        if (streamRuntime?.residency?.active) { createWindow(); return; } // 驻留时窗口已经关掉，重建后接回
         await toggleRagObserverVisibility();
     };
 
@@ -1138,7 +1143,7 @@ function createTray() {
         {
             label: '显示/隐藏主窗口',
             click: () => {
-                toggleMainWindowVisibility();
+                if (!toggleMainWindowVisibility() && streamRuntime?.residency?.active) createWindow();
             }
         },
         {
@@ -1279,6 +1284,8 @@ if (!gotTheLock) {
             return;
         }
 
+        if (streamRuntime?.residency?.active) { createWindow(); return; }
+
         const ragObserverWindow = ragHandlers.getRagObserverWindow();
         if (ragObserverWindow && !ragObserverWindow.isDestroyed()) {
             if (ragObserverWindow.isMinimized()) ragObserverWindow.restore();
@@ -1396,6 +1403,18 @@ if (!gotTheLock) {
             logger: console
         });
         await quitReplies.within(historyMutationQueue.mergePending(), 2000); // 上次退出没写上的回复，赶在有人读历史之前并回
+        const hasActiveReplies = () => Boolean(topicAdmissionHost?.service?.hasActiveWork?.() || chatHandlers.hasActiveSideChatWork() || groupChat.hasActiveGroupWork?.());
+        streamRuntime = require('./modules/services/streamRuntime/host').createStreamRuntimeHost({
+            app, BrowserWindow, dialog, ipcMain, hostHooks, stateSubscriptions, getMainWindow: () => mainWindow,
+            settingsFile: SETTINGS_FILE, userDataDir: USER_DATA_DIR, appDataRoot: APP_DATA_ROOT_IN_PROJECT,
+            exclusive: !process.argv.includes('--allow-multiple-instances'),
+            // 正在进行的对局等人操作，不为它驻留，照旧由用户确认退出
+            hasActiveReplies: () => hasActiveReplies() && !require('./modules/ipc/gameHandlers').hasActiveGameWork?.(),
+            stopReply: run => chatHandlers.stopHostedReply(run),
+            stopGroupReply: run => groupChat.interruptGroupRequest(run.messageId),
+            log: (kind, fields) => stabilityLog.note(kind, fields),
+        });
+        await quitReplies.within(streamRuntime.recover(historyMutationQueue).catch(error => console.warn('[StreamRuntime] 上次中断的回复没能核对:', error?.message || error)), 2000);
         const { createTopicConversationResolver } = require('./modules/services/topicConversationResolver');
         const { createTopicMessageAdmissionHost } = require('./modules/services/topicMessageAdmissionHost');
         topicConversationResolver = createTopicConversationResolver({
@@ -1860,9 +1879,7 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             projectRoot: PROJECT_ROOT,
             hasActiveMainChatWork: () => Boolean(
-                topicAdmissionHost?.service?.hasActiveWork?.()
-                || chatHandlers.hasActiveSideChatWork()
-                || groupChat.hasActiveGroupWork?.()
+                hasActiveReplies()
                 || require('./modules/ipc/gameHandlers').hasActiveGameWork?.()
             ),
         });
@@ -1905,6 +1922,7 @@ if (!gotTheLock) {
             await gameService.initialize();
         }
         groupChatHandlers.initialize(mainWindow, {
+            streamRuntime,
             AGENT_DIR,
             USER_DATA_DIR,
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
@@ -1919,6 +1937,7 @@ if (!gotTheLock) {
         });
         regexHandlers.initialize({ AGENT_DIR });
         chatHandlers.initialize(mainWindow, {
+            streamRuntime,
             AGENT_DIR,
             USER_DATA_DIR,
             APP_DATA_ROOT_IN_PROJECT,
@@ -2282,6 +2301,7 @@ if (!gotTheLock) {
         void loadMainWindow().catch((error) => {
             console.error('[Main] Main window load failed:', error);
         });
+        streamRuntime.startAccess().catch(error => console.error('[StreamRuntime] 外部连接未能开启:', error?.message || error));
 
         // --- 自动打开桌面窗口 ---
 
@@ -2337,7 +2357,7 @@ if (!gotTheLock) {
     });
 
     app.on('window-all-closed', () => {
-        if (process.platform !== 'darwin') {
+        if (process.platform !== 'darwin' && (app.isQuitting || !streamRuntime?.hold())) {
             app.quit();
         }
     });
