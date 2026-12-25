@@ -11,7 +11,11 @@ import '../../shared/modal-shell.js';
 import '../../shared/attachment-edit-modal.js';
 import '../../shared/source-link-helper.js';
 import '../../shared/code-context-format.js';
-import { mountAttachmentSortable, reconcileAttachmentsOrder } from '../attachmentSortable.js';
+import { mountAttachmentSortable, reconcileAttachmentsOrder, getAttachmentIdentityKey } from '../attachmentSortable.js';
+import { toComposerAttachment, cloneAttachmentForCopy } from '../attachmentModelAdapter.js';
+import { ingestDroppedFiles, ingestPastedClipboard, LONG_TEXT_PASTE_THRESHOLD } from '../attachmentIngestPipeline.js';
+import { getSharedAttachmentTransferCoordinator } from '../attachmentTransferCoordinator.js';
+import { mountMentionAutocomplete } from '../mentionAutocomplete.js';
 
 let sideComposerUidSeq = 0;
 
@@ -27,9 +31,64 @@ export function createSideChatAttachments({
     onChange
 }) {
     let files = [];
+    let pendingFiles = [];
     let disposed = false;
     const chatAPI = chatCapabilities?.electronAPI;
     const uiHelper = chatCapabilities?.uiHelper;
+    const endpointKey = `side-composer:${descriptor?.child?.itemId || ''}:${descriptor?.child?.topicId || ''}:${++sideComposerUidSeq}`;
+    const transferCoordinator = getSharedAttachmentTransferCoordinator();
+
+    function getAt(index = -1, clientEditUid = null) {
+        if (disposed) return null;
+        if (clientEditUid) {
+            const matched = files.find(f => getAttachmentIdentityKey(f) === clientEditUid);
+            if (matched) return matched;
+        }
+        return (Number.isInteger(index) && index >= 0 && index < files.length) ? files[index] : null;
+    }
+
+    function removeByUidOrIndex(index = -1, clientEditUid = null) {
+        if (disposed) return false;
+        let idx = -1;
+        if (clientEditUid) {
+            idx = files.findIndex(f => getAttachmentIdentityKey(f) === clientEditUid);
+        }
+        if (idx < 0 && Number.isInteger(index) && index >= 0 && index < files.length) {
+            idx = index;
+        }
+        if (idx < 0) return false;
+        return removeAt(idx);
+    }
+
+    function insertAt(index, incoming) {
+        if (disposed) return false;
+        const list = (Array.isArray(incoming) ? incoming : [incoming])
+            .map(item => toComposerAttachment(item, { preserveUid: true, uidPrefix: 'side_att' }))
+            .filter(Boolean);
+        if (list.length === 0) return false;
+        const clamped = Number.isInteger(index)
+            ? Math.max(0, Math.min(files.length, index))
+            : files.length;
+        const next = [...files];
+        next.splice(clamped, 0, ...list);
+        files = next;
+        render();
+        return true;
+    }
+
+    const transferEndpoint = Object.freeze({
+        endpointKey,
+        surface: 'side',
+        kind: 'composer',
+        getScope: () => ({
+            itemType: 'agent',
+            itemId: descriptor?.child?.itemId || null,
+            topicId: descriptor?.child?.topicId || null,
+        }),
+        getAttachment: (index, uid) => getAt(index, uid),
+        canRemoveSource: () => !disposed && !attachBtn?.disabled,
+        removeSource: async ({ sourceIndex, sourceUid }) => removeByUidOrIndex(sourceIndex, sourceUid),
+    });
 
     function openPendingAttachment(af, index) {
         if (disposed || !af) return;
@@ -96,12 +155,16 @@ export function createSideChatAttachments({
             uiHelper.updateAttachmentPreview(files, previewArea, removeAt, {
                 onOpenAttachment: openPendingAttachment,
                 getFiles: () => files,
+                pendingFiles,
+                allowSingleItemDrag: true,
                 mountSortable: (area) => mountAttachmentSortable({
                     container: area,
-                    itemSelector: '.attachment-preview-item',
+                    itemSelector: '.attachment-preview-item:not([aria-busy])',
                     ignoreSelector: '.file-preview-remove-btn',
                     isLocked: () => Boolean(disposed || attachBtn?.disabled),
                     electronAPI: chatAPI,
+                    transferEndpoint,
+                    transferCoordinator,
                     onReorder: ({ fromIndex, toIndex, orderedUids }) => reorder(
                         fromIndex,
                         toIndex,
@@ -110,7 +173,7 @@ export function createSideChatAttachments({
                 }),
             });
         }
-        previewArea.hidden = files.length === 0;
+        previewArea.hidden = files.length === 0 && pendingFiles.length === 0;
         onChange?.();
     }
 
@@ -126,6 +189,7 @@ export function createSideChatAttachments({
             file: { name, type, size },
             localPath: fm.internalPath || prev?.localPath,
             originalName: name,
+            hash: isLive ? null : (fm.hash ?? prev?.hash ?? null),
             isLiveReference: isLive,
             _clientEditUid: uid,
             _fileManagerData: {
@@ -248,14 +312,11 @@ export function createSideChatAttachments({
                 if (key) existingKeys.add(key);
             }
             const uid = att._clientEditUid || `side_att_${Date.now().toString(36)}_${++sideComposerUidSeq}`;
-            added.push({
-                file: { name: att.name, type: att.type, size: att.size },
-                localPath: att.internalPath,
-                originalName: att.name,
-                isLiveReference: att.isLiveReference === true,
-                _clientEditUid: uid,
-                _fileManagerData: { ...att, _clientEditUid: uid }
+            const normalizedEntry = toComposerAttachment({ ...att, _clientEditUid: uid }, {
+                preserveUid: true,
+                uidPrefix: 'side_att',
             });
+            if (normalizedEntry) added.push(normalizedEntry);
         }
         if (added.length > 0) {
             files = [...files, ...added];
@@ -303,28 +364,88 @@ export function createSideChatAttachments({
         }
     }
 
+    function beginPending(descriptors) {
+        const batch = Array.isArray(descriptors) ? descriptors : [];
+        pendingFiles = [...pendingFiles, ...batch];
+        render();
+        return () => {
+            pendingFiles = pendingFiles.filter(item => !batch.includes(item));
+            if (!disposed) render();
+        };
+    }
+
     function onPaste(event) {
-        const items = [...(event.clipboardData?.items || [])].filter(item => item.kind === 'file');
-        if (disposed || items.length === 0) return;
+        if (disposed || !event?.clipboardData) return;
+        const items = [...(event.clipboardData.items || [])];
+        const hasFiles = items.some(item => item.kind === 'file');
+        const plainText = !hasFiles && typeof event.clipboardData.getData === 'function'
+            ? (event.clipboardData.getData('text/plain') || '')
+            : '';
+        if (!hasFiles && plainText.length <= LONG_TEXT_PASTE_THRESHOLD) return;
+
         event.preventDefault();
         if (attachBtn?.disabled) return;
-        const pasted = items.map(item => item.getAsFile()).filter(Boolean);
-        if (pasted.length > 0) addFiles(pasted);
-        else addClipboardImage();
+        const { itemId, topicId } = descriptor?.child || {};
+        if (!itemId || !topicId) return;
+
+        if (hasFiles) {
+            const concrete = items.filter(i => i.kind === 'file').map(i => i.getAsFile?.()).filter(Boolean);
+            if (concrete.length === 0) {
+                void addClipboardImage();
+                return;
+            }
+        }
+
+        void ingestPastedClipboard({
+            clipboardData: event.clipboardData,
+            contextMode: 'composer',
+            chatAPI,
+            agentId: itemId,
+            topicId,
+            onPendingStart: beginPending,
+            onItemError: err => uiHelper?.showToastNotification?.(`粘贴附件失败: ${err?.error || '未知错误'}`, 'error'),
+        }).then((outcome) => {
+            if (!disposed && Array.isArray(outcome?.attachments) && outcome.attachments.length > 0) {
+                accept(outcome.attachments);
+            }
+        });
     }
 
     const carriesFiles = event => [...(event.dataTransfer?.types || [])].includes('Files');
     function onDragOver(event) {
         if (disposed || !carriesFiles(event)) return;
+        // Yield to sent user message bubbles inside side-chat so direct bubble drop works
+        if (event.target?.closest?.('.message-item.user')) return;
         event.preventDefault();
         if (event.dataTransfer) event.dataTransfer.dropEffect = attachBtn?.disabled ? 'none' : 'copy';
     }
     function onDrop(event) {
         if (disposed || !carriesFiles(event)) return;
+        if (event.target?.closest?.('.message-item.user')) return;
         event.preventDefault();
         if (attachBtn?.disabled) return;
         const dropped = [...(event.dataTransfer?.files || [])];
-        if (dropped.length > 0) addFiles(dropped);
+        if (dropped.length === 0) return;
+        const { itemId, topicId } = descriptor?.child || {};
+        if (!itemId || !topicId) return;
+        const ownerDoc = previewArea?.ownerDocument || getWindow?.()?.document || null;
+        void ingestDroppedFiles({
+            files: dropped,
+            altKey: Boolean(event.altKey),
+            chatAPI,
+            agentId: itemId,
+            topicId,
+            itemType: 'agent',
+            doc: ownerDoc,
+            onPendingStart: beginPending,
+            onItemError: err => uiHelper?.showToastNotification?.(`添加附件失败: ${err?.error || '未知错误'}`, 'error'),
+        }).then((outcome) => {
+            if (!disposed && Array.isArray(outcome?.attachments) && outcome.attachments.length > 0) {
+                accept(outcome.attachments);
+            } else if (!disposed && typeof chatAPI?.handleFileDrop === 'function' && outcome?.attachments?.length === 0 && !outcome?.cancelled && outcome?.errors?.length === 0) {
+                void addFiles(dropped);
+            }
+        });
     }
 
     function toggleEmoticons(event) {
@@ -337,6 +458,61 @@ export function createSideChatAttachments({
         manager.togglePanel(emoticonBtn, textarea);
     }
 
+    const composerSurfaceEl = textarea?.closest?.('.side-chat-composer, form') || previewArea?.parentElement || null;
+    const mentionController = textarea ? mountMentionAutocomplete({
+        textarea,
+        chatAPI,
+        getConversationOwner: () => ({ type: 'agent', id: descriptor?.child?.itemId || null }),
+        getScope: () => ({ agentId: descriptor?.child?.itemId || null, topicId: descriptor?.child?.topicId || null }),
+        onAttachmentSelected: (rawAtt) => {
+            if (!disposed && rawAtt) accept([rawAtt]);
+        },
+        onError: (msg) => uiHelper?.showToastNotification?.(msg, 'error'),
+        doc: previewArea?.ownerDocument || getWindow?.()?.document || null,
+    }) : null;
+
+    const unregisterDropZone = transferCoordinator.registerDropZone({
+        resolveHit(hitEl) {
+            if (disposed || !composerSurfaceEl || !hitEl) return null;
+            if (!composerSurfaceEl.contains(hitEl) && !previewArea?.contains?.(hitEl)) return null;
+            const inputCardEl = composerSurfaceEl.querySelector?.('.chat-input-card') || composerSurfaceEl;
+            const locked = Boolean(attachBtn?.disabled);
+            return {
+                endpointKey,
+                surface: 'side',
+                kind: 'composer',
+                scope: {
+                    itemType: 'agent',
+                    itemId: descriptor?.child?.itemId || null,
+                    topicId: descriptor?.child?.topicId || null,
+                },
+                highlightElement: inputCardEl,
+                itemSelector: '.attachment-preview-item:not([aria-busy])',
+                locked,
+                lockReason: locked ? '辅助对话正在处理中，暂无法向输入框投递附件' : '',
+                onBlockedToast: msg => uiHelper?.showToastNotification?.(msg, 'warning'),
+                onErrorToast: msg => uiHelper?.showToastNotification?.(msg, 'error'),
+                async acceptTransfer({ mode, attachment, sourceIndex, sourceUid, sourceEndpoint, insertIndex }) {
+                    const nextEntry = mode === 'copy'
+                        ? cloneAttachmentForCopy(attachment, { targetShape: 'composer', uidPrefix: 'side_att' })
+                        : toComposerAttachment(attachment, { preserveUid: true, uidPrefix: 'side_att' });
+                    if (!nextEntry) return false;
+                    // Add-Then-Remove fail-safe ordering
+                    const inserted = insertAt(insertIndex, [nextEntry]);
+                    if (!inserted) return false;
+                    if (mode === 'move' && typeof sourceEndpoint?.removeSource === 'function') {
+                        const removed = await sourceEndpoint.removeSource({ sourceIndex, sourceUid });
+                        if (removed === false) {
+                            removeByUidOrIndex(-1, nextEntry._clientEditUid);
+                            return false;
+                        }
+                    }
+                    return true;
+                },
+            };
+        },
+    });
+
     attachBtn?.addEventListener('click', onAttachClick);
     attachBtn?.addEventListener('contextmenu', onAttachContextMenu);
     emoticonBtn?.addEventListener('click', toggleEmoticons);
@@ -347,6 +523,9 @@ export function createSideChatAttachments({
     return Object.freeze({
         get count() { return files.length; },
         getFiles() { return [...files]; },
+        getAt,
+        insertAt,
+        removeByUidOrIndex,
         reorder,
         replaceByTarget,
         replaceByHash,
@@ -375,6 +554,8 @@ export function createSideChatAttachments({
         },
         dispose() {
             disposed = true;
+            unregisterDropZone?.();
+            mentionController?.dispose?.();
             if (previewArea?._vcpAttachmentSortable) {
                 try { previewArea._vcpAttachmentSortable.destroy(); } catch { /* ignore */ }
                 delete previewArea._vcpAttachmentSortable;
