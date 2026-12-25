@@ -31,7 +31,7 @@ function createStreamCoreClient({
 } = {}) {
     const streams = new Map(); // 流编号 → 流
     let child = null, ready = false, disabled = null, stopping = false;
-    let nextId = 0, failures = 0, notBefore = 0, readyAt = 0;
+    let nextId = 0, opened = 0, failures = 0, notBefore = 0, readyAt = 0;
     let queue = [], scheduled = false;
     let watch = null, lastTick = 0, startTimer = null;
 
@@ -174,6 +174,7 @@ function createStreamCoreClient({
             },
         };
         streams.set(id, stream);
+        opened++;
         post(id, OP.START, Buffer.from(JSON.stringify(start)));
         if (!watch) {
             lastTick = performance.now();
@@ -189,6 +190,8 @@ function createStreamCoreClient({
         get disabled() { return disabled; },
         get pid() { return child?.pid ?? null; },
         get active() { return streams.size; },
+        /** 启动以来交给它处理的回复数。 */
+        get opened() { return opened; },
         /** 关闭输入，进程自行退出；最多等 1 秒。 */
         async stop() {
             stopping = true;
