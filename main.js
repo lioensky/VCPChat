@@ -993,10 +993,10 @@ function createWindow({ deferLoad = false } = {}) {
             mainWindow.hide();
             console.log('[Main] Desktop window active — main window hidden to tray instead of closing.');
         } else if (streamRuntime?.hold(mainWindow)) {
-            // 主进程里还有回复在生成，或自动续聊已排好下一轮：隐到托盘，做完再退出。还开着别的窗口时也只隐藏，许多模块一直拿着这个窗口
+            // 主进程里还有回复在生成，自动续聊已排好下一轮，或还开着别的窗口：隐到托盘，都结束了再退出
             event.preventDefault();
-        } else if (!BrowserWindow.getAllWindows().some(win => win !== mainWindow && win.isVisible())) {
-            // 用户看得见的最后一个窗口（启动时就建好的划词工具条等隐藏窗口不算）：
+        } else if (!(streamRuntime ? streamRuntime.visible().other : BrowserWindow.getAllWindows().some(win => win !== mainWindow && win.isVisible()))) {
+            // 用户看得见的最后一个窗口（启动时就建好的隐藏窗口、划词工具条不算）：
             // 关窗即退出，走正常退出流程，先保存正在生成的回复。
             event.preventDefault();
             app.isQuitting = true;
