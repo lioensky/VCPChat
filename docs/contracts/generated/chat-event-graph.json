@@ -21721,7 +21721,7 @@
         },
         {
           "file": "modules/services/historyMutationQueue.js",
-          "line": 438,
+          "line": 439,
           "kind": "event-listener"
         },
         {
@@ -21883,7 +21883,7 @@
         },
         {
           "file": "modules/services/historyMutationQueue.js",
-          "line": 438,
+          "line": 439,
           "kind": "event-listener",
           "match": "process.once('exit'"
         },
@@ -44706,14 +44706,14 @@
       "consumers": [
         {
           "file": "modules/services/streamRuntime/host.js",
-          "line": 71,
+          "line": 72,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/streamRuntime/host.js",
-          "line": 71,
+          "line": 72,
           "kind": "event-listener",
           "match": "ipcMain.handle('stream-runtime:snapshot'"
         },
@@ -47739,7 +47739,7 @@
         },
         {
           "file": "modules/services/streamRuntime/host.js",
-          "line": 56,
+          "line": 57,
           "kind": "event-listener"
         }
       ],
@@ -47752,7 +47752,7 @@
         },
         {
           "file": "modules/services/streamRuntime/host.js",
-          "line": 56,
+          "line": 57,
           "kind": "event-listener",
           "match": "hostHooks.on('tray:menu-items'"
         }
