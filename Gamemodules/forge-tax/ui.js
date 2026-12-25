@@ -24,7 +24,7 @@
     const fmt = n => '¥' + Math.round(n).toLocaleString('zh-CN');
     const escape = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const remote = window.forgeTaxRemote;
-    let readOnly = false, unsubscribe = null;
+    let readOnly = false, unsubscribe = null, defaultPlayer = '玩家';
     let engine, selected, checked = new Set(), logs = [], persistenceWarning = '';
     try {
         const stored = localStorage.getItem(SAVE);
@@ -36,6 +36,9 @@
     if (remote) {
         try {
             const initial = await remote.getState();
+            if (typeof initial?.defaultPlayer === 'string' && initial.defaultPlayer.trim()) {
+                defaultPlayer = initial.defaultPlayer.trim().slice(0, 32);
+            }
             if (!initial.ok || !initial.state) throw new Error(initial.error || '尚无对局，请由Agent开局');
             readOnly = initial.readOnly;
             let snapshot = initial.state;
@@ -198,14 +201,27 @@
     on($('slay'), 'click', () => confirmAction('举剑弑王', '弑杀魔王将结束本局并提交本机成绩。', { type: 'slay' }));
     on($('info-close'), 'click', closePanel);
     on($('new'), 'click', () => {
-        modal('新的一局', '<p>开始后覆盖当前自动存档。未结束旧局不提交成绩。</p><label>锻造师名字<input id="player-name" maxlength="32" value="莱恩"></label><p><button id="start-run">确认开局</button></p>');
+        modal('新的一局', `<p>开始后覆盖当前自动存档。未结束旧局不提交成绩。</p><label>锻造师名字<input id="player-name" maxlength="32" value="${escape(defaultPlayer)}" placeholder="玩家"></label><p><button id="start-run">确认开局</button></p>`);
+        const input = $('player-name');
+        let edited = false;
+        input.addEventListener('input', () => { edited = true; }, { once: true });
+        if (remote) {
+            void remote.getState().then(latest => {
+                const fresh = typeof latest?.defaultPlayer === 'string' ? latest.defaultPlayer.trim().slice(0, 32) : '';
+                if (fresh) {
+                    defaultPlayer = fresh;
+                    if (!edited && input.isConnected) input.value = fresh;
+                }
+            }).catch(() => {});
+        }
         $('start-run').addEventListener('click', async () => {
+            const chosen = input.value.trim();
             if (remote) {
-                const result = await remote.command({ command: 'StartGame', overwrite: true, player: $('player-name').value.trim() || '莱恩' });
+                const result = await remote.command({ command: 'StartGame', overwrite: true, player: chosen });
                 if (!result.ok) $('notice').textContent = result.error;
                 return;
             }
-            engine = new Engine({ player: $('player-name').value.trim() || '莱恩' });
+            engine = new Engine({ player: chosen || defaultPlayer });
             selected = null; checked.clear(); logs = []; persist(); render(); closePanel();
         }, { once: true });
     });

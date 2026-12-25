@@ -107,7 +107,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js(`document.querySelectorAll('.rack').length`),0);
   const copied=await js(`(async()=>{document.querySelector('.deck button').click();if(!document.querySelector('#effects').open||!document.querySelector('#inspect').innerText.includes('新星'))throw Error('missing effects');let text;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{text=t}}});await document.querySelector('#copy').onclick();return text})()`);
   const cur=await js('window.duel.state()');assert.match(copied,/空投 损失4800/);assert.ok(copied.includes(`matchId=${cur.id} rev=${cur.rev}`));assert.match(copied,/Agent 待 Roll/);
-  const action=await call('Roll',{matchId:cur.id,rev:cur.rev});assert.match(action,/T2 Kerr 投掷/);assert.doesNotMatch(action,/T1 莱恩/);
+  const action=await call('Roll',{matchId:cur.id,rev:cur.rev});assert.match(action,/T2 Kerr 投掷/);assert.ok(!action.includes('T1 '+cur.players[0].name));
   await until(`document.querySelectorAll('#hand button').length===6 && document.querySelector('#msg').textContent==='等待 Agent 行动'`);
   assert.deepEqual(errors,[]);console.log('MDD_CHAIN_PASS');app.exit(0);return;
  }

@@ -1,18 +1,19 @@
 'use strict';
 const {deal}=require('./catalog.cjs');
 const ladder=require('./ladder.cjs');
-const {agentKey,humanKey}=require('./profiles.cjs');
+const {agentKey,humanKey,cleanHumanName}=require('./profiles.cjs');
 const rules=s=>s?.mode?ladder:require('./engine.cjs');
 const keyOf=(p,i)=>p.controller==='bot'?'bot:solo':(p.controller??(i?'agent':'human'))==='human'?humanKey:agentKey(p.name);
 const seatOf=(s,key)=>s?s.players.map(keyOf).indexOf(key):-1;
 const yes=v=>v===true||v==='true';
-function create(db,key,a,old){
+function create(db,key,a,old,humanName){
  const mode=a.mode??'classic',dual=yes(a.dual);
  if(!['classic','friendly','ladder'].includes(mode))throw Error('mode=classic/friendly/ladder');
  if(old&&old.phase!=='over'&&(!yes(a.force)||old.rated))throw Error('已有对局，排位请应战、取消或认输；其他局确认后 force=true');
  const other=a.opponent===undefined?humanKey:agentKey(a.opponent);
  if(other===key)throw Error('不能和自己对战');
- const seats=[other,key].map(k=>k===humanKey?{name:'莱恩',controller:'human'}:{name:k.slice(6),controller:'agent'});
+ const local=cleanHumanName(humanName);
+ const seats=[other,key].map(k=>k===humanKey?{name:local,controller:'human'}:{name:k.slice(6),controller:'agent'});
  const builds=seats.map((p,i)=>({...p,build:mode==='classic'?deal():db.snapshot(keyOf(p,i))}));
  const s=ladder.start(builds,a.hp,dual);s.mode=mode;s.rated=mode==='ladder';s.dual=dual;
  if(s.rated){s.phase='invite';s.active=0;s.sky=null;s.nextSky=null;for(const p of s.players){p.shield=0;p.lucky=false}}

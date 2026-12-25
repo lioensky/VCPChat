@@ -64,6 +64,8 @@ test('开桌到两Agent行动：只同步已提交事件，私有手牌只进入
     assert.equal((await service.getObservation(table.matchId, 0)).turn, 0);
     assert.equal(runtime.getState(table.matchId).status, 'waiting-human');
     assert.deepEqual(await service.getPendingEvents(table.matchId), []);
+    const blankTable = await runtime.openTable({ agentIds: ['a', 'b'], userName: ' \u200B\n ' });
+    assert.equal((await service.read(blankTable.matchId)).seats[0].name, '玩家');
     await assert.rejects(runtime.openTable({ agentIds: ['a', 'a'] }), /不同/);
 });
 test('公开历史故障不把已保存的人类动作变成失败，恢复继续同步', async t => {

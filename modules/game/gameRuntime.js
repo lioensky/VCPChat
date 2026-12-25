@@ -59,7 +59,7 @@ class GameRuntime {
             }),
         });
     }
-    async openTable({ mode, agentIds, agentModels, userName = '用户', contextMessageWindowSize = 100, autoPass = true } = {}) {
+    async openTable({ mode, agentIds, agentModels, userName = '玩家', contextMessageWindowSize = 100, autoPass = true } = {}) {
         if (typeof autoPass !== 'boolean') throw new TypeError('autoPass must be boolean.');
         this.assertAvailable();
         const spectate = mode === 'spectate' || (mode === undefined && Array.isArray(agentIds) && agentIds.length === 3);
@@ -103,9 +103,13 @@ class GameRuntime {
                 effectiveModel: override || defaultModel,
             };
         });
+        const rawName = typeof userName === 'string'
+            ? userName.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/^[\s\u200B\u2060\uFEFF]+|[\s\u200B\u2060\uFEFF]+$/gu, '').slice(0, 100)
+            : '';
+        const humanName = /[^\s\p{Cf}]/u.test(rawName) ? rawName : '玩家';
         const seats = spectate
             ? agentSeats
-            : [{ kind: 'human', name: String(userName).slice(0, 100) }, ...agentSeats];
+            : [{ kind: 'human', name: humanName }, ...agentSeats];
         const match = await this.gameService.createMatch({
             groupId: group.id, topicId: group.topics[0].id,
             seats, autoPass,

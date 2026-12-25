@@ -5,14 +5,19 @@ const matches=require('./matches.cjs');
 const {simulate}=require('./physics.cjs');
 let state,win,initialized=false,busy=false;
 const file=()=>path.join(app.getPath('userData'),'magic-dice-duel.json');
-const {createStore,agentKey,humanKey,commands}=require('./profiles.cjs');
+const {createStore,agentKey,humanKey,commands,cleanHumanName}=require('./profiles.cjs');
 const profiles=()=>createStore(path.join(app.getPath('userData'),'magic-dice-profiles.json'));
+function settingsFile(){
+ const dir=process.env.VCPCHAT_APP_DATA_DIR?.trim();
+ return dir?path.join(path.resolve(dir),'settings.json'):globalThis.vcpJev?.settingsManager?.settingsPath||path.resolve(__dirname,'../../AppData/settings.json');
+}
+function humanName(){try{return cleanHumanName(JSON.parse(fs.readFileSync(settingsFile(),'utf8'))?.userName)}catch{return '玩家'}}
 function load(){if(!state&&fs.existsSync(file()))state=JSON.parse(fs.readFileSync(file(),'utf8'));matches.settle(profiles(),state);return state}
 function save(next){const f=file();fs.writeFileSync(f+'.tmp',JSON.stringify(next));fs.renameSync(f+'.tmp',f);state=next;matches.settle(profiles(),next)}
 function handoff(s){
  const end=s.log.findLast(e=>e.seat===0&&['空投','结算'].includes(e.type));
  if(!end)return '';
- const lines=[`T${end.turn} 莱恩 · ${matches.rules(s).weather[end.sky||s.sky]}`];
+ const lines=[`T${end.turn} ${s.players[0].name} · ${matches.rules(s).weather[end.sky||s.sky]}`];
  for(const e of s.log){
   if(e.turn!==end.turn||e.seat!==0)continue;
   if(e.type==='投掷')lines.push(`#${e.roll} `+e.dice.map(d=>`${d.id}:${d.magic?d.raw+'→':''}${d.face}`).join(' '));
@@ -28,7 +33,7 @@ function handoff(s){
 function restart(s,name,a){
  if(!s||s.players[1].name!==name||a.matchId!==s.id||String(a.rev)!==String(s.rev))throw Error('重开需要本桌玩家及最新 matchId、rev，请 QueryStatus');
  if(s.solo||s.rated||s.players[0].controller==='agent')throw Error('请重新邀请');
- return publish(matches.create(profiles(),agentKey(name),{hp:a.hp,force:true,mode:s.mode&&s.mode!=='classic'?'friendly':'classic',dual:s.dual},s));
+ return publish(matches.create(profiles(),agentKey(name),{hp:a.hp,force:true,mode:s.mode&&s.mode!=='classic'?'friendly':'classic',dual:s.dual},s,humanName()));
 }
 function view(s){const v=matches.view(s);if(v)v.handoff=v.spectator||v.solo?'':handoff(s);return v}
 function report(s,full,offset=0){
@@ -56,9 +61,9 @@ function initialize(){
  bind('profile',a=>{
   const db=profiles(),s=load();
   if(a.command==='Workshop')return {...db.workshop(),weather:require('./ladder.cjs').weather};
-  if(a.command==='Board')return db.board(humanKey,a.season);
+  if(a.command==='Board')return db.board(humanKey,a.season,humanName());
   if(a.command==='AdvanceSeason'){
-   if(a.confirm!==true||s&&s.phase!=='over')throw Error('先结束当前桌并确认');db.advance(a.season);return db.board(humanKey);
+   if(a.confirm!==true||s&&s.phase!=='over')throw Error('先结束当前桌并确认');db.advance(a.season);return db.board(humanKey,undefined,humanName());
   }
   return db.execute(humanKey,a);
  });
@@ -66,7 +71,7 @@ function initialize(){
  const solo=require('./solo.cjs');
  bind('solo',async a=>{
   const s=load(),owner=win;
-  if(a.command==='Start')return publish(solo.start(profiles(),s,a));
+  if(a.command==='Start')return publish(solo.start(profiles(),s,a,humanName()));
   if(a.command!=='Step'||!s||pending===s)throw Error('陪练请求无效或处理中');
   pending=s;
   try{
@@ -100,10 +105,10 @@ async function processToolCall(args={}){
   if(commands.has(cmd))return text(profiles().execute(key,args));
   const db=profiles(),s=load();let result;
   if(cmd==='leaderboard'||cmd==='record'){
-   const b=db.board(key,args.season);return text('S'+b.season+' '+(cmd==='leaderboard'?b.list.map((p,i)=>(i+1)+' '+p.name+' '+p.rating+' '+p.w+'胜/'+p.l+'负 连胜'+p.streak).join('\n'):JSON.stringify({me:b.me,history:b.history.slice(0,10)})));
+   const b=db.board(key,args.season,humanName());return text('S'+b.season+' '+(cmd==='leaderboard'?b.list.map((p,i)=>(i+1)+' '+p.name+' '+p.rating+' '+p.w+'胜/'+p.l+'负 连胜'+p.streak).join('\n'):JSON.stringify({me:b.me,history:b.history.slice(0,10)})));
   }
   if(cmd==='startnewgame'){
-   result=publish(matches.create(db,key,args,s));await openWindow();
+   result=publish(matches.create(db,key,args,s,humanName()));await openWindow();
   }else{
    if(matches.seatOf(s,key)<0)throw Error('没有本Agent的当前对局');
    if(cmd==='querystatus'||cmd==='querystatue'){ // 旧版拼写仅作输入别名

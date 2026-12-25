@@ -1,5 +1,6 @@
 'use strict';
 const {randomInt,randomUUID}=require('node:crypto');
+const {cleanHumanName}=require('./profiles.cjs');
 const weather={clear:'晴 · 标准计分',pair:'双月 · 任意对子100',odd:'单数诅咒 · 每批仅允许1/3/5颗'};
 const defs={plain:'普通',sharp:'锐利 · 以1或5入池额外100',change:'不重复 · 重投不再出现上次点数',heal:'生命 · 保留积累100治疗，结算兑现',wind:'奇风 · 参与投掷时奇数总权重60%，不叠加',cycle:'轮转 · 重投点数加一，6回到1',twins:'双生 · 与同点组成对子200',wild:'万象 · 掷出1计分可作任意点',prism:'棱镜 · 每回合首投复制他骰，优先1或5'};
 // clear and odd remain valid for pre-update saves only.
@@ -27,11 +28,11 @@ function deck(lucky,r){return Array.from({length:6},(_,i)=>{
  return {id:'D'+(i+1),tier,kind:choose(pools[tier],r)};
 })}
 function reset(s){s.pool=[];s.table=[];s.last={};s.throws={};s.chain=0;s.roll=0;s.phase='ready'}
-function start(agent,r=randomInt,hp=10000){
+function start(agent,r=randomInt,hp=10000,humanName='玩家'){
  if(![8000,10000,'8000','10000'].includes(hp))throw Error('hp 仅支持 8000 或 10000');
  const maxHp=Number(hp);
  const active=r(2),sky=choose(skies,r);
- const s={id:randomUUID(),maxHp,rev:0,turn:1,sky,active,players:['莱恩',agent].map((name,i)=>({name,hp:maxHp,lucky:i!==active,deck:deck(i!==active,r)})),log:[]};reset(s);return s;
+ const s={id:randomUUID(),maxHp,rev:0,turn:1,sky,active,players:[cleanHumanName(humanName),agent].map((name,i)=>({name,hp:maxHp,lucky:i!==active,deck:deck(i!==active,r)})),log:[]};reset(s);return s;
 }
 // A wildcard never changes the physical face.
 function score(dice,sky,ctx={}){
