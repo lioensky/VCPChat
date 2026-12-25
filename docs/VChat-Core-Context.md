@@ -1,8 +1,10 @@
 # VChat Core：请求体组装移入核心
 
-`prepare` 是 `docs/VChat-Core.md` 里唯一的过渡接口：核心决定何时请求，请求体仍由窗口和主进程两段 JS 拼出来。本文说明这条链路今天怎么走、移到 Rust 时怎么拆、按什么顺序做、用什么验收，以及哪些部分现在不该搬。
+**现状（第 8 步已完成）**：单聊话题（主聊天、辅助对话、语音、划词）的请求体由核心自己组装并发出，`coreReplyRequest.js` 只剩“按核心的要求压缩上下文”，`sendToVCP` 的 `forCore` 分支已删除。接线后的行为见 §7；§2 记录的是移植前的 JS 链路，留作对照。
 
-范围：主窗口单聊（`forCore` 分支）。群聊、侧聊、语音、助手窗口仍走旧路，本文不涉及。
+本文说明这条链路原来怎么走、移到 Rust 时怎么拆、按什么顺序做、用什么验收，以及哪些部分不该搬。
+
+范围：单聊话题。群聊的请求体仍由主进程组装（`prepare` 的 `kind:"reply"`），本文不涉及。
 
 ## 1. 验收：夹具与重放器
 
@@ -296,3 +298,39 @@ tests/core-request-fixtures.test.mjs   每份夹具一个进程，逐字节比�
 | `modules/musicPlaylistPrompt.js` | 83 | 旧的单聊路径（重新回复、续写等） |
 
 也就是说，这次移植直接删掉的 JS 约 120 行；真正的大头（约 1300 行）要等重新回复、续写、Flowlock、压缩这几条入口都改为向核心 `submit` 之后才落地。
+
+（上面两张表是移植前的估计。实际删除的见 §7 末尾。）
+
+## 7. 接线后（第 8 步）
+
+一条单聊回复从开出来到发出，话题所有者反复走 `context::wire::Wire::step`，每一步都从文件重读，所以其间历史、配置的改动都算数：
+
+1. `inputs::load` 读设置、Agent 配置、历史与规则；`submit.options` 在这里生效（`model`、`stream` 改配置，`sideChat` 读父话题快照）。
+2. `validate`：配置或历史读不出、没有服务器地址、密钥不是字符串等，直接失败。
+3. `fit`（原 `fitContext` 与 `preflightContextSend`）：只在设置开了 `enableContextCompaction` 且 Agent 有 `contextTokenLimit` 时核对。估的是组装出的文字（不含附件帧），与按上游用量锚定的整题估算取大的；不到上限的 85% 就过。超了且话题自己还有检查点以外的旧消息：这一轮单独放得下就请求压缩，放不下报“本轮内容…超过上限”。没有可压缩的、或已压缩过而仍超上限：报“当前请求…/压缩后的请求…超过上限”。排队项带 `compress` 时不估，直接请求压缩。
+4. `build`；缺材料返回 `Failure::Missing`。
+5. `estimate` 给出 `prefixEstimate` 与 `budget`，发出。
+
+| 结果 | 所有者做什么 |
+|---|---|
+| 发出 | 校验地址与请求体（同原来对 `prepared` 的校验：`requestId` 等于回复标识等），连接后端；在主进程事件流上给一次 `sent` |
+| 缺材料 | 发 `materials` 帧，等 60 秒；答复后重走。答复过的材料仍缺（答复用不上）就失败，不反复要 |
+| 要压缩 | 发 `prepare` 帧 `{ topic, id, kind:"compact", through, replaces }`，等 25 分钟；`prepared { compacted: true }` 后清掉已取的材料重走，这条回复不再请求第二次压缩 |
+| 失败 | 提问留在历史里，排队暂停并显示原因；重新回复要换掉的消息原样留着 |
+
+`submit.options` 的四项与原 `coreReplyRequest.js` 的做法一致，有两处有意不同：`systemPromptAppend` 在预算核对时也生效（原来只在正式组装时用，核对时用的是运行态的追加段落）；父话题快照文件在而读不出、或条目不是消息时失败（原来当作空快照发出）。没有快照文件的子话题按“没有可带的”发出，与原来相同。快照与子话题历史连成一串后照常取“最新检查点之后”的部分，所以子话题压缩过之后快照不再进请求——这是沿用的原有行为。
+
+运行态没有推送过时（主进程从未连上）：数据目录用核心自己的 `UserData` 路径，没有曲目、追加段落与首页，时间按 UTC。
+
+**仍然需要窗口或主进程的事**：
+
+| 事 | 需要谁 | 没有时 |
+|---|---|---|
+| 压缩上下文 | 主窗口（压缩请求、摘要与历史改写都在 `chatManager`） | 主进程在但没有主窗口：当场答复失败，排队暂停，原因“上下文需要先压缩，但没有可用的窗口”。主进程也不在：等满 25 分钟后以“上下文压缩超时”暂停 |
+| 材料（附件帧、实时引用、工作区、Canvas、净化） | 主进程，不需要窗口（Canvas 的内容要 Canvas 窗口开着） | 60 秒后以“请求组装超时：主进程没有给出所需的材料”暂停 |
+| 运行态里的曲目、桌宠说明、话题首页 | 主进程推送 | 请求照发，不带这几项 |
+| 请求开始的挂钩、模型使用次数、调用轨迹、心情 | 主进程（订阅 `sent`） | 回复照常完成并保存，这几项不发生 |
+
+**验收**：32 份夹具由 `core/context/tests.rs` 逐字节重放，是请求体的唯一依据；原来的 JS 重放（`tests/core-request-fixtures.test.mjs` 里的重放用例与 `tests/core-request/pipeline.mjs`）与录制器 `record.mjs` 已删除——录制器靠的正是被删掉的那条 JS 链路，留不住。夹具今后只能手工改，或用 `make-fixtures.mjs` 改输入后对照 Rust 的输出核定。接线的场景在 `core/tests/wire.rs`（无人连接时发出、材料、压缩、运行态的 `unless`、`options`、辅助对话快照，以及一份夹具走完整条路后与后端收到的字节相同）。
+
+**实际删除的 JS**：`coreReplyRequest.js` 的组装部分（只留 `compactForCore` 与答复器）、`chatHandlers.js` 里 `sendToVCP` 的 `forCore` 分支、`chatCoreHost.js` 的 `isWaiting` 与 `chat-core:preparing`、`tests/chat-core-reply-request.test.mjs`、`tests/core-request/pipeline.mjs`、`tests/core-request/record.mjs`。`chatCoreEffects` 的 `track`/`abandon` 留着，只给群聊用（它的请求仍在主进程组装）。`chatContextPipeline.js` 等组装模块还有“独立聊天”、压缩与输入框的上下文压力在用，没有动。
