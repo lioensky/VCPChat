@@ -989,8 +989,9 @@ function createWindow({ deferLoad = false } = {}) {
             event.preventDefault();
             mainWindow.hide();
             console.log('[Main] Desktop window active — main window hidden to tray instead of closing.');
-        } else if (BrowserWindow.getAllWindows().length === 1) {
-            // 最后一个窗口：关窗即退出，走正常退出流程，先保存正在生成的回复。
+        } else if (!BrowserWindow.getAllWindows().some(win => win !== mainWindow && win.isVisible())) {
+            // 用户看得见的最后一个窗口（启动时就建好的划词工具条等隐藏窗口不算）：
+            // 关窗即退出，走正常退出流程，先保存正在生成的回复。
             event.preventDefault();
             app.isQuitting = true;
             app.quit();
