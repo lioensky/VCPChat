@@ -3305,8 +3305,6 @@ function initializeMessageRenderer(refs) {
     if (features.contextMenu) contextMenu.initializeContextMenu(mainRendererReferences, {
         removeMessageById: removeMessageById,
         renderMessage: renderMessage,
-        startStreamingMessage: mainRendererReferences.streamStartCapability || streamManager.startStreamingMessage,
-        startStream: mainRendererReferences.streamStartCapability,
         cancelStream: mainRendererReferences.cancelStreamCapability,
         cancelStreamAdmissionRelay: mainRendererReferences.cancelStreamAdmissionRelay,
         discardStreamingMessage: streamManager.discardStreamingMessage,

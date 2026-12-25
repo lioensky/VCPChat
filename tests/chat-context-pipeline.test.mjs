@@ -98,7 +98,7 @@ test('snapshot failure aborts; workspace failure preserves the original prompt',
 
 test('request entry points delegate and cannot own Tavern/system/workspace assembly', () => {
     for (const path of [
-        'modules/chat/singleChatRequestOrchestrator.js', 'modules/renderer/messageContextMenu.js',
+        'modules/chat/singleChatRequestOrchestrator.js',
     ]) {
         const source = fs.readFileSync(new URL('../' + path, import.meta.url), 'utf8');
         assert.match(source, /await assembleRequestMessages\(/, path);

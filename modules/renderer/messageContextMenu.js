@@ -2,8 +2,7 @@ import { reconcileEditedAssistantSegments } from '../chat/hostedToolHistory.js';
 import { identifyToolCard, removeToolCard, toolCardRevision } from './toolCardHistoryEdit.js';
 // modules/renderer/messageContextMenu.js
 import { effectiveContextHistory, isContextCheckpoint } from '../chat/contextCompactionState.js';
-import { assertContextWithinLimit } from '../chat/contextCompactionService.js';
-import { assembleRequestMessages, joinAgentTopicHistoryPath } from '../chat/chatContextPipeline.js';
+import { joinAgentTopicHistoryPath } from '../chat/chatContextPipeline.js';
 import { extractCopyableMessageText } from '../shared/messagePlainText.mjs';
 
 /** Creates one context-menu state owner for one MessageRenderer instance. */
@@ -1031,32 +1030,6 @@ function toggleEditMode(messageItem, message) {
     }
 }
 
-// 实时引用上下文标签（与 chatContextPipeline.describeLiveReference 同构）。
-function describeLiveReferenceForContext(data) {
-    const ref = data?.workspaceRef;
-    if (data?.liveSource === 'workspace' || ref) {
-        const location = ref?.alias && ref?.relPath ? ` ${ref.alias}: ${ref.relPath}` : '';
-        return `工作区${location}，实时文件，可直接修改`;
-    }
-    if (data?.liveSource === 'external') {
-        return '外部源文件实时引用，可直接修改';
-    }
-    return '笔记区实时文件，可直接修改';
-}
-
-function describeLiveReferenceOriginForContext(data) {
-    const ref = data?.workspaceRef;
-    if (data?.liveSource === 'workspace' || ref) {
-        const location = ref?.alias && ref?.relPath ? ` ${ref.alias}: ${ref.relPath}` : '';
-        return `工作区${location}`;
-    }
-    if (data?.liveSource === 'external') {
-        return '外部源文件引用';
-    }
-    return '笔记区实时文件';
-}
-
-
 function evaluateRegenerateTailState(historyArray, targetMessageId) {
     if (!Array.isArray(historyArray) || !targetMessageId) {
         return { found: false, index: -1, isLatestSubstantive: true, subsequentCount: 0 };
@@ -1081,725 +1054,145 @@ function evaluateRegenerateTailState(historyArray, targetMessageId) {
     };
 }
 
-function createRegenerationThinkingMessage(item, topicId, admissionToken) {
-    return {
-        role: 'assistant',
-        name: item.name || 'AI',
-        content: '',
-        timestamp: Date.now(),
-        id: `msg_${Date.now()}_assistant_${Math.random().toString(36).substring(2, 9)}`,
-        isThinking: true,
-        avatarUrl: item.avatarUrl,
-        avatarColor: item.config?.avatarCalculatedColor,
-        ...(admissionToken ? {
-            admissionToken,
-            context: {
-                agentId: item.id,
-                topicId,
-                isGroupMessage: false,
-                admissionToken,
-            },
-        } : {}),
-    };
-}
+// 聊天核心收下后迟迟没有回复气泡（例如历史没写成、排队暂停）：把预览撤掉，按历史原样显示。
+const REGENERATE_PREVIEW_MS = 10000;
+let regenerateSubmitting = false;
 
-// 点下“重新回复”先收起旧回复、放出“思考中”，占用话题、读历史和截断存盘在后面做。
-// 旧气泡只是隐藏，磁盘和内存历史都不动；没能走到截断就原样放回。
-// 占位使用正式消息 id，截断后 renderMessage 按 id 复用这个气泡。
-function beginRegeneratePreview(originalMessageId, admissionToken) {
+// 点下“重新回复”先收起旧回复、放出“思考中”，让点击立刻有反应；历史只由聊天核心改。
+// 旧气泡只是隐藏：核心拒绝就原样放回；核心收下后，历史同步会把它们移除。
+// 占位不进历史，核心的回复气泡一出现就撤掉，同一帧内交接，不会并排出现两个。
+function beginRegeneratePreview(originalMessageId) {
     const history = mainRefs.currentChatHistoryRef.get();
     const index = history.findIndex(message => message?.id === originalMessageId);
     const chat = contextMenuDependencies.chatContainer || mainRefs.chatMessagesDiv;
     const findBubble = id => [...(chat?.children || [])].find(node => node.dataset?.messageId === id);
     if (index === -1 || !findBubble(originalMessageId)) return null;
-    const message = createRegenerationThinkingMessage(
-        mainRefs.currentSelectedItemRef.get(), mainRefs.currentTopicIdRef.get(), admissionToken);
+    const item = mainRefs.currentSelectedItemRef.get();
+    const message = {
+        role: 'assistant',
+        name: item.name || 'AI',
+        content: '',
+        timestamp: Date.now(),
+        id: `regenerate_preview_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+        isThinking: true,
+        avatarUrl: item.avatarUrl,
+        avatarColor: item.config?.avatarCalculatedColor,
+    };
     const scrollContainer = chat.closest('.chat-messages-container');
     const scrollTop = scrollContainer?.scrollTop;
     const hiddenItems = history.slice(index).map(entry => findBubble(entry?.id)).filter(Boolean);
     hiddenItems.forEach(node => node.classList.add('regenerate-hidden'));
-    let settled = false;
-    let restored = false;
+    let ended = false;
+    let timer = null;
+    const end = () => {
+        if (ended) return false;
+        ended = true;
+        observer?.disconnect();
+        ownerWindow?.clearTimeout(timer);
+        findBubble(message.id)?.remove();
+        // 还留在页面上的旧气泡仍在历史里，照常显示。
+        hiddenItems.forEach(node => node.classList.remove('regenerate-hidden'));
+        return true;
+    };
+    // 视图帧可能比提交的答复先到，所以从点下起就留意新气泡。
+    const observer = ownerWindow?.MutationObserver ? new ownerWindow.MutationObserver(records => {
+        const arrived = records.some(record => [...record.addedNodes].some(node => (
+            node.classList?.contains('message-item') && node.dataset?.messageId !== message.id
+        )));
+        if (arrived) end();
+    }) : null;
+    observer?.observe(chat, { childList: true });
     Promise.resolve(contextMenuDependencies.renderMessage(message, false)).then(node => {
-        if (restored) node?.remove();
+        if (ended) node?.remove();
     }).catch(error => console.error('[Regenerate] preview failed', error));
     return {
-        message,
-        commit() {
-            settled = true;
-            // 期间若有文件同步重排过气泡，占位仍要在最后
-            const placeholder = findBubble(message.id);
-            if (placeholder?.nextSibling) chat.appendChild(placeholder);
+        /** 核心已收下：等它的回复气泡来接手。 */
+        accepted() {
+            if (!ended) timer = ownerWindow?.setTimeout(end, REGENERATE_PREVIEW_MS);
         },
+        /** 没有交给核心：旧回复原样放回。 */
         restore() {
-            if (settled) return;
-            settled = restored = true;
-            findBubble(message.id)?.remove();
-            hiddenItems.forEach(node => node.classList.remove('regenerate-hidden'));
-            if (scrollContainer && hiddenItems.some(node => node.isConnected)) scrollContainer.scrollTop = scrollTop;
+            if (end() && scrollContainer && hiddenItems.some(node => node.isConnected)) scrollContainer.scrollTop = scrollTop;
         },
     };
 }
 
+/** 主窗口单聊的“重新回复”：只向聊天核心提交意图，截断历史、请求、收流与保存都在核心。 */
 async function handleRegenerateResponse(originalAssistantMessage) {
     const { electronAPI, uiHelper } = mainRefs;
     const selected = mainRefs.currentSelectedItemRef.get();
     const topicId = mainRefs.currentTopicIdRef.get();
-    if (!selected?.id || selected.type !== 'agent' || !topicId) return;
-    const scope = { itemType: 'agent', itemId: selected.id, topicId };
-    const token = typeof electronAPI.topicAdmissionAcquire === 'function'
-        ? `regen_${Date.now()}_${Math.random().toString(36).slice(2)}` : null;
-    const lifecycle = { dispatched: false, streamOwned: false, saved: false, cancelledLocally: false, preview: null };
-    // 后面还有对话、要先弹确认框的，确认后再收起。
-    if (originalAssistantMessage?.role === 'assistant' && !contextMenuDependencies.isContextCompacting?.()
-        && (mainRefs.globalSettingsRef.get()?.enableRegenerateConfirmation === false
-            || evaluateRegenerateTailState(mainRefs.currentChatHistoryRef.get(), originalAssistantMessage.id).isLatestSubstantive)) {
-        lifecycle.preview = beginRegeneratePreview(originalAssistantMessage.id, token);
+    if (!selected?.id || selected.type !== 'agent' || !topicId || originalAssistantMessage?.role !== 'assistant') {
+        uiHelper.showToastNotification('只能为 Agent 的回复进行重新生成。', 'warning');
+        return;
     }
-    if (token) {
-        let acquired;
-        try {
-            acquired = await electronAPI.topicAdmissionAcquire(scope, token);
-        } catch (error) {
-            acquired = { error: error.message };
-        }
-        if (!acquired?.success) {
-            lifecycle.preview?.restore();
-            uiHelper.showToastNotification(`话题暂不可重新回复：${acquired?.error || acquired?.code || '占用中'}`, 'info');
-            return;
-        }
-    }
-    try {
-        const active = mainRefs.currentSelectedItemRef.get();
-        if (active?.id !== scope.itemId || active.type !== scope.itemType
-            || mainRefs.currentTopicIdRef.get() !== scope.topicId) return;
-        return await handleRegenerateResponseOwned(originalAssistantMessage, token, lifecycle);
-    } finally {
-        lifecycle.preview?.restore();
-        if (token) {
-            if (!lifecycle.dispatched || lifecycle.saved || lifecycle.cancelledLocally) {
-                const result = await electronAPI.topicAdmissionRelease(scope, token, { saved: true });
-                if (!result?.success && result?.code !== 'STALE_LEASE') console.error('[Regenerate] lease release failed', result);
-            } else if (!lifecycle.streamOwned) {
-                await electronAPI.topicAdmissionUncertain(scope, token, '重新回复已派发，终稿保存未确认');
-            }
-        }
-    }
-}
-
-async function handleRegenerateResponseOwned(originalAssistantMessage, admissionToken, lifecycle) {
-    const { electronAPI, uiHelper } = mainRefs;
+    if (regenerateSubmitting) return;
     if (contextMenuDependencies.isContextCompacting?.()) {
         uiHelper.showToastNotification('上下文正在压缩，请稍候', 'warning');
         return;
     }
-    let currentChatHistoryArray = mainRefs.currentChatHistoryRef.get();
-    const currentSelectedItemVal = mainRefs.currentSelectedItemRef.get();
-    const currentTopicIdVal = mainRefs.currentTopicIdRef.get();
-    const globalSettingsVal = mainRefs.globalSettingsRef.get();
-    let streamingRequested = false;
-    let streamContext = null;
-    let regenerationThinkingItem = null;
-
-    if (!currentSelectedItemVal.id || currentSelectedItemVal.type !== 'agent' || !currentTopicIdVal || !originalAssistantMessage || originalAssistantMessage.role !== 'assistant') {
-        uiHelper.showToastNotification("只能为 Agent 的回复进行重新生成。", "warning");
-        return;
-    }
-
-    // 刚编辑的内容先存完再读历史
-    if (await mainRefs.historyMutationAuthority?.settled?.({
-        itemId: currentSelectedItemVal.id, itemType: currentSelectedItemVal.type, topicId: currentTopicIdVal,
-    }) === false) {
-        uiHelper.showToastNotification('刚才的编辑没有保存成功，未重新回复', 'warning');
-        return;
-    }
-
-    // Visible stream projections carry UI-only fields and may omit durable metadata.
-    // Start from the authoritative history; only changes AFTER this read are conflicts.
-    if (typeof electronAPI.getChatHistory === 'function') {
-        const latest = await electronAPI.getChatHistory(currentSelectedItemVal.id, currentTopicIdVal);
-        if (!Array.isArray(latest)) {
-            uiHelper.showToastNotification('无法读取话题历史，重新回复未启动', 'error');
-            return;
-        }
-        currentChatHistoryArray = latest;
-    }
-    if (mainRefs.currentSelectedItemRef.get()?.id !== currentSelectedItemVal.id
-        || mainRefs.currentTopicIdRef.get() !== currentTopicIdVal) return;
-    let originalMessageIndex = currentChatHistoryArray.findIndex(msg => msg.id === originalAssistantMessage.id);
-    if (originalMessageIndex === -1) return;
-
-    let effectiveHistory = effectiveContextHistory(currentChatHistoryArray);
-    if (!effectiveHistory.includes(currentChatHistoryArray[originalMessageIndex])) {
+    const isCurrent = () => {
+        const active = mainRefs.currentSelectedItemRef.get();
+        return active?.id === selected.id && active.type === 'agent' && mainRefs.currentTopicIdRef.get() === topicId;
+    };
+    const history = mainRefs.currentChatHistoryRef.get();
+    const target = history.find(message => message?.id === originalAssistantMessage.id);
+    if (!target) return;
+    if (!effectiveContextHistory(history).includes(target)) {
         uiHelper.showToastNotification('该回复已归入压缩快照；如需重新回复，请先从该消息创建分支', 'warning');
         return;
     }
 
-    const tailState = evaluateRegenerateTailState(currentChatHistoryArray, originalAssistantMessage.id);
-    const enableConfirmation = globalSettingsVal?.enableRegenerateConfirmation !== false;
-    if (enableConfirmation && tailState.found && !tailState.isLatestSubstantive) {
-        // 已存盘的历史比界面多出几条，也要先确认
-        lifecycle.preview?.restore();
-        lifecycle.preview = null;
-        const confirmed = await uiHelper.showConfirmDialog(
-            `该消息后还有 ${tailState.subsequentCount} 条对话记录，重新回复将一并清除后续内容并重新生成。是否继续？`,
-            '重新回复确认',
-            '继续',
-            '取消',
-            false
-        );
-        if (!confirmed) return;
-
-        if (contextMenuDependencies.isContextCompacting?.()) {
-            uiHelper.showToastNotification('上下文正在压缩，请稍候', 'warning');
-            return;
-        }
-        const activeItem = mainRefs.currentSelectedItemRef?.get?.();
-        const activeTopicId = mainRefs.currentTopicIdRef?.get?.();
-        if (
-            !activeItem
-            || activeItem.type !== 'agent'
-            || activeItem.id !== currentSelectedItemVal.id
-            || activeTopicId !== currentTopicIdVal
-        ) {
-            return;
-        }
-
-        // Keep the authoritative snapshot that the user just confirmed.
-        originalMessageIndex = currentChatHistoryArray.findIndex(msg => msg.id === originalAssistantMessage.id);
-        if (originalMessageIndex === -1) return;
-
-        effectiveHistory = effectiveContextHistory(currentChatHistoryArray);
-        if (!effectiveHistory.includes(currentChatHistoryArray[originalMessageIndex])) {
-            uiHelper.showToastNotification('该回复已归入压缩快照；如需重新回复，请先从该消息创建分支', 'warning');
-            return;
-        }
-    }
-
-    const historyForRegeneration = effectiveContextHistory(currentChatHistoryArray.slice(0, originalMessageIndex));
-    if (globalSettingsVal?.enableContextCompaction === true && currentSelectedItemVal.type === 'agent') {
-        // 先检查再截断历史：超出上限时不动现有回复。
-        try {
-            assertContextWithinLimit(historyForRegeneration, currentSelectedItemVal.config || currentSelectedItemVal);
-        } catch (error) {
-            uiHelper.showToastNotification(`重新生成未启动：${error.message}`, 'error');
-            return;
-        }
-    }
-    lifecycle.preview ||= beginRegeneratePreview(originalAssistantMessage.id, admissionToken);
-    const regenerationBaseline = structuredClone(currentChatHistoryArray);
-    const messagesToRemove = currentChatHistoryArray.slice(originalMessageIndex);
-
-    if (currentSelectedItemVal.id && currentTopicIdVal) {
-        try {
-            if (!mainRefs.historyMutationAuthority) throw new Error('History mutation authority is required for regeneration');
-            const commit = await mainRefs.historyMutationAuthority.mutate({
-                itemId: currentSelectedItemVal.id,
-                itemType: currentSelectedItemVal.type,
-                topicId: currentTopicIdVal,
-                category: 'regeneration-truncate',
-            }, latest => {
-                if (JSON.stringify(latest) !== JSON.stringify(regenerationBaseline)) {
-                    throw new Error('确认期间有新消息或历史修改，请重新点击“重新回复”');
-                }
-                return latest.slice(0, originalMessageIndex);
-            });
-            currentChatHistoryArray = [...commit.history];
-        } catch (saveError) {
-            console.error('ContextMenu: Failed to commit regeneration truncation:', saveError);
-            uiHelper.showToastNotification(`重新生成未启动：${saveError.message}`, 'error');
-            return;
-        }
-    }
-    mainRefs.currentChatHistoryRef.set([...currentChatHistoryArray]);
-    messagesToRemove.forEach(msg => contextMenuDependencies.removeMessageById(msg.id, false));
-
-    const regenerationThinkingMessage = lifecycle.preview?.message
-        || createRegenerationThinkingMessage(currentSelectedItemVal, currentTopicIdVal, admissionToken);
-    lifecycle.preview?.commit();
-
-    regenerationThinkingItem = await contextMenuDependencies.renderMessage(regenerationThinkingMessage, false);
-    currentChatHistoryArray.push(regenerationThinkingMessage);
-    mainRefs.currentChatHistoryRef.set([...currentChatHistoryArray]);
-
-    if (regenerationThinkingItem) {
-        // renderMessage 已为本次重新回复排过第一次滚动。这里不能紧接着再次走
-        // 通用 scrollToBottom：同一帧的请求会被其 frameId 合并，无法在思考
-        // 占位完成布局后使用新的 scrollHeight。与普通发送保持一致，下一布局帧
-        // 直接提交占位后的真实底部，同时防止切换会话后误滚新的 Surface。
-        const scrollContainer = regenerationThinkingItem.closest('.chat-messages-container');
-        ownerWindow?.requestAnimationFrame?.(() => {
-            const activeItem = mainRefs.currentSelectedItemRef?.get?.();
-            if (
-                regenerationThinkingItem.isConnected
-                && scrollContainer?.isConnected
-                && activeItem?.id === currentSelectedItemVal.id
-                && activeItem?.type === currentSelectedItemVal.type
-                && mainRefs.currentTopicIdRef?.get?.() === currentTopicIdVal
-            ) {
-                scrollContainer.scrollTop = Math.max(
-                    0,
-                    scrollContainer.scrollHeight - scrollContainer.clientHeight
-                );
-            }
-        });
-    }
-
-    // 重新回复的思考占位已经同时进入 DOM 与 history，此时即可投影中止按钮。
-    // 旧路径调用 window.updateSendButtonState，但发送状态现由 MainChatSendOwner
-    // 通过显式 messageCommands 能力持有，不再暴露同名窗口全局函数。
-    mainRefs.messageCommands?.updateSendButtonState?.();
-
+    regenerateSubmitting = true;
+    let preview = null;
     try {
-        const agentConfig = await electronAPI.getAgentConfig(currentSelectedItemVal.id);
+        const tailState = evaluateRegenerateTailState(history, target.id);
+        if (mainRefs.globalSettingsRef.get()?.enableRegenerateConfirmation !== false && !tailState.isLatestSubstantive) {
+            // 后面还有对话：确认之后再收起。
+            const confirmed = await uiHelper.showConfirmDialog(
+                `该消息后还有 ${tailState.subsequentCount} 条对话记录，重新回复将一并清除后续内容并重新生成。是否继续？`,
+                '重新回复确认',
+                '继续',
+                '取消',
+                false
+            );
+            if (!confirmed || !isCurrent()) return;
+        }
+        preview = beginRegeneratePreview(target.id);
 
-        // 检查是否获取配置失败
-        if (agentConfig && agentConfig.error) {
-            console.error('[MessageContextMenu] Failed to get agent config for regeneration:', agentConfig.error);
-            uiHelper.showToastNotification('获取Agent配置失败，无法重新生成消息。', 'error');
-            // 移除思考中消息
-            const messages = contextMenuDependencies.chatContainer.querySelectorAll('.message-item');
-            if (messages.length > 0) {
-                const lastMessage = messages[messages.length - 1];
-                if (lastMessage.classList.contains('thinking')) {
-                    lastMessage.remove();
-                }
-            }
+        // 刚编辑的内容先存完，核心才读得到。
+        if (await mainRefs.historyMutationAuthority?.settled?.({
+            itemId: selected.id, itemType: 'agent', topicId,
+        }) === false) {
+            preview?.restore();
+            uiHelper.showToastNotification('刚才的编辑没有保存成功，未重新回复', 'warning');
+            return;
+        }
+        if (!isCurrent()) {
+            preview?.restore();
             return;
         }
 
-        const buildRegenerationContent = async ({ message: msg, index }) => {
-            let vcpImageAttachmentsPayload = [];
-            let vcpAudioAttachmentsPayload = [];
-            let vcpVideoAttachmentsPayload = [];
-            let currentMessageTextContent;
-
-            let originalText = (typeof msg.content === 'string') ? msg.content : (msg.content?.text || '');
-
-            // Check if this is the last user message in the history for regeneration
-            const isLastUserMessage = msg.role === 'user' && !historyForRegeneration.slice(index + 1).some(futureMsg => futureMsg.role === 'user');
-
-            if (isLastUserMessage && originalText.includes('{{VCPChatCanvas}}')) {
-                 try {
-                    const canvasData = await electronAPI.getLatestCanvasContent();
-                    if (canvasData && !canvasData.error) {
-                        const formattedCanvasContent = `\n[Canvas Content]\n${canvasData.content || ''}\n[Canvas Path]\n${canvasData.path || 'No file path'}\n[Canvas Errors]\n${canvasData.errors || 'No errors'}\n`;
-                        originalText = originalText.replace(/\{\{VCPChatCanvas\}\}/g, formattedCanvasContent);
-                    } else {
-                        originalText = originalText.replace(/\{\{VCPChatCanvas\}\}/g, '\n[Canvas content could not be loaded]\n');
-                    }
-                } catch (error) {
-                    originalText = originalText.replace(/\{\{VCPChatCanvas\}\}/g, '\n[Error loading canvas content]\n');
-                }
-            }
-
-            if (msg.attachments && msg.attachments.length > 0) {
-                let historicalAppendedText = "";
-                for (const att of msg.attachments) {
-                    if (att?.hiddenInContext === true) continue;
-                    const fileManagerData = att._fileManagerData || {};
-                    // 兼容两种附件结构：正常发送的附件数据位于 _fileManagerData，
-                    // 后续添加到消息的附件数据则可能直接位于 att 顶层。
-                    const attachmentSourcePath = fileManagerData.internalPath ||
-                                                 att.internalPath ||
-                                                 att.localPath ||
-                                                 att.src;
-                    const filePathForContext = attachmentSourcePath || att.name || '未知文件';
-                    const effectiveType = fileManagerData.type || att.type || '';
-                    const effectiveImageFrames = fileManagerData.imageFrames || att.imageFrames;
-                    let effectiveExtractedText = fileManagerData.extractedText || att.extractedText;
-
-                    // 历史记录可能缓存了旧版固定按 UTF-8 解码后产生的乱码。
-                    // 重新回复时从原始附件重新提取，确保使用当前的编码检测逻辑。
-                    if (!effectiveImageFrames &&
-                        attachmentSourcePath &&
-                        electronAPI &&
-                        typeof electronAPI.getTextContent === 'function') {
-                        try {
-                            const refreshedContent = await electronAPI.getTextContent(
-                                attachmentSourcePath,
-                                effectiveType
-                            );
-                            if (refreshedContent && typeof refreshedContent.text === 'string') {
-                                effectiveExtractedText = refreshedContent.text;
-                            }
-                        } catch (extractionError) {
-                            console.warn(
-                                `[ContextMenu] Failed to refresh attachment text for ${att.name || attachmentSourcePath}; using cached text:`,
-                                extractionError
-                            );
-                        }
-                    }
-
-                    const isLiveReference = fileManagerData.isLiveReference === true || att.isLiveReference === true;
-                    if (isLiveReference) {
-                        const mergedLive = { ...att, ...fileManagerData, isLiveReference: true };
-                        const fallbackSnapshot = fileManagerData.extractedText || att.extractedText || '';
-                        let liveStatus = mergedLive.binarySkipped ? 'binary_skipped' : (mergedLive.oversizePathOnly ? 'oversize_path_only' : 'live');
-                        if (!mergedLive.binarySkipped && !mergedLive.oversizePathOnly && typeof electronAPI?.readLiveReference === 'function') {
-                            try {
-                                const snap = await electronAPI.readLiveReference(mergedLive);
-                                if (snap && typeof snap.status === 'string') {
-                                    liveStatus = snap.status;
-                                    if (typeof snap.text === 'string') effectiveExtractedText = snap.text;
-                                }
-                            } catch {
-                                liveStatus = 'missing';
-                            }
-                        }
-                        const origin = describeLiveReferenceOriginForContext(mergedLive);
-                        const displayName = att.name || fileManagerData.name || '未知文件';
-                        if (liveStatus === 'binary_skipped') {
-                            historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${origin} · 二进制文件数据已拦截未内联，可按需通过工具读取该路径)]`;
-                        } else if (liveStatus === 'oversize_path_only') {
-                            historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${origin} · 超大文件未内联全文，可按需通过工具分片读取该路径)]`;
-                        } else if (liveStatus === 'missing') {
-                            if (fallbackSnapshot) {
-                                historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${origin} · 源文件当前未在原路径找到，以下为附加时的历史快照)]\n${fallbackSnapshot}\n[/附加文件结束: ${displayName}]`;
-                            } else {
-                                historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${origin} · 源文件当前未在原路径找到，无可用文本快照)]`;
-                            }
-                        } else {
-                            const liveLabel = describeLiveReferenceForContext(mergedLive);
-                            historicalAppendedText += `\n\n[附加文件: ${filePathForContext} (${liveLabel})]\n${effectiveExtractedText || ''}\n[/附加文件结束: ${displayName}]`;
-                        }
-                    } else if (effectiveImageFrames && effectiveImageFrames.length > 0) {
-                        const totalPages = fileManagerData?.pdfMeta?.totalPages;
-                        const pageHint = totalPages
-                            ? `(扫描版/图像型PDF，已内联 ${effectiveImageFrames.length} 页高清多模态图像/共 ${totalPages} 页)`
-                            : `(扫描版/图像型PDF，已提供 ${effectiveImageFrames.length} 页多模态图像)`;
-                        historicalAppendedText += `\n\n[附加文件: ${filePathForContext} ${pageHint}]\n${effectiveExtractedText || ''}`;
-                    } else if (effectiveExtractedText) {
-                        historicalAppendedText += `\n\n[附加文件: ${filePathForContext}]\n${effectiveExtractedText}\n[/附加文件结束: ${att.name || '未知文件'}]`;
-                    } else {
-                        historicalAppendedText += `\n\n[附加文件: ${filePathForContext}]`;
-                    }
-                }
-                currentMessageTextContent = originalText + historicalAppendedText;
-            } else {
-                currentMessageTextContent = originalText;
-            }
-
-
-            if (msg.attachments && msg.attachments.length > 0) {
-                const visibleAttachments = msg.attachments.filter(att => att?.hiddenInContext !== true);
-                // --- IMAGE PROCESSING ---
-                const imageAttachmentsPromises = visibleAttachments.map(async att => {
-                    const fileManagerData = att._fileManagerData || {};
-                    // 兼容读取：优先从 _fileManagerData 读取，回退到 att 顶层字段
-                    const effectiveImageFrames = fileManagerData.imageFrames || att.imageFrames;
-                    // Case 1: Scanned PDF converted to image frames
-                    if (effectiveImageFrames && effectiveImageFrames.length > 0) {
-                        return effectiveImageFrames.map(frameData => ({
-                            type: 'image_url',
-                            image_url: { url: `data:image/jpeg;base64,${frameData}` }
-                        }));
-                    }
-                    // Case 2: Regular image file (including GIFs that get framed)
-                    if (att.type && att.type.startsWith('image/')) {
-                        try {
-                            const result = await electronAPI.getFileAsBase64(att.src || att.internalPath);
-                            if (result && result.success) {
-                                return result.base64Frames.map(frameData => ({
-                                    type: 'image_url',
-                                    image_url: { url: `data:image/jpeg;base64,${frameData}` }
-                                }));
-                            } else {
-                                const errorMsg = result ? result.error : '未知错误';
-                                console.error(`Failed to get Base64 for ${att.name}: ${errorMsg}`);
-                                uiHelper.showToastNotification(`处理图片 ${att.name} 失败: ${errorMsg}`, 'error');
-                                return null;
-                            }
-                        } catch (processingError) {
-                            console.error(`Exception during getBase64 for ${att.name}:`, processingError);
-                            uiHelper.showToastNotification(`处理图片 ${att.name} 时发生异常: ${processingError.message}`, 'error');
-                            return null;
-                        }
-                    }
-                    return null; // Not an image or a convertible PDF
-                });
-
-                const nestedImageAttachments = await Promise.all(imageAttachmentsPromises);
-                const flatImageAttachments = nestedImageAttachments.flat().filter(Boolean);
-                vcpImageAttachmentsPayload.push(...flatImageAttachments);
-
-                // --- AUDIO PROCESSING ---
-                const supportedAudioTypes = ['audio/wav', 'audio/mpeg', 'audio/mp3', 'audio/aiff', 'audio/aac', 'audio/ogg', 'audio/flac'];
-                const audioAttachmentsPromises = visibleAttachments
-                    .filter(att => att.type && supportedAudioTypes.includes(att.type))
-                    .map(async att => {
-                        try {
-                            const result = await electronAPI.getFileAsBase64(att.src || att.internalPath);
-                            if (result && result.success && result.base64Frames.length > 0) {
-                                return result.base64Frames.map(frameData => ({
-                                    type: 'image_url',
-                                    image_url: { url: `data:${att.type};base64,${frameData}` }
-                                }));
-                            } else {
-                                const errorMsg = result ? result.error : '未能获取Base64数据';
-                                console.error(`Failed to get Base64 for audio ${att.name}: ${errorMsg}`);
-                                uiHelper.showToastNotification(`处理音频 ${att.name} 失败: ${errorMsg}`, 'error');
-                                return null;
-                            }
-                        } catch (processingError) {
-                            console.error(`Exception during getBase64 for audio ${att.name}:`, processingError);
-                            uiHelper.showToastNotification(`处理音频 ${att.name} 时发生异常: ${processingError.message}`, 'error');
-                            return null;
-                        }
-                    });
-                const nestedAudioAttachments = await Promise.all(audioAttachmentsPromises);
-                vcpAudioAttachmentsPayload.push(...nestedAudioAttachments.flat().filter(Boolean));
-
-                // --- VIDEO PROCESSING ---
-                const videoAttachmentsPromises = visibleAttachments
-                    .filter(att => att.type && att.type.startsWith('video/'))
-                    .map(async att => {
-                        try {
-                            const result = await electronAPI.getFileAsBase64(att.src || att.internalPath);
-                            if (result && result.success && result.base64Frames.length > 0) {
-                                return result.base64Frames.map(frameData => ({
-                                    type: 'image_url',
-                                    image_url: { url: `data:${att.type};base64,${frameData}` }
-                                }));
-                            } else {
-                                const errorMsg = result ? result.error : '未能获取Base64数据';
-                                console.error(`Failed to get Base64 for video ${att.name}: ${errorMsg}`);
-                                uiHelper.showToastNotification(`处理视频 ${att.name} 失败: ${errorMsg}`, 'error');
-                                return null;
-                            }
-                        } catch (processingError) {
-                            console.error(`Exception during getBase64 for video ${att.name}:`, processingError);
-                            uiHelper.showToastNotification(`处理视频 ${att.name} 时发生异常: ${processingError.message}`, 'error');
-                            return null;
-                        }
-                    });
-                const nestedVideoAttachments = await Promise.all(videoAttachmentsPromises);
-                vcpVideoAttachmentsPayload.push(...nestedVideoAttachments.flat().filter(Boolean));
-            }
-
-            let finalContentPartsForVCP = [];
-            if (currentMessageTextContent && currentMessageTextContent.trim() !== '') {
-                finalContentPartsForVCP.push({ type: 'text', text: currentMessageTextContent });
-            }
-            finalContentPartsForVCP.push(...vcpImageAttachmentsPayload);
-            finalContentPartsForVCP.push(...vcpAudioAttachmentsPayload);
-            finalContentPartsForVCP.push(...vcpVideoAttachmentsPayload);
-
-            if (finalContentPartsForVCP.length === 0 && msg.role === 'user') {
-                 finalContentPartsForVCP.push({ type: 'text', text: '(用户发送了附件，但无文本或图片内容)' });
-            }
-
-            return finalContentPartsForVCP.length > 0 ? finalContentPartsForVCP : msg.content;
-        };
-
-        const context = {
-            agentId: currentSelectedItemVal.id,
-            topicId: currentTopicIdVal,
-            isGroupMessage: false,
-            ...(admissionToken ? { admissionToken } : {}),
-        };
-        const { messagesForVCP, hostedNativeFc } = await assembleRequestMessages({
-            electronAPI, tavernEngine: ownerWindow.TavernRulesEngine, agentConfig,
-            history: historyForRegeneration, context,
-            currentUserMessage: [...historyForRegeneration].reverse().find(msg => msg.role === 'user'),
-            buildMessageContent: buildRegenerationContent,
-        });
-        const modelConfigForVCP = {
-            model: agentConfig.model,
-            temperature: parseFloat(agentConfig.temperature),
-            max_tokens: agentConfig.maxOutputTokens ? parseInt(agentConfig.maxOutputTokens) : undefined,
-            contextTokenLimit: agentConfig.contextTokenLimit ? parseInt(agentConfig.contextTokenLimit) : undefined,
-            top_p: agentConfig.top_p ? parseFloat(agentConfig.top_p) : undefined,
-            top_k: agentConfig.top_k ? parseInt(agentConfig.top_k) : undefined,
-            stream: agentConfig.streamOutput === true || String(agentConfig.streamOutput) === 'true'
-        };
-        streamingRequested = modelConfigForVCP.stream;
-        streamContext = context;
-
-        // 准备请求期间（附件可能要重新提取）用户已按停止、占位已撤：不再发出，话题占用由外层归还
-        if (mainRefs.currentSelectedItemRef.get()?.id === currentSelectedItemVal.id
-            && mainRefs.currentTopicIdRef.get() === currentTopicIdVal
-            && !mainRefs.currentChatHistoryRef.get().some(message => message.id === regenerationThinkingMessage.id)) return;
-
-        // 与正常单聊发送保持同一运行态契约：流式请求必须在交给上游前建立
-        // StreamProjection 所有权。它会给占位同时添加 streaming + thinking，
-        // 从而启用循环省略号和外层流光边框；首个 IPC start/thinking 事件再次
-        // 初始化时会由 StreamProjection 的幂等检查直接复用当前气泡。
-        const startStreamFn = typeof contextMenuDependencies.startStream === 'function'
-            ? contextMenuDependencies.startStream
-            : contextMenuDependencies['startStreamingMessage'];
-        if (streamingRequested && typeof startStreamFn === 'function') {
-            await startStreamFn({
-                ...regenerationThinkingMessage,
-                ...context,
-                context,
-                content: '',
-                isThinking: true
-            }, regenerationThinkingItem);
+        let accepted;
+        try {
+            // immediate：话题正在回复或有排队时核心直接拒绝，不把重新回复排进队里。
+            accepted = await electronAPI.chatCoreCommand('submit', {
+                topic: { ownerType: 'agent', ownerId: selected.id, topicId },
+                removeFrom: target.id,
+                trigger: 'reply',
+                immediate: true,
+            });
+        } catch (error) {
+            accepted = { success: false, error: error?.message || String(error) };
         }
-
-        lifecycle.streamOwned = streamingRequested && typeof startStreamFn === 'function';
-        lifecycle.dispatched = true;
-        const vcpResult = await electronAPI.sendToVCP(
-            globalSettingsVal.vcpServerUrl,
-            globalSettingsVal.vcpApiKey,
-            messagesForVCP,
-            modelConfigForVCP,
-            regenerationThinkingMessage.id,
-            false, // isGroupCall - legacy
-            hostedNativeFc ? { ...context, hostedNativeFc } : context
-        );
-
-        if (modelConfigForVCP.stream) {
-            // 如果流启动失败，vcpResult 会包含错误信息
-            if (vcpResult.streamError || !vcpResult.streamingStarted) {
-                let detailedError = vcpResult.error || '未能启动流';
-                const handedToBridge = Boolean(contextMenuDependencies.acceptStreamEvent?.({
-                    type: 'error',
-                    messageId: regenerationThinkingMessage.id,
-                    error: `VCP 流错误 (重新生成): ${detailedError}`,
-                    context,
-                }));
-                if (!handedToBridge) {
-                    const currentHistory = mainRefs.currentChatHistoryRef.get();
-                    const persistedReply = currentHistory.find(
-                        message => message?.id === regenerationThinkingMessage.id && !message.isThinking
-                    );
-                    if (!persistedReply) {
-                        lifecycle.streamOwned = false;
-                        if (vcpResult?.aborted === true) {
-                            lifecycle.cancelledLocally = true;
-                        }
-                        const isForActiveChat = mainRefs.currentSelectedItemRef.get()?.id === currentSelectedItemVal.id
-                            && mainRefs.currentTopicIdRef.get() === currentTopicIdVal;
-                        if (isForActiveChat) {
-                            mainRefs.currentChatHistoryRef.set(currentHistory
-                                .filter(message => message.id !== regenerationThinkingMessage.id));
-                            contextMenuDependencies.removeMessageById(regenerationThinkingMessage.id, false);
-                            if (vcpResult?.aborted !== true) {
-                                contextMenuDependencies.renderMessage({
-                                    role: 'system',
-                                    notice: 'error',
-                                    content: `VCP 流错误 (重新生成): ${detailedError}`,
-                                    timestamp: Date.now(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // 非流式处理逻辑 - 参考 chatManager.js 的健壮实现
-            const response = vcpResult.response ?? vcpResult;
-            const isForActiveChat = mainRefs.currentSelectedItemRef.get()?.id === currentSelectedItemVal.id
-                && mainRefs.currentTopicIdRef.get() === currentTopicIdVal;
-
-            if (isForActiveChat) {
-                contextMenuDependencies.removeMessageById(regenerationThinkingMessage.id, false); // 从UI和内存中移除"思考中"
-            }
-
-            if (response.error) {
-                if (isForActiveChat) {
-                    contextMenuDependencies.renderMessage({ role: 'system', notice: 'error', content: `VCP错误 (重新生成): ${response.error}`, timestamp: Date.now() });
-                }
-            } else if (response.choices && response.choices.length > 0) {
-                const assistantMessageContent = response.choices[0].message.content;
-                const assistantMessage = {
-                    role: 'assistant',
-                    name: agentConfig.name,
-                    avatarUrl: agentConfig.avatarUrl,
-                    avatarColor: agentConfig.avatarCalculatedColor,
-                    content: assistantMessageContent,
-                    timestamp: Date.now(),
-                    id: response.id || `msg_${Date.now()}_assistant_${Math.random().toString(36).substring(2, 9)}`
-                };
-
-                if (admissionToken && typeof electronAPI.topicAdmissionPersistAssistant === 'function') {
-                    assistantMessage.admissionToken = admissionToken;
-                    const saved = await electronAPI.topicAdmissionPersistAssistant({
-                        itemId: currentSelectedItemVal.id, itemType: 'agent', topicId: currentTopicIdVal,
-                    }, assistantMessage);
-                    if (!saved?.success) throw new Error(saved?.error || '重新回复终稿保存失败');
-                    lifecycle.saved = true;
-                    if (mainRefs.currentSelectedItemRef.get()?.id === currentSelectedItemVal.id
-                        && mainRefs.currentTopicIdRef.get() === currentTopicIdVal) {
-                        mainRefs.currentChatHistoryRef.set([...saved.history]);
-                        contextMenuDependencies.renderMessage(assistantMessage, false, true, null, { allowAutoMermaidRepair: true });
-                    }
-                    return;
-                }
-                // Legacy hosts keep their existing history mutation contract.
-                if (!mainRefs.historyMutationAuthority) throw new Error('History mutation authority is required for regeneration');
-                const commit = await mainRefs.historyMutationAuthority.mutate({
-                    itemId: context.agentId,
-                    itemType: context.isGroupMessage ? 'group' : 'agent',
-                    topicId: context.topicId,
-                    category: 'regeneration-terminal',
-                }, historyForSave => {
-                    const finalHistory = historyForSave.filter(msg => msg.id !== regenerationThinkingMessage.id && !msg.isThinking);
-                    finalHistory.push(assistantMessage);
-                    return finalHistory;
-                });
-                const finalHistory = [...commit.history];
-                lifecycle.saved = true;
-
-                if (isForActiveChat) {
-                    mainRefs.currentChatHistoryRef.set(finalHistory);
-                    contextMenuDependencies.renderMessage(assistantMessage, false, true, null, { allowAutoMermaidRepair: true });
-                }
-            }
-            if (isForActiveChat) {
-                uiHelper.scrollToBottom();
-            }
+        if (!accepted?.success) {
+            preview?.restore();
+            uiHelper.showToastNotification(`话题暂不可重新回复：${accepted?.error || accepted?.code || '占用中'}`, 'info');
+            return;
         }
-
-    } catch (error) {
-        if (lifecycle.saved) throw error;
-        let handledByBridge = false;
-        if (streamingRequested && streamContext) {
-            handledByBridge = Boolean(contextMenuDependencies.acceptStreamEvent?.({
-                type: 'error',
-                messageId: regenerationThinkingMessage.id,
-                error: `客户端错误 (重新生成): ${error.message}`,
-                context: streamContext,
-            }));
-            if (!handledByBridge) {
-                lifecycle.streamOwned = false;
-                if (error?.name === 'AbortError' || error?.aborted === true) {
-                    lifecycle.cancelledLocally = true;
-                }
-            }
-        }
-        if (!handledByBridge) {
-            const currentHistory = mainRefs.currentChatHistoryRef.get();
-            const persistedReply = currentHistory.find(
-                message => message?.id === regenerationThinkingMessage.id && !message.isThinking
-            );
-            const isStillSelected = mainRefs.currentSelectedItemRef.get()?.id === currentSelectedItemVal.id
-                && mainRefs.currentTopicIdRef.get() === currentTopicIdVal;
-            if (!persistedReply && isStillSelected) {
-                // Retract only our placeholder, never restore a stale snapshot over new messages.
-                mainRefs.currentChatHistoryRef.set(currentHistory
-                    .filter(message => message.id !== regenerationThinkingMessage.id));
-                contextMenuDependencies.removeMessageById(regenerationThinkingMessage.id, false);
-                if (error?.name !== 'AbortError' && error?.aborted !== true) {
-                    contextMenuDependencies.renderMessage({
-                        role: 'system',
-                        content: `客户端错误 (重新生成): ${error.message}`,
-                        timestamp: Date.now(),
-                    });
-                }
-            }
-            if (!persistedReply && currentSelectedItemVal.id && currentTopicIdVal && mainRefs.historyMutationAuthority) {
-                await mainRefs.historyMutationAuthority.mutate({
-                    itemId: currentSelectedItemVal.id,
-                    itemType: currentSelectedItemVal.type,
-                    topicId: currentTopicIdVal,
-                    category: 'regeneration-failure-cleanup',
-                }, latest => latest.filter(message => message.id !== regenerationThinkingMessage.id));
-            }
-        }
-        uiHelper.scrollToBottom();
+        preview?.accepted();
+    } finally {
+        regenerateSubmitting = false;
     }
 }
 
