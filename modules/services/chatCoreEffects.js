@@ -78,6 +78,12 @@ function createChatCoreEffects({ hooks, send }) {
 
     /** 组装请求时登记：此后这条回复的内容转给挂钩功能与调用记录。 */
     function track(id, context, call) {
+        // 组装还没做完回复就结束了（例如随即停止）：不会再有结束帧，当场收尾。
+        if (reported.has(id)) {
+            call?.finish({ aborted: true });
+            emit(id, { context }, { type: 'end', aborted: true });
+            return;
+        }
         const reply = replyOf(id);
         reply.call?.finish({ aborted: true }); // 重连后同一请求会再组装一次
         Object.assign(reply, { context, call });
@@ -89,9 +95,17 @@ function createChatCoreEffects({ hooks, send }) {
         if (reply) finishEffects(id, reply, 'failed', error);
     }
 
+    function finished(id, reply, phase, error) {
+        send('chat-core:finished', { id, topic: reply.topic, phase, error: error || null, message: reply.message });
+    }
+
+    // 再也看不到结局的回复：挂钩功能与主窗口（表情、心流锁等）都要收到失败，否则一直停在进行中。
     function drop(id, error) {
+        const reply = replies.get(id);
+        if (!reply) return;
         abandon(id, error);
         replies.delete(id);
+        finished(id, reply, 'failed', error);
     }
 
     function accept(frame) {
@@ -118,9 +132,7 @@ function createChatCoreEffects({ hooks, send }) {
             replies.delete(turn.id);
             reported.add(turn.id);
             if (reported.size > REPORTED_LIMIT) reported.delete(reported.values().next().value);
-            send('chat-core:finished', {
-                id: turn.id, topic: reply.topic, phase: turn.phase, error: turn.error || null, message: reply.message,
-            });
+            finished(turn.id, reply, turn.phase, turn.error);
         }
         if (frame.reset) {
             // 核心服务重启过：第一帧里没有的回复不会再有结局。

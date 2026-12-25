@@ -78,7 +78,20 @@ test('核心重启或请求没交出去时收掉已开始的功能', () => {
     effects.abandon('r2', '重复');
     assert.deepEqual(payloads.map(payload => payload.type), ['error', 'error']);
     assert.equal(finishes.length, 2);
-    assert.equal(sent.length, 0);
+    // 重启丢掉的 r1 也要告诉主窗口；r2 只是请求没交出去，结局仍由核心给。
+    assert.deepEqual(sent.map(([channel, event]) => [channel, event.id, event.phase]), [['chat-core:finished', 'r1', 'failed']]);
+});
+
+test('结局看不到的回复给主窗口发失败；组装完成前就结束的回复当场收尾', () => {
+    const { effects, call, payloads, sent, finishes } = setup();
+    effects.accept({ turns: [{ id: 'r1', topic, phase: 'waiting' }, { id: 'r2', topic, phase: 'waiting' }] });
+    effects.track('r1', context, call);
+    effects.accept({ turns: [{ id: 'r1', gone: true }, { id: 'r2', phase: 'cancelled' }] });
+    assert.deepEqual(sent.map(([, event]) => [event.id, event.phase, event.topic]), [['r1', 'failed', topic], ['r2', 'cancelled', topic]]);
+    effects.track('r2', context, call);
+    effects.abandon('r2', '这条回复不再需要请求');
+    assert.deepEqual(payloads.map(({ messageId, type, aborted }) => [messageId, type, aborted]), [['r1', 'error', undefined], ['r2', 'end', true]]);
+    assert.deepEqual(finishes.at(-1), { aborted: true });
 });
 
 test('主进程端把事件流接到挂钩与主窗口', async () => {

@@ -1951,7 +1951,6 @@ mainChatSettingsPresentationOwner.configureStartup({
         returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges },
         onActivity: event => window.itemListManager?.consumeStreamActivityEvent?.(event),
         onChange: () => mainChatSendOwner.update(),
-        onLive: event => chatCoreFinishEffects.onLive(event),
     });
     window.chatCoreClient = chatCoreClient;
     // 回复结束后的命名、心流锁、通知、表情、话题条数与上下文读数。
@@ -1963,6 +1962,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         getPressure: () => composerContextPressureController,
     });
     ownedRendererSubscriptions.add(chatCoreFinishEffects);
+    chatCoreClient.onTurn(chatCoreFinishEffects.onLive);
     // 组装前由 prepareCoreReply 核对上下文预算，需要时先压缩；话题不在前台也照常进行。
     const answerCorePrepare = createCorePrepareResponder({
         api: chatAPI,

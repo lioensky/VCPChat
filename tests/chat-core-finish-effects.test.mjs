@@ -141,8 +141,8 @@ test('the view client reports the visible reply live text in order', async () =>
         describe: () => ({}),
         stream: { startStreamingMessage: noop, appendStreamChunk: noop, projectStreamTerminal: noop, discardStreamingMessage: noop },
         history: { sync: noop, settled: noop, remove: noop },
-        onLive: event => { live.push([event.type, event.chunk ?? null]); if (event.type === 'end') done(); },
     });
+    client.onTurn(event => { live.push([event.type, event.chunk ?? null]); if (event.type === 'end') done(); });
     try {
         client.watch();
         await ended;
