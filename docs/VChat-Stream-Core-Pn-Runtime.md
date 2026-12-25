@@ -43,6 +43,8 @@
 
 只监听 `127.0.0.1`。端口和一把随机密钥写在 `AppData/stream-runtime/endpoint.json`，退出时删除。CLI 先让对方用密钥证明自己是写下这份文件的 VChat，再交出令牌；VChat 意外退出、端口被别的程序占用时不会交，5 秒内没有答复也按没有运行处理。
 
+命令行工具在 `scripts/vchat-runtime.mjs`，安装包不带，需从源码目录运行；安装版的数据目录不在源码下时，用 `--app-data` 指定。
+
     npm run runtime -- authorize --stop    # 在 VChat 弹出的窗口中允许后输出令牌
     npm run runtime -- status              # 令牌放在环境变量 VCHAT_RUNTIME_TOKEN
     npm run runtime -- stop <操作号>
