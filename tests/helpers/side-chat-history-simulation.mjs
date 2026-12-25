@@ -23,8 +23,8 @@ export const oldHistory = () => [0, 1, 2].flatMap(i => [
 ]);
 
 /** 一个侧聊标签，fork 时是分支（关掉还能重开）。world.page 是当前页面；open() 相当于刷新后重新挂载，page.reopen() 是在同一页面关掉标签再打开。lag() 给出读写历史额外要等的毫秒数，模拟慢磁盘。 */
-export async function createWorld({ history = oldHistory(), onWrite = null, lag = null, fork = false, ...setup } = {}) {
-    const f = await fixture({ enabled: false, settings: { sideChatStreamHost: true }, ...setup });
+export async function createWorld({ history = oldHistory(), onWrite = null, lag = null, fork = false, core = 'rust', settings = {}, ...setup } = {}) {
+    const f = await fixture({ enabled: false, settings: setup.defaults ? {} : { chatStreamCore: core, sideChatStreamHost: true, ...settings }, ...setup });
     const file = f.topicHistory(TOPIC, history);
     const streams = [];
     f.network.respond = () => { streams.push({ controller: f.network.stream, text: '', done: false, n: streams.length }); };
@@ -160,7 +160,7 @@ export async function createWorld({ history = oldHistory(), onWrite = null, lag 
 
 const WEIGHTS = { send: 5, chunk: 7, finish: 4, stop: 1, remove: 3, edit: 3, attach: 3, regenerate: 2, fail: 1, retry: 3, reload: 1.2, reopen: 1.5, attachMain: 2, reloadTwice: 0.2 };
 
-export async function simulate(seed, { steps = 45, trace = false, slow = 0 } = {}) {
+export async function simulate(seed, { core = 'rust', steps = 45, trace = false, slow = 0 } = {}) {
     let state = seed * 2654435761 >>> 0;
     const random = () => {
         state = (state + 0x6D2B79F5) >>> 0;
@@ -174,7 +174,7 @@ export async function simulate(seed, { steps = 45, trace = false, slow = 0 } = {
     const violate = (...parts) => { violations.push(parts.join(' ')); note(`!! ${parts.join(' ')}`); };
     const removable = new Set(), gone = new Set(), edits = new Map(), attached = new Map(), landed = new Set();
     let previous = oldHistory();
-    const world = await createWorld({ onWrite: observe, fork: true, lag: slow ? () => (random() < 0.5 ? random() * slow : 0) : null }), { f, streams } = world;
+    const world = await createWorld({ onWrite: observe, fork: true, core, lag: slow ? () => (random() < 0.5 ? random() * slow : 0) : null }), { f, streams } = world;
 
     function observe(history) {
         const ids = history.map(message => message.id), before = previous.map(message => message.id);

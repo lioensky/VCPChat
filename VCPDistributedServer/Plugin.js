@@ -1,7 +1,7 @@
 // Plugin.js for VCP Distributed Server
 const fs = require('fs').promises;
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const schedule = require('node-schedule');
 const dotenv = require('dotenv');
 const bootProfile = require('../modules/diagnostics/bootProfile');
@@ -47,7 +47,7 @@ class PluginManager {
         this.serviceModules = new Map(); // 新增：用于存储服务类插件
         this.staticPlaceholderValues = new Map(); // 新增：用于存储静态插件占位符值
         this.scheduledJobs = new Map(); // 新增：用于存储定时任务
-        this.runningProcesses = new Set(); // 正在运行的插件进程，退出时强制结束用
+        this.runningProcesses = new Map(); // 正在运行的插件进程 → 启动时间，退出时强制结束用
         this.cleanedServices = new Set(); // 已经开始清理的服务插件
         this.runningStaticPlugins = new Set(); // 静态插件单实例运行保护：同名插件运行中则跳过新触发
         this.lastStaticPluginRunAt = new Map(); // 静态插件最近一次启动时间，用于最小间隔保护
@@ -717,7 +717,7 @@ class PluginManager {
     }
 
     _trackProcess(child) {
-        this.runningProcesses.add(child);
+        this.runningProcesses.set(child, Date.now());
         const forget = () => this.runningProcesses.delete(child);
         child.once('exit', forget);
         child.once('error', forget);
@@ -732,11 +732,11 @@ class PluginManager {
             try { cleaning.push(serviceData.module.cleanup()); }
             catch (error) { console.error(`[DistPluginManager] Error cleaning up service plugin ${name}:`, error); }
         }
-        const pids = [...this.runningProcesses].map(child => child.pid).filter(Boolean);
-        // 主进程随后就退出，异步启动的 taskkill 会一起被结束，所以同步等它。
+        const roots = [...this.runningProcesses].map(([{ pid }, startedAt]) => ({ pid, startedAt })).filter(({ pid }) => pid);
+        // 机器忙时可能要好几秒：交给独立进程，主进程等到时限就退出，它接着做完。
         if (process.platform === 'win32') {
-            if (pids.length) spawnSync('taskkill', ['/T', '/F', ...pids.flatMap(pid => ['/PID', String(pid)])], { windowsHide: true, stdio: 'ignore', timeout: 3000 });
-        } else for (const pid of pids) this._killProcessTree(pid, 'quit');
+            if (roots.length) cleaning.push(require('./stopProcessTrees').stopProcessTrees(roots));
+        } else for (const { pid } of roots) this._killProcessTree(pid, 'quit');
         await Promise.allSettled(cleaning);
     }
 }

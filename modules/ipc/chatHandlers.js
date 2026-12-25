@@ -454,6 +454,9 @@ function sanitizeFlowlockRequest(request) {
     };
 }
 
+// Rust 流式数据面（docs/VChat-Stream-Core-P5-Rust.md），第一次用到才加载。
+let loadedStreamCore = null;
+
 function initialize(mainWindow, context) {
     const {
         AGENT_DIR,
@@ -1617,6 +1620,7 @@ function initialize(mainWindow, context) {
         let streamTask = null;
         let streamTaskDetached = false;
         let lane = null;
+        let coreShadow = null; // Rust 数据面的影子比对，不影响回复
         let windowFacts = null; // 不归 Main 通道的回复，由窗口自己判断安全点
         let relayTimer;
         let sentTerminal = false;
@@ -1694,6 +1698,7 @@ function initialize(mainWindow, context) {
             if (!streamTask) return;
             if (streamTask.hosted) finishHosted({ type: 'error', error: '流式请求未能完成', messageId, context });
             lane?.close();
+            coreShadow?.close();
             if (streamTask.finish) streamTask.finish();
             else vcpStreamTasks.finish(event.sender, messageId);
             streamTask = null;
@@ -1841,6 +1846,9 @@ function initialize(mainWindow, context) {
         } catch (e) {
             console.error(`[Main - sendToVCP] Error reading settings: ${e.message}. Using the standard chat route.`);
         }
+        const coreMode = managed && modelConfig?.stream === true ? (loadedStreamCore ??= require('../services/chatStreamCore')).resolveMode(settings) : 'js';
+        const streamCore = coreMode === 'js' ? null : loadedStreamCore.streamCore();
+        streamCore?.ensure(); // 首次用到才启动，响应头到达时通常已就绪
         if (settings.chatWindowStreamFacts !== false) {
             windowFacts = { streamFacts: true };
             if (entry && !entry.durable) streamTask.windowFacts = windowFacts;
@@ -2070,7 +2078,7 @@ function initialize(mainWindow, context) {
                 ]);
                 streamTask.controller.signal.throwIfAborted();
                 const owner = streamTask;
-                lane = require('../services/chatStreamLane').createDataLane(streamTask, {
+                const laneOptions = {
                     config, history, context, handoff, admission: contextService,
                     send: owner.hosted ? packet => streamHost.emit(owner, packet) : deliver,
                     enabled: settings.enableContextCompaction === true && (!entry || entry.admitted),
@@ -2094,7 +2102,18 @@ function initialize(mainWindow, context) {
                     },
                     facts: settings.mainChatStreamFacts !== false,
                     factsShadow: settings.mainChatStreamFactsShadow === true,
-                });
+                };
+                if (coreMode === 'rust') lane = require('../services/chatStreamCore/lane').createCoreLane(streamTask, laneOptions, streamCore);
+                else {
+                    const { createDataLane, measureLane } = require('../services/chatStreamLane');
+                    if (streamCore?.ready) {
+                        laneOptions.base = measureLane(streamTask, laneOptions);
+                        coreShadow = require('../services/chatStreamCore/shadow').createCoreShadow({
+                            core: streamCore, base: laneOptions.base, operationId: streamOperationId });
+                        laneOptions.observe = coreShadow?.observe;
+                    }
+                    lane = createDataLane(streamTask, laneOptions);
+                }
                 if (owner.hosted) streamHost.connect(owner, lane.session);
                 else streamTask.stopSnapshot = () => {
                     clearTimeout(relayTimer);
@@ -2140,62 +2159,87 @@ function initialize(mainWindow, context) {
                     // 已含本条回复的前半段和工具结果，再加上回复本身的估算会重复计数。
                     let firstUsage = null;
 
+                    const acceptChunk = (parsedChunk, size) => {
+                        const responseError = chatResponseError(parsedChunk);
+                        if (responseError) throw responseError;
+                        observeSleep?.(parsedChunk.choices?.[0]?.delta?.content);
+                        trajectoryCall.chunk(parsedChunk);
+                        firstUsage = firstUsage || normalizeUsage(parsedChunk?.usage);
+                        received?.push(parsedChunk);
+                        coreShadow?.chunk(parsedChunk);
+                        const dataPayload = { type: 'data', chunk: parsedChunk, messageId: messageId, context };
+                        sendStreamPayload(dataPayload, size);
+                    };
+                    const acceptBadChunk = (jsonData, e) => {
+                        console.error(`解析VCP流数据块JSON失败 for messageId: ${messageId}:`, e, '原始数据:', jsonData);
+                        const errorChunkPayload = { type: 'data', chunk: { raw: jsonData, error: 'json_parse_error' }, messageId: messageId, context };
+                        sendStreamPayload(errorChunkPayload, jsonData.length * 3);
+                    };
+                    const endBody = () => {
+                        trajectoryCall.finish();
+                        sendStreamPayload({ type: 'end', messageId: messageId, context, ...(firstUsage ? { usage: firstUsage } : {}) });
+                    };
+                    /** 处理一行；遇到明确的结束标记返回 true。 */
+                    const acceptLine = line => {
+                        if (line.trim() === '' || !line.startsWith('data: ')) return false;
+                        const jsonData = line.substring(5).trim();
+                        if (jsonData === '[DONE]') {
+                            console.log(`VCP流明确[DONE] for messageId: ${messageId}`);
+                            endBody();
+                            return true;
+                        }
+                        // 如果 jsonData 为空，则忽略该行，这可能是网络波动或心跳信号
+                        if (jsonData === '') return false;
+                        try {
+                            acceptChunk(JSON.parse(jsonData), jsonData.length * 3);
+                        } catch (e) {
+                            if (e?.isChatResponseError) throw e;
+                            acceptBadChunk(jsonData, e);
+                        }
+                        return false;
+                    };
+
                     try {
+                        // Rust 数据面：由通道读完响应体，内容合并后仍走上面的同一组处理。
+                        if (lane?.pump) {
+                            await lane.pump({
+                                reader, onLine: acceptLine, onEnd: endBody,
+                                onRead(done, value) {
+                                    bodyReachedEOF = done;
+                                    if (value) bodyIdle?.touch();
+                                },
+                                onChunk(chunk) {
+                                    try { acceptChunk(chunk); } catch (e) {
+                                        if (e?.isChatResponseError) throw e;
+                                        acceptBadChunk('', e);
+                                    }
+                                },
+                                onBad: jsonData => acceptBadChunk(jsonData, new SyntaxError('Unexpected token in JSON')),
+                            });
+                            return;
+                        }
                         while (true) {
                             const { done, value } = await reader.read();
                             bodyReachedEOF = done;
                             if (value) {
                                 bodyIdle?.touch();
                                 buffer += decoder.decode(value, { stream: true });
+                                coreShadow?.bytes(value);
                             }
+                            if (done) coreShadow?.end();
 
                             const lines = buffer.split('\n');
 
                             // 如果流已结束，则处理所有行。否则，保留最后一行（可能不完整）。
                             buffer = done ? '' : lines.pop();
 
-                            for (const line of lines) {
-                                if (line.trim() === '') continue;
-
-                                if (line.startsWith('data: ')) {
-                                    const jsonData = line.substring(5).trim();
-                                    if (jsonData === '[DONE]') {
-                                        console.log(`VCP流明确[DONE] for messageId: ${messageId}`);
-                                        trajectoryCall.finish();
-                                        const donePayload = { type: 'end', messageId: messageId, context, ...(firstUsage ? { usage: firstUsage } : {}) };
-                                        sendStreamPayload(donePayload);
-                                        return; // [DONE] 是明确的结束信号，退出函数
-                                    }
-                                    // 如果 jsonData 为空，则忽略该行，这可能是网络波动或心跳信号
-                                    if (jsonData === '') {
-                                        continue;
-                                    }
-                                    try {
-                                        const parsedChunk = JSON.parse(jsonData);
-                                        const responseError = chatResponseError(parsedChunk);
-                                        if (responseError) throw responseError;
-                                        observeSleep?.(parsedChunk.choices?.[0]?.delta?.content);
-                                        trajectoryCall.chunk(parsedChunk);
-                                        firstUsage = firstUsage || normalizeUsage(parsedChunk?.usage);
-                                        received?.push(parsedChunk);
-                                        const dataPayload = { type: 'data', chunk: parsedChunk, messageId: messageId, context };
-                                        sendStreamPayload(dataPayload, jsonData.length * 3);
-                                    } catch (e) {
-                                        if (e?.isChatResponseError) throw e;
-                                        console.error(`解析VCP流数据块JSON失败 for messageId: ${messageId}:`, e, '原始数据:', jsonData);
-                                        const errorChunkPayload = { type: 'data', chunk: { raw: jsonData, error: 'json_parse_error' }, messageId: messageId, context };
-                                        sendStreamPayload(errorChunkPayload, jsonData.length * 3);
-                                    }
-                                }
-                            }
+                            for (const line of lines) if (acceptLine(line)) return;
 
                             if (done) {
                                 // 流因连接关闭而结束，而不是[DONE]消息。
                                 // 缓冲区已被处理，现在发送最终的 'end' 信号。
                                 console.log(`VCP流结束 for messageId: ${messageId}`);
-                                trajectoryCall.finish();
-                                const endPayload = { type: 'end', messageId: messageId, context, ...(firstUsage ? { usage: firstUsage } : {}) };
-                                sendStreamPayload(endPayload);
+                                endBody();
                                 break; // 退出 while 循环
                             }
                         }
@@ -2638,4 +2682,7 @@ module.exports = {
     partialReplies: () => quitSource?.partialReplies() ?? [],
     hasActiveSideChatWork: () => streamHost?.hasActiveSideWork() ?? false,
     getBackgroundChatTransport,
+    // 退出时停掉 Rust 流式数据面；没启动过就什么也不做。
+    stopStreamCore: () => loadedStreamCore?.stopStreamCore(),
+    forceStopStreamCore: () => loadedStreamCore?.forceStopStreamCore(),
 };

@@ -126,7 +126,9 @@ test('同一条消息的编辑和改附件重叠，先存后存都不互相还�
 
 test('随机时序：没有丢失、复活、还原、半截', async () => {
     for (const seed of [1, 2, 3, 4]) {
-        const { violations } = await simulate(seed);
-        assert.deepEqual(violations, [], `重放：种子 ${seed}`);
+        for (const core of ['rust', 'js']) {
+            const { violations } = await simulate(seed, { core });
+            assert.deepEqual(violations, [], `重放：种子 ${seed}，${core}`);
+        }
     }
 });

@@ -1,0 +1,16 @@
+[package]
+name = "chat_stream_core"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.89"
+resolver = "3"
+description = "VChat Stream Core data plane: SSE, hosted FC, batching, budget, tool boundary and terminal model"
+license = "CC-BY-NC-SA-4.0"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

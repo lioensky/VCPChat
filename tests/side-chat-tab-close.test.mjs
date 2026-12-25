@@ -11,6 +11,8 @@ const require = createRequire(import.meta.url);
 const { createStreamRuntime } = require('../modules/services/streamRuntime');
 const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue.js');
 const texts = history => history.map(body);
+/** 流式数据面的两种实现，每条都各跑一遍。 */
+const CORES = ['rust', 'js'];
 const HOSTED = [['归宿主', {}], ['开关关', { settings: { sideChatStreamHost: false } }]];
 
 async function asked(options) {
@@ -34,7 +36,8 @@ function failWrite(world, delay, never = false) {
     return () => { done = true; };
 }
 
-for (const [mode, options] of HOSTED) {
+for (const core of CORES) for (const [name, hosted] of HOSTED) {
+    const mode = `${name}，${core}`, options = { ...hosted, core };
     test(`${mode}：首字前停止后马上关标签重开，输入框可用，也不算未完成的工作`, async () => {
         const { world, page } = await asked(options);
         try {
@@ -70,8 +73,8 @@ for (const [mode, options] of HOSTED) {
     });
 }
 
-test('不经确认直接拆掉、保存又失败：宿主收着，重开的界面看得到，也能补存', async () => {
-    const { world, page, badge } = await asked();
+for (const core of CORES) test(`${core}：不经确认直接拆掉、保存又失败：宿主收着，重开的界面看得到，也能补存`, async () => {
+    const { world, page, badge } = await asked({ core });
     try {
         world.write(world.streams[0], '一整条回复');
         await pause(40);
@@ -91,8 +94,8 @@ test('不经确认直接拆掉、保存又失败：宿主收着，重开的界�
     } finally { await world.close(); }
 });
 
-test('宿主没存上一条时助手改为非流式：下一问和它的回答不会盖掉那一条', async () => {
-    const { world } = await asked();
+for (const core of CORES) test(`${core}：宿主没存上一条时助手改为非流式：下一问和它的回答不会盖掉那一条`, async () => {
+    const { world } = await asked({ core });
     try {
         world.write(world.streams[0], '甲');
         await pause(40);
@@ -113,11 +116,11 @@ test('宿主没存上一条时助手改为非流式：下一问和它的回答�
     } finally { await world.close(); }
 });
 
-test('回复交给界面重试期间一直留着另存：强制结束后并回；存上、删掉、放弃、换掉之后不再回来', async () => {
+for (const core of CORES) test(`${core}：回复交给界面重试期间一直留着另存：强制结束后并回；存上、删掉、放弃、换掉之后不再回来`, async () => {
     const logger = { warn() {}, error() {} };
     for (const then of ['重试', '再问', '删除', '放弃', '重新回复']) {
         let runtime;
-        const { world, page, badge } = await asked({ runtime: ({ root, userData }) => (runtime = createStreamRuntime({ logger,
+        const { world, page, badge } = await asked({ core, runtime: ({ root, userData }) => (runtime = createStreamRuntime({ logger,
             settings: { recovery: true }, dir: path.join(root, 'stream-runtime'), pendingDir: `${userData}.pending`, timing: { partials: { saveEveryMs: 5 } } })) });
         const root = world.f.root, dir = path.join(root, 'UserData.pending');
         const setAside = () => { try { return fs.readdirSync(dir).map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join().includes('一整条回复'); } catch { return true; } };
@@ -156,9 +159,9 @@ test('回复交给界面重试期间一直留着另存：强制结束后并回�
     }
 });
 
-test('新发送的回复署助手名，不是助手 ID', async () => {
+for (const core of CORES) test(`${core}：新发送的回复署助手名，不是助手 ID`, async () => {
     for (const streamOutput of [true, false]) {
-        const world = await createWorld({ history: [] });
+        const world = await createWorld({ core, history: [] });
         world.streamOutput = streamOutput;
         try {
             const page = await world.open();
