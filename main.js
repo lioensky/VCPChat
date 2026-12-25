@@ -1398,7 +1398,9 @@ if (!gotTheLock) {
                     groupDir: GROUP_DIR,
                     ...written,
                 });
+                streamRuntime?.historyWritten(written);
             },
+            onTopicDeleted: scope => streamRuntime?.topicDeleted(scope),
             fileWatcher,
             logger: console
         });
@@ -1407,6 +1409,7 @@ if (!gotTheLock) {
         streamRuntime = require('./modules/services/streamRuntime/host').createStreamRuntimeHost({
             app, BrowserWindow, dialog, ipcMain, hostHooks, stateSubscriptions, getMainWindow: () => mainWindow,
             settingsFile: SETTINGS_FILE, userDataDir: USER_DATA_DIR, appDataRoot: APP_DATA_ROOT_IN_PROJECT,
+            historyQueue: historyMutationQueue,
             exclusive: !process.argv.includes('--allow-multiple-instances'),
             hasActiveReplies,
             hasActiveGame: () => Boolean(require('./modules/ipc/gameHandlers').hasActiveGameWork?.()),

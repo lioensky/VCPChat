@@ -88,6 +88,8 @@ module.exports = {
         getChatStreamHosts: invoke('chat-stream-host:entries'),
         // 只对归宿主的回复有效；返回 null 时由调用方按原方式停止后删除
         retractStreamReply: owned(invoke('chat-stream-host:retract', 'scope', 'token', 'messages')),
+        // 用户删掉一条没存上的回复：宿主不再补存；返回 null 表示不归宿主
+        discardStreamReply: owned(invoke('chat-stream-host:discard', 'scope', 'token', 'messageId')),
         topicAdmissionCancelPending: invoke('topic-admission:cancel-pending', 'scope'),
         topicAdmissionWithdraw: invoke('topic-admission:withdraw', 'scope', 'entryId'),
         topicAdmissionListReturned: invoke('topic-admission:list-returned'),

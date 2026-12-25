@@ -205,6 +205,27 @@ test('窗口在场时保存失败：窗口收到失败回执，重试由宿主�
     } finally { await f.close(); }
 });
 
+test('没存上的回复可以删掉：不再补存，话题放开，排队的继续；存上了的也一并删掉', async () => {
+    for (const landed of [false, true]) {
+        const f = await fixture();
+        try {
+            const run = await f.send();
+            await run.result;
+            f.control.failWrites = 1;
+            f.network.stream.enqueue(sse(text('不要了')));
+            f.network.stream.enqueue(sse('[DONE]'));
+            await waitFor(() => f.admission.snapshot(scope)[0]?.state === 'uncertain');
+            assert.equal((await f.doc.api.discardStreamReply(scope, run.token, '别的消息')).success, false);
+            if (landed) { const retry = f.doc.api.topicAdmissionReconcile(scope, f.admission.snapshot(scope)[0].entryId); void retry.catch(() => {}); }
+            assert.deepEqual(await f.doc.api.discardStreamReply(scope, run.token, run.id), { success: true });
+            await waitFor(() => !f.busy(), '话题应当放开');
+            assert.equal(replies(f).length, 0);
+            await f.doc.api.topicAdmissionPersistAssistant(scope, { id: run.id, role: 'assistant', content: '不要了', admissionToken: run.token });
+            assert.equal(replies(f).length, 0, '迟到的重试写不回来');
+        } finally { await f.close(); }
+    }
+});
+
 test('保存失败后点“核对终稿”：宿主立即补存，存上就继续，存不上给出中文原因', async () => {
     const f = await fixture();
     try {

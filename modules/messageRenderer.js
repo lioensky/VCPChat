@@ -2950,8 +2950,14 @@ function removeMessageById(messageId, saveHistory = false, root = mainRendererRe
         item.remove();
     }
 
+    const notSaved = error => {
+        console.error('[MessageRenderer] history mutation failed:', error);
+        mainRendererReferences.uiHelper?.showToastNotification?.('消息删除未保存，请刷新后重试', 'error');
+    };
+    const discarded = saveHistory ? mainRendererReferences.discardUnsavedReply?.(messageId) : null;
     const currentChatHistoryArray = [...mainRendererReferences.currentChatHistoryRef.get()];
     const index = currentChatHistoryArray.findIndex(m => m.id === messageId);
+    if (index < 0) discarded?.catch(notSaved);
 
     if (index > -1) {
         currentChatHistoryArray.splice(index, 1);
@@ -2962,16 +2968,13 @@ function removeMessageById(messageId, saveHistory = false, root = mainRendererRe
             const currentSelectedItemVal = mainRendererReferences.currentSelectedItemRef.get();
             const currentTopicIdVal = mainRendererReferences.currentTopicIdRef.get();
             if (currentSelectedItemVal.id && currentTopicIdVal) {
-                void mainRendererReferences.historyMutationAuthority?.mutate({
+                const save = () => mainRendererReferences.historyMutationAuthority?.mutate({
                     itemId: currentSelectedItemVal.id,
                     itemType: currentSelectedItemVal.type,
                     topicId: currentTopicIdVal,
                     category: 'message-remove',
-                }, latest => latest.filter(message => message.id !== messageId))
-                    .catch(error => {
-                        console.error('[MessageRenderer] history mutation failed:', error);
-                        mainRendererReferences.uiHelper?.showToastNotification?.('消息删除未保存，请刷新后重试', 'error');
-                    });
+                }, latest => latest.filter(message => message.id !== messageId));
+                void (discarded ? discarded.then(gone => gone || save()) : save())?.catch(notSaved);
             }
         }
     }

@@ -118,13 +118,17 @@ function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX
             entry.timer = setTimer(() => { entry.timer = null; save(run); }, saveEveryMs);
         },
         save, remove,
-        /** 没能写进历史，也不会再试：最后存一份留着，下次启动并回。 */
-        keep(run) {
+        /** 没能写进历史，也不会再试：最后存一份留着，下次启动并回。存完再交给 onKept，它之后删掉文件就不会又被写回来。 */
+        keep(run, onKept) {
             save(run);
-            const entry = finish(run);
-            if (!entry?.writing) return;
+            const message = buildMessage(run), entry = finish(run);
+            if (!entry) return;
+            const { itemId, itemType, topicId } = run;
             closing.add(entry);
-            entry.writing.then(() => closing.delete(entry));
+            void Promise.resolve(entry.writing).then(() => {
+                closing.delete(entry);
+                if (message) onKept?.({ scope: { itemId, itemType, topicId }, message, file: entry.file });
+            });
         },
         /** 系统关机时用：该删还没删完的当场删掉，等不了异步。 */
         flushRemovedSync() {

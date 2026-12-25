@@ -52,3 +52,39 @@ test('宿主自动补存成功后清掉未保存标记', () => {
         assert.equal(recovery.has(context, 'm'), false);
     } finally { recovery.dispose(); dom.window.close(); }
 });
+
+test('删掉没存上的回复：气泡和提示都不再回来', async () => {
+    const dom = new JSDOM('<main><div class="message-item" data-message-id="m"></div></main>');
+    const root = dom.window.document.querySelector('main');
+    const recovery = createUnsavedReplyRecovery(root, { getSelection: () => ({ id: 'agent' }), getTopicId: () => 'one' });
+    const context = { agentId: 'agent', topicId: 'one', admissionToken: 'k' };
+    try {
+        recovery.retain({ context, messageId: 'm', history: [{ id: 'm', role: 'assistant', content: '答' }] }, Error('磁盘已满'));
+        assert.equal(recovery.discard('别的'), null);
+        root.firstChild.remove();
+        assert.deepEqual(recovery.discard('m'), context);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(root.children.length, 0);
+    } finally { recovery.dispose(); dom.window.close(); }
+});
+
+test('群聊没存上：气泡里提示保存失败，没有重试按钮；存上后提示消失', async () => {
+    const dom = new JSDOM('<main><div class="message-item" data-message-id="m"></div></main>');
+    const root = dom.window.document.querySelector('main');
+    const recovery = createUnsavedReplyRecovery(root, { getSelection: () => ({ id: 'g1' }), getTopicId: () => 'one' });
+    const context = { groupId: 'g1', agentId: 'a1', topicId: 'one', isGroupMessage: true };
+    try {
+        recovery.note(context, 'm');
+        assert.equal(root.querySelector('[role=status]').textContent, '保存失败');
+        assert.equal(root.querySelector('button'), null);
+        root.firstChild.remove();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(root.children.length, 0, '气泡没了就不再补画');
+        root.innerHTML = '<div class="message-item" data-message-id="m"></div>';
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.ok(root.querySelector('[role=status]'));
+        recovery.settle(context, 'm');
+        assert.equal(root.querySelector('[role=status]'), null);
+        assert.equal(root.firstChild.dataset.vcpPersistenceState, 'saved');
+    } finally { recovery.dispose(); dom.window.close(); }
+});

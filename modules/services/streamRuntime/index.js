@@ -23,10 +23,11 @@ function readRuntimeSettings(file) {
 
 /**
  * 运行态的共享、驻留和崩溃恢复，设计见 docs/VChat-Stream-Core-Pn-Runtime.md。
+ * historyQueue：没存上的群聊回复当场交给它补回；侧聊由窗口重试，不交。onReplySettled：交出的那条已有着落。
  * stopReply、stopGroupReply 是应用已有的停止，这里只在核对代际之后调用。
  */
 function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupReply, confirm, residency: windows, onGrantsChanged = () => {},
-    log = () => {}, logger = console, timing = {} }) {
+    historyQueue = null, onReplySettled = () => {}, onInterruptedChanged = () => {}, log = () => {}, logger = console, timing = {} }) {
     const registry = createRunRegistry({ logger });
     const journal = settings.recovery ? createRunJournal({ file: path.join(dir, 'runs.jsonl'), logger }) : null;
     const partials = settings.recovery ? createPartialReplies({ dir: pendingDir, logger, ...timing.partials }) : null;
@@ -41,7 +42,9 @@ function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupRe
         else if (type === 'change' && run.state === 'unsaved') partials.save(run);
         else if (type === 'end') {
             journal.done(run.operationId);
-            if (run.outcome === 'unsaved') partials.keep(run);
+            const { messageId, context } = run;
+            if (run.outcome === 'unsaved') partials.keep(run, run.itemType === 'group' && historyQueue
+                ? kept => historyQueue.adopt({ ...kept, onSettled: () => onReplySettled({ messageId, context }) }) : null);
             else partials.remove(run);
         }
     });
@@ -54,7 +57,42 @@ function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupRe
 
     const residency = settings.resident && windows ? createResidency({ generating: () => registry.list().some(run => run.state !== 'unsaved'), ...windows, connections: () => access?.connections ?? 0, log, logger, ...timing.residency }) : null;
 
-    let history = null;
+    let history = historyQueue;
+    const inTopic = ({ itemId, topicId }) => run => run.itemId === itemId && (!topicId || run.topicId === topicId);
+
+    /** 上次中断的一条还该不该报，不该报时返回 null。reported：报过时消息在，之后不在就是用户删了。 */
+    function stillInterrupted(run, messages) {
+        const message = messages?.find(item => item?.id === run.messageId && !item.isThinking);
+        if (message ? !JSON.stringify(message.content ?? '').includes(INTERRUPTED) : !messages || run.reported) return null;
+        return { ...run, reported: Boolean(message) };
+    }
+
+    /** 当场换上新的中断列表；条数变了才通知界面。 */
+    function updateInterrupted(left) {
+        const before = journal.interrupted.length;
+        void journal.settle(left);
+        if (left.length !== before) onInterruptedChanged();
+    }
+
+    /** 历史队列刚写完一份历史：里面删掉或改写了的中断消息不再报。 */
+    function historyWritten({ history: messages, ...written }) {
+        const listed = journal?.interrupted ?? [], here = inTopic(written);
+        if (!listed.some(here)) return;
+        const left = listed.map(run => (here(run) ? stillInterrupted(run, messages) : run)).filter(Boolean);
+        if (left.length !== listed.length || left.some((run, index) => run.reported !== listed[index].reported)) updateInterrupted(left);
+    }
+
+    /** 话题（不给 topicId 就是整个助手或群）已删除：正在生成的不再另存，中断记录也不留。 */
+    function topicDeleted(scope) {
+        if (!journal) return;
+        const here = inTopic(scope), listed = journal.interrupted;
+        for (const run of registry.list()) {
+            if (!here(run)) continue;
+            journal.done(run.operationId);
+            partials.remove(run);
+        }
+        if (listed.some(here)) updateInterrupted(listed.filter(run => !here(run)));
+    }
 
     /** 上次没做完的运行现在还该不该报：终稿已在、消息或话题已删除的不报；读不到历史的留着。 */
     async function verify(runs) {
@@ -63,8 +101,8 @@ function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupRe
             let messages;
             try { messages = await history.peek(run); }
             catch { left.push(run); continue; }
-            const message = messages?.find(item => item?.id === run.messageId && !item.isThinking);
-            if (message ? JSON.stringify(message.content ?? '').includes(INTERRUPTED) : messages && !run.reported) left.push({ ...run, reported: Boolean(message) });
+            const kept = stillInterrupted(run, messages);
+            if (kept) left.push(kept);
         }
         return left;
     }
@@ -73,9 +111,9 @@ function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupRe
      * 历史已由历史队列并好（mergePending）之后调用：核对上次没结束的运行。
      * 只报告，不重新请求模型，也不重放工具。
      */
-    async function recover(historyQueue) {
+    async function recover(queue) {
         if (!journal) return [];
-        history = historyQueue;
+        history = queue;
         const { pending, lost } = await journal.load();
         const plain = ({ event: _event, ...run }) => run;
         const known = await verify(lost.map(plain)), found = await verify(pending.map(plain));
@@ -114,7 +152,7 @@ function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupRe
     return Object.freeze({
         settings, observe: registry.observe, subscribe: registry.subscribe, snapshot, recover, startAccess,
         hold: window => residency?.hold(window) ?? false,
-        refresh,
+        refresh, historyWritten, topicDeleted,
         clearInterrupted: async () => { await journal?.settle([]); },
         /** 系统关机：当场了结，不等异步写入。 */
         finishSync() {

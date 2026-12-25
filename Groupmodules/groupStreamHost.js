@@ -91,7 +91,8 @@ function createGroupStreamHost({ entries = {}, getWindow, subscriptions = create
         const { text } = op.session.snapshot;
         const failed = event.type === 'error';
         const kind = failed ? 'failed' : event.interrupted ? 'cancelled' : 'completed';
-        let message = op.message;
+        const unsaved = !op.message && (failed || event.unsaved === true);
+        let message = op.message ?? (event.unsaved ? op.draft : null);
         if (!message) {
             const payload = buildTerminalPayload({ kind, error: event.error, fullResponse: event.fullResponse },
                 op.session.snapshot, new Map(), op.operationId);
@@ -106,7 +107,7 @@ function createGroupStreamHost({ entries = {}, getWindow, subscriptions = create
         const seen = deliver(op, op.terminal); // 先于订阅层的终态：窗口据此补齐最后一段再退订
         op.session.terminal(kind, { error: event.error });
         if (op.message) fact(op, 'commit');
-        else fact(op, 'close', { unsaved: failed, message: op.draft }); // 失败的说明也要写进历史；没有写成，就留住要写的那条或已收到的部分
+        else fact(op, 'close', { unsaved, message: op.draft }); // 失败的说明也要写进历史；没有写成，就留住要写的那条或已收到的部分
         settle(op, seen);
     }
 
@@ -167,10 +168,12 @@ function createGroupStreamHost({ entries = {}, getWindow, subscriptions = create
             saving(message) { const op = mine.get(message?.id); if (active(op)) op.draft = message; },
             /** 终稿已写入历史，message 就是写入的那条。 */
             saved(message) { const op = mine.get(message?.id); if (active(op)) op.message = message; },
-            /** 本次调用结束。还没有终态说明终稿没写成：明确报失败，不留悬空的气泡。 */
+            /** 本次调用结束。还没有终态说明终稿没写成：已收完的原样给窗口并标明没存上，否则报失败，不留悬空的气泡。 */
             close() {
                 for (const op of mine.values()) {
-                    if (active(op)) finish(op, { type: 'error', context: op.context, error: '回复未能保存，结果待核实' });
+                    if (!active(op)) continue;
+                    if (op.draft) finish(op, { type: 'end', context: op.context, fullResponse: op.draft.content, interrupted: op.draft.interrupted, unsaved: !op.message });
+                    else finish(op, { type: 'error', context: op.context, error: '回复未能保存，结果待核实' });
                 }
             },
         };

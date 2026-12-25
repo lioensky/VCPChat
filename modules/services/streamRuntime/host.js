@@ -10,7 +10,7 @@ const PUBLISH_EVERY_MS = 500;
 
 /** 把运行态接到 Electron：读哪些窗口、怎样退出、谁能看。规则都在 index.js 等文件里。 */
 function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHooks, stateSubscriptions, getMainWindow, settingsFile, userDataDir,
-    appDataRoot, exclusive, hasActiveReplies, hasActiveGame = () => false, stopReply, stopGroupReply, log, logger = console }) {
+    appDataRoot, historyQueue, exclusive, hasActiveReplies, hasActiveGame = () => false, stopReply, stopGroupReply, log, logger = console }) {
     const settings = readRuntimeSettings(settingsFile);
     // 多个实例共用一份数据时，分不清哪些运行是别人正在做的，也不能抢同一个连接入口。
     if (!exclusive) Object.assign(settings, { recovery: false, remote: false });
@@ -33,7 +33,7 @@ function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHook
 
     const runtime = createStreamRuntime({
         settings, dir: path.join(appDataRoot, 'stream-runtime'), pendingDir: `${path.resolve(userDataDir)}.pending`,
-        stopReply, stopGroupReply, log, logger,
+        stopReply, stopGroupReply, log, logger, historyQueue,
         residency: {
             // 正在进行的对局等人操作，不为它驻留，照旧由用户确认退出
             busy: () => hasActiveReplies() && !hasActiveGame(),
@@ -42,6 +42,12 @@ function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHook
             quitting: () => Boolean(app.isQuitting),
             quit: () => { app.isQuitting = true; app.quit(); },
         },
+        // 窗口据此撤掉“保存失败”
+        onReplySettled({ messageId, context }) {
+            const window = getMainWindow();
+            if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('vcp-stream-event', { type: 'stream-saved', messageId, context });
+        },
+        onInterruptedChanged: () => hostHooks.emit('tray:refresh', true),
         onGrantsChanged: () => hostHooks.emit('tray:refresh', true),
         async confirm({ name, tail, stop }) {
             const { response } = await dialog.showMessageBox({

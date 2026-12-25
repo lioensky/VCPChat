@@ -379,16 +379,33 @@ function createChatStreamHost({
             clearTimeout(op.timer);
             removal = op.removal ??= remove(op);
         }
+        return removed(removal);
+    }
+    function removed(removal) {
         let timer;
         return Promise.race([removal, new Promise(resolve => {
             timer = setTimeout(() => resolve({ success: false, error: '原写入尚未结束，结束后会继续删除' }), commitTimeoutMs);
         })]).finally(() => clearTimeout(timer));
     }
-    async function remove(op) {
+    /**
+     * 用户删掉一条没存上的回复：不再补存，提问留着，然后归还，排队的继续。
+     * 返回 null 表示没有这样的回复，按普通消息删除。
+     */
+    async function discard(sender, scope, token, messageId, document) {
+        const op = owners.get(token);
+        if (!op?.entry.admitted || !op.terminal || !op.error || op.retracted || op.settledOk) return null;
+        if (!isCurrent(sender, document) || views.get(sender) !== op.view || op.key !== conversationKey(scope) || op.id !== messageId) return STALE;
+        op.retracted = true;
+        clearTimeout(op.timer);
+        op.removal = remove(op, true);
+        return removed(op.removal);
+    }
+    async function remove(op, replyOnly = false) {
         if (!op.terminal) op.stop?.();
         await op.ended;
         await op.write?.catch(() => {});
-        const result = await admission.removeRetracted(op.scope, op.questionId, op.id);
+        if (replyOnly && !op.saved) historyQueue.forget?.(op.id); // 历史里还没有它，文件被占着也能删
+        const result = replyOnly && !op.saved ? { success: true } : await admission.removeRetracted(op.scope, replyOnly ? null : op.questionId, op.id);
         op.removal = null;
         step(op);
         return result;
@@ -481,7 +498,7 @@ function createChatStreamHost({
         saveForQuit: () => Promise.all([...stopForQuit().map(commit), ...[...ops.values()].map(op => op.removal)]),
         /** 停下并交出当时还没写进历史的部分；再问给同一份。 */
         partialReplies: () => stopped ??= stopForQuit().map(op => ({ scope: op.scope, message: finalMessage(op) })),
-        begin, connect, emit, finish, attach, receipt, retract, subscribe, grant, isCurrent,
+        begin, connect, emit, finish, attach, receipt, retract, discard, subscribe, grant, isCurrent,
         preview: (op, value) => fact(op, 'preview', value),
         acknowledge(sender, message) { views.get(sender)?.watchers.get(message?.subscriptionId)?.ack(message); },
         unsubscribe(sender, id) {

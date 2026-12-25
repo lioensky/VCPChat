@@ -69,6 +69,7 @@ function createStreamCapabilities(root, services, recovery) {
             }
         },
         setPersistenceState: (messageId, state, error) => markPersistence(root, messageId, state, error),
+        onUnsaved: ({ context, messageId }) => recovery.note(context, messageId),
         dispatchTerminal: detail => services.dispatchTerminal?.(detail),
         onProjectionSettled(value) {
             services.onLiveStreamPressure?.({ messageId: value?.messageId, context: value?.context, active: false });
@@ -201,7 +202,7 @@ function createStreamCapabilities(root, services, recovery) {
                 || event.outcome?.transport?.error
                 || event.outcome?.persistence?.error?.message
                 || '未知连接错误';
-            const errorContent = root.querySelector(`.message-item[data-message-id="${event.messageId}"] .md-content`);
+            const errorContent = root.querySelector(`.message-item[data-message-id="${messageId}"] .md-content`);
             if (errorContent) {
                 const paragraph = ownerDocument.createElement('p');
                 const strong = ownerDocument.createElement('strong');
@@ -210,7 +211,7 @@ function createStreamCapabilities(root, services, recovery) {
                 paragraph.appendChild(strong);
                 errorContent.appendChild(paragraph);
             } else {
-                services.messageRenderer.renderMessage({ role: 'system', notice: 'error', content: `流处理错误 (ID: ${event.messageId}): ${error}`, timestamp: Date.now(), id: `err_${event.messageId}` });
+                services.messageRenderer.renderMessage({ role: 'system', notice: 'error', content: `流处理错误 (ID: ${messageId}): ${error}`, timestamp: Date.now(), id: `err_${messageId}` });
             }
         },
     });
@@ -246,6 +247,17 @@ export function createMainChatSurfaceAdapter({
         ...renderDependencies,
         chatDomRenderer: surface.renderer,
         streamStartCapability: message => streamServices.streamProjection.startStreamingMessage(message),
+        /** 用户删掉一条没存上的回复：先让主进程不再补存。返回 null 表示不是这种回复；兑现为 true 表示历史里本来就没有它。 */
+        discardUnsavedReply(messageId) {
+            const context = recovery.discard(messageId);
+            if (!context?.admissionToken || context.isGroupMessage) return null;
+            const chatAPI = ownerWindow?.chatAPI || ownerWindow?.electronAPI;
+            return Promise.resolve(chatAPI?.discardStreamReply?.({ itemType: 'agent', itemId: context.agentId, topicId: context.topicId },
+                context.admissionToken, messageId)).then(result => {
+                if (result && !result.success) throw new Error(result.error || result.code || '删除未完成');
+                return Boolean(result);
+            });
+        },
         cancelStreamAdmissionRelay: messageId => streamServices.chatManager?.cancelStreamAdmissionRelay?.(messageId),
         cancelStreamCapability: (messageId, reason) => bridge.cancelOperation(messageId, reason),
     });
