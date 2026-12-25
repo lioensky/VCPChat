@@ -146,6 +146,8 @@ export async function buildCoreRequest(fixtureDir, { keepWorkDir = false } = {})
         const chatCore = {
             isWaiting: id => id === fixture.request.id,
             prepared: async answer => { answers.push(answer); return { success: true }; },
+            track() {},
+            abandon() {},
         };
         const chatHandlers = require(fromRoot('modules/ipc/chatHandlers.js'));
         chatHandlers.initialize(mainWindow, {
