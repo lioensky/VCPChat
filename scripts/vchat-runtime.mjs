@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 在命令行查看正在生成的回复，或停止其中一条。只连本机的 VChat，设计见 docs/VChat-Stream-Core-Pn-Runtime.md。
+import { createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -42,14 +43,16 @@ function parse(argv) {
 }
 
 function connect({ appData }, env) {
-    let port;
-    try { ({ port } = JSON.parse(fs.readFileSync(path.join(appData, 'stream-runtime', 'endpoint.json'), 'utf8'))); }
-    catch { throw new Error('没有找到正在运行的 VChat，或没有打开外部连接。'); }
+    const absent = '没有找到正在运行的 VChat，或没有打开外部连接。';
+    let port, key;
+    try { ({ port, key } = JSON.parse(fs.readFileSync(path.join(appData, 'stream-runtime', 'endpoint.json'), 'utf8'))); }
+    catch { throw new Error(absent); }
+    if (typeof key !== 'string') throw new Error(absent);
     const token = env.VCHAT_RUNTIME_TOKEN;
-    const request = (method, route, body) => new Promise((resolve, reject) => {
+    const request = (method, route, body, { anonymous = false } = {}) => new Promise((resolve, reject) => { // anonymous：不带令牌
         const call = http.request({ host: '127.0.0.1', port, method, path: route,
-            headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) } }, resolve);
-        call.on('error', error => reject(error.code === 'ECONNREFUSED' ? new Error('没有找到正在运行的 VChat，或没有打开外部连接。') : error));
+            headers: { ...(token && !anonymous ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) } }, resolve);
+        call.on('error', error => reject(error.code === 'ECONNREFUSED' ? new Error(absent) : error));
         call.end(body && JSON.stringify(body));
     });
     const read = async response => {
@@ -59,7 +62,14 @@ function connect({ appData }, env) {
         if (response.statusCode >= 400) throw Object.assign(new Error(MESSAGES[value.code] ?? `请求失败：${value.code}`), { code: value.code });
         return value;
     };
-    return { stream: request, json: async (...args) => read(await request(...args)), read };
+    /** VChat 意外退出后端口可能已被别的程序占用：对方先证明自己写过那份连接信息，再把令牌交过去。 */
+    const greet = async () => {
+        const nonce = randomBytes(32).toString('hex');
+        let proof;
+        try { ({ proof } = await read(await request('GET', `/v1/hello?nonce=${nonce}`, null, { anonymous: true }))); } catch { /* 见下 */ }
+        if (proof !== createHmac('sha256', key).update(nonce).digest('hex')) throw new Error(absent);
+    };
+    return { greet, stream: request, json: async (...args) => read(await request(...args)), read };
 }
 
 const formatRuns = ({ runs, interrupted }) => [
@@ -73,6 +83,7 @@ export async function run(argv, { env = process.env, stdout = process.stdout, st
     const options = parse(argv);
     if (!options.command || ['--help', '-h', 'help'].includes(options.command)) { stdout.write(`${USAGE}\n`); return 0; }
     const api = connect(options, env);
+    await api.greet();
     if (options.command === 'authorize') {
         stderr.write('请在 VChat 弹出的窗口中确认。\n');
         const { token } = await api.json('POST', '/v1/grants', { name: options.name, tail: options.canTail, stop: options.canStop });
