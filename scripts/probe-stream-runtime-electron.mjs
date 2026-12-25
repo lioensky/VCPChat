@@ -1,7 +1,7 @@
 // Run: node scripts/probe-stream-runtime-electron.mjs
 // 用真实 main.js 隔离验证驻留、外部连接和强制结束后的恢复。独立数据目录、本地假模型、空闲端口；窗口静音、放在屏幕外、不抢焦点。
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -40,6 +40,7 @@ dialog.showMessageBox = async options => { process.send({ dialog: options.messag
 process.on('message', message => {
     if (message === 'close') BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('main.html')).close(); // 等同 Alt+F4
     if (message === 'quit') { app.isQuitting = true; app.quit(); } // 与托盘“退出”相同
+    if (message === 'shutdown') BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('main.html')).emit('session-end'); // 系统关机时窗口收到的事件
     if (message === 'windows') process.send({ windows: BrowserWindow.getAllWindows().map(window => window.isVisible()) });
 });
 `);
@@ -64,6 +65,19 @@ write(path.join(appData, 'Agents', 'probe', 'config.json'), { name: '探针', mo
 write(path.join(appData, 'UserData', 'probe', 'topics', 't1', 'history.json'), []);
 
 const children = new Set();
+const { resolveBinary } = createRequire(import.meta.url)('../modules/services/chatStreamCore/client.js');
+/** 应用自己启动的 Rust 流式数据面；没有对应二进制的平台为 null。 */
+const checkCore = process.platform === 'win32' && fs.existsSync(resolveBinary());
+const corePid = parent => Number(execFileSync('powershell.exe', ['-NoProfile', '-Command',
+    `(Get-CimInstance Win32_Process -Filter "Name='chat_stream_core.exe' AND ParentProcessId=${parent}").ProcessId`], { encoding: 'utf8', windowsHide: true }));
+const running = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const cores = { seen: 0, left: [] };
+/** 应用已结束：它的数据面进程也必须随之结束。 */
+async function coreGone(pid) {
+    if (!pid) return;
+    for (let i = 0; i < 40 && running(pid); i++) await sleep(50);
+    if (running(pid)) { cores.left.push(pid); process.kill(pid); }
+}
 async function launch() {
     const probe = net.createServer();
     await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
@@ -72,7 +86,7 @@ async function launch() {
     const child = spawn(electron, ['-r', hook, '.', `--remote-debugging-port=${port}`], { cwd: root, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true,
         env: { ...process.env, VCPCHAT_APP_DATA_DIR: appData, VCPCHAT_E2E_TEST: '1' } });
     children.add(child);
-    const started = { child, port, errors: '', dialogs: [], windows: null, exited: new Promise(resolve => child.once('exit', code => { children.delete(child); resolve(code); })) };
+    const started = { child, port, errors: '', dialogs: [], windows: null, exited: new Promise(resolve => child.once('exit', async code => { children.delete(child); await coreGone(started.core); resolve(code); })) };
     child.stderr.on('data', part => { started.errors = (started.errors + part).slice(-6000); });
     child.on('message', message => { if (message.dialog) started.dialogs.push(message.dialog); if (message.windows) started.windows = message.windows; });
     started.browser = await until(() => puppeteer.connect({ browserURL: `http://127.0.0.1:${port}`, defaultViewport: null }), 'Electron 启动');
@@ -93,6 +107,7 @@ async function ask(page, text) {
     const before = model.requests;
     await page.evaluate(value => { const input = document.getElementById('messageInput'); input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('sendMessageBtn').click(); }, text);
     await until(() => model.requests === before + 1, `模型请求：${text}`);
+    if (checkCore && !app.core) { app.core = await until(() => corePid(app.child.pid), '流式数据面启动'); cores.seen++; }
     return model.stream;
 }
 const shows = (page, text) => page.waitForFunction(value => document.getElementById('chatMessages').textContent.includes(value), { timeout: 20000, polling: 100 }, text);
@@ -246,6 +261,20 @@ try {
     assert.equal(await Promise.race([app.exited, sleep(20000).then(() => '未退出')]), 0);
     assert.equal(history().at(-1).content, '关窗前');
     step('驻留关闭时，关窗保存已生成的部分后退出');
+
+    app = await launch();
+    page = await app.page();
+    await open(page);
+    stream = await ask(page, '第六问');
+    stream.say('关机前');
+    await shows(page, '关机前');
+    app.child.send('shutdown');
+    assert.equal(await Promise.race([app.exited, sleep(20000).then(() => '未退出')]), 0);
+    assert.equal(history().at(-1).content, '关机前');
+    step('收到系统关机事件时保存已生成的部分后退出');
+
+    assert.deepEqual(cores.left, []);
+    if (checkCore) { assert.equal(cores.seen, 5); step('驻留自动退出、强制结束、托盘退出、关窗退出、系统关机后，流式数据面进程都已结束'); }
 } catch (error) {
     console.error(error, app?.errors);
     process.exitCode = 1;

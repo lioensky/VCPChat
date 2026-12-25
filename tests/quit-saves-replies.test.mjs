@@ -6,7 +6,7 @@ import path from 'node:path';
 import test, { describe } from 'node:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fixture, scope, sse, text, waitFor } from './helpers/chat-stream-host-fixture.mjs';
+import { fixture as openFixture, scope, sse, text, waitFor } from './helpers/chat-stream-host-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const { saveRepliesForQuit, saveRepliesSync, within } = require('../modules/services/quitReplies.js');
@@ -60,6 +60,7 @@ const occupy = (file, ms) => new Promise(resolve => {
 const toolCall = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'Probe', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] };
 const assistants = history => history.filter(message => message.role === 'assistant');
 const settings = { sideChatStreamHost: true };
+const fixture = openFixture;
 
 async function streaming(f, parts) {
     const run = await f.send();
@@ -69,8 +70,9 @@ async function streaming(f, parts) {
     return run;
 }
 
-for (const enabled of [true, false]) {
-    const mode = enabled ? '开关开' : '开关关';
+for (const core of ['rust', 'js']) for (const enabled of [true, false]) {
+    const mode = `${enabled ? '开关开' : '开关关'}，${core}`;
+    const fixture = (options = {}) => openFixture({ ...options, settings: { chatStreamCore: core, ...options.settings } });
 
     test(`${mode}：主聊已生成的部分写入一次，状态是已停止`, async () => {
         const f = await fixture({ enabled });

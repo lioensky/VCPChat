@@ -860,6 +860,7 @@ async function performQuitCleanup() {
             { name: '分布式服务器', stop: () => distributedServer?.stop(), forceStop: () => distributedServer?.forceStop() },
             { name: 'VCP-CDS', stop: () => chatDataService?.stop(), forceStop: () => chatDataService?.forceStop() },
             { name: 'VCP Loom', stop: () => loomManager?.shutdown() },
+            { name: '流式数据面', stop: () => chatHandlers.stopStreamCore(), forceStop: () => chatHandlers.forceStopStreamCore() },
             { name: '工作区', stop: () => workspaceHandlers.dispose() },
             { name: '运行状态', stop: () => quitReplies.within(streamRuntime?.dispose(), drainLimitMs) },
             { name: '话题准入', stop: () => quitReplies.within(topicAdmissionHost?.dispose?.(), drainLimitMs) },
