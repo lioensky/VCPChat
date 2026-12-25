@@ -45,7 +45,7 @@ async function fixture({ entries = ALL, mode = 'sequential', members = ['a'], hi
     const userData = path.join(root, 'UserData'), agents = path.join(root, 'Agents');
     const json = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value)); };
     json(path.join(root, 'settings.json'), { vcpServerUrl: 'http://controlled.invalid/v1/chat/completions', vcpApiKey: 'test', userName: '用户',
-        groupChatStreamHost: entries || false });
+        ...(entries === 'unset' ? {} : { groupChatStreamHost: entries ? { message: false, invite: false, redo: false, ...entries } : false }) });
     for (const id of members) json(path.join(agents, id, 'config.json'), { name: `成员${id}`, model: 'test-model', systemPrompt: '测试', streamOutput: stream });
     json(path.join(root, 'AgentGroups', scope.itemId, 'config.json'), { id: scope.itemId, name: '群', members, mode, topics: [{ id: scope.topicId, name: '已命名的话题' }] });
     const historyFile = path.join(userData, scope.itemId, 'topics', scope.topicId, 'history.json');
@@ -549,6 +549,22 @@ test('JEV：手动成员与插队走邀请入口，插话不打断；裁决期�
         assert.equal(f.doc.queue.length, 0, '已停的会话不再补发');
         assert.deepEqual(f.replies().map(item => item.content), ['旧回复', '甲', '乙']);
     } finally { await f.close(); }
+});
+
+test('设置里没有写开关时，发言、邀请、重做都默认打开；写 false 全部走原通道', async () => {
+    for (const [entries, hosted] of [['unset', true], [null, false]]) {
+        for (const entry of Object.keys(speak)) {
+            const f = await fixture({ entries, history: seed });
+            try {
+                void speak[entry](f);
+                const request = await f.request(1);
+                request.text('新'); request.done();
+                await f.idle();
+                assert.equal(f.doc.raw.some(packet => packet.channel === 'group-stream:packet'), hosted, `${entry} ${entries}`);
+                assert.ok(f.replies().some(item => item.content === '新'));
+            } finally { await f.close(); }
+        }
+    }
 });
 
 test('代际：旧生产者、迟到终态和旧确认都不得复活', () => {

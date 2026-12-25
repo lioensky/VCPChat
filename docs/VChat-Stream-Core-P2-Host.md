@@ -1,10 +1,10 @@
 # 应用级宿主与正文订阅 | P2 第 2、3 条，首个入口：主窗普通单聊
 
-2026-12-24 · 默认关闭。实现：`modules/services/chatStreamHost.js`，`streamSubscriptions.js`（订阅）、`modules/renderer/hostedStreamFeed.js`（窗口侧）；接线：`modules/ipc/chatHandlers.js`、`preloads/api/chat.js`、`renderer.js`。只复用 Electron Main，不新建进程，不改 CDS；独立宿主与 CDS 的联合设计仍留待后续。
+2026-12-24 · 默认打开（2026-12-25 起）。实现：`modules/services/chatStreamHost.js`，`streamSubscriptions.js`（订阅）、`modules/renderer/hostedStreamFeed.js`（窗口侧）；接线：`modules/ipc/chatHandlers.js`、`preloads/api/chat.js`、`renderer.js`。只复用 Electron Main，不新建进程，不改 CDS；独立宿主与 CDS 的联合设计仍留待后续。
 
 ## 开关与归属
 
-`settings.json` 顶层 `"mainChatStreamHost": true`，启动时读一次，改后需重启。暂无界面入口。
+默认打开；`settings.json` 顶层写 `"mainChatStreamHost": false` 退回原路径。启动时读一次，改后需重启。暂无界面入口。
 
 每个请求在 `sendToVCP` 开始时定归属，之后不变：受管主窗单聊且带 `admissionToken` 的归宿主；其余（群聊、侧聊、语音、非流式、无租约）走原路径，仍是窗口提交、窗口消失即取消。`cancelOnNavigation` 未改。
 

@@ -92,3 +92,7 @@ tests/group-stream-host.test.mjs 28/28：三条入口各回放成功与工具调
 隔离 Electron 回放（本地假 SSE，真实 feed、桥、消费端、streamManager 与暂存历史，正文排版从简）连续两次通过，三条入口各走一遍：工具循环中刷新；后台 50 片增量正文 IPC 为 0；停止并断开上游；刷新期间恰好结束不漏不重；关窗后写一次、重建窗口接回。
 未验证：完整客户端界面、真实后端与真实模型、真实 JEV 裁判。`main.js` 已给 groupChatHandlers 传入 `getMainWindow`。未部署。
 随机时序测试（tests/group-occupancy-random.test.mjs）又查出群聊排队与占用的八处既有缺口（开关开、关都有），已修，列在 P4-Group 文档。
+
+### 默认打开 · 2026-12-25
+
+P2 至 P4 的入口开关和 P3 的三处增量事实改为默认打开，设置里写 `false` 才退回原路径，上文“默认关闭”为当时的记录。影子比对 `mainChatStreamFactsShadow` 只供排查，仍默认关闭。
