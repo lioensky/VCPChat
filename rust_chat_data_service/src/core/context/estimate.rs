@@ -277,6 +277,7 @@ mod tests {
                 continuation: false,
                 prompt: None,
                 replaces: Vec::new(),
+                options: Default::default(),
             };
             let actual = estimate(&inputs::load(&dir.join("app-data"), request).unwrap());
             let expected = expected(&json(&dir.join("expected.meta.json")));
@@ -307,10 +308,12 @@ mod tests {
                     continuation: false,
                     prompt: None,
                     replaces: Vec::new(),
+                    options: Default::default(),
                 },
                 settings: case.get("settings").unwrap().clone(),
                 config: case.get("config").unwrap().clone(),
                 history: case.get("history").unwrap().clone(),
+                extra: Vec::new(),
                 rules_user: None,
                 rules_official: None,
                 songlist: None,

@@ -89,6 +89,7 @@ fn run(dir: &Path) -> Result<(), String> {
         continuation: is_true(asked.get("continuation")),
         prompt: string(asked.get("prompt")),
         replaces: Vec::new(),
+        options: Default::default(),
     };
     // 话题创建时间按本机时区写进系统提示词；夹具钉住了时区。
     let utc_offset_minutes: std::sync::Arc<dyn Fn(f64) -> i32 + Send + Sync> = match string(fixture.get("tz")).as_deref() {
@@ -183,6 +184,7 @@ fn a_request_without_special_content_needs_no_materials() {
         continuation: false,
         prompt: None,
         replaces: Vec::new(),
+        options: Default::default(),
     };
     let inputs = inputs::load(&dir.join("app-data"), request).unwrap();
     let runtime = Runtime { user_data_root: u("/data"), song: None, system_append: None, append_rules: Vec::new(), project_home: None, utc_offset_minutes: std::sync::Arc::new(|_| 0) };

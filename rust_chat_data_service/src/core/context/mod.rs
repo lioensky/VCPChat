@@ -45,6 +45,40 @@ pub struct Request {
     pub prompt: Option<String>,
     /// 重新回复要换掉的消息：请求发出时才从历史里移除，组装时当它们不存在。
     pub replaces: Vec<String>,
+    pub options: Options,
+}
+
+/// 提交方随 `submit.options` 带来的组装参数；别的键不认。
+#[derive(Clone, Default)]
+pub struct Options {
+    /// 换掉 Agent 配置里的模型。
+    pub model: Option<JsStr>,
+    /// 追加到系统提示词后的文字（语音、划词窗口）；给了就不再用运行态里的追加段落。
+    pub system_append: Option<JsStr>,
+    /// 不论 Agent 设置都流式。
+    pub stream: bool,
+    /// 辅助对话：父话题的快照排在自己的历史之前。
+    pub side_chat: Option<SideChat>,
+}
+
+#[derive(Clone)]
+pub struct SideChat {
+    pub parent_topic_id: Option<String>,
+}
+
+impl Options {
+    pub fn parse(options: &Value) -> Self {
+        let string = |key: &str| str_of(options.get(key)).map(<[u16]>::to_vec);
+        let side = options.get("sideChat").filter(|side| is(side.get("contextMode"), "parent-snapshot"));
+        Self {
+            model: string("model").filter(|model| !model.is_empty()),
+            system_append: string("systemPromptAppend"),
+            stream: matches!(options.get("stream"), Some(Value::Bool(true))),
+            side_chat: side.map(|side| SideChat {
+                parent_topic_id: str_of(side.get("parentTopicId")).filter(|id| !id.is_empty()).map(String::from_utf16_lossy),
+            }),
+        }
+    }
 }
 
 /// 只依赖文件的输入，由 [`inputs::load`] 读出。
@@ -54,6 +88,8 @@ pub struct Inputs {
     /// Agent 配置；`stripRegexes` 已按 `regex_rules.json` 取代。
     pub config: Value,
     pub history: Value,
+    /// 排在历史之前进请求、不属于这个话题的消息（辅助对话的父话题快照）。
+    pub extra: Vec<Value>,
     pub rules_user: Option<Value>,
     pub rules_official: Option<Value>,
     pub songlist: Option<Value>,
@@ -181,8 +217,13 @@ fn unique(needs: Needs) -> Needs {
     unique
 }
 
-/// 这次回复能读到的历史：没有思考占位，也没有将被换掉的消息（`readableHistory`）。
+/// 进请求的历史：父话题快照（如有）在前，然后是这个话题自己的。
 pub fn readable(inputs: &Inputs) -> Vec<Value> {
+    inputs.extra.iter().cloned().chain(own(inputs)).collect()
+}
+
+/// 这次回复能读到的话题历史：没有思考占位，也没有将被换掉的消息（`readableHistory`）。
+pub fn own(inputs: &Inputs) -> Vec<Value> {
     let replaced = |message: &Value| {
         str_of(message.get("id")).is_some_and(|id| inputs.request.replaces.iter().any(|gone| eq(id, gone)))
     };

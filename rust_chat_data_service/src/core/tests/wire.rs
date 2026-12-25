@@ -323,3 +323,121 @@ async fn the_bytes_that_reach_the_backend_are_the_recorded_request_body() {
     let saved = rig.history_of(&topic).pop().unwrap();
     assert_eq!((&saved["name"], &saved["contextUsage"]["prefixEstimate"]), (&meta["name"], &meta["prefixEstimate"]));
 }
+
+/// 提交方随 submit 带来的参数：换模型、换掉系统提示词的追加段落、一律流式。类型不对的不认。
+#[tokio::test(flavor = "multi_thread")]
+async fn options_given_with_the_submit_reach_the_request() {
+    let rig = rig().await;
+    let topic = of("solo", "t");
+    rig.write_to(&topic, "[]");
+    rig.agent("solo", json!({ "name": "独", "systemPrompt": "你是独。", "model": "own-model", "streamOutput": false, "temperature": 0.3 }));
+    let runtime = json!({ "userDataRoot": "/d", "systemAppend": { "solo": [{ "text": "【情绪说明】", "unless": null }] } });
+    rig.core.topics.wire().push(parse_json(&runtime.to_string()).unwrap()).unwrap();
+
+    let feed = rig.feed();
+    let options = json!({ "model": "side-model", "systemPromptAppend": "当前处于语音模式中", "stream": true, "sideChat": { "contextMode": "references-only" } });
+    rig.say(&topic, json!({ "message": message("u1", "user"), "options": options })).await;
+    let request = rig.request(1).await;
+    assert_eq!((&request["model"], &request["stream"], &request["temperature"]), (&json!("side-model"), &json!(true), &json!(0.3)));
+    assert_eq!(system_of(&request), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。\n\n当前处于语音模式中");
+    assert_eq!(request["messages"].as_array().unwrap().len(), 2);
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(request["requestId"].as_str().unwrap(), Phase::Completed).await;
+
+    // 类型不对的当作没给：模型、是否流式、追加段落都照 Agent 的。
+    let feed = rig.feed();
+    let options = json!({ "model": "", "systemPromptAppend": 3, "stream": "yes" });
+    rig.say(&topic, json!({ "message": message("u2", "user"), "options": options })).await;
+    let request = rig.request(2).await;
+    assert_eq!((&request["model"], &request["stream"]), (&json!("own-model"), &json!(false)));
+    assert!(system_of(&request).ends_with("你是独。\n\n【情绪说明】"));
+    drop(feed);
+}
+
+/// 辅助对话的子话题是普通的单聊话题；父话题的快照固化在它的目录里，排在它自己的历史之前进请求。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_side_chat_sends_the_parent_snapshot_before_its_own_history() {
+    let rig = rig().await;
+    let topic = of("solo", "sidechat_1");
+    rig.write_to(&topic, r#"[{"id":"s1","role":"assistant","content":"子话题里说过的","timestamp":9}]"#);
+    let file = |name: &str| format!("UserData/solo/topics/sidechat_1/{name}");
+    let marker = json!({ "schemaVersion": 1, "ephemeral": true, "agentId": "solo", "topicId": "sidechat_1", "parentTopicId": "parent" });
+    let metadata = json!({ "schemaVersion": 1, "parent": { "itemId": "solo", "topicId": "parent" }, "child": { "itemId": "solo", "topicId": "sidechat_1" } });
+    let snapshot = json!({ "messages": [
+        { "id": "p1", "role": "user", "content": "父话题的提问", "timestamp": 1 },
+        { "id": "p2", "role": "assistant", "content": "父话题的回答", "timestamp": 2 },
+    ] });
+    let side = |mode: &str| json!({ "model": "side-model", "sideChat": { "parentTopicId": "parent", "contextMode": mode } });
+    let contents = |request: &Value| request["messages"].as_array().unwrap()[1..].iter().map(|m| m["content"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let ask = |id: &str, mode: &str| rig.say(&topic, json!({ "message": message(id, "user"), "options": side(mode) }));
+
+    // 认不出是哪个父话题的子话题：说明原因并暂停，不把没有上下文的请求发出去。
+    ask("u1", "parent-snapshot").await;
+    assert_eq!(rig.paused(&topic).await, "无法读取辅助对话的父话题快照");
+    rig.put(&file("sidechat-child.json"), &marker);
+    rig.put(&file("sidechat-metadata.json"), &json!({ "schemaVersion": 1, "parent": { "topicId": "other" }, "child": { "topicId": "sidechat_1" } }));
+    rig.core.topics.resume(&topic).await.unwrap();
+    assert_eq!(rig.paused(&topic).await, "无法读取辅助对话的父话题快照");
+    // 快照文件在却读不出，同样。
+    rig.put(&file("sidechat-metadata.json"), &metadata);
+    std::fs::write(rig.dir.path().join(file("parent-snapshot.json")), "{ 半个文件").unwrap();
+    rig.core.topics.resume(&topic).await.unwrap();
+    assert_eq!(rig.paused(&topic).await, "无法读取辅助对话的父话题快照");
+    assert_eq!(rig.backend.requests.lock().len(), 0);
+
+    rig.put(&file("parent-snapshot.json"), &snapshot);
+    let before = std::fs::read(rig.history_path(&topic)).unwrap();
+    let feed = rig.feed();
+    rig.core.topics.resume(&topic).await.unwrap();
+    let request = rig.request(1).await;
+    assert_eq!(contents(&request), ["父话题的提问", "父话题的回答", "子话题里说过的", "你好"]);
+    assert_eq!((&request["model"], &request["vcpchatExtensions"]["requestContext"]["topicId"]), (&json!("side-model"), &json!("sidechat_1")));
+    assert_eq!(std::fs::read(rig.history_path(&topic)).unwrap(), before, "快照不进子话题的历史");
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(request["requestId"].as_str().unwrap(), Phase::Completed).await;
+    assert_eq!(rig.history_of(&topic).len(), 3);
+
+    // 只带引用的模式不读快照；没有快照文件的子话题没有可带的。
+    let feed = rig.feed();
+    ask("u2", "references-only").await;
+    assert_eq!(contents(&rig.request(2).await)[0], "子话题里说过的");
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.wait("第二条回复结束", || rig.history_of(&topic).len() == 5).await;
+    std::fs::remove_file(rig.dir.path().join(file("parent-snapshot.json"))).unwrap();
+    let feed = rig.feed();
+    ask("u3", "parent-snapshot").await;
+    assert_eq!(contents(&rig.request(3).await)[0], "子话题里说过的");
+    drop(feed);
+}
+
+/// 父话题快照算在预算里，但压缩动不了它：子话题自己有旧消息才请窗口压缩。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parent_snapshot_counts_toward_the_budget_but_is_not_something_to_compact() {
+    let rig = rig().await;
+    rig.settings(json!({ "enableContextCompaction": true }));
+    rig.agent("solo", json!({ "name": "独", "systemPrompt": "你是独。", "contextTokenLimit": 100 }));
+    let child = |id: &str, history: &str| {
+        let topic = of("solo", id);
+        let file = |name: &str| format!("UserData/solo/topics/{id}/{name}");
+        rig.put(&file("sidechat-child.json"), &json!({ "schemaVersion": 1, "ephemeral": true }));
+        rig.put(&file("sidechat-metadata.json"), &json!({ "schemaVersion": 1, "parent": { "topicId": "parent" }, "child": { "topicId": id } }));
+        rig.put(&file("parent-snapshot.json"), &json!({ "messages": [{ "id": "p1", "role": "user", "content": "long ".repeat(120), "timestamp": 1 }] }));
+        rig.write_to(&topic, history);
+        topic
+    };
+    let options = json!({ "sideChat": { "parentTopicId": "parent", "contextMode": "parent-snapshot" } });
+    // 子话题自己有旧消息，连快照一起超了：请窗口压缩，压到提问之前。
+    let old = child("sidechat_1", r#"[{"id":"s1","role":"assistant","content":"好","timestamp":2}]"#);
+    rig.say(&old, json!({ "message": message("u1", "user"), "options": options })).await;
+    rig.wait("要求压缩", || !rig.host_asks().0.is_empty()).await;
+    let ask = rig.host_asks().0[0].clone();
+    assert_eq!((&ask["topic"], &ask["kind"], &ask["through"]), (&json!(old), &json!("compact"), &json!("s1")));
+    assert_eq!(rig.backend.requests.lock().len(), 0);
+    // 子话题里只有这一句提问：没有可压缩的，照发（同窗口当时的做法）。
+    let fresh = child("sidechat_2", "[]");
+    let feed = rig.feed();
+    rig.say(&fresh, json!({ "message": message("u2", "user"), "options": options })).await;
+    assert_eq!(rig.request(1).await["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(rig.host_asks().0.len(), 1);
+    drop(feed);
+}

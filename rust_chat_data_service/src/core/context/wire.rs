@@ -210,7 +210,8 @@ impl Wire {
             user_data_root: str_of(state.and_then(|state| state.get("userDataRoot")))
                 .map_or_else(|| u(&plain_path(&self.user_data)), <[u16]>::to_vec),
             song: state.and_then(|state| state.get("music")).and_then(|music| music.get("song")).filter(|song| song.truthy()).cloned(),
-            system_append: None,
+            // 提交方自己给了追加文字（语音、划词窗口）：用它，运行态里的段落不再加。
+            system_append: request.options.system_append.clone(),
             append_rules: append.as_ref().and_then(Value::as_arr).unwrap_or_default().iter().filter_map(rule).collect(),
             project_home: keyed("projectHome", &request.topic_id),
             utc_offset_minutes: Arc::new(move |time| offset_at(&offsets, time)),
@@ -293,7 +294,7 @@ fn fit(inputs: &Inputs, runtime: &Runtime, pending: &Pending) -> Result<Fit, Str
     if !is_true(inputs.settings.get("enableContextCompaction")) {
         return Ok(Fit::Fits);
     }
-    let readable = super::readable(inputs);
+    let readable = super::own(inputs);
     if pending.compacted {
         return Ok(match preflight(inputs, runtime, &pending.materials, &readable, true)? {
             Preflight::Missing(needs) => Fit::Missing(needs),
@@ -351,7 +352,9 @@ fn preflight(inputs: &Inputs, runtime: &Runtime, materials: &Materials, readable
         let (messages, _) = assemble(inputs, &assembly, runtime, materials, needs);
         messages.iter().map(assembled_tokens).sum::<u64>() as f64
     };
-    let all: Vec<Value> = earlier.iter().cloned().chain([pending.clone()]).collect();
+    // 父话题快照（辅助对话）也进请求，算在估算里；它不属于这个话题，压缩动不了它。
+    let extra = inputs.extra.len();
+    let all: Vec<Value> = inputs.extra.iter().chain(earlier).cloned().chain([pending.clone()]).collect();
     let estimated = tokens_of(all.clone(), &mut needs);
     // 设了条数窗口时只发一部分历史，按整个话题锚定的用量不适用。
     let measured = (!select::windowed(config)).then(|| measure_history(&all, config)).filter(|measured| measured.anchored);
@@ -360,8 +363,8 @@ fn preflight(inputs: &Inputs, runtime: &Runtime, materials: &Materials, readable
         return Ok(Preflight::Fits);
     }
     let retained = select::window(select::effective(&all), config);
-    let newest = all.last().map(std::ptr::from_ref);
-    let can_compact = !after && retained.iter().any(|message| Some(std::ptr::from_ref(*message)) != newest && !select::is_checkpoint(message));
+    let own = all[extra..all.len() - 1].as_ptr_range();
+    let can_compact = !after && retained.iter().any(|message| own.contains(&std::ptr::from_ref(*message)) && !select::is_checkpoint(message));
     let minimum = can_compact.then(|| {
         // 这一轮自己都放不下时，不必白花一次压缩请求。
         let alone = tokens_of(vec![pending.clone()], &mut needs);
@@ -435,6 +438,7 @@ mod tests {
                 continuation: false,
                 prompt: None,
                 replaces: vec![],
+                options: Default::default(),
             },
             compress: false,
         };

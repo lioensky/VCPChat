@@ -8,8 +8,8 @@ use super::{check_body, Budget, Owner, Prepared, PreparedRequest, COMPRESS_WAIT,
 use crate::{
     core::{
         context::{
-            wire::{needs_json, Pending, Plan, Ready, Step},
-            Request,
+            wire::{needs_json, parse_json, Pending, Plan, Ready, Step},
+            Options, Request,
         },
         reply::js::Value,
     },
@@ -46,6 +46,7 @@ impl Owner {
             prompt: reply.entry.prompt.clone(),
             // 这些消息还在历史里，请求发出时才移除：组装时当它们不存在。
             replaces: reply.replaced.clone(),
+            options: reply.entry.options.as_ref().and_then(|options| parse_json(options.get()).ok()).map(|options| Options::parse(&options)).unwrap_or_default(),
         };
         self.assembly = Some(Pending::new(Plan { request, compress: reply.entry.compress }));
         self.assemble().await;
