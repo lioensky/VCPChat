@@ -110,7 +110,7 @@ export function createChatCoreClient({
             stream.discardStreamingMessage(id);
             history.remove(id);
         } else if (message) await history.sync(scope);
-        if (state.started) emitTurn({ type: turn.phase === 'failed' ? 'error' : 'end', messageId: id, context });
+        if (state.started) emitTurn({ type: turn.phase === 'failed' ? 'error' : 'end', messageId: id, context, phase: turn.phase, error: turn.error });
         onChange?.();
     }
 
@@ -125,7 +125,7 @@ export function createChatCoreClient({
             queue.set(scope, entries);
             history.reconcile(entries);
             const fresh = item.returned.filter(entry => !restored.has(entry.id));
-            if (!fresh.length) continue;
+            if (!returned || !fresh.length) continue; // 没有输入框接手的订阅方不签收
             for (const entry of fresh) restored.add(entry.id);
             returned.restore(fresh.map(entry => entry.message).filter(Boolean), scope);
             returned.flush(); // 草稿先送到主进程，再签收

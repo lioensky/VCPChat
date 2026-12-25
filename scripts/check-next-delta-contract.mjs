@@ -274,8 +274,8 @@ assert.doesNotMatch(read('modules/renderer/streamManager.js'), /(?<![A-Za-z_$.])
     'StreamProjection animation frames must be owned by its scheduler capability');
 assert.match(read('renderer.js'), /createSurfaceConversation[\s\S]*conversationCapability/,
     'internal Surface renderers must receive an explicit conversation capability');
-assert.match(read('modules/ui-system/interactive-chat-app.js'), /conversation: rendererOwner\.conversation[\s\S]*awaitTerminal: true/,
-    'interactive chat must send through its own conversation authority and real terminal operation');
+assert.match(read('modules/ui-system/interactive-chat-app.js'), /createChatCoreClient[\s\S]*chatCoreCommand\('submit'/,
+    'interactive chat must submit to and render from the chat core');
 assert.match(read('modules/chat/vcpStreamBridge.js'), /MAX_RETIRED_SESSIONS[\s\S]*retireSession[\s\S]*retiredSessions\.size/,
     'late-event tombstones must be bounded for a long-lived main window');
 assert.match(read('modules/chat/streamConsumerRegistry.js'), /dispose\(\)[\s\S]*lease\.active = false[\s\S]*routes\.clear/,
@@ -345,8 +345,8 @@ assert.match(interactiveChatSource, /createRenderer\([\s\S]*rendererOwner\.rende
     'independent chat must create and dispose its own MessageRenderer owner');
 assert.doesNotMatch(interactiveChatSource, /context\.chat\?\.renderer/,
     'independent chat must not borrow the main-window renderer instance');
-assert.match(interactiveChatSource, /onOperation[\s\S]*operation\?\.cancel/,
-    'independent chat must cancel the exact operation returned by its production send path');
+assert.match(interactiveChatSource, /withdrawing \? 'withdraw' : 'stop'/,
+    'independent chat must cancel through the chat core');
 assert.doesNotMatch(read('modules/renderer/windowStreamRuntime.js'), /messageRenderer/,
     'auxiliary stream runtime must not request an unused renderer capability');
 const standaloneChatSource = read('modules/ui-system/standalone-chat-app.js');
