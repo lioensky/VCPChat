@@ -2,6 +2,7 @@
 const fs = require('node:fs/promises');
 const { appendFileSync } = require('node:fs');
 const path = require('node:path');
+const { renameOver } = require('../../utils/atomicReplace');
 
 const MAX_BYTES = 256 * 1024;
 const MAX_INTERRUPTED = 50;
@@ -22,7 +23,7 @@ function createRunJournal({ file, maxBytes = MAX_BYTES, logger = console }) {
         const text = lines(), temp = `${file}.tmp`;
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(temp, text);
-        await fs.rename(temp, file);
+        await renameOver(temp, file);
         bytes = Buffer.byteLength(text);
     }
 

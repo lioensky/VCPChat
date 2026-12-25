@@ -3,6 +3,7 @@ const fs = require('fs-extra');
 const path = require('path');
 const { randomUUID } = require('crypto');
 const { mergeStoppedReply } = require('./quitReplies');
+const { renameOverSync } = require('../utils/atomicReplace');
 
 /**
  * 退出时历史文件改不了名（别的程序或主进程自己正读着），没写上的回复另存一份，下次启动并回。
@@ -49,8 +50,8 @@ class PendingReplies {
         return this.items.get(historyPath) ?? [];
     }
 
-    /** 原子写入，已经存过的不重复。 */
-    add(historyPath, { itemId, itemType = 'agent', topicId }, replies) {
+    /** 原子写入，已经存过的不重复。文件被占时等到 deadline。 */
+    add(historyPath, { itemId, itemType = 'agent', topicId }, replies, deadline = 0) {
         const known = this.of(historyPath).filter(item => !item.merged).flatMap(item => item.replies.map(reply => reply.id));
         const fresh = replies.filter(reply => !known.includes(reply.id));
         if (!fresh.length) return;
@@ -62,7 +63,8 @@ class PendingReplies {
             fs.writeFileSync(handle, JSON.stringify({ scope, replies: fresh }));
             fs.fsyncSync(handle);
         } finally { fs.closeSync(handle); }
-        fs.renameSync(temp, file);
+        try { renameOverSync(temp, file, deadline); }
+        catch (error) { fs.rmSync(temp, { force: true }); throw error; }
         this.register(historyPath, { file, scope, replies: fresh, served: true });
     }
 

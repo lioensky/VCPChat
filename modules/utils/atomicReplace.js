@@ -1,4 +1,5 @@
 'use strict';
+const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 
@@ -13,6 +14,17 @@ async function renameOver(temporary, target, attempts = 8) {
         catch (error) {
             if (!TRANSIENT.has(error.code) || attempt >= attempts) throw error;
             await sleep(Math.min(20 * 2 ** (attempt - 1), 500));
+        }
+    }
+}
+
+/** 退出、关机时的同步改名：到 deadline 仍被占用就放弃，期间主进程不响应。 */
+function renameOverSync(temporary, target, deadline = 0) {
+    for (;;) {
+        try { fs.renameSync(temporary, target); return; }
+        catch (error) {
+            if (!TRANSIENT.has(error.code) || Date.now() >= deadline) throw error;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
         }
     }
 }
@@ -39,4 +51,4 @@ async function replaceFile(target, data, { attempts = 8 } = {}) {
     }
 }
 
-module.exports = { replaceFile, renameOver };
+module.exports = { replaceFile, renameOver, renameOverSync };

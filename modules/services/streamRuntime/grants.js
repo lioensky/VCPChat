@@ -2,6 +2,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto');
+const { renameOver } = require('../../utils/atomicReplace');
 
 const MAX_GRANTS = 16;
 const digest = token => createHash('sha256').update(String(token)).digest();
@@ -15,7 +16,7 @@ function createGrants({ file, onRevoke = () => {}, logger = console }) {
         tail = tail.then(async () => {
             await fs.mkdir(path.dirname(file), { recursive: true });
             await fs.writeFile(`${file}.tmp`, text);
-            await fs.rename(`${file}.tmp`, file);
+            await renameOver(`${file}.tmp`, file);
         });
         return tail;
     }
