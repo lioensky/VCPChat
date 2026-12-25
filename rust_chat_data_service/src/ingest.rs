@@ -1445,7 +1445,12 @@ pub(crate) fn write_history_atomic(
     expected_source_hash: Option<&str>,
 ) -> Result<Option<CommittedHistoryVersion>> {
     let parent = path.parent().context("history path has no parent")?;
-    fs::create_dir_all(parent)?;
+    if expected_source_hash.is_none() {
+        fs::create_dir_all(parent)?;
+    } else if !parent.is_dir() {
+        // 读与写之间话题被删除：不为它重建目录，按来源已变处理。
+        return Err(SnapshotStale("history was removed concurrently; retry the sync topic".to_string()).into());
+    }
     let temporary = temporary_path(path);
     let source_hash = sha256_hex(bytes);
     let mut file = OpenOptions::new()
@@ -1637,6 +1642,18 @@ mod tests {
             fs::read(&path).expect("read preserved concurrent history"),
             concurrent
         );
+    }
+
+    #[test]
+    fn atomic_history_write_for_a_topic_deleted_meanwhile_leaves_no_folder() {
+        let temp = TempDir::new().expect("create temp directory");
+        let path = temp.path().join("topics").join("t").join("history.json");
+        let error = match write_history_atomic(&path, b"[]", Some("hash read before the delete")) {
+            Ok(_) => panic!("a deleted topic must not be written"),
+            Err(error) => error,
+        };
+        assert!(error.downcast_ref::<SnapshotStale>().is_some());
+        assert!(!temp.path().join("topics").exists());
     }
 
     fn write_owner(
