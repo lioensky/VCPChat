@@ -104,8 +104,9 @@ test('强制结束分布式服务器：插件进程连同它启动的子进程�
         void manager.shutdownAllPlugins();
         await pause(20);
         assert.deepEqual(cleaned, ['stuck']);
-        manager.forceStop();
+        const stopping = manager.forceStop();
         assert.deepEqual(cleaned, ['stuck', 'next']);
+        await stopping;
         assert.equal(await waitFor(() => !alive(pid)), true, '插件进程仍在');
         assert.equal(alive(other.pid), true);
     } finally {
@@ -115,4 +116,43 @@ test('强制结束分布式服务器：插件进程连同它启动的子进程�
         manager.serviceModules.clear();
         await waitFor(() => { try { fs.rmSync(dir, { recursive: true, force: true }); return true; } catch { return false; } });
     }
+});
+
+test('强制结束发出后主进程马上退出，插件和它启动的子进程照样结束', { skip: process.platform !== 'win32' }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-plugin-'));
+    const pidFile = path.join(dir, 'pids');
+    const idle = 'setInterval(() => {}, 1000)';
+    // 真实的插件管理器放进另一个进程，充当主进程；插件再启动一个脱离它的子进程，只能靠进程树找到。
+    fs.writeFileSync(path.join(dir, 'hang.js'), `const child = require('child_process').spawn(process.execPath, ['-e', '${idle}'], { detached: true, stdio: 'ignore', windowsHide: true });
+require('fs').writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify([process.pid, child.pid])); ${idle};`);
+    const main = `const manager = require(${JSON.stringify(require.resolve('../VCPDistributedServer/Plugin.js'))});
+manager.plugins.set('Hang', { name: 'Hang', basePath: ${JSON.stringify(dir)}, pluginType: 'synchronous', entryPoint: { command: 'node hang.js' }, communication: { timeout: 60000 } });
+manager.executePlugin('Hang', null).catch(() => {});
+setInterval(() => { try { JSON.parse(require('fs').readFileSync(${JSON.stringify(pidFile)}, 'utf8')); } catch { return; } manager.forceStop(); process.exit(0); }, 20);`;
+    let pids = [];
+    try {
+        const code = await new Promise(resolve => spawn(process.execPath, ['-e', main], { stdio: 'ignore', windowsHide: true }).once('exit', resolve));
+        assert.equal(code, 0);
+        pids = JSON.parse(fs.readFileSync(pidFile, 'utf8'));
+        for (let i = 0; i < 8 && pids.some(alive); i++) await waitFor(() => !pids.some(alive)); // 机器忙时要等独立进程启动
+        assert.deepEqual(pids.filter(alive), []);
+    } finally {
+        for (const pid of pids) if (alive(pid)) process.kill(pid);
+        await waitFor(() => { try { fs.rmSync(dir, { recursive: true, force: true }); return true; } catch { return false; } });
+    }
+});
+
+test('进程号已被后来的进程接着用：不结束它', { skip: process.platform !== 'win32' }, async () => {
+    const { stopProcessTrees } = require('../VCPDistributedServer/stopProcessTrees.js');
+    const before = Date.now();
+    await pause(50);
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+    const root = { pid: other.pid, startedAt: Date.now() };
+    const exited = new Promise(resolve => other.once('exit', resolve));
+    try {
+        assert.equal(await stopProcessTrees([root], before), true, '检查本身要跑完');
+        assert.equal(await quitReplies.within(exited, 200), false, '后启动的进程不动');
+        assert.equal(await stopProcessTrees([root]), true);
+        assert.equal(await quitReplies.within(exited, 5000), true, '同一个进程，时间对得上就结束');
+    } finally { other.kill(); }
 });

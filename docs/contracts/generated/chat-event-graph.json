@@ -189,6 +189,7 @@
     "VCPDistributedServer/shared/fileKit/text.js",
     "VCPDistributedServer/shared/fileKit/validator.js",
     "VCPDistributedServer/shared/memoryProtocolProjection.js",
+    "VCPDistributedServer/stopProcessTrees.js",
     "main.js",
     "modules/SovitsTTS.js",
     "modules/agentMood.js",
@@ -20729,6 +20730,16 @@
           "kind": "event-listener"
         },
         {
+          "file": "VCPDistributedServer/stopProcessTrees.js",
+          "line": 22,
+          "kind": "event-listener"
+        },
+        {
+          "file": "VCPDistributedServer/stopProcessTrees.js",
+          "line": 56,
+          "kind": "event-listener"
+        },
+        {
           "file": "main.js",
           "line": 29,
           "kind": "event-listener"
@@ -21300,6 +21311,18 @@
           "match": "child.stdin.on('error'"
         },
         {
+          "file": "VCPDistributedServer/stopProcessTrees.js",
+          "line": 22,
+          "kind": "event-listener",
+          "match": "child.once('error'"
+        },
+        {
+          "file": "VCPDistributedServer/stopProcessTrees.js",
+          "line": 56,
+          "kind": "event-listener",
+          "match": "spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', script(before[0], roots)], { windowsHide: true, stdio: 'ignore' })\n        .once('error'"
+        },
+        {
           "file": "main.js",
           "line": 29,
           "kind": "event-listener",
@@ -21716,6 +21739,16 @@
           "kind": "event-listener"
         },
         {
+          "file": "VCPDistributedServer/stopProcessTrees.js",
+          "line": 23,
+          "kind": "event-listener"
+        },
+        {
+          "file": "VCPDistributedServer/stopProcessTrees.js",
+          "line": 56,
+          "kind": "event-listener"
+        },
+        {
           "file": "modules/bootstrap/process-runner.js",
           "line": 62,
           "kind": "event-listener"
@@ -21868,6 +21901,18 @@
           "line": 109,
           "kind": "event-listener",
           "match": "child.on('exit'"
+        },
+        {
+          "file": "VCPDistributedServer/stopProcessTrees.js",
+          "line": 23,
+          "kind": "event-listener",
+          "match": "child.once('exit'"
+        },
+        {
+          "file": "VCPDistributedServer/stopProcessTrees.js",
+          "line": 56,
+          "kind": "event-listener",
+          "match": "spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', script(before[0], roots)], { windowsHide: true, stdio: 'ignore' })\n        .once('error', () => process.exit(1)).once('exit'"
         },
         {
           "file": "modules/bootstrap/process-runner.js",
