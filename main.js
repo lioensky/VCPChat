@@ -993,7 +993,7 @@ function createWindow({ deferLoad = false } = {}) {
             mainWindow.hide();
             console.log('[Main] Desktop window active — main window hidden to tray instead of closing.');
         } else if (streamRuntime?.hold(mainWindow)) {
-            // 主进程里还有回复在生成：隐到托盘，做完再退出。还开着别的窗口时也只隐藏，许多模块一直拿着这个窗口
+            // 主进程里还有回复在生成，或自动续聊已排好下一轮：隐到托盘，做完再退出。还开着别的窗口时也只隐藏，许多模块一直拿着这个窗口
             event.preventDefault();
         } else if (!BrowserWindow.getAllWindows().some(win => win !== mainWindow && win.isVisible())) {
             // 用户看得见的最后一个窗口（启动时就建好的划词工具条等隐藏窗口不算）：
@@ -1408,8 +1408,8 @@ if (!gotTheLock) {
             app, BrowserWindow, dialog, ipcMain, hostHooks, stateSubscriptions, getMainWindow: () => mainWindow,
             settingsFile: SETTINGS_FILE, userDataDir: USER_DATA_DIR, appDataRoot: APP_DATA_ROOT_IN_PROJECT,
             exclusive: !process.argv.includes('--allow-multiple-instances'),
-            // 正在进行的对局等人操作，不为它驻留，照旧由用户确认退出
-            hasActiveReplies: () => hasActiveReplies() && !require('./modules/ipc/gameHandlers').hasActiveGameWork?.(),
+            hasActiveReplies,
+            hasActiveGame: () => Boolean(require('./modules/ipc/gameHandlers').hasActiveGameWork?.()),
             stopReply: run => chatHandlers.stopHostedReply(run),
             stopGroupReply: run => groupChat.interruptGroupRequest(run.messageId),
             log: (kind, fields) => stabilityLog.note(kind, fields),
