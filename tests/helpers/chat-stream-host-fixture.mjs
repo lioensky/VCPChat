@@ -13,6 +13,7 @@ const source = fs.readFileSync(handlersPath, 'utf8');
 const { HistoryMutationQueue } = require('../../modules/services/historyMutationQueue.js');
 const { createTopicMessageAdmissionHost } = require('../../modules/services/topicMessageAdmissionHost.js');
 const preload = require('../../preloads/api/chat.js').api;
+const streamCore = require('../../modules/services/chatStreamCore/index.js');
 
 const scope = { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' };
 const RECEIPT = '[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]';
@@ -28,6 +29,9 @@ async function waitFor(predicate, message = 'condition not reached') {
 }
 
 async function fixture({ enabled = true, needsBody = () => true, settings = {} } = {}) {
+    const core = streamCore.resolveMode(settings) === 'js' ? null : streamCore.streamCore();
+    // Rust 数据面就绪后再开始，测试才走得到它；没有二进制时按 JS 跑。
+    await waitFor(() => { core?.ensure(); return !core || core.ready || core.disabled; }, '数据面没有就绪');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-host-'));
     fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ mainChatStreamHost: enabled, ...settings }));
     const userData = path.join(root, 'UserData');

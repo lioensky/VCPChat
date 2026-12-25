@@ -43,6 +43,8 @@ function chunkFor(r, text) {
     const delta = { content: text };
     return r.pick([
         () => ({ choices: [{ index: 0, delta }] }), () => ({ choices: [{ delta }] }), () => ({ id: 'c', object: 'chunk', choices: [{ index: 0, delta, finish_reason: null }] }),
+        () => ({ choices: [{ index: 0, delta: { role: 'assistant', content: text, reasoning_content: null }, finish_reason: null }], usage: null }),
+        () => ({ choices: [{ index: 0, delta: { content: r.pick([null, '']), reasoning_content: text } }] }), () => ({ choices: [{ index: 0, delta: { content: text, reasoning_content: 'both' } }] }),
         () => ({ content: text }), () => ({ delta }), () => text, () => ({ raw: text }),
         () => ({ choices: [{ index: 1, delta: { content: 'other' } }, { index: 0, delta }] }), () => ({ choices: [{ index: 1, delta }] }),
         () => ({ choices: [{ index: null, delta }], usage: r.chance(0.2) ? usage(r) : undefined }),
@@ -126,26 +128,12 @@ function history(r, messageId) {
     if (r.chance(0.6)) out.splice(r.chance(0.8) ? out.length : r.int(out.length + 1), 0, { id: messageId, role: 'assistant', content: '', isThinking: true, ...(r.chance(0.8) ? { timestamp: r.pick([1699999999999, '2026-12-24T00:00:00Z']) } : {}) });
     return out;
 }
-export const probeInput = r => (r.chance(0.6) ? { text: soup(r, 24) } : { history: history(r, 'x'), systemPrompt: r.pick([undefined, null, '', '系统提示 text', 5]) });
-
-/** 一条流的完整命令序列：[{ at, kind, value }]。 */
-export function streamCase(r, id, operationId) {
-    const messageId = `msg-${id}`;
+/** 一条流的完整命令序列：[{ at, kind, value }]，kind 为 bytes、eof 或 close（中途关闭）。 */
+export function streamCase(r, id) {
     const start = {
-        messageId, operationId: operationId(messageId), since: 1700000000000, enabled: r.chance(0.6), history: history(r, messageId),
+        messageId: `msg-${id}`, enabled: r.chance(0.6), history: history(r, `msg-${id}`),
         config: { contextTokenLimit: r.pick([undefined, 0, 1, 60, 150, '300', 700, 1500, 1e9]), systemPrompt: r.pick([undefined, '', '提示 prompt']) },
-        context: { agentId: `agent-${id}`, topicId: `topic-${id}`, ...(r.chance(0.8) ? { agentName: r.pick(['小克', 'A "q"']) } : {}), ...(r.chance(0.7) ? { admissionToken: 'lease' } : {}) },
     };
-    if (id % 50 === 0) {
-        // 接力请求没有回音：恰好 3 秒时自行收尾
-        start.context.admissionToken = 'lease';
-        const bytes = text => Buffer.from(line(r, { content: text }));
-        const at = r.int(40);
-        return { start, ops: [
-            { at: 0, kind: 'queue', value: true }, { at, kind: 'bytes', value: bytes(`${RESULT}\nok\n${RESULT_END}`) },
-            ...[2980, 2999, 3000, 3001].map(ms => ({ at: at + ms, kind: 'bytes', value: bytes(String(ms)) })), { at: at + 9000, kind: 'eof' },
-        ] };
-    }
     let body = r.chance(0.1) ? '\ufeff' : '';
     for (let round = r.int(5); round >= 0; round--) {
         if (r.chance(0.35)) body += toolCalls(r).map(c => line(r, c)).join('');
@@ -166,22 +154,17 @@ export function streamCase(r, id, operationId) {
 
     const ops = [];
     let at = 0;
-    const step = () => { at += r.pick([0, 0, 0, 1, 3, 11, 12, 13, 23, 24, 25, 60, r.chance(0.1) ? r.pick([2999, 3000, 3500]) : 5]); return at; };
+    const step = () => { at += r.pick([0, 0, 0, 1, 3, 11, 12, 13, 23, 24, 25, 60, 5]); return at; };
     const add = (kind, value) => ops.push({ at: step(), kind, value });
-    if (r.chance(0.02)) add(r.pick(['cancel', 'requestError']), 'fetch  failed');
-    else if (r.chance(0.02)) add('httpError', r.pick([{ status: 429, body: '{"error":{"message":"慢一点","status":500}}' }, { status: 502, body: '<html>' }, { status: 404, body: '\ufeff"文本"' }]));
     const cut = r.pick([1, 3, 40, 400, 4000, 200000]);
     const size = cut < 40 ? Math.max(cut, Math.ceil(bytes.length / 1500)) : cut;
     for (let i = 0; i < bytes.length;) {
         const n = 1 + r.int(size * 2);
         add('bytes', bytes.subarray(i, i + n));
         i += n;
-        if (r.chance(0.02)) add('queue', r.chance(0.8));
-        if (r.chance(0.01)) add('settle');
-        if (r.chance(0.0003)) add('cancel');
+        if (r.chance(0.0003)) break;
     }
-    if (r.chance(0.3)) add('settle');
     add('tick');
-    add(r.pick(['eof', 'eof', 'eof', 'cancel', 'readError']), '连接  被重置');
+    add(r.chance(0.85) ? 'eof' : 'close');
     return { start, ops };
 }

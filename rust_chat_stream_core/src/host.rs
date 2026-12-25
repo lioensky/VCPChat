@@ -1,127 +1,120 @@
-//! 多流宿主：每条流一个任务和一个有界邮箱，共用运行时的少量线程。
+//! N 条流共用少量线程：每条流一个任务和一个有界邮箱。
 //!
-//! 背压逐级回传：输出满 → 流任务停 → 邮箱满 → [`pump`] 不再读取来源。
-//! 每处理一小片就让出线程，长回执不会独占。
+//! 背压逐级回传：标准输出写不动 → 流任务停 → 不再报告读到哪里 → 主进程额度用完，暂停读取网络。
+//! 每处理一小片就让出线程，长回执不会独占；要扫描整段长正文的片交给独立的重计算池。
 
 use crate::js::Value;
-use crate::machine::{Event, Machine, Op};
+use crate::machine::{Abandon, Machine};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::Instant;
 
 /// 每轮最多处理的字节数，也是公平配额。
 pub const SLICE_BYTES: usize = 16 * 1024;
-const READ_BYTES: usize = 64 * 1024;
+/// 每条流的邮箱容量。主进程的额度更小，正常情况下不会满；满了说明对方不守约定，这条流明确失败。
+pub const MAILBOX: usize = 256;
+/// 没有内容要送时，读过这么多才单独报告一次。
+const REPORT_BYTES: u64 = 64 * 1024;
+const REPORT_FRAMES: usize = 32;
 
 #[derive(Clone, Copy)]
 pub enum Clock {
-    /// 时间取自每条命令，回放结果可复现。
+    /// 时间只由 [`Op::Tick`] 推进，回放结果可复现。
     Replay,
     Live(Instant),
 }
 
-/// `at` 只在回放时使用；`op` 为 None 表示只推进时间。
-pub struct Command {
-    pub at: f64,
-    pub op: Option<Op>,
+pub enum Op {
+    Bytes(Vec<u8>),
+    End,
+    /// 立即报告读到哪里；主进程据此判断这条流是否还在工作。
+    Probe,
+    Tick(f64),
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Output {
-    Event(Event),
-    /// 这条流无法继续，也不会再有终稿；其他流不受影响。
-    Failed(String),
+/// 流编号与一个 JSON 对象。
+pub type Packet = (u32, String);
+
+pub fn failure(reason: &str) -> String {
+    let mut out = String::from("{\"fail\":");
+    crate::js::write_str(&mut out, &crate::js::u(reason));
+    out.push('}');
+    out
 }
 
-/// 运行到终稿或邮箱关闭。邮箱提前关闭等于解除观察：不产出终稿，与 JS 的 `observation-ended` 相同。
-pub async fn run(stream: u32, start: Value, clock: Clock, mailbox: Receiver<Command>, out: Sender<(u32, Output)>) {
-    let machine = match Machine::new(&start) {
-        Ok(machine) => machine,
-        Err(reason) => {
-            let _ = out.send((stream, Output::Failed(reason.into()))).await;
-            return;
-        }
-    };
-    drop(start);
+/// 运行到终稿或邮箱关闭。邮箱提前关闭等于主进程已自行收尾，不产出终稿。
+pub async fn run(stream: u32, start: Value, clock: Clock, mailbox: Receiver<Op>, out: Sender<Packet>) {
     // 单独成任务，状态机出错时只影响这一条流，并且一定有回报。
-    if tokio::spawn(drive(stream, machine, clock, mailbox, out.clone())).await.is_err() {
-        let _ = out.send((stream, Output::Failed("流状态机异常退出".into()))).await;
-    }
+    let reason = match tokio::spawn(drive(stream, Machine::new(&start), clock, mailbox, out.clone())).await {
+        Ok(Ok(())) => return,
+        Ok(Err(Abandon(reason))) => reason,
+        Err(_) => "流状态机异常退出",
+    };
+    let _ = out.send((stream, failure(reason))).await;
 }
 
-async fn drive(stream: u32, mut machine: Machine, clock: Clock, mut mailbox: Receiver<Command>, out: Sender<(u32, Output)>) {
+async fn drive(stream: u32, mut machine: Machine, clock: Clock, mut mailbox: Receiver<Op>, out: Sender<Packet>) -> Result<(), Abandon> {
+    let mut now = 0.0;
+    let mut frames = 0;
     while !machine.done() {
-        let (now, op) = match clock {
-            Clock::Replay => {
-                let Some(command) = mailbox.recv().await else { return };
-                while machine.deadline().is_some_and(|at| at <= command.at) {
-                    machine.fire();
+        let op = match (clock, machine.deadline()) {
+            (Clock::Live(epoch), Some(at)) => {
+                let wake = epoch + Duration::from_secs_f64(at / 1000.0);
+                tokio::select! {
+                    biased;
+                    () = tokio::time::sleep_until(wake) => None,
+                    op = mailbox.recv() => Some(op),
                 }
-                (command.at, command.op)
             }
-            Clock::Live(epoch) => {
-                let elapsed = || epoch.elapsed().as_secs_f64() * 1000.0;
-                let command = match machine.deadline() {
-                    None => mailbox.recv().await,
-                    Some(at) => {
-                        let wake = epoch + Duration::from_secs_f64(at / 1000.0);
-                        tokio::select! {
-                            biased;
-                            () = tokio::time::sleep_until(wake) => {
-                                machine.fire();
-                                if !send(stream, &mut machine, &out).await { return }
-                                continue;
-                            }
-                            command = mailbox.recv() => command,
-                        }
-                    }
-                };
-                let Some(command) = command else { return };
-                (elapsed(), command.op)
-            }
+            _ => Some(mailbox.recv().await),
         };
+        if let Clock::Live(epoch) = clock {
+            now = epoch.elapsed().as_secs_f64() * 1000.0;
+        }
         match op {
-            Some(Op::Bytes(bytes)) => {
+            None => machine.fire(),
+            Some(None) => return Ok(()),
+            Some(Some(Op::Bytes(bytes))) => {
+                frames += 1;
                 for slice in bytes.chunks(SLICE_BYTES) {
-                    machine.read(now, slice);
-                    if !send(stream, &mut machine, &out).await {
-                        return;
+                    if machine.is_heavy(slice) {
+                        let slice = slice.to_vec();
+                        let work = tokio::task::spawn_blocking(move || machine.read(now, &slice).map(|()| machine));
+                        machine = work.await.map_err(|_| Abandon("流状态机异常退出"))??;
+                    } else {
+                        machine.read(now, slice)?;
+                    }
+                    if !send(stream, &mut machine, &out, &mut frames).await {
+                        return Ok(());
                     }
                     tokio::task::yield_now().await;
                 }
+                if machine.unacknowledged() >= REPORT_BYTES || frames >= REPORT_FRAMES {
+                    machine.acknowledge();
+                }
             }
-            Some(op) => machine.step(now, op),
-            None => {}
+            Some(Some(Op::End)) => machine.end(now)?,
+            Some(Some(Op::Probe)) => machine.acknowledge(),
+            Some(Some(Op::Tick(at))) => {
+                while machine.deadline().is_some_and(|due| due <= at) {
+                    machine.fire();
+                }
+                now = at;
+            }
         }
-        if !send(stream, &mut machine, &out).await {
-            return;
+        if !send(stream, &mut machine, &out, &mut frames).await {
+            return Ok(());
         }
     }
+    Ok(())
 }
 
-async fn send(stream: u32, machine: &mut Machine, out: &Sender<(u32, Output)>) -> bool {
-    for event in machine.take_events() {
-        if out.send((stream, Output::Event(event))).await.is_err() {
+async fn send(stream: u32, machine: &mut Machine, out: &Sender<Packet>, frames: &mut usize) -> bool {
+    for packet in machine.take_packets() {
+        *frames = 0;
+        if out.send((stream, packet)).await.is_err() {
             return false;
         }
     }
     true
-}
-
-/// 把响应体送进邮箱。先占到空位才读取，邮箱满时来源（如 socket）自然停住。
-pub async fn pump(mut source: impl AsyncRead + Unpin, mailbox: Sender<Command>) {
-    let mut buffer = vec![0; READ_BYTES];
-    while let Ok(permit) = mailbox.reserve().await {
-        let op = match source.read(&mut buffer).await {
-            Ok(0) => Op::Eof,
-            Ok(n) => Op::Bytes(buffer[..n].to_vec()),
-            Err(error) => Op::ReadError(error.to_string()),
-        };
-        let last = !matches!(op, Op::Bytes(_));
-        permit.send(Command { at: 0.0, op: Some(op) });
-        if last {
-            return;
-        }
-    }
 }

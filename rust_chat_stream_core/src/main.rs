@@ -1,28 +1,34 @@
-//! 影子回放工具。标准输入为二进制帧，标准输出为 JSON 行：`{"stream":1,"event":"packet","data":{...}}`。
+//! 流式数据面进程。只经标准输入输出与主进程通信；主进程消失时输入关闭，随即退出。
 //!
-//! 帧（小端）：`u32 长度 | u32 流 | u8 操作 | f64 毫秒时刻 | 载荷`，长度从“流”算起。
-//! 操作：1 开始(JSON) 2 字节 3 结束 4 读取失败(文本) 5 请求失败(文本) 6 HTTP 错误(u16 状态+正文)
-//!       7 排队(u8) 8 接力被拒 9 停止 10 仅推进时间
+//! 输入帧（小端）：`u32 长度 | u32 流 | u8 操作 | 载荷`，长度从“流”算起。
+//! 操作：1 开始(JSON) 2 字节 3 响应体结束 4 询问进度 5 关闭 6 推进时间(f64，仅 `--replay`)
+//! 输出帧：`u32 长度 | u32 流 | JSON`。流 0 的第一帧是握手。
 //!
-//! 参数：`--live` 用真实时钟（默认用帧内时刻），`--threads N`，`--mailbox N`；
-//! `probe` 逐行读入 `{"text"}` 或 `{"history","systemPrompt"}`，直接比对边界与估算规则。
-//!
-//! 所有流共用一根标准输入，某条流的邮箱满了会连带暂停其他流的输入；应用内每条流应各用一个 `host::pump`。
+//! 参数：`--replay` 时间由帧给出；`--threads N`、`--heavy N`；
+//! `probe` 逐行读入 JSON 字符串，输出工具返回边界与前置回执，供对照。
 
-use chat_stream_core::budget::{measure, prefix_tokens};
-use chat_stream_core::host::{run, Clock, Command, Output};
+use chat_stream_core::host::{failure, run, Clock, Op, Packet, MAILBOX};
 use chat_stream_core::js::{self, u, Value};
-use chat_stream_core::machine::{Event, Op};
 use chat_stream_core::regions::{leading_receipt, tool_return_boundary};
 use std::collections::HashMap;
-use std::io::{self, BufRead, Write};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::time::Instant;
 
-const MAX_FRAME: usize = 64 * 1024 * 1024;
+const PROTOCOL: u32 = 1;
+const MAX_FRAME: usize = 16 * 1024 * 1024;
+/// 一次写出的上限；写不动时最多再积压 `OUTPUT_QUEUE` 个包。
+const WRITE_BYTES: usize = 256 * 1024;
+const OUTPUT_QUEUE: usize = 64;
 
 fn main() -> io::Result<()> {
+    // 默认的崩溃信息可能带出正文片段，只留位置。
+    std::panic::set_hook(Box::new(|info| {
+        if let Some(at) = info.location() {
+            eprintln!("panic at {}:{}", at.file(), at.line());
+        }
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "probe") {
         return probe();
@@ -33,93 +39,95 @@ fn main() -> io::Result<()> {
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(number("--threads", 2))
+        .max_blocking_threads(number("--heavy", 2))
         .enable_time()
         .build()?;
-    runtime.block_on(replay(args.iter().any(|arg| arg == "--live"), number("--mailbox", 32)))
+    let clock = if args.iter().any(|arg| arg == "--replay") { Clock::Replay } else { Clock::Live(Instant::now()) };
+    let (out, packets) = channel(OUTPUT_QUEUE);
+    let writer = std::thread::spawn(move || write_packets(packets));
+    let result = read_frames(&runtime, clock, &out);
+    if matches!(clock, Clock::Live(_)) {
+        // 主进程已不在，剩下的结果没有人要。
+        std::process::exit(i32::from(result.is_err()));
+    }
+    drop(out);
+    writer.join().map_err(|_| io::Error::other("输出线程异常退出"))??;
+    result
 }
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-async fn replay(live: bool, capacity: usize) -> io::Result<()> {
-    let clock = if live { Clock::Live(Instant::now()) } else { Clock::Replay };
-    let (out, outputs) = channel(256);
-    let writer = tokio::spawn(write_outputs(outputs));
-    let result = read_frames(clock, capacity, &out).await;
-    drop(out);
-    writer.await.map_err(io::Error::other)??;
-    result
-}
-
-async fn read_frames(clock: Clock, capacity: usize, out: &Sender<(u32, Output)>) -> io::Result<()> {
-    let mut input = BufReader::with_capacity(256 * 1024, tokio::io::stdin());
-    let mut streams: HashMap<u32, Sender<Command>> = HashMap::new();
+/// 所有流共用一根标准输入，因此这里从不等待某一条流。
+fn read_frames(runtime: &tokio::runtime::Runtime, clock: Clock, out: &Sender<Packet>) -> io::Result<()> {
+    let mut input = BufReader::with_capacity(256 * 1024, io::stdin());
+    let mut streams: HashMap<u32, Sender<Op>> = HashMap::new();
     loop {
-        let length = match input.read_u32_le().await {
-            Ok(n) => n as usize,
+        let mut head = [0; 9];
+        match input.read_exact(&mut head) {
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        if !(13..=MAX_FRAME).contains(&length) {
+            other => other?,
+        }
+        let word = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+        let (length, stream) = (word(0) as usize, word(4));
+        if !(5..=MAX_FRAME).contains(&length) {
             return Err(invalid("帧长度无效"));
         }
-        let stream = input.read_u32_le().await?;
-        let kind = input.read_u8().await?;
-        let at = input.read_f64_le().await?;
-        let mut body = vec![0; length - 13];
-        input.read_exact(&mut body).await?;
-        let text = |body: Vec<u8>| String::from_utf8(body).map_err(|_| invalid("载荷不是 UTF-8"));
-        let op = match kind {
+        let mut body = vec![0; length - 5];
+        input.read_exact(&mut body)?;
+        let op = match head[8] {
             1 => {
-                let start = js::parse(&u(&text(body)?)).ok_or_else(|| invalid("开始帧不是 JSON"))?;
-                if streams.get(&stream).is_some_and(|mailbox| !mailbox.is_closed()) {
+                let text = String::from_utf8(body).map_err(|_| invalid("开始帧不是 UTF-8"))?;
+                let start = js::parse(&u(&text)).map_err(|_| invalid("开始帧不是 JSON"))?;
+                streams.retain(|_, mailbox| !mailbox.is_closed());
+                let (mailbox, commands) = channel(MAILBOX);
+                if streams.insert(stream, mailbox).is_some() {
                     return Err(invalid("流编号重复"));
                 }
-                let (mailbox, commands) = channel(capacity);
-                streams.insert(stream, mailbox);
-                tokio::spawn(run(stream, start, clock, commands, out.clone()));
+                runtime.spawn(run(stream, start, clock, commands, out.clone()));
                 continue;
             }
-            2 => Some(Op::Bytes(body)),
-            3 => Some(Op::Eof),
-            4 => Some(Op::ReadError(text(body)?)),
-            5 => Some(Op::RequestError(text(body)?)),
-            6 if body.len() >= 2 => {
-                Some(Op::HttpError { status: u16::from_le_bytes([body[0], body[1]]), body: body.split_off(2) })
+            2 => Op::Bytes(body),
+            3 => Op::End,
+            4 => Op::Probe,
+            5 => {
+                streams.remove(&stream);
+                continue;
             }
-            7 if body.len() == 1 => Some(Op::Queue(body[0] != 0)),
-            8 => Some(Op::Settle),
-            9 => Some(Op::Cancel),
-            10 => None,
+            6 if body.len() == 8 => Op::Tick(f64::from_le_bytes(body.try_into().unwrap())),
             _ => return Err(invalid("未知操作或载荷不完整")),
         };
-        let mailbox = streams.get(&stream).ok_or_else(|| invalid("流尚未开始"))?;
-        // 流已结束时邮箱关闭，迟到的输入按 JS 一样忽略。
-        let _ = mailbox.send(Command { at, op }).await;
+        // 流已结束或已关闭：迟到的输入忽略。
+        let Some(mailbox) = streams.get(&stream) else { continue };
+        if let Clock::Replay = clock {
+            let _ = mailbox.blocking_send(op);
+        } else if let Err(TrySendError::Full(_)) = mailbox.try_send(op) {
+            streams.remove(&stream);
+            let out = out.clone();
+            runtime.spawn(async move { out.send((stream, failure("邮箱已满"))).await });
+        }
     }
 }
 
-async fn write_outputs(mut outputs: Receiver<(u32, Output)>) -> io::Result<()> {
-    let mut stdout = tokio::io::stdout();
-    let mut batch = Vec::new();
-    while outputs.recv_many(&mut batch, 64).await > 0 {
-        let mut text = String::new();
-        for (stream, output) in batch.drain(..) {
-            let (event, data) = match output {
-                Output::Event(Event::Packet(json)) => ("packet", json),
-                Output::Event(Event::Snapshot(json)) => ("snapshot", json),
-                Output::Event(Event::Compression(needed)) => ("compression", needed.to_string()),
-                Output::Event(Event::Relay) => ("relay", "null".into()),
-                Output::Event(Event::Dropped) => ("dropped", "null".into()),
-                Output::Failed(reason) => ("failed", js::stringify(&Value::Str(u(&reason)))),
-            };
-            text.push_str(&format!("{{\"stream\":{stream},\"event\":\"{event}\",\"data\":"));
-            text.push_str(&data);
-            text.push_str("}\n");
+fn write_packets(mut packets: Receiver<Packet>) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    let mut buffer = Vec::new();
+    let hello = format!("{{\"protocol\":{PROTOCOL},\"version\":\"{}\"}}", env!("CARGO_PKG_VERSION"));
+    let mut next: Option<Packet> = Some((0, hello));
+    while let Some((stream, packet)) = next {
+        let length = u32::try_from(packet.len() + 4).map_err(|_| invalid("输出帧过长"))?;
+        buffer.extend_from_slice(&length.to_le_bytes());
+        buffer.extend_from_slice(&stream.to_le_bytes());
+        buffer.extend_from_slice(packet.as_bytes());
+        next = if buffer.len() < WRITE_BYTES { packets.try_recv().ok() } else { None };
+        if next.is_none() {
+            stdout.write_all(&buffer)?;
+            stdout.flush()?;
+            buffer.clear();
+            buffer.shrink_to(WRITE_BYTES);
+            next = packets.blocking_recv();
         }
-        stdout.write_all(text.as_bytes()).await?;
-        stdout.flush().await?;
     }
     Ok(())
 }
@@ -127,16 +135,9 @@ async fn write_outputs(mut outputs: Receiver<(u32, Output)>) -> io::Result<()> {
 fn probe() -> io::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
-        let input = js::parse(&u(&line?)).ok_or_else(|| invalid("不是 JSON"))?;
-        if let Some(text) = input.get("text").and_then(Value::as_str) {
-            let receipt = leading_receipt(text).map_or("null".into(), |end| end.to_string());
-            writeln!(out, "[{},{receipt}]", tool_return_boundary(text))?;
-        } else {
-            let history = input.get("history").and_then(Value::as_arr).ok_or_else(|| invalid("缺少 history"))?;
-            let size = measure(history, input.get("systemPrompt"));
-            let numbers = [size.total, size.fixed, prefix_tokens(history)].map(Value::Num).to_vec();
-            writeln!(out, "{}", js::stringify(&Value::Arr(numbers)))?;
-        }
+        let Ok(Value::Str(text)) = js::parse(&u(&line?)) else { return Err(invalid("不是 JSON 字符串")) };
+        let receipt = leading_receipt(&text).map_or("null".into(), |(_, end)| end.to_string());
+        writeln!(out, "[{},{receipt}]", tool_return_boundary(&text))?;
     }
     out.flush()
 }

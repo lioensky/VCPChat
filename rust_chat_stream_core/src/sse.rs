@@ -1,75 +1,72 @@
-//! 流式 UTF-8 解码与按行切分，等同于 `TextDecoder` + `buffer.split('\n')`。
+//! 按行切分响应体并解码，等同于流式 `TextDecoder` 加 `buffer.split('\n')`。
+//! 先按字节切行：换行字节不会出现在多字节字符里，被截断的字符遇到它也总是作废，所以结果相同，
+//! 而且每一行的结束位置就是原始字节偏移，主进程据此接续。
 
 #[derive(Default)]
-pub struct LineDecoder {
-    /// 上次读取末尾不完整的字符，最多 3 字节。流结束时丢弃，与 JS 一致（它没有调用收尾的 `decode()`）。
-    partial: Vec<u8>,
-    started: bool,
-    text: String,
-    /// `text` 中已确认没有换行的前缀。
+pub struct LineReader {
+    buffer: Vec<u8>,
+    /// `buffer` 中下一行的开头。
+    start: usize,
+    /// 已确认没有换行的位置。
     scanned: usize,
+    /// `buffer[0]` 在整条流里的偏移。
+    offset: u64,
 }
 
-impl LineDecoder {
+impl LineReader {
     pub fn push(&mut self, bytes: &[u8]) {
-        if self.partial.is_empty() {
-            self.decode(bytes);
-        } else {
-            let mut joined = std::mem::take(&mut self.partial);
-            joined.extend_from_slice(bytes);
-            self.decode(&joined);
+        if self.start > 0 {
+            self.buffer.drain(..self.start);
+            self.offset += self.start as u64;
+            self.scanned -= self.start;
+            self.start = 0;
         }
+        self.buffer.extend_from_slice(bytes);
     }
 
-    fn decode(&mut self, mut bytes: &[u8]) {
-        loop {
-            let (valid, rest) = match std::str::from_utf8(bytes) {
-                Ok(text) => (text, None),
-                Err(error) => {
-                    let (head, tail) = bytes.split_at(error.valid_up_to());
-                    (std::str::from_utf8(head).unwrap(), Some((tail, error.error_len())))
-                }
-            };
-            if !valid.is_empty() {
-                let first = !std::mem::replace(&mut self.started, true);
-                self.text.push_str(if first { valid.strip_prefix('\u{feff}').unwrap_or(valid) } else { valid });
-            }
-            match rest {
-                None => return,
-                Some((tail, None)) => {
-                    self.partial = tail.to_vec();
-                    return;
-                }
-                Some((tail, Some(len))) => {
-                    self.started = true;
-                    self.text.push('\u{fffd}');
-                    bytes = &tail[len..];
-                }
-            }
-        }
+    /// 收到的总字节数。
+    pub fn received(&self) -> u64 {
+        self.offset + self.buffer.len() as u64
     }
 
-    /// 取出已完整的各行（含行末换行）；`end` 时连同最后一行。
-    pub fn take_lines(&mut self, end: bool) -> String {
-        let cut = if end {
-            self.text.len()
-        } else {
-            match self.text.as_bytes()[self.scanned..].iter().rposition(|&b| b == b'\n') {
-                Some(at) => self.scanned + at + 1,
-                None => {
-                    self.scanned = self.text.len();
-                    return String::new();
-                }
+    /// 还没凑成一行的字节数。
+    pub fn partial(&self) -> usize {
+        self.buffer.len() - self.start
+    }
+
+    /// 下一行及其（含换行符的）结束偏移；`end` 时连同没有换行的最后一行。
+    pub fn next(&mut self, end: bool) -> Option<(String, u64)> {
+        let first = self.offset + self.start as u64 == 0;
+        let found = self.buffer[self.scanned..].iter().position(|&b| b == b'\n').map(|i| self.scanned + i);
+        let (to, next) = match found {
+            Some(at) => (at, at + 1),
+            None if end && self.start < self.buffer.len() => (self.buffer.len(), self.buffer.len()),
+            None => {
+                self.scanned = self.buffer.len();
+                return None;
             }
         };
-        let rest = self.text.split_off(cut);
-        self.scanned = rest.len();
-        std::mem::replace(&mut self.text, rest)
+        let line = &self.buffer[self.start..to];
+        let line = if found.is_none() { complete(line) } else { line };
+        let line = if first { line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line) } else { line };
+        let text = String::from_utf8_lossy(line).into_owned();
+        self.start = next;
+        self.scanned = next;
+        Some((text, self.offset + next as u64))
     }
+}
 
-    pub fn buffered(&self) -> usize {
-        self.text.len()
+/// 流在字符中间结束时，JS 没有调用收尾的 `decode()`，残缺的最后一个字符直接丢弃。
+fn complete(line: &[u8]) -> &[u8] {
+    let mut from = 0;
+    while let Err(error) = std::str::from_utf8(&line[from..]) {
+        let at = from + error.valid_up_to();
+        match error.error_len() {
+            None => return &line[..at],
+            Some(len) => from = at + len,
+        }
     }
+    line
 }
 
 /// `data: ` 行的内容；其他行（空行、注释、`event:`、没有空格的 `data:`）返回 None。

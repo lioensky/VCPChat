@@ -405,25 +405,68 @@ fn scan_request(text: &[u16], mut cursor: usize) -> Option<usize> {
     }
 }
 
-/// 已闭合的工具请求；有未闭合的请求时返回 None。
-fn closed_requests(text: &[u16], data: &[Range], codes: &[Code]) -> Option<Vec<Range>> {
-    let mut out = Vec::new();
-    let mut cursor = 0;
+/// 已闭合的工具请求和代码域；有未闭合的请求时返回 None。
+///
+/// 已闭合的请求与回执一样是硬边界：参数里没配对的围栏或反引号到请求结束为止，
+/// 不能把后面的回执或请求变成“代码”。规则同 `toolRequestScanner.collectToolProtocolDomains`。
+fn protocol_domains(text: &[u16], data: &[Range]) -> Option<(Vec<Range>, Vec<Code>)> {
+    let masked = text.iter().any(|&c| c == TICK || c == TILDE).then(|| mask(text, data));
+    let scan = |from: usize, to: usize| -> Vec<Code> {
+        let Some(masked) = masked.as_ref().filter(|_| from < to) else { return Vec::new() };
+        // 保留所在行的缩进长度，请求结束符后面同一行的反引号串不会被当成围栏。
+        let line = line_start(text, from);
+        let mut source = vec![32; from - line];
+        source.extend_from_slice(&masked[from..to]);
+        code_domains(&source).into_iter().map(|code| Code { range: code.range.shift(line), ..code }).collect()
+    };
+    let (mut requests, mut codes) = (Vec::new(), Vec::new());
+    let mut pending = scan(0, text.len());
+    let (mut from, mut cursor, mut range_at, mut code_at) = (0, 0, 0, 0);
     while let Some(start) = find(text, &REQUEST_START, cursor) {
         let content = start + REQUEST_START.len();
-        // 跨行的行内代码多半是颜文字里不成对的反引号，不能遮住真实请求。
-        let literal = wrapped_in_ticks(text, start, content)
-            || data.iter().any(|range| range.has(start))
-            || codes.iter().any(|code| {
-                code.range.has(start) && (code.fence || !text[code.range.start..code.range.end].contains(&LF))
-            });
-        cursor = content;
-        if !literal {
-            cursor = scan_request(text, content)?;
-            out.push(Range { start, end: cursor, closed: true });
+        while data.get(range_at).is_some_and(|range| range.end <= start) {
+            range_at += 1;
         }
+        while pending.get(code_at).is_some_and(|code| code.range.end <= start) {
+            code_at += 1;
+        }
+        let code = pending.get(code_at).filter(|code| code.range.start < content);
+        let end_of_line = line_end(text, start);
+        // 跨行的行内代码多半是聊天正文里不成对的反引号，不能遮住真实请求；
+        // 请求是否只是字面量，读完它所在的那一行就定了。
+        let is_literal = |code: &Code| {
+            code.range.has(start) && (code.fence || !text[code.range.start..code.range.end].contains(&LF))
+        };
+        let literal = code.is_some_and(|code| {
+            if !code.fence && code.range.end > end_of_line {
+                scan(from, end_of_line).iter().any(is_literal)
+            } else {
+                is_literal(code)
+            }
+        });
+        if literal || wrapped_in_ticks(text, start, content) || data.get(range_at).is_some_and(|range| range.has(start)) {
+            cursor = content;
+            continue;
+        }
+        let end = scan_request(text, content)?;
+        requests.push(Range { start, end, closed: true });
+        if code.is_some_and(|code| code.range.start < start) {
+            codes.extend(scan(from, start));
+            pending.drain(..code_at);
+        } else {
+            codes.extend(pending.drain(..code_at));
+        }
+        if pending.iter().any(|code| code.range.start < end && code.range.end > end) {
+            pending = scan(end, text.len());
+        } else {
+            pending.retain(|code| code.range.start >= end);
+        }
+        code_at = 0;
+        from = end;
+        cursor = end;
     }
-    Some(out)
+    codes.extend(pending);
+    Some((requests, codes))
 }
 
 /// 最后一个安全回执的结束偏移；0 表示还要等。
@@ -432,8 +475,7 @@ pub fn tool_return_boundary(text: &[u16]) -> usize {
     if data.is_empty() {
         return 0;
     }
-    let codes = code_domains(&mask(text, &data));
-    let Some(requests) = closed_requests(text, &data, &codes) else { return 0 };
+    let Some((requests, codes)) = protocol_domains(text, &data) else { return 0 };
     let literal = |at: usize| codes.iter().any(|c| c.range.has(at)) || requests.iter().any(|r| r.has(at));
     let Some(last) = data.iter().rev().find(|range| !literal(range.start)).filter(|range| range.closed) else {
         return 0;
@@ -471,8 +513,9 @@ pub fn tool_return_boundary(text: &[u16]) -> usize {
     }
 }
 
-/// `splitLeadingReceipt`：开头是完整回执时返回它（含角色包裹）的结束偏移。
-pub fn leading_receipt(text: &[u16]) -> Option<usize> {
+/// `splitLeadingReceipt`：开头是完整回执时返回（批次结束，含角色包裹的结束）两个偏移。
+/// 其后的空白和换行一律属于后文。
+pub fn leading_receipt(text: &[u16]) -> Option<(usize, usize)> {
     let body = trim_start(text);
     let opening = body.strip_prefix(&USER_START[..]).map(trim_start);
     let body = opening.unwrap_or(body);
@@ -485,14 +528,13 @@ pub fn leading_receipt(text: &[u16]) -> Option<usize> {
         return None;
     }
     if opening.is_none() {
-        return Some(batch.end);
+        return Some((batch.end, batch.end));
     }
     let after = trim_start(&text[batch.end..]).strip_prefix(&USER_END[..])?;
-    let at = skip_blank(text, text.len() - after.len());
-    match text[at..] {
-        [] => Some(at),
-        [LF, ..] => Some(at + 1),
-        [CR, LF, ..] => Some(at + 2),
-        _ => None,
-    }
+    Some((batch.end, text.len() - after.len()))
+}
+
+/// 最后一个原子批次是否还没收到结束标记。
+pub fn batch_open_at_end(text: &[u16]) -> bool {
+    batches(text).last().is_some_and(|batch| !batch.closed)
 }

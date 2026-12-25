@@ -1,6 +1,7 @@
 //! 原生函数调用：`nativeToolCallStream.js` 的拼装，以及 `vcp_fc_preview` 草稿。
 
-use crate::js::{eq, get, nullish, parse, write_num, write_str, JsStr, Value};
+use crate::js::{eq, get, nullish, parse, write_str, JsStr, Value};
+use std::fmt::Write;
 
 #[derive(Clone, Default)]
 pub struct Call {
@@ -65,6 +66,21 @@ impl CallAssembler {
         self.pending.iter().map(|(_, call)| call)
     }
 
+    /// 能让 JS 的 `nativeToolCallStream` 恢复到同样状态的分片。
+    pub fn write_state(&self, out: &mut String) {
+        out.push_str("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[");
+        for (i, (index, call)) in self.pending.iter().enumerate() {
+            write!(out, "{}{{\"index\":{index},", if i > 0 { "," } else { "" }).unwrap();
+            let from = out.len();
+            call.write(out);
+            out.remove(from); // 并进同一个对象
+        }
+        if self.invalid {
+            out.push_str(if self.pending.is_empty() { "{\"index\":-1}" } else { ",{\"index\":-1}" });
+        }
+        out.push_str("]}}]}");
+    }
+
     pub fn flush(&mut self) -> Option<Piece> {
         let mut entries = std::mem::take(&mut self.pending);
         entries.sort_by_key(|(index, _)| *index);
@@ -77,7 +93,7 @@ impl CallAssembler {
                 !call.id.is_empty()
                     && eq(&call.kind, "function")
                     && !call.name.is_empty()
-                    && matches!(parse(&call.arguments), Some(Value::Obj(_)))
+                    && matches!(parse(&call.arguments), Ok(Value::Obj(_)))
             });
         valid.then_some(Piece::Calls(calls))
     }
@@ -207,18 +223,30 @@ impl Drafts {
         }
     }
 
-    pub fn write(&mut self, out: &mut String) {
+    /// 终稿里的草稿段。
+    pub fn write_segment(&mut self, out: &mut String) {
         self.0.sort_by_key(|(index, ..)| *index);
-        out.push_str("{\"tool_call_draft\":[");
+        out.push_str("{\"tool_call_draft\":");
+        self.write_parts(out);
+        out.push_str(",\"status\":\"interrupted\"}");
+    }
+
+    /// 能让 JS 恢复出同样草稿的分片。
+    pub fn write_state(&self, out: &mut String) {
+        out.push_str("{\"choices\":[],\"vcp_fc_preview\":{\"replace\":true,\"parts\":");
+        self.write_parts(out);
+        out.push_str("}}");
+    }
+
+    fn write_parts(&self, out: &mut String) {
+        out.push('[');
         for (i, (index, name, arguments)) in self.0.iter().enumerate() {
-            out.push_str(if i > 0 { ",{\"index\":" } else { "{\"index\":" });
-            write_num(out, f64::from(*index));
-            out.push_str(",\"name\":");
+            write!(out, "{}{{\"index\":{index},\"name\":", if i > 0 { "," } else { "" }).unwrap();
             write_str(out, name);
             out.push_str(",\"arguments\":");
             write_str(out, arguments);
             out.push('}');
         }
-        out.push_str("],\"status\":\"interrupted\"}");
+        out.push(']');
     }
 }

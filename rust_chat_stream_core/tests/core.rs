@@ -1,147 +1,131 @@
-//! 语义细节由 `replay/compare.mjs` 与 JS 对照；这里只测 JS 没有对应物的部分：
-//! 背压、公平、隔离、失败，以及几条容易回退的协议细节。
+//! 语义由 `replay/compare.mjs` 与 JS 对照；这里只测 JS 没有对应物的部分：背压、公平、隔离和明确失败。
 
-use chat_stream_core::host::{pump, run, Clock, Command, Output};
+use chat_stream_core::host::{run, Clock, Op, MAILBOX};
 use chat_stream_core::js::{parse, u, Value};
-use chat_stream_core::machine::{Event, Machine, Op, MAX_LINE_BYTES};
-use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::task::{Context, Poll};
+use chat_stream_core::machine::{Abandon, Machine, MAX_LINE_BYTES};
 use std::time::Duration;
-use tokio::io::{AsyncRead, ReadBuf};
-use tokio::sync::mpsc::{channel, Receiver};
+use tokio::sync::mpsc::channel;
 use tokio::time::{timeout, Instant};
 
-fn start(id: &str) -> Value {
-    parse(&u(&format!(
-        r#"{{"messageId":"{id}","operationId":"op","since":1,"enabled":false,"history":[],"config":{{}},
-        "context":{{"agentId":"a","topicId":"{id}"}}}}"#
-    )))
-    .unwrap()
+const WAIT: Duration = Duration::from_secs(20);
+
+fn start() -> Value {
+    parse(&u(r#"{"limit":null,"base":0}"#)).unwrap()
 }
 
-fn terminal(events: &[Event]) -> &str {
-    match events.last() {
-        Some(Event::Packet(json)) if !json.contains("stream-batch") => json,
-        other => panic!("没有终稿：{other:?}"),
+fn chunk(text: &str) -> Vec<u8> {
+    format!("data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\n").into_bytes()
+}
+
+#[test]
+fn surrogate_halves_from_two_chunks_join() {
+    let mut machine = Machine::new(&start());
+    for part in ["x", "\\ud83d", "\\ude00"] {
+        machine.read(0.0, &chunk(part)).unwrap();
     }
-}
-
-fn packets(events: Vec<Event>) -> usize {
-    events.iter().filter(|event| matches!(event, Event::Packet(_))).count()
-}
-
-#[test]
-fn surrogate_halves_split_across_chunks_join_in_the_terminal() {
-    let mut machine = Machine::new(&start("m")).unwrap();
-    machine.step(0.0, Op::Bytes(b"data: {\"content\":\"\\ud83d\"}\n\ndata: {\"content\":\"\\ude00\"}\n\n".to_vec()));
-    machine.step(0.0, Op::Eof);
-    let events = machine.take_events();
-    assert!(matches!(&events[0], Event::Packet(json) if json.contains(r#""content":"\ud83d""#)));
-    assert!(terminal(&events).contains(r#""content":"😀""#));
+    machine.end(0.0).unwrap();
+    let packets = machine.take_packets();
+    assert!(packets.iter().any(|p| p.contains("\"items\":[\"😀\"]")), "{packets:?}");
+    assert!(packets.last().unwrap().contains("\"text\":\"x😀\""));
 }
 
 #[test]
-fn sparse_chunks_go_out_directly_and_dense_chunks_wait_for_the_batch_timer() {
-    let mut machine = Machine::new(&start("m")).unwrap();
-    let chunk = || Op::Bytes(b"data: \"x\"\n".to_vec());
-    machine.step(0.0, chunk());
-    assert_eq!(packets(machine.take_events()), 1);
-    machine.step(23.0, chunk());
-    machine.step(24.0, chunk());
-    assert_eq!((packets(machine.take_events()), machine.deadline()), (0, Some(35.0)));
-    machine.fire();
-    assert_eq!(packets(machine.take_events()), 1);
-    machine.step(48.0, chunk());
-    assert_eq!((packets(machine.take_events()), machine.deadline()), (1, None));
+fn a_line_without_end_is_abandoned_instead_of_growing() {
+    let mut machine = Machine::new(&start());
+    let filler = vec![b'x'; 1024 * 1024];
+    let result = (0..=MAX_LINE_BYTES / filler.len()).try_for_each(|_| machine.read(0.0, &filler));
+    assert_eq!(result, Err(Abandon("单行超过 8 MiB")));
 }
 
 #[test]
-fn an_endless_line_fails_with_the_received_text_instead_of_growing() {
-    let mut machine = Machine::new(&start("m")).unwrap();
-    machine.step(0.0, Op::Bytes(b"data: \"kept\"\ndata: \"".to_vec()));
-    let block = vec![b'x'; 1024 * 1024];
-    for _ in 0..=MAX_LINE_BYTES / block.len() {
-        machine.read(0.0, &block);
+fn unfinished_calls_report_restorable_state_with_bounded_total() {
+    let mut machine = Machine::new(&start());
+    let part = format!(
+        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"c\",\"function\":{{\"name\":\"f\",\"arguments\":\"{}\"}}}}]}}}}]}}\n\n",
+        "a".repeat(8192)
+    );
+    let (mut states, mut read) = (0, 0);
+    for step in 0..512 {
+        machine.read(f64::from(step) * 100.0, part.as_bytes()).unwrap();
+        read += part.len();
+        states += machine.take_packets().iter().filter(|p| p.contains("\"state\":")).map(String::len).sum::<usize>();
     }
-    assert!(machine.done());
-    let events = machine.take_events();
-    let end = terminal(&events);
-    assert!(end.starts_with(r#"{"type":"error","error":"VCP流单行超过 64 MiB"#) && end.contains("kept\\n\\n> [!WARNING]"));
+    assert!(states > 0);
+    assert!(states < 3 * read, "状态总量 {states} 随收到的 {read} 线性增长");
 }
 
-/// 永不结束的来源，记录被读走的字节数。
-struct Flood(Arc<AtomicUsize>);
-
-impl AsyncRead for Flood {
-    fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, buffer: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-        let line = b"data: {\"choices\":[{\"delta\":{\"content\":\"flood\"}}]}\n\n";
-        while buffer.remaining() >= line.len() {
-            buffer.put_slice(line);
-            self.0.fetch_add(line.len(), Ordering::Relaxed);
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_reader_stops_every_stage_and_loses_nothing() {
+    let (out, mut packets) = channel(1);
+    let (mailbox, commands) = channel(4);
+    tokio::spawn(run(1, start(), Clock::Live(Instant::now()), commands, out));
+    let mut accepted = 0;
+    // 没人读输出：邮箱很快装满，之后一直送不进去。
+    while timeout(Duration::from_millis(300), mailbox.send(Op::Bytes(chunk("y").repeat(40)))).await.is_ok() {
+        accepted += 1;
+        assert!(accepted < 32, "没有背压");
+    }
+    let reader = tokio::spawn(async move {
+        let mut last = String::new();
+        while let Some((_, packet)) = packets.recv().await {
+            last = packet;
         }
-        Poll::Ready(Ok(()))
-    }
-}
-
-fn flood(stream: u32, mailbox: usize, outbox: usize) -> (Arc<AtomicUsize>, Receiver<(u32, Output)>) {
-    let read = Arc::new(AtomicUsize::new(0));
-    let (commands, inbox) = channel(mailbox);
-    let (out, outputs) = channel(outbox);
-    tokio::spawn(run(stream, start(&format!("m{stream}")), Clock::Live(Instant::now()), inbox, out));
-    tokio::spawn(pump(Flood(read.clone()), commands));
-    (read, outputs)
+        last
+    });
+    timeout(WAIT, mailbox.send(Op::End)).await.unwrap().unwrap();
+    let last = timeout(WAIT, reader).await.unwrap().unwrap();
+    assert!(last.contains(&format!("\"text\":\"{}\"", "y".repeat(accepted * 40))));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stalled_consumer_pauses_reading_and_resumes_later() {
-    let (read, mut outputs) = flood(1, 4, 2);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let paused = read.load(Ordering::Relaxed);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(read.load(Ordering::Relaxed), paused, "输出停住后仍在读取");
-    // 邮箱 4 份、处理中 1 份、已占位 1 份，每份至多 64 KiB
-    assert!(paused <= 6 * 64 * 1024, "积压 {paused} 字节");
-    for _ in 0..500 {
-        outputs.recv().await.unwrap();
-    }
-    assert!(read.load(Ordering::Relaxed) > paused);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn flooding_streams_do_not_starve_a_quiet_one() {
-    // 忙碌流多于线程数，输出立即被取走，因此它们始终可运行。
+async fn short_replies_are_not_starved_by_long_receipts() {
+    let (out, mut packets) = channel(64);
+    let began = Instant::now();
+    let receipt = format!("[[VCP调用结果信息汇总:{}VCP调用结果结束]]", "长".repeat(60_000));
+    let mut keep = Vec::new();
     for stream in 0..6 {
-        let (_, mut outputs) = flood(stream, 4, 64);
-        tokio::spawn(async move { while outputs.recv().await.is_some() {} });
+        let (mailbox, commands) = channel(MAILBOX);
+        tokio::spawn(run(stream, start(), Clock::Live(began), commands, out.clone()));
+        for _ in 0..12 {
+            mailbox.send(Op::Bytes(chunk(&receipt))).await.unwrap();
+        }
+        keep.push(mailbox);
     }
-    let (commands, inbox) = channel(4);
-    let (out, mut outputs) = channel(4);
-    tokio::spawn(run(99, start("quiet"), Clock::Live(Instant::now()), inbox, out));
-    let mut slowest = Duration::ZERO;
-    for _ in 0..20 {
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        let sent = Instant::now();
-        let op = Some(Op::Bytes(b"data: \"tick\"\n".to_vec()));
-        commands.send(Command { at: 0.0, op }).await.unwrap();
-        timeout(Duration::from_secs(2), outputs.recv()).await.expect("安静的流被饿死").unwrap();
-        slowest = slowest.max(sent.elapsed());
-    }
-    assert!(slowest < Duration::from_millis(500), "最慢 {slowest:?}");
+    let (short, commands) = channel(MAILBOX);
+    tokio::spawn(run(99, start(), Clock::Live(began), commands, out));
+    short.send(Op::Bytes(chunk("短"))).await.unwrap();
+    short.send(Op::End).await.unwrap();
+    let mut before = 0;
+    timeout(WAIT, async {
+        while let Some((stream, packet)) = packets.recv().await {
+            if stream == 99 && packet.contains("\"end\":") {
+                return;
+            }
+            before += 1;
+        }
+        panic!("短回复没有终稿");
+    })
+    .await
+    .unwrap();
+    assert!(before < 72, "短回复排在全部长回执之后");
 }
 
 #[tokio::test]
-async fn an_invalid_start_is_reported_and_closing_the_mailbox_ends_without_a_terminal() {
-    let (_commands, inbox) = channel(1);
-    let (out, mut outputs) = channel(4);
-    run(7, parse(&u("{}")).unwrap(), Clock::Replay, inbox, out.clone()).await;
-    assert_eq!(outputs.recv().await, Some((7, Output::Failed("缺少 messageId".into()))));
-
-    let (commands, inbox) = channel(1);
-    commands.send(Command { at: 0.0, op: Some(Op::Bytes(b"data: \"x\"\n".to_vec())) }).await.unwrap();
-    drop(commands);
-    run(8, start("m"), Clock::Replay, inbox, out).await;
-    assert!(matches!(outputs.recv().await, Some((8, Output::Event(Event::Packet(json)))) if json.contains("stream-batch")));
-    assert_eq!(outputs.recv().await, None);
+async fn one_failing_stream_reports_and_leaves_others_alone() {
+    let (out, mut packets) = channel(64);
+    let (bad, bad_commands) = channel(MAILBOX);
+    let (good, good_commands) = channel(MAILBOX);
+    let clock = Clock::Live(Instant::now());
+    tokio::spawn(run(1, start(), clock, bad_commands, out.clone()));
+    tokio::spawn(run(2, start(), clock, good_commands, out));
+    let deep = format!("data: {}\n", "[".repeat(100_000));
+    bad.send(Op::Bytes(deep.into_bytes())).await.unwrap();
+    good.send(Op::Bytes(chunk("好"))).await.unwrap();
+    good.send(Op::End).await.unwrap();
+    let (mut failed, mut ended) = (false, false);
+    while let Some((stream, packet)) = timeout(WAIT, packets.recv()).await.unwrap() {
+        failed |= stream == 1 && packet.contains("\"fail\":");
+        ended |= stream == 2 && packet.contains("\"end\":");
+    }
+    assert!(failed && ended);
 }

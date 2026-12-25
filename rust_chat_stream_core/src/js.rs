@@ -93,40 +93,6 @@ impl Value {
             other => other.get("length").is_some_and(Value::truthy),
         }
     }
-
-    /// `String(value)`
-    pub fn to_js_string(&self) -> JsStr {
-        match self {
-            Value::Null => u("null"),
-            Value::Bool(b) => u(if *b { "true" } else { "false" }),
-            Value::Num(n) => u(&number_to_string(*n)),
-            Value::Str(s) => s.clone(),
-            Value::Arr(items) => {
-                let mut out = Vec::new();
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(u16::from(b','));
-                    }
-                    if *item != Value::Null {
-                        out.extend(item.to_js_string());
-                    }
-                }
-                out
-            }
-            Value::Obj(_) => u("[object Object]"),
-        }
-    }
-
-    /// `Number(value)`
-    pub fn to_number(&self) -> f64 {
-        match self {
-            Value::Null => 0.0,
-            Value::Bool(b) => f64::from(u8::from(*b)),
-            Value::Num(n) => *n,
-            Value::Obj(_) => f64::NAN,
-            other => string_to_number(&other.to_js_string()),
-        }
-    }
 }
 
 /// `a ?? b`
@@ -141,95 +107,33 @@ pub fn get<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
     value.and_then(|v| v.get(key))
 }
 
-pub fn truthy(value: Option<&Value>) -> Option<&Value> {
-    value.filter(|v| v.truthy())
-}
-
-fn string_to_number(text: &[u16]) -> f64 {
-    let text = String::from_utf16_lossy(trim(text));
-    if text.is_empty() {
-        return 0.0;
-    }
-    let lower = text.to_ascii_lowercase();
-    for (prefix, radix) in [("0x", 16u32), ("0o", 8), ("0b", 2)] {
-        if let Some(digits) = lower.strip_prefix(prefix) {
-            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-                return f64::NAN;
-            }
-            return digits
-                .chars()
-                .fold(0.0, |n, c| n * f64::from(radix) + f64::from(c.to_digit(radix).unwrap()));
-        }
-    }
-    match text.as_str() {
-        "Infinity" | "+Infinity" => return f64::INFINITY,
-        "-Infinity" => return f64::NEG_INFINITY,
-        _ => {}
-    }
-    // Rust 另外接受 "inf"、"nan" 等写法，JS 不接受。
-    if text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'.' | b'+' | b'-' | b'e' | b'E')) {
-        text.parse().unwrap_or(f64::NAN)
-    } else {
-        f64::NAN
-    }
-}
-
-/// `Number.prototype.toString()`
-pub fn number_to_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".into();
-    }
-    if value == 0.0 {
-        return "0".into();
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    if value.is_infinite() {
-        return format!("{sign}Infinity");
-    }
-    let sci = format!("{:e}", value.abs());
-    let (mantissa, exponent) = sci.split_once('e').unwrap();
-    let digits = mantissa.replace('.', "");
-    let k = digits.len() as i32;
-    let n = exponent.parse::<i32>().unwrap() + 1;
-    let body = if k <= n && n <= 21 {
-        digits + &"0".repeat((n - k) as usize)
-    } else if 0 < n && n <= 21 {
-        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat(-n as usize))
-    } else {
-        let fraction = if k > 1 { format!(".{}", &digits[1..]) } else { String::new() };
-        format!("{}{fraction}e{}{}", &digits[..1], if n > 0 { "+" } else { "-" }, (n - 1).abs())
-    };
-    format!("{sign}{body}")
-}
-
-/// `Math.round(value)`，仅用于非负数。
-pub fn round(value: f64) -> f64 {
-    let floor = value.floor();
-    if value - floor >= 0.5 {
-        floor + 1.0
-    } else {
-        floor
-    }
-}
-
 // ---- JSON.parse ----
 
-/// 超过这个嵌套层数按坏 JSON 处理，避免占满共享线程的栈；V8 没有这个上限。
+/// 超过这个嵌套层数就放弃这条流，避免占满共享线程的栈；V8 没有这个上限，主进程会改用 JS 接续。
 pub const MAX_DEPTH: usize = 1000;
+
+#[derive(Debug, PartialEq)]
+pub enum ParseError {
+    Invalid,
+    TooDeep,
+}
 
 struct Parser<'a> {
     s: &'a [u16],
     i: usize,
+    deep: bool,
 }
 
-pub fn parse(source: &[u16]) -> Option<Value> {
-    let mut p = Parser { s: source, i: 0 };
+pub fn parse(source: &[u16]) -> Result<Value, ParseError> {
+    let mut p = Parser { s: source, i: 0, deep: false };
     p.space();
-    let value = p.value(0)?;
+    let value = p.value(0);
     p.space();
-    (p.i == source.len()).then_some(value)
+    match value {
+        Some(value) if p.i == source.len() => Ok(value),
+        _ if p.deep => Err(ParseError::TooDeep),
+        _ => Err(ParseError::Invalid),
+    }
 }
 
 impl Parser<'_> {
@@ -254,6 +158,7 @@ impl Parser<'_> {
 
     fn value(&mut self, depth: usize) -> Option<Value> {
         if depth > MAX_DEPTH {
+            self.deep = true;
             return None;
         }
         match u8::try_from(self.peek()).ok()? {
@@ -411,45 +316,6 @@ fn dedupe(entries: &mut Vec<(JsStr, Value)>) {
 
 // ---- JSON.stringify ----
 
-pub fn write_value(out: &mut String, value: &Value) {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Num(n) => write_num(out, *n),
-        Value::Str(s) => write_str(out, s),
-        Value::Arr(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_value(out, item);
-            }
-            out.push(']');
-        }
-        Value::Obj(entries) => {
-            out.push('{');
-            for (i, (key, item)) in entries.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_str(out, key);
-                out.push(':');
-                write_value(out, item);
-            }
-            out.push('}');
-        }
-    }
-}
-
-pub fn write_num(out: &mut String, n: f64) {
-    if n.is_finite() {
-        out.push_str(&number_to_string(n));
-    } else {
-        out.push_str("null");
-    }
-}
-
 pub fn write_str(out: &mut String, s: &[u16]) {
     use std::fmt::Write;
     out.reserve(s.len() + 2);
@@ -469,10 +335,4 @@ pub fn write_str(out: &mut String, s: &[u16]) {
         }
     }
     out.push('"');
-}
-
-pub fn stringify(value: &Value) -> String {
-    let mut out = String::new();
-    write_value(&mut out, value);
-    out
 }

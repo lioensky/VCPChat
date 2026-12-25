@@ -3,14 +3,8 @@
 version = 4
 
 [[package]]
-name = "bytes"
-version = "1.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
-
-[[package]]
 name = "chat_stream_core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tokio",
 ]
@@ -56,7 +50,6 @@ version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
- "bytes",
  "pin-project-lite",
  "tokio-macros",
 ]

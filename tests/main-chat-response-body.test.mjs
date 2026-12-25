@@ -24,6 +24,8 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admi
     const handlers = new Map(), module = { exports: {} }, sent = [], warnings = [];
     const dependencies = new Map([
         ['../services/chatStreamLane', require('../modules/services/chatStreamLane.js')],
+        ['../services/chatStreamCore', require('../modules/services/chatStreamCore/index.js')],
+        ['../services/chatStreamCore/lane', require('../modules/services/chatStreamCore/lane.js')],
         ['electron', { ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} }, dialog: {}, BrowserWindow: {} }],
         ['fs-extra', { pathExists: async () => settings !== null, readJson: async () => settings }],
         ['path', require('node:path')], ['crypto', require('node:crypto')],
@@ -514,7 +516,7 @@ test('the stream end event carries the first upstream usage of a tool loop', asy
     } finally { f.close(); if (!body.locked) await body.cancel().catch(() => {}); }
 });
 
-const managedOptions = () => ({ managed: true, token: 'lease', settings: { enableContextCompaction: true, vcpServerUrl: 'http://controlled.invalid' }, admission: { queuePreview: () => [] } });
+const managedOptions = () => ({ managed: true, token: 'lease', settings: { chatStreamCore: 'js', enableContextCompaction: true, vcpServerUrl: 'http://controlled.invalid' }, admission: { queuePreview: () => [] } });
 test('Main lane batches real IPC route and preload delivers ordered facts, budget decision and authoritative terminal', async () => {
     const controls = [];
     let controller;
