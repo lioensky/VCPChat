@@ -11,7 +11,7 @@ const { renameOverSync } = require('../utils/atomicReplace');
  *
  * 放在 UserData 旁边的 UserData.pending，不进话题目录：手机同步、索引等直接扫目录的都看不到，
  * 启动时也只需看这一个目录。每个文件是 { scope, replies }，只新建和删除，不改写。
- * z- 开头的是生成途中的另存（streamRuntime/partialReplies.js）。shared：几个实例共用一份数据时，它们和临时文件
+ * z- 开头的是生成途中的另存（streamRuntime/partialReplies.js），没存上时由 HistoryMutationQueue.adopt 当场登记进来。shared：几个实例共用一份数据时，它们和临时文件
  * 可能是别的实例正在写的，不读也不删。
  * 并回时只添不删：磁盘上多出来的可能是手机同步等外部写入的。
  */
@@ -48,6 +48,11 @@ class PendingReplies {
 
     of(historyPath) {
         return this.items.get(historyPath) ?? [];
+    }
+
+    /** 这份文件还没并回的内容已登记在这里。 */
+    unmerged(historyPath) {
+        return this.of(historyPath).some(item => !item.merged);
     }
 
     /** 原子写入，已经存过的不重复。文件被占时等到 deadline。 */
@@ -91,6 +96,7 @@ class PendingReplies {
     settle(historyPath, items = this.of(historyPath)) {
         if (!items.length) return;
         const discarded = items.filter(item => {
+            if (!item.merged) item.onSettled?.();
             item.merged = true;
             for (const discard of [() => fs.unlinkSync(item.file), () => fs.writeFileSync(item.file, '')]) {
                 try { discard(); return true; } catch (error) { if (error.code === 'ENOENT') return true; }

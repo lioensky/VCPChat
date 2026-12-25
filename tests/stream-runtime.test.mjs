@@ -563,7 +563,7 @@ test('没存上的群聊回复：收完的原样补回，不写中断；放回�
     assert.deepEqual(g.read().map(message => message.id), ['u', 'r1', 'u2', 'r2']);
     assert.deepEqual(g.read()[1], full);
     const source = fs.readFileSync(new URL('../Groupmodules/groupchat.js', import.meta.url), 'utf8');
-    assert.equal(source.match(/stream\.saving\(message\);\r?\n\s+const history = await appendGroupHistoryMessage/g).length, 2, '两处写入都先交出要写的那条');
+    assert.equal(source.match(/await saveGroupReply\(stream, /g).length, 2, '两处写入都先交出要写的那条');
     for (const each of [queue, g.queue]) await each.dispose();
 });
 
@@ -692,6 +692,29 @@ test('磁盘写得慢时只留最新的一份，不积压全文', async t => {
     partials.remove(run);
     await partials.stop();
     assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('没写进历史的一条：不交给别人的一直留着，release 后删掉；另存还没写完就不要了的也不留', async t => {
+    const dir = temp(t), partials = createPartialReplies({ dir, logger: quiet });
+    const make = id => ({ messageId: id, operationId: id, itemType: 'agent', itemId: 'a', topicId: 't', name: 'x', startedAt: 1, session: { snapshot: { text: id, terminal: null } } });
+    const kept = make('kept');
+    partials.open(kept);
+    partials.keep(kept, null);
+    await waitFor(() => fs.readdirSync(dir).some(name => name.endsWith('.json')));
+    partials.release(kept);
+    await partials.stop();
+    assert.deepEqual(fs.readdirSync(dir), []);
+
+    const handed = [], early = make('early'), given = make('given');
+    for (const run of [early, given]) partials.open(run);
+    partials.keep(early, null);
+    partials.release(early);
+    partials.keep(given, item => handed.push(item.message.id));
+    partials.release(given); // 已交出去的归对方管，这里不删
+    await waitFor(() => handed.length);
+    await partials.stop();
+    assert.deepEqual(handed, ['given']);
+    assert.equal(fs.readdirSync(dir).length, 1);
 });
 
 test('外部连接：没有令牌的连接占不住授权程序的名额，赖着不走的断开', async t => {
@@ -873,4 +896,110 @@ test('共用数据的多个实例不做恢复、不开连接，驻留和状态�
     });
     openRun(runtime.observe(createStreamSubscriptions()), 'm1');
     assert.equal(runtime.hold(WINDOW), true);
+});
+
+// 没存上的群聊回复，本次运行里就由历史队列接管
+function groupLive(t) {
+    const g = group(t), blocked = { on: false }, settled = [];
+    const moved = g.queue.moveIntoPlace.bind(g.queue);
+    g.queue.moveIntoPlace = async (...args) => { if (blocked.on) throw Object.assign(new Error('被占用'), { code: 'EPERM' }); return moved(...args); };
+    g.queue.retryMs = 20;
+    const full = { id: 'r1', role: 'assistant', name: '甲', agentId: 'a1', content: '完整的回复', timestamp: Date.now() };
+    const runtime = createStreamRuntime({ settings: { ...ALL, remote: false }, dir: path.join(g.root, 'stream-runtime'), pendingDir: g.pendingDir, logger: quiet,
+        historyQueue: g.queue, onReplySettled: value => settled.push(value.messageId) });
+    const host = createGroupStreamHost({ entries: { message: true }, getWindow: () => null, subscriptions: runtime.observe(createStreamSubscriptions()), logger: quiet });
+    const lose = async () => {
+        blocked.on = true;
+        const stream = host.open('message', () => {});
+        stream.send({ type: 'agent_thinking', messageId: 'r1', context: groupContext });
+        stream.push(full.content); stream.saving(full); stream.close();
+        await waitFor(() => g.queue.pending.items.size === 1, '另存已登记');
+    };
+    t.after(async () => { await runtime.dispose(); await g.runtime.dispose(); await g.queue.dispose(); });
+    const later = [['u2', 'user'], ['r2', 'assistant']].map(([id, role]) => ({ id, role, content: id, timestamp: full.timestamp + 1000 }));
+    return { ...g, runtime, blocked, settled, lose, full, talk: () => g.queue.mutate(GROUP, history => [...history, ...later]), ids: () => g.read().map(message => message.id) };
+}
+
+test('没存上的群聊回复：能写了就当场补回，不重复；补回后告诉界面', async t => {
+    const g = groupLive(t);
+    await g.lose();
+    assert.deepEqual((await g.queue.read(GROUP)).map(message => message.id), ['u', 'r1'], '还没写上时读到的也带着它');
+    g.blocked.on = false;
+    await waitFor(() => g.ids().includes('r1'), '不用等重启');
+    await waitFor(() => g.settled.length === 1);
+    assert.deepEqual([g.read()[1], g.pending(), g.settled], [g.full, [], ['r1']]);
+    await g.talk();
+    assert.deepEqual(g.ids(), ['u', 'r1', 'u2', 'r2']);
+});
+
+test('没存上的群聊回复：先续聊也按时间放回原位', async t => {
+    const g = groupLive(t);
+    g.queue.retryMs = 60000;
+    await g.lose();
+    g.blocked.on = false;
+    await g.talk();
+    assert.deepEqual([g.ids(), g.pending()], [['u', 'r1', 'u2', 'r2'], []]);
+});
+
+test('没存上的群聊回复：用户删掉后不再回来，重启也不回来', async t => {
+    const g = groupLive(t);
+    g.queue.retryMs = 60000;
+    await g.lose();
+    g.blocked.on = false;
+    const shown = await g.queue.read(GROUP);
+    await g.queue.replace(GROUP, shown.filter(message => message.id !== 'r1'), { expectedHistory: shown });
+    await g.talk();
+    const queue = new HistoryMutationQueue({ userDataDir: g.userData, logger: quiet });
+    await queue.mergePending();
+    await queue.dispose();
+    assert.deepEqual([g.ids(), g.pending()], [['u', 'u2', 'r2'], []]);
+});
+
+test('话题删除后，正文的另存当场清掉：生成途中的、没存上的都一样', async t => {
+    const g = groupLive(t);
+    const remove = async () => { await g.queue.run(GROUP, () => fs.promises.rm(path.dirname(g.file), { recursive: true })); g.queue.topicDeleted(GROUP); g.runtime.topicDeleted(GROUP); };
+    await g.lose();
+    await remove();
+    await waitFor(() => g.pending().length === 0, '没存上的');
+    fs.mkdirSync(path.dirname(g.file), { recursive: true });
+    fs.writeFileSync(g.file, '[]');
+    const host = createGroupStreamHost({ entries: { message: true }, getWindow: () => null, subscriptions: g.runtime.observe(createStreamSubscriptions()), logger: quiet });
+    const stream = host.open('message', () => {});
+    stream.send({ type: 'agent_thinking', messageId: 'r3', context: groupContext });
+    await waitFor(() => g.pending().length === 1);
+    await remove();
+    await waitFor(() => g.pending().length === 0, '生成途中的');
+    stream.push('还在生成');
+    await new Promise(resolve => setTimeout(resolve, 30));
+    stream.saving({ ...g.full, id: 'r3' });
+    stream.close();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual([g.pending(), g.queue.pending.items.size], [[], 0]);
+});
+
+test('删掉已恢复的消息或它的话题，中断记录当场少一条并刷新托盘', async t => {
+    const root = temp(t), dir = path.join(root, 'stream-runtime'), userData = path.join(root, 'UserData');
+    let changes = 0;
+    const scopes = ['t1', 't2'].map(topicId => ({ itemType: 'agent', itemId: 'a1', topicId }));
+    const reply = { id: 'm', role: 'assistant', content: '一半 应用意外退出，这条回复没有完成' };
+    fs.mkdirSync(dir, { recursive: true });
+    for (const { topicId } of scopes) {
+        fs.mkdirSync(path.join(userData, 'a1', 'topics', topicId), { recursive: true });
+        fs.writeFileSync(path.join(userData, 'a1', 'topics', topicId, 'history.json'), JSON.stringify([{ ...reply, id: `m-${topicId}` }]));
+    }
+    fs.writeFileSync(path.join(dir, 'runs.jsonl'), scopes.map(value => JSON.stringify({ event: 'open', operationId: value.topicId, messageId: `m-${value.topicId}`, ...value, startedAt: 1 })).join('\n'));
+    let runtime;
+    const queue = new HistoryMutationQueue({ userDataDir: userData, logger: quiet, onHistoryWritten: written => runtime.historyWritten(written) });
+    runtime = createStreamRuntime({ settings: { ...ALL, remote: false }, dir, pendingDir: `${userData}.pending`, logger: quiet, historyQueue: queue, onInterruptedChanged: () => changes++ });
+    await runtime.recover(queue);
+    const count = () => runtime.snapshot().interrupted.length;
+    assert.equal(count(), 2);
+    await queue.mutate(scopes[0], history => [...history, { id: 'u', role: 'user', content: '继续' }]);
+    assert.deepEqual([count(), changes], [2, 0], '别的改动不影响');
+    await queue.mutate(scopes[0], () => []);
+    assert.deepEqual([count(), changes], [1, 1]);
+    runtime.topicDeleted(scopes[1]);
+    assert.deepEqual([count(), changes], [0, 2]);
+    await runtime.dispose();
+    await queue.dispose();
 });

@@ -55,7 +55,7 @@ async function fixture({ entries = ALL, mode = 'sequential', members = ['a'], hi
     const queue = new HistoryMutationQueue({ userDataDir: userData, logger: { warn() {} } });
     const write = queue.write.bind(queue);
     queue.write = async (...args) => {
-        if (control.failWrites > 0) { control.failWrites--; throw new Error('磁盘已满'); }
+        if (control.failWrites > 0) { control.failWrites--; throw Object.assign(new Error('磁盘已满'), control.failCode ? { code: control.failCode } : {}); }
         const result = await write(...args);
         control.writes++;
         return result;
@@ -109,7 +109,7 @@ async function fixture({ entries = ALL, mode = 'sequential', members = ['a'], hi
             send: (name, ...args) => { handlers.get(name)?.({ sender: webContents }, ...structuredClone(args)); },
         });
         ipcRenderer.setMaxListeners(0);
-        const doc = { raw: [], visible, bubbles: new Map(), errors: [], queue: [], commits: 0 };
+        const doc = { raw: [], visible, bubbles: new Map(), errors: [], queue: [], commits: 0, shownErrors: [] };
         webContents.send = (channel, payload) => ipcRenderer.emit(channel, {}, structuredClone(payload));
         const entriesOf = { ...chatApi, ...groupApi };
         const api = Object.fromEntries(Object.entries(entriesOf).filter(([, entry]) => entry.build).map(([name, entry]) => [name, entry.build({ ipcRenderer })]));
@@ -125,6 +125,8 @@ async function fixture({ entries = ALL, mode = 'sequential', members = ['a'], hi
             },
             projectTerminal(id, reason, _context, payload) { Object.assign(bubble(id), { state: 'done', reason, final: payload.fullResponse, segments: payload.assistantSegments }); return payload; },
             async persistTerminal(value) { doc.commits++; return value; },
+            setPersistenceState(id, state) { bubble(id).mark = state; },
+            renderError({ messageId }) { doc.shownErrors.push(messageId); },
         }) });
         doc.feed.onVCPStreamEvent(event => {
             if (bridge.accept(event)) return;
@@ -500,7 +502,42 @@ test('非流式回复：直接给出整条，刷新期间完成的也接得回�
     } finally { await f.close(); }
 });
 
-test('终稿写不进去：气泡明确报失败，不当成已保存，话题不会一直占用', async () => {
+for (const [name, stream] of [['流式', true], ['非流式', false]]) test(`${name}：文件只是被占了一下，等一会儿写上正文，后续成员照常发言`, async () => {
+    const f = await fixture({ members: ['a', 'b'], stream });
+    try {
+        Object.assign(f.control, { failWrites: 0, failCode: 'EPERM' });
+        if (!stream) f.control.respond = () => { f.control.failWrites = f.requests.length === 1 ? 1 : 0; return Response.json({ choices: [{ message: { content: `第${f.requests.length}条` } }] }); };
+        void speak.message(f);
+        if (stream) for (const n of [1, 2]) {
+            const request = await f.request(n);
+            request.text(`第${n}条`);
+            await waitFor(() => f.doc.last()?.text === `第${n}条`);
+            f.control.failWrites = n === 1 ? 1 : 0;
+            request.done();
+        }
+        await waitFor(() => f.replies().length === 2);
+        await f.idle();
+        assert.deepEqual(f.replies().map(reply => reply.content), ['第1条', '第2条']);
+    } finally { await f.close(); }
+});
+
+for (const entry of ['message', 'invite']) test(`${entry}：正文第一次没写上，之后能写了，也不拿报错说明占它的位置`, async () => {
+    const f = await fixture({ mode: entry === 'invite' ? 'invite_only' : 'sequential', history: seed });
+    try {
+        void Promise.resolve(speak[entry](f)).catch(() => {});
+        const request = await f.request(1);
+        request.text('完整的正文');
+        await waitFor(() => f.doc.last()?.text === '完整的正文');
+        f.control.failWrites = 1;
+        request.done();
+        await f.idle();
+        await waitFor(() => f.doc.last().state === 'done');
+        assert.deepEqual(f.replies().map(reply => reply.content), ['旧回复']);
+        assert.deepEqual([f.doc.last().final, f.doc.last().mark], ['完整的正文', 'unsaved']);
+    } finally { await f.close(); }
+});
+
+test('终稿写不进去：正文原样留在气泡里，标明没保存，不写成中断，也不另报错；话题不会一直占用', async () => {
     const f = await fixture();
     try {
         void speak.message(f);
@@ -510,8 +547,9 @@ test('终稿写不进去：气泡明确报失败，不当成已保存，话题�
         f.control.failWrites = 10;
         request.done();
         await waitFor(() => f.doc.last().state === 'done', 'explicit failure');
-        assert.equal(f.doc.last().reason, 'failed');
-        assert.match(f.doc.last().final, /^要保住[\s\S]*未能保存/);
+        await waitFor(() => f.doc.last().mark === 'unsaved', '标明没保存');
+        assert.deepEqual([f.doc.last().reason, f.doc.last().final], ['completed', '要保住']);
+        assert.deepEqual(f.doc.shownErrors, []);
         assert.equal(f.replies().length, 0);
         await waitFor(() => f.admission.leases.size === 0, 'lease settled');
         assert.equal(f.requests.length, 1, '后续成员不再发言');

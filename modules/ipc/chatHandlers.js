@@ -540,6 +540,8 @@ function initialize(mainWindow, context) {
     ipcMain.handle('chat-stream:subscribe', (event, target, level) => streamHost?.subscribe(event.sender, target, level) ?? null);
     ipcMain.handle('chat-stream-host:retract', (event, scope, token, messages, document) =>
         (hosted.main && isMainWindow(event.sender) ? streamHost.retract(event.sender, scope, token, messages, document) : null));
+    ipcMain.handle('chat-stream-host:discard', (event, scope, token, messageId, document) =>
+        (hosted.main && isMainWindow(event.sender) ? streamHost.discard(event.sender, scope, token, messageId, document) : null));
     ipcMain.on('chat-stream:unsubscribe', (event, subscriptionId) => streamHost?.unsubscribe(event.sender, subscriptionId));
     ipcMain.on('chat-stream:leave', (event, scope, discarded) => streamHost?.leave(event.sender, scope, discarded));
     ipcMain.on('chat-stream:ack', (event, message) => streamHost?.acknowledge(event.sender, message));
@@ -1214,6 +1216,7 @@ function initialize(mainWindow, context) {
                         () => fs.remove(topicDataDir)
                     );
                     historyMutationQueue.invalidateCache({ itemId: agentId, itemType: 'agent', topicId: topicIdToDelete });
+                    historyMutationQueue.topicDeleted?.({ itemId: agentId, itemType: 'agent', topicId: topicIdToDelete });
                 } });
                 const topicBackupPath = path.join(AGENT_DIR, agentId, 'config.topic.backup.json');
                 if (await fs.pathExists(topicBackupPath)) {

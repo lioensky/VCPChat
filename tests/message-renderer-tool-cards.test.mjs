@@ -51,7 +51,7 @@ function createVisibilityStub() {
     };
 }
 
-async function createRendererFixture(messageContent, appearanceProfile, markdown = marked, rendererOptions = {}) {
+async function createRendererFixture(messageContent, appearanceProfile, markdown = marked, rendererOptions = {}, renderDependencies = {}) {
     const dom = new JSDOM(
         '<!doctype html><html><head></head><body><div class="chat-messages-container"><div id="chat"></div></div></body></html>',
         {
@@ -160,6 +160,7 @@ async function createRendererFixture(messageContent, appearanceProfile, markdown
             syncNextUiEmptyStateWithMessages() {},
             handleSendMessage: async () => {},
         },
+        ...renderDependencies,
     });
 
     const message = {
@@ -1266,5 +1267,22 @@ test('tool result markdown preserves single line breaks and CSS keeps preformatt
         );
     } finally {
         await disposeFixture(fixture);
+    }
+});
+
+test('删除没存上的回复：先让主进程放弃补存；历史里本来没有它就不再写历史', async () => {
+    for (const gone of [true, false]) {
+        const asked = [], writes = [];
+        const fixture = await createRendererFixture('答', undefined, marked, {}, {
+            discardUnsavedReply: id => { asked.push(id); return Promise.resolve(gone); },
+            historyMutationAuthority: { async mutate(_scope, change) { writes.push(change([{ id: 'tool-card-message' }, { id: 'u' }])); }, async replace() {} },
+        });
+        try {
+            fixture.renderer.removeMessageById('tool-card-message', true);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            assert.deepEqual(asked, ['tool-card-message']);
+            assert.deepEqual(writes, gone ? [] : [[{ id: 'u' }]]);
+            assert.equal(fixture.historyRef.get().length, 0);
+        } finally { await disposeFixture(fixture); }
     }
 });

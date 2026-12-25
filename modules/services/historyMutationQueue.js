@@ -30,6 +30,7 @@ function conversationKey({ itemId, itemType = 'agent', topicId }) {
 
 const LOCKED = new Set(['EPERM', 'EACCES', 'EBUSY']); // Windows 上别的程序正开着文件
 const QUIT_RETRY_MS = 100;
+const MERGE_RETRY_MAX_MS = 30000;
 const HELD_MS = 30000; // 窗口存终稿只要一瞬间；过了这么久还没存，就不再替它写
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ASIDE_RETRY_MS = 200; // 另存没写上的回复时，新文件被杀毒或索引读着，最多等这么久
@@ -62,12 +63,13 @@ function clone(value) {
  * 另行提供版本校验或基于最新历史的变更意图。此队列不提供跨进程锁。
  */
 class HistoryMutationQueue {
-    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, topicHistoryCache = null, shared = false, logger = console } = {}) {
+    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, onTopicDeleted = null, topicHistoryCache = null, shared = false, logger = console } = {}) {
         if (!userDataDir) throw new TypeError('HistoryMutationQueue requires userDataDir');
         this.userDataDir = userDataDir;
         this.fileWatcher = fileWatcher;
         this.onActivity = onActivity;
         this.onHistoryWritten = typeof onHistoryWritten === 'function' ? onHistoryWritten : null;
+        this.onTopicDeleted = onTopicDeleted;
         this.activityCache = new Map();
         this.topicHistoryCache = topicHistoryCache || createTopicHistoryCache({ maxEntries: 10 });
         this.logger = logger;
@@ -81,6 +83,8 @@ class HistoryMutationQueue {
         this.kept = new Map(); // 退出时要写进历史的回复
         this.pending = new PendingReplies({ userDataDir, logger, shared, getHistoryPath: (itemId, topicId) => this.getHistoryPath(itemId, topicId) });
         this.flushed = new Map(); // 退出时同步写过几次，见 enqueue
+        this.merging = new Map(); // 本次运行里没存上、还在重试并回的：历史文件路径 → 定时器
+        this.retryMs = 1000; // 第一次重试隔多久，之后加倍
         this.sequence = 0; // 分清整份保存与 held 的先后
         this.quitting = false;
     }
@@ -423,10 +427,10 @@ class HistoryMutationQueue {
         })));
     }
 
-    /** 启动时调用：把上次退出没写上的回复并回历史。没并上的留着，读取时照样带上，下次写入或启动时再并。 */
-    async mergePending() {
-        // async：一份不合法时 run 会当场抛错，也只影响它自己。
-        await Promise.all([...this.pending.items].map(async ([file, [{ scope }]]) => this.run(scope, async () => {
+    /** 把另存的并回这一份历史；写不上时抛错，另存留着。 */
+    mergeFile(file, scope) {
+        return this.run(scope, async () => {
+            if (!this.pending.unmerged(file)) return;
             if (!await fs.pathExists(file)) {
                 const topic = path.dirname(file), owner = path.dirname(path.dirname(topic));
                 if (await fs.pathExists(topic)) return; // 话题还在，历史暂时不见：先留着
@@ -436,7 +440,48 @@ class HistoryMutationQueue {
             const history = await this.readDisk(file), merged = this.pending.merge(file, history);
             if (merged === history) this.pending.settle(file);
             else await this.write(scope, merged, { requireExisting: true });
-        })).map(merging => merging.catch(error => this.logger.warn('[PendingReplies] 上次没写上的回复暂时没能并回，先留着:', error.message))));
+        });
+    }
+
+    /**
+     * 本次运行里没存上、已另存成 file 的一条：当场登记，读取时带上，用户删掉就不再回来；能写时按时间并回，不用等重启。
+     * onSettled：已并回，或用户、话题不要它了。应用正在退出时不接，留给下次启动。
+     */
+    adopt({ scope, message, file, onSettled = null }) {
+        if (this.disposed || this.quitting) return;
+        const historyPath = this.getHistoryPath(scope.itemId, scope.topicId);
+        this.pending.register(historyPath, { file, scope, replies: [message], served: false, onSettled });
+        if (!this.merging.has(historyPath)) void this.mergeUntilDone(historyPath, scope, this.retryMs);
+    }
+
+    async mergeUntilDone(file, scope, delay) {
+        this.merging.set(file, null);
+        try { await this.mergeFile(file, scope); }
+        catch (error) { this.logger.warn('[PendingReplies] 没存上的回复暂时还写不进去，稍后再试:', error.message); }
+        if (this.disposed || this.quitting || !this.pending.unmerged(file)) return void this.merging.delete(file);
+        const timer = setTimeout(() => void this.mergeUntilDone(file, scope, Math.min(delay * 2, MERGE_RETRY_MAX_MS)), delay);
+        timer.unref?.();
+        this.merging.set(file, timer);
+    }
+
+    /** 话题（不给 topicId 就是整个助手或群）已删除：没并回的、还没人存的都不要了。 */
+    topicDeleted(descriptor) {
+        const { itemId, topicId } = descriptor;
+        const target = topicId ? this.getHistoryPath(itemId, topicId) : path.resolve(this.userDataDir, validateSegment(itemId)) + path.sep;
+        const gone = file => (topicId ? file === target : file.startsWith(target));
+        for (const file of [...this.pending.items.keys()]) if (gone(file)) this.pending.settle(file);
+        for (const [id, entry] of this.held) {
+            if (!gone(entry.file)) continue;
+            this.held.delete(id);
+            entry.onSettled?.();
+        }
+        this.onTopicDeleted?.(descriptor);
+    }
+
+    /** 启动时调用：把上次退出没写上的回复并回历史。没并上的留着，读取时照样带上，下次写入或启动时再并。 */
+    async mergePending() {
+        // async：一份不合法时 run 会当场抛错，也只影响它自己。
+        await Promise.all([...this.pending.items].map(async ([file, [{ scope }]]) => this.mergeFile(file, scope)).map(merging => merging.catch(error => this.logger.warn('[PendingReplies] 上次没写上的回复暂时没能并回，先留着:', error.message))));
     }
 
     async idle() {
@@ -584,6 +629,7 @@ class HistoryMutationQueue {
     async dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        for (const timer of this.merging.values()) clearTimeout(timer);
         await Promise.allSettled([...this.queues.values(), ...this.ownerBarriers.values()]);
         this.queues.clear();
         this.ownerBarriers.clear();

@@ -652,6 +652,7 @@ function initialize(context) {
             if (await fs.pathExists(agentDir)) await fs.remove(agentDir);
             await forgetPortraitDisplayImages(portraitFiles, portraitCacheDir());
             await context.historyMutationQueue.runOwner(agentId, () => fs.remove(userDataAgentDir));
+            context.historyMutationQueue.topicDeleted?.({ itemId: agentId, itemType: 'agent' });
             await clearTrajectoriesOfOwner({ agentId }); // 侧栏「调用轨迹」按话题落盘的请求记录，助手没了就一起删
             agentConfigManager.clearCache(agentId);
             invalidateCaches();

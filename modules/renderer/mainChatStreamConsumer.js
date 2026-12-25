@@ -49,6 +49,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
     let preparedType = null;
     const managed = initialEvent.mainLane === true;
     let mainMessage = null;
+    let unsaved = false; // 正文收完了，但主进程没能把它写进历史（群聊）
     const projection = capabilities.resolveProjection?.(messageId) || null;
     let accumulatedText = '';
     const nativeCalls = createNativeToolCallStream();
@@ -187,6 +188,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
                 if (msg?.id !== messageId || msg.agentId !== context.agentId || msg.topicId !== context.topicId
                     || msg.role !== 'assistant' || event.streamOperationId !== operationId) throw new Error('Invalid stream terminal identity');
                 mainMessage = msg;
+                unsaved = event.unsaved === true;
             }
             context = { ...context, ...(event.context || {}) };
             if (preparedType === null) {
@@ -277,7 +279,8 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             let finalized;
             try {
                 finalized = await capabilities.persistTerminal(initialEvent.hosted ? { ...projected, hosted: true } : projected);
-                notify('setPersistenceState', messageId, 'saved');
+                notify('setPersistenceState', messageId, unsaved ? 'unsaved' : 'saved');
+                if (unsaved) notify('onUnsaved', { context, messageId });
             } catch (persistenceError) {
                 // 最终 DOM 已按乐观策略完成投影；持久化失败必须留下明确、可诊断的未保存状态，
                 // 不能让用户把当前可见消息误认为已经写入 durable history。

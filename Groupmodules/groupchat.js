@@ -419,6 +419,27 @@ async function appendGroupHistoryMessage(groupId, topicId, message) {
     return history;
 }
 
+const SAVE_RETRY_MS = [100, 300, 600]; // 历史文件被别的程序开着，多半一会儿就放开
+/**
+ * 交出并写入一条回复。写不上时抛出的错误带 replyUnsaved：正文已经收完，只是没存上，
+ * 调用方不能当成生成失败，再拿报错说明去占它的位置。
+ */
+async function saveGroupReply(stream, groupId, topicId, message, terminal) {
+    stream.saving(message);
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await appendGroupHistoryMessage(groupId, topicId, terminal);
+        } catch (error) {
+            if (['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) && attempt < SAVE_RETRY_MS.length) {
+                await new Promise(resolve => setTimeout(resolve, SAVE_RETRY_MS[attempt]));
+                continue;
+            }
+            console.error(`[GroupChat] 回复没能写进历史 (msgId: ${message.id}):`, error);
+            throw Object.assign(new Error(`回复未能保存：${getGroupErrorMessage(error)}`, { cause: error }), { replyUnsaved: true });
+        }
+    }
+}
+
 function setGroupStreamCallback(groupId, topicId, callback) {
     if (typeof callback === 'function') {
         groupStreamCallbacks.set(getGroupQueueKey(groupId, topicId), callback);
@@ -967,6 +988,7 @@ async function deleteAgentGroupUnlocked(groupId) {
         if (await fs.pathExists(userDataGroupDir)) {
             await fs.remove(userDataGroupDir);
         }
+        groupHistoryMutationQueue?.topicDeleted?.({ itemId: groupId, itemType: 'group' });
         console.log(`[GroupChat] AgentGroup ${groupId} 已删除。`);
         return { success: true };
     } catch (error) {
@@ -1231,8 +1253,7 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
             const terminal = admission
                 ? { ...message, admissionToken, admissionTerminal: true }
                 : message;
-            stream.saving(message);
-            const history = await appendGroupHistoryMessage(targetGroupId, targetTopicId, terminal);
+            const history = await saveGroupReply(stream, targetGroupId, targetTopicId, message, terminal);
             admissionCommitted = true;
             stream.saved(message);
             return history;
@@ -1773,6 +1794,7 @@ ${canvasData.errors || 'No errors'}
                             }
                         }
                     } catch (streamError) {
+                        if (streamError?.replyUnsaved) throw streamError;
                         trajectoryCall.finish({ error: streamError, aborted: streamError?.name === 'AbortError' });
                         if (streamError?.isChatResponseError) await reader.cancel().catch(() => {});
                         if (isWatchdogAbort(streamError, controller)) {
@@ -1862,6 +1884,7 @@ ${canvasData.errors || 'No errors'}
                 activeRequestControllers.delete(messageIdForAgentResponse);
             }
         } catch (error) {
+            if (error?.replyUnsaved) throw error;
             if (!(error instanceof Error)) error = new Error(getGroupErrorMessage(error), { cause: error });
             console.error(`[GroupChat] Error during response for Agent ${agentName}:`, error);
             const errorText = `[System Message] ${agentName} failed to respond: ${error.message}`;
@@ -2186,8 +2209,7 @@ ${canvasData.errors || 'No errors'}
             const terminal = token
                 ? { ...message, admissionToken: token, admissionTerminal: true }
                 : message;
-            stream.saving(message);
-            const history = await appendGroupHistoryMessage(targetGroupId, targetTopicId, terminal);
+            const history = await saveGroupReply(stream, targetGroupId, targetTopicId, message, terminal);
             options.admissionLifecycle?.committed();
             stream.saved(message);
             return history;
@@ -2565,6 +2587,7 @@ ${canvasData.errors || 'No errors'}
                         }
                     }
                 } catch (streamError) {
+                    if (streamError?.replyUnsaved) throw streamError;
                     trajectoryCall.finish({ error: streamError, aborted: streamError?.name === 'AbortError' });
                     if (streamError?.isChatResponseError) await reader.cancel().catch(() => {});
                     if (isWatchdogAbort(streamError, controller)) {
@@ -2656,6 +2679,7 @@ ${canvasData.errors || 'No errors'}
         }
 
     } catch (error) {
+        if (error?.replyUnsaved) throw error;
         if (!(error instanceof Error)) error = new Error(getGroupErrorMessage(error), { cause: error });
         console.error(`[GroupChat Invite] Error responding for agent ${agentName}:`, error);
         const errorText = `[System Message] ${agentName} failed to respond (invite): ${error.message}`;
@@ -2837,6 +2861,7 @@ async function deleteGroupTopicUnlocked(groupId, topicIdToDelete) {
         const desc = getGroupHistoryDescriptor(groupId, topicIdToDelete);
         await groupHistoryMutationQueue.run(desc, removeHistory);
         groupHistoryMutationQueue.invalidateCache?.(desc);
+        groupHistoryMutationQueue.topicDeleted?.(desc);
     } else {
         await removeHistory();
     }

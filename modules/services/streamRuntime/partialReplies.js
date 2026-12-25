@@ -120,16 +120,23 @@ function createPartialReplies({ dir, saveEveryMs = SAVE_EVERY_MS, maxChars = MAX
             entry.timer = setTimer(() => { entry.timer = null; save(run); }, saveEveryMs);
         },
         save, remove,
-        /** 没能写进历史，宿主不会再试：最后存一份留着，下次启动并回；release 时删掉。 */
-        keep(run) {
+        /**
+         * 没能写进历史，也不会再试：最后存一份留着，下次启动并回。
+         * 给了 onKept：存完交给它，之后由它删掉文件；没给：release 时删掉。
+         */
+        keep(run, onKept) {
             save(run);
-            const entry = finish(run);
-            if (entry) kept.set(run.operationId, entry);
-            if (!entry?.writing) return;
+            const message = buildMessage(run), entry = finish(run);
+            if (!entry) return;
+            if (!onKept) kept.set(run.operationId, entry);
+            const { itemId, itemType, topicId } = run;
             closing.add(entry);
-            entry.writing.then(() => closing.delete(entry));
+            void Promise.resolve(entry.writing).then(() => {
+                closing.delete(entry);
+                if (message && !entry.dropped) onKept?.({ scope: { itemId, itemType, topicId }, message, file: entry.file });
+            });
         },
-        /** keep 的那条后来写进了历史，或用户不要了。 */
+        /** keep 留着的那条后来写进了历史，或用户不要了。 */
         release(run) {
             discard(kept.get(run.operationId));
             kept.delete(run.operationId);

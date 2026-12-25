@@ -2,14 +2,15 @@
 export function createUnsavedReplyRecovery(root, services) {
     const doc = root.ownerDocument;
     const pending = new Map();
-    const keyOf = (context, id) => JSON.stringify([context?.agentId, context?.topicId, id]);
+    const ownerOf = context => (context?.isGroupMessage ? context.groupId : context?.agentId);
+    const keyOf = (context, id) => JSON.stringify([ownerOf(context), context?.topicId, id]);
     let observer;
 
     function refresh() {
         const itemId = services.getSelection()?.id;
         const topicId = services.getTopicId();
         for (const entry of pending.values()) {
-            if (entry.context.agentId !== itemId || entry.context.topicId !== topicId) {
+            if (ownerOf(entry.context) !== itemId || entry.context.topicId !== topicId) {
                 entry.notice.remove();
                 entry.preview?.remove();
                 continue;
@@ -18,28 +19,37 @@ export function createUnsavedReplyRecovery(root, services) {
             const original = Array.from(nodes).find(node => node !== entry.preview
                 && node.dataset.messageId === entry.message.id);
             if (original) entry.preview?.remove();
+            else if (entry.context.isGroupMessage) { entry.notice.remove(); continue; } // 历史读取时带着它，不用另画
             if (!original && !root.contains(entry.preview)) {
                 const bubble = doc.createElement('article');
                 bubble.className = 'message-item assistant';
                 bubble.dataset.messageId = entry.message.id;
+                bubble._vcpMessageModel = entry.message; // 右键菜单从这里认出它
                 const body = doc.createElement('div');
                 body.className = 'md-content';
                 body.style.whiteSpace = 'pre-wrap';
                 body.textContent = entry.message.content;
                 bubble.append(body);
-                root.append(bubble);
                 entry.preview = bubble;
             }
+            if (!original) place(entry, Array.from(nodes));
             const host = original || entry.preview;
             host.dataset.vcpPersistenceState = 'unsaved';
             if (entry.notice.parentNode !== host) host.append(entry.notice);
         }
     }
 
+    /** 补画的气泡放在比它早的消息后面：切回话题时历史还在陆续画出来，先画的位置会不对。 */
+    function place({ preview, message }, nodes) {
+        const earlier = nodes.findLast(node => node !== preview && !(Number(node._vcpMessageModel?.timestamp) > message.timestamp));
+        if (!earlier) { if (!root.contains(preview)) root.append(preview); }
+        else if (nodes[nodes.indexOf(earlier) + 1] !== preview) earlier.after(preview);
+    }
+
     function settle(context, id) {
         const entry = pending.get(keyOf(context, id));
         if (!entry) return false;
-        pending.delete(keyOf(context, id));
+        drop(keyOf(context, id));
         const host = entry.notice.parentNode;
         entry.notice.remove();
         if (host) {
@@ -48,8 +58,41 @@ export function createUnsavedReplyRecovery(root, services) {
             host.removeAttribute('aria-label');
             host.removeAttribute('title');
         }
-        if (!pending.size) { observer?.disconnect(); observer = null; }
         return true;
+    }
+
+    function drop(key) {
+        pending.delete(key);
+        if (!pending.size) { observer?.disconnect(); observer = null; }
+    }
+
+    /** 用户删掉了它：气泡和提示都不再补画。返回它的上下文；没有这一条时返回 null。 */
+    function discard(id) {
+        const [key, entry] = [...pending].find(([, value]) => value.message.id === id) ?? [];
+        if (!entry) return null;
+        drop(key);
+        entry.notice.remove();
+        entry.preview?.remove();
+        return entry.context;
+    }
+
+    function watch(key, entry) {
+        pending.set(key, entry);
+        if (!observer) {
+            observer = new doc.defaultView.MutationObserver(refresh);
+            observer.observe(root, { childList: true, subtree: true });
+        }
+        refresh();
+    }
+
+    /** 群聊回复没存上：由主进程重试，这里只提示，直到 settle。 */
+    function note(context, id) {
+        const key = keyOf(context, id);
+        if (!context?.isGroupMessage || !context.topicId || pending.has(key)) return;
+        const notice = doc.createElement('div');
+        notice.setAttribute('role', 'status');
+        notice.textContent = '保存失败';
+        watch(key, { context: { ...context }, message: { id }, notice, preview: null });
     }
 
     function retain(projected, error) {
@@ -70,7 +113,6 @@ export function createUnsavedReplyRecovery(root, services) {
         failed(error);
         notice.append(label, button);
         const entry = { context: { ...context }, message, notice, preview: null };
-        pending.set(key, entry);
         button.addEventListener('click', async () => {
             if (button.disabled || !pending.has(key)) return;
             button.disabled = true;
@@ -85,14 +127,10 @@ export function createUnsavedReplyRecovery(root, services) {
             }
             settle(entry.context, message.id);
         });
-        if (!observer) {
-            observer = new doc.defaultView.MutationObserver(refresh);
-            observer.observe(root, { childList: true, subtree: true });
-        }
-        refresh();
+        watch(key, entry);
     }
     return {
-        retain,
+        retain, note, discard,
         settle, // 已存上（点重试，或宿主自动补存）
         has: (context, id) => pending.has(keyOf(context, id)),
         dispose() {

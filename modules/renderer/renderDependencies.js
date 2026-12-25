@@ -94,6 +94,7 @@ export function createRenderDependencies(input = {}) {
         summarizeTopicFromMessages: commands.summarizeTopic,
         handleCreateBranch: commands.createBranch,
         interruptHandler: input.interruptHandler || null,
+        discardUnsavedReply: input.discardUnsavedReply || null,
         messageCommands,
         document: ownerDocument,
         realm: ownerWindow,
