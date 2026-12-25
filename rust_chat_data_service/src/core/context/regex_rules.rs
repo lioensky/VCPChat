@@ -17,6 +17,7 @@ impl Rule {
     /// 把存盘的 `findPattern`（`/pattern/flags`）拆开，同 `ui-helpers.js` 的 `parseRegexParts`：
     /// 按最后一个斜杠切，不是这个写法就整条不用（裸字符串不会被当成 `/x/g`）。
     /// `replace` 传 `replaceWith`，没有时传空串。
+    #[cfg(test)]
     pub fn from_find_pattern(find_pattern: &str, replace: &str) -> Option<Rule> {
         let (find, flags) = find_pattern.strip_prefix('/')?.rsplit_once('/')?;
         Some(Rule {
@@ -146,6 +147,12 @@ impl Compiled {
             && matches!(text.get(index + 1), Some(0xDC00..=0xDFFF));
         index + if pair { 2 } else { 1 }
     }
+}
+
+/// `new RegExp(source, flags).test(text)`，从头找一次；`None` 表示模式或标志不合法。
+pub fn test(text: &[u16], source: &str, flags: &str) -> Option<bool> {
+    let rule = Rule { find: source.to_owned(), flags: flags.to_owned(), replace: String::new() };
+    Some(compile(&rule)?.exec(text, 0).is_some())
 }
 
 /// `None` 表示模式或标志不合法，调用方保留原文（JS 端捕获异常后也是跳过这条规则）。

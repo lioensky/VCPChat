@@ -63,10 +63,12 @@ impl ChatCore {
         view_token: String,
         closing: CancellationToken,
     ) -> anyhow::Result<Self> {
+        let config = reconciler.config().clone();
+        let wire = context::wire::Wire::new(config.app_data.clone(), config.user_data_dir.clone());
         let store = store::Store::new(reconciler.config().app_data.join("databases").join("chat_core"));
         let history = history::History::new(reconciler, search, reconcile_lock);
         Ok(Self {
-            topics: Topics::new(history, store, closing.clone())?,
+            topics: Topics::new(history, store, wire, closing.clone())?,
             view_token: Arc::from(view_token),
             closing,
         })
@@ -96,6 +98,8 @@ pub fn command_routes() -> Router<ChatCore> {
         .route("/v1/chat/preparing", post(preparing))
         .route("/v1/chat/confirm-returned", post(confirm_returned))
         .route("/v1/chat/prepared", post(prepared))
+        .route("/v1/chat/runtime", post(runtime))
+        .route("/v1/chat/materials", post(materials))
         .route("/v1/chat/history", post(edit))
         .route("/v1/chat/waiting", post(waiting))
         .route("/v1/chat/host", post(host))
@@ -241,6 +245,30 @@ async fn confirm_returned(State(core): State<ChatCore>, Json(target): Json<Entri
 
 async fn prepared(State(core): State<ChatCore>, Json(request): Json<Prepared>) -> Answer {
     core.topics.prepared(request).await?;
+    Ok(OK)
+}
+
+/// 主进程整份推来的运行态：只放在内存里，下次推送整份替换。
+async fn runtime(State(core): State<ChatCore>, body: String) -> Answer {
+    let state = context::wire::parse_json(&body).map_err(ServiceError::InvalidRequest)?;
+    core.topics.wire().push(state).map_err(ServiceError::InvalidRequest)?;
+    Ok(OK)
+}
+
+/// 主进程对 `materials` 帧的答复。正文按 JS 的语义解析：材料里的文本可能含半个代理对。
+async fn materials(State(core): State<ChatCore>, body: String) -> Answer {
+    let invalid = |reason: &str| ServiceError::InvalidRequest(reason.into());
+    let answer = context::wire::parse_json(&body).map_err(ServiceError::InvalidRequest)?;
+    let text = |value: Option<&reply::js::Value>| value.and_then(|value| value.as_str()).map(String::from_utf16_lossy);
+    let mut topic = String::new();
+    context::write_json(&mut topic, answer.get("topic").ok_or_else(|| invalid("缺少 topic"))?);
+    let answer = topic::MaterialsAnswer {
+        topic: serde_json::from_str(&topic).map_err(|_| invalid("无效的 topic"))?,
+        id: text(answer.get("id")).ok_or_else(|| invalid("缺少 id"))?,
+        materials: answer.get("materials").and_then(|list| list.as_arr()).map(<[_]>::to_vec),
+        error: text(answer.get("error")),
+    };
+    core.topics.materials(answer).await?;
     Ok(OK)
 }
 

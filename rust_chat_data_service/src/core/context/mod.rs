@@ -3,9 +3,7 @@
 //!
 //! 入口是 [`build`]：输入是文件内容、主进程推送的运行态、按需取来的材料。缺材料时返回
 //! [`Failure::Missing`]，调用方向主进程取到后再调一次；普通请求一次就成。
-//! 尚未接入话题所有者，`prepare` 仍是现行路径。
-// 接入之前只有测试在调用；接入后去掉这一行。
-#![allow(dead_code)]
+//! 话题所有者经 [`wire`] 调用：单聊话题的请求由核心自己组装并发出。
 
 mod body;
 mod content;
@@ -17,10 +15,12 @@ mod rules;
 mod select;
 mod system;
 mod turns;
+pub mod wire;
 
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
 
 use crate::core::reply::js::{eq, u, JsStr, Value};
 use crate::core::upstream::Transport;
@@ -32,7 +32,8 @@ const CONTINUE_PROMPT: &str = "[系统提示:] 请结合最新上下文继续刚
 const CANVAS_PLACEHOLDER: &str = "{{VCPChatCanvas}}";
 const WORKSPACE_HINT: &str = "{{VCPChatWorkSpace";
 
-/// 核心决定发起的一次回复（今天 `prepare` 帧里的字段）。
+/// 核心决定发起的一次回复。
+#[derive(Clone)]
 pub struct Request {
     pub owner_id: String,
     pub topic_id: String,
@@ -42,6 +43,8 @@ pub struct Request {
     pub automatic: bool,
     pub continuation: bool,
     pub prompt: Option<String>,
+    /// 重新回复要换掉的消息：请求发出时才从历史里移除，组装时当它们不存在。
+    pub replaces: Vec<String>,
 }
 
 /// 只依赖文件的输入，由 [`inputs::load`] 读出。
@@ -63,15 +66,26 @@ pub struct Runtime {
     /// 当前曲目，没有播放时为 None。
     pub song: Option<Value>,
     /// 这个 Agent 要追加到系统提示词后的文字（桌宠的情绪与动作说明等），已按当前提示词决定好加哪几段。
+    /// 只有夹具测试直接给；运行时给的是下面的 `append_rules`，组装时再定。
     pub system_append: Option<JsStr>,
+    /// 主进程推来的追加段落，各带“系统提示词匹配就不加”的条件。
+    pub append_rules: Vec<AppendRule>,
     /// 这个话题的 ProjectForge 首页。
     pub project_home: Option<Value>,
     /// 某一时刻（毫秒）本机时间比 UTC 快的分钟数。
-    pub utc_offset_minutes: fn(f64) -> i32,
+    pub utc_offset_minutes: Arc<dyn Fn(f64) -> i32 + Send + Sync>,
+}
+
+/// `systemAppend[agentId]` 的一段。
+#[derive(Clone)]
+pub struct AppendRule {
+    pub text: JsStr,
+    /// ECMAScript 正则的 `(source, flags)`；没有条件时为 None。
+    pub unless: Option<(String, String)>,
 }
 
 /// 按需向主进程取的材料：大、易变，或只有 JS 能算。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Materials {
     /// 附件来源 → base64 帧；读不到时为 None。
     pub attachment_frames: Vec<(JsStr, Option<Vec<Value>>)>,
@@ -85,7 +99,7 @@ pub struct Materials {
     pub sanitized: Vec<(JsStr, bool, JsStr)>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Need {
     AttachmentFrames { source: JsStr },
     /// `attachment` 是合并了 `_fileManagerData` 的附件，原样交给主进程的 `readLiveReference`。
@@ -113,18 +127,24 @@ pub struct Built {
     pub name: Option<String>,
 }
 
+/// `JSON.stringify(value)`
+pub fn write_json(out: &mut String, value: &Value) {
+    jsx::write_value(out, value);
+}
+
 fn invalid<T>(reason: &str) -> Result<T, Failure> {
     Err(Failure::Invalid(reason.into()))
 }
 
-pub fn build(inputs: &Inputs, runtime: &Runtime, materials: &Materials) -> Result<Built, Failure> {
+/// 组装之前就能判定发不出去的情形（`prepareCoreReply` 开头的几项检查）。
+pub fn validate(inputs: &Inputs) -> Result<Transport, Failure> {
     let Inputs { request, settings, config, .. } = inputs;
     if !matches!(config, Value::Obj(_)) || truthy(config.get("error")) {
         return invalid("无法读取目标话题");
     }
-    let Some(history) = inputs.history.as_arr().filter(|history| !history.iter().any(|m| matches!(m, Value::Null))) else {
+    if inputs.history.as_arr().is_none_or(|history| history.iter().any(|m| matches!(m, Value::Null))) {
         return invalid("无法读取目标话题");
-    };
+    }
     if !truthy(settings.get("vcpServerUrl")) {
         return invalid("VCP 服务器 URL 未配置");
     }
@@ -132,22 +152,55 @@ pub fn build(inputs: &Inputs, runtime: &Runtime, materials: &Materials) -> Resul
     if owner.is_empty() || owner.contains(['\\', '/', ':']) || owner == "." || owner == ".." {
         return invalid("无效的会话归属");
     }
-    let transport = body::transport(settings)?;
+    body::transport(settings)
+}
+
+pub fn build(inputs: &Inputs, runtime: &Runtime, materials: &Materials) -> Result<Built, Failure> {
+    let Inputs { request, config, .. } = inputs;
+    let transport = validate(inputs)?;
+    let history = inputs.history.as_arr().unwrap_or_default();
+    let owner = &request.owner_id;
 
     let mut needs = Needs::new();
     let (messages, hosted_fc) = window_side(inputs, history, runtime, materials, &mut needs);
     let body = body::finish(messages, hosted_fc, inputs, runtime, materials, &mut needs)?;
     if !needs.is_empty() {
-        let mut unique = Needs::new();
-        for need in needs {
-            if !unique.contains(&need) {
-                unique.push(need);
-            }
-        }
-        return Err(Failure::Missing(unique));
+        return Err(Failure::Missing(unique(needs)));
     }
     let name = system::agent_name(config, owner);
     Ok(Built { body: body.into_bytes(), transport, name: str_of(Some(&name)).map(String::from_utf16_lossy) })
+}
+
+fn unique(needs: Needs) -> Needs {
+    let mut unique = Needs::new();
+    for need in needs {
+        if !unique.contains(&need) {
+            unique.push(need);
+        }
+    }
+    unique
+}
+
+/// 这次回复能读到的历史：没有思考占位，也没有将被换掉的消息（`readableHistory`）。
+pub fn readable(inputs: &Inputs) -> Vec<Value> {
+    let replaced = |message: &Value| {
+        str_of(message.get("id")).is_some_and(|id| inputs.request.replaces.iter().any(|gone| eq(id, gone)))
+    };
+    let history = inputs.history.as_arr().unwrap_or_default();
+    history.iter().filter(|message| !truthy(message.get("isThinking")) && !replaced(message)).cloned().collect()
+}
+
+/// 这次回复的临时提示：续写用固定句；自动回复用 `prompt` 或默认邀请语；否则用 `prompt`。
+pub fn temporary_prompt(request: &Request) -> Option<JsStr> {
+    let prompt = request.prompt.as_deref().filter(|prompt| !prompt.is_empty());
+    let temporary = if request.continuation {
+        Some(CONTINUE_PROMPT)
+    } else if request.automatic {
+        Some(prompt.unwrap_or(DEFAULT_INVITE))
+    } else {
+        prompt
+    };
+    temporary.map(u)
 }
 
 /// 窗口一侧（`coreReplyRequest.js` 与 `chatContextPipeline.js` 的 `assembleRequestMessages`）。
@@ -158,25 +211,41 @@ fn window_side(
     materials: &Materials,
     needs: &mut Needs,
 ) -> (Vec<Message>, Option<JsStr>) {
-    let Inputs { request, config, .. } = inputs;
-    let readable: Vec<Value> = history.iter().filter(|message| !truthy(message.get("isThinking"))).cloned().collect();
+    let _ = history;
+    let request = &inputs.request;
     // 续写与自动回复时不认“当前用户消息”。
     let answers = request.answers.as_deref().filter(|id| !id.is_empty() && !request.automatic && !request.continuation);
-    let prompt = request.prompt.as_deref().filter(|prompt| !prompt.is_empty());
-    let temporary = if request.continuation {
-        Some(CONTINUE_PROMPT)
-    } else if request.automatic {
-        Some(prompt.unwrap_or(DEFAULT_INVITE))
-    } else {
-        prompt
-    };
-    let temporary = temporary.map(u).filter(|prompt| !blank(prompt));
+    let assembly = Assembly { readable: readable(inputs), current: answers, temporary: temporary_prompt(request), frames: true };
+    assemble(inputs, &assembly, runtime, materials, needs)
+}
+
+/// 一次窗口侧组装的取舍：正式请求与发送前的预算核对用同一条管线，只是历史、当前消息与附件帧不同。
+pub struct Assembly<'a> {
+    pub readable: Vec<Value>,
+    /// 当前用户消息的标识（`currentUserMessageId`）。
+    pub current: Option<&'a str>,
+    pub temporary: Option<JsStr>,
+    /// 是否内联附件帧；预算核对只估文字。
+    pub frames: bool,
+}
+
+/// `chatContextPipeline.js` 的 `assembleRequestMessages`。
+pub fn assemble(
+    inputs: &Inputs,
+    assembly: &Assembly,
+    runtime: &Runtime,
+    materials: &Materials,
+    needs: &mut Needs,
+) -> (Vec<Message>, Option<JsStr>) {
+    let Inputs { request, config, .. } = inputs;
+    let (readable, answers) = (&assembly.readable, assembly.current);
+    let temporary = assembly.temporary.clone().filter(|prompt| !blank(prompt));
 
     let rules = rules::resolve(rules::combine(inputs.rules_official.as_ref(), inputs.rules_user.as_ref()), config.get("conversationOverrides"));
     let strip_rules = config.get("stripRegexes").and_then(Value::as_arr).unwrap_or_default();
-    let depths = turns::depths(&readable);
+    let depths = turns::depths(readable);
 
-    let retained = select::window(select::effective(&readable), config);
+    let retained = select::window(select::effective(readable), config);
     let mut outbound: Vec<Value> = retained.into_iter().flat_map(select::expand_hosted).collect();
     let prompt_at = temporary.map(|prompt| {
         outbound.push(obj(vec![("role", text("user")), ("content", Value::Str(prompt))]));
@@ -197,7 +266,7 @@ fn window_side(
             // 快照原文不经过任何处理。
             content::parts_of(Some(&Value::Str(text_of(message.get("content")))))
         } else {
-            content::default_parts(message, materials, needs)
+            content::default_parts(message, assembly.frames, materials, needs)
         };
         if !checkpoint {
             content::update_first_text(&mut parts, |body| match turns::depth_of(&depths, id).filter(|_| !current) {

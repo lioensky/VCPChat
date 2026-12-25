@@ -63,7 +63,7 @@ module.exports = {
         chatCoreCommand: invoke('chat-core:command', 'name', 'body'),
         chatCoreView: invoke('chat-core:view'),
         chatCoreWaiting: invoke('chat-core:waiting'),
-        chatCorePreparing: invoke('chat-core:preparing', 'topic', 'id'),
+        chatCoreCompacted: invoke('chat-core:compacted', 'topic', 'id'),
         chatCorePrepareFailed: invoke('chat-core:prepare-failed', 'topic', 'id', 'error'),
         onChatCorePrepare: on('chat-core:prepare'),
         onChatCoreFinished: on('chat-core:finished'),

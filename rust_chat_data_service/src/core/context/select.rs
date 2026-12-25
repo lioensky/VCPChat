@@ -43,6 +43,16 @@ pub fn effective(history: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
+/// `normalizeAgentContextWindowSize(...) !== null`：Agent 设了有效的条数窗口。
+pub fn windowed(config: &Value) -> bool {
+    let size = match config.get("contextMessageWindowSize") {
+        Some(Value::Str(text)) if text.is_empty() => return false,
+        value @ Some(Value::Num(_) | Value::Str(_)) => number_of(value),
+        _ => return false,
+    };
+    size.fract() == 0.0 && (1.0..=10000.0).contains(&size)
+}
+
 /// Agent 设置的条数窗口（`selectAgentContextHistory`）；不能从孤立的工具结果开始。
 pub fn window<'a>(history: Vec<&'a Value>, config: &Value) -> Vec<&'a Value> {
     let size = match config.get("contextMessageWindowSize") {

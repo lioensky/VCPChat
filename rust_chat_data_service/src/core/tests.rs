@@ -19,7 +19,8 @@ use tokio_util::sync::CancellationToken;
 use super::{
     command_routes,
     store::{Entry, Record, Store, Trigger},
-    topic::{Prepared, Submit, Submitted},
+    context::wire::parse_json,
+    topic::{MaterialsAnswer, Submit, Submitted},
     view::{Cursor, Phase, Scope},
     view_routes, ChatCore,
 };
@@ -32,12 +33,16 @@ use crate::{
 };
 use clap::Parser;
 
+mod wire;
+
 type Feed = mpsc::Receiver<Result<Vec<u8>, std::io::Error>>;
 
 #[derive(Clone, Default)]
 struct Backend {
     feeds: Arc<Mutex<Vec<Feed>>>,
     requests: Arc<Mutex<Vec<Value>>>,
+    /// 收到的请求体原文。
+    bodies: Arc<Mutex<Vec<String>>>,
     interrupts: Arc<Mutex<Vec<Value>>>,
     /// 响应带上“支持在工具返回处让出”的标记。
     handoff: Arc<AtomicBool>,
@@ -65,16 +70,29 @@ fn open_core(dir: &std::path::Path, closing: &CancellationToken) -> ChatCore {
     let config = Arc::new(ServiceConfig::from_cli(cli).unwrap());
     std::fs::create_dir_all(&config.user_data_dir).unwrap();
     let database = Database::open(&config.database_path).unwrap();
-    ChatCore::new(Reconciler::new(config, database), None, Arc::default(), "view".into(), closing.clone()).unwrap()
+    let core = ChatCore::new(Reconciler::new(config, database), None, Arc::default(), "view".into(), closing.clone()).unwrap();
+    // 主进程推来的运行态：数据目录写进系统提示词，用固定的短路径，估算才不随临时目录变。
+    core.topics.wire().push(parse_json(r#"{"userDataRoot":"/d"}"#).unwrap()).unwrap();
+    core
 }
+
+/// 默认 Agent 的提示词带工作区占位符：每次请求都要先向主进程取一次材料，
+/// 测试借这一步停在“请求还没发出”的时刻。不需要任何材料的 Agent 是 `solo`。
+const PROMPT: &str = "你是砚。{{VCPChatWorkSpace}}";
+const EXPANDED: &str = "你是砚。";
+/// 上下文上限：`TIGHT` 时一段长回复就会用完预算。
+const TIGHT: u64 = 40;
+/// 足以用完 `TIGHT` 预算的一段回复。
+const LONG: &str = "很长的内容很长的内容很长的内容很长的内容很长的内容很长的内容很长的内容很长的内容很长的内容";
 
 async fn rig() -> Rig {
     let backend = Backend::default();
     let router = Router::new()
         .route(
-            "/chat",
+            "/v1/chat/completions",
             post(|State(b): State<Backend>, body: String| async move {
                 b.requests.lock().push(serde_json::from_str(&body).unwrap());
+                b.bodies.lock().push(body);
                 let feed = b.feeds.lock().pop();
                 match feed {
                     Some(feed) => {
@@ -87,7 +105,7 @@ async fn rig() -> Rig {
             }),
         )
         .route(
-            "/interrupt",
+            "/v1/interrupt",
             post(|State(b): State<Backend>, body: String| async move {
                 let notice: Value = serde_json::from_str(&body).unwrap();
                 let slow = b.slow_prepare.load(Ordering::Relaxed);
@@ -100,7 +118,11 @@ async fn rig() -> Rig {
         .with_state(backend.clone());
     let (dir, closing) = (tempfile::tempdir().unwrap(), CancellationToken::new());
     let core = open_core(dir.path(), &closing);
-    Rig { core, backend, base: serve(router).await, dir, closing }
+    let rig = Rig { core, backend, base: serve(router).await, dir, closing };
+    rig.settings(json!({}));
+    rig.agent("a1", json!({ "name": "砚", "systemPrompt": PROMPT }));
+    rig.agent("solo", json!({ "name": "独", "systemPrompt": "你是独。" }));
+    rig
 }
 
 fn topic(id: &str) -> TopicKey {
@@ -144,49 +166,85 @@ impl Rig {
         self.core.topics.submit(self.submit_as(topic_id, json!({ "message": message(id, "user") }))).await.unwrap().id.unwrap()
     }
 
-    /// 等核心来要请求体，返回那次请求。
+    fn put(&self, file: &str, value: &Value) {
+        let path = self.dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, value.to_string()).unwrap();
+    }
+
+    /// 写 settings.json：后端地址与密钥固定，其余由调用方给。
+    fn settings(&self, fields: Value) {
+        let mut value = json!({ "vcpServerUrl": self.base, "vcpApiKey": "secret" });
+        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        self.put("settings.json", &value);
+    }
+
+    fn agent(&self, id: &str, config: Value) {
+        self.put(&format!("Agents/{id}/config.json"), &config);
+    }
+
+    /// 核心在主进程事件流上问的事：`materials`，或 `prepare`（先压缩上下文）。
+    fn asks(&self, topic_id: &str) -> Option<Value> {
+        let frame = self.frame(&mut Cursor::new(Scope::Host));
+        let of = |name: &str| frame[name].as_array().cloned().unwrap_or_default().into_iter().find(|ask| ask["topic"]["topicId"] == topic_id);
+        let mut ask = of("prepare").or_else(|| of("materials"))?;
+        // 这条回复的来由记在话题记录里。
+        let record = Store::new(self.dir.path().join("databases/chat_core")).load(&topic(topic_id))?;
+        let reply = serde_json::to_value(record.reply?).unwrap();
+        if reply["id"] != ask["id"] {
+            return None;
+        }
+        for key in ["answers", "continuation", "compress", "prompt", "options"] {
+            ask[key] = reply["entry"][key].clone();
+        }
+        ask["replaces"] = reply.get("replaced").cloned().unwrap_or_else(|| json!([]));
+        Some(ask)
+    }
+
+    /// 等核心停在“请求还没发出”的时刻，返回它问的事，附上这条回复的来由。
     async fn asked(&self, topic_id: &str) -> Value {
-        let mut found = Value::Null;
-        self.wait("prepare", || {
-            let frame = self.frame(&mut Cursor::new(Scope::Host));
-            let all = frame["prepare"].as_array().cloned().unwrap_or_default();
-            found = all.into_iter().find(|prepare| prepare["topic"]["topicId"] == topic_id).unwrap_or_default();
-            !found.is_null()
+        let mut found = None;
+        self.wait("核心来问", || {
+            found = self.asks(topic_id);
+            found.is_some()
         })
         .await;
-        found
+        found.unwrap()
     }
 
     async fn answer(&self, prepare: &Value, budget: Value) {
         self.answer_as(prepare, budget, true).await;
     }
 
-    async fn edit(&self, topic_id: &str, fields: Value) -> ServiceResult<String> {
-        let mut value = json!({ "topic": topic(topic_id) });
-        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
-        self.core.topics.edit(serde_json::from_value(value).unwrap()).await
+    /// 主进程答复材料。
+    async fn materials(&self, ask: &Value, fields: Value) -> ServiceResult<()> {
+        let answer = MaterialsAnswer {
+            topic: serde_json::from_value(ask["topic"].clone()).unwrap(),
+            id: ask["id"].as_str().unwrap().to_owned(),
+            materials: fields.get("materials").map(|list| parse_json(&list.to_string()).unwrap().as_arr().unwrap().to_vec()),
+            error: fields["error"].as_str().map(str::to_owned),
+        };
+        self.core.topics.materials(answer).await
     }
 
-    fn revision(&self, topic_id: &str) -> String {
-        sha256_hex(&std::fs::read(self.path(topic_id)).unwrap())
-    }
-
+    /// 让这次请求发出去：压缩的答“已压缩”，材料给展开后的提示词。`budget` 的 `limit` 是 100 时预算收紧，
+    /// 其余数值照用；流式与否写进 Agent 配置。
     async fn answer_as(&self, prepare: &Value, budget: Value, stream: bool) {
-        let id = prepare["id"].as_str().unwrap();
-        let prepared: Prepared = serde_json::from_value(json!({
-            "topic": prepare["topic"],
-            "id": id,
-            "request": {
-                "name": "砚", "prefixEstimate": 7, "budget": budget,
-                "transport": { "url": format!("{}/chat", self.base), "interruptUrl": format!("{}/interrupt", self.base), "apiKey": "secret" },
-                "body": { "messages": [], "stream": stream, "requestId": id },
-            },
-        }))
-        .unwrap();
-        self.core.topics.prepared(prepared).await.unwrap();
+        let limit = budget["limit"].as_u64().map(|limit| if limit == 100 { TIGHT } else { limit });
+        self.settings(json!({ "enableContextCompaction": limit.is_some() }));
+        self.agent("a1", json!({ "name": "砚", "systemPrompt": PROMPT, "streamOutput": stream, "contextTokenLimit": limit }));
+        let mut ask = prepare.clone();
+        if ask["kind"] == "compact" {
+            let done = json!({ "topic": ask["topic"], "id": ask["id"], "compacted": true });
+            self.core.topics.prepared(serde_json::from_value(done).unwrap()).await.unwrap();
+            ask = self.asked(ask["topic"]["topicId"].as_str().unwrap()).await;
+        }
+        self.materials(&ask, json!({ "materials": [{ "expanded": EXPANDED }] })).await.unwrap();
+        // 材料到了就发出：答复返回时请求已经交给后端的连接。
+        assert_eq!(self.asks(ask["topic"]["topicId"].as_str().unwrap()), None);
     }
 
-    /// 答复请求体，返回回复标识。
+    /// 让请求发出，返回回复标识。
     async fn dispatch(&self, topic_id: &str) -> String {
         self.dispatch_with(topic_id, Value::Null).await
     }
@@ -199,9 +257,7 @@ impl Rig {
 
     async fn asked_within(&self, topic_id: &str, tries: usize) -> Option<Value> {
         for _ in 0..tries {
-            let frame = self.frame(&mut Cursor::new(Scope::Host));
-            let all = frame["prepare"].as_array().cloned().unwrap_or_default();
-            if let Some(found) = all.into_iter().find(|prepare| prepare["topic"]["topicId"] == topic_id) {
+            if let Some(found) = self.asks(topic_id) {
                 return Some(found);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -216,6 +272,16 @@ impl Rig {
     fn write(&self, topic_id: &str, content: &str) {
         std::fs::create_dir_all(self.path(topic_id).parent().unwrap()).unwrap();
         std::fs::write(self.path(topic_id), content).unwrap();
+    }
+
+    async fn edit(&self, topic_id: &str, fields: Value) -> ServiceResult<String> {
+        let mut value = json!({ "topic": topic(topic_id) });
+        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        self.core.topics.edit(serde_json::from_value(value).unwrap()).await
+    }
+
+    fn revision(&self, topic_id: &str) -> String {
+        sha256_hex(&std::fs::read(self.path(topic_id)).unwrap())
     }
 
     fn history(&self, topic_id: &str) -> Vec<Value> {
@@ -409,7 +475,7 @@ async fn a_full_context_is_compressed_and_the_task_goes_on() {
     let prepare = rig.asked("t").await;
     assert_eq!(prepare["answers"], "u1");
     rig.answer(&prepare, json!({ "base": 90, "limit": 100 })).await;
-    send_all(&feed, &["很长的内容很长的内容很长的内容", RECEIPT]).await;
+    send_all(&feed, &[LONG, RECEIPT]).await;
     drop(feed);
     let next = rig.asked("t").await;
     assert_eq!((&next["continuation"], &next["compress"]), (&json!(true), &json!(true)));
@@ -534,8 +600,7 @@ async fn a_request_that_never_left_can_be_made_again() {
     rig.core.topics.resume(&topic("t")).await.unwrap();
     let second = rig.asked("t").await;
     assert_eq!((&second["answers"], second["id"] == first["id"]), (&json!("u1"), false));
-    let refused = json!({ "topic": second["topic"], "id": second["id"], "error": "找不到模型" });
-    rig.core.topics.prepared(serde_json::from_value(refused).unwrap()).await.unwrap();
+    rig.materials(&second, json!({ "error": "找不到模型" })).await.unwrap();
     rig.wait("说明原因", || rig.queue("t")["paused"] == "找不到模型").await;
     rig.core.topics.resume(&topic("t")).await.unwrap();
     assert_eq!(rig.asked("t").await["answers"], "u1");
@@ -711,14 +776,19 @@ async fn a_request_nobody_prepares_or_prepares_wrongly_pauses_the_topic() {
     rig.write("t", "[]");
     rig.send("t", "u1").await;
     let first = rig.asked("t").await;
-    rig.wait("超时暂停", || rig.queue("t")["paused"] == "请求组装超时").await;
+    rig.wait("超时暂停", || rig.queue("t")["paused"] == "请求组装超时：主进程没有给出所需的材料").await;
     assert!(rig.asked_within("t", 5).await.is_none());
     rig.core.topics.resume(&topic("t")).await.unwrap();
     let second = rig.asked("t").await;
     assert_ne!(first["id"], second["id"]);
-    let wrong = json!({ "topic": second["topic"], "id": second["id"], "request": {
-        "transport": { "url": "ftp://x", "interruptUrl": "ftp://x", "apiKey": "k" }, "body": {} } });
-    rig.core.topics.prepared(serde_json::from_value(wrong).unwrap()).await.unwrap();
+    // 答复的条数与所要的对不上。
+    rig.materials(&second, json!({ "materials": [] })).await.unwrap();
+    rig.wait("说明原因", || rig.queue("t")["paused"] == "主进程给出的材料与请求不对应").await;
+    // 设置里的服务器地址无效：材料到了也发不出去。
+    rig.core.topics.resume(&topic("t")).await.unwrap();
+    let third = rig.asked("t").await;
+    rig.settings(json!({ "vcpServerUrl": "ftp://x" }));
+    rig.materials(&third, json!({ "materials": [{ "expanded": EXPANDED }] })).await.unwrap();
     rig.wait("说明原因", || rig.queue("t")["paused"].as_str().is_some_and(|reason| reason.contains("服务器地址"))).await;
     assert_eq!((rig.ids("t"), rig.backend.requests.lock().len()), (vec!["u1".to_owned()], 0));
 }
@@ -1052,7 +1122,7 @@ async fn discarding_a_topic_stops_its_reply_and_forgets_everything() {
 async fn stopping_while_the_context_is_being_compressed_loses_nothing() {
     let rig = rig().await;
     let over = json!({ "base": 90, "limit": 100 });
-    let long = "很长的内容很长的内容很长的内容";
+    let long = LONG;
     // 一、没有别的消息在等：接续的请求还没发出就被停止。
     rig.write("t", "[]");
     let feed = rig.feed();
@@ -1064,7 +1134,7 @@ async fn stopping_while_the_context_is_being_compressed_loses_nothing() {
     drop(feed);
     let mut next = Value::Null;
     rig.wait("接续", || {
-        next = rig.frame(&mut Cursor::new(Scope::Host))["prepare"].as_array().into_iter().flatten().find(|p| p["continuation"] == true).cloned().unwrap_or_default();
+        next = rig.asks("t").filter(|ask| ask["continuation"] == true).unwrap_or_default();
         !next.is_null()
     })
     .await;
@@ -1102,7 +1172,7 @@ async fn stopping_while_the_context_is_being_compressed_loses_nothing() {
     drop(feed);
     let mut next = Value::Null;
     rig.wait("接手", || {
-        next = rig.frame(&mut Cursor::new(Scope::Host))["prepare"].as_array().into_iter().flatten().find(|p| p["answers"] == "u2").cloned().unwrap_or_default();
+        next = rig.asks("k").filter(|ask| ask["answers"] == "u2").unwrap_or_default();
         !next.is_null()
     })
     .await;
@@ -1125,7 +1195,7 @@ async fn the_saved_reply_carries_the_usage_anchor_from_the_prepared_request() {
     rig.write("t", "[]");
     let (first, second) = (rig.feed(), rig.feed());
     rig.send("t", "u1").await;
-    // `answer` 给的 prefixEstimate 是 7；预算没有用完。
+    // 请求发出时历史里只有那条提问，估算是 5；预算没有用完。
     let id = rig.dispatch_with("t", json!({ "base": 10, "limit": 100000 })).await;
     let usage = json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16 } });
     send_all(&first, &["答"]).await;
@@ -1133,7 +1203,7 @@ async fn the_saved_reply_carries_the_usage_anchor_from_the_prepared_request() {
     first.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&id, Phase::Completed).await;
     // 预算只用来决定何时中止并压缩，不进消息。
-    assert_eq!(rig.history("t")[1]["contextUsage"], json!({ "inputTokens": 12, "outputTokens": 4, "prefixEstimate": 7 }));
+    assert_eq!(rig.history("t")[1]["contextUsage"], json!({ "inputTokens": 12, "outputTokens": 4, "prefixEstimate": 5 }));
     // 没有完成的回复不留用量：它不能当作上下文估算的依据。
     rig.send("t", "u2").await;
     let stopped = rig.dispatch_with("t", json!({ "base": 10, "limit": 100000 })).await;
@@ -1252,8 +1322,7 @@ async fn a_regenerate_that_cannot_be_prepared_keeps_the_old_reply() {
     assert_eq!(prepare["replaces"], json!(["a1", "u2", "a2"]));
     let frame = rig.frame(&mut window);
     assert_eq!((&frame["turns"][0]["replaces"], frame.get("changes")), (&json!(["a1", "u2", "a2"]), None));
-    let failed: Prepared = serde_json::from_value(json!({ "topic": prepare["topic"], "id": prepare["id"], "error": "自动压缩失败" })).unwrap();
-    rig.core.topics.prepared(failed).await.unwrap();
+    rig.materials(&prepare, json!({ "error": "自动压缩失败" })).await.unwrap();
     rig.wait("暂停", || rig.queue("t")["paused"] == "自动压缩失败").await;
     assert_eq!(rig.backend.requests.lock().len(), 0);
     assert_eq!(std::fs::read(rig.path("t")).unwrap(), before);
@@ -1262,7 +1331,7 @@ async fn a_regenerate_that_cannot_be_prepared_keeps_the_old_reply() {
     // 组装超时同样不动历史。
     rig.core.topics.resume(&topic("t")).await.unwrap();
     rig.asked("t").await;
-    rig.wait("超时暂停", || rig.queue("t")["paused"] == "请求组装超时").await;
+    rig.wait("超时暂停", || rig.queue("t")["paused"] == "请求组装超时：主进程没有给出所需的材料").await;
     assert_eq!(std::fs::read(rig.path("t")).unwrap(), before);
     // 组装期间按停止：没有请求发出，旧回复留着，也不添“已中止”。
     rig.core.topics.resume(&topic("t")).await.unwrap();
@@ -1528,8 +1597,12 @@ async fn a_queue_left_by_an_older_version_is_taken_in_once() {
     first.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&one, Phase::Completed).await;
     let next = rig.asked("t").await;
-    assert_eq!((&next["automatic"], &next["prompt"]), (&json!(true), &json!("请回应")));
+    assert_eq!(next["prompt"], "请回应");
     rig.answer(&next, Value::Null).await;
+    // 来信不是“当前用户消息”：邀请语作为临时提示接在最后。
+    rig.wait("请求到达后端", || rig.backend.requests.lock().len() == 2).await;
+    let sent = rig.backend.requests.lock()[1]["messages"].as_array().unwrap().last().cloned().unwrap();
+    assert_eq!(sent, json!({ "role": "user", "content": "请回应" }));
     second.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(next["id"].as_str().unwrap(), Phase::Completed).await;
     // 处理完之后再交一次：都在历史里了，不再接收。

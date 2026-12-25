@@ -25,8 +25,9 @@ pub struct Budget {
 }
 
 pub fn estimate(inputs: &Inputs) -> Estimate {
-    let history = inputs.history.as_arr().unwrap_or_default();
-    let messages = select::effective(history);
+    // 将被换掉的消息不在这次请求里，也不算进锚点。
+    let history = super::readable(inputs);
+    let messages = select::effective(&history);
     let estimates: Vec<u64> = messages.iter().map(|message| message_tokens(message)).collect();
     let prefix_estimate = estimates.iter().sum();
     Estimate { prefix_estimate, budget: budget(&inputs.settings, &inputs.config, &messages, &estimates) }
@@ -45,6 +46,41 @@ fn budget(settings: &Value, config: &Value, messages: &[&Value], estimates: &[u6
     let prompt = prompt.map_or(0, |prompt| text_tokens(&string_of(Some(prompt))));
     let (base, fixed) = measure(messages, estimates, prompt as f64);
     (fixed < limit).then_some(Budget { base, limit })
+}
+
+/// `measureContextTokens(history, systemPrompt)`：`anchored` 即 `source === 'provider_usage'`。
+pub struct Measured {
+    pub total: f64,
+    pub fixed: f64,
+    pub anchored: bool,
+}
+
+pub fn measure_history(history: &[Value], config: &Value) -> Measured {
+    let messages = select::effective(history);
+    let estimates: Vec<u64> = messages.iter().map(|message| message_tokens(message)).collect();
+    let prompt = config.get("systemPrompt").filter(|prompt| prompt.truthy());
+    let prompt = prompt.map_or(0, |prompt| text_tokens(&string_of(Some(prompt))));
+    let (total, fixed) = measure(&messages, &estimates, prompt as f64);
+    Measured { total, fixed, anchored: messages.iter().any(|message| usage(message).is_some()) }
+}
+
+/// 组装好的一条消息按 `estimateMessageTokens` 估：只算文字与工具调用，图片段已被滤掉。
+/// 组装后的消息不带快照标记，所以快照正文也会剥一遍隐藏块，与 JS 相同。
+pub fn assembled_tokens(message: &super::body::Message) -> u64 {
+    let mut body = Vec::new();
+    match &message.content {
+        Value::Str(content) => body = content.clone(),
+        Value::Arr(parts) => {
+            for part in parts.iter().filter(|part| is(part.get("type"), "text")) {
+                body.extend(text_of(part.get("text")));
+            }
+        }
+        _ => {}
+    }
+    if !body.is_empty() {
+        body = strip_hidden_window(&body);
+    }
+    text_tokens(&body) + call_tokens(message.tool_calls.as_ref())
 }
 
 /// 汉字按 2 个字符、其余按 1 个计（长度按 UTF-16），再除以 3 向上取整。
@@ -73,7 +109,7 @@ fn either<'a>(a: Option<&'a Value>, b: Option<&'a Value>, key: &str) -> Option<&
 }
 
 /// `estimateMessageTokens`
-fn message_tokens(message: &Value) -> u64 {
+pub fn message_tokens(message: &Value) -> u64 {
     let mut body = Vec::new();
     let mut images = 0;
     match message.get("content") {
@@ -240,6 +276,7 @@ mod tests {
                 automatic: false,
                 continuation: false,
                 prompt: None,
+                replaces: Vec::new(),
             };
             let actual = estimate(&inputs::load(&dir.join("app-data"), request).unwrap());
             let expected = expected(&json(&dir.join("expected.meta.json")));
@@ -269,6 +306,7 @@ mod tests {
                     automatic: false,
                     continuation: false,
                     prompt: None,
+                    replaces: Vec::new(),
                 },
                 settings: case.get("settings").unwrap().clone(),
                 config: case.get("config").unwrap().clone(),

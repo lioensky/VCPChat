@@ -158,7 +158,7 @@ export const chatManager = (() => {
         return true;
     }
 
-    // 聊天核心要求组装请求、而上下文需要先压缩时调用。话题不在前台也能压缩；在前台时随后按文件刷新画面。
+    // 聊天核心组装请求前判断上下文需要先压缩时调用。话题不在前台也能压缩；在前台时随后按文件刷新画面。
     async function compactForCoreReply({ agentId, topicId, history, throughMessageId = null }) {
         const scope = { itemId: agentId, itemType: 'agent', topicId };
         const selected = currentSelectedItemRef.get();
@@ -2495,7 +2495,7 @@ export const chatManager = (() => {
             uiHelper.showToastNotification('刚才的编辑没有保存成功，消息未发送，草稿已保留', 'error');
             return;
         }
-        // 主窗口单聊的预算核对与自动压缩在聊天核心请求组装时进行（coreReplyRequest）；这里只剩侧聊等仍由窗口发请求的会话。
+        // 主窗口单聊的预算核对在聊天核心组装请求时进行，需要压缩时由它让窗口来做（coreReplyRequest）；这里只剩侧聊等仍由窗口发请求的会话。
         if (request?.conversation && globalSettings.enableContextCompaction === true) {
             const preflight = (afterCompaction, history) => preflightContextSend({
                 electronAPI, agentConfig, context: sendContext, createRequestTextOptions, afterCompaction,

@@ -20,7 +20,12 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
+mod assembly;
+
+pub use assembly::MaterialsAnswer;
+
 use super::{
+    context::wire::{Pending, Wire},
     history::{keep_timestamp, message_id, message_role, next_timestamp, position, with_timestamp, History, Messages},
     reply::{js, Outcome, Reply},
     store::{topic_key, Entry, Receipt, Record, ReplyRecord, Store, Trigger},
@@ -134,6 +139,8 @@ pub struct Prepared {
     pub id: String,
     pub error: Option<String>,
     pub request: Option<PreparedRequest>,
+    /// 单聊话题对 `kind: "compact"` 的答复：上下文已压缩。
+    pub compacted: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -207,6 +214,7 @@ enum Command {
     Preparing(String, Answer<()>),
     ConfirmReturned(Vec<String>, Answer<()>),
     Prepared(Prepared, Answer<()>),
+    Materials(MaterialsAnswer, Answer<()>),
 }
 
 struct Shared {
@@ -214,6 +222,7 @@ struct Shared {
     history: History,
     store: Store,
     upstream: Upstream,
+    wire: Wire,
     owners: Mutex<HashMap<String, mpsc::UnboundedSender<Command>>>,
     /// 各话题已连续自动回复的轮数；所有者空闲退出后仍要记得。
     rounds: Mutex<HashMap<String, u32>>,
@@ -227,12 +236,13 @@ struct Shared {
 pub struct Topics(Arc<Shared>);
 
 impl Topics {
-    pub fn new(history: History, store: Store, closing: CancellationToken) -> anyhow::Result<Self> {
+    pub fn new(history: History, store: Store, wire: Wire, closing: CancellationToken) -> anyhow::Result<Self> {
         Ok(Self(Arc::new(Shared {
             views: Views::default(),
             history,
             store,
             upstream: Upstream::new()?,
+            wire,
             owners: Mutex::default(),
             rounds: Mutex::default(),
             crashed: Mutex::default(),
@@ -403,6 +413,16 @@ impl Topics {
         self.ask(&topic, |answer| Command::Prepared(prepared, answer)).await
     }
 
+    pub fn wire(&self) -> &Wire {
+        &self.0.wire
+    }
+
+    /// 主进程对 `materials` 帧的答复。
+    pub async fn materials(&self, answer: MaterialsAnswer) -> ServiceResult<()> {
+        let topic = answer.topic.clone();
+        self.ask(&topic, |reply| Command::Materials(answer, reply)).await
+    }
+
     /// 等待所有话题收尾。调用前应已触发 `closing`。
     pub async fn finish(&self) {
         self.0.tasks.close();
@@ -489,6 +509,8 @@ struct Owner {
     /// 当前回复所回应的用户消息是何时入场的；只在本次运行内有效，重启后不再撤回。
     asked_at: Option<Instant>,
     prepare_until: Option<Instant>,
+    /// 单聊话题正在组装的请求：已取到的材料、在等什么。
+    assembly: Option<Pending>,
     /// 上次运行留下的排队：消息可能已经入场，仍要回复。
     redo: HashSet<String>,
     /// 记录与磁盘不一致，等待重试。
@@ -522,6 +544,7 @@ impl Owner {
             rounds,
             asked_at: None,
             prepare_until: None,
+            assembly: None,
             redo: HashSet::new(),
             dirty: false,
             retry: None,
@@ -776,6 +799,11 @@ impl Owner {
                 self.project();
                 let _ = answer.send(result);
             }
+            Command::Materials(materials, answer) => {
+                let result = self.materials(materials).await;
+                self.project();
+                let _ = answer.send(result);
+            }
         }
     }
 
@@ -990,6 +1018,7 @@ impl Owner {
     fn drop_reply(&mut self, phase: Phase) {
         let id = self.reply_id();
         self.prepare_until = None;
+        self.assembly = None;
         self.shared.views.close_prepare(&id);
         self.live = None;
         self.unsaved = None;
@@ -1019,6 +1048,7 @@ impl Owner {
     async fn retract(&mut self, question: Entry) -> ServiceResult<()> {
         let id = self.reply_id();
         self.prepare_until = None;
+        self.assembly = None;
         self.shared.views.close_prepare(&id);
         self.live = None;
         self.record.reply = None;
@@ -1232,7 +1262,11 @@ impl Owner {
             // 没记下也照常进行：重启后重复入场会被消息标识挡住，尚未发出的请求只会暂停等待。
             let _ = self.persist().await;
             if self.record.reply.is_some() {
-                self.ask_prepare(automatic);
+                if self.assembles() {
+                    self.begin_assembly(automatic).await;
+                } else {
+                    self.ask_prepare(automatic);
+                }
                 return;
             }
         }
@@ -1313,6 +1347,7 @@ impl Owner {
     /// 请求没有发出：意图回到队首，用户继续时重来。
     fn requeue(&mut self, reason: String) {
         self.prepare_until = None;
+        self.assembly = None;
         let Some(reply) = self.record.reply.take() else { return };
         self.shared.views.close_prepare(&reply.id);
         self.shared.views.set_phase(&reply.id, Phase::Failed, Some(reason.clone()));
@@ -1321,6 +1356,9 @@ impl Owner {
     }
 
     async fn prepared(&mut self, prepared: Prepared) -> ServiceResult<()> {
+        if self.assembles() {
+            return self.compacted(prepared).await;
+        }
         let stale = || ServiceError::Conflict("这条回复不再需要请求".into());
         if self.live.is_some() || self.unsaved.is_some() || self.reply_id() != prepared.id || prepared.id.is_empty() {
             return Err(stale());
@@ -1339,8 +1377,13 @@ impl Owner {
                 return self.persist().await;
             }
         };
+        self.send(&prepared.id, request, stream).await
+    }
+
+    /// 请求确定要发：记下“已发出”、移除被替换的消息、连上后端。
+    async fn send(&mut self, id: &str, request: PreparedRequest, stream: bool) -> ServiceResult<()> {
         self.prepare_until = None;
-        self.shared.views.close_prepare(&prepared.id);
+        self.shared.views.close_prepare(id);
         if let Some(reply) = &mut self.record.reply {
             reply.sent = true;
         }
@@ -1485,7 +1528,7 @@ impl Owner {
             }
         }
         if self.prepare_until.is_some_and(|at| at <= now) {
-            self.requeue("请求组装超时".into());
+            self.requeue(self.timeout_reason());
             let _ = self.persist().await;
         }
         if self.held.as_ref().is_some_and(|(_, until)| *until <= now) {
@@ -1513,6 +1556,7 @@ impl Owner {
     async fn settle(&mut self, phase: Phase, error: Option<String>) {
         let id = self.reply_id();
         self.prepare_until = None;
+        self.assembly = None;
         self.shared.views.close_prepare(&id);
         let live = self.live.take();
         let mut reply = Reply::default();

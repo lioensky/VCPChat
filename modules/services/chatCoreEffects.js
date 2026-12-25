@@ -1,8 +1,8 @@
 'use strict';
 
 // 核心回复的附带功能：请求与响应流都不经过主进程，这里照主进程事件流喂给原来挂在请求代码上的功能
-// （挂钩的桌宠等、调用记录与心情），并在回复结束时通知主窗口。
-const { normalizeUsage } = require('../modelTrajectory');
+// （挂钩的桌宠等、模型使用次数、调用记录与心情），并在回复结束时通知主窗口。
+const { beginTrajectoryCall, normalizeUsage, sessionKeyFromContext, sourceFromContext } = require('../modelTrajectory');
 
 const SETTLED = new Set(['completed', 'cancelled', 'failed', 'retracted']);
 const REPORTED_LIMIT = 500;
@@ -18,13 +18,31 @@ function usageOf(turn, message) {
     return { prompt_tokens: input, completion_tokens: output };
 }
 
-function createChatCoreEffects({ hooks, send }) {
-    const replies = new Map(); // 回复标识 -> { topic, message, context, call, seen }
+/** 调用记录与心情共用一个句柄：请求发出时开始，回复的分片与结局都喂给它。 */
+function beginTrackedCall({ id, context, body }) {
+    const { observeAgentMood, teeCall } = require('../agentMood');
+    const { messages, ...params } = body;
+    return teeCall(beginTrajectoryCall({
+        sessionKey: sessionKeyFromContext(context),
+        requestId: id,
+        source: sourceFromContext(context),
+        model: body.model,
+        params,
+        messages,
+    }), observeAgentMood({ context, messages, messageId: id }));
+}
+
+function createChatCoreEffects({
+    hooks, send, logger = console,
+    beginCall = beginTrackedCall,
+    recordModelUsage = model => require('../modelUsageTracker').recordModelUsage(model),
+}) {
+    const replies = new Map(); // 回复标识 -> { topic, message, context, call, seen, started }
     const reported = new Set(); // 重连后的第一帧会再给一遍刚结束的回复
 
     function replyOf(id) {
         let reply = replies.get(id);
-        if (!reply) replies.set(id, reply = { topic: null, message: null, context: null, call: null, seen: [] });
+        if (!reply) replies.set(id, reply = { topic: null, message: null, context: null, call: null, seen: [], started: false });
         return reply;
     }
 
@@ -76,23 +94,24 @@ function createChatCoreEffects({ hooks, send }) {
         reply.call = null;
     }
 
-    /** 组装请求时登记：此后这条回复的内容转给挂钩功能与调用记录。 */
-    function track(id, context, call) {
-        // 组装还没做完回复就结束了（例如随即停止）：不会再有结束帧，当场收尾。
-        if (reported.has(id)) {
-            call?.finish({ aborted: true });
-            emit(id, { context }, { type: 'end', aborted: true });
-            return;
-        }
-        const reply = replyOf(id);
-        reply.call?.finish({ aborted: true }); // 重连后同一请求会再组装一次
-        Object.assign(reply, { context, call });
-    }
-
-    /** 请求没能交给核心，或再也看不到它的结局：收掉已经开始的附带功能。 */
-    function abandon(id, error) {
-        const reply = replies.get(id);
-        if (reply) finishEffects(id, reply, 'failed', error);
+    // 核心把请求发出去了（sent）：从这一刻起，这条回复的内容转给挂钩功能与调用记录。
+    // 重连后的第一帧会再给一遍 sent，已经开始的不重来；每一项各自兜住，出错不打断事件流。
+    function start(id, reply, sent) {
+        if (reply.started || !reply.topic) return;
+        reply.started = true;
+        const body = sent.body && typeof sent.body === 'object' ? sent.body : {};
+        const context = {
+            agentId: reply.topic.ownerId, topicId: reply.topic.topicId, itemType: 'agent',
+            agentName: sent.name ?? null, coreReply: id,
+        };
+        reply.context = context;
+        const guarded = (label, run) => {
+            try { return run(); } catch (error) { logger.error(`[ChatCore] ${label}`, error); return null; }
+        };
+        guarded('request-start hook failed', () => hooks.emit('chat:request-start', id, context));
+        guarded('model usage not recorded', () => Promise.resolve(recordModelUsage(body.model))
+            .catch(error => logger.error('[ChatCore] model usage not recorded', error)));
+        reply.call = guarded('call record not started', () => beginCall({ id, context, body }));
     }
 
     function finished(id, reply, phase, error) {
@@ -103,7 +122,7 @@ function createChatCoreEffects({ hooks, send }) {
     function drop(id, error) {
         const reply = replies.get(id);
         if (!reply) return;
-        abandon(id, error);
+        finishEffects(id, reply, 'failed', error);
         replies.delete(id);
         finished(id, reply, 'failed', error);
     }
@@ -125,6 +144,8 @@ function createChatCoreEffects({ hooks, send }) {
             }
             const reply = replies.get(turn.id);
             if (!reply) continue;
+            // 同一帧里 sent 可能和头几段内容一起到：先开始，再转内容。
+            if (turn.sent) start(turn.id, reply, turn.sent);
             if (reply.context) for (const item of turn.append || []) append(turn.id, reply, item, frame.reset === true);
             if (!SETTLED.has(turn.phase)) continue;
             if (turn.settled?.message) reply.message = turn.settled.message;
@@ -141,7 +162,7 @@ function createChatCoreEffects({ hooks, send }) {
         }
     }
 
-    return { accept, track, abandon };
+    return { accept };
 }
 
 module.exports = { createChatCoreEffects };

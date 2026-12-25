@@ -28,19 +28,6 @@ pub fn has(text: &[u16], needle: &str) -> bool {
     find(text, &u(needle), 0).is_some()
 }
 
-/// `text.replaceAll(needle, () => with)`
-pub fn replace_all(text: &[u16], needle: &[u16], with: &[u16]) -> JsStr {
-    let mut out = Vec::with_capacity(text.len());
-    let mut cursor = 0;
-    while let Some(at) = find(text, needle, cursor).filter(|_| !needle.is_empty()) {
-        out.extend_from_slice(&text[cursor..at]);
-        out.extend_from_slice(with);
-        cursor = at + needle.len();
-    }
-    out.extend_from_slice(&text[cursor..]);
-    out
-}
-
 /// 正则里 `^`、`$`（m 标志）认的行结束符。
 pub fn is_line_end(c: u16) -> bool {
     matches!(c, 10 | 13 | 0x2028 | 0x2029)

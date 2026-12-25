@@ -540,7 +540,7 @@ fn frames(attachment: &Value, data: &Value, materials: &Materials, needs: &mut N
 }
 
 /// `buildDefaultMessageContent`
-pub fn default_parts(message: &Value, materials: &Materials, needs: &mut Needs) -> Vec<Value> {
+pub fn default_parts(message: &Value, with_frames: bool, materials: &Materials, needs: &mut Needs) -> Vec<Value> {
     let original = parts_of(message.get("content"));
     let texts: Vec<JsStr> = original.iter().filter(|part| is_text(part)).map(|part| text_of(part.get("text"))).collect();
     let mut body = strip_hidden_window(&texts.join(&LF));
@@ -551,6 +551,9 @@ pub fn default_parts(message: &Value, materials: &Materials, needs: &mut Needs) 
         let data = merge(spread(Some(attachment)), spread(attachment.get("_fileManagerData")));
         let snapshot = live_snapshot(attachment, &data, materials, needs);
         body = describe(&body, attachment, &data, snapshot.as_ref());
+        if !with_frames {
+            continue;
+        }
         let Some((kind, frames)) = frames(attachment, &data, materials, needs) else { continue };
         for frame in &frames {
             let url = join(&[&u("data:"), &kind, &u(";base64,"), &string_of(Some(frame))]);
