@@ -146,13 +146,19 @@ test('进程号已被后来的进程接着用：不结束它', { skip: process.p
     const { stopProcessTrees } = require('../VCPDistributedServer/stopProcessTrees.js');
     const before = Date.now();
     await pause(50);
-    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
-    const root = { pid: other.pid, startedAt: Date.now() };
+    const other = spawn(process.execPath, ['-e', `const child = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true }); console.log(child.pid); setInterval(() => {}, 1000)`],
+        { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    const root = { pid: other.pid, startedAt: Date.now() }, earlier = { pid: other.pid, startedAt: before - 5000 };
     const exited = new Promise(resolve => other.once('exit', resolve));
+    const child = await new Promise(resolve => other.stdout.once('data', data => resolve(Number(data))));
     try {
         assert.equal(await stopProcessTrees([root], before), true, '检查本身要跑完');
         assert.equal(await quitReplies.within(exited, 200), false, '后启动的进程不动');
+        assert.equal(await stopProcessTrees([earlier]), true);
+        assert.equal(await quitReplies.within(exited, 200), false, '在记下的时间之后才启动，不是当初那个');
+        assert.equal(alive(child), true, '它启动的也不动');
         assert.equal(await stopProcessTrees([root]), true);
         assert.equal(await quitReplies.within(exited, 5000), true, '同一个进程，时间对得上就结束');
-    } finally { other.kill(); }
+        assert.equal(await waitFor(() => !alive(child)), true);
+    } finally { other.kill(); if (alive(child)) process.kill(child); }
 });
