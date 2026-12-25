@@ -2326,13 +2326,6 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
     }
     if (!stillOwnsTerminal()) return null;
     if (!transientModel) {
-        // If it's an assistant chat and the message is not found,
-        // it's likely the window was reset. Ignore gracefully.
-        if (storedContext && storedContext.topicId === 'assistant_chat') {
-            console.warn(`[StreamManager] Message ${messageId} not found in assistant history, likely due to reset. Ignoring.`);
-            discardStreamingMessage(messageId);
-            return;
-        }
         console.error(`[StreamManager] Message ${messageId} not found in history`, storedContext);
         discardStreamingMessage(messageId);
         return;

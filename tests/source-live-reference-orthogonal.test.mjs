@@ -8,6 +8,7 @@ import { JSDOM } from 'jsdom';
 
 import { buildDefaultMessageContent, describeLiveReference } from '../modules/chat/chatContextPipeline.js';
 import { mountSideChatSurface } from '../modules/renderer/sideChatSurfaceOwner.js';
+import { coreStub } from './helpers/side-chat-core-stub.mjs';
 
 const require = createRequire(import.meta.url);
 const fileManager = require('../modules/fileManager.js');
@@ -200,6 +201,7 @@ test('U2 & U3 integration: side-chat right-click passes source linkMode and @{..
     const resolveCalls = [];
     const toasts = [];
     let sentPayload = null;
+    const core = coreStub({ onCommand: (name, body) => { if (name === 'submit') sentPayload = body.message; return null; } });
 
     const container = dom.window.document.getElementById('mount');
     const descriptor = {
@@ -229,17 +231,14 @@ test('U2 & U3 integration: side-chat right-click passes source linkMode and @{..
                 },
                 dispose: async () => {},
             }),
-            manager: {
-                sendMessage: async (req) => {
-                    sentPayload = req;
-                    return { terminal: { event: { type: 'completed' } } };
-                },
-            },
+            // 发送是交给聊天核心的一次 submit，正文与附件在它带的消息里
+            createCoreClient: core.capabilities.createCoreClient,
             uiHelper: {
                 showToastNotification: (m, ty) => toasts.push([m, ty]),
                 updateAttachmentPreview: () => {},
             },
             electronAPI: {
+                ...core.api,
                 selectFilesToSend: async (...args) => {
                     selectCalls.push(args);
                     return {
@@ -300,8 +299,8 @@ test('U2 & U3 integration: side-chat right-click passes source linkMode and @{..
     assert.ok(sentPayload, 'valid path sent');
     assert.equal(sentPayload.content, '帮我检查');
     assert.equal(sentPayload.attachments.length, 2);
-    assert.equal(sentPayload.attachments[0].originalName, 'ext.rs');
-    assert.equal(sentPayload.attachments[1].originalName, 'ok.py');
+    assert.equal(sentPayload.attachments[0].name, 'ext.rs');
+    assert.equal(sentPayload.attachments[1].name, 'ok.py');
     assert.equal(sentPayload.attachments[1].isLiveReference, true);
     assert.equal(textarea.value, '', 'draft cleared after successful send');
 

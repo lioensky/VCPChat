@@ -38,6 +38,8 @@
 
 行为变化：`removeFrom` 在入场时生效，回复失败时旧回答不再保留（与主聊天一致）；非流式变为流式接收。
 
+已完成（上表为改造前的现状）：侧栏的发送、停止、排队、重新回复都是 `submit`/`stop`，模型与父快照的去处放在 `submit.options`，由 `coreReplyRequest.js` 应用；侧栏可见时自带一个 `chatCoreClient`（`side-chat/core-session.js`），隐藏即断开；删子话题前先 `discard`；子话题的历史写入经 `coreHistoryWriter`。
+
 ### 1.2 语音聊天（`voicechat_<agentId>`）
 
 | 项 | 现状 |
@@ -63,6 +65,14 @@
 | 特殊 | 单例窗口复用：再次划词时 `:299、309` 直接清空内存历史，旧会话不保存、旧请求不中止；关系统窗口同样丢失 |
 
 建议与缺口同语音。窗口复用时先 `stop` 旧话题再建新话题（旧会话随之自然保留，属行为变化）。`action:'open'` 时不发送就不建话题。语音与划词可共用一个 `auxChatSession.js`（建话题、订阅、发送、停止、关窗命名）。
+
+**已完成（E）。** 两个窗口都经 `modules/renderer/auxChatSession.js`：第一次发送时 `createNewTopicForAgent` 建真实话题（“语音通话 时间”“划词助手 时间”），发送、停止、重新回复都是 `chatCoreCommand`（发送带 `immediate`，话题忙时核心直接拒绝，窗口不做排队），回复由本窗口的 `chatCoreClient` 订阅视图画出；关窗只 `stop` 并按内容起名，直接关系统窗口时也 `stop`。`voicechat_<agentId>`、`assistant_chat` 两个假话题名不再出现（划词的附件入库仍用 `assistant_chat` 作目录名）。
+
+- 准入：`chatCoreHost` 的 `getAuxWindows`（语音窗口与划词窗口的 `BrowserWindow`）。按窗口对象认，且必须是顶层框架；辅助窗口只能 `submit`、`stop`、`withdraw`、`resume`、`confirm-returned` 和取视图地址，不能 `history`、`waiting`，也收不到 `prepare`。
+- 请求组装：仍由主窗口答复 `prepare`。这些话题是普通 Agent 话题，组装只读磁盘上的配置与历史；窗口特有的只有两项，随 `submit.options` 带去：`systemPromptAppend`（语音提示词，替换默认的表情提示追加）、`stream: true`。没有放进主进程：组装链（`chatContextPipeline`、正则、Tavern、工作区占位符）是渲染端模块，搬一份等于提前做 `VChat-Core-Context.md` 的事。主窗口刷新期间到的请求留在主进程的 `waiting` 里，页面起来后取走；超过 60 秒核心暂停排队，窗口在消息列表下显示原因与“继续”“撤回”，提问不丢。
+- 历史：全部由核心写。窗口里的编辑、删除经 `save-chat-history` → `HistoryMutationQueue` → `coreHistoryWriter`，与主窗口相同。
+- 桌宠：`voiceChatSessions` 记下语音窗口报来的话题（`voice-chat:session-topic`），`isSessionTopic(agentId, topicId)` 取代 `voicechat_` 前缀判断。
+- 行为变化：会话中话题列表即可见；主窗口对这些话题的回复照普通话题处理（完成通知、话题活动）；没发出就关窗会留下一个空话题。
 
 ### 1.4 学术任务（scholar `taskDispatch`）
 

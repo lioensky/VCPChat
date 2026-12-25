@@ -7,11 +7,13 @@ const { createChatCoreRuntime } = require('./chatCoreRuntime');
 const { createChatCoreMaterials } = require('./chatCoreMaterials');
 
 const COMMANDS = new Set(['submit', 'stop', 'withdraw', 'resume', 'confirm-returned', 'history', 'waiting']);
+// 语音、划词窗口只交意图：改历史与读排队全文仍只归主窗口。
+const AUX_COMMANDS = new Set(['submit', 'stop', 'withdraw', 'resume', 'confirm-returned']);
 const RECONNECT_MS = 1000;
 // 会让核心开始回复的命令：交出去之前先把这个话题的运行态推到最新。
 const STARTS_REPLY = new Set(['submit', 'resume']);
 
-function createChatCoreHost({ ipcMain, getService, getWindow, hooks, runtimeSources = null, materialSources, logger = console }) {
+function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = () => [], hooks, runtimeSources = null, materialSources, logger = console }) {
     const waiting = new Map(); // 核心在等主窗口答复的 prepare（单聊只有压缩）
     const listeners = new Set();
     // 核心事件流里各话题的现状：进行中的回复、还有排队或待退回的话题。只供主进程判断“忙不忙”。
@@ -45,14 +47,19 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, runtimeSour
             for (const item of frame.activity) replying.set(item.id, keyOf(item.topic));
         }
         for (const item of frame.queues || []) {
-            if (item.queue?.length || item.returned?.length) pending.add(keyOf(item.topic));
+            // 群话题一轮里两位成员之间没有回复在流，但这一轮还没完。
+            if (item.queue?.length || item.returned?.length || item.round) pending.add(keyOf(item.topic));
             else pending.delete(keyOf(item.topic));
         }
         for (const turn of frame.turns || []) {
             // gone：核心已不再保留这条回复，它等的答复也不必再给。
             if (turn.gone || (turn.phase && turn.phase !== 'waiting')) waiting.delete(turn.id);
         }
+        // 单聊话题（主聊天、辅助对话、语音、划词）的请求体由核心自己组装，到这里的只有“先压缩上下文”。
+        // 主窗口刷新期间到的留在 waiting 里，页面起来后经 chat-core:waiting 取走。
         for (const request of frame.prepare || []) {
+            // 群话题的请求在主进程组装与裁决（chatCoreGroup 订阅同一帧），不转给窗口。
+            if (request.topic?.ownerType === 'group') continue;
             // 压缩只有主窗口能做：没有窗口就当场答复，免得核心一直等到超时。
             if (request.kind === 'compact' && !liveContents()) {
                 void prepared({ topic: request.topic, id: request.id, error: '上下文需要先压缩，但没有可用的窗口' });
@@ -90,17 +97,26 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, runtimeSour
         return result;
     }
 
+    // 调用方按本应用自己的窗口对象认，不看页面报来的任何字符串；页面里嵌的子框架一律不认。
+    const topFrame = event => event.senderFrame === event.sender?.mainFrame;
+    const isMain = event => topFrame(event) && event.sender === getWindow()?.webContents;
+    const isAux = event => topFrame(event) && getAuxWindows().some(window => (
+        window && !window.isDestroyed() && window.webContents === event.sender
+    ));
     const fromWindow = handler => (event, ...args) => (
-        event.sender === getWindow()?.webContents ? handler(...args) : { success: false, error: '仅主窗口可用' }
+        isMain(event) ? handler(...args) : { success: false, error: '仅主窗口可用' }
     );
-    ipcMain.handle('chat-core:command', fromWindow((name, body) => (
-        COMMANDS.has(name) ? command(name, body) : { success: false, error: '未知命令' }
+    const fromChatWindow = handler => (event, ...args) => (
+        isMain(event) || isAux(event) ? handler(event, ...args) : { success: false, error: '仅聊天窗口可用' }
+    );
+    ipcMain.handle('chat-core:command', fromChatWindow((event, name, body) => (
+        (isMain(event) ? COMMANDS : AUX_COMMANDS).has(name) ? command(name, body) : { success: false, error: '未知命令' }
     )));
     ipcMain.handle('chat-core:prepare-failed', fromWindow((topic, id, error) => prepared({ topic, id, error: String(error || '请求组装失败') })));
     ipcMain.handle('chat-core:compacted', fromWindow((topic, id) => prepared({ topic, id, compacted: true })));
     ipcMain.handle('chat-core:waiting', fromWindow(() => [...waiting.values()]));
     // 窗口用只读令牌直接订阅视图，正文不经主进程转发。
-    ipcMain.handle('chat-core:view', fromWindow(async () => {
+    ipcMain.handle('chat-core:view', fromChatWindow(async () => {
         try {
             await client();
             const { port, viewToken } = getService().lifecycle.handshake;
@@ -116,6 +132,9 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, runtimeSour
         discard: topic => command('discard', { topic }),
         /** 推给核心的运行态；来源变了调 refresh()。没有配置来源时为 null。 */
         runtime,
+        // 群聊的请求仍在主进程组装：它的调用记录由组装方登记（单聊的从事件流里的 sent 开始）。
+        track: effects.track,
+        abandon: effects.abandon,
         /** 话题正在回复，或还有排队、待退回的消息。scope 是主进程通用的 { itemId, topicId }。 */
         isBusy(scope) {
             const key = keyOf({ ownerId: scope?.itemId, topicId: scope?.topicId });

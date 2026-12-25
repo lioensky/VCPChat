@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import { mountSideChatSurface } from '../modules/renderer/sideChatSurfaceOwner.js';
 import { createSideChatDraftStore } from '../modules/renderer/side-chat/draft-store.js';
 import { listSideChatModels } from '../modules/renderer/sideChatWiring.js';
+import { coreStub } from './helpers/side-chat-core-stub.mjs';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 5));
 
@@ -34,12 +35,8 @@ function capabilities(overrides = {}) {
                 dispose: async () => {}
             };
         },
-        manager: {
-            sendMessage: async (request) => {
-                sent.push({ contextHistory: request.conversation.getContextHistory(), model: request.conversation.selectedItemRef.get().model });
-                return { terminal: { event: { type: 'completed' } } };
-            }
-        },
+        // 发送是交给聊天核心的一次 submit：模型与父快照的去处随 options 走
+        ...coreStub({ onCommand: (name, body) => { if (name === 'submit') sent.push(body.options); return null; } }).capabilities,
         ...overrides
     };
 }
@@ -119,7 +116,8 @@ test('an unused parent-snapshot side chat re-captures the parent right before it
 
     assert.equal(calls, 1);
     assert.equal(caps.sent.length, 1);
-    assert.deepEqual(caps.sent[0].contextHistory.map(m => m.content), ['后来才出现的主聊消息']);
+    assert.deepEqual(caps.sent[0], { model: 'm', sideChat: { parentTopicId: 'parent', contextMode: 'parent-snapshot' } });
+    assert.deepEqual(handle.descriptor.parentSnapshot.map(m => m.content), ['后来才出现的主聊消息']);
     assert.equal(handle.descriptor.snapshotId, 'snap-2');
     await handle.dispose();
 });
@@ -130,7 +128,7 @@ test('references-only mode never sends parent history and never refreshes the sn
     const { doc, handle } = await mount(descriptor({ model: 'm' }), caps);
     await submit(doc, 'q');
     assert.equal(calls, 0);
-    assert.deepEqual(caps.sent[0].contextHistory, []);
+    assert.equal(caps.sent[0].sideChat.contextMode, 'references-only');
     await handle.dispose();
 });
 

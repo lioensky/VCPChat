@@ -21,7 +21,7 @@ impl Rig {
         serde_json::from_slice(&std::fs::read(self.history_path(topic)).unwrap()).unwrap()
     }
 
-    async fn say(&self, topic: &TopicKey, fields: Value) {
+    async fn tell(&self, topic: &TopicKey, fields: Value) {
         let mut value = json!({ "topic": topic });
         value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
         self.core.topics.submit(serde_json::from_value(value).unwrap()).await.unwrap();
@@ -58,7 +58,7 @@ async fn a_plain_request_is_built_and_sent_with_nobody_connected() {
     rig.write_to(&topic, r#"[{"id":"m0","role":"assistant","content":"早","timestamp":5}]"#);
     let feed = rig.feed();
     // 没有主进程事件流、没有窗口，也没有人答复任何东西。
-    rig.say(&topic, json!({ "message": message("u1", "user") })).await;
+    rig.tell(&topic, json!({ "message": message("u1", "user") })).await;
     let request = rig.request(1).await;
     let id = request["requestId"].as_str().unwrap().to_owned();
     assert_eq!(system_of(&request), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。");
@@ -156,7 +156,7 @@ async fn a_context_near_its_limit_is_compacted_by_the_window_before_the_request_
     let topic = of("solo", "t");
     let old = crowded(&rig, &topic);
     let feed = rig.feed();
-    rig.say(&topic, json!({ "message": message("u1", "user") })).await;
+    rig.tell(&topic, json!({ "message": message("u1", "user") })).await;
     let mut asks = (vec![], vec![]);
     rig.wait("要求压缩", || {
         asks = rig.host_asks();
@@ -204,7 +204,7 @@ async fn a_compaction_that_fails_or_does_not_help_pauses_the_topic() {
         let topics = rig.core.topics.clone();
         async move { topics.prepared(serde_json::from_value(value).unwrap()).await }
     };
-    rig.say(&topic, json!({ "message": message("u1", "user") })).await;
+    rig.tell(&topic, json!({ "message": message("u1", "user") })).await;
     rig.wait("要求压缩", || ask(&rig).is_some()).await;
     // 单聊话题不接受别人组装的请求体。
     let body = json!({ "request": { "transport": { "url": "http://x", "interruptUrl": "http://x", "apiKey": "k" }, "body": {} } });
@@ -266,7 +266,7 @@ async fn the_pushed_runtime_decides_what_is_appended_to_the_system_prompt() {
     assert_eq!(post("materials", json!({ "id": "x" })).await.unwrap().status(), 400);
 
     let feed = rig.feed();
-    rig.say(&topic, json!({ "message": message("u1", "user") })).await;
+    rig.tell(&topic, json!({ "message": message("u1", "user") })).await;
     let request = rig.request(1).await;
     // 条件对此刻的系统提示词求值：匹配的不加，其余按顺序用换行连起来。
     assert_eq!(system_of(&request), "当前聊天记录文件路径: H:\\数据\\UserData\\solo\\topics\\t\\history.json\n\n你是独。\n\n【乙】\n【丙】");
@@ -308,7 +308,7 @@ async fn the_bytes_that_reach_the_backend_are_the_recorded_request_body() {
     let before = std::fs::read(rig.history_path(&topic)).unwrap();
     let feed = rig.feed();
     // 夹具录的是“只请求回复”：不带消息，也没有要回应的用户消息。
-    rig.say(&topic, json!({ "trigger": "reply" })).await;
+    rig.tell(&topic, json!({ "trigger": "reply" })).await;
     let id = rig.request(1).await["requestId"].as_str().unwrap().to_owned();
     let body = rig.backend.bodies.lock()[0].replace(&id, described["request"]["id"].as_str().unwrap());
     assert_eq!(body, read("expected.body.json"));
@@ -336,7 +336,7 @@ async fn options_given_with_the_submit_reach_the_request() {
 
     let feed = rig.feed();
     let options = json!({ "model": "side-model", "systemPromptAppend": "当前处于语音模式中", "stream": true, "sideChat": { "contextMode": "references-only" } });
-    rig.say(&topic, json!({ "message": message("u1", "user"), "options": options })).await;
+    rig.tell(&topic, json!({ "message": message("u1", "user"), "options": options })).await;
     let request = rig.request(1).await;
     assert_eq!((&request["model"], &request["stream"], &request["temperature"]), (&json!("side-model"), &json!(true), &json!(0.3)));
     assert_eq!(system_of(&request), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。\n\n当前处于语音模式中");
@@ -347,7 +347,7 @@ async fn options_given_with_the_submit_reach_the_request() {
     // 类型不对的当作没给：模型、是否流式、追加段落都照 Agent 的。
     let feed = rig.feed();
     let options = json!({ "model": "", "systemPromptAppend": 3, "stream": "yes" });
-    rig.say(&topic, json!({ "message": message("u2", "user"), "options": options })).await;
+    rig.tell(&topic, json!({ "message": message("u2", "user"), "options": options })).await;
     let request = rig.request(2).await;
     assert_eq!((&request["model"], &request["stream"]), (&json!("own-model"), &json!(false)));
     assert!(system_of(&request).ends_with("你是独。\n\n【情绪说明】"));
@@ -369,7 +369,7 @@ async fn a_side_chat_sends_the_parent_snapshot_before_its_own_history() {
     ] });
     let side = |mode: &str| json!({ "model": "side-model", "sideChat": { "parentTopicId": "parent", "contextMode": mode } });
     let contents = |request: &Value| request["messages"].as_array().unwrap()[1..].iter().map(|m| m["content"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let ask = |id: &str, mode: &str| rig.say(&topic, json!({ "message": message(id, "user"), "options": side(mode) }));
+    let ask = |id: &str, mode: &str| rig.tell(&topic, json!({ "message": message(id, "user"), "options": side(mode) }));
 
     // 认不出是哪个父话题的子话题：说明原因并暂停，不把没有上下文的请求发出去。
     ask("u1", "parent-snapshot").await;
@@ -428,7 +428,7 @@ async fn a_parent_snapshot_counts_toward_the_budget_but_is_not_something_to_comp
     let options = json!({ "sideChat": { "parentTopicId": "parent", "contextMode": "parent-snapshot" } });
     // 子话题自己有旧消息，连快照一起超了：请窗口压缩，压到提问之前。
     let old = child("sidechat_1", r#"[{"id":"s1","role":"assistant","content":"好","timestamp":2}]"#);
-    rig.say(&old, json!({ "message": message("u1", "user"), "options": options })).await;
+    rig.tell(&old, json!({ "message": message("u1", "user"), "options": options })).await;
     rig.wait("要求压缩", || !rig.host_asks().0.is_empty()).await;
     let ask = rig.host_asks().0[0].clone();
     assert_eq!((&ask["topic"], &ask["kind"], &ask["through"]), (&json!(old), &json!("compact"), &json!("s1")));
@@ -436,7 +436,7 @@ async fn a_parent_snapshot_counts_toward_the_budget_but_is_not_something_to_comp
     // 子话题里只有这一句提问：没有可压缩的，照发（同窗口当时的做法）。
     let fresh = child("sidechat_2", "[]");
     let feed = rig.feed();
-    rig.say(&fresh, json!({ "message": message("u2", "user"), "options": options })).await;
+    rig.tell(&fresh, json!({ "message": message("u2", "user"), "options": options })).await;
     assert_eq!(rig.request(1).await["messages"].as_array().unwrap().len(), 3);
     assert_eq!(rig.host_asks().0.len(), 1);
     drop(feed);

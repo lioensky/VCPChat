@@ -13,7 +13,8 @@
                    style-src 'self' 'unsafe-inline';
                    img-src * data: file: blob:;
                    media-src * data: file: blob:;
-                   font-src 'self';">
+                   font-src 'self';
+                   connect-src 'self' data: http://127.0.0.1:*;">
    <script src="../vendor/marked.min.js"></script>
    <script src="../vendor/highlight.min.js"></script>
    <script src="../modules/renderer/hljsMarkdownLanguage.js"></script>

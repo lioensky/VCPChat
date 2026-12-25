@@ -1,6 +1,4 @@
 //! 群聊的纯逻辑与配置读取。约定见 `docs/VChat-Core-Group.md` 2.7。
-// 状态机接入之前没有调用方；接入时删掉这一行。
-#![allow(dead_code)]
 
 pub mod config;
 pub mod schedule;
@@ -51,6 +49,8 @@ pub struct Roster {
 /// 历史里的一条消息，只取选人用得到的部分。
 #[derive(Clone, Copy, Debug)]
 pub struct Line<'a> {
+    // 选人目前只看作者与正文。
+    #[allow(dead_code)]
     pub role: &'a str,
     pub agent_id: Option<&'a str>,
     pub text: &'a str,

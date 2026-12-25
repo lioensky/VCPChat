@@ -31,6 +31,7 @@ import { createReturnedMessageReceiver } from './modules/renderer/returnedMessag
 import { compactForCore, createCorePrepareResponder } from './modules/chat/coreReplyRequest.js';
 import { createChatCoreClient } from './modules/renderer/chatCoreClient.js';
 import { createChatCoreFinishEffects } from './modules/renderer/chatCoreFinishEffects.js';
+import { isSideChatChildTopicId } from './modules/chat/sideChatSessionService.js';
 import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
 import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.js';
 import { createChatComposerInset } from './modules/ui-system/chat-composer-inset.js';
@@ -1949,7 +1950,10 @@ mainChatSettingsPresentationOwner.configureStartup({
         },
         queue: { set: (scope, entries) => admissionQueueView.setCore(scope, entries) },
         returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges },
-        onActivity: event => window.itemListManager?.consumeStreamActivityEvent?.(event),
+        // 辅助对话的子话题不在话题列表里，它的回复不点亮列表上的活动标记
+        onActivity: event => {
+            if (!isSideChatChildTopicId(event.context?.topicId)) window.itemListManager?.consumeStreamActivityEvent?.(event);
+        },
         onChange: () => mainChatSendOwner.update(),
     });
     window.chatCoreClient = chatCoreClient;

@@ -1,7 +1,6 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { setTimeout: delay } = require('node:timers/promises');
 const fs = require('fs-extra');
 const os = require('node:os');
 const path = require('node:path');
@@ -21,8 +20,8 @@ function fakeChatCore(history) {
         submits, replies,
         async command(name, { topic, message, trigger, prompt }) {
             assert.equal(name, 'submit');
-            assert.equal(topic.ownerType, 'agent');
-            const scope = { itemType: 'agent', itemId: topic.ownerId, topicId: topic.topicId };
+            assert.ok(['agent', 'group'].includes(topic.ownerType));
+            const scope = { itemType: topic.ownerType, itemId: topic.ownerId, topicId: topic.topicId };
             if (!await fs.pathExists(history.getHistoryPath(scope.itemId, scope.topicId))) {
                 return { success: false, error: '话题不存在或已删除', code: 'NOT_FOUND' };
             }
@@ -101,13 +100,6 @@ const createArgs = source => ({
     command: 'ReplyToTopic', mode: 'new_topic', source_topic_id: source,
     target_agent: '小克', sender_name: 'kerr', message: '请核对任务结果',
 });
-async function until(predicate) {
-    const expires = Date.now() + 5000;
-    while (!predicate()) {
-        if (Date.now() >= expires) assert.fail('timeout waiting for admission advance');
-        await delay(10);
-    }
-}
 
 for (const source of ['topic_single', 'topic_group']) {
     test(`从 ${source} 派工只建一个新话题，并可回到来源`, async t => {
@@ -143,9 +135,10 @@ for (const source of ['topic_single', 'topic_group']) {
         }, { requestId: 'reply' });
         assert.equal(back.topic_id, source);
         assert.equal(back.target_type, source === 'topic_group' ? 'group' : 'agent');
-        // 回信按目标分流：群聊进群聊排队，单聊交给核心。
-        if (source === 'topic_group') await until(() => f.admission.snapshot().length === 0 && f.advances.length === 0);
-        assert.equal(f.core.submits.at(-1).scope.topicId, source === 'topic_group' ? first.topic_id : source);
+        // 回信不论目标是群聊还是单聊都交给核心，旧排队服务不经手。
+        assert.deepEqual(f.core.submits.at(-1).scope, source === 'topic_group'
+            ? { itemType: 'group', itemId: 'team', topicId: source } : { itemType: 'agent', itemId: 'sender', topicId: source });
+        assert.equal(f.advances.length, 0);
         assert.equal((await f.history.read(back.target_type === 'group'
             ? { itemType: 'group', itemId: 'team', topicId: source } : { itemType: 'agent', itemId: 'sender', topicId: source })).length, 1);
 

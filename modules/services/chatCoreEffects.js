@@ -46,7 +46,11 @@ function createChatCoreEffects({
         return reply;
     }
 
-    const emit = (id, reply, payload) => hooks.emit('chat:stream-payload', { ...payload, messageId: id, context: reply.context });
+    const emit = (id, reply, payload) => {
+        // 群聊回复只进调用记录：挂钩功能（桌宠等）一向只收单聊的流。
+        if (reply.context?.isGroupMessage) return;
+        hooks.emit('chat:stream-payload', { ...payload, messageId: id, context: reply.context });
+    };
 
     function forward(id, reply, chunk) {
         reply.call?.chunk(chunk);
@@ -114,6 +118,25 @@ function createChatCoreEffects({
         reply.call = guarded('call record not started', () => beginCall({ id, context, body }));
     }
 
+    /** 群聊的请求仍在主进程组装（chatCoreGroup）：组装时登记，此后这条回复的内容转给调用记录。 */
+    function track(id, context, call) {
+        // 组装还没做完回复就结束了（例如随即停止）：不会再有结束帧，当场收尾。
+        if (reported.has(id)) {
+            call?.finish({ aborted: true });
+            emit(id, { context }, { type: 'end', aborted: true });
+            return;
+        }
+        const reply = replyOf(id);
+        reply.call?.finish({ aborted: true }); // 重连后同一请求会再组装一次
+        Object.assign(reply, { context, call, started: true });
+    }
+
+    /** 请求没能交给核心：收掉已经开始的附带功能。 */
+    function abandon(id, error) {
+        const reply = replies.get(id);
+        if (reply) finishEffects(id, reply, 'failed', error);
+    }
+
     function finished(id, reply, phase, error) {
         send('chat-core:finished', { id, topic: reply.topic, phase, error: error || null, message: reply.message });
     }
@@ -162,7 +185,7 @@ function createChatCoreEffects({
         }
     }
 
-    return { accept };
+    return { accept, track, abandon };
 }
 
 module.exports = { createChatCoreEffects };

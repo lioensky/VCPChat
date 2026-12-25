@@ -34,7 +34,7 @@ impl Owner {
     /// 一条回复刚开出来：从头组装。
     pub(super) async fn begin_assembly(&mut self, automatic: bool) {
         let reply = self.record.reply.as_ref().expect("a reply was just opened");
-        self.shared.views.open(&reply.id, &self.record.topic);
+        self.shared.views.open(&reply.id, &self.record.topic, None);
         self.shared.views.set_replaces(&reply.id, &reply.replaced);
         let request = Request {
             owner_id: self.record.topic.owner_id.clone(),
@@ -119,6 +119,7 @@ impl Owner {
             name,
             prefix_estimate: Some(prefix_estimate),
             budget: budget.map(|(base, limit)| Budget { base, limit }),
+            author: None,
         };
         // 发不出去时 `send` 已让排队暂停并说明原因。
         if self.send(id, request, stream).await.is_ok() && self.live.is_some() {

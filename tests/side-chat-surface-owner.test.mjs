@@ -7,12 +7,11 @@ import {
 } from '../modules/renderer/sideChatSurfaceOwner.js';
 import { installMainComposer } from './helpers/main-composer.mjs';
 import { waitFor } from './helpers/wait-for.mjs';
+import { coreStub } from './helpers/side-chat-core-stub.mjs';
 
 const loaded = container => waitFor(() => !container.querySelector('.side-chat-send-btn').disabled, { message: 'side chat history did not load' });
 
 function createMockChatCapabilities() {
-    let sentRequest = null;
-    let cancelCalled = false;
     let currentHistory = [];
 
     const mockRepository = {
@@ -48,32 +47,23 @@ function createMockChatCapabilities() {
         };
     };
 
-    const mockManager = {
-        async sendMessage(request) {
-            sentRequest = request;
-            let cancelled = false;
-            const op = {
-                cancel: async (reason) => {
-                    cancelled = true;
-                    cancelCalled = true;
-                    return true;
-                }
-            };
-            request.onOperation?.(op);
-            // Simulate short completion
-            if (cancelled) {
-                return { terminal: { event: { type: 'cancelled' } } };
-            }
-            return { terminal: { event: { type: 'completed' } } };
-        }
+    // 发送是交给聊天核心的一次 submit；这里把它记下来，按原先的断言给出正文与附件
+    const core = coreStub();
+    const sentRequest = () => {
+        const body = core.submitted().at(-1);
+        return body?.message ? {
+            ...body,
+            content: body.message.content,
+            attachments: body.message.attachments.map(attachment => ({ ...attachment, localPath: attachment.src })),
+        } : body || null;
     };
 
     return {
         repository: mockRepository,
         createRenderer: mockCreateRenderer,
-        manager: mockManager,
-        getSentRequest: () => sentRequest,
-        wasCancelCalled: () => cancelCalled,
+        ...core.capabilities,
+        core,
+        getSentRequest: sentRequest,
         setHistory: (h) => { currentHistory = h; }
     };
 }
@@ -273,9 +263,11 @@ test('side chat attaches picked files to the next send and clears them', async (
     const container = dom.window.document.getElementById('sideContainer');
     const picks = [];
     let previewed = null;
+    const base = createMockChatCapabilities();
     const caps = {
-        ...createMockChatCapabilities(),
+        ...base,
         electronAPI: {
+            ...base.core.api,
             async selectFilesToSend(agentId, topicId) {
                 picks.push([agentId, topicId]);
                 return {
@@ -329,9 +321,11 @@ test('side chat takes pasted and dropped files as attachments and leaves text pa
     const container = dom.window.document.getElementById('sideContainer');
     const drops = [];
     let previewed = null;
+    const base = createMockChatCapabilities();
     const caps = {
-        ...createMockChatCapabilities(),
+        ...base,
         electronAPI: {
+            ...base.core.api,
             async handleFileDrop(agentId, topicId, files) {
                 drops.push([agentId, topicId, files.map(f => [f.name, f.type, f.data.length])]);
                 return files.map(f => ({ success: true, attachment: { name: f.name, type: f.type, size: f.size, internalPath: `file:///${f.name}` } }));
@@ -522,17 +516,16 @@ test('side chat edits a message in place and regenerates an answer with the side
     assert.deepEqual(rerendered, [['a1', 'edited answer']]);
     assert.equal(item.querySelector('.message-edit-textarea'), null, 'the editor closes after saving');
 
-    // Regenerate: drops the question and answer, then resends the question with its attachments
+    // Regenerate: the core replaces the answer onward and answers the question again; nothing is written here
     assert.equal(menuAction('.message-item.user', 'regenerate'), null, 'Questions have no regenerate');
     menuAction('.message-item.assistant', 'regenerate').click();
     const sent = await waitFor(() => caps.getSentRequest());
-    // 旧问答由新提问落盘时一并换掉，在那之前不写磁盘
-    assert.equal(saved.length, 1);
-    assert.deepEqual(sent.replacedMessageIds, ['u1', 'a1']);
-    assert.deepEqual(removed, [['u1', false], ['a1', false]], 'renderer removal must not save');
-    assert.equal(sent.content, 'first question');
-    assert.equal(sent.attachments.length, 1);
-    assert.equal(sent.attachments[0].localPath, 'file:///a.txt');
+    assert.equal(saved.length, 1, 'regenerating does not write history from the window');
+    assert.equal(sent.removeFrom, 'a1');
+    assert.equal(sent.immediate, true);
+    assert.equal(sent.message, undefined, 'the question stays in history; no new message is sent');
+    assert.equal(sent.options.model, 'test-model', 'the side model travels with the request');
+    assert.deepEqual(removed, [['a1', false]], 'the old answer is hidden at once; renderer removal must not save');
 
     await handle.dispose();
     dom.window.close();

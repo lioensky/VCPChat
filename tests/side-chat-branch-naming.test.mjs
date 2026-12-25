@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { createSideChatWiring } from '../modules/renderer/sideChatWiring.js';
 import { createSurfaceConversation } from '../modules/chat/surfaceConversation.js';
+import { coreStub } from './helpers/side-chat-core-stub.mjs';
 
 const settle = async () => { for (let n = 0; n < 20; n++) await new Promise(resolve => setImmediate(resolve)); };
 
@@ -11,7 +12,9 @@ async function fork(t) {
     const dom = new JSDOM('<!doctype html><div id="mount"></div>', { url: 'http://localhost/', pretendToBeVisual: true });
     const prompts = [], opened = [];
     dom.window.VCPUI = { feedback: { prompt: async options => { prompts.push(options); return null; } } };
+    const core = coreStub();
     const chatAPI = {
+        ...core.api,
         listSideChatMetadata: async () => ({ success: true, items: [] }),
         createSideChatChild: async () => ({ success: true, topicId: 'child-2' }),
         createSideChatSnapshot: async () => ({ success: true, snapshotId: 'snap', messages: [] }),
@@ -24,6 +27,7 @@ async function fork(t) {
     const wiring = createSideChatWiring({
         doc: dom.window.document, win: dom.window, chatAPI,
         chatRepository: { getHistory: async () => [], saveHistory: async () => ({ success: true }) }, chatManager: {},
+        createCoreClient: core.capabilities.createCoreClient,
         uiHelper: { showToastNotification() {} },
         createRenderer(options) {
             const conversation = createSurfaceConversation(options.conversation);

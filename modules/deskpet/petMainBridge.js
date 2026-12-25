@@ -108,7 +108,7 @@ function createPetMainBridge(ctx) {
     // 话题可能在气泡还挂着时被删掉了：主窗口选中一个不存在的话题后，接着说的话会存进一份话题列表里看不到的历史，
     // 所以先确认它还在这个助手的配置里。
     async function openTopic(agentId, topicId) {
-        if (topicId === `voicechat_${agentId}`) return voiceChatSessions.focus(agentId);
+        if (voiceChatSessions.isSessionTopic(agentId, topicId)) return voiceChatSessions.focus(agentId);
         openMainWindow();
         const { mainWindow } = ctx;
         if (!mainWindow || mainWindow.isDestroyed() || !isAgentId(agentId) || typeof topicId !== 'string' || !topicId) return false;

@@ -626,6 +626,9 @@ function initialize(options) {
     ipcMain.on('voice-chat:session-ready', (event, ready) => {
         if (findVoiceChatWindowBySender(event.sender)) voiceChatSessions.setReady(event.sender, ready);
     });
+    ipcMain.on('voice-chat:session-topic', (event, topicId) => {
+        if (findVoiceChatWindowBySender(event.sender)) voiceChatSessions.setTopic(event.sender, topicId);
+    });
     ipcMain.on('voice-chat:deskpet-result', (event, payload) => {
         if (findVoiceChatWindowBySender(event.sender)) voiceChatSessions.acknowledge(event.sender, payload);
     });
@@ -762,6 +765,7 @@ function initialize(options) {
 module.exports = {
     initialize,
     createVoiceChatWindow,
+    getOpenVoiceChatWindows,
     shutdownVoiceInputEngine: async () => {
         configuredVoiceInputShortcut = null;
         configuredVoiceInputMode = null;

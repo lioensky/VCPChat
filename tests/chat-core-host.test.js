@@ -99,12 +99,13 @@ test('压缩请求转给主窗口并记为等待中；窗口可再次取到', as
     assert.equal(h.client.commands.length, 0);
 });
 
-test('没带 kind 的 prepare（群聊等）照旧转发并记为等待中', async t => {
+test('群话题的 prepare 在主进程答复，不转给窗口，也不算窗口的等待项', async t => {
     const h = harness(t);
     const stream = await h.open();
-    stream.send({ prepare: [{ id: 'g1', topic: { ownerType: 'group', ownerId: 'g', topicId: 't' } }] });
-    await h.untilWaiting('g1');
-    assert.deepEqual(h.sent.map(([channel, request]) => [channel, request.id]), [['chat-core:prepare', 'g1']]);
+    stream.send({ prepare: [{ id: 'g1', topic: { ownerType: 'group', ownerId: 'g', topicId: 't' } }, compact('r1')] });
+    await h.untilWaiting('r1');
+    assert.deepEqual(h.sent.map(([channel, request]) => [channel, request.id]), [['chat-core:prepare', 'r1']]);
+    assert.deepEqual(await h.waitingIds(), ['r1']);
 });
 
 test('回复离开 waiting 或事件流重置时清掉等待项', async t => {
@@ -190,7 +191,11 @@ test('只放行主窗口', async t => {
     const h = harness(t);
     await h.open();
     const stranger = { sender: {} };
-    for (const channel of ['chat-core:command', 'chat-core:compacted', 'chat-core:prepare-failed', 'chat-core:waiting', 'chat-core:view']) {
+    // 命令与视图另放行语音、划词窗口（见 chat-core-host-aux.test.js），别的窗口一律拒绝。
+    for (const channel of ['chat-core:command', 'chat-core:view']) {
+        assert.deepEqual(await h.handlers.get(channel)(stranger, 'submit', {}), { success: false, error: '仅聊天窗口可用' }, channel);
+    }
+    for (const channel of ['chat-core:prepare-failed', 'chat-core:compacted', 'chat-core:waiting']) {
         assert.deepEqual(await h.handlers.get(channel)(stranger, 'submit', {}), { success: false, error: '仅主窗口可用' }, channel);
     }
     assert.equal(h.client.commands.length, 0);

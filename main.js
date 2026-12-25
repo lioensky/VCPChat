@@ -1423,10 +1423,22 @@ if (!gotTheLock) {
                 projectHome: topicId => require('./modules/chat/chatRequestBody').readTopicProjectHome({ topicId }),
                 watchProjects: listener => require('./modules/chat/chatRequestBody').watchProjectForge(listener),
             },
+            // 语音聊天与划词助手窗口：可以提交意图、订阅视图
+            getAuxWindows: () => [
+                ...voiceHandlers.getOpenVoiceChatWindows(),
+                assistantHandlers.getAssistantWindows().assistantWindow,
+            ],
         });
         musicHandlers.onSongChange(() => { void chatCoreHost.runtime.refresh(); });
         hostHooks.on('chat:runtime-changed', () => { void chatCoreHost.runtime.refresh(); });
-        // 单聊话题的投递一律交给聊天核心；旧排队服务只剩群聊。
+        // 群话题的请求体与 JEV 裁决在主进程答复核心，不经窗口。
+        require('./Groupmodules/groupRequest').configureGroupRequest({ loadAgent: getAgentConfigById, settingsFile: SETTINGS_FILE });
+        require('./modules/services/chatCoreGroup').createChatCoreGroup({
+            core: chatCoreHost, loadAgent: getAgentConfigById, jevService: globalJevService,
+        });
+        // 删辅助对话的子话题（单独删、随父话题删、随归档清除）之前，先让核心丢掉它的事务。
+        require('./modules/ipc/sideChatHandlers').useChatCore(() => chatCoreHost);
+        // 主进程里的投递（来信、派工、桌宠）一律交给聊天核心；旧排队服务只剩窗口交来的群聊发言。
         const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
         topicAdmissionHost = await createTopicMessageAdmissionHost({
             appDataRoot: APP_DATA_ROOT_IN_PROJECT,

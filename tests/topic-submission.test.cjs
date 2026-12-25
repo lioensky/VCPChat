@@ -34,12 +34,16 @@ test('单聊话题的投递交给聊天核心，回执形状与旧排队相同',
     assert.equal(queued.length, 0);
 });
 
-test('群聊话题仍进群聊排队，不经过聊天核心', async () => {
+test('群聊话题同样交给聊天核心，回执形状不变；邀请指令取群配置，不随投递带上', async () => {
     const { submission, core, queued } = fixture();
     const request = { scope: group, message: letter, triggerPolicy: 'reply', invitePrompt: 'invite' };
-    assert.deepEqual(await submission.submit(request), { success: true, queued: true, entryId: 'group-1' });
-    assert.deepEqual(queued, [request]);
-    assert.equal(core.length, 0);
+    assert.deepEqual(await submission.submit(request), { success: true, queued: true, entryId: 'entry-1' });
+    assert.deepEqual(core, [{ name: 'submit', body: {
+        topic: { ownerType: 'group', ownerId: 'team', topicId: 'topic_g' }, message: letter, trigger: 'reply',
+    } }]);
+    await submission.submit({ scope: group, message: letter });
+    assert.equal(core[1].body.trigger, 'none');
+    assert.equal(queued.length, 0);
 });
 
 test('核心没有接受或没有启动时抛出，由调用方保留原文；无效的消息不会发给核心', async () => {

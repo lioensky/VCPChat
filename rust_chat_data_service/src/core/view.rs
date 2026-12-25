@@ -63,6 +63,8 @@ struct Turn {
     replaces: Option<String>,
     /// 请求发出时的事实（JSON 对象：署名与请求体），只给主进程；回复结束后不再保留。
     sent: Option<String>,
+    /// 群聊：发言的成员。
+    speaker: Option<String>,
     settled_at: Option<Instant>,
 }
 
@@ -170,7 +172,7 @@ impl Views {
         value
     }
 
-    pub fn open(&self, id: &str, topic: &TopicKey) {
+    pub fn open(&self, id: &str, topic: &TopicKey, speaker: Option<&str>) {
         self.update(|board| {
             // 所有者意外重启后会再次打开同一条回复，已有的内容留着。
             if board.turns.iter().any(|(open, _)| open == id) {
@@ -189,6 +191,7 @@ impl Views {
                     facts: None,
                     replaces: None,
                     sent: None,
+                    speaker: speaker.map(str::to_owned),
                     settled_at: None,
                 },
             ));
@@ -435,13 +438,15 @@ impl Board {
         struct Item<'a> {
             id: &'a str,
             topic: &'a TopicKey,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            speaker: Option<&'a str>,
             phase: Phase,
         }
         let items: Vec<_> = self
             .turns
             .iter()
             .filter(|(_, turn)| !turn.phase.settled())
-            .map(|(id, turn)| Item { id, topic: &turn.topic, phase: turn.phase })
+            .map(|(id, turn)| Item { id, topic: &turn.topic, speaker: turn.speaker.as_deref(), phase: turn.phase })
             .collect();
         serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
     }
@@ -454,6 +459,10 @@ impl Turn {
         if seen.phase.is_none() {
             out.push_str(",\"topic\":");
             out.push_str(&serde_json::to_string(&self.topic).unwrap_or_default());
+            if let Some(speaker) = &self.speaker {
+                out.push_str(",\"speaker\":");
+                out.push_str(&quote(speaker));
+            }
             // 只在还没发出时有意义：发出后它们已从历史里移除，另有 `changes` 说明。
             if let (Phase::Waiting, Some(replaces)) = (self.phase, &self.replaces) {
                 out.push_str(",\"replaces\":");
