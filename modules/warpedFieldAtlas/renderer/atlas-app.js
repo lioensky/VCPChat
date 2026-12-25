@@ -184,6 +184,7 @@ export function mountAtlas(container, source, options = {}) {
         nearby: null,         // 2D 上一次点下去的地方附近的节点 { kind, indices, total }
         lens: null,           // 3D 点击冻结的歧义候选透镜（绝不自动选中第一项）
         crossOrigin: null,    // 跨场跳转来源快照 { fromKind, fromSubmode, fromSelected, fromFocus, fromSector, fromCamera, fromFieldRef, fromLabel }
+        directory: null,      // Chunk 场当前浏览的来源目录
     };
     const still = win.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
     const LENS_PAGE_SIZE = 6;
@@ -906,6 +907,13 @@ export function mountAtlas(container, source, options = {}) {
         // shown 是现在画出来的角度：平时等于排布给的角度，展开话题团时不同。arcs 是各话题团的弧在图上的起止角。
         data.shown = new Float32Array(data.angle);
         data.arcs = data.groups.map(g => [g.start, g.end]);
+        if (kind === 'chunk' && Array.isArray(data.diaries) && data.diaries.length === data.count) {
+            data.directories = new Map();
+            data.diaries.forEach((diary, index) => {
+                if (!data.directories.has(diary)) data.directories.set(diary, []);
+                data.directories.get(diary).push(index);
+            });
+        }
         // 每个节点在图上的位置（半径 × 方向）算好存着，画的时候不再逐个算三角函数。
         data.wx = new Float32Array(data.count);
         data.wy = new Float32Array(data.count);
@@ -1036,6 +1044,7 @@ export function mountAtlas(container, source, options = {}) {
             state.crossOrigin = null;
         }
         state.kind = kind;
+        state.directory = null;
         if (!keepRequest) {
             holdSelection = null;
             state.selected = state.detail = state.nearby = state.lens = null;
@@ -1081,7 +1090,7 @@ export function mountAtlas(container, source, options = {}) {
         links3D = null;
         fieldError = '';
         Object.assign(state, {
-            clusters: shown, view: 'panorama', fields: {}, query: {}, focus: {}, focus3D: {}, focusSector3D: {},
+            clusters: shown, view: 'panorama', directory: null, fields: {}, query: {}, focus: {}, focus3D: {}, focusSector3D: {},
             window: {}, selected: null, detail: null, nearby: null, lens: null, crossOrigin: null, showAllRiver: false,
         });
         searchList.hidden = true;
@@ -1101,6 +1110,7 @@ export function mountAtlas(container, source, options = {}) {
 
     function switchView(view) {
         leaveProjection();
+        state.directory = null;
         state.view = view;
         renderHead();
         renderSide();
@@ -1163,6 +1173,7 @@ export function mountAtlas(container, source, options = {}) {
         if (disposed) return;
         const mine = ++requestToken;
         clearSlowTimer();
+        state.directory = null;
         const previous = shownSelection();
         const keepDetail = previous?.kind === kind && Boolean(state.detail) && !state.detail.failed;
         if (!restoring && (state.selected?.id !== target.id || state.selected?.kind !== kind)) rememberSelection();
@@ -2607,6 +2618,7 @@ export function mountAtlas(container, source, options = {}) {
     function onReset() {
         if (body.hasAttribute('data-replay-playing')) { options.onReplayReset?.(); return; }
         if (state.view === 'query') { state.window[state.kind] = null; schedule(); return; }
+        if (state.directory) { state.directory = null; renderSide(); }
         if (in3D()) {
             goHome3D();
             return;
@@ -2949,7 +2961,8 @@ export function mountAtlas(container, source, options = {}) {
             bars.append(el(doc, 'span', '', `${from.toFixed(2)}–${(from + 0.05).toFixed(2)}`), bar, el(doc, 'span', '', String(count)));
         });
         shells.append(bars);
-        const sections = [...lensSections, ...exploreSections, info, shells];
+        const sources = state.kind === 'chunk' ? directorySections(f, focusedGroup()) : [];
+        const sections = [...lensSections, ...exploreSections, info, ...sources, shells];
         if (!in3D()) sections.push(markerControls(f));
         // 思维簇：只属于思维簇的节点默认不画。后端没有报告这类节点（库里没有，或者后端版本较早）时不出现这一段。
         let clusters = null;
@@ -3017,6 +3030,65 @@ export function mountAtlas(container, source, options = {}) {
         }
         if (state.kind === 'tag') marks.append(el(doc, 'div', 'wa-note', '点的大小分三档，入度分位越高越大。'));
         return marks;
+    }
+
+    function openDirectory(diary) {
+        requestToken++;
+        clearSlowTimer();
+        closeLens(false);
+        rememberSelection();
+        holdSelection = null;
+        state.view = 'panorama';
+        state.directory = diary;
+        state.selected = null;
+        state.detail = null;
+        state.nearby = null;
+        renderHead();
+        renderSide();
+        schedule();
+    }
+
+    function directoryList(caption, sources) {
+        const box = section(caption);
+        const list = el(doc, 'ul', 'wa-list');
+        for (const { diary, count } of sources) {
+            const li = el(doc, 'li');
+            const row = el(doc, 'button');
+            row.type = 'button';
+            row.addEventListener('click', () => openDirectory(diary));
+            row.append(el(doc, 'span', 'wa-fade', diary), el(doc, 'span', 'wa-num', String(count)));
+            li.append(row);
+            list.append(li);
+        }
+        box.append(list);
+        return box;
+    }
+
+    function directorySections(f, group = null) {
+        if (!f.directories) return [];
+        const sections = [];
+        const sources = group == null ? null : f.groups[group]?.sources;
+        if (sources) {
+            const box = directoryList(`团内来源（${sources.length} 个目录）`, sources);
+            box.append(el(doc, 'div', 'wa-note', '片段按近邻关系聚合；点来源可浏览该目录在场内的全部片段。'));
+            sections.push(box);
+        }
+        const all = [...f.directories].map(([diary, indices]) => ({ diary, count: indices.length }))
+            .sort((a, b) => b.count - a.count || a.diary.localeCompare(b.diary));
+        sections.push(directoryList(`来源目录（${all.length}）`, all));
+        return sections;
+    }
+
+    function renderDirectory(f) {
+        const indices = f.directories.get(state.directory) || [];
+        const info = section('来源目录');
+        info.append(el(doc, 'div', 'wa-name', state.directory), rows([['场内片段', String(indices.length)]]));
+        info.append(button('返回全景概览', () => { state.directory = null; renderSide(); schedule(); }));
+        const fragments = section('日记片段');
+        fragments.append(nodeList(indices.map(index => ({ index, id: f.ids[index] })), (row, item) => {
+            row.append(el(doc, 'span', 'wa-fade', f.labels[item.index]));
+        }, item => select('chunk', item, { center: 'always' })));
+        replaceSide(info, fragments);
     }
 
     /** 上一次点下去的地方不止一个节点时的候选表；没有就返回空数组，方便直接展开进 replaceChildren。 */
@@ -3156,7 +3228,7 @@ export function mountAtlas(container, source, options = {}) {
             headBox.append(outActions);
         } else {
             const group = f.groups[d.group];
-            headBox.append(rows([['半径', fixed(d.radius, 4)], ['话题团', group ? `${group.label}（${group.count}）` : null]]));
+            headBox.append(rows([['来源目录', d.diary], ['半径', fixed(d.radius, 4)], ['话题团', group ? `${group.label}（${group.count}）` : null]]));
             const actions = el(doc, 'div', 'wa-actions');
             actions.append(button('以此为查询', () => runQuery(d.id), true), ...focusButton(d.group));
             if (state.view === 'query') actions.append(button('回到全景', () => returnToPanorama(d.index)));
@@ -3173,7 +3245,8 @@ export function mountAtlas(container, source, options = {}) {
             row.append(el(doc, 'span', 'wa-fade', item.name));
             if (item.index == null) row.append(el(doc, 'span', 'wa-num wa-dim', '未进场'));
         }, item => crossJump('tag', item)));
-        replaceSide(...lensSections, headBox, ...candidates(f), text, tags);
+        const sources = d.inField && f.groups[d.group]?.sources;
+        replaceSide(...lensSections, headBox, ...candidates(f), ...(sources ? [directoryList(`团内来源（${sources.length} 个目录）`, sources)] : []), text, tags);
     }
 
     function drawInset(target, f, q) {
@@ -3384,6 +3457,7 @@ export function mountAtlas(container, source, options = {}) {
         setRelationPreview(null);
         const f = field();
         if (!f || (!f.count && !state.selected)) { replaceSide(); return; }
+        if (state.kind === 'chunk' && state.view === 'panorama' && state.directory && f.directories) { renderDirectory(f); return; }
         if (state.view === 'query' && query()) { renderQuerySide(f, query()); return; }
         const shown = in3D() ? state.selected : shownSelection();
         if (state.view === 'query' && (!shown || shown.kind !== state.kind)) {
