@@ -870,6 +870,8 @@ function initialize(mainWindow, context) {
             return { success: false, error: `保存Agent ${agentId} 聊天历史失败: 参数无效。` };
         }
         try {
+            // 单聊主话题由聊天核心写：队列把这份目标化成它的 history 命令，并带上此刻读到的版本；
+            // 核心报冲突时返回的仍是 HISTORY_CONFLICT。辅助对话的子话题仍由队列写文件。
             await historyMutationQueue.replace(
                 { itemId: agentId, itemType: 'agent', topicId }, history,
                 { requireExisting: true, expectedHistory: options?.expectedHistory });

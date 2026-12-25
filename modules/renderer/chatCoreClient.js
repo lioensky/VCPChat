@@ -146,6 +146,10 @@ export function createChatCoreClient({
         speaking = next;
     }
 
+    // 窗口自己做的改动（发送、编辑、删除）画面上已经是这样了，不必为它重读历史。
+    const shown = (target, change) => Boolean(
+        (change.upsert && history.confirm(target, change.upsert)) || history.shows?.(target, change));
+
     async function accept(frame, scope, live) {
         let sync = false;
         if (frame.reset) {
@@ -163,7 +167,7 @@ export function createChatCoreClient({
         for (const change of frame.changes || []) {
             const reply = change.upsert && turns.get(change.upsert.id);
             if (reply) reply.terminal = change.upsert;
-            else if (!change.upsert || !history.confirm(toScope(change.topic), change.upsert)) sync = true;
+            else if (!shown(toScope(change.topic), change)) sync = true;
         }
         if (frame.queues) applyQueues(frame.queues);
         if (sync && scope) await history.sync(scope);

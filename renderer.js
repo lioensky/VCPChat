@@ -1937,6 +1937,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         history: {
             sync: scope => syncAdmissionHistory(scope),
             confirm: (scope, message) => chatManager.confirmOptimisticSend(scope, message),
+            shows: (scope, change) => chatManager.showsHistoryChange(scope, change),
             reconcile: entries => chatManager.reconcileOptimisticSends(entries),
             remove: id => messageRenderer.removeMessageById(id, false),
             settled(id) {

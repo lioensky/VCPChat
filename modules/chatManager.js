@@ -92,6 +92,16 @@ export const chatManager = (() => {
         currentChatHistoryRef.set(history.map(entry => (entry.id === message.id ? message : entry)));
         return true;
     }
+    // 核心报来的历史改动，窗口里是否已经是这个样子（自己刚做的编辑、删除）：是就不必重读历史。
+    function showsHistoryChange(scope, change) {
+        if (!isScopeVisible(scope) || change?.reread) return false;
+        const history = currentChatHistoryRef.get();
+        if (change.upsert) {
+            const shown = history.find(entry => entry.id === change.upsert.id);
+            return Boolean(shown) && equalHistoryJson(shown, change.upsert);
+        }
+        return Array.isArray(change.remove) && !history.some(entry => change.remove.includes(entry.id));
+    }
     // 没能马上入场的消息（话题正忙、已暂停）由暂挂队列显示，撤掉气泡，避免同一条出现两次。
     function reconcileOptimisticSends(entries) {
         for (const entry of entries || []) {
@@ -1539,9 +1549,23 @@ export const chatManager = (() => {
             const commit = await historyMutationAuthority.mutate({
                 itemId: item.id, itemType: item.type, topicId, category: 'message-attachments',
             }, latest => latest.map(message => message.id === messageId ? transform(message) : message));
+            let updated = commit.history.find(message => message.id === messageId);
+            // 还在排队或待退回的消息不在历史里：向聊天核心要全文，改完写回，之后入场或退回的就是改过的那份。
+            if (!updated && item.type === 'agent' && typeof electronAPI.chatCoreCommand === 'function') {
+                const topic = { ownerType: 'agent', ownerId: item.id, topicId };
+                const held = await electronAPI.chatCoreCommand('waiting', { topic });
+                const waiting = held?.waiting?.find(entry => entry?.message?.id === messageId)?.message;
+                if (waiting) {
+                    const next = transform(waiting);
+                    if (next !== waiting) {
+                        const saved = await electronAPI.chatCoreCommand('history', { topic, upsert: [next] });
+                        if (!saved?.success) throw new Error(saved?.error || '附件修改未能保存');
+                    }
+                    updated = next;
+                }
+            }
             if (disposed || currentSelectedItemRef.get()?.id !== item.id
                 || currentSelectedItemRef.get()?.type !== item.type || currentTopicIdRef.get() !== topicId) return null;
-            const updated = commit.history.find(message => message.id === messageId);
             if (!updated) return null;
             currentChatHistoryRef.set(currentChatHistoryRef.get().map(message =>
                 message.id === messageId ? { ...message, attachments: updated.attachments, content: updated.content } : message));
@@ -3584,6 +3608,7 @@ export const chatManager = (() => {
         getSentDraft,
         restoreSentDrafts,
         confirmOptimisticSend,
+        showsHistoryChange,
         reconcileOptimisticSends,
         isCanvasAutoFillActive: () => shouldAutoFillCanvasPlaceholder,
         sendMessage: handleSendMessage,

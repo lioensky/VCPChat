@@ -1383,6 +1383,10 @@ if (!gotTheLock) {
         });
         const attachmentReferenceIndex = require('./modules/services/attachmentReferenceIndex');
         const GROUP_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups');
+        const { createCoreHistoryWriter, createQueuedMessageSource } = require('./modules/services/coreHistoryWriter');
+        const coreHistoryWriter = createCoreHistoryWriter({
+            command: (name, body) => chatCoreHost.command(name, body),
+        });
         historyMutationQueue = new HistoryMutationQueue({
             userDataDir: USER_DATA_DIR,
             onActivity: activity => {
@@ -1398,6 +1402,8 @@ if (!gotTheLock) {
                 });
             },
             fileWatcher,
+            // 单聊话题的历史只由聊天核心写：队列把改动化成它的 history 命令
+            core: coreHistoryWriter,
             logger: console
         });
         const { createTopicConversationResolver } = require('./modules/services/topicConversationResolver');
@@ -1912,9 +1918,8 @@ if (!gotTheLock) {
             AGENT_DIR,
             GROUP_DIR: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
             historyMutationQueue,
-            topicAdmission: topicAdmissionHost
-                ? require('./modules/services/topicSubmission').createQueuedAttachmentAccess({ groupAdmission: topicAdmissionHost.service })
-                : null,
+            // 附件编辑要找的在途消息：群聊在入场队列里，单聊在聊天核心里
+            topicAdmission: createQueuedMessageSource({ admission: topicAdmissionHost?.service || null, core: coreHistoryWriter }),
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,

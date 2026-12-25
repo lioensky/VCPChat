@@ -1206,6 +1206,7 @@ test('3 秒停止撤回草稿联动 & 副屏行内编辑共存: 发出后调序�
             },
             electronAPI: {
                 chatCoreCommand: async (name, { message }) => {
+                    if (name === 'waiting') return { success: true, waiting: [] }; // 不在历史里的消息会先问核心
                     assert.equal(name, 'submit');
                     submittedUserMsg = structuredClone(message);
                     await mutationQueue.replace({ itemId: agentId, itemType: 'agent', topicId }, [submittedUserMsg]);

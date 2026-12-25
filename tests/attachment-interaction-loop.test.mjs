@@ -181,9 +181,11 @@ test('attachmentReferenceIndex: 全库逆向计数精准区分 Hash 与实时引
         assert.equal(refResult.totalReferences, 3);
 
         // 后台级联重绑，跳过活跃主话题 topic_active（itemId 为真实目录名 _Agent_agentA）
+        const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue.js');
         const rebindRes = await referenceIndex.cascadeRebindHashInBackgroundTopics({
             userDataDir: env.userDataDir,
             appDataDir: env.appDataDir,
+            historyMutationQueue: new HistoryMutationQueue({ userDataDir: env.userDataDir }),
             oldHash: storedOld.hash,
             updatedFileData: storedNew,
             skipTopics: [{ itemType: 'agent', itemId: '_Agent_agentA', topicId: 'topic_active' }],
