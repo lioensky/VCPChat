@@ -2,7 +2,8 @@
 //!
 //! 输入帧（小端）：`u32 长度 | u32 流 | u8 操作 | 载荷`，长度从“流”算起。
 //! 操作：1 开始(JSON) 2 字节 3 响应体结束 4 询问进度 5 关闭 6 推进时间(f64，仅 `--replay`)
-//! 输出帧：`u32 长度 | u32 流 | JSON`。流 0 的第一帧是握手。
+//! 流 0 的“询问进度”问的是进程本身，由工作线程立即回应，不受重计算影响。
+//! 输出帧：`u32 长度 | u32 流 | JSON`。流 0 的第一帧是握手，之后是对询问的回应。
 //!
 //! 参数：`--replay` 时间由帧给出；`--threads N`、`--heavy N`；
 //! `probe` 逐行读入 JSON 字符串，输出工具返回边界与前置回执，供对照。
@@ -16,7 +17,12 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::time::Instant;
 
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
+/// 构建时的源码指纹，由 build-runtime.js 写入；测试据此发现改了源码却没有重新构建。
+const SOURCE: &str = match option_env!("CHAT_STREAM_CORE_SOURCE") {
+    Some(source) => source,
+    None => "",
+};
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// 一次写出的上限；写不动时最多再积压 `OUTPUT_QUEUE` 个包。
 const WRITE_BYTES: usize = 256 * 1024;
@@ -90,6 +96,11 @@ fn read_frames(runtime: &tokio::runtime::Runtime, clock: Clock, out: &Sender<Pac
             }
             2 => Op::Bytes(body),
             3 => Op::End,
+            4 if stream == 0 => {
+                let out = out.clone();
+                runtime.spawn(async move { out.send((0, "{\"alive\":true}".into())).await });
+                continue;
+            }
             4 => Op::Probe,
             5 => {
                 streams.remove(&stream);
@@ -113,7 +124,7 @@ fn read_frames(runtime: &tokio::runtime::Runtime, clock: Clock, out: &Sender<Pac
 fn write_packets(mut packets: Receiver<Packet>) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     let mut buffer = Vec::new();
-    let hello = format!("{{\"protocol\":{PROTOCOL},\"version\":\"{}\"}}", env!("CARGO_PKG_VERSION"));
+    let hello = format!("{{\"protocol\":{PROTOCOL},\"version\":\"{}\",\"source\":\"{SOURCE}\"}}", env!("CARGO_PKG_VERSION"));
     let mut next: Option<Packet> = Some((0, hello));
     while let Some((stream, packet)) = next {
         let length = u32::try_from(packet.len() + 4).map_err(|_| invalid("输出帧过长"))?;

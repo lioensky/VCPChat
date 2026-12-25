@@ -1,13 +1,14 @@
 // Rust 流式数据面：真实二进制、真实通道，只替换网络。逐包语义对照在 rust_chat_stream_core/replay/compare.mjs。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { random, streamCase } from '../rust_chat_stream_core/replay/cases.mjs';
 import { fixture, sse, text, RECEIPT, waitFor } from './helpers/chat-stream-host-fixture.mjs';
 
 const require = createRequire(import.meta.url);
-const { createStreamCoreClient, resolveBinary, WINDOW_BYTES } = require('../modules/services/chatStreamCore/client.js');
+const { createStreamCoreClient, resolveBinary, PROTOCOL, WINDOW_BYTES } = require('../modules/services/chatStreamCore/client.js');
 const { createCoreLane } = require('../modules/services/chatStreamCore/lane.js');
 const { createCoreShadow, createDigest } = require('../modules/services/chatStreamCore/shadow.js');
 const { createDataLane, measureLane } = require('../modules/services/chatStreamLane.js');
@@ -21,6 +22,9 @@ async function ready(client) { client.ensure(); await waitFor(() => client.ready
 /** 用一段脚本冒充数据面进程。 */
 const impostor = (script, options) => createStreamCoreClient({ binaryPath: process.execPath, args: ['-e', script], ...options });
 const HELLO = protocol => `const j=Buffer.from('{"protocol":${protocol}}'),h=Buffer.alloc(8);h.writeUInt32LE(j.length+4,0);process.stdout.write(Buffer.concat([h,j]));process.stdin.resume();process.stdin.on('end',()=>process.exit());`;
+/** 进程本身有回应，但不处理任何一条流。 */
+const DEAF = `${HELLO(PROTOCOL)}setInterval(()=>{const j=Buffer.from('{"alive":true}'),h=Buffer.alloc(8);h.writeUInt32LE(j.length+4,0);process.stdout.write(Buffer.concat([h,j]));},10);`;
+const PLAIN = { messageId: 'm', history: [], config: {}, enabled: false };
 
 /** 一条通道及它对外的全部效果。queued 时每个安全点都会形成决定。 */
 function laneFixture(start, create, { queued = true } = {}) {
@@ -31,11 +35,12 @@ function laneFixture(start, create, { queued = true } = {}) {
         admission: { queuePreview: () => (queued ? [{ scope: task.scope, state: 'queued' }] : []) },
         handoff: { setCompression: value => over.push(value) }, onDecision: () => false, send: packet => sent.push(packet) });
     lane.session.subscribe(event => events.push(event));
-    let usage, terminal = null, failure = null;
+    let usage, model = null, terminal = null, failure = null;
     const accept = (chunk, size) => {
         const error = chatResponseError(chunk);
         if (error) throw error;
         void chunk.choices;
+        if (typeof chunk.model === 'string') model = chunk.model; // 调用轨迹的记法
         usage ??= chunk.usage || undefined;
         lane.write(chunk, size);
     };
@@ -52,7 +57,7 @@ function laneFixture(start, create, { queued = true } = {}) {
         },
     };
     const digest = () => { const value = createDigest(); for (const packet of sent) packet.chunks.forEach(chunk => value.push(chunk)); return value.value(); };
-    return { lane, handlers, sent, over, events, digest,
+    return { lane, handlers, sent, over, events, digest, model: () => model,
         failed(error) { failure = error; terminal = lane.finish({ type: 'error', error: error.message }); },
         stop() { terminal = lane.finish({ type: 'end', cancelled: true }); },
         result: () => JSON.parse(JSON.stringify({ message: terminal?.terminalMessage ?? null, failure: failure?.message ?? null, snapshot: { ...lane.session.snapshot, chunkCount: null }, // 片数因合并而不同
@@ -106,6 +111,7 @@ function assertSame(actual, expected, label, ending) {
     assert.deepEqual(actual.result(), expected.result(), label);
     if (ending === 'close') return; // 停止时未发送的尾部只进终稿
     assert.deepEqual(actual.digest(), expected.digest(), `${label}：发送内容`);
+    assert.equal(actual.model(), expected.model(), `${label}：模型名`);
     assert.deepEqual(actual.decisions(), expected.decisions(), `${label}：安全点`);
 }
 function* cases(seed, count) {
@@ -168,12 +174,141 @@ test('多条回复同时进行时崩溃，各自接续；重启前的新回复�
 });
 
 test('进程不回应时按超时接续', async () => {
-    const logger = quiet(), client = impostor(HELLO(1), { logger, watchMs: 30, strikes: 3 });
+    const logger = quiet(), client = impostor(HELLO(PROTOCOL), { logger, watchMs: 30, strikes: 3 });
     await ready(client);
     try {
         for (const item of cases(41, 3)) await check({ ...item, ending: 'eof' }, client, '超时');
         assert.ok(logger.warnings.some(message => message.includes('没有响应')));
     } finally { client.forceStop(); }
+});
+
+test('单条回复没有进展而进程有回应：只放弃这一条，进程照常使用', async () => {
+    const logger = quiet(), client = impostor(DEAF, { logger, watchMs: 30, strikes: 3 });
+    await ready(client);
+    const { pid } = client;
+    try {
+        for (const item of cases(43, 3)) await check({ ...item, ending: 'eof' }, client, '单条超时');
+        assert.equal(client.pid, pid);
+        assert.ok(client.ready);
+        assert.ok(logger.warnings.length > 0 && logger.warnings.every(message => message.includes('没有进展')), logger.warnings.join('\n'));
+    } finally { client.forceStop(); }
+});
+
+test('一条回复的重计算占满计算池时，进程照常回应，其他回复仍由 Rust 处理', needsBinary, async () => {
+    // 未配对的反引号夹着许多请求，每份回执都要重扫全文，合计要算很多秒。
+    const request = '` <<<[TOOL_REQUEST]>>>\na:「始」x「末」\n<<<[END_TOOL_REQUEST]>>>\n', receipt = '\n[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]\n';
+    const heavy = [sse(text(request.repeat(2000))), Buffer.concat(Array.from({ length: 200 }, () => Buffer.from(sse(text(receipt)))))];
+    const logger = quiet(), client = createStreamCoreClient({ logger, watchMs: 500, strikes: 4 });
+    await ready(client);
+    const { pid } = client;
+    try {
+        const bad = Array.from({ length: 3 }, () => {
+            const f = laneFixture(PLAIN, (task, options) => createCoreLane(task, options, client));
+            let at = 0;
+            f.lane.pump({ ...f.handlers, reader: { read: async () => (at < heavy.length ? { done: false, value: heavy[at++] } : new Promise(() => {})) } });
+            return f;
+        });
+        const words = Array.from({ length: 100 }, () => sse(text('健康')));
+        const good = await runCore(PLAIN, words, 'eof', client, { at: 50, action: () => new Promise(resolve => setTimeout(resolve, 3500)) });
+        assert.equal(good.lane.engine, 'rust');
+        assert.equal(good.result().message.content, '健康'.repeat(100));
+        assert.equal(client.pid, pid);
+        assert.ok(!logger.warnings.some(message => message.includes('没有响应')), logger.warnings.join('\n'));
+        for (const f of bad) f.lane.close();
+        // 放弃之后不再占用计算池：新的长回复很快做完。
+        const began = performance.now();
+        const next = await runCore(PLAIN, [sse(text('长'.repeat(50_000) + receipt)), sse('[DONE]')], 'eof', client);
+        assert.equal(next.lane.engine, 'rust');
+        assert.ok(performance.now() - began < 10_000);
+    } finally { client.forceStop(); }
+});
+
+test('工具参数嵌套很深时由 JS 接续，不丢调用', needsBinary, async () => {
+    const logger = quiet(), client = createStreamCoreClient({ logger });
+    await ready(client);
+    try {
+        const deep = depth => '{"a":'.repeat(depth) + '1' + '}'.repeat(depth);
+        const calls = depth => sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'x', type: 'function', function: { name: 'n', arguments: deep(depth) } }] } }] });
+        const over = sse({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] });
+        for (const [depth, engine] of [[900, 'rust'], [1100, 'js'], [5000, 'js']]) {
+            // 分别由结束标记、后续正文和流的结尾触发定稿
+            for (const chunks of [[calls(depth), over, sse(text('后文')), sse('[DONE]')], [calls(depth), sse(text('后文')), sse('[DONE]')], [calls(depth), sse('[DONE]')], [calls(depth)]]) {
+                const actual = await runCore(PLAIN, chunks, 'eof', client), expected = runJs(PLAIN, chunks, 'eof');
+                assertSame(actual, expected, `${depth} 层`);
+                assert.equal(actual.result().message.assistantSegments.filter(segment => segment.tool_calls).length, 1);
+                assert.equal(actual.lane.engine, engine);
+            }
+        }
+    } finally { client.forceStop(); }
+});
+
+test('中途换了模型名时，调用轨迹看到的最后模型名与 JS 相同', needsBinary, async () => {
+    const client = createStreamCoreClient({ logger: quiet() });
+    await ready(client);
+    try {
+        const named = (value, model) => ({ ...text(value), ...(model === undefined ? {} : { model }) });
+        for (const models of [['a', 'a', 'b', 'b'], ['a', 'b', 'a', undefined], [undefined, undefined, 'a', undefined], ['a', '', null, 5]]) {
+            const chunks = [Buffer.concat(models.map(model => Buffer.from(sse(named('字', model))))), sse('[DONE]')];
+            const actual = await runCore(PLAIN, chunks, 'eof', client);
+            assertSame(actual, runJs(PLAIN, chunks, 'eof'), String(models));
+            assert.equal(actual.lane.engine, 'rust');
+        }
+    } finally { client.forceStop(); }
+});
+
+/** 一条单行很长的回复；hold 在第 at 片之前停住。 */
+function longLine(client, size, { at = -1, hold } = {}) {
+    const line = Buffer.from(sse(text('x'.repeat(size)))), chunks = [];
+    for (let i = 0; i < line.length; i += 65536) chunks.push(line.subarray(i, i + 65536));
+    return runCore(PLAIN, [...chunks, sse('[DONE]')], 'eof', client, { at, action: () => hold });
+}
+test('所有回复合计的在途内容有上限，到上限后轮流读取，全部完成', needsBinary, async () => {
+    const logger = quiet(), totalBytes = 2 * 1024 * 1024, client = createStreamCoreClient({ logger, totalBytes });
+    await ready(client);
+    let peak = 0;
+    const timer = setInterval(() => { peak = Math.max(peak, client.unsent); }, 1);
+    try {
+        const count = 20, size = 1024 * 1024;
+        const runs = await Promise.all(Array.from({ length: count }, () => longLine(client, size)));
+        for (const f of runs) {
+            assert.equal(f.lane.engine, 'rust');
+            assert.equal(f.result().message.content.length, size);
+        }
+        // 每条至多一个窗口不受限，另有一条可以超出；同一轮里被放行的各多读一片。
+        assert.ok(peak > totalBytes && peak <= totalBytes + count * (WINDOW_BYTES + 65536) + size, `峰值 ${peak}`);
+        assert.equal(client.unsent, 0);
+        assert.deepEqual(logger.warnings, []);
+    } finally { clearInterval(timer); client.forceStop(); }
+});
+
+test('合计到上限时，轮到的那条断了数据也不会挡住其他回复；短回复不受影响', needsBinary, async () => {
+    const client = createStreamCoreClient({ logger: quiet(), totalBytes: 512 * 1024 });
+    await ready(client);
+    try {
+        let release;
+        const hold = new Promise(resolve => { release = resolve; });
+        const stuck = longLine(client, 1024 * 1024, { at: 12, hold });
+        await waitFor(() => client.unsent >= 12 * 65536);
+        const others = [longLine(client, 1024 * 1024), longLine(client, 1024 * 1024)];
+        const short = await runCore(PLAIN, [sse(text('短')), sse('[DONE]')], 'eof', client);
+        assert.equal(short.result().message.content, '短');
+        for (const f of await Promise.all(others)) assert.equal(f.result().message.content.length, 1024 * 1024);
+        release();
+        assert.equal((await stuck).result().message.content.length, 1024 * 1024);
+        assert.equal(client.unsent, 0);
+    } finally { client.forceStop(); }
+});
+
+test('随附的二进制由当前源码构建', needsBinary, async () => {
+    const { sourceFingerprint } = require('../rust_chat_stream_core/build-runtime.js');
+    const proc = spawn(resolveBinary(), [], { stdio: ['pipe', 'pipe', 'inherit'] });
+    let out = '';
+    proc.stdout.on('data', data => { out += data.toString('latin1'); });
+    await waitFor(() => out.includes('}'), '没有握手');
+    proc.stdin.end();
+    const hello = JSON.parse(out.slice(8));
+    assert.equal(hello.source, sourceFingerprint(), '改了 rust_chat_stream_core 后请运行 npm run build:stream-core');
+    assert.equal(hello.protocol, PROTOCOL);
 });
 
 test('二进制缺失、版本不符、反复起不来：只警告一次，回复走 JS', async () => {
@@ -218,7 +353,7 @@ test('窗口离开后不再送出任何内容', needsBinary, async () => {
 
 test('处理不过来时暂停读取网络，恢复后内容完整', async () => {
     // 冒充的进程握手后不读输入，也不回应。
-    const client = impostor(HELLO(1), { logger: quiet(), watchMs: 100, strikes: 6 });
+    const client = impostor(HELLO(PROTOCOL), { logger: quiet(), watchMs: 100, strikes: 6 });
     await ready(client);
     try {
         const chunk = sse(text('字'.repeat(5000))), total = 400;
@@ -276,6 +411,51 @@ test('影子：一致时不报差异，有差异时只报字段名', needsBinary
         assert.deepEqual(report.diffs, ['content', 'chunks.text'], JSON.stringify(report));
         assert.ok(!JSON.stringify(report).includes('正文'));
     } finally { client.forceStop(); }
+});
+
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+test('应用退出、被强制结束或正常停止后，数据面进程不残留', needsBinary, async () => {
+    // 另起一个进程当作应用，里面有一条回复正在处理。
+    const script = `const c=require(${JSON.stringify(require.resolve('../modules/services/chatStreamCore/client.js'))}).createStreamCoreClient({logger:{warn(){}}});
+        c.ensure();setInterval(()=>{if(!c.ready||globalThis.s)return;
+        const s=globalThis.s=c.open({limit:null,base:0},{onPacket(){process.stdout.write(c.pid+'\\n');},onFail(){}});s.bytes(Buffer.from('data: "x"\\n\\n'));},5);
+        process.stdin.on('data',how=>String(how)==='exit'?process.exit():c.stop().then(()=>process.stdout.write('stopped')));`;
+    for (const how of ['exit', 'kill', 'stop']) {
+        const app = spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'inherit'] });
+        let out = '';
+        app.stdout.on('data', data => { out += data; });
+        try {
+            await waitFor(() => /^\d+\n/.test(out), '没有启动');
+            const pid = Number.parseInt(out, 10);
+            assert.ok(alive(pid));
+            if (how === 'kill') app.kill('SIGKILL'); else app.stdin.write(how);
+            await waitFor(() => !alive(pid), `${how} 后仍在运行`);
+            if (how === 'stop') assert.equal(app.exitCode, null, '不是因为应用自己退出');
+        } finally { app.kill('SIGKILL'); }
+    }
+});
+
+test('开关：没有写入或写错时用 Rust，写 js 或 false 退回，下一条消息起生效', async () => {
+    const { resolveMode } = streamCore;
+    for (const settings of [undefined, null, {}, { chatStreamCore: true }, { chatStreamCore: 'RUST' }]) assert.equal(resolveMode(settings), 'rust');
+    for (const mode of streamCore.MODES) assert.equal(resolveMode({ chatStreamCore: mode }), mode);
+    assert.equal(resolveMode({ chatStreamCore: false }), 'js');
+    const core = streamCore.streamCore(), f = await fixture();
+    const file = `${f.root}/settings.json`;
+    try {
+        for (const [written, used] of [[undefined, 1], ['js', 0], [undefined, 1], [false, 0]]) {
+            fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), chatStreamCore: written }));
+            const before = core.opened;
+            f.network.stream = null;
+            const run = await f.send();
+            await run.result;
+            f.network.stream.enqueue(sse(text('答')));
+            f.network.stream.enqueue(sse('[DONE]'));
+            await f.consume(f.doc, run);
+            assert.equal(core.opened - before, available ? used : 0, `写入 ${written}`);
+        }
+        assert.deepEqual(f.history().filter(m => m.role === 'assistant').map(m => m.content), ['答', '答', '答', '答']);
+    } finally { await f.close(); }
 });
 
 test('真实链路：三种开关下窗口所见、历史与准入相同，且只请求一次', async () => {

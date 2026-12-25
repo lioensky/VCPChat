@@ -54,6 +54,23 @@ fn unfinished_calls_report_restorable_state_with_bounded_total() {
     assert!(states < 3 * read, "状态总量 {states} 随收到的 {read} 线性增长");
 }
 
+#[test]
+fn each_step_scans_at_most_once_and_ends_the_same() {
+    let receipt = chunk("\\n[[VCP调用结果信息汇总:\\nok\\nVCP调用结果结束]]\\n");
+    let bytes = receipt.repeat(20);
+    let (mut whole, mut stepped) = (Machine::new(&start()), Machine::new(&start()));
+    whole.read(0.0, &bytes).unwrap();
+    stepped.push_bytes(&bytes);
+    let mut steps = 1;
+    while stepped.step(0.0).unwrap() {
+        steps += 1;
+    }
+    assert!(steps >= 20, "只分了 {steps} 步");
+    whole.end(0.0).unwrap();
+    stepped.end(0.0).unwrap();
+    assert_eq!(whole.take_packets(), stepped.take_packets());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocked_reader_stops_every_stage_and_loses_nothing() {
     let (out, mut packets) = channel(1);

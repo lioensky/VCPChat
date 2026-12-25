@@ -140,7 +140,7 @@ function createCoreLane(task, options, core) {
                 terminal = packet.end;
                 body.onEnd();
                 conclude();
-            } else if (waiting && !stream?.full) read();
+            } else if (waiting) read();
         } catch (error) { conclude(error); }
     }
     function deliver(boundary) {
@@ -160,7 +160,7 @@ function createCoreLane(task, options, core) {
     function read() {
         waiting = false;
         if (over) return;
-        if (!js && !closed && stream.full) { waiting = true; return; } // 读走一些再继续；网络因此停住
+        if (!js && !closed && !stream.mayRead()) { waiting = true; return; } // 读走一些再继续；网络因此停住
         body.reader.read().then(({ done, value }) => {
             if (over) return;
             body.onRead(done, value);
@@ -196,7 +196,8 @@ function createCoreLane(task, options, core) {
             body = handlers;
             return new Promise((resolve, reject) => {
                 settle = error => (error ? reject(error) : resolve());
-                stream = core.open({ limit: base.budget ? base.limit : null, base: base.budget?.total ?? 0 }, { onPacket, onFail: takeOver });
+                stream = core.open({ limit: base.budget ? base.limit : null, base: base.budget?.total ?? 0 }, {
+                    onPacket, onFail: takeOver, onRoom() { if (waiting) read(); } });
                 if (!stream) startJs();
                 read();
             });

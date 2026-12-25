@@ -91,7 +91,7 @@ function createCoreShadow({ core, base, operationId, report = defaultReport, wai
         bytes(value) {
             if (skipped || done) return;
             pushed += value.length;
-            if (pushed - read > LAG_BYTES) { skipped = '跟不上'; stream.close(); return; }
+            if (pushed - read > LAG_BYTES || stream.unsent > LAG_BYTES) { skipped = '跟不上'; stream.close(); return; }
             stream.bytes(value);
         },
         end() { if (!skipped && !done) stream.end(); },

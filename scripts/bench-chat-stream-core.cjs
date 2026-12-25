@@ -54,10 +54,12 @@ function measure() {
     app.whenReady().then(async () => {
         fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ ...MODES[mode], enableContextCompaction: true }));
         fs.writeFileSync(path.join(root, 'page.html'), `<!doctype html><meta charset="utf-8"><body><pre id="p"></pre><script>
-            const ends = new Set(); let shown = '';
+            const ends = new Set(); let shown = '', frame = 0;
+            // 与真实客户端一样按帧写 DOM；逐片写会把页面自己的耗时算进来
+            const paint = () => { frame = 0; shown = shown.slice(-2000); document.getElementById('p').textContent = shown; };
             chatAPI.onVCPStreamEvent(event => {
                 if (event.type === 'end' || event.type === 'error') ends.add(event.messageId + ':' + event.type + ':' + (event.terminalMessage?.content.length ?? 0));
-                else if (event.messageId.endsWith('-0')) { shown += event.chunk?.choices?.[0]?.delta?.content ?? ''; document.getElementById('p').textContent = shown.slice(-2000); }
+                else if (event.messageId.endsWith('-0')) { shown += event.chunk?.choices?.[0]?.delta?.content ?? ''; frame ||= requestAnimationFrame(paint); }
             });
             window.ask = (kind, i) => { chatAPI.sendToVCP('${process.env.BENCH_ORIGIN}/v1/chat/completions', '', [], { stream: true }, kind + '-' + i, false, { agentId: 'a', topicId: 'topic' + i, agentName: '甲' }); };
             window.typed = [];

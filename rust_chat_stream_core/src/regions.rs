@@ -164,8 +164,12 @@ fn result_end(text: &[u16], start: usize) -> Option<usize> {
     let mut depth = 1;
     let mut cursor = start + RESULT_START.len();
     let mut next = next_result_start(text, cursor);
+    let mut end = next_result_end(text, cursor)?;
     loop {
-        let end = next_result_end(text, cursor)?;
+        // 标记之间不重叠，上次找到的结束标记还在前面就仍然有效；嵌套很深时不必反复找。
+        if end < cursor {
+            end = next_result_end(text, cursor)?;
+        }
         if let Some(inner) = next.filter(|&s| s < end) {
             depth += 1;
             cursor = inner + RESULT_START.len();

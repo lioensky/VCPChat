@@ -41,7 +41,7 @@ const ODD = [undefined, null, 0, -0, 1, 1.5, -1, 1024, 1e400, 1e21, 1e-7, '', 'x
 
 function chunkFor(r, text) {
     const delta = { content: text };
-    return r.pick([
+    const chunk = r.pick([
         () => ({ choices: [{ index: 0, delta }] }), () => ({ choices: [{ delta }] }), () => ({ id: 'c', object: 'chunk', choices: [{ index: 0, delta, finish_reason: null }] }),
         () => ({ choices: [{ index: 0, delta: { role: 'assistant', content: text, reasoning_content: null }, finish_reason: null }], usage: null }),
         () => ({ choices: [{ index: 0, delta: { content: r.pick([null, '']), reasoning_content: text } }] }), () => ({ choices: [{ index: 0, delta: { content: text, reasoning_content: 'both' } }] }),
@@ -49,6 +49,7 @@ function chunkFor(r, text) {
         () => ({ choices: [{ index: 1, delta: { content: 'other' } }, { index: 0, delta }] }), () => ({ choices: [{ index: 1, delta }] }),
         () => ({ choices: [{ index: null, delta }], usage: r.chance(0.2) ? usage(r) : undefined }),
     ])();
+    return typeof chunk === 'object' && r.chance(0.5) ? { ...chunk, model: r.pick(['a', 'a', 'a', 'b', '', null, 5]) } : chunk;
 }
 const usage = r => ({
     prompt_tokens: r.pick([10, 1234, '77', 0, null, 3.5, 'x', [9], undefined]), completion_tokens: r.pick([5, 0, undefined, ' 0x10 ', true, 2.5]),

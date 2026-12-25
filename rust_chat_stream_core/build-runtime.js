@@ -5,12 +5,22 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { resolveBinary } = require('../modules/services/chatStreamCore/client');
 
 function fail(message) {
     console.error(`[StreamCore build] ${message}`);
     process.exit(1);
+}
+
+/** 决定二进制内容的全部源码的指纹；换行符不计，签出方式不影响结果。 */
+function sourceFingerprint() {
+    const hash = createHash('sha256');
+    for (const file of ['Cargo.toml', 'Cargo.lock', ...fs.readdirSync(path.join(__dirname, 'src')).sort().map(name => `src/${name}`)]) {
+        hash.update(`${file}\n${fs.readFileSync(path.join(__dirname, file), 'utf8').replaceAll('\r\n', '\n')}\0`);
+    }
+    return hash.digest('hex').slice(0, 32);
 }
 
 function buildAndDeploy() {
@@ -23,7 +33,7 @@ function buildAndDeploy() {
         process.platform === 'win32' ? '-Ctarget-feature=+crt-static' : ''];
     const cargo = spawnSync(fs.existsSync(local) ? local : 'cargo',
         ['build', '--release', '--locked', '--manifest-path', path.join(__dirname, 'Cargo.toml')],
-        { cwd: __dirname, stdio: 'inherit', env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.filter(Boolean).join('\x1f') } });
+        { cwd: __dirname, stdio: 'inherit', env: { ...process.env, CHAT_STREAM_CORE_SOURCE: sourceFingerprint(), CARGO_ENCODED_RUSTFLAGS: flags.filter(Boolean).join('\x1f') } });
     if (cargo.error) fail(`无法启动 Cargo：${cargo.error.message}`);
     if (cargo.status !== 0) fail(`Cargo 退出码 ${cargo.status}`);
 
@@ -44,4 +54,4 @@ function buildAndDeploy() {
 }
 
 if (require.main === module) buildAndDeploy();
-module.exports = { buildAndDeploy };
+module.exports = { buildAndDeploy, sourceFingerprint };

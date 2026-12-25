@@ -5,7 +5,7 @@
 //! 状态机随时可以消失，主进程用剩下的字节在 JS 里接着算。
 
 use crate::budget::{tokens, weight, weight_str};
-use crate::fc::{write_calls, Call, CallAssembler, Drafts, Piece};
+use crate::fc::{write_calls, Call, CallAssembler, Drafts, Piece, Reject};
 use crate::js::{self, eq, get, nullish, trim, u, write_str, JsStr, ParseError, Value};
 use crate::regions::{batch_open_at_end, find, tool_return_boundary, BATCH_END, MARKER_CLOSE, RESULT_END};
 use crate::segments::{is_only_role_end, Session};
@@ -27,6 +27,8 @@ const HEAVY_TEXT: usize = 32 * 1024;
 #[derive(Debug, PartialEq)]
 pub struct Abandon(pub &'static str);
 
+const TOO_DEEP: Abandon = Abandon("JSON 嵌套过深");
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Content,
@@ -40,6 +42,10 @@ pub struct Machine {
     sent: u64,
     acknowledged: u64,
     first: bool,
+    /// 最近一片写明的模型名。
+    model: Option<JsStr>,
+    /// 本步已扫描过正文；一次扫描可能很久，之后先交还控制权。
+    scanned: bool,
 
     session: Session,
     native: CallAssembler,
@@ -103,7 +109,8 @@ impl Machine {
 
     /// 处理这一片是否可能要扫描整段长正文。
     pub fn is_heavy(&self, bytes: &[u8]) -> bool {
-        self.session.text.len() > HEAVY_TEXT
+        (self.lines.partial() > HEAVY_TEXT && bytes.contains(&b'\n'))
+            || self.session.text.len() > HEAVY_TEXT
             && (self.candidate || bytes.windows(2).any(|w| w == b"]]" || w == b">>") || (self.masked && bytes.contains(&b'`')))
     }
 
@@ -128,36 +135,51 @@ impl Machine {
     }
 
     pub fn read(&mut self, now: f64, bytes: &[u8]) -> Result<(), Abandon> {
-        if self.done {
-            return Ok(());
+        self.push_bytes(bytes);
+        while self.step(now)? {}
+        Ok(())
+    }
+
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
+        if !self.done {
+            self.lines.push(bytes);
         }
-        self.lines.push(bytes);
-        self.read_lines(now, false)?;
+    }
+
+    /// 处理已收到的行，至多扫描一次正文；返回 true 表示还有没处理的，应再次调用。
+    pub fn step(&mut self, now: f64) -> Result<bool, Abandon> {
+        if self.read_lines(now, false)? {
+            return Ok(true);
+        }
         if !self.done && self.lines.partial() > MAX_LINE_BYTES {
             return Err(Abandon("单行超过 8 MiB"));
         }
-        Ok(())
+        Ok(false)
     }
 
     pub fn end(&mut self, now: f64) -> Result<(), Abandon> {
-        self.read_lines(now, true)?;
-        self.complete("eof");
-        Ok(())
+        while self.read_lines(now, true)? {}
+        self.complete("eof")
     }
 
-    fn read_lines(&mut self, now: f64, end: bool) -> Result<(), Abandon> {
+    /// 返回 true 表示停在一次扫描之后，后面可能还有行。
+    fn read_lines(&mut self, now: f64, end: bool) -> Result<bool, Abandon> {
+        self.scanned = false;
         while !self.done {
+            if self.scanned {
+                return Ok(true);
+            }
             let Some((line, next)) = self.lines.next(end) else { break };
             if let Some(data) = data_of(&line) {
                 if data == "[DONE]" {
-                    self.complete("done");
+                    self.complete("done")?;
                     break;
                 }
                 self.accept(now, data, next)?;
             }
             self.sent = next;
         }
-        Ok(())
+        Ok(false)
     }
 
     fn accept(&mut self, now: f64, data: &str, next: u64) -> Result<(), Abandon> {
@@ -167,7 +189,7 @@ impl Machine {
             self.flush();
         }
         match js::parse(&source) {
-            Err(ParseError::TooDeep) => return Err(Abandon("JSON 嵌套过深")),
+            Err(ParseError::TooDeep) => return Err(TOO_DEEP),
             // JS 在读取 `null.choices` 时抛错，与坏 JSON 走同一条路。
             Err(ParseError::Invalid) | Ok(Value::Null) => {
                 self.item();
@@ -185,7 +207,7 @@ impl Machine {
                 return Ok(());
             }
             Ok(chunk) => {
-                if !self.write_chunk(&chunk, data) {
+                if !self.write_chunk(&chunk, data)? {
                     return Ok(());
                 }
             }
@@ -208,21 +230,28 @@ impl Machine {
     }
 
     /// 返回 false 表示 JS 会在归并时抛错并丢掉这一片；它不计入批次，随下一包带给主进程记录。
-    fn write_chunk(&mut self, chunk: &Value, data: &str) -> bool {
+    fn write_chunk(&mut self, chunk: &Value, data: &str) -> Result<bool, Abandon> {
         let pieces = if let Some(preview) = chunk.get("vcp_fc_preview") {
             self.drafts.update(preview);
             Vec::new()
         } else {
             match self.native.push(chunk) {
                 Ok(pieces) => pieces,
-                Err(_) => {
+                Err(Reject::TooDeep) => return Err(TOO_DEEP),
+                Err(Reject::Malformed) => {
                     self.item();
                     write!(self.items, "{{\"c\":{data},\"x\":true}}").unwrap();
-                    return false;
+                    return Ok(false);
                 }
             }
         };
-        let plain = if self.first { None } else { plain(chunk) };
+        // 模型名变了就原样送出：调用轨迹记的是最近一片的模型名。
+        let model = chunk.get("model").and_then(Value::as_str).filter(|name| self.model.as_deref() != Some(name));
+        let whole = self.first || model.is_some();
+        if let Some(name) = model {
+            self.model = Some(name.to_vec());
+        }
+        let plain = if whole { None } else { plain(chunk) };
         match (plain, &pieces[..]) {
             (Some((kind @ Kind::Content, text)), [Piece::Text(value)]) if value == text => self.merge(kind, text),
             (Some((kind @ Kind::Reasoning, text)), []) => self.merge(kind, text),
@@ -239,7 +268,7 @@ impl Machine {
         for piece in pieces {
             self.push(piece);
         }
-        true
+        Ok(true)
     }
 
     /// 同类纯文本片合成一段；代理对被拆到两片里时也因此重新配对。
@@ -311,6 +340,7 @@ impl Machine {
         if !self.candidate || self.native.has_pending() {
             return;
         }
+        self.scanned = true;
         let text = &self.session.text;
         let awaiting = self.session.awaiting_receipt();
         let found = if awaiting { 0 } else { tool_return_boundary(text) };
@@ -395,15 +425,15 @@ impl Machine {
         self.out.push(packet);
     }
 
-    fn complete(&mut self, how: &str) {
+    fn complete(&mut self, how: &str) -> Result<(), Abandon> {
         if self.done {
-            return;
+            return Ok(());
         }
         self.flush();
         self.done = true;
         let mut packet = self.open_packet();
         write!(packet, ",\"end\":{{\"by\":\"{how}\"").unwrap();
-        if let Some(piece) = self.native.flush() {
+        if let Some(piece) = self.native.flush().map_err(|_| TOO_DEEP)? {
             packet.push_str(",\"v\":");
             write_pieces(&mut packet, std::slice::from_ref(&piece));
             self.push(piece);
@@ -435,6 +465,7 @@ impl Machine {
         }
         packet.push_str("}}");
         self.out.push(packet);
+        Ok(())
     }
 }
 

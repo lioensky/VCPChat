@@ -67,7 +67,7 @@ function runJs({ start, ops }) {
         scope: { itemType: 'agent', itemId: 'a', topicId: 't' }, hosted: true };
     const options = { history: start.history, config: start.config, enabled: start.enabled, context: { agentName: 'x' } };
     const base = measureLane(task, options);
-    let first = true, notes = {}, writing = null;
+    let first = true, model, notes = {}, writing = null;
     const values = new Map(); // 分片 → 归并结果
     const native = createNativeToolCallStream();
     const lane = createDataLane(task, { ...options, base, facts: true, admission: { queuePreview: () => [] },
@@ -97,7 +97,9 @@ function runJs({ start, ops }) {
         let output = [];
         try { output = Object.hasOwn(chunk ?? {}, 'vcp_fc_preview') ? [] : native.push(chunk); }
         catch { return null; } // JS 丢弃这一片
-        const candidate = first || bad ? null : plain(chunk);
+        const renamed = typeof chunk?.model === 'string' && chunk.model !== model;
+        if (renamed) model = chunk.model;
+        const candidate = first || bad || renamed ? null : plain(chunk);
         const whole = candidate?.t !== undefined ? output.length === 1 && output[0] === candidate.t : candidate && !output.length;
         values.set(chunk, { item: whole ? candidate : null, output, bad });
         first = false;

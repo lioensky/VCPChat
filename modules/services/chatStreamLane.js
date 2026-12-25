@@ -92,7 +92,7 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
     const native = createNativeToolCallStream(), drafts = new Map();
     const { limit, budget } = base;
     const openSession = () => createStreamSession({ sessionId: operationId, conversationKey: key });
-    // 统一事实接管安全点、token 和终稿，默认关闭；也可以是工厂。旧扫描只在关闭时、影子比对时或事实出错后运行。
+    // 统一事实接管安全点、token 和终稿，由 mainChatStreamFacts 决定（默认打开）；也可以是工厂。旧扫描只在关闭时、影子比对时或事实出错后运行。
     let facts = null, scans = !useFacts || Boolean(factsShadow);
     // 归宿主的运行由宿主订阅会话；其余运行有了统一事实，就不必再攒一份会话正文。
     let session = scans || task.hosted ? openSession() : null;

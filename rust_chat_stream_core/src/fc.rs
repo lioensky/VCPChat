@@ -1,6 +1,6 @@
 //! 原生函数调用：`nativeToolCallStream.js` 的拼装，以及 `vcp_fc_preview` 草稿。
 
-use crate::js::{eq, get, nullish, parse, write_str, JsStr, Value};
+use crate::js::{eq, get, nullish, parse, write_str, JsStr, ParseError, Value};
 use std::fmt::Write;
 
 #[derive(Clone, Default)]
@@ -41,9 +41,13 @@ pub enum Piece {
     Calls(Vec<Call>),
 }
 
-/// JS 会在这里抛 TypeError，`sendStreamPayload` 记日志后丢掉整片。
 #[derive(Debug)]
-pub struct Malformed;
+pub enum Reject {
+    /// JS 会在这里抛 TypeError，`sendStreamPayload` 记日志后丢掉整片。
+    Malformed,
+    /// 参数嵌套超过这里的上限。JS 没有这个上限，不能当作无效调用丢掉。
+    TooDeep,
+}
 
 #[derive(Default)]
 pub struct CallAssembler {
@@ -81,21 +85,23 @@ impl CallAssembler {
         out.push_str("]}}]}");
     }
 
-    pub fn flush(&mut self) -> Option<Piece> {
+    pub fn flush(&mut self) -> Result<Option<Piece>, Reject> {
         let mut entries = std::mem::take(&mut self.pending);
         entries.sort_by_key(|(index, _)| *index);
         let calls: Vec<Call> = entries.into_iter().map(|(_, call)| call).collect();
         let unique = calls.iter().enumerate().all(|(i, a)| calls[..i].iter().all(|b| a.id != b.id));
-        let valid = !std::mem::take(&mut self.invalid)
+        let mut valid = !std::mem::take(&mut self.invalid)
             && !calls.is_empty()
             && unique
-            && calls.iter().all(|call| {
-                !call.id.is_empty()
-                    && eq(&call.kind, "function")
-                    && !call.name.is_empty()
-                    && matches!(parse(&call.arguments), Ok(Value::Obj(_)))
-            });
-        valid.then_some(Piece::Calls(calls))
+            && calls.iter().all(|call| !call.id.is_empty() && eq(&call.kind, "function") && !call.name.is_empty());
+        for call in &calls {
+            valid = valid
+                && match parse(&call.arguments) {
+                    Err(ParseError::TooDeep) => return Err(Reject::TooDeep),
+                    parsed => matches!(parsed, Ok(Value::Obj(_))),
+                };
+        }
+        Ok(valid.then_some(Piece::Calls(calls)))
     }
 
     fn append(&mut self, parts: &[Value], complete: bool) {
@@ -131,7 +137,7 @@ impl CallAssembler {
         }
     }
 
-    pub fn push(&mut self, chunk: &Value) -> Result<Vec<Piece>, Malformed> {
+    pub fn push(&mut self, chunk: &Value) -> Result<Vec<Piece>, Reject> {
         let choices = chunk.get("choices");
         let found = match choices {
             Some(Value::Arr(items)) => items
@@ -139,7 +145,7 @@ impl CallAssembler {
                 .enumerate()
                 .find(|(_, choice)| matches!(nullish(choice.get("index"), None), None | Some(Value::Num(0.0)))),
             // 对象自带 find 字段时 `choices.find?.()` 是在调用非函数。
-            Some(other) if !matches!(nullish(other.get("find"), None), None) => return Err(Malformed),
+            Some(other) if !matches!(nullish(other.get("find"), None), None) => return Err(Reject::Malformed),
             _ => None,
         };
         let choice = found.map(|(_, choice)| choice).filter(|choice| choice.truthy());
@@ -155,7 +161,7 @@ impl CallAssembler {
         if let Some(text) = text {
             // 即使上游省略 finish_reason，后续正文也是上一轮调用的边界。
             if !calls.is_some_and(Value::length_truthy) {
-                out.extend(self.flush());
+                out.extend(self.flush()?);
             }
             out.push(Piece::Text(text.to_vec()));
         }
@@ -167,7 +173,7 @@ impl CallAssembler {
             || get(get(choice, "message"), "tool_calls").is_some_and(Value::truthy)
             || finish.is_some_and(|f| eq(f, "tool_calls") || eq(f, "stop"))
         {
-            out.extend(self.flush());
+            out.extend(self.flush()?);
         }
         Ok(out)
     }

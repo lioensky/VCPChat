@@ -1,7 +1,7 @@
 //! N 条流共用少量线程：每条流一个任务和一个有界邮箱。
 //!
 //! 背压逐级回传：标准输出写不动 → 流任务停 → 不再报告读到哪里 → 主进程额度用完，暂停读取网络。
-//! 每处理一小片就让出线程，长回执不会独占；要扫描整段长正文的片交给独立的重计算池。
+//! 每处理一小片、每扫描一次正文就让出线程，长回执不会独占；要扫描整段长正文的片交给独立的重计算池。
 
 use crate::js::Value;
 use crate::machine::{Abandon, Machine};
@@ -16,6 +16,8 @@ pub const MAILBOX: usize = 256;
 /// 没有内容要送时，读过这么多才单独报告一次。
 const REPORT_BYTES: u64 = 64 * 1024;
 const REPORT_FRAMES: usize = 32;
+/// 一片里要扫描很多次时，隔这么久报告一次还在工作。
+const ALIVE_EVERY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
 pub enum Clock {
@@ -77,23 +79,43 @@ async fn drive(stream: u32, mut machine: Machine, clock: Clock, mut mailbox: Rec
             Some(Some(Op::Bytes(bytes))) => {
                 frames += 1;
                 for slice in bytes.chunks(SLICE_BYTES) {
-                    if machine.is_heavy(slice) {
-                        let slice = slice.to_vec();
-                        let work = tokio::task::spawn_blocking(move || machine.read(now, &slice).map(|()| machine));
-                        machine = work.await.map_err(|_| Abandon("流状态机异常退出"))??;
-                    } else {
-                        machine.read(now, slice)?;
+                    let heavy = machine.is_heavy(slice);
+                    machine.push_bytes(slice);
+                    let mut reported = Instant::now();
+                    loop {
+                        let more = if heavy {
+                            let work = tokio::task::spawn_blocking(move || machine.step(now).map(|more| (machine, more)));
+                            let (back, more) = work.await.map_err(|_| Abandon("流状态机异常退出"))??;
+                            machine = back;
+                            more
+                        } else {
+                            machine.step(now)?
+                        };
+                        // 主进程已放弃这条流，不再占用计算池。回放在输入结束后仍要算完。
+                        if matches!(clock, Clock::Live(_)) && mailbox.is_closed() {
+                            return Ok(());
+                        }
+                        if more && matches!(clock, Clock::Live(_)) && reported.elapsed() >= ALIVE_EVERY {
+                            machine.acknowledge();
+                            reported = Instant::now();
+                        }
+                        if !send(stream, &mut machine, &out, &mut frames).await {
+                            return Ok(());
+                        }
+                        tokio::task::yield_now().await;
+                        if !more {
+                            break;
+                        }
                     }
-                    if !send(stream, &mut machine, &out, &mut frames).await {
-                        return Ok(());
-                    }
-                    tokio::task::yield_now().await;
                 }
                 if machine.unacknowledged() >= REPORT_BYTES || frames >= REPORT_FRAMES {
                     machine.acknowledge();
                 }
             }
-            Some(Some(Op::End)) => machine.end(now)?,
+            Some(Some(Op::End)) => {
+                let work = tokio::task::spawn_blocking(move || machine.end(now).map(|()| machine));
+                machine = work.await.map_err(|_| Abandon("流状态机异常退出"))??;
+            }
             Some(Some(Op::Probe)) => machine.acknowledge(),
             Some(Some(Op::Tick(at))) => {
                 while machine.deadline().is_some_and(|due| due <= at) {

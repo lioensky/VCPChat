@@ -45,7 +45,7 @@ async function hosted(t, { settings = {}, confirm = async () => true, timing = {
         await waitFor(() => f.network.stream);
         await run.result;
         const { stream } = f.network;
-        return Object.assign(run, { say: value => stream.enqueue(sse(text(value))), done: () => { stream.enqueue(sse('[DONE]')); stream.close(); } });
+        return Object.assign(run, { stream, say: value => stream.enqueue(sse(text(value))), done: () => { stream.enqueue(sse('[DONE]')); stream.close(); } });
     };
     return { f, runtime, asked, begin, pendingDir: `${path.join(f.root, 'UserData')}.pending`, dir: path.join(f.root, 'stream-runtime') };
 }
@@ -454,6 +454,26 @@ function group(t, root = temp(t)) {
         saved: text => pending().some(name => name.endsWith('.json') && fs.readFileSync(path.join(pendingDir, name), 'utf8').includes(text)),
         speak(text) { const stream = host.open('message', () => {}); stream.send({ type: 'agent_thinking', messageId: 'r1', context: groupContext }); if (text) stream.push(text); return stream; } };
 }
+
+test('生成途中的另存：Rust 与 JS 相同', async t => {
+    const saved = [];
+    for (const chatStreamCore of ['rust', 'js']) {
+        const { begin, pendingDir } = await hosted(t, { chat: { chatStreamCore }, settings: { remote: false }, timing: { partials: { saveEveryMs: 5 } } });
+        const run = await begin('问');
+        const { stream } = run;
+        run.say('前半');
+        stream.enqueue(sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'Probe', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] }));
+        run.say('后半');
+        const read = () => { for (const name of fs.readdirSync(pendingDir)) { try { const [reply] = JSON.parse(fs.readFileSync(path.join(pendingDir, name), 'utf8')).replies; if (reply.content.includes('后半')) return reply; } catch { /* 正在写 */ } } return null; };
+        let reply;
+        await waitFor(() => (reply = fs.existsSync(pendingDir) && read()), '没有另存');
+        saved.push({ ...reply, id: null, timestamp: null });
+        run.done();
+    }
+    assert.match(saved[0].content, /^前半后半/);
+    assert.equal(saved[0].assistantSegments.filter(segment => segment.tool_calls).length, 1);
+    assert.deepEqual(saved[0], saved[1]);
+});
 
 test('多个实例共用数据：不读也不删生成途中的另存和临时文件，退出时另存的照旧并回', async t => {
     const g = group(t);
