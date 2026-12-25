@@ -1,5 +1,6 @@
 //! VCP Chat Core：聊天事务的唯一所有者。约定见 `docs/VChat-Core.md`。
 
+mod context;
 mod group;
 mod history;
 mod reply;
