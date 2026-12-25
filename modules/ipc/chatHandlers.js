@@ -1013,6 +1013,11 @@ function initialize(mainWindow, context) {
                         if (!await fs.pathExists(historyPath)) await fs.writeJson(historyPath, [], { spaces: 2 });
                     }
                     const topicDataDir = path.join(USER_DATA_DIR, agentId, 'topics', topicIdToDelete);
+                    // 聊天核心里这个话题的回复、排队与待退回的消息随话题一起作废；核心没启动时没有可丢的。
+                    const discarded = await chatCore?.discard({ ownerType: 'agent', ownerId: agentId, topicId: topicIdToDelete });
+                    if (discarded && !discarded.success && discarded.code !== 'CORE_UNAVAILABLE') {
+                        console.warn('[delete-topic] 聊天核心未能丢弃该话题的事务:', discarded.error);
+                    }
                     await historyMutationQueue.run(
                         { itemId: agentId, itemType: 'agent', topicId: topicIdToDelete },
                         () => fs.remove(topicDataDir)

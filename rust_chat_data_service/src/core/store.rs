@@ -48,6 +48,9 @@ pub struct Entry {
     /// 排队列表里显示的正文开头。
     #[serde(default)]
     pub preview: Option<String>,
+    /// 提交方给组装方的参数，核心不解读，在 `prepare` 里原样带回。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Box<RawValue>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -61,6 +64,9 @@ pub struct ReplyRecord {
     pub sent: bool,
     /// 已收到的内容，形状与最终写入历史的消息相同。
     pub message: Option<Box<RawValue>>,
+    /// 这条回复要换掉的消息（重新回复）：请求真正发出时才从历史里移除。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -111,3 +111,27 @@ test('主进程端把事件流接到挂钩与主窗口', async () => {
     assert.deepEqual(sent.map(([channel]) => channel), ['chat-core:finished']);
     host.stop();
 });
+
+test('重连后再给一遍的结束事实按回复标识去重：挂钩、调用记录与结束通知都只有一次', () => {
+    const { effects, call, payloads, sent, finishes, chunks } = setup();
+    const settled = { message: saved, usage: { inputTokens: 9, outputTokens: 3 }, finishReason: 'stop' };
+    effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'waiting' }] });
+    effects.track('r1', context, call);
+    effects.accept({ turns: [{ id: 'r1', phase: 'completed', append: [{ part: 0, text: '你好' }], settled }] });
+    const once = { payloads: payloads.length, chunks: chunks.length };
+    // 事件流断开重连：30 秒内结束的回复连同 settled 再给一遍，之后的普通帧里也可能再出现。
+    for (let round = 0; round < 3; round++) {
+        effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'completed', append: [{ part: 0, text: '你好' }], settled }] });
+    }
+    effects.accept({ turns: [{ id: 'r1', topic, phase: 'completed', settled }] });
+    assert.deepEqual({ payloads: payloads.length, chunks: chunks.length }, once);
+    assert.equal(finishes.length, 1);
+    assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved }]]);
+    // 断线期间结束的回复，重连后第一次见到：通知一次。
+    effects.accept({ reset: true, turns: [
+        { id: 'r1', topic, phase: 'completed', settled },
+        { id: 'r2', topic, phase: 'completed', settled: { message: { ...saved, id: 'r2' } } },
+    ] });
+    effects.accept({ reset: true, turns: [{ id: 'r2', topic, phase: 'completed', settled: { message: { ...saved, id: 'r2' } } }] });
+    assert.deepEqual(sent.map(([, event]) => event.id), ['r1', 'r2']);
+});

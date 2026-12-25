@@ -200,3 +200,36 @@ test('事件流出错或结束后隔一秒重连，停止后不再重连', async
     assert.equal(h.client.streams.length, 3);
     assert.equal(h.warnings.length, 1);
 });
+
+test('核心不再保留的回复（gone）清掉它的等待项', async t => {
+    const h = harness(t);
+    const stream = await h.open();
+    stream.send({ prepare: [{ id: 'r1' }, { id: 'r2' }] });
+    await until(() => h.host.isWaiting('r2'));
+    stream.send({ turns: [{ id: 'r1', gone: true }] });
+    await until(() => !h.host.isWaiting('r1'));
+    assert.equal(h.host.isWaiting('r2'), true);
+    assert.deepEqual((await h.invoke('chat-core:waiting')).map(request => request.id), ['r2']);
+});
+
+test('提交带的 options 原样交给核心，prepare 带回的原样交给主窗口', async t => {
+    const h = harness(t);
+    const stream = await h.open();
+    const options = { model: 'm-2', systemPromptAppend: '口语一点' };
+    const body = { topic: { ownerType: 'agent', ownerId: 'a', topicId: 't' }, message: { id: 'u1', role: 'user' }, options };
+    assert.equal((await h.invoke('chat-core:command', 'submit', body)).success, true);
+    assert.deepEqual(h.client.commands.at(-1), ['submit', body]);
+    stream.send({ prepare: [{ id: 'r1', topic: body.topic, options, replaces: ['a1'] }] });
+    await until(() => h.sent.length === 1);
+    assert.deepEqual(h.sent[0], ['chat-core:prepare', { id: 'r1', topic: body.topic, options, replaces: ['a1'] }]);
+});
+
+test('丢弃话题只在主进程可用', async t => {
+    const h = harness(t);
+    await h.open();
+    const topic = { ownerType: 'agent', ownerId: 'a', topicId: 't' };
+    assert.equal((await h.invoke('chat-core:command', 'discard', { topic })).success, false);
+    assert.equal(h.client.commands.length, 0);
+    assert.equal((await h.host.discard(topic)).success, true);
+    assert.deepEqual(h.client.commands, [['discard', { topic }]]);
+});

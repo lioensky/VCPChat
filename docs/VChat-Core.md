@@ -14,9 +14,13 @@
 - 消息依次入场。工具执行期间收到的消息，在下一个工具返回处接手；模型已经接着写时，等到下一处或回复结束。
 - 上下文达到预算时，在工具返回处中止，请主进程先压缩，再接着做原来的任务。
 - 停止：保留已收到的部分；没入场的用户消息退回输入框，别处来的消息照常入场但不再触发回复。
-- 停止并撤回（`retract`）：回复由用户消息直接触发、且尚未结束时，回复不保存，那条提问从历史里删除并退回输入框，排在其他退回消息之前。重新回复、续写与来信没有可退回的提问，按普通停止处理；回复已经结束的，什么都不动。“刚发出不久”由窗口按自己的时钟判断。
+- 停止并撤回（`retractWithinMs`）：回复由用户消息直接触发、尚未结束，且那条消息入场至今不超过给定的毫秒数时，回复不保存，那条提问从历史里删除并退回输入框，排在其他退回消息之前。时间按核心的时钟、从消息入场算起，只在当次运行里有效：重启之后一律按普通停止处理。重新回复、续写与来信没有可退回的提问，按普通停止处理；回复已经结束的，什么都不动。
+- 请求还没发出就被停止的接续与重新回复，什么都没收到：历史保持原样，不添一条“已中止”。被工具返回处中止的任务已做的部分早已存好，接手它的消息按上面两条处理。
+- 重新回复（`removeFrom`）：要换掉的那条消息连同它后面的内容，在请求真正发出的那一刻才从历史里移除；此前组装失败、超时或被停止，历史一个字节都不动，排队暂停并说明原因。等待期间，`prepare` 与该回复的视图都带 `replaces`（将被换掉的消息标识），组装方当它们不存在，窗口可以先按换掉后的样子显示。不请求回复的 `removeFrom` 在入场时生效。
+- `removeFrom` 指向的消息不在历史里：空闲时当场以 `CONFLICT` 拒绝；排队的在轮到它时暂停并说明原因，由用户撤回。不会把消息或回复接在不相干的位置上。它自己的消息已在历史里的（重发），以及上次运行留下的排队，不算在内。
 - 失败：排队暂停，等用户继续。没有用户参与时，连续自动回复最多 8 轮；到上限时若有被接手的任务，暂停并等用户继续。
-- 同一条消息重复提交只算一次，已经回复过的不再回复。
+- 同一条消息重复提交只算一次，已经回复过的不再回复：按消息标识认，排队中、正在回复、已在历史里都算（调用方等不到答复后重发不会多出一条）。答复里 `replayed: true`；已在历史里的没有排队项，不带 `id`。
+- 回复的时间不早于它的提问，也不早于请求发出时历史里最晚的一条。
 - 上游静默 500 秒视为超时；等待工具执行时放宽到 12 小时。
 - 写入失败：回复留在记录里并持续重试，保存成功前不推进排队。
 - 异常退出：重启后补存已收到的部分，排队保留并暂停。已发出的请求不自动重发，避免工具重复执行；尚未发出的由用户继续时重来。
@@ -38,18 +42,23 @@
 
 | 接口 | 内容 |
 |---|---|
-| `POST /v1/chat/submit` | `topic`，以及 `message`、`removeFrom`、`trigger`、`prompt`、`immediate`；意图落盘后返回 |
-| `POST /v1/chat/stop` | 停止当前回复并清空排队；`retract: true` 时连同提问撤回 |
+| `POST /v1/chat/submit` | `topic`，以及 `message`、`removeFrom`、`trigger`、`prompt`、`immediate`、`options`；意图落盘后返回 `{ id?, messageId?, replayed, queued }` |
+| `POST /v1/chat/stop` | 停止当前回复并清空排队；带 `retractWithinMs` 且提问入场不超过这么久时，连同提问撤回 |
+| `POST /v1/chat/discard` | `topic`。删除话题之前调用：停下回复且不保存，排队、待退回的消息与记录一并丢弃。可以重复调用，没有事务的话题也不算错；只在主进程使用 |
 | `POST /v1/chat/history` | `topic`，以及 `expect`、`replace`、`upsert`、`after`、`remove`；返回 `revision` |
 | `POST /v1/chat/waiting` | `topic` 可省略（全部话题）；返回 `waiting: [{ topic, id, state, message }]`，`state` 为 `queued` 或 `returned` |
 | `POST /v1/chat/withdraw` | 撤回一条排队 |
 | `POST /v1/chat/resume` | 继续暂停的排队 |
 | `POST /v1/chat/confirm-returned` | 已把退回的消息放回输入框 |
 | `POST /v1/chat/host` | 主进程的事件流：全部话题的视图，另加 `prepare` |
+| `POST /v1/chat/preparing` | `topic`、`id`：这次组装要先压缩上下文，时限放宽 |
 | `POST /v1/chat/prepared` | 答复 `prepare`：请求体与地址，或失败原因 |
 
 - 发送、重新回复、续写、心跳都是 `submit`：`removeFrom` 从这条消息起移除；没有 `message` 时只请求回复；`immediate` 在话题忙时拒绝而不排队。
-- `prepare` 是唯一的过渡接口：核心决定何时请求，由主进程组装请求体。上下文组装移入核心后取消。重连后，尚未答复的会再次给出。60 秒内没有答复（需要先压缩时 15 分钟）或答复无效，排队暂停并说明原因。
+- `options` 是提交方给组装方的参数（JSON 对象，至多 64 KiB），例如模型覆盖、系统提示追加。核心不解读，随排队项保存（重启后仍在），在 `prepare` 里原样带回；接续沿用原任务的，合在一轮回应的来信以最后一封的为准、没有则沿用前一封的。它会写进记录文件，不放地址与密钥。
+- `prepare` 是唯一的过渡接口：核心决定何时请求，由主进程组装请求体。上下文组装移入核心后取消。重连后，尚未答复的会再次给出。内容：`{ topic, id, answers, automatic, continuation, compress, prompt, options, replaces }`。60 秒内没有答复（`compress` 为真或收到 `preparing` 后是 25 分钟）或答复无效，排队暂停并说明原因。
+- `prepared` 的 `request`：`transport`（地址与密钥，只在内存里）、`body`、`name`、`prefixEstimate`、`budget`。回复完成且上游报告了用量时，存入历史的消息带 `contextUsage: { inputTokens, outputTokens?, prefixEstimate? }`，`prefixEstimate` 即这里给的值；停止或失败的回复不带。`budget: { base, limit }` 只用来决定何时在工具返回处中止并压缩，不进消息。
+- 后端支持在工具返回处让出时（响应头 `x-vcp-tool-loop-handoff: 1`），预约与撤销逐个发送，前一个有了答复才发下一个：后端按 `revision` 与 `handoffId` 判断新旧，撤销若抢在它对应的预约之前到会被拒绝，预约随后生效，后端就在下一个工具返回处空等。中止不排在它们后面，立刻发出。
 - 桌宠、心情、通知、自动命名、调用记录等附带功能订阅主进程事件流，不再挂在请求代码上。
 
 ## 主进程里的投递
@@ -68,10 +77,10 @@
 
 - 每个订阅者一个游标，每帧是“上次之后的全部新内容”。读得慢自然合并，不丢失、不重复；无人观看的话题不产生正文帧。
 - 第一帧 `reset: true`，含进行中回复的完整内容。窗口先订阅、再读历史；刷新、重连、切换话题走同一条路。
-- `changes`：历史的改动，`{ topic, upsert, after }`、`{ topic, remove: [标识] }`、`{ topic, removeFrom }` 或 `{ topic, reread: true }`（整体替换，应重读历史）。`upsert` 按标识替换，没有则放在 `after` 之后，`after` 为空时放在末尾。
+- `changes`：历史的改动，`{ topic, upsert, after }`、`{ topic, remove: [标识] }` 或 `{ topic, reread: true }`（整体替换，应重读历史）。`upsert` 按标识替换，没有则放在 `after` 之后，`after` 为空时放在末尾。
 - `reread`：这些话题的改动已过保留期（30 秒），应重读历史。
 - `queues`：`{ topic, queue, returned, paused }`，每次给出全部。排队项只含标识与正文开头，退回项含完整消息。马上入场的消息不算排队。
-- `turns`：`{ id, topic?, append?, draft?, phase?, error?, gone? }`。`append` 的每项是 `{ part, text | reasoning | calls }`；`draft` 每次给出完整草稿，`null` 表示清除；`gone` 表示应重读历史。
+- `turns`：`{ id, topic?, replaces?, append?, draft?, phase?, error?, gone? }`。`replaces` 随 `topic` 一起、只在请求还没发出时给出：这条回复发出请求时会换掉的消息标识，此刻它们还在历史里；发出后另有 `remove` 改动，没发出就结束的则什么都没换。`append` 的每项是 `{ part, text | reasoning | calls }`；`draft` 每次给出完整草稿，`null` 表示清除；`gone` 表示应重读历史。
 - `phase`：`waiting`、`streaming`、`completed`、`cancelled`、`failed`、`retracted`、`unsaved`。`retracted` 表示回复随提问一起撤回，不在历史里。
 - 主进程的事件流里，回复结束并存好的那一帧另带 `settled: { message, usage?, lastUsage?, finishReason?, model? }`：`message` 是存入历史的消息；`usage` 是第一轮的用量（`inputTokens`、`outputTokens`、`totalTokens`、`cachedInputTokens`、`reasoningTokens`，没有的省略），`lastUsage` 是之后的轮次最后报告的用量；`finishReason` 与 `model` 是上游给出的原值。窗口的视图不带这一项。重连后 30 秒内结束的回复会再次给出，主进程按标识去重。
 - `activity`：全部进行中的回复，供侧栏使用。
