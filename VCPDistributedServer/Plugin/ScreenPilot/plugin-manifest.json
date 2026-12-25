@@ -45,73 +45,876 @@
         "invocationCommands": [
             {
                 "commandIdentifier": "NavigateIntent",
-                "description": "窗口有限预算导航。截图发往 JEV Decision。单独调用，必填 hwnd、objective、acceptance；forbidden 可选。默认预览，execute=true 才点击。默认前台物理点击；background=true 后台窗口截图与消息点击，可失焦和遮挡，不支持最小化，不回退物理点击。仅用于可逆导航。maxSteps 1~50 默认12（含等待和最终验收），waitMs 100~10000 默认2000，timeoutMs 1000~150000 默认35000，maxResolution 720p/1080p 默认720p。返回 completed、reason、history。", 
-                "example": "NavigateIntent hwnd=12345 objective=打开设置 acceptance=显示设置页 maxSteps=6 maxResolution=720p"
+                "description": "窗口有限预算导航。截图发往 JEV Decision。单独调用，必填 hwnd、objective、acceptance；forbidden 可选。默认预览，execute=true 才点击。默认前台物理点击；background=true 后台窗口截图与消息点击，可失焦和遮挡，不支持最小化，不回退物理点击。仅用于可逆导航。maxSteps 1~50 默认12（含等待和最终验收），waitMs 100~10000 默认2000，timeoutMs 1000~150000 默认35000，maxResolution 720p/1080p 默认720p。返回 completed、reason、history。",
+                "example": "NavigateIntent hwnd=12345 objective=打开设置 acceptance=显示设置页 maxSteps=6 maxResolution=720p",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "NavigateIntent",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "hwnd",
+                        "objective",
+                        "acceptance"
+                    ],
+                    "properties": {
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 整数句柄"
+                        },
+                        "objective": {
+                            "type": "string",
+                            "description": "本次界面导航目标说明"
+                        },
+                        "acceptance": {
+                            "type": "string",
+                            "description": "导航完成的视觉验收判定条件"
+                        },
+                        "forbidden": {
+                            "type": "string",
+                            "description": "导航途中需规避的界面区域或动作说明"
+                        },
+                        "execute": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "false 仅做单步视觉预览判定，true 实际执行点击导航"
+                        },
+                        "background": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "是否使用后台窗口截图与 Win32 消息点击"
+                        },
+                        "maxSteps": {
+                            "type": "integer",
+                            "default": 12,
+                            "description": "最大决策轮数（1-50）"
+                        },
+                        "waitMs": {
+                            "type": "integer",
+                            "default": 2000,
+                            "description": "每次点击后的等待毫秒数（100-10000）"
+                        },
+                        "timeoutMs": {
+                            "type": "integer",
+                            "default": 35000,
+                            "description": "导航总超时毫秒数（1000-150000）"
+                        },
+                        "maxResolution": {
+                            "type": "string",
+                            "enum": [
+                                "720p",
+                                "1080p"
+                            ],
+                            "default": "720p",
+                            "description": "发送给决策模型的截图分辨率档位"
+                        }
+                    }
+                },
+                "shortDescription": "在有限步数与时间预算内驱动 JEV 视觉决策完成目标窗口可逆导航",
+                "command": "NavigateIntent"
             },
             {
                 "commandIdentifier": "ScreenCapture",
-                "description": "功能: 对指定窗口或全屏进行截图，返回截图的base64图像数据和分辨率信息（宽×高像素）。实时传输默认采用JPEG质量85，以降低游戏画面的编码、Base64/JSON序列化和局域网传输开销；可显式指定PNG无损格式。可启用OCR检测截图中所有文本的位置和可点击坐标。窗口截图可通过窗口标题模糊匹配、HWND句柄精确指定、或进程名查找（适用于启动器+游戏分离架构）。智能截图引擎会自动检测GDI黑屏（常见于DirectX/OpenGL/Vulkan游戏）并fallback到DXGI截图，且通过学习记忆机制记住每个进程的最优截图方式；已记忆为GDI的进程会直接截图并跳过NumPy黑屏检测。\n参数:\n- windowTitle (字符串, 可选): 目标窗口标题的关键词，模糊匹配。不提供此参数和hwnd时默认全屏截图。\n- hwnd (整数, 可选): 目标窗口的HWND句柄值，通过WindowSensor获取。优先级高于windowTitle。\n- processName (字符串, 可选): 目标进程名（如 'YuanShen.exe'、'GenshinImpact.exe'），通过进程名查找游戏窗口。适用于启动器启动的游戏，自动找到面积最大的可见窗口。优先级低于hwnd和windowTitle。\n- format (字符串, 可选, 默认jpeg): 返回图像格式，可选jpeg、jpg、png。直播视觉建议使用jpeg；需要像素级无损分析时使用png。\n- quality (整数, 可选, 默认85): JPEG质量，范围1-100；仅在JPEG格式下生效。\n- ocr (布尔值, 可选, 默认false): 设为true时，截图后自动运行OCR检测所有文本区域，返回每个文本的内容、位置和可点击坐标。OCR始终处理压缩前的原始截图。\n- save (布尔值, 可选, 默认false): 是否将截图保存为PNG文件持久化存储。\n- filename (字符串, 可选): 保存的文件名（不含路径），不提供则自动以时间戳命名。\n调用格式:\n\n\n通过进程名截图游戏窗口（推荐用于启动器+游戏架构）:\n\n\n全屏无损截图示例:\n\n\n支持串行批量调用（适用于所有指令）：用 command1、command2 等依次写出各步，参数带相同编号，如 command1, text1, command2, ocr2；各步操作同一窗口时，hwnd 或 windowTitle 可只写一次、不带编号。按编号顺序执行，步骤之间会等待界面稳定，各步的文字和截图一并返回；某一步失败时停止并列出未执行的步骤，设 continueOnError=true 则继续执行。不要与 command 混用。",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScreenCapture「末」,\nwindowTitle:「始」记事本「末」,\nformat:「始」jpeg「末」,\nquality:「始」85「末」,\nocr:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScreenCapture「末」,\nprocessName:「始」YuanShen.exe「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScreenCapture「末」,\nformat:「始」png「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 对指定窗口或全屏进行截图，返回截图的base64图像数据和分辨率信息（宽×高像素）。实时传输默认采用JPEG质量85，以降低游戏画面的编码、Base64/JSON序列化和局域网传输开销；可显式指定PNG无损格式。可启用OCR检测截图中所有文本的位置和可点击坐标。窗口截图可通过窗口标题模糊匹配、HWND句柄精确指定、或进程名查找（适用于启动器+游戏分离架构）。智能截图引擎会自动检测GDI黑屏（常见于DirectX/OpenGL/Vulkan游戏）并fallback到DXGI截图，且通过学习记忆机制记住每个进程的最优截图方式；已记忆为GDI的进程会直接截图并跳过NumPy黑屏检测。\n参数:\n- windowTitle (字符串, 可选): 目标窗口标题的关键词，模糊匹配。不提供此参数和hwnd时默认全屏截图。\n- hwnd (整数, 可选): 目标窗口的HWND句柄值，通过WindowSensor获取。优先级高于windowTitle。\n- processName (字符串, 可选): 目标进程名（如 'YuanShen.exe'、'GenshinImpact.exe'），通过进程名查找游戏窗口。适用于启动器启动的游戏，自动找到面积最大的可见窗口。优先级低于hwnd和windowTitle。\n- format (字符串, 可选, 默认jpeg): 返回图像格式，可选jpeg、jpg、png。直播视觉建议使用jpeg；需要像素级无损分析时使用png。\n- quality (整数, 可选, 默认85): JPEG质量，范围1-100；仅在JPEG格式下生效。\n- ocr (布尔值, 可选, 默认false): 设为true时，截图后自动运行OCR检测所有文本区域，返回每个文本的内容、位置和可点击坐标。OCR始终处理压缩前的原始截图。\n- save (布尔值, 可选, 默认false): 是否将截图保存为PNG文件持久化存储。\n- filename (字符串, 可选): 保存的文件名（不含路径），不提供则自动以时间戳命名。\n调用格式:\n\n通过进程名截图游戏窗口（推荐用于启动器+游戏架构）:\n\n全屏无损截图示例:\n\n支持串行批量调用（适用于所有指令）：用 command1、command2 等依次写出各步，参数带相同编号，如 command1, text1, command2, ocr2；各步操作同一窗口时，hwnd 或 windowTitle 可只写一次、不带编号。按编号顺序执行，步骤之间会等待界面稳定，各步的文字和截图一并返回；某一步失败时停止并列出未执行的步骤，设 continueOnError=true 则继续执行。不要与 command 混用。",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScreenCapture「末」,\nwindowTitle:「始」记事本「末」,\nformat:「始」jpeg「末」,\nquality:「始」85「末」,\nocr:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScreenCapture「末」,\nprocessName:「始」YuanShen.exe「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScreenCapture「末」,\nformat:「始」png「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "ScreenCapture",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词（与 hwnd、processName 均省略时截取全屏）"
+                        },
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄（优先级高于 windowTitle）"
+                        },
+                        "processName": {
+                            "type": "string",
+                            "description": "目标进程名（如 YuanShen.exe，自动匹配最大可见窗口）"
+                        },
+                        "format": {
+                            "type": "string",
+                            "enum": [
+                                "jpeg",
+                                "jpg",
+                                "png"
+                            ],
+                            "default": "jpeg",
+                            "description": "返回图像编码格式"
+                        },
+                        "quality": {
+                            "type": "integer",
+                            "default": 85,
+                            "description": "JPEG 图像质量（1-100）"
+                        },
+                        "ocr": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "截图后是否运行 OCR 返回文本坐标列表"
+                        },
+                        "save": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "是否将截图持久化保存为本地 PNG 文件"
+                        },
+                        "filename": {
+                            "type": "string",
+                            "description": "save=true 时的自定义文件名（不含路径）"
+                        }
+                    }
+                },
+                "shortDescription": "对指定窗口或全屏执行自适应 GDI/DXGI 截图并可选运行本地 OCR 文本定位",
+                "command": "ScreenCapture"
             },
             {
                 "commandIdentifier": "ClickAt",
-                "description": "功能: 模拟鼠标点击屏幕上指定的坐标位置。支持双轨制——前台模式（默认）物理移动光标点击；后台模式（background=true）通过Win32消息发送点击事件，不移动物理光标。\n参数:\n- x (整数, 必需): 横坐标（像素）。默认为屏幕绝对坐标；若 relativeToWindow=true 则为窗口内相对坐标。\n- y (整数, 必需): 纵坐标（像素）。同上。\n- button (字符串, 可选, 默认'left'): 鼠标按钮，可选值: left, right, middle。\n- clicks (整数, 可选, 默认1): 点击次数。设为2即双击。\n- hwnd (整数, 可选): 目标窗口HWND句柄。前台模式下先将窗口置于前台再点击；后台模式下直接向窗口发送消息。\n- windowTitle (字符串, 可选): 目标窗口标题关键词（模糊匹配），后台模式可用此参数代替hwnd查找窗口。\n- relativeToWindow (布尔值, 可选, 默认false): 设为true时，(x,y)被视为窗口左上角的相对坐标。\n- background (布尔值, 可选, 默认false): 设为true时启用后台模式——通过Win32 PostMessage发送鼠标事件，不移动物理光标。必须提供hwnd或windowTitle。适合不想打断用户操作的场景。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction；此前用ScreenCapture查看该窗口的，同时附上变化区域的截图。\n窗口在上次查看后移动过，或坐标处已换成其他控件时，不会点击，并返回“坐标已过期”和现在的位置或控件；确认后重新发送即可。\n调用格式:\n前台点击（原有行为）:\n\n\n后台点击（不劫持鼠标）:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickAt「末」,\nx:「始」500「末」,\ny:「始」300「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickAt「末」,\nhwnd:「始」12345「末」,\nx:「始」150「末」,\ny:「始」80「末」,\nrelativeToWindow:「始」true「末」,\nbackground:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 模拟鼠标点击屏幕上指定的坐标位置。支持双轨制——前台模式（默认）物理移动光标点击；后台模式（background=true）通过Win32消息发送点击事件，不移动物理光标。\n参数:\n- x (整数, 必需): 横坐标（像素）。默认为屏幕绝对坐标；若 relativeToWindow=true 则为窗口内相对坐标。\n- y (整数, 必需): 纵坐标（像素）。同上。\n- button (字符串, 可选, 默认'left'): 鼠标按钮，可选值: left, right, middle。\n- clicks (整数, 可选, 默认1): 点击次数。设为2即双击。\n- hwnd (整数, 可选): 目标窗口HWND句柄。前台模式下先将窗口置于前台再点击；后台模式下直接向窗口发送消息。\n- windowTitle (字符串, 可选): 目标窗口标题关键词（模糊匹配），后台模式可用此参数代替hwnd查找窗口。\n- relativeToWindow (布尔值, 可选, 默认false): 设为true时，(x,y)被视为窗口左上角的相对坐标。\n- background (布尔值, 可选, 默认false): 设为true时启用后台模式——通过Win32 PostMessage发送鼠标事件，不移动物理光标。必须提供hwnd或windowTitle。适合不想打断用户操作的场景。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction；此前用ScreenCapture查看该窗口的，同时附上变化区域的截图。\n窗口在上次查看后移动过，或坐标处已换成其他控件时，不会点击，并返回“坐标已过期”和现在的位置或控件；确认后重新发送即可。\n调用格式:\n前台点击（原有行为）:\n\n后台点击（不劫持鼠标）:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickAt「末」,\nx:「始」500「末」,\ny:「始」300「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickAt「末」,\nhwnd:「始」12345「末」,\nx:「始」150「末」,\ny:「始」80「末」,\nrelativeToWindow:「始」true「末」,\nbackground:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "ClickAt",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "x",
+                        "y"
+                    ],
+                    "properties": {
+                        "x": {
+                            "type": "integer",
+                            "description": "点击位置横坐标像素"
+                        },
+                        "y": {
+                            "type": "integer",
+                            "description": "点击位置纵坐标像素"
+                        },
+                        "button": {
+                            "type": "string",
+                            "enum": [
+                                "left",
+                                "right",
+                                "middle"
+                            ],
+                            "default": "left",
+                            "description": "鼠标按键类型"
+                        },
+                        "clicks": {
+                            "type": "integer",
+                            "default": 1,
+                            "description": "连续点击次数（2 为双击）"
+                        },
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词"
+                        },
+                        "relativeToWindow": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "坐标是否相对于目标窗口左上角"
+                        },
+                        "background": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "是否采用不移动物理鼠标的后台消息点击"
+                        },
+                        "reportChanges": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "点击后是否自动检测并返回界面变化"
+                        }
+                    }
+                },
+                "shortDescription": "按屏幕或窗口相对像素坐标执行前台物理点击或 Win32 后台消息点击",
+                "command": "ClickAt"
             },
             {
                 "commandIdentifier": "InspectUI",
-                "description": "功能: 通过Windows UI Automation获取窗口元素树。除原有名称、类型、边界和点击坐标外，还返回elementId、AutomationId、ClassName、FrameworkId、RuntimeId、焦点/离屏状态及支持的Pattern；结果中每个控件前的 [编号] 可直接作为 UIAction、Interact 的 elementId，同一控件的编号在多次检查之间保持不变。支持按hwnd、windowTitle、processName、pid或className定位窗口。UIA访问受Worker级超时与自动重建保护。\n参数:\n- hwnd/windowTitle/processName/pid/className: 目标窗口选择器。\n- controlType (可选): Button、Edit、MenuItem等。\n- maxDepth (整数, 默认200)、maxItems (整数, 默认50)。\n- timeBudgetMs (整数, 默认3000): 本次UIA遍历时间预算。\n- includeNonInteractive (布尔, 默认false): 是否包含非交互元素。\n调用格式:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」InspectUI「末」,\nprocessName:「始」notepad.exe「末」,\ncontrolType:「始」Button「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 通过Windows UI Automation获取窗口元素树。除原有名称、类型、边界和点击坐标外，还返回elementId、AutomationId、ClassName、FrameworkId、RuntimeId、焦点/离屏状态及支持的Pattern；结果中每个控件前的 [编号] 可直接作为 UIAction、Interact 的 elementId，同一控件的编号在多次检查之间保持不变。支持按hwnd、windowTitle、processName、pid或className定位窗口。UIA访问受Worker级超时与自动重建保护。\n参数:\n- hwnd/windowTitle/processName/pid/className: 目标窗口选择器。\n- controlType (可选): Button、Edit、MenuItem等。\n- maxDepth (整数, 默认200)、maxItems (整数, 默认50)。\n- timeBudgetMs (整数, 默认3000): 本次UIA遍历时间预算。\n- includeNonInteractive (布尔, 默认false): 是否包含非交互元素。\n调用格式:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」InspectUI「末」,\nprocessName:「始」notepad.exe「末」,\ncontrolType:「始」Button「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "InspectUI",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词"
+                        },
+                        "processName": {
+                            "type": "string",
+                            "description": "目标窗口进程名（如 notepad.exe）"
+                        },
+                        "pid": {
+                            "type": "integer",
+                            "description": "目标窗口进程 PID"
+                        },
+                        "className": {
+                            "type": "string",
+                            "description": "目标窗口 Win32 类名"
+                        },
+                        "controlType": {
+                            "type": "string",
+                            "description": "按控件类型过滤（如 Button、Edit、MenuItem）"
+                        },
+                        "maxDepth": {
+                            "type": "integer",
+                            "default": 200,
+                            "description": "控件树最大遍历深度"
+                        },
+                        "maxItems": {
+                            "type": "integer",
+                            "default": 50,
+                            "description": "返回控件条目上限"
+                        },
+                        "timeBudgetMs": {
+                            "type": "integer",
+                            "default": 3000,
+                            "description": "UIA 遍历时间预算毫秒数"
+                        },
+                        "includeNonInteractive": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "是否包含纯展示非交互控件"
+                        }
+                    }
+                },
+                "shortDescription": "通过 Windows UI Automation 探测目标窗口控件树、稳定 elementId 与支持动作",
+                "command": "InspectUI"
             },
             {
                 "commandIdentifier": "ClickText",
-                "description": "功能: 通过OCR文本识别实现精确点击——自动截图、检测所有文本、找到匹配的文本并点击其中心坐标。这是最推荐的点击方式，比手动估算像素坐标更精确可靠。支持通过进程名定位游戏窗口。\n参数:\n- text (字符串, 必需): 要点击的文本内容，如 '确定'、'Save'、'开始菜单' 等。\n- windowTitle (字符串, 可选): 目标窗口标题。不提供则全屏检测。\n- hwnd (整数, 可选): 目标窗口HWND。\n- processName (字符串, 可选): 目标进程名（如 'YuanShen.exe'），通过进程名查找游戏窗口。\n- matchMode (字符串, 可选, 默认'fuzzy'): 文本匹配模式。fuzzy(默认,去除空格标点后包含匹配,对OCR噪声最鲁棒), contains(原始包含匹配), exact(完全匹配), startswith(前缀匹配)。\n- index (整数, 可选, 默认1): 当有多个匹配时，点击第几个（从1开始）。\n- button (字符串, 可选, 默认'left'): 鼠标按钮。\n- clicks (整数, 可选, 默认1): 点击次数。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction。\n调用格式:\n\n\n点击指定窗口内的文本:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickText「末」,\ntext:「始」确定「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickText「末」,\ntext:「始」Save「末」,\nwindowTitle:「始」记事本「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 通过OCR文本识别实现精确点击——自动截图、检测所有文本、找到匹配的文本并点击其中心坐标。这是最推荐的点击方式，比手动估算像素坐标更精确可靠。支持通过进程名定位游戏窗口。\n参数:\n- text (字符串, 必需): 要点击的文本内容，如 '确定'、'Save'、'开始菜单' 等。\n- windowTitle (字符串, 可选): 目标窗口标题。不提供则全屏检测。\n- hwnd (整数, 可选): 目标窗口HWND。\n- processName (字符串, 可选): 目标进程名（如 'YuanShen.exe'），通过进程名查找游戏窗口。\n- matchMode (字符串, 可选, 默认'fuzzy'): 文本匹配模式。fuzzy(默认,去除空格标点后包含匹配,对OCR噪声最鲁棒), contains(原始包含匹配), exact(完全匹配), startswith(前缀匹配)。\n- index (整数, 可选, 默认1): 当有多个匹配时，点击第几个（从1开始）。\n- button (字符串, 可选, 默认'left'): 鼠标按钮。\n- clicks (整数, 可选, 默认1): 点击次数。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction。\n调用格式:\n\n点击指定窗口内的文本:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickText「末」,\ntext:「始」确定「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickText「末」,\ntext:「始」Save「末」,\nwindowTitle:「始」记事本「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "ClickText",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "text"
+                    ],
+                    "properties": {
+                        "text": {
+                            "type": "string",
+                            "description": "待识别并点击的目标文本内容"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词（省略时全屏检测）"
+                        },
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄"
+                        },
+                        "processName": {
+                            "type": "string",
+                            "description": "目标窗口进程名"
+                        },
+                        "matchMode": {
+                            "type": "string",
+                            "enum": [
+                                "fuzzy",
+                                "contains",
+                                "exact",
+                                "startswith"
+                            ],
+                            "default": "fuzzy",
+                            "description": "OCR 文本匹配策略"
+                        },
+                        "index": {
+                            "type": "integer",
+                            "default": 1,
+                            "description": "存在多处匹配时点击第几个（从 1 开始）"
+                        },
+                        "button": {
+                            "type": "string",
+                            "enum": [
+                                "left",
+                                "right",
+                                "middle"
+                            ],
+                            "default": "left",
+                            "description": "鼠标按键类型"
+                        },
+                        "clicks": {
+                            "type": "integer",
+                            "default": 1,
+                            "description": "点击次数"
+                        },
+                        "reportChanges": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "点击后是否返回界面变化摘要"
+                        }
+                    }
+                },
+                "shortDescription": "截图并通过 OCR 定位目标文字中心坐标完成精确点击",
+                "command": "ClickText"
             },
             {
                 "commandIdentifier": "ClickVisual",
-                "description": "功能: 通过图像编辑模型实现视觉语义点击——自动截图、让AI绘图模型将目标元素涂色、通过像素差异定位并点击。适合点击没有文本的图标、按钮图片、游戏内UI等视觉元素。比ClickText慢（需要调用图像编辑API），但能处理任何可视化元素。支持通过进程名定位游戏窗口。\n注意: 需要在config.env中配置VISION_API_BASE_URL、VISION_EDIT_MODEL和VISION_API_KEY。\n参数:\n- description (字符串, 必需): 要点击的视觉元素描述，如 '红色技能图标'、'左上角的菜单按钮'、'玩家角色头像' 等。\n- windowTitle (字符串, 可选): 目标窗口标题。\n- hwnd (整数, 可选): 目标窗口HWND。\n- processName (字符串, 可选): 目标进程名（如 'YuanShen.exe'），通过进程名查找游戏窗口。\n- color (字符串, 可选, 默认'纯红色(#FF0000)'): 涂色颜色，用于像素差异检测。\n- button (字符串, 可选, 默认'left'): 鼠标按钮。\n- clicks (整数, 可选, 默认1): 点击次数。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction。\n调用格式:\n\n\n通过进程名定位游戏窗口:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickVisual「末」,\ndescription:「始」红色技能图标「末」,\nwindowTitle:「始」雷电模拟器「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickVisual「末」,\ndescription:「始」开始游戏按钮「末」,\nprocessName:「始」YuanShen.exe「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 通过图像编辑模型实现视觉语义点击——自动截图、让AI绘图模型将目标元素涂色、通过像素差异定位并点击。适合点击没有文本的图标、按钮图片、游戏内UI等视觉元素。比ClickText慢（需要调用图像编辑API），但能处理任何可视化元素。支持通过进程名定位游戏窗口。\n注意: 需要在config.env中配置VISION_API_BASE_URL、VISION_EDIT_MODEL和VISION_API_KEY。\n参数:\n- description (字符串, 必需): 要点击的视觉元素描述，如 '红色技能图标'、'左上角的菜单按钮'、'玩家角色头像' 等。\n- windowTitle (字符串, 可选): 目标窗口标题。\n- hwnd (整数, 可选): 目标窗口HWND。\n- processName (字符串, 可选): 目标进程名（如 'YuanShen.exe'），通过进程名查找游戏窗口。\n- color (字符串, 可选, 默认'纯红色(#FF0000)'): 涂色颜色，用于像素差异检测。\n- button (字符串, 可选, 默认'left'): 鼠标按钮。\n- clicks (整数, 可选, 默认1): 点击次数。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction。\n调用格式:\n\n通过进程名定位游戏窗口:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickVisual「末」,\ndescription:「始」红色技能图标「末」,\nwindowTitle:「始」雷电模拟器「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ClickVisual「末」,\ndescription:「始」开始游戏按钮「末」,\nprocessName:「始」YuanShen.exe「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "ClickVisual",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "description"
+                    ],
+                    "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "待点击视觉元素的自然语言外观与位置描述"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词"
+                        },
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄"
+                        },
+                        "processName": {
+                            "type": "string",
+                            "description": "目标窗口进程名"
+                        },
+                        "button": {
+                            "type": "string",
+                            "enum": [
+                                "left",
+                                "right",
+                                "middle"
+                            ],
+                            "default": "left",
+                            "description": "鼠标按键类型"
+                        },
+                        "clicks": {
+                            "type": "integer",
+                            "default": 1,
+                            "description": "点击次数"
+                        },
+                        "reportChanges": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "点击后是否返回界面变化摘要"
+                        }
+                    }
+                },
+                "shortDescription": "通过视觉图像编辑涂色与像素差分算法定位无文本图标或游戏 UI 并点击",
+                "command": "ClickVisual"
             },
             {
                 "commandIdentifier": "ScrollAt",
-                "description": "功能: 模拟鼠标滚轮滚动操作。支持双轨制——有窗口句柄/标题时使用后台模式（SendMessage，不移动鼠标）；无窗口信息时使用前台模式（pyautogui，在当前或指定位置滚动）。\n参数:\n- direction (字符串, 必需): 滚动方向，可选值: up（向上）, down（向下）。\n- amount (整数, 可选, 默认3): 滚动的刻度数。1个刻度约等于鼠标滚轮滚一格。\n- hwnd (整数, 可选): 目标窗口HWND。提供后启用后台模式，不劫持鼠标。\n- windowTitle (字符串, 可选): 目标窗口标题关键词（模糊匹配），可代替hwnd。提供后启用后台模式。\n- x (整数, 可选): 滚动位置的X坐标（屏幕绝对坐标）。后台模式下默认使用窗口中心。\n- y (整数, 可选): 滚动位置的Y坐标（屏幕绝对坐标）。后台模式下默认使用窗口中心。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction。\n调用格式:\n后台滚动（不劫持鼠标，推荐）:\n\n\n前台滚动（在当前鼠标位置）:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScrollAt「末」,\ndirection:「始」down「末」,\namount:「始」5「末」,\nwindowTitle:「始」Chrome「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScrollAt「末」,\ndirection:「始」up「末」,\namount:「始」3「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 模拟鼠标滚轮滚动操作。支持双轨制——有窗口句柄/标题时使用后台模式（SendMessage，不移动鼠标）；无窗口信息时使用前台模式（pyautogui，在当前或指定位置滚动）。\n参数:\n- direction (字符串, 必需): 滚动方向，可选值: up（向上）, down（向下）。\n- amount (整数, 可选, 默认3): 滚动的刻度数。1个刻度约等于鼠标滚轮滚一格。\n- hwnd (整数, 可选): 目标窗口HWND。提供后启用后台模式，不劫持鼠标。\n- windowTitle (字符串, 可选): 目标窗口标题关键词（模糊匹配），可代替hwnd。提供后启用后台模式。\n- x (整数, 可选): 滚动位置的X坐标（屏幕绝对坐标）。后台模式下默认使用窗口中心。\n- y (整数, 可选): 滚动位置的Y坐标（屏幕绝对坐标）。后台模式下默认使用窗口中心。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction。\n调用格式:\n后台滚动（不劫持鼠标，推荐）:\n\n前台滚动（在当前鼠标位置）:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScrollAt「末」,\ndirection:「始」down「末」,\namount:「始」5「末」,\nwindowTitle:「始」Chrome「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」ScrollAt「末」,\ndirection:「始」up「末」,\namount:「始」3「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "ScrollAt",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "direction"
+                    ],
+                    "properties": {
+                        "direction": {
+                            "type": "string",
+                            "enum": [
+                                "up",
+                                "down"
+                            ],
+                            "description": "滚轮滚动方向"
+                        },
+                        "amount": {
+                            "type": "integer",
+                            "default": 3,
+                            "description": "滚动刻度格数"
+                        },
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND（提供后启用不移动鼠标的后台滚动）"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词（提供后启用后台滚动）"
+                        },
+                        "x": {
+                            "type": "integer",
+                            "description": "滚动位置屏幕横坐标"
+                        },
+                        "y": {
+                            "type": "integer",
+                            "description": "滚动位置屏幕纵坐标"
+                        },
+                        "reportChanges": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "滚动后是否返回界面变化摘要"
+                        }
+                    }
+                },
+                "shortDescription": "在目标窗口后台或指定屏幕坐标处执行鼠标滚轮上下滚动",
+                "command": "ScrollAt"
             },
             {
                 "commandIdentifier": "TypeText",
-                "description": "功能: 向目标窗口输入文本。支持双轨制——有窗口句柄/标题时使用后台模式（PostMessage WM_CHAR逐字发送，不劫持键盘焦点）；无窗口信息时使用前台模式（剪贴板Ctrl+V粘贴，支持全Unicode/中文）。\n参数:\n- text (字符串, 必需): 要输入的文本内容。\n- hwnd (整数, 可选): 目标窗口HWND。提供后启用后台模式。\n- windowTitle (字符串, 可选): 目标窗口标题关键词（模糊匹配），可代替hwnd。\n- enter (布尔值, 可选, 默认false): 设为true时，输入文本后自动按下回车键。适合搜索框、命令行等场景。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction。\n调用格式:\n后台输入（不劫持键盘）:\n\n\n前台输入（剪贴板粘贴）:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」TypeText「末」,\ntext:「始」Hello World「末」,\nwindowTitle:「始」记事本「末」,\nenter:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」TypeText「末」,\ntext:「始」你好世界「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 向目标窗口输入文本。支持双轨制——有窗口句柄/标题时使用后台模式（PostMessage WM_CHAR逐字发送，不劫持键盘焦点）；无窗口信息时使用前台模式（剪贴板Ctrl+V粘贴，支持全Unicode/中文）。\n参数:\n- text (字符串, 必需): 要输入的文本内容。\n- hwnd (整数, 可选): 目标窗口HWND。提供后启用后台模式。\n- windowTitle (字符串, 可选): 目标窗口标题关键词（模糊匹配），可代替hwnd。\n- enter (布尔值, 可选, 默认false): 设为true时，输入文本后自动按下回车键。适合搜索框、命令行等场景。\n- reportChanges (布尔值, 可选, 默认true): 操作后返回界面变化，说明同UIAction。\n调用格式:\n后台输入（不劫持键盘）:\n\n前台输入（剪贴板粘贴）:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」TypeText「末」,\ntext:「始」Hello World「末」,\nwindowTitle:「始」记事本「末」,\nenter:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」TypeText「末」,\ntext:「始」你好世界「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "TypeText",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "text"
+                    ],
+                    "properties": {
+                        "text": {
+                            "type": "string",
+                            "description": "待输入的文本字符串"
+                        },
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND（提供后走后台 WM_CHAR 消息通道）"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词"
+                        },
+                        "enter": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "输入完成后是否自动发送回车键"
+                        },
+                        "reportChanges": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "输入后是否返回界面变化摘要"
+                        }
+                    }
+                },
+                "shortDescription": "向目标窗口后台发送字符消息或通过前台剪贴板输入 Unicode 文本",
+                "command": "TypeText"
             },
             {
                 "commandIdentifier": "UIAction",
-                "description": "功能: 通过Windows UI Automation Pattern直接执行语义动作，不移动鼠标，不依赖像素坐标。支持Invoke、SetValue、Toggle、Select、Expand、Collapse、Focus；优先使用InvokePattern、ValuePattern、TogglePattern、SelectionItemPattern、ExpandCollapsePattern，必要时使用LegacyIAccessible默认动作。\n参数:\n- hwnd/windowTitle/processName/pid/className: 目标窗口选择器。\n- elementId (可选): InspectUI或界面变化中列出的编号，如 17；也可改用name、automationId、controlType、index组合定位。\n- action (可选, 默认invoke): invoke/click/setValue/type/toggle/select/expand/collapse/focus。\n- value或text (可选): setValue/type动作写入的值，会替换原有内容。\n- reportChanges (可选, 默认true): 动作后等待界面更新，并返回新增、变化、消失的控件和新打开的窗口。结果已反映动作后的界面，通常不需要再次 InspectUI。\n调用格式:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」UIAction「末」,\nwindowTitle:「始」记事本「末」,\nautomationId:「始」SaveButton「末」,\naction:「始」invoke「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 通过Windows UI Automation Pattern直接执行语义动作，不移动鼠标，不依赖像素坐标。支持Invoke、SetValue、Toggle、Select、Expand、Collapse、Focus；优先使用InvokePattern、ValuePattern、TogglePattern、SelectionItemPattern、ExpandCollapsePattern，必要时使用LegacyIAccessible默认动作。\n参数:\n- hwnd/windowTitle/processName/pid/className: 目标窗口选择器。\n- elementId (可选): InspectUI或界面变化中列出的编号，如 17；也可改用name、automationId、controlType、index组合定位。\n- action (可选, 默认invoke): invoke/click/setValue/type/toggle/select/expand/collapse/focus。\n- value或text (可选): setValue/type动作写入的值，会替换原有内容。\n- reportChanges (可选, 默认true): 动作后等待界面更新，并返回新增、变化、消失的控件和新打开的窗口。结果已反映动作后的界面，通常不需要再次 InspectUI。\n调用格式:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」UIAction「末」,\nwindowTitle:「始」记事本「末」,\nautomationId:「始」SaveButton「末」,\naction:「始」invoke「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "UIAction",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词"
+                        },
+                        "processName": {
+                            "type": "string",
+                            "description": "目标窗口进程名"
+                        },
+                        "elementId": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "description": "InspectUI 返回的稳定控件编号"
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "UIA 控件名称"
+                        },
+                        "automationId": {
+                            "type": "string",
+                            "description": "UIA AutomationId 标识"
+                        },
+                        "controlType": {
+                            "type": "string",
+                            "description": "UIA 控件类型（如 Button、Edit）"
+                        },
+                        "index": {
+                            "type": "integer",
+                            "description": "同名同类型控件的 1-based 序号"
+                        },
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "invoke",
+                                "click",
+                                "setValue",
+                                "type",
+                                "toggle",
+                                "select",
+                                "expand",
+                                "collapse",
+                                "focus"
+                            ],
+                            "default": "invoke",
+                            "description": "执行的 UIA 语义动作"
+                        },
+                        "value": {
+                            "type": "string",
+                            "description": "setValue 或 type 动作写入的目标文本"
+                        },
+                        "text": {
+                            "type": "string",
+                            "description": "value 的兼容别名"
+                        },
+                        "reportChanges": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "动作后是否等待并返回界面控件变化"
+                        }
+                    }
+                },
+                "shortDescription": "通过 Windows UI Automation 原生 Pattern 直接触发控件语义动作",
+                "command": "UIAction"
             },
             {
                 "commandIdentifier": "Interact",
-                "description": "功能: 统一目标定位与动作入口。使用uia通道时与UIAction一样返回界面变化。默认按UI Automation原生Pattern→OCR文本点击→图生图局部编辑定位的顺序自动降级。图生图通道沿用ClickVisual的局部编辑与像素差分算法，不要求普通视觉模型输出坐标。可在动作后等待文字出现或消失以验证结果。\n参数:\n- action (默认click): click/invoke/setValue/type/toggle/select/expand/collapse/focus。\n- name/automationId/controlType/elementId: UIA选择器。\n- text: OCR目标文字，也可作为UIA名称及图生图描述的fallback。\n- description: 图生图局部编辑定位描述。\n- channels (可选): uia,ocr,image_edit，默认按此前顺序。\n- verifyText或textAppears (可选): 动作后等待该文字出现。\n- textDisappears (可选): 动作后等待该文字消失。\n- verifyTimeoutMs (默认8000)。\n调用格式:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」Interact「末」,\nwindowTitle:「始」安装程序「末」,\nname:「始」下一步「末」,\ncontrolType:「始」Button「末」,\naction:「始」click「末」,\nverifyText:「始」安装位置「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 统一目标定位与动作入口。使用uia通道时与UIAction一样返回界面变化。默认按UI Automation原生Pattern→OCR文本点击→图生图局部编辑定位的顺序自动降级。图生图通道沿用ClickVisual的局部编辑与像素差分算法，不要求普通视觉模型输出坐标。可在动作后等待文字出现或消失以验证结果。\n参数:\n- action (默认click): click/invoke/setValue/type/toggle/select/expand/collapse/focus。\n- name/automationId/controlType/elementId: UIA选择器。\n- text: OCR目标文字，也可作为UIA名称及图生图描述的fallback。\n- description: 图生图局部编辑定位描述。\n- channels (可选): uia,ocr,image_edit，默认按此前顺序。\n- verifyText或textAppears (可选): 动作后等待该文字出现。\n- textDisappears (可选): 动作后等待该文字消失。\n- verifyTimeoutMs (默认8000)。\n调用格式:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」Interact「末」,\nwindowTitle:「始」安装程序「末」,\nname:「始」下一步「末」,\ncontrolType:「始」Button「末」,\naction:「始」click「末」,\nverifyText:「始」安装位置「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "Interact",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词"
+                        },
+                        "processName": {
+                            "type": "string",
+                            "description": "目标窗口进程名"
+                        },
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "click",
+                                "invoke",
+                                "setValue",
+                                "type",
+                                "toggle",
+                                "select",
+                                "expand",
+                                "collapse",
+                                "focus"
+                            ],
+                            "default": "click",
+                            "description": "目标交互动作"
+                        },
+                        "elementId": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "description": "InspectUI 返回的控件编号"
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "UIA 控件名称"
+                        },
+                        "automationId": {
+                            "type": "string",
+                            "description": "UIA AutomationId 标识"
+                        },
+                        "controlType": {
+                            "type": "string",
+                            "description": "UIA 控件类型"
+                        },
+                        "text": {
+                            "type": "string",
+                            "description": "OCR 目标文字（点击时亦可作为 UIA 名称回退，输入动作时为写入文本）"
+                        },
+                        "value": {
+                            "type": "string",
+                            "description": "setValue/type 动作待写入的文本值"
+                        },
+                        "description": {
+                            "type": "string",
+                            "description": "视觉图像编辑通道的目标外观描述"
+                        },
+                        "channels": {
+                            "type": "string",
+                            "default": "uia,ocr,image_edit",
+                            "description": "逗号分隔的降级通道顺序"
+                        },
+                        "verifyText": {
+                            "type": "string",
+                            "description": "动作完成后轮询等待出现的验证文字"
+                        },
+                        "textDisappears": {
+                            "type": "string",
+                            "description": "动作完成后轮询等待消失的验证文字"
+                        },
+                        "verifyTimeoutMs": {
+                            "type": "integer",
+                            "default": 8000,
+                            "description": "动作后文本校验等待超时毫秒数"
+                        }
+                    }
+                },
+                "shortDescription": "按 UIA、OCR 与视觉图像编辑三通道自动降级定位控件执行动作并校验文本变化",
+                "command": "Interact"
             },
             {
                 "commandIdentifier": "WaitForElement",
-                "description": "功能: 轮询等待UI Automation元素出现或消失，避免固定延迟导致竞态。\n参数: hwnd/windowTitle/processName/pid/className指定窗口；elementId或name/automationId/controlType/index指定元素；condition可选appear/disappear；timeoutMs默认10000；pollIntervalMs默认200。\n调用格式:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」WaitForElement「末」,\nwindowTitle:「始」安装程序「末」,\nname:「始」下一步「末」,\ncontrolType:「始」Button「末」,\ntimeoutMs:「始」10000「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 轮询等待UI Automation元素出现或消失，避免固定延迟导致竞态。\n参数: hwnd/windowTitle/processName/pid/className指定窗口；elementId或name/automationId/controlType/index指定元素；condition可选appear/disappear；timeoutMs默认10000；pollIntervalMs默认200。\n调用格式:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」WaitForElement「末」,\nwindowTitle:「始」安装程序「末」,\nname:「始」下一步「末」,\ncontrolType:「始」Button「末」,\ntimeoutMs:「始」10000「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "WaitForElement",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词"
+                        },
+                        "processName": {
+                            "type": "string",
+                            "description": "目标窗口进程名"
+                        },
+                        "elementId": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "description": "目标控件编号"
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "UIA 控件名称"
+                        },
+                        "automationId": {
+                            "type": "string",
+                            "description": "UIA AutomationId 标识"
+                        },
+                        "controlType": {
+                            "type": "string",
+                            "description": "UIA 控件类型"
+                        },
+                        "condition": {
+                            "type": "string",
+                            "enum": [
+                                "appear",
+                                "disappear"
+                            ],
+                            "default": "appear",
+                            "description": "等待条件：appear 出现，disappear 消失"
+                        },
+                        "timeoutMs": {
+                            "type": "integer",
+                            "default": 10000,
+                            "description": "最大等待超时毫秒数"
+                        },
+                        "pollIntervalMs": {
+                            "type": "integer",
+                            "default": 200,
+                            "description": "轮询间隔毫秒数"
+                        }
+                    }
+                },
+                "shortDescription": "轮询等待指定 Windows UI Automation 控件出现或消失",
+                "command": "WaitForElement"
             },
             {
                 "commandIdentifier": "WaitForText",
-                "description": "功能: 周期截图并通过常驻RapidOCR等待指定文字出现或消失。支持窗口或全虚拟桌面、多显示器负坐标。\n参数: text必需；hwnd/windowTitle/processName可选；condition可选appear/disappear；matchMode可选contains/exact；timeoutMs默认10000；pollIntervalMs默认200。\n调用格式:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」WaitForText「末」,\ntext:「始」保存成功「末」,\ntimeoutMs:「始」8000「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 周期截图并通过常驻RapidOCR等待指定文字出现或消失。支持窗口或全虚拟桌面、多显示器负坐标。\n参数: text必需；hwnd/windowTitle/processName可选；condition可选appear/disappear；matchMode可选contains/exact；timeoutMs默认10000；pollIntervalMs默认200。\n调用格式:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」WaitForText「末」,\ntext:「始」保存成功「末」,\ntimeoutMs:「始」8000「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "WaitForText",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "text"
+                    ],
+                    "properties": {
+                        "text": {
+                            "type": "string",
+                            "description": "待检测的屏幕或窗口文字"
+                        },
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词"
+                        },
+                        "processName": {
+                            "type": "string",
+                            "description": "目标窗口进程名"
+                        },
+                        "condition": {
+                            "type": "string",
+                            "enum": [
+                                "appear",
+                                "disappear"
+                            ],
+                            "default": "appear",
+                            "description": "等待条件：appear 出现，disappear 消失"
+                        },
+                        "matchMode": {
+                            "type": "string",
+                            "enum": [
+                                "contains",
+                                "exact",
+                                "fuzzy"
+                            ],
+                            "default": "contains",
+                            "description": "文本匹配方式"
+                        },
+                        "timeoutMs": {
+                            "type": "integer",
+                            "default": 10000,
+                            "description": "最大等待超时毫秒数"
+                        },
+                        "pollIntervalMs": {
+                            "type": "integer",
+                            "default": 200,
+                            "description": "轮询间隔毫秒数"
+                        }
+                    }
+                },
+                "shortDescription": "周期截图并通过常驻 RapidOCR 等待目标文字出现或消失",
+                "command": "WaitForText"
             },
             {
                 "commandIdentifier": "WaitForDisappear",
-                "description": "功能: 等待指定UIA元素或OCR文字消失。参数与WaitForElement/WaitForText相同；提供text并设置ocr=true时使用OCR，否则使用UIA选择器。"
+                "description": "功能: 等待指定UIA元素或OCR文字消失。参数与WaitForElement/WaitForText相同；提供text并设置ocr=true时使用OCR，否则使用UIA选择器。",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "WaitForDisappear",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hwnd": {
+                            "type": "integer",
+                            "description": "目标窗口 HWND 句柄"
+                        },
+                        "windowTitle": {
+                            "type": "string",
+                            "description": "目标窗口标题关键词"
+                        },
+                        "processName": {
+                            "type": "string",
+                            "description": "目标窗口进程名"
+                        },
+                        "elementId": {
+                            "type": [
+                                "integer",
+                                "string"
+                            ],
+                            "description": "UIA 目标控件编号"
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "UIA 控件名称"
+                        },
+                        "automationId": {
+                            "type": "string",
+                            "description": "UIA AutomationId 标识"
+                        },
+                        "controlType": {
+                            "type": "string",
+                            "description": "UIA 控件类型"
+                        },
+                        "text": {
+                            "type": "string",
+                            "description": "配合 ocr=true 检测消失的目标文字"
+                        },
+                        "ocr": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "设为 true 时使用 OCR 检测文字消失，否则检测 UIA 控件"
+                        },
+                        "timeoutMs": {
+                            "type": "integer",
+                            "default": 10000,
+                            "description": "最大等待超时毫秒数"
+                        },
+                        "pollIntervalMs": {
+                            "type": "integer",
+                            "default": 200,
+                            "description": "轮询间隔毫秒数"
+                        }
+                    }
+                },
+                "shortDescription": "等待指定的 UIA 控件或屏幕 OCR 文字从界面消失",
+                "command": "WaitForDisappear"
             },
             {
                 "commandIdentifier": "QueryWindows",
-                "description": "功能: 主动查询当前电脑的最新窗口状态、进程名、HWND及标题。由于系统被动扫描有间隔，如果要进行精确操作前担心窗口状态已变，可先调用此指令获取最新实时窗口列表。\n参数: 无\n调用格式:\n",
-                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」QueryWindows「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 主动查询当前电脑的最新窗口状态、进程名、HWND及标题。由于系统被动扫描有间隔，如果要进行精确操作前担心窗口状态已变，可先调用此指令获取最新实时窗口列表。\n参数: 无\n调用格式:",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScreenPilot「末」,\ncommand:「始」QueryWindows「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "QueryWindows",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "properties": {}
+                },
+                "shortDescription": "实时扫描并返回当前桌面可见窗口的标题、HWND 句柄与进程信息",
+                "command": "QueryWindows"
             }
         ]
-    }
+    },
+    "infDescription": "核心契约:\n1. 定位降级与双轨控制: 桌面交互优先选用 `InspectUI` + `UIAction` / `Interact`（按 `uia -> ocr -> image_edit` 自动降级），文本点击用 `ClickText`，无文本视觉图标用 `ClickVisual`；提供 `hwnd` 或 `windowTitle` 时 `ClickAt(background=true)`、`ScrollAt` 与 `TypeText` 可走 Win32 后台消息通道以保留用户物理鼠键焦点。\n2. 串行编排与意图导航: 常规指令支持 `command1..N` 连续编号串行调用（公共 `hwnd` / `windowTitle` 自动继承，可选 `continueOnError=true`）；有限预算自主导航调用 `NavigateIntent(hwnd, objective, acceptance, execute?)`（默认预览，`execute=true` 实际点击）。"
 }

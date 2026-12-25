@@ -16,22 +16,160 @@
       {
         "commandIdentifier": "ListTopics",
         "description": "获取指定 Agent 或群组（Group）的话题列表。支持可选过滤 query、仅看未读 unreadOnly 及分页 limit/offset。\n\n**参数说明:**\n1. `tool_name`:「始」TopicMemo「末」 (必需)\n2. `command`:「始」ListTopics「末」 (必需)\n3. `maid`:「始」[Agent或群组的名称/ID]「末」 (必需)\n4. `query` / `unreadOnly` / `limit` / `offset`: 可选过滤与分页参数",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」ListTopics「末」\nmaid:「始」小克「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」ListTopics「末」\nmaid:「始」小克「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListTopics",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "搜索关键词或正则表达式"
+            },
+            "unreadOnly": {
+              "type": "boolean",
+              "description": "是否仅筛选未读话题"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "最大返回条数上限"
+            },
+            "offset": {
+              "type": "integer",
+              "description": "分页起始偏移量"
+            }
+          }
+        },
+        "shortDescription": "获取指定 Agent 或群组的话题列表（标题、topic_id、创建时间与未读标记）",
+        "command": "ListTopics"
       },
       {
         "commandIdentifier": "OutlineTopic",
         "description": "获取指定话题的轻量楼层大纲（#seq、发言者、时间、字数与首行摘要），免拉取长正文。\n\n参数: `topic_id` (必需), `maid` (可选), `startSeq` / `endSeq` / `limit` (可选，默认最新 50 楼)。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」OutlineTopic「末」\ntopic_id:「始」topic_1766100505346「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」OutlineTopic「末」\ntopic_id:「始」topic_1766100505346「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "OutlineTopic",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "topicId"
+          ],
+          "properties": {
+            "topicId": {
+              "type": "string",
+              "description": "关联登记或读取的目标话题 ID（如 topic_xxx）"
+            },
+            "startSeq": {
+              "type": "integer",
+              "description": "起始楼层序号（1-based）"
+            },
+            "endSeq": {
+              "type": "integer",
+              "description": "结束楼层序号（1-based）"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "最大返回条数上限"
+            }
+          }
+        },
+        "shortDescription": "渐进阅读 L1：获取指定话题的轻量楼层大纲（#seq 序号、发言者、时间、字数、工具/附件计数与首行摘要），避免直接拉取长正文",
+        "command": "OutlineTopic"
       },
       {
         "commandIdentifier": "SearchTopic",
         "description": "在指定话题内按字面量或正则检索匹配楼层号与上下文片段。\n\n参数: `topic_id` (必需), `query` (必需), `maid` / `isRegex` / `caseSensitive` / `maxResults` (可选)。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」SearchTopic「末」\ntopic_id:「始」topic_1766100505346「末」\nquery:「始」BUG「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」SearchTopic「末」\ntopic_id:「始」topic_1766100505346「末」\nquery:「始」BUG「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SearchTopic",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "topicId",
+            "query"
+          ],
+          "properties": {
+            "topicId": {
+              "type": "string",
+              "description": "关联登记或读取的目标话题 ID（如 topic_xxx）"
+            },
+            "query": {
+              "type": "string",
+              "description": "搜索关键词或正则表达式"
+            },
+            "isRegex": {
+              "type": "boolean",
+              "description": "是否按正则表达式匹配"
+            },
+            "caseSensitive": {
+              "type": "boolean",
+              "description": "是否区分大小写"
+            },
+            "includeTools": {
+              "type": "boolean",
+              "description": "是否展开可见工具调用与回执内容"
+            },
+            "maxResults": {
+              "type": "integer",
+              "description": "最大返回匹配结果条数"
+            }
+          }
+        },
+        "shortDescription": "渐进阅读 L2：在单话题内部按字面量或正则检索匹配楼层，返回命中 #seq 序号与上下文片段，用于精准定位后再点读正文",
+        "command": "SearchTopic"
       },
       {
         "commandIdentifier": "GetTopicContent",
         "description": "根据话题ID获取单聊或群聊的历史对话记录，长话题默认自动截取尾部窗口（支持 `tail`、`startSeq`、`endSeq`、`maxCharsPerTurn`、`includeTools` 渐进点读）。\n\n**参数说明:**\n1. `tool_name`:「始」TopicMemo「末」 (必需)\n2. `command`:「始」GetTopicContent「末」 (必需)\n3. `topic_id`:「始」[话题ID]「末」 (必需)\n4. `maid`:「始」[Agent或群组的名称/ID]「末」 (可选，省略时按 topic_id 全域自动反查)\n5. `tail` / `startSeq` / `endSeq` / `maxCharsPerTurn` / `includeTools`: 可选切片控制",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」GetTopicContent「末」\ntopic_id:「始」topic_1766100505346「末」\ntail:「始」15「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」GetTopicContent「末」\ntopic_id:「始」topic_1766100505346「末」\ntail:「始」15「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetTopicContent",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "topicId"
+          ],
+          "properties": {
+            "topicId": {
+              "type": "string",
+              "description": "关联登记或读取的目标话题 ID（如 topic_xxx）"
+            },
+            "tail": {
+              "type": "integer",
+              "description": "截取话题末尾最近 N 楼消息"
+            },
+            "startSeq": {
+              "type": "integer",
+              "description": "起始楼层序号（1-based）"
+            },
+            "endSeq": {
+              "type": "integer",
+              "description": "结束楼层序号（1-based）"
+            },
+            "maxCharsPerTurn": {
+              "type": "integer",
+              "description": "单楼消息最大字符截断上限（200..200000）"
+            },
+            "includeTools": {
+              "type": "boolean",
+              "description": "是否展开可见工具调用与回执内容"
+            }
+          }
+        },
+        "shortDescription": "渐进阅读 L3：按 topicId 读取单聊或群聊对话历史",
+        "command": "GetTopicContent"
       }
     ]
   },
@@ -47,12 +185,22 @@
       {
         "commandIdentifier": "ListTopics",
         "description": "获取历史话题列表与元数据",
-        "aliases": ["话题列表", "列出话题", "查看话题", "历史话题"]
+        "aliases": [
+          "话题列表",
+          "列出话题",
+          "查看话题",
+          "历史话题"
+        ]
       },
       {
         "commandIdentifier": "GetTopicContent",
         "description": "根据话题编号读取完整对话记录",
-        "aliases": ["话题内容", "读取话题", "聊天记录", "查看对话"],
+        "aliases": [
+          "话题内容",
+          "读取话题",
+          "聊天记录",
+          "查看对话"
+        ],
         "parameters": {
           "topic_id": {
             "type": "text",
@@ -64,5 +212,6 @@
         }
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 阅读长话题遵循 L1 `OutlineTopic` 看楼层大纲 ➔ L2 `SearchTopic` 按词定位楼层序号 `#seq` ➔ L3 `GetTopicContent` 传 `startSeq/endSeq` 或 `tail` 有界精读正文。"
 }

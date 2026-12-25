@@ -16,11 +16,68 @@
     "invocationCommands": [
       {
         "command": "playSong",
-        "description": "功能: 根据提供的歌曲名称，在用户的播放列表中搜索并播放对应的歌曲；可选择直接进入指定的沉浸式歌词演出模式。\n参数:\n- songname (字符串, 必需): 要播放的歌曲的准确标题或部分标题。\n- stageMode (字符串, 可选): 演出模式。不填写时使用常规播放器播放。可选值为 luminous（流光）、partita（云阶）、cadenza（心象）、tempera（凝彩）、sonnet（商籁）、diorama（镜台）、fume（浮名）、tunnel（隧图）、kowloon（町景）、inkdraft（墨痕）、fogpane（雾笺）、lumiere（绘光）、hanabi（花火）、clockwork（时计）、orbit（回环）、signal（信号）、groupchat（群唱）、impression（印象）、mv（映画）、poster（海报）、starborn（星诞）；也可直接填写括号内的中文名。\n- command (字符串, 可选): 此字段为可选，可以忽略。程序会自动识别意图。\n常规播放调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MusicController「末」,\ncommand:「始」playSong「末」,\nsongname:「始」星の余韻「末」\n<<<[END_TOOL_REQUEST]>>>\n演出模式调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MusicController「末」,\ncommand:「始」playSong「末」,\nsongname:「始」星の余韻「末」,\nstageMode:「始」starborn「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 根据提供的歌曲名称，在用户的播放列表中搜索并播放对应的歌曲；可选择直接进入指定的沉浸式歌词演出模式。\n参数:\n- songname (字符串, 必需): 要播放的歌曲的准确标题或部分标题。\n- stageMode (字符串, 可选): 演出模式。不填写时使用常规播放器播放。可选值为 luminous（流光）、partita（云阶）、cadenza（心象）、tempera（凝彩）、sonnet（商籁）、diorama（镜台）、fume（浮名）、tunnel（隧图）、kowloon（町景）、inkdraft（墨痕）、fogpane（雾笺）、lumiere（绘光）、hanabi（花火）、clockwork（时计）、orbit（回环）、signal（信号）、groupchat（群唱）、impression（印象）、mv（映画）、poster（海报）、starborn（星诞）；也可直接填写括号内的中文名。\n- command (字符串, 可选): 此字段为可选，可以忽略。程序会自动识别意图。\n常规播放\n演出模式",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MusicController「末」,\ncommand:「始」playSong「末」,\nsongname:「始」星の余韻「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MusicController「末」,\ncommand:「始」playSong「末」,\nsongname:「始」星の余韻「末」,\nstageMode:「始」starborn「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "playSong",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "songname"
+          ],
+          "properties": {
+            "songname": {
+              "type": "string",
+              "description": "待播放歌曲的完整标题或关键词"
+            },
+            "stageMode": {
+              "type": "string",
+              "enum": [
+                "luminous",
+                "partita",
+                "cadenza",
+                "tempera",
+                "sonnet",
+                "diorama",
+                "fume",
+                "tunnel",
+                "kowloon",
+                "inkdraft",
+                "fogpane",
+                "lumiere",
+                "hanabi",
+                "clockwork",
+                "orbit",
+                "signal",
+                "groupchat",
+                "impression",
+                "mv",
+                "poster",
+                "starborn"
+              ],
+              "description": "可选沉浸式歌词演出模式标识（亦支持对应中文名如流光、星诞、映画等，省略时常规播放）"
+            }
+          }
+        },
+        "shortDescription": "在本地音乐播放器中按歌名搜索播放曲目并可选进入沉浸式歌词舞台演出模式"
       },
       {
         "command": "getCurrentLyrics",
-        "description": "功能: 读取播放器当前已加载歌曲的完整歌词，以 Markdown 文本返回，包含歌曲、歌手、专辑，以及可用的原文、译文和罗马音。不返回原始歌词 JSON 或逐字计时数据。兼容普通播放器及沉浸式演出，暂停时也可读取。当前歌曲没有可用歌词时明确提示“当前歌曲暂无歌词”；播放器未打开或未加载歌曲时提示没有歌词。此指令只读取当前已加载的歌词，不触发联网搜索、不打开播放器、不改变播放状态。\n参数:\n- command (字符串, 必需): getCurrentLyrics。\n无需提供 songname 或 stageMode。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MusicController「末」,\ncommand:「始」getCurrentLyrics「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "功能: 读取播放器当前已加载歌曲的完整歌词，以 Markdown 文本返回，包含歌曲、歌手、专辑，以及可用的原文、译文和罗马音。不返回原始歌词 JSON 或逐字计时数据。兼容普通播放器及沉浸式演出，暂停时也可读取。当前歌曲没有可用歌词时明确提示“当前歌曲暂无歌词”；播放器未打开或未加载歌曲时提示没有歌词。此指令只读取当前已加载的歌词，不触发联网搜索、不打开播放器、不改变播放状态。\n参数:\n- command (字符串, 必需): getCurrentLyrics。\n无需提供 songname 或 stageMode。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MusicController「末」,\ncommand:「始」getCurrentLyrics「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "getCurrentLyrics",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "只读获取播放器当前已加载歌曲的完整 Markdown 歌词（含原文、译文与罗马音）"
       }
     ]
   }

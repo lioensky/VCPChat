@@ -1363,3 +1363,24 @@ test('删别的话题不影响这一条；话题在归档里时不放弃，恢�
         assert.equal(f.history().at(-1).content, '完整');
     } finally { await f.close(); }
 });
+
+test('用量分首尾两帧上报时合在一起，工具续轮的用量不计入：Rust 与 JS 存下的相同', async () => {
+    for (const chatStreamCore of ['rust', 'js']) {
+        const f = await fixture({ settings: { chatStreamCore } });
+        try {
+            const run = await f.send();
+            await run.result;
+            const packets = [
+                { choices: [], usage: { input_tokens: 100, output_tokens: 1 } }, text('先'), text('看'),
+                { choices: [{ delta: {}, finish_reason: 'stop' }] }, { choices: [], usage: { output_tokens: 20 } },
+                text('再'), text('答'), { choices: [], usage: { output_tokens: 50 } }, '[DONE]',
+            ];
+            // 一次到齐，让 Rust 有机会合并正文；先后顺序不能因此改变。
+            f.network.stream.enqueue(Buffer.concat(packets.map(sse)));
+            await waitFor(() => f.history().at(-1)?.finishReason === 'completed');
+            const { content, contextUsage } = f.history().at(-1);
+            assert.equal(content, '先看再答', chatStreamCore);
+            assert.deepEqual([contextUsage.inputTokens, contextUsage.outputTokens], [100, 20], chatStreamCore);
+        } finally { await f.close(); }
+    }
+});

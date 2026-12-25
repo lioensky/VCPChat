@@ -458,7 +458,10 @@ test('压力计改用增量估算后，生成途中的每次读数与重算全�
     const steps = [
         ['先', []], ['先看一下😀', []], ['先看一下😀\n', [done]], ['先看一下😀\n', [done, pending]],
         () => { pending.function.arguments += '"更多内容"}'; return ['先看一下😀\n回执', [done, pending]]; },
-        ['重新开始', []], ['重新开始', [done]], ['', []],
+        ['重新开始', []], ['重新开始', [done]],
+        ...['[[VCP调用结果信息汇总: [HIDDEN]\n', '[[VCP调用结果信息汇总:\n- 注入上下文: 隐藏\n', '[[VCP调用结果信息汇总:\n'].flatMap(open => [
+            [`看结果\n${open}- 返回内容: 很长`, []], [`看结果\n${open}- 返回内容: ${text('很长', 200)}\nVCP调用结果结束]]\n完`, []]]),
+        ['', []],
     ];
     for (const history of histories) for (const contextMessageWindowSize of [0, 1, 2]) for (const draft of ['', '草稿']) for (const failAt of [-1, 0, 1, 4]) {
         let left = failAt;
@@ -490,4 +493,52 @@ test('压力计改用增量估算后，生成途中的每次读数与重算全�
         pending.function.arguments = '{"q":';
         meter.dispose?.();
     }
+});
+
+test('分帧 usage 合并、同步分片水位防双计、草稿隐藏过滤与浮卡实报底噪展示（含 Invalid-Case）', t => {
+    const hiddenTool = `[[VCP调用结果信息汇总: [HIDDEN]\n- 工具名称: X\n- 返回内容: ${'秘'.repeat(300)}\nVCP调用结果结束]]`;
+    assert.equal(estimateDraftTokens({
+        text: `你好\n${hiddenTool}`,
+        attachments: [
+            { name: 'hide.png', type: 'image/png', hiddenInContext: true },
+            { name: 'keep.txt', _fileManagerData: { extractedText: 'abc' } },
+        ],
+    }), estimateDraftTokens({ text: '你好\n', attachments: [{ name: 'keep.txt', _fileManagerData: { extractedText: 'abc' } }] }));
+
+    const dom = new JSDOM('<div><button></button></div>', { url: 'https://example.test/' });
+    const { document } = dom.window;
+    const context = { agentId: 'a', topicId: 't-split' };
+    const history = [{ id: 'u1', role: 'user', content: 'hi' }, { id: 'm1', role: 'assistant', content: '答'.repeat(150) }];
+    const meter = mountComposerContextPressure({
+        button: document.querySelector('button'), composerCard: document.querySelector('div'),
+        getSelectedItem: () => ({ type: 'agent', id: 'a', config: { contextTokenLimit: 10000 } }),
+        getHistory: () => history, getTopicId: () => 't-split', getSettings: () => ({ enableContextCompaction: true }),
+    });
+    t.after(() => { meter.dispose(); dom.window.close(); });
+    meter.openPopover();
+    const send = (messageId, chunk) => meter.acceptPressureEvent({ type: 'data', messageId, context, chunk });
+    const cells = () => [...document.querySelectorAll('.vcp-pressure-metric-value')].map(el => el.textContent);
+
+    // 首帧只报 input（无 system 审计项）→ 固定底噪诚实显示未单独计量，有效历史仍给出含底噪 Token 读数
+    send('m1', { usage: { input_tokens: 4000 } });
+    assert.equal(cells()[1], '未单独计量');
+    assert.match(cells()[2], /^4K \(含底噪 · 2条\)$/);
+
+    // 紧接同批正文分片与尾帧 output-only usage 早于节流 setLiveStream 到达：不得双计流式正文
+    const bodyText = '答'.repeat(150); // 100 est tokens
+    send('m1', { choices: [{ index: 0, delta: { content: bodyText } }] });
+    send('m1', { usage: { input_tokens: 4000 }, vcp_input_audit: { items: [
+        { kind: 'system', tokensEstimate: 1500 }, { kind: 'message', tokensEstimate: 2500 },
+    ] } });
+    send('m1', { usage: { output_tokens: 120 } });
+    meter.setLiveStream({ messageId: 'm1', context, text: bodyText });
+    assert.equal(meter.getSnapshot().totalTokens, 4120);
+    assert.equal(meter.getSnapshot().fixedTokens, 1500);
+    assert.equal(cells()[1], '1.5K tokens');
+    assert.equal(cells()[2], '2.6K (2条)');
+
+    // Invalid-Case: estimated 尾帧或异消息 ID 的 output-only 帧绝不能篡改当前实报读数
+    send('m1', { usage: { output_tokens: 999, estimated: true } });
+    send('m-other', { usage: { output_tokens: 888 } });
+    assert.equal(meter.getSnapshot().totalTokens, 4120);
 });

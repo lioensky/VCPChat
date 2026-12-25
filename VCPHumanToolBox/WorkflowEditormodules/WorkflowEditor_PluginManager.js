@@ -156,6 +156,91 @@
             };
         }
 
+		// 解析结构化 parameters / args（支持全部 5 种参数方言）
+		extractStructuredWorkflowParams(cmd, options = {}) {
+			const injectCommand = options.injectCommand !== false;
+			const routeKeyLower = String(options.routeKey || 'command').trim().toLowerCase();
+			const shouldSkip = (rawName) => {
+				const lower = String(rawName || '').trim().toLowerCase();
+				if (!lower || lower === 'tool_name' || lower === 'maid') return true;
+				if (injectCommand && (lower === 'command' || lower === routeKeyLower)) return true;
+				return false;
+			};
+			const normalizeSchemaType = (rawType) => {
+				const t = Array.isArray(rawType) ? String(rawType.find(x => x !== 'null') || 'string') : String(rawType || 'string').toLowerCase();
+				if (t === 'integer' || t === 'number' || t === 'float') return 'number';
+				if (t === 'boolean' || t === 'bool') return 'boolean';
+				if (t === 'array') return 'array';
+				if (t === 'object') return 'object';
+				return 'string';
+			};
+			const entries = [];
+			const pushParam = (rawName, spec = {}, requiredOverride = undefined) => {
+				const cleanName = String(rawName || '').trim();
+				if (!cleanName || shouldSkip(cleanName)) return;
+				if (entries.some(e => e.name.toLowerCase() === cleanName.toLowerCase())) return;
+				const obj = (spec && typeof spec === 'object' && !Array.isArray(spec)) ? spec : {};
+				const enumOptions = Array.isArray(obj.enum)
+					? obj.enum.map(String)
+					: (Array.isArray(obj.options) ? obj.options.map(String) : []);
+				const defaultVal = obj.default !== undefined
+					? obj.default
+					: (obj.defaultValue !== undefined ? obj.defaultValue : '');
+				entries.push({
+					name: cleanName,
+					schema: {
+						type: normalizeSchemaType(obj.type),
+						required: requiredOverride !== undefined ? Boolean(requiredOverride) : Boolean(obj.required),
+						description: obj.description || '',
+						defaultValue: defaultVal,
+						...(enumOptions.length ? { options: enumOptions } : {})
+					}
+				});
+			};
+
+			const parameters = cmd?.parameters;
+			const isJsonSchemaObject = Boolean(
+				parameters
+				&& typeof parameters === 'object'
+				&& !Array.isArray(parameters)
+				&& (
+					parameters.type === 'object'
+					|| (
+						parameters.properties
+						&& typeof parameters.properties === 'object'
+						&& !Array.isArray(parameters.properties)
+						&& (typeof parameters.type === 'string' || Array.isArray(parameters.required) || typeof parameters.additionalProperties === 'boolean')
+					)
+				)
+			);
+
+			if (isJsonSchemaObject) {
+				const reqSet = new Set(Array.isArray(parameters.required) ? parameters.required.map(String) : []);
+				for (const [propName, propSpec] of Object.entries(parameters.properties || {})) {
+					pushParam(propName, propSpec, reqSet.has(propName) || Boolean(propSpec?.required));
+				}
+			} else if (Array.isArray(parameters)) {
+				for (const item of parameters) {
+					if (typeof item === 'string') pushParam(item, {});
+					else if (item && typeof item === 'object') pushParam(item.name || item.key || item.param, item);
+				}
+			} else if (parameters && typeof parameters === 'object') {
+				for (const [paramName, paramSpec] of Object.entries(parameters)) {
+					if (!paramSpec || typeof paramSpec !== 'object' || Array.isArray(paramSpec)) continue;
+					pushParam(paramName, paramSpec);
+				}
+			}
+
+			if (entries.length === 0 && Array.isArray(cmd?.args)) {
+				for (const argItem of cmd.args) {
+					if (typeof argItem === 'string') pushParam(argItem, {});
+					else if (argItem && typeof argItem === 'object') pushParam(argItem.name || argItem.key || argItem.param, argItem);
+				}
+			}
+
+			return entries;
+		}
+
 		// 解析 capabilities.invocationCommands -> 指令与参数
 		parseInvocationCommands(manifest) {
 			try {
@@ -164,61 +249,45 @@
 				const results = [];
 				
 				list.forEach((cmd) => {
-					console.log('[PluginManager] 解析指令:', cmd);
-					
-					// 优先使用 command 字段，然后是 commandIdentifier，最后是其他字段
-					const commandId = cmd.command || cmd.commandIdentifier || cmd.id || cmd.name || 'default';
+					const inv = (cmd && typeof cmd.invocation === 'object' && cmd.invocation && !Array.isArray(cmd.invocation))
+						? cmd.invocation
+						: null;
+					const explicitNoInject = inv?.injectCommand === false;
+					const routeKey = (!explicitNoInject && typeof inv?.routeKey === 'string' && inv.routeKey.trim())
+						? inv.routeKey.trim()
+						: 'command';
+					const commandId = cmd.command || cmd.commandIdentifier || inv?.command || cmd.id || cmd.name || 'default';
 					const description = cmd.description || '';
 					const example = cmd.example || '';
 					const text = [description, example].join('\n');
 					
-					console.log('[PluginManager] 指令ID:', commandId);
-					console.log('[PluginManager] 描述文本:', description);
-					
 					// 提取 TOOL_REQUEST 块内容
 					const blockMatch = text.match(/<<<\[TOOL_REQUEST\]>>>([\s\S]*?)<<<\[END_TOOL_REQUEST\]>>>/);
 					const block = blockMatch ? blockMatch[1] : text;
-					
-					console.log('[PluginManager] 提取的块内容:', block);
-					
-					// 全局匹配所有参数键值对，避免跨行问题
 					const paramMatches = [...block.matchAll(/([A-Za-z0-9_-]+)\s*[:：]\s*「始」([\s\S]*?)「末」/g)];
 					
-					console.log('[PluginManager] 参数匹配结果:', paramMatches);
-					
 					let explicitCommand = null;
-					const params = [];
-					
-					// 构建参数文档映射，从 description 中提取参数说明
+					const legacyParams = [];
 					const paramDocMap = this.buildParamDocMap(description);
-					
-					console.log('[PluginManager] 参数文档映射:', paramDocMap);
 					
 					paramMatches.forEach(match => {
 						const key = match[1];
 						const val = match[2].trim();
+						const lowerKey = key.toLowerCase();
 						
-						console.log('[PluginManager] 处理参数:', key, '=', val);
-						
-						if (key.toLowerCase() === 'tool_name' || key.toLowerCase() === 'maid') {
-							console.log('[PluginManager] 忽略系统参数:', key);
-							return; // 忽略
-						}
-						
-						if (key.toLowerCase() === 'command') {
-							explicitCommand = val;
-							console.log('[PluginManager] 找到显式命令:', explicitCommand);
+						if (lowerKey === 'tool_name' || lowerKey === 'maid') {
 							return;
 						}
 						
-						// 从参数文档中获取详细信息
-						const paramDoc = paramDocMap[key] || {};
+						if (!explicitNoInject && (lowerKey === routeKey.toLowerCase() || (!inv?.routeKey && lowerKey === 'command'))) {
+							explicitCommand = val;
+							return;
+						}
 						
-						// 判断是否必填
+						const paramDoc = paramDocMap[key] || {};
 						const isRequired = paramDoc.required !== undefined ? paramDoc.required : 
 							/(必需|必填|required)/i.test(paramDoc.description || '');
 						
-						// 判断类型
 						let type = paramDoc.type || 'string';
 						if (!paramDoc.type) {
 							const docText = paramDoc.description || '';
@@ -227,7 +296,6 @@
 							else if (/(数组|array)/i.test(docText)) type = 'array';
 						}
 						
-						// 解析可选值
 						let enumOptions = paramDoc.options || [];
 						if (!enumOptions.length) {
 							enumOptions = this.extractEnumOptions(description, key);
@@ -237,43 +305,89 @@
 							type,
 							required: isRequired,
 							description: paramDoc.description || '',
-							defaultValue: paramDoc.defaultValue || val, // 使用示例值作为默认值
+							defaultValue: paramDoc.defaultValue || val,
 							...(enumOptions.length ? { options: enumOptions } : {})
 						};
 						
-						console.log('[PluginManager] 参数schema:', key, paramSchema);
-						
-						params.push({
+						legacyParams.push({
 							name: key,
 							schema: paramSchema
 						});
 					});
-					
-					// 简单直接的逻辑：如果TOOL_REQUEST块中有command参数，就需要command
-					const needsCommand = explicitCommand !== null;
-					const finalCommand = explicitCommand || commandId;
-					
-					console.log('[PluginManager] 插件', commandId, '需要command参数:', needsCommand, '命令:', finalCommand);
-					
+
+					const needsCommand = explicitNoInject
+						? false
+						: (typeof inv?.injectCommand === 'boolean'
+							? inv.injectCommand
+							: (explicitCommand !== null || (list.length > 1 && Boolean(cmd.command))));
+					const finalCommand = !needsCommand
+						? commandId
+						: ((typeof inv?.command === 'string' && inv.command.trim()) || explicitCommand || cmd.command || commandId);
+
+					// 第 0 优先级：结构化 parameters / args 归一化，并与 TOOL_REQUEST 块提取结果无损合并
+					const structuredParams = this.extractStructuredWorkflowParams(cmd, {
+						injectCommand: needsCommand,
+						routeKey
+					});
+					const mergedParams = [];
+					const byLower = new Map();
+
+					for (const item of structuredParams) {
+						const clone = { name: item.name, schema: { ...item.schema } };
+						if (!clone.schema.description && paramDocMap[item.name]?.description) {
+							clone.schema.description = paramDocMap[item.name].description;
+						}
+						mergedParams.push(clone);
+						byLower.set(item.name.toLowerCase(), clone);
+					}
+
+					const strictClosedSchema = Boolean(
+						cmd?.parameters
+						&& typeof cmd.parameters === 'object'
+						&& !Array.isArray(cmd.parameters)
+						&& cmd.parameters.type === 'object'
+						&& cmd.parameters.additionalProperties === false
+					);
+
+					for (const leg of legacyParams) {
+						const existing = byLower.get(leg.name.toLowerCase());
+						if (existing) {
+							if ((existing.schema.defaultValue === '' || existing.schema.defaultValue === undefined) && leg.schema.defaultValue) {
+								existing.schema.defaultValue = leg.schema.defaultValue;
+							}
+							if (!existing.schema.description && leg.schema.description) {
+								existing.schema.description = leg.schema.description;
+							}
+							if (!existing.schema.options && leg.schema.options) {
+								existing.schema.options = leg.schema.options;
+							}
+						} else if (!strictClosedSchema) {
+							mergedParams.push(leg);
+							byLower.set(leg.name.toLowerCase(), leg);
+						}
+					}
+
+					const paramsSchema = mergedParams.reduce((acc, p) => {
+						acc[p.name] = p.schema; 
+						return acc;
+					}, {});
+
 					const commandInfo = {
 						id: commandId,
-						name: cmd.name || commandId,
+						commandIdentifier: cmd.commandIdentifier || null,
+						name: cmd.name || cmd.shortDescription || commandId,
 						command: finalCommand,
-						needsCommand: needsCommand, // 直接根据TOOL_REQUEST块中是否有command参数决定
+						routeKey: needsCommand ? routeKey : null,
+						needsCommand: needsCommand,
 						inputs: manifest.inputs || ['trigger'],
 						outputs: manifest.outputs || ['result', 'error'],
-						paramsSchema: params.reduce((acc, p) => {
-							acc[p.name] = p.schema; 
-							return acc;
-						}, {})
+						parameters: mergedParams.map(p => ({ name: p.name, ...p.schema })),
+						paramsSchema
 					};
-					
-					console.log('[PluginManager] 最终命令信息:', commandInfo);
 					
 					results.push(commandInfo);
 				});
 				
-				console.log('[PluginManager] 解析完成，共', results.length, '个命令');
 				return results;
 			} catch (e) {
 				console.warn('[PluginManager] parseInvocationCommands failed:', e.message, e);
@@ -617,6 +731,8 @@
                 id: command.id,
                 name: command.name,
                 command: command.command,
+                routeKey: command.routeKey || 'command',
+                needsCommand: Boolean(command.needsCommand),
                 parameters: command.paramsSchema || {}
             };
         }

@@ -18,13 +18,53 @@
     "invocationCommands": [
       {
         "commandIdentifier": "GetLampStatus",
-        "description": "获取米家台灯Pro的状态，将一次性返回开关状态、亮度、色温三个信息。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TableLampRemote「末」,\ncommand:「始」GetLampStatus「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "获取米家台灯Pro的状态，将一次性返回开关状态、亮度、色温三个信息。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TableLampRemote「末」,\ncommand:「始」GetLampStatus「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetLampStatus",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "读取米家台灯 Pro 当前开关状态、亮度百分比与色温值",
+        "command": "GetLampStatus"
       },
       {
         "commandIdentifier": "LampControl",
-        "description": "控制米家台灯Pro。你可以一次性设置一个或多个属性。所有参数均为可选。\n参数:\n- power (字符串): 控制开关。设为 'True' 打开，'False' 关闭。\n- brightness (整数): 设置亮度，范围是 1 到 100。\n- color_temperature (整数): 设置色温，范围是 2500 到 4800。\n\n单项控制示例:\n\n\n多项控制（批处理）示例:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TableLampRemote「末」,\ncommand:「始」LampControl「末」,\npower:「始」True「末」,\nbrightness:「始」100「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "控制米家台灯Pro。你可以一次性设置一个或多个属性。所有参数均为可选。\n参数:\n- power (字符串): 控制开关。设为 'True' 打开，'False' 关闭。\n- brightness (整数): 设置亮度，范围是 1 到 100。\n- color_temperature (整数): 设置色温，范围是 2500 到 4800。\n\n单项控制示例:\n\n多项控制（批处理）示例:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TableLampRemote「末」,\ncommand:「始」LampControl「末」,\npower:「始」True「末」,\nbrightness:「始」100「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "LampControl",
+          "injectCommand": true,
+          "numberedBatch": "command1..N"
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "power": {
+              "type": "string",
+              "enum": [
+                "True",
+                "False"
+              ],
+              "description": "台灯电源开关：'True' 开启，'False' 关闭"
+            },
+            "brightness": {
+              "type": "integer",
+              "description": "亮度百分比（1..100）"
+            },
+            "color_temperature": {
+              "type": "integer",
+              "description": "色温开尔文值（2500..4800）"
+            }
+          }
+        },
+        "shortDescription": "设置米家台灯 Pro 的开关、亮度（1..100）与色温（2500..4800K）",
+        "command": "LampControl"
       }
     ]
   },

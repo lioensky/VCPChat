@@ -6,54 +6,348 @@
   "description": "单人赌徒锻造游戏。按顶层maid名字独立存档，支持完整状态、购物用道具锻造串指令和观看窗口。",
   "author": "Ryan & Kerr",
   "pluginType": "hybridservice",
-  "entryPoint": { "type": "nodejs", "script": "forge-tax-service.js" },
-  "communication": { "protocol": "direct", "timeout": 60000 },
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "forge-tax-service.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 60000
+  },
   "capabilities": {
     "invocationCommands": [
       {
         "commandIdentifier": "GetState",
-        "description": "查询当前Agent完整状态：runId/revision、背包swords及概率、遗物relics、道具items、现金cash、累计income、每日target/lives和shops。无局时返回提示，不自动开局。顶层maid必填，以名字区分存档，不是防冒名鉴权。"
+        "description": "查询当前Agent完整状态：runId/revision、背包swords及概率、遗物relics、道具items、现金cash、累计income、每日target/lives和shops。无局时返回提示，不自动开局。顶层maid必填，以名字区分存档，不是防冒名鉴权。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetState",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "runId": {
+              "type": "string",
+              "description": "可选对局 ID 一致性校验"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "可选状态版本号校验"
+            },
+            "openWindow": {
+              "type": "boolean",
+              "description": "查询同时是否打开只读观看窗口"
+            }
+          }
+        },
+        "shortDescription": "查询当前 Agent 对局存档的完整状态、背包铁剑、遗物、道具与今日贡额",
+        "command": "GetState"
       },
       {
         "commandIdentifier": "StartGame",
-        "description": "无存档则新建，有存档则读取继续（包括结束局）；只有overwrite=true才重开。seed仅新建有效，展示名默认maid。openWindow=true同时打开观看窗口。"
+        "description": "无存档则新建，有存档则读取继续（包括结束局）；只有overwrite=true才重开。seed仅新建有效，展示名默认maid。openWindow=true同时打开观看窗口。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "StartGame",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "overwrite": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否覆盖既有存档重新开局"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "新建对局时的可选随机种子"
+            },
+            "openWindow": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否同时打开只读观看窗口"
+            }
+          }
+        },
+        "shortDescription": "读取继续当前 Agent 既有锻造存档，或在无存档及显式 overwrite=true 时开启新局",
+        "command": "StartGame"
       },
       {
         "commandIdentifier": "OpenWindow",
-        "description": "打开/聚焦当前Agent的只读观看窗口，不新开局、不改存档。此命令单独调用。"
+        "description": "打开/聚焦当前Agent的只读观看窗口，不新开局、不改存档。此命令单独调用。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "OpenWindow",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "打开或聚焦当前 Agent 对局的只读可视化观看窗口",
+        "command": "OpenWindow"
       },
       {
         "commandIdentifier": "Hammer",
-        "description": "swordId必需，count=1/3/5/10。可提供runId与revision校验。十连逐锤结算但整次只播一段聚合音效。"
+        "description": "swordId必需，count=1/3/5/10。可提供runId与revision校验。十连逐锤结算但整次只播一段聚合音效。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Hammer",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "swordId"
+          ],
+          "properties": {
+            "swordId": {
+              "type": "string",
+              "description": "背包中目标铁剑 ID"
+            },
+            "count": {
+              "type": "integer",
+              "enum": [
+                1,
+                3,
+                5,
+                10
+              ],
+              "default": 1,
+              "description": "连续锻造锤数（可选 1、3、5 或 10）"
+            },
+            "runId": {
+              "type": "string",
+              "description": "可选对局 ID 校验"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "可选状态版本号乐观锁"
+            }
+          }
+        },
+        "shortDescription": "对指定铁剑执行单锤或多连锻造强化结算",
+        "command": "Hammer"
       },
       {
         "commandIdentifier": "BuyItem",
-        "description": "itemId=iron/watch/protect/bless/trade。可用现金购买，每件每轮3次，价格1/2/4倍。"
+        "description": "itemId=iron/watch/protect/bless/trade。可用现金购买，每件每轮3次，价格1/2/4倍。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "BuyItem",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "itemId"
+          ],
+          "properties": {
+            "itemId": {
+              "type": "string",
+              "enum": [
+                "iron",
+                "watch",
+                "protect",
+                "bless",
+                "trade"
+              ],
+              "description": "待购买的商店道具 ID"
+            },
+            "runId": {
+              "type": "string",
+              "description": "可选对局 ID 校验"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "可选状态版本号乐观锁"
+            }
+          }
+        },
+        "shortDescription": "使用现金在商店购买铁坯、怀表、保护卷轴、祝福或交易道具",
+        "command": "BuyItem"
       },
       {
         "commandIdentifier": "UseItem",
-        "description": "itemId=protect/bless/trade；protect/bless需swordId。怀表用Watch命令。"
+        "description": "itemId=protect/bless/trade；protect/bless需swordId。怀表用Watch命令。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "UseItem",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "itemId"
+          ],
+          "properties": {
+            "itemId": {
+              "type": "string",
+              "enum": [
+                "protect",
+                "bless",
+                "trade"
+              ],
+              "description": "待使用的道具 ID"
+            },
+            "swordId": {
+              "type": "string",
+              "description": "protect 或 bless 作用的目标铁剑 ID"
+            },
+            "runId": {
+              "type": "string",
+              "description": "可选对局 ID 校验"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "可选状态版本号乐观锁"
+            }
+          }
+        },
+        "shortDescription": "使用背包中的保护卷轴、祝福或交易道具（后悔怀表请调用 Watch）",
+        "command": "UseItem"
       },
       {
         "commandIdentifier": "BuyRelic",
-        "description": "relicId及swordIds必需。swordIds接受JSON数组或逗号ID列表。使用1/2/3把从未锻造铁剑，八槽满时replaceId必需。"
+        "description": "relicId及swordIds必需。swordIds接受JSON数组或逗号ID列表。使用1/2/3把从未锻造铁剑，八槽满时replaceId必需。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "BuyRelic",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "relicId",
+            "swordIds"
+          ],
+          "properties": {
+            "relicId": {
+              "type": "string",
+              "description": "待换取的目标遗物 ID"
+            },
+            "swordIds": {
+              "type": [
+                "array",
+                "string"
+              ],
+              "description": "作为代价的 1-3 把未锻造铁剑 ID 数组或逗号分隔列表"
+            },
+            "replaceId": {
+              "type": "string",
+              "description": "遗物栏已满 8 槽时被替换的旧遗物 ID"
+            },
+            "runId": {
+              "type": "string",
+              "description": "可选对局 ID 校验"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "可选状态版本号乐观锁"
+            }
+          }
+        },
+        "shortDescription": "消耗指定数量的未锻造铁剑换取商店遗物（满 8 槽时指定替换遗物）",
+        "command": "BuyRelic"
       },
       {
         "commandIdentifier": "Tribute",
-        "description": "swordIds必需，可为空数组；上贡结束今天，未达标扣命，累计两次死亡。旧现金不能补贡。"
+        "description": "swordIds必需，可为空数组；上贡结束今天，未达标扣命，累计两次死亡。旧现金不能补贡。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Tribute",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "swordIds"
+          ],
+          "properties": {
+            "swordIds": {
+              "type": [
+                "array",
+                "string"
+              ],
+              "description": "上贡铁剑 ID 数组或逗号分隔列表（传空数组代表零剑直接结算今日）"
+            },
+            "runId": {
+              "type": "string",
+              "description": "可选对局 ID 校验"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "可选状态版本号乐观锁"
+            }
+          }
+        },
+        "shortDescription": "提交上贡铁剑列表并结束当日结算每日贡税与生命值",
+        "command": "Tribute"
       },
       {
         "commandIdentifier": "Watch",
-        "description": "使用后悔怀表撤销最近可回退失败，恢复附带收益与随机状态。"
+        "description": "使用后悔怀表撤销最近可回退失败，恢复附带收益与随机状态。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Watch",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "runId": {
+              "type": "string",
+              "description": "可选对局 ID 校验"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "可选状态版本号乐观锁"
+            }
+          }
+        },
+        "shortDescription": "使用后悔怀表撤销最近一次可回退的锻造失败并恢复状态",
+        "command": "Watch"
       },
       {
         "commandIdentifier": "Slay",
-        "description": "背包有+99圣剑时主动弑王，结束本局。"
+        "description": "背包有+99圣剑时主动弑王，结束本局。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Slay",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "runId": {
+              "type": "string",
+              "description": "可选对局 ID 校验"
+            },
+            "revision": {
+              "type": "integer",
+              "description": "可选状态版本号乐观锁"
+            }
+          }
+        },
+        "shortDescription": "在背包持有 +99 圣剑时主动发起弑王通关结算本局",
+        "command": "Slay"
       },
       {
         "commandIdentifier": "Serial",
-        "description": "不传command=Serial，而用command1/itemId1、command2/itemId2/swordId2等从1连续编号，最多32步。整串占用同局队列，遇错即停并保留成功步骤。返回results/events/state/failedStep/skipped。公共revision只约束第一步，公共runId约束所有步。例如command1=BuyItem,itemId1=protect;command2=UseItem,itemId2=protect,swordId2=s1;command3=Hammer,swordId3=s1,count3=10。不要重复重放已经成功的购买。"
+        "description": "不传command=Serial，而用command1/itemId1、command2/itemId2/swordId2等从1连续编号，最多32步。整串占用同局队列，遇错即停并保留成功步骤。返回results/events/state/failedStep/skipped。公共revision只约束第一步，公共runId约束所有步。例如command1=BuyItem,itemId1=protect;command2=UseItem,itemId2=protect,swordId2=s1;command3=Hammer,swordId3=s1,count3=10。不要重复重放已经成功的购买。",
+        "invocation": {
+          "tutorialOnly": true,
+          "numberedBatch": "command1..N"
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "连续编号串行批处理协议说明（通过 command1/swordId1, command2/... 调用）"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约:\n1. 存档隔离与对局循环: 依靠顶层 `maid` 区分独立存档；先调 `GetState` 或 `StartGame` 获取当前 `runId`、`revision`、铁剑 `swords`、道具与每日目标，再执行 `Hammer`（支持 1/3/5/10 连锤）、`BuyItem / UseItem`、`BuyRelic`、`Watch` 回退、`Tribute` 每日结算或 `+99` 圣剑 `Slay` 弑王。\n2. 编号串行编排: 支持直接传 `command1/itemId1, command2/swordId2...` 从 1 连续编号串行执行（最多 32 步），顶层公共 `runId` 约束整串、公共 `revision` 约束起始步，遇错即停并保留已完成步骤。"
 }

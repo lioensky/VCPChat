@@ -12,7 +12,7 @@ const {
     rememberAttachmentDirectory
 } = require('../services/attachmentDialogState');
 const topicTitleManager = require('../../Groupmodules/topicTitleManager');
-const { beginTrajectoryCall, clearTrajectoryOf, normalizeUsage, sessionKeyFromContext, sourceFromContext } = require('../modelTrajectory');
+const { accumulateFirstRoundUsage, beginTrajectoryCall, clearTrajectoryOf, normalizeUsage, sessionKeyFromContext, sourceFromContext } = require('../modelTrajectory');
 const { observeAgentMood, teeCall } = require('../agentMood');
 const { HistoryMutationQueue, conversationKey } = require('../services/historyMutationQueue');
 const workspaceHandlers = require('./workspaceHandlers');
@@ -2160,14 +2160,20 @@ function initialize(mainWindow, context) {
                     // 上游在流里报告的用量（通常在该次调用的最后一个数据块）。服务端工具循环会把多次上游调用
                     // 的用量都转发过来，只取第一次：它的输入正好是这条回复之前的上下文，后续调用的输入里
                     // 已含本条回复的前半段和工具结果，再加上回复本身的估算会重复计数。
+                    let firstUsageState = { usage: null, sealed: false };
                     let firstUsage = null;
 
                     const acceptChunk = (parsedChunk, size) => {
                         const responseError = chatResponseError(parsedChunk);
                         if (responseError) throw responseError;
-                        observeSleep?.(parsedChunk.choices?.[0]?.delta?.content);
+                        const delta = parsedChunk.choices?.[0]?.delta;
+                        const hasGen = Boolean(delta && (delta.content || delta.reasoning_content || delta.reasoning || (Array.isArray(delta.tool_calls) && delta.tool_calls.length)));
+                        if (hasGen && firstUsageState.roundFinished && firstUsageState.usage) firstUsageState.sealed = true;
+                        observeSleep?.(delta?.content);
                         trajectoryCall.chunk(parsedChunk);
-                        firstUsage = firstUsage || normalizeUsage(parsedChunk?.usage);
+                        firstUsageState = { ...firstUsageState, ...accumulateFirstRoundUsage(firstUsageState, parsedChunk?.usage) };
+                        if (parsedChunk.choices?.[0]?.finish_reason) firstUsageState.roundFinished = true;
+                        firstUsage = firstUsageState.usage;
                         received?.push(parsedChunk);
                         coreShadow?.chunk(parsedChunk);
                         const dataPayload = { type: 'data', chunk: parsedChunk, messageId: messageId, context };

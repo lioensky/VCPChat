@@ -18,36 +18,303 @@
     "invocationCommands": [
       {
         "command": "ExecutePowerShell",
-        "description": "功能: 在共享 PowerShell 会话内执行普通命令，底层文本日志和原子完成回执作为返回真源；PTY 仅负责显示。返回执行状态、错误计数、终止性错误、最后原生退出码、耗时和截断标志。最多同步等待60秒，超时仍采集并保留占用，直到回执或会话重建。适合Windows PowerShell文本命令，不用于二进制字节采集或TUI。executionType不是有效参数。适合会在合理时间内结束的命令。\n参数:\n- powershell (字符串, 必需): 要执行的 PowerShell 命令或脚本。\n- powershell1、powershell2... (字符串, 可选): 按数字顺序继续执行多条命令。\n- requireAdmin (布尔值, 可选, 默认 false): 使用管理员确认窗口执行单条命令。管理员模式不支持多命令链，也不属于可由 InterruptPowerShell 中止的主 PTY 执行路径。\n- newSession (布尔值, 可选, 默认 false): 关闭当前 PTY 并创建全新会话，同时复位交互模式。\n- returnMode (字符串, 可选): delta 仅返回本次命令输出；full 返回本次执行路径的最终输出。默认读取 config.env。\n\n重要提示:\n- 本命令是同步调用，长时间运行的命令会阻塞当前工具响应。\n- 如果命令可能长时间运行，AI 可在需要时另行调用 InterruptPowerShell，并为该中止调用添加全局参数 archery:「始」no_reply「末」。后端会异步投递中止请求，AI 只收到调用成功回执，不等待中止命令的插件结果。\n- 当前 PTY 被交互式程序占用时，本命令会被拒绝。应先使用 EndInteractive，或设置 newSession:true。\n- AI 工具调用会经过 forbiddenCommands/authRequiredCommands 安全检查。\n\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」ExecutePowerShell「末」,\npowershell:「始」cd $env:USERPROFILE/Desktop; Get-ChildItem「末」\n<<<[END_TOOL_REQUEST]>>>\\n\\n终端目标参数（所有能力通用）:\\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。"
+        "description": "功能: 在共享 PowerShell 会话内执行普通命令，底层文本日志和原子完成回执作为返回真源；PTY 仅负责显示。返回执行状态、错误计数、终止性错误、最后原生退出码、耗时和截断标志。最多同步等待60秒，超时仍采集并保留占用，直到回执或会话重建。适合Windows PowerShell文本命令，不用于二进制字节采集或TUI。executionType不是有效参数。适合会在合理时间内结束的命令。\n参数:\n- powershell (字符串, 必需): 要执行的 PowerShell 命令或脚本。\n- powershell1、powershell2... (字符串, 可选): 按数字顺序继续执行多条命令。\n- requireAdmin (布尔值, 可选, 默认 false): 使用管理员确认窗口执行单条命令。管理员模式不支持多命令链，也不属于可由 InterruptPowerShell 中止的主 PTY 执行路径。\n- newSession (布尔值, 可选, 默认 false): 关闭当前 PTY 并创建全新会话，同时复位交互模式。\n- returnMode (字符串, 可选): delta 仅返回本次命令输出；full 返回本次执行路径的最终输出。默认读取 config.env。\n\n重要提示:\n- 本命令是同步调用，长时间运行的命令会阻塞当前工具响应。\n- 如果命令可能长时间运行，AI 可在需要时另行调用 InterruptPowerShell，并为该中止调用添加全局参数 archery:「始」no_reply「末」。后端会异步投递中止请求，AI 只收到调用成功回执，不等待中止命令的插件结果。\n- 当前 PTY 被交互式程序占用时，本命令会被拒绝。应先使用 EndInteractive，或设置 newSession:true。\n- AI 工具调用会经过 forbiddenCommands/authRequiredCommands 安全检查。\n\n终端目标参数（所有能力通用）:\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」ExecutePowerShell「末」,\npowershell:「始」cd $env:USERPROFILE/Desktop; Get-ChildItem「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ExecutePowerShell",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "powershell"
+          ],
+          "properties": {
+            "powershell": {
+              "type": "string",
+              "description": "待执行的 PowerShell 命令或脚本（多条顺序执行可传 powershell1、powershell2...）"
+            },
+            "requireAdmin": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否走独立管理员提权执行路径"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "执行前是否重建共享 PTY 会话"
+            },
+            "returnMode": {
+              "type": "string",
+              "enum": [
+                "delta",
+                "full"
+              ],
+              "description": "输出返回模式（delta 增量输出，full 完整缓冲）"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "显示视图：sidebar 主窗口侧栏，window 独立 CLI 窗口"
+            }
+          }
+        },
+        "shortDescription": "在 macOS 共享持久化 pwsh 会话中同步执行单条或多条顺序 PowerShell 命令"
       },
       {
         "command": "StartInteractive",
-        "description": "功能: 启动 snow、codex、claude、vim、fzf 等交互式 CLI，立即返回，由用户在 xterm GUI 中接管。\n参数:\n- powershell (字符串, 必需): 要启动的单条交互式命令。\n- newSession (布尔值, 可选, 默认 false): 启动前重建 PTY 会话。\n\n重要提示:\n- 不等待交互式程序结束，不返回 TUI 屏幕内容，也不使用同步命令边界。\n- 启动后 PTY 会被标记为 interactiveMode，ExecutePowerShell 将被拒绝。\n- 插件不会自动判断交互式程序是否已退出。程序退出并回到 shell 后，应调用 EndInteractive 清除标志。\n- 可使用 QueryVisible 获取当前终端显示文本；可使用 InterruptPowerShell 向前台程序发送 Ctrl+C，但该操作不会自动清除 interactiveMode。\n\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」StartInteractive「末」,\npowershell:「始」snow「末」\n<<<[END_TOOL_REQUEST]>>>\\n\\n终端目标参数（所有能力通用）:\\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。"
+        "description": "功能: 启动 snow、codex、claude、vim、fzf 等交互式 CLI，立即返回，由用户在 xterm GUI 中接管。\n参数:\n- powershell (字符串, 必需): 要启动的单条交互式命令。\n- newSession (布尔值, 可选, 默认 false): 启动前重建 PTY 会话。\n\n重要提示:\n- 不等待交互式程序结束，不返回 TUI 屏幕内容，也不使用同步命令边界。\n- 启动后 PTY 会被标记为 interactiveMode，ExecutePowerShell 将被拒绝。\n- 插件不会自动判断交互式程序是否已退出。程序退出并回到 shell 后，应调用 EndInteractive 清除标志。\n- 可使用 QueryVisible 获取当前终端显示文本；可使用 InterruptPowerShell 向前台程序发送 Ctrl+C，但该操作不会自动清除 interactiveMode。\n\n终端目标参数（所有能力通用）:\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」StartInteractive「末」,\npowershell:「始」snow「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "StartInteractive",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "powershell"
+          ],
+          "properties": {
+            "powershell": {
+              "type": "string",
+              "description": "待启动的单条交互式 CLI 命令"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "启动前是否重建 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "显示视图：sidebar 主窗口侧栏，window 独立 CLI 窗口"
+            }
+          }
+        },
+        "shortDescription": "在 macOS pwsh 终端启动交互式 CLI 程序并标记会话为交互占用"
       },
       {
         "command": "SendInteractiveKey",
-        "description": "功能: 向当前交互终端发送一个按键或按键连击，无需构造编号序列。适合单独按 Enter、方向键、Esc 或连续 Ctrl+C。\n参数:\n- key (字符串, 必需): enter/return、up/down/left/right、esc/escape、tab、shift+tab/backtab、backspace、delete、home/end、pageup/pagedown、space、ctrl+c、ctrl+d、ctrl+z、ctrl+l、ctrl+a、ctrl+e、ctrl+u、ctrl+k、ctrl+w。可用 ctrl+c*2 表示连续发送两次，最多重复 10 次。\n- newSession (布尔值, 可选, 默认 false): 发送前重建 PTY；控制已有 TUI 时不要设置。\n\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」SendInteractiveKey「末」,\nkey:「始」enter「末」\n<<<[END_TOOL_REQUEST]>>>\\n\\n终端目标参数（所有能力通用）:\\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。"
+        "description": "功能: 向当前交互终端发送一个按键或按键连击，无需构造编号序列。适合单独按 Enter、方向键、Esc 或连续 Ctrl+C。\n参数:\n- key (字符串, 必需): enter/return、up/down/left/right、esc/escape、tab、shift+tab/backtab、backspace、delete、home/end、pageup/pagedown、space、ctrl+c、ctrl+d、ctrl+z、ctrl+l、ctrl+a、ctrl+e、ctrl+u、ctrl+k、ctrl+w。可用 ctrl+c*2 表示连续发送两次，最多重复 10 次。\n- newSession (布尔值, 可选, 默认 false): 发送前重建 PTY；控制已有 TUI 时不要设置。\n\n终端目标参数（所有能力通用）:\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」SendInteractiveKey「末」,\nkey:「始」enter「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SendInteractiveKey",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "key"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "description": "按键名称（支持 enter、up、down、left、right、esc、tab、shift+tab、backspace、delete、home、end、pageup、pagedown、space、ctrl+c、ctrl+d、ctrl+z、ctrl+l 等，可用 ctrl+c*2 连击）"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "发送前是否重建 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "目标终端显示视图"
+            }
+          }
+        },
+        "shortDescription": "向当前 macOS 交互终端发送单个终端按键或连击组合"
       },
       {
         "command": "PasteInteractiveText",
-        "description": "功能: 向当前交互终端粘贴一段文本，无需构造编号序列。文本通过 xterm bracketed-paste 语义送入 TUI，不覆盖用户系统剪贴板。\n参数:\n- text (字符串, 必需): 要粘贴的文本，最多 100000 字符。\n- submit (布尔值, 可选, 默认 false): 粘贴后是否立即发送 Enter。若需等待后再提交，请保持 false，随后调用 SendInteractiveKey。\n- newSession (布尔值, 可选, 默认 false): 粘贴前重建 PTY；控制已有 TUI 时不要设置。\n\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」PasteInteractiveText「末」,\ntext:「始」请分析当前项目「末」,\nsubmit:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>\\n\\n终端目标参数（所有能力通用）:\\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。"
+        "description": "功能: 向当前交互终端粘贴一段文本，无需构造编号序列。文本通过 xterm bracketed-paste 语义送入 TUI，不覆盖用户系统剪贴板。\n参数:\n- text (字符串, 必需): 要粘贴的文本，最多 100000 字符。\n- submit (布尔值, 可选, 默认 false): 粘贴后是否立即发送 Enter。若需等待后再提交，请保持 false，随后调用 SendInteractiveKey。\n- newSession (布尔值, 可选, 默认 false): 粘贴前重建 PTY；控制已有 TUI 时不要设置。\n\n终端目标参数（所有能力通用）:\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」PasteInteractiveText「末」,\ntext:「始」请分析当前项目「末」,\nsubmit:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "PasteInteractiveText",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "待粘贴的文本内容（上限 100000 字符）"
+            },
+            "submit": {
+              "type": "boolean",
+              "default": false,
+              "description": "粘贴后是否立即附加发送回车"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "粘贴前是否重建 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "目标终端显示视图"
+            }
+          }
+        },
+        "shortDescription": "通过 xterm bracketed-paste 协议向 macOS 交互终端安全粘贴文本"
       },
       {
         "command": "RunInteractiveSequence",
-        "description": "功能: 按全局步骤编号串行操纵 snow、codex、claude、vim 等交互式 CLI。可启动程序、等待界面、发送真实终端按键、通过 xterm bracketed-paste 输入文本，并在任意步骤查询当前可见内容。单次按键或粘贴优先使用 SendInteractiveKey / PasteInteractiveText。\n\n步骤参数（至少一个非 wait 步骤，N 必须是唯一正整数）:\n- commandN (字符串): 像用户输入一行命令后按 Enter；不等待命令结束。适合第一步输入 snow、codex、claude 等来进入 TUI。\n- waitN (字符串或数字): 等待时长，支持 50ms、1s 或毫秒数字。单步最多 60000ms，累计最多 300000ms。\n- keyN (字符串): 发送终端按键。支持 enter/return、up/down/left/right、esc/escape、tab、shift+tab/backtab、backspace、delete、home/end、pageup/pagedown、space、ctrl+c、ctrl+d、ctrl+z、ctrl+l、ctrl+a、ctrl+e、ctrl+u、ctrl+k、ctrl+w。可用 ctrl+c*2 连续发送，最多重复 10 次。\n- pasteN (字符串): 通过 xterm 粘贴语义输入文本，自动兼容 TUI 的 bracketed-paste；不会覆盖用户系统剪贴板，也不会自动按 Enter。\n- queryVisibleN (正整数): 返回执行到该步骤时最新多少行可见文本，最多 2000 行。\n- newSession (布尔值, 可选): 执行前重建 PTY 会话。\n\n排序规则:\n- 所有步骤类型共享同一套全局编号，并严格按 N 从小到大执行。\n- wait 只用于操作之间留出界面响应时间；仅包含 wait 的序列会被拒绝。\n- 编号可以不连续，但不能重复。例如 command1、wait2、key3、paste4、wait5、key6、wait7、queryVisible8。\n- paste 只输入文本，通常要在后续单独安排 keyN: enter 提交。\n- commandN 会执行 forbiddenCommands/authRequiredCommands 安全检查；pasteN 是交互式程序内文本，不按 PowerShell 命令解析。\n- 执行后保持 interactiveMode；确认程序退出并回到 PowerShell 后调用 EndInteractive。\n\nSnow/Codex 示例:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」RunInteractiveSequence「末」,\ncommand1:「始」snow「末」,\nwait2:「始」1500ms「末」,\nkey3:「始」enter「末」,\nwait4:「始」500ms「末」,\npaste5:「始」请分析当前项目并告诉我主要模块「末」,\nwait6:「始」100ms「末」,\nkey7:「始」enter「末」,\nwait8:「始」5s「末」,\nqueryVisible9:「始」300「末」\n<<<[END_TOOL_REQUEST]>>>\\n\\n终端目标参数（所有能力通用）:\\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。"
+        "description": "功能: 按全局步骤编号串行操纵 snow、codex、claude、vim 等交互式 CLI。可启动程序、等待界面、发送真实终端按键、通过 xterm bracketed-paste 输入文本，并在任意步骤查询当前可见内容。单次按键或粘贴优先使用 SendInteractiveKey / PasteInteractiveText。\n\n步骤参数（至少一个非 wait 步骤，N 必须是唯一正整数）:\n- commandN (字符串): 像用户输入一行命令后按 Enter；不等待命令结束。适合第一步输入 snow、codex、claude 等来进入 TUI。\n- waitN (字符串或数字): 等待时长，支持 50ms、1s 或毫秒数字。单步最多 60000ms，累计最多 300000ms。\n- keyN (字符串): 发送终端按键。支持 enter/return、up/down/left/right、esc/escape、tab、shift+tab/backtab、backspace、delete、home/end、pageup/pagedown、space、ctrl+c、ctrl+d、ctrl+z、ctrl+l、ctrl+a、ctrl+e、ctrl+u、ctrl+k、ctrl+w。可用 ctrl+c*2 连续发送，最多重复 10 次。\n- pasteN (字符串): 通过 xterm 粘贴语义输入文本，自动兼容 TUI 的 bracketed-paste；不会覆盖用户系统剪贴板，也不会自动按 Enter。\n- queryVisibleN (正整数): 返回执行到该步骤时最新多少行可见文本，最多 2000 行。\n- newSession (布尔值, 可选): 执行前重建 PTY 会话。\n\n排序规则:\n- 所有步骤类型共享同一套全局编号，并严格按 N 从小到大执行。\n- wait 只用于操作之间留出界面响应时间；仅包含 wait 的序列会被拒绝。\n- 编号可以不连续，但不能重复。例如 command1、wait2、key3、paste4、wait5、key6、wait7、queryVisible8。\n- paste 只输入文本，通常要在后续单独安排 keyN: enter 提交。\n- commandN 会执行 forbiddenCommands/authRequiredCommands 安全检查；pasteN 是交互式程序内文本，不按 PowerShell 命令解析。\n- 执行后保持 interactiveMode；确认程序退出并回到 PowerShell 后调用 EndInteractive。\n\nSnow/Codex 示例:\n\n终端目标参数（所有能力通用）:\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」RunInteractiveSequence「末」,\ncommand1:「始」snow「末」,\nwait2:「始」1500ms「末」,\nkey3:「始」enter「末」,\nwait4:「始」500ms「末」,\npaste5:「始」请分析当前项目并告诉我主要模块「末」,\nwait6:「始」100ms「末」,\nkey7:「始」enter「末」,\nwait8:「始」5s「末」,\nqueryVisible9:「始」300「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RunInteractiveSequence",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "command1": {
+              "type": "string",
+              "description": "步骤 N 输入命令并回车（全局按编号 N 顺序混合编排 commandN/waitN/keyN/pasteN/queryVisibleN）"
+            },
+            "wait2": {
+              "type": [
+                "integer",
+                "string"
+              ],
+              "description": "步骤 N 等待时长（如 500ms、2s 或毫秒数字，单步上限 60000ms）"
+            },
+            "key3": {
+              "type": "string",
+              "description": "步骤 N 发送终端按键（如 enter、up、down、esc、tab、ctrl+c*2）"
+            },
+            "paste4": {
+              "type": "string",
+              "description": "步骤 N 通过 bracketed-paste 粘贴文本"
+            },
+            "queryVisible5": {
+              "type": "integer",
+              "description": "步骤 N 采样当前终端末尾可见行数（上限 2000）"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "执行序列前是否重建 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "目标终端显示视图"
+            }
+          }
+        },
+        "shortDescription": "按全局步骤编号串行编排 macOS 交互式 CLI 的输入、等待、按键、粘贴与读屏"
       },
       {
         "command": "QueryVisible",
-        "description": "功能: 从 xterm.js buffer 查询终端当前可见文本，不向 PTY 发送任何命令，也不干扰正在运行的同步或交互式程序。\n参数:\n- maxLines (正整数, 可选): 最多返回最新多少行；省略时返回全部可见文本。建议设置为 200-500，避免上下文过大。\n\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」QueryVisible「末」,\nmaxLines:「始」200「末」\n<<<[END_TOOL_REQUEST]>>>\\n\\n终端目标参数（所有能力通用）:\\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。"
+        "description": "功能: 从 xterm.js buffer 查询终端当前可见文本，不向 PTY 发送任何命令，也不干扰正在运行的同步或交互式程序。\n参数:\n- maxLines (正整数, 可选): 最多返回最新多少行；省略时返回全部可见文本。建议设置为 200-500，避免上下文过大。\n\n终端目标参数（所有能力通用）:\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」QueryVisible「末」,\nmaxLines:「始」200「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "QueryVisible",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "maxLines": {
+              "type": "integer",
+              "description": "最多返回的最新可见行数（上限 2000）"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "读取的终端显示视图"
+            }
+          }
+        },
+        "shortDescription": "无侵入读取当前 macOS 终端视图的最新可见屏幕文本"
       },
       {
         "command": "InterruptPowerShell",
-        "description": "功能: 向当前 PTY 前台程序发送 Ctrl+C。若 ExecutePowerShell 正在同步等待，会解除调用方等待，但保留底层采集与执行占用直到完成回执。Ctrl+C发送成功不代表前台进程已经退出。本命令不需要 powershell 参数。\n\n推荐用法:\n- 当另一个 ExecutePowerShell 调用正在阻塞时，应使用 VCP 全局异步参数 archery:「始」no_reply「末」投递本命令。\n- archery 由 VCP 后端处理，不会传递为 PowerShell 参数；AI 将只收到后端调用成功回执，不等待本插件的中止结果。\n- 对交互式程序调用时只发送 Ctrl+C，不自动清除 interactiveMode；确认程序已退出后再调用 EndInteractive。\n- 没有活动 PTY 或前台任务时，此命令安全返回状态，不创建新会话。\n\n异步中止调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」InterruptPowerShell「末」,\narchery:「始」no_reply「末」\n<<<[END_TOOL_REQUEST]>>>\\n\\n终端目标参数（所有能力通用）:\\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。"
+        "description": "功能: 向当前 PTY 前台程序发送 Ctrl+C。若 ExecutePowerShell 正在同步等待，会解除调用方等待，但保留底层采集与执行占用直到完成回执。Ctrl+C发送成功不代表前台进程已经退出。本命令不需要 powershell 参数。\n\n推荐用法:\n- 当另一个 ExecutePowerShell 调用正在阻塞时，应使用 VCP 全局异步参数 archery:「始」no_reply「末」投递本命令。\n- archery 由 VCP 后端处理，不会传递为 PowerShell 参数；AI 将只收到后端调用成功回执，不等待本插件的中止结果。\n- 对交互式程序调用时只发送 Ctrl+C，不自动清除 interactiveMode；确认程序已退出后再调用 EndInteractive。\n- 没有活动 PTY 或前台任务时，此命令安全返回状态，不创建新会话。\n\n终端目标参数（所有能力通用）:\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」InterruptPowerShell「末」,\narchery:「始」no_reply「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "InterruptPowerShell",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "目标终端显示视图"
+            }
+          }
+        },
+        "shortDescription": "向活动 PTY 会话发送 Ctrl+C 并清空排队队列（异步中止时配 archery=no_reply）"
       },
       {
         "command": "EndInteractive",
-        "description": "功能: 清除当前 PTY 的 interactiveMode 占用标志，不终止 PTY，也不向终端发送按键。本命令不需要 powershell 参数。\n\n使用条件:\n- 仅应在交互式程序已经退出并回到 PowerShell 提示符后调用。\n- 若交互式程序仍在运行，应先由用户退出，或调用 InterruptPowerShell 发送 Ctrl+C，再根据终端状态调用本命令。\n\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」EndInteractive「末」\n<<<[END_TOOL_REQUEST]>>>\\n\\n终端目标参数（所有能力通用）:\\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。"
+        "description": "功能: 清除当前 PTY 的 interactiveMode 占用标志，不终止 PTY，也不向终端发送按键。本命令不需要 powershell 参数。\n\n使用条件:\n- 仅应在交互式程序已经退出并回到 PowerShell 提示符后调用。\n- 若交互式程序仍在运行，应先由用户退出，或调用 InterruptPowerShell 发送 Ctrl+C，再根据终端状态调用本命令。\n\n终端目标参数（所有能力通用）:\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 显式打开并操作独立 CLI。每次调用独立 CLI 都必须传 window，省略不继承上次目标。两处共享同一 PTY、目录、环境与前台程序。QueryVisible / PasteInteractiveText / RunInteractiveSequence 的查询与粘贴严格使用本次目标，不自动回退。关闭视图不结束共享会话。requireAdmin 使用独立提权执行路径。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MacPowerShell「末」,\ncommand:「始」EndInteractive「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "EndInteractive",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "目标终端显示视图"
+            }
+          }
+        },
+        "shortDescription": "在交互式程序退出回到 pwsh 提示符后清除会话的 interactiveMode 标记"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 默认在侧栏共享 pwsh 会话执行（操作独立窗口显式传 `terminalTarget=\"window\"`）；支持 `powershell` 单命令或 `powershell1..N` 顺序执行与 `RunInteractiveSequence` 交互编排；交互程序退出后调 `EndInteractive` 释放占用，中止同步阻塞命令时调用 `InterruptPowerShell` 并附 `archery=\"no_reply\"`。"
 }

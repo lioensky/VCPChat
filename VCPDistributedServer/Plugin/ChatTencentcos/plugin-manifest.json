@@ -58,11 +58,62 @@
         "invocationCommands": [
             {
                 "command": "upload_file",
-                "description": "功能: 上传文件到腾讯云COS。支持自动压缩大文件和文件夹。\n参数:\n- local_path (字符串, 必需): 本地文件路径\n- cos_folder (字符串, 必需): 目标COS文件夹\n- remote_filename (字符串, 可选): 远程文件名\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ChatTencentcos「末」,\ncommand:「始」upload_file「末」,\nlocal_path:「始」/path/to/local/file.txt「末」,\ncos_folder:「始」agent-data「末」,\nremote_filename:「始」backup_file.txt「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 上传文件到腾讯云COS。支持自动压缩大文件和文件夹。\n参数:\n- local_path (字符串, 必需): 本地文件路径\n- cos_folder (字符串, 必需): 目标COS文件夹\n- remote_filename (字符串, 可选): 远程文件名",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ChatTencentcos「末」,\ncommand:「始」upload_file「末」,\nlocal_path:「始」/path/to/local/file.txt「末」,\ncos_folder:「始」agent-data「末」,\nremote_filename:「始」backup_file.txt「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "upload_file",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "local_path",
+                        "cos_folder"
+                    ],
+                    "properties": {
+                        "local_path": {
+                            "type": "string",
+                            "description": "待上传的本地文件或目录路径"
+                        },
+                        "cos_folder": {
+                            "type": "string",
+                            "description": "目标腾讯云 COS 授权子文件夹名称"
+                        },
+                        "remote_filename": {
+                            "type": "string",
+                            "description": "可选自定义远程保存文件名"
+                        }
+                    }
+                },
+                "shortDescription": "上传本地文件或文件夹到腾讯云 COS 指定目录（大文件与目录自动压缩）"
             },
             {
                 "command": "download_file",
-                "description": "功能: 从腾讯云COS下载文件。\n参数:\n- cos_key (字符串, 必需): COS文件键\n- local_path (字符串, 可选): 本地保存路径\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ChatTencentcos「末」,\ncommand:「始」download_file「末」,\ncos_key:「始」VCPAgentAI/agent-data/backup_file.txt「末」,\nlocal_path:「始」/path/to/save/file.txt「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 从腾讯云COS下载文件。\n参数:\n- cos_key (字符串, 必需): COS文件键\n- local_path (字符串, 可选): 本地保存路径",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ChatTencentcos「末」,\ncommand:「始」download_file「末」,\ncos_key:「始」VCPAgentAI/agent-data/backup_file.txt「末」,\nlocal_path:「始」/path/to/save/file.txt「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "download_file",
+                    "injectCommand": true
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "cos_key"
+                    ],
+                    "properties": {
+                        "cos_key": {
+                            "type": "string",
+                            "description": "腾讯云 COS 完整对象文件键（如 VCPAgentAI/agent-data/file.txt）"
+                        },
+                        "local_path": {
+                            "type": "string",
+                            "description": "可选本地保存完整路径（省略时存入插件默认 download 目录）"
+                        }
+                    }
+                },
+                "shortDescription": "按对象键 cos_key 从腾讯云 COS 下载文件到本地路径"
             }
         ]
     }

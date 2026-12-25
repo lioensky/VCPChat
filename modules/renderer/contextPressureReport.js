@@ -50,22 +50,30 @@ export function createPressureReports(win) {
     }
     function accept({ context, messageId, type, chunk }, offset) {
         if (type !== 'data' || !messageId || !context?.agentId || !context.topicId || context.groupId || context.isGroupMessage) return;
-        const usage = chunk?.usage;
-        const input = usage?.prompt_tokens ?? usage?.input_tokens ?? usage?.inputTokens;
-        const reported = valid(input) && input > 0 && !usage?.estimated;
-        const cp = checkpoint(chunk?.vcp_checkpoint);
-        if (!reported && !cp) return;
         const { agentId, topicId } = context;
         const previous = get(agentId, topicId);
+        const usage = chunk?.usage;
+        const rawInput = usage?.prompt_tokens ?? usage?.input_tokens ?? usage?.inputTokens;
+        const rawOutput = usage?.completion_tokens ?? usage?.output_tokens ?? usage?.outputTokens;
+        const hasFreshInput = valid(rawInput) && rawInput > 0 && !usage?.estimated;
+        const canMergeSplitOutput = !hasFreshInput && !usage?.estimated
+            && (rawInput === undefined || rawInput === 0)
+            && valid(rawOutput)
+            && previous?.messageId === messageId && !previous.estimated && valid(previous.input) && previous.input > 0;
+        const reported = hasFreshInput || canMergeSplitOutput;
+        const cp = checkpoint(chunk?.vcp_checkpoint);
+        if (!reported && !cp) return;
         const duplicate = cp && previous?.checkpoint && JSON.stringify(cp) === JSON.stringify(previous.checkpoint);
         if (duplicate && !reported) return;
-        const output = usage?.completion_tokens ?? usage?.output_tokens ?? usage?.outputTokens;
+        const input = hasFreshInput ? rawInput : (canMergeSplitOutput ? previous.input : undefined);
+        const prevOutput = canMergeSplitOutput ? Math.max(0, (previous.total || 0) - previous.input) : 0;
+        const output = valid(rawOutput) ? (canMergeSplitOutput ? Math.max(prevOutput, rawOutput) : rawOutput) : prevOutput;
         const sameRequest = previous?.messageId === messageId && previous.input === input && !cp;
         const report = {
             messageId, offset, checkpoint: cp || previous?.checkpoint, estimated: !reported,
-            total: reported ? input + (valid(output) ? output : 0) : cp.tokensAfter,
+            total: reported ? input + output : cp.tokensAfter,
             input: reported ? input : undefined,
-            audit: reported ? sanitizeAudit(chunk.vcp_input_audit) ?? (sameRequest ? previous.audit : undefined) : undefined,
+            audit: reported ? sanitizeAudit(chunk.vcp_input_audit) ?? ((sameRequest || canMergeSplitOutput) ? previous.audit : undefined) : undefined,
         };
         const key = keyFor(agentId, topicId);
         cache.set(key, report);

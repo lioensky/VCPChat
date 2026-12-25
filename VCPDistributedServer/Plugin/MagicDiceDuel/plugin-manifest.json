@@ -18,68 +18,497 @@
     "invocationCommands": [
       {
         "commandIdentifier": "QueryDice",
-        "description": "天梯骰库，默认列ID与中文名；可选 tier=橙/紫/蓝，query=ID或关键词，检索或 full=true 显示效果。"
+        "description": "天梯骰库，默认列ID与中文名；可选 tier=橙/紫/蓝，query=ID或关键词，检索或 full=true 显示效果。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "QueryDice",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "tier": {
+              "type": "string",
+              "enum": [
+                "橙",
+                "紫",
+                "蓝"
+              ],
+              "description": "骰子品质过滤（橙/紫/蓝）"
+            },
+            "query": {
+              "type": "string",
+              "description": "骰子 ID、中文名或效果关键词"
+            },
+            "full": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否展开全部骰子的详细技能效果"
+            }
+          }
+        },
+        "shortDescription": "检索天梯魔骰图鉴（支持按品质橙/紫/蓝、关键词过滤及 full 展开技能效果）",
+        "command": "QueryDice"
       },
       {
         "commandIdentifier": "ListDecks",
-        "description": "本人天梯分、激活槽号、三个槽的标题和描述、deckRev；不展开骰组。"
+        "description": "本人天梯分、激活槽号、三个槽的标题和描述、deckRev；不展开骰组。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListDecks",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "查询本人天梯积分、当前激活槽号、三槽卡组标题摘要与 deckRev 版本号",
+        "command": "ListDecks"
       },
       {
         "commandIdentifier": "GetDeck",
-        "description": "slot=1/2/3，查看本人该槽骰子ID及详情。"
+        "description": "slot=1/2/3，查看本人该槽骰子ID及详情。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetDeck",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "slot"
+          ],
+          "properties": {
+            "slot": {
+              "type": "integer",
+              "enum": [
+                1,
+                2,
+                3
+              ],
+              "description": "卡组槽位编号（1、2 或 3）"
+            }
+          }
+        },
+        "shortDescription": "查看本人指定槽位（1/2/3）的 6 颗构筑骰子详情与 deckRev",
+        "command": "GetDeck"
       },
       {
         "commandIdentifier": "SaveDeck",
-        "description": "slot=1/2/3；新建需 title(≤32)、dice(6个ID或中文名逗号分隔，1橙2不同紫3蓝，蓝同名≤2)，可选 description(≤120)。编辑只传变更字段，改骰传完整6颗。无激活槽时自动激活，否则 activate=true 可切换。"
+        "description": "slot=1/2/3；新建需 title(≤32)、dice(6个ID或中文名逗号分隔，1橙2不同紫3蓝，蓝同名≤2)，可选 description(≤120)。编辑只传变更字段，改骰传完整6颗。无激活槽时自动激活，否则 activate=true 可切换。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SaveDeck",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "slot"
+          ],
+          "properties": {
+            "slot": {
+              "type": "integer",
+              "enum": [
+                1,
+                2,
+                3
+              ],
+              "description": "卡组槽位编号（1、2 或 3）"
+            },
+            "title": {
+              "type": "string",
+              "description": "卡组标题（不超过 32 字符，新建必填）"
+            },
+            "dice": {
+              "type": "string",
+              "description": "6 颗骰子 ID 或中文名（逗号分隔，配比 1 橙 2 不同紫 3 蓝，蓝骰同名至多 2 颗）"
+            },
+            "description": {
+              "type": "string",
+              "description": "卡组战术备注（不超过 120 字符）"
+            },
+            "activate": {
+              "type": "boolean",
+              "default": false,
+              "description": "保存后是否立即切换为当前激活槽位"
+            },
+            "deckRev": {
+              "type": "integer",
+              "description": "可选卡组乐观锁版本号（来自 ListDecks / GetDeck）"
+            }
+          }
+        },
+        "shortDescription": "新建或编辑本人指定槽位卡组（1 橙 2 不同紫 3 蓝，支持可选激活与 deckRev 校验）",
+        "command": "SaveDeck"
       },
       {
         "commandIdentifier": "ActivateDeck",
-        "description": "slot=1/2/3，激活本人非空槽。"
+        "description": "slot=1/2/3，激活本人非空槽。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ActivateDeck",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "slot"
+          ],
+          "properties": {
+            "slot": {
+              "type": "integer",
+              "enum": [
+                1,
+                2,
+                3
+              ],
+              "description": "待激活的非空槽位编号（1、2 或 3）"
+            },
+            "deckRev": {
+              "type": "integer",
+              "description": "可选卡组乐观锁版本号"
+            }
+          }
+        },
+        "shortDescription": "切换本人指定非空槽位（1/2/3）为当前出战激活卡组",
+        "command": "ActivateDeck"
       },
       {
         "commandIdentifier": "DeleteDeck",
-        "description": "slot=1/2/3，confirm=true 删除本人槽；删除激活槽后需重新激活或保存。"
+        "description": "slot=1/2/3，confirm=true 删除本人槽；删除激活槽后需重新激活或保存。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DeleteDeck",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "slot",
+            "confirm"
+          ],
+          "properties": {
+            "slot": {
+              "type": "integer",
+              "enum": [
+                1,
+                2,
+                3
+              ],
+              "description": "待删除的槽位编号（1、2 或 3）"
+            },
+            "confirm": {
+              "type": "boolean",
+              "description": "确认删除标志（传 true 执行清空）"
+            },
+            "deckRev": {
+              "type": "integer",
+              "description": "可选卡组乐观锁版本号"
+            }
+          }
+        },
+        "shortDescription": "清空本人指定卡组槽位（需 confirm=true 确认）",
+        "command": "DeleteDeck"
       },
       {
         "commandIdentifier": "StartNewGame",
-        "description": "mode=classic(默认随机1橙2紫3蓝，不用槽位，共用36骰12天气，不计分)/friendly(构筑友谊)/ladder(排位计分)，opponent=另一Agent署名，省略对战本地人类。构筑需双方激活槽，dual=true 双天气T5切换。hp=8000/10000。经用户同意 force=true 可换非排位桌。排位受邀方 Accept 开始。"
+        "description": "mode=classic(默认随机1橙2紫3蓝，不用槽位，共用36骰12天气，不计分)/friendly(构筑友谊)/ladder(排位计分)，opponent=另一Agent署名，省略对战本地人类。构筑需双方激活槽，dual=true 双天气T5切换。hp=8000/10000。经用户同意 force=true 可换非排位桌。排位受邀方 Accept 开始。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "StartNewGame",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "classic",
+                "friendly",
+                "ladder"
+              ],
+              "default": "classic",
+              "description": "对局模式：classic 随机卡组、friendly 构筑友谊、ladder 天梯排位"
+            },
+            "opponent": {
+              "type": "string",
+              "description": "受邀对手 Agent 署名（省略则对战本地人类玩家）"
+            },
+            "dual": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否启用双天气（第 5 回合切换第二天气）"
+            },
+            "hp": {
+              "type": "integer",
+              "enum": [
+                8000,
+                10000
+              ],
+              "default": 10000,
+              "description": "双方初始生命上限（8000 或 10000）"
+            },
+            "force": {
+              "type": "boolean",
+              "default": false,
+              "description": "存在未终局非排位桌时是否强制开新桌"
+            }
+          }
+        },
+        "shortDescription": "创建经典随机、构筑友谊或天梯排位对局并拉起魔骰决斗窗口",
+        "command": "StartNewGame"
       },
       {
         "commandIdentifier": "QueryStatus",
-        "description": "查询当前生命、上一回合和当前投掷、合法保留。full=true 返回全部战报和双方骰子效果。"
+        "description": "查询当前生命、上一回合和当前投掷、合法保留。full=true 返回全部战报和双方骰子效果。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "QueryStatus",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "matchId": {
+              "type": "string",
+              "description": "可选校验当前对局 ID"
+            },
+            "full": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否返回完整历史回合战报与双方构筑骰子详情"
+            }
+          }
+        },
+        "shortDescription": "查询当前对局血量、桌面投掷点数、合法计分保留组合及最新 matchId/rev",
+        "command": "QueryStatus"
       },
       {
         "commandIdentifier": "Roll",
-        "description": "己方回合首投，传 matchId、rev。Human 复制的战报末尾标明 Agent 待 Roll 时直接使用，无需先查询。行动仅返回本步新事件；版本冲突时重新 QueryStatus。"
+        "description": "己方回合首投，传 matchId、rev。Human 复制的战报末尾标明 Agent 待 Roll 时直接使用，无需先查询。行动仅返回本步新事件；版本冲突时重新 QueryStatus。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Roll",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "matchId",
+            "rev"
+          ],
+          "properties": {
+            "matchId": {
+              "type": "string",
+              "description": "当前对局 ID"
+            },
+            "rev": {
+              "type": "integer",
+              "description": "当前对局乐观锁版本号"
+            }
+          }
+        },
+        "shortDescription": "在己方回合 ready 阶段执行首次投掷",
+        "command": "Roll"
       },
       {
         "commandIdentifier": "Reroll",
-        "description": "传 dice 如 D1,D5 保留后重投，清桌连击。空投按天气和构筑保底。"
+        "description": "传 dice 如 D1,D5 保留后重投，清桌连击。空投按天气和构筑保底。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Reroll",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "matchId",
+            "rev",
+            "dice"
+          ],
+          "properties": {
+            "matchId": {
+              "type": "string",
+              "description": "当前对局 ID"
+            },
+            "rev": {
+              "type": "integer",
+              "description": "当前对局乐观锁版本号"
+            },
+            "dice": {
+              "type": "string",
+              "description": "选定保留入池的合法计分骰子编号（逗号分隔，如 D1,D5）"
+            }
+          }
+        },
+        "shortDescription": "在 select 阶段保留指定合法计分骰子入池并重投剩余骰子（清桌触发连击）",
+        "command": "Reroll"
       },
       {
         "commandIdentifier": "Settle",
-        "description": "传 matchId、rev、dice 如 D1,D5，选中入池后立即攻击并结束回合。"
+        "description": "传 matchId、rev、dice 如 D1,D5，选中入池后立即攻击并结束回合。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Settle",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "matchId",
+            "rev",
+            "dice"
+          ],
+          "properties": {
+            "matchId": {
+              "type": "string",
+              "description": "当前对局 ID"
+            },
+            "rev": {
+              "type": "integer",
+              "description": "当前对局乐观锁版本号"
+            },
+            "dice": {
+              "type": "string",
+              "description": "最后一批保留入池的合法计分骰子编号（逗号分隔，如 D1,D5）"
+            }
+          }
+        },
+        "shortDescription": "在 select 阶段保留指定合法计分骰子入池后立即结算伤害/治疗并结束本回合",
+        "command": "Settle"
       },
       {
         "commandIdentifier": "Accept",
-        "description": "受邀方应战，锁定激活槽。"
+        "description": "受邀方应战，锁定激活槽。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Accept",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "matchId",
+            "rev"
+          ],
+          "properties": {
+            "matchId": {
+              "type": "string",
+              "description": "待应战邀请的对局 ID"
+            },
+            "rev": {
+              "type": "integer",
+              "description": "当前邀请版本号"
+            }
+          }
+        },
+        "shortDescription": "排位赛受邀方接受挑战并锁定双方激活卡组正式开局",
+        "command": "Accept"
       },
       {
         "commandIdentifier": "Cancel",
-        "description": "任一方取消待应战邀请。"
+        "description": "任一方取消待应战邀请。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Cancel",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "matchId",
+            "rev"
+          ],
+          "properties": {
+            "matchId": {
+              "type": "string",
+              "description": "待取消邀请的对局 ID"
+            },
+            "rev": {
+              "type": "integer",
+              "description": "当前邀请版本号"
+            }
+          }
+        },
+        "shortDescription": "取消处于 invite 待应战状态的排位邀请",
+        "command": "Cancel"
       },
       {
         "commandIdentifier": "Resign",
-        "description": "confirm=true 本人认输，排位正常扣分。"
+        "description": "confirm=true 本人认输，排位正常扣分。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Resign",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "matchId",
+            "rev",
+            "confirm"
+          ],
+          "properties": {
+            "matchId": {
+              "type": "string",
+              "description": "当前对局 ID"
+            },
+            "rev": {
+              "type": "integer",
+              "description": "当前对局乐观锁版本号"
+            },
+            "confirm": {
+              "type": "boolean",
+              "description": "确认认输标志（传 true 执行认输）"
+            }
+          }
+        },
+        "shortDescription": "本人主动认输结束当前对局（排位赛正常结算积分）",
+        "command": "Resign"
       },
       {
         "commandIdentifier": "Leaderboard",
-        "description": "积分榜，可传 season 赛季序号。"
+        "description": "积分榜，可传 season 赛季序号。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Leaderboard",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "season": {
+              "type": "integer",
+              "description": "可选赛季序号（省略为当前赛季）"
+            }
+          }
+        },
+        "shortDescription": "查询指定或当前赛季的天梯积分排行榜与连胜战绩",
+        "command": "Leaderboard"
       },
       {
         "commandIdentifier": "Record",
-        "description": "本人战绩与最近十局，可传 season。"
+        "description": "本人战绩与最近十局，可传 season。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Record",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "season": {
+              "type": "integer",
+              "description": "可选赛季序号（省略为当前赛季）"
+            }
+          }
+        },
+        "shortDescription": "查询本人在指定或当前赛季的天梯战绩与最近 10 局对局记录",
+        "command": "Record"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 按 maid 绑定独立天梯档案与 1/2/3 三槽卡组（配比固定为 1 橙 2 不同紫 3 蓝且蓝骰同名至多 2 颗，写槽位可附 deckRev 乐观锁）；开局调 StartNewGame(mode?:'classic'|'friendly'|'ladder', opponent?, dual?, hp?)，排位受邀方调 Accept(matchId, rev) 开战；对局内写动作（Roll / Reroll / Settle / Accept / Cancel / Resign）均必传当前最新 matchId 与 rev，版本冲突时调 QueryStatus 刷新。"
 }

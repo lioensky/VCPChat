@@ -18,43 +18,320 @@
     "invocationCommands": [
       {
         "command": "ExecuteCommand",
-        "description": "功能: 在持久化 Linux Shell (bash/zsh) PTY 会话中执行命令并同步等待原子完成回执。底层输出与真实退出码无损分流采集，保留连续 cd 与环境变量。适合短命令与构建查询。\n参数:\n- command / powershell / script (字符串, 必需): 要执行的 Shell 命令或脚本。\n- requireAdmin (布尔值, 可选, 默认 false): 请求提权确认并执行。\n- newSession (布尔值, 可选, 默认 false): 关闭当前会话并创建全新纯净会话。\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 在主窗口侧栏终端展现；window 操作独立 CLI 窗口。"
+        "description": "功能: 在持久化 Linux Shell (bash/zsh) PTY 会话中执行命令并同步等待原子完成回执。底层输出与真实退出码无损分流采集，保留连续 cd 与环境变量。适合短命令与构建查询。\n参数:\n- command / powershell / script (字符串, 必需): 要执行的 Shell 命令或脚本。\n- requireAdmin (布尔值, 可选, 默认 false): 请求提权确认并执行。\n- newSession (布尔值, 可选, 默认 false): 关闭当前会话并创建全新纯净会话。\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 在主窗口侧栏终端展现；window 操作独立 CLI 窗口。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ExecuteCommand",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "powershell"
+          ],
+          "properties": {
+            "powershell": {
+              "type": "string",
+              "description": "待执行的 Linux Shell 命令文本（与 script 二选一）"
+            },
+            "script": {
+              "type": "string",
+              "description": "powershell 的兼容别名，用于传入 Shell 脚本"
+            },
+            "requireAdmin": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否请求提权确认后执行"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "执行前是否关闭旧会话并创建全新纯净 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "显示位置：sidebar 主窗口侧栏，window 独立窗口"
+            }
+          }
+        },
+        "shortDescription": "在持久化 Linux Shell PTY 会话中执行命令并同步等待无损输出与退出码回执"
       },
       {
         "command": "ExecutePowerShell",
-        "description": "[兼容别名，功能等同于 ExecuteCommand] 在持久化 Shell 会话中执行命令。\n参数:\n- command / powershell (字符串, 必需): 要执行的 Shell 命令。"
+        "description": "[兼容别名，功能等同于 ExecuteCommand] 在持久化 Shell 会话中执行命令。\n参数:\n- command / powershell (字符串, 必需): 要执行的 Shell 命令。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ExecutePowerShell",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "powershell"
+          ],
+          "properties": {
+            "powershell": {
+              "type": "string",
+              "description": "待执行的 Linux Shell 命令文本"
+            },
+            "script": {
+              "type": "string",
+              "description": "powershell 的兼容别名"
+            },
+            "requireAdmin": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否请求提权确认后执行"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "执行前是否重建纯净 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "显示位置：sidebar 主窗口侧栏，window 独立窗口"
+            }
+          }
+        },
+        "shortDescription": "ExecuteCommand 的兼容别名，在持久化 Linux Shell 会话中同步执行命令"
       },
       {
         "command": "StartInteractive",
-        "description": "功能: 启动 snow、codex、claude、vim、fzf 等交互式 CLI，锁定会话为交互模式，立即返回，可在终端中逐键交互。\n参数:\n- command / powershell (字符串, 必需): 要启动的交互式命令。\n- newSession (布尔值, 可选, 默认 false): 启动前重建会话。\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 操作独立窗口。"
+        "description": "功能: 启动 snow、codex、claude、vim、fzf 等交互式 CLI，锁定会话为交互模式，立即返回，可在终端中逐键交互。\n参数:\n- command / powershell (字符串, 必需): 要启动的交互式命令。\n- newSession (布尔值, 可选, 默认 false): 启动前重建会话。\n- terminalTarget (字符串, 可选, 默认 sidebar): sidebar 操作主窗口侧栏终端；window 操作独立窗口。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "StartInteractive",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "powershell"
+          ],
+          "properties": {
+            "powershell": {
+              "type": "string",
+              "description": "待启动的交互式 CLI 命令（如 snow、codex、vim）"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "启动前是否重建 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "显示位置：sidebar 主窗口侧栏，window 独立窗口"
+            }
+          }
+        },
+        "shortDescription": "在 Linux PTY 会话中启动交互式 CLI 程序并切换为交互占用模式"
       },
       {
         "command": "SendInteractiveKey",
-        "description": "功能: 向当前交互终端发送单个按键或按键组合，如 enter、up、down、esc、tab、ctrl+c、ctrl+l 等。\n参数:\n- key (字符串, 必需): 按键名称，可用 ctrl+c*2 表示重复发送。\n- terminalTarget (字符串, 可选, 默认 sidebar): 目标视图。"
+        "description": "功能: 向当前交互终端发送单个按键或按键组合，如 enter、up、down、esc、tab、ctrl+c、ctrl+l 等。\n参数:\n- key (字符串, 必需): 按键名称，可用 ctrl+c*2 表示重复发送。\n- terminalTarget (字符串, 可选, 默认 sidebar): 目标视图。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SendInteractiveKey",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "key"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "description": "按键名称（如 enter、up、down、left、right、esc、tab、ctrl+c、ctrl+l，支持 ctrl+c*2 连击）"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "发送前是否重建 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "目标终端显示视图"
+            }
+          }
+        },
+        "shortDescription": "向当前 Linux 交互终端发送单个按键或重复组合键"
       },
       {
         "command": "PasteInteractiveText",
-        "description": "功能: 通过 xterm bracketed paste 协议向当前交互终端粘贴文本，不污染系统剪贴板且不破坏多行缩进。\n参数:\n- text (字符串, 必需): 要粘贴的文本。\n- submit (布尔值, 可选, 默认 false): 粘贴后是否自动发送 Enter 回车。\n- terminalTarget (字符串, 可选, 默认 sidebar): 目标视图。"
+        "description": "功能: 通过 xterm bracketed paste 协议向当前交互终端粘贴文本，不污染系统剪贴板且不破坏多行缩进。\n参数:\n- text (字符串, 必需): 要粘贴的文本。\n- submit (布尔值, 可选, 默认 false): 粘贴后是否自动发送 Enter 回车。\n- terminalTarget (字符串, 可选, 默认 sidebar): 目标视图。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "PasteInteractiveText",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "待粘贴的文本内容"
+            },
+            "submit": {
+              "type": "boolean",
+              "default": false,
+              "description": "粘贴后是否自动发送回车键"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "粘贴前是否重建 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "目标终端显示视图"
+            }
+          }
+        },
+        "shortDescription": "通过 bracketed-paste 协议向当前 Linux 交互终端粘贴文本"
       },
       {
         "command": "RunInteractiveSequence",
-        "description": "功能: 按全局步骤编号串行操纵交互式 CLI（例如 command1 -> wait2 -> key3 -> paste4 -> wait5 -> queryVisible6 等）。\n参数:\n- 包含带序号的 commandN, waitN, keyN, pasteN, queryVisibleN 等步骤。\n- terminalTarget (字符串, 可选, 默认 sidebar): 目标视图。"
+        "description": "功能: 按全局步骤编号串行操纵交互式 CLI（例如 command1 -> wait2 -> key3 -> paste4 -> wait5 -> queryVisible6 等）。\n参数:\n- 包含带序号的 commandN, waitN, keyN, pasteN, queryVisibleN 等步骤。\n- terminalTarget (字符串, 可选, 默认 sidebar): 目标视图。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "RunInteractiveSequence",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "command1": {
+              "type": "string",
+              "description": "步骤 N 输入命令并回车（按编号 N 顺序编排 commandN/waitN/keyN/pasteN/queryVisibleN）"
+            },
+            "wait2": {
+              "type": [
+                "integer",
+                "string"
+              ],
+              "description": "步骤 N 等待时长（如 500ms、2s 或毫秒整数）"
+            },
+            "key3": {
+              "type": "string",
+              "description": "步骤 N 发送按键名称（如 enter、esc、ctrl+c）"
+            },
+            "paste4": {
+              "type": "string",
+              "description": "步骤 N 粘贴文本内容"
+            },
+            "queryVisible5": {
+              "type": "integer",
+              "description": "步骤 N 读取可见屏幕末尾行数"
+            },
+            "newSession": {
+              "type": "boolean",
+              "default": false,
+              "description": "执行序列前是否重建 PTY 会话"
+            },
+            "terminalTarget": {
+              "type": "string",
+              "enum": [
+                "sidebar",
+                "window"
+              ],
+              "default": "sidebar",
+              "description": "目标终端显示视图"
+            }
+          }
+        },
+        "shortDescription": "按全局步骤编号串行编排 Linux 交互式 CLI 的输入、等待、按键、粘贴与读屏"
       },
       {
         "command": "QueryVisible",
-        "description": "功能: 从会话的后台终端缓冲区读取末尾文本，不跟随视图的滚动位置，不向 PTY 发送命令，亦不破坏正在运行的交互式程序。\n参数:\n- maxLines (正整数, 可选, 默认 200): 最多返回最新多少行屏幕内容。"
+        "description": "功能: 从会话的后台终端缓冲区读取末尾文本，不跟随视图的滚动位置，不向 PTY 发送命令，亦不破坏正在运行的交互式程序。\n参数:\n- maxLines (正整数, 可选, 默认 200): 最多返回最新多少行屏幕内容。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "QueryVisible",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "maxLines": {
+              "type": "integer",
+              "default": 200,
+              "description": "最多返回的末尾屏幕行数（10-2000）"
+            }
+          }
+        },
+        "shortDescription": "读取当前 Linux PTY 终端后台缓冲区的末尾可见文本"
       },
       {
         "command": "InterruptCommand",
-        "description": "功能: 取消所有排队任务。若有同步命令正在等待回执，向它发送 Ctrl+C 并解除等待，保持占用直到收到回执。不会中断手动输入的命令或交互程序。\n参数: 无。"
+        "description": "功能: 取消所有排队任务。若有同步命令正在等待回执，向它发送 Ctrl+C 并解除等待，保持占用直到收到回执。不会中断手动输入的命令或交互程序。\n参数: 无。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "InterruptCommand",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "取消排队任务并向当前正在等待回执的同步 Shell 命令发送 Ctrl+C 中断"
       },
       {
         "command": "InterruptPowerShell",
-        "description": "[兼容别名，功能等同于 InterruptCommand] 取消所有排队任务，有正在等待回执的同步命令时向它发送 Ctrl+C。\n参数: 无。"
+        "description": "[兼容别名，功能等同于 InterruptCommand] 取消所有排队任务，有正在等待回执的同步命令时向它发送 Ctrl+C。\n参数: 无。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "InterruptPowerShell",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "InterruptCommand 的兼容别名，取消排队任务并中断当前同步命令"
       },
       {
         "command": "EndInteractive",
-        "description": "功能: 仅清除交互占用标记，不退出程序。请在程序已退出、回到 Shell 提示符后调用。\n参数: 无。"
+        "description": "功能: 仅清除交互占用标记，不退出程序。请在程序已退出、回到 Shell 提示符后调用。\n参数: 无。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "EndInteractive",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "在交互式 CLI 退出回到 Shell 提示符后清除会话的交互占用标记"
       }
     ]
   },
@@ -75,5 +352,6 @@
       "default": 60000
     }
   },
-  "requiresAdmin": false
+  "requiresAdmin": false,
+  "infDescription": "核心契约: 维护单一持久化 Linux Shell (bash/zsh) PTY 会话以保留连续目录与环境变量，通过 `powershell`（或 `script`）字段传入待执行命令文本，`terminalTarget` 选择 `sidebar`（默认侧栏）或 `window`（独立窗口）；交互式 CLI 使用 `StartInteractive`、`SendInteractiveKey`、`PasteInteractiveText`、`RunInteractiveSequence` 与 `QueryVisible` 操控，程序退出回到提示符后调用 `EndInteractive` 复位。"
 }
