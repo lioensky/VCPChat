@@ -228,6 +228,7 @@
       "styles/**/*",
       "VCPDistributedServer/VCPDistributedServer.js",
       "VCPDistributedServer/Plugin.js",
+      "VCPDistributedServer/stopProcessTrees.js",
       "VCPDistributedServer/frontend-plugin-loader.js",
       "VCPDistributedServer/Plugin/ChartController/**/*",
       "VCPDistributedServer/Plugin/ScholarController/**/*",
