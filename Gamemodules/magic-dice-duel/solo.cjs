@@ -1,11 +1,11 @@
 'use strict';
 const game=require('./ladder.cjs');
 const {deal,validateDeck}=require('./catalog.cjs');
-const {humanKey}=require('./profiles.cjs');
+const {humanKey,cleanHumanName}=require('./profiles.cjs');
 const {view}=require('./matches.cjs');
 const presets=require('./presets.json');
 const {randomInt}=require('node:crypto');
-function start(db,old,a){
+function start(db,old,a,humanName){
  if((old?.id??null)!==a.matchId||(old?.rev??null)!==a.rev)throw Error('桌面已变，请重新打开单人设置');
  if(old&&old.phase!=='over'&&(!old.solo||a.confirm!==true))throw Error('请先结束当前对局');
  const custom=a.mode==='friendly';if(!custom&&a.mode!=='classic')throw Error('单人模式不计分');
@@ -32,7 +32,7 @@ function start(db,old,a){
   bot={title:name,dice:presets[name]};
  }
  const dual=a.dual===true&&!fixed;
- const s=game.start([{name:'莱恩',controller:'human',build:human},{name:'JEV',controller:'bot',build:bot}],a.hp,dual);
+ const s=game.start([{name:cleanHumanName(humanName),controller:'human',build:human},{name:'JEV',controller:'bot',build:bot}],a.hp,dual);
  if(fixed)s.sky=fixed;
  return {...s,solo:true,mode:a.mode,dual,fixed,rated:false,tour};
 }

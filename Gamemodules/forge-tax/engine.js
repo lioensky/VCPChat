@@ -52,6 +52,11 @@
         { id: 'trade', name: '交易卷', base: 700, description: '下一天额外领取两把铁剑。' }
     ];
     const money = n => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(n)));
+    function cleanPlayer(value) {
+        if (typeof value !== 'string') return '玩家';
+        const s = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/^[\s\u200B\u2060\uFEFF]+|[\s\u200B\u2060\uFEFF]+$/gu, '').slice(0, 32);
+        return /[^\s\p{Cf}]/u.test(s) ? s : '玩家';
+    }
     class Engine {
         constructor(options = {}) {
             if (options.save) {
@@ -65,7 +70,7 @@
             } else {
                 const seed = (options.seed ?? Date.now()) >>> 0;
                 this.s = {
-                    version: VERSION, runId: `ft-${Date.now()}-${seed}`, player: String(options.player || '莱恩').slice(0, 32),
+                    version: VERSION, runId: `ft-${Date.now()}-${seed}`, player: cleanPlayer(options.player),
                     seed, rng: seed || 1, revision: 0, day: 1, misses: 0, status: 'playing',
                     cash: 0, income: 0, maxSword: 100, nextId: 1, swords: [], relics: [],
                     items: { watch: 0, protect: 0, bless: 0, trade: 0 }, pendingIron: 0,

@@ -33,4 +33,6 @@ test('solo presets, mirror and eight unique tour opponents survive JSON reload',
   s=start('tour',s,{sky:'frost'});assert.equal(s.sky,'frost');assert.equal(s.rated,false);assert.equal(s.tour.results.length,i);seen.add(s.players[1].title);
   s=JSON.parse(JSON.stringify({...s,phase:'over',active:i%2}));if(i<7)assert.throws(()=>start('tour',s,{sky:'sun'}),/巡回/);
  }assert.equal(seen.size,8);assert.equal(s.tour.remaining.length,0);assert.equal(s.tour.results.filter(x=>x.win).length,4);
+ assert.equal(solo.start(null,null,{matchId:null,rev:null,mode:'classic'}).players[0].name,'玩家');
+ assert.equal(solo.start(null,null,{matchId:null,rev:null,mode:'classic'},'  测试玩家  ').players[0].name,'测试玩家');
 });
