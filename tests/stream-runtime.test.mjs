@@ -426,6 +426,22 @@ test('关窗时自动续聊正在两轮之间：留下等下一轮；没有下�
     }
 });
 
+test('开着别的窗口时关主窗口只隐藏，别的窗口都关掉后才退出', async () => {
+    let quits = 0, tick, at = 0;
+    const shown = { main: true, other: true };
+    const residency = createResidency({ generating: () => false, busy: () => false, upcoming: async () => false, visible: () => ({ ...shown }),
+        quit: () => { quits++; }, now: () => at, setTimer: fn => { tick = fn; return 1; }, clearTimer() {}, graceMs: 10, limitMs: 100, logger: quiet });
+    const window = { hides: 0, isDestroyed: () => false, hide() { this.hides++; shown.main = false; }, close() { assert.fail('不该关闭'); } };
+    assert.equal(residency.hold(window), true);
+    for (at = 1; at < 300; at++) await tick();
+    assert.deepEqual([window.hides, quits], [1, 0], '别的窗口开着，多久都不退');
+    shown.other = false;
+    for (; at < 309; at++) await tick();
+    assert.equal(quits, 0);
+    for (; at < 312; at++) await tick();
+    assert.equal(quits, 1);
+});
+
 test('划词工具条弹出来不算用户还开着应用', async t => {
     const root = temp(t), parts = electronParts(root), runtime = parts.build();
     t.after(() => runtime.dispose());

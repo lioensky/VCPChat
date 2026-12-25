@@ -714,8 +714,9 @@ test('直接关掉看得见的最后一个窗口就退出，隐藏的工具条�
     assert.deepEqual(close([false, true]), [0, false]);
     assert.deepEqual(close([false], { isDestroyed: () => false }), [0, true]);
     // 驻留（modules/services/streamRuntime）：还有回复在主进程里生成才留下，否则与上面相同
-    assert.deepEqual(close([false], null, { hold: window => Boolean(window) }), [0, true]);
-    assert.deepEqual(close([false], null, { hold: () => false }), [1, true]);
-    assert.deepEqual(close([true], null, { hold: window => Boolean(window) }), [0, true], '开着别的窗口也只隐藏，不销毁');
-    assert.deepEqual(close([true], null, { hold: () => false }), [0, false]);
+    assert.deepEqual(close([false], null, { hold: window => Boolean(window), visible: () => ({ other: false }) }), [0, true]);
+    assert.deepEqual(close([false], null, { hold: () => false, visible: () => ({ other: false }) }), [1, true]);
+    assert.deepEqual(close([true], null, { hold: window => Boolean(window), visible: () => ({ other: true }) }), [0, true], '开着别的窗口也只隐藏，不销毁');
+    assert.deepEqual(close([true], null, { hold: () => false, visible: () => ({ other: true }) }), [0, false], '驻留关闭时照旧');
+    assert.deepEqual(close([true], null, { hold: () => false, visible: () => ({ other: false }) }), [1, true], '只有划词工具条弹着也退出');
 });

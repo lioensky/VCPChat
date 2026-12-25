@@ -6,6 +6,7 @@ const LIMIT_MS = 2 * 60 * 60 * 1000;
 
 /**
  * 关窗后的驻留。原来到了该退出的地方先问 hold()：还有回复在主进程里生成，或自动续聊已排好下一轮，就不退出，隐到托盘继续。
+ * 还开着别的窗口时也只隐藏：主窗口销毁后，从托盘和再次启动都打不开它，桌宠也会跟着消失。
  * 之后：主窗口又显示出来 → 结束驻留；没有任务也没有已授权的连接满 graceMs，或没有别的窗口开着满 limitMs → 走正常退出流程。
  * 用户明确退出（托盘“退出”、右上角关闭后确认、系统关机）不经过这里。
  */
@@ -87,7 +88,7 @@ function createResidency({ generating, upcoming = null, busy, connections = () =
             const asked = declined;
             declined = false;
             if (timer === null) {
-                if (!replying()) {
+                if (!replying() && !visible().other) {
                     if (asked || !upcoming) return false;
                     if (!closing) void askBeforeClosing(window);
                     return true;
